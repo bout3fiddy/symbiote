@@ -1,0 +1,208 @@
+namespace symbiote.provider
+
+priv const LOG_BYTES_MAX: u64 = 2 * 1024 * 1024
+priv const SYMPTOMS_MAX: u64 = 24
+priv const CHARS_MAX: u64 = 200
+priv const HEADS: [str; 5] = ["(fail)", "not ok", "--- FAIL", "FAILED ", "thread '"]
+priv const ENDS: [str; 7] = ["(pass)", "(fail)", "(skip)", "✓", "##[", "attachment", "Usage:"]
+
+pub fn suite_gate(suite: std.json.DocNode, main: bool) -> symbiote.decisions.Gate {
+    assert suite.is_object()
+    if string(suite, "status") != .Some("completed") { return .Running }
+    let conclusion = string(suite, "conclusion") ?? ""
+    if conclusion == "success" { return .Passed }
+    if main && conclusion == "cancelled" && number(suite, "latest_check_runs_count") == .Some(0) {
+        return .Missing
+    }
+    .Failed
+}
+
+pub struct Symptoms {
+    pub lines: Vec<str> = []
+    pub tests: Vec<str> = []
+}
+
+pub fn symptoms(log: str) -> Symptoms {
+    assert log.len() <= LOG_BYTES_MAX
+    let lines: Vec<str> = []
+    for line in log.lines() {
+        let text = plain(line)
+        if !text.is_empty() { lines.push(move text) }
+    }
+    let flaky: Vec<str> = []
+    for i in 0..lines.len() {
+        if !lines[i].ends_with(" flaky") { continue }
+        for j in (i + 1)..lines.len() {
+            if !lines[j].contains(" › ") { break }
+            flaky.push(bare(lines[j]))
+        }
+        break
+    }
+    let out = Symptoms {}
+    for i in 0..lines.len() {
+        let line = lines[i]
+        if out.lines.contains(line) { continue }
+        let start = i
+        let end = i
+        if line.starts_with("(fail)") {
+            let from = i.saturating_sub(SYMPTOMS_MAX)
+            while start > from && !ends(lines[start - 1]) { start -= 1 }
+        } else if heads(line) && !(flaky.any { name => line.contains(name) }) {
+            start = i + 1
+            end = start
+            while end < lines.len() && !ends(lines[end]) && !heads(lines[end]) { end += 1 }
+        } else {
+            continue
+        }
+        let name = ""
+        for c in bare(line).chars() {
+            if c < 48 || c > 57 { name.push_char(c) }
+        }
+        if out.tests.len() < SYMPTOMS_MAX { out.tests.push(move name) }
+        out.lines.push(line.clone())
+        for j in start..end { out.lines.push(lines[j].clone()) }
+    }
+    if out.lines.is_empty() {
+        for line in lines {
+            if line.lower().contains("error") { out.lines.push(line.clone()) }
+        }
+        let start = out.lines.len().saturating_sub(SYMPTOMS_MAX / 2)
+        out.lines = out.lines.slice(start, out.lines.len())
+    }
+    if out.lines.len() > SYMPTOMS_MAX { out.lines.truncate(SYMPTOMS_MAX) }
+    assert out.lines.len() <= lines.len()
+    assert out.tests.len() <= SYMPTOMS_MAX
+    out
+}
+
+priv fn heads(line: str) -> bool {
+    for head in HEADS {
+        if line.starts_with(head) { return true }
+    }
+    let end = line.find(") ") ?? 0
+    if end == 0 { return false }
+    for i in 0..end {
+        if !std.text.is_ascii_digit(line.byte(i)) { return false }
+    }
+    true
+}
+
+priv fn ends(line: str) -> bool {
+    for end in ENDS {
+        if line.starts_with(end) { return true }
+    }
+    false
+}
+
+priv fn bare(line: str) -> str {
+    let end = line.len()
+    while end > 0 {
+        if line.byte(end - 1) == ' ' {
+            end -= 1
+        } else if line[..end].ends_with("─") {
+            end -= "─".len()
+        } else {
+            break
+        }
+    }
+    line[..end].clone()
+}
+
+priv fn plain(line: str) -> str {
+    let parts = line.split("\x1b")
+    let text = parts[0].clone()
+    for i in 1..parts.len() {
+        let part = parts[i]
+        if (try part.find("m")) is .Ok(at) { text.push(part[(at + 1)..]) }
+    }
+    if (try text.find("Z ")) is .Ok(at) && !text[..at].contains(" ") {
+        text = text[(at + 2)..].clone()
+    }
+    let trimmed = text.trim()
+    let count: u64 = 0
+    for (offset, _) in trimmed.char_indices() {
+        if count == CHARS_MAX { return trimmed[..offset].clone() }
+        count += 1
+    }
+    assert !trimmed.contains("\x1b")
+    assert count <= CHARS_MAX
+    trimmed
+}
+
+priv fn suites() fails { std.json.Bad } {
+    let cases: Vec<(str, str, u64, symbiote.decisions.Gate, symbiote.decisions.Gate)> = [
+        ("queued", "", 0, .Running, .Running),
+        ("completed", "success", 2, .Passed, .Passed),
+        ("completed", "failure", 2, .Failed, .Failed),
+        ("completed", "cancelled", 2, .Failed, .Failed),
+        ("completed", "cancelled", 0, .Missing, .Failed),
+    ]
+    for (status, conclusion, jobs, main, branch) in cases {
+        let raw = "{\"status\":\"$status\",\"conclusion\":\"$conclusion\","
+        raw.push("\"latest_check_runs_count\":$jobs}")
+        let suite = std.json.Doc.parse(raw)?
+        assert suite_gate(suite.root(), true) == main
+        assert suite_gate(suite.root(), false) == branch
+    }
+}
+
+priv fn failed_job() {
+    let unit = symptoms(stamped([
+        "error: disk full",
+        "(pass) keeps a full disk [1.00ms]",
+        "\x1b[31m+ \"wide.ts:7 (118)\"\x1b[39m",
+        "at /ci/work/short.test.ts:4:1",
+        "(fail) short lines [2.00ms]",
+        "(pass) last",
+        "1 tests failed:",
+        "(fail) short lines [2.00ms]",
+    ]))
+    assert unit.lines.len() == 3
+    assert unit.lines[0] == "(fail) short lines [2.00ms]"
+    assert unit.lines[1] == "+ \"wide.ts:7 (118)\""
+    assert unit.lines[2] == "at /ci/work/short.test.ts:4:1"
+    assert unit.tests == ["(fail) short lines [.ms]"]
+    let browser = symptoms(stamped([
+        "  ✘  2 a.ts:7 › keeps focus",
+        "  ✓  3 b.ts:9 › opens",
+        "  1) a.ts:7 › keeps focus",
+        "    Expected: true",
+        "    attachment #1: trace",
+    ]))
+    assert browser.lines == ["1) a.ts:7 › keeps focus", "Expected: true"]
+    assert browser.tests == [") a.ts: › keeps focus"]
+    let retry = stamped([
+        "  1) [web] › a.ts:7 › keeps focus ─────",
+        "    Expected: true",
+        "    Retry #1 ─────",
+        "  12) [web] › b.ts:9 › opens ────",
+        "    Expected: 3",
+        "  1 failed",
+        "    [web] › a.ts:7 › keeps focus ────────",
+        "  1 flaky",
+        "    [web] › b.ts:9 › opens ────────",
+        "  26 passed (1.3m)",
+    ])
+    let failed = symptoms(retry)
+    assert failed.lines == [
+        "1) [web] › a.ts:7 › keeps focus ─────", "Expected: true", "Retry #1 ─────",
+    ]
+    assert failed.tests == [") [web] › a.ts: › keeps focus"]
+    assert symptoms(retry.replace("1 flaky", "1 skipped")).tests.len() == 2
+    let errors = ["src/a.ts(3,4): error TS2322: no", "##[error]exit code 2"]
+    let other = symptoms(stamped(["ok", errors[0].clone(), errors[1].clone()]))
+    assert other.lines == errors
+    assert other.tests.is_empty()
+    let flood = ""
+    for i in 0..99 { flood.push("(fail) $i\n") }
+    let many = symptoms(flood)
+    assert many.lines.len() == 24
+    assert many.tests.len() == 24
+    assert symptoms("").lines.is_empty()
+}
+
+priv fn stamped(lines: Vec<str>) -> str {
+    let text = ""
+    for line in lines { text.push("2026-01-02T03:04:05.6Z $line\n") }
+    text
+}

@@ -1,0 +1,99 @@
+namespace symbiote
+
+priv fn bad_value(flag: str, raw: str, reason: str) -> Invalid {
+    let label = option_label(flag)
+    Invalid { message: "invalid value '$raw' for '$label': $reason" }
+}
+
+priv fn option_label(flag: str) -> str {
+    match flag {
+        "--runs" => "--runs <RUNS>"
+        "--seed" => "--seed <SEED>"
+        "--runtime" => "--runtime <RUNTIME>"
+        "--file" => "--file <FILE>"
+        "--parent" => "--parent <ROW>"
+        "--test" => "--test <PATH>"
+        "--kind" => "--kind <KIND>"
+        "--before" => "--before <ID>"
+        "--last" => "--last <LAST>"
+        "--restart" => "--restart <RESTART>"
+        _ => flag.clone()
+    }
+}
+
+priv fn accepts(command: str, flag: str) -> bool {
+    match flag {
+        "--seed" | "--runs" | "--restart" => command == "simulate"
+        "--runtime" => match command {
+            "simulate" | "attach" | "prepare" | "coverage" => true
+            _ => false
+        }
+        "--last" => command == "inbox" || command == "report"
+        "--file" => command == "learn" || command == "policy" || command == "bug" || command == "add"
+        "--parent" | "--test" => command == "add" || command == "bug"
+        "--kind" | "--before" => command == "rows"
+        _ => false
+    }
+}
+
+priv fn parse(args: Vec<str>) -> Cli fails { Invalid } {
+    assert args.len() <= ARGS_MAX
+    let cli = Cli {}
+    let i: u64 = 0
+    while i < args.len() {
+        let arg = args[i].clone()
+        i += 1
+        if arg == "--help" || arg == "-h" || (arg == "help" && cli.command.is_empty()) {
+            if arg == "help" && i < args.len() { cli.command = args[i].clone() }
+            cli.flags.insert("--help")
+            break
+        }
+        if (arg == "--version" || arg == "-V") && cli.command.is_empty() {
+            cli.flags.insert("--version")
+            break
+        }
+        if cli.command.is_empty() && !arg.starts_with("-") {
+            cli.command = move arg
+            continue
+        }
+        let split = arg.find("=") ?? arg.len()
+        let flag = arg[0..split].clone()
+        let label = option_label(flag)
+        if cli.options.contains(flag) || cli.flags.contains(flag) {
+            let why = "the argument '$label' cannot be used multiple times"
+            fail Invalid { message: "$why\n\n${usage(cli.command)}" }
+        }
+        let toggle = match cli.command {
+            "simulate" => arg == "--fixture"
+            "attach" => arg == "--dry-run"
+            "rows" => arg == "--all"
+            "inspect" => arg == "--evidence"
+            _ => false
+        }
+        if arg == "--json" || toggle {
+            cli.flags.insert(move arg)
+        } else if accepts(cli.command, flag) {
+            let value = if split < arg.len() {
+                arg[split + 1..].clone()
+            } else {
+                if i == args.len() || args[i].starts_with("-") {
+                    let why = "a value is required for '$label' but none was supplied"
+                    fail Invalid { message: why }
+                }
+                i += 1
+                args[i - 1].clone()
+            }
+            if flag == "--file" && (cli.command == "bug" || cli.command == "add") {
+                cli.files.push(move value)
+            } else {
+                cli.options.insert(move flag, move value)
+            }
+        } else if cli.command != "simulate" && !arg.starts_with("-") {
+            cli.operands.push(move arg)
+        } else {
+            fail Invalid { message: "unexpected argument '$arg' found\n\n${usage(cli.command)}" }
+        }
+    }
+    assert i <= args.len()
+    move cli
+}

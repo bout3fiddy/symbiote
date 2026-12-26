@@ -1,0 +1,105 @@
+namespace symbiote.verification
+
+priv const NEIGHBORS_MAX: u64 = 8
+
+pub struct Plan {
+    pub recipe: symbiote.profile.Recipe
+    pub target: str
+    pub context: Map<str, str> = []
+    pub hardening: Map<str, str> = []
+    pub missed_tests: Vec<str> = []
+    pub nearest: Option<str> = .None
+    pub mutation_verify: Option<Vec<str>> = .None
+    pub guards: Vec<symbiote.decisions.Claim> = []
+}
+
+priv fn Plan.neighbors(plan: Plan, paths: [str]) -> Vec<str> {
+    let found = plan.missed_tests.clone()
+    assert found.len() < NEIGHBORS_MAX
+    if plan.nearest is .Some(path) && !found.contains(path) { found.push(path.clone()) }
+    let runtime = plan.recipe.runtime
+    for path in paths {
+        if found.len() >= NEIGHBORS_MAX { break }
+        if symbiote.profile.is_test(runtime, path) && !found.contains(path) {
+            found.push(path.clone())
+            continue
+        }
+        for nearby in symbiote.profile.neighbor_candidates(runtime, path) {
+            if found.contains(nearby) || (try plan.context.get(nearby)).is_err() { continue }
+            found.push(nearby.clone())
+            break
+        }
+    }
+    assert found.len() <= NEIGHBORS_MAX
+    assert found.all { name => symbiote.profile.is_test(runtime, name) }
+    found
+}
+
+pub fn Plan.hardening_commands(plan: Plan, paths: [str]) -> Vec<Vec<str>> {
+    let checks: Vec<Vec<str>> = []
+    let missing = false
+    for path in paths {
+        let .Some(command) = plan.recipe.test_command(path, .None) else {
+            missing = true
+            continue
+        }
+        if !checks.contains(command) { checks.push(command) }
+    }
+    if missing || checks.is_empty() {
+        if plan.mutation_verify is .Some(cmd) && !checks.contains(cmd) {
+            checks.push(cmd.clone())
+        }
+    }
+    assert checks.len() <= paths.len() + 1
+    assert checks.all { args => !args.is_empty() }
+    if checks.is_empty() { return plan.recipe.checks.clone() }
+    checks
+}
+
+pub fn Plan.checks(
+    plan: Plan,
+    paths: [str],
+    existing: bool,
+    fast: bool,
+    hardening: bool,
+) -> Vec<Vec<str>> {
+    let checks = plan.recipe.checks.clone()
+    if fast {
+        let nearby: Vec<str> = if existing { [] } else { plan.neighbors(paths) }
+        let count: u64 = if checks.len() == 1 && !nearby.is_empty() { 0 } else { 1 }
+        checks.truncate(count)
+        if !nearby.is_empty() {
+            for command in plan.hardening_commands(nearby) {
+                if !checks.contains(command) { checks.push(command.clone()) }
+            }
+        }
+    }
+    if hardening && plan.mutation_verify is .Some(command) && !checks.contains(command) {
+        checks.push(command.clone())
+    }
+    assert !checks.is_empty() || plan.recipe.checks.is_empty()
+    assert fast || checks.len() <= plan.recipe.checks.len() + 1
+    checks
+}
+
+pub fn Plan.targeted(plan: Plan, failed: Vec<Vec<str>>) -> Vec<Vec<str>> {
+    assert failed.len() <= FAILED_TESTS_MAX
+    let paths: Vec<str> = []
+    let checks: Vec<Vec<str>> = []
+    for pair in failed {
+        let path = pair[0]
+        if paths.contains(path) { continue }
+        if paths.len() >= NEIGHBORS_MAX || (try plan.context.get(path)).is_err() {
+            return plan.recipe.checks.clone()
+        }
+        paths.push(path.clone())
+        let .Some(command) = plan.recipe.test_command(path, .None) else {
+            return plan.recipe.checks.clone()
+        }
+        if !checks.contains(command) { checks.push(command.clone()) }
+    }
+    assert checks.len() <= paths.len()
+    assert checks.is_empty() == failed.is_empty()
+    if checks.is_empty() { return plan.recipe.checks.clone() }
+    checks
+}

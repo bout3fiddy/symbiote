@@ -75,11 +75,7 @@ pub fn Repo.save(repo: Repo, name: str, data: str) needs { std.sys.Fs }
     fails { Error, std.sys.IoError } {
     assert repo.state.starts_with("/")
     assert name == "policy.json" || name == "seed.json" || name == "paused"
-    if !std.sys.Fs.exists(repo.state)? { std.sys.Fs.create_dir_mode(repo.state, 0o700)? }
-    let folder = std.sys.Fs.stat(repo.state)?
-    if !(folder.kind is .Dir) || (folder.mode & 0o077) != 0 {
-        fail Error { message: "invalid state directory" }
-    }
+    repo.folder()?
     let file = std.sys.AtomicFile.create(std.path.join(repo.state, name), 0o600)?
     file.write_all(data) catch {
         std.sys.IoError { kind, path } => {
@@ -88,4 +84,12 @@ pub fn Repo.save(repo: Repo, name: str, data: str) needs { std.sys.Fs }
         }
     }
     file.commit_durable(.Stable)?
+}
+
+pub fn Repo.folder(repo: Repo) needs { std.sys.Fs } fails { Error, std.sys.IoError } {
+    if !std.sys.Fs.exists(repo.state)? { std.sys.Fs.create_dir_mode(repo.state, 0o700)? }
+    let folder = std.sys.Fs.lstat(repo.state)?
+    if !(folder.kind is .Dir) || (folder.mode & 0o077) != 0 {
+        fail Error { message: "invalid state directory" }
+    }
 }

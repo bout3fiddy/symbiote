@@ -101,7 +101,7 @@ priv fn delayed(mut counter: u64, limit: u64) -> Decision {
     .RetryAfter(delay)
 }
 
-@derive(Copy)
+@derive(Copy, std.Json)
 pub struct Corrections {
     priv asked: u64 = 0
     priv silent: u64 = 0

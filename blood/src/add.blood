@@ -1,0 +1,217 @@
+namespace symbiote
+
+priv const PROBE_BYTES_MAX: u64 = 32 * 1024
+priv const TITLE_BYTES_MAX: u64 = 160
+priv const WORDS_MAX: u64 = 2000
+
+@derive(std.Json)
+priv struct Place {
+    path: str
+    oid: str
+    why: str = ""
+}
+
+@derive(std.Json)
+priv struct Places {
+    how: str
+    files: Vec<Place>
+}
+
+@derive(std.Json)
+priv struct ProofText {
+    title: str
+    probe: str
+}
+
+@derive(std.Json)
+priv struct Bug {
+    target: Option<str> = .None
+    runtime: Option<str> = .None
+    claim: Option<ProofText> = .None
+    finder: Option<str> = .None
+    hunt: Option<u64> = .None
+    undo: Option<str> = .None
+}
+
+priv struct Entry {
+    kind: queue.Kind
+    words: str
+    parent: Option<u64>
+    files: Vec<str>
+    probe: Option<str>
+}
+
+priv fn parse_entry(cli: Cli) -> Entry needs { std.sys.Fs } fails { Invalid, Error, std.sys.IoError } {
+    let short = cli.command == "bug"
+    let index: u64 = if short { 0 } else { 1 }
+    if cli.operands.len() <= index { fail Invalid { message: "missing row text" } }
+    let name = if short { "bug" } else { cli.operands[0].clone() }
+    let .Some(kind) = queue.Kind.parse(name) else { fail Invalid { message: "invalid kind" } }
+    let words = cli.operands[index].trim()
+    if words.is_empty() || std.text.char_count(words) > WORDS_MAX {
+        fail Error { message: "say it in 1 to $WORDS_MAX characters" }
+    }
+    let parent: Option<u64> = .None
+    if cli.options.contains("--parent") {
+        let id = std.num.parse_u64(cli.options.get("--parent") ?? "") ?? 0
+        if id == 0 { fail Invalid { message: "invalid parent id" } }
+        parent = .Some(id)
+    }
+    let probe: Option<str> = .None
+    if cli.options.lookup("--test") is .Some(path) {
+        let data = std.sys.Fs.read_regular_bounded(path, PROBE_BYTES_MAX)?
+        let text = data.to_str() catch {
+            Malformed {} => fail Error { message: "invalid test encoding" }
+        }
+        if text.is_empty() { fail Error { message: "a test has 1 to $PROBE_BYTES_MAX bytes" } }
+        probe = .Some(move text)
+    }
+    let count = cli.files.len()
+    let valid = match kind {
+        .Behaviour => parent.is_none() && count == 0 && probe.is_none()
+        .Invariant => count == 0 && probe.is_none()
+        .Files => count > 0 && count <= decisions.PLACES_MAX && probe.is_none()
+        .Bug => parent.is_none() && (count == 1 || (count == 0 && probe.is_none()))
+        _ => false
+    }
+    if !valid { fail Error { message: "unsupported row or arguments for $name" } }
+    Entry { kind, words, parent, files: cli.files.clone(), probe }
+}
+
+priv fn places(project: Project, names: Vec<str>) -> Vec<Place> fails { Error } {
+    assert names.len() <= decisions.PLACES_MAX
+    if names.is_empty() { return [] }
+    let scope = learning.path_scope(
+        project.runtime, project.tree.files, project.guidance, project.config
+    )
+    let found: Vec<Place> = []
+    for path in names {
+        if (scope.get(path) ?? "") != "eligible" {
+            fail Error { message: "$path is no file Symbiote may change here" }
+        }
+        if (found.any { entry => entry.path == path }) { continue }
+        let oid = project.tree.versions.get(path) ?? ""
+        assert oid.len() == 40 || oid.len() == 64
+        found.push(Place { path: path.clone(), oid })
+    }
+    found
+}
+
+priv fn add_entry(repo: Repo, entry: Entry) -> u64
+    needs { std.sys.Fs, std.sys.Process, store.SQLite }
+    fails { Error, std.sys.IoError, std.json.Bad } {
+    let project = repo.discover(.None)?
+    let files = places(project, entry.files)?
+    repo.folder()?
+    let path = std.path.join(repo.state, "symbiote.db")
+    store.change(path) { tx =>
+        let parent = entry.parent
+        let words = entry.words.clone()
+        if parent is .Some(id) {
+            let expected = if entry.kind == .Files { "invariant" } else { "behaviour" }
+            let sql = """
+                SELECT words FROM line WHERE id = $id AND kind = '$expected'
+                AND coalesce(outcome, '') NOT IN ('disputed', 'stale', 'declined')
+                """
+            let above = tx.rows(sql, [])?
+            if above.is_empty() { fail Error { message: "expected active $expected row $id" } }
+            if entry.kind == .Files { words = above[0].clone() }
+        }
+        match entry.kind {
+            .Bug => add_bug(tx, entry, files, project.runtime)?
+            .Invariant => add_invariant(tx, words, parent)?
+            .Files => {
+                if parent.is_none() { parent = .Some(add_invariant(tx, words, .None)?) }
+                let keys: Vec<str> = []
+                for file in files {
+                    let key: Vec<str> = [file.path.clone(), file.oid.clone()]
+                    keys.push(std.json.encode(key))
+                }
+                keys.sort()
+                let same = "[${std.json.encode(parent)},[${std.text.join(keys, ",")}]]"
+                let body = std.json.encode(Places { how: entry.words.clone(), files: files.clone() })
+                insert_row(tx, .Files, parent, words, body, same)?
+            }
+            .Behaviour => {
+                let body = r#"{"source":"","quote":""}"#
+                let same = "[${std.json.encode(decisions.plain(words))}]"
+                insert_row(tx, .Behaviour, .None, words, body, same)?
+            }
+            _ => fail Error { message: "unsupported kind" }
+        }
+    }?
+}
+
+priv fn add_invariant(tx: store.Transaction, words: str, parent: Option<u64>) -> u64
+    needs { store.SQLite } fails { Error, std.json.Bad } {
+    let body = r#"{"formula":null,"harm":"high"}"#
+    let same = "[${std.json.encode(decisions.plain(words))},null]"
+    insert_row(tx, .Invariant, parent, words, body, same)?
+}
+
+priv fn add_bug(tx: store.Transaction, entry: Entry, files: Vec<Place>, runtime: str) -> u64
+    needs { store.SQLite } fails { Error, std.json.Bad } {
+    assert files.len() <= 1
+    assert entry.parent.is_none()
+    let bug = Bug {}
+    if !files.is_empty() {
+        bug.target = .Some(files[0].path.clone())
+        bug.runtime = .Some(runtime.clone())
+    }
+    let words = std.json.encode(entry.words)
+    if entry.probe is .Some(probe) {
+        let title = decisions.clipped(entry.words.lines()[0], TITLE_BYTES_MAX).clone()
+        bug.claim = .Some(ProofText { title, probe: probe.clone() })
+        words = "null"
+    }
+    let target = std.json.encode(bug.target)
+    let test_value = std.json.encode(entry.probe)
+    let same = "[$words,$target,null,$test_value,null]"
+    let body = std.json.encode(bug)
+    let existing = tx.rows(KNOWN_BUG, [entry.words.clone(), body.clone()])?
+    if !existing.is_empty() {
+        let id = std.json.decode<u64>(existing[0])?
+        let sql = """
+            UPDATE line SET added_by='agent', after_ms=iif(state='waiting',0,after_ms),
+                words=CASE WHEN added_by <> 'agent' THEN ?1
+                    WHEN instr(char(10)||words||char(10),char(10)||?1||char(10))
+                        OR length(words||?1) >= 2000 THEN words
+                    ELSE words||char(10)||?1 END
+            WHERE id=$id AND (?2 ->> '$.claim.probe' IS NULL OR
+                body ->> '$.claim.probe' = ?2 ->> '$.claim.probe') RETURNING id
+            """
+        let updated = tx.rows(sql, [entry.words.clone(), body.clone()])?
+        if updated.is_empty() { fail Error { message: "cannot replace test on row $id" } }
+        return id
+    }
+    insert_row(tx, .Bug, .None, entry.words, body, same)?
+}
+
+priv const KNOWN_BUG: str = """
+    SELECT id FROM line WHERE kind='bug' AND state <> 'done' AND (
+        body ->> '$.claim.probe' = ?2 ->> '$.claim.probe' OR
+        instr(char(10)||words||char(10),char(10)||?1||char(10)))
+    ORDER BY coalesce(body ->> '$.claim.probe' = ?2 ->> '$.claim.probe',0) DESC, id LIMIT 1
+    """
+
+priv fn insert_row(
+    tx: store.Transaction, kind: queue.Kind, parent: Option<u64>, words: str, body: str, same: str
+) -> u64 needs { store.SQLite } fails { Error, std.json.Bad } {
+    let sql = """
+        INSERT INTO line (kind, parent, words, body, added_by, same)
+        VALUES (?1, json_extract(?2, '$'), ?3, ?4, 'agent', ?5)
+        ON CONFLICT (kind, same) WHERE state <> 'done'
+            OR kind NOT IN ('bug', 'files') AND outcome <> 'stale'
+        DO UPDATE SET after_ms=iif(state='waiting',0,after_ms),
+            words=iif(state <> 'done',excluded.words,words),
+            added_by=iif(state <> 'done','agent',added_by)
+        RETURNING id
+        """
+    let args: Vec<str> = [kind.name(), std.json.encode(parent), words.clone(), body.clone(),
+        same.clone()]
+    let ids = tx.rows(sql, args)?
+    assert ids.len() == 1
+    let id = std.json.decode<u64>(ids[0])?
+    assert id > 0
+    id
+}

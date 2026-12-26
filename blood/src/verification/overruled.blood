@@ -1,0 +1,157 @@
+namespace symbiote.verification
+
+@derive(std.Json, Eq)
+@std.Json(deny_unknown_fields)
+pub struct Overruled {
+    pub path: str
+    pub name: str
+    pub text: str
+}
+
+pub fn keeps_tests(
+    path: str,
+    before: str,
+    after: str,
+    tests: [Overruled],
+    open: bool,
+) -> bool {
+    assert before != after
+    assert !path.is_empty()
+    let due = before.clone()
+    for item in tests {
+        if item.path != path { continue }
+        assert item.text.contains(item.name)
+        if test_text(after, item.name) is .Some(text) {
+            due = replace_first(due, item.text, text)
+        }
+    }
+    due == after || (open && symbiote.decisions.is_strictly_additive(due, after))
+}
+
+pub fn test_text(source: str, name: str) -> Option<str> {
+    let .Some(at) = unique_name(source, name) else { return .None }
+    let start = if (try source[..at].rfind("\n")) is .Ok(i) { i + 1 } else { 0 }
+    let head = source[start..at].trim_start()
+    if !declares_test(source[..start], head, name) { return .None }
+    let body = source[start..]
+    let first = line_end(body, 0)
+    let indent = depth(body[..first])
+    let python = body[..first].trim_end().ends_with(":")
+    let end = first
+    while end < body.len() && (python || !balanced(body[..end])) {
+        let next = line_end(body, end)
+        let line = body[end..next]
+        let code = line.trim_start()
+        let closing = code.starts_with("}") || code.starts_with(")") || code.starts_with("]")
+        if !code.is_empty() && depth(line) <= indent {
+            if python || !closing || depth(line) != indent { break }
+        }
+        assert next > end
+        end = next
+    }
+    let text = body[..end].trim_end()
+    if python {
+        if !text.contains("\n") { return .None }
+    } else if !closed(text, head.ends_with("(")) {
+        return .None
+    }
+    if !balanced(text) { return .None }
+    for line in replace_first(text, name, "").lines() {
+        if depth(line) == indent && without_semis(line).contains(";") { return .None }
+    }
+    for line in body[end..].lines() {
+        if line.trim().is_empty() { continue }
+        if depth(line) > indent { return .None }
+        break
+    }
+    assert text.contains(name)
+    assert body.starts_with(text)
+    .Some(move text)
+}
+
+priv fn replace_first(source: str, old: str, new: str) -> str {
+    let .Ok(at) = (try source.find(old)) else { return source.clone() }
+    let result = source[..at].clone()
+    result.push(new)
+    result.push(source[(at + old.len())..])
+    result
+}
+
+priv fn unique_name(source: str, name: str) -> Option<u64> {
+    let location: Option<u64> = .None
+    for needle in ["'$name'", "\"$name\"", "`$name`", " $name("] {
+        let .Ok(at) = (try source.find(needle)) else { continue }
+        if location.is_some() || source[(at + needle.len())..].contains(needle) { return .None }
+        location = .Some(at)
+    }
+    location
+}
+
+priv fn line_end(source: str, start: u64) -> u64 {
+    assert start < source.len()
+    let end = source.find_from("\n", start) ?? source.len()
+    assert end >= start
+    std.num.min(end + 1, source.len())
+}
+
+priv fn depth(line: str) -> u64 {
+    line.len() - line.trim_start_view().len()
+}
+
+priv fn declares_test(above: str, head: str, name: str) -> bool {
+    if (try above.rfind("/*")) is .Ok(at) && !above[(at + 2)..].contains("*/") {
+        return false
+    }
+    for mark in ["`", "\"\"\"", "'''"] {
+        if above.count(mark) % 2 != 0 { return false }
+    }
+    match head {
+        "test(" | "it(" | "test " => true,
+        "def" | "async def" => name.starts_with("test"),
+        "func" => name.starts_with("Test"),
+        "fn" | "async fn" => {
+            let previous = above.trim_end()
+            let line = if (try previous.rsplit_once("\n")) is .Ok(parts) {
+                parts.after.trim()
+            } else {
+                previous.trim()
+            }
+            line.starts_with("#[") && line.ends_with("test]")
+        },
+        _ => false,
+    }
+}
+
+priv fn balanced(text: str) -> bool {
+    assert !text.is_empty()
+    for mark in ["`", "\"", "'''"] {
+        if text.count(mark) % 2 != 0 { return false }
+    }
+    let opens = text.count("(") + text.count("[") + text.count("{")
+    let closes = text.count(")") + text.count("]") + text.count("}")
+    opens == closes && text.count("/*") == text.count("*/")
+}
+
+priv fn without_semis(line: str) -> str {
+    let end = line.len()
+    while end > 0 && line.byte(end - 1) == ';' { end -= 1 }
+    line[..end].clone()
+}
+
+priv fn closed(text: str, call: bool) -> bool {
+    let from: u8 = if call { '(' } else { '{' }
+    let to: u8 = if call { ')' } else { '}' }
+    let bare = without_semis(text)
+    if bare.is_empty() || bare.byte(bare.len() - 1) != to { return false }
+    let depth: i64 = 0
+    let closures: u64 = 0
+    for i in 0..text.len() {
+        let byte = text.byte(i)
+        if byte == from { depth += 1 }
+        if byte == to {
+            depth -= 1
+            if depth == 0 { closures += 1 }
+        }
+    }
+    closures == 1
+}

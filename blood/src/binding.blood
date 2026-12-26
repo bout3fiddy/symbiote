@@ -19,8 +19,19 @@ priv struct Binding {
 
 pub fn Repo.automatic(repo: Repo) -> bool needs { std.sys.Fs }
     fails { Error, std.sys.IoError, std.json.Bad } {
+    let .Some(policy) = binding(repo)? else { return false }
+    policy.automatic
+}
+
+priv fn binding(repo: Repo) -> Option<Binding> needs { std.sys.Fs }
+    fails { Error, std.sys.IoError, std.json.Bad } {
     let saved: Option<Binding> = repo.saved("github.json", BINDING_BYTES_MAX)?
-    let .Some(policy) = saved else { return false }
+    let .Some(policy) = saved else { return .None }
+    validate_binding(policy)?
+    .Some(move policy)
+}
+
+priv fn validate_binding(policy: Binding) fails { Error } {
     let names = policy.repository.split("/")
     if names.len() != 2 || !valid_name(names[0]) || !valid_name(names[1])
         || !valid_name(policy.branch) || policy.repository_id == 0 || policy.app_id == 0 {
@@ -37,7 +48,6 @@ pub fn Repo.automatic(repo: Repo) -> bool needs { std.sys.Fs }
     }
     assert policy.repository_id > 0
     assert policy.app_id > 0
-    policy.automatic
 }
 
 priv fn valid_name(name: str) -> bool {

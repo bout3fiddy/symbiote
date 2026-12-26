@@ -1,34 +1,86 @@
 namespace symbiote
 
-priv fn help(command: str) -> str {
-    let json = "Emit machine-readable JSON with one object per event"
-    if command == "simulate" {
-        let rows: Vec<str> = [
-            "Replay seeded success and failure traces offline with mutation checks",
-            "",
-            SIM_USAGE,
-            "",
-            "Options:",
-            "      --json               $json",
-            "      --seed <SEED>        Choose a repeatable simulation seed [default: 42]",
-            "      --runs <RUNS>        Set the number of simulated rounds [default: 1000]",
-            "  -h, --help               Print help"
-        ]
+priv const COMMANDS: str = "Usage: symbiote [OPTIONS] <COMMAND>"
+priv const JSON_HELP: str = "Emit machine-readable JSON with one object per event"
+
+priv struct Command {
+    name: str
+    syntax: str
+    summary: str
+}
+
+priv fn command(name: str, syntax: str, summary: str) -> Command {
+    Command { name: name.clone(), syntax: syntax.clone(), summary: summary.clone() }
+}
+
+priv fn commands() -> Vec<Command> {
+    let path = "[PATH]"
+    let runtime = "[--runtime <RUNTIME>] $path"
+    let last = "[--last <LAST>] $path"
+    let row = "<WORDS> [--parent <ROW>] [--file <FILE>]... [--test <PATH>] $path"
+    [
+        command("attach", "--dry-run $runtime", "Preview the next round"),
+        command("prepare", runtime, "Create or refresh a managed clone or plan a local attachment"),
+        command("coverage", runtime, "Compare repair history with the current scope"),
+        command("status", path, "Show recent runs, interrupted work, and today's hunts"),
+        command("pause", path, "Stop starting new work and show active runs"),
+        command("resume", path, "Go on after a pause"),
+        command("notify", path, "Notify the running controller after a push or check event"),
+        command("budget", "", "Show estimated model allowance and sandbox provider capacity"),
+        command("verify", path, "Run the local delivery verifier on the committed default branch"),
+        command("inbox", last, "List proposals, interrupted attempts and confirmed defects"),
+        command("report", last, "Measure repair outcomes and timing"),
+        command("inspect", "<ID> [--evidence] $path", "Show a private trace by run id"),
+        command("feedback", "<ID> <useful|regressed> $path", "Record feedback on a run"),
+        command("learn", "--file <FILE> $path", "Import accepted repair commits, one SHA per line"),
+        command("policy", "[--file <FILE>] $path", "Show or import private rules from JSON"),
+        command("add", "<KIND> $row", "Add a behaviour, invariant, files or bug row"),
+        command("bug", row, "Report a bug in your own words, short for add bug"),
+        command("rows", "[--kind <KIND>] [--all] [--before <ID>] $path", "List rows, newest first"),
+        command("simulate", "[--seed <SEED>] [--runs <RUNS>]",
+            "Replay seeded success and failure traces offline with mutation checks")
+    ]
+}
+
+priv fn usage(name: str) -> str {
+    if name == "simulate" { return SIM_USAGE }
+    for entry in commands() {
+        if entry.name == name { return "Usage: symbiote $name [OPTIONS] ${entry.syntax}".trim() }
+    }
+    COMMANDS.clone()
+}
+
+priv fn help(name: str) -> str fails { Invalid } {
+    let rows: Vec<str> = []
+    if name.is_empty() {
+        rows.push("Find bugs and security gaps in a Git project, prove them, and prepare fixes")
+        rows.push("\n$COMMANDS\n\nCommands:")
+        for entry in commands() {
+            let pad = "            "[entry.name.len()..]
+            rows.push("  ${entry.name}$pad${entry.summary}")
+        }
+        rows.push("  help        Print help for a command")
+        rows.push("\nOptions:")
+        rows.push("      --json     $JSON_HELP")
+        rows.push("  -h, --help     Print help")
+        rows.push("  -V, --version  Print version")
         return std.text.join(rows, "\n")
     }
-    let rows: Vec<str> = [
-        "Find bugs and security gaps in a Git project, prove them, and prepare fixes",
-        "",
-        "Usage: symbiote [OPTIONS] <COMMAND>",
-        "",
-        "Commands:",
-        "  simulate    Replay seeded success and failure traces offline with mutation checks",
-        "  help        Print this message or the help of the given subcommand(s)",
-        "",
-        "Options:",
-        "      --json     $json",
-        "  -h, --help     Print help",
-        "  -V, --version  Print version"
-    ]
-    std.text.join(rows, "\n")
+    for entry in commands() {
+        if entry.name != name { continue }
+        rows.push(entry.summary.clone())
+        rows.push("\nUsage: symbiote $name [OPTIONS] ${entry.syntax}".trim_end())
+        if entry.syntax.contains("[PATH]") {
+            rows.push("\n[PATH] is a local directory or remote Git URL. The default is .")
+        }
+        rows.push("\nOptions:")
+        rows.push("      --json               $JSON_HELP")
+        if name == "simulate" {
+            rows.push("      --seed <SEED>        Choose a repeatable simulation seed [default: 42]")
+            rows.push("      --runs <RUNS>        Set the number of simulated rounds [default: 1000]")
+        }
+        rows.push("  -h, --help               Print help")
+        return std.text.join(rows, "\n")
+    }
+    fail Invalid { message: "unrecognized subcommand '$name'\n\n$COMMANDS" }
 }

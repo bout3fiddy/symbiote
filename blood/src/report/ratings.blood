@@ -1,0 +1,209 @@
+namespace symbiote
+
+priv struct Books {
+    all: queue.Standings = queue.Standings.new()
+    recent: queue.Standings = queue.Standings.new()
+}
+
+priv fn report_standings(repo: Repo, runs: Vec<RunTrace>, now: u64)
+    -> Map<str, Map<str, Standing>> needs { std.sys.Fs, store.SQLite }
+    fails { Error, std.sys.IoError, std.json.Bad } {
+    let known = proven(repo, runs)?
+    let books = Books {}
+    for i in 0..runs.len() {
+        let run = runs[runs.len() - 1 - i]
+        if (run.harness_epoch ?? 0) < decisions.HARNESS_EPOCH { continue }
+        let fate = fate_of(run, known)
+        let age = now.saturating_sub(run.finished_ms ?? now)
+        let factor = queue.weight(age)
+        rate_hunt(mut books, run, fate, factor)
+        let written = run.outcome == .Some("written")
+        rate_steps(mut books, run.stages, fate, written, factor)?
+        rate_steps(mut books, run.prior_attempts, fate, written, factor)?
+    }
+    rate_entries(mut books, known, now)
+    let all = books.all.rows()
+    let recent = books.recent.rows()
+    assert all.len() == recent.len()
+    let jobs: Map<str, Map<str, Standing>> = []
+    for i in 0..all.len() {
+        let row = all[i]
+        assert row.job == recent[i].job
+        assert row.model == recent[i].model
+        let key = std.json.decode<str>(std.json.encode(row.job))?
+        let models = jobs.remove(key) ?? []
+        let tally = row.tally
+        let score = Standing {
+            sound: Score { tries: tally.tries[1], right: tally.right[1] },
+            unsound: Score { tries: tally.tries[0], right: tally.right[0] },
+            open: tally.open,
+            usd: tally.usd,
+            worth: recent[i].worth,
+        }
+        assert !models.contains(row.model)
+        models.insert(row.model.clone(), move score)
+        jobs.insert(key, move models)
+    }
+    jobs
+}
+
+priv fn fate_of(run: RunTrace, known: Proven) -> queue.Fate {
+    let landed = run.outcome == .Some("landed")
+    let broken = run.feedback == .Some("regressed") || known.flawed.contains(run.run.id)
+    if run.delivery is .Some(receipt) {
+        let shown = receipt.gate == "failed" || receipt.note.is_some()
+        let refused = receipt.outcome == "rejected" && shown
+        broken = broken || refused || broke_main(receipt)
+    }
+    queue.Fate {
+        is_real: landed || known.bugs.contains(run.run.bug ?? 0),
+        is_landed: landed,
+        is_false: run.feedback == .Some("false-positive"),
+        is_broken: broken,
+    }
+}
+
+priv fn rate_hunt(mut books: Books, run: RunTrace, fate: queue.Fate, factor: f64) {
+    let stages = run.stages
+    let listed = stages.any { step => step.action == "hunt" && step.result == "found" }
+    if run.run.bug.is_none() && listed { return }
+    let votes = stages.any { step => step.action == "judge" }
+    let over = run.outcome.is_some() && run.outcome != .Some("duplicate")
+    let truth = fate.proves(.Hunt, true)
+    if truth == .Open && over && !votes { truth = .Shown(false) }
+    let right = truth == .Shown(true)
+    if !right && run.outcome == .Some("stale") { return }
+    if !right && run.outcome == .Some("interrupted") && !stages.any(failed_hunt) { return }
+    for step in stages {
+        if step.action == "prove" { return }
+        if step.action != "hunt" { continue }
+        let hunter = step.meter.model.clone()
+        if truth == .Shown(false) {
+            for call in step.meter.calls {
+                if call.reason == .Some("no_answer") {
+                    hunter = call.model.clone()
+                    break
+                }
+            }
+        }
+        if hunter is .Some(model) {
+            books.all.tried(.Hunt, model, truth, right, 1.0)
+            books.recent.tried(.Hunt, model, truth, right, factor)
+        }
+        return
+    }
+}
+
+priv fn failed_hunt(stage: ReportStage) -> bool {
+    if stage.action != "hunt" { return false }
+    match stage.meter.reason.clone() ?? "" {
+        "expected_json" | "incomplete_inference" | "invalid_finding" | "invalid_claim" => true,
+        "invalid_title" | "invalid_probe" | "invalid_page_offset" | "invalid_context_slot" => true,
+        "repeated_page" | "repeated_search" | "invalid_search_query" => true,
+        "invalid_tool_arguments" | "unknown_tool" | "missing_model_output" | "context_full" => true,
+        _ => false,
+    }
+}
+
+priv fn drafted(stages: Vec<ReportStage>, at: u64, fate: queue.Fate) -> queue.Truth {
+    assert at < stages.len()
+    let held = fate.proves(.Repair, true)
+    for i in (at + 1)..stages.len() {
+        let stage = stages[i]
+        match (stage.action, stage.result) {
+            ("repair", _) => break,
+            ("verify", "checks_failed" | "probe_failed") => return .Shown(false),
+            ("review", "error" | "interrupted") => continue,
+            ("review", "approved") => return held,
+            ("review", _) if held == .Shown(true) => return .Shown(false),
+            _ => (),
+        }
+    }
+    .Open
+}
+
+priv fn rate_steps(
+    mut books: Books,
+    stages: Vec<ReportStage>,
+    fate: queue.Fate,
+    written: bool,
+    factor: f64,
+) fails { std.json.Bad } {
+    for i in 0..stages.len() {
+        let stage = stages[i]
+        let step = if stage.action == "discover" { "find" } else { stage.action.clone() }
+        let job = std.json.decode<decisions.Action>(std.json.encode(step))?
+        let votes: Vec<(str, Option<bool>)> = []
+        let asked: Set<str> = []
+        if stage.meter.calls.is_empty() {
+            count_bill(mut books, job, stage.meter, factor, mut asked)
+        } else {
+            for call in stage.meter.calls {
+                count_bill(mut books, job, call, factor, mut asked)
+                if job != .Judge && job != .Review { continue }
+                if stage.result == "error" || call.input_tokens.is_none() { continue }
+                let .Some(model) = call.model else { continue }
+                let vote: Option<bool> = match call.reason {
+                    .Some("approved") => .Some(true),
+                    .Some("rejected") => .Some(false),
+                    .Some("invalid_vote") => .None,
+                    _ => continue,
+                }
+                votes.push((model.clone(), vote))
+            }
+        }
+        if stage.result == "interrupted" { continue }
+        let truth: queue.Truth = match job {
+            .Repair if stage.result == "no_valid_edit" => .Shown(false),
+            .Repair => drafted(stages, i, fate),
+            .Judge | .Review => fate.proves(job, stage.result == "approved"),
+            _ if job.is_front() => .Open,
+            _ => continue,
+        }
+        if stage.result != "error" && job != .Judge && job != .Review {
+            if stage.meter.model is .Some(model) { votes.push((model.clone(), .Some(true))) }
+        }
+        if !written && !(job == .Repair && mended(stages, i)) {
+            books.all.voted(job, votes, truth, 1.0)
+            books.recent.voted(job, votes, truth, factor)
+        }
+        for model in asked.items_view() {
+            if (votes.any { vote => vote.0 == model }) { continue }
+            books.all.tried(job, model, .Open, false, 1.0)
+            books.recent.tried(job, model, .Open, false, factor)
+        }
+    }
+}
+
+priv fn mended(stages: Vec<ReportStage>, at: u64) -> bool {
+    assert at < stages.len()
+    let model = stages[at].meter.model
+    for i in (at + 1)..stages.len() {
+        if stages[i].action == "repair" && stages[i].meter.model == model { return true }
+    }
+    false
+}
+
+priv fn count_bill(
+    mut books: Books,
+    action: decisions.Action,
+    call: Reading,
+    factor: f64,
+    mut asked: Set<str>,
+) {
+    let .Some(model) = call.model else { return }
+    let discarded = call.reason == .Some("discarded")
+    let job: decisions.Action = match action {
+        .Judge if discarded => .Repair,
+        .Repair if discarded => .Review,
+        _ => action,
+    }
+    let nano = call.estimated_nano_usd ?? 0
+    assert !model.is_empty()
+    books.all.spent(job, model, nano, 1.0)
+    books.recent.spent(job, model, nano, factor)
+    let voted = call.reason == .Some("approved") || call.reason == .Some("rejected")
+    if !discarded && (!voted || call.input_tokens.is_some()) {
+        let _ = asked.insert(model.clone())
+    }
+}

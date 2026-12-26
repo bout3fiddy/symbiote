@@ -1,0 +1,168 @@
+namespace symbiote
+
+@derive(std.Json)
+priv struct HeldRow {
+    id: u64
+    kind: str
+    state: str
+    run: Option<u64>
+    parent: Option<u64>
+    outcome: Option<decisions.Outcome>
+    takes: u64
+    tries: u32
+    added_by: str
+    body: std.json.Value
+}
+
+priv fn held_row(tx: store.Transaction, id: u64) -> HeldRow
+    needs { store.SQLite } fails { Error, std.json.Bad } {
+    let found = tx.rows("SELECT record FROM line WHERE id = $id", [])?
+    if found.is_empty() { fail Error { message: "unknown row $id" } }
+    let row = std.json.decode<HeldRow>(found[0])?
+    assert row.id == id
+    assert (row.state == "done") == row.outcome.is_some()
+    move row
+}
+
+priv fn own_report(row: HeldRow) -> bool {
+    if row.kind != "bug" || row.added_by != "agent" { return false }
+    if !(row.body.get("undo") ?? .Null).is_null() { return false }
+    row.parent.is_none() || (row.body.get("claim") ?? .Null).is_null()
+        || (row.body.get("hunt") ?? .Null).is_null()
+}
+
+priv fn stage_nano(stages: Vec<ReportStage>) -> u64 {
+    let total: u64 = 0
+    for stage in stages {
+        let meter = stage.meter
+        if meter.calls.is_empty() {
+            total = total.saturating_add(meter.estimated_nano_usd ?? 0)
+        } else {
+            for call in meter.calls {
+                total = total.saturating_add(call.estimated_nano_usd ?? 0)
+            }
+        }
+    }
+    total
+}
+
+priv fn trace_nano(trace: RunTrace) -> u64 {
+    stage_nano(trace.stages).saturating_add(stage_nano(trace.prior_attempts))
+}
+
+priv fn hunt_share(tx: store.Transaction, bug: HeldRow) -> u64
+    needs { store.SQLite } fails { Error, std.json.Bad } {
+    let .Some(hunt) = (bug.body.get("hunt") ?? .Null).as_u64() else { return 0 }
+    let sql = "SELECT record FROM trace WHERE id = $hunt AND record ->> '$.run.bug' IS NULL"
+    let rows = tx.rows(sql, [])?
+    if rows.is_empty() { return 0 }
+    let count = "SELECT count(*) FROM line WHERE kind = 'bug' AND body ->> '$.hunt' = $hunt"
+    let finds = std.json.decode<u64>(tx.rows(count, [])?[0])?
+    assert finds > 0
+    trace_nano(single_trace(rows, hunt)?) / finds
+}
+
+priv fn bug_attempts(tx: store.Transaction, row: HeldRow) -> Vec<decisions.Tried>
+    needs { store.SQLite } fails { Error, std.json.Bad } {
+    let sql = """
+        SELECT record FROM trace WHERE id IN (
+            SELECT id FROM run WHERE record ->> '$.run.bug' = ${row.id}
+        ) ORDER BY id
+        """
+    let tried: Vec<decisions.Tried> = []
+    for raw in move tx.rows(sql, [])? {
+        let run = decode_trace(raw)?
+        assert run.run.bug == .Some(row.id)
+        let outcome: Option<decisions.Outcome> = if run.feedback == .Some("false-positive") {
+            .Some(decisions.Outcome.Refuted)
+        } else {
+            std.json.decode<Option<decisions.Outcome>>(std.json.encode(run.outcome))?
+        }
+        let refused = run.delivery is .Some(end) && end.merged.is_none() && end.note.is_some()
+        let nano = trace_nano(run)
+        if tried.is_empty() { nano = nano.saturating_add(hunt_share(tx, row)?) }
+        tried.push(decisions.Tried { outcome, nano_usd: nano, is_refused: refused })
+    }
+    assert !tried.is_empty()
+    tried
+}
+
+priv fn update_held(tx: store.Transaction, row: HeldRow, changes: str, args: Vec<str>)
+    needs { store.SQLite } fails { Error } {
+    assert row.state == "taken" || row.state == "waiting"
+    let sql = """
+        UPDATE line SET $changes WHERE id = ${row.id} AND takes = ${row.takes}
+            AND state = '${row.state}' RETURNING id
+        """
+    let updated = tx.rows(sql, args)?
+    if updated.is_empty() { fail Error { message: "row ${row.id} is in other hands" } }
+    assert updated.len() == 1
+}
+
+priv fn finish_line(tx: store.Transaction, row: HeldRow, end: decisions.Outcome)
+    needs { store.SQLite } fails { Error } {
+    assert end != .Ready
+    let changes = "state = 'done', outcome = json_extract(?1, '$')"
+    update_held(tx, row, changes, [std.json.encode(end)])?
+    discard_unused(tx, row.id)?
+}
+
+priv fn retry_line(tx: store.Transaction, row: HeldRow, missed: bool)
+    needs { store.SQLite } fails { Error } {
+    assert row.state == "taken"
+    let changes = "state = 'waiting', after_ms = 0"
+    if missed {
+        assert row.kind == "bug"
+        changes.push(", body = json_set(body, '$.claim', NULL), tries = 0")
+    }
+    update_held(tx, row, changes, [])?
+}
+
+priv fn settle_bug(tx: store.Transaction, bug: u64, run: u64)
+    needs { store.SQLite } fails { Error, std.json.Bad } {
+    let row = held_row(tx, bug)?
+    if row.state == "done" || (row.state == "taken" && row.run != .Some(run)) { return }
+    let tried = bug_attempts(tx, row)?
+    let .Some(end) = decisions.closes(own_report(row), tried) else {
+        if row.state == "taken" {
+            let last = tried[tried.len() - 1].outcome
+            retry_line(tx, row, last is .Some(value) && decisions.is_miss(value))?
+        }
+        return
+    }
+    finish_line(tx, row, end)?
+    if end == .Landed { leave_behind(tx, bug, run)? }
+    answer_finder(tx, row)?
+}
+
+priv fn leave_behind(tx: store.Transaction, bug: u64, run: u64)
+    needs { store.SQLite } fails { Error, std.json.Bad } {
+    let sql = """
+        WITH RECURSIVE up (id, kind, parent, added_by) AS (
+            SELECT id, kind, parent, added_by FROM line WHERE id = $bug
+            UNION ALL
+            SELECT l.id, l.kind, l.parent, l.added_by FROM up JOIN line l ON l.id = up.parent
+            WHERE NOT (up.kind = 'bug' AND l.kind = 'fix') LIMIT 16
+        )
+        SELECT proof ->> '$.candidate.edit.invariant' FROM run
+        WHERE id = $run AND proof ->> '$.candidate.edit.invariant' IS NOT NULL
+            AND NOT EXISTS (SELECT 1 FROM up WHERE kind='invariant' AND added_by <> 'symbiote')
+            AND NOT EXISTS (SELECT 1 FROM line WHERE kind='behaviour'
+                AND parent=(SELECT parent FROM line WHERE id=$bug))
+        """
+    let rules = tx.rows(sql, [])?
+    if rules.is_empty() { return }
+    let same = "[${std.json.encode(decisions.plain(rules[0]))}]"
+    let insert = """
+        INSERT INTO line (kind, parent, words, body, added_by, run, same)
+        SELECT 'behaviour', $bug, ?1,
+            json_object('source', record ->> '$.run.target', 'quote', ''),
+            coalesce((SELECT record ->> '$.meter.model' FROM stage WHERE run = $run
+                AND record ->> '$.action' = 'repair' ORDER BY nr DESC LIMIT 1), 'symbiote'),
+            $run, ?2 FROM run WHERE id = $run
+        ON CONFLICT (kind, same) WHERE state <> 'done'
+            OR kind NOT IN ('bug', 'files') AND outcome <> 'stale'
+        DO NOTHING RETURNING id
+        """
+    let _ = tx.rows(insert, [rules[0].clone(), move same])?
+}

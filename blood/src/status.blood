@@ -148,3 +148,39 @@ priv const UNFINISHED: str = """
         WHERE state = 'waiting' AND kind IN ('proof', 'fix') AND run IS NOT NULL
     ) GROUP BY id ORDER BY id
     """
+
+@derive(std.Json)
+priv struct Pause {
+    at_work: Vec<u64>
+    paused: bool
+}
+
+pub fn Repo.pause(repo: Repo, paused: bool) -> str needs { std.sys.Fs, store.SQLite }
+    fails { Error, std.sys.IoError, std.json.Bad } {
+    let path = std.path.join(repo.state, "paused")
+    if paused {
+        repo.save("paused", "")?
+    } else if std.sys.Fs.exists(path)? {
+        std.sys.Fs.remove(path)?
+    }
+    if std.sys.Fs.exists(path)? != paused {
+        fail Error { message: "another command ran as well" }
+    }
+    let sql = """
+        SELECT json_quote(id) FROM working
+        UNION SELECT json_quote(run) FROM attempt WHERE record ->> '$.duration_ms' IS NULL
+        """
+    repo.folder()?
+    let database = std.path.join(repo.state, "symbiote.db")
+    let at_work: Vec<u64> = store.change(database) { tx =>
+        let ids: Vec<u64> = []
+        for record in move tx.rows(sql, [])? {
+            let id = std.json.decode<u64>(record)?
+            assert id > 0
+            ids.push(id)
+        }
+        assert ids.len() <= HISTORY_MAX
+        ids
+    }?
+    std.json.encode(Pause { at_work, paused })
+}

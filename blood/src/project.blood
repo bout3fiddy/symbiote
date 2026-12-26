@@ -15,6 +15,7 @@ pub struct Base {
 pub struct Tree {
     pub files: Vec<(str, u64)> = []
     pub paths: Vec<str> = []
+    pub versions: Map<str, str> = []
     pub kept: Vec<str> = []
     pub bytes: u64 = 0
 }
@@ -105,6 +106,7 @@ priv fn inventory(data: str) -> Tree fails { Error } {
             fail Error { message: "snapshot exceeds $SNAPSHOT_BYTES_MAX bytes" }
         }
         tree.bytes += bytes
+        tree.versions.insert(path.clone(), meta[2].clone())
         tree.paths.push(path.clone())
         tree.files.push((move path, bytes))
     }

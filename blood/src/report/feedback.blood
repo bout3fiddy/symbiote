@@ -1,0 +1,82 @@
+namespace symbiote
+
+priv const TRACE_BYTES_MAX: u64 = 1024 * 1024
+
+@derive(std.Json)
+priv struct FeedbackResult {
+    id: u64
+    feedback: str
+}
+
+pub fn feedback(repo: Repo, id: u64, decision: str) -> str needs { std.sys.Fs, store.SQLite }
+    fails { Error, std.sys.IoError, std.json.Bad } {
+    assert id > 0
+    if decision != "regressed" && decision != "useful" {
+        fail Error { message: "expected useful or regressed" }
+    }
+    repo.folder()?
+    let path = std.path.join(repo.state, "symbiote.db")
+    let sql = "SELECT record FROM trace WHERE id = $id"
+    let result: FeedbackResult = store.change(path) { tx =>
+        let trace = single_trace(tx.rows(sql, [])?, id)?
+        if trace.outcome.is_none() || trace.fingerprint.is_none() {
+            fail Error { message: "no finding for feedback" }
+        }
+        if decision == "regressed" && trace.outcome != .Some("landed") {
+            fail Error { message: "regressed requires landed repair" }
+        }
+        trace.feedback = .Some(decision.clone())
+        save_feedback(tx, trace, decision)?
+        let saved = single_trace(tx.rows(sql, [])?, id)?
+        if saved.feedback != trace.feedback { fail Error { message: "missing updated run" } }
+        FeedbackResult { id, feedback: decision.clone() }
+    }?
+    std.json.encode(result)
+}
+
+priv fn save_feedback(tx: store.Transaction, trace: RunTrace, decision: str)
+    needs { store.SQLite } fails { Error, std.json.Bad } {
+    let id = trace.run.id
+    assert id > 0
+    if trace.outcome.is_some() && !trace.stages.is_empty()
+        && trace.stages[trace.stages.len() - 1].duration_ms.is_none() {
+        fail Error { message: "a stage is running" }
+    }
+    let record = std.json.encode(trace)
+    if record.len() > TRACE_BYTES_MAX {
+        fail Error { message: "record exceeds $TRACE_BYTES_MAX bytes" }
+    }
+    let insert = """
+        INSERT INTO trace (record)
+        SELECT json_set(record, '$.feedback', ?1) FROM trace WHERE id = $id RETURNING 'ok'
+        """
+    let updated = tx.rows(insert, [decision.clone()])?
+    assert updated.len() == 1
+    if trace.outcome is .Some(end) {
+        close_steps(tx, id, end)?
+        if end != "ready" && trace.run.bug is .Some(bug) { settle_bug(tx, bug, id)? }
+    }
+}
+
+priv fn close_steps(tx: store.Transaction, id: u64, end: str)
+    needs { store.SQLite } fails { Error, std.json.Bad } {
+    let open = "run = $id AND kind IN ('proof', 'fix') AND state <> 'done'"
+    let rows = tx.rows("SELECT id FROM line WHERE $open ORDER BY kind LIMIT 1", [])?
+    if rows.is_empty() { return }
+    let parent = std.json.decode<u64>(rows[0])?
+    let sql = "UPDATE line SET state = 'done', outcome = ?1 WHERE $open RETURNING id"
+    let closed = tx.rows(sql, [end.clone()])?
+    assert !closed.is_empty()
+    assert closed.len() <= 2
+    discard_unused(tx, parent)?
+}
+
+priv fn discard_unused(tx: store.Transaction, parent: u64) needs { store.SQLite } fails { Error } {
+    assert parent > 0
+    let sql = """
+        UPDATE line SET state = 'done', outcome = 'stale'
+        WHERE kind IN ('fix', 'approval') AND run IS NULL
+            AND state = 'waiting' AND parent = $parent RETURNING id
+        """
+    let _ = tx.rows(sql, [])?
+}

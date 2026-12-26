@@ -136,7 +136,9 @@ priv fn record_trace(mut totals: Summary, mut history: History, trace: RunTrace,
     for step in trace.stages {
         nano = nano.saturating_add(record_usage(mut totals, step))
         if step.action == "publish" { published = true }
-        if !published && step.action == "verify" { differential = step.meter.differential_pass }
+        if !published && step.action == "verify" {
+            differential = step.meter.differential_pass ?? false
+        }
         if step.action == "judge" && step.result == "approved" {
             confirmed += 1
             totals.judge_approved += 1

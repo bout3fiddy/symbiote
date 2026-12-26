@@ -1,0 +1,197 @@
+namespace symbiote.verification
+
+priv const IDLE: str = "hardening edit did not fail when production edit was reverted"
+
+pub struct Followup {
+    pub fast: bool = false
+    pub before: Option<Vec<Vec<str>>> = .None
+    pub recheck: Option<ResultSet> = .None
+    pub kept_test_fault: Option<str> = .None
+    pub spare_reason: Option<str> = .None
+    pub mutant_passed: Option<bool> = .None
+}
+
+@derive(std.Json)
+pub struct Correction {
+    pub check_diagnostic: Option<str> = .None
+    pub failed_guard: Option<str> = .None
+    pub failed_tests: Vec<Vec<str>> = []
+    pub probe: Option<str> = .None
+}
+
+pub struct Assessment {
+    pub reply: symbiote.decisions.Reply
+    pub guards: Vec<str> = []
+    pub correction: Option<Correction> = .None
+    pub differential_pass: bool = false
+    pub summary: Option<str> = .None
+}
+
+priv struct Guards {
+    labels: Vec<str> = []
+    broken: Option<symbiote.decisions.Claim> = .None
+    silent: Option<str> = .None
+}
+
+priv fn Plan.evaluate_guards(plan: Plan, report: ResultSet, proving: bool)
+    -> Guards fails { symbiote.Error } {
+    let due = !proving && (report.checks || report.suite_only_fail)
+    let count: u64 = if due { plan.guards.len() } else { 0 }
+    if report.guards.len() != count {
+        fail symbiote.Error { message: "incomplete guard replay" }
+    }
+    let guards = Guards {}
+    for i in 0..count {
+        let claim = plan.guards[i]
+        match report.guards[i].observe(plan.recipe.runtime) {
+            .Pass => guards.labels.push("pass"),
+            .Assertion(_) => {
+                if guards.broken.is_none() { guards.broken = .Some(claim.clone()) }
+                guards.labels.push("failed")
+            },
+            .Other => {
+                if guards.silent.is_none() { guards.silent = .Some(claim.title.clone()) }
+                guards.labels.push("invalid")
+            }
+        }
+    }
+    let ok = guards.broken.is_none() && guards.silent.is_none()
+    assert guards.labels.len() == count
+    assert ok == guards.labels.all { label => label == "pass" }
+    guards
+}
+
+pub fn Plan.assess(
+    plan: Plan,
+    step: symbiote.decisions.Step,
+    report: ResultSet,
+    extra: Followup,
+) -> Assessment fails { symbiote.Error } {
+    let proving = step is .Prove(_)
+    let guards = plan.evaluate_guards(report, proving)?
+    if step is .Baseline {
+        if !report.checks { fail symbiote.Error { message: "sandbox preparation failed" } }
+        if !report.probes.is_empty() { fail symbiote.Error { message: "unexpected probe" } }
+        let reply: symbiote.decisions.Reply = match guards.broken {
+            .Some(claim) => .Recurrence(claim.clone()),
+            .None => .Baseline,
+        }
+        return Assessment { reply, guards: guards.labels.clone() }
+    }
+    if !(step is .Prove(_) | .Verify(_)) {
+        fail symbiote.Error { message: "unsupported sandbox action" }
+    }
+    let .Some(claim) = step.claim() else { fail symbiote.Error { message: "missing claim" } }
+    let runtime = plan.recipe.runtime
+    let probes = report.observations(claim, runtime)?
+    let notes = Correction {
+        check_diagnostic: report.check_diagnostic.clone(),
+        failed_tests: report.failed_tests.clone(),
+    }
+    let first = report.probes[0]
+    let output = first.diagnostic()
+    if proving && claim.existing.is_none() { output = "${first.told(runtime)}\n$output" }
+    if !output.is_empty() { notes.probe = .Some(move output) }
+    if proving {
+        if !report.checks { fail symbiote.Error { message: "sandbox preparation failed" } }
+        let result = Assessment { reply: .Prove(move probes) }
+        if notes.probe.is_some() || notes.check_diagnostic.is_some() {
+            result.correction = .Some(move notes)
+        }
+        return result
+    }
+    if guards.broken is .Some(broken) {
+        notes.failed_guard = .Some(broken.title.clone())
+    } else {
+        notes.failed_guard = guards.silent.clone()
+    }
+    finish(report, extra, probes, guards.labels, mut notes)
+}
+
+priv fn finish(
+    report: ResultSet,
+    extra: Followup,
+    probes: Vec<symbiote.decisions.Observation>,
+    labels: Vec<str>,
+    mut notes: Correction,
+) -> Assessment {
+    let passed = probes.all { seen => seen == .Pass }
+    let clear = notes.failed_guard.is_none()
+    let checks = report.checks && clear
+    let differential = false
+    if !checks && clear && passed && report.suite_only_fail && !extra.fast {
+        differential = notes.confirm(extra)
+        checks = differential
+    }
+    let summary: Option<str> = .None
+    if checks && passed {
+        let fault = extra.kept_test_fault.clone()
+        if fault.is_none() && extra.spare_reason.is_some() && extra.mutant_passed == .Some(true) {
+            fault = .Some(IDLE.clone())
+        }
+        if fault.is_some() {
+            checks = false
+            notes.check_diagnostic = move fault
+        } else if extra.spare_reason is .Some(why) {
+            summary = .Some("No test of its own: $why.")
+        }
+    }
+    assert !checks || clear
+    assert !differential || (passed && clear && report.suite_only_fail)
+    let result = Assessment {
+        reply: .Verify(checks, probes.clone()),
+        guards: labels.clone(),
+        differential_pass: differential,
+        summary,
+    }
+    let detail = notes.probe.is_some() || notes.check_diagnostic.is_some()
+    if (!checks || !passed) && (detail || !notes.failed_tests.is_empty() || !clear) {
+        result.correction = .Some(notes.clone())
+    }
+    result
+}
+
+priv fn Correction.confirm(mut notes: Correction, extra: Followup) -> bool {
+    let .Some(before) = extra.before else { return false }
+    let broken: Vec<Vec<str>> = []
+    for pair in notes.failed_tests {
+        if !before.contains(pair) { broken.push(pair.clone()) }
+    }
+    if !broken.is_empty() {
+        let .Some(again) = extra.recheck else { return false }
+        if !again.checks {
+            if again.check_diagnostic.is_some() {
+                notes.check_diagnostic = again.check_diagnostic.clone()
+            }
+            if !again.suite_only_fail { return false }
+            broken.retain { pair => again.failed_tests.contains(pair) }
+            notes.failed_tests = move broken
+            if !notes.failed_tests.is_empty() { return false }
+        }
+    }
+    notes.failed_tests = []
+    notes.check_diagnostic = .None
+    true
+}
+
+pub fn ResultSet.kept_test_fault(
+    report: ResultSet,
+    claim: symbiote.decisions.Claim,
+    runtime: str,
+    fixed: bool,
+) -> Option<str> fails { symbiote.Error } {
+    if !report.checks { fail symbiote.Error { message: "sandbox preparation failed" } }
+    for observation in report.observations(claim, runtime)? {
+        let seen = match observation {
+            .Pass if fixed => continue,
+            .Pass => "it passed",
+            .Assertion(_) if !fixed => continue,
+            .Assertion(why) => why.clone(),
+            .Other => "it gave neither a pass nor a failed assertion",
+        }
+        let due = if fixed { "pass with" } else { "fail on an assertion without" }
+        let title = std.json.encode(claim.title)
+        return .Some("the test $title has to $due the fix, but $seen")
+    }
+    .None
+}

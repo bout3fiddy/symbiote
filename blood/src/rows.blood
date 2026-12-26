@@ -7,6 +7,23 @@ pub fn Repo.listed(repo: Repo, kind: Option<queue.Kind>, before: Option<u64>, al
     let predicate = if all { "1" } else { "added_by = 'agent'" }
     if kind is .Some(filter) { predicate.push(" AND kind = '${filter.name()}'") }
     if before is .Some(id) { predicate.push(" AND id < $id") }
+    let rows = repo.page(predicate)?
+    let body = std.text.join(rows, ",")
+    "{\"rows\":[$body]}"
+}
+
+pub fn Repo.show(repo: Repo, id: u64, attached: bool) -> str
+    needs { std.sys.Fs, store.SQLite } fails { Error, std.sys.IoError, std.json.Bad } {
+    assert id > 0
+    let rows = repo.page("id = $id")?
+    if rows.len() != 1 { fail Error { message: "no row $id" } }
+    let item = std.json.decode<Map<str, std.json.Value>>(rows[0])?
+    item.insert("attached", .Bool { value: attached })
+    std.json.encode(item)
+}
+
+priv fn Repo.page(repo: Repo, predicate: str) -> Vec<str>
+    needs { std.sys.Fs, store.SQLite } fails { Error, std.sys.IoError } {
     let sql = """
         WITH RECURSIVE page AS (
             SELECT * FROM line WHERE $predicate ORDER BY id DESC LIMIT $LISTED_MAX
@@ -58,6 +75,5 @@ pub fn Repo.listed(repo: Repo, kind: Option<queue.Kind>, before: Option<u64>, al
         """
     let rows = repo.query(sql)?
     assert rows.len() <= LISTED_MAX
-    let body = std.text.join(rows, ",")
-    "{\"rows\":[$body]}"
+    rows
 }

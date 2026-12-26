@@ -33,6 +33,7 @@ priv fn simulate(seed: u64, runs: u64) -> Report {
     meter.replay()
     provider.replay()
     profile.replay()
+    verification.replay()
     decisions.device_replay()
     decisions.sweep()
     let cases: Vec<(Fault, decisions.Outcome)> = [
@@ -94,7 +95,7 @@ priv fn trace(fault: Fault, index: u64) -> decisions.Outcome {
         .Hunt(if fault == .NothingFound { .None } else { .Some(move claim) }),
         .Prove(move before),
         .Judge(fault != .Disputed),
-        .Repair(if fault == .AmbiguousEdit { .None } else { .Some(decisions.Edit {}) }),
+        .Repair(if fault == .AmbiguousEdit { .None } else { .Some(decisions.Edit { edits: [] }) }),
         .Verify(fault != .BrokenSuite, move after),
         .Review(fault != .BadReview)
     ]

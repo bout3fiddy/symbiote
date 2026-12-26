@@ -14,12 +14,35 @@ priv struct Ticket {
     base: Base
     target: str
     proposal: Option<std.json.Value> = .None
+    @std.Json(omit_empty)
+    undo: Option<Undo> = .None
+    @std.Json(omit_empty)
     bug: Option<u64> = .None
+    @std.Json(omit_empty)
     row: Option<u64> = .None
 }
 
 @derive(std.Json)
+priv struct Undo {
+    commit: str
+}
+
+@derive(std.Json)
+priv struct Proposal {
+    title: str
+    branch: str
+    commit: str
+}
+
+@derive(std.Json)
 @std.Json(deny_unknown_fields)
+priv struct Also {
+    lens: decisions.Lens
+    found: bool
+    covered: Option<str>
+}
+
+@derive(std.Json)
 priv struct Receipt {
     repository: str
     merged: Option<str>
@@ -39,30 +62,57 @@ priv fn broke_main(receipt: Receipt) -> bool {
 }
 
 @derive(std.Json)
+@std.Json(deny_unknown_fields)
 priv struct CheckResult {
     phase: str
     index: u64
     code: i32
+    duration_ms: u64
 }
 
 @derive(std.Json)
+@std.Json(deny_unknown_fields)
 priv struct Reading {
+    @std.Json(omit_empty)
+    started_ms: Option<u64>
+    @std.Json(omit_empty)
+    duration_ms: Option<u64>
+    @std.Json(omit_empty)
+    wait_ms: Option<u64>
+    @std.Json(omit_empty)
+    first_ms: Option<u64>
+    @std.Json(omit_empty)
+    stalled: Option<bool>
+    @std.Json(omit_empty)
+    request: Option<u64>
+    @std.Json(omit_empty)
+    reads: Vec<str> = []
+    @std.Json(omit_empty)
+    differential_pass: Option<bool>
     model: Option<str>
+    @std.Json(omit_empty)
     instead_of: Option<str>
     input_tokens: Option<u32>
-    cached_tokens: Option<u32>
     output_tokens: Option<u32>
+    @std.Json(omit_empty)
+    reasoning_tokens: Option<u32>
+    @std.Json(omit_empty)
+    cached_tokens: Option<u32>
+    @std.Json(omit_empty)
     estimated_nano_usd: Option<u64>
     reported_usd: Option<f64>
     reason: Option<str>
-    finish_reason: Option<str>
-    rule_id: Option<str>
+    @std.Json(omit_empty)
     summary: Option<str>
-    differential_pass: bool = false
+    @std.Json(omit_empty)
+    rule_id: Option<str>
+    @std.Json(omit_empty)
     calls: Vec<Reading> = []
+    @std.Json(omit_empty)
+    finish_reason: Option<str>
+    checks: Vec<CheckResult>
+    replays: Vec<str>
     guards: Map<str, str> = []
-    checks: Vec<CheckResult> = []
-    replays: Vec<str> = []
 }
 
 @derive(std.Json)
@@ -76,26 +126,38 @@ priv struct ReportStage {
 }
 
 @derive(std.Json)
+@std.Json(deny_unknown_fields)
 priv struct RunTrace {
     version: u8
-    harness_epoch: u32 = 0
+    @std.Json(omit_empty)
+    harness_epoch: Option<u32>
     run: Ticket
     started_ms: u64
     finished_ms: Option<u64>
     runtime: Option<str> = .None
+    @std.Json(omit_empty)
     lens: Option<str> = .None
+    @std.Json(omit_empty)
     also: Option<std.json.Value> = .None
+    @std.Json(omit_empty)
     knobs: Option<std.json.Value>
+    advice: Option<Advice>
     companions: Vec<str>
     changed: Vec<str>
     title: Option<str>
     fingerprint: Option<str>
+    @std.Json(omit_empty)
     covered: Option<str>
     stages: Vec<ReportStage>
+    @std.Json(omit_empty)
     prior_attempts: Vec<ReportStage> = []
     outcome: Option<str>
     feedback: Option<str>
+    @std.Json(omit_empty)
+    seal: Option<str>
+    @std.Json(omit_empty)
     delivery: Option<Receipt>
+    @std.Json(omit_empty)
     flaky: Vec<str> = []
 }
 
@@ -106,8 +168,7 @@ priv fn traces(repo: Repo, last: u64) -> Vec<RunTrace> needs { std.sys.Fs, store
     let runs: Vec<RunTrace> = []
     let previous = std.u64.MAX
     for raw in move repo.query("$sql ORDER BY id DESC")? {
-        let trace = std.json.decode<RunTrace>(raw)?
-        trace.validate()?
+        let trace = decode_trace(raw)?
         if trace.run.id >= previous { fail Error { message: "invalid trace order" } }
         previous = trace.run.id
         runs.push(move trace)
@@ -117,7 +178,24 @@ priv fn traces(repo: Repo, last: u64) -> Vec<RunTrace> needs { std.sys.Fs, store
     runs
 }
 
-priv fn RunTrace.validate(trace: RunTrace) fails { Error } {
+priv fn single_trace(rows: Vec<str>, id: u64) -> RunTrace fails { Error, std.json.Bad } {
+    assert rows.len() <= 1
+    if rows.is_empty() { fail Error { message: "unknown run" } }
+    let trace = decode_trace(rows[0])?
+    if trace.run.id != id { fail Error { message: "wrong trace id or version" } }
+    move trace
+}
+
+priv fn decode_trace(raw: str) -> RunTrace fails { Error, std.json.Bad } {
+    let trace = std.json.decode<RunTrace>(raw)?
+    if trace.harness_epoch == .Some(0) { trace.harness_epoch = .None }
+    trace.validate()?
+    validate_stages(mut trace.stages, false)?
+    validate_stages(mut trace.prior_attempts, true)?
+    move trace
+}
+
+priv fn RunTrace.validate(trace: RunTrace) fails { Error, std.json.Bad } {
     if trace.run.id == 0 || trace.version != 1 {
         fail Error { message: "wrong trace id or version" }
     }
@@ -136,15 +214,39 @@ priv fn RunTrace.validate(trace: RunTrace) fails { Error } {
             fail Error { message: "invalid trace base" }
         }
     }
-    validate_stages(trace.stages, false)?
-    validate_stages(trace.prior_attempts, true)?
+    if trace.runtime is .Some(name) && !profile.valid_runtime(name) {
+        fail Error { message: "unknown runtime" }
+    }
+    let _ = std.json.decode<Option<decisions.Feedback>>(std.json.encode(trace.feedback))?
+    let _ = std.json.decode<Option<decisions.Outcome>>(std.json.encode(trace.outcome))?
+    let _ = std.json.decode<Option<decisions.Lens>>(std.json.encode(trace.lens))?
+    if trace.run.proposal is .Some(value) { let _ = std.json.decode<Proposal>(value.encode())? }
+    if trace.also is .Some(value) {
+        let also = std.json.decode<Also>(value.encode())?
+        if also.covered is .Some(note) && note.len() > 2400 {
+            fail Error { message: "bad run limits" }
+        }
+    }
+    if trace.delivery is .Some(receipt) {
+        let _ = std.json.decode<decisions.Outcome>(std.json.encode(receipt.outcome))?
+        let _ = std.json.decode<decisions.Gate>(std.json.encode(receipt.gate))?
+        let _ = std.json.decode<Option<decisions.Gate>>(std.json.encode(receipt.own))?
+        let _ = std.json.decode<Option<decisions.Gate>>(std.json.encode(receipt.before))?
+    }
 }
 
-priv fn validate_stages(stages: Vec<ReportStage>, prior: bool) fails { Error } {
+priv fn validate_stages(mut stages: Vec<ReportStage>, prior: bool)
+    fails { Error, std.json.Bad } {
     if stages.len() > STAGES_MAX { fail Error { message: "bad run limits" } }
     let unresolved = false
     for i in 0..stages.len() {
+        if stages[i].action == "discover" { stages[i].action = "find" }
+        normalize_meter(mut stages[i].meter)?
+        for j in 0..stages[i].meter.calls.len() {
+            normalize_meter(mut stages[i].meter.calls[j])?
+        }
         let step = stages[i]
+        let _ = std.json.decode<decisions.Action>(std.json.encode(step.action))?
         if step.duration_ms.is_none() {
             if unresolved || (!prior && i + 1 < stages.len()) {
                 fail Error { message: "unresolved prior stage" }
@@ -164,6 +266,12 @@ priv fn validate_stages(stages: Vec<ReportStage>, prior: bool) fails { Error } {
             }
         }
     }
+}
+
+priv fn normalize_meter(mut m: Reading) fails { std.json.Bad } {
+    if m.differential_pass == .Some(false) { m.differential_pass = .None }
+    if m.stalled == .Some(false) { m.stalled = .None }
+    for key in m.guards.keys_view() { let _ = std.json.decode<u64>(key)? }
 }
 
 priv fn Reading.valid_usage(value: Reading) -> bool {

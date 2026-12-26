@@ -1,0 +1,114 @@
+namespace symbiote.verification
+
+@derive(std.Json)
+pub struct Existing {
+    pub command: Vec<str>
+    pub path: str
+    pub title: str
+}
+
+@derive(std.Json)
+pub struct Request {
+    pub existing: Option<Existing> = .None
+    pub expected: Map<str, str>
+    pub guards: Vec<str> = []
+    pub probe: Option<str> = .None
+    pub probe_path: str
+    pub recipe: symbiote.profile.Recipe
+    pub replays: u64
+    pub suite: bool
+    pub target: str
+}
+
+pub fn Plan.probe_of(plan: Plan, claim: symbiote.decisions.Claim)
+    -> (str, Vec<str>) fails { symbiote.Error } {
+    let .Some(path) = claim.existing else {
+        return (plan.recipe.probe_path.clone(), plan.recipe.probe_command.clone())
+    }
+    let .Some(command) = plan.recipe.test_command(path, .Some(claim.title.clone())) else {
+        fail symbiote.Error { message: "invalid test selection" }
+    }
+    assert symbiote.profile.is_test(plan.recipe.runtime, path)
+    assert !command.is_empty()
+    (path.clone(), command)
+}
+
+priv fn Plan.source(plan: Plan, path: str) -> Option<str> {
+    if (try plan.context.get(path)) is .Ok(source) { return .Some(source.clone()) }
+    try plan.hardening.get(path)
+}
+
+priv fn Plan.existing_test(plan: Plan, claim: symbiote.decisions.Claim)
+    -> Option<Existing> fails { symbiote.Error } {
+    if claim.existing.is_none() { return .None }
+    let (path, command) = plan.probe_of(claim)?
+    let .Some(source) = plan.source(path) else {
+        fail symbiote.Error { message: "changed original test" }
+    }
+    if source.len() > symbiote.learning.SOURCE_BYTES_MAX || source != claim.probe {
+        fail symbiote.Error { message: "changed original test" }
+    }
+    assert !claim.title.is_empty()
+    .Some(Existing { command, path, title: claim.title.clone() })
+}
+
+priv fn Plan.hashes(plan: Plan, paths: [str]) -> Map<str, str> fails { symbiote.Error } {
+    let hashes: Map<str, str> = []
+    for path in paths {
+        let .Some(source) = plan.source(path) else {
+            fail symbiote.Error { message: "missing snapshot file" }
+        }
+        if source.len() > symbiote.learning.SOURCE_BYTES_MAX * 2 {
+            fail symbiote.Error { message: "oversized snapshot file" }
+        }
+        let hash = std.enc.hex_32(std.crypto.sha256(source))
+        assert hash.len() == 64
+        if (try hashes.get(path)).is_ok() {
+            fail symbiote.Error { message: "duplicate verification path" }
+        }
+        hashes.insert(path.clone(), hash)
+    }
+    assert hashes.len() == paths.len()
+    hashes
+}
+
+pub fn Plan.configuration(
+    plan: Plan,
+    step: symbiote.decisions.Step,
+    paths: [str],
+    fast: bool,
+    hardening: bool,
+) -> Request fails { symbiote.Error } {
+    if !(step is .Baseline | .Prove(_) | .Verify(_)) {
+        fail symbiote.Error { message: "unsupported sandbox action" }
+    }
+    let suite = step is .Verify(_)
+    assert suite || (!fast && !hardening)
+    let request = Request {
+        expected: plan.hashes(paths)?,
+        recipe: plan.recipe.clone(),
+        probe_path: plan.recipe.probe_path.clone(),
+        replays: symbiote.decisions.REPLAYS,
+        suite,
+        target: plan.target.clone(),
+    }
+    if step.claim() is .Some(claim) {
+        request.existing = plan.existing_test(claim)?
+        request.probe = .Some(claim.probe.clone())
+        if request.existing is .Some(item) {
+            if (try request.expected.get(item.path)).is_ok() {
+                fail symbiote.Error { message: "changed original test" }
+            }
+            let digest = std.enc.hex_32(std.crypto.sha256(claim.probe))
+            request.expected.insert(item.path.clone(), digest)
+        }
+    }
+    if !(step is .Prove(_)) {
+        for guard in plan.guards { request.guards.push(guard.probe.clone()) }
+    }
+    let existing = request.existing.is_some()
+    request.recipe.checks = plan.checks(paths, existing, fast, hardening)
+    assert request.probe.is_none() == (step is .Baseline)
+    assert request.expected.len() == paths.len() + (if existing { 1 } else { 0 })
+    request
+}

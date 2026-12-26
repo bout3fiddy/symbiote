@@ -1,0 +1,129 @@
+namespace symbiote
+
+priv const CLONE_TIMEOUT_NS: u64 = 300_000_000_000
+priv const CLONE_BYTES_MAX: u64 = 8192
+priv const UPDATE_ATTEMPTS: u64 = 5
+priv const UPDATE_TIMEOUT_NS: u64 = 30_000_000_000
+priv const UPDATE_PAUSE_MS: i64 = 100
+priv const TRACKING_PREFIX: str = "refs/remotes/origin/"
+
+@derive(Copy, Eq)
+priv enum Checkout { Preview, Prepare, Existing }
+
+priv fn remote(path: str) -> bool needs { std.sys.Fs } fails { Error, std.sys.IoError } {
+    if std.sys.Fs.exists(path)? && std.sys.Fs.stat(path)?.kind is .Dir { return false }
+    let valid = if path.starts_with("https://") {
+        let rest = path[8..].clone()
+        rest.contains("/") && !rest.split("/")[0].contains("@")
+    } else if path.starts_with("ssh://") {
+        let host = path[6..].clone().split("/")[0].clone()
+        !host.is_empty() && (!host.contains("@") || !host.split("@")[0].contains(":"))
+    } else if path.starts_with("git@") {
+        path.contains(":")
+    } else if path.starts_with("file:///") {
+        true
+    } else if path.contains("://") || path.contains("::") {
+        fail Error { message: "unsupported Git URL, use HTTPS, SSH or file:///" }
+    } else {
+        return false
+    }
+    let invalid = Error { message: "invalid Git URL, use Git credentials outside the URL" }
+    if !valid || path.contains("?") || path.contains("#") || path.contains("\\") { fail invalid }
+    for c in path.chars() {
+        if c < 32 || (c >= 127 && c <= 159) || std.text.is_whitespace(c) { fail invalid }
+    }
+    true
+}
+
+priv fn managed(url: str, root: str, access: Checkout) -> Repo
+    needs { std.sys.Process, std.sys.Env, std.sys.Fs, store.SQLite, std.sys.Clock }
+    fails { Error, std.sys.IoError, std.json.Bad } {
+    assert root.starts_with("/")
+    let digest = std.crypto.sha256(url)
+    let name = ""
+    std.enc.push_hex(mut name, digest, 32)
+    assert name.len() == 64
+    let dir = std.path.join(root, name)
+    if !std.sys.Fs.exists(dir)? {
+        if access == .Existing { fail Error { message: "no managed checkout for this URL" } }
+        clone_into(url, root, dir)?
+    }
+    let repo = open_repo(dir)?
+    let origin = git(dir, ["config", "--get", "remote.origin.url"], GIT_BYTES_MAX)?.trim()
+    if origin != url || std.sys.Fs.resolve(dir)? != repo.root {
+        fail Error { message: "managed origin mismatch" }
+    }
+    let args: Vec<str> = ["symbolic-ref", "refs/remotes/origin/HEAD"]
+    let reference = git(dir, args, GIT_BYTES_MAX)?.trim()
+    if !reference.starts_with(TRACKING_PREFIX) || reference.len() == TRACKING_PREFIX.len() {
+        fail Error { message: "remote default branch missing" }
+    }
+    if access == .Prepare {
+        repo.idle()?
+        refresh(repo, reference)?
+    }
+    repo.tracking = .Some(reference.clone())
+    repo
+}
+
+priv fn git_network(dir: str, args: Vec<str>) needs { std.sys.Process, std.sys.Env }
+    fails { Error, std.sys.IoError } {
+    let env: Vec<str> = []
+    let names: Vec<str> = ["HOME", "PATH", "SSH_AUTH_SOCK", "XDG_CONFIG_HOME"]
+    for name in names {
+        if std.sys.Env.var(name) is .Some(value) { env.push("$name=$value") }
+    }
+    assert env.len() <= names.len()
+    let limit = if args[0] == "clone" { CLONE_BYTES_MAX } else { GIT_BYTES_MAX }
+    let _ = git_run(dir, args, limit, env)?
+}
+
+priv fn clone_into(url: str, root: str, dir: str)
+    needs { std.sys.Process, std.sys.Env, std.sys.Fs } fails { Error, std.sys.IoError } {
+    assert !url.starts_with("-")
+    assert dir.starts_with(root)
+    std.sys.Fs.make_dir_all(root)?
+    let temp = std.r#test.TempDir.new_in(root, "symbiote-")?
+    defer { temp.close_quiet() }
+    let checkout = temp.join("checkout")?
+    std.sys.Fs.create_dir_mode(checkout, 0o700)?
+    let args: Vec<str> = [
+        "clone", "--quiet", "--single-branch", "--no-local", "--no-tags",
+        "--template=", "--", url.clone(), checkout.clone()
+    ]
+    git_network(root, args) catch {
+        Error { .. } => {
+            fail Error { message: "clone failed, check Git access and the remote default branch" }
+        }
+        _ => ?
+    }
+    std.sys.Fs.rename(checkout, dir)?
+}
+
+priv fn refresh(repo: Repo, reference: str)
+    needs { std.sys.Process, std.sys.Env, std.sys.Clock }
+    fails { Error, std.sys.IoError } {
+    let start = std.sys.Clock.now()
+    let branch = reference[TRACKING_PREFIX.len()..].clone()
+    assert !branch.is_empty()
+    let fetch: Vec<str> = ["fetch", "--quiet", "--no-tags", "origin", "refs/heads/$branch:$reference"]
+    for i in 0..UPDATE_ATTEMPTS {
+        let base = repo.base()?
+        let status: Vec<str> = ["status", "--porcelain=v1", "--untracked-files=normal"]
+        if base.branch != branch || !git(repo.root, status, GIT_BYTES_MAX)?.is_empty() {
+            fail Error { message: "managed checkout changed, inspect it before refreshing" }
+        }
+        let result: Option<()> = try git_network(repo.root, fetch)
+        if result.is_some() {
+            let tip = git(repo.root, ["rev-parse", reference.clone()], GIT_BYTES_MAX)?.trim()
+            if tip != base.head {
+                let merge: Vec<str> = ["merge", "--ff-only", "--no-autostash", "--no-edit", tip]
+                let _ = git(repo.root, merge, GIT_BYTES_MAX)?
+            }
+            return
+        }
+        if i + 1 == UPDATE_ATTEMPTS || std.sys.Clock.now() - start > UPDATE_TIMEOUT_NS { break }
+        std.sys.Clock.sleep(std.time.millis(UPDATE_PAUSE_MS))
+    }
+    fail Error { message: "could not refresh the remote branch" }
+}

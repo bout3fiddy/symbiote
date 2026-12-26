@@ -11,6 +11,9 @@ priv const DONE: i32 = 101
 
 pub extern service SQLite {
     fn open(path: std.ffi.CStr, @ptr mut out: [u64], flags: i32, vfs: u64) -> i32 = "sqlite3_open_v2"
+    fn exec(db: u64, query: std.ffi.CStr, callback: u64, arg: u64, err: u64) -> i32 = "sqlite3_exec"
+    fn bind(stmt: u64, i: i32, value: std.ffi.CStr, size: i32, copy: u64) -> i32
+        = "sqlite3_bind_text"
     fn close(db: u64) -> i32 = "sqlite3_close"
     fn timeout(db: u64, ms: i32) -> i32 = "sqlite3_busy_timeout"
     fn prepare(db: u64, sql: std.ffi.CStr, n: i32, @ptr mut out: [u64], tail: u64) -> i32
@@ -28,6 +31,14 @@ priv fn check(code: i32) fails { symbiote.Error } {
 }
 
 priv fn read(db: u64, sql: str) -> Vec<str> needs { SQLite } fails { symbiote.Error } {
+    records(db, sql, [], .Read)?
+}
+
+@derive(Copy, Eq)
+priv enum Access { Read, Change }
+
+priv fn records(db: u64, sql: str, args: Vec<str>, access: Access) -> Vec<str>
+    needs { SQLite } fails { symbiote.Error } {
     assert db != 0
     assert !sql.is_empty()
     let handle: [u64; 1] = [0]
@@ -40,7 +51,8 @@ priv fn read(db: u64, sql: str) -> Vec<str> needs { SQLite } fails { symbiote.Er
     let stmt = handle[0]
     assert stmt != 0
     defer { let _ = SQLite.finish(stmt) }
-    assert SQLite.readonly(stmt) != 0
+    if access == .Read { assert SQLite.readonly(stmt) != 0 }
+    bind_values(stmt, args)?
     assert SQLite.columns(stmt) == 1
     let rows: Vec<str> = []
     let left = READ_BYTES_MAX
@@ -73,22 +85,30 @@ pub fn rows_at_version(path: str, sql: str, version: u32) -> Vec<str>
     needs { std.sys.Fs, SQLite } fails { symbiote.Error, std.sys.IoError } {
     assert version > 0
     if !std.sys.Fs.exists(path)? { return [] }
+    let db = open(path, READ_ONLY)?
+    defer { let _ = SQLite.close(db) }
+    validate(db, path, version)?
+    read(db, sql)?
+}
+
+priv fn open(path: str, flags: i32) -> u64 needs { SQLite } fails { symbiote.Error } {
     assert path.starts_with("/")
     let handle: [u64; 1] = [0]
     let code = provide { std.mem.Arena } {
-        let name = std.ffi.CStr.from_str(path) catch {
-            Malformed {} => fail symbiote.Error { message: "invalid database path" }
-        }
-        SQLite.open(name, mut handle, READ_ONLY | NO_FOLLOW, 0)
+        let name = string(path)?
+        SQLite.open(name, mut handle, flags | NO_FOLLOW, 0)
     }
     let db = handle[0]
-    defer { if db != 0 { let _ = SQLite.close(db) } }
+    errdefer { if db != 0 { let _ = SQLite.close(db) } }
     check(code)?
     assert db != 0
     check(SQLite.timeout(db, WAIT_MS))?
+    db
+}
+
+priv fn validate(db: u64, path: str, version: u32) needs { SQLite } fails { symbiote.Error } {
     let known = read(db, "PRAGMA user_version")?
     if known.len() != 1 || known[0] != "$version" {
         fail symbiote.Error { message: "another version of Symbiote wrote $path" }
     }
-    read(db, sql)?
 }

@@ -74,6 +74,7 @@ pub fn report(repo: Repo, last: u64) -> str needs { std.sys.Clock, std.sys.Fs, s
     let ledger: Option<std.json.Value> = repo.saved("simulation.json", REPORT_STATUS_BYTES_MAX)?
     let totals = Summary {
         window,
+        standings: report_standings(repo, runs, now)?,
         partial_history: partial,
         imported: repo.seed()?.overview(),
         recurrence: recurrence(repo, runs, ever > last)?,

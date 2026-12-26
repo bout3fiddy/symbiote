@@ -1,6 +1,9 @@
 namespace symbiote.decisions
 
 pub fn replay() {
+    replay_families()
+    replay_additions()
+    replay_classification()
     replay_start()
     replay_probes()
     replay_suites()
@@ -190,7 +193,7 @@ priv fn replay_rechecks() {
     let proof = Proof { claim: sample(), failure: "limit" }
     let tests: Vec<Option<str>> = [.None, .Some(""), .Some("limit test")]
     for probe in tests {
-        let edit = Edit { r#test: probe.clone() }
+        let edit = Edit { r#test: probe.clone(), edits: [] }
         let fix = Candidate { proof: proof.clone(), edit }
         for touched in [false, true] {
             let checked = if touched { Step.Review(fix.clone()) } else { Step.Publish(fix.clone()) }
@@ -216,4 +219,69 @@ priv fn replay_reruns() {
     let real: Vec<Outcome> = [.NoRepair, .Regression, .Rejected, .Stale, .Ready, .Landed, .Declined]
     for outcome in misses { assert !is_real(outcome) }
     for outcome in real { assert is_real(outcome) }
+}
+
+priv fn replay_families() {
+    assert model_family("glm-5.3") == "glm"
+    assert model_family("glm-5.3-flash") == "glm"
+    assert model_family("amazon/ergo") == "ergo"
+    assert model_family("deepseek/deepseek-v4.1-flash-1214") == "deepseek"
+    assert model_family("moonshotai/kimi-k3.1-pro") == "kimi"
+    assert model_family("thinkingmachines/inkling-2-mini") == "inkling"
+    assert model_family("qwen/qwen4-35b-a3b") == "qwen"
+    assert model_family("mimo-v2.6-flash") == "mimo"
+}
+
+priv fn replay_additions() {
+    let before = "it(() => {\n  a()\n})\n"
+    assert is_strictly_additive("a\nb\n", "a\nb\nc\n")
+    assert is_strictly_additive("a\r\nb", "a\r\nb\r\nc")
+    assert is_strictly_additive(before, "it(() => {\n  a()\n  b()\n})\n")
+    assert is_strictly_additive(before, "$before\nit(() => {\n  b()\n})\n")
+    let changes: Vec<str> = [
+        before.clone(),
+        "it(() => {\n  b()\n  return\n  a()\n})\n",
+        "it(() => {\n  return\n  a()\n  b()\n})\n",
+        "#[ignore]\nit(() => {\n  a()\n  b()\n})\n",
+        "it(() => {\n  a() || b()\n})\n",
+        "it(() => {\n  a()\n  b()\n",
+        "it(() => {\n  b()\n})\n",
+        "it(() => {\n",
+    ]
+    for after in changes { assert !is_strictly_additive(before, after) }
+    assert !is_strictly_additive("a\nb", "a\nbc\nd")
+}
+
+priv fn replay_classification() {
+    let pkg = LockedPackage { ecosystem: "npm", name: "@scope/pkg", version: "1.2.3" }
+    let input = AdvisoryInput {
+        id: "GHSA-1",
+        aliases: ["CVE-2026-0001"],
+        summary: "bad input",
+        details: "",
+        withdrawn: true,
+        severity: .Some("moderate"),
+        fixed: .Some("1.2.4"),
+    }
+    assert classify(pkg, input).is_none()
+    input.withdrawn = false
+    input.id = "GHSA-2"
+    input.informational = .Some("unmaintained")
+    assert classify(pkg, input).is_none()
+    input.id = "GHSA-3"
+    input.informational = .Some("unsound")
+    let .Some(first) = classify(pkg, input) else {
+        assert false
+        return
+    }
+    assert first.severity == .Medium
+    input.id = "MAL-2026-99"
+    input.informational = .None
+    let .Some(second) = classify(pkg, input) else {
+        assert false
+        return
+    }
+    assert second.severity == .Critical
+    let records: Vec<AdvisoryRecord> = [first, second]
+    assert dedup_advisories(move records).len() == 1
 }

@@ -1,0 +1,73 @@
+namespace symbiote.store
+
+priv const READ_WRITE: i32 = 2
+priv const BINDINGS_MAX: u64 = 64
+priv const TRANSIENT: u64 = std.u64.MAX
+
+priv fn string(text: str) -> std.ffi.CStr needs { std.mem.Arena } fails { symbiote.Error } {
+    std.ffi.CStr.from_str(text) catch {
+        Malformed {} => fail symbiote.Error { message: "embedded NUL" }
+    }
+}
+
+priv fn bind_values(stmt: u64, args: Vec<str>) needs { SQLite } fails { symbiote.Error } {
+    assert stmt != 0
+    assert args.len() <= BINDINGS_MAX
+    for i in 0..args.len() {
+        let arg = args[i]
+        if arg.len() > ROW_BYTES_MAX { fail symbiote.Error { message: "record too large" } }
+        provide { std.mem.Arena } {
+            let code = SQLite.bind(stmt, (i + 1).to_i32(), string(arg)?, -1, TRANSIENT)
+            check(code)?
+        }
+    }
+}
+
+priv fn exec(db: u64, sql: str) needs { SQLite } fails { symbiote.Error } {
+    assert db != 0
+    assert !sql.is_empty()
+    provide { std.mem.Arena } {
+        check(SQLite.exec(db, string(sql)?, 0, 0, 0))?
+    }
+}
+
+priv fn create(path: str) needs { SQLite, std.sys.Fs }
+    fails { symbiote.Error, std.sys.IoError } {
+    let file = std.sys.AtomicFile.create(path, 0o600)?
+    let (temp, fd) = file.into_parts()
+    let temp_path = temp.to_str_lossy()
+    defer { let _ = try std.sys.Fs.remove_os(temp) }
+    std.sys.Fs.close(move fd)?
+    let db = open(temp_path, READ_WRITE)?
+    let result = try exec(db, SCHEMA)
+    let closed = SQLite.close(db)
+    if result is .Err(err) { fail err }
+    check(closed)?
+    let dest = std.path.OsPath.from_str(path)
+    std.sys.Fs.link_os(temp, dest) catch {
+        std.sys.IoError { kind, path: target } => {
+            if !(kind is .Exists) { fail std.sys.IoError { kind, path: target } }
+        }
+    }
+    assert std.sys.Fs.exists(path)?
+}
+
+pub struct Transaction { priv db: u64 }
+
+pub fn Transaction.rows(tx: Transaction, sql: str, args: Vec<str>) -> Vec<str>
+    needs { SQLite } fails { symbiote.Error } {
+    records(tx.db, sql, args, .Change)?
+}
+
+pub fn change<T>(path: str, work: Transaction -> T fails E)
+    -> T needs { SQLite, std.sys.Fs } fails { symbiote.Error, std.sys.IoError, E } {
+    assert path.ends_with("/symbiote.db")
+    if !std.sys.Fs.exists(path)? { create(path)? }
+    let db = open(path, READ_WRITE)?
+    defer { let _ = SQLite.close(db) }
+    exec(db, "PRAGMA foreign_keys=ON; PRAGMA fullfsync=ON; BEGIN IMMEDIATE")?
+    validate(db, path, 16)?
+    let result = work(Transaction { db })?
+    exec(db, "COMMIT")?
+    move result
+}

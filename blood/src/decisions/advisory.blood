@@ -1,0 +1,118 @@
+namespace symbiote.decisions
+
+pub const LOCKED_PACKAGES_MAX: u64 = 2048
+pub const ADVISORIES_MAX: u64 = 256
+priv const FIELD_CHARS_MAX: u64 = 512
+priv const ALIASES_MAX: u64 = 8
+priv const ID_CHARS_MAX: u64 = 64
+
+@derive(std.Json, Eq, Ord)
+@std.Json(deny_unknown_fields)
+pub struct LockedPackage {
+    pub ecosystem: str
+    pub name: str
+    pub version: str
+}
+
+@derive(Eq)
+pub struct AdvisoryInput {
+    pub id: str
+    pub aliases: Vec<str> = []
+    pub summary: str
+    pub details: str
+    pub withdrawn: bool
+    pub informational: Option<str> = .None
+    pub severity: Option<str> = .None
+    pub fixed: Option<str> = .None
+}
+
+@derive(std.Json, Eq)
+@std.Json(deny_unknown_fields)
+pub struct AdvisoryRecord {
+    pub id: str
+    @std.Json(omit_empty)
+    pub aliases: Vec<str> = []
+    pub ecosystem: str
+    pub package: str
+    pub version: str
+    pub severity: Severity
+    pub summary: str
+    pub fixed: str
+    @std.Json(omit_empty)
+    pub reachable: Option<bool> = .None
+    @std.Json(omit_empty)
+    pub reason: Option<str> = .None
+}
+
+priv fn clip(text: str, limit: u64) -> str {
+    let output = ""
+    let count: u64 = 0
+    for ch in text.trim().chars() {
+        if count == limit { break }
+        if ch < 32 || (ch >= 127 && ch <= 159) { continue }
+        output.push_char(ch)
+        count += 1
+    }
+    assert output.len() <= limit * 4
+    assert count <= limit
+    output
+}
+
+pub fn classify(pkg: LockedPackage, entry: AdvisoryInput) -> Option<AdvisoryRecord> {
+    if entry.withdrawn { return .None }
+    if entry.informational is .Some(info) {
+        if !info.is_empty() && !std.text.eq_ignore_ascii_case(info, "unsound") { return .None }
+    }
+    let level = std.text.ascii_lower_str(entry.severity.clone() ?? "medium")
+    let severity: Severity = if entry.id.starts_with("MAL-") {
+        .Critical
+    } else {
+        match level {
+            "critical" => .Critical,
+            "high" => .High,
+            "low" => .Low,
+            _ => .Medium,
+        }
+    }
+    let summary = if entry.summary.trim().is_empty() {
+        clip(entry.details, FIELD_CHARS_MAX)
+    } else {
+        clip(entry.summary, FIELD_CHARS_MAX)
+    }
+    let aliases: Vec<str> = []
+    for at in 0..std.num.min(entry.aliases.len(), ALIASES_MAX) {
+        let id = clip(entry.aliases[at], ID_CHARS_MAX)
+        if !id.is_empty() { aliases.push(move id) }
+    }
+    let fixed = clip(entry.fixed.clone() ?? "", ID_CHARS_MAX)
+    if fixed.is_empty() { fixed = "none yet" }
+    assert aliases.len() <= ALIASES_MAX
+    assert !aliases.contains("")
+    assert !fixed.is_empty()
+    if entry.id.starts_with("MAL-") { assert severity == .Critical }
+    .Some(AdvisoryRecord {
+        id: clip(entry.id, ID_CHARS_MAX), aliases, ecosystem: pkg.ecosystem.clone(),
+        package: pkg.name.clone(), version: pkg.version.clone(), severity, summary, fixed,
+    })
+}
+
+pub fn dedup_advisories(move records: Vec<AdvisoryRecord>) -> Vec<AdvisoryRecord> {
+    let capacity = std.num.min(records.len(), ADVISORIES_MAX)
+    let seen: Map<str, Set<str>> = []
+    let output: Vec<AdvisoryRecord> = []
+    for record in move records {
+        if output.len() >= capacity { break }
+        let ids = seen.remove(record.package) ?? []
+        let known = ids.contains(record.id) || record.aliases.any { id => ids.contains(id) }
+        if !known {
+            let unique = ids.insert(record.id.clone())
+            assert unique
+            for alias in record.aliases { let _ = ids.insert(alias.clone()) }
+            assert ids.contains(record.id)
+        }
+        seen.insert(record.package.clone(), move ids)
+        if !known { output.push(move record) }
+        assert output.len() <= capacity
+    }
+    output
+}

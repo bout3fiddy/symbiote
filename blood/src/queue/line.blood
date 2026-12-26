@@ -14,7 +14,8 @@ pub fn standing() -> Vec<(symbiote.decisions.Lens, str)> {
     [(.Break, works), (.Guards, guards)]
 }
 
-@derive(Copy, Eq, Ord)
+@derive(Copy, Eq, Ord, std.Json)
+@std.Json(rename_all: "snake_case")
 pub enum Kind { Project, Behaviour, Invariant, Files, Bug, Proof, Fix, Approval }
 
 pub fn Kind.name(kind: Kind) -> str {
@@ -44,7 +45,7 @@ pub fn Kind.parse(word: str) -> Option<Kind> {
     }
 }
 
-@derive(Copy, Eq)
+@derive(Copy, Eq, std.Json)
 pub struct Waiting {
     pub id: u64
     pub kind: Kind

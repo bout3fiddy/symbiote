@@ -1,0 +1,101 @@
+namespace symbiote.verification
+
+priv const RESULT: str = "SYMBIOTE_RESULT="
+priv const OUTPUT_MAX: u64 = 256 * 1024
+priv const CHECK_DIAGNOSTIC_MAX: u64 = 16 * 1024
+priv const FAILED_TESTS_MAX: u64 = 32
+priv const FAILED_TEST_FIELD_MAX: u64 = 256
+priv const TIMINGS_MAX: u64 = 48
+priv const TIMING_SLOTS_MAX: u64 = 32
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+pub struct Timing {
+    pub phase: str
+    pub index: u64
+    pub code: i32
+    pub duration_ms: u64
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+pub struct ResultSet {
+    pub check_diagnostic: Option<str> = .None
+    pub failed_tests: Vec<Vec<str>> = []
+    pub suite_only_fail: bool = false
+    pub checks: bool
+    pub probes: Vec<Probe>
+    pub timings: Vec<Timing>
+    pub guards: Vec<Probe>
+}
+
+pub fn results(output: str) -> ResultSet fails { symbiote.Error } {
+    if output.len() > OUTPUT_MAX { fail symbiote.Error { message: "oversized sandbox output" } }
+    let raw: Option<str> = .None
+    for line in output.lines() {
+        let .Ok(data) = (try line.strip_prefix(RESULT)) else { continue }
+        if raw.is_some() { fail symbiote.Error { message: "ambiguous sandbox result" } }
+        raw = .Some(data.clone())
+    }
+    let .Some(data) = raw else { fail symbiote.Error { message: "missing sandbox verdict" } }
+    assert data.len() + RESULT.len() <= OUTPUT_MAX
+    let report = std.json.decode<ResultSet>(data) catch {
+        std.json.Bad { .. } => fail symbiote.Error { message: "invalid sandbox result" }
+    }
+    if report.check_diagnostic is .Some(text) && text.len() > CHECK_DIAGNOSTIC_MAX {
+        fail symbiote.Error { message: "oversized check diagnostic" }
+    }
+    if report.failed_tests.len() > FAILED_TESTS_MAX || !report.failed_tests.all(valid_pair) {
+        fail symbiote.Error { message: "invalid failed test list" }
+    }
+    if report.timings.len() > TIMINGS_MAX || !report.timings.all(valid_timing) {
+        fail symbiote.Error { message: "invalid sandbox timing" }
+    }
+    if report.probes.len() > symbiote.decisions.REPLAYS {
+        fail symbiote.Error { message: "too many probe runs" }
+    }
+    report
+}
+
+priv fn valid_timing(timing: Timing) -> bool {
+    if timing.index >= TIMING_SLOTS_MAX { return false }
+    timing.phase is "setup" | "check" | "probe" | "guard"
+}
+
+priv fn valid_pair(pair: Vec<str>) -> bool {
+    if pair.len() != 2 { return false }
+    for field in pair {
+        if field.is_empty() || field.len() > FAILED_TEST_FIELD_MAX { return false }
+        for ch in field.chars() {
+            if ch < 32 || (ch >= 127 && ch < 160) { return false }
+        }
+    }
+    true
+}
+
+pub fn ResultSet.observations(
+    report: ResultSet,
+    claim: symbiote.decisions.Claim,
+    runtime: str,
+) -> Vec<symbiote.decisions.Observation> fails { symbiote.Error } {
+    if report.probes.len() != symbiote.decisions.REPLAYS {
+        fail symbiote.Error { message: "wrong replay count" }
+    }
+    let observations: Vec<symbiote.decisions.Observation> = []
+    for probe in report.probes {
+        if claim.existing.is_some() {
+            observations.push(probe.existing(claim.title))
+        } else {
+            observations.push(probe.observe(runtime))
+        }
+    }
+    assert observations.len() == symbiote.decisions.REPLAYS
+    observations
+}
+
+pub fn ResultSet.baseline(report: ResultSet) -> Option<Vec<Vec<str>>> {
+    assert report.failed_tests.len() <= FAILED_TESTS_MAX
+    if report.checks { return .Some([]) }
+    if report.suite_only_fail { return .Some(report.failed_tests.clone()) }
+    .None
+}

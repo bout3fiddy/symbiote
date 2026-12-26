@@ -1,0 +1,143 @@
+namespace symbiote.verification
+
+priv fn borders() {
+    for (source, name, text) in [
+        (
+            "def test_a():\n    a()\n\ndef b():\n    b()\n",
+            "test_a",
+            "def test_a():\n    a()",
+        ),
+        (
+            "func TestA(t *T) {\n\ta()\n}\nfunc B() {\n}\n",
+            "TestA",
+            "func TestA(t *T) {\n\ta()\n}",
+        ),
+        (
+            "g(() => {\n  it(\"a\", () => b())\n})\n",
+            "a",
+            "  it(\"a\", () => b())",
+        ),
+        (
+            "g(() => {\nit('a', () => b())\n})\n",
+            "a",
+            "it('a', () => b())",
+        ),
+        (
+            "g(() => {\n  it('a', () => {\n    is('b')\n  })\n\n  it('c', () => c())\n})\n",
+            "a",
+            "  it('a', () => {\n    is('b')\n  })",
+        ),
+        (
+            "test('a', () => c());\ntest('b', () => c());\n",
+            "a",
+            "test('a', () => c());",
+        ),
+        (
+            "test('a', ({\n  b,\n}) => {\n  c()\n})\n\nc()\n",
+            "a",
+            "test('a', ({\n  b,\n}) => {\n  c()\n})",
+        ),
+    ] {
+        assert test_text(source, name) == .Some(text.clone())
+    }
+    for (source, name) in [
+        ("test('a', () => c())\ntest('a', () => c())\n", "a"),
+        ("test(\n  'old',\n  () => {\n    a()\n  },\n)\n", "old"),
+        ("test('a', () => is('b'))\ntest('b', () => c())\n", "b"),
+        ("test('a', () => {\n  b = `\n})\n`\n})\n", "a"),
+        ("test('a', () => {\n  /*\n})\n*/\n  c()\n})\n", "a"),
+        ("test('a', () => {\n  is(`\nb\n`)\n})\n", "a"),
+        ("test('a', () => c())\n  test('b', () => c())\n", "a"),
+        ("test('a', () => {\n  is(')')\n})\n", "a"),
+        ("fn a()\nwhere\n    T: B,\n{\n}\n", "a"),
+        ("def a():\n    is(\"\"\"\nb\n\"\"\")\n", "a"),
+    ] {
+        assert test_text(source, name).is_none()
+    }
+}
+
+priv fn no_tests() {
+    let example = "test('a', () => {\n  b()\n})\n"
+    assert test_text(example, "a").is_some()
+    for (above, below) in [("b('a')\n", ""), ("", "// 'a'\n"), ("", example.clone())] {
+        assert test_text("$above$example$below", "a").is_none()
+    }
+    for (source, name) in [
+        ("// test('a', () => c())\n", "a"),
+        ("  # def test_a():\n    #     b()\n", "test_a"),
+        ("const b = \"test('a', () => c())\"\n", "a"),
+        ("describe('a', () => {\n  b()\n})\n", "a"),
+        ("test.describe('a', () => {\n  b()\n})\n", "a"),
+        ("each('a', () => {\n  b()\n})\n", "a"),
+        ("const b = c('a', () => {\n  b()\n})\n", "a"),
+        ("function a() {\n  b()\n}\n", "a"),
+        ("fn a() {\n    b()\n}\n", "a"),
+        ("#[cfg(test)]\nfn a() {\n    b()\n}\n", "a"),
+        ("func a() {\n\tb()\n}\n", "a"),
+        ("def a():\n    b()\n", "a"),
+        ("for a in ['a']:\n    test(a)\n", "a"),
+        ("test('a', () => c()); test('b', () => d())\n", "a"),
+        ("test('a', () => c()); test('b', () => d())\n", "b"),
+        ("test('a', () => c('(')); test('b', () => d(')'))\n", "a"),
+        ("test('a', () => c()), test('b', () => d())\n", "a"),
+        ("test('a', () => c()); d = {}\n", "a"),
+        ("test('a', () => {\n  b()\n}); c()\n", "a"),
+        (
+            "test('a', () => {\n  b()\n}); test('c', () => {\n  d()\n})\n",
+            "a",
+        ),
+        ("#[test]\nfn a() {} fn b() {}\n", "a"),
+        ("/*\ntest('a', () => c())\n*/\n", "a"),
+        ("/* b */ /*\ntest('a', () => c())\n*/ // */\n", "a"),
+        ("const b = `\ntest('a', () => c())\n`\n", "a"),
+        ("\"\"\"\ndef test_a():\n    b()\n\"\"\"\n", "test_a"),
+    ] {
+        assert test_text(source, name).is_none()
+    }
+    for source in ["#[test]\nfn a() {\n    b()\n}\n", "test \"a\" {\n    b();\n}\n"] {
+        assert test_text(source, "a").is_some()
+    }
+}
+
+priv fn rewritten() {
+    let old = "test('old', () => {\n  a()\n\n  b()\n})"
+    let one = "test('one', () => {\n  one()\n})"
+    let two = "test('two', () => {\n  two()\n})"
+    let source = "import { a } from 'b' // c\n\n$one\n\n$old\n\n$two\n"
+    assert test_text(source, "old") == .Some(old.clone())
+    assert test_text(source, "ol").is_none()
+    assert test_text(source, "").is_none()
+    let items = [Overruled { path: "a", name: "old", text: old.clone() }]
+    let other = Overruled { path: "b", name: "old", text: old.clone() }
+    let new = "test('old', () => {\n  c()\n})"
+    let rewritten = replace_first(source, old, new)
+    let longer = "$rewritten\ntest('new', () => d())\n"
+    assert keeps_tests("a", source, rewritten, items, true)
+    assert keeps_tests("a", source, longer, items, true)
+    assert !keeps_tests("a", source, rewritten, [other], true)
+    let since = replace_first(source, "  a()", "  a(1)")
+    assert !keeps_tests("a", since, rewritten, items, true)
+    let replacements = [("  one()", "  1"), ("  two()", "  2"), (new.clone(), ""), ("'old'", "'o'")]
+    for (kept, lost) in replacements {
+        let after = replace_first(rewritten, kept, lost)
+        assert after != rewritten
+        assert !keeps_tests("a", source, after, items, true)
+    }
+    assert keeps_tests("a", source, rewritten, items, false)
+    let start = source.find(old) ?? 0
+    assert start > 0
+    for (at, _) in rewritten.char_indices() {
+        if at > start && at < start + new.len() { continue }
+        for byte in ["x", " ", "\n", "}"] {
+            let more = rewritten[..at].clone()
+            more.push(byte)
+            more.push(rewritten[at..])
+            assert !keeps_tests("a", source, more, items, false)
+        }
+    }
+    let beside = "$new\ntest('new', () => d())"
+    let gone = replace_first(source, old, "")
+    for after in [longer, replace_first(rewritten, new, beside), gone] {
+        assert !keeps_tests("a", source, after, items, false)
+    }
+}

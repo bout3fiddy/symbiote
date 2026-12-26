@@ -12,6 +12,8 @@ priv struct First {
 priv struct Choice {
     target: str
     primary: str
+    others: Option<Vec<str>> = .None
+    claim: Option<str> = .None
     first: Option<First>
 }
 
@@ -37,34 +39,30 @@ priv struct Preview {
 pub fn preview(repo: Repo, project: Project, json: bool) -> str
     needs { std.sys.Process, std.sys.Fs, store.SQLite }
     fails { Error, std.sys.IoError, std.json.Bad } {
-    let targets: Vec<str> = []
-    let documents: Vec<str> = []
+    let (targets, documents) = preview_inputs(project)
     let runtime = project.runtime
     let tree = project.tree
     let policy = project.guidance
-    for (path, size) in tree.files {
-        if !learning.source(path, size) { continue }
-        if (path.ends_with(".md") || path.ends_with(".tla")) && policy.can_read(path) {
-            documents.push(path.clone())
-        }
-        if policy.selected(path) && project.config.accepts(runtime, path) {
-            targets.push(path.clone())
-        }
-    }
     if targets.is_empty() { fail Error { message: "no eligible sources at HEAD" } }
     let choice = choose_first(repo, project, targets, documents)?
     let main = choice.primary
     let recipe = project.config.recipe(runtime, main, project.package, tree.paths)?
     assert recipe.runtime == runtime
     let notes = advice(repo, project, main)?
+    if choice.claim is .Some(title) {
+        notes.advice.fixed_here.retain { fixed => title != fixed }
+        notes.advice.open_findings.clear()
+    }
     let peers: Vec<str> = []
     if targets.contains(choice.target) {
         let source = repo.blob(project.base, main)?
         if source.contains("\0") { fail Error { message: "binary source" } }
         assert source.len() <= tree.bytes
-        peers = companions(policy, main, targets, source, notes.groups)
+        peers = choice.others.clone() ?? companions(policy, main, targets, source, notes.groups)
     }
-    if tree.paths.contains(recipe.probe_path) { fail Error { message: "probe path already exists" } }
+    if tree.paths.contains(recipe.probe_path) {
+        fail Error { message: "probe path already exists" }
+    }
     for peer in peers {
         let source = repo.blob(project.base, peer)?
         if source.contains("\0") { fail Error { message: "binary companion" } }
@@ -87,8 +85,28 @@ pub fn preview(repo: Repo, project: Project, json: bool) -> str
         guard_runs: notes.guards,
     }
     assert report.provider_calls == 0
-    assert report.companions.len() < policy.max_files
+    assert choice.others.is_some() || report.companions.len() < policy.max_files
     if json { std.json.encode(report) } else { report.outline() }
+}
+
+priv fn preview_inputs(project: Project) -> (Vec<str>, Vec<str>) {
+    let targets: Vec<str> = []
+    let documents: Vec<str> = []
+    let runtime = project.runtime
+    let tree = project.tree
+    let policy = project.guidance
+    for (path, size) in tree.files {
+        if !learning.source(path, size) { continue }
+        if (path.ends_with(".md") || path.ends_with(".tla")) && policy.can_read(path) {
+            documents.push(path.clone())
+        }
+        if policy.selected(path) && project.config.accepts(runtime, path) {
+            targets.push(path.clone())
+        }
+    }
+    assert targets.len() <= tree.files.len()
+    assert documents.len() <= tree.files.len()
+    (targets, documents)
 }
 
 priv fn Repo.blob(repo: Repo, base: Base, path: str) -> str needs { std.sys.Process }
@@ -114,8 +132,11 @@ priv fn choose_first(
     fails { Error, std.sys.IoError, std.json.Bad } {
     assert !targets.is_empty()
     assert targets.len() <= FILES_MAX
+    let fresh = new_documents(repo, project, documents)?
+    let saved = saved_choice(repo, project, targets, documents, !fresh.is_empty())?
+    if saved is .Some(choice) { return choice }
     let document: Option<str> = .None
-    for path in documents {
+    for path in fresh {
         if document is .Some(known) {
             let spec = path.ends_with(".tla")
             if !spec && known.ends_with(".tla") { continue }

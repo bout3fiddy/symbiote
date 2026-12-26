@@ -19,7 +19,7 @@ pub fn clipped(text: str, bytes_max: u64) -> str {
     let end = text.floor_char_boundary(std.num.min(text.len(), bytes_max))
     assert end <= bytes_max
     assert end == text.len() || end + 4 > bytes_max
-    text[..end]
+    text[..end].clone()
 }
 
 pub fn is_strictly_additive(before: str, after: str) -> bool {

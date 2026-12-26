@@ -1,0 +1,189 @@
+namespace symbiote
+
+priv const OFFERED: str = """
+    WITH RECURSIVE due(id) AS (
+        SELECT id FROM line
+        WHERE iif(kind = 'approval', state <> 'done' AND body ->> '$.merged_nr' IS NULL,
+            state = 'waiting' AND after_ms <=
+                round((julianday('now') - 2440587.5) * 86400000))
+        AND (kind NOT IN ('fix', 'approval') OR run IS NOT NULL)
+            AND (kind <> 'files' OR parent NOT IN (
+            SELECT id FROM line WHERE kind = 'invariant' AND outcome = 'disputed'))
+    ), up (id, is_reported, is_wide, harm, parent) AS (
+            SELECT id, added_by = 'agent', body ->> '$.spans' IS NOT NULL, harm, parent FROM line
+            WHERE id IN (SELECT id FROM due)
+            UNION ALL
+            SELECT up.id, iif(line.outcome = 'landed', nullif(is_reported, 0),
+                    max(is_reported, added_by = 'agent')),
+                is_wide OR line.body ->> '$.spans' IS NOT NULL, coalesce(up.harm, line.harm),
+                line.parent
+            FROM up JOIN line ON line.id = up.parent
+        )
+    SELECT json_object('id', id, 'run', run, 'tries', tries, 'harm', up.harm,
+            'misses', misses,
+            'is_reported', json(iif(is_reported, 'true', 'false')),
+            'is_wide', json(iif(is_wide, 'true', 'false')),
+            'is_changed', json(iif(was IS NULL, 'false', 'true')),
+            'is_again', json(iif(kind = 'files' AND added_by = 'symbiote' AND (was IS NULL
+                OR line.parent IN (SELECT id FROM line WHERE kind = 'invariant'
+                    AND added_by = 'symbiote')), 'true', 'false')),
+            'is_behind', json(iif(kind = 'behaviour' AND EXISTS (SELECT 1 FROM line AS near
+                WHERE near.parent = line.parent AND near.kind = 'behaviour'
+                    AND near.state = 'taken'),
+                'true', 'false')),
+            'kind', iif(kind = 'bug' AND body ->> '$.claim' IS NULL, 'invariant', kind),
+            'step', CASE kind
+                WHEN 'project' THEN
+                    iif(body ->> '$.path' = '.' OR body ->> '$.path' GLOB '*.tla',
+                    'derive', 'read')
+                WHEN 'behaviour' THEN 'derive'
+                WHEN 'invariant' THEN 'find'
+                WHEN 'files' THEN 'hunt'
+                WHEN 'bug' THEN iif(body ->> '$.claim' IS NULL, 'find', 'prove')
+                WHEN 'proof' THEN iif(body ->> '$.step.repair' IS NULL, 'judge', 'repair')
+                WHEN 'fix' THEN 'review'
+                ELSE 'land' END)
+        FROM up JOIN line USING (id) LEFT JOIN (
+            SELECT max(id) AS last, parent AS rule, same AS was, (SELECT group_concat(path) FROM (
+                SELECT value ->> '$.path' AS path FROM json_each(body, '$.files') ORDER BY path
+            )) AS paths
+            FROM line WHERE kind = 'files' AND state = 'done' AND outcome <> 'stale'
+                AND parent IN (SELECT parent FROM line
+                    WHERE kind = 'files' AND state = 'waiting' AND added_by = 'symbiote')
+            GROUP BY parent, paths
+        ) ON kind = 'files' AND added_by = 'symbiote' AND rule = line.parent AND was <> same
+            AND paths = (
+                SELECT group_concat(path) FROM (
+                    SELECT value ->> '$.path' AS path FROM json_each(line.body, '$.files')
+                    ORDER BY path))
+            AND NOT EXISTS (SELECT 1 FROM line AS bug
+                WHERE bug.parent = last AND bug.outcome = 'landed')
+        WHERE up.parent IS NULL
+    """
+
+pub fn offered(repo: Repo) -> Vec<queue.Waiting>
+    needs { std.sys.Fs, store.SQLite } fails { Error, std.sys.IoError, std.json.Bad } {
+    let waiting: Vec<queue.Waiting> = []
+    for row in repo.query(OFFERED)? {
+        waiting.push(std.json.decode<queue.Waiting>(row)?)
+    }
+    let count = waiting.len()
+    assert count / 8 <= queue.OPEN_MAX.to_u64()
+    let working: Vec<decisions.Action> = []
+    for row in repo.query("SELECT json_quote(action) FROM working")? {
+        working.push(std.json.decode<decisions.Action>(row)?)
+    }
+    let ready = queue.line_up(move waiting, working)
+    assert ready.len() <= count
+    ready
+}
+
+@derive(std.Json)
+priv struct Offer {
+    words: str
+    runtime: Option<str>
+    target: Option<str>
+    title: Option<str>
+    source: Option<str>
+    version: Option<str>
+    files: Vec<str>
+}
+
+priv fn offer(repo: Repo, row: queue.Waiting) -> Option<Offer>
+    needs { std.sys.Fs, store.SQLite } fails { Error, std.sys.IoError, std.json.Bad } {
+    let id = row.id
+    assert id > 0
+    let sql = """
+        WITH RECURSIVE above AS (
+            SELECT id, parent, kind, body FROM line WHERE id = $id
+            UNION ALL
+            SELECT l.id, l.parent, l.kind, l.body FROM above JOIN line l ON l.id = above.parent
+            WHERE NOT (above.kind = 'bug' AND l.kind = 'fix') LIMIT 16
+        ), sources AS (
+            SELECT id, CASE kind
+                WHEN 'project' THEN body ->> '$.path'
+                WHEN 'behaviour' THEN nullif(body ->> '$.source', '')
+                WHEN 'invariant' THEN body ->> '$.formula.file'
+                END AS path
+            FROM above WHERE id <> $id OR kind <> 'invariant'
+        )
+        SELECT json_object('words', words, 'runtime', body ->> '$.runtime',
+            'target', body ->> '$.target', 'title', body ->> '$.claim.title',
+            'source', (SELECT path FROM sources WHERE path IS NOT NULL ORDER BY id DESC LIMIT 1),
+            'version', body ->> '$.oid',
+            'files', (SELECT json_group_array(value ->> '$.path') FROM json_each(body, '$.files')))
+        FROM line WHERE id = $id AND state = 'waiting'
+        """
+    let records = repo.query(sql)?
+    assert records.len() <= 1
+    if records.is_empty() { return .None }
+    .Some(std.json.decode<Offer>(records[0])?)
+}
+
+priv fn saved_choice(
+    repo: Repo, project: Project, targets: Vec<str>, documents: Vec<str>, fresh: bool
+) -> Option<Choice> needs { std.sys.Fs, store.SQLite }
+    fails { Error, std.sys.IoError, std.json.Bad } {
+    let start = queue.Start { is_told: false, can_hunt: true }
+    for next in offered(repo)? {
+        if !next.starts(start) { continue }
+        if fresh && !next.is_reported && (next.kind == .Files || next.kind == .Invariant) {
+            break
+        }
+        let .Some(row) = offer(repo, next)? else { continue }
+        if row.runtime is .Some(own) && own != project.runtime { continue }
+        let step = std.json.decode<str>(std.json.encode(next.step))?
+        let first = First { step, words: row.words.clone() }
+        let path = row.source ?? "."
+        let target = if documents.contains(path) { path.clone() } else { "." }
+        let choice = Choice { target, primary: targets[0].clone(), first: .Some(first) }
+        match next.step {
+            .Hunt => {
+                if row.files.is_empty() { continue }
+                if (row.files.any { path => !targets.contains(path) }) { continue }
+                choice.target = row.files[0].clone()
+                choice.primary = row.files[0].clone()
+                let lenses = queue.standing()
+                if !(lenses.any { lens => lens.1 == row.words }) {
+                    let others = row.files.slice(1, row.files.len())
+                    choice.others = .Some(others)
+                }
+            },
+            .Prove => {
+                let .Some(name) = row.target else { continue }
+                if !targets.contains(name) { continue }
+                choice.target = name.clone()
+                choice.primary = name.clone()
+                choice.claim = row.title.clone()
+            },
+            .Read | .Derive if next.kind == .Project && path != "." => {
+                if choice.target != path { continue }
+                let version: Option<str> = try project.tree.versions.get(path)
+                if version != row.version { continue }
+            },
+            _ => (),
+        }
+        assert targets.contains(choice.primary)
+        assert !choice.target.is_empty()
+        return .Some(choice)
+    }
+    .None
+}
+
+priv fn new_documents(repo: Repo, project: Project, documents: Vec<str>) -> Vec<str>
+    needs { std.sys.Fs, store.SQLite } fails { Error, std.sys.IoError, std.json.Bad } {
+    if documents.is_empty() { return [] }
+    let sql = """
+        SELECT DISTINCT json_array(body ->> '$.path', body ->> '$.oid') FROM line
+        WHERE kind = 'project' AND outcome IS NOT 'stale' AND body ->> '$.path' <> '.'
+        """
+    let known: Set<str> = []
+    for record in repo.query(sql)? {
+        let version = std.json.decode<Vec<str>>(record)?
+        if version.len() != 2 { fail Error { message: "invalid document row" } }
+        if (project.tree.versions.get(version[0]) ?? "") == version[1] {
+            known.insert(version[0].clone())
+        }
+    }
+    documents.filter { path => !known.contains(path) }
+}

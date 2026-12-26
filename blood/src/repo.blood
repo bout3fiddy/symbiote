@@ -6,6 +6,7 @@ priv const GIT_BYTES_MAX: u64 = 2 * 1024 * 1024
 pub struct Repo {
     pub root: str
     pub state: str
+    pub tracking: Option<str> = .None
 }
 
 priv fn open_repo(path: str) -> Repo needs { std.sys.Process }
@@ -22,11 +23,28 @@ priv fn open_repo(path: str) -> Repo needs { std.sys.Process }
 
 priv fn git(dir: str, args: Vec<str>, limit: u64) -> str needs { std.sys.Process }
     fails { Error, std.sys.IoError } {
+    git_run(dir, args, limit, [])?
+}
+
+priv fn git_run(dir: str, args: Vec<str>, limit: u64, env: Vec<str>) -> str
+    needs { std.sys.Process } fails { Error, std.sys.IoError } {
+    let bytes = git_bytes(dir, args, limit, env)?
+    bytes.to_str() catch {
+        Malformed {} => fail Error { message: "invalid UTF-8 in Git output" }
+    }
+}
+
+priv fn git_bytes(dir: str, args: Vec<str>, limit: u64, env: Vec<str>) -> Vec<u8>
+    needs { std.sys.Process } fails { Error, std.sys.IoError } {
     assert !args.is_empty()
     assert limit > 0
     let cmd = std.sys.command("git")
     cmd.cwd = dir.clone()
-    cmd.env = .Some(["GIT_OPTIONAL_LOCKS=0", "GIT_TERMINAL_PROMPT=0", "LC_ALL=C"])
+    let settings = env.clone()
+    settings.push("GIT_OPTIONAL_LOCKS=0")
+    settings.push("GIT_TERMINAL_PROMPT=0")
+    settings.push("LC_ALL=C")
+    cmd.env = .Some(move settings)
     cmd.args = [
         "--no-replace-objects",
         "-c", "core.hooksPath=/dev/null",
@@ -34,7 +52,7 @@ priv fn git(dir: str, args: Vec<str>, limit: u64) -> str needs { std.sys.Process
         "-c", "safe.bareRepository=explicit"
     ]
     for arg in args { cmd.args.push(arg.clone()) }
-    cmd.timeout_ns = GIT_TIMEOUT_NS
+    cmd.timeout_ns = if args[0] == "clone" { CLONE_TIMEOUT_NS } else { GIT_TIMEOUT_NS }
     let result = std.sys.run_bytes(cmd, limit)?
     if result.timed_out { fail Error { message: "git timed out" } }
     if result.truncated { fail Error { message: "git output exceeds $limit bytes" } }
@@ -42,9 +60,7 @@ priv fn git(dir: str, args: Vec<str>, limit: u64) -> str needs { std.sys.Process
         if args[0] == "rev-parse" { fail Error { message: "expected a Git working tree" } }
         fail Error { message: "git ${args[0]} failed" }
     }
-    result.stdout.to_str() catch {
-        Malformed {} => fail Error { message: "invalid UTF-8 in Git output" }
-    }
+    move result.stdout
 }
 
 pub fn Repo.query(repo: Repo, sql: str) -> Vec<str> needs { std.sys.Fs, store.SQLite }
@@ -58,17 +74,15 @@ pub fn Repo.query(repo: Repo, sql: str) -> Vec<str> needs { std.sys.Fs, store.SQ
 pub fn Repo.inspect(repo: Repo, id: u64, evidence: bool) -> str
     needs { std.sys.Fs, store.SQLite } fails { Error, std.sys.IoError, std.json.Bad } {
     assert id > 0
-    let field = if evidence {
-        r"json_set(record, '$.evidence', json(proof))"
-    } else {
-        r"json_remove(record, '$.evidence')"
-    }
-    let rows = repo.query("SELECT $field FROM trace WHERE id = $id")?
-    assert rows.len() <= 1
-    if rows.is_empty() { fail Error { message: "unknown run" } }
-    let saved = std.json.Cursor.new(rows[0]).field("run")?.field("id")?.as_u64()?
-    if saved != id { fail Error { message: "invalid run" } }
-    rows[0].clone()
+    let rows = repo.query("SELECT record FROM trace WHERE id = $id")?
+    let trace = single_trace(rows, id)?
+    let encoded = std.json.encode(trace)
+    if !evidence { return move encoded }
+    let proof = repo.values("SELECT proof FROM run WHERE id = $id AND proof IS NOT NULL")?
+    let result = std.json.decode<Map<str, std.json.Value>>(encoded)?
+    assert !result.contains("evidence")
+    result.insert("evidence", proof.get(0) ?? .Null)
+    std.json.encode(result)
 }
 
 priv fn storage_home() -> str needs { std.sys.Env } fails { Error } {

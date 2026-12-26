@@ -1,0 +1,97 @@
+namespace symbiote.verification
+
+priv const TEST_NAME: str = "test_limit"
+
+priv fn capture(runtime: str, text: str) fails { symbiote.Error } {
+    let (source, path) = match runtime {
+        "rust" => ("src/lib.rs", "src/tests.rs"),
+        "go" => ("clamp.go", "clamp_test.go"),
+        "zig" => ("src/root.zig", "src/test.zig"),
+        "python" => ("clamp.py", "test_clamp.py"),
+        "bun" => ("range.ts", "range.spec.ts"),
+        "node" => ("range.ts", "range.test.ts"),
+        _ => return,
+    }
+    check_runtime(runtime, source, path, text)?
+    if runtime is "node" | "bun" { check_runtime(runtime, source, "tests/range.ts", text)? }
+}
+
+priv fn check_runtime(runtime: str, source: str, path: str, text: str)
+    fails { symbiote.Error } {
+    let settings = symbiote.profile.config("{}")?
+    let paths: Vec<str> = [source.clone(), path.clone()]
+    if runtime == "rust" { paths.push("Cargo.toml") }
+    let recipe = settings.recipe(runtime, source, "{}", paths)?
+    let plan = Plan { recipe, target: source.clone(), nearest: .Some(path.clone()) }
+    plan.context.insert(source.clone(), "max(n, limit)")
+    plan.context.insert(path.clone(), TEST_NAME.clone())
+    let claim = symbiote.decisions.Claim {
+        title: TEST_NAME.clone(), probe: "max(n, limit)", existing: .Some(source.clone())
+    }
+    let touched = [source.clone()]
+    let forged = symbiote.decisions.Step.Prove(claim.clone())
+    assert (try plan.configuration(forged, touched, false, false)).is_err()
+    claim.existing = .Some(path.clone())
+    let stale = symbiote.decisions.Step.Prove(claim.clone())
+    assert (try plan.configuration(stale, touched, false, false)).is_err()
+    claim.probe = TEST_NAME.clone()
+    let proof = plan.configuration(.Prove(claim.clone()), touched, false, false)?
+    assert !proof.suite && proof.expected.len() == 2
+    let .Some(existing) = proof.existing else { fail symbiote.Error { message: "no claim" } }
+    assert existing.path == path
+    assert existing.command == (plan.recipe.test_command(path, .Some(TEST_NAME.clone())) ?? [])
+    let report = simulate_result(proof)?
+    let seen = report.observations(claim, runtime)?
+    assert seen.all { item => item is .Assertion(_) }
+    let assessment = plan.assess(.Prove(claim.clone()), report, Followup {})?
+    assert assessment.reply == .Prove(seen.clone())
+    assert report.kept_test_fault(claim, runtime, false)?.is_none()
+    assert report.kept_test_fault(claim, runtime, true)?.is_some()
+    let focus = plan.recipe.test_command(path, .None) ?? []
+    assert plan.checks(touched, false, true, false) == [focus.clone()]
+    assert (try plan.recipe.checks.insert(0, ["typecheck"])).is_ok()
+    claim.existing = .None
+    claim.probe = text.clone()
+    let verify = symbiote.decisions.Step.Verify(symbiote.decisions.Candidate {
+        proof: symbiote.decisions.Proof { claim: claim.clone(), failure: "expected 9" },
+        edit: symbiote.decisions.Edit { edits: [] },
+    })
+    let request = plan.configuration(verify, touched, true, false)?
+    assert request.suite && request.existing.is_none()
+    assert request.probe == .Some(text.clone())
+    assert request.recipe.checks == [["typecheck"], focus.clone()]
+    assert request.recipe.probe_command == plan.recipe.probe_command
+    let verdict = simulate_result(request)?
+    assert !verdict.checks && verdict.baseline().is_none()
+    assert verdict.observations(claim, runtime)?.len() == symbiote.decisions.REPLAYS
+    let review = plan.assess(verify, verdict, Followup { fast: true })?
+    assert review.reply is .Verify(false, _)
+    assert review.correction.is_some()
+    plan.mutation_verify = .Some(["check", "mutants"])
+    let hardened = plan.checks(touched, false, true, true)
+    assert hardened == [["typecheck"], focus.clone(), ["check", "mutants"]]
+    assert plan.targeted([[path.clone(), TEST_NAME.clone()]]) == [focus]
+    assert plan.targeted([["unknown", TEST_NAME.clone()]]) == plan.recipe.checks
+    assert (plan.context.get(source) ?? "") == "max(n, limit)"
+}
+
+priv fn simulate_result(request: Request) -> ResultSet fails { symbiote.Error } {
+    let .Ok(read) = (try std.json.decode<Request>(std.json.encode(request))) else {
+        fail symbiote.Error { message: "invalid runner request" }
+    }
+    assert read.replays == symbiote.decisions.REPLAYS
+    assert read.suite == read.existing.is_none()
+    let failure = Probe { code: 1, output: "AssertionError: expected 9" }
+    let report = ResultSet {
+        checks: !read.suite,
+        probes: Vec.filled<Probe>(read.replays, failure),
+        guards: [],
+        timings: [],
+    }
+    let output = "$RESULT${std.json.encode(report)}\n"
+    assert (try results("$output$output")).is_err()
+    assert (try results("no result")).is_err()
+    report.probes.push(Probe { code: 0, output: "passed" })
+    assert (try results("$RESULT${std.json.encode(report)}")).is_err()
+    results(output)?
+}

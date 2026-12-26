@@ -1,0 +1,78 @@
+namespace symbiote.verification
+
+priv const DETAILS_MAX: u64 = 2
+priv const DETAILS: [str; 6] = [
+    "Expected:", "Received:", "expected:", "actual:", "- Expected", "+ Received",
+]
+
+priv fn bun_count(output: str, label: str) -> Option<u64> {
+    assert label is "expect() calls" | "expect() call" | "fail" | "pass"
+    if output.contains("Unhandled error") || output.contains("Unhandled rejection") {
+        return .None
+    }
+    let result: Option<u64> = .None
+    for line in output.lines() {
+        let .Ok(parts) = (try line.trim().split_once(" ")) else { continue }
+        if parts.after != label { continue }
+        let count: Option<u64> = try std.num.parse_u64(parts.before)
+        if count.is_none() { continue }
+        if result.is_some() { return .None }
+        result = count
+    }
+    result
+}
+
+priv fn bun_refusal(output: str) -> str {
+    match bun_count(output, "fail") {
+        .Some(0) => "no test fails",
+        .Some(1) => {
+            let reason = "the test that fails threw an error of another kind. Catch it and "
+            reason.push("compare it with expect(...), without a message of its own, ")
+            reason.push("or mend the setup")
+            reason
+        },
+        .Some(_) => "several tests fail. Keep the one that shows it, mend or drop the others",
+        .None => {
+            let reason = "the file did not load, something threw outside a test, or what failed "
+            reason.push("is no assertion")
+            reason
+        },
+    }
+}
+
+priv fn bun_failure(output: str) -> Option<str> {
+    if bun_count(output, "fail") != .Some(1) { return .None }
+    let assertion = ""
+    let details: u64 = 0
+    for line in output.lines() {
+        let kind = if (try line.split_once(": ")) is .Ok(parts) { parts.before.clone() } else { "" }
+        if kind == "error" || (kind.ends_with("Error") && !kind.contains(" ")) {
+            let reason = line.strip_prefix("error: ") ?? line.clone()
+            assertion = if kind == "AssertionError" || reason.starts_with("expect(") {
+                first_chars(reason, LINE_CHARS_MAX)
+            } else {
+                ""
+            }
+            details = 0
+        } else if (try line.strip_prefix("(fail) ")) is .Ok(name) {
+            let label = name.clone()
+            if (try name.rsplit_once(" [")) is .Ok(parts) && parts.after.ends_with("ms]") {
+                label = parts.before.clone()
+            }
+            if label.is_empty() || assertion.is_empty() { return .None }
+            return .Some("$label: $assertion")
+        } else if !assertion.is_empty() && details < DETAILS_MAX {
+            let detail = line.trim()
+            for prefix in DETAILS {
+                if !detail.starts_with(prefix) { continue }
+                let piece = first_chars(detail, 160)
+                if assertion.len() + piece.len() + 3 <= 512 { assertion.push(" | $piece") }
+                details += 1
+                assert details <= DETAILS_MAX
+                assert assertion.len() <= LINE_CHARS_MAX * 4
+                break
+            }
+        }
+    }
+    .None
+}

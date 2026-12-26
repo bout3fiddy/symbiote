@@ -1,0 +1,297 @@
+namespace symbiote.decisions
+
+pub const BEHAVIOURS_MAX: u64 = 12
+pub const INVARIANTS_MAX: u64 = 24
+pub const PLACES_MAX: u64 = 12
+pub const WAYS_MAX: u64 = 8
+priv const SPANS_MAX: u64 = 12
+pub const SENTENCE_CHARS_MAX: u64 = 300
+priv const QUOTE_CHARS_MIN: u64 = 20
+priv const DEFINITION_BYTES_MAX: u64 = 4 * 1024
+pub const HOW_CHARS_MAX: u64 = 2000
+
+@derive(std.Json, Eq)
+@std.Json(deny_unknown_fields)
+pub struct Skipped {
+    pub name: str
+    pub why: SkipReason
+}
+
+@derive(Copy, Eq, std.Json)
+@std.Json(rename_all: "snake_case")
+pub enum SkipReason { Types }
+
+@derive(std.Json, Eq)
+@std.Json(deny_unknown_fields)
+pub struct Gone {
+    pub name: str
+    pub why: str
+}
+
+pub fn squeezed(text: str) -> str {
+    let output = ""
+    let space = false
+    for ch in text.chars() {
+        if std.text.is_whitespace(ch) {
+            space = !output.is_empty()
+        } else {
+            if space { output.push(" ") }
+            output.push_char(ch)
+            space = false
+        }
+    }
+    assert !output.contains("\n")
+    assert !output.contains("\t")
+    assert !output.ends_with(" ")
+    output
+}
+
+pub fn plain(text: str) -> str { squeezed(text).lower() }
+
+priv fn bare(text: str) -> str {
+    plain(text.replace("\\*", "").replace("*", "").replace("`", ""))
+}
+
+pub fn says(text: str, quote: str) -> bool {
+    let passage = bare(quote)
+    !passage.is_empty() && bare(text).contains(passage)
+}
+
+pub fn settled(definition: str) -> str {
+    let parts = definition.split("\"")
+    let result = ""
+    for at in 0..parts.len() {
+        if at > 0 { result.push("\"") }
+        if at % 2 == 0 { result.push(squeezed(parts[at])) } else { result.push(parts[at]) }
+    }
+    assert result.len() <= definition.len()
+    assert result.split("\"").len() == parts.len()
+    result
+}
+
+pub fn is_defined(module: str, name: str, earlier: str) -> bool {
+    let current = definition(module, name)
+    assert !name.is_empty()
+    assert current.is_empty() || current.starts_with(name)
+    settled(current) == settled(earlier)
+}
+
+priv fn without_comments(text: str) -> str {
+    let code = ""
+    let at: u64 = 0
+    while at < text.len() {
+        let .Ok(start) = (try text.find_from("(*", at)) else { break }
+        code.push(text[at..start])
+        code.push(" ")
+        let .Ok(end) = (try text.find_from("*)", start + 2)) else { return move code }
+        assert end + 2 > at
+        at = end + 2
+    }
+    assert at <= text.len()
+    code.push(text[at..])
+    code
+}
+
+pub fn checked_names(configuration: str) -> Vec<str> {
+    let names: Vec<str> = []
+    let checking = false
+    for line in without_comments(configuration).lines() {
+        let end = line.find("\\*") ?? line.len()
+        for word in squeezed(line[..end]).split(" ") {
+            match word {
+                "" => (),
+                "INVARIANT" | "INVARIANTS" | "PROPERTY" | "PROPERTIES" => checking = true,
+                "CONSTANT" | "CONSTANTS" | "SPECIFICATION" | "INIT" | "NEXT"
+                | "SYMMETRY" | "VIEW" | "ALIAS" | "CONSTRAINT" | "CONSTRAINTS"
+                | "ACTION_CONSTRAINT" | "ACTION_CONSTRAINTS" | "CHECK_DEADLOCK"
+                | "POSTCONDITION" => checking = false,
+                _ => {
+                    if checking && !names.contains(word) { names.push(word.clone()) }
+                },
+            }
+        }
+    }
+    assert !names.contains("")
+    names
+}
+
+priv fn identifiers(line: str) -> Vec<str> {
+    let words: Vec<str> = []
+    let first = ""
+    for ch in line.chars() {
+        if std.text.is_alphanumeric(ch) || ch == '_' {
+            first.push_char(ch)
+        } else if !first.is_empty() || words.is_empty() {
+            words.push(move first)
+            first = ""
+        }
+    }
+    if !first.is_empty() { words.push(move first) }
+    words
+}
+
+priv fn definitions(module: str) -> Map<str, str> {
+    let parts: Map<str, str> = []
+    let open = ""
+    for line in module.lines() {
+        if line.trim().is_empty() { continue }
+        let ch = std.text.decode_char(line, 0)
+        if !std.text.is_whitespace(ch.c) {
+            let first = identifiers(line).get_cloned(0) ?? ""
+            let fresh = line.contains("==") && !parts.contains(first)
+            open = if fresh { first } else { "" }
+        }
+        if open.is_empty() { continue }
+        let part = parts.remove(open) ?? ""
+        if !part.is_empty() { part.push("\n") }
+        part.push(line)
+        parts.insert(open.clone(), move part)
+    }
+    assert !parts.contains("")
+    parts
+}
+
+pub fn definition(module: str, name: str) -> str {
+    assert !name.is_empty()
+    let parts = definitions(module)
+    if !parts.contains(name) { return "" }
+    let used: Vec<str> = [name.clone()]
+    let at: u64 = 0
+    let body = ""
+    while at < used.len() {
+        let part = parts.get(used[at]) ?? ""
+        assert !part.is_empty()
+        if at > 0 { body.push("\n\n") }
+        body.push(part)
+        if body.len() >= DEFINITION_BYTES_MAX { break }
+        for word in identifiers(part) {
+            if parts.contains(word) && !used.contains(word) { used.push(word.clone()) }
+        }
+        at += 1
+        assert used.len() <= parts.len()
+    }
+    clipped(body, DEFINITION_BYTES_MAX).clone()
+}
+
+pub fn brief(text: str, limit: u64) -> Result<str, str> {
+    assert limit > 0
+    let result = squeezed(text)
+    let count = result.char_count()
+    if count == 0 || count > limit { return .Err("has $count characters, 1 to $limit are allowed") }
+    assert !result.is_empty()
+    .Ok(result)
+}
+
+pub fn sentence(text: str) -> Result<str, str> {
+    let result = brief(text, SENTENCE_CHARS_MAX)?
+    if result.contains("`") || result.contains("_") {
+        return .Err("names something from the code, say it in plain words")
+    }
+    let words = result.split(" ")
+    assert !words.is_empty()
+    for at in 1..words.len() {
+        let before = words[at - 1]
+        if !before.ends_with(".") && !before.ends_with("!") && !before.ends_with("?") { continue }
+        let first = std.text.decode_char(words[at], 0).c
+        if std.text.lower_char(first) != first {
+            return .Err("holds more than one sentence, write one")
+        }
+    }
+    .Ok(result)
+}
+
+pub fn Behaviour.checked(behaviour: Behaviour, text: str) -> Result<Behaviour, str> {
+    let words = sentence(behaviour.words).map_err { move why => "words $why" }?
+    let quote = brief(behaviour.quote, SENTENCE_CHARS_MAX).map_err { move why => "quote $why" }?
+    if !says(text, quote) {
+        return .Err("quote is not in text: copy one unbroken passage, signs included")
+    }
+    if !says(quote, text) && quote.char_count() < QUOTE_CHARS_MIN {
+        return .Err("quote has less than $QUOTE_CHARS_MIN characters")
+    }
+    assert words.char_count() <= SENTENCE_CHARS_MAX
+    assert quote.char_count() <= SENTENCE_CHARS_MAX
+    .Ok(Behaviour { words, quote })
+}
+
+priv fn prefix(text: str, limit: u64) -> str {
+    let chars: u64 = 0
+    for (offset, _) in text.char_indices() {
+        if chars == limit { return text[..offset] }
+        chars += 1
+    }
+    text.clone()
+}
+
+pub fn Invariant.checked(rule: Invariant, checks: Vec<str>) -> Result<Invariant, str> {
+    let words = sentence(rule.words).map_err { move why => "words $why" }?
+    let formula = rule.formula.clone()
+    if formula is .Some(name) && name.trim().is_empty() { formula = .None }
+    if formula.is_none() && !checks.is_empty() {
+        return .Err("has no formula: copy the name from request.checks")
+    }
+    if formula is .Some(name) && !checks.contains(name) {
+        return .Err("formula ${prefix(name, 80)} is not in request.checks, copy one of them")
+    }
+    let spans = rule.spans.clone()
+    spans.sort()
+    spans.dedup()
+    assert words.char_count() <= SENTENCE_CHARS_MAX
+    assert spans.len() <= rule.spans.len()
+    .Ok(Invariant { words, formula, harm: rule.harm, spans })
+}
+
+pub fn Invariant.spanning(rule: Invariant, source: u64 -> Option<str>) -> Result<Invariant, str> {
+    let current = rule.checked([])?
+    let sources: Set<str> = []
+    for number in current.spans {
+        let .Some(document) = source(number) else {
+            return .Err("spans has $number, no number in text")
+        }
+        let _ = sources.insert(document)
+    }
+    if sources.len() < 2 {
+        return .Err("spans needs sentences from two documents, or it is no wide rule")
+    }
+    if current.spans.len() > SPANS_MAX { return .Err("spans has more than $SPANS_MAX numbers") }
+    assert current.formula.is_none()
+    assert sources.len() <= current.spans.len()
+    .Ok(current)
+}
+
+pub fn Skipped.checked(item: Skipped, checks: Vec<str>) -> Result<Skipped, str> {
+    if !checks.contains(item.name) {
+        return .Err("${prefix(item.name, 80)} is not in request.checks")
+    }
+    assert checks.contains(item.name)
+    assert !item.name.is_empty()
+    .Ok(item.clone())
+}
+
+pub fn Gone.checked(item: Gone, known: Vec<str>) -> Result<Gone, str> {
+    if !known.contains(item.name) {
+        return .Err("${prefix(item.name, 80)} is no name from request.known")
+    }
+    let brief_why = brief(item.why, SENTENCE_CHARS_MAX)
+    let why = brief_why.map_err { move error => "why of ${item.name} $error" }?
+    let end = why.len()
+    while end > 0 && why.byte(end - 1) == '.' { end -= 1 }
+    assert known.contains(item.name)
+    assert !why.contains("\n")
+    .Ok(Gone { name: item.name.clone(), why: why[..end].clone() })
+}
+
+pub fn Location.checked(item: Location, known: str -> bool) -> Result<Location, str> {
+    let trimmed = item.path.trim()
+    let at: u64 = 0
+    while at < trimmed.len() && trimmed[at..].starts_with("./") { at += 2 }
+    let path = trimmed[at..].clone()
+    let short = prefix(path, 200)
+    if !known(path) {
+        return .Err("$short is no production code in catalog that can be repaired here")
+    }
+    let why = brief(item.why, SENTENCE_CHARS_MAX).map_err { move error => "why of $short $error" }?
+    assert !path.starts_with("./")
+    assert !why.is_empty()
+    .Ok(Location { path, why })
+}

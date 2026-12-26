@@ -1,0 +1,287 @@
+namespace symbiote.decisions
+
+priv struct Tag {
+    name: str
+    body: str = ""
+}
+
+priv fn malformed(at: u64) -> std.json.Bad {
+    std.json.Bad { at, expected: "one variant", found: .Other }
+}
+
+priv fn tag(bytes: [u8], mut at: u64, depth: u64) -> Tag fails { std.json.Bad } {
+    let raw = std.json.raw_value_at(bytes, mut at, depth)?
+    let cursor = std.json.Cursor.new(raw)
+    if cursor.kind()? == .Str { return Tag { name: cursor.as_str()? } }
+    let .Some(field) = cursor.next_field()? else { fail malformed(at) }
+    let name = field.key_str()?.clone()
+    let body = std.text.from_utf8_slice(field.value.raw()?) ?? ""
+    let body = body.clone()
+    if cursor.next_field()?.is_some() { fail malformed(at) }
+    assert !body.is_empty()
+    Tag { name, body }
+}
+
+priv fn tagged<T: std.Json>(key: str, value: T) -> str {
+    let output = std.json.Writer.new()
+    output.begin_object()
+    output.field(key, value)
+    output.end_object()
+    output.finish()
+}
+
+@derive(std.Json)
+priv struct CheckReply { checks: bool, probes: Vec<Observation> }
+
+@derive(std.Json)
+priv struct Published { branch: str, commit: str }
+
+priv fn row_reply(rows: Vec<(u64, Vec<Entry>)>) -> str {
+    let output = std.json.Writer.new()
+    output.begin_object()
+    output.key("rows")
+    output.begin_array()
+    for (id, entries) in rows {
+        output.begin_array()
+        output.u64(id)
+        output.value(entries)
+        output.end_array()
+    }
+    output.end_array()
+    output.end_object()
+    output.finish()
+}
+
+priv fn read_rows(body: str) -> Reply fails { std.json.Bad } {
+    let rows: Vec<(u64, Vec<Entry>)> = []
+    let cursor = std.json.Cursor.new(body)
+    while cursor.next_elem()? is .Some(item) {
+        let row = item.clone()
+        let .Some(id) = row.next_elem()? else { fail malformed(cursor.offset()) }
+        let id = id.as_u64()?
+        let .Some(entries) = row.next_elem()? else { fail malformed(cursor.offset()) }
+        let parsed = entries.decode<Vec<Entry>>()?
+        if row.next_elem()?.is_some() { fail malformed(cursor.offset()) }
+        rows.push((id, move parsed))
+    }
+    .Rows(rows)
+}
+
+pub impl std.Json for Step {
+    fn to_json(item: Step, mut out: [u8], mut at: u64) {
+        let raw = match item {
+            .Read => "\"read\"",
+            .Derive => "\"derive\"",
+            .Find => "\"find\"",
+            .Baseline => "\"baseline\"",
+            .Hunt => "\"hunt\"",
+            .Simulate(value) => tagged("simulate", value),
+            .Prove(value) => tagged("prove", value),
+            .Judge(value) => tagged("judge", value),
+            .Repair(value) => tagged("repair", value),
+            .Verify(value) => tagged("verify", value),
+            .Review(value) => tagged("review", value),
+            .Publish(value) => tagged("publish", value),
+            .Stop(value) => tagged("stop", value),
+        }
+        std.json.put(mut out, mut at, raw)
+    }
+
+    fn from_json(bytes: [u8], mut at: u64) -> Step fails { std.json.Bad } {
+        read_step(tag(bytes, mut at, 0)?)?
+    }
+
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> Step fails { std.json.Bad } {
+        read_step(tag(bytes, mut at, depth)?)?
+    }
+
+    fn absent() -> Step fails { std.json.Bad } { fail malformed(0) }
+}
+
+priv fn read_step(input: Tag) -> Step fails { std.json.Bad } {
+    match input.name {
+        "read" if input.body.is_empty() => .Read,
+        "derive" if input.body.is_empty() => .Derive,
+        "find" if input.body.is_empty() => .Find,
+        "baseline" if input.body.is_empty() => .Baseline,
+        "hunt" if input.body.is_empty() => .Hunt,
+        "simulate" => .Simulate(std.json.decode<Slice>(input.body)?),
+        "prove" => .Prove(std.json.decode<Claim>(input.body)?),
+        "judge" => .Judge(std.json.decode<Proof>(input.body)?),
+        "repair" => .Repair(std.json.decode<Proof>(input.body)?),
+        "verify" => .Verify(std.json.decode<Candidate>(input.body)?),
+        "review" => .Review(std.json.decode<Candidate>(input.body)?),
+        "publish" => .Publish(std.json.decode<Candidate>(input.body)?),
+        "stop" => .Stop(std.json.decode<Outcome>(input.body)?),
+        _ => fail malformed(0),
+    }
+}
+
+pub impl std.Json for Phase {
+    fn to_json(item: Phase, mut out: [u8], mut at: u64) {
+        let raw = match item {
+            .Preparing => "\"preparing\"",
+            .Publishing(value) => tagged("publishing", value),
+            .Checking(value) => tagged("checking", value),
+            .Merging(value) => tagged("merging", value),
+            .Monitoring(value) => tagged("monitoring", value),
+        }
+        std.json.put(mut out, mut at, raw)
+    }
+
+    fn from_json(bytes: [u8], mut at: u64) -> Phase fails { std.json.Bad } {
+        read_phase(tag(bytes, mut at, 0)?)?
+    }
+
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> Phase fails { std.json.Bad } {
+        read_phase(tag(bytes, mut at, depth)?)?
+    }
+
+    fn absent() -> Phase fails { std.json.Bad } { fail malformed(0) }
+}
+
+priv fn read_phase(input: Tag) -> Phase fails { std.json.Bad } {
+    match input.name {
+        "preparing" if input.body.is_empty() => .Preparing,
+        "publishing" => .Publishing(std.json.decode<str>(input.body)?),
+        "checking" => .Checking(std.json.decode<str>(input.body)?),
+        "merging" => .Merging(std.json.decode<str>(input.body)?),
+        "monitoring" => .Monitoring(std.json.decode<str>(input.body)?),
+        _ => fail malformed(0),
+    }
+}
+
+pub impl std.Json for Observation {
+    fn to_json(item: Observation, mut out: [u8], mut at: u64) {
+        let raw = match item {
+            .Pass => "\"pass\"",
+            .Other => "\"other\"",
+            .Assertion(value) => tagged("assertion", value),
+        }
+        std.json.put(mut out, mut at, raw)
+    }
+
+    fn from_json(bytes: [u8], mut at: u64) -> Observation fails { std.json.Bad } {
+        read_observation(tag(bytes, mut at, 0)?)?
+    }
+
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> Observation fails { std.json.Bad } {
+        read_observation(tag(bytes, mut at, depth)?)?
+    }
+
+    fn absent() -> Observation fails { std.json.Bad } { fail malformed(0) }
+}
+
+priv fn read_observation(input: Tag) -> Observation fails { std.json.Bad } {
+    match input.name {
+        "pass" if input.body.is_empty() => .Pass,
+        "other" if input.body.is_empty() => .Other,
+        "assertion" => .Assertion(std.json.decode<str>(input.body)?),
+        _ => fail malformed(0),
+    }
+}
+
+pub impl std.Json for Entry {
+    fn to_json(item: Entry, mut out: [u8], mut at: u64) {
+        let raw = match item {
+            .Behaviour(value) => tagged("behaviour", value),
+            .Invariant(value) => tagged("invariant", value),
+            .Files(value) => tagged("files", value),
+            .Gone(value) => tagged("gone", value),
+            .Wrong(value) => tagged("wrong", value),
+        }
+        std.json.put(mut out, mut at, raw)
+    }
+
+    fn from_json(bytes: [u8], mut at: u64) -> Entry fails { std.json.Bad } {
+        read_entry(tag(bytes, mut at, 0)?)?
+    }
+
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> Entry fails { std.json.Bad } {
+        read_entry(tag(bytes, mut at, depth)?)?
+    }
+
+    fn absent() -> Entry fails { std.json.Bad } { fail malformed(0) }
+}
+
+priv fn read_entry(input: Tag) -> Entry fails { std.json.Bad } {
+    match input.name {
+        "behaviour" => .Behaviour(std.json.decode<Behaviour>(input.body)?),
+        "invariant" => .Invariant(std.json.decode<Invariant>(input.body)?),
+        "files" => .Files(std.json.decode<Places>(input.body)?),
+        "gone" => .Gone(std.json.decode<u64>(input.body)?),
+        "wrong" => .Wrong(std.json.decode<str>(input.body)?),
+        _ => fail malformed(0),
+    }
+}
+
+pub impl std.Json for Reply {
+    fn to_json(item: Reply, mut out: [u8], mut at: u64) {
+        let raw = match item {
+            .Baseline => "\"baseline\"",
+            .Listed => "\"listed\"",
+            .KnownFinding => "\"known_finding\"",
+            .WrongInvariant => "\"wrong_invariant\"",
+            .SourcesDisagree => "\"sources_disagree\"",
+            .InvalidProbe => "\"invalid_probe\"",
+            .Simulate(value) => tagged("simulate", value),
+            .Recurrence(value) => tagged("recurrence", value),
+            .Hunt(value) => tagged("hunt", value),
+            .Prove(value) => tagged("prove", value),
+            .Judge(value) => tagged("judge", value),
+            .Repair(value) => tagged("repair", value),
+            .Review(value) => tagged("review", value),
+            .Rows(rows) => row_reply(rows),
+            .Verify(checks, probes) => {
+                tagged("verify", CheckReply { checks, probes: probes.clone() })
+            },
+            .Publish(branch, commit) => {
+                tagged("publish", Published { branch: branch.clone(), commit: commit.clone() })
+            },
+        }
+        std.json.put(mut out, mut at, raw)
+    }
+
+    fn from_json(bytes: [u8], mut at: u64) -> Reply fails { std.json.Bad } {
+        read_reply(tag(bytes, mut at, 0)?)?
+    }
+
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> Reply fails { std.json.Bad } {
+        read_reply(tag(bytes, mut at, depth)?)?
+    }
+
+    fn absent() -> Reply fails { std.json.Bad } { fail malformed(0) }
+}
+
+priv fn read_reply(input: Tag) -> Reply fails { std.json.Bad } {
+    match input.name {
+        "baseline" if input.body.is_empty() => .Baseline,
+        "listed" if input.body.is_empty() => .Listed,
+        "known_finding" if input.body.is_empty() => .KnownFinding,
+        "wrong_invariant" if input.body.is_empty() => .WrongInvariant,
+        "sources_disagree" if input.body.is_empty() => .SourcesDisagree,
+        "invalid_probe" if input.body.is_empty() => .InvalidProbe,
+        "simulate" => .Simulate(std.json.decode<Verdict>(input.body)?),
+        "recurrence" => .Recurrence(std.json.decode<Claim>(input.body)?),
+        "hunt" => .Hunt(std.json.decode<Option<Claim>>(input.body)?),
+        "prove" => {
+            let probes = std.json.decode<Vec<Observation>>(input.body)?
+            if probes.len() != REPLAYS { fail malformed(0) }
+            .Prove(probes)
+        },
+        "judge" => .Judge(std.json.decode<bool>(input.body)?),
+        "repair" => .Repair(std.json.decode<Option<Edit>>(input.body)?),
+        "review" => .Review(std.json.decode<bool>(input.body)?),
+        "rows" => read_rows(input.body)?,
+        "verify" => {
+            let checked = std.json.decode<CheckReply>(input.body)?
+            if checked.probes.len() != REPLAYS { fail malformed(0) }
+            .Verify(checked.checks, checked.probes)
+        },
+        "publish" => {
+            let published = std.json.decode<Published>(input.body)?
+            .Publish(published.branch, published.commit)
+        },
+        _ => fail malformed(0),
+    }
+}

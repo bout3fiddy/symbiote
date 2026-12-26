@@ -1,0 +1,113 @@
+namespace symbiote.verification
+
+pub fn replay() {
+    borders()
+    no_tests()
+    rewritten()
+    verdicts()
+    bun_replay()
+    assert (try differential()).is_ok()
+}
+
+priv fn verdicts() {
+    let rust = "thread 'symbiote_probe'\nassertion left == right\nleft: 12\nright: 9\n"
+    rust.push("test result: FAILED. 0 passed; 1 failed")
+    let zig = "1/1.test.symbiote_probe...expected 9, found 12\nFAIL (TestExpectedEqual)\n"
+    zig.push("0 passed; 0 skipped; 1 failed.")
+    let go = "=== RUN   TestSymbiote\n    a_symbiote_test.go:3: symbiote: got 12 want 9\n"
+    go.push("--- FAIL: TestSymbiote (0.01s)")
+    let node = "not ok 1 - symbiote_probe\n  error: wanted 9\n  code: 'ERR_ASSERTION'\n"
+    node.push("  stack:\n# tests 1\n# fail 1")
+    let passing = "SYMBIOTE_PASS"
+    let examples = [
+        ("rust", "symbiote_probe assert_eq!", "test result: ok. 1 passed; 0 failed", rust),
+        ("zig", "symbiote_probe expectEqual(", ".symbiote_probe...OK\nAll 1 tests passed.", zig),
+        ("go", "TestSymbiote symbiote: ", "=== RUN   TestSymbiote\n--- PASS: TestSymbiote ", go),
+        ("node", "node:test strictEqual symbiote_probe",
+            "ok 1 - symbiote_probe\n# tests 1\n# pass 1", node),
+        ("python", "assert a == b", passing.clone(), "Traceback\nAssertionError: expected 9"),
+        ("custom", "check", passing, "SYMBIOTE_FAIL expected 9, got 12"),
+        ("bun", "bun:test expect(", "1 pass\n0 fail\n1 expect() calls",
+            "error: expect(9)\n(fail) x\n1 fail"),
+    ]
+    assert examples.len() == symbiote.profile.RUNTIMES.len()
+    for (runtime, text, pass, error) in examples {
+        assert !probe_format(runtime).is_empty()
+        assert matches_probe(runtime, text)
+        assert (try capture(runtime, text)).is_ok()
+        assert !matches_probe(runtime, "")
+        assert matches_probe(runtime, "not a probe") == (runtime == "custom")
+        let ok = Probe { code: 0, output: pass.clone() }
+        assert ok.observe(runtime) == .Pass
+        let code: i32 = if runtime == "rust" { 101 } else { 1 }
+        let failed = Probe { code, output: error.clone() }
+        assert failed.observe(runtime) is .Assertion(_)
+        assert failed.told(runtime).contains("This counts as a proof")
+        assert failed.diagnostic() == error
+        failed.code = 0
+        assert failed.observe(runtime) == .Other
+        ok.code = code
+        assert ok.observe(runtime) == .Other
+    }
+    let previous = Probe { code: 0, output: "passed" }
+    assert previous.existing("name") == .Pass
+    previous.output = "Expected: 9\nnoise\nReceived: 12"
+    assert previous.diagnostic() == "Expected: 9\nReceived: 12"
+    assert previous.existing("name") == .Other
+}
+
+priv fn bun_replay() {
+    let output = "error: non-fatal stderr noise\nrange.symbiote.test.ts:\n"
+    output.push("error: expect(received).toBe(expected)\nExpected: 9\nReceived: 12\n")
+    output.push("(fail) upper bound [1.00ms]\n1 test failed:\n(fail) upper bound [1.00ms]\n")
+    output.push(" 0 pass\n 1 fail\n 1 expect() calls\n")
+    let probe = Probe { code: 1, output: output.clone() }
+    let expected = "upper bound: expect(received).toBe(expected) | Expected: 9 | Received: 12"
+    assert probe.observe("bun") == .Assertion(expected)
+    probe.output = replace_first(output, " 1 fail\n", " 2 fail\n")
+    assert probe.observe("bun") == .Other
+    assert probe.told("bun").contains("several tests fail")
+}
+
+priv fn differential() fails { symbiote.Error } {
+    let claim = symbiote.decisions.Claim { title: "limit", probe: "assert actual == 9" }
+    let step = symbiote.decisions.Step.Verify(symbiote.decisions.Candidate {
+        proof: symbiote.decisions.Proof { claim: claim.clone(), failure: "expected 9" },
+        edit: symbiote.decisions.Edit { edits: [] },
+    })
+    let plan = Plan {
+        recipe: symbiote.profile.Recipe { runtime: "python" },
+        target: "clamp.py",
+        guards: [claim.clone()],
+    }
+    let pass = Probe { code: 0, output: "SYMBIOTE_PASS" }
+    let broken = Probe { code: 1, output: "AssertionError: expected 9" }
+    let report = ResultSet { checks: true, probes: [], timings: [], guards: [] }
+    assert (try plan.assess(.Baseline, report, Followup {})).is_err()
+    report.guards = [broken.clone()]
+    let recurrence = plan.assess(.Baseline, report, Followup {})?
+    assert recurrence.reply == .Recurrence(claim.clone())
+    assert recurrence.guards == ["failed"]
+    report.guards = [pass.clone()]
+    assert plan.assess(.Baseline, report, Followup {})?.reply == .Baseline
+    report.probes = Vec.filled<Probe>(symbiote.decisions.REPLAYS, pass.clone())
+    assert !plan.assess(step, report, Followup {})?.reply.repair_failed()
+    let idle = Followup { spare_reason: .Some("no test"), mutant_passed: .Some(true) }
+    assert plan.assess(step, report, idle)?.reply.repair_failed()
+    report.guards = [broken.clone()]
+    assert plan.assess(step, report, Followup {})?.reply.repair_failed()
+    report.guards = [pass]
+    report.checks = false
+    report.suite_only_fail = true
+    report.failed_tests = [["test_clamp.py", "known"]]
+    let extra = Followup { before: report.baseline() }
+    let known = plan.assess(step, report, extra)?
+    assert !known.reply.repair_failed() && known.differential_pass
+    report.failed_tests.push(["test_clamp.py", "new"])
+    extra.recheck = .Some(report.clone())
+    assert plan.assess(step, report, extra)?.reply.repair_failed()
+    extra.recheck = .Some(ResultSet { checks: true, probes: [], guards: [], timings: [] })
+    assert plan.assess(step, report, extra)?.differential_pass
+    extra.fast = true
+    assert !plan.assess(step, report, extra)?.differential_pass
+}

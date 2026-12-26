@@ -1,0 +1,181 @@
+namespace symbiote.verification
+
+priv const DIAGNOSTIC_BYTES_MAX: u64 = 2500
+priv const ASSERTION_BYTES_MAX: u64 = 4096
+priv const EXISTING_FAILURE_BYTES_MAX: u64 = 1024
+priv const MATCHES_MAX: u64 = 8
+priv const LINE_CHARS_MAX: u64 = 240
+priv const PROBE_BYTES_MAX: u64 = 32 * 1024
+
+@derive(std.Json, Eq)
+@std.Json(deny_unknown_fields)
+pub struct Probe {
+    pub code: i32
+    pub output: str
+}
+
+pub fn matches_probe(runtime: str, text: str) -> bool {
+    if text.is_empty() || text.len() > PROBE_BYTES_MAX { return false }
+    match runtime {
+        "python" => text.lines().any { line => line.starts_with("assert ") },
+        "go" => text.contains("TestSymbiote") && text.contains("symbiote: "),
+        "rust" => text.contains("symbiote_probe") && text.contains("assert_eq!"),
+        "zig" => text.contains("symbiote_probe") && text.contains("expectEqual("),
+        "bun" => text.contains("bun:test") && text.contains("expect("),
+        "node" => text.contains("node:test") && text.contains("strictEqual")
+            && text.contains("symbiote_probe"),
+        "custom" => true,
+        _ => false,
+    }
+}
+
+pub fn Probe.existing(p: Probe, name: str) -> symbiote.decisions.Observation {
+    if p.code == 0 && p.output == "passed" { return .Pass }
+    if p.code != 1 || p.output.len() > EXISTING_FAILURE_BYTES_MAX { return .Other }
+    if p.output.starts_with("AssertionError:") || p.output.starts_with("error: expect(") {
+        return .Assertion("$name: ${p.output}")
+    }
+    .Other
+}
+
+pub fn Probe.observe(p: Probe, runtime: str) -> symbiote.decisions.Observation {
+    if p.code == 0 && p.passed(runtime) {
+        assert !p.output.trim().is_empty()
+        return .Pass
+    }
+    let assertion_exit: i32 = if runtime == "rust" { 101 } else { 1 }
+    if p.code != assertion_exit { return .Other }
+    let .Some(failure) = p.failure(runtime) else { return .Other }
+    if failure.is_empty() || failure.len() > ASSERTION_BYTES_MAX { return .Other }
+    assert p.code != 0
+    assert !p.output.trim().is_empty()
+    .Assertion(move failure)
+}
+
+priv fn Probe.passed(p: Probe, runtime: str) -> bool {
+    match runtime {
+        "python" | "custom" => p.output.trim() == "SYMBIOTE_PASS",
+        "go" => p.exact("=== RUN   TestSymbiote") && p.output.contains("--- PASS: TestSymbiote "),
+        "rust" => p.output.contains("test result: ok. 1 passed; 0 failed"),
+        "zig" => p.exact("All 1 tests passed.") && p.output.contains(".symbiote_probe...OK"),
+        "node" => p.exact("ok 1 - symbiote_probe") && p.exact("# tests 1") && p.exact("# pass 1"),
+        "bun" => {
+            let single = bun_count(p.output, "expect() call") ?? 0
+            let ran = bun_count(p.output, "expect() calls") ?? single
+            ran > 0 && (bun_count(p.output, "pass") ?? 0) > 0 && p.exact("0 fail")
+                && !p.output.contains("(fail) ") && !p.output.contains("error: expect(")
+        },
+        _ => false,
+    }
+}
+
+priv fn Probe.failure(p: Probe, runtime: str) -> Option<str> {
+    let output = p.output.clone()
+    let lines = output.lines()
+    match runtime {
+        "python" => {
+            if !lines.is_empty() && lines[lines.len() - 1].starts_with("AssertionError: ") {
+                return .Some(lines[lines.len() - 1].clone())
+            }
+        },
+        "go" => {
+            if !p.exact("=== RUN   TestSymbiote") { return .None }
+            if !output.contains("--- FAIL: TestSymbiote ") { return .None }
+            for line in lines {
+                if line.contains("_symbiote_test.go:") && line.contains(": symbiote: ") {
+                    return .Some(line.trim())
+                }
+            }
+        },
+        "rust" => {
+            if !output.contains("test result: FAILED. 0 passed; 1 failed") { return .None }
+            if !output.contains("thread 'symbiote_probe'") { return .None }
+            for i in 0..lines.len().saturating_sub(2) {
+                if !lines[i].starts_with("assertion ") || !lines[i].contains("left == right") {
+                    continue
+                }
+                if !lines[i + 1].trim().starts_with("left:") { return .None }
+                if !lines[i + 2].trim().starts_with("right:") { return .None }
+                return .Some(std.text.join(lines.slice(i, i + 3), "\n"))
+            }
+        },
+        "zig" => {
+            if !p.exact("FAIL (TestExpectedEqual)") { return .None }
+            if !p.exact("0 passed; 0 skipped; 1 failed.") { return .None }
+            for line in lines {
+                if (try line.split_once(".symbiote_probe...expected ")) is .Ok(detail) {
+                    return .Some("expected ${detail.after}")
+                }
+            }
+        },
+        "node" => {
+            if !p.exact("not ok 1 - symbiote_probe") || !p.exact("# tests 1") { return .None }
+            if !p.exact("# fail 1") || !p.exact("code: 'ERR_ASSERTION'") { return .None }
+            let .Ok(error) = (try output.split_once("\n  error:")) else { return .None }
+            let .Ok(stack) = (try error.after.split_once("\n  stack:")) else { return .None }
+            return .Some(stack.before.trim())
+        },
+        "custom" => {
+            let text = output.trim()
+            if !text.contains("\n") { return (try text.strip_prefix("SYMBIOTE_FAIL ")).ok() }
+        },
+        "bun" => return bun_failure(output),
+        _ => (),
+    }
+    .None
+}
+
+priv fn Probe.exact(p: Probe, wanted: str) -> bool {
+    let count: u64 = 0
+    for line in p.output.lines() {
+        if line.trim_view() == wanted { count += 1 }
+    }
+    count == 1
+}
+
+pub fn Probe.told(p: Probe, runtime: str) -> str {
+    let seen = p.observe(runtime)
+    assert p.code == 0 || seen != .Pass
+    assert p.code != 0 || !(seen is .Assertion(_))
+    let why = match seen {
+        .Assertion(reason) => return "This counts as a proof: $reason",
+        .Pass => "every test passes on the unchanged code",
+        .Other => bun_refusal(p.output),
+    }
+    assert !why.ends_with(".")
+    let message = "This does not count as a proof: $why."
+    message.push(" Exactly one test has to fail, on an assertion.")
+    message
+}
+
+pub fn Probe.diagnostic(p: Probe) -> str {
+    let trimmed = p.output.trim()
+    if trimmed.is_empty() { return "" }
+    if p.code == 0 {
+        let matched: Vec<str> = []
+        for line in trimmed.lines() {
+            if matched.len() == MATCHES_MAX { break }
+            if line.contains("error:") || line.contains("Error:") || line.contains("Expected:")
+                || line.contains("Received:") {
+                matched.push(first_chars(line, LINE_CHARS_MAX))
+            }
+        }
+        assert matched.len() <= MATCHES_MAX
+        return std.text.join(matched, "\n")
+    }
+    let start = trimmed.len().saturating_sub(DIAGNOSTIC_BYTES_MAX)
+    while !trimmed.is_char_boundary(start) { start += 1 }
+    assert trimmed.len() - start <= DIAGNOSTIC_BYTES_MAX
+    trimmed[start..].clone()
+}
+
+priv fn first_chars(line: str, limit: u64) -> str {
+    let count: u64 = 0
+    for (offset, _) in line.char_indices() {
+        if count == limit { return line[..offset].clone() }
+        count += 1
+    }
+    assert count <= limit
+    assert line.len() <= limit * 4
+    line.clone()
+}

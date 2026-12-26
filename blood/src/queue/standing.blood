@@ -35,6 +35,8 @@ priv struct Record {
 
 pub struct Standings { priv records: Vec<Record> = [] }
 
+pub fn Standings.new() -> Standings { Standings {} }
+
 pub fn weight(age_ms: u64) -> f64 {
     let factor = std.f64.pow(0.5, age_ms.to_f64() / HALF_LIFE_MS)
     assert factor.is_finite()

@@ -3,7 +3,8 @@ namespace symbiote.decisions
 pub const MAJORITY: u64 = 2
 pub const VOTERS_MAX: u64 = 2 * MAJORITY - 1
 
-@derive(Copy, Eq)
+@derive(Copy, Eq, std.Json)
+@std.Json(rename_all: "snake_case")
 pub enum Reason {
     Supported
     Ambiguous
@@ -16,7 +17,7 @@ pub enum Reason {
     InvalidProbe
 }
 
-@derive(Copy, Eq)
+@derive(Copy, Eq, std.Json)
 pub struct Vote {
     pub approve: bool
     pub reason: Option<Reason>

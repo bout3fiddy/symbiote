@@ -112,7 +112,9 @@ priv fn inbox_reason(trace: RunTrace, current: Base) -> Option<str> {
         .Some("disputed") => .Some("disputed"),
         .Some("interrupted") | .None => .Some("inspect"),
         .Some("landed") if trace.feedback == .Some("regressed") => .Some("regressed"),
-        .Some("landed") if trace.delivery is .Some(r) && broke_main(r) => .Some("post_merge_failed"),
+        .Some("landed") if trace.delivery is .Some(r) && broke_main(r) => {
+            .Some("post_merge_failed")
+        },
         _ => .None,
     }
 }

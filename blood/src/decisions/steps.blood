@@ -26,7 +26,7 @@ pub fn advance(step: Step, reply: Reply) -> Result<Step, WrongPhase> {
 priv fn transition(step: Step, reply: Reply, written: bool) -> Option<Step> {
     match (step, reply) {
         (.Simulate(slice), .Simulate(verdict)) => {
-            let found = verdict is .Failed(_, _) && slice.undone.is_none()
+            let found = verdict is .Failed { .. } && slice.undone.is_none()
             .Some(.Stop(if found { .Written } else { .NoFinding }))
         },
         (.Read | .Derive | .Find, .Rows(_)) => {

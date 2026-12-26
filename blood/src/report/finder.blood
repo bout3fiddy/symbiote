@@ -1,0 +1,166 @@
+namespace symbiote
+
+priv fn answer_finder(tx: store.Transaction, bug: HeldRow)
+    needs { store.SQLite } fails { Error, std.json.Bad } {
+    let .Some(id) = bug.parent else { return }
+    let row = held_row(tx, id)?
+    let hunt = (bug.body.get("hunt") ?? .Null).as_u64()
+    if row.state != "taken" || (row.kind != "bug" && row.run != hunt) { return }
+    let sql = """
+        SELECT record FROM trace WHERE record ->> '$.run.bug' = ${bug.id}
+        ORDER BY id DESC LIMIT 1
+        """
+    let last = decode_trace(tx.rows(sql, [])?[0])?
+    if (last.stages.any { stage => stage.result == "wrong_invariant" }) {
+        if row.parent is .Some(parent) {
+            let rule = held_row(tx, parent)?
+            if rule.kind == "invariant" { return decline_rule(tx, row, rule, last)? }
+        }
+    }
+    let .Some(end) = answer(tx, row)? else { return }
+    let report = open_report(tx, row)?
+    let tries = row.tries
+    if report.is_some() {
+        let count = """
+            SELECT count(*) FROM run WHERE record ->> '$.run.row' = $id
+                AND record ->> '$.run.bug' IS NOT $id
+                AND (coalesce(record ->> '$.outcome','') NOT IN ('interrupted','written')
+                    OR id IN (SELECT body ->> '$.hunt' FROM line WHERE kind = 'bug'))
+            """
+        tries = std.json.decode<u32>(tx.rows(count, [])?[0])?
+    }
+    let look = queue.Look { is_claimed: true, is_told: report.is_some() }
+    let .Some(value) = queue.looked(end, look, tries) else {
+        return retry_line(tx, row, false)?
+    }
+    finish_line(tx, row, value)?
+    if report is .Some(above) {
+        if answer(tx, above)? is .Some(done) { finish_line(tx, above, done)? }
+    }
+    if end == .Landed { look_again(tx, id)? }
+    if end == .Disputed && row.parent is .Some(parent) {
+        let dispute = """
+            UPDATE line SET state='done', outcome='disputed'
+            WHERE id=$parent AND (outcome='written' OR state='waiting') RETURNING id
+            """
+        let _ = tx.rows(dispute, [])?
+    }
+}
+
+priv fn open_report(tx: store.Transaction, files: HeldRow) -> Option<HeldRow>
+    needs { store.SQLite } fails { Error, std.json.Bad } {
+    let .Some(parent) = files.parent else { return .None }
+    let row = held_row(tx, parent)?
+    assert row.id < files.id
+    if row.state != "taken" || row.kind != "bug" { return .None }
+    if !(row.body.get("claim") ?? .Null).is_null() { return .None }
+    .Some(move row)
+}
+
+priv fn answer(tx: store.Transaction, row: HeldRow) -> Option<decisions.Outcome>
+    needs { store.SQLite } fails { Error, std.json.Bad } {
+    assert row.state == "taken"
+    let .Some(run) = row.run else { fail Error { message: "nobody has the row" } }
+    let current = tx.rows("SELECT record FROM trace WHERE id = $run", [])?
+    let open = single_trace(current, run)?.outcome.is_none()
+    let sql = """
+        SELECT json_quote(outcome) FROM line
+        WHERE (kind='bug' OR kind='files' AND coalesce(outcome,'') NOT IN ('stale','written'))
+            AND (parent = ${row.id} OR parent IN (SELECT id FROM line WHERE
+                parent = ${row.id} AND kind='files' AND outcome='written')) ORDER BY id
+        """
+    let best: Option<decisions.Outcome> = .None
+    let score: u32 = 0
+    for raw in move tx.rows(sql, [])? {
+        let .Some(end) = std.json.decode<Option<decisions.Outcome>>(raw)? else {
+            open = true
+            continue
+        }
+        let rank: u32 = match end {
+            .Disputed => 5
+            .Landed => 4
+            .Stale => 0
+            .Written => 3
+            .Interrupted if row.kind == "bug" => 2
+            _ if decisions.is_real(end) => 3
+            _ => 1
+        }
+        if rank >= score {
+            score = rank
+            best = .Some(end)
+        }
+    }
+    assert open || best.is_some()
+    if open && best != .Some(.Disputed) { return .None }
+    best
+}
+
+priv fn look_again(tx: store.Transaction, id: u64) needs { store.SQLite } fails { Error } {
+    assert id > 0
+    let sql = """
+        INSERT INTO line (kind, parent, words, body, added_by, same)
+        SELECT 'files', parent, words, json_remove(body, '$.read'), 'symbiote', same
+        FROM line WHERE id=$id AND kind='files' AND parent IN (
+            SELECT id FROM line WHERE outcome='written')
+        ON CONFLICT (kind, same) WHERE state <> 'done'
+            OR kind NOT IN ('bug', 'files') AND outcome <> 'stale'
+        DO NOTHING RETURNING id
+        """
+    let rows = tx.rows(sql, [])?
+    assert rows.len() <= 1
+}
+
+priv fn decline_rule(tx: store.Transaction, files: HeldRow, rule: HeldRow, run: RunTrace)
+    needs { store.SQLite } fails { Error } {
+    assert files.parent == .Some(rule.id)
+    if rule.outcome is .Some(.Stale) | .Some(.Declined) {
+        return finish_line(tx, files, .Stale)?
+    }
+    finish_line(tx, files, .Declined)?
+    if rule.state == "taken" || rule.outcome == .Some(.Disputed) { return }
+    let reason = run.covered.clone() ?? "Two judges held it against the project."
+    for step in run.stages {
+        if step.meter.summary is .Some(summary) { reason = summary.clone() }
+    }
+    let why = decisions.clipped(reason.trim(), 2400)
+    if why.is_empty() { fail Error { message: "say what is wrong with it" } }
+    let id = rule.id
+    let once = """
+        SELECT body ->> '$.formula.file' FROM line
+        WHERE id=$id AND body ->> '$.formula' IS NOT NULL AND NOT EXISTS (
+            SELECT 1 FROM line AS one WHERE one.id <= line.id AND one.body ->> '$.wrong' IS NOT NULL
+            AND one.body ->> '$.formula' = line.body ->> '$.formula')
+        """
+    let again = tx.rows(once, [])?
+    let end = if again.is_empty() { "disputed" } else { "stale" }
+    let refuse = """
+        UPDATE line SET state='done', outcome=?1,
+            body=json_set(body, '$.wrong', ?2, '$.is_source_wrong', json('false'))
+        WHERE id=$id AND state <> 'taken' RETURNING id
+        """
+    let refused = tx.rows(refuse, [end, move why])?
+    if refused.is_empty() { fail Error { message: "a model works on it, try again soon" } }
+    let refute = """
+        UPDATE line SET outcome='refuted' WHERE outcome='disputed'
+            AND (parent=$id OR parent IN (SELECT id FROM line WHERE parent=$id)) RETURNING id
+        """
+    let _ = tx.rows(refute, [])?
+    if again.is_empty() { return }
+    let read = """
+        UPDATE line SET state='waiting', outcome=NULL, tries=0, after_ms=0
+        WHERE kind='project' AND body ->> '$.path'=?1 AND state='done' AND outcome <> 'stale'
+        RETURNING id
+        """
+    let _ = tx.rows(read, again)?
+    let lost = """
+        WITH RECURSIVE below(id) AS (
+            SELECT $id UNION SELECT line.id FROM below JOIN line ON line.parent=below.id
+            WHERE line.kind <> 'bug'
+        )
+        UPDATE line SET state='done', outcome='stale'
+        WHERE id IN (SELECT id FROM below) AND (state='waiting' OR
+            state='done' AND kind IN ('behaviour', 'invariant') AND outcome <> 'declined')
+        RETURNING id
+        """
+    let _ = tx.rows(lost, [])?
+}

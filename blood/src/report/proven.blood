@@ -62,7 +62,7 @@ priv fn proven(repo: Repo, traces: Vec<RunTrace>) -> Proven needs { std.sys.Fs, 
                 let _ = known.right.insert(bug)
             }
         }
-        if trace.harness_epoch >= decisions.HARNESS_EPOCH {
+        if (trace.harness_epoch ?? 0) >= decisions.HARNESS_EPOCH {
             since = std.num.min(since, trace.started_ms)
         }
         if trace.outcome != .Some("written") || trace.stages.is_empty() { continue }

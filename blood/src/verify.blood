@@ -1,0 +1,73 @@
+namespace symbiote
+
+priv const VERIFIER_TIMEOUT_NS: u64 = 1_800_000_000_000
+
+@derive(std.Json)
+priv struct Verified {
+    base: Base
+    published: bool = false
+    tree: str
+    verified: bool = true
+}
+
+priv fn verify(repo: Repo) -> str
+    needs { std.sys.Process, std.sys.Fs, std.sys.Env, store.SQLite }
+    fails { Error, std.sys.IoError, std.json.Bad } {
+    repo.idle()?
+    let .Some(policy) = binding(repo)? else {
+        fail Error { message: "missing local GitHub policy in .git/symbiote/github.json" }
+    }
+    let base = repo.base()?
+    let status: Vec<str> = ["status", "--porcelain=v1", "--untracked-files=normal"]
+    let clean = git(repo.root, status, GIT_BYTES_MAX)?.is_empty()
+    let required = Error { message: "expected configured verifier and clean default branch" }
+    if !clean || base.branch != policy.branch { fail required }
+    let .Some(expected) = policy.verifier_sha256 else { fail required }
+    let tree = git(repo.root, ["rev-parse", "${base.head}^{tree}"], GIT_BYTES_MAX)?.trim()
+    assert tree.len() == 40 || tree.len() == 64
+    let path = std.path.join(repo.state, "verify")
+    if !std.sys.Fs.exists(path)? || !(std.sys.Fs.lstat(path)?.kind is .File) {
+        fail Error { message: "missing local verifier or invalid tree" }
+    }
+    let bytes = std.sys.Fs.read_regular_bounded_nofollow(path, BINDING_BYTES_MAX)?
+    let digest = ""
+    std.enc.push_hex(mut digest, std.crypto.sha256(bytes.view_of()), 32)
+    if digest != expected { fail Error { message: "local verifier changed" } }
+    let script = bytes.to_str() catch {
+        Malformed {} => fail Error { message: "invalid verifier" }
+    }
+    run_verifier(repo, tree, script)?
+    if repo.base()? != base { fail Error { message: "base moved" } }
+    std.json.encode(Verified { base, tree })
+}
+
+priv fn run_verifier(repo: Repo, tree: str, script: str)
+    needs { std.sys.Process, std.sys.Fs, std.sys.Env } fails { Error, std.sys.IoError } {
+    let .Some(home) = std.sys.Env.var("HOME") else { fail Error { message: "missing home" } }
+    let args: Vec<str> = ["archive", "--format=tar", tree.clone()]
+    let archive = git_bytes(repo.root, args, SNAPSHOT_BYTES_MAX, [])?
+    assert archive.len() <= SNAPSHOT_BYTES_MAX
+    assert script.len() <= BINDING_BYTES_MAX
+    let temp = std.r#test.TempDir.new_in(repo.state, "verify-")?
+    defer { temp.close_quiet() }
+    let input = temp.join("base.tar")?
+    std.sys.Fs.write(input, archive)?
+    let cmd = std.sys.command("/bin/bash")
+    cmd.cwd = repo.state.clone()
+    cmd.env = .Some(["HOME=$home", "PATH=/usr/bin:/bin"])
+    cmd.args = [
+        "-c", r#"exec /bin/bash -c "$1" verify "$2" < "$3""#,
+        "verify", script.clone(), tree.clone(), input
+    ]
+    cmd.timeout_ns = VERIFIER_TIMEOUT_NS
+    let result = std.sys.run_bytes(cmd, BINDING_BYTES_MAX)?
+    if result.truncated || result.timed_out || !(result.status is .Code { code: 0 }) {
+        fail Error { message: "project verification failed" }
+    }
+    let text = result.stdout.to_str() ?? ""
+    if text == "verified\n" { return }
+    if !text.starts_with("rejected\n") { fail Error { message: "incomplete project verification" } }
+    let reason = text[9..].trim()
+    if reason.is_empty() { fail Error { message: "project verification gave no reason" } }
+    fail Error { message: "project verification failed: $reason" }
+}
