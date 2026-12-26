@@ -1,17 +1,21 @@
 namespace symbiote
 
-priv fn setup_dialogue(db: str) needs { std.sys.Fs, store.SQLite }
+priv fn setup_dialogue(directory: str) needs { std.sys.Fs, store.SQLite }
     fails { Error, std.sys.IoError } {
+    let db = std.path.join(directory, "symbiote.db")
+    let example = sample("python")?
+    example.claim.probe.push("\n")
+    let probe = script_probe(directory, example)?
     let run = """
         INSERT INTO run(id,record,written) VALUES(1,'{"outcome":null}',1),(2,'{}',2)
         RETURNING id
         """
     let start = """
-        INSERT INTO next(run,record) VALUES(1,'{"stage":0}') RETURNING run
+        INSERT INTO next(run,record) VALUES(1,json_object('stage',0,'probe',?1)) RETURNING run
         """
     store.change(db) { tx =>
         let runs = tx.rows(run, [])?
-        let rows = tx.rows(start, [])?
+        let rows = tx.rows(start, [probe.clone()])?
         assert runs.len() == 2 && rows == ["1"]
     }?
 }
@@ -41,7 +45,7 @@ priv fn dialogue_session(tx: store.Transaction, directory: str, mut trial: Trial
         """
     let resumed = !trial.requests.is_empty()
     for index in start..SPEAKERS.len() {
-        let job = dialogue_task(tx, directory, index)
+        let job = dialogue_task(tx, directory, index)?
         let retry = resumed && index == start
         let idle = if retry { check_restart(job, trial.stop)? } else { 0 }
         if !dialogue_step(job, mut trial)? { return false }

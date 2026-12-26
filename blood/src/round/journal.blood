@@ -35,7 +35,17 @@ priv fn blank_meter() -> Reading {
 
 priv fn begin_stage(mut round: Round, repo: Repo, now: u64) -> decisions.Action
     needs { std.sys.Fs, store.SQLite } fails { Error, std.sys.IoError, std.json.Bad } {
-    let .Some(action) = round.step.action() else { fail Error { message: "round is over" } }
+    let .Some(action) = try_begin_stage(mut round, repo, now, true)? else {
+        fail Error { message: "round is over" }
+    }
+    action
+}
+
+priv fn try_begin_stage(mut round: Round, repo: Repo, now: u64, can_ask: bool)
+    -> Option<decisions.Action> needs { std.sys.Fs, store.SQLite }
+    fails { Error, std.sys.IoError, std.json.Bad } {
+    let .Some(action) = round.step.action() else { return .None }
+    if !can_ask && !action.is_free() { return .None }
     let id = round.trace.run.id
     let nr = round.trace.stages.len()
     if nr >= STAGES_MAX { fail Error { message: "too many stages" } }
@@ -54,7 +64,7 @@ priv fn begin_stage(mut round: Round, repo: Repo, now: u64) -> decisions.Action
     if started.is_empty() { fail Error { message: "run $id already active or finished" } }
     round.trace.stages.push(move stage)
     assert round.trace.stages.len() == nr + 1
-    action
+    .Some(action)
 }
 
 priv fn record_reply(
@@ -62,6 +72,9 @@ priv fn record_reply(
 ) fails { Error } {
     let .Ok(step) = decisions.advance(round.step, reply) else {
         fail Error { message: "invalid reply for this step" }
+    }
+    if round.step.action() is .Some(action) && action.is_free() {
+        assert meter.model.is_none() && meter.calls.is_empty()
     }
     let count = round.trace.stages.len()
     assert count > 0 && count <= STAGES_MAX

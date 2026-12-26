@@ -22,6 +22,7 @@ priv fn replay_line() {
     check_capacity(rows)
     check_shared_seats()
     check_files(rows[0])
+    check_ranks()
     let bug = rows[4]
     let bugs: Vec<Waiting> = [
         Waiting { id: 1, ..bug },
@@ -30,8 +31,8 @@ priv fn replay_line() {
         Waiting { id: 5, harm: .Some(.High), ..bug },
         Waiting { id: 4, harm: .Some(.High), ..bug },
         Waiting { id: 6, tries: 2, harm: .Some(.Critical), ..bug },
-        Waiting { id: 7, tries: 1, is_reported: true, ..bug },
-        Waiting { id: 8, is_reported: true, ..bug },
+        Waiting { id: 7, tries: 1, rank: .Report, ..bug },
+        Waiting { id: 8, rank: .Report, ..bug },
     ]
     assert ids(bugs) == [8, 7, 1, 6, 4, 5, 2, 3]
     assert due_again(0, 5) == .Some(600_005)
@@ -40,6 +41,24 @@ priv fn replay_line() {
     assert due_again(3, 5).is_none()
     assert due_again(4, 5).is_none()
     assert due_again(std.u32.MAX, 5).is_none()
+}
+
+priv fn check_ranks() {
+    let own = Waiting { id: 1, kind: .Files, step: .Hunt }
+    let asked = Waiting { id: 2, rank: .Asked, ..own }
+    let proof = Waiting { id: 3, rank: .Proven, kind: .Proof, step: .Repair }
+    let bug = Waiting { id: 4, rank: .Report, kind: .Bug, step: .Prove }
+    let begin = Start { rank: .Asked, can_ask: true, can_hunt: false }
+    assert ids([own, asked, proof, bug]) == [4, 3, 2, 1]
+    assert !own.starts(begin) && asked.starts(begin)
+    assert !proof.starts(begin) && bug.starts(begin)
+    begin.rank = .Own
+    assert !own.starts(begin)
+    begin.can_ask = false
+    assert !asked.starts(begin) && bug.starts(begin)
+    begin.can_ask = true
+    begin.can_hunt = true
+    assert own.starts(begin)
 }
 
 priv fn ids(rows: Vec<Waiting>) -> Vec<u64> {
@@ -65,7 +84,7 @@ priv fn check_capacity(rows: Vec<Waiting>) {
     let caps: [u64; 7] = [200, 1000, 12, 12, 12, 12, 12]
     for i in 0..caps.len() {
         let first = Waiting { id: 1, ..rows[order[i]] }
-        let told = Waiting { id: 2, is_reported: true, ..first }
+        let told = Waiting { id: 2, rank: .Asked, ..first }
         for count in (caps[i] - 1)..=caps[i] {
             let waiting: Vec<Waiting> = [first, told]
             for j in 0..count {
@@ -96,7 +115,7 @@ priv fn check_files(file: Waiting) {
         Waiting { id: 6, is_changed: true, ..high },
         Waiting { id: 7, is_changed: true, ..low },
         Waiting { id: 8, is_changed: true, is_again: true, ..low },
-        Waiting { id: 9, is_reported: true, is_again: true, ..low },
+        Waiting { id: 9, rank: .Asked, is_again: true, ..low },
     ]
     assert ids(rows) == [9, 6, 2, 7, 1, 8, 4, 3, 5]
     for i in 0..4 {

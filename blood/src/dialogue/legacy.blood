@@ -1,0 +1,57 @@
+namespace symbiote
+
+priv fn restore_probe(tx: store.Transaction, run: u64, mut recipe: profile.Recipe, paths: Vec<str>)
+    needs { store.SQLite } fails { Error, std.json.Bad } {
+    assert run > 0
+    let sql = "SELECT json_quote(record ->> '$.messages[1].User') FROM talk WHERE run=?1"
+    for row in tx.rows(sql, ["$run"])? {
+        let .Some(text) = std.json.decode<Option<str>>(row)? else { continue }
+        let .Ok(doc) = (try std.json.Value.parse(text)) else { continue }
+        let .Some(path) = (doc.get("probe_path") ?? .Null).as_str() else { continue }
+        if learning.safe_path(path) && !paths.contains(path) { recipe.rename_probe(path) }
+        return
+    }
+}
+
+priv fn legacy_writer(scratch: str, whole: Trial)
+    needs { std.sys.Fs, store.SQLite } fails { Error, std.sys.IoError, std.json.Bad } {
+    let temp = std.r#test.TempDir.new_in(scratch, "legacy-")?
+    defer { temp.close_quiet() }
+    let directory = temp.path()
+    let db = temp.join("symbiote.db")?
+    setup_dialogue(directory)?
+    let trial = Trial { stop: .BeforeReply(9) }
+    let done = resume_dialogue(directory, mut trial)?
+    assert !done && trial.created == 3
+    let (now, before) = store.change(db) { tx =>
+        let writer = dialogue_task(tx, directory, 2)?
+        let path = writer.probe_path
+        assert path == "clamp_symbiote.py"
+        let old = path.replace("_symbiote.", ".symbiote.")
+        let rename = "UPDATE talk SET record=replace(record,?1,?2) WHERE run=1 RETURNING run"
+        let renamed = tx.rows(rename, [path.clone(), old.clone()])?
+        assert renamed.len() == 3
+        let legacy = dialogue_task(tx, directory, 2)?
+        assert legacy.probe_path == old && legacy.copy != writer.copy
+        let recipe = sample_recipe(sample("python")?)?
+        restore_probe(tx, 1, mut recipe, [old.clone()])?
+        assert recipe.probe_path == path
+        let update = """
+            UPDATE talk SET record=json_set(record,'$.copy',?1)
+            WHERE run=1 AND who='repair' RETURNING run
+            """
+        let changed = tx.rows(update, [legacy.copy.clone()])?
+        assert changed == ["1"]
+        (writer.copy.clone(), legacy.copy.clone())
+    }?
+    std.sys.Fs.rename(temp.join(now)?, temp.join(before)?)?
+    let removed = trial.copies.remove(now)
+    assert removed
+    trial.copies.insert(before)
+    let resumed = resume_dialogue(directory, mut trial)?
+    assert resumed && trial.created == whole.created
+    assert trial.requests.len() == whole.requests.len() + 1
+    assert trial.requests[9].contains("clamp.symbiote.py")
+    assert trial.votes == whole.votes
+    finish_dialogue(directory, mut trial)?
+}

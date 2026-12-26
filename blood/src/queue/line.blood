@@ -45,6 +45,10 @@ pub fn Kind.parse(word: str) -> Option<Kind> {
     }
 }
 
+@derive(Copy, Eq, Ord, std.Json)
+@std.Json(rename_all: "snake_case")
+pub enum Priority { Report, Proven, Asked, Own }
+
 @derive(Copy, Eq, std.Json)
 pub struct Waiting {
     pub id: u64
@@ -54,7 +58,7 @@ pub struct Waiting {
     pub misses: u32 = 0
     pub step: symbiote.decisions.Action
     pub is_behind: bool = false
-    pub is_reported: bool = false
+    pub rank: Priority = .Own
     pub is_wide: bool = false
     pub is_changed: bool = false
     pub is_again: bool = false
@@ -62,13 +66,14 @@ pub struct Waiting {
 }
 
 @derive(Copy)
-pub struct Start { pub is_told: bool, pub can_hunt: bool }
+pub struct Start { pub rank: Priority, pub can_ask: bool, pub can_hunt: bool }
 
 pub fn Waiting.starts(row: Waiting, policy: Start) -> bool {
     assert row.id > 0
-    let held = !row.is_reported && (policy.is_told || (!policy.can_hunt && row.kind == .Files))
-    let starts = row.kind <= .Bug && !held
-    assert !starts || row.is_reported || !policy.is_told
+    let held = row.rank == .Own && row.kind == .Files && !policy.can_hunt
+    let allowed = policy.can_ask || row.step.is_free()
+    let starts = row.kind <= .Bug && row.rank <= policy.rank && allowed && !held
+    assert !starts || row.rank <= policy.rank
     starts
 }
 
@@ -203,7 +208,8 @@ pub fn line_up(move waiting: Vec<Waiting>, working: [symbiote.decisions.Action])
     waiting.retain { row =>
         assert !(row.is_again || row.is_changed) || row.kind == .Files
         assert !row.is_behind || row.kind == .Behaviour
-        (open[place(row.kind)] || row.is_reported) && !row.is_behind && has_seat(row.step, working)
+        let ready = open[place(row.kind)] || row.rank < .Own
+        ready && !row.is_behind && has_seat(row.step, working)
     }
     waiting.sort_by { a, b => priority(a, b) }
     for i in 0..waiting.len() {
@@ -214,7 +220,7 @@ pub fn line_up(move waiting: Vec<Waiting>, working: [symbiote.decisions.Action])
 }
 
 priv fn priority(a: Waiting, b: Waiting) -> Ordering {
-    if a.is_reported != b.is_reported { return b.is_reported.cmp(a.is_reported) }
+    if a.rank != b.rank { return a.rank.cmp(b.rank) }
     if a.is_again != b.is_again { return a.is_again.cmp(b.is_again) }
     if a.kind != b.kind { return place(a.kind).cmp(place(b.kind)) }
     let known_a = a.is_again && !a.is_changed

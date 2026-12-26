@@ -73,6 +73,19 @@ pub fn Repo.discover(repo: Repo, selected: Option<str>) -> Project
     Project { base, tree, runtime, config, package, guidance }
 }
 
+priv fn check_plan(project: Project, target: str, notes: Notes) -> verification.Plan
+    fails { Error } {
+    let runtime = project.runtime
+    let tree = project.tree
+    let policy = project.guidance
+    let recipe = project.config.recipe(runtime, target, project.package, tree.paths)?
+    let plan = verification.Plan { target: target.clone(), recipe, max_files: policy.max_files }
+    plan.prioritize(tree.files, policy, notes.refusals)
+    assert plan.recipe.runtime == runtime
+    assert plan.missed_tests.len() <= tree.files.len()
+    move plan
+}
+
 priv fn inventory(data: str) -> Tree fails { Error } {
     assert data.len() <= TREE_BYTES_MAX
     let tree = Tree {}

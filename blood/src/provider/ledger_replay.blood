@@ -6,6 +6,7 @@ priv const PRICE: u64 = 50_000_000
 pub fn ledger_replay(scratch: str) needs { std.sys.Fs, symbiote.store.SQLite }
     fails { symbiote.Error, std.sys.IoError, std.json.Bad } {
     let own = Origin { project: "first", run: 7, attempt: 5 }
+    shared_capacity(scratch)?
     listed_late(scratch, own)?
     cut_short(scratch, own)?
     never_listed(scratch, own, .Some([]), symbiote.meter.CALL_MS_MAX)?
@@ -187,4 +188,30 @@ priv fn duplicate_receipt(scratch: str) needs { std.sys.Fs, symbiote.store.SQLit
     }?
     let after = account(home, START)?.today
     assert after.unconfirmed_calls == 0 && after.metered_calls == 1
+}
+
+priv fn shared_capacity(scratch: str) needs { std.sys.Fs, symbiote.store.SQLite }
+    fails { symbiote.Error, std.sys.IoError, std.json.Bad } {
+    let dir = std.r#test.TempDir.new_in(scratch, "capacity-")?
+    defer { dir.close_quiet() }
+    let home = dir.path()
+    let offer = Capacity { parallel_starts: 2 }
+    let start = account(home, START)?
+    let first = pace(start, .Some(offer), START)
+    let other = pace(account(home, START)?, .Some(offer), START)
+    assert first.room == 2 && first.width(start) == 2 && other.width(start) == 2
+    change(home, START) { mut books =>
+        let sent = books.ask(.None)?
+        books.settle(sent, .Answered(2_400_000_000))?
+    }?
+    let spent = account(home, START)?
+    assert first.live_width(spent, START) == 1 && other.live_width(spent, START) == 1
+    fill(home, START, 0.0)?
+    let empty = account(home, START)?
+    let poor = pace(empty, .Some(offer), START)
+    assert poor.wait_ms > 0 && poor.width(empty) == 0 && poor.room == 2
+    assert poor.live_width(empty, START) == 0
+    fill(home, START, 1.0)?
+    let refilled = account(home, START)?
+    assert poor.live_width(refilled, START) == 2
 }

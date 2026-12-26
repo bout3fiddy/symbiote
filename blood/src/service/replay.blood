@@ -12,7 +12,7 @@ priv fn service_replay(scratch: str)
     let now = time_ms()?
     service_signals(now)
     service_ramp(now)
-    service_pauses(repo)?
+    service_pauses(repo, now)?
     service_single(repo, example, home, now)?
     let interrupted = fixture_repo(temp.join("crash")?, example)?
     interrupted.folder()?
@@ -20,6 +20,12 @@ priv fn service_replay(scratch: str)
     let shared = fixture_repo(temp.join("busy")?, example)?
     shared.folder()?
     service_crowded(shared, home, example, time_ms()?)?
+    let ranked = fixture_repo(temp.join("ranked")?, example)?
+    ranked.folder()?
+    service_priority(ranked, example, home, time_ms()?)?
+    let poor = fixture_repo(temp.join("poor")?, example)?
+    poor.folder()?
+    service_allowance(poor, example, home, time_ms()?)?
 }
 
 priv fn service_signals(now: u64) {
@@ -49,13 +55,15 @@ priv fn service_signals(now: u64) {
     assert c.receive(Vec.filled(SIGNALS_MAX + 1, "auth")) == SIGNALS_MAX
 }
 
-priv fn service_pauses(repo: Repo)
+priv fn service_pauses(repo: Repo, now: u64)
     needs { std.sys.Fs, std.sys.Process, std.sys.Clock, store.SQLite }
     fails { Error, std.sys.IoError, std.json.Bad } {
     let delivery = PendingWork { delivering: true }
     let c = Controller {}
+    let down = budget.Pace { available: false }
+    let free = budget.Pace { room: 2 }
     for expected in [1u64, 2, 4] {
-        let event = c.blocked(repo, .Down, PendingWork {})? ?? ("missing", 0)
+        let event = c.blocked(repo, down, PendingWork {}, now)? ?? ("missing", 0)
         assert event.0 == "sandbox_unavailable" && event.1 == expected
         c.mark(repo, event.0, event.1)?
         let saved: Option<ControllerNotice> = repo.saved("service.json", STATUS_BYTES_MAX)?
@@ -63,16 +71,19 @@ priv fn service_pauses(repo: Repo)
         assert seen.pid == std.sys.Process.pid() && seen.wait_secs == expected
         assert seen.event == event.0 && seen.hunts_per_day == 1
     }
-    let over = c.blocked(repo, .Delayed(meter.DAY_MS + 1), PendingWork {})?
+    let delayed = budget.Pace { wait_ms: meter.DAY_MS + 1 }
+    let over = c.blocked(repo, delayed, PendingWork {}, now)?
     assert over == .Some(("provider_budget", DAY_SECS))
-    assert c.blocked(repo, .Delayed(1001), PendingWork {})? == .Some(("provider_budget", 2))
+    let short = budget.Pace { wait_ms: 1001 }
+    let event = c.blocked(repo, short, PendingWork {}, now)?
+    assert event == .Some(("provider_budget", 2))
     let _ = repo.pause(true)?
-    assert c.blocked(repo, .Down, PendingWork {})? == .Some(("paused", DAY_SECS))
-    assert c.blocked(repo, .Free, delivery)? == .Some(("paused", queue.DELIVERY_WAIT_SECS))
+    assert c.blocked(repo, down, PendingWork {}, now)? == .Some(("paused", DAY_SECS))
+    assert c.blocked(repo, free, delivery, now)? == .Some(("paused", queue.DELIVERY_WAIT_SECS))
     assert repo.query("SELECT id FROM run")?.is_empty()
     let _ = repo.pause(false)?
-    assert c.blocked(repo, .Free, PendingWork {})?.is_none()
-    assert c.blocked(repo, .Down, PendingWork {})? == .Some(("sandbox_unavailable", 1))
+    assert c.blocked(repo, free, PendingWork {}, now)?.is_none()
+    assert c.blocked(repo, down, PendingWork {}, now)? == .Some(("sandbox_unavailable", 1))
 }
 
 priv fn service_single(repo: Repo, example: Sample, home: str, now: u64)
@@ -81,9 +92,11 @@ priv fn service_single(repo: Repo, example: Sample, home: str, now: u64)
     let delivery = PendingWork { delivering: true }
     let c = Controller { once: true, auto_land: true }
     let base = repo.base()?
-    let blocked: Option<Option<(str, u64)>> = try c.blocked(repo, .Down, PendingWork {})
+    let down = budget.Pace { available: false }
+    let free = budget.Pace { room: 2 }
+    let blocked: Option<Option<(str, u64)>> = try c.blocked(repo, down, PendingWork {}, now)
     assert blocked.is_none() && base == repo.base()?
-    assert c.blocked(repo, .Free, delivery)? == .Some(("delivery", 0))
+    assert c.blocked(repo, free, delivery, now)? == .Some(("delivery", 0))
     let row = service_place(repo, example.path)?
     let funds = meter.Account.new(now)
     let first = c.flight(funds, now)
@@ -136,17 +149,17 @@ priv fn service_ramp(now: u64) {
         let request = funds.send("finder", now)
         funds.settle(request, .Answered(1), now)
     }
-    f.tick(mut funds, now + RAMP_MS - 1, queue.WORKERS_MAX)
+    f.tick(mut funds, now + RAMP_MS - 1)
     assert f.width == width
-    f.tick(mut funds, now + RAMP_MS, queue.WORKERS_MAX)
+    f.tick(mut funds, now + RAMP_MS)
     assert funds.flights.to_u64() == width + 1
+    let single = c.flight(funds, now + RAMP_MS, 1)
+    assert single.width == 1
     funds.refused(.Concurrency, 0, now + RAMP_MS)
-    f.tick(mut funds, now + RAMP_MS, queue.WORKERS_MAX)
+    f.tick(mut funds, now + RAMP_MS)
     assert f.width == (width + 1) / 2
     assert f.baseline.today.concurrency_refusals == 1
-    f.tick(mut funds, now + RAMP_MS, 1)
-    assert f.width == 1
     f.batch.drain()
-    f.tick(mut funds, now + RAMP_MS, queue.WORKERS_MAX)
+    f.tick(mut funds, now + RAMP_MS)
     assert f.width == 0
 }

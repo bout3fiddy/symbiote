@@ -1,0 +1,63 @@
+namespace symbiote
+
+priv fn probe_command(command: Vec<str>) -> str {
+    let words: Vec<str> = []
+    for arg in command {
+        let plain = !arg.is_empty()
+        for i in 0..arg.len() {
+            let b = arg.byte(i)
+            if std.text.is_ascii_alnum(b) { continue }
+            if b >= 128 || !"_@%+=:,./-".contains(arg[i..i+1]) {
+                plain = false
+                break
+            }
+        }
+        if plain {
+            words.push(arg.clone())
+        } else {
+            let quoted = arg.replace("'", "'\\''")
+            words.push("'$quoted'")
+        }
+    }
+    assert !words.is_empty()
+    std.text.join(words, " ")
+}
+
+priv fn copy_probe(directory: str, recipe: profile.Recipe, typed: Option<str>) -> str
+    needs { std.sys.Fs } fails { Error, std.sys.IoError } {
+    if typed is .Some(text) { return provider.inline_probe(text) }
+    let path = recipe.probe_path
+    if !learning.safe_path(path) { fail Error { message: "invalid probe path" } }
+    let file = std.path.join(directory, path)
+    let hint = ". Put the probe there and run ${probe_command(recipe.probe_command)}"
+    let missing = Error { message: "your copy has no file $path$hint" }
+    let meta = std.sys.Fs.lstat(file) catch {
+        std.sys.IoError { kind: .NotFound, .. } => fail missing
+        _ => ?
+    }
+    if meta.kind != .File { fail missing }
+    if meta.len > PROBE_BYTES_MAX {
+        let why = "$path has ${meta.len} bytes, and $PROBE_BYTES_MAX are the most"
+        fail Error { message: "$why$hint" }
+    }
+    let bytes = std.sys.Fs.read_regular_bounded_nofollow(file, PROBE_BYTES_MAX)?
+    bytes.to_str() catch {
+        Malformed {} => fail Error { message: "$path is not UTF-8$hint" }
+    }
+}
+
+priv fn script_probe(directory: str, example: Sample) -> str
+    needs { std.sys.Fs } fails { Error, std.sys.IoError } {
+    let recipe = sample_recipe(example)?
+    let copy = std.r#test.TempDir.new_in(directory, "worker-")?
+    defer { copy.close_quiet() }
+    for folder in ["src", "tests"] {
+        std.sys.Fs.create_dir_mode(copy.join(folder)?, 0o700)?
+    }
+    std.sys.write_text(copy.join(example.path)?, example.source)?
+    let text = example.claim.probe
+    std.sys.write_text(copy.join(recipe.probe_path)?, text)?
+    let probe = copy_probe(copy.path(), recipe, .None)?
+    assert probe == text
+    probe
+}

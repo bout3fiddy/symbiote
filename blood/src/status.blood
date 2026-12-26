@@ -137,15 +137,9 @@ priv const HUNTS: str = """
     WITH RECURSIVE due(id) AS (
         SELECT record ->> '$.run.row' FROM run
         WHERE record ->> '$.started_ms' >= unixepoch('now', 'start of day') * 1000
-    ), up(id, reported, parent) AS (
-        SELECT id, added_by = 'agent', parent FROM line WHERE id IN (SELECT id FROM due)
-        UNION ALL
-        SELECT up.id, iif(line.outcome = 'landed', nullif(reported, 0),
-            max(reported, added_by = 'agent')), line.parent
-        FROM up JOIN line ON line.id = up.parent
-    )
+    ), $LINE_ANCESTRY
     SELECT json_quote(count(*)) FROM due JOIN up USING (id) JOIN line USING (id)
-    WHERE up.parent IS NULL AND kind = 'files' AND reported IS NOT TRUE
+    WHERE up.parent IS NULL AND kind = 'files' AND asked IS NOT TRUE
     """
 
 priv fn recent_runs(repo: Repo) -> Vec<std.json.Value> needs { std.sys.Fs, store.SQLite }

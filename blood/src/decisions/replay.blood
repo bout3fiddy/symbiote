@@ -5,6 +5,7 @@ pub fn replay() {
     replay_additions()
     replay_classification()
     replay_start()
+    replay_allowance()
     replay_probes()
     replay_suites()
     replay_votes()
@@ -17,6 +18,19 @@ pub fn replay() {
 }
 
 priv fn sample() -> Claim { Claim { title: "range", probe: "limit" } }
+
+priv fn replay_allowance() {
+    let free: Vec<Action> = [.Plan, .Simulate, .Baseline, .Prove, .Verify, .Publish, .Land]
+    let paid: Vec<Action> = [.Read, .Derive, .Find, .Hunt, .Judge, .Repair, .Review]
+    for action in free { assert action.is_free() }
+    for action in paid { assert !action.is_free() }
+    for can_ask in [false, true] {
+        assert Action.Prove.may_recheck(can_ask)
+        assert Action.Verify.may_recheck(can_ask)
+        assert Action.Review.may_recheck(can_ask) == can_ask
+        assert !Action.Publish.may_recheck(can_ask)
+    }
+}
 
 priv fn replay_start() {
     assert start(true) == .Baseline

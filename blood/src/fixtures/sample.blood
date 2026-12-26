@@ -131,6 +131,18 @@ priv fn sample_recipe(example: Sample) -> profile.Recipe fails { Error } {
     config.recipe(runtime, example.path, package, paths)?
 }
 
+priv fn sample_plan(repo: Repo, example: Sample) -> verification.Plan
+    needs { std.sys.Process, std.sys.Fs, store.SQLite }
+    fails { Error, std.sys.IoError, std.json.Bad } {
+    let project = repo.discover(.Some(example.runtime.clone()))?
+    let notes = advice(repo, project, example.path)?
+    let plan = check_plan(project, example.path, notes)?
+    plan.editable.insert(example.path.clone(), "100644")
+    plan.context.insert(example.path.clone(), example.source.clone())
+    assert plan.recipe.probe_path == sample_recipe(example)?.probe_path
+    move plan
+}
+
 priv fn probes(scratch: str, example: Sample, source: str) -> Vec<decisions.Observation>
     needs { std.sys.Process, std.sys.Fs, std.sys.Env } fails { Error, std.sys.IoError } {
     if example != sample(example.runtime)? { fail Error { message: "unrecognized fixture" } }

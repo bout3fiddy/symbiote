@@ -1,0 +1,93 @@
+namespace symbiote
+
+priv fn service_request(kind: queue.Kind, words: str) -> Entry {
+    Entry {
+        kind, words: words.clone(), parent: .None, files: [],
+        probe: .None, patch: .None, overrules: []
+    }
+}
+
+priv fn service_hold(repo: Repo, round: Round)
+    needs { std.sys.Fs, store.SQLite } fails { Error, std.sys.IoError } {
+    let run = round.trace.run
+    let id = run.id
+    let bug = run.bug ?? 0
+    assert id > 0 && bug > 0
+    let .Some(kind) = round.step.kind() else { fail Error { message: "no handoff" } }
+    let body = std.json.encode(round.step)
+    let sql = """
+        INSERT INTO line (kind, parent, words, body, same, added_by, run)
+        VALUES (?1, $bug, 'Check limit', json_object('step', json(?2)), '[$id]', 'writer', $id)
+        ON CONFLICT (kind, same) WHERE state <> 'done'
+            OR kind NOT IN ('bug', 'files') AND outcome <> 'stale'
+        DO UPDATE SET body=excluded.body
+        RETURNING id
+        """
+    let db = std.path.join(repo.state, "symbiote.db")
+    store.change(db) { tx =>
+        if kind == .Fix {
+            let close = """
+                UPDATE line SET state='done', outcome='written'
+                WHERE run=$id AND kind='proof' AND state='waiting' RETURNING id
+                """
+            let _ = tx.rows(close, [])?
+        }
+        let saved = tx.rows(sql, [kind.name(), body.clone()])?
+        assert saved.len() == 1
+        assert tx.rows("SELECT id FROM working WHERE id=$id", [])?.is_empty()
+    }?
+}
+
+priv fn service_priority(repo: Repo, sample: Sample, home: str, now: u64)
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, store.SQLite }
+    fails { Error, std.sys.IoError, std.json.Bad } {
+    let own = service_place(repo, sample.path)?
+    let .Some(task) = assign(repo, [], now, 1, .None)? else {
+        fail Error { message: "no first hunt" }
+    }
+    let interrupted = service_begin(repo, task, now)?
+    let lost = interrupted.trace.run.id
+    assert interrupted.trace.run.row == .Some(own)
+    let first = add_entry(repo, service_request(.Invariant, "Text is never empty"))?
+    let other = add_entry(repo, service_request(.Invariant, "Text is never cut"))?
+    assert recover_service(repo, home, now)?.closed == [lost]
+    let .Some(search) = assign(repo, [], now, 1, .None)? else {
+        fail Error { message: "missing requested search" }
+    }
+    let requested = service_begin(repo, search, now)?
+    assert requested.trace.run.row == .Some(first)
+    let paused = requested.trace.run.id
+    assert recover_service(repo, home, now)?.closed == [paused]
+    let entry = service_request(.Bug, sample.claim.title)
+    entry.files = [sample.path.clone()]
+    entry.probe = .Some(sample.claim.probe.clone())
+    let bug = add_entry(repo, entry)?
+    let .Some(.Begin(job)) = assign(repo, [], now, 1, .None)? else {
+        fail Error { message: "a paused search passed a new report" }
+    }
+    assert job.id == bug && job.rank == .Report
+    let proof = service_proof(repo, job, sample, now)?
+    let id = proof.trace.run.id
+    service_reproduce(repo, sample, home, now, mut proof)?
+    let rows = offered(repo, [])?
+    assert rows[0].rank == .Report && rows[0].run == .Some(id)
+    assert assign(repo, [], now, 1, .None)? == .Some(.Resume(id))
+    let db = std.path.join(repo.state, "symbiote.db")
+    store.change(db) { tx =>
+        let landed = """
+            UPDATE line SET state='done', outcome='landed' WHERE id=$bug RETURNING id
+            """
+        assert tx.rows(landed, [])? == ["$bug"]
+    }?
+    assert assign(repo, [], now, 1, .None)? == .Some(.Resume(id))
+    let remaining = offered(repo, [])?
+    assert remaining.any { row => row.rank == .Own && row.run == .Some(id) }
+    let busy: Set<u64> = []
+    busy.insert(id)
+    assert assign(repo, busy, now, 1, .None)? == .Some(.Resume(paused))
+    busy.insert(paused)
+    let .Some(.Begin(asked)) = assign(repo, busy, now, 1, .None)? else {
+        fail Error { message: "an interrupted hunt passed a request" }
+    }
+    assert asked.rank == .Asked && asked.id == other
+}

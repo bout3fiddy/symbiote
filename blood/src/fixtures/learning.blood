@@ -53,6 +53,7 @@ priv fn learning_replay(scratch: str) -> LearningReplay
     assert first == second
     let totals = std.json.decode<Summary>(report(repo, 50)?)?
     check_learning_report(totals)?
+    replay_history_rules(repo, restored)?
     exclusions(repo, policy)?
     LearningReplay {
         files_per_patch: first,
@@ -111,8 +112,7 @@ priv fn pair_plan(repo: Repo, project: Project, notes: Notes) -> verification.Pl
     let peers = companions(project.guidance, target, preview_targets(project), text, notes.groups)
     assert peers.len() == 1
     assert peers[0] == "limit.py"
-    let recipe = project.config.recipe("python", target, project.package, project.tree.paths)?
-    let plan = verification.Plan { target, recipe, max_files: project.guidance.max_files }
+    let plan = check_plan(project, target, notes)?
     for path in ["clamp.py", "limit.py"] {
         plan.editable.insert(path.clone(), "100644")
         plan.context.insert(path.clone(), repo.blob(project.base, path)?)

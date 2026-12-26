@@ -97,6 +97,10 @@ priv fn delayed_resume(repo: Repo, id: u64, now: u64) -> u64
     let busy: Set<u64> = []
     busy.insert(id)
     assert assign(repo, busy, at, 0, .None)?.is_none()
-    assert assign(repo, [], at, 0, .Some(9))? == .Some(.Recheck(9))
+    assert assign(repo, [], at, 0, .Some((9, .Review)))? == .Some(.Recheck(9))
+    assert assign(repo, [], at, 0, .Some((9, .Review)), false)?.is_none()
+    assert assign(repo, [], at, 0, .Some((9, .Verify)), false)? == .Some(.Recheck(9))
+    assert unfinished_secs(repo, now, meter.DAY_MS, true)? == 2
+    assert unfinished_secs(repo, at, meter.DAY_MS, true)? == DAY_SECS
     at
 }

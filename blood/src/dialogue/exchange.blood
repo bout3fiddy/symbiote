@@ -96,17 +96,29 @@ priv fn ask_again(job: DialogueTask, mut chat: Conversation, mut trial: Trial) -
     trial.stop != .AfterReply(request)
 }
 
+@derive(std.Json)
+priv struct TaskContext {
+    target: str
+    probe_path: str
+}
+
 priv fn start_dialogue(job: DialogueTask) -> Conversation
     needs { std.sys.Fs, store.SQLite } fails { Error, std.sys.IoError, std.json.Bad } {
     if read_talk(job)? is .Some(saved) {
         if continuation(job, saved)? is .Some(chat) { return move chat }
     }
+    let system = if job.who == "repair" {
+        verification.repair_instructions()
+    } else {
+        "Scripted fixture"
+    }
+    let task = TaskContext { target: "clamp.py", probe_path: job.probe_path.clone() }
     let prompt = if job.revision { "revised" } else { "first" }
     Conversation {
         model: catalog.GLM, base: job.base.clone(), copy: job.copy.clone(),
         messages: [
-            Utterance { system: .Some("Scripted fixture") },
-            Utterance { user: .Some("Clamp") },
+            Utterance { system: .Some(system) },
+            Utterance { user: .Some(std.json.encode(task)) },
             Utterance { user: .Some("${job.who} $prompt") },
         ],
     }

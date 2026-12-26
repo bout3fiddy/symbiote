@@ -4,8 +4,15 @@ priv fn conversation_replay(scratch: str)
     needs { std.sys.Fs, store.SQLite }
     fails { Error, std.sys.IoError, std.json.Bad } {
     dialogue_storage(scratch)?
+    probe_cases(scratch)?
     let whole = conversation_life(scratch, .Never)?
+    legacy_writer(scratch, whole)?
     assert whole.requests.len() == 3 * SPEAKERS.len()
+    for i in [6u64, 15] {
+        assert whole.requests[i].contains("100 lines net")
+        assert whole.requests[i].contains("40 lines")
+        assert whole.requests[i].contains("80 lines")
+    }
     assert whole.commands == whole.requests.len()
     assert whole.created == 7 && whole.calls == whole.commands + whole.created
     assert whole.votes == [true, true, false, false, true, true]
@@ -41,7 +48,7 @@ priv fn conversation_life(scratch: str, stop: Interruption) -> Trial
     let temp = std.r#test.TempDir.new_in(scratch, "dialogue-")?
     defer { temp.close_quiet() }
     let directory = temp.path()
-    setup_dialogue(temp.join("symbiote.db")?)?
+    setup_dialogue(directory)?
     let trial = Trial { stop }
     let done = resume_dialogue(directory, mut trial)?
     assert done == (stop == .Never)

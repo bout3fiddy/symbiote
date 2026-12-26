@@ -1,0 +1,136 @@
+namespace symbiote
+
+priv fn service_allowance(repo: Repo, sample: Sample, home: str, now: u64)
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, store.SQLite }
+    fails { Error, std.sys.IoError, std.json.Bad } {
+    let c = Controller {}
+    let _ = service_place(repo, sample.path)?
+    let first = c.flight(budget.account(home, now)?, now)
+    let .Some(task) = first.pick(repo, 1, 0, now, .None)? else {
+        fail Error { message: "no funded hunt" }
+    }
+    let search = service_begin(repo, task, now)?
+    let hunt = search.trace.run.id
+    first.start(hunt)
+    let end = service_answer(repo, mut search, .Listed, now, .Some(sample.claim.clone()))?
+    first.finish(hunt, .Some(end), .None)
+    assert end == .Written
+    budget.fill(home, now, 0.0)?
+    let empty = c.flight(budget.account(home, now)?, now)
+    assert empty.width == 0 && empty.pace.room > 0
+    assert c.blocked(repo, empty.pace, PendingWork {}, now)?.is_none()
+    let .Some(.Begin(job)) = empty.pick(repo, 1, 0, now, .None)? else {
+        fail Error { message: "proof waited for money" }
+    }
+    let proof = service_proof(repo, job, sample, now)?
+    let id = proof.trace.run.id
+    empty.start(id)
+    service_reproduce(repo, sample, home, now, mut proof)?
+    empty.finish(id, .None, .None)
+    assert empty.pick(repo, 1, 0, now, .None)?.is_none()
+    let wait = c.after(empty, repo, now, PendingWork {})?
+    assert wait.0 == "provider_budget" && wait.1 > 0 && wait.1 <= 600
+    let stages = resume_with_budget(repo, sample, home, now, mut proof)?
+    assert stages == [.Judge, .Repair, .Verify, .Review, .Publish]
+    assert repo.approvals()?.len() == 1
+    assert repo.jobs()?.is_empty() && repo.query(UNFINISHED)?.is_empty()
+    unfunded_report(repo, sample, home, now)?
+}
+
+priv fn resume_with_budget(repo: Repo, sample: Sample, home: str, now: u64, mut run: Round)
+    -> Vec<decisions.Action> needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock,
+        store.SQLite }
+    fails { Error, std.sys.IoError, std.json.Bad } {
+    let id = run.trace.run.id
+    let plan = sample_plan(repo, sample)?
+    let patches = plan.try_patched(sample.edit)?
+    let c = Controller {}
+    let seen: Vec<decisions.Action> = []
+    for _ in 0..STAGES_MAX {
+        let funds = budget.account(home, now)?
+        let f = c.flight(funds, now)
+        let task = f.pick(repo, 1, 0, now, .None)?
+        if task.is_none() {
+            assert f.width == 0 && run.step.action().is_some()
+            assert try_begin_stage(mut run, repo, now, false)?.is_none()
+            assert repo.jobs()?.is_empty() && f.held.is_empty()
+            let wait = c.after(f, repo, now, PendingWork {})?
+            assert wait.0 == "provider_budget" && wait.1 > 0
+            budget.fill(home, now, 3.0)?
+            continue
+        }
+        assert task == .Some(.Resume(id))
+        let .Some(action) = try_begin_stage(mut run, repo, now, f.width > 0)? else {
+            fail Error { message: "assigned a paid step without money" }
+        }
+        assert action.is_free() == (f.width == 0)
+        f.start(id)
+        seen.push(action)
+        budget.fill(home, now, 0.0)?
+        match action {
+            .Judge => record_reply(mut run, .Judge(true), "approved", panel(["judge"]), now)?
+            .Repair => {
+                run.trace.changed = plan.changed(patches)
+                let reply: decisions.Reply = .Repair(.Some(sample.edit.clone()))
+                record_reply(mut run, reply, "proposed", actor("writer"), now)?
+            }
+            .Verify => {
+                let replay = probes(home, sample, patches[0].contents)?
+                let meter = checks(replay, plan.recipe.checks.len())
+                record_reply(mut run, .Verify(true, replay), "passed", meter, now)?
+            }
+            .Review => {
+                let voters = panel(["first", "second"])
+                record_reply(mut run, .Review(true), "approved", voters, now)?
+            }
+            .Publish => {
+                let proposal = publish(repo, run.trace.run, sample.claim.title, patches)?
+                save_proposal(repo, mut run, proposal)?
+                let db = std.path.join(repo.state, "symbiote.db")
+                store.change(db) { tx =>
+                    let close = """
+                        UPDATE line SET state='done', outcome='ready'
+                        WHERE kind='fix' AND run=$id RETURNING id
+                        """
+                    assert tx.rows(close, [])?.len() == 1
+                }?
+                f.finish(id, .Some(.Ready), .None)
+                return move seen
+            }
+            _ => fail Error { message: "unexpected resumed action" }
+        }
+        persist(repo, run.trace, .None, .None)?
+        service_hold(repo, run)?
+        f.finish(id, .None, .None)
+    }
+    fail Error { message: "fix never reached publication" }
+}
+
+priv fn service_reproduce(repo: Repo, sample: Sample, home: str, now: u64, mut proof: Round)
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, store.SQLite }
+    fails { Error, std.sys.IoError, std.json.Bad } {
+    assert try_begin_stage(mut proof, repo, now, false)? == .Some(.Prove)
+    let replay = probes(home, sample, sample.source)?
+    let meter = checks(replay, 0)
+    record_reply(mut proof, .Prove(replay), "reproduced", meter, now)?
+    persist(repo, proof.trace, .None, .None)?
+    service_hold(repo, proof)?
+}
+
+priv fn unfunded_report(repo: Repo, sample: Sample, home: str, now: u64)
+    needs { std.sys.Fs, std.sys.Process, store.SQLite }
+    fails { Error, std.sys.IoError, std.json.Bad } {
+    let search = add_entry(repo, service_request(.Bug, "One more limit"))?
+    let entry = service_request(.Bug, "Another limit")
+    entry.files = [sample.path.clone()]
+    entry.probe = .Some("${sample.claim.probe}\nother = 1\n")
+    let bug = add_entry(repo, entry)?
+    let c = Controller {}
+    let f = c.flight(budget.account(home, now)?, now)
+    let .Some(.Begin(job)) = f.pick(repo, 1, 0, now, .None)? else {
+        fail Error { message: "a request blocked a free proof" }
+    }
+    assert f.width == 0 && job.id == bug && job.step == .Prove
+    let sql = "SELECT state FROM line WHERE id=$search"
+    assert repo.query(sql)? == ["waiting"]
+}

@@ -1,0 +1,89 @@
+namespace symbiote
+
+priv fn probe_fault(dir: str, recipe: profile.Recipe) -> str
+    needs { std.sys.Fs } fails { std.sys.IoError } {
+    let _ = copy_probe(dir, recipe, .None) catch {
+        Error { message } => return move message
+        _ => ?
+    }
+    ""
+}
+
+priv fn check_probe_files(dir: str, recipe: profile.Recipe)
+    needs { std.sys.Fs } fails { Error, std.sys.IoError } {
+    let path = std.path.join(dir, recipe.probe_path)
+    let bad: Vec<u8> = [0xff]
+    std.sys.Fs.write(path, bad)?
+    assert probe_fault(dir, recipe)?.contains("is not UTF-8")
+    std.sys.write_text(path, "a".repeat(PROBE_BYTES_MAX + 1))?
+    assert probe_fault(dir, recipe)?.contains("has 32769 bytes")
+    let full = "a".repeat(PROBE_BYTES_MAX)
+    std.sys.write_text(path, full)?
+    assert copy_probe(dir, recipe, .None)? == full
+    let typed = r#"name = "clamp"\nassert name == "clamp""#
+    std.sys.write_text(path, typed)?
+    assert copy_probe(dir, recipe, .None)? == typed
+    let text = copy_probe(dir, recipe, .Some(typed))?
+    assert text == "name = \"clamp\"\nassert name == \"clamp\""
+    let literal = r#"print("a\nb")"#
+    assert provider.inline_probe(literal) == literal
+    assert provider.inline_probe(text) == text
+}
+
+priv fn probe_cases(scratch: str)
+    needs { std.sys.Fs, store.SQLite } fails { Error, std.sys.IoError, std.json.Bad } {
+    let temp = std.r#test.TempDir.new_in(scratch, "cases-")?
+    defer { temp.close_quiet() }
+    let directory = temp.path()
+    setup_dialogue(directory)?
+    let db = temp.join("symbiote.db")?
+    let example = sample("python")?
+    let plan = verification.Plan { target: example.path.clone(), recipe: sample_recipe(example)? }
+    let config = profile.Config {}
+    for path in ["clamp.py", "other.py"] {
+        plan.context.insert(path.clone(), example.source.clone())
+        plan.editable.insert(path.clone(), "100644")
+    }
+    assert plan.beside(.Some("unknown.py"), config, "{}")? == plan.recipe
+    let second = example.claim.probe.replace("from clamp", "from other")
+    let cases: Vec<(u64, str, str)> = [
+        (2, "clamp.py", example.claim.probe.clone()), (5, "other.py", move second)
+    ]
+    for (index, target, probe) in cases {
+        let copy = std.r#test.TempDir.new_in(directory, "case-")?
+        defer { copy.close_quiet() }
+        for (path, text) in plan.context.entries() {
+            std.sys.write_text(copy.join(path)?, text)?
+        }
+        let recipe = plan.beside(.Some(target.clone()), config, "{}")?
+        let path = recipe.probe_path
+        let why = probe_fault(copy.path(), recipe)?
+        assert why.starts_with("your copy has no file $path.")
+        assert why.ends_with("run python3 ./$path")
+        if index == 2 {
+            check_probe_files(copy.path(), recipe)?
+            std.sys.write_text(copy.join("other_symbiote.py")?, "stale")?
+        } else {
+            assert path == "other_symbiote.py"
+        }
+        std.sys.write_text(copy.join(path)?, probe)?
+        let found = copy_probe(copy.path(), recipe, .None)?
+        assert found == probe
+        store.change(db) { tx =>
+            let job = dialogue_task(tx, directory, index)?
+            job.copy = short_digest(copy.path())
+            job.probe_path = path.clone()
+            let chat = start_dialogue(job)?
+            assert chat.original.is_none()
+            if job.revision {
+                assert chat.messages.len() == 6
+                assert chat.messages[4].assistant == .Some(example.claim.probe.clone())
+            }
+            chat.messages.push(Utterance { user: .Some(why.clone()) })
+            chat.messages.push(Utterance { assistant: .Some(found.clone()) })
+            chat.original = .Some(short_digest(found))
+            chat.answer = .Some(std.json.Value.parse(std.json.encode(found))?)
+            save_talk(job, chat)?
+        }?
+    }
+}

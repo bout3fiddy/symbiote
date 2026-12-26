@@ -1,0 +1,62 @@
+namespace symbiote.budget
+
+@derive(Copy)
+pub struct Capacity {
+    pub parallel_starts: u64
+    pub retry_at_ms: u64 = 0
+    pub blocked: bool = false
+    pub monthly: Option<(symbiote.meter.Month, u64)> = .None
+}
+
+@derive(Copy, Eq)
+pub struct Pace {
+    pub room: u64 = 0
+    pub wait_ms: u64 = 0
+    pub available: bool = true
+}
+
+priv fn Capacity.valid(offer: Capacity, now: u64) -> bool {
+    let limit = symbiote.meter.MAX_PERIOD_MS
+    if offer.parallel_starts > symbiote.queue.WORKERS_MAX { return false }
+    if offer.retry_at_ms > now.saturating_add(limit) { return false }
+    if offer.parallel_starts == 0 && !offer.blocked && offer.retry_at_ms <= now { return false }
+    let .Some((month, secs)) = offer.monthly else { return true }
+    if secs == 0 || secs > symbiote.meter.DAY_MS / 1000 { return false }
+    if month.start_ms > now || now >= month.end_ms { return false }
+    if month.end_ms - month.start_ms > limit { return false }
+    if !month.hours.is_finite() || month.hours <= 0.0 { return false }
+    if !month.left.is_finite() || month.left < 0.0 || month.left > month.hours { return false }
+    month.left * 3600.0 >= secs.to_f64() * offer.parallel_starts.to_f64()
+}
+
+pub fn pace(account: symbiote.meter.Account, offer: Option<Capacity>, now: u64) -> Pace {
+    let .Some(sandbox) = offer else {
+        return Pace { wait_ms: account.inference_wait_ms(now) }
+    }
+    if !sandbox.valid(now) { return Pace { available: false } }
+    let wait_ms = std.num.max(account.hunt_wait_ms(now), sandbox.retry_at_ms.saturating_sub(now))
+    if sandbox.blocked && wait_ms == 0 { return Pace { available: false } }
+    let resume = std.num.max(account.sandbox_resume_ms, sandbox.retry_at_ms)
+    let room: u64 = if sandbox.blocked || resume > now { 0 } else { sandbox.parallel_starts }
+    assert wait_ms > 0 || room > 0
+    assert now.saturating_add(wait_ms) >= resume
+    Pace { room, wait_ms }
+}
+
+pub fn Pace.width(limit: Pace, account: symbiote.meter.Account) -> u64 {
+    limit.bounded_width(account, limit.wait_ms)
+}
+
+pub fn Pace.live_width(limit: Pace, account: symbiote.meter.Account, now: u64) -> u64 {
+    let wait = std.num.min(limit.wait_ms, account.inference_wait_ms(now))
+    limit.bounded_width(account, wait)
+}
+
+priv fn Pace.bounded_width(limit: Pace, account: symbiote.meter.Account, wait: u64) -> u64 {
+    if wait > 0 || !limit.available { return 0 }
+    assert limit.room <= symbiote.queue.WORKERS_MAX
+    let width = std.num.min(limit.room, account.width().to_u64())
+    assert width <= account.flights.to_u64()
+    assert width == 0 || !account.resting
+    width
+}

@@ -39,6 +39,7 @@ priv fn replay_profiles() fails { symbiote.Error } {
         assert !is_test(runtime, file)
         assert !neighbor_candidates(runtime, file).contains(file)
         let plan = empty.recipe(runtime, file, package, paths)?
+        replay_probe(plan, runtime)
         let focused = plan.test_command(path, .None) ?? []
         assert std.text.join(focused, " ") == command
         assert plan.test_command(file, .None).is_none()
@@ -54,4 +55,26 @@ priv fn replay_profiles() fails { symbiote.Error } {
     let plan = settings.recipe("custom", "clamp.py", "{}", ["clamp.py", ".symbiote.json"])?
     assert plan.probe_command == ["python3", "./clamp.demo.py"]
     assert plan.checks == [["python3", "clamp.py"]]
+}
+
+priv fn replay_probe(plan: Recipe, runtime: str) {
+    let path = match runtime {
+        "rust" => "tests/symbiote_probe.rs",
+        "go" => "clamp_symbiote_test.go",
+        "zig" => "src/root_symbiote.zig",
+        "python" => "clamp_symbiote.py",
+        "node" => "range_symbiote.test.mts",
+        _ => "range_symbiote.test.ts",
+    }
+    assert plan.probe_path == path
+    assert path.replace(".test.", ".").count(".") == 1
+    if runtime == "go" || runtime == "rust" { return }
+    let old = path.replace("_symbiote.", ".symbiote.")
+    let saved = plan.clone()
+    saved.rename_probe(old)
+    assert saved.probe_path == old
+    assert saved.probe_command.contains("./$old")
+    assert !saved.probe_command.contains("./$path")
+    saved.rename_probe(path)
+    assert saved == plan
 }

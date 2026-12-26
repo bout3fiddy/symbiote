@@ -133,6 +133,14 @@ pub fn Step.action(step: Step) -> Option<Action> {
     }
 }
 
+pub fn Action.is_free(action: Action) -> bool {
+    action is .Plan | .Simulate | .Baseline | .Prove | .Verify | .Publish | .Land
+}
+
+pub fn Action.may_recheck(action: Action, can_ask: bool) -> bool {
+    action != .Publish && (can_ask || action.is_free())
+}
+
 pub fn Action.is_front(action: Action) -> bool {
     action is .Simulate | .Read | .Derive | .Find
 }

@@ -1,6 +1,7 @@
 namespace symbiote.provider
 
 pub fn replay() {
+    symbiote.budget.replay_capacity()
     assert REASONING_ECHO_BYTES_MAX < REPLY_BYTES_MAX
     assert REASONING_ECHO_BYTES_MAX >= symbiote.catalog.TOKENS_MAX.to_u64() * 4
     assert TOOL_ARGS_BYTES_MAX < REPLY_BYTES_MAX

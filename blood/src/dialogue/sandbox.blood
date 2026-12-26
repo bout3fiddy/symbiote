@@ -33,7 +33,8 @@ priv fn short_digest(text: str) -> str {
     digest[..12].clone()
 }
 
-priv fn dialogue_task(tx: store.Transaction, directory: str, index: u64) -> DialogueTask {
+priv fn dialogue_task(tx: store.Transaction, directory: str, index: u64) -> DialogueTask
+    needs { store.SQLite } fails { Error, std.json.Bad } {
     assert directory.starts_with("/")
     assert index < SPEAKERS.len()
     let who = SPEAKERS[index]
@@ -47,7 +48,17 @@ priv fn dialogue_task(tx: store.Transaction, directory: str, index: u64) -> Dial
     let head = "1".repeat(40)
     let step = std.enc.hex_32(std.crypto.sha256("[\"$who\",$index,\"$head\"]"))
     let base = short_digest("[\"$head\",\"python\",[],null]")
-    let files = if who.starts_with("review") {
+    let example = sample("python")?
+    let recipe = sample_recipe(example)?
+    restore_probe(tx, 1, mut recipe, [example.path.clone(), example.manifest.clone()])?
+    let files = if who == "repair" {
+        let rows = tx.rows("SELECT record ->> '$.probe' FROM next WHERE run=1", [])?
+        assert rows.len() == 1 && rows[0] == "${example.claim.probe}\n"
+        let probe = rows[0].clone()
+        let kept: Map<str, str> = []
+        kept.insert(recipe.probe_path.clone(), move probe)
+        std.json.encode(kept)
+    } else if who.starts_with("review") {
         "{\"clamp.py\":${std.json.encode(original)}}"
     } else {
         "{}"
@@ -57,7 +68,7 @@ priv fn dialogue_task(tx: store.Transaction, directory: str, index: u64) -> Dial
     DialogueTask {
         tx: tx.clone(), directory: directory.clone(),
         run: 1, step, who: who.clone(), base: "base-$base", copy: "talk-$project-1-$copy",
-        original, revision,
+        original, revision, probe_path: recipe.probe_path,
     }
 }
 

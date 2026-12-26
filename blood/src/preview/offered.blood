@@ -1,5 +1,19 @@
 namespace symbiote
 
+priv const LINE_ANCESTRY: str = """
+    up(id, asked, is_wide, harm, parent) AS (
+        SELECT id, iif(added_by = 'agent', 1 + (kind = 'bug'), 0),
+            body ->> '$.spans' IS NOT NULL, harm, parent FROM line
+        WHERE id IN (SELECT id FROM due)
+        UNION ALL
+        SELECT up.id, iif(line.outcome = 'landed', nullif(asked, 0),
+                max(asked, iif(added_by = 'agent', 1 + (line.kind = 'bug'), 0))),
+            is_wide OR line.body ->> '$.spans' IS NOT NULL, coalesce(up.harm, line.harm),
+            line.parent
+        FROM up JOIN line ON line.id = up.parent
+    )
+    """
+
 priv const OFFERED: str = """
     WITH RECURSIVE due(id) AS (
         SELECT id FROM line
@@ -9,19 +23,10 @@ priv const OFFERED: str = """
         AND (kind NOT IN ('fix', 'approval') OR run IS NOT NULL)
             AND (kind <> 'files' OR parent NOT IN (
             SELECT id FROM line WHERE kind = 'invariant' AND outcome = 'disputed'))
-    ), up (id, is_reported, is_wide, harm, parent) AS (
-            SELECT id, added_by = 'agent', body ->> '$.spans' IS NOT NULL, harm, parent FROM line
-            WHERE id IN (SELECT id FROM due)
-            UNION ALL
-            SELECT up.id, iif(line.outcome = 'landed', nullif(is_reported, 0),
-                    max(is_reported, added_by = 'agent')),
-                is_wide OR line.body ->> '$.spans' IS NOT NULL, coalesce(up.harm, line.harm),
-                line.parent
-            FROM up JOIN line ON line.id = up.parent
-        )
+    ), $LINE_ANCESTRY
     SELECT json_object('id', id, 'run', run, 'tries', tries, 'harm', up.harm,
             'misses', misses,
-            'is_reported', json(iif(is_reported, 'true', 'false')),
+            'rank', CASE asked WHEN 2 THEN 'report' WHEN 1 THEN 'asked' ELSE 'own' END,
             'is_wide', json(iif(is_wide, 'true', 'false')),
             'is_changed', json(iif(was IS NULL, 'false', 'true')),
             'is_again', json(iif(kind = 'files' AND added_by = 'symbiote' AND (was IS NULL
@@ -41,7 +46,7 @@ priv const OFFERED: str = """
                 WHEN 'files' THEN 'hunt'
                 WHEN 'bug' THEN iif(body ->> '$.claim' IS NULL, 'find', 'prove')
                 WHEN 'proof' THEN iif(body ->> '$.step.repair' IS NULL, 'judge', 'repair')
-                WHEN 'fix' THEN 'review'
+                WHEN 'fix' THEN iif(body ->> '$.step.review' IS NULL, 'verify', 'review')
                 ELSE 'land' END)
         FROM up JOIN line USING (id) LEFT JOIN (
             SELECT max(id) AS last, parent AS rule, same AS was, (SELECT group_concat(path) FROM (
@@ -151,7 +156,7 @@ priv fn saved_choice(
     let fresh = !changed.fresh.is_empty()
     let working = workers(repo)?
     let rows = offered(repo, working)?
-    let proving = rows.any { row => row.step == .Prove || row.is_reported }
+    let proving = rows.any { row => row.step == .Prove || row.rank < .Own }
     if !proving && queue.has_seat(.Prove, working) {
         let baseline = baseline_choice(repo, project, targets, held)?
         if baseline.is_some() { return baseline }
@@ -159,7 +164,7 @@ priv fn saved_choice(
     let whole = !fresh && queue.has_seat(.Derive, working) && whole_due(repo)?
     for next in rows {
         if next.kind > .Bug { continue }
-        let ordinary = !next.is_reported && (next.kind == .Files || next.kind == .Invariant)
+        let ordinary = next.rank == .Own && (next.kind == .Files || next.kind == .Invariant)
         if (fresh || whole) && ordinary {
             break
         }
@@ -173,7 +178,7 @@ priv fn saved_choice(
         let choice = Choice { target, primary: targets[0].clone(), first: .Some(first) }
         match next.step {
             .Hunt => {
-                if next.is_again && !next.is_changed && !next.is_reported {
+                if next.is_again && !next.is_changed && next.rank == .Own {
                     let again = revisits(repo, project, targets, held)?
                     if again.missing.is_some() { return again.missing }
                     if again.updated.is_some() { return again.updated }

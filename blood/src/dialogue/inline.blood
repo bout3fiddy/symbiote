@@ -1,0 +1,22 @@
+namespace symbiote.provider
+
+pub fn inline_probe(source: str) -> str {
+    let line = source.trim()
+    let .Ok(pair) = (try line.split_once("\\n")) else { return source.clone() }
+    if pair.before.is_empty() || line.contains("\n") { return source.clone() }
+    for quote in ["'", "\"", "`"] {
+        if pair.before.count(quote) % 2 != 0 { return source.clone() }
+    }
+    let text = "\""
+    let start: u64 = 0
+    for at in 0..line.len() {
+        if line.byte(at) == '"' && unescaped(line, at) {
+            text.push(line[start..at])
+            text.push("\\")
+            start = at
+        }
+    }
+    text.push(line[start..])
+    text.push("\"")
+    std.json.decode<str>(text) ?? source.clone()
+}

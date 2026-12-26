@@ -67,6 +67,7 @@ priv struct DialogueTask {
     base: str
     copy: str
     original: str
+    probe_path: str
     revision: bool
 }
 

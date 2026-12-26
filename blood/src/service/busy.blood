@@ -39,7 +39,7 @@ priv fn service_crowded(repo: Repo, scratch: str, sample: Sample, now: u64)
     let calls = competing(home, now)?
     let elsewhere = budget.change(home, now) { mut b => b.runs_elsewhere(repo.state)? }?
     let funds = budget.account(home, now)?
-    f.tick(mut funds, now, queue.WORKERS_MAX)
+    f.tick(mut funds, now)
     assert elsewhere == 1 && f.width == 3
     assert f.pick(repo, 2, elsewhere, now, .None)?.is_none()
     assert hunts_today(repo)? == 1
@@ -48,7 +48,7 @@ priv fn service_crowded(repo: Repo, scratch: str, sample: Sample, now: u64)
         parent: .None, probe: .None, patch: .None, overrules: []
     })?
     let at = now + RAMP_MS
-    f.tick(mut funds, at, queue.WORKERS_MAX)
+    f.tick(mut funds, at)
     let .Some(next) = f.pick(repo, 2, elsewhere, at, .None)? else {
         fail Error { message: "a long hunt blocked a report" }
     }

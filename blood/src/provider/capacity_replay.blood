@@ -1,0 +1,44 @@
+namespace symbiote.budget
+
+pub fn fill(home: str, now: u64, usd: f64) needs { std.sys.Fs, symbiote.store.SQLite }
+    fails { symbiote.Error, std.sys.IoError } {
+    change(home, now) { mut books =>
+        assert usd >= 0.0 && usd <= books.account.jar.cap_usd
+        books.account.jar.left_usd = usd
+        books.account.advance(now)
+        assert books.account.jar.left_usd == usd
+    }?
+}
+
+pub fn replay_capacity() {
+    let now = START
+    let day = symbiote.meter.DAY_MS
+    let funds = symbiote.meter.Account.new(now)
+    let exhausted = symbiote.meter.Month {
+        start_ms: now - day, end_ms: now + day, hours: 10.0, left: 0.0,
+    }
+    let invalid: Vec<Capacity> = [
+        Capacity { parallel_starts: 0, blocked: true },
+        Capacity { parallel_starts: symbiote.queue.WORKERS_MAX + 1 },
+        Capacity { parallel_starts: 0 },
+        Capacity { parallel_starts: 0, retry_at_ms: std.u64.MAX },
+        Capacity { parallel_starts: 2, monthly: .Some((exhausted, 60)) },
+    ]
+    for offer in invalid {
+        let closed = pace(funds, .Some(offer), now)
+        assert !closed.available && closed.room == 0 && closed.width(funds) == 0
+    }
+    let delayed = Capacity { parallel_starts: 0, retry_at_ms: now + 2 * day }
+    let wait = pace(funds, .Some(delayed), now)
+    assert wait.available && wait.wait_ms == 2 * day
+    assert wait.room == 0 && wait.width(funds) == 0
+    let free = Capacity { parallel_starts: 2 }
+    funds.sandbox_resume_ms = now + 100
+    let closed = pace(funds, .Some(free), now)
+    assert closed.wait_ms == 100 && closed.room == 0 && closed.width(funds) == 0
+    let inference = pace(funds, .None, now)
+    assert inference.wait_ms == 0 && inference.room == 0 && inference.width(funds) == 0
+    funds.advance(now + 100)
+    let open = pace(funds, .Some(free), now + 100)
+    assert open.wait_ms == 0 && open.room == 2 && open.width(funds) == 2
+}

@@ -37,7 +37,7 @@ pub fn clean_suite(differential: bool, codes: Vec<i32>) -> bool {
     true
 }
 
-pub const HARNESS_EPOCH: u32 = 2
+pub const HARNESS_EPOCH: u32 = 3
 
 @derive(Copy, Eq, std.Json)
 pub struct Signals {

@@ -1,0 +1,63 @@
+namespace symbiote
+
+priv fn replay_history_rules(repo: Repo, plan: verification.Plan)
+    needs { std.sys.Process, std.sys.Fs, std.sys.Clock, store.SQLite }
+    fails { Error, std.sys.IoError, std.json.Bad } {
+    let project = repo.discover(.None)?
+    let before = advice(repo, project, plan.target)?
+    let path = std.path.join(repo.state, "symbiote.db")
+    let older = "UPDATE run SET record=json_set(record, '$.harness_epoch', 2) RETURNING id"
+    let _ = store.change(path) { tx => tx.rows(older, [])? }?
+    let saved = traces(repo, 50)?
+    assert !saved.is_empty() && decisions.HARNESS_EPOCH == 3
+    assert report_standings(repo, saved, time_ms()?)?.is_empty()
+    let after = advice(repo, project, plan.target)?
+    assert !before.guards.is_empty() && after.guards == before.guards
+    assert after.advice.signal.regressions == before.advice.signal.regressions
+    let fresh = saved.clone()
+    fresh[0].harness_epoch = .Some(decisions.HARNESS_EPOCH)
+    let mixed = report_standings(repo, fresh, time_ms()?)?
+    assert !mixed.is_empty()
+    replay_test_order(mut project, mut after, saved[0])?
+}
+
+priv fn replay_test_order(mut project: Project, mut notes: Notes, prior: RunTrace) fails { Error } {
+    let trace = prior.clone()
+    assert notes.refusals.is_empty()
+    let stage = ReportStage {
+        action: "review", result: "rejected", started_ms: 1,
+        duration_ms: .Some(1), meter: blank_meter()
+    }
+    stage.meter.summary = .Some("test_a.py")
+    trace.stages = [stage.clone()]
+    trace.prior_attempts.clear()
+    trace.delivery = .None
+    assert last_refusal(trace).is_none()
+    trace.delivery = .Some(Receipt {
+        repository: "fixture", merged: .None, gate: "failed", outcome: "rejected",
+    })
+    for name in ["e", "d", "c", "a", "b", "excluded"] {
+        project.tree.files.push(("test_$name.py", 10))
+    }
+    project.guidance.exclude.push("test_excluded.py")
+    project.tree.files.push((".cache/test_other.py", 1))
+    project.tree.files.push(("test_large.py", learning.SOURCE_BYTES_MAX + 1))
+    for names in ["d", "a c e", "c b", "e", "b", "e"] {
+        let words: Vec<str> = []
+        for name in names.split(" ") { words.push("test_$name.py") }
+        stage.meter.summary = .Some(std.text.join(words, "\n"))
+        trace.prior_attempts = [stage.clone()]
+        let .Some(reason) = last_refusal(trace) else { fail Error { message: "lost refusal" } }
+        notes.refusals.push("$reason test_excluded.py .cache/test_other.py test_large.py")
+    }
+    let plan = check_plan(project, "clamp.py", notes)?
+    assert plan.missed_tests == ["test_e.py", "test_b.py", "test_c.py"]
+    let checks = plan.checks([plan.target.clone()], false, true, false)
+    let start = if plan.recipe.checks.len() > 1 { 1 } else { 0 }
+    for index in 0..plan.missed_tests.len() {
+        let command = plan.recipe.test_command(plan.missed_tests[index], .None) ?? []
+        assert !command.is_empty() && checks[start + index] == command
+    }
+    plan.prioritize(project.tree.files, project.guidance, [])
+    assert plan.missed_tests.is_empty()
+}

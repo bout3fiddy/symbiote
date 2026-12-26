@@ -1,0 +1,46 @@
+namespace symbiote.verification
+
+priv const MISSED_TESTS_MAX: u64 = 3
+
+priv struct RefusedTest {
+    path: str
+    count: u64
+}
+
+pub fn Plan.prioritize(
+    mut plan: Plan, files: [(str, u64)], policy: symbiote.learning.Guidance, refusals: [str]
+) {
+    plan.missed_tests.clear()
+    if refusals.is_empty() { return }
+    let tests: Vec<RefusedTest> = []
+    for (path, size) in files {
+        if size > symbiote.learning.SOURCE_BYTES_MAX || !policy.readable(path) { continue }
+        if (path.split("/").any { part => part.starts_with(".") }) { continue }
+        if !symbiote.profile.is_test(plan.recipe.runtime, path) { continue }
+        let count: u64 = 0
+        for reason in refusals {
+            if reason.contains(path) { count += 1 }
+        }
+        if count > 0 { tests.push(RefusedTest { path: path.clone(), count }) }
+    }
+    tests.sort_by { left, right =>
+        if left.count != right.count { right.count.cmp(left.count) }
+        else { left.path.cmp(right.path) }
+    }
+    for item in move tests {
+        if plan.missed_tests.len() == MISSED_TESTS_MAX { break }
+        plan.missed_tests.push(item.path)
+    }
+    assert MISSED_TESTS_MAX < NEIGHBORS_MAX
+    assert plan.missed_tests.len() <= MISSED_TESTS_MAX
+}
+
+pub fn repair_instructions() -> str {
+    let rules = "Keep the fix small. Across program files, add at most $PROD_NET_ADDED_LINES_MAX"
+    rules.push(" lines net. No file may shrink by more than $PROD_NET_DELETED_LINES_MAX lines.")
+    rules.push(" Blank lines do not count. Keep lines readable and preserve existing features.")
+    rules.push(" A new test may add up to $HARDENING_ADDED_LINES_MAX lines and")
+    rules.push(" $HARDENING_ADDED_BYTES_MAX bytes. Limit its name to $TEST_NAME_CHARS_MAX")
+    rules.push(" characters. Touch at most $HARDENING_FILES_MAX additional test files.")
+    move rules
+}

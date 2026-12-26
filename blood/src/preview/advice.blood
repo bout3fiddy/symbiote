@@ -35,6 +35,7 @@ priv struct Notes {
     advice: Advice
     guards: Vec<u64> = []
     groups: Vec<Vec<str>> = []
+    refusals: Vec<str> = []
     heard: Map<str, Vec<bool>> = []
     seen: Set<str> = []
 }
@@ -69,6 +70,7 @@ priv fn focused_notes(repo: Repo, project: Project, primary: str, lens: decision
     for trace in move records {
         if trace.run.base.branch != project.base.branch { continue }
         let .Some(outcome) = trace.outcome else { continue }
+        if last_refusal(trace) is .Some(reason) { notes.refusals.push(move reason) }
         let broken = trace.delivery is .Some(d) && broke_main(d) && trace.feedback.is_none()
         if trace.run.target == primary {
             let here = trace.run.base.head == project.base.head
@@ -107,6 +109,21 @@ priv fn focused_notes(repo: Repo, project: Project, primary: str, lens: decision
     assert notes.guards.len() <= GUARDS_MAX
     assert notes.advice.refuted_claims.len() <= EPISODIC_MAX
     notes
+}
+
+priv fn last_refusal(trace: RunTrace) -> Option<str> {
+    let .Some(receipt) = trace.delivery else { return .None }
+    if receipt.outcome != "rejected" { return .None }
+    let reason: Option<str> = .None
+    for stage in trace.stages {
+        if stage.action == "judge" || stage.result is "approved" | "passed" { continue }
+        if stage.meter.summary.is_some() { reason = stage.meter.summary.clone() }
+    }
+    for stage in trace.prior_attempts {
+        if stage.action != "review" || stage.result != "rejected" { continue }
+        if stage.meter.summary.is_some() { reason = stage.meter.summary.clone() }
+    }
+    reason
 }
 
 priv fn same_area(a: str, b: str) -> bool {

@@ -58,7 +58,7 @@ priv fn verdicts() {
 }
 
 priv fn bun_replay() {
-    let output = "error: non-fatal stderr noise\nrange.symbiote.test.ts:\n"
+    let output = "error: non-fatal stderr noise\nrange_symbiote.test.ts:\n"
     output.push("error: expect(received).toBe(expected)\nExpected: 9\nReceived: 12\n")
     output.push("(fail) upper bound [1.00ms]\n1 test failed:\n(fail) upper bound [1.00ms]\n")
     output.push(" 0 pass\n 1 fail\n 1 expect() calls\n")

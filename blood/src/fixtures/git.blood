@@ -14,6 +14,8 @@ priv fn fixture_repo(root: str, example: Sample) -> Repo
     needs { std.sys.Process, std.sys.Fs } fails { Error, std.sys.IoError } {
     std.sys.Fs.create_dir_mode(root, 0o700)?
     let _ = fixture_git(root, ["init", "-q", "-b", "main"])?
+    let _ = fixture_git(root, ["config", "core.hooksPath", ".project-hooks"])?
+    assert fixture_git(root, ["config", "--get", "core.hooksPath"])? == "/dev/null"
     if example.path.starts_with("src/") {
         std.sys.Fs.create_dir_mode(std.path.join(root, "src"), 0o700)?
     }

@@ -1,0 +1,41 @@
+namespace symbiote
+
+priv fn replay_repair_budget(scratch: str, fix: decisions.Candidate)
+    needs { std.sys.Fs, store.SQLite } fails { Error, std.sys.IoError, std.json.Bad } {
+    let dir = std.r#test.TempDir.new_in(scratch, "allowance-")?
+    defer { dir.close_quiet() }
+    let repo = Repo { root: dir.path().clone(), state: dir.path().clone() }
+    let base = Base { branch: "main", head: "a".repeat(40) }
+    let now = BILL_START
+    let run = round_start(repo, base, "bun", "range.ts", now)?
+    let offer = budget.Capacity { parallel_starts: 2 }
+    budget.fill(repo.state, now, 0.0)?
+    let empty = budget.account(repo.state, now)?
+    let pace = budget.pace(empty, .Some(offer), now)
+    let can_ask = pace.width(empty) > 0
+    assert !can_ask && pace.room > 0
+    run.step = .Verify(fix.clone())
+    assert try_begin_stage(mut run, repo, now, can_ask)? == .Some(.Verify)
+    let reply: decisions.Reply = .Verify(false, [.Pass, .Pass, .Pass])
+    let retries = std.json.decode<decisions.Retries>("{}")?
+    let repair = retries.correction(run.step, reply)
+    record_reply(mut run, reply, "checks_failed", blank_meter(), now + 1)?
+    assert run.step == .Stop(.Regression)
+    let .Some(step) = repair else { fail Error { message: "no repair after failed checks" } }
+    run.step = move step
+    persist(repo, run.trace, .None, .None)?
+    assert try_begin_stage(mut run, repo, now + 2, can_ask)?.is_none()
+    assert run.step is .Repair(_) && run.trace.stages.len() == 1
+    assert repo.query("SELECT count(*) FROM stage")? == ["1"]
+    assert repo.query("SELECT id FROM working")?.is_empty()
+    budget.fill(repo.state, now + 3, 1.0)?
+    let full = budget.account(repo.state, now + 3)?
+    let resumed = pace.live_width(full, now + 3) > 0
+    assert try_begin_stage(mut run, repo, now + 3, resumed)? == .Some(.Repair)
+    assert run.trace.stages.len() == 2
+    record_reply(mut run, .Repair(.None), "no_repair", actor("writer"), now + 4)?
+    run.trace.finished_ms = .Some(now + 4)
+    run.trace.outcome = .Some("no_repair")
+    persist(repo, run.trace, .None, .None)?
+    assert repo.query("SELECT id FROM working")?.is_empty()
+}

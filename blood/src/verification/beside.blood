@@ -1,0 +1,12 @@
+namespace symbiote.verification
+
+pub fn Plan.beside(plan: Plan, target: Option<str>, settings: symbiote.profile.Config, package: str)
+    -> symbiote.profile.Recipe fails { symbiote.Error } {
+    assert plan.editable.contains(plan.target)
+    if target is .Some(path) && path != plan.target && plan.editable.contains(path) {
+        let paths = plan.context.keys()
+        paths.append_move(plan.extra_files.keys())
+        return settings.recipe(plan.recipe.runtime, path, package, paths)?
+    }
+    plan.recipe.clone()
+}

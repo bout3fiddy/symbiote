@@ -60,6 +60,16 @@ pub fn Config.recipe(
     plan
 }
 
+pub fn Recipe.rename_probe(mut plan: Recipe, path: str) {
+    assert !path.is_empty() && !path.starts_with("/")
+    let known = "./${plan.probe_path}"
+    for arg in mut plan.probe_command {
+        if arg == known { arg = "./$path" }
+    }
+    plan.probe_path = path.clone()
+    assert valid_arglist(plan.probe_command)
+}
+
 priv fn custom(mut plan: Recipe, stem: str, settings: Config) fails { symbiote.Error } {
     let .Some(suffix) = settings.probe_suffix else {
         fail symbiote.Error { message: "missing custom suffix" }
@@ -137,7 +147,7 @@ priv fn javascript(
         plan.checks.push(["node", "--test"])
     }
     let suffix = if bun { "ts" } else { node_suffix(ext) }
-    plan.probe_path = "$stem.symbiote.test.$suffix"
+    plan.probe_path = "${stem}_symbiote.test.$suffix"
     plan.probe_command = javascript_test(plan.runtime, plan.probe_path, true)
     assert plan.setup.len() <= 1
     assert is_test(plan.runtime, plan.probe_path)
@@ -174,14 +184,14 @@ priv fn python(mut plan: Recipe, stem: str, paths: Vec<str>) {
     } else {
         plan.checks.push(["python3", "-m", "compileall", "-q", "-x", "/[.](venv|git)/", "."])
     }
-    plan.probe_path = "$stem.symbiote.py"
+    plan.probe_path = "${stem}_symbiote.py"
     plan.probe_command = ["python3", "{probe}"]
     assert plan.checks.len() == 1
     assert plan.checks[0].contains("pytest") == tests
 }
 
 priv fn zig(mut plan: Recipe, stem: str, target: str, paths: Vec<str>) {
-    plan.probe_path = "$stem.symbiote.zig"
+    plan.probe_path = "${stem}_symbiote.zig"
     if paths.contains("build.zig.zon") { plan.setup.push(["zig", "build", "--fetch"]) }
     if paths.contains("build.zig") {
         plan.checks.push(["zig", "build", "test"])
