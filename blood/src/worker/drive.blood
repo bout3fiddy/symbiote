@@ -39,7 +39,7 @@ priv fn controller_step(
 priv fn run_work(live: Live, mut c: Controller, delivery: bool) -> (str, u64)
     needs {
         std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Stdio, std.sys.Clock, store.SQLite,
-        std.tasks.Tasks
+        std.tasks.Tasks, std.os.Libc
     } fails { Error, std.sys.IoError, std.json.Bad } {
     let repo = live.repo
     let project = repo.discover(live.runtime)?
@@ -57,7 +57,7 @@ priv fn run_work(live: Live, mut c: Controller, delivery: bool) -> (str, u64)
     let tasks = fill_batch(repo, project, mut worker, c.hunts_per_day)?
     if tasks.is_empty() { return c.after(worker, repo, at, pending)? }
     publish_live(live, c, "working", 0)?
-    let results = process_group(repo, project, tasks, live.home)?
+    let results = process_group(repo, project, tasks, live)?
     for result in results {
         worker.finish(result.id, result.outcome, result.error)
         if result.outcome == .Some(.Ready) && c.auto_land {
@@ -75,7 +75,7 @@ priv fn run_work(live: Live, mut c: Controller, delivery: bool) -> (str, u64)
 priv fn execute_stage(
     repo: Repo, project: Project, mut task: Task, action: decisions.Action, supply: Supply,
 ) -> Option<decisions.Outcome>
-    needs { std.sys.Process, std.sys.Fs, std.sys.Clock, store.SQLite }
+    needs { std.sys.Process, std.sys.Fs, std.sys.Clock, store.SQLite, std.os.Libc }
     fails { Error, std.sys.IoError, std.json.Bad } {
     if action is .Find | .Hunt {
         return .Some(investigate(repo, project, mut task, supply)?)

@@ -53,7 +53,7 @@ priv fn restart_chat(case: Restart) -> str
 }
 
 priv fn resume_fixture(case: Restart)
-    needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Clock, store.SQLite }
+    needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Clock, store.SQLite, std.os.Libc }
     fails { Error, std.sys.IoError, std.json.Bad } {
     let repo = case.repo
     let sample = case.example
@@ -97,7 +97,7 @@ priv fn restart_fix(example: Sample, spare: bool) -> str {
 }
 
 priv fn restart_repair(case: Restart)
-    needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Clock, store.SQLite }
+    needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Clock, store.SQLite, std.os.Libc }
     fails { Error, std.sys.IoError, std.json.Bad } {
     let repo = case.repo
     let example = case.example

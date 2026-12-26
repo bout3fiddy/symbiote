@@ -1,18 +1,19 @@
 namespace symbiote.provider
 
-priv fn receipts(sent: symbiote.meter.Sent, auth: str) -> Vec<Receipt>
-    needs { std.sys.Process, std.sys.Clock } fails { symbiote.Error, std.sys.IoError } {
+priv fn receipts(sent: symbiote.meter.Sent, auth: str, signal: i32) -> Vec<Receipt>
+    needs { std.sys.Process, std.sys.Clock, std.os.Libc }
+    fails { symbiote.Error, std.sys.IoError } {
     let .Some(profile) = symbiote.catalog.resolve(sent.model) else { return [] }
     let call = Call.start(sent, 1, sent.at_ms)
-    let reply = exchange(mut call, profile, auth, "")?
+    let reply = exchange(mut call, profile, auth, "", signal)?
     if !reply.ok() { fail problem("no request list") }
     listed(profile, reply.text()?)?
 }
 
-priv fn look_up(home: str, sent: symbiote.meter.Sent, auth: str) -> Option<Usage>
-    needs { std.sys.Process, std.sys.Clock, std.sys.Fs, symbiote.store.SQLite }
+priv fn look_up(home: str, sent: symbiote.meter.Sent, auth: str, signal: i32) -> Option<Usage>
+    needs { std.sys.Process, std.sys.Clock, std.sys.Fs, symbiote.store.SQLite, std.os.Libc }
     fails { symbiote.Error, std.sys.IoError, std.json.Bad } {
-    let found: Option<Vec<Receipt>> = try receipts(sent, auth)
+    let found: Option<Vec<Receipt>> = try receipts(sent, auth, signal)
     let paid = claim(home, sent, found, wall_ms())?
     if found.is_none() { fail problem("unreadable request list") }
     move paid
@@ -42,15 +43,15 @@ priv fn claim(
     .None
 }
 
-priv fn lost(home: str, call: Call, auth: str, elapsed: u64) -> Failure
-    needs { std.sys.Process, std.sys.Clock, std.sys.Fs, symbiote.store.SQLite }
+priv fn lost(home: str, call: Call, auth: str, elapsed: u64, signal: i32) -> Failure
+    needs { std.sys.Process, std.sys.Clock, std.sys.Fs, symbiote.store.SQLite, std.os.Libc }
     fails { symbiote.Error, std.sys.IoError, std.json.Bad } {
     let stalled = elapsed >= call.flow.until_ms
     symbiote.budget.change(home, wall_ms()) { mut books => books.ended(call.sent.id)? }?
     let known: Option<Usage> = .None
     for wait in LOOKS_MS {
-        std.sys.Clock.sleep(std.time.millis(wait.to_i64()))
-        let result: Option<Option<Usage>> = try look_up(home, call.sent, auth)
+        if wait_for_stop(signal, wait) { break }
+        let result: Option<Option<Usage>> = try look_up(home, call.sent, auth, signal)
         let .Some(usage) = result else { break }
         known = move usage
         if known.is_some() || stalled { break }

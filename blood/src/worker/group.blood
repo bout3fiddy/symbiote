@@ -25,6 +25,10 @@ priv fn fill_batch(
         }
         let .Some(work) = selected else { break }
         let task = assigned_task(repo, project, work, time_ms()?)?
+        if task.round.trace.run.base != project.base {
+            retire_old_step(repo, task, at)?
+            continue
+        }
         let .Some(step) = task.round.step.action() else { fail Error { message: "no work" } }
         if !funded && !step.is_free() { break }
         if !tasks.is_empty() && step.is_free() { break }
@@ -39,7 +43,7 @@ priv fn fill_batch(
 }
 
 priv fn run_stage(repo: Repo, project: Project, task: Task, supplied: Supply) -> WorkResult
-    needs { std.sys.Process, std.sys.Fs, std.sys.Clock, store.SQLite } {
+    needs { std.sys.Process, std.sys.Fs, std.sys.Clock, store.SQLite, std.os.Libc } {
     let id = task.round.trace.run.id
     let .Some(action) = task.round.step.action() else {
         return WorkResult { id, error: .Some("missing stage") }
@@ -53,10 +57,11 @@ priv fn run_stage(repo: Repo, project: Project, task: Task, supplied: Supply) ->
     WorkResult { id, outcome }
 }
 
-priv fn process_group(repo: Repo, project: Project, tasks: Vec<Task>, home: str)
+priv fn process_group(repo: Repo, project: Project, tasks: Vec<Task>, live: Live)
     -> Vec<WorkResult>
     needs {
-        std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Env, store.SQLite, std.tasks.Tasks
+        std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Env, store.SQLite,
+        std.tasks.Tasks, std.os.Libc
     } fails { Error, std.sys.IoError, std.json.Bad } {
     assert !tasks.is_empty()
     let step = tasks[0].round.step
@@ -76,6 +81,6 @@ priv fn process_group(repo: Repo, project: Project, tasks: Vec<Task>, home: str)
         }
         return [run_stage(repo, project, tasks[0], supply)]
     }
-    let supply = Supply { client: provider.access(home) }
+    let supply = Supply { client: provider.access(live.home, live.signal) }
     std.tasks.par_map_dynamic(tasks, 1) { task => run_stage(repo, project, task, supply) }
 }

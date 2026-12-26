@@ -6,26 +6,28 @@ priv fn wall_ms() -> u64 needs { std.sys.Clock } {
 
 pub struct Access {
     pub home: str = ""
+    signal: i32 = -1
     key: Option<str> = .None
 }
 
-pub fn access(home: str) -> Access needs { std.sys.Env } {
-    Access { home: home.clone(), key: std.sys.Env.var("BOUNDLESS_API_KEY") }
+pub fn access(home: str, signal: i32 = -1) -> Access needs { std.sys.Env } {
+    Access { home: home.clone(), signal, key: std.sys.Env.var("BOUNDLESS_API_KEY") }
 }
 
 pub fn model_call(client: Access, origin: symbiote.budget.Origin, request: Request) -> Response
-    needs { std.sys.Process, std.sys.Clock, std.sys.Fs, symbiote.store.SQLite }
+    needs { std.sys.Process, std.sys.Clock, std.sys.Fs, symbiote.store.SQLite, std.os.Libc }
     fails { Failure, symbiote.Error, std.sys.IoError, std.json.Bad } {
     let home = client.home
     let payload = encode(request, true)?
     let .Some(key) = client.key else { fail problem("provider unavailable") }
     let auth = bearer(key)?
     let asked = std.sys.Clock.now()
-    let sent = reserve(home, origin, request.profile.id, auth)?
+    let sent = reserve(home, origin, request.profile.id, auth, client.signal)?
     let call = Call.start(sent, payload.len(), sent.at_ms)
     call.wait_ms = (std.sys.Clock.now() - asked) / NS_PER_MS
     let start = std.sys.Clock.now()
-    let response: Option<Http> = try exchange(mut call, request.profile, auth, payload)
+    let signal = client.signal
+    let response: Option<Http> = try exchange(mut call, request.profile, auth, payload, signal)
     if response is .Some(http) {
         match complete(home, call, http, request.profile, wall_ms())? {
             .Answer(reply) => return move reply,
@@ -34,27 +36,28 @@ pub fn model_call(client: Access, origin: symbiote.budget.Origin, request: Reque
         }
     }
     let spent = (std.sys.Clock.now() - start) / NS_PER_MS
-    fail lost(home, call, auth, spent)?
+    fail lost(home, call, auth, spent, client.signal)?
 }
 
-priv fn require_unpaused(marker: str) needs { std.sys.Fs } fails { Failure, std.sys.IoError } {
-    if std.sys.Fs.exists(marker)? { fail Failure { message: "cancelled" } }
+priv fn require_unpaused(marker: str, signal: i32) needs { std.sys.Fs, std.os.Libc }
+    fails { Failure, std.sys.IoError } {
+    if stopping(signal) || std.sys.Fs.exists(marker)? { fail Failure { message: "cancelled" } }
 }
 
-priv fn reserve(home: str, origin: symbiote.budget.Origin, model: str, auth: str)
+priv fn reserve(home: str, origin: symbiote.budget.Origin, model: str, auth: str, signal: i32)
     -> symbiote.meter.Sent
-    needs { std.sys.Process, std.sys.Clock, std.sys.Fs, symbiote.store.SQLite }
+    needs { std.sys.Process, std.sys.Clock, std.sys.Fs, symbiote.store.SQLite, std.os.Libc }
     fails { Failure, symbiote.Error, std.sys.IoError, std.json.Bad } {
     let paused = std.path.join(origin.project, "paused")
-    require_unpaused(paused)?
+    require_unpaused(paused, signal)?
     let left = symbiote.decisions.WAIT_SECS_MAX
     for _ in 0..(symbiote.decisions.WAIT_SECS_MAX + 1) {
         let due = symbiote.budget.change(home, wall_ms()) { mut books => books.due()? }?
         for sent in due {
-            require_unpaused(paused)?
-            let _ = look_up(home, sent, auth)?
+            require_unpaused(paused, signal)?
+            let _ = look_up(home, sent, auth, signal)?
         }
-        require_unpaused(paused)?
+        require_unpaused(paused, signal)?
         let admission = symbiote.budget.change(home, wall_ms()) { mut books =>
             books.send(model, .Some(origin.clone()))?
         }?
@@ -66,7 +69,7 @@ priv fn reserve(home: str, origin: symbiote.budget.Origin, model: str, auth: str
                 left -= seconds
                 for _ in 0..seconds {
                     std.sys.Clock.sleep(std.time.seconds(1))
-                    require_unpaused(paused)?
+                    require_unpaused(paused, signal)?
                 }
             },
         }

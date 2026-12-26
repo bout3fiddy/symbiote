@@ -25,7 +25,7 @@ priv struct TaskAnswer {
 
 priv fn read_document(
     mut panel: Panel, action: decisions.Action, brief: DocumentBrief, mut meter: Reading
-) -> TaskAnswer needs { std.sys.Process, std.sys.Fs, std.sys.Clock, store.SQLite }
+) -> TaskAnswer needs { std.sys.Process, std.sys.Fs, std.sys.Clock, store.SQLite, std.os.Libc }
     fails { Error, std.sys.IoError, std.json.Bad } {
     if brief.checks is .Some(checks) && checks.is_empty() {
         return TaskAnswer { note: .Some("Every checked name has its rule already.") }

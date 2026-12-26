@@ -26,7 +26,8 @@ priv fn receive_http(
     listing: bool,
     start: u64,
     timeout: u64,
-) -> Http needs { std.sys.Process, std.sys.Clock }
+    signal: i32,
+) -> Http needs { std.sys.Process, std.sys.Clock, std.os.Libc }
     fails { std.sys.IoError, symbiote.Error, StreamFailure } {
     let h = Http {}
     let chunk = std.bytes.Bytes.new()
@@ -39,7 +40,10 @@ priv fn receive_http(
             break
         }
         chunk.clear()
-        let read = try child.read_within(mut chunk, (limit - elapsed) * NS_PER_MS)
+        if stopping(signal) { fail problem("stopped") }
+        let slice = std.num.min(250, limit - elapsed)
+        let read = try child.read_within(mut chunk, slice * NS_PER_MS)
+        if read is .Err(std.sys.IoError { kind: .TimedOut, .. }) { continue }
         let .Ok(n) = read else {
             if h.reading_head || h.ok() { fail problem("Boundless transport error") }
             h.truncated = true
@@ -61,7 +65,9 @@ priv fn exchange(
     profile: symbiote.catalog.Profile,
     auth: str,
     payload: str,
-) -> Http needs { std.sys.Process, std.sys.Clock } fails { symbiote.Error, std.sys.IoError } {
+    signal: i32,
+) -> Http needs { std.sys.Process, std.sys.Clock, std.os.Libc }
+    fails { symbiote.Error, std.sys.IoError } {
     let listing = payload.is_empty()
     let path = if listing { call.lookup_path() } else { "/chat/completions" }
     let timeout = if listing { 3000u64 } else { symbiote.meter.CALL_MS_MAX }
@@ -82,7 +88,7 @@ priv fn exchange(
     let result: Option<Http> = try {
         child.write_all(instructions(auth, payload))?
         child.close_stdin()
-        receive_http(mut child, mut call, profile, listing, start, timeout)?
+        receive_http(mut child, mut call, profile, listing, start, timeout, signal)?
     }
     let bad = problem("Boundless transport error")
     let .Some(reply) = result else {
@@ -95,4 +101,23 @@ priv fn exchange(
         fail bad
     }
     move reply
+}
+
+priv fn stopping(signal: i32) -> bool needs { std.os.Libc } {
+    if signal < 0 { return false }
+    let batch = std.os.poll_batch(signal, std.os.POLLIN)
+    let one = std.ffi.CNfds.from_u64(1)
+    (std.os.Libc.poll(mut batch, one, 0) ?? 1) != 0
+}
+
+priv fn wait_for_stop(signal: i32, delay: u64) -> bool
+    needs { std.os.Libc, std.sys.Clock } {
+    let remaining = delay
+    while remaining > 0 {
+        if stopping(signal) { return true }
+        let part = std.num.min(remaining, 250)
+        std.sys.Clock.sleep(std.time.millis(part.to_i64()))
+        remaining -= part
+    }
+    stopping(signal)
 }

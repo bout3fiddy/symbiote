@@ -1,17 +1,19 @@
 namespace symbiote
 
 priv fn replay_tasks(scratch: str)
-    needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Env, store.SQLite }
+    needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Env, store.SQLite, std.os.Libc }
     fails { Error, std.sys.IoError, std.json.Bad } {
     let example = sample("python")?
     let repo = fixture_repo(std.path.join(scratch, "worker"), example)?
+    repo.folder()?
+    let protected = preserve_rows(repo)?
     let report = add_entry(repo, service_request(.Bug, example.claim.title))?
     let lock = lease(repo)?
     defer { std.sys.Fs.close_quiet(move lock) }
     let project = repo.discover(.None)?
     let bug = replay_report(repo, project, report, example)?
     let now = time_ms()?
-    let .Some(.Begin(job)) = assign(repo, [], now, 0, .None, false)? else {
+    let .Some(.Begin(job)) = live_selection(repo, now, 0, false)? else {
         fail Error { message: "no free proof available" }
     }
     assert job.id == bug && job.step == .Prove
@@ -21,7 +23,7 @@ priv fn replay_tasks(scratch: str)
     for action in actions {
         let start = time_ms()?
         if action != .Prove {
-            let due = assign(repo, [], start, 0, .None, !action.is_free() || action == .Verify)?
+            let due = live_selection(repo, start, 0, !action.is_free() || action == .Verify)?
             if due != .Some(.Resume(id)) { fail Error { message: "worker lost a step" } }
             task = resume_task(repo, id, start)?
         }
@@ -47,6 +49,36 @@ priv fn replay_tasks(scratch: str)
     let _ = review(repo, id)?
     assert repo.approvals()?.len() == 1
     assert repo.base()? == project.base
+    assert repo.query(PRESERVED)? == protected
+}
+
+priv const PRESERVED: str = "SELECT record FROM line WHERE added_by='reserved' ORDER BY id"
+
+priv fn preserve_rows(repo: Repo) -> Vec<str>
+    needs { std.sys.Process, std.sys.Fs, std.sys.Clock, store.SQLite }
+    fails { Error, std.sys.IoError, std.json.Bad } {
+    let path = std.path.join(repo.state, "symbiote.db")
+    store.change(path) { tx =>
+        let hold = """
+            INSERT INTO line (kind, words, body, same, added_by) VALUES
+                ('bug','Reserved',?2,'reserved','reserved'),
+                ('invariant',?1,'{}','other','reserved') RETURNING id
+            """
+        let claim = decisions.Claim { title: "Reserved", probe: "", kind: .Some(.Security) }
+        let body = Bug { claim: .Some(claim), target: .Some("reserved.py") }
+        let ids = tx.rows(hold, [queue.standing()[1].1.clone(), std.json.encode(body)])?
+        let parent = std.json.decode<u64>(ids[1])?
+        let child = """
+            INSERT INTO line (kind, parent, words, body, same, added_by)
+            VALUES ('bug',$parent,'Reserved child','{}','child','reserved') RETURNING id
+            """
+        let _ = tx.rows(child, [])?
+    }?
+    let before = repo.query(PRESERVED)?
+    assert before.len() == 3
+    assert live_selection(repo, time_ms()?, 8, true)?.is_none()
+    assert before == repo.query(PRESERVED)?
+    before
 }
 
 priv fn replay_supply(action: decisions.Action, example: Sample, scratch: str) -> Supply
@@ -76,7 +108,7 @@ priv fn replay_supply(action: decisions.Action, example: Sample, scratch: str) -
 }
 
 priv fn replay_report(repo: Repo, project: Project, report: u64, example: Sample) -> u64
-    needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Env, store.SQLite }
+    needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Env, store.SQLite, std.os.Libc }
     fails { Error, std.sys.IoError, std.json.Bad } {
     let file = decisions.Location { path: example.path.clone(), why: "clamp" }
     let choice = decisions.Places { how: "limit", files: [file] }
@@ -98,7 +130,8 @@ priv fn replay_report(repo: Repo, project: Project, report: u64, example: Sample
         assert end == .Some(.Written)
         assert repo.jobs()?.is_empty()
     }
-    let rows = repo.query("SELECT id FROM line WHERE kind='bug' AND state='waiting'")?
+    let find = "SELECT id FROM line WHERE kind='bug' AND state='waiting' AND added_by<>'reserved'"
+    let rows = repo.query(find)?
     if rows.len() != 1 { fail Error { message: "no reported test" } }
     std.json.decode<u64>(rows[0])?
 }

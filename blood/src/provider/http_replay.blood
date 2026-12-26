@@ -1,7 +1,7 @@
 namespace symbiote.provider
 
 pub fn http_replay(scratch: str)
-    needs { std.sys.Fs, std.sys.Process, std.sys.Clock, symbiote.store.SQLite }
+    needs { std.sys.Fs, std.sys.Process, std.sys.Clock, symbiote.store.SQLite, std.os.Libc }
     fails { symbiote.Error, std.sys.IoError, std.json.Bad } {
     let .Some(profile) = symbiote.catalog.resolve(symbiote.catalog.GLM) else {
         fail problem("missing catalog entry")
@@ -12,7 +12,7 @@ pub fn http_replay(scratch: str)
     let paused = std.path.join(home, "paused")
     let owner = symbiote.budget.Origin { project: home.clone(), run: 1, attempt: 1 }
     std.sys.Fs.write_atomic(paused, "")?
-    let stopped: Option<symbiote.meter.Sent> = try reserve(home, owner, profile.id, "")
+    let stopped: Option<symbiote.meter.Sent> = try reserve(home, owner, profile.id, "", -1)
     assert stopped.is_none()
     assert !std.sys.Fs.exists(std.path.join(home, "ledger.db"))?
     std.sys.Fs.remove(paused)?
@@ -63,7 +63,8 @@ priv fn scripted_call(home: str, now: u64) -> Call
 }
 
 priv fn scripted_reply(mut call: Call, profile: symbiote.catalog.Profile, source: str) -> Http
-    needs { std.sys.Process, std.sys.Clock } fails { symbiote.Error, std.sys.IoError } {
+    needs { std.sys.Process, std.sys.Clock, std.os.Libc }
+    fails { symbiote.Error, std.sys.IoError } {
     assert source.len() <= 4096
     let cmd = std.sys.command("/bin/cat")
     cmd.env = .Some([])
@@ -72,7 +73,7 @@ priv fn scripted_reply(mut call: Call, profile: symbiote.catalog.Profile, source
     let result: Option<Http> = try {
         child.write_all(source)?
         child.close_stdin()
-        receive_http(mut child, mut call, profile, false, start, 5000)?
+        receive_http(mut child, mut call, profile, false, start, 5000, -1)?
     }
     let .Some(http) = result else {
         child.abort()
@@ -106,7 +107,7 @@ priv fn scripted_json(home: str, profile: symbiote.catalog.Profile)
 }
 
 priv fn scripted_lost(home: str, profile: symbiote.catalog.Profile)
-    needs { std.sys.Fs, std.sys.Process, std.sys.Clock, symbiote.store.SQLite }
+    needs { std.sys.Fs, std.sys.Process, std.sys.Clock, symbiote.store.SQLite, std.os.Libc }
     fails { symbiote.Error, std.sys.IoError, std.json.Bad } {
     let call = scripted_call(home, SENT_MS + 2000)?
     let response = scripted_reply(mut call, profile, "HTTP/1.1 502 Bad Gateway\r\n\r\n")?
@@ -124,7 +125,7 @@ priv fn scripted_lost(home: str, profile: symbiote.catalog.Profile)
 }
 
 priv fn scripted_refusal(home: str, profile: symbiote.catalog.Profile)
-    needs { std.sys.Fs, std.sys.Process, std.sys.Clock, symbiote.store.SQLite }
+    needs { std.sys.Fs, std.sys.Process, std.sys.Clock, symbiote.store.SQLite, std.os.Libc }
     fails { symbiote.Error, std.sys.IoError, std.json.Bad } {
     let now = SENT_MS + 20000
     let call = scripted_call(home, now)?

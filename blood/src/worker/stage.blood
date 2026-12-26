@@ -9,7 +9,7 @@ priv struct Supply {
 priv fn work_step(
     repo: Repo, project: Project, mut task: Task, action: decisions.Action, supply: Supply,
 ) -> Option<decisions.Outcome>
-    needs { std.sys.Process, std.sys.Fs, std.sys.Clock, store.SQLite }
+    needs { std.sys.Process, std.sys.Fs, std.sys.Clock, store.SQLite, std.os.Libc }
     fails { Error, std.sys.IoError, std.json.Bad } {
     let step = task.round.step.clone()
     assert step.action() == .Some(action)
@@ -65,7 +65,7 @@ priv fn paid_stage(
     repo: Repo, task: Task, action: decisions.Action, plan: verification.Plan,
     notes: Notes, supply: Supply,
 ) -> (decisions.Reply, str, Reading)
-    needs { std.sys.Process, std.sys.Fs, std.sys.Clock, store.SQLite }
+    needs { std.sys.Process, std.sys.Fs, std.sys.Clock, store.SQLite, std.os.Libc }
     fails { Error, std.sys.IoError, std.json.Bad } {
     let step = task.round.step
     let panel = panel_for(repo, task.round.trace, step, supply)?

@@ -1,7 +1,7 @@
 namespace symbiote
 
 priv fn document_replay(repo: Repo)
-    needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Env, store.SQLite }
+    needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Env, store.SQLite, std.os.Libc }
     fails { Error, std.sys.IoError, std.json.Bad } {
     let source = "Each new page opens at the saved line."
     std.sys.write_text(std.path.join(repo.root, "Pages.md"), source)?
@@ -47,7 +47,7 @@ priv fn document_replay(repo: Repo)
 priv fn replay_document_row(
     repo: Repo, project: Project, job: queue.Waiting,
     answers: Vec<str>, expected: decisions.Outcome,
-) needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Env, store.SQLite }
+) needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Env, store.SQLite, std.os.Libc }
     fails { Error, std.sys.IoError, std.json.Bad } {
     let now = time_ms()?
     let task = assigned_task(repo, project, .Begin(job), now)?
@@ -63,7 +63,7 @@ priv fn replay_document_row(
 }
 
 priv fn replay_wide(repo: Repo, project: Project, first: u64, second: u64)
-    needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Env, store.SQLite }
+    needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Env, store.SQLite, std.os.Libc }
     fails { Error, std.sys.IoError, std.json.Bad } {
     let all = add_project(repo, ".")?
     let read = queue.Waiting { id: all, kind: .Project, step: .Derive }

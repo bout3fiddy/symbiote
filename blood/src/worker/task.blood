@@ -41,6 +41,9 @@ priv fn functional(step: decisions.Step, trace: RunTrace) fails { Error } {
 
 priv fn resume_task(repo: Repo, id: u64, now: u64) -> Task
     needs { std.sys.Fs, store.SQLite } fails { Error, std.sys.IoError, std.json.Bad } {
+    if !repo.query("SELECT 1 FROM talk WHERE run=$id LIMIT 1")?.is_empty() {
+        fail Error { message: "preserving an existing conversation" }
+    }
     let trace = single_trace(repo.query("SELECT record FROM trace WHERE id=$id")?, id)?
     let sql = """
         SELECT json_object('row', id, 'next', json(body)) FROM line
@@ -59,8 +62,10 @@ priv fn resume_task(repo: Repo, id: u64, now: u64) -> Task
     functional(next.step, trace)?
     let round = Round { trace, step: next.step.clone() }
     let origin = round.trace.run.bug ?? (round.trace.run.row ?? 0)
-    if origin > 0 && !functional_row(repo, origin)? {
-        fail Error { message: "unsupported pending work" }
+    for item in [round.trace.run.bug, round.trace.run.row, row] {
+        if item is .Some(source) && !functional_row(repo, source)? {
+            fail Error { message: "unsupported pending work" }
+        }
     }
     Task { round, row, next, origin: if origin > 0 { .Some(origin) } else { .None } }
 }
@@ -88,7 +93,11 @@ priv fn reported_task(repo: Repo, project: Project, work: queue.Waiting, now: u6
 }
 
 priv fn open_task(repo: Repo, mut task: Task, now: u64) -> decisions.Action
-    needs { std.sys.Fs, store.SQLite } fails { Error, std.sys.IoError, std.json.Bad } {
+    needs { std.sys.Process, std.sys.Fs, store.SQLite }
+    fails { Error, std.sys.IoError, std.json.Bad } {
+    if repo.base()? != task.round.trace.run.base {
+        fail Error { message: "base changed before claiming work" }
+    }
     let round = task.round
     let id = round.trace.run.id
     let nr = round.trace.stages.len()
@@ -100,6 +109,7 @@ priv fn open_task(repo: Repo, mut task: Task, now: u64) -> decisions.Action
     }
     let path = std.path.join(repo.state, "symbiote.db")
     store.change(path) { tx =>
+        guard_source(tx, task)?
         if nr == 0 && round.trace.prior_attempts.is_empty() && task.row.is_some() {
             let create = """
                 INSERT INTO trace (record) SELECT ?1
@@ -130,4 +140,23 @@ priv fn open_task(repo: Repo, mut task: Task, now: u64) -> decisions.Action
     }?
     task.round.trace.stages.push(move stage)
     action
+}
+
+priv fn retire_old_step(repo: Repo, task: Task, now: u64)
+    needs { std.sys.Fs, store.SQLite } fails { Error, std.sys.IoError, std.json.Bad } {
+    let run = task.round.trace.run
+    let id = run.id
+    store.change(std.path.join(repo.state, "symbiote.db")) { tx =>
+        guard_source(tx, task)?
+        let valid = """
+            SELECT id FROM run WHERE id=$id AND record ->> '$.outcome' IS NULL
+                AND NOT EXISTS (SELECT id FROM working WHERE id=$id)
+            """
+        if tx.rows(valid, [])?.is_empty() { fail Error { message: "step is no longer waiting" } }
+        let _ = amend_trace(tx, id, "'$.finished_ms',$now,'$.outcome','stale'", [])?
+        let _ = tx.rows("DELETE FROM next WHERE run=$id RETURNING run", [])?
+        if run.row is .Some(row) && run.bug.is_none() {
+            rest_interrupted(tx, id, row, now)?
+        }
+    }?
 }

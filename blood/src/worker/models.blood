@@ -58,7 +58,7 @@ priv fn panel_for(repo: Repo, trace: RunTrace, step: decisions.Step, supply: Sup
 priv fn model_response(
     panel: Panel, request: provider.Request, index: u64,
 ) -> provider.Response
-    needs { std.sys.Fs, std.sys.Process, std.sys.Clock, store.SQLite }
+    needs { std.sys.Fs, std.sys.Process, std.sys.Clock, store.SQLite, std.os.Libc }
     fails { Error, std.sys.IoError, std.json.Bad } {
     if panel.script is .Some(answers) {
         let .Ok(text) = (try answers.get(index)) else { fail Error { message: "missing reply" } }
@@ -97,7 +97,7 @@ priv fn call_reading(model: str, usage: provider.Usage, at: u64, now: u64) -> Re
 priv fn ask_model(
     mut panel: Panel, job: decisions.Action, goal: str, data: str, mut meter: Reading
 ) -> std.json.Value
-    needs { std.sys.Fs, std.sys.Process, std.sys.Clock, store.SQLite }
+    needs { std.sys.Fs, std.sys.Process, std.sys.Clock, store.SQLite, std.os.Libc }
     fails { Error, std.sys.IoError, std.json.Bad } {
     let pool: Vec<str> = []
     for model in catalog.MODELS {
@@ -131,7 +131,7 @@ priv fn ask_model(
 
 priv fn take_votes(mut panel: Panel, action: decisions.Action, data: str)
     -> (decisions.Reply, str, Reading)
-    needs { std.sys.Fs, std.sys.Process, std.sys.Clock, store.SQLite }
+    needs { std.sys.Fs, std.sys.Process, std.sys.Clock, store.SQLite, std.os.Libc }
     fails { Error, std.sys.IoError, std.json.Bad } {
     let meter = blank_meter()
     let votes: Vec<decisions.Vote> = []

@@ -335,8 +335,16 @@ priv fn attach(cli: Cli, settings: Controller) -> str
     defer { std.sys.Fs.close_quiet(move lock) }
     let socket = listen_notices(home, repo)?
     defer { let _quiet: Option<()> = try socket.stop() }
-    let live = Live { home, repo, runtime, json: cli.flags.contains("--json") }
+    let signal: i32 = if std.sys.Signals.poll_fd(stop) is .Some(fd) { fd.raw_fd() } else { -1 }
+    let live = Live { home, repo, runtime, signal, json: cli.flags.contains("--json") }
+    errdefer {
+        let now = time_ms() ?? 0
+        let _quiet: Option<ServiceRecovery> = try recover_locked(live.repo, live.home, now)
+    }
     watch_live(live, mut serving, stop, socket)?
+    if !live.repo.jobs()?.is_empty() {
+        let _ = recover_locked(live.repo, live.home, time_ms()?)?
+    }
     publish_live(live, serving, "stopped", 0)?
     ""
 }

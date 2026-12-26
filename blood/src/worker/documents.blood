@@ -2,7 +2,7 @@ namespace symbiote
 
 priv fn document_stage(repo: Repo, project: Project, mut task: Task, supply: Supply)
     -> decisions.Outcome
-    needs { std.sys.Process, std.sys.Fs, std.sys.Clock, store.SQLite }
+    needs { std.sys.Process, std.sys.Fs, std.sys.Clock, store.SQLite, std.os.Libc }
     fails { Error, std.sys.IoError, std.json.Bad } {
     let step = task.round.step
     let ticket = task.round.trace.run

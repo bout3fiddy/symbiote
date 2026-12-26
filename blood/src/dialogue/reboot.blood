@@ -11,7 +11,7 @@ priv struct Restart {
 }
 
 priv fn machine_restart(folder: str)
-    needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Clock, store.SQLite }
+    needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Clock, store.SQLite, std.os.Libc }
     fails { Error, std.sys.IoError, std.json.Bad } {
     if folder.is_empty() { fail Error { message: "missing restart folder" } }
     let root = std.sys.Fs.resolve(folder)?

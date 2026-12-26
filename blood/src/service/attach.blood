@@ -5,6 +5,7 @@ priv struct Live {
     repo: Repo
     runtime: Option<str>
     json: bool
+    signal: i32
 }
 
 priv fn publish_live(live: Live, c: Controller, event: str, delay: u64)
@@ -21,7 +22,10 @@ priv fn watch_live(
     std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Signals, std.sys.Stdio,
     std.sys.Env, store.SQLite, Notice, std.os.Libc, std.tasks.Tasks
 } fails { Error, std.sys.IoError, std.json.Bad } {
-    if c.once { return watch_batches(live, mut c, stop, socket)? }
+    if c.once {
+        watch_batches(live, mut c, stop, socket)?
+        return
+    }
     scope {
         let idle = fork { idle_loop(live) }
         defer { idle.cancel() }
@@ -59,6 +63,7 @@ priv fn watch_batches(
         if c.woken || clock >= due {
             let (event, delay) = live.batch(mut c, now) catch {
                 Error { message } => {
+                    if std.sys.Signals.try_recv(stop)?.is_some() { return }
                     if c.once { fail Error { message } }
                     let label = if message.contains("GitHub") {
                         "github_attention"
@@ -72,6 +77,7 @@ priv fn watch_batches(
                 }
                 _ => ?
             }
+            if std.sys.Signals.try_recv(stop)?.is_some() { return }
             c.woken = false
             publish_live(live, c, event, delay)?
             if c.once && event != "working" { break }
