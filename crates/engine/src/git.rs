@@ -1,4 +1,5 @@
 use crate::process::{is_gone, run};
+use crate::remote::storage_home;
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
@@ -67,7 +68,12 @@ pub fn command(dir: &Path) -> Command {
     command
 }
 
+pub(crate) fn scratch() -> Result<TempDir> {
+    private_dir(&storage_home()?.join("temp"))
+}
+
 pub(crate) fn private_dir(root: &Path) -> Result<TempDir> {
+    std::fs::create_dir_all(root)?;
     let mut builder = tempfile::Builder::new();
     #[cfg(unix)]
     {
@@ -84,7 +90,7 @@ pub(crate) fn private_dir(root: &Path) -> Result<TempDir> {
 pub fn sweep(home: &Path) -> Result<()> {
     assert!(home.is_absolute());
     assert!(SCRATCH.ends_with('-'));
-    let roots = [std::env::temp_dir(), home.join("repos")];
+    let roots = ["temp", "repos"].map(|folder| home.join(folder));
     for root in roots.iter().filter(|root| root.is_dir()) {
         for entry in std::fs::read_dir(root)?.take(ENTRIES_MAX) {
             let path = entry?.path();
@@ -199,7 +205,7 @@ impl Repo {
         changes: &[crate::project::Patch],
     ) -> Result<String> {
         assert!(!changes.is_empty());
-        let dir = private_dir(&std::env::temp_dir())?;
+        let dir = scratch()?;
         let index = dir.path().join("index");
         assert_eq!(index.parent(), Some(dir.path()));
         assert_ne!(index, self.root.join(".git/index"));

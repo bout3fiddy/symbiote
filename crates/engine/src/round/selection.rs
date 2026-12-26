@@ -1,6 +1,6 @@
 use super::*;
 use crate::bugs;
-use crate::git::private_dir;
+use crate::git::scratch;
 use crate::line::{self, Body, Bug, Place, Row};
 use std::collections::BTreeSet;
 use std::fs;
@@ -335,7 +335,7 @@ impl Selection {
 impl Repo {
     pub fn first(&self, now: Inventory, hunters: &[&str]) -> Result<(Plan, Option<(Action, Row)>)> {
         assert!(!hunters.is_empty());
-        let dir = private_dir(&std::env::temp_dir())?;
+        let dir = scratch()?;
         let state_dir = dir.path().to_owned();
         if let Some(db) = self.store().saved()? {
             db.execute("VACUUM INTO ?1", [state_dir.join(database::FILE).to_str()])?;

@@ -56,6 +56,7 @@ impl Snapshot {
         let patched = self.twin(plan)?;
         let apply = |how: &[&str]| {
             let mut git = git_command(patched.path());
+            let git = git.env("GIT_CEILING_DIRECTORIES", patched.path().join(".."));
             let git = git.args(["apply", "--whitespace=nowarn"]).args(how);
             let said = text(git, patch.as_bytes().to_vec());
             said.context("the patch does not fit, git apply --check tells why")

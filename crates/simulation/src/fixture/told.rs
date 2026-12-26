@@ -44,12 +44,14 @@ pub(super) fn replay() -> Result<()> {
 }
 
 pub(super) fn symbiote(repo: &Repo, words: &[&str]) -> Result<Value> {
+    let home = ".git/home";
+    repo.git(&["init", "-q", home])?;
     let mut command = Command::new(std::env::current_exe()?);
     command
         .args(words)
         .arg(&repo.root)
         .arg("--json")
-        .env("SYMBIOTE_HOME", repo.root.join(".git"));
+        .env("SYMBIOTE_HOME", repo.root.join(home));
     let said = process::run(&mut command, vec![], OUTPUT_BYTES_MAX, 30)?;
     assert!(!said.is_empty());
     Ok(serde_json::from_slice(&said)?)

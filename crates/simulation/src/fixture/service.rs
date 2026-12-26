@@ -437,11 +437,14 @@ fn unattended(case: Sample) -> Result<()> {
         }
         assert_eq!(repo.last_run()?, 0);
         seen.switches.is_spent.store(true, Ordering::Relaxed);
+        let own_prefix = "symbiote-4294967295-";
+        let of_another = tempfile::Builder::new().prefix(own_prefix).tempdir()?;
         let old = left(seen.home)?;
         seen.switches.is_down.store(false, Ordering::Relaxed);
         seen.wake()?;
         assert_eq!(seen.until("provider_budget")?["wait_secs"], DAY_SECS);
         assert!(!old.iter().any(|path| path.exists()), "kept {old:?}");
+        assert!(of_another.path().exists(), "took what is not its own");
         assert_eq!(repo.last_run()?, 0, "worked without an allowance");
         seen.switches.is_spent.store(false, Ordering::Relaxed);
         assert!(repo.pause(true)?.is_empty());
@@ -473,7 +476,7 @@ fn unattended(case: Sample) -> Result<()> {
 
 fn left(home: &Path) -> Result<[PathBuf; 3]> {
     let copy = FOLDERS.project("temp-4294967295-0");
-    let folders = [std::env::temp_dir(), home.join("repos")];
+    let folders = ["temp", "repos"].map(|folder| home.join(folder));
     let [scratch, clone] = folders.map(|folder| folder.join("symbiote-4294967295-x"));
     let left = [copy, scratch, clone];
     for folder in &left {

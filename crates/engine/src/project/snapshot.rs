@@ -1,6 +1,6 @@
 use super::*;
 use crate::acceptance::sha;
-use crate::git::private_dir;
+use crate::git::scratch;
 use crate::simulator::revert;
 use std::fs;
 use std::io::{BufRead, Read};
@@ -26,7 +26,7 @@ impl Snapshot {
     }
 
     pub(crate) fn twin(&self, plan: &Plan) -> Result<Self> {
-        let dir = private_dir(&std::env::temp_dir())?;
+        let dir = scratch()?;
         for file in &plan.files {
             let path = dir.path().join(&file.path);
             assert!(path.starts_with(dir.path()));
@@ -149,7 +149,7 @@ impl Repo {
     }
 
     fn checkout(&self, plan: &Plan) -> Result<TempDir> {
-        let dir = private_dir(&std::env::temp_dir())?;
+        let dir = scratch()?;
         let input: String = plan.files.iter().map(|f| format!("{}\n", f.oid)).collect();
         assert!(input.len() <= TREE_BYTES_MAX);
         assert_eq!(input.lines().count(), plan.files.len());

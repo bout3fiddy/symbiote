@@ -1,4 +1,4 @@
-use crate::git::{Repo, command, private_dir};
+use crate::git::{Repo, command, private_dir, scratch};
 use crate::process::run;
 use anyhow::{Context, Result, bail, ensure};
 use sha2::{Digest, Sha256};
@@ -90,7 +90,6 @@ pub fn attached() -> Result<Vec<Repo>> {
 fn clone_into(source: &str, root: &Path, dest: &Path) -> Result<()> {
     assert_eq!(dest.parent(), Some(root));
     assert!(!source.starts_with('-'));
-    fs::create_dir_all(root)?;
     let dir = private_dir(root)?;
     let checkout = dir.path().join("checkout");
     assert!(checkout.starts_with(root));
@@ -132,7 +131,7 @@ pub fn connect(source: &Path, access: Access) -> Result<Connection> {
     }
     let url = candidate.context("missing Git URL")?;
     let temporary = matches!(access, Access::Preview)
-        .then(|| private_dir(&std::env::temp_dir()))
+        .then(scratch)
         .transpose()?;
     assert_eq!(temporary.is_some(), matches!(access, Access::Preview));
     let root = match &temporary {
