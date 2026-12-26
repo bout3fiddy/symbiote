@@ -21,7 +21,7 @@ drop() {
 }
 
 end() {
-    kill "$server"
+    kill "$server" || :
     rm -f "$secret" "$said"
     drop
 }
