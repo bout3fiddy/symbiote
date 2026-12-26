@@ -25,6 +25,7 @@ pub struct Pace {
     account: Account,
     sandbox: Option<SandboxBudget>,
     pub wait_ms: u64,
+    pub room: usize,
 }
 
 impl Pace {
@@ -70,28 +71,28 @@ impl Pace {
             assert!(!account.resting);
             assert!(account.width() > 0);
         }
+        let room = sandbox.as_ref();
+        let room = room.map_or(0, |budget| budget.report.room(account, now));
         Ok(Self {
             home: home.to_owned(),
             account,
             sandbox,
             wait_ms,
+            room,
         })
     }
 
     pub fn width(&self) -> usize {
-        self.bounded_width(self.account)
+        self.bounded_width(self.account, self.wait_ms)
     }
 
-    fn bounded_width(&self, account: Account) -> usize {
-        let Some(budget) = &self.sandbox else {
-            return 0;
-        };
-        if self.wait_ms > 0 {
+    fn bounded_width(&self, account: Account, wait_ms: u64) -> usize {
+        if wait_ms > 0 {
             return 0;
         }
-        assert!(budget.report.blocked.is_none());
-        assert!(budget.report.parallel_starts <= WORKERS_MAX);
-        let width = account.width().min(budget.report.parallel_starts);
+        assert!(self.room <= WORKERS_MAX);
+        assert!(self.room == 0 || self.sandbox.is_some());
+        let width = account.width().min(self.room);
         assert!(width <= account.flights as usize);
         if width > 0 {
             assert!(!account.resting);
@@ -116,7 +117,8 @@ impl Pace {
                 baseline.today.concurrency_refusals,
                 account.today.concurrency_refusals
             );
-            let width = self.bounded_width(*account);
+            let wait_ms = self.wait_ms.min(account.inference_wait_ms(now));
+            let width = self.bounded_width(*account, wait_ms);
             assert!(width <= WORKERS_MAX);
             if self.sandbox.is_none() {
                 assert_eq!(width, 0);

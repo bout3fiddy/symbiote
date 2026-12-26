@@ -76,6 +76,13 @@ impl Capacity for Offer {
     }
 }
 
+pub(crate) fn fill(home: &Path, usd: f64) -> Result<()> {
+    let sql = "UPDATE account SET record = json_set(record, '$.jar.left_usd', ?1)";
+    let filled = store(home).change(|db| Ok(db.execute(sql, [usd])?))?;
+    assert_eq!(filled, 1);
+    Ok(())
+}
+
 fn independent_capacity() -> Result<()> {
     let dir = tempdir()?;
     for offer in [
@@ -98,11 +105,11 @@ fn independent_capacity() -> Result<()> {
     }
     let waiting = Pace::acquire_in(dir.path(), Some(Box::new(Offer::Delayed)))?;
     assert!(waiting.wait_ms > 0);
-    assert_eq!(waiting.width(), 0);
+    assert_eq!((waiting.width(), waiting.room), (0, 0));
     drop(waiting);
     let pace = Pace::acquire_in(dir.path(), Some(Box::new(Offer::Free)))?;
     assert_eq!(pace.wait_ms, 0);
-    assert_eq!(pace.width(), 2);
+    assert_eq!((pace.width(), pace.room), (2, 2));
     let other = Pace::acquire_in(dir.path(), Some(Box::new(Offer::Free)))?;
     assert_eq!(other.width(), 2, "one project blocks another");
     let mut baseline = pace.account_snapshot();
@@ -116,7 +123,15 @@ fn independent_capacity() -> Result<()> {
     }
     let inference = Pace::acquire_in(dir.path(), None)?;
     assert_eq!(inference.wait_ms, 0);
-    assert_eq!(inference.width(), 0);
+    assert_eq!((inference.width(), inference.room), (0, 0));
+    fill(dir.path(), 0.0)?;
+    let poor = Pace::acquire_in(dir.path(), Some(Box::new(Offer::Free)))?;
+    assert!(poor.wait_ms > 0);
+    assert_eq!((poor.width(), poor.room), (0, 2));
+    assert_eq!(poor.live_width(&mut baseline, true)?, 0);
+    fill(dir.path(), 1.0)?;
+    let width = poor.live_width(&mut baseline, true)?;
+    assert_eq!(width, 2, "waits on though the allowance is back");
     inference.finish()?;
     Ok(())
 }
@@ -208,6 +223,8 @@ fn failed_refresh() -> Result<()> {
     assert_eq!(saved.today.estimated_usd, 3.0);
     assert_eq!(saved.today.metered_calls, 1);
     assert!(saved.sandbox_resume_ms > at);
+    let closed = Pace::acquire_in(dir.path(), Some(Box::new(Offer::Free)))?;
+    assert_eq!((closed.width(), closed.room), (0, 0));
     assert!(saved.resting);
     assert!(inference.wait_ms > 0);
     assert!(inference.wait_ms <= HOUR_MS);

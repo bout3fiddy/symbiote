@@ -3,7 +3,7 @@ mod delivery;
 mod notice;
 pub use notice::{notify, notify_all, status};
 
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result};
 use delivery::Login;
 use notice::WORK;
 use serde_json::{Value, json};

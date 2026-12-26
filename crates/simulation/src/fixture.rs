@@ -430,6 +430,7 @@ fn options() -> Options {
 
 fn hunting(hunts_per_day: u32) -> Options {
     Options {
+        can_ask: true,
         hunts_per_day,
         runtime: None,
         stop: || false,

@@ -113,7 +113,7 @@ impl Controller<'_> {
         if let Some(fix) = self.repo.take_recheck(now_ms()?, &is_out) {
             return Ok(Some(Turn::Recheck(Box::new(fix))));
         }
-        let due = self.repo.due(&is_out)?;
+        let due = self.repo.due(self.options.can_ask, &is_out)?;
         if due.is_none_or(|(_, is_told)| !is_told)
             && let Some(round) = self.start(hunters, true, tried)?
         {
@@ -250,10 +250,11 @@ impl Controller<'_> {
         if self.is_full()? {
             return Ok(None);
         }
-        let can_hunt = self.repo.hunts_today()? < self.options.hunts_per_day;
-        let is_open = !is_told && has_seat(Action::Hunt, &self.repo.steps()?);
+        let can_ask = self.options.can_ask;
+        let can_hunt = can_ask && self.repo.hunts_today()? < self.options.hunts_per_day;
+        let is_open = can_ask && !is_told && has_seat(Action::Hunt, &self.repo.steps()?);
         let mut offered = self.repo.offered(now_ms()?)?.into_iter();
-        let is_new = offered.any(|row| row.starts(is_told, can_hunt));
+        let is_new = offered.any(|row| row.starts(is_told, can_ask, can_hunt));
         let is_idle = is_open && self.repo.is_quiet(now_ms()?, &BTreeSet::new(), can_hunt)?;
         if !is_new && !is_idle {
             return Ok(None);
@@ -262,7 +263,7 @@ impl Controller<'_> {
         self.repo.study(&inventory)?;
         let (base, runtime) = (inventory.base.clone(), inventory.selection());
         let mut plan = self.repo.plan(inventory, runtime)?;
-        let may = (is_told, can_hunt);
+        let may = (is_told, can_ask, can_hunt);
         let mut selection = Selection::resolve(self.repo, &mut plan, hunters, may, tried)?;
         let Some(step) = selection.start.take() else {
             return Ok(None);
@@ -361,6 +362,9 @@ impl Round {
         let Some(action) = self.next.step.action() else {
             return self.finish(controller).map(Some);
         };
+        if !controller.options.can_ask && !action.is_free() {
+            return Ok(None);
+        }
         assert!(id > 0);
         let is_begun = repo.change(|db| {
             if repo.is_paused()? {

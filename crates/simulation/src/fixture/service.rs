@@ -1,5 +1,5 @@
 use super::*;
-use crate::pace::Offer;
+use crate::pace::{Offer, fill};
 use std::os::unix::net::UnixDatagram;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -30,6 +30,7 @@ pub(super) fn replay() -> Result<()> {
     muddled(case).context("a round that breaks off")?;
     handed_in(case).context("a bug handed in during a long hunt")?;
     crowded(case).context("a jar with two places left")?;
+    out_of_money(case).context("steps without an allowance")?;
     delivered(case).context("rounds with a code host")
 }
 
@@ -45,6 +46,7 @@ struct Switches {
     is_fruitless: AtomicBool,
     is_held: AtomicBool,
     is_asked_on: AtomicBool,
+    is_costly: AtomicBool,
 }
 
 struct Stage {
@@ -98,7 +100,8 @@ impl Host for Stage {
             model: resume::AnyStage(self.case, "supported"),
             sandbox: Checks(self.case),
         };
-        Ok(Shift(team, self.upstream.switches.clone(), pace))
+        let switches = self.upstream.switches.clone();
+        Ok(Shift(team, switches, self.home.clone(), pace))
     }
 
     fn tidy(&self, project: &str) -> Result<()> {
@@ -116,7 +119,7 @@ impl Host for Stage {
     }
 }
 
-struct Shift<'a, W>(W, Arc<Switches>, &'a Pace);
+struct Shift<'a, W>(W, Arc<Switches>, PathBuf, &'a Pace);
 
 impl<W: Workers> Workers for Shift<'_, W> {
     fn execute(
@@ -126,7 +129,7 @@ impl<W: Workers> Workers for Shift<'_, W> {
         snapshot: &Snapshot,
         sheet: &mut Sheet,
     ) -> Result<Reply> {
-        let Self(team, switches, pace) = self;
+        let Self(team, switches, home, pace) = self;
         if matches!(step, Step::Hunt) {
             let is_free = |_| {
                 std::thread::sleep(POLL);
@@ -134,9 +137,14 @@ impl<W: Workers> Workers for Shift<'_, W> {
             };
             ensure!((0..POLLS_MAX).any(is_free), "held too long");
         }
-        let sent = pace.send("any", sheet.origin.as_ref())?;
-        let sent = sent.ok().context("held back")?;
-        pace.settle(&sent, &Charge::Answered(1))?;
+        if step.action().is_some_and(|action| !action.is_free()) {
+            let sent = pace.send("any", sheet.origin.as_ref())?;
+            let sent = sent.ok().context("held back")?;
+            pace.settle(&sent, &Charge::Answered(1))?;
+        }
+        if switches.is_costly.load(Ordering::Relaxed) {
+            fill(home, 0.0)?;
+        }
         if matches!(step, Step::Hunt) && switches.is_fruitless.swap(false, Ordering::Relaxed) {
             return Ok(Reply::Hunt(None));
         }
@@ -266,6 +274,21 @@ impl Loop<'_> {
         let wait_secs = wait_secs.context("missing wait")?;
         assert!((1..=DAY_SECS).contains(&wait_secs));
         Ok(wait_secs > DELIVERY_WAIT_SECS)
+    }
+
+    fn steps(&self) -> Result<Vec<Value>> {
+        let mut steps = vec![];
+        for _ in 0..EVENTS_MAX {
+            let told = self.heard.recv_timeout(PATIENCE)?;
+            if told["event"] == "dispatch" {
+                steps.push(told["action"].clone());
+            } else if told["event"] == "provider_budget" {
+                let secs = told["wait_secs"].as_u64().context("missing wait")?;
+                assert!((1..=600).contains(&secs), "waits {secs} s");
+                return Ok(steps);
+            }
+        }
+        bail!("talked without end")
     }
 
     fn wake(&self) -> Result<()> {
@@ -582,6 +605,39 @@ fn crowded(case: Sample) -> Result<()> {
         seen.wake()?;
         assert!(seen.rests()?);
         assert_eq!(repo.hunts_today()?, 2, "no hunt though nothing runs");
+        Ok(())
+    })
+}
+
+fn out_of_money(case: Sample) -> Result<()> {
+    let dir = tempdir()?;
+    let repo = Arc::new(init(dir.path(), case)?);
+    attached(&repo, true, 1, |seen| {
+        seen.until("sandbox_unavailable")?;
+        seen.switches.is_costly.store(true, Ordering::Relaxed);
+        seen.switches.is_down.store(false, Ordering::Relaxed);
+        seen.wake()?;
+        assert_eq!(seen.steps()?, ["hunt", "prove"]);
+        for steps in [
+            &["judge"][..],
+            &["repair", "verify"],
+            &["review", "publish"],
+        ] {
+            fill(seen.home, 3.0)?;
+            seen.wake()?;
+            assert_eq!(seen.steps()?, steps);
+        }
+        assert_eq!(repo.approvals()?.len(), 1, "a finished fix lies about");
+        add(&repo, "other.py", case.source)?;
+        let probe = format!("{}\nother = 1\n", case.probe);
+        report(&repo, "a limit is off", None, None)?;
+        report(&repo, "another limit", Some("other.py"), Some(probe))?;
+        seen.wake()?;
+        assert_eq!(seen.steps()?, ["prove"], "a proof waited for money");
+        let waiting = open_bugs(&repo, false)?.len();
+        assert_eq!(waiting, 1, "a row was taken without money");
+        let next = seen.heard.recv_timeout(Duration::from_secs(2));
+        assert!(next.is_err(), "asks again without a pause: {next:?}");
         Ok(())
     })
 }

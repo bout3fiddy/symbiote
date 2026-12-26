@@ -55,7 +55,7 @@ Neither proposals nor `--auto-land` push anything.
 Symbiote pauses by itself:
 
 - while 12 fixes wait in the queue
-- when the allowance is used up, until it refills or the day ends
+- when the allowance is used up, until it refills or the day ends; what asks no model goes on, such as tests, proofs and the delivery of a finished fix
 - when the reply to a request got lost, only for that round, until its price is known
 - when a service fails, for up to ten minutes at a time
 

@@ -108,7 +108,7 @@ const OFFERED: &str = "SELECT json_object('id', id, 'run', run, 'tries', tries, 
             WHEN 'files' THEN 'hunt'
             WHEN 'bug' THEN iif(body ->> '$.claim' IS NULL, 'find', 'prove')
             WHEN 'proof' THEN iif(body ->> '$.step.repair' IS NULL, 'judge', 'repair')
-            WHEN 'fix' THEN 'review'
+            WHEN 'fix' THEN iif(body ->> '$.step.review' IS NULL, 'verify', 'review')
             ELSE 'land' END)
     FROM up JOIN line USING (id) LEFT JOIN (
         SELECT max(id) AS last, parent AS rule, same AS was, (SELECT group_concat(path) FROM (

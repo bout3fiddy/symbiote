@@ -127,6 +127,7 @@ pub trait Workers {
 }
 
 pub struct Options {
+    pub can_ask: bool,
     pub hunts_per_day: u32,
     pub runtime: Option<Runtime>,
     pub stop: fn() -> bool,

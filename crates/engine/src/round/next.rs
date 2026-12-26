@@ -102,14 +102,20 @@ impl Repo {
         Ok(runs)
     }
 
-    pub(super) fn due(&self, is_out: &impl Fn(&u64) -> bool) -> Result<Option<(u64, bool)>> {
+    pub(super) fn due(
+        &self,
+        can_ask: bool,
+        is_out: &impl Fn(&u64) -> bool,
+    ) -> Result<Option<(u64, bool)>> {
         let now_ms = now_ms()?;
+        let is_open = |step: Action| can_ask || step.is_free();
         let begun = self.offered(now_ms)?.into_iter();
         let begun = begun.filter(|row| matches!(row.kind, Kind::Proof | Kind::Fix));
+        let begun = begun.filter(|row| is_open(row.step));
         let working = self.steps()?;
         let mut due = Vec::from_iter(begun.filter_map(|row| Some((row.run?, row.is_reported))));
         for (run, step, is_told) in self.paused(now_ms)? {
-            if step.is_none_or(|step| has_seat(step, &working)) {
+            if step.is_none_or(|step| is_open(step) && has_seat(step, &working)) {
                 due.push((run, is_told));
             }
         }

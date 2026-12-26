@@ -215,6 +215,7 @@ fn mixed() -> Result<()> {
             Kind::Project => json!({"path":"a.md"}),
             Kind::Bug => json!({"claim":{}}),
             Kind::Proof => json!({"step":{"repair":{}}}),
+            Kind::Fix => json!({"step":{"review":{}}}),
             _ => json!({}),
         };
         queue.add(5, kind, &body)?;

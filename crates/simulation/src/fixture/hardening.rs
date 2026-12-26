@@ -155,6 +155,10 @@ fn asked_again(case: Sample, test: &str) -> Result<()> {
         if team.model.fixes.len() == 1 && !std::mem::replace(&mut is_on, true) {
             approve(&repo, &json!(repo.rows(Some(Kind::Fix), None)?[0]))?;
             switch_on(&repo)?;
+            ctl.options.can_ask = false;
+            let task = ctl.pick(&mut Held::new(), team.models())?;
+            assert!(task.is_none(), "a check turned into a request");
+            ctl.options.can_ask = true;
         }
     };
     assert_eq!(run.outcome, Outcome::Ready);

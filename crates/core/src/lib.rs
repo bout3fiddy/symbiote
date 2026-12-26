@@ -243,6 +243,14 @@ impl Action {
             Self::Simulate | Self::Read | Self::Derive | Self::Find
         )
     }
+
+    pub fn is_free(self) -> bool {
+        use Action::{Baseline, Land, Plan, Prove, Publish, Simulate, Verify};
+        matches!(
+            self,
+            Plan | Simulate | Baseline | Prove | Verify | Publish | Land
+        )
+    }
 }
 
 pub fn reproduced(probes: &[Observation; REPLAYS]) -> Option<&str> {

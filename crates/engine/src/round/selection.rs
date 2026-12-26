@@ -153,7 +153,7 @@ impl Selection {
         repo: &Repo,
         plan: &mut Plan,
         hunters: &[&str],
-        (is_told, can_hunt): (bool, bool),
+        (is_told, can_ask, can_hunt): (bool, bool, bool),
         tried: &mut Option<Tried>,
     ) -> Result<Self> {
         let runtime = plan.recipe.runtime;
@@ -165,7 +165,7 @@ impl Selection {
         if is_idle && list_failure(repo, plan)? {
             offered = repo.offered(now_ms()?)?;
         }
-        offered.retain(|row| row.starts(is_told, can_hunt));
+        offered.retain(|row| row.starts(is_told, can_ask, can_hunt));
         let seen = offered.iter().map(|row| row.id).collect();
         let mut selected = Self::default();
         for next in offered {
@@ -354,7 +354,7 @@ impl Repo {
         repo.study(&now)?;
         let runtime = now.selection();
         let mut plan = repo.plan(now, runtime)?;
-        let first = Selection::resolve(&repo, &mut plan, hunters, (false, true), &mut None)?;
+        let first = Selection::resolve(&repo, &mut plan, hunters, (false, true, true), &mut None)?;
         let row = first.bug.or(first.row).map(|id| repo.row(id)).transpose()?;
         assert_eq!(row.is_some(), first.start.is_some());
         let step = |row: Row| Some((row.step().or(first.start)?.action()?, row));
