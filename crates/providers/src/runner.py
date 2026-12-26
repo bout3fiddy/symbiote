@@ -25,6 +25,7 @@ PROBE_SECS = 120
 SPARE_BYTES = 512 * 1024 * 1024
 FILE_BYTES_MAX = 4 * 1024 * 1024 * 1024
 KILLED = (-9, 137)
+SIGNAL_CODES_MIN = 128
 BUSY = (errno.EAGAIN, errno.ENOMEM, errno.EMFILE, errno.ENFILE)
 FAULT = 75
 RECIPE = config["recipe"]
@@ -368,6 +369,8 @@ def replay_existing(case):
     title = case["title"]
     with tempfile.TemporaryFile() as log:
         code = ended(case["command"], PROBE_SECS, log)
+        if not 0 <= code < SIGNAL_CODES_MIN:
+            return {"code": 2, "output": ""}
         if runtime == "bun":
             result = bun_case(log, [case["path"], title])
             code = 2 if result is None else int(result != "passed")

@@ -99,8 +99,10 @@ pub(super) fn odd_tests() -> Result<()> {
     queueMicrotask(() => { throw new Error("later") })
     assert.equal(1, 2)
 })"#;
+    let killed = r#"require("bun:test").afterAll(() => process.kill(process.pid, "SIGTERM"))"#;
     for (extra, title, is_proof) in [
         ("", "upper bound", true),
+        (killed, "upper bound", false),
         (twice, "upper bound", false),
         (thrown, "upper bound", true),
         (thrown, "thrown", false),
