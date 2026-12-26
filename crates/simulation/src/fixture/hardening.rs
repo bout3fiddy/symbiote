@@ -19,7 +19,8 @@ const IMPORTS: &str = "import { test, expect } from 'bun:test'
 import { clampToMaximum } from './range'
 ";
 
-const FAULTS: [[&str; 3]; 3] = [
+const BUSY: &str = "check_not_started";
+const FAULTS: [[&str; 3]; 5] = [
     [
         "CHECK_SECS = 720\nPROBE_SECS = 120",
         "CHECK_SECS = 0.001\nPROBE_SECS = 0.001",
@@ -34,6 +35,16 @@ const FAULTS: [[&str; 3]; 3] = [
         "SPARE_BYTES = 512",
         "SPARE_BYTES = 512 * 1024 ** 3",
         "machine_out_of_disk",
+    ],
+    [
+        "        code = subprocess.run(",
+        "        raise OSError(errno.EAGAIN, args[0])\n        code = subprocess.run(",
+        BUSY,
+    ],
+    [
+        "        code = subprocess.run(\n            args,",
+        "        code = subprocess.run(\n            [\"/\"],",
+        "check_cannot_start",
     ],
 ];
 
@@ -279,7 +290,7 @@ fn shelf(case: Sample) -> Result<()> {
     CODE.set(process::TIMED_OUT);
     let late = check().err().context("a check without an end")?;
     let why = late.downcast_ref::<Unavailable>().context("a verdict")?;
-    assert_eq!(why.event(), "check_timed_out");
+    assert_eq!(why.0, "check_timed_out");
     Ok(())
 }
 
@@ -288,6 +299,19 @@ struct Broken {
     trips: usize,
     fault: Option<(usize, [&'static str; 3])>,
     lost: Vec<&'static str>,
+}
+
+impl Broken {
+    fn due(&self) -> Option<(usize, [&'static str; 3])> {
+        let (at, fault) = self.fault?;
+        (at..at + times(fault))
+            .contains(&self.trips)
+            .then_some((at, fault))
+    }
+}
+
+fn times(fault: [&str; 3]) -> usize {
+    [1, 4][usize::from(fault[2] == BUSY)]
 }
 
 impl Sandbox for Broken {
@@ -301,14 +325,14 @@ impl Sandbox for Broken {
 
     fn run(&mut self, plan: &Plan, root: &Path) -> Result<Vec<u8>> {
         self.trips += 1;
-        if let Some((_, [before, after, _])) = self.fault.filter(|(at, _)| *at == self.trips) {
+        if let Some((_, [before, after, _])) = self.due() {
             let runner = fixture_text(root.join(RUNNER))?;
             assert_eq!(runner.matches(before).count(), 1, "{before}");
             fs::write(root.join(RUNNER), runner.replace(before, after))?;
         }
         self.own.run(plan, root).inspect_err(|error| {
             let why = error.downcast_ref::<Unavailable>();
-            self.lost.push(why.map_or("a verdict", Unavailable::event));
+            self.lost.push(why.map_or("a verdict", |why| why.0));
         })
     }
 }
@@ -322,7 +346,8 @@ fn broken_machine(case: Sample, fix: &Value) -> Result<()> {
         assert_eq!(stages, whole, "a verdict of the machine: {at} {fault:?}");
         let is_unseen = fault[2] == "machine_out_of_disk" && lost.is_empty();
         seen += usize::from(!is_unseen);
-        assert!(is_unseen || lost == [fault[2]], "{at} {fault:?}: {lost:?}");
+        let due = vec![fault[2]; times(fault)];
+        assert!(is_unseen || lost == due, "{at} {fault:?}: {lost:?}");
     }
     let others = trips * (FAULTS.len() - 1);
     assert!(
@@ -360,8 +385,10 @@ fn checked_on(
         emit: &mut |_| {},
     };
     let mut run = ctl.round(&mut team)?.context("missing run")?;
-    if run.outcome == Outcome::Interrupted {
-        assert!(fault.is_some());
+    for _ in 0..fault.map_or(0, |(_, fault)| times(fault)) {
+        if run.outcome != Outcome::Interrupted {
+            break;
+        }
         wake(&repo)?;
         run = ctl.round(&mut team)?.context("missing run")?;
     }

@@ -1,33 +1,16 @@
 use crate::machine::{self, Machine};
 use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
-use std::fmt;
 use std::path::Path;
 use std::process::Command;
 use symbiote_core::pace::{Account, DAY_MS, MAX_PERIOD_MS, Month};
 use symbiote_core::schedule::WORKERS_MAX;
+pub use symbiote_engine::Unavailable;
 use symbiote_engine::{Plan, Snapshot, process};
 
 pub(crate) const OUTPUT_BYTES_MAX: usize = 256 * 1024;
 pub const ARCHIVE_BYTES_MAX: usize = 128 * 1024 * 1024;
 const ARCHIVE_TIMEOUT_SECS: u64 = 120;
-
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Unavailable(pub &'static str);
-
-impl Unavailable {
-    pub fn event(&self) -> &'static str {
-        self.0
-    }
-}
-
-impl fmt::Display for Unavailable {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(self.0)
-    }
-}
-
-impl std::error::Error for Unavailable {}
 
 pub trait Sandbox: Send {
     fn run(&mut self, plan: &Plan, root: &Path) -> Result<Vec<u8>>;

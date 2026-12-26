@@ -3,7 +3,6 @@ use super::{
     hardening_commands, hashes, quick, restore_files, restore_snapshot, run_once,
 };
 use crate::Probe;
-use crate::machine::NEVER_RAN;
 use crate::sandbox::Unavailable;
 use anyhow::{Context, Result, bail, ensure};
 use serde_json::json;
@@ -79,9 +78,9 @@ pub fn check(
 
 fn died(error: &anyhow::Error, started: Instant) -> Option<Check> {
     let fault = error.downcast_ref::<Unavailable>()?;
-    assert!(!fault.event().is_empty());
-    (!NEVER_RAN.contains(fault)).then(|| Check {
-        phase: fault.event().into(),
+    assert!(!fault.0.is_empty());
+    (!fault.never_ran()).then(|| Check {
+        phase: fault.0.into(),
         index: 0,
         code: KILLED,
         duration_ms: started.elapsed().as_millis() as u64,

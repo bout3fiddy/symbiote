@@ -143,7 +143,7 @@ impl<H: Host> Service<'_, H> {
 
 fn failure_reason(error: &anyhow::Error) -> &'static str {
     if let Some(failure) = error.downcast_ref::<sandbox::Unavailable>() {
-        failure.event()
+        failure.0
     } else if format!("{error:#}").contains("GitHub") {
         "github_attention"
     } else {

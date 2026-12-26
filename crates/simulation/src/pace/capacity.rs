@@ -91,7 +91,7 @@ fn independent_capacity() -> Result<()> {
         let marker = error
             .downcast_ref::<Unavailable>()
             .context("missing cause")?;
-        assert_eq!(marker.event(), "sandbox_unavailable");
+        assert_eq!(marker.0, "sandbox_unavailable");
         let books = store(dir.path());
         let accounts: Vec<Value> = books.read("SELECT record FROM account", ())?;
         assert!(accounts.is_empty(), "a refused start changed the ledger");
@@ -290,7 +290,7 @@ pub(crate) fn substitute_sandbox(repo: &Repo, case: Sample) -> Result<()> {
     let cause = error
         .downcast_ref::<Unavailable>()
         .context("missing outage")?;
-    assert_eq!(cause.event(), "fixture_unavailable");
+    assert_eq!(cause.0, "fixture_unavailable");
     assert_eq!(runner.0, 2);
     assert!(!snapshot.path().join(RUNNER).try_exists()?);
     pace.finish()

@@ -71,7 +71,9 @@ impl BudgetStop {
         if error.downcast_ref() == Some(&Self::UNPRICED) {
             return Ok(CutOff::Unpriced);
         }
-        let is_pause = Self::is_pause(error);
+        let never_ran = error.downcast_ref().is_some_and(Unavailable::never_ran);
+        assert!(!never_ran || !Self::is_pause(error));
+        let is_pause = Self::is_pause(error) || never_ran;
         now_ms().map([CutOff::Failed, CutOff::Paused][usize::from(is_pause)])
     }
 }
@@ -83,6 +85,28 @@ impl std::fmt::Display for BudgetStop {
 }
 
 impl std::error::Error for BudgetStop {}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Unavailable(pub &'static str);
+
+impl Unavailable {
+    pub const MACHINE: Self = Self("machine_unavailable");
+    pub const BUSY: Self = Self("check_not_started");
+
+    pub fn never_ran(&self) -> bool {
+        assert!(!self.0.is_empty());
+        assert!(self.0.is_ascii());
+        [Self::MACHINE, Self::BUSY].contains(self)
+    }
+}
+
+impl std::fmt::Display for Unavailable {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.0)
+    }
+}
+
+impl std::error::Error for Unavailable {}
 
 pub trait Workers {
     fn models(&self) -> &'static [&'static str] {

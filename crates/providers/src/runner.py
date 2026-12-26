@@ -1,4 +1,5 @@
 import ast
+import errno
 import hashlib
 import os
 from pathlib import Path
@@ -22,6 +23,7 @@ CHECK_SECS = 720
 PROBE_SECS = 120
 SPARE_BYTES = 512 * 1024 * 1024
 KILLED = (-9, 137)
+BUSY = (errno.EAGAIN, errno.ENOMEM, errno.EMFILE, errno.ENFILE)
 FAULT = 75
 RECIPE = config["recipe"]
 TEST_FAILED = {
@@ -66,8 +68,8 @@ def ended(args, seconds, log=subprocess.DEVNULL, env=None):
         ).returncode
     except subprocess.TimeoutExpired:
         fault("timed_out")
-    except OSError:
-        fault("not_started")
+    except OSError as error:
+        fault("busy" if error.errno in BUSY else "not_started")
     if code in KILLED:
         fault("killed")
     if code != 0 and shutil.disk_usage(Path.cwd()).free < SPARE_BYTES:

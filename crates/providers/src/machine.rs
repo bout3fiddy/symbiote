@@ -23,16 +23,15 @@ const NAME_CHARS: usize = 12;
 const LOCK_CHARS: usize = "base-0000".len();
 const NOTE_BYTES_MAX: usize = 4 * 1024;
 const NAMES_BYTES_MAX: usize = 4 * 1024 * 1024;
-const MACHINE: Unavailable = Unavailable("machine_unavailable");
+const MACHINE: Unavailable = Unavailable::MACHINE;
 const FULL: Unavailable = Unavailable("machine_out_of_disk");
 const CROWDED: Unavailable = Unavailable("machine_out_of_memory");
 const LATE: Unavailable = Unavailable("check_timed_out");
-const IDLE: Unavailable = Unavailable("check_not_started");
-pub(crate) const NEVER_RAN: [Unavailable; 2] = [MACHINE, IDLE];
-const FAULTS: [(&str, Unavailable); 4] = [
+const FAULTS: [(&str, Unavailable); 5] = [
     ("timed_out", LATE),
     ("killed", CROWDED),
-    ("not_started", IDLE),
+    ("busy", Unavailable::BUSY),
+    ("not_started", Unavailable("check_cannot_start")),
     ("disk_full", FULL),
 ];
 const FAULT: &str = "SYMBIOTE_FAULT=";
