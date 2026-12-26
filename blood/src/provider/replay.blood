@@ -24,6 +24,7 @@ priv fn gateway() fails { symbiote.Error, StreamFailure, Cancelled, std.json.Bad
     suites()?
     failed_job()
     lost_answer(glm)?
+    dropped(glm)?
     long_reasoning(glm)?
 }
 

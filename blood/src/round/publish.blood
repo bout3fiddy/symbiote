@@ -1,0 +1,93 @@
+namespace symbiote
+
+priv fn publish(repo: Repo, ticket: Ticket, title: str, files: Vec<verification.Patch>)
+    -> Proposal needs { std.sys.Process, std.sys.Fs } fails { Error, std.sys.IoError } {
+    let bad = Error { message: "invalid proposal" }
+    if title.is_empty() || files.is_empty() || files.len() > learning.FILES_PER_REPAIR {
+        fail bad
+    }
+    if repo.base()? != ticket.base { fail Error { message: "stale base" } }
+    let temp = std.r#test.TempDir.new_in(repo.state, "proposal-")?
+    defer { temp.close_quiet() }
+    let index = temp.join("index")?
+    let input = temp.join("content")?
+    let env: Vec<str> = [
+        "GIT_INDEX_FILE=$index", "GIT_AUTHOR_NAME=Symbiote", "GIT_COMMITTER_NAME=Symbiote",
+        "GIT_AUTHOR_EMAIL=symbiote@localhost", "GIT_COMMITTER_EMAIL=symbiote@localhost"
+    ]
+    let base = ticket.base.head
+    let _ = git_run(repo.root, ["read-tree", base.clone()], GIT_BYTES_MAX, env)?
+    let seen: Set<str> = []
+    for file in files {
+        if !learning.safe_path(file.path) || learning.secret_path(file.path)
+            || (file.mode != "100644" && file.mode != "100755")
+            || file.contents.len() > learning.SOURCE_BYTES_MAX || !seen.insert(file.path.clone()) {
+            fail bad
+        }
+        std.sys.write_text(input, file.contents)?
+        let args: Vec<str> = ["hash-object", "-w", "--", input.clone()]
+        let oid = git_run(repo.root, args, GIT_BYTES_MAX, env)?.trim()
+        if !commit_id(oid) { fail bad }
+        let entry = "${file.mode},$oid,${file.path}"
+        let update: Vec<str> = ["update-index", "--add", "--cacheinfo", entry]
+        let _ = git_run(repo.root, update, GIT_BYTES_MAX, env)?
+    }
+    assert files.len() == seen.len()
+    let tree = git_run(repo.root, ["write-tree"], GIT_BYTES_MAX, env)?.trim()
+    let args: Vec<str> = ["commit-tree", tree, "-p", base.clone(), "-m", title.clone()]
+    let commit = git_run(repo.root, args, GIT_BYTES_MAX, env)?.trim()
+    if !commit_id(commit) || commit == base { fail bad }
+    let branch = "symbiote/${ticket.id}-${commit[..12]}"
+    let update: Vec<str> = ["update-ref", "refs/heads/$branch", commit.clone(), ""]
+    let _ = git(repo.root, update, GIT_BYTES_MAX)?
+    Proposal { title: title.clone(), branch, commit }
+}
+
+priv fn approval_body(id: u64, base: Base, proposal: Proposal, repo: Repo)
+    -> Approval needs { std.sys.Process } fails { Error, std.sys.IoError } {
+    let args: Vec<str> = ["rev-parse", "${proposal.commit}^{tree}"]
+    let tree = git(repo.root, args, GIT_BYTES_MAX)?.trim()
+    assert commit_id(tree)
+    assert id > 0
+    Approval {
+        policy: .None, base: base.head.clone(), branch: proposal.branch.clone(),
+        commit: proposal.commit.clone(), tree, proven_on: .None, rechecked_after: 0,
+        failure: .None, left: queue.Unfinished { id }, verified_tree: .None,
+        refused: .None, tries: 0, failed: [], merged_nr: .None, phase: .Str { value: "preparing" }
+    }
+}
+
+priv fn enqueue(tx: store.Transaction, row: RunTrace, approval: Approval)
+    needs { store.SQLite } fails { Error, std.json.Bad } {
+    let id = row.run.id
+    let body = std.json.encode(approval)
+    let _ = checked_approval(id, std.json.Value.parse(body)?)?
+    let sql = """
+        INSERT INTO line (kind, words, body, same, added_by, run)
+        VALUES ('approval', ?1, ?2, ?3, 'symbiote', $id) RETURNING id
+        """
+    let inserted = tx.rows(sql, [row.title.clone() ?? "Review", body, "[$id]"])?
+    assert inserted.len() == 1
+    assert row.run.proposal.is_some()
+}
+
+priv fn save_proposal(repo: Repo, mut round: Round, proposal: Proposal)
+    needs { std.sys.Process, std.sys.Fs, std.sys.Clock, store.SQLite }
+    fails { Error, std.sys.IoError, std.json.Bad } {
+    let .Publish(fix) = round.step.clone() else { fail Error { message: "missing candidate" } }
+    let candidate = std.json.Value.parse(std.json.encode(fix))?
+    let reply: decisions.Reply = .Publish(proposal.branch.clone(), proposal.commit.clone())
+    let now = time_ms()?
+    record_reply(mut round, reply, "completed", blank_meter(), now)?
+    assert round.step is .Stop(.Ready)
+    let trace = round.trace.clone()
+    trace.outcome = .Some("ready")
+    trace.finished_ms = .Some(now)
+    trace.run.proposal = .Some(std.json.Value.parse(std.json.encode(proposal))?)
+    let end = trace.stages.len() - 1
+    trace.seal = .Some(seal(trace, candidate, end)?)
+    let job = approval_body(trace.run.id, trace.run.base, proposal, repo)?
+    let proof = "{\"run\":${std.json.encode(trace.run)},\"candidate\":${candidate.encode()}}"
+    persist(repo, trace, .Some(proof), .Some(job))?
+    round.trace = move trace
+}

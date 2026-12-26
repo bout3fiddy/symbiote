@@ -1,0 +1,61 @@
+namespace symbiote
+
+@derive(std.Json)
+priv struct Replay {
+    actions: Vec<decisions.Action>
+    github: provider.DeliveryReplay
+    interrupted: bool
+    landed: bool
+    learning: LearningReplay
+    remote_refresh: bool
+    runtime: str
+    stale_blocked: bool
+}
+
+priv fn replay_fixture(runtime: str) -> str
+    needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Clock, store.SQLite }
+    fails { Error, std.sys.IoError, std.json.Bad } {
+    let temp = std.r#test.TempDir.with_prefix("symbiote-")?
+    defer { temp.close_quiet() }
+    let scratch = temp.path()
+    verification.replay_diff(scratch)?
+    let example = sample(runtime)?
+    let repo = fixture_repo(temp.join("project")?, example)?
+    let base = repo.base()?
+    let actions: Vec<decisions.Action> = []
+    let first = round_start(repo, base, runtime, example.path, time_ms()?)?
+    actions.push(begin_stage(mut first, repo, time_ms()?)?)
+    let recovered = {
+        let lock = lease(repo)?
+        defer { std.sys.Fs.close_quiet(move lock) }
+        recover_workers(repo)?
+    }
+    let cut = recovered == [first.trace.run.id] && repo.jobs()?.is_empty()
+    assert cut
+    let dirty = std.path.join(repo.root, "unsaved")
+    std.sys.write_text(dirty, "unrelated work")?
+    let (id, source) = propose(repo, example, scratch, mut actions)?
+    assert repo.base()? == base
+    let _ = review(repo, id)?
+    let refused: Option<str> = try land(repo, id)
+    if refused.is_some() { fail Error { message: "landed over unsaved work" } }
+    std.sys.Fs.remove(dirty)?
+    let _ = fixture_git(repo.root, ["switch", "-qc", "other"])?
+    let wrong: Option<str> = try land(repo, id)
+    let blocked = wrong.is_none() && repo.base()?.head == base.head
+    assert blocked
+    let _ = fixture_git(repo.root, ["switch", "-q", "main"])?
+    let result = std.json.Value.parse(land(repo, id)?)?
+    let committed = repo.blob(repo.base()?, example.path)?
+    let landed = (result.get("outcome") ?? .Null).as_str() == .Some("landed") && source == committed
+    assert landed
+    let again: Option<str> = try land(repo, id)
+    assert again.is_none()
+    let fresh = clone_replay(scratch, repo)?
+    assert fresh
+    std.json.encode(Replay {
+        actions, runtime: runtime.clone(), interrupted: cut, landed, remote_refresh: fresh,
+        stale_blocked: blocked, github: provider.delivery_replay()?,
+        learning: learning_replay(scratch)?
+    })
+}

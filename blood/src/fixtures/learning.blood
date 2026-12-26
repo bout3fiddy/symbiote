@@ -1,0 +1,316 @@
+namespace symbiote
+
+priv const LEGACY_REPORTED_CALLS: u64 = 11
+priv const BAD_CLAMP: str = "def clamp(x, limit):\n    return max(x, limit)\n"
+priv const PAIR_PROBE: str = """
+    from clamp import clamp
+    from limit import clamp as limit
+    actual = (clamp(12, 9), limit(10, 7))
+    assert actual == (9, 7), f'{actual} != (9, 7)'
+    """
+
+@derive(Copy, std.Json)
+priv struct LearningReplay {
+    files_per_patch: u64
+    invalid_paths_blocked: u64
+    historical_pairs: u64
+    repeated_probe: bool
+    reported_model_calls: u64
+}
+
+priv fn learning_replay(scratch: str) -> LearningReplay
+    needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Env, store.SQLite }
+    fails { Error, std.json.Bad, std.sys.IoError } {
+    let dir = std.path.join(scratch, "learning")
+    std.sys.Fs.create_dir_mode(dir, 0o700)?
+    let _ = fixture_git(dir, ["init", "-q", "-b", "main"])?
+    let repo = open_repo(dir)?
+    let policy = std.path.join(dir, ".git/policy.json")
+    let pair = historical_pair(repo, policy)?
+    let project = repo.discover(.None)?
+    let notes = advice(repo, project, "clamp.py")?
+    assert notes.advice.signal.prior_fixes == 1
+    assert notes.advice.expectations == ["Respect both limits"]
+    let plan = pair_plan(repo, project, notes)?
+    let blocked: u64 = 0
+    for path in ["", "missing.py", "../limit.py"] {
+        if (try plan.try_patched(pair_edit(path))).is_err() { blocked += 1 }
+    }
+    assert blocked == 3
+    std.sys.Fs.write_atomic(policy, r#"{"max_files":2}"#)?
+    repo.set_policy(policy)?
+    let first = land_pair(repo, plan, 1)?
+    let _ = feedback(repo, 1, "regressed")?
+    std.sys.Fs.write_atomic(std.path.join(dir, "clamp.py"), BAD_CLAMP)?
+    std.sys.Fs.write_atomic(std.path.join(dir, "limit.py"), BAD_CLAMP)?
+    let _ = fixture_git(dir, ["commit", "-qam", "reintroduce"])?
+    let current = repo.discover(.None)?
+    let again = advice(repo, current, "clamp.py")?
+    assert again.guards.len() == 1 && again.guards[0] == 1
+    assert again.advice.signal.regressions == 1
+    let restored = pair_plan(repo, current, again)?
+    let second = land_pair(repo, restored, 2)?
+    assert first == second
+    let totals = std.json.decode<Summary>(report(repo, 50)?)?
+    check_learning_report(totals)?
+    exclusions(repo, policy)?
+    LearningReplay {
+        files_per_patch: first,
+        invalid_paths_blocked: blocked,
+        historical_pairs: pair,
+        repeated_probe: totals.same_probe_after_land.len() == 1,
+        reported_model_calls: LEGACY_REPORTED_CALLS
+    }
+}
+
+priv fn historical_pair(repo: Repo, policy: str) -> u64
+    needs { std.sys.Process, std.sys.Fs, store.SQLite }
+    fails { Error, std.json.Bad, std.sys.IoError } {
+    let root = repo.root
+    let source = std.path.join(root, "clamp.py")
+    std.sys.Fs.write_atomic(source, BAD_CLAMP)?
+    let _ = fixture_git(root, ["add", "clamp.py"])?
+    let _ = fixture_git(root, ["commit", "-qm", "start"])?
+    std.sys.Fs.write_atomic(source, "$BAD_CLAMP\n")?
+    std.sys.Fs.write_atomic(std.path.join(root, "limit.py"), BAD_CLAMP)?
+    let _ = fixture_git(root, ["add", "clamp.py", "limit.py"])?
+    let _ = fixture_git(root, ["commit", "-qm", "pair"])?
+    for invalid in [
+        r#"{"max_files":3,"commands":["forbidden"]}"#,
+        r#"{"after":{"tidy":["true"]}}"#,
+        r#"{"after":{"review":["true"]}}"#,
+        r#"{"after":{"repair":[]}}"#
+    ] {
+        std.sys.Fs.write_atomic(policy, invalid)?
+        let accepted: Option<()> = try repo.set_policy(policy)
+        assert accepted.is_none()
+    }
+    let rules = """
+        {"max_files":2,"rules":[{"path":"clamp.py","expectation":"Respect both limits"}]}
+        """
+    std.sys.Fs.write_atomic(policy, rules)?
+    repo.set_policy(policy)?
+    let seeds = std.path.join(root, ".git/fixes")
+    let project = repo.discover(.None)?
+    let base = project.base
+    std.sys.Fs.write_atomic(seeds, base.head)?
+    let _ = repo.learn(seeds)?
+    let coverage = learning.coverage(
+        base.head, base.branch, project.runtime, project.tree.files,
+        project.guidance, project.config, repo.seed()?
+    )
+    assert coverage.summary.all_paths_fit == 1
+    assert coverage.summary.eligible_sources == 2
+    coverage.summary.all_paths_fit
+}
+
+priv fn pair_plan(repo: Repo, project: Project, notes: Notes) -> verification.Plan
+    needs { std.sys.Process } fails { Error, std.sys.IoError } {
+    let target = "clamp.py"
+    let text = repo.blob(project.base, target)?
+    let peers = companions(project.guidance, target, preview_targets(project), text, notes.groups)
+    assert peers.len() == 1
+    assert peers[0] == "limit.py"
+    let recipe = project.config.recipe("python", target, project.package, project.tree.paths)?
+    let plan = verification.Plan { target, recipe, max_files: project.guidance.max_files }
+    for path in ["clamp.py", "limit.py"] {
+        plan.editable.insert(path.clone(), "100644")
+        plan.context.insert(path.clone(), repo.blob(project.base, path)?)
+    }
+    move plan
+}
+
+priv fn pair_edit(peer: str) -> decisions.Edit {
+    let edits: Vec<decisions.FileEdit> = []
+    for path in ["clamp.py", peer.clone()] {
+        edits.push(decisions.FileEdit { path: path.clone(), before: "max(", after: "min(" })
+    }
+    decisions.Edit { edits }
+}
+
+priv fn exclusions(repo: Repo, policy: str)
+    needs { std.sys.Process, std.sys.Fs, store.SQLite }
+    fails { Error, std.json.Bad, std.sys.IoError } {
+    std.sys.Fs.write_atomic(policy, r#"{"learning":false,"exclude":["clamp.py"]}"#)?
+    repo.set_policy(policy)?
+    let project = repo.discover(.None)?
+    let targets = preview_targets(project)
+    assert targets.len() == 1 && targets[0] == "limit.py"
+    let notes = advice(repo, project, targets[0])?
+    assert notes.groups.is_empty() && notes.advice.signal.prior_fixes == 0
+    let own = r#"{"guidance":{"after":{"repair":["true"]}}}"#
+    std.sys.Fs.write_atomic(std.path.join(repo.root, ".symbiote.json"), own)?
+    let _ = fixture_git(repo.root, ["add", ".symbiote.json"])?
+    let _ = fixture_git(repo.root, ["commit", "-qm", "own command"])?
+    let _ = repo.discover(.None) catch {
+        Error { message } => {
+            assert message.contains("stored policy")
+            return
+        }
+        _ => ?
+    }
+    fail Error { message: "accepted a project command" }
+}
+
+priv fn land_pair(repo: Repo, plan: verification.Plan, attempt: u64) -> u64
+    needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Env, store.SQLite }
+    fails { Error, std.json.Bad, std.sys.IoError } {
+    let claim = decisions.Claim { title: "Range", probe: PAIR_PROBE }
+    let repeat = attempt == 2
+    let bug: Option<u64> = .None
+    if repeat { bug = .Some(reopen_pair(repo, claim)?) }
+    let run = round_start(repo, repo.base()?, "python", "clamp.py", time_ms()?)?
+    let id = run.trace.run.id
+    run.trace.run.bug = bug
+    run.trace.companions.push("limit.py")
+    run.trace.title = .Some(claim.title.clone())
+    run.trace.fingerprint = .Some(digest("clamp.py\0${PAIR_PROBE.trim()}"))
+    if repeat {
+        run.step = .Prove(claim.clone())
+    } else {
+        let hunter = model_call(catalog.ERGO)?
+        pair_step(repo, mut run, .Hunt(.Some(claim.clone())), "existing_test", hunter)?
+    }
+    let before = exercise_pair(repo.root, false)?
+    pair_step(repo, mut run, .Prove(before.clone()), "reproduced", checks(before, 0))?
+    let votes = panel([catalog.GLM])
+    if !repeat { votes.calls[0] = model_call(catalog.GLM)? }
+    pair_step(repo, mut run, .Judge(true), "approved", votes)?
+    let edit = pair_edit("limit.py")
+    let files = plan.try_patched(edit)?
+    assert files.len() == 2
+    run.trace.changed = plan.changed(files)
+    let writer = model_call(if repeat { catalog.GLM } else { catalog.ERGO })?
+    pair_step(repo, mut run, .Repair(.Some(edit)), "proposed", writer)?
+    let temp = std.r#test.TempDir.new_in(repo.state, "pair-")?
+    defer { temp.close_quiet() }
+    for patch in files {
+        assert patch.path == "clamp.py" || patch.path == "limit.py"
+        std.sys.Fs.write_atomic(temp.join(patch.path)?, patch.contents)?
+    }
+    let after = exercise_pair(temp.path(), true)?
+    for command in plan.recipe.checks {
+        let probe = run_sample(temp.path(), command)?
+        assert probe.code == 0
+    }
+    let meter = checks(after, plan.recipe.checks.len())
+    pair_step(repo, mut run, .Verify(true, after), "passed", meter)?
+    let other = if repeat { catalog.DEEPSEEK } else { catalog.GLM }
+    let reviewers = blank_meter()
+    reviewers.calls = [model_call(catalog.KIMI)?, model_call(other)?]
+    pair_step(repo, mut run, .Review(true), "approved", reviewers)?
+    let action = begin_stage(mut run, repo, time_ms()?)?
+    assert action == .Publish
+    let proposal = publish(repo, run.trace.run, claim.title, files)?
+    save_proposal(repo, mut run, proposal)?
+    let landed = land(repo, id)?
+    assert std.json.Cursor.new(landed).field("outcome")?.as_str()? == "landed"
+    let raw = repo.inspect(id, true)?
+    let evidence = std.json.Cursor.new(raw).field("evidence")?.field("candidate")?
+    assert evidence.field("proof")?.field("claim")?.field("probe")?.as_str()? == PAIR_PROBE
+    for patch in files { assert repo.blob(repo.base()?, patch.path)? == patch.contents }
+    files.len()
+}
+
+priv fn pair_step(repo: Repo, mut run: Round, reply: decisions.Reply, label: str, meter: Reading)
+    needs { std.sys.Fs, std.sys.Clock, store.SQLite }
+    fails { Error, std.json.Bad, std.sys.IoError } {
+    let _ = begin_stage(mut run, repo, time_ms()?)?
+    record_reply(mut run, reply, label, meter, time_ms()?)?
+    assert !(run.step is .Stop(_))
+    persist(repo, run.trace, .None, .None)?
+}
+
+priv fn reopen_pair(repo: Repo, claim: decisions.Claim) -> u64
+    needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Env, store.SQLite }
+    fails { Error, std.json.Bad, std.sys.IoError } {
+    let run = round_start(repo, repo.base()?, "python", "clamp.py", time_ms()?)?
+    run.step = decisions.start(true)
+    let action = begin_stage(mut run, repo, time_ms()?)?
+    assert action == .Baseline
+    let repeated = exercise_pair(repo.root, false)?
+    assert decisions.reproduced(repeated).is_some()
+    let meter = checks(repeated, 0)
+    record_reply(mut run, .Recurrence(claim.clone()), "recurrence", meter, time_ms()?)?
+    assert run.step is .Stop(.Written)
+    run.trace.outcome = .Some("written")
+    run.trace.finished_ms = .Some(time_ms()?)
+    persist(repo, run.trace, .None, .None)?
+    let path = std.path.join(repo.state, "symbiote.db")
+    let body = r#"{"target":"clamp.py","runtime":"python","claim":"#
+    body.push(std.json.encode(claim))
+    body.push(",\"hunt\":${run.trace.run.id}}")
+    store.change(path) { tx => insert_row(tx, .Bug, .None, claim.title, body, "recurrence")? }?
+}
+
+priv fn exercise_pair(dir: str, repaired: bool) -> Vec<decisions.Observation>
+    needs { std.sys.Process, std.sys.Env } fails { Error, std.sys.IoError } {
+    let observations: Vec<decisions.Observation> = []
+    for _ in 0..decisions.REPLAYS {
+        let result = run_sample(dir, ["python3", "-B", "-S", "-c", "$PAIR_PROBE\nprint('SYMBIOTE_PASS')"])?
+        let observation = result.observe("python")
+        if repaired {
+            assert observation == .Pass
+        } else {
+            assert observation is .Assertion(_)
+            assert result.output.contains("AssertionError: (12, 10) != (9, 7)")
+        }
+        observations.push(move observation)
+    }
+    observations
+}
+
+priv fn model_call(model: str) -> Reading fails { Error } {
+    let .Some(profile) = catalog.resolve(model) else { fail Error { message: "missing model" } }
+    let nano = profile.estimate_nano_usd(12, 4, 9)
+    assert nano.is_some()
+    let reported: Option<f64> = if model == catalog.ERGO { .Some(0.001) } else { .None }
+    Reading {
+        model: .Some(model.clone()), checks: [], replays: [], reason: .Some("approved"),
+        input_tokens: .Some(12), cached_tokens: .Some(4), output_tokens: .Some(9),
+        estimated_nano_usd: nano, reported_usd: reported
+    }
+}
+
+priv fn check_learning_report(summary: Summary) fails { Error } {
+    assert summary.same_probe_after_land.len() == 1
+    assert (summary.outcomes.get("landed") ?? 0) == 2
+    assert summary.reproduced == 2
+    let total: u64 = 0
+    let estimate = 0.0
+    for (model, usage) in summary.models.entries() {
+        let nano: f64 = match model {
+            key if key == catalog.ERGO => 26877.0
+            key if key == catalog.KIMI => 42136.0
+            key if key == catalog.GLM => 14560.0
+            key if key == catalog.DEEPSEEK => 3402.0
+            _ => fail Error { message: "unknown model" }
+        }
+        let calls = usage.metered_calls
+        assert calls > 0
+        assert usage.cached_tokens == calls * 4
+        assert usage.estimated_calls == calls
+        assert usage.known_usd.is_some() == (model == catalog.ERGO)
+        let cost = usage.estimated_usd ?? 0.0
+        assert (cost * 1e9 - nano * calls.to_f64()).abs() < 1e-6
+        total += calls
+        estimate += cost
+    }
+    assert total == 8
+    let billed = 0.0
+    for rows in summary.standings.values_view() {
+        for row in rows.values_view() { billed += row.usd }
+    }
+    assert (billed - estimate).abs() < 1e-9
+    let scores: Vec<(str, str, f64, f64)> = [
+        ("repair", catalog.ERGO, 1.0, 0.0), ("repair", catalog.GLM, 0.0, 1.0),
+        ("judge", catalog.GLM, 0.0, 1.0), ("review", catalog.GLM, 1.0, 0.0),
+        ("review", catalog.KIMI, 1.0, 1.0), ("review", catalog.DEEPSEEK, 0.0, 1.0)
+    ]
+    for (job, name, wrong, right) in scores {
+        let rows = summary.standings.get(job) ?? []
+        let .Some(row) = rows.lookup(name) else { fail Error { message: "missing standing" } }
+        assert row.unsound.right == 0.0 && row.unsound.tries == wrong
+        assert row.sound.right == right && row.sound.tries == right
+    }
+}

@@ -1,0 +1,187 @@
+namespace symbiote
+
+@derive(Eq)
+priv struct Sample {
+    runtime: str
+    path: str
+    source: str
+    manifest: str
+    metadata: str
+    claim: decisions.Claim
+    edit: decisions.Edit
+}
+
+priv fn sample(runtime: str) -> Sample fails { Error } {
+    let path = "clamp.py"
+    let source = "def clamp(n, limit):\n    return max(n, limit)\n"
+    let manifest = "clamp.pyi"
+    let metadata = "def clamp(n: int, limit: int) -> int: ...\n"
+    let probe = "from clamp import clamp\nactual = clamp(12, 9)\n"
+    let before = "max("
+    let after = "min("
+    match runtime {
+        "python" => probe.push("assert actual == 9, f'{actual} != 9'"),
+        "custom" => {
+            manifest = ".symbiote.json"
+            metadata = CUSTOM_SAMPLE
+            probe.push("if actual != 9:\n    print('SYMBIOTE_FAIL', actual, '!= 9')\n")
+            probe.push("    raise SystemExit(1)\nprint('SYMBIOTE_PASS')")
+        },
+        "bun" | "node" => {
+            manifest = "package.json"
+            metadata = if runtime == "bun" {
+                r#"{"packageManager":"bun@1.3.5","scripts":{"test":"bun run range.ts"}}"#
+            } else {
+                r#"{"type":"module","scripts":{"test":"node range.ts"}}"#
+            }
+            path = "range.ts"
+            source = "export const clampToMaximum = (n: number, limit: number) => "
+            source.push("Math.max(n, limit)\n")
+            probe = if runtime == "bun" { BUN_SAMPLE } else { NODE_SAMPLE }
+            before = "Math.max"
+            after = "Math.min"
+        },
+        "rust" => {
+            manifest = "Cargo.toml"
+            metadata = "[package]\nname=\"clamp\"\nversion=\"0.1.0\"\nedition=\"2021\"\n"
+            path = "src/lib.rs"
+            source = "pub fn clamp(n: i32, limit: i32) -> i32 { n.max(limit) }\n"
+            probe = "#[test]\nfn symbiote_probe() {assert_eq!(clamp::clamp(12, 9), 9);}"
+            before = ".max("
+            after = ".min("
+        },
+        "go" => {
+            manifest = "go.mod"
+            metadata = "module example.com/clamp\n\ngo 1.21\n"
+            path = "clamp.go"
+            source = "package clamp\nfunc Clamp(n, limit int) int { return max(n, limit) }\n"
+            probe = GO_SAMPLE
+        },
+        "zig" => {
+            manifest = "NOTICE"
+            metadata = "# clamp\n"
+            path = "src/root.zig"
+            source = "pub fn clamp(n:i32, limit:i32) i32 { return @max(n,limit); }\n"
+            probe = ZIG_SAMPLE
+            before = "@max("
+            after = "@min("
+        },
+        _ => fail Error { message: "unsupported runtime $runtime" },
+    }
+    assert source.count(before) == 1
+    assert verification.matches_probe(runtime, probe)
+    let change = decisions.FileEdit { path: path.clone(), before, after }
+    let edit = decisions.Edit { edits: [change] }
+    let claim = decisions.Claim { title: "clamp exceeds the limit", probe }
+    Sample { runtime: runtime.clone(), path, source, manifest, metadata, claim, edit }
+}
+
+priv const CUSTOM_SAMPLE: str = """
+    {
+        "runtime": "custom",
+        "extensions": ["py"],
+        "checks": [["python3", "clamp.py"]],
+        "probe_command": ["python3", "{probe}"],
+        "probe_suffix": ".demo.py",
+        "probe_format": "python3"
+    }
+    """
+
+priv const BUN_SAMPLE: str = """
+    import { test, expect } from "bun:test"
+    import { clampToMaximum } from "./range"
+    test("limit", () => {
+        console.log("context ".repeat(2048))
+        expect(clampToMaximum(9, 9)).toBe(9)
+        expect(clampToMaximum(12, 9)).toBe(9)
+        expect(clampToMaximum(6, 9)).toBe(6)
+    })
+    """
+
+priv const NODE_SAMPLE: str = """
+    import test from "node:test"
+    import assert from "node:assert/strict"
+    import { clampToMaximum } from "./range.ts"
+    test("symbiote_probe", () => assert.strictEqual(clampToMaximum(12, 9), 9))
+    """
+
+priv const GO_SAMPLE: str = """
+    package clamp
+    import "testing"
+    func TestSymbiote(t *testing.T) {
+        if got := Clamp(12, 9); got != 9 { t.Fatalf("symbiote: got %v want 9", got) }
+    }
+    """
+
+priv const ZIG_SAMPLE: str = """
+    const std = @import("std");
+    const range = @import("root.zig");
+    test "symbiote_probe" { try std.testing.expectEqual(@as(i32, 9), range.clamp(12, 9)); }
+    """
+
+priv fn sample_recipe(example: Sample) -> profile.Recipe fails { Error } {
+    let runtime = example.runtime
+    let paths: Vec<str> = [example.manifest.clone(), example.path.clone()]
+    let config = if runtime == "custom" {
+        profile.config(example.metadata)?
+    } else {
+        profile.Config {}
+    }
+    let package = if example.manifest == "package.json" { example.metadata.clone() } else { "null" }
+    config.recipe(runtime, example.path, package, paths)?
+}
+
+priv fn probes(scratch: str, example: Sample, source: str) -> Vec<decisions.Observation>
+    needs { std.sys.Process, std.sys.Fs, std.sys.Env } fails { Error, std.sys.IoError } {
+    if example != sample(example.runtime)? { fail Error { message: "unrecognized fixture" } }
+    let change = example.edit.edits[0]
+    let fixed = source == example.source.replace(change.before, change.after)
+    if !fixed && source != example.source { fail Error { message: "unexpected fixture source" } }
+    let recipe = sample_recipe(example)?
+    let temp = std.r#test.TempDir.new_in(scratch, "probe-")?
+    defer { temp.close_quiet() }
+    let dir = temp.path()
+    for folder in ["src", "tests"] { std.sys.Fs.create_dir_mode(temp.join(folder)?, 0o700)? }
+    std.sys.write_text(temp.join(example.manifest)?, example.metadata)?
+    std.sys.write_text(temp.join(example.path)?, source)?
+    if fixed {
+        for args in recipe.checks {
+            let result = run_sample(dir, args)?
+            if result.code != 0 { fail Error { message: "fixture check ${args[0]} failed" } }
+        }
+    }
+    let probe = example.claim.probe.clone()
+    if example.runtime == "python" { probe.push("\nprint('SYMBIOTE_PASS')\n") }
+    std.sys.write_text(temp.join(recipe.probe_path)?, probe)?
+    let seen: Vec<decisions.Observation> = []
+    for _ in 0..decisions.REPLAYS {
+        let result = run_sample(dir, recipe.probe_command)?
+        seen.push(result.observe(example.runtime))
+    }
+    assert seen.len() == decisions.REPLAYS
+    seen
+}
+
+priv fn run_sample(dir: str, args: Vec<str>) -> verification.Probe
+    needs { std.sys.Process, std.sys.Env } fails { Error, std.sys.IoError } {
+    assert !args.is_empty()
+    assert dir.starts_with("/")
+    let path = std.sys.Env.var("PATH") ?? "/usr/bin:/bin"
+    let cmd = std.sys.command(args[0])
+    cmd.args = args.slice(1, args.len())
+    cmd.cwd = dir.clone()
+    cmd.stderr = .MergeStdout
+    cmd.timeout_ns = 120_000_000_000
+    cmd.env = .Some([
+        "PATH=$path", "HOME=$dir", "TMPDIR=$dir", "NO_COLOR=1", "LC_ALL=C",
+        "CARGO_NET_OFFLINE=true", "CARGO_HOME=$dir/.cargo", "GOPROXY=off", "GOTOOLCHAIN=local",
+        "npm_config_offline=true", "BUN_CONFIG_NO_INSTALL=1", "PYTHONDONTWRITEBYTECODE=1",
+    ])
+    let result = std.sys.run_bytes(cmd, 1024 * 1024)?
+    if result.timed_out || result.truncated {
+        fail Error { message: "fixture exceeded its time or output limit" }
+    }
+    let .Code { code } = result.status else { fail Error { message: "fixture interrupted" } }
+    let output = std.text.from_utf8_lossy(result.stdout)
+    verification.Probe { code: code.to_i32(), output }
+}

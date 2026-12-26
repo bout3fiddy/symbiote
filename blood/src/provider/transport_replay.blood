@@ -1,0 +1,202 @@
+namespace symbiote.provider
+
+priv const SENT_MS: u64 = 1_709_251_200_000
+priv const NEVER: u64 = std.u64.MAX
+
+@derive(Copy, Eq)
+priv enum Answer { Whole, Unpriced, Cut, Status(u16) }
+
+@derive(Copy, Eq)
+priv enum History { Readable, Endless, Down }
+
+@derive(Copy, Eq)
+priv enum End { Answered, Asks(symbiote.decisions.Fault), Stops }
+
+@derive(Copy)
+priv struct Scenario {
+    answer: Answer
+    listed_at: u64
+    history: History = .Readable
+    end: End
+    priced: bool
+    open: bool
+}
+
+priv fn scene(answer: Answer, listed_at: u64, end: End, priced: bool, open: bool) -> Scenario {
+    Scenario { answer, listed_at, end, priced, open }
+}
+
+priv fn dropped(profile: symbiote.catalog.Profile) fails { symbiote.Error } {
+    let .Some(price) = profile.estimate_nano_usd(1000, 800, 7) else {
+        fail problem("price unknown")
+    }
+    for case in [
+        scene(.Whole, NEVER, .Answered, true, false),
+        scene(.Unpriced, 1, .Answered, false, true),
+        scene(.Cut, 1, .Asks(.Lost), true, false),
+        scene(.Cut, 2, .Asks(.Lost), true, false),
+        scene(.Cut, 4, .Stops, false, true),
+        scene(.Cut, NEVER, .Stops, false, true),
+        scene(.Status(502), NEVER, .Stops, false, true),
+        scene(.Status(503), 2, .Asks(.Lost), true, false),
+        scene(.Status(429), NEVER, .Asks(.RateLimited(7)), false, false),
+        scene(.Status(400), NEVER, .Asks(.UnsupportedHistory), false, false),
+    ] { case.play(profile, price)? }
+    for history in [History.Down, History.Endless] {
+        let case = scene(.Status(502), 1, .Stops, false, true)
+        case.history = history
+        case.play(profile, price)?
+    }
+    other_failures(profile)
+}
+
+priv fn send_glm(mut account: symbiote.meter.Account, id: u64, now: u64) -> Call {
+    let sent = account.send(symbiote.catalog.GLM, now)
+    sent.id = id
+    Call.start(sent, 120, now - 7)
+}
+
+priv fn Scenario.play(
+    case: Scenario,
+    profile: symbiote.catalog.Profile,
+    price: u64,
+) fails { symbiote.Error } {
+    let account = symbiote.meter.Account.new(SENT_MS)
+    let call = send_glm(mut account, 1, SENT_MS)
+    let (end, measured) = case.answer_once(profile, mut call, mut account)?
+    assert end == case.end
+    let paid: Option<u64> = if case.priced { .Some(price) } else { .None }
+    assert measured.estimated_nano_usd == paid
+    if case.answer is .Status(429) | .Status(400) {
+        assert measured.request.is_none()
+        assert call.sent.charge == .Some(.Refused)
+    } else {
+        assert measured.request == .Some(1) && measured.wait_ms == .Some(7)
+    }
+    assert (account.today.estimated_usd * 1e9).round().to_u64() == (paid ?? 0)
+    assert (account.today.unconfirmed_calls == 1) == case.open
+    assert call.sent.charge.is_none() == case.open
+    let held = call.sent.charge.is_none() || account.call_wait_ms(account.jar.at_ms) > 0
+    assert held == (case.open || case.answer == .Status(429))
+    if case.history != .Readable || (case.listed_at == NEVER && case.open) { return }
+    let later = SENT_MS + 14_000
+    if case.open {
+        let seen = call.lookup(mut account, [], later, case.receipts(4))
+        assert seen.is_some()
+        assert call.sent.charge is .Some(.Listed(_))
+    }
+    let again = send_glm(mut account, 2, later)
+    let whole = stream(profile, .Whole) ?? Response {}
+    let second = again.finished(mut account, whole.usage, later)
+    assert second.estimated_nano_usd == .Some(price)
+    assert second.request == .Some(2)
+    let expected = if case.priced || case.open { 2 * price } else { price }
+    assert (account.today.estimated_usd * 1e9).round().to_u64() == expected
+    assert account.today.unconfirmed_calls == 0
+}
+
+priv fn Scenario.receipts(case: Scenario, look: u64) -> Option<str> {
+    if case.history == .Down { return .None }
+    let rows = r#"{"data":[{"id":"other","model":"glm-5.3","created_at":"2024-02-29T23:59:51.000Z","#
+    rows.push(r#""duration_ms":1,"input_tokens":1000,"cached_tokens":800,"output_tokens":1000000}"#)
+    if look >= case.listed_at {
+        rows.push(r#",{"id":"own","model":"glm-5.3","created_at":"2024-03-01T00:00:03.000Z","#)
+        rows.push(r#""duration_ms":1,"input_tokens":1000,"cached_tokens":800,"output_tokens":7}"#)
+    }
+    rows.push(if case.history == .Endless { r#"],"has_more":true}"# } else {
+        r#"],"has_more":false}"#
+    })
+    .Some(move rows)
+}
+
+priv fn stream(profile: symbiote.catalog.Profile, answer: Answer) -> Option<Response> {
+    let sse = r#"data: {"choices":[{"delta":{"content":"{\"finding\":null}"}}]}"#
+    sse.push("\n\n")
+    if answer != .Cut {
+        sse.push(r#"data: {"choices":[{"delta":{},"finish_reason":"stop"}],"usage":"#)
+        if answer == .Unpriced {
+            sse.push("null")
+        } else {
+            sse.push(r#"{"prompt_tokens":1000,"completion_tokens":7,"#)
+            sse.push(r#""prompt_tokens_details":{"cached_tokens":800}}"#)
+        }
+        sse.push("}\n\ndata: [DONE]\n\n")
+    }
+    let parsed: Option<Response> = try parse_sse(profile, sse) { _ => false }
+    parsed
+}
+
+priv fn Scenario.answer_once(
+    case: Scenario,
+    profile: symbiote.catalog.Profile,
+    mut call: Call,
+    mut account: symbiote.meter.Account,
+) -> (End, Usage) fails { symbiote.Error } {
+    let now = SENT_MS + 1
+    let refused: Option<Failure> = .None
+    if case.answer is .Status(code) {
+        let headers = Headers { retry_after: .Some("7") }
+        refused = call.rejected(mut account, code, "8 requests at once", headers, now)
+    } else {
+        assert !call.stalled(5, now)
+        let parsed = stream(profile, case.answer)
+        if parsed is .Some(reply) {
+            assert case.answer != .Cut
+            assert reply.text == r#"{"finding":null}"#
+            let timed = call.finished(mut account, reply.usage, now)
+            assert timed.first_ms == .Some(1)
+            return (.Answered, move timed)
+        }
+        if case.answer != .Cut { fail problem("expected a full stream") }
+    }
+    let looks: u64 = 0
+    if refused.is_none() {
+        let failure = call.interrupted(mut account, [], now, { path, at =>
+            assert path == "/requests?model=glm-5.3&start=1709251190&end=1709251211&limit=100"
+            assert at == now + [5000u64, 7000, 12000][looks]
+            looks += 1
+            case.receipts(looks)
+        }, { _ => false })
+        assert looks == if case.priced { case.listed_at } else { 3 }
+        refused = .Some(move failure)
+    }
+    let .Some(failure) = refused else { fail problem("missing failure") }
+    let end: End = if failure.fault is .Some(fault) { .Asks(fault) } else { .Stops }
+    (end, failure.usage.clone() ?? Usage {})
+}
+
+priv fn other_failures(profile: symbiote.catalog.Profile) {
+    assert profile.id == symbiote.catalog.GLM
+    for code in [401u16, 402, 404, 422] {
+        let account = symbiote.meter.Account.new(SENT_MS)
+        let call = send_glm(mut account, 1, SENT_MS)
+        let body = r#"{"error":{"code":"at_capacity"}}"#
+        let seen = call.rejected(mut account, code, body, Headers {}, SENT_MS)
+        let .Some(failure) = seen else {
+            assert false
+            return
+        }
+        assert call.sent.charge == .Some(.Refused)
+        assert account.today.unconfirmed_calls == 0
+        if code == 402 {
+            assert failure.fault.is_none()
+        } else if code == 404 {
+            assert failure.fault == .Some(.Capacity)
+        } else {
+            assert failure.fault == .Some(.Rejected)
+            assert failure.message == "Boundless HTTP $code (at_capacity)"
+        }
+    }
+    for stop in [false, true] {
+        let account = symbiote.meter.Account.new(SENT_MS)
+        let call = send_glm(mut account, 1, SENT_MS)
+        let elapsed = SENT_MS + call.flow.until_ms
+        assert call.stalled(0, elapsed)
+        let failure = call.interrupted(mut account, [], elapsed, { _, _ => .None }, { _ => stop })
+        assert failure.fault == .Some(.Rejected)
+        assert (failure.message == "cancelled") == stop
+        let usage = failure.usage ?? Usage {}
+        assert usage.stalled == !stop
+        assert usage.request == .Some(1)
+    }
+}

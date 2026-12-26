@@ -36,7 +36,7 @@ priv fn commands() -> Vec<Command> {
         command("feedback", "<ID> <useful|regressed> $path", "Record feedback on a run"),
         command("learn", "--file <FILE> $path", "Import accepted repair commits, one SHA per line"),
         command("policy", "[--file <FILE>] $path", "Show or import private rules from JSON"),
-        command("add", "<KIND> $row", "Add project, behaviour, invariant, files or bug"),
+        command("add", "<KIND> $row", "Add a row to the work queue"),
         command("bug", row, "Report a bug in your own words, short for add bug"),
         command("rows", "[--kind <KIND>] [--all] [--before <ID>] $path", "List rows, newest first"),
         command("redo", "<ID> $path", "Give a merged fix the test it lacks"),
@@ -86,8 +86,10 @@ priv fn help(name: str) -> str fails { Invalid } {
         rows.push("\nOptions:")
         rows.push("      --json               $JSON_HELP")
         if name == "simulate" {
-            rows.push("      --seed <SEED>        Choose a repeatable simulation seed [default: 42]")
-            rows.push("      --runs <RUNS>        Set the number of simulated rounds [default: 1000]")
+            rows.push("      --fixture            Replay a repair in a disposable Git clone")
+            rows.push("      --runtime <RUNTIME>  Choose the fixture runtime [default: python]")
+            rows.push("      --seed <SEED>        Simulation seed [default: 42]")
+            rows.push("      --runs <RUNS>        Simulated rounds [default: 1000]")
         }
         rows.push("  -h, --help               Print help")
         return std.text.join(rows, "\n")

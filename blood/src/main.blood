@@ -162,7 +162,9 @@ priv fn Cli.window(cli: Cli, fallback: u64) -> u64 fails { Invalid } {
     count
 }
 
-priv fn Cli.simulation(cli: Cli) -> str fails { Invalid } {
+priv fn Cli.simulation(cli: Cli) -> str
+    needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Clock, store.SQLite }
+    fails { Invalid, Error, std.sys.IoError, std.json.Bad } {
     let seed = cli.number("--seed", 42)?
     let runs = cli.number("--runs", 1000)?
     if runs == 0 || runs > RUNS_MAX {
@@ -174,8 +176,11 @@ priv fn Cli.simulation(cli: Cli) -> str fails { Invalid } {
         let why = "the following required arguments were not provided:\n  --fixture"
         fail Invalid { message: "$why\n\n$usage" }
     }
-    if cli.flags.contains("--fixture") || cli.options.contains("--restart") {
-        fail Invalid { message: "fixture replay is not available in this build" }
+    if cli.options.contains("--restart") {
+        fail Invalid { message: "machine restart is unavailable in this build" }
+    }
+    if cli.flags.contains("--fixture") {
+        return replay_fixture(cli.runtime()? ?? "python")?
     }
     let report = simulate(seed, runs)
     assert report.seed == seed

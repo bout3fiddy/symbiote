@@ -1,0 +1,91 @@
+namespace symbiote
+
+priv fn actor(name: str) -> Reading {
+    let meter = blank_meter()
+    meter.model = .Some(name.clone())
+    meter
+}
+
+priv fn panel(names: Vec<str>) -> Reading {
+    let all = blank_meter()
+    for name in names {
+        let voter = actor(name)
+        voter.reason = .Some("approved")
+        all.calls.push(move voter)
+    }
+    assert all.calls.len() == names.len()
+    all
+}
+
+priv fn checks(observations: Vec<decisions.Observation>, suite: u64) -> Reading {
+    let meter = blank_meter()
+    for item in observations {
+        let result = match item {
+            .Assertion(reason) => "assertion:${digest(reason)}"
+            .Pass => "pass"
+            .Other => "invalid"
+        }
+        meter.replays.push(move result)
+    }
+    for i in 0..suite {
+        meter.checks.push(CheckResult { phase: "check", index: i, code: 0, duration_ms: 0 })
+    }
+    assert observations.len() == decisions.REPLAYS
+    meter
+}
+
+priv fn propose(repo: Repo, sample: Sample, scratch: str, mut actions: Vec<decisions.Action>)
+    -> (u64, str) needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Env, store.SQLite }
+    fails { Error, std.sys.IoError, std.json.Bad } {
+    let run = round_start(repo, repo.base()?, sample.runtime, sample.path, time_ms()?)?
+    let plan = verification.Plan { recipe: sample_recipe(sample)?, target: sample.path.clone() }
+    plan.editable.insert(sample.path.clone(), "100644")
+    plan.context.insert(sample.path.clone(), sample.source.clone())
+    let patches: Vec<verification.Patch> = []
+    let claim = sample.claim
+    for _ in 0..STAGES_MAX {
+        let action = begin_stage(mut run, repo, time_ms()?)?
+        actions.push(action)
+        match action {
+            .Hunt => {
+                let found: decisions.Reply = .Hunt(.Some(claim.clone()))
+                record_reply(mut run, found, "found", actor("finder"), time_ms()?)?
+                run.trace.title = .Some(claim.title.clone())
+                let key = digest("${sample.path}\0${claim.probe.trim()}")
+                run.trace.fingerprint = .Some(key)
+            }
+            .Prove => {
+                let replay = probes(scratch, sample, sample.source)?
+                let meter = checks(replay, 0)
+                record_reply(mut run, .Prove(replay), "reproduced", meter, time_ms()?)?
+            }
+            .Judge => record_reply(mut run, .Judge(true), "approved", panel(["judge"]), time_ms()?)?
+            .Repair => {
+                patches = plan.try_patched(sample.edit)?
+                run.trace.changed = plan.changed(patches)
+                let chosen: decisions.Reply = .Repair(.Some(sample.edit.clone()))
+                record_reply(mut run, chosen, "proposed", actor("writer"), time_ms()?)?
+            }
+            .Verify => {
+                let replay = probes(scratch, sample, patches[0].contents)?
+                let meter = checks(replay, plan.recipe.checks.len())
+                record_reply(mut run, .Verify(true, replay), "passed", meter, time_ms()?)?
+            }
+            .Review => {
+                let readers = panel(["first", "second"])
+                record_reply(mut run, .Review(true), "approved", readers, time_ms()?)?
+            }
+            .Publish => {
+                let proposal = publish(repo, run.trace.run, claim.title, patches)?
+                save_proposal(repo, mut run, proposal)?
+                return (run.trace.run.id, patches[0].contents.clone())
+            }
+            _ => fail Error { message: "unexpected fixture step" }
+        }
+        if run.step is .Stop(outcome) {
+            fail Error { message: "round ended early: ${std.json.encode(outcome)}" }
+        }
+        persist(repo, run.trace, .None, .None)?
+    }
+    fail Error { message: "round did not finish" }
+}

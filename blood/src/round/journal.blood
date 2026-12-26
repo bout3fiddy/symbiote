@@ -1,0 +1,96 @@
+namespace symbiote
+
+priv struct Round {
+    trace: RunTrace
+    step: decisions.Step
+}
+
+priv fn round_start(repo: Repo, base: Base, runtime: str, target: str, now: u64) -> Round
+    needs { std.sys.Fs, store.SQLite } fails { Error, std.sys.IoError, std.json.Bad } {
+    assert profile.valid_runtime(runtime)
+    assert !target.is_empty()
+    repo.folder()?
+    let path = std.path.join(repo.state, "symbiote.db")
+    store.change(path) { tx =>
+        let last = tx.rows("SELECT coalesce(max(id), 0) FROM run", [])?
+        let id = std.json.decode<u64>(last[0])? + 1
+        let ticket = Ticket { id, base: base.clone(), target: target.clone() }
+        let trace = RunTrace {
+            version: 1, harness_epoch: .Some(decisions.HARNESS_EPOCH), run: ticket,
+            started_ms: now, finished_ms: .None, runtime: .Some(runtime.clone()),
+            knobs: .None, advice: .None, companions: [], changed: [],
+            title: .None, fingerprint: .None, covered: .None, stages: [],
+            outcome: .None, feedback: .None, seal: .None, delivery: .None
+        }
+        let sql = "INSERT INTO trace (record) VALUES (?1) RETURNING 'ok'"
+        let rows = tx.rows(sql, [std.json.encode(trace)])?
+        assert rows.len() == 1
+        Round { trace, step: decisions.start(false) }
+    }?
+}
+
+priv fn blank_meter() -> Reading {
+    Reading { checks: [], replays: [] }
+}
+
+priv fn begin_stage(mut round: Round, repo: Repo, now: u64) -> decisions.Action
+    needs { std.sys.Fs, store.SQLite } fails { Error, std.sys.IoError, std.json.Bad } {
+    let .Some(action) = round.step.action() else { fail Error { message: "round is over" } }
+    let id = round.trace.run.id
+    let nr = round.trace.stages.len()
+    if nr >= STAGES_MAX { fail Error { message: "too many stages" } }
+    let stage = ReportStage {
+        action: std.json.decode<str>(std.json.encode(action))?,
+        result: "pending", started_ms: now, duration_ms: .None, meter: blank_meter()
+    }
+    let sql = """
+        INSERT INTO stage (run, nr, record)
+        SELECT $id, $nr, ?1 WHERE NOT EXISTS (SELECT id FROM working WHERE id=$id)
+            AND (SELECT record ->> '$.outcome' FROM run WHERE id=$id) IS NULL
+        RETURNING run
+        """
+    let path = std.path.join(repo.state, "symbiote.db")
+    let started = store.change(path) { tx => tx.rows(sql, [std.json.encode(stage)])? }?
+    if started.is_empty() { fail Error { message: "run $id already active or finished" } }
+    round.trace.stages.push(move stage)
+    assert round.trace.stages.len() == nr + 1
+    action
+}
+
+priv fn record_reply(
+    mut round: Round, reply: decisions.Reply, label: str, meter: Reading, now: u64
+) fails { Error } {
+    let .Ok(step) = decisions.advance(round.step, reply) else {
+        fail Error { message: "invalid reply for this step" }
+    }
+    let count = round.trace.stages.len()
+    assert count > 0 && count <= STAGES_MAX
+    let stage = round.trace.stages[count - 1]
+    assert stage.duration_ms.is_none()
+    let elapsed = now.saturating_sub(stage.started_ms)
+    round.trace.stages[count - 1].duration_ms = .Some(elapsed)
+    round.trace.stages[count - 1].meter = meter.clone()
+    round.trace.stages[count - 1].result = label.clone()
+    round.step = move step
+}
+
+priv fn persist(repo: Repo, trace: RunTrace, proof: Option<str>, job: Option<Approval>)
+    needs { std.sys.Fs, store.SQLite } fails { Error, std.json.Bad, std.sys.IoError } {
+    let id = trace.run.id
+    let path = std.path.join(repo.state, "symbiote.db")
+    let raw = std.json.encode(trace)
+    if raw.len() > TRACE_BYTES_MAX { fail Error { message: "trace too large" } }
+    let _ = decode_trace(raw)?
+    let stage = trace.stages.len() - 1
+    let sql = """
+        INSERT INTO trace (record, proof) SELECT ?1, nullif(?2,'')
+        WHERE EXISTS (SELECT run FROM stage WHERE run=$id AND nr=$stage
+            AND record ->> '$.duration_ms' IS NULL) RETURNING 'ok'
+        """
+    store.change(path) { tx =>
+        let saved = tx.rows(sql, [raw.clone(), proof.clone() ?? ""])?
+        if saved.is_empty() { fail Error { message: "run $id no longer active" } }
+        if job is .Some(approval) { enqueue(tx, trace, approval)? }
+        assert saved.len() == 1
+    }?
+}

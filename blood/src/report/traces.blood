@@ -74,42 +74,42 @@ priv struct CheckResult {
 @std.Json(deny_unknown_fields)
 priv struct Reading {
     @std.Json(omit_empty)
-    started_ms: Option<u64>
+    started_ms: Option<u64> = .None
     @std.Json(omit_empty)
-    duration_ms: Option<u64>
+    duration_ms: Option<u64> = .None
     @std.Json(omit_empty)
-    wait_ms: Option<u64>
+    wait_ms: Option<u64> = .None
     @std.Json(omit_empty)
-    first_ms: Option<u64>
+    first_ms: Option<u64> = .None
     @std.Json(omit_empty)
-    stalled: Option<bool>
+    stalled: Option<bool> = .None
     @std.Json(omit_empty)
-    request: Option<u64>
+    request: Option<u64> = .None
     @std.Json(omit_empty)
     reads: Vec<str> = []
     @std.Json(omit_empty)
-    differential_pass: Option<bool>
-    model: Option<str>
+    differential_pass: Option<bool> = .None
+    model: Option<str> = .None
     @std.Json(omit_empty)
-    instead_of: Option<str>
-    input_tokens: Option<u32>
-    output_tokens: Option<u32>
+    instead_of: Option<str> = .None
+    input_tokens: Option<u32> = .None
+    output_tokens: Option<u32> = .None
     @std.Json(omit_empty)
-    reasoning_tokens: Option<u32>
+    reasoning_tokens: Option<u32> = .None
     @std.Json(omit_empty)
-    cached_tokens: Option<u32>
+    cached_tokens: Option<u32> = .None
     @std.Json(omit_empty)
-    estimated_nano_usd: Option<u64>
-    reported_usd: Option<f64>
-    reason: Option<str>
+    estimated_nano_usd: Option<u64> = .None
+    reported_usd: Option<f64> = .None
+    reason: Option<str> = .None
     @std.Json(omit_empty)
-    summary: Option<str>
+    summary: Option<str> = .None
     @std.Json(omit_empty)
-    rule_id: Option<str>
+    rule_id: Option<str> = .None
     @std.Json(omit_empty)
     calls: Vec<Reading> = []
     @std.Json(omit_empty)
-    finish_reason: Option<str>
+    finish_reason: Option<str> = .None
     checks: Vec<CheckResult>
     replays: Vec<str>
     guards: Map<str, str> = []

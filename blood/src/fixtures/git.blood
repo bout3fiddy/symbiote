@@ -9,3 +9,34 @@ priv fn fixture_git(path: str, args: Vec<str>) -> str needs { std.sys.Process }
     assert path.starts_with("/")
     git_run(path, args, GIT_BYTES_MAX, identity)?.trim()
 }
+
+priv fn fixture_repo(root: str, example: Sample) -> Repo
+    needs { std.sys.Process, std.sys.Fs } fails { Error, std.sys.IoError } {
+    std.sys.Fs.create_dir_mode(root, 0o700)?
+    let _ = fixture_git(root, ["init", "-q", "-b", "main"])?
+    if example.path.starts_with("src/") {
+        std.sys.Fs.create_dir_mode(std.path.join(root, "src"), 0o700)?
+    }
+    std.sys.write_text(std.path.join(root, example.path), example.source)?
+    std.sys.write_text(std.path.join(root, example.manifest), example.metadata)?
+    let _ = fixture_git(root, ["add", "."])?
+    let _ = fixture_git(root, ["commit", "-qm", "Start"])?
+    let repo = open_repo(root)?
+    assert repo.base()?.branch == "main"
+    repo
+}
+
+priv fn clone_replay(scratch: str, repo: Repo) -> bool
+    needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Clock, store.SQLite }
+    fails { Error, std.sys.IoError, std.json.Bad } {
+    let path = std.path.join(scratch, "repos")
+    let url = "file://${repo.root}"
+    let initial = managed(url, path, .Prepare)?
+    let base = initial.base()?
+    assert base == repo.base()?
+    let _ = fixture_git(repo.root, ["commit", "--allow-empty", "-qm", "Advance"])?
+    let fresh = managed(url, path, .Prepare)?
+    assert fresh.root == initial.root
+    let tip = fresh.base()?
+    tip != base && tip == repo.base()?
+}
