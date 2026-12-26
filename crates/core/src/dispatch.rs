@@ -152,6 +152,7 @@ impl Corrections {
         }
         self.asked += 1;
         self.silent = silent;
+        self.misread = 0;
         assert!(self.asked <= CORRECTIONS_MAX);
         assert!(self.silent <= self.asked);
         true

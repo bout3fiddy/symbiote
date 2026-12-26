@@ -311,11 +311,14 @@ fn out_of_turns(place: (&Plan, &Snapshot), case: Sample) -> Result<()> {
     let write = format!("echo x >{NOTE}; cat >{} <<'END'\n{fixed}END\n", case.path);
     let done = json!({"invariant":"The limit holds."});
     let clean = json!([format!("rm {NOTE}")]);
-    let mut says = vec![json!(["true"]); TURNS];
     let look = json!(["true"]);
+    let wrong = json!([{"command": ""}]);
+    let mut says = vec![look.clone(); TURNS - 2];
     says.extend([
+        wrong.clone(),
+        wrong.clone(),
         done.clone(),
-        look.clone(),
+        wrong,
         json!([write]),
         look,
         clean.clone(),
@@ -330,9 +333,8 @@ fn out_of_turns(place: (&Plan, &Snapshot), case: Sample) -> Result<()> {
     assert!(said(0).starts_with("You are out of turns"), "{}", said(0));
     for refused in [1, 6] {
         assert!(said(refused).ends_with(LATE), "{}", said(refused));
-        assert_eq!(said(refused + 1), "exit 0\n");
     }
-    assert_eq!([said(3), said(4)], ["exit 0\n"; 2], "one reply, not three");
+    assert_eq!([3, 4, 7].map(said), ["exit 0\n"; 3], "one reply, not three");
     assert!(said(5).starts_with("You are out of turns"), "{}", said(5));
     Ok(())
 }

@@ -761,8 +761,11 @@ impl Conversation {
         let call = meter.calls.last_mut().context("missing call")?;
         call.reason = Some("unknown_tool".into());
         assert!(self.forced || !self.wrapping);
-        if !self.corrections.read_on(false) && !self.forced {
-            self.finish();
+        if !self.corrections.read_on(false) {
+            (self.wrapping, self.late) = (true, 0);
+            if !self.forced {
+                self.finish();
+            }
         }
         assert!(!self.messages.is_empty());
         Ok(())
