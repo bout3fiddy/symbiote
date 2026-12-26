@@ -1,0 +1,104 @@
+namespace symbiote.queue
+
+pub fn replay() {
+    replay_batches()
+    replay_waits()
+    replay_cut_offs()
+    replay_line()
+    replay_standings()
+}
+
+priv fn replay_batches() {
+    let batch = Batch.new(false)
+    assert !batch.has_room(0)
+    assert batch.leaves_room(1, 0)
+    assert !batch.leaves_room(2, 1)
+    assert batch.leaves_room(3, 1)
+    for pending in 1..=WORKERS_MAX {
+        assert batch.has_room(pending)
+        batch.start()
+        assert batch.active() == pending
+        assert !batch.has_room(pending)
+    }
+    for run in 1..=2 { batch.finish(run, .Some(.Interrupted)) }
+    batch.finish(3, .Some(.Ready))
+    assert !batch.draining()
+    for _ in 0..3 { batch.finish(4, .Some(.Interrupted)) }
+    assert !batch.draining()
+    for run in 5..=6 { batch.finish(run, .Some(.Interrupted)) }
+    assert batch.draining()
+    assert !batch.has_room(WORKERS_MAX)
+    while batch.active() > 0 { batch.finish(7, .Some(.NoFinding)) }
+    assert batch.completion() == .Some(.Ready)
+
+    let steps = Batch.new(false)
+    for _ in 0..3 {
+        steps.start()
+        steps.finish(1, .Some(.Interrupted))
+        steps.start()
+        steps.finish(1, .None)
+    }
+    assert !steps.draining()
+    assert steps.completion() == .Some(.Interrupted)
+
+    let single = Batch.new(true)
+    assert single.completion().is_none()
+    for finish in 0..2 {
+        single.start()
+        assert !single.has_room(WORKERS_MAX)
+        assert single.leaves_room(1, 1)
+        single.finish(1, if finish == 0 { .None } else { .Some(.Ready) })
+    }
+    assert !single.has_room(1)
+    assert single.completion() == .Some(.Ready)
+}
+
+priv fn replay_waits() {
+    assert delay(90, false) == 90
+    assert delay(90, true) == DELIVERY_WAIT_SECS
+    assert delay(3, true) == 3
+    assert delay(0, true) == 0
+    assert sync_due(false, .None)
+    assert sync_due(false, .Some(REMOTE_WAKE_SECS))
+    assert !sync_due(false, .Some(REMOTE_WAKE_SECS - 1))
+    assert !sync_due(true, .None)
+    let backoff = Backoff {}
+    let delays: Vec<u64> = [1, 2, 4, 8, 16, 32, 64, 128, 256, 512, 600, 600]
+    for seconds in delays { assert backoff.delay(.None) == seconds }
+    assert backoff.delay(.Some(900)) == 900
+    assert backoff.delay(.None) == 1
+    assert after_batch(.Some(.Ready), 60).1 == .Some(0)
+    assert after_batch(.Some(.Complete), 60).1 == .Some(60)
+    assert after_batch(.Some(.Interrupted), 60).1.is_none()
+    assert after_batch(.None, 60).0 == "idle"
+    assert after_batch(.None, 60).1.is_none()
+}
+
+priv fn replay_cut_offs() {
+    let now: u64 = 5_000
+    let failed = CutOff.Failed(now)
+    let killed = CutOff.Killed
+    check_cuts([failed], 1, now + 60_000)
+    check_cuts([failed, failed], 2, now + 600_000)
+    check_cuts([failed, failed, failed], 3, now)
+    check_cuts([failed, killed], 2, 0)
+    check_cuts([killed, killed], 2, 0)
+    check_cuts([killed, killed, killed, killed], 3, 0)
+    check_cuts(Vec.filled(9, CutOff.Paused(now)), 0, now + 60_000)
+    check_cuts([.Failed(1), .Failed(1), .Paused(now)], 2, now + 600_000)
+    check_cuts([.Unpriced], 3, 0)
+    check_cuts([killed, .Unpriced], 3, 0)
+    check_cuts([.Failed(std.u64.MAX)], 1, std.u64.MAX)
+}
+
+priv fn check_cuts(cuts: Vec<CutOff>, count: u32, at: u64) {
+    let first = Unfinished { id: 7 }
+    assert !first.is_given_up()
+    let left = first
+    for cut in cuts { left = left.cut_off(cut) }
+    assert left == Unfinished { id: 7, cut_offs: count, after_ms: at }
+    assert left.is_given_up() == (count == 3)
+    assert left.tried(.Some(.Killed), true) == left
+    assert left.tried(.None, false) == first
+    assert first.tried(.Some(cuts[0]), false) == first.cut_off(cuts[0])
+}

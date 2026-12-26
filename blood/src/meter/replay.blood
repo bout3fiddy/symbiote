@@ -1,0 +1,228 @@
+namespace symbiote.meter
+
+pub fn replay() {
+    check_bounds()
+    replenish()
+    classify_refusal()
+    settle_parallel()
+    reserve_overnight()
+    keep_limit()
+    pace_month()
+    monthly_rate()
+    kept_apart()
+    ramp()
+}
+
+priv fn check_bounds() {
+    assert HUNT_USD * 1e9 == HOLD_NANO_USD.to_f64()
+    assert HUNT_USD <= RUN_USD
+    assert RUN_USD <= USD_HOUR
+    assert CAP_MAX >= USD_HOUR
+    assert CAP_MAX <= USD_DAY
+    assert USD_DAY < MAX_DEBIT_USD
+    assert STARTUP_MS < FALLBACK_MS
+    assert FALLBACK_MS < HOUR_MS
+    assert OVER_PACE > 1.0
+    assert RETRY_SECS_MAX * 1000 <= DAY_MS
+    assert FLIGHTS_START > 0
+    assert FLIGHTS_START <= FLIGHTS_MAX
+    assert COOLDOWN_MS <= HOUR_MS
+    assert OPEN_MAX.to_f64() * HUNT_USD <= USD_DAY
+    assert OPEN_MAX > FLIGHTS_MAX.to_u64()
+    assert FLYING_MAX < OPEN_MAX
+    assert EARLY_MS < LISTED_MS
+    assert LISTED_MS < GROUP_MS
+    assert GROUP_MS < LOOK_MS_MAX
+    assert LOOK_MS < LISTED_MS
+    assert SURE_MS < LOOK_MS_MAX
+    assert LOOK_MS_MAX < CALL_MS_MAX
+    assert CALL_MS_MAX < HOUR_MS
+}
+
+priv fn replenish() {
+    let a = Account.new(0)
+    a.debit(.Some(2.5), 0)
+    assert a.hunt_wait_ms(0) == 0
+    a.debit(.Some(0.25), 0)
+    a = restored(a)
+    let wake: u64 = 5 * 60_000
+    a.advance(wake - 1)
+    assert a.resting
+    assert a.hunt_wait_ms(wake - 1) > 0
+    a.advance(wake)
+    assert !a.resting
+    assert a.hunt_wait_ms(wake) == 0
+    a.advance(0)
+    assert close(a.jar.left_usd, 0.5)
+    assert a.call_wait_ms(0) == wake
+    a.advance(HOUR_MS * 10)
+    assert close(a.jar.left_usd, 3.0)
+}
+
+priv fn classify_refusal() {
+    let jar = Jar.new(0, 3.0)
+    for charge in [2.95f64, 0.1, 0.1] { jar.spend(charge, 0, 3.0) }
+    assert close(jar.cap_usd, 3.0)
+    assert close(jar.left_usd, -0.15)
+    jar.spend(0.2, 0, -0.15)
+    assert close(jar.cap_usd, 3.15)
+    assert close(jar.left_usd, -0.2)
+    jar = Jar.new(0, 5.0)
+    jar.spend(4.0, 0, 5.0)
+    jar.refused(60, 0)
+    assert close(jar.cap_usd, 4.0)
+    assert close(jar.left_usd, -0.05)
+    let crowded = "You've reached your plan's limit of 8 requests at once - retry when one ends."
+    let rushed = "You're starting requests faster than your plan's 2 per second - retry soon."
+    let spent = "You've used your plan's $3 per hour. Need more? Get 24 requests at once."
+    for seconds in [1u64, 20] {
+        assert refusal(seconds, false, crowded) == .Concurrency
+        assert refusal(seconds, false, rushed) == .Other
+    }
+    assert refusal(20, false, spent) == .Allowance
+    assert refusal(20, false, "The gateway is briefly at capacity") == .Other
+    assert refusal(20, true, "") == .Concurrency
+    assert refusal(20, false, "IN FLIGHT") == .Concurrency
+    assert refusal(20, false, "") == .Allowance
+    assert refusal(1, false, "") == .Other
+    assert refusal(0, false, "") == .Other
+    let a = Account.new(0)
+    a.refused(.Concurrency, 1, 0)
+    assert a.hunt_wait_ms(0) == 1000
+    assert close(a.jar.left_usd, 3.0)
+    a.refused(.Allowance, 12, 1000)
+    assert close(a.jar.left_usd, -0.01)
+    assert a.resting
+}
+
+priv fn settle_parallel() {
+    let a = Account.new(0)
+    let initial = a.clone()
+    let requests: Vec<Sent> = []
+    for _ in 0..initial.width().to_u64() { requests.push(a.send("any", 0)) }
+    assert close(a.today.reserved_usd(), 1.25)
+    for i in 0..requests.len() {
+        a.settle(requests[requests.len() - 1 - i], .Answered(125_000_000), 0)
+    }
+    a.ramp(initial, 0)
+    assert a.today.unconfirmed_calls == 0
+    assert a.flights == 6
+    assert close(a.jar.left_usd, 2.375)
+    a.refused(.Concurrency, 1, 1)
+    assert a.width() == 3
+    a.refused(.Concurrency, 1, 2)
+    assert a.flights == 3
+    let spent = Account.new(0)
+    spent.debit(.Some(3.0), 0)
+    assert spent.width() == 0
+    assert spent.call_wait_ms(0) == 0
+}
+
+priv fn reserve_overnight() {
+    let held = Account.new(DAY_MS)
+    let sent = held.send("any", DAY_MS)
+    held = restored(held)
+    assert close(held.today.reserved_usd(), 0.25)
+    assert held.today.metered_calls == 0
+    held.today.estimated_usd = USD_DAY - 0.25
+    held.advance(DAY_MS - 1)
+    assert held.hunt_wait_ms(DAY_MS) == DAY_MS
+    held.advance(DAY_MS * 2)
+    assert held.hunt_wait_ms(DAY_MS * 2) == 0
+    assert close(held.today.estimated_usd, 0.0)
+    assert close(held.today.reserved_usd(), 0.25)
+    for missing in [false, true] {
+        let list: Option<Vec<Listed>> = if missing { .None } else { .Some([]) }
+        let over_ms = DAY_MS + CALL_MS_MAX + (if missing { DAY_MS } else { 0 })
+        assert sent.reconcile(list, [], over_ms - 1).is_none()
+        assert sent.reconcile(list, [], over_ms) == .Some(.Unknown)
+    }
+    held.settle(sent, .Unknown, DAY_MS * 2)
+    assert held.today.unconfirmed_calls == 0
+    assert close(held.today.estimated_usd, 0.25)
+    held.jar.cap_usd = 13.0
+    assert !held.valid()
+}
+
+priv fn keep_limit() {
+    let a = Account.new(DAY_MS)
+    a.day_usd = 5.0
+    let cases: Vec<(f64, u32, bool)> = [
+        (0.0, 5, true),
+        (3.9, 2, true),
+        (4.5, 1, true),
+        (4.6, 0, true),
+        (4.8, 0, false),
+        (9.0, 0, false),
+    ]
+    for (spent, runs, call) in cases {
+        a.today.estimated_usd = spent
+        a.advance(DAY_MS)
+        assert a.width() == runs
+        assert (a.call_wait_ms(DAY_MS) == 0) == call
+        let wait: u64 = if runs == 0 { DAY_MS } else { 0 }
+        assert a.hunt_wait_ms(DAY_MS) == wait
+    }
+    a.advance(DAY_MS * 2)
+    assert a.width() == 5
+    a.day_usd = 72.5
+    assert !a.valid()
+}
+
+priv fn pace_month() {
+    let month = Month { hours: 558.0, left: 281.0, start_ms: 0, end_ms: 31 * DAY_MS }
+    let mid = month.end_ms / 2
+    assert close(month.spare(mid), 2.0)
+    assert month.nap_ms(mid, 500).is_none()
+    month.left = 279.0
+    assert month.nap_ms(mid, 0) == .Some(58 * 60_000)
+    month.left = 186.0
+    assert month.nap_ms(mid, 500) == .Some(1000)
+    let behind = Account.new(mid)
+    behind.finish(month, mid)
+    let delay = behind.hunt_wait_ms(mid)
+    assert delay == 116 * 60_000
+    behind.advance(mid + delay)
+    assert behind.hunt_wait_ms(mid + delay) == 0
+    month.left = 0.0
+    assert month.nap_ms(mid, 1) == .Some(mid)
+}
+
+priv fn monthly_rate() {
+    let before = Month { start_ms: 0, end_ms: 2 * DAY_MS, hours: 10.0, left: 5.0 }
+    let a = Account.new(DAY_MS)
+    let current = Month { left: 4.0, ..before }
+    a.settle_capacity(before, current, DAY_MS - HOUR_MS, DAY_MS)
+    assert a.sandbox_resume_ms == DAY_MS + HOUR_MS / 2
+    a.settle_capacity(before, current, DAY_MS - 2 * HOUR_MS, DAY_MS)
+    assert a.sandbox_resume_ms == DAY_MS
+    let renewed = Month { start_ms: DAY_MS, end_ms: 3 * DAY_MS, ..current }
+    a.settle_capacity(before, renewed, DAY_MS - HOUR_MS, DAY_MS)
+    assert a.sandbox_resume_ms == DAY_MS
+    assert a.today.metered_calls == 0
+}
+
+priv fn ramp() {
+    let hints = parse_ratelimit(
+        .Some("\"requests\";q=20;w=60, \"concurrency\";q=3"),
+        .Some("\"requests\";r=1;t=12, \"concurrency\";r=0;t=4"),
+    )
+    assert hints.concurrency_cap == .Some(3)
+    assert hints.min_remaining == .Some(0)
+    assert hints.reset_secs == .Some(12)
+    assert hints.window_exhausted
+    let capped = Account.new(0)
+    capped.observe_limits(hints, 0)
+    assert capped.flights == 3
+    assert capped.call_wait_ms(0) == 12_000
+    assert close(capped.jar.left_usd, 3.0)
+    let live = Account.new(0)
+    for now in [0u64, 1000] {
+        let base = live.clone()
+        for _ in 0..base.flights.to_u64() { live.debit(.Some(0.05), now) }
+        let progressed = live.ramp_progress(base, now)
+        assert progressed
+        assert live.flights == base.flights + 1
+    }
+    assert live.flights == 7
+}

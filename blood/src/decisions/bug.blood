@@ -1,0 +1,52 @@
+namespace symbiote.decisions
+
+pub const NANO_USD_MAX: u64 = 1_500_000_000
+priv const RUNS_MAX: u64 = 3
+
+@derive(Copy, Eq)
+pub struct Tried {
+    pub outcome: Option<Outcome>
+    pub nano_usd: u64
+    pub is_refused: bool
+}
+
+pub fn is_miss(outcome: Outcome) -> bool {
+    outcome is .NoFinding | .Unproven | .Refuted
+}
+
+pub fn is_real(outcome: Outcome) -> bool {
+    !is_miss(outcome) && !(outcome is .Disputed | .Duplicate | .Interrupted | .Written)
+}
+
+pub fn nano_usd(runs: Vec<Tried>) -> u64 {
+    let total: u64 = 0
+    for run in runs { total = total.saturating_add(run.nano_usd) }
+    total
+}
+
+pub fn closes(is_reported: bool, runs: Vec<Tried>) -> Option<Outcome> {
+    if runs.is_empty() { return .None }
+    let rounds: u64 = 0
+    for index in 0..runs.len() {
+        let run = runs[index]
+        if index + 1 < runs.len() {
+            assert run.outcome.is_some()
+            assert run.outcome != .Some(.Ready)
+        }
+        if !run.is_refused { rounds += 1 }
+    }
+    let .Some(last) = runs[runs.len() - 1].outcome else { return .None }
+    let settled = match last {
+        .Ready => return .None,
+        .Landed | .Declined | .Disputed | .Duplicate => true,
+        .NoFinding | .Unproven | .Refuted => !is_reported,
+        .Written | .Interrupted | .NoRepair | .Regression | .Rejected | .Stale => false,
+    }
+    assert rounds <= runs.len()
+    assert !settled || !is_reported || !is_miss(last)
+    if settled || rounds >= RUNS_MAX || nano_usd(runs) >= NANO_USD_MAX {
+        .Some(last)
+    } else {
+        .None
+    }
+}

@@ -1,0 +1,75 @@
+namespace symbiote.decisions
+
+@derive(Copy, Eq)
+pub enum Effort { None, Minimal, Low, Medium, High, ExtraHigh, Max }
+
+@derive(Copy, Eq)
+pub struct Knobs {
+    pub hunt: Effort = .High
+    pub judge: Effort = .High
+    pub repair: Effort = .High
+    pub review: Effort = .High
+    pub read_version: u32 = 2
+    pub derive_version: u32 = 7
+    pub find_version: u32 = 5
+}
+
+pub const KNOBS: Knobs = Knobs {}
+
+pub fn sources() -> Vec<(str, str)> {
+    [
+        (
+            "hunt",
+            "arXiv 2610.35987: low found 5% of the bugs, high 13%, xhigh 17% for 2.4 times as much"
+        ),
+        ("judge", "as for review, never tried"),
+        ("repair", "arXiv 2610.34491: a first draft on low is dearer for GLM and DeepSeek"),
+        ("review", "arXiv 2611.33639: Opus let 67% of bad patches through on low, 41% on high"),
+    ]
+}
+
+pub fn clean_suite(differential: bool, codes: Vec<i32>) -> bool {
+    if differential || codes.is_empty() { return false }
+    for code in codes {
+        if code != 0 { return false }
+    }
+    true
+}
+
+pub const HARNESS_EPOCH: u32 = 2
+
+@derive(Copy, Eq)
+pub struct Signals {
+    pub prior_fixes: u32 = 0
+    pub visits: u32 = 0
+    pub visited_here: u32 = 0
+    pub landed: u32 = 0
+    pub refuted: u32 = 0
+    pub regressions: u32 = 0
+    pub useful: u32 = 0
+    pub false_positives: u32 = 0
+    pub failed_repairs: u32 = 0
+}
+
+pub fn Signals.record(mut log: Signals, here: bool, outcome: Outcome, feedback: Option<Feedback>) {
+    if outcome is .Interrupted | .Stale { return }
+    let previous = log.visited_here
+    log.visits += 1
+    if here { log.visited_here += 1 }
+    match outcome {
+        .Landed => log.landed += 1,
+        .Refuted | .Unproven => log.refuted += 1,
+        .Regression | .Rejected | .NoRepair => log.failed_repairs += 1,
+        _ => (),
+    }
+    assert (log.visited_here > previous) == here
+    assert log.visited_here <= log.visits
+    assert log.landed <= log.visits
+    assert log.failed_repairs <= log.visits - log.landed
+    match feedback {
+        .Some(.Useful) => log.useful += 1,
+        .Some(.FalsePositive) => log.false_positives += 1,
+        .Some(.Regressed) => log.regressions += 1,
+        .None => (),
+    }
+}

@@ -1,0 +1,179 @@
+namespace symbiote.decisions
+
+priv const BRANCH_ATTEMPTS_MAX: u64 = 2
+priv const MAIN_ATTEMPTS_MAX: u64 = 4
+priv const LOOK_MS: u64 = 5_000
+priv const LINE_LOOK_MS: u64 = 30_000
+pub const LEASE_MS: u64 = 2 * 3_600_000
+pub const TRIES_MAX: u32 = 5
+
+@derive(Copy, Eq)
+pub enum Gate { Missing, Running, Failed, Passed }
+
+@derive(Eq)
+pub enum Phase { Preparing, Publishing(str), Checking(str), Merging(str), Monitoring(str) }
+
+@derive(Copy, Eq)
+pub enum Next { Publish, Check, Merge, Monitor, Learn, Wait, Reject, Rebase, Stale, Retry }
+
+@derive(Copy, Eq)
+pub enum Merge { Confirmed, Refused }
+
+@derive(Copy, Eq)
+pub enum Place { InLine, InFlight, Merged(u32) }
+
+@derive(Copy, Eq)
+pub struct Open {
+    pub id: u64
+    pub place: Place
+    pub is_taken: bool
+    pub after_ms: u64
+}
+
+pub fn turns(open: Vec<Open>, now_ms: u64) -> Vec<Open> {
+    let merged: Option<Open> = .None
+    let newest: u32 = 0
+    let flight: Option<Open> = .None
+    let taken = false
+    let near_ms = now_ms.saturating_add(LOOK_MS)
+    for index in 0..open.len() {
+        let fix = open[index]
+        if index > 0 { assert open[index - 1].id < fix.id }
+        if fix.place is .Merged(number) {
+            if number >= newest {
+                newest = number
+                merged = .Some(fix)
+            }
+        } else if fix.is_taken || (!taken && fix.place == .InFlight && fix.after_ms <= near_ms) {
+            flight = .Some(fix)
+            taken = fix.is_taken
+        }
+    }
+    let order: Vec<Open> = []
+    if merged is .Some(fix) { order.push(fix) }
+    if flight is .Some(fix) {
+        order.push(fix)
+    } else {
+        for fix in open {
+            if !(fix.place is .Merged(_)) { order.push(fix) }
+        }
+    }
+    assert order.len() <= open.len()
+    order
+}
+
+pub fn due(open: Vec<Open>, now_ms: u64) -> Option<u64> {
+    for fix in turns(open, now_ms) {
+        if !fix.is_taken && fix.after_ms <= now_ms {
+            assert fix.id > 0
+            assert fix.after_ms <= now_ms
+            return .Some(fix.id)
+        }
+    }
+    .None
+}
+
+pub fn rest_ms(done: Option<(Next, Gate)>) -> u64 {
+    assert LOOK_MS > 0
+    assert LOOK_MS < LINE_LOOK_MS
+    match done {
+        .Some((.Rebase, _)) => 0,
+        .None | .Some((.Wait, .Failed | .Passed)) => LINE_LOOK_MS,
+        _ => LOOK_MS,
+    }
+}
+
+pub fn may_rerun(attempts: u64, is_main: bool) -> bool {
+    assert BRANCH_ATTEMPTS_MAX < MAIN_ATTEMPTS_MAX
+    assert attempts > 0
+    attempts < if is_main { MAIN_ATTEMPTS_MAX } else { BRANCH_ATTEMPTS_MAX }
+}
+
+pub fn is_refused(failed: Vec<str>, earlier: Vec<str>, flaky: Vec<str>, tries: u32) -> bool {
+    assert tries < TRIES_MAX
+    assert tries > 0 || earlier.is_empty()
+    if tries + 1 == TRIES_MAX { return true }
+    if failed.is_empty() { return tries > 1 }
+    for name in failed {
+        if earlier.contains(name) && !flaky.contains(name) { return true }
+    }
+    false
+}
+
+pub fn Phase.place(phase: Phase, merged: Option<u32>) -> Place {
+    assert (phase is .Monitoring(_)) == merged.is_some()
+    if phase is .Preparing { return .InLine }
+    if merged is .Some(number) { return .Merged(number) }
+    .InFlight
+}
+
+pub fn Phase.sha(phase: Phase) -> Option<str> {
+    match phase {
+        .Preparing => .None,
+        .Publishing(id) | .Checking(id) | .Merging(id) | .Monitoring(id) => .Some(id.clone()),
+    }
+}
+
+pub fn Phase.decide(
+    phase: Phase, base: str, current: str, branch: Option<str>, gate: Gate, ancestor: bool
+) -> Next {
+    let next = phase.transition(base, current, branch, gate, ancestor)
+    match next {
+        .Publish => {
+            assert current == base
+            assert phase.sha().is_none()
+        },
+        .Merge => {
+            assert current == base
+            assert gate == .Passed
+            assert phase is .Checking(_)
+            assert phase.sha() == branch
+        },
+        .Check => {
+            assert phase.sha() == branch
+            assert phase is .Publishing(_)
+        },
+        .Rebase => {
+            assert base != current
+            assert phase is .Preparing | .Checking(_)
+        },
+        .Monitor => {
+            assert phase is .Merging(_) | .Checking(_)
+            assert ancestor || phase.sha() == .Some(current.clone())
+        },
+        .Learn => {
+            assert phase is .Monitoring(_)
+            assert gate is .Passed | .Failed
+        },
+        .Reject => {
+            assert gate == .Failed
+            assert phase is .Checking(_)
+        },
+        .Retry => { assert phase is .Publishing(_) | .Merging(_) },
+        .Wait | .Stale => (),
+    }
+    next
+}
+
+priv fn Phase.transition(
+    phase: Phase, base: str, current: str, branch: Option<str>, gate: Gate, ancestor: bool
+) -> Next {
+    if phase is .Monitoring(_) {
+        return if gate is .Passed | .Failed { .Learn } else { .Wait }
+    }
+    if phase is .Merging(id) | .Checking(id) {
+        if current == id || ancestor { return .Monitor }
+    }
+    if phase is .Publishing(_) | .Merging(_) {
+        let arrived = phase is .Publishing(_) && phase.sha() == branch
+        return if arrived { .Check } else { .Retry }
+    }
+    if current != base { return .Rebase }
+    if phase is .Preparing { return .Publish }
+    if phase.sha() != branch { return .Stale }
+    match gate {
+        .Failed => .Reject,
+        .Passed => .Merge,
+        _ => .Wait,
+    }
+}

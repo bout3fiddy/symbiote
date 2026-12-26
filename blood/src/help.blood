@@ -1,0 +1,34 @@
+namespace symbiote
+
+priv fn help(command: str) -> str {
+    let json = "Emit machine-readable JSON with one object per event"
+    if command == "simulate" {
+        let rows: Vec<str> = [
+            "Replay seeded success and failure traces offline with mutation checks",
+            "",
+            SIM_USAGE,
+            "",
+            "Options:",
+            "      --json               $json",
+            "      --seed <SEED>        Choose a repeatable simulation seed [default: 42]",
+            "      --runs <RUNS>        Set the number of simulated rounds [default: 1000]",
+            "  -h, --help               Print help"
+        ]
+        return std.text.join(rows, "\n")
+    }
+    let rows: Vec<str> = [
+        "Find bugs and security gaps in a Git project, prove them, and prepare fixes",
+        "",
+        "Usage: symbiote [OPTIONS] <COMMAND>",
+        "",
+        "Commands:",
+        "  simulate    Replay seeded success and failure traces offline with mutation checks",
+        "  help        Print this message or the help of the given subcommand(s)",
+        "",
+        "Options:",
+        "      --json     $json",
+        "  -h, --help     Print help",
+        "  -V, --version  Print version"
+    ]
+    std.text.join(rows, "\n")
+}

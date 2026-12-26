@@ -1,0 +1,61 @@
+namespace symbiote.decisions
+
+pub const MAJORITY: u64 = 2
+pub const VOTERS_MAX: u64 = 2 * MAJORITY - 1
+
+@derive(Copy, Eq)
+pub enum Reason {
+    Supported
+    Ambiguous
+    WrongBehavior
+    WrongInvariant
+    SourcesDisagree
+    Overfit
+    Regression
+    Incomplete
+    InvalidProbe
+}
+
+@derive(Copy, Eq)
+pub struct Vote {
+    pub approve: bool
+    pub reason: Option<Reason>
+}
+
+pub fn Vote.is_valid(vote: Vote) -> bool {
+    vote.reason.is_none() || (vote.reason == .Some(.Supported)) == vote.approve
+}
+
+pub fn verdict(job: Action, votes: Vec<Vote>) -> Option<Reply> {
+    assert job is .Judge | .Review
+    assert votes.len() <= VOTERS_MAX
+    let refused: u64 = 0
+    let invalid: u64 = 0
+    let wrong: u64 = 0
+    let disputed: u64 = 0
+    let behavior: u64 = 0
+    for vote in votes {
+        assert vote.is_valid()
+        if vote.approve { continue }
+        refused += 1
+        match vote.reason {
+            .Some(.InvalidProbe) => invalid += 1,
+            .Some(.WrongInvariant) => wrong += 1,
+            .Some(.SourcesDisagree) => disputed += 1,
+            .Some(.WrongBehavior) => behavior += 1,
+            _ => (),
+        }
+    }
+    let judge = job == .Judge
+    let approved = votes.len() - refused
+    let passed = approved == MAJORITY || (judge && refused == 0 && approved == 1)
+    if !passed && refused < MAJORITY {
+        assert votes.len() < VOTERS_MAX
+        return .None
+    }
+    if invalid >= MAJORITY { return .Some(.InvalidProbe) }
+    if wrong >= MAJORITY { return .Some(.WrongInvariant) }
+    if wrong + disputed >= MAJORITY { return .Some(.SourcesDisagree) }
+    if judge || behavior >= MAJORITY { return .Some(.Judge(passed)) }
+    .Some(.Review(passed))
+}

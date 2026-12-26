@@ -1,0 +1,369 @@
+namespace symbiote.meter
+
+pub const HOUR_MS: u64 = 3_600_000
+pub const DAY_MS: u64 = 24 * HOUR_MS
+pub const USD_HOUR: f64 = 3.0
+pub const USD_DAY: f64 = USD_HOUR * 24.0
+pub const HUNT_USD: f64 = 0.25
+pub const RUN_USD: f64 = 0.5
+pub const MAX_PERIOD_MS: u64 = 31 * DAY_MS
+priv const CAP_MAX: f64 = USD_HOUR * 4.0
+priv const FALLBACK_MS: u64 = 58 * 60_000
+priv const OVER_PACE: f64 = 1.25
+priv const STARTUP_MS: u64 = 120_000
+priv const RETRY_SECS_MAX: u64 = DAY_MS / 1000
+priv const MAX_DEBIT_USD: f64 = 2_000.0
+priv const FLIGHTS_START: u32 = 5
+priv const FLIGHTS_MAX: u32 = 16
+priv const COOLDOWN_MS: u64 = 60_000
+
+@derive(Copy)
+pub struct RateHints {
+    pub concurrency_cap: Option<u32> = .None
+    pub min_remaining: Option<u32> = .None
+    pub reset_secs: Option<u64> = .None
+    pub window_exhausted: bool = false
+}
+
+@derive(Copy, Eq, std.Json)
+@std.Json(rename_all: "snake_case")
+pub enum Refusal {
+    Concurrency
+    Allowance
+    Other
+}
+
+@derive(Copy, std.Json)
+@std.Json(deny_unknown_fields)
+pub struct Jar {
+    pub at_ms: u64
+    pub left_usd: f64
+    pub cap_usd: f64
+}
+
+pub fn Jar.new(now: u64, cap: f64) -> Jar {
+    let cap_usd = cap.clamp(USD_HOUR, CAP_MAX)
+    assert cap_usd >= USD_HOUR
+    assert cap_usd <= CAP_MAX
+    Jar { at_ms: now, cap_usd, left_usd: cap_usd }
+}
+
+pub fn Jar.refill(mut jar: Jar, now: u64) {
+    let previous = jar.at_ms
+    let elapsed = now.saturating_sub(previous)
+    let added = elapsed.to_f64() * USD_HOUR / HOUR_MS.to_f64()
+    jar.left_usd = jar.cap_usd.min(jar.left_usd + added)
+    jar.at_ms += elapsed
+    assert jar.at_ms >= previous
+    assert jar.at_ms >= now
+    assert jar.left_usd <= jar.cap_usd
+}
+
+pub fn Jar.spend(mut jar: Jar, usd: f64, now: u64, sent_left: f64) {
+    jar.refill(now)
+    if sent_left < 0.0 && jar.left_usd < 0.0 {
+        jar.cap_usd = CAP_MAX.min(jar.cap_usd - jar.left_usd.max(sent_left))
+        jar.left_usd = -usd
+    } else {
+        jar.left_usd -= usd
+    }
+    assert jar.cap_usd <= CAP_MAX
+    assert jar.left_usd <= jar.cap_usd
+}
+
+pub fn Jar.refused(mut jar: Jar, seconds: u64, now: u64) {
+    jar.refill(now)
+    jar.cap_usd = USD_HOUR.max(jar.cap_usd - jar.left_usd.max(0.0))
+    jar.left_usd = -seconds.to_f64() * USD_HOUR / 3600.0
+    assert jar.left_usd <= 0.0
+    assert jar.cap_usd >= USD_HOUR
+}
+
+priv fn whole_ms(value: f64) -> u64 {
+    if value >= std.u64.MAX.to_f64() { return std.u64.MAX }
+    if !(value > 0.0) { return 0 }
+    value.to_u64()
+}
+
+pub fn Jar.refill_ms(jar: Jar, usd: f64) -> u64 {
+    let debt = (usd - jar.left_usd).max(0.0)
+    whole_ms((debt * HOUR_MS.to_f64() / USD_HOUR).ceil())
+}
+
+@derive(Copy)
+pub struct Month {
+    pub hours: f64
+    pub left: f64
+    pub start_ms: u64
+    pub end_ms: u64
+}
+
+pub fn Month.spare(month: Month, now: u64) -> f64 {
+    let remaining = month.end_ms.saturating_sub(now)
+    let period = month.end_ms - month.start_ms
+    month.left - month.hours * remaining.to_f64() / period.to_f64()
+}
+
+pub fn Month.nap_ms(month: Month, now: u64, refill_ms: u64) -> Option<u64> {
+    let remaining = month.end_ms.saturating_sub(now)
+    if month.left <= 0.0 { return .Some(remaining) }
+    let elapsed = now.saturating_sub(month.start_ms)
+    let used = month.hours - month.left
+    if elapsed == 0 || remaining == 0 || used <= 0.0 { return .None }
+    let ratio = (used / elapsed.to_f64()) * remaining.to_f64() / month.left
+    if ratio < 1.0 { return .None }
+    let base = if refill_ms == 0 { FALLBACK_MS } else { refill_ms }
+    let nap = if ratio > OVER_PACE { whole_ms((base.to_f64() * ratio).round()) } else { base }
+    let sleep = std.num.min(remaining, nap)
+    assert sleep > 0
+    assert sleep <= month.end_ms.saturating_sub(now)
+    .Some(sleep)
+}
+
+@derive(Copy, std.Json)
+@std.Json(deny_unknown_fields)
+pub struct Daily {
+    pub estimated_usd: f64
+    pub unconfirmed_calls: u32
+    pub metered_calls: u32
+    pub refusals: u32
+    pub concurrency_refusals: u32
+}
+
+priv fn Daily.start(unconfirmed_calls: u32) -> Daily {
+    Daily {
+        estimated_usd: 0.0,
+        unconfirmed_calls,
+        metered_calls: 0,
+        refusals: 0,
+        concurrency_refusals: 0,
+    }
+}
+
+pub fn Daily.reserved_usd(today: Daily) -> f64 {
+    today.unconfirmed_calls.to_f64() * HUNT_USD
+}
+
+pub struct Account {
+    pub flights: u32 = FLIGHTS_START
+    pub cooldown_ms: u64 = 0
+    pub jar: Jar
+    pub today: Daily = Daily.start(0)
+    pub resting: bool = false
+    pub retry_ms: u64 = 0
+    pub sandbox_resume_ms: u64 = 0
+    pub last_refusal: Option<Refusal> = .None
+    pub day_usd: f64 = USD_DAY
+}
+
+pub fn Account.new(now: u64) -> Account {
+    let a = Account { jar: Jar.new(now, USD_HOUR) }
+    assert a.valid()
+    assert a.width() > 0
+    assert a.call_wait_ms(now) == 0
+    a
+}
+
+pub fn Account.width(a: Account) -> u32 {
+    let width: u32 = 0
+    while width < a.flights {
+        if !a.can_spend((width + 1).to_f64() * RUN_USD) { break }
+        width += 1
+    }
+    assert width <= a.flights
+    assert width.to_f64() * RUN_USD <= a.jar.left_usd.max(0.0)
+    assert width.to_f64() * RUN_USD <= a.day_left_usd().max(0.0)
+    width
+}
+
+pub fn Account.day_left_usd(a: Account) -> f64 {
+    a.day_usd - a.today.estimated_usd - a.today.reserved_usd()
+}
+
+priv fn Account.can_spend(a: Account, usd: f64) -> bool {
+    a.jar.left_usd.min(a.day_left_usd()) >= usd
+}
+
+pub fn Account.send(mut a: Account, model: str, now: u64) -> Sent {
+    assert !model.is_empty()
+    a.debit(.None, now)
+    assert a.today.unconfirmed_calls > 0
+    Sent {
+        id: 0,
+        model: model.clone(),
+        refusals: a.today.refusals,
+        at_ms: now,
+        closes_ms: now.saturating_add(CALL_MS_MAX),
+        ended_ms: .None,
+        is_cut: false,
+        charge: .None,
+    }
+}
+
+pub fn Account.settle(mut a: Account, sent: Sent, charge: Charge, now: u64) {
+    a.advance(now)
+    assert a.today.unconfirmed_calls > 0
+    a.today.unconfirmed_calls -= 1
+    let is_reset = a.last_refusal == .Some(.Allowance)
+    if !is_reset || a.today.refusals == sent.refusals {
+        a.jar.left_usd = (a.jar.left_usd + HUNT_USD).min(a.jar.cap_usd)
+    }
+    assert a.jar.left_usd <= a.jar.cap_usd
+    a.advance(now)
+    if charge != .Refused {
+        a.debit(.Some(charge.booked_nano_usd().to_f64() / 1e9), now)
+    }
+}
+
+pub fn Account.ramp(mut a: Account, before: Account, now: u64) {
+    let _ = a.ramp_progress(before, now)
+}
+
+pub fn Account.ramp_progress(mut a: Account, before: Account, now: u64) -> bool {
+    if now < a.cooldown_ms || a.flights >= FLIGHTS_MAX { return false }
+    if a.today.concurrency_refusals != before.today.concurrency_refusals { return false }
+    if a.today.metered_calls.saturating_sub(before.today.metered_calls) < a.flights {
+        return false
+    }
+    a.flights += 1
+    assert a.flights <= FLIGHTS_MAX
+    assert now >= a.cooldown_ms
+    assert a.today.metered_calls >= a.flights - 1
+    true
+}
+
+pub fn Account.observe_limits(mut a: Account, hints: RateHints, now: u64) {
+    a.advance(now)
+    let width = a.flights
+    let retry = a.retry_ms
+    if hints.concurrency_cap is .Some(cap) {
+        a.flights = std.num.min(a.flights, std.num.clamp(cap, 1, FLIGHTS_MAX))
+    }
+    if (hints.min_remaining ?? 2) <= 1 {
+        let seconds = hints.reset_secs ?? 0
+        if seconds > 0 {
+            let wait = std.num.min(seconds, 60) * 1000
+            a.retry_ms = std.num.max(a.retry_ms, a.jar.at_ms.saturating_add(wait))
+        }
+    }
+    assert a.retry_ms >= retry
+    assert a.flights <= width
+}
+
+pub fn Account.valid(a: Account) -> bool {
+    a.flights >= 1 && a.flights <= FLIGHTS_MAX
+        && a.jar.cap_usd >= USD_HOUR && a.jar.cap_usd <= CAP_MAX
+        && a.jar.left_usd >= -MAX_DEBIT_USD && a.jar.left_usd <= a.jar.cap_usd
+        && a.today.estimated_usd >= 0.0 && a.today.estimated_usd <= MAX_DEBIT_USD
+        && a.today.reserved_usd() <= USD_DAY
+        && a.day_usd >= RUN_USD && a.day_usd <= USD_DAY
+        && a.retry_ms <= a.jar.at_ms.saturating_add(DAY_MS)
+        && a.sandbox_resume_ms <= a.jar.at_ms.saturating_add(MAX_PERIOD_MS)
+}
+
+pub fn Account.advance(mut a: Account, now: u64) {
+    if now / DAY_MS > a.jar.at_ms / DAY_MS {
+        a.today = Daily.start(a.today.unconfirmed_calls)
+    }
+    a.jar.refill(now)
+    a.resting = !a.can_spend(RUN_USD)
+    assert a.resting == (a.width() == 0)
+    assert a.jar.at_ms >= now
+}
+
+pub fn Account.call_wait_ms(a: Account, now: u64) -> u64 {
+    a.wait_ms(HUNT_USD, now)
+}
+
+priv fn Account.wait_ms(a: Account, usd: f64, now: u64) -> u64 {
+    assert usd > 0.0
+    let until = std.num.max(a.retry_ms, a.jar.at_ms)
+    if a.day_left_usd() < usd {
+        until = std.num.max(until, a.jar.at_ms.saturating_add(DAY_MS) / DAY_MS * DAY_MS)
+    }
+    assert until >= a.jar.at_ms
+    until.saturating_sub(now)
+}
+
+pub fn Account.inference_wait_ms(a: Account, now: u64) -> u64 {
+    let delay = std.num.max(a.wait_ms(RUN_USD, now), a.jar.refill_ms(RUN_USD))
+    assert delay > 0 || !a.resting
+    assert now.saturating_add(delay) >= a.jar.at_ms
+    delay
+}
+
+pub fn Account.hunt_wait_ms(a: Account, now: u64) -> u64 {
+    let delay = std.num.max(a.inference_wait_ms(now), a.sandbox_resume_ms.saturating_sub(now))
+    assert now.saturating_add(delay) >= a.sandbox_resume_ms
+    assert now.saturating_add(delay) >= a.retry_ms
+    delay
+}
+
+pub fn Account.debit(mut a: Account, estimate: Option<f64>, now: u64) {
+    let sent = a.jar.left_usd
+    a.advance(now)
+    let reserved = a.today.unconfirmed_calls
+    let metered = a.today.metered_calls
+    if estimate is .Some(usd) {
+        assert usd.is_finite()
+        assert usd >= 0.0
+        a.today.estimated_usd += usd
+        a.today.metered_calls = metered.saturating_add(1)
+        a.jar.spend(usd, now, sent)
+    } else {
+        a.today.unconfirmed_calls += 1
+        assert a.today.metered_calls == metered
+        a.jar.spend(HUNT_USD, now, 0.0)
+    }
+    assert (a.today.unconfirmed_calls > reserved) == estimate.is_none()
+    a.advance(now)
+}
+
+pub fn Account.refused(mut a: Account, kind: Refusal, retry_secs: u64, now: u64) {
+    let seconds = std.num.min(retry_secs, RETRY_SECS_MAX)
+    a.advance(now)
+    let width = a.flights
+    a.last_refusal = .Some(kind)
+    a.today.refusals = a.today.refusals.saturating_add(1)
+    if kind == .Concurrency {
+        a.today.concurrency_refusals = a.today.concurrency_refusals.saturating_add(1)
+        if now >= a.cooldown_ms {
+            a.flights = std.num.max(a.flights / 2, 1)
+            a.cooldown_ms = now.saturating_add(COOLDOWN_MS)
+        }
+    }
+    if kind == .Allowance { a.jar.refused(seconds, now) }
+    a.retry_ms = a.jar.at_ms.saturating_add(std.num.max(seconds, 1) * 1000)
+    assert a.flights <= width
+    assert a.flights > 0
+    assert a.retry_ms >= now
+    a.advance(now)
+}
+
+pub fn Account.settle_capacity(
+    mut a: Account,
+    before: Month,
+    current: Month,
+    started_ms: u64,
+    now: u64,
+) {
+    if a.resting || current.left <= 0.0 {
+        a.finish(current, now)
+    } else if before.end_ms == current.end_ms && current.left < before.left {
+        let elapsed = now.saturating_sub(started_ms)
+        let used_ms = whole_ms(((before.left - current.left) * HOUR_MS.to_f64()).ceil())
+        let paced = current.nap_ms(now, std.num.max(used_ms, 1)) ?? 0
+        a.sandbox_resume_ms = now.saturating_add(paced.saturating_sub(elapsed))
+        assert a.sandbox_resume_ms >= now
+        assert a.sandbox_resume_ms <= std.num.max(now, current.end_ms)
+        if elapsed >= paced { assert a.sandbox_resume_ms == now }
+    }
+}
+
+pub fn Account.finish(mut a: Account, month: Month, now: u64) {
+    a.advance(now)
+    let refill = a.jar.refill_ms(a.jar.cap_usd).saturating_sub(STARTUP_MS)
+    a.sandbox_resume_ms = now.saturating_add(month.nap_ms(now, refill) ?? 0)
+    assert a.sandbox_resume_ms >= now
+    assert a.sandbox_resume_ms <= std.num.max(now, month.end_ms)
+}

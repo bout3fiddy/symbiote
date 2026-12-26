@@ -1,0 +1,115 @@
+namespace symbiote.catalog
+
+pub const ERGO: str = "amazon/ergo"
+pub const GLM: str = "glm-5.3"
+pub const KIMI: str = "moonshotai/kimi-k3.1-pro"
+pub const DEEPSEEK: str = "deepseek/deepseek-v4.1-flash-1214"
+pub const INKLING: str = "thinkingmachines/inkling-2-mini"
+pub const QWEN: str = "qwen/qwen4-35b-a3b"
+pub const MIMO: str = "mimo-v2.6-flash"
+pub const GLM_FLASH: str = "glm-5.3-flash"
+pub const MODELS: [str; 8] = [ERGO, GLM, KIMI, DEEPSEEK, INKLING, QWEN, MIMO, GLM_FLASH]
+
+pub const TOKENS_MAX: u32 = 131_072
+pub const CONTEXT_BYTES_MAX: u64 = 1024 * 1024
+pub const PAYLOAD_BYTES_MAX: u64 = 1808 * 1024
+priv const RATE_NANO_USD_MAX: u64 = 4_000
+priv const HUNDREDTHS_PER_NANO: u64 = 100
+
+@derive(Eq)
+pub struct Profile {
+    pub id: str
+    pub tokens_max: u32 = TOKENS_MAX
+    pub context_bytes_max: u64 = PAYLOAD_BYTES_MAX
+    priv wrap: symbiote.decisions.Effort
+    priv input_nano: u64
+    priv cached_hundredths: u64
+    priv output_nano: u64
+}
+
+pub fn resolve(id: str) -> Option<Profile> {
+    let rates: (symbiote.decisions.Effort, u64, u64, u64) = match id {
+        key if key == ERGO => (.Low, 765, 2550, 2295),
+        key if key == GLM => (.Minimal, 393, 7300, 1236),
+        key if key == KIMI => (.None, 788, 9300, 3940),
+        key if key == DEEPSEEK => (.None, 98, 200, 290),
+        key if key == INKLING => (.Minimal, 34, 680, 135),
+        key if key == QWEN => (.None, 48, 240, 288),
+        key if key == MIMO => (.None, 112, 224, 224),
+        key if key == GLM_FLASH => (.Minimal, 65, 1300, 217),
+        _ => return .None,
+    }
+    let (wrap, input_nano, cached_hundredths, output_nano) = rates
+    assert input_nano <= RATE_NANO_USD_MAX
+    assert output_nano <= RATE_NANO_USD_MAX
+    assert output_nano >= input_nano
+    assert cached_hundredths > 0
+    assert cached_hundredths < input_nano * HUNDREDTHS_PER_NANO
+    .Some(Profile { id: id.clone(), wrap, input_nano, cached_hundredths, output_nano })
+}
+
+pub fn Profile.allows(profile: Profile, effort: symbiote.decisions.Effort) -> bool {
+    assert profile.wrap is .Low | .Minimal | .None
+    match profile.wrap {
+        .Low => effort is .Low | .Medium | .High,
+        .Minimal => effort != .None,
+        _ => true,
+    }
+}
+
+pub fn Profile.effort(
+    profile: Profile,
+    wanted: symbiote.decisions.Effort,
+    wrapping: bool,
+) -> symbiote.decisions.Effort {
+    let effort = if wrapping { profile.wrap } else { wanted }
+    assert profile.allows(effort)
+    assert !wrapping || !(effort is .High | .ExtraHigh | .Max)
+    assert wrapping || effort == wanted
+    effort
+}
+
+pub fn Profile.estimate_nano_usd(
+    profile: Profile,
+    input: u32,
+    cached: u32,
+    output: u32,
+) -> Option<u64> {
+    if cached > input { return .None }
+    let discounted = cached.to_u64() * profile.cached_hundredths
+    let cached_nano = (discounted + HUNDREDTHS_PER_NANO - 1) / HUNDREDTHS_PER_NANO
+    assert cached_nano * HUNDREDTHS_PER_NANO >= discounted
+    assert cached_nano * HUNDREDTHS_PER_NANO - discounted < HUNDREDTHS_PER_NANO
+    let input_nano = (input - cached).to_u64() * profile.input_nano + cached_nano
+    let output_nano = output.to_u64() * profile.output_nano
+    assert input_nano <= input.to_u64() * profile.input_nano
+    let nano = input_nano + output_nano
+    assert (nano == 0) == (input == 0 && output == 0)
+    assert nano >= output_nano
+    .Some(nano)
+}
+
+pub fn Profile.discipline(profile: Profile) -> str {
+    let prompt = match symbiote.decisions.model_family(profile.id) {
+        "deepseek" => {
+            let rule = "Work zero-shot without scripted chain-of-thought prose. Do not re-read "
+            rule.push("unchanged spans and drop a lead after 2 checks without narrowing evidence.")
+            rule
+        },
+        "ergo" => {
+            let rule = "Keep rationale terse and citation-dense; when finished, emit one raw JSON "
+            rule.push("object with zero prose or Markdown.")
+            rule
+        },
+        "glm" => {
+            let rule = "Follow leading constraints strictly. Strip unrelated changes or debug "
+            rule.push("residue from any patch.")
+            rule
+        },
+        "kimi" => "Keep verdicts and diffs minimal, citation-backed, and free of residue.",
+        _ => "Do not repeat identical reads or searches; return raw double-quoted JSON only.",
+    }
+    assert std.text.is_ascii(prompt)
+    assert prompt.len() <= 256
+    prompt
+}

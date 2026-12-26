@@ -1,0 +1,116 @@
+namespace symbiote.meter
+
+@derive(std.Json, Copy)
+pub struct MonthReport {
+    pub admitted: u32 = 0
+    pub days: u64
+    pub deferred: u32 = 0
+    pub refusals: u32 = 0
+    pub unconfirmed: u32 = 0
+}
+
+pub fn next_random(mut seed: u64) -> u64 {
+    seed = seed.wrapping_add(0x9e3779b97f4a7c15)
+    let bits = seed
+    bits = (bits ^ (bits >> 30)).wrapping_mul(0xbf58476d1ce4e5b9)
+    bits = (bits ^ (bits >> 27)).wrapping_mul(0x94d049bb133111eb)
+    bits ^ (bits >> 31)
+}
+
+priv fn close(a: f64, b: f64) -> bool {
+    (a - b).abs() < 1e-9
+}
+
+pub fn simulate_month(seed: u64) -> MonthReport {
+    let stream = seed
+    let a = Account.new(0)
+    let limit = match seed % 3 {
+        0 => USD_DAY,
+        1 => 20.0,
+        _ => 5.0,
+    }
+    a.day_usd = limit
+    let plan = Month { hours: 558.0, left: 558.0, start_ms: 0, end_ms: 31 * DAY_MS }
+    let report = MonthReport { days: 31 }
+    let now: u64 = 0
+    let pending: Vec<Sent> = []
+    let slot_ms: u64 = 60_000
+    for _ in 0..(plan.end_ms / slot_ms) {
+        if now >= plan.end_ms { break }
+        a.advance(now)
+        settle_expired(mut stream, mut a, mut pending, now)
+        assert a.today.unconfirmed_calls.to_u64() == pending.len()
+        let wait = a.hunt_wait_ms(now)
+        if wait > 0 {
+            report.deferred += 1
+            now += std.num.max(wait, slot_ms)
+            continue
+        }
+        assert a.jar.left_usd >= 0.5
+        assert a.valid()
+        let duration = (1 + next_random(mut stream) % 9) * slot_ms
+        if plan.left * HOUR_MS.to_f64() < duration.to_f64() { break }
+        report.admitted += 1
+        plan.left -= duration.to_f64() / HOUR_MS.to_f64()
+        let before = a.today.estimated_usd + a.today.reserved_usd()
+        let charged = transaction(mut stream, mut a, mut pending, mut report, now)
+        let after = a.today.estimated_usd + a.today.reserved_usd()
+        assert after <= limit
+        assert close(before + charged, after)
+        now += duration
+        a.finish(plan, now)
+        if next_random(mut stream) % 3 == 0 {
+            a = restored(a)
+            a.day_usd = limit
+        }
+        assert a.valid()
+        assert plan.left >= 0.0
+    }
+    assert report.admitted > 0
+    assert report.deferred > 0
+    report
+}
+
+priv fn settle_expired(mut stream: u64, mut a: Account, mut pending: Vec<Sent>, now: u64) {
+    let kept: Vec<Sent> = []
+    for sent in pending {
+        if now >= sent.closes_ms {
+            let listed = next_random(mut stream) % 2 == 0
+            let charge: Charge = if listed { .Answered(200_000_000) } else { .Unknown }
+            a.settle(sent, charge, now)
+        } else {
+            kept.push(sent.clone())
+        }
+    }
+    assert kept.len() <= pending.len()
+    assert kept.len() <= OPEN_MAX
+    pending = move kept
+}
+
+priv fn transaction(
+    mut stream: u64,
+    mut a: Account,
+    mut pending: Vec<Sent>,
+    mut report: MonthReport,
+    now: u64,
+) -> f64 {
+    assert now == a.jar.at_ms
+    match next_random(mut stream) % 32 {
+        0 => {
+            a.refused(.Allowance, 60, now)
+            report.refusals += 1
+            0.0
+        },
+        1 => {
+            assert pending.len() < OPEN_MAX
+            pending.push(a.send("any", now))
+            report.unconfirmed += 1
+            0.25
+        },
+        _ => {
+            let usd = (1 + next_random(mut stream) % 250).to_f64() / 1000.0
+            a.debit(.Some(usd), now)
+            usd
+        },
+    }
+}

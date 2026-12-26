@@ -1,0 +1,111 @@
+namespace symbiote.queue
+
+priv fn replay_line() {
+    let rows: Vec<Waiting> = [
+        Waiting { id: 1, kind: .Files, step: .Hunt },
+        Waiting { id: 2, kind: .Project, step: .Read },
+        Waiting { id: 3, kind: .Behaviour, step: .Derive },
+        Waiting { id: 4, kind: .Invariant, step: .Find },
+        Waiting { id: 5, kind: .Bug, step: .Prove },
+        Waiting { id: 6, kind: .Proof, step: .Repair },
+        Waiting { id: 7, kind: .Fix, step: .Review },
+        Waiting { id: 8, kind: .Approval, step: .Land },
+    ]
+    let seats: [u64; 8] = [4, 4, 2, 2, 2, 2, 2, 1]
+    for i in 0..rows.len() {
+        let row = rows[i]
+        assert Kind.parse(row.kind.name()) == .Some(row.kind)
+        assert has_seat(row.step, Vec.filled(seats[i] - 1, row.step))
+        assert !has_seat(row.step, Vec.filled(seats[i], row.step))
+    }
+    assert ids(rows) == [8, 7, 6, 5, 3, 2, 1, 4]
+    check_capacity(rows)
+    check_shared_seats()
+    check_files(rows[0])
+    let bug = rows[4]
+    let bugs: Vec<Waiting> = [
+        Waiting { id: 1, ..bug },
+        Waiting { id: 2, tries: 1, harm: .Some(.High), ..bug },
+        Waiting { id: 3, harm: .Some(.Low), ..bug },
+        Waiting { id: 5, harm: .Some(.High), ..bug },
+        Waiting { id: 4, harm: .Some(.High), ..bug },
+        Waiting { id: 6, tries: 2, harm: .Some(.Critical), ..bug },
+        Waiting { id: 7, tries: 1, is_reported: true, ..bug },
+        Waiting { id: 8, is_reported: true, ..bug },
+    ]
+    assert ids(bugs) == [8, 7, 1, 6, 4, 5, 2, 3]
+    assert due_again(0, 5) == .Some(600_005)
+    assert due_again(1, 5) == .Some(600_005)
+    assert due_again(2, 5) == .Some(2_400_005)
+    assert due_again(3, 5).is_none()
+    assert due_again(4, 5).is_none()
+    assert due_again(std.u32.MAX, 5).is_none()
+}
+
+priv fn ids(rows: Vec<Waiting>) -> Vec<u64> {
+    let ordered = line_up(rows.clone(), [])
+    assert ordered.len() <= rows.len()
+    ordered.map { row => row.id }
+}
+
+priv fn check_shared_seats() {
+    let pairs: Vec<(symbiote.decisions.Action, symbiote.decisions.Action)> = [
+        (.Hunt, .Baseline), (.Judge, .Prove), (.Review, .Verify), (.Review, .Publish),
+    ]
+    for (step, other) in pairs {
+        assert !has_seat(step, Vec.filled(4, other))
+        assert !has_seat(other, Vec.filled(4, step))
+    }
+    assert has_seat(.Judge, [.Repair, .Repair])
+    assert has_seat(.Repair, [.Judge, .Judge])
+}
+
+priv fn check_capacity(rows: Vec<Waiting>) {
+    let order: [u64; 8] = [1, 2, 3, 0, 4, 5, 6, 7]
+    let caps: [u64; 7] = [200, 1000, 12, 12, 12, 12, 12]
+    for i in 0..caps.len() {
+        let first = Waiting { id: 1, ..rows[order[i]] }
+        let told = Waiting { id: 2, is_reported: true, ..first }
+        for count in (caps[i] - 1)..=caps[i] {
+            let waiting: Vec<Waiting> = [first, told]
+            for j in 0..count {
+                waiting.push(Waiting { id: j + 3, ..rows[order[i + 1]] })
+            }
+            let offered = ids(waiting)
+            assert offered.contains(1) == (count < caps[i])
+            assert offered[0] == 2
+        }
+    }
+    assert is_quiet(Vec.filled(11, rows[4]))
+    assert !is_quiet(Vec.filled(12, rows[4]))
+    assert is_quiet(Vec.filled(99, rows[6]))
+    assert !is_quiet([rows[0]])
+    assert !is_quiet([rows[1]])
+}
+
+priv fn check_files(file: Waiting) {
+    let high = Waiting { harm: .Some(.High), ..file }
+    let low = Waiting { harm: .Some(.Low), ..file }
+    let again = Waiting { is_again: true, ..high }
+    let rows: Vec<Waiting> = [
+        low,
+        Waiting { id: 2, ..high },
+        Waiting { id: 3, ..again },
+        Waiting { id: 4, harm: .Some(.Critical), ..again },
+        Waiting { id: 5, ..again },
+        Waiting { id: 6, is_changed: true, ..high },
+        Waiting { id: 7, is_changed: true, ..low },
+        Waiting { id: 8, is_changed: true, is_again: true, ..low },
+        Waiting { id: 9, is_reported: true, is_again: true, ..low },
+    ]
+    assert ids(rows) == [9, 6, 2, 7, 1, 8, 4, 3, 5]
+    for i in 0..4 {
+        let changed = i >= 2
+        let repeat = i % 2 == 1
+        let waiting: Vec<Waiting> = [Waiting { id: 1, kind: .Invariant, step: .Find }]
+        for id in 10..60 {
+            waiting.push(Waiting { id, is_again: repeat, is_changed: changed, ..high })
+        }
+        assert ids(waiting).contains(1) == (changed || repeat)
+    }
+}

@@ -1,0 +1,133 @@
+namespace symbiote
+
+priv const RUNS_MAX: u64 = 1_000_000
+priv const ARGS_MAX: u64 = 256
+priv const SIM_USAGE: str = "Usage: symbiote simulate [OPTIONS]"
+priv const MORE: str = "For more information, try '--help'."
+
+priv struct Cli {
+    command: str = ""
+    flags: Set<str> = Set.new()
+    options: Map<str, str> = Map.new()
+    operands: Vec<str> = []
+}
+
+priv struct Invalid { message: str }
+
+pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env } fails { std.sys.IoError } {
+    let args = std.os.args()
+    let output = execute(args) catch {
+        Invalid { message } => {
+            std.sys.Stdio.eprintln("error: $message\n\n$MORE")
+            return 2
+        }
+    }
+    std.sys.Stdio.write_out(output)?
+    std.sys.Stdio.write_out("\n")?
+    0
+}
+
+priv fn execute(args: Vec<str>) -> str fails { Invalid } {
+    if args.len() > ARGS_MAX { fail Invalid { message: "too many arguments" } }
+    let cli = parse(args)?
+    if cli.flags.contains("--version") { return "symbiote 0.1.0" }
+    if cli.flags.contains("--help") { return help(cli.command) }
+    match cli.command {
+        "simulate" => {
+            let seed = cli.number("--seed", 42)?
+            let runs = cli.number("--runs", 1000)?
+            if runs == 0 || runs > RUNS_MAX {
+                let reason = "$runs is not in 1..=$RUNS_MAX"
+                fail bad_value("--runs", "$runs", reason)
+            }
+            if cli.options.contains("--runtime") && !cli.flags.contains("--fixture") {
+                let usage = "Usage: symbiote simulate --fixture --runtime <RUNTIME>"
+                let why = "the following required arguments were not provided:\n  --fixture"
+                fail Invalid { message: "$why\n\n$usage" }
+            }
+            if cli.flags.contains("--fixture") || cli.options.contains("--restart") {
+                fail Invalid { message: "fixture replay is not available in this build" }
+            }
+            let report = simulate(seed, runs)
+            assert report.seed == seed
+            assert report.rejected + report.verified == runs
+            let json = std.json.encode(report)
+            if cli.flags.contains("--json") { return json }
+            std.json.format_pretty(json) ?? json
+        }
+        "" => fail Invalid { message: help("") }
+        _ => fail Invalid { message: "unrecognized subcommand '${cli.command}'" }
+    }
+}
+
+priv fn Cli.number(cli: Cli, flag: str, fallback: u64) -> u64 fails { Invalid } {
+    let .Some(raw) = cli.options.lookup(flag) else { return fallback }
+    let value = if raw.starts_with("+") { raw[1..].clone() } else { raw.clone() }
+    std.num.parse_u64(value) catch {
+        Malformed {} => fail bad_value(flag, raw, "invalid digit found in string")
+        std.Overflow {} => fail bad_value(flag, raw, "number too large to fit in target type")
+    }
+}
+
+priv fn bad_value(flag: str, raw: str, reason: str) -> Invalid {
+    let label = option_label(flag)
+    Invalid { message: "invalid value '$raw' for '$label': $reason" }
+}
+
+priv fn option_label(flag: str) -> str {
+    match flag {
+        "--runs" => "--runs <RUNS>"
+        "--seed" => "--seed <SEED>"
+        "--runtime" => "--runtime <RUNTIME>"
+        "--restart" => "--restart <RESTART>"
+        _ => flag.clone()
+    }
+}
+
+priv fn parse(args: Vec<str>) -> Cli fails { Invalid } {
+    assert args.len() <= ARGS_MAX
+    let cli = Cli {}
+    let i: u64 = 0
+    while i < args.len() {
+        let arg = args[i].clone()
+        i += 1
+        if arg == "--help" || arg == "-h" || (arg == "help" && cli.command.is_empty()) {
+            if arg == "help" && i < args.len() { cli.command = args[i].clone() }
+            cli.flags.insert("--help")
+            break
+        }
+        if (arg == "--version" || arg == "-V") && cli.command.is_empty() {
+            cli.flags.insert("--version")
+            break
+        }
+        if cli.command.is_empty() && !arg.starts_with("-") {
+            cli.command = move arg
+            continue
+        }
+        let split = arg.find("=") ?? arg.len()
+        let flag = arg[0..split].clone()
+        let label = option_label(flag)
+        if cli.options.contains(flag) || cli.flags.contains(flag) {
+            let why = "the argument '$label' cannot be used multiple times"
+            fail Invalid { message: "$why\n\n$SIM_USAGE" }
+        }
+        if arg == "--json" || (cli.command == "simulate" && arg == "--fixture") {
+            cli.flags.insert(move arg)
+        } else if cli.command == "simulate" && label != flag {
+            if split < arg.len() {
+                cli.options.insert(move flag, arg[split + 1..].clone())
+            } else {
+                if i == args.len() || args[i].starts_with("-") {
+                    let why = "a value is required for '$label' but none was supplied"
+                    fail Invalid { message: why }
+                }
+                cli.options.insert(move flag, args[i].clone())
+                i += 1
+            }
+        } else {
+            fail Invalid { message: "unexpected argument '$arg' found\n\n$SIM_USAGE" }
+        }
+    }
+    assert i <= args.len()
+    move cli
+}

@@ -1,0 +1,301 @@
+namespace symbiote.queue
+
+priv const HALF_LIFE_MS: f64 = 604_800_000.0
+priv const PRIOR: f64 = 0.5
+priv const DOUBT: f64 = 0.25
+priv const NANO_PER_USD: f64 = 1_000_000_000.0
+
+@derive(Copy)
+pub struct Tally {
+    pub tries: [f64; 2] = [0.0, 0.0]
+    pub right: [f64; 2] = [0.0, 0.0]
+    pub open: f64 = 0.0
+    pub usd: f64 = 0.0
+}
+
+@derive(Copy, Eq)
+pub enum Truth { Open, Shown(bool) }
+
+@derive(Copy, Eq)
+pub struct Fate {
+    pub is_real: bool = false
+    pub is_landed: bool = false
+    pub is_false: bool = false
+    pub is_broken: bool = false
+}
+
+@derive(Copy, Eq)
+pub enum Seat { Known, Trial }
+
+priv struct Record {
+    job: symbiote.decisions.Action
+    model: str
+    tally: Tally
+}
+
+pub struct Standings { priv records: Vec<Record> = [] }
+
+pub fn weight(age_ms: u64) -> f64 {
+    let factor = std.f64.pow(0.5, age_ms.to_f64() / HALF_LIFE_MS)
+    assert factor.is_finite()
+    assert factor >= 0.0 && factor <= 1.0
+    factor
+}
+
+pub fn Fate.proves(fate: Fate, job: symbiote.decisions.Action, is_approved: bool) -> Truth {
+    assert fate.is_real || !fate.is_landed
+    assert job is .Hunt | .Judge | .Repair | .Review
+    let fix = job is .Repair | .Review
+    if fix && !is_approved { return .Open }
+    if fate.is_false || (fix && fate.is_broken) { return .Shown(false) }
+    let held = if fix { fate.is_landed } else { fate.is_real }
+    if held { .Shown(true) } else { .Open }
+}
+
+priv fn Tally.count(tally: Tally) -> f64 {
+    let total = tally.tries[0] + tally.tries[1]
+    assert total.is_finite()
+    assert total >= 0.0
+    total
+}
+
+priv fn Tally.tried(tally: Tally) -> f64 {
+    assert tally.open.is_finite()
+    assert tally.open >= 0.0
+    tally.count() + tally.open
+}
+
+priv fn Tally.add(mut sum: Tally, other: Tally) {
+    assert sum.usd >= 0.0
+    assert other.usd >= 0.0
+    for i in 0..2 {
+        sum.tries[i] += other.tries[i]
+        sum.right[i] += other.right[i]
+    }
+    sum.open += other.open
+    sum.usd += other.usd
+}
+
+priv fn Tally.shares(tally: Tally, prior: [f64; 2]) -> [f64; 2] {
+    let stopped = tally.right[0]
+    let passed = tally.right[1]
+    assert stopped <= tally.tries[0]
+    assert passed <= tally.tries[1]
+    [
+        (stopped + passed + prior[0]) / (tally.tries[0] + passed + 1.0),
+        (passed + prior[1]) / (tally.tries[1] + 1.0),
+    ]
+}
+
+priv fn Standings.slot(book: Standings, job: symbiote.decisions.Action, model: str) -> u64 {
+    assert !model.is_empty()
+    let lo: u64 = 0
+    let hi = book.records.len()
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2
+        let row = book.records[mid]
+        if row.job < job || (row.job == job && row.model < model) {
+            lo = mid + 1
+        } else {
+            hi = mid
+        }
+    }
+    assert lo <= book.records.len()
+    lo
+}
+
+priv fn Standings.has(book: Standings, index: u64, job: symbiote.decisions.Action, id: str) -> bool {
+    if index == book.records.len() { return false }
+    let row = book.records[index]
+    row.job == job && row.model == id
+}
+
+priv fn Standings.tally(mut book: Standings, job: symbiote.decisions.Action, model: str) -> u64 {
+    let index = book.slot(job, model)
+    if !book.has(index, job, model) {
+        let entry = Record { job, model: model.clone(), tally: Tally {} }
+        let inserted = try book.records.insert(index, move entry)
+        assert inserted.is_ok()
+    }
+    assert book.has(index, job, model)
+    index
+}
+
+pub fn Standings.spent(
+    mut book: Standings,
+    job: symbiote.decisions.Action,
+    model: str,
+    nano_usd: u64,
+    factor: f64,
+) {
+    assert factor >= 0.0 && factor <= 1.0
+    let index = book.tally(job, model)
+    book.records[index].tally.usd += nano_usd.to_f64() / NANO_PER_USD * factor
+    assert book.records[index].tally.usd.is_finite()
+}
+
+pub fn Standings.tried(
+    mut book: Standings,
+    job: symbiote.decisions.Action,
+    model: str,
+    truth: Truth,
+    right: bool,
+    factor: f64,
+) {
+    assert factor >= 0.0 && factor <= 1.0
+    let index = book.tally(job, model)
+    if truth == .Open {
+        book.records[index].tally.open += factor
+        return
+    }
+    let kind: u64 = if truth == .Shown(true) { 1 } else { 0 }
+    book.records[index].tally.tries[kind] += factor
+    if right { book.records[index].tally.right[kind] += factor }
+    let tally = book.records[index].tally
+    assert tally.right[kind] <= tally.tries[kind]
+    assert tally.count() >= tally.right[kind]
+}
+
+pub fn Standings.voted(
+    mut book: Standings,
+    job: symbiote.decisions.Action,
+    votes: [(str, Option<bool>)],
+    truth: Truth,
+    factor: f64,
+) {
+    assert job != .Hunt
+    let heard: [u64; 2] = [0, 0]
+    for (model, vote) in votes {
+        let right = vote == .Some(truth == .Shown(true))
+        let decided = heard[0] == 1 && heard[1] == 1 && right
+        if !decided || truth == .Open {
+            book.tried(job, model, truth, right, factor)
+        }
+        if vote is .Some(yes) {
+            let at: u64 = if yes { 1 } else { 0 }
+            heard[at] += 1
+        }
+    }
+    assert heard[0] + heard[1] <= votes.len()
+}
+
+pub fn Standings.own(book: Standings, job: symbiote.decisions.Action, model: str) -> Tally {
+    let index = book.slot(job, model)
+    if !book.has(index, job, model) { return Tally {} }
+    let own = book.records[index].tally
+    assert own.tried() >= own.count()
+    own
+}
+
+priv fn Standings.sum(book: Standings, job: symbiote.decisions.Action) -> Tally {
+    let total = Tally {}
+    for entry in book.records {
+        if entry.job == job { total.add(entry.tally) }
+    }
+    total
+}
+
+priv fn worth(own: Tally, total: Tally) -> (f64, f64) {
+    let usual = total.shares([PRIOR, PRIOR])
+    for share in usual { assert share > 0.0 && share < 1.0 }
+    let quality = own.shares(usual)
+    let usual_usd = total.usd / (total.tried() + 1.0)
+    let usd = (own.usd + usual_usd) / (own.tried() + 1.0)
+    let doubt = DOUBT * ((total.count() + 2.0).ln() / (own.count() + 1.0)).sqrt()
+    let cap = symbiote.decisions.NANO_USD_MAX.to_f64()
+    let price = std.f64.min(usd * NANO_PER_USD / cap, doubt)
+    assert doubt > 0.0
+    assert price >= 0.0 && price <= doubt
+    (quality[0] + quality[1] - price, doubt)
+}
+
+pub fn Standings.pick(
+    book: Standings,
+    job: symbiote.decisions.Action,
+    seat: Seat,
+    pool: [str],
+    without: [str],
+) -> Option<str> {
+    assert !pool.is_empty()
+    let all = book.sum(job)
+    let tries: f64 = 0.0
+    let proven = false
+    let best: Option<u64> = .None
+    let score: f64 = 0.0
+    let fewest_index: u64 = 0
+    let fewest: f64 = 0.0
+    for i in 0..pool.len() {
+        for j in 0..i { assert pool[i] != pool[j] }
+        let own = book.own(job, pool[i])
+        let tried = own.tried()
+        tries += tried
+        if own.count() > 0.0 { proven = true }
+        if excluded(pool[i], without) { continue }
+        if best.is_none() || tried < fewest {
+            fewest_index = i
+            fewest = tried
+        }
+        let (quality, doubt) = worth(own, all)
+        assert quality.is_finite()
+        if best.is_none() || quality - doubt > score {
+            score = quality - doubt
+            best = .Some(i)
+        }
+    }
+    let .Some(index) = best else { return .None }
+    if seat == .Trial && (!proven || fewest < (tries + 2.0).ln()) {
+        return .Some(pool[fewest_index].clone())
+    }
+    .Some(pool[index].clone())
+}
+
+priv fn excluded(model: str, without: [str]) -> bool {
+    let family = symbiote.decisions.model_family(model)
+    for other in without {
+        if family == symbiote.decisions.model_family(other) { return true }
+    }
+    false
+}
+
+pub fn Standings.line(
+    book: Standings,
+    job: symbiote.decisions.Action,
+    pool: [str],
+    without: [str],
+) -> Vec<str> {
+    let out = without.to_vec()
+    let line = Vec.with_capacity<str>(pool.len())
+    while book.pick(job, .Known, pool, out) is .Some(best) {
+        assert line.len() < pool.len()
+        assert !line.contains(best)
+        out.push(best.clone())
+        line.push(best)
+    }
+    line
+}
+
+pub struct Rank {
+    pub job: symbiote.decisions.Action
+    pub model: str
+    pub tally: Tally
+    pub worth: f64
+}
+
+pub fn Standings.rows(book: Standings) -> Vec<Rank> {
+    let models = book.records.map { row => row.model.clone() }
+    models.sort()
+    models.dedup()
+    let jobs = book.records.map { row => row.job }
+    jobs.dedup()
+    let rows: Vec<Rank> = []
+    for job in jobs {
+        let all = book.sum(job)
+        for model in models {
+            let tally = book.own(job, model)
+            let value = worth(tally, all).0
+            rows.push(Rank { job, model: model.clone(), tally, worth: value })
+        }
+    }
+    assert rows.len() == jobs.len() * models.len()
+    rows
+}

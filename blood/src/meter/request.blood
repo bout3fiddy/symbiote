@@ -1,0 +1,203 @@
+namespace symbiote.meter
+
+pub const OPEN_MAX: u64 = 32
+pub const FLYING_MAX: u64 = 8
+pub const CALL_MS_MAX: u64 = 16 * 60_000
+pub const LISTED_MS: u64 = 5_000
+pub const SURE_MS: u64 = 2 * LISTED_MS
+pub const GROUP_MS: u64 = 10_000
+pub const HOLD_NANO_USD: u64 = 250_000_000
+priv const EARLY_MS: u64 = 1_000
+priv const LOOK_MS: u64 = 2_000
+priv const LOOK_MS_MAX: u64 = 60_000
+
+@derive(Eq, std.Json)
+@std.Json(deny_unknown_fields)
+pub struct Sent {
+    pub id: u64
+    pub model: str
+    pub refusals: u32
+    pub at_ms: u64
+    pub closes_ms: u64
+    pub ended_ms: Option<u64>
+    pub is_cut: bool
+    pub charge: Option<Charge>
+}
+
+@derive(Eq, std.Json)
+@std.Json(deny_unknown_fields)
+pub struct Listed {
+    pub id: str
+    pub start_ms: u64
+    pub end_ms: u64
+    pub nano_usd: u64
+}
+
+@derive(Eq)
+pub enum Charge {
+    Answered(u64)
+    Listed(Listed)
+    Refused
+    Unknown
+}
+
+pub fn Charge.nano_usd(charge: Charge) -> Option<u64> {
+    match charge {
+        .Answered(amount) => .Some(amount),
+        .Listed(row) => .Some(row.nano_usd),
+        .Refused => .Some(0),
+        .Unknown => .None,
+    }
+}
+
+pub fn Charge.booked_nano_usd(charge: Charge) -> u64 {
+    charge.nano_usd() ?? HOLD_NANO_USD
+}
+
+pub fn Sent.next_look_ms(sent: Sent, now: u64) -> u64 {
+    assert sent.charge.is_none()
+    let since_ms = now.saturating_sub(sent.ended_ms ?? sent.at_ms)
+    let delay = std.num.clamp(since_ms, LOOK_MS, LOOK_MS_MAX)
+    assert delay > 0
+    now.saturating_add(delay)
+}
+
+priv fn gap(a: u64, b: u64) -> u64 {
+    if a >= b { a - b } else { b - a }
+}
+
+pub fn Sent.reconcile(
+    sent: Sent,
+    rows: Option<Vec<Listed>>,
+    near: [Sent],
+    now: u64,
+) -> Option<Charge> {
+    assert sent.charge.is_none()
+    for other in near {
+        assert other.id != sent.id
+        assert other.model == sent.model
+    }
+    let deadline = if rows.is_some() {
+        sent.closes_ms
+    } else {
+        sent.closes_ms.saturating_add(DAY_MS)
+    }
+    let over = sent.ended_ms ?? sent.at_ms
+    if now >= over.saturating_add(LISTED_MS) {
+        if rows is .Some(list) {
+            let own = sent.find_charge(list, near, now)
+            if own.is_some() { return move own }
+        }
+    }
+    if now >= deadline { .Some(.Unknown) } else { .None }
+}
+
+priv fn Sent.find_charge(sent: Sent, rows: [Listed], near: [Sent], now: u64) -> Option<Charge> {
+    let left: Vec<u64> = []
+    for i in 0..rows.len() {
+        if gap(sent.at_ms, rows[i].start_ms) <= GROUP_MS { left.push(i) }
+    }
+    for other in near {
+        if other.charge.is_none() { continue }
+        let best = std.u64.MAX
+        let place = left.len()
+        for i in 0..left.len() {
+            if other.paid_off_ms(rows[left[i]]) is .Some(offset) && offset < best {
+                best = offset
+                place = i
+            }
+        }
+        if place < left.len() {
+            let removed = try left.swap_remove(place)
+            assert removed.is_ok()
+        }
+    }
+    let shared: Vec<u64> = []
+    for i in left {
+        if sent.off_ms(rows[i]).is_some() { shared.push(i) }
+    }
+    let rivals: Vec<u64> = []
+    for _ in 0..=left.len() {
+        rivals.clear()
+        for i in 0..near.len() {
+            if (shared.any { j => near[i].may_own(rows[j], now) }) { rivals.push(i) }
+        }
+        if rivals.len() < shared.len() {
+            let turn: u64 = 0
+            for i in rivals {
+                if near[i].at_ms < sent.at_ms { turn += 1 }
+            }
+            assert turn < shared.len()
+            return sent.choose(rows, shared, turn)
+        }
+        let known = shared.len()
+        shared.clear()
+        for i in left {
+            if sent.began(rows[i]) || (rivals.any { j => near[j].may_own(rows[i], now) }) {
+                shared.push(i)
+            }
+        }
+        assert shared.len() >= known
+        if shared.len() == known { break }
+    }
+    .None
+}
+
+@derive(Copy, Eq, Ord)
+priv struct Score {
+    outside: bool
+    distance: u64
+    offset: u64
+}
+
+priv fn Sent.choose(sent: Sent, rows: [Listed], shared: [u64], turn: u64) -> Option<Charge> {
+    let best = Score { outside: true, distance: std.u64.MAX, offset: std.u64.MAX }
+    let chosen = rows.len()
+    for i in shared {
+        if !sent.began(rows[i]) { continue }
+        if chosen < rows.len() && rows[chosen].nano_usd != rows[i].nano_usd { return .None }
+        let place: u64 = 0
+        for j in shared {
+            if rows[j].start_ms < rows[i].start_ms { place += 1 }
+        }
+        let off = sent.off_ms(rows[i])
+        let score = Score { outside: off.is_none(), distance: gap(turn, place), offset: off ?? 0 }
+        if score < best {
+            chosen = i
+            best = score
+        }
+    }
+    assert chosen < rows.len()
+    assert sent.began(rows[chosen])
+    .Some(.Listed(rows[chosen].clone()))
+}
+
+priv fn Sent.may_own(sent: Sent, row: Listed, now: u64) -> bool {
+    assert row.start_ms <= row.end_ms
+    let pending = sent.charge is .None | .Some(.Unknown)
+    let over = sent.is_cut || sent.ended_ms.is_some()
+    let fresh = now < row.end_ms.saturating_add(SURE_MS)
+    pending && (over || fresh) && sent.began(row)
+}
+
+priv fn Sent.began(sent: Sent, row: Listed) -> bool {
+    let earliest = sent.at_ms.saturating_sub(EARLY_MS)
+    let latest = sent.at_ms.saturating_add(LISTED_MS)
+    assert earliest < latest
+    row.start_ms >= earliest && row.start_ms <= latest
+}
+
+priv fn Sent.off_ms(sent: Sent, row: Listed) -> Option<u64> {
+    assert row.start_ms <= row.end_ms
+    let offset = gap(sent.ended_ms ?? row.end_ms, row.end_ms)
+    if !sent.began(row) || offset > LISTED_MS { return .None }
+    .Some(gap(sent.at_ms, row.start_ms) + offset)
+}
+
+priv fn Sent.paid_off_ms(sent: Sent, row: Listed) -> Option<u64> {
+    let .Some(charge) = sent.charge else { return .None }
+    if charge is .Listed(own) {
+        return if own.id == row.id { .Some(0) } else { .None }
+    }
+    if charge.nano_usd() == .Some(row.nano_usd) { sent.off_ms(row) } else { .None }
+}

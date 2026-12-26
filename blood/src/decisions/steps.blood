@@ -1,0 +1,204 @@
+namespace symbiote.decisions
+
+pub fn start(has_guards: bool) -> Step {
+    if has_guards { .Baseline } else { .Hunt }
+}
+
+pub fn advance(step: Step, reply: Reply) -> Result<Step, WrongPhase> {
+    let previous = step.action()
+    let kind = step.kind()
+    let written = reply.has_rows()
+    assert !written || step.is_front()
+    let .Some(next) = transition(step, reply, written) else { return .Err(WrongPhase {}) }
+    assert previous.is_some()
+    assert previous != next.action()
+    assert !next.is_front()
+    assert !(next is .Baseline)
+    if !(next is .Stop(_)) {
+        if kind == .Some(.Fix) { assert next.kind() == .Some(.Fix) }
+        if kind == .Some(.Proof) { assert next.kind().is_some() }
+    }
+    if next is .Publish(_) { assert previous == .Some(.Review) }
+    if next is .Review(_) { assert previous == .Some(.Verify) }
+    .Ok(next)
+}
+
+priv fn transition(step: Step, reply: Reply, written: bool) -> Option<Step> {
+    match (step, reply) {
+        (.Simulate(slice), .Simulate(verdict)) => {
+            let found = verdict is .Failed(_, _) && slice.undone.is_none()
+            .Some(.Stop(if found { .Written } else { .NoFinding }))
+        },
+        (.Read | .Derive | .Find, .Rows(_)) => {
+            .Some(.Stop(if written { .Written } else { .NoFinding }))
+        },
+        (.Baseline, .Baseline) => .Some(.Hunt),
+        (.Baseline, .Recurrence(_)) | (.Hunt, .Listed) => .Some(.Stop(.Written)),
+        (.Hunt, .Hunt(.Some(claim))) => .Some(.Prove(claim.clone())),
+        (.Hunt, .Hunt(.None)) => .Some(.Stop(.NoFinding)),
+        (.Baseline | .Hunt, .KnownFinding) => .Some(.Stop(.Duplicate)),
+        (.Prove(claim), .Prove(probes)) => {
+            let .Some(failure) = reproduced(probes) else { return .Some(.Stop(.Unproven)) }
+            .Some(.Judge(Proof { claim: claim.clone(), failure }))
+        },
+        (.Judge(proof), .Judge(true)) => .Some(.Repair(proof.clone())),
+        (.Judge(_) | .Review(_), .Judge(false) | .WrongInvariant) => .Some(.Stop(.Refuted)),
+        (.Judge(_) | .Review(_), .SourcesDisagree) => .Some(.Stop(.Disputed)),
+        (.Judge(_) | .Review(_), .InvalidProbe) => .Some(.Stop(.Unproven)),
+        (.Repair(proof), .Repair(.Some(edit))) => {
+            .Some(.Verify(Candidate { proof: proof.clone(), edit: edit.clone() }))
+        },
+        (.Repair(_), .Repair(.None)) => .Some(.Stop(.NoRepair)),
+        (.Verify(fix), .Verify(checks, probes)) => {
+            if !verified(checks, probes) { return .Some(.Stop(.Regression)) }
+            .Some(.Review(fix.clone()))
+        },
+        (.Review(fix), .Review(true)) => .Some(.Publish(fix.clone())),
+        (.Review(_), .Review(false)) => .Some(.Stop(.Rejected)),
+        (.Publish(_), .Publish(_, _)) => .Some(.Stop(.Ready)),
+        _ => .None,
+    }
+}
+
+pub fn reproduced(probes: Vec<Observation>) -> Option<str> {
+    assert REPLAYS >= 2
+    assert probes.len() == REPLAYS
+    let .Assertion(failure) = probes[0] else { return .None }
+    if failure.is_empty() { return .None }
+    for probe in probes {
+        if probe != probes[0] { return .None }
+    }
+    .Some(failure.clone())
+}
+
+priv fn verified(checks: bool, probes: Vec<Observation>) -> bool {
+    assert probes.len() == REPLAYS
+    if !checks { return false }
+    for probe in probes {
+        if !(probe is .Pass) { return false }
+    }
+    true
+}
+
+pub fn Reply.repair_failed(reply: Reply) -> bool {
+    match reply {
+        .Repair(.None) | .Review(false) => true,
+        .Verify(checks, probes) => !verified(checks, probes),
+        _ => false,
+    }
+}
+
+pub fn Reply.has_rows(reply: Reply) -> bool {
+    let .Rows(rows) = reply else { return false }
+    let written = false
+    for (row, entries) in rows {
+        assert row > 0
+        if !entries.is_empty() { written = true }
+    }
+    written
+}
+
+pub fn Step.claim(step: Step) -> Option<Claim> {
+    match step {
+        .Prove(claim) => .Some(claim.clone()),
+        .Judge(proof) | .Repair(proof) => .Some(proof.claim.clone()),
+        .Verify(fix) | .Review(fix) | .Publish(fix) => .Some(fix.proof.claim.clone()),
+        .Simulate(_) | .Read | .Derive | .Find | .Baseline | .Hunt | .Stop(_) => .None,
+    }
+}
+
+pub fn Step.kind(step: Step) -> Option<symbiote.queue.Kind> {
+    match step {
+        .Judge(_) | .Repair(_) => .Some(.Proof),
+        .Verify(_) | .Review(_) | .Publish(_) => .Some(.Fix),
+        _ => .None,
+    }
+}
+
+pub fn Step.action(step: Step) -> Option<Action> {
+    match step {
+        .Simulate(_) => .Some(.Simulate),
+        .Read => .Some(.Read),
+        .Derive => .Some(.Derive),
+        .Find => .Some(.Find),
+        .Baseline => .Some(.Baseline),
+        .Hunt => .Some(.Hunt),
+        .Prove(_) => .Some(.Prove),
+        .Judge(_) => .Some(.Judge),
+        .Repair(_) => .Some(.Repair),
+        .Verify(_) => .Some(.Verify),
+        .Review(_) => .Some(.Review),
+        .Publish(_) => .Some(.Publish),
+        .Stop(_) => .None,
+    }
+}
+
+pub fn Action.is_front(action: Action) -> bool {
+    action is .Simulate | .Read | .Derive | .Find
+}
+
+pub fn Step.is_front(step: Step) -> bool {
+    step.action() is .Some(action) && action.is_front()
+}
+
+pub fn Step.untested(step: Step) -> Step {
+    assert !step.is_front()
+    match step {
+        .Verify(fix) | .Review(fix) | .Publish(fix) => .Repair(fix.proof),
+        _ => step.clone(),
+    }
+}
+
+pub fn Step.hunt_on(step: Step, is_open: bool, is_listed: bool) -> Step {
+    assert !(step is .Baseline)
+    assert !is_listed || step.claim().is_none()
+    match step {
+        .Stop(.Written | .Duplicate) if is_open => .Hunt,
+        .Stop(_) if is_listed => .Stop(.Written),
+        _ => step.clone(),
+    }
+}
+
+pub fn after_recheck(known: Candidate, done: Option<(Action, bool)>, touched: bool) -> Step {
+    let tested = known.edit.r#test is .Some(probe) && !probe.is_empty()
+    let next: Step = match done {
+        .None if !tested => .Prove(known.proof.claim.clone()),
+        .Some((.Prove, true)) => .Verify(known.clone()),
+        .None | .Some((.Verify, true)) if touched => .Review(known.clone()),
+        .None | .Some((.Verify | .Review, true)) => .Publish(known.clone()),
+        .Some((.Review, false)) => .Stop(.Rejected),
+        .Some((last, good)) => {
+            assert !good
+            assert last is .Prove | .Verify
+            .Stop(.Stale)
+        },
+    }
+    assert (done is .Some((_, false))) == (next is .Stop(_))
+    next
+}
+
+pub fn Retries.correction(mut retries: Retries, step: Step, reply: Reply) -> Option<Step> {
+    let proof = match (step, reply) {
+        (.Prove(claim), .Prove(values)) => {
+            if claim.existing.is_some() || retries.mended { return .None }
+            if reproduced(values).is_some() { return .None }
+            if retries.known && verified(true, values) { return .None }
+            retries.mended = true
+            return .Some(.Hunt)
+        },
+        (.Judge(proof), .InvalidProbe) => {
+            if proof.claim.existing.is_some() || retries.mended { return .None }
+            retries.mended = true
+            return .Some(.Hunt)
+        },
+        (.Repair(proof), .Repair(.None)) => proof,
+        (.Verify(fix), .Verify(checks, probes)) if !verified(checks, probes) => fix.proof,
+        (.Review(fix), .Review(false)) => fix.proof,
+        _ => return .None,
+    }
+    assert reply.repair_failed()
+    assert step.action() is .Some(.Repair | .Review | .Verify)
+    retries.repairs += 1
+    assert retries.repairs <= REPAIRS_MAX
+    if retries.repairs < REPAIRS_MAX { .Some(.Repair(proof.clone())) } else { .None }
+}

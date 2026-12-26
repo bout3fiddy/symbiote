@@ -1,0 +1,192 @@
+namespace symbiote.queue
+
+pub const WORKERS_MAX: u64 = 10
+priv const INTERRUPTS_MAX: u64 = 3
+priv const RETRY_SECS_MAX: u64 = 600
+priv const RETRY_GROWTH: u64 = 2
+priv const CUT_OFFS_MAX: u32 = 3
+priv const FIRST_RETRY_SECS: u64 = 60
+
+@derive(Copy, Eq, std.Json)
+pub struct Unfinished {
+    pub id: u64
+    pub cut_offs: u32 = 0
+    pub after_ms: u64 = 0
+}
+
+@derive(Copy, Eq)
+pub enum CutOff {
+    Killed
+    Failed { at: u64 }
+    Paused { at: u64 }
+    Unpriced
+}
+
+pub fn Unfinished.cut_off(left: Unfinished, by: CutOff) -> Unfinished {
+    let count = match by {
+        .Unpriced => CUT_OFFS_MAX,
+        .Paused(_) => left.cut_offs,
+        _ => std.num.min(left.cut_offs.saturating_add(1), CUT_OFFS_MAX),
+    }
+    let wait_ms: u64 = 1000 * match count {
+        0 | 1 => FIRST_RETRY_SECS,
+        2 => RETRY_SECS_MAX,
+        _ => 0,
+    }
+    let after_ms: u64 = match by {
+        .Failed(now) => now.saturating_add(wait_ms),
+        .Paused(now) => now.saturating_add(wait_ms),
+        .Killed | .Unpriced => 0,
+    }
+    let remaining = Unfinished { id: left.id, cut_offs: count, after_ms }
+    let is_try = !(by is .Paused(_)) && !left.is_given_up()
+    assert (count > left.cut_offs) == is_try
+    assert by != .Killed || remaining.is_due(0)
+    assert remaining.is_given_up() == (wait_ms == 0)
+    remaining
+}
+
+pub fn Unfinished.tried(left: Unfinished, lost: Option<CutOff>, is_idle: bool) -> Unfinished {
+    let remaining = match lost {
+        .None => Unfinished { id: left.id },
+        .Some(_) if is_idle => left,
+        .Some(by) => left.cut_off(by),
+    }
+    assert remaining.id == left.id
+    assert lost.is_none() || remaining.cut_offs >= left.cut_offs
+    remaining
+}
+
+pub fn Unfinished.is_due(left: Unfinished, now_ms: u64) -> bool {
+    assert left.id > 0
+    left.after_ms <= now_ms
+}
+
+pub fn Unfinished.is_given_up(left: Unfinished) -> bool {
+    left.cut_offs >= CUT_OFFS_MAX
+}
+
+pub struct Batch {
+    priv is_single: bool
+    priv working: u64 = 0
+    priv is_draining: bool = false
+    priv interrupts: Set<u64> = []
+    priv completed: Option<Completion> = .None
+}
+
+@derive(Copy, Eq)
+pub enum Completion { Interrupted, Complete, Ready }
+
+pub fn Batch.new(is_single: bool) -> Batch { Batch { is_single } }
+
+pub fn Batch.active(batch: Batch) -> u64 {
+    assert batch.working <= WORKERS_MAX
+    batch.working
+}
+
+pub fn Batch.draining(batch: Batch) -> bool {
+    assert batch.interrupts.len() < INTERRUPTS_MAX || batch.is_draining
+    batch.is_draining
+}
+
+pub fn Batch.drain(mut batch: Batch) {
+    assert batch.working <= WORKERS_MAX
+    batch.is_draining = true
+}
+
+pub fn Batch.has_room(batch: Batch, width: u64) -> bool {
+    assert width <= WORKERS_MAX
+    assert batch.working <= WORKERS_MAX
+    let seats = if batch.is_single { std.num.min(width, 1) } else { width }
+    !batch.is_draining && batch.working < seats
+}
+
+pub fn Batch.leaves_room(batch: Batch, width: u64, elsewhere: u64) -> bool {
+    assert width <= WORKERS_MAX
+    assert elsewhere <= symbiote.meter.OPEN_MAX
+    let busy = batch.working + elsewhere
+    batch.is_single || busy == 0 || busy + 1 < width
+}
+
+pub fn Batch.start(mut batch: Batch) {
+    assert batch.has_room(WORKERS_MAX)
+    assert batch.interrupts.len() < INTERRUPTS_MAX
+    batch.working += 1
+}
+
+pub fn Batch.finish(mut batch: Batch, run: u64, ended: Option<symbiote.decisions.Outcome>) {
+    assert run > 0
+    assert batch.working > 0
+    batch.working -= 1
+    let .Some(outcome) = ended else {
+        batch.interrupts.clear()
+        return
+    }
+    let observed: Completion = match outcome {
+        .Interrupted => .Interrupted,
+        .Ready => .Ready,
+        _ => .Complete,
+    }
+    if batch.completed.is_none() || batch.completed == .Some(.Interrupted) || observed == .Ready {
+        batch.completed = .Some(observed)
+    }
+    if observed == .Interrupted {
+        let _ = batch.interrupts.insert(run)
+    } else {
+        batch.interrupts.clear()
+    }
+    if batch.is_single || batch.interrupts.len() >= INTERRUPTS_MAX {
+        batch.drain()
+    }
+    assert batch.completed.is_some()
+    assert observed != .Ready || batch.completed == .Some(.Ready)
+    assert batch.interrupts.len() < INTERRUPTS_MAX + WORKERS_MAX
+    assert batch.working < WORKERS_MAX
+}
+
+pub fn Batch.completion(batch: Batch) -> Option<Completion> {
+    assert batch.working == 0
+    assert batch.interrupts.is_empty() || batch.completed.is_some()
+    batch.completed
+}
+
+pub fn after_batch(done: Option<Completion>, interval_secs: u64) -> (str, Option<u64>) {
+    assert interval_secs <= symbiote.meter.DAY_MS / 1000
+    let pair: (str, Option<u64>) = match done {
+        .Some(.Ready) => ("ready", .Some(0)),
+        .Some(.Complete) => ("complete", .Some(interval_secs)),
+        .Some(.Interrupted) => ("interrupted", .None),
+        .None => ("idle", .None),
+    }
+    assert (pair.1 ?? 0) <= interval_secs
+    pair
+}
+
+pub struct Backoff { priv next_secs: u64 = 0 }
+
+pub fn Backoff.delay(mut backoff: Backoff, planned_secs: Option<u64>) -> u64 {
+    if planned_secs is .Some(seconds) {
+        backoff.next_secs = 0
+        return seconds
+    }
+    let wait = std.num.max(backoff.next_secs, 1)
+    backoff.next_secs = std.num.min(wait * RETRY_GROWTH, RETRY_SECS_MAX)
+    assert backoff.next_secs >= wait
+    assert backoff.next_secs <= RETRY_SECS_MAX
+    wait
+}
+
+pub const DELIVERY_WAIT_SECS: u64 = 5
+pub const DELIVERY_STEPS_MAX: u64 = 4
+pub const REMOTE_WAKE_SECS: u64 = 300
+
+pub fn sync_due(delivering: bool, elapsed_secs: Option<u64>) -> bool {
+    !delivering && (elapsed_secs ?? REMOTE_WAKE_SECS) >= REMOTE_WAKE_SECS
+}
+
+pub fn delay(seconds: u64, delivery: bool) -> u64 {
+    let wait = if delivery { std.num.min(seconds, DELIVERY_WAIT_SECS) } else { seconds }
+    assert wait <= seconds
+    assert !delivery || wait <= DELIVERY_WAIT_SECS
+    wait
+}

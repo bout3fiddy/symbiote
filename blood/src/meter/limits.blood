@@ -1,0 +1,76 @@
+namespace symbiote.meter
+
+priv fn header_param(item: str, key: str) -> Option<u64> {
+    assert !key.is_empty()
+    assert !key.contains("=")
+    let pieces = item.split(";")
+    let prefix = "$key="
+    for i in 1..pieces.len() {
+        let part = pieces[i].trim()
+        if part.starts_with(prefix) {
+            let raw = part[prefix.len()..].trim()
+            return (try std.num.parse_u64(raw)).ok()
+        }
+    }
+    .None
+}
+
+priv fn header_name(item: str) -> str {
+    let end = item.find(";") ?? item.len()
+    item[..end].trim().trim_matches("\"").ascii_lower_str()
+}
+
+pub fn parse_ratelimit(policy: Option<str>, limit: Option<str>) -> RateHints {
+    let hints = RateHints {}
+    if policy is .Some(header) {
+        for item in header.split(",") {
+            if header_name(item) != "concurrency" { continue }
+            let cap = header_param(item, "q") ?? 0
+            if cap > 0 && cap <= std.u32.MAX.to_u64() {
+                hints.concurrency_cap = .Some(cap.to_u32())
+            }
+        }
+    }
+    if limit is .Some(header) {
+        for item in header.split(",") {
+            let rem = header_param(item, "r") ?? std.u64.MAX
+            if rem > std.u32.MAX.to_u64() { continue }
+            let old = hints.min_remaining ?? std.u32.MAX
+            hints.min_remaining = .Some(std.num.min(old, rem.to_u32()))
+            if rem == 0 {
+                let name = header_name(item)
+                if name == "concurrency" || name == "requests" || name == "throughput" {
+                    hints.window_exhausted = true
+                }
+            }
+            if rem <= 1 {
+                if header_param(item, "t") is .Some(t) {
+                    hints.reset_secs = .Some(std.num.max(hints.reset_secs ?? 0, t))
+                }
+            }
+        }
+    }
+    if hints.window_exhausted { assert hints.min_remaining == .Some(0) }
+    if hints.reset_secs.is_some() { assert (hints.min_remaining ?? 2) <= 1 }
+    hints
+}
+
+pub fn refusal(seconds: u64, limited: bool, message: str) -> Refusal {
+    let said = message.ascii_lower_str()
+    let end = said.find("need more") ?? said.len()
+    let reason = said[..end]
+    let crowded = reason.contains("at once") || reason.contains("concurren")
+        || reason.contains("in-flight") || reason.contains("in flight")
+    let brief = reason.contains("per second") || reason.contains("burst")
+        || reason.contains("capacity")
+    let kind: Refusal = if limited || crowded {
+        .Concurrency
+    } else if seconds > 1 && !brief {
+        .Allowance
+    } else {
+        .Other
+    }
+    assert !limited || kind == .Concurrency
+    assert seconds > 1 || kind != .Allowance
+    kind
+}

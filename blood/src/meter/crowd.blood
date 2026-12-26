@@ -1,0 +1,135 @@
+namespace symbiote.meter
+
+priv const REQUESTS: u64 = 30
+priv const LOOKS_MAX: u64 = REQUESTS * (CALL_MS_MAX / LOOK_MS + 2)
+
+priv struct Told {
+    sent: Sent
+    row: Option<Listed>
+    over_ms: u64
+    shown_ms: u64
+    next_ms: u64
+}
+
+@derive(Copy)
+priv struct Counts {
+    found: u64 = 0
+    unknown: u64 = 0
+    alike: u64 = 0
+}
+
+priv fn kept_apart() {
+    let groups = [Counts {}, Counts {}, Counts {}]
+    for i in 0..4000 {
+        let alike = i >= 3000
+        let seed = i % 3000
+        let told = crowded(seed, alike)
+        for _ in 0..LOOKS_MAX {
+            if !look(mut told) { break }
+        }
+        let taken: Set<str> = Set.new()
+        for item in told {
+            assert item.sent.charge.is_some()
+            match item.sent.charge {
+                .Some(.Listed(own)) if alike => {
+                    assert item.row.is_some()
+                    let added = taken.insert(own.id.clone())
+                    assert added
+                    groups[seed % 3].alike += 1
+                },
+                .Some(.Listed(own)) => {
+                    assert item.row == .Some(own.clone())
+                    groups[seed % 3].found += 1
+                },
+                .Some(.Unknown) if !alike => {
+                    if item.row is .Some(row) && row.end_ms < item.over_ms {
+                        groups[seed % 3].unknown += 1
+                    }
+                },
+                _ => (),
+            }
+        }
+    }
+    assert groups[2].unknown == 0
+    assert groups[1].found > groups[1].unknown
+    assert groups[0].unknown > groups[0].found
+    assert groups[0].alike > groups[0].found
+}
+
+priv fn crowded(seed: u64, alike: bool) -> Vec<Told> {
+    let gaps: Vec<u64> = [700, 4_000, 30_000]
+    let gap_ms = gaps[seed % 3]
+    let stream = seed
+    let at_ms: u64 = 0
+    let told: Vec<Told> = []
+    for id in 1..=REQUESTS {
+        at_ms += gap_ms / 2 + next_random(mut stream) % gap_ms
+        let price: u64 = if alike { 0 } else { id }
+        let start_ms = at_ms + 90 + next_random(mut stream) % 2_000
+        let end_ms = start_ms + next_random(mut stream) % 60_000
+        let fate = next_random(mut stream) % 8
+        let over_ms = (if fate == 1 { start_ms } else { end_ms }) + 400
+        let nano_usd: u64 = if fate == 4 { 0 } else { price }
+        let sent = Sent {
+            id,
+            model: "any",
+            refusals: 0,
+            at_ms,
+            closes_ms: at_ms + CALL_MS_MAX,
+            ended_ms: if fate == 0 { .None } else { .Some(over_ms) },
+            is_cut: fate == 0,
+            charge: match fate {
+                0 | 1 | 2 | 3 => .None,
+                4 => .Some(.Refused),
+                _ => .Some(.Answered(nano_usd)),
+            },
+        }
+        let row: Option<Listed> = if fate == 3 {
+            .None
+        } else {
+            .Some(Listed { id: "$id", start_ms, end_ms, nano_usd })
+        }
+        let shown_ms = end_ms + 100 + next_random(mut stream) % 1_900
+        let next_ms = over_ms + (if fate == 0 { 90_000 } else { 500 })
+        assert shown_ms > end_ms
+        assert next_ms > over_ms
+        told.push(Told { sent: move sent, row: move row, over_ms, shown_ms, next_ms })
+    }
+    told
+}
+
+priv fn look(mut told: Vec<Told>) -> bool {
+    let place = told.len()
+    let now = std.u64.MAX
+    for i in 0..told.len() {
+        if told[i].sent.charge.is_none() && told[i].next_ms < now {
+            place = i
+            now = told[i].next_ms
+        }
+    }
+    if place == told.len() { return false }
+    let own = told[place].sent.clone()
+    let rows: Vec<Listed> = []
+    let near: Vec<Sent> = []
+    for item in told {
+        if gap(item.sent.at_ms, own.at_ms) > GROUP_MS + LISTED_MS { continue }
+        if item.shown_ms <= now {
+            if item.row is .Some(row) { rows.push(row.clone()) }
+        }
+        if item.sent.id == own.id || item.sent.at_ms > now { continue }
+        let sent = item.sent.clone()
+        if item.over_ms > now {
+            sent.ended_ms = .None
+            sent.is_cut = false
+            sent.charge = .None
+        }
+        near.push(move sent)
+    }
+    let charge = own.reconcile(.Some(move rows), near, now)
+    assert charge != .Some(.Unknown) || now >= own.closes_ms
+    let next_ms = own.next_look_ms(now)
+    assert next_ms > now
+    told[place].next_ms = next_ms
+    told[place].sent.charge = move charge
+    true
+}

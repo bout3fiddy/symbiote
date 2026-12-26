@@ -1,0 +1,130 @@
+namespace symbiote.decisions
+
+pub const WAIT_SECS_MAX: u64 = 900
+priv const REFUSALS_MAX: u64 = 41
+priv const CAPACITY_RETRIES_MAX: u64 = 2
+priv const LOST_RETRIES_MAX: u64 = 2
+priv const RETRY_STEP_SECS: u64 = 2
+pub const PATIENCE_MS: u64 = 45_000
+priv const READ_BYTES_PER_MS: u64 = 10
+priv const MS_PER_BYTE: u64 = 20
+pub const ATTEMPTS_MAX: u64 = 1 + REFUSALS_MAX + CAPACITY_RETRIES_MAX + LOST_RETRIES_MAX + 1
+pub const SPARES_MAX: u64 = 3
+pub const CORRECTIONS_MAX: u64 = 6
+priv const SILENCES_MAX: u64 = 2
+priv const MISREADS_MAX: u64 = 3
+
+@derive(Copy, Eq)
+pub enum Fault { Lost, Capacity, RateLimited(u64), UnsupportedHistory, Rejected }
+
+@derive(Copy, Eq)
+pub enum Decision { HandOver, RetryAfter(u64), RemoveHistory }
+
+@derive(Copy)
+pub struct Flow {
+    pub first_ms: Option<u64> = .None
+    pub until_ms: u64
+    priv received: u64 = 0
+}
+
+pub fn Flow.new(sent_bytes: u64) -> Flow {
+    let until_ms = PATIENCE_MS + sent_bytes / READ_BYTES_PER_MS
+    assert until_ms >= PATIENCE_MS
+    Flow { until_ms }
+}
+
+pub fn Flow.stalled(mut flow: Flow, bytes: u64, now_ms: u64) -> bool {
+    assert bytes >= flow.received
+    if bytes > flow.received {
+        let earned_ms = (bytes - flow.received) * MS_PER_BYTE
+        if flow.first_ms.is_none() { flow.first_ms = .Some(now_ms) }
+        flow.until_ms = std.num.min(flow.until_ms + earned_ms, now_ms + PATIENCE_MS)
+        flow.received = bytes
+    }
+    assert flow.first_ms.is_some() == (flow.received > 0)
+    now_ms >= flow.until_ms
+}
+
+@derive(Copy)
+pub struct Attempts {
+    priv refused: u64 = 0
+    priv waited_secs: u64 = 0
+    priv capacity: u64 = 0
+    priv lost: u64 = 0
+    priv stripped: bool = false
+    priv is_over: bool = false
+}
+
+pub fn Attempts.new() -> Attempts { Attempts {} }
+
+pub fn Attempts.decide(mut tries: Attempts, fault: Fault) -> Decision {
+    if tries.is_over { return .HandOver }
+    let decision: Decision = match fault {
+        .Rejected => .HandOver,
+        .UnsupportedHistory if !tries.stripped => {
+            tries.stripped = true
+            .RemoveHistory
+        },
+        .UnsupportedHistory => .HandOver,
+        .RateLimited(seconds) => tries.limited(seconds),
+        .Capacity => delayed(mut tries.capacity, CAPACITY_RETRIES_MAX),
+        .Lost => delayed(mut tries.lost, LOST_RETRIES_MAX),
+    }
+    match decision {
+        .HandOver => tries.is_over = true,
+        .RetryAfter(seconds) => {
+            assert seconds > 0
+            assert seconds <= WAIT_SECS_MAX
+        },
+        .RemoveHistory => { assert tries.stripped },
+    }
+    assert tries.is_over == (decision == .HandOver)
+    decision
+}
+
+priv fn Attempts.limited(mut tries: Attempts, seconds: u64) -> Decision {
+    let delay = std.num.max(seconds, 1).saturating_add(tries.refused)
+    if delay > WAIT_SECS_MAX - tries.waited_secs { return .HandOver }
+    tries.refused += 1
+    tries.waited_secs += delay
+    assert tries.refused <= REFUSALS_MAX
+    assert tries.waited_secs <= WAIT_SECS_MAX
+    .RetryAfter(delay)
+}
+
+priv fn delayed(mut counter: u64, limit: u64) -> Decision {
+    assert counter <= limit
+    if counter == limit { return .HandOver }
+    counter += 1
+    let delay = RETRY_STEP_SECS * counter
+    assert delay <= WAIT_SECS_MAX
+    .RetryAfter(delay)
+}
+
+@derive(Copy)
+pub struct Corrections {
+    priv asked: u64 = 0
+    priv silent: u64 = 0
+    priv misread: u64 = 0
+}
+
+pub fn Corrections.new() -> Corrections { Corrections {} }
+
+pub fn Corrections.is_any(log: Corrections) -> bool { log.asked > 0 }
+
+pub fn Corrections.ask_again(mut log: Corrections, is_silent: bool) -> bool {
+    if log.asked == CORRECTIONS_MAX { return false }
+    if is_silent && log.silent == SILENCES_MAX { return false }
+    if is_silent { log.silent += 1 }
+    log.asked += 1
+    log.misread = 0
+    assert log.asked <= CORRECTIONS_MAX
+    assert log.silent <= log.asked
+    true
+}
+
+pub fn Corrections.read_on(mut log: Corrections, useful: bool) -> bool {
+    assert log.misread < MISREADS_MAX
+    log.misread = if useful { 0 } else { log.misread + 1 }
+    log.misread < MISREADS_MAX
+}

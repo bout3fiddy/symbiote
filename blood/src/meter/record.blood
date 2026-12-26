@@ -1,0 +1,101 @@
+namespace symbiote.meter
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct Record {
+    flights: u32
+    cooldown_ms: u64
+    jar: Jar
+    today: Daily
+    resting: bool
+    retry_ms: u64
+    sandbox_resume_ms: u64
+    last_refusal: Option<Refusal>
+}
+
+pub fn Account.record(a: Account) -> str {
+    std.json.encode(Record {
+        flights: a.flights,
+        cooldown_ms: a.cooldown_ms,
+        jar: a.jar,
+        today: a.today,
+        resting: a.resting,
+        retry_ms: a.retry_ms,
+        sandbox_resume_ms: a.sandbox_resume_ms,
+        last_refusal: a.last_refusal,
+    })
+}
+
+pub fn Account.load(record: str) -> Account fails { std.json.Bad } {
+    let saved = std.json.decode<Record>(record)?
+    Account {
+        flights: saved.flights,
+        cooldown_ms: saved.cooldown_ms,
+        jar: saved.jar,
+        today: saved.today,
+        resting: saved.resting,
+        retry_ms: saved.retry_ms,
+        sandbox_resume_ms: saved.sandbox_resume_ms,
+        last_refusal: saved.last_refusal,
+    }
+}
+
+priv fn restored(a: Account) -> Account {
+    let result = try Account.load(a.record())
+    assert result.is_ok()
+    let loaded = result.unwrap_or(a.clone())
+    assert loaded.day_usd == USD_DAY
+    assert loaded.last_refusal == a.last_refusal
+    loaded
+}
+
+@derive(Copy, std.Json)
+@std.Json(deny_unknown_fields)
+priv struct Answer {
+    answered: u64
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct Entry {
+    listed: Listed
+}
+
+impl std.Json for Charge {
+    fn to_json(charge: Charge, mut out: [u8], mut at: u64) {
+        match charge {
+            .Answered(usd) => std.Json.to_json(Answer { answered: usd }, mut out, mut at),
+            .Listed(row) => std.Json.to_json(Entry { listed: row.clone() }, mut out, mut at),
+            .Refused => std.json.put_str(mut out, mut at, "refused"),
+            .Unknown => std.json.put_str(mut out, mut at, "unknown"),
+        }
+    }
+
+    fn from_json(bytes: [u8], mut at: u64) -> Charge fails { std.json.Bad } {
+        std.Json.from_json_at(bytes, mut at, 0)?
+    }
+
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> Charge fails { std.json.Bad } {
+        let start = std.json.skip_ws(bytes, at)
+        if start < bytes.len() && bytes[start] == '"' {
+            let name = std.json.get_str(bytes, mut at)?
+            match name {
+                "refused" => return .Refused,
+                "unknown" => return .Unknown,
+                _ => fail std.json.Bad { at: start, expected: "charge", found: .Str },
+            }
+        }
+        let offset = at
+        let read: Result<Answer, std.json.Bad> = try std.Json.from_json_at(bytes, mut offset, depth)
+        if read is .Ok(answer) {
+            at = offset
+            return .Answered(answer.answered)
+        }
+        let entry: Entry = std.Json.from_json_at(bytes, mut at, depth)?
+        .Listed(entry.listed.clone())
+    }
+
+    fn absent() -> Charge fails { std.json.Bad } {
+        fail std.json.Bad { at: 0, expected: "charge", found: .Missing }
+    }
+}

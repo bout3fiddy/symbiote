@@ -1,0 +1,129 @@
+namespace symbiote.decisions
+
+pub fn device_replay() {
+    let .Ok(timer) = Waiting.new(900, 5) else {
+        assert false
+        return
+    }
+    assert timer.delay(0) == .Ok(5)
+    assert timer.advance("authorization_pending").is_ok()
+    assert timer.delay(5) == .Ok(5)
+    assert timer.advance("slow_down").is_ok()
+    assert timer.delay(10) == .Ok(10)
+    assert timer.advance("slow_down").is_ok()
+    assert timer.delay(20) == .Ok(15)
+    assert timer.delay(885) == .Err(.Expired)
+    assert timer.delay(std.u64.MAX) == .Err(.Expired)
+    assert Waiting.new(1, 0).is_err()
+    assert Waiting.new(901, 5).is_err()
+    assert timer.advance("access_denied") == .Err(.Denied)
+    assert timer.advance("expired_token") == .Err(.Expired)
+    assert timer.advance("unexpected") == .Err(.Unexpected)
+    let grant = Grant {
+        access_token: "ghu_fixture",
+        refresh_token: "ghr_fixture",
+        expires_in: 28800,
+        refresh_token_expires_in: 15897600,
+        token_type: "bearer",
+    }
+    let session = Session.Active { issued: 1000, grant: grant.clone() }
+    let stored = std.json.encode(session)
+    let .Ok(saved) = try std.json.decode<Session>(stored) else {
+        assert false
+        return
+    }
+    assert saved.action(999) == .Err(.Invalid)
+    assert saved.action(29679) == .Ok(.Access("ghu_fixture"))
+    assert saved.action(29680) == .Ok(.Refresh("ghr_fixture"))
+    let .Ok(access) = saved.window(1000, 7) else {
+        assert false
+        return
+    }
+    assert access.reusable(1000, 7)
+    assert access.reusable(29679, 7)
+    assert !access.reusable(999, 7)
+    assert !access.reusable(29680, 7)
+    assert !access.reusable(1001, 8)
+    assert !access.reusable(1001, 6)
+    assert saved.window(29680, 7).is_err()
+    assert Session.Refreshing.window(1000, 7).is_err()
+    assert saved.action(15898600) == .Ok(.SignIn)
+    assert Session.Refreshing.action(1000) == .Ok(.SignIn)
+    grant.refresh_token = ""
+    let invalid = Session.Active { issued: 1000, grant }
+    assert invalid.action(1000) == .Err(.Invalid)
+}
+
+pub fn sweep() {
+    let gates: Vec<Gate> = [.Missing, .Running, .Failed, .Passed]
+    for gate in gates {
+        let phase = Phase.Checking("patch")
+        let preparing = Phase.Preparing
+        assert phase.decide("base", "later", phase.sha(), gate, false) == .Rebase
+        assert preparing.decide("base", "later", .None, gate, false) == .Rebase
+        assert phase.decide("base", "base", .Some("other"), gate, false) == .Stale
+        assert phase.decide("base", "base", .None, gate, false) == .Stale
+        let arrival = phase.decide("base", "base", .Some("patch"), gate, false)
+        assert (arrival == .Merge) == (gate == .Passed)
+        assert preparing.decide("base", "base", .None, gate, false) == .Publish
+        let merging = Phase.Merging("patch")
+        let publishing = Phase.Publishing("patch")
+        for current in ["base", "later"] {
+            assert merging.decide("base", current, .None, gate, false) == .Retry
+            assert publishing.decide("base", current, .None, gate, false) == .Retry
+            assert publishing.decide("base", current, .Some("patch"), gate, false) == .Check
+        }
+        assert phase.decide("base", "patch", .None, gate, false) == .Monitor
+        assert merging.decide("base", "later", .None, gate, true) == .Monitor
+        assert rest_ms(.Some((.Rebase, gate))) == 0
+        let retry = rest_ms(.Some((.Retry, gate)))
+        assert retry >= 1000
+        assert retry < 10_000
+        let wait = rest_ms(.Some((.Wait, gate)))
+        let long = wait == rest_ms(.None) && wait > retry
+        assert long == (gate == .Passed || gate == .Failed)
+    }
+    in_turn()
+}
+
+priv fn ids(open: Vec<Open>) -> Vec<u64> {
+    let order: Vec<u64> = []
+    for fix in turns(open, 0) { order.push(fix.id) }
+    order
+}
+
+priv fn in_turn() {
+    let places: Vec<Place> = [.InLine, .Merged(8), .Merged(7), .InLine, .InLine]
+    let open: Vec<Open> = []
+    for at in 0..places.len() {
+        open.push(Open { id: at + 1, place: places[at], is_taken: false, after_ms: 0 })
+    }
+    assert ids(open) == [2, 1, 4, 5]
+    let busy: Vec<(Place, bool)> = [(.InFlight, false), (.InLine, true), (.InFlight, true)]
+    for (place, is_taken) in busy {
+        let line = open.clone()
+        line[3] = Open { id: 4, place, is_taken, after_ms: 9 }
+        assert ids(line) == [2, 4]
+        let tail = line.slice(3, 5)
+        assert due(tail, 8).is_none()
+        assert due(tail, 9) == if is_taken { .None } else { .Some(4) }
+    }
+    let far = open.clone()
+    far[3] = Open { id: 4, place: .InFlight, is_taken: false, after_ms: 60_000 }
+    assert ids(far) == [2, 1, 4, 5]
+    assert due(far.slice(3, 5), 8) == .Some(5)
+    let both = open.clone()
+    both[3] = Open { id: 4, place: .InFlight, is_taken: true, after_ms: 9 }
+    both[4].place = .InFlight
+    assert ids(both) == [2, 4]
+    let resting = Open { id: 1, place: .InLine, is_taken: false, after_ms: 9 }
+    assert due([resting], 8).is_none()
+    assert due([resting], 9) == .Some(1)
+    let watched: Vec<(bool, u64)> = [(false, 8), (true, 9)]
+    for (is_taken, now_ms) in watched {
+        let line = open.clone()
+        line[1] = Open { id: 2, place: .Merged(8), is_taken, after_ms: 9 }
+        assert due(line, now_ms) == .Some(1)
+        assert due([resting, line[1], line[2], line[3]], 8) == .Some(4)
+    }
+}

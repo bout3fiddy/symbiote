@@ -1,0 +1,56 @@
+namespace symbiote.decisions
+
+pub fn model_family(model: str) -> str {
+    let start: u64 = if (try model.rfind("/")) is .Ok(index) { index + 1 } else { 0 }
+    let tail = model[start..]
+    let end: u64 = 0
+    while end < tail.len() && tail.byte(end) != '-' && tail.byte(end) != '_' {
+        end += 1
+    }
+    let cut = end
+    while cut > 0 && std.text.is_ascii_digit(tail.byte(cut - 1)) { cut -= 1 }
+    let family = tail[..if cut == 0 { end } else { cut }]
+    assert tail.starts_with(family)
+    assert family.is_empty() == (end == 0)
+    family.clone()
+}
+
+pub fn clipped(text: str, bytes_max: u64) -> str {
+    let end = text.floor_char_boundary(std.num.min(text.len(), bytes_max))
+    assert end <= bytes_max
+    assert end == text.len() || end + 4 > bytes_max
+    text[..end]
+}
+
+pub fn is_strictly_additive(before: str, after: str) -> bool {
+    let word: u64 = 0
+    for (offset, ch) in before.char_indices() {
+        if std.text.is_alphanumeric(ch) { word = offset }
+    }
+    let cut = before.find_from("\n", word) ?? before.len()
+    let prefix = before[..cut]
+    if !after.starts_with(prefix) { return false }
+    let rest = after[cut..]
+    assert prefix.len() + rest.len() == after.len()
+    if !prefix.is_empty() && !rest.starts_with("\n") && !rest.starts_with("\r") {
+        return false
+    }
+    let closing = nonempty_lines(before[cut..])
+    let at: u64 = 0
+    let added = false
+    for line in nonempty_lines(rest) {
+        if at < closing.len() && line == closing[at] {
+            at += 1
+        } else {
+            added = true
+        }
+    }
+    assert at <= closing.len()
+    added && at == closing.len()
+}
+
+priv fn nonempty_lines(text: str) -> Vec<str> {
+    let lines = text.lines()
+    lines.retain { line => !line.trim().is_empty() }
+    lines
+}

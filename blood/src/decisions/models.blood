@@ -1,0 +1,187 @@
+namespace symbiote.decisions
+
+pub const REPLAYS: u64 = 3
+pub const FINDS_MAX: u64 = 5
+pub const REPAIRS_MAX: u8 = 6
+
+@derive(Copy, Eq)
+pub enum FindingKind { Bug, Security }
+
+@derive(Copy, Eq, Ord)
+pub enum Severity { Low, Medium, High, Critical }
+
+@derive(Eq)
+pub struct Claim {
+    pub title: str = ""
+    pub probe: str = ""
+    pub existing: Option<str> = .None
+    pub kind: Option<FindingKind> = .None
+    pub severity: Option<Severity> = .None
+    pub claim: Option<str> = .None
+    pub evidence: Option<str> = .None
+}
+
+@derive(Eq)
+pub struct Edit {
+    pub invariant: Option<str> = .None
+    pub r#test: Option<str> = .None
+    pub edits: Vec<FileEdit> = []
+}
+
+@derive(Eq)
+pub struct FileEdit {
+    pub path: str
+    pub before: str
+    pub after: str
+}
+
+@derive(Eq)
+pub struct Proof {
+    pub claim: Claim
+    pub failure: str
+    pub judge_reasons: Vec<str> = []
+}
+
+@derive(Eq)
+pub struct Candidate {
+    pub proof: Proof
+    pub edit: Edit
+}
+
+@derive(Eq)
+pub struct Slice {
+    pub first: u64
+    pub count: u64
+    pub command: Option<Vec<str>>
+    pub undone: Option<str>
+}
+
+@derive(Copy, Eq)
+pub enum Verdict { Passed, Failed(u64, u64), Skipped }
+
+@derive(Eq)
+pub enum Step {
+    Simulate(Slice)
+    Read
+    Derive
+    Find
+    Baseline
+    Hunt
+    Prove(Claim)
+    Judge(Proof)
+    Repair(Proof)
+    Verify(Candidate)
+    Review(Candidate)
+    Publish(Candidate)
+    Stop(Outcome)
+}
+
+@derive(Copy, Eq)
+pub enum Outcome {
+    Written
+    NoFinding
+    Duplicate
+    Unproven
+    Refuted
+    NoRepair
+    Regression
+    Rejected
+    Stale
+    Ready
+    Landed
+    Declined
+    Disputed
+    Interrupted
+}
+
+@derive(Eq)
+pub enum Observation { Pass, Assertion(str), Other }
+
+@derive(Eq)
+pub enum Reply {
+    Simulate(Verdict)
+    Rows(Vec<(u64, Vec<Entry>)>)
+    Baseline
+    Recurrence(Claim)
+    Hunt(Option<Claim>)
+    Listed
+    KnownFinding
+    Prove(Vec<Observation>)
+    Judge(bool)
+    WrongInvariant
+    SourcesDisagree
+    InvalidProbe
+    Repair(Option<Edit>)
+    Verify(bool, Vec<Observation>)
+    Review(bool)
+    Publish(str, str)
+}
+
+@derive(Copy, Eq, Ord)
+pub enum Action {
+    Plan
+    Simulate
+    Read
+    Derive
+    Find
+    Baseline
+    Hunt
+    Prove
+    Judge
+    Repair
+    Verify
+    Review
+    Publish
+    Land
+}
+
+@derive(Copy, Eq)
+pub struct WrongPhase {}
+
+@derive(Copy)
+pub struct Retries {
+    pub known: bool = false
+    pub repairs: u8 = 0
+    priv mended: bool = false
+}
+
+@derive(Copy, Eq, Ord)
+pub enum Lens { Break, Guards }
+
+@derive(Copy, Eq)
+pub enum Feedback { Useful, FalsePositive, Regressed }
+
+@derive(Eq)
+pub struct Behaviour {
+    pub words: str
+    pub quote: str
+}
+
+@derive(Eq)
+pub struct Invariant {
+    pub words: str
+    pub formula: Option<str> = .None
+    pub harm: Severity
+    pub spans: Vec<u64> = []
+}
+
+@derive(Eq)
+pub struct Location {
+    pub path: str
+    pub why: str
+}
+
+@derive(Eq)
+pub struct Places {
+    pub how: str
+    pub files: Vec<Location>
+}
+
+@derive(Eq)
+pub enum Entry {
+    Behaviour(Behaviour)
+    Invariant(Invariant)
+    Files(Places)
+    Gone(u64)
+    Wrong(str)
+}

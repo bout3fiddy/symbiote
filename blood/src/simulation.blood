@@ -1,0 +1,119 @@
+namespace symbiote
+
+@derive(std.Json)
+priv struct Report {
+    mutations_caught: u64
+    provider_month: meter.MonthReport
+    rejected: u64
+    runs: u64
+    seed: u64
+    verified: u64
+}
+
+@derive(Copy, Eq)
+priv enum Fault {
+    Clean
+    KnownBug
+    NothingFound
+    Flaky
+    DifferentFailure
+    Timeout
+    Disputed
+    AmbiguousEdit
+    BrokenSuite
+    PartialFix
+    BadReview
+}
+
+priv fn simulate(seed: u64, runs: u64) -> Report {
+    assert runs > 0
+    assert runs <= RUNS_MAX
+    decisions.replay()
+    queue.replay()
+    meter.replay()
+    decisions.device_replay()
+    decisions.sweep()
+    let cases: Vec<(Fault, decisions.Outcome)> = [
+        (.Clean, .Ready),
+        (.KnownBug, .Duplicate),
+        (.NothingFound, .NoFinding),
+        (.Flaky, .Unproven),
+        (.DifferentFailure, .Unproven),
+        (.Timeout, .Unproven),
+        (.Disputed, .Refuted),
+        (.AmbiguousEdit, .NoRepair),
+        (.BrokenSuite, .Regression),
+        (.PartialFix, .Regression),
+        (.BadReview, .Rejected)
+    ]
+    let caught: u64 = 0
+    for (fault, expected) in cases {
+        for index in 0..decisions.REPLAYS {
+            assert trace(fault, index) == expected
+            if fault != .Clean { caught += 1 }
+        }
+    }
+    let stream = seed
+    let verified: u64 = 0
+    for _ in 0..runs {
+        let (fault, expected) = cases[meter.next_random(mut stream) % cases.len()]
+        let outcome = trace(fault, meter.next_random(mut stream) % decisions.REPLAYS)
+        assert outcome == expected
+        if outcome == .Ready { verified += 1 }
+    }
+    assert caught > 0
+    assert verified <= runs
+    Report {
+        seed, runs, verified,
+        rejected: runs - verified,
+        mutations_caught: caught,
+        provider_month: meter.simulate_month(seed)
+    }
+}
+
+priv fn trace(fault: Fault, index: u64) -> decisions.Outcome {
+    assert index < decisions.REPLAYS
+    let before: Vec<decisions.Observation> = []
+    let after: Vec<decisions.Observation> = []
+    for _ in 0..decisions.REPLAYS {
+        before.push(.Assertion("limit"))
+        after.push(.Pass)
+    }
+    match fault {
+        .Flaky => before[index] = .Pass
+        .DifferentFailure => before[index] = .Assertion("minimum")
+        .Timeout => before[index] = .Other
+        .PartialFix => after[index] = .Assertion("limit")
+        _ => ()
+    }
+    let claim = decisions.Claim { title: "range", probe: "limit" }
+    let replies: Vec<decisions.Reply> = [
+        if fault == .KnownBug { .KnownFinding } else { .Baseline },
+        .Hunt(if fault == .NothingFound { .None } else { .Some(move claim) }),
+        .Prove(move before),
+        .Judge(fault != .Disputed),
+        .Repair(if fault == .AmbiguousEdit { .None } else { .Some(decisions.Edit {}) }),
+        .Verify(fault != .BrokenSuite, move after),
+        .Review(fault != .BadReview)
+    ]
+    let step = decisions.start(true)
+    for reply in replies {
+        if step is .Stop(outcome) { return outcome }
+        if !(step is .Review(_)) {
+            assert decisions.advance(step, .Review(true)).is_err()
+        }
+        let .Ok(next) = decisions.advance(step, reply) else {
+            assert false
+            return .Interrupted
+        }
+        step = move next
+    }
+    match step {
+        .Publish(_) => .Ready
+        .Stop(outcome) => outcome
+        _ => {
+            assert false
+            .Interrupted
+        }
+    }
+}

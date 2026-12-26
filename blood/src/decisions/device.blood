@@ -1,0 +1,121 @@
+namespace symbiote.decisions
+
+priv const DEVICE_SECONDS_MAX: u64 = 900
+priv const SLOW_DOWN_SECONDS: u64 = 5
+priv const RENEW_EARLY_SECONDS: u64 = 120
+priv const ACCESS_SECONDS_MAX: u64 = 8 * 3600
+priv const REFRESH_SECONDS_MAX: u64 = 184 * 86400
+priv const TOKEN_BYTES_MAX: u64 = 1024
+
+@derive(Copy, Eq)
+pub enum Failure { Invalid, Expired, Denied, Disabled, Reauthorize, Unexpected }
+
+@derive(Copy)
+pub struct Waiting {
+    priv lifetime: u64
+    priv interval: u64
+}
+
+pub fn Waiting.new(lifetime: u64, interval: u64) -> Result<Waiting, Failure> {
+    if lifetime == 0 || lifetime > DEVICE_SECONDS_MAX { return .Err(.Invalid) }
+    if interval == 0 || interval >= lifetime { return .Err(.Invalid) }
+    .Ok(Waiting { lifetime, interval })
+}
+
+pub fn Waiting.delay(clock: Waiting, elapsed: u64) -> Result<u64, Failure> {
+    assert clock.interval > 0
+    assert clock.lifetime <= DEVICE_SECONDS_MAX
+    if elapsed.saturating_add(clock.interval) >= clock.lifetime { return .Err(.Expired) }
+    assert clock.interval < clock.lifetime - elapsed
+    .Ok(clock.interval)
+}
+
+pub fn Waiting.advance(mut clock: Waiting, error: str) -> Result<(), Failure> {
+    match error {
+        "authorization_pending" => .Ok(()),
+        "slow_down" => {
+            clock.interval = clock.interval.saturating_add(SLOW_DOWN_SECONDS)
+            .Ok(())
+        },
+        "access_denied" => .Err(.Denied),
+        "expired_token" => .Err(.Expired),
+        "device_flow_disabled" => .Err(.Disabled),
+        _ => .Err(.Unexpected),
+    }
+}
+
+@derive(std.Json)
+pub struct Grant {
+    pub access_token: str
+    pub refresh_token: str
+    pub expires_in: u64
+    pub refresh_token_expires_in: u64
+    pub token_type: str
+}
+
+@derive(std.Json)
+pub enum Session { Active { issued: u64, grant: Grant }, Refreshing }
+
+@derive(Eq)
+pub enum DeviceAction { SignIn, Access(str), Refresh(str) }
+
+@derive(Copy)
+pub struct AccessWindow {
+    priv issued: u64
+    priv renew: u64
+    priv revision: u64
+}
+
+pub fn AccessWindow.reusable(window: AccessWindow, now: u64, revision: u64) -> bool {
+    assert window.issued < window.renew
+    assert window.renew - window.issued <= ACCESS_SECONDS_MAX - RENEW_EARLY_SECONDS
+    window.revision == revision && window.issued <= now && now < window.renew
+}
+
+priv fn valid(token: str, prefix: str) -> bool {
+    if !token.starts_with(prefix) { return false }
+    if token.len() <= prefix.len() || token.len() > TOKEN_BYTES_MAX { return false }
+    for at in 0..token.len() {
+        let byte = token.byte(at)
+        if byte < '!' || byte > '~' { return false }
+    }
+    true
+}
+
+pub fn Session.window(session: Session, now: u64, revision: u64) -> Result<AccessWindow, Failure> {
+    let .Active { issued, grant } = session else { return .Err(.Reauthorize) }
+    match session.action(now) {
+        .Err(reason) => return .Err(reason),
+        .Ok(.Access(_)) => (),
+        _ => return .Err(.Reauthorize),
+    }
+    let duration = grant.expires_in - RENEW_EARLY_SECONDS
+    if issued > std.u64.MAX - duration { return .Err(.Invalid) }
+    let renew = issued + duration
+    assert renew > now
+    assert renew - issued < grant.refresh_token_expires_in
+    .Ok(AccessWindow { issued, renew, revision })
+}
+
+pub fn Session.action(session: Session, now: u64) -> Result<DeviceAction, Failure> {
+    let .Active { issued, grant } = session else { return .Ok(.SignIn) }
+    if now < issued { return .Err(.Invalid) }
+    let age = now - issued
+    let access = grant.expires_in
+    let refresh = grant.refresh_token_expires_in
+    if !valid(grant.access_token, "ghu_") { return .Err(.Invalid) }
+    if !valid(grant.refresh_token, "ghr_") { return .Err(.Invalid) }
+    if !std.text.eq_ignore_ascii_case(grant.token_type, "bearer") { return .Err(.Invalid) }
+    if access <= RENEW_EARLY_SECONDS || access > ACCESS_SECONDS_MAX { return .Err(.Invalid) }
+    if refresh < access || refresh > REFRESH_SECONDS_MAX { return .Err(.Invalid) }
+    if age < access - RENEW_EARLY_SECONDS {
+        assert age < refresh
+        assert access - age > RENEW_EARLY_SECONDS
+        return .Ok(.Access(grant.access_token.clone()))
+    }
+    if age < refresh {
+        assert access.saturating_sub(age) <= RENEW_EARLY_SECONDS
+        return .Ok(.Refresh(grant.refresh_token.clone()))
+    }
+    .Ok(.SignIn)
+}
