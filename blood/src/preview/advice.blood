@@ -47,7 +47,9 @@ priv fn advice(repo: Repo, project: Project, primary: str) -> Notes
     focused_notes(repo, project, primary, .Break)?
 }
 
-priv fn focused_notes(repo: Repo, project: Project, primary: str, lens: decisions.Lens) -> Notes
+priv fn focused_notes(
+    repo: Repo, project: Project, primary: str, lens: decisions.Lens, functional_only: bool = false
+) -> Notes
     needs { std.sys.Process, std.sys.Fs, store.SQLite }
     fails { Error, std.sys.IoError, std.json.Bad } {
     let selected = std.json.decode<str>(std.json.encode(lens))?
@@ -63,7 +65,7 @@ priv fn focused_notes(repo: Repo, project: Project, primary: str, lens: decision
         }
         notes.groups.push(paths.clone())
     }
-    let records = traces(repo, HISTORY_LIMIT)?
+    let records = traces(repo, HISTORY_LIMIT, functional_only)?
     let reported = reported_bugs(repo)?
     let landed: Vec<RunTrace> = []
     let refuted: Vec<RunTrace> = []

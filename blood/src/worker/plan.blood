@@ -5,7 +5,7 @@ priv fn repair_plan(repo: Repo, project: Project, ticket: Ticket) -> (verificati
     fails { Error, std.sys.IoError, std.json.Bad } {
     let target = ticket.target
     if project.base != ticket.base { fail Error { message: "base changed during repair" } }
-    let notes = advice(repo, project, target)?
+    let notes = focused_notes(repo, project, target, .Break, true)?
     let plan = check_plan(project, target, notes)?
     editable_files(mut plan, project, true)?
     plan.overruled = overruled(repo, ticket)?

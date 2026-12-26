@@ -161,10 +161,21 @@ priv struct RunTrace {
     flaky: Vec<str> = []
 }
 
-priv fn traces(repo: Repo, last: u64) -> Vec<RunTrace> needs { std.sys.Fs, store.SQLite }
+priv fn traces(repo: Repo, last: u64, functional_only: bool = false) -> Vec<RunTrace>
+    needs { std.sys.Fs, store.SQLite }
     fails { Error, std.sys.IoError, std.json.Bad } {
     if last < 1 || last > TRACE_WINDOW_MAX { fail Error { message: "invalid window" } }
     let sql = "SELECT record FROM trace WHERE id > (SELECT max(id) FROM run) - $last"
+    if functional_only {
+        sql.push("""
+             AND id IN (
+                SELECT id FROM run WHERE id > (SELECT max(id) FROM run) - $last
+                    AND coalesce(proof ->> '$.candidate.proof.claim.kind','bug')='bug'
+                    AND coalesce(record ->> '$.lens','break')='break'
+                    AND coalesce(record ->> '$.also.lens','break')='break'
+            )
+            """)
+    }
     let runs: Vec<RunTrace> = []
     let previous = std.u64.MAX
     for raw in move repo.query("$sql ORDER BY id DESC")? {
