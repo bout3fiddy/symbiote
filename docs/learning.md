@@ -9,7 +9,7 @@ symbiote policy . --file policy.json
 symbiote policy .
 ```
 
-The first command stores a policy in `.git/symbiote`, and the second shows what applies. Storing one needs a moment when no round is running, so stop `attach` first. The same goes for `learn` below.
+The first command stores a policy in `.git/symbiote`, and the second shows what applies. Storing one needs a moment when no round is running, so stop `attach` first. Only new `starts` go in at any time. `learn` below needs that moment too.
 
 ```json
 {

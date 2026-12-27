@@ -193,6 +193,15 @@ fn side_by_side(is_learning: bool) -> Result<()> {
         assert_eq!(files.len(), WORKERS, "one file hunted twice at once");
         let hunts = repo.working()?;
         assert_eq!(hunts.len(), WORKERS, "duplicate or stalled assignment");
+        for (starts, is_learning, is_taken) in [
+            (json!({"judge": {"glm-5.3": [8, 10]}}), is_learning, true),
+            (json!({}), !is_learning, false),
+        ] {
+            let rules = json!({"learning": is_learning, "starts": starts});
+            fs::write(&policy, rules.to_string())?;
+            let taken = repo.policy(Some(&policy)).is_ok();
+            assert_eq!(taken, is_taken, "with runs at work: {rules}");
+        }
         for go in releases {
             go.send(())?;
         }

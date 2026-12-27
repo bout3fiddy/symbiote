@@ -385,17 +385,32 @@ impl Repo {
 
     pub fn policy(&self, source: Option<&Path>) -> Result<Guidance> {
         if let Some(path) = source {
-            self.idle()?;
-            let mut policy: Guidance = serde_json::from_slice(&bounded(path, POLICY_BYTES_MAX)?)?;
+            let policy: Guidance = serde_json::from_slice(&bounded(path, POLICY_BYTES_MAX)?)?;
             policy.validate()?;
-            assert!((1..=FILES_PER_REPAIR).contains(&policy.max_files));
-            let idle = serde_json::to_vec(&policy.idle.take())?;
-            let data = serde_json::to_vec(&policy)?;
-            ensure!(data.len() <= POLICY_BYTES_MAX, "policy too large");
-            atomic(&self.state_dir, IDLE_POLICY, &idle)?;
-            atomic(&self.state_dir, "policy.json", &data)?;
+            self.change(|_| self.keep(policy))?;
         }
         Ok(self.discover(None)?.guidance)
+    }
+
+    fn keep(&self, mut policy: Guidance) -> Result<()> {
+        assert!(self.state_dir.is_absolute());
+        assert!((1..=FILES_PER_REPAIR).contains(&policy.max_files));
+        let is_stored = self.state_dir.join("policy.json").try_exists()?;
+        let known = self.guidance(None).ok().filter(|_| is_stored);
+        let known = known.map(|known| Guidance {
+            starts: policy.starts.clone(),
+            ..known
+        });
+        let known = known.map(|known| serde_json::to_vec(&known)).transpose()?;
+        assert!(is_stored || known.is_none());
+        if known != Some(serde_json::to_vec(&policy)?) {
+            self.idle()?;
+        }
+        let idle = serde_json::to_vec(&policy.idle.take())?;
+        let data = serde_json::to_vec(&policy)?;
+        ensure!(data.len() <= POLICY_BYTES_MAX, "policy too large");
+        atomic(&self.state_dir, IDLE_POLICY, &idle)?;
+        atomic(&self.state_dir, "policy.json", &data)
     }
 
     pub fn learn(&self, file: &Path) -> Result<serde_json::Value> {
