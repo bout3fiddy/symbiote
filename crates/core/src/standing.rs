@@ -143,12 +143,10 @@ impl Standings {
         self.fixes_per_usd = fixes_per_usd;
     }
 
-    fn price(&self, job: Action, usd: f64) -> f64 {
+    fn price(&self, usd: f64) -> f64 {
         assert!(usd.is_finite() && usd >= 0.0);
         let least = 1e9 / NANO_USD_MAX as f64;
-        let is_vote = matches!(job, Action::Judge | Action::Review);
-        let known = if is_vote { self.fixes_per_usd } else { least };
-        let price = usd * known.max(least);
+        let price = usd * self.fixes_per_usd.max(least);
         assert!(price >= usd * least);
         price
     }
@@ -245,7 +243,7 @@ impl Standings {
         }
         let usual_usd = all.cost() / (all.paid() + 1.0);
         let usd = (own.cost() + usual_usd) / (own.paid() + 1.0);
-        let price = self.price(job, usd);
+        let price = self.price(usd);
         let doubt = DOUBT * ((all.count() + 2.0).ln() / (own.count() + 1.0)).sqrt();
         assert!(price.is_finite() && price >= 0.0);
         assert!(doubt > 0.0 && spread > 0.0);
