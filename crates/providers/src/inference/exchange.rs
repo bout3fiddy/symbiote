@@ -117,7 +117,6 @@ pub(super) struct Exchange<'a> {
 #[serde(deny_unknown_fields)]
 struct Conversation {
     model: String,
-    #[serde(alias = "line")]
     tried: Vec<String>,
     instead_of: Option<String>,
     messages: Vec<Message>,

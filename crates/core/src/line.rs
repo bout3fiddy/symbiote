@@ -63,8 +63,8 @@ pub enum Kind {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Rank {
-    Report,
     Proven,
+    Report,
     Asked,
     Own,
 }

@@ -35,7 +35,7 @@ pub(super) fn replay() -> Result<()> {
     all_stale()?;
     asked_by_a_person()?;
     asked_about_another()?;
-    proven_before_asked()?;
+    proven_first()?;
     reported_beside_paused()?;
     side_by_side()?;
     refused_untried()
@@ -608,7 +608,7 @@ fn asked_about_another() -> Result<()> {
     Ok(())
 }
 
-fn proven_before_asked() -> Result<()> {
+fn proven_first() -> Result<()> {
     let dir = tempdir()?;
     let repo = one(dir.path())?;
     let mut crew = team(&[find("first way"), nothing()], "supported")?;
@@ -628,9 +628,9 @@ fn proven_before_asked() -> Result<()> {
     let [_, begun] = begun[..] else {
         bail!("no paused search")
     };
-    let next = pick(&repo, &mut held, &crew)?;
-    assert_eq!(next.run, run, "a search somebody asked for came first");
     let bug = report(&repo, "The limit is not kept.", None, None)?;
+    let next = pick(&repo, &mut held, &crew)?;
+    assert_eq!(next.run, run, "a new search came before a proven bug");
     let next = pick(&repo, &mut held, &crew)?.run;
     let row = "SELECT record -> '$.run.row' FROM run WHERE id = ?1";
     let row = repo.read::<Value>(row, [next])?;
