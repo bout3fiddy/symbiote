@@ -113,6 +113,7 @@ fn run(
     assert_eq!(originals.is_empty(), !matches!(step, Step::Verify(_)));
     let ready = configuration(plan, snapshot, step, &paths, probe, options);
     let outcome = ready.and_then(|mut config| {
+        config["proving"] = json!(matches!(step, Step::Prove(_)));
         let mut seen = run_once(sandbox, (plan, snapshot), &config)?;
         if matches!(step, Step::Verify(_)) {
             seen.ran = serde_json::from_value(config["recipe"]["checks"].take())?;
@@ -241,6 +242,7 @@ fn configuration(
         "probe": probe,
         "probe_path": snapshot.probe_path,
         "target": plan.target,
+        "proving": false,
     });
 
     assert_eq!(config["probe"].is_null(), matches!(step, Step::Baseline));
@@ -354,15 +356,22 @@ fn prove(plan: &Plan, claim: &Claim, mut verdict: ResultSet, sheet: &mut Sheet) 
         output if is_new => format!("{}\n{output}", probe.told(plan.recipe.runtime)),
         output => output,
     };
-    let probe_output = verdict.probes.first().map(told).filter(|s| !s.is_empty());
+    let mut probe_output = verdict.probes.first().map(told).filter(|s| !s.is_empty());
 
     assert!(verdict.guards.is_empty());
     assert!(verdict.timings.is_empty());
-    let probes = verdict.observations(claim, plan)?;
-    if probe_output.is_some() || verdict.check_diagnostic.is_some() {
+    let mut probes = verdict.observations(claim, plan)?;
+    if let Some(why) = verdict.check_diagnostic.take() {
+        assert!(is_new && !plan.recipe.probe_checks.is_empty());
+        probe_output = Some(format!(
+            "This does not count as a proof: a check of the project fails over this file.\n{why}"
+        ));
+        probes = probes.map(|_| Observation::Other);
+    }
+    if probe_output.is_some() {
         sheet.correction = Some(json!({
             "probe": probe_output,
-            "check_diagnostic": verdict.check_diagnostic,
+            "check_diagnostic": serde_json::Value::Null,
             "failed_tests": verdict.failed_tests,
             "failed_guard": serde_json::Value::Null,
         }));

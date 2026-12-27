@@ -160,7 +160,9 @@ impl Recipe {
             self.setup.push(argv(&format!("{manager} install")));
         }
         if scripts["typecheck"].is_string() {
-            self.checks.push(argv(&format!("{manager} run typecheck")));
+            let typecheck = argv(&format!("{manager} run typecheck"));
+            self.checks.push(typecheck.clone());
+            self.probe_checks.push(typecheck);
         }
         if scripts["test"].is_string() {
             self.checks.push(argv(&format!("{manager} run test")));

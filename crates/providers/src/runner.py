@@ -18,6 +18,7 @@ DIAGNOSTIC_SIGNALS_BYTES = 4 * 1024
 DIAGNOSTIC_TAIL_BYTES = 7 * 1024
 SCAN_BYTES_MAX = 4 * 1024 * 1024
 FAILED_TESTS_MAX = 32
+PROBE_FAULTS_MAX = 12
 FAILED_FIELD_BYTES_MAX = 256
 SETUP_SECS = 240
 CHECK_SECS = 720
@@ -443,6 +444,30 @@ def probe_source(text):
     return text
 
 
+def told_of(path, log):
+    log.seek(0)
+    place = re.compile(r"[^\s'\"`(),:]*" + re.escape(path.name) + r"(?![\w-]|\.\w)")
+    lines = []
+    for raw in iter(lambda: log.readline(OUTPUT_BYTES_MAX), b""):
+        line = raw.decode("utf-8", "replace").strip()
+        names = [name for name in place.findall(line) if name != line]
+        named = [re.sub(r"^(\.{0,2}/)*", "/", name) for name in names]
+        if any(a.endswith(f"/{path}") or f"/{path}".endswith(a) for a in named):
+            lines.append(clip_bytes(line, 320))
+        if len(lines) == PROBE_FAULTS_MAX:
+            break
+    return "\n".join(lines)
+
+
+def probe_checked(path):
+    for index, args in enumerate(RECIPE["probe_checks"]):
+        with tempfile.TemporaryFile() as log:
+            code = measured("check", index, lambda: ended(args, CHECK_SECS, log))
+            if code != 0 and (told := told_of(path, log)):
+                CHECK_DIAGNOSTIC.append(" ".join(args) + "\n" + told)
+                return
+
+
 def probe_runs(text, count, guard=None):
     if guard is None and config.get("existing"):
         probes = []
@@ -466,7 +491,9 @@ def probe_runs(text, count, guard=None):
         unchanged()
         if source_bytes(path) != text.encode():
             raise ValueError("replay changed input")
-    path.unlink()
+    if config["proving"] and all(probe["code"] != 0 for probe in probes):
+        probe_checked(path)
+    path.unlink(missing_ok=True)
     return probes
 
 

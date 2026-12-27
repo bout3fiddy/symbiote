@@ -26,6 +26,10 @@ const STUCK: &str = "CREATE TRIGGER stuck BEFORE INSERT ON stage
     WHEN new.record ->> '$.action' = 'judge' BEGIN SELECT raise(ABORT, 'stuck'); END";
 const TWICE: &str = r#"\"patch_error\":\"proposed edit matches a prior failed attempt"#;
 const SECOND_TEST: &str = "export const way = 'second'";
+const UNTYPED: &str = "export const width: string = 9";
+const REFUSED: &str = "a check of the project fails over this file";
+const TYPED: &str = r#"{"packageManager":"bun@1.3.5","scripts":{"test":"bun run range.ts",
+    "typecheck":"if grep -H 'width: string = 9' *.test.ts; then exit 2; fi"}}"#;
 pub(super) const PASSING: &str = "import { test, expect } from 'bun:test'\n\
     test('upper bound', () => { expect(1).toBe(1) })\n";
 
@@ -52,6 +56,7 @@ pub(super) fn replay() -> Result<()> {
     fixed_later()?;
     withdrawn()?;
     refused_test()?;
+    untyped_test()?;
     withdrawn_at_last()?;
     paused()?;
     broken_off()?;
@@ -1261,6 +1266,29 @@ fn refused_test() -> Result<()> {
         assert!(judges.all(|judge| judge.model != first.model));
         let last = crew.asked.iter().rfind(|call| call.step == "judge");
         assert!(last.is_some_and(|judge| !writers.contains(&family(judge))));
+    }
+    Ok(())
+}
+
+fn untyped_test() -> Result<()> {
+    let probe = sample(Runtime::Bun).probe;
+    let untyped = format!("{probe}\n{UNTYPED};\n");
+    let mended = [found("upper bound", &untyped), found("upper bound", probe)];
+    let stuck = [
+        found("upper bound", &untyped),
+        found("upper bound", &untyped),
+    ];
+    for (hunts, outcome) in [(mended, Outcome::Ready), (stuck, Outcome::Unproven)] {
+        let dir = tempdir()?;
+        let repo = one(dir.path())?;
+        commit(&repo, "package.json", Some(TYPED))?;
+        let (end, crew) = work(&repo, &hunts, "supported")?;
+        assert_eq!(end, outcome);
+        let tests = crew.asked.iter().filter(|call| call.step == "hunt");
+        let told: Vec<_> = tests.map(|call| call.messages.contains(REFUSED)).collect();
+        assert_eq!(told, [false, true], "nobody named the type check");
+        let judges = crew.asked.iter().filter(|call| call.step == "judge");
+        assert_eq!(judges.count() > 0, outcome == Outcome::Ready);
     }
     Ok(())
 }

@@ -76,6 +76,7 @@ pub struct Recipe {
     pub runtime: Runtime,
     pub setup: Vec<Vec<String>>,
     pub checks: Vec<Vec<String>>,
+    pub probe_checks: Vec<Vec<String>>,
     pub probe_path: String,
     pub probe_command: Vec<String>,
     pub probe_format: Option<String>,
@@ -202,6 +203,7 @@ impl Config {
             runtime: rt,
             setup: vec![],
             checks: vec![],
+            probe_checks: vec![],
             probe_path: String::new(),
             probe_command: vec![],
             probe_format: self.probe_format.clone(),
@@ -213,6 +215,7 @@ impl Config {
         }
         if let Some(value) = &self.checks {
             recipe.checks.clone_from(value);
+            recipe.probe_checks.clear();
         }
         ensure!(!recipe.checks.is_empty(), "no verification command");
         recipe.probe_command = cmd
@@ -253,6 +256,7 @@ impl Recipe {
         assert!(self.setup.iter().all(|args| !args.is_empty()));
         assert!(self.checks.len() <= CHECK_COMMANDS_MAX);
         assert!(self.checks.iter().all(|args| !args.is_empty()));
+        assert!(self.probe_checks.len() <= CHECK_COMMANDS_MAX);
         if !matches!(runtime, Runtime::Rust | Runtime::Go) {
             assert!(
                 self.probe_command
