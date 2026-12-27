@@ -1,7 +1,7 @@
 use crate::{Repo, Trace, journal::Stage};
 use anyhow::Result;
 use serde_json::Value;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use symbiote_core::standing::{Standings, Truth};
 use symbiote_core::{Action, Feedback, HARNESS_EPOCH, Outcome, model_family};
 
@@ -74,6 +74,7 @@ impl Repo {
             }
         }
         assert!(flawed.len() <= right.len());
+        flawed.extend(self.returned(traces));
         let is_false = |trace: &&Trace| !is_real(trace);
         let refuted = traces.iter().filter(is_false);
         let refuted: BTreeSet<_> = refuted.filter_map(|trace| trace.run.bug).collect();
@@ -110,6 +111,30 @@ impl Repo {
             flawed,
             written,
         })
+    }
+
+    fn returned(&self, traces: &[Trace]) -> BTreeSet<u64> {
+        assert!(traces.is_sorted_by(|newer, older| newer.run.id > older.run.id));
+        let is_repair = |run: &&Trace| {
+            let has_landed = run.outcome == Some(Outcome::Landed);
+            let is_false = run.feedback == Some(Feedback::FalsePositive);
+            has_landed && !is_false && run.run.undo.is_none() && run.fingerprint.is_some()
+        };
+        let has_begun_after = |later: &Trace, fix: &Trace| {
+            let merged = fix.delivery.as_ref().and_then(|end| end.merged.as_ref());
+            let is_over = fix.finished_ms < Some(later.started_ms);
+            merged.map_or(is_over, |commit| self.has(commit, &later.run.base.head))
+        };
+        let (mut landed, mut returned) = (BTreeMap::<_, Vec<&Trace>>::new(), BTreeSet::new());
+        for trace in traces.iter().rev().filter(is_repair) {
+            let bug = (&trace.run.base.branch, &trace.fingerprint);
+            let fixes = landed.entry(bug).or_default();
+            let undone = fixes.iter().filter(|fix| has_begun_after(trace, fix));
+            returned.extend(undone.map(|fix| fix.run.id));
+            fixes.push(trace);
+        }
+        assert!(returned.len() <= traces.len());
+        returned
     }
 }
 

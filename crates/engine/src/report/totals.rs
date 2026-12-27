@@ -12,8 +12,6 @@ pub(super) struct Totals<'a> {
     outcomes: Counts,
     files: BTreeMap<String, FileReport>,
     feedback: Counts,
-    repeats: Vec<Value>,
-    landed: BTreeMap<(&'a String, &'a String), u64>,
     landed_ids: BTreeSet<u64>,
     came_back_ids: BTreeSet<u64>,
     distinct: BTreeSet<&'a String>,
@@ -94,7 +92,7 @@ impl<'a> Totals<'a> {
         let count = runs.len() as u64;
         assert!(totals.proposals <= count);
         assert!(totals.feedback.values().sum::<u64>() <= count);
-        assert!(totals.ready.len() + totals.landed.len() <= runs.len());
+        assert!(totals.ready.len() + totals.landed_ids.len() <= runs.len());
         assert!(totals.pending.len() + totals.ready.len() <= runs.len());
         assert_eq!(
             totals.files.values().map(|f| f.proposed).sum::<u64>(),
@@ -110,7 +108,6 @@ impl<'a> Totals<'a> {
         );
         assert!(totals.errors.failed_by_model.values().sum::<u64>() <= totals.errors.failures);
         assert!(totals.distinct.len() as u64 <= totals.proven);
-        assert!(totals.repeats.len() as u64 <= totals.proven);
         assert!(totals.week.started <= count);
         assert!(totals.recent.started + totals.previous.started <= totals.week.started);
         assert!(totals.today.started <= totals.recent.started);
@@ -177,11 +174,7 @@ impl<'a> Totals<'a> {
         if t.outcome == Some(Outcome::Landed) {
             file.landed += 1;
             self.landed_ids.insert(id);
-            if t.feedback == Some(Feedback::Regressed)
-                || t.delivery
-                    .as_ref()
-                    .is_some_and(crate::acceptance::Receipt::broke_main)
-            {
+            if t.fate(&self.known).is_broken {
                 self.came_back_ids.insert(id);
             }
         }
@@ -192,7 +185,6 @@ impl<'a> Totals<'a> {
     }
 
     fn findings(&mut self, t: &'a Trace) {
-        let id = t.run.id;
         let file = self.files.get_mut(&t.run.target).expect("recorded file");
         for step in &t.stages {
             if step.action == Action::Prove && step.result == "reproduced" {
@@ -200,15 +192,6 @@ impl<'a> Totals<'a> {
                 file.proven += 1;
                 if let Some(key) = &t.fingerprint {
                     self.distinct.insert(key);
-                    let identity = (&t.run.base.branch, key);
-                    if let Some(previous) = self.landed.get(&identity) {
-                        self.came_back_ids.insert(*previous);
-                        self.repeats
-                            .push(json!({"previous":previous,"repeated":id,"target":t.run.target}));
-                    }
-                    if t.outcome == Some(Outcome::Landed) {
-                        self.landed.insert(identity, id);
-                    }
                 }
             }
             if step.action == Action::Judge && step.result == "approved" {
@@ -364,7 +347,7 @@ impl<'a> Totals<'a> {
             "outcomes":self.outcomes,"feedback":self.feedback,
             "reproduced":self.proven,"distinct_probes_reproduced":self.distinct.len(),
             "judge_approved":self.confirmed,"proposals":self.proposals,
-            "guard_replays":usage.guards,"same_probe_after_land":self.repeats,
+            "guard_replays":usage.guards,
             "round_duration_ms":{"p50":percentile(50),"p95":percentile(95)},
             "worker_errors":self.errors.failures,
             "sandbox_dispatches":usage.sandbox_calls,"sandbox_wall_ms":usage.sandbox_ms,

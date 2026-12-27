@@ -210,11 +210,7 @@ fn check_report(repo: &Repo) -> Result<()> {
             "incorrect cost or cached input for {name}"
         );
     }
-    assert!(
-        report["same_probe_after_land"]
-            .as_array()
-            .is_some_and(|v| v.len() == 1)
-    );
+    assert_eq!(report["north_star"]["came_back"], 1);
     assert!(report["outcomes"]["landed"] == 2);
     assert!(report["reproduced"] == 2);
     assert!(

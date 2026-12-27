@@ -24,7 +24,8 @@ pub(super) fn north_star_durability_replay() -> Result<()> {
     reject_large_edits(&repo)?;
     tools::replay_models(&repo)?;
     retries::replay(&repo)?;
-    interrupted_history(&repo, &base)
+    interrupted_history(&repo, &base)?;
+    returned(&repo, &base)
 }
 
 pub(super) struct RecordedRun<'a> {
@@ -121,7 +122,7 @@ fn history(repo: &Repo, base: &symbiote_engine::Base) -> Result<()> {
             id: 3,
             target: "b.ts",
             fp: "fp-came-back",
-            outcome: Outcome::Ready,
+            outcome: Outcome::Landed,
             model: "glm-5.3",
             nano_usd: 250_000_000,
         },
@@ -134,16 +135,16 @@ fn history(repo: &Repo, base: &symbiote_engine::Base) -> Result<()> {
 fn verify_report(repo: &Repo) -> Result<()> {
     let rep = repo.report(50)?;
     let ns = &rep["north_star"];
-    assert!(ns["landed"] == 2);
-    assert!(ns["ready"] == 1);
+    assert!(ns["landed"] == 3);
+    assert!(ns["ready"] == 0);
     assert!(ns["came_back"] == 1);
-    assert!(ns["durable_fixes"] == 1);
+    assert!(ns["durable_fixes"] == 2);
     assert!(ns["verified_fixes"] == 2);
-    assert!((ns["stickiness_rate"].as_f64().unwrap_or(0.0) - 0.5).abs() < 1e-6);
+    assert!((ns["stickiness_rate"].as_f64().unwrap_or(0.0) - 2.0 / 3.0).abs() < 1e-6);
     assert!((ns["total_usd"].as_f64().unwrap_or(0.0) - 1.0).abs() < 1e-6);
-    assert!((ns["usd_per_durable_fix"].as_f64().unwrap_or(0.0) - 1.0).abs() < 1e-6);
+    assert!((ns["usd_per_durable_fix"].as_f64().unwrap_or(0.0) - 0.5).abs() < 1e-6);
     assert!(
-        (ns["durable_fixes_per_usd"].as_f64().unwrap_or(0.0) - 1.0).abs() < 1e-6,
+        (ns["durable_fixes_per_usd"].as_f64().unwrap_or(0.0) - 2.0).abs() < 1e-6,
         "unexpected north_star metrics: {ns}"
     );
 
@@ -342,6 +343,32 @@ pub(super) fn interrupted(
 }
 
 const HUNTERS: [&str; 2] = ["deepseek/deepseek-v4.1-flash-1214", "glm-5.3"];
+
+fn returned(repo: &Repo, base: &symbiote_engine::Base) -> Result<()> {
+    for (id, change, count) in [
+        (21, ("/run/undo", json!({"commit":base.head})), 1),
+        (22, ("/started_ms", json!(1_700_000_001_000_u64)), 1),
+        (23, ("/outcome", json!("ready")), 1),
+        (24, ("/feedback", json!("false-positive")), 1),
+        (25, ("/run/undo", Value::Null), 3),
+    ] {
+        let run = RecordedRun {
+            id,
+            target: "a.ts",
+            fp: "fp-durable",
+            outcome: Outcome::Landed,
+            model: "glm-5.3",
+            nano_usd: 0,
+        };
+        let mut run = trace(base, run);
+        run["run"]["undo"] = Value::Null;
+        *run.pointer_mut(change.0).context("no such part")? = change.1;
+        keep(repo, &run)?;
+        let came_back = &repo.report(50)?["north_star"]["came_back"];
+        assert_eq!(came_back, count, "after run {id}");
+    }
+    Ok(())
+}
 
 fn interrupted_history(repo: &Repo, base: &symbiote_engine::Base) -> Result<()> {
     let interrupted = |base, id, model, reason| {
