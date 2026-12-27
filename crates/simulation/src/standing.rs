@@ -233,6 +233,22 @@ fn prices() {
         let known = standings.line(job, &[KIMI, ERGO], &[]);
         assert_eq!(known, line, "a tenth more caught for {dear}");
     }
+    for job in [Action::Judge, Action::Review, Action::Hunt] {
+        let mut standings = Standings::default();
+        for turn in 0..1000 {
+            for (model, nano_usd, caught) in [(KIMI, 7_000_000, 8), (ERGO, 100_000_000, 10)] {
+                standings.tried(job, model, Shown(true), true, 1.0);
+                standings.tried(job, model, Shown(false), turn % 10 < caught, 1.0);
+                standings.spent(job, model, nano_usd, 1.0);
+            }
+        }
+        let first = [0.0, 0.2, 1.0, 4.0, 10.0].map(|fixes_per_usd| {
+            standings.priced(fixes_per_usd);
+            standings.line(job, &[KIMI, ERGO], &[])[0]
+        });
+        let cheap = if job == Action::Hunt { ERGO } else { KIMI };
+        assert_eq!(first, [ERGO, ERGO, ERGO, cheap, cheap], "{job:?}");
+    }
 }
 
 fn times() {

@@ -53,6 +53,10 @@ impl Repo {
             .map(|trace| trace.run.id + trace.stages.len() as u64);
         let given = (starts.unwrap_or_default(), Some(seed.sum()));
         history.economy = history.proven.economy(&traces, now_ms, given)?;
+        let sure = history
+            .proven
+            .economy(&traces, now_ms, Default::default())?;
+        history.standings.priced(sure.books.lambda);
         history.open = self.read(OPEN, [json!(merged).to_string()])?;
         let sql = "WITH RECURSIVE below (id) AS (
                 SELECT id FROM line WHERE kind = 'bug' AND added_by IN ('agent', 'idle')

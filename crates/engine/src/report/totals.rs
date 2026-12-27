@@ -90,6 +90,7 @@ impl<'a> Totals<'a> {
         totals.known.rate(all, |_| 1.0);
         let weigh = |added_ms| weight(now.saturating_sub(added_ms));
         totals.known.rate(recent, weigh);
+        recent.priced(totals.economy.books.lambda);
         let count = runs.len() as u64;
         assert!(totals.proposals <= count);
         assert!(totals.feedback.values().sum::<u64>() <= count);

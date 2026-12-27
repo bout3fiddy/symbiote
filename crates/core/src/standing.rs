@@ -49,7 +49,10 @@ pub enum Seat {
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
-pub struct Standings(BTreeMap<Action, BTreeMap<String, Tally>>);
+pub struct Standings {
+    jobs: BTreeMap<Action, BTreeMap<String, Tally>>,
+    fixes_per_usd: f64,
+}
 
 pub fn weight(age_ms: u64) -> f64 {
     let weight = 0.5_f64.powf(age_ms as f64 / HALF_LIFE_MS);
@@ -129,8 +132,24 @@ impl Tally {
 impl Standings {
     fn tally(&mut self, job: Action, model: &str) -> &mut Tally {
         assert!(!model.is_empty());
-        let models = self.0.entry(job).or_default();
+        let models = self.jobs.entry(job).or_default();
         models.entry(model.to_owned()).or_default()
+    }
+
+    pub fn priced(&mut self, fixes_per_usd: f64) {
+        assert!(fixes_per_usd.is_finite());
+        assert!(fixes_per_usd >= 0.0);
+        self.fixes_per_usd = fixes_per_usd;
+    }
+
+    fn price(&self, job: Action, usd: f64) -> f64 {
+        assert!(usd.is_finite() && usd >= 0.0);
+        let least = 1e9 / NANO_USD_MAX as f64;
+        let is_vote = matches!(job, Action::Judge | Action::Review);
+        let known = if is_vote { self.fixes_per_usd } else { least };
+        let price = usd * known.max(least);
+        assert!(price >= usd * least);
+        price
     }
 
     pub fn spent(&mut self, job: Action, model: &str, nano_usd: u64, weight: f64) {
@@ -203,7 +222,7 @@ impl Standings {
 
     fn own(&self, job: Action, model: &str) -> Tally {
         assert!(!model.is_empty());
-        let own = self.0.get(&job).and_then(|models| models.get(model));
+        let own = self.jobs.get(&job).and_then(|models| models.get(model));
         let own = own.copied().unwrap_or_default();
         assert!(own.tried() >= own.count());
         own
@@ -211,7 +230,7 @@ impl Standings {
 
     fn worth(&self, job: Action, model: &str) -> [f64; 3] {
         let own = self.own(job, model);
-        let all = self.0.get(&job).into_iter().flat_map(BTreeMap::values);
+        let all = self.jobs.get(&job).into_iter().flat_map(BTreeMap::values);
         let all = all.fold(Tally::default(), Tally::add);
         let share = |[right, tries]: [f64; 2], usual: f64| (right + usual) / (tries + 1.0);
         let usual = all.shares().map(|all| share(all, PRIOR));
@@ -225,7 +244,7 @@ impl Standings {
         }
         let usual_usd = all.cost() / (all.paid() + 1.0);
         let usd = (own.cost() + usual_usd) / (own.paid() + 1.0);
-        let price = usd * 1e9 / NANO_USD_MAX as f64;
+        let price = self.price(job, usd);
         let doubt = DOUBT * ((all.count() + 2.0).ln() / (own.count() + 1.0)).sqrt();
         assert!(price.is_finite() && price >= 0.0);
         assert!(doubt > 0.0 && spread > 0.0);
@@ -234,7 +253,7 @@ impl Standings {
 
     fn luck(&self, job: Action, model: &str) -> f64 {
         const DRAWS: u64 = 12;
-        let all = self.0.get(&job).into_iter().flat_map(BTreeMap::values);
+        let all = self.jobs.get(&job).into_iter().flat_map(BTreeMap::values);
         let mix = |seed: u64, next: u64| (seed ^ next).wrapping_mul(0x0100_0000_01b3);
         let now = all.map(|tally| tally.results);
         let seed = now.fold(job as u64 + 1, |seed, now| mix(seed ^ (seed >> 32), now));
@@ -295,8 +314,8 @@ impl Standings {
     }
 
     pub fn rows(&self) -> impl Iterator<Item = (Action, &str, Tally, f64)> {
-        let known: BTreeSet<&String> = self.0.values().flat_map(BTreeMap::keys).collect();
-        self.0.iter().flat_map(move |(job, models)| {
+        let known: BTreeSet<&String> = self.jobs.values().flat_map(BTreeMap::keys).collect();
+        self.jobs.iter().flat_map(move |(job, models)| {
             known.clone().into_iter().map(move |model| {
                 let tally = models.get(model).copied().unwrap_or_default();
                 (*job, model.as_str(), tally, self.worth(*job, model)[0])
