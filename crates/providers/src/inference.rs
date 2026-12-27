@@ -55,13 +55,12 @@ pub fn ask(
     let draft = prior.and_then(|prior| Edit::deserialize(&prior["replace_patch"]).ok());
     let (id, message) = context::prepare(step, plan, sheet, is_mend)?;
     let prefix = context::prefix(plan, snapshot, step, sheet.fast)?;
-    let job = [Action::Hunt, Action::Repair][usize::from(matches!(step, Step::Repair(_)))];
-    let without = [&sheet.exclude_models[..], &sheet.writers, &[id.to_owned()]].concat();
-    let spares = plan.standings.line(job, MODELS, &without);
-    assert!(!spares.contains(&id));
     let origin = sheet.origin.clone();
     let files = standing(step, plan, snapshot)?;
-    let without = sheet.exclude_models.clone();
+    let (writers, without) = (sheet.writers.clone(), sheet.exclude_models.clone());
+    let job = (plan, step.action().context("no job")?);
+    let stand_in =
+        |tried: &[String], meter: &Meter| next(job, (&writers, &without), (tried, meter));
     let task = Exchange {
         id,
         who: &speaker(step)?,
@@ -72,7 +71,7 @@ pub fn ask(
             Step::Repair(_) => KNOBS.repair,
             _ => KNOBS.hunt,
         },
-        spares: &spares,
+        stand_in: &stand_in,
         without: &without,
         plan,
         snapshot,
@@ -91,6 +90,27 @@ pub fn ask(
         Step::Repair(_) => repair(model, task, &message, sheet),
         _ => bail!("invalid response stage"),
     }
+}
+
+fn next(
+    (plan, job): (&Plan, Action),
+    (writers, without): (&[String], &[String]),
+    (tried, meter): (&[String], &Meter),
+) -> Option<&'static str> {
+    let without = [tried, without].concat();
+    let own = meter.calls.iter().filter_map(Meter::writer);
+    let mut turns: Vec<_> = writers.iter().chain(own).cloned().collect();
+    turns.dedup();
+    assert!(turns.len() <= writers.len() + meter.calls.len());
+    let next = if job == Action::Repair {
+        plan.economy.next(MODELS, &turns, &without)
+    } else {
+        let line = plan.standings.line(job, MODELS, &without);
+        line.first().copied()
+    };
+    assert!(next.is_none_or(|next| MODELS.contains(&next)));
+    assert!(next.is_none_or(|next| !without.iter().any(|model| model == next)));
+    next
 }
 
 fn speaker(step: &Step) -> Result<String> {
@@ -546,9 +566,9 @@ pub fn check_reachability(
     (plan, snapshot, machine): (&Plan, &Snapshot, &dyn Machine),
     sheet: &mut Sheet,
 ) -> Result<(bool, Option<String>)> {
-    let judges = plan.standings.line(Action::Judge, MODELS, &[]);
-    let (&id, spares) = judges.split_first().context("no judge")?;
-    assert!(!spares.contains(&id));
+    let job = (plan, Action::Judge);
+    let stand_in = |tried: &[String], meter: &Meter| next(job, (&[], &[]), (tried, meter));
+    let id = stand_in(&[], &sheet.meter).context("no judge")?;
     let prefix = json!({
         "runtime": plan.recipe.runtime,
     })
@@ -576,7 +596,7 @@ pub fn check_reachability(
         who: "reach",
         prefix: &prefix,
         effort: Effort::High,
-        spares,
+        stand_in: &stand_in,
         without: &[],
         plan,
         snapshot,

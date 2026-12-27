@@ -96,6 +96,7 @@ pub struct Plan {
     pub lens: symbiote_core::Lens,
     pub hunter_model: Option<String>,
     pub standings: symbiote_core::standing::Standings,
+    pub economy: symbiote_core::economy::Economy,
     pub targets: usize,
     pub recipe: Recipe,
     pub bytes: usize,

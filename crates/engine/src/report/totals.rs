@@ -27,6 +27,7 @@ pub(super) struct Totals<'a> {
     usage: UsageTotals,
     errors: Errors,
     standings: [Standings; 2],
+    economy: symbiote_core::economy::Economy,
     known: Proven,
 }
 
@@ -70,8 +71,9 @@ impl<'a> Totals<'a> {
         assert_eq!(all.rows().count(), recent.rows().count());
     }
 
-    pub(super) fn aggregate(runs: &'a [Trace], known: Proven, now: u64) -> Self {
+    pub(super) fn aggregate(runs: &'a [Trace], known: Proven, now: u64) -> std::io::Result<Self> {
         let mut totals = Self {
+            economy: known.economy(runs, now, Default::default())?,
             known,
             ..Self::default()
         };
@@ -125,7 +127,7 @@ impl<'a> Totals<'a> {
             totals.files.values().map(|f| f.rounds).sum::<u64>(),
             runs.len() as u64
         );
-        totals
+        Ok(totals)
     }
 
     fn record(&mut self, t: &Trace, now: u64) {
@@ -314,12 +316,18 @@ impl<'a> Totals<'a> {
 
     fn standings(&self) -> Value {
         let [all, recent] = &self.standings;
+        let books = &self.economy.books;
+        let (first, fix_usd) = (books.value(0), 1.0 / books.lambda.max(1e-9));
         let mut jobs = BTreeMap::<Action, BTreeMap<&str, Value>>::new();
         for ((job, model, tally, _), now) in all.rows().zip(recent.rows()) {
             assert_eq!((job, model), (now.0, now.1));
             let of = |kind: usize| json!({"tries":tally.tries[kind],"right":tally.right[kind]});
+            let worth = match job {
+                Action::Repair => (first + self.economy.gain(model, 0)) * fix_usd,
+                _ => now.3,
+            };
             let row = json!({
-                "sound":of(1),"unsound":of(0),"open":tally.open,"usd":tally.usd,"worth":now.3
+                "sound":of(1),"unsound":of(0),"open":tally.open,"usd":tally.usd,"worth":worth
             });
             let earlier = jobs.entry(job).or_default().insert(model, row);
             assert!(earlier.is_none());

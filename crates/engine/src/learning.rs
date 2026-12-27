@@ -1,3 +1,4 @@
+mod economy;
 mod history;
 mod proven;
 mod standing;
@@ -335,6 +336,7 @@ pub(crate) struct History {
     pub covered: Vec<(String, symbiote_core::Lens, String)>,
     pub open: Vec<(String, String)>,
     pub standings: symbiote_core::standing::Standings,
+    pub economy: symbiote_core::economy::Economy,
     pub signals: BTreeMap<String, Signals>,
     pub groups: Vec<Vec<String>>,
     pub refusals: Vec<String>,

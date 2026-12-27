@@ -4,6 +4,7 @@ pub mod ballot;
 pub mod bug;
 pub mod device;
 pub mod dispatch;
+pub mod economy;
 pub mod intent;
 pub mod knobs;
 mod learning;

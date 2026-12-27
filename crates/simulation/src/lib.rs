@@ -2,6 +2,7 @@ mod checks;
 mod copies;
 mod delivery;
 mod device;
+mod economy;
 mod fixture;
 mod fuse;
 mod gateway;
@@ -32,6 +33,7 @@ pub fn simulate(seed: u64, runs: u32) -> Result<Report> {
     gateway::replay()?;
     checks::replay()?;
     standing::replay()?;
+    economy::replay(seed);
     transitions::replay();
     schedule::replay();
     pace::replay()?;

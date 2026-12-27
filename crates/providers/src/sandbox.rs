@@ -11,10 +11,6 @@ use symbiote_engine::{Plan, Snapshot, process};
 pub(crate) const OUTPUT_BYTES_MAX: usize = 256 * 1024;
 pub const ARCHIVE_BYTES_MAX: usize = 128 * 1024 * 1024;
 const ARCHIVE_TIMEOUT_SECS: u64 = 120;
-const STEPS: usize = 3;
-const CORES: usize = 2;
-
-const _: () = assert!(STEPS >= CORES, "a core without a step");
 
 pub trait Sandbox: Send {
     fn run(&mut self, plan: &Plan, root: &Path) -> Result<Vec<u8>>;
@@ -52,11 +48,9 @@ impl Capacity for Local {
     }
 
     fn available(&self) -> Result<Availability> {
-        let count = std::thread::available_parallelism()?.get();
         let copies = machine::names(self.machine())?.len();
-        assert!(count > 0);
         Ok(Availability {
-            parallel_starts: (count * STEPS / CORES).min(WORKERS_MAX),
+            parallel_starts: symbiote_engine::places()?,
             blocked: None,
             retry_at_ms: 0,
             monthly: None,

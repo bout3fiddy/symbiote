@@ -89,7 +89,7 @@ fn drafted(later: &[Stage], fate: Fate) -> Truth {
 }
 
 impl Trace {
-    fn fate(&self, proven: &Proven) -> Fate {
+    pub(super) fn fate(&self, proven: &Proven) -> Fate {
         let is_landed = self.outcome == Some(Outcome::Landed);
         let is_real = is_landed || self.run.bug.is_some_and(|bug| proven.bugs.contains(&bug));
         let is_red = |receipt: &Receipt| {

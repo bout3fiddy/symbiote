@@ -1,5 +1,5 @@
 use super::*;
-use symbiote_providers::catalog::{DEEPSEEK, ERGO, GLM, KIMI, MIMO};
+use symbiote_providers::catalog::{ERGO, GLM, MIMO};
 
 const LIMITED: &str = "Math.min.bind(null, 99)";
 const VERDICTS: [&str; 2] = ["special-cased inputs", "missing general fix"];
@@ -66,19 +66,19 @@ test("preserves equal five", () => {
         assert_eq!(repo.read::<String>(finder, [])?, [MIMO]);
         assert!(resume::apart(&repo, repo.last_run()?)? >= 3);
         if is_forgotten {
-            three_wrote(&repo, case)?;
+            handoff(&repo, case)?;
         }
     }
     Ok(())
 }
 
-fn three_wrote(repo: &Repo, case: Sample) -> Result<()> {
+fn handoff(repo: &Repo, case: Sample) -> Result<()> {
     let writers = "SELECT record -> '$.meter.model' FROM stage
         WHERE record ->> '$.action' = 'repair' AND record ->> '$.result' = 'proposed'
         ORDER BY run, nr";
     let writers = repo.read::<String>(writers, [])?;
-    assert_eq!(writers, [ERGO, GLM, DEEPSEEK], "three writers in one run");
-    rebase::interrupted::read_by_others(repo, case, &[MIMO, ERGO, GLM, DEEPSEEK])
+    assert_eq!(writers, [ERGO, ERGO, GLM], "handoff after three refusals");
+    rebase::interrupted::read_by_others(repo, case, &[MIMO, ERGO, GLM])
 }
 
 fn found_by(repo: &Repo, finder: &str) -> Result<()> {
@@ -140,7 +140,7 @@ impl Model for CheckRetry {
                     6 | 9 => {
                         let retry = turn / 3 - 1;
                         let corr = if self.is_forgotten {
-                            afresh(&q, [GLM, KIMI][retry - 1])?
+                            afresh(&q, ERGO)?
                         } else {
                             continued(&q, "Math.min", "review_rejection")?
                         };
@@ -157,8 +157,7 @@ impl Model for CheckRetry {
                         draft(retry)
                     }
                     10 => {
-                        let writer = [GLM, DEEPSEEK][usize::from(self.is_forgotten)];
-                        let corr = afresh(&q, writer)?;
+                        let corr = afresh(&q, GLM)?;
                         let why = corr["patch_error"].as_str().context("tested again")?;
                         assert!(why.contains("matches a prior failed attempt"), "{corr}");
                         assert_eq!(corr["retry"], 3);

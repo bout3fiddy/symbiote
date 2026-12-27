@@ -95,13 +95,15 @@ const REVISED: &str = "That patch was refused. The untrusted edit below replaces
     gone, then look for new defects, reading more where needed. A passed list from before \
     does not count for this edit, only one given below. Return the complete JSON object.";
 
+type StandIn<'a> = &'a (dyn Fn(&[String], &Meter) -> Option<&'static str> + Sync);
+
 #[derive(Clone, Copy)]
 pub(super) struct Exchange<'a> {
     pub id: &'a str,
     pub who: &'a str,
     pub prefix: &'a str,
     pub effort: Effort,
-    pub spares: &'a [&'static str],
+    pub stand_in: StandIn<'a>,
     pub without: &'a [String],
     pub plan: &'a Plan,
     pub snapshot: &'a Snapshot,
@@ -115,7 +117,8 @@ pub(super) struct Exchange<'a> {
 #[serde(deny_unknown_fields)]
 struct Conversation {
     model: String,
-    line: Vec<String>,
+    #[serde(alias = "line")]
+    tried: Vec<String>,
     instead_of: Option<String>,
     messages: Vec<Message>,
     partial: String,
@@ -269,7 +272,7 @@ impl<'a> Exchange<'a> {
                     Err(error) => {
                         let call = &mut sheet.meter.calls[asked];
                         call.reason.get_or_insert_with(|| "no_answer".into());
-                        profile = chat.hand_over(&mut sheet.meter).ok_or(error)?;
+                        profile = chat.hand_over(&self, &mut sheet.meter).ok_or(error)?;
                         self.id = profile.id;
                         continue;
                     }
@@ -389,11 +392,9 @@ impl Conversation {
 
     fn open(task: &Exchange<'_>, stage: &Value, desk: &Desk<'_>) -> Self {
         assert!(!task.prefix.is_empty());
-        assert!(!task.spares.contains(&task.id));
-        let line = task.spares.iter().take(SPARES_MAX);
+        assert!(MODELS.contains(&task.id));
         Self {
             model: task.id.to_owned(),
-            line: line.map(|spare| (*spare).to_owned()).collect(),
             messages: opening(task.prefix.into(), stage, task.id),
             base: desk.base(),
             copy: desk.name.clone(),
@@ -450,7 +451,7 @@ impl Conversation {
         self.messages.push(Message::User(next));
         Self {
             model: self.model,
-            line: self.line,
+            tried: self.tried,
             messages: self.messages,
             base: self.base,
             copy: desk.name.clone(),
@@ -580,14 +581,17 @@ impl Conversation {
         }
     }
 
-    fn hand_over(&mut self, meter: &mut Meter) -> Option<Profile> {
-        assert!(self.line.len() <= SPARES_MAX);
-        let next = (!self.line.is_empty()).then(|| self.line.remove(0))?;
-        assert_ne!(meter.model.as_deref(), Some(&*next));
-        assert_ne!(self.model, next);
-        assert!(!self.line.contains(&next));
-        let profile = resolve(&next)?;
-        let before = std::mem::replace(&mut self.model, next);
+    fn hand_over(&mut self, task: &Exchange<'_>, meter: &mut Meter) -> Option<Profile> {
+        assert!(self.tried.len() <= SPARES_MAX);
+        if self.tried.len() == SPARES_MAX {
+            return None;
+        }
+        self.tried.push(self.model.clone());
+        let next = (task.stand_in)(&self.tried, meter)?;
+        assert!(!self.tried.iter().any(|model| model == next));
+        assert_ne!(meter.model.as_deref(), Some(next));
+        let profile = resolve(next)?;
+        let before = std::mem::replace(&mut self.model, next.to_owned());
         self.instead_of.get_or_insert(before);
         meter.model = meter.model.take().map(|_| profile.id.into());
         self.corrections = Corrections::default();

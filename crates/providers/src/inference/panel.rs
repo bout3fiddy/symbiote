@@ -209,7 +209,7 @@ fn vote(
     let task = Exchange {
         id: voter,
         who: &who,
-        spares: &[],
+        stand_in: &|_, _| None,
         ..task
     };
     let outcome = task.checked(model, stage, local, |vote, _, _| {

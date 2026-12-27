@@ -1,7 +1,7 @@
 use super::*;
 use crate::{Base, Trace};
 use serde_json::json;
-use symbiote_core::standing::{Standings, weight};
+use symbiote_core::standing::weight;
 use symbiote_core::{Action, Feedback, Outcome};
 
 const OPEN: &str = "SELECT json_array(body ->> '$.target', body ->> '$.claim.title') FROM line
@@ -11,15 +11,16 @@ const OPEN: &str = "SELECT json_array(body ->> '$.target', body ->> '$.claim.tit
     ) ORDER BY id DESC";
 
 impl Repo {
-    pub(crate) fn standings(&self, learning: bool) -> Result<Standings> {
+    pub(crate) fn rank(&self, plan: &mut crate::Plan) -> Result<()> {
         let policy = Guidance {
-            learning,
+            learning: plan.advice.learning,
             starts: self.guidance(None)?.starts,
             ..Guidance::default()
         };
-        let standings = self.history(&policy)?.standings;
-        assert!(learning || standings.rows().next().is_none());
-        Ok(standings)
+        let history = self.history(&policy)?;
+        (plan.standings, plan.economy) = (history.standings, history.economy);
+        assert!(policy.learning || plan.standings.rows().next().is_none());
+        Ok(())
     }
 
     pub(crate) fn history(&self, policy: &Guidance) -> Result<History> {
@@ -42,15 +43,17 @@ impl Repo {
         assert!(seed_count <= FIXES_MAX);
         let (base, now_ms) = (self.base()?, crate::now_ms()?);
         let merged = self.merged_runs(&base.head)?;
-        let traces = self.traces(TRAINING_RUNS)?;
+        let mut traces = self.traces(TRAINING_RUNS)?;
         let trace_count = traces.len();
         history.proven = self.proven(&traces)?;
+        traces.retain(|trace| trace.run.base.branch == base.branch);
+        let starts = policy.starts.get(&Action::Repair).cloned();
+        let seed = traces
+            .iter()
+            .map(|trace| trace.run.id + trace.stages.len() as u64);
+        let given = (starts.unwrap_or_default(), Some(seed.sum()));
+        history.economy = history.proven.economy(&traces, now_ms, given)?;
         history.open = self.read(OPEN, [json!(merged).to_string()])?;
-        assert!(
-            traces
-                .windows(2)
-                .all(|pair| pair[0].run.id > pair[1].run.id)
-        );
         let sql = "WITH RECURSIVE below (id) AS (
                 SELECT id FROM line WHERE kind = 'bug' AND added_by IN ('agent', 'idle')
                 UNION SELECT line.id FROM below JOIN line ON line.parent = below.id
@@ -58,9 +61,6 @@ impl Repo {
             ) SELECT json_quote(id) FROM below";
         let reported: BTreeSet<_> = self.read::<u64>(sql, [])?.into_iter().collect();
         for trace in traces {
-            if trace.run.base.branch != base.branch {
-                continue;
-            }
             let age_ms = now_ms.saturating_sub(trace.finished_ms.unwrap_or(now_ms));
             assert!(age_ms == 0 || trace.outcome.is_some());
             trace.rate(&mut history.standings, weight(age_ms), &history.proven);

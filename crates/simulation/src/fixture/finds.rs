@@ -683,7 +683,6 @@ fn side_by_side() -> Result<()> {
     let failed = stage("repair", "no_valid_edit", &[(ERGO, None, 1)]);
     record(&repo, 21, 0, None, json!([failed]))?;
     let writers = [next()?, next()?].map(Option::unwrap_or_default);
-    let is_new = writers[0] != writers[1] && !writers.iter().any(|model| model == ERGO);
-    assert!(is_new, "a failed draft was not seen: {writers:?}");
+    assert_eq!(writers, [ERGO, ERGO], "an unfinished run changed the draw");
     Ok(())
 }

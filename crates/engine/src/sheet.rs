@@ -22,6 +22,8 @@ pub struct Sheet {
     #[serde(skip)]
     pub writers: Vec<String>,
     #[serde(skip)]
+    pub is_stuck: bool,
+    #[serde(skip)]
     pub target: Option<String>,
     #[serde(skip)]
     pub is_other: bool,

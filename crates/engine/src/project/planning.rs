@@ -187,7 +187,6 @@ impl Planning<'_> {
         };
         self.repo
             .populate_episodic(&self.history, base, focus, &mut advice);
-        let change_diff = excerpt(self.repo, &base.head, primary);
         let editable = targets.iter().map(|f| (f.path.clone(), f.mode.clone()));
         let editable = editable.collect();
         let context = context_paths(files, guidance, config, runtime);
@@ -197,7 +196,7 @@ impl Planning<'_> {
         assert!(editable.contains_key(primary));
         assert!(companions.len() < guidance.max_files);
         Ok(Plan {
-            change_diff,
+            change_diff: excerpt(self.repo, &base.head, primary),
             area_focus: guidance.area_focus(primary),
             kept_test: self.kept_test(own, &hardening, &recipe),
             editable,
@@ -220,6 +219,7 @@ impl Planning<'_> {
             lens,
             hunter_model: hunter.map(str::to_owned),
             standings: self.history.standings,
+            economy: self.history.economy,
             mode: target.mode.clone(),
             undo: None,
             basis: None,

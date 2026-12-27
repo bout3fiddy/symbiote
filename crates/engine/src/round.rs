@@ -408,21 +408,16 @@ impl Round {
             repo.remind(&run, &mut sheet)?;
         }
         if matches!(step, Step::Judge(_) | Step::Repair(_) | Step::Review(_)) {
-            self.plan.standings = repo.standings(self.plan.advice.learning)?;
+            repo.rank(&mut self.plan)?;
         }
+        let writers = run.stages.iter().flat_map(journal::Stage::writers);
+        sheet.writers = writers.cloned().collect();
+        sheet.writers.dedup();
         let retries = sheet
             .correction
             .as_ref()
             .and_then(|told| told["retry"].as_u64());
-        if retries >= Some(u64::from(REPAIRS_MAX / 2)) {
-            let drafts = run
-                .stages
-                .iter()
-                .filter(|stage| stage.action == Action::Repair);
-            sheet
-                .writers
-                .extend(drafts.filter_map(|stage| stage.meter.model.clone()));
-        }
+        sheet.is_stuck = retries >= Some(u64::from(REPAIRS_MAX / 2));
         let nth = (&step, run.stages.len(), &self.plan);
         sheet.origin = Some(Origin::new(repo, (run.run.id, run.latest()), nth));
         let given = match step {

@@ -1,10 +1,12 @@
 use super::*;
+use symbiote_core::dispatch::SPARES_MAX;
 use symbiote_core::line::Kind;
-use symbiote_core::standing::{Standings, Truth};
+use symbiote_core::standing::Standings;
 use symbiote_core::{Feedback, REPAIRS_MAX};
 use symbiote_providers::catalog::{
     DEEPSEEK, ERGO, GLM, GLM_FLASH, INKLING, KIMI, MIMO, MODELS, QWEN,
 };
+use symbiote_providers::model::Finish;
 
 type Call<'a> = (&'a str, Option<&'a str>, u64);
 type Row<'a> = (&'a str, &'a str, [u64; 2], [u64; 2], u32, u64);
@@ -589,15 +591,15 @@ fn handed_in() -> Result<()> {
 fn three_times() -> Result<()> {
     let dir = tempdir()?;
     let repo = hunt::one(dir.path())?;
-    let draft = |model: &&str| stage("repair", "proposed", &[(*model, None, 1)]);
-    let review = |end| stage("review", end, &[(QWEN, Some(end), 1)]);
-    let others = MODELS.iter().filter(|model| **model != ERGO);
-    let refused = others.flat_map(|model| [draft(model), stage("verify", "checks_failed", &[])]);
-    let stages = json!(Vec::from_iter(
-        refused.chain([draft(&ERGO), review("approved")])
-    ));
-    for id in 21..=25 {
-        record(&repo, id, 0, Outcome::Landed, stages.clone())?;
+    for (id, model) in (21..).zip(MODELS.repeat(8)) {
+        let (vote, end) = match model {
+            GLM => ("approved", Outcome::Landed),
+            _ => ("rejected", Outcome::Rejected),
+        };
+        let draft = stage("repair", "proposed", &[(model, None, 1)]);
+        let review = stage("review", vote, &[(QWEN, Some(vote), 1)]);
+        let stages = json!([draft, stage("verify", "passed", &[]), review]);
+        record(&repo, id, 0, end, stages)?;
     }
     let find = hunt::found("upper bound", sample(Runtime::Bun).probe);
     let (end, _) = hunt::work(&repo, &[find], "no edit")?;
@@ -610,7 +612,7 @@ fn three_times() -> Result<()> {
         .map(|stage| stage["meter"]["model"].as_str())
         .collect();
     assert_eq!(writers.len(), REPAIRS_MAX as usize);
-    let is_best = |(at, writer): (usize, &Option<&str>)| (at < 3) == (*writer == Some(ERGO));
+    let is_best = |(at, writer): (usize, &Option<&str>)| (at < 3) == (*writer == Some(GLM));
     assert!(writers.iter().enumerate().all(is_best), "{writers:?}");
     Ok(())
 }
@@ -707,17 +709,25 @@ fn counted(jobs: &Value, rows: &[Row<'_>], parts: f64) -> Result<()> {
     Ok(())
 }
 
-struct Refusing(Vec<String>);
+struct Refusing {
+    asked: Vec<String>,
+    is_begun: bool,
+}
 
 impl Model for Refusing {
     fn complete(&mut self, input: Request<'_>) -> Result<Response> {
-        self.0.push(input.profile.id.to_owned());
-        bail!("Boundless HTTP 502")
+        self.asked.push(input.profile.id.to_owned());
+        ensure!(std::mem::take(&mut self.is_begun), "Boundless HTTP 502");
+        Ok(Response {
+            text: "soon".into(),
+            finish: Finish::Stop,
+            ..Response::default()
+        })
     }
 }
 
 fn check_seats(repo: &Repo) -> Result<()> {
-    let mut plan = repo.plan(repo.discover(None)?, Runtime::Bun)?;
+    let plan = repo.plan(repo.discover(None)?, Runtime::Bun)?;
     assert_ne!(plan.standings, Standings::default());
     let misses = |name: &str| {
         let mut rows = plan.standings.rows();
@@ -733,66 +743,55 @@ fn check_seats(repo: &Repo) -> Result<()> {
     };
     let (judge, repair) = (Step::Judge(proof.clone()), Step::Repair(proof));
     let everyone = [INKLING, GLM, KIMI, QWEN, ERGO, DEEPSEEK, MIMO];
-    check_line(repo, &plan, (&judge, &[]), &everyone)?;
+    check_line(repo, &plan, (&judge, &[], false), &everyone)?;
     check_line(
         repo,
         &plan,
-        (&Step::Hunt, &[]),
+        (&Step::Hunt, &[], false),
         &[KIMI, DEEPSEEK, MIMO, GLM],
     )?;
-    check_line(repo, &plan, (&repair, &[]), &[])?;
-    check_line(
-        repo,
-        &plan,
-        (&repair, &[GLM_FLASH]),
-        &[ERGO, DEEPSEEK, QWEN, MIMO],
-    )?;
-    for _ in 0..9 {
-        let standings = &mut plan.standings;
-        standings.tried(Action::Repair, KIMI, Truth::Shown(true), true, 1.0);
+    assert!(plan.economy.books.lambda > 0.0);
+    for writers in [&[][..], &[GLM_FLASH], &[KIMI, GLM], MODELS] {
+        for is_begun in [false, true] {
+            let mut turns: Vec<_> = writers.iter().map(|model| model.to_string()).collect();
+            let (mut tried, mut line) = (vec![], vec![]);
+            while tried.len() <= SPARES_MAX {
+                let next = plan.economy.next(MODELS, &turns, &tried);
+                let next = next.context("nobody is left")?;
+                if is_begun && tried.is_empty() {
+                    turns.push(next.to_owned());
+                    line.push(next);
+                }
+                tried.push(next.to_owned());
+                line.push(next);
+            }
+            check_line(repo, &plan, (&repair, writers, is_begun), &line)?;
+        }
     }
-    check_line(repo, &plan, (&repair, &[]), &[])?;
-    check_line(
-        repo,
-        &plan,
-        (&repair, &[GLM_FLASH]),
-        &[KIMI, ERGO, INKLING, DEEPSEEK],
-    )?;
-    for model in MODELS.repeat(5) {
-        let standings = &mut plan.standings;
-        standings.tried(Action::Repair, model, Truth::Open, false, 1.0);
-    }
-    check_line(repo, &plan, (&repair, &[]), &[])?;
-    check_line(
-        repo,
-        &plan,
-        (&repair, &[KIMI]),
-        &[ERGO, GLM_FLASH, INKLING, DEEPSEEK],
-    )
+    Ok(())
 }
 
 fn check_line(
     repo: &Repo,
     plan: &Plan,
-    (step, writers): (&Step, &[&str]),
+    (step, writers, is_begun): (&Step, &[&str], bool),
     line: &[&str],
 ) -> Result<()> {
     let mut team = Team {
-        model: Refusing(vec![]),
+        model: Refusing {
+            asked: vec![],
+            is_begun,
+        },
         sandbox: Disposable::new(sample(Runtime::Bun))?,
     };
     let mut sheet = symbiote_engine::Sheet {
         writers: writers.iter().map(|model| model.to_string()).collect(),
+        is_stuck: true,
         ..Default::default()
     };
     let reply = team.execute(step, plan, &repo.snapshot(plan)?, &mut sheet);
     assert!(reply.is_err());
-    let (asked, job) = (team.model.0, step.action().context("no job")?);
-    if line.is_empty() {
-        let known = plan.standings.line(job, MODELS, &asked[..1]);
-        assert_eq!(asked[1..], known[..3], "{job:?} after a trial");
-    } else {
-        assert_eq!(asked, line, "{job:?} after {writers:?}");
-    }
+    let (asked, job) = (team.model.asked, step.action().context("no job")?);
+    assert_eq!(asked, line, "{job:?} after {writers:?}");
     Ok(())
 }

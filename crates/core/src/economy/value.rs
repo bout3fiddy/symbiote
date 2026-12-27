@@ -1,0 +1,89 @@
+use crate::pace::USD_HOUR;
+
+pub const EPISODES_MAX: usize = 4096;
+const TURNS_MAX: usize = 64;
+
+#[derive(Clone, Debug)]
+pub struct Turn {
+    pub writer: String,
+    pub cost: f64,
+}
+
+#[derive(Clone, Debug)]
+pub struct Episode {
+    pub id: u64,
+    pub weight: f64,
+    pub is_landed: bool,
+    pub before: f64,
+    pub turns: Vec<Turn>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(super) struct Mean {
+    pub(super) value: f64,
+    weight: f64,
+}
+
+#[derive(Debug, Default, PartialEq)]
+pub struct Books {
+    pub lambda: f64,
+    rounds: Vec<Mean>,
+}
+
+pub fn price(usd: f64, minutes: f64, places: usize) -> f64 {
+    assert!(usd >= 0.0 && minutes >= 0.0);
+    assert!(places > 0);
+    usd + minutes * USD_HOUR / (60 * places) as f64
+}
+
+impl Mean {
+    pub(super) fn add(&mut self, value: f64, weight: f64) {
+        assert!(value.is_finite());
+        assert!(weight.is_finite() && weight >= 0.0);
+        self.weight += weight;
+        if weight > 0.0 {
+            self.value += (value - self.value) * (weight / self.weight);
+        }
+    }
+}
+
+impl Books {
+    pub fn new(runs: &[Episode]) -> Self {
+        assert!(runs.len() <= EPISODES_MAX);
+        let (mut landed, mut spent) = (0.0, 0.0);
+        for run in runs {
+            assert!(run.turns.len() <= TURNS_MAX);
+            let costs = run.turns.iter().map(|turn| turn.cost);
+            landed += run.weight * f64::from(run.is_landed);
+            spent += run.weight * (run.before + costs.sum::<f64>());
+        }
+        let mut books = Self {
+            lambda: if spent > 0.0 { landed / spent } else { 0.0 },
+            rounds: Vec::new(),
+        };
+        for run in runs {
+            for round in 0..run.turns.len() {
+                let rounds = books.rounds.len().max(round + 1);
+                books.rounds.resize(rounds, Mean::default());
+                let left = books.left(run, round);
+                books.rounds[round].add(left, run.weight);
+            }
+        }
+        assert!(books.lambda.is_finite() && books.lambda >= 0.0);
+        books
+    }
+
+    pub fn value(&self, round: usize) -> f64 {
+        assert!(round <= TURNS_MAX);
+        let value = self.rounds.get(round).map_or(0.0, |mean| mean.value);
+        assert!(value <= 1.0);
+        value
+    }
+
+    pub fn left(&self, run: &Episode, round: usize) -> f64 {
+        assert!(round < run.turns.len());
+        let cost: f64 = run.turns[round..].iter().map(|turn| turn.cost).sum();
+        assert!(cost >= 0.0);
+        f64::from(run.is_landed) - self.lambda * cost
+    }
+}

@@ -285,6 +285,16 @@ impl Meter {
         self.calls.is_empty() && self.checks.is_empty()
     }
 
+    pub fn writer(&self) -> Option<&String> {
+        assert!(self.calls.is_empty());
+        let is_idle = matches!(
+            self.reason.as_deref(),
+            Some("discarded" | "interrupted" | "no_answer" | "provider_failure")
+        );
+        let writer = self.model.as_ref();
+        writer.filter(|writer| !is_idle && !writer.is_empty())
+    }
+
     pub(crate) fn bills(&self) -> &[Self] {
         let bills = match &self.calls[..] {
             [] => std::slice::from_ref(self),

@@ -1,6 +1,6 @@
 use super::exchange::Exchange;
 use super::panel::quoted;
-use super::{SUMMARY_CHARS_MAX, clean_summary, context, speaker};
+use super::{SUMMARY_CHARS_MAX, clean_summary, context, next, speaker};
 use crate::catalog::MODELS;
 use crate::machine::Machine;
 use crate::model::ModelProvider;
@@ -16,7 +16,7 @@ use symbiote_core::knobs::KNOBS;
 use symbiote_core::standing::Seat;
 use symbiote_core::{Reply, Step};
 use symbiote_engine::line::{Body, Row};
-use symbiote_engine::{Basis, Plan, Sheet, Snapshot};
+use symbiote_engine::{Basis, Meter, Plan, Sheet, Snapshot};
 
 const UNREAD: &str = "no entry in rules has this row as a number. Read what it needs and \
     give it one, or leave it out again: a guess does harm";
@@ -37,24 +37,23 @@ pub(super) fn write(
         sheet.covered = Some("Every checked name has its rule already.".into());
         return Ok(Reply::Rows(vec![(basis.rows[0].id, vec![])]));
     }
-    let id = plan
-        .standings
-        .pick(job, Seat::Trial, MODELS, &sheet.exclude_models);
+    let without = sheet.exclude_models.clone();
+    let id = plan.standings.pick(job, Seat::Trial, MODELS, &without);
     let id = id.expect("a model for each job");
-    let without = [&sheet.exclude_models[..], &[id.to_owned()]].concat();
-    let spares = plan.standings.line(job, MODELS, &without);
+    assert!(!without.iter().any(|model| model == id));
+    let stand_in =
+        |tried: &[String], meter: &Meter| next((plan, job), (&[], &without), (tried, meter));
     let prefix = match step {
         Step::Find => context::prefix(plan, snapshot, step, false)?,
         _ => passage(basis),
     };
-    assert!(!spares.contains(&id));
     let origin = sheet.origin.clone();
     let task = Exchange {
         id,
         who: &speaker(step)?,
         prefix: &prefix,
         effort: KNOBS.hunt,
-        spares: &spares,
+        stand_in: &stand_in,
         without: &[],
         plan,
         snapshot,

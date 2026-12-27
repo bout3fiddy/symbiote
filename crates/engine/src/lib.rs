@@ -110,6 +110,18 @@ impl std::fmt::Display for Unavailable {
 
 impl std::error::Error for Unavailable {}
 
+pub fn places() -> std::io::Result<usize> {
+    use symbiote_core::schedule::WORKERS_MAX;
+    const STEPS: usize = 3;
+    const CORES: usize = 2;
+    const { assert!(STEPS >= CORES, "a core without a step") };
+    let count = std::thread::available_parallelism()?.get();
+    let places = (count * STEPS / CORES).min(WORKERS_MAX);
+    assert!(places > 0);
+    assert!(places <= WORKERS_MAX);
+    Ok(places)
+}
+
 pub trait Workers {
     fn models(&self) -> &'static [&'static str] {
         &[]

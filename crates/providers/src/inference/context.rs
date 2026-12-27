@@ -3,7 +3,6 @@ use crate::verification::{commands, probe_of};
 use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
-use symbiote_core::standing::Seat;
 use symbiote_core::{Action, Lens, Step, clipped};
 use symbiote_engine::{HARDENING_ADDED_BYTES_MAX, HARDENING_ADDED_LINES_MAX, HARDENING_FILES_MAX};
 use symbiote_engine::{PROD_NET_ADDED_LINES_MAX, PROD_NET_DELETED_LINES_MAX, TEST_NAME_CHARS_MAX};
@@ -137,12 +136,12 @@ fn repairing() -> String {
 }
 
 fn writer(plan: &Plan, sheet: &Sheet) -> &'static str {
-    let earlier = &sheet.writers;
-    let seat = [Seat::Trial, Seat::Known][usize::from(!earlier.is_empty())];
-    let writer = plan.standings.pick(Action::Repair, seat, MODELS, earlier);
-    let writer = writer.expect("a writer");
+    let last = sheet.writers.last().filter(|_| !sheet.is_stuck);
+    let same = last.and_then(|last| MODELS.iter().find(|model| *model == last));
+    let next = || plan.economy.next(MODELS, &sheet.writers, &[]);
+    let writer = same.copied().or_else(next).expect("a writer");
     assert!(MODELS.contains(&writer));
-    assert!(!earlier.iter().any(|model| model == writer));
+    assert!(!sheet.is_stuck || sheet.writers.last().is_none_or(|last| last != writer));
     writer
 }
 

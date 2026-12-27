@@ -1,0 +1,99 @@
+use super::Proven;
+use crate::{Meter, Trace, journal::Stage, line::AGENT};
+use std::collections::BTreeMap;
+use symbiote_core::economy::{Economy, Episode, Turn, price};
+use symbiote_core::{Action, HARNESS_EPOCH, Outcome, standing::weight};
+
+type Given = (BTreeMap<String, [u8; 2]>, Option<u64>);
+
+impl Proven {
+    pub(crate) fn economy(
+        &self,
+        traces: &[Trace],
+        now_ms: u64,
+        (starts, seed): Given,
+    ) -> std::io::Result<Economy> {
+        let places = crate::places()?;
+        let episodes = traces.iter().filter_map(|trace| {
+            let age_ms = now_ms.saturating_sub(trace.finished_ms?);
+            trace.episode(weight(age_ms), places, self)
+        });
+        let episodes: Vec<_> = episodes.collect();
+        assert!(places > 0);
+        assert!(episodes.len() <= traces.len());
+        Ok(Economy::new(episodes, &starts, seed))
+    }
+}
+
+impl Trace {
+    fn episode(&self, weight: f64, places: usize, proven: &Proven) -> Option<Episode> {
+        let end = self.outcome.filter(|end| *end != Outcome::Ready)?;
+        if self.harness_epoch < HARNESS_EPOCH {
+            return None;
+        }
+        let mut stages: Vec<_> = self.prior_attempts.iter().chain(&self.stages).collect();
+        stages.sort_by_key(|stage| stage.started_ms);
+        let writers = stages.iter().filter(|stage| stage.is_draft());
+        let mut writers = writers.map(|stage| stage.meter.model.as_deref().unwrap_or_default());
+        let is_ours = !writers.any(|writer| ["", AGENT].contains(&writer));
+        let fate = self.fate(proven);
+        let is_landed = is_ours && fate.is_landed && !fate.is_false && !fate.is_broken;
+        let is_lost = matches!(
+            end,
+            Outcome::NoRepair | Outcome::Regression | Outcome::Rejected
+        );
+        let is_told = is_ours && !fate.is_false && (is_landed || is_lost || fate.is_broken);
+        let (mut before, mut turns) = (0.0, Vec::<Turn>::new());
+        for stage in stages {
+            for bill in stage.meter.bills() {
+                let writer = bill.writer().filter(|_| is_told && stage.is_draft());
+                let is_same = |last: &Turn| Some(&last.writer) == writer;
+                if let Some(writer) = writer.filter(|_| !turns.last().is_some_and(is_same)) {
+                    let writer = writer.clone();
+                    turns.push(Turn { writer, cost: 0.0 });
+                }
+                let cost = turns.last_mut().map_or(&mut before, |turn| &mut turn.cost);
+                let usd = bill.estimated_nano_usd.unwrap_or_default() as f64 / 1e9;
+                *cost += price(usd, 0.0, places);
+            }
+            let cost = turns.last_mut().map_or(&mut before, |turn| &mut turn.cost);
+            *cost += price(0.0, stage.minutes(), places);
+        }
+        assert!(before.is_finite());
+        assert!(is_told || turns.is_empty());
+        assert!(!is_landed || is_ours);
+        assert!(turns.iter().all(|turn| turn.cost.is_finite()));
+        Some(Episode {
+            id: self.run.id,
+            weight,
+            is_landed,
+            before,
+            turns,
+        })
+    }
+}
+
+impl Stage {
+    fn is_draft(&self) -> bool {
+        let is_draft = self.action == Action::Repair && self.is_done();
+        assert!(!is_draft || self.duration_ms.is_some());
+        is_draft
+    }
+
+    pub(crate) fn writers(&self) -> impl Iterator<Item = &String> {
+        let bills = self.meter.bills();
+        assert!(!bills.is_empty());
+        assert!(self.started_ms > 0);
+        let writers = bills.iter().filter_map(Meter::writer);
+        writers.filter(|_| self.is_draft())
+    }
+
+    fn minutes(&self) -> f64 {
+        let is_hunt = self.action == Action::Hunt || self.action.is_front();
+        let ms = self.duration_ms.filter(|_| self.is_done() && !is_hunt);
+        let minutes = ms.unwrap_or_default() as f64 / 60_000.0;
+        assert!(!is_hunt || minutes == 0.0);
+        assert!(minutes.is_finite());
+        minutes
+    }
+}

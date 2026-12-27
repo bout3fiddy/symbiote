@@ -122,7 +122,7 @@ impl Repo {
     pub fn report(&self, last: u64) -> Result<Value> {
         let runs = self.traces(last)?;
         let now = crate::now_ms()?;
-        let totals = Totals::aggregate(&runs, self.proven(&runs)?, now);
+        let totals = Totals::aggregate(&runs, self.proven(&runs)?, now)?;
         let ever = self.last_run()?;
         assert!(runs.first().is_none_or(|newest| newest.run.id <= ever));
         let recurrence = self.recurrence(&runs, ever > last)?;
