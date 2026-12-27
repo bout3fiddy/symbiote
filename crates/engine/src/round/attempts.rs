@@ -40,15 +40,16 @@ impl Attempts {
         author.unwrap_or(SYMBIOTE.into())
     }
 
-    fn remember(&mut self, failure: &str) {
+    fn remember(&mut self, failure: &str) -> String {
         let failure = clipped(failure, state::REASON_BYTES_MAX).to_owned();
         if !failure.is_empty() && !self.failures.contains(&failure) {
-            self.failures.push(failure);
+            self.failures.push(failure.clone());
         }
         let excess = self.failures.len().saturating_sub(FAILURES_MAX);
         self.failures.drain(..excess);
         assert!(excess <= 1);
         assert!(self.failures.len() <= FAILURES_MAX);
+        failure
     }
 
     pub(super) fn sheet(&mut self, step: &Step, finders: Vec<String>) -> Sheet {
@@ -126,16 +127,19 @@ impl Attempts {
             let told = ["patch_error", "check_diagnostic", "probe"].map(|key| c.get(key).cloned());
             told.into_iter().flatten().find(|value| !value.is_null())
         };
+        let told = sheet.correction.as_ref();
+        let guard = told.and_then(|told| told["failed_guard"]["title"].as_str());
+        let guard = guard.map(|title| format!("It broke an earlier repair: {title}"));
         let detail = sheet.correction.as_ref().and_then(detail).map(|v| match v {
             Value::String(text) => text,
             other => other.to_string(),
         });
-        if let Some(failure) = detail
-            .or(sheet.meter.summary.take())
-            .or(sheet.meter.reason.clone())
-        {
-            self.remember(&failure);
-            sheet.meter.summary = self.failures.last().cloned();
+        let detail = detail.or(sheet.meter.summary.take());
+        let detail = detail.or(sheet.meter.reason.clone().filter(|_| guard.is_none()));
+        let told = [guard, detail].into_iter().flatten();
+        let told = Vec::from_iter(told.filter(|told| !told.is_empty()));
+        if !told.is_empty() {
+            sheet.meter.summary = Some(self.remember(&told.join("\n")));
         }
     }
 

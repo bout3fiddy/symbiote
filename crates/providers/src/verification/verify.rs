@@ -6,14 +6,14 @@ use crate::Probe;
 use crate::inference::shown;
 use crate::sandbox::Unavailable;
 use anyhow::{Context, Result, bail, ensure};
-use serde_json::json;
+use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::time::Instant;
 use symbiote_core::{Candidate, Claim, Observation};
 use symbiote_core::{REPLAYS, Reply, Step};
 use symbiote_engine::process::KILLED;
 use symbiote_engine::{Check, Patch, Sheet};
-use symbiote_engine::{Plan, Snapshot};
+use symbiote_engine::{Plan, Recipe, Snapshot};
 
 use super::differential::{Differential, check_hardening};
 
@@ -21,14 +21,18 @@ const IDLE: &str = "hardening edit did not fail when production edit was reverte
 
 #[derive(Default)]
 struct Guards<'a> {
-    broken: Option<&'a Claim>,
-    silent: Option<&'a Claim>,
+    broken: Option<(&'a Claim, String)>,
+    silent: Option<(&'a Claim, String)>,
 }
 
 impl Guards<'_> {
-    fn failed(&self) -> Option<&str> {
-        let failed = self.broken.or(self.silent);
-        failed.map(|claim| claim.title.as_str())
+    fn failed(&self, recipe: &Recipe) -> Option<Value> {
+        let (claim, output) = self.broken.as_ref().or(self.silent.as_ref())?;
+        assert!(!claim.probe.is_empty());
+        assert!(!recipe.probe_path.is_empty());
+        let command = shown(&recipe.probe_command);
+        let (title, test, path) = (&claim.title, &claim.probe, &recipe.probe_path);
+        Some(json!({"title":title,"test":test,"path":path,"command":command,"output":output}))
     }
 }
 
@@ -320,22 +324,23 @@ fn guard_results<'a>(
         let label = match probe.observe(plan.recipe.runtime) {
             Observation::Pass => "pass",
             Observation::Assertion(_) => {
-                guards.broken.get_or_insert(claim);
+                guards.broken.get_or_insert((claim, probe.diagnostic()));
                 "failed"
             }
             Observation::Other => {
-                guards.silent.get_or_insert(claim);
+                guards.silent.get_or_insert((claim, probe.diagnostic()));
                 "invalid"
             }
         };
         sheet.meter.guards.insert(*id, label.to_owned());
     }
     assert!(verdict.guards.is_empty());
-    assert!(is_due || guards.failed().is_none());
+    let failed = guards.failed(&plan.recipe);
+    assert!(is_due || failed.is_none());
     let labels = &sheet.meter.guards;
     assert!(!is_due || plan.guards.iter().all(|(id, _)| labels.contains_key(id)));
     assert_eq!(
-        guards.failed().is_none(),
+        failed.is_none(),
         labels.values().all(|label| label == "pass")
     );
     Ok(guards)
@@ -346,7 +351,8 @@ fn baseline(verdict: &ResultSet, guards: &Guards<'_>) -> Result<Reply> {
     assert!(verdict.timings.is_empty());
     ensure!(verdict.checks, "sandbox preparation failed");
     ensure!(verdict.probes.is_empty(), "unexpected probe");
-    let reply = guards.broken.cloned().map(Reply::Recurrence);
+    let broken = guards.broken.as_ref();
+    let reply = broken.map(|(claim, _)| Reply::Recurrence((*claim).clone()));
     Ok(reply.unwrap_or(Reply::Baseline))
 }
 
@@ -371,9 +377,9 @@ fn prove(plan: &Plan, claim: &Claim, mut verdict: ResultSet, sheet: &mut Sheet) 
     if probe_output.is_some() {
         sheet.correction = Some(json!({
             "probe": probe_output,
-            "check_diagnostic": serde_json::Value::Null,
+            "check_diagnostic": Value::Null,
             "failed_tests": verdict.failed_tests,
-            "failed_guard": serde_json::Value::Null,
+            "failed_guard": Value::Null,
         }));
     }
     ensure!(verdict.checks, "sandbox preparation failed");
@@ -410,7 +416,7 @@ impl Verification<'_> {
 
         let probes = verdict.observations(&candidate.proof.claim, plan)?;
         let passed = probes.iter().all(|p| *p == Observation::Pass);
-        let failed_guard = guards.failed();
+        let failed_guard = guards.failed(&plan.recipe);
         let mut checks = verdict.checks && failed_guard.is_none();
         let ran = std::mem::take(&mut verdict.ran);
         let mut failures = Differential::from_verdict(verdict, checks);

@@ -72,7 +72,13 @@ fn verdicts(repo: &Repo, case: Sample) -> Result<()> {
         let (reply, sheet) = look(&fix, &answers)?;
         assert_eq!(reply.repair_failed(), blamed.is_some(), "{answers:?}");
         let told = sheet.correction.map(|told| told["failed_guard"].clone());
-        assert_eq!(told, blamed.map(|title| json!(title)), "{answers:?}");
+        let answer = answers.iter().find(|answer| **answer == BROKEN);
+        let output = answer.map_or("", |answer| answer.1);
+        let (at, run) = (&plan.recipe.probe_path, plan.recipe.probe_command.join(" "));
+        let test = case.probe;
+        let guard =
+            |title| json!({"title":title,"test":test,"path":at,"command":run,"output":output});
+        assert_eq!(told, blamed.map(guard), "{answers:?}");
     }
     Ok(())
 }
