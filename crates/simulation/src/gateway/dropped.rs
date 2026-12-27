@@ -5,6 +5,7 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
 use std::ops::Range;
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use symbiote_core::dispatch::Fault;
 use symbiote_core::request::Charge;
@@ -23,6 +24,7 @@ const LAG_MS: u64 = 3_000;
 const LINES_MAX: usize = 64;
 const LINE_BYTES_MAX: u64 = 4_096;
 const BODY_BYTES_MAX: usize = 1 << 20;
+static LEAVES: AtomicBool = AtomicBool::new(false);
 
 #[derive(Clone, Copy, Debug)]
 enum Answer {
@@ -106,6 +108,41 @@ pub(super) fn replay() -> Result<()> {
             .collect();
         let mut plays = plays.into_iter().map(|play| play.join());
         plays.try_for_each(|play| play.expect("a scene stopped"))
+    })?;
+    leaves()
+}
+
+fn leaves() -> Result<()> {
+    LEAVES.store(false, Ordering::Release);
+    let dir = tempdir()?;
+    let pace = Pace::acquire_in(dir.path(), None)?;
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
+    let api = format!("http://{}/v1", listener.local_addr()?);
+    let mut model = Boundless::at(&api, "key".into(), &pace, || LEAVES.load(Ordering::Acquire));
+    let origin = Origin {
+        project: "a".into(),
+        run: 7,
+        attempt: 5,
+        step: "any".into(),
+    };
+    let profile = resolve(GLM).context("missing model")?;
+    let price = price(profile)?;
+    thread::scope(|scope| {
+        let server = scope.spawn(|| -> Result<()> {
+            let (mut stream, _) = listener.accept()?;
+            read(&stream)?;
+            LEAVES.store(true, Ordering::Release);
+            reply(&mut stream, Whole)
+        });
+        let (answer, _) = ask(&mut model, profile, &origin);
+        server.join().expect("the provider stopped")?;
+        let usage = answer.context("cut off a paid answer")?.usage;
+        assert_eq!(usage.estimated_nano_usd, Some(price));
+        let (answer, spent) = ask(&mut model, profile, &origin);
+        assert!(answer.is_err_and(|error| error.is::<BudgetStop>()));
+        assert!(spent.is_none(), "asked while leaving");
+        assert_eq!(booked(dir.path())?, (price, 0));
+        Ok(())
     })
 }
 

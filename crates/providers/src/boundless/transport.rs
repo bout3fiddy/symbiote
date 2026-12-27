@@ -25,6 +25,7 @@ const REFUSAL_BYTES_MAX: u64 = 4096;
 const API: &str = "https://api.inference.boundless.network/v1";
 const TIMEOUT_SECS: u64 = CALL_MS_MAX / 1000;
 const LIST_SECS: u64 = 3;
+const LEAVE_SECS: u64 = 120;
 const LIST_BYTES_MAX: u64 = 128 * 1024;
 const LOOKS_MS: [u64; 3] = [LISTED_MS, 2_000, 5_000];
 const REQUEST_BYTES_MAX: usize = 2 * 1024 * 1024;
@@ -34,6 +35,7 @@ const _: () = {
     assert!(LIST_SECS < CONNECT_SECS);
     assert!(LOOKS_MS[0] + LOOKS_MS[1] + LOOKS_MS[2] > SURE_MS);
     assert!(WAIT_SECS_MAX < TIMEOUT_SECS);
+    assert!(LEAVE_SECS < WAIT_SECS_MAX);
     assert!(ERROR_CODE_BYTES_MAX as u64 <= REFUSAL_BYTES_MAX);
     assert!(REFUSAL_BYTES_MAX <= LIST_BYTES_MAX);
     assert!(PAYLOAD_BYTES_MAX < REQUEST_BYTES_MAX);
@@ -158,8 +160,11 @@ impl<'a> Boundless<'a> {
 
     fn reserve(&self, model: &str, origin: Option<&Origin>) -> Result<Sent> {
         let mut waited_secs = 0;
-        while !self.cancelled() {
+        loop {
             let _ = self.settle_due();
+            if self.cancelled() {
+                return Err(BudgetStop("cancelled").into());
+            }
             let secs = match self.pace.send(model, origin)? {
                 Ok(sent) => return Ok(sent),
                 Err(wait_ms) => wait_ms.div_ceil(1000),
@@ -172,7 +177,6 @@ impl<'a> Boundless<'a> {
             }
             self.sleep_secs(secs)?;
         }
-        Err(BudgetStop("cancelled").into())
     }
 
     fn refused(
@@ -373,9 +377,13 @@ impl<'a> Boundless<'a> {
             .is_some_and(|ct| ct.to_ascii_lowercase().contains("event-stream"));
         if is_sse {
             let reader = BufReader::new(response.into_body().into_reader());
+            let mut left: Option<Instant> = None;
             parse_sse(reader, |bytes| {
                 call.received_bytes = bytes;
-                call.stalled() || (self.stop)()
+                if self.cancelled() {
+                    left.get_or_insert_with(Instant::now);
+                }
+                call.stalled() || left.is_some_and(|at| at.elapsed().as_secs() >= LEAVE_SECS)
             })
         } else {
             response

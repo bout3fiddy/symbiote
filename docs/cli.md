@@ -61,7 +61,7 @@ Symbiote pauses by itself:
 
 A bug stays in line until its fix is merged or declined, or until its file or runtime is gone from the project. While another runtime is in use, the bug waits. Symbiote gives up on a bug after three failed rounds, or once $1.50 has been spent on it. If the next piece of work cannot start, Symbiote sets it aside for ten minutes, then for forty, and takes the item behind it; after a third failure to start in a row, Symbiote gives up on it. Rounds that did start do not count toward that limit.
 
-Every step of a round is saved along with the step that comes next. When a round is cut off by a crash, a restart or a failing service, it resumes at the same step under the same number without repeating or paying again for finished steps. After a restart it resumes at once; after a service failure it waits one minute and then ten.
+Every step of a round is saved along with the step that comes next. When a round is cut off by a crash, a restart or a failing service, it resumes at the same step under the same number without repeating or paying again for finished steps. When Symbiote is stopped, it lets requests that are already running finish for up to two minutes, so that no paid answer is lost. After a restart it resumes at once; after a service failure it waits one minute and then ten.
 
 A step that is cut off three times in a row ends the round, and so does a failure before any bug is found (in which case another model looks at the file). When the default branch has advanced and a finished fix is re-checked, those checks are saved and resumed the same way.
 
