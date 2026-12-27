@@ -20,6 +20,8 @@ pub(super) fn learning_scenario() -> Result<Value> {
         r#"{"after":{"review":["true"]}}"#,
         r#"{"after":{"repair":[]}}"#,
         r#"{"idle":[]}"#,
+        r#"{"starts":{"repair":{"glm-5.3":[3,2]}}}"#,
+        r#"{"starts":{"repair":{"glm-5.3":[8,11]}}}"#,
     ] {
         fs::write(&policy, wrong)?;
         assert!(repo.policy(Some(&policy)).is_err(), "took {wrong}");
@@ -51,9 +53,30 @@ pub(super) fn learning_scenario() -> Result<Value> {
         excluded.advice.signal.prior_fixes == 0,
         "exclusion or learning override failed"
     );
-    for own in [r#""after":{"repair":["true"]}"#, r#""idle":["true"]"#] {
+    stored_only(&repo, &policy)?;
+    Ok(json!({
+        "files_per_patch": 2,
+        "invalid_paths_blocked": 3,
+        "historical_pairs": 1,
+        "repeated_probe": true,
+        "reported_model_calls": 11
+    }))
+}
+
+fn stored_only(repo: &Repo, policy: &Path) -> Result<()> {
+    fs::write(policy, r#"{"starts":{"judge":{"glm-5.3":[8,10]}}}"#)?;
+    repo.policy(Some(policy))?;
+    let started = repo.plan(repo.discover(None)?, Runtime::Python)?.standings;
+    let given = started.rows().map(|(job, _, tally, _)| (job, tally.given));
+    let given: Vec<_> = given.filter(|(_, given)| *given > 0.0).collect();
+    assert_eq!(given, [(Action::Judge, 10.0)], "a start of another job");
+    for own in [
+        r#""after":{"repair":["true"]}"#,
+        r#""idle":["true"]"#,
+        r#""starts":{"judge":{"glm-5.3":[8,10]}}"#,
+    ] {
         let own = format!("{{\"guidance\":{{{own}}}}}");
-        fs::write(root.join(".symbiote.json"), own)?;
+        fs::write(repo.root.join(".symbiote.json"), own)?;
         repo.git(&["add", ".symbiote.json"])?;
         repo.git(&["-c", "commit.gpgSign=false", "commit", "-qm", "own command"])?;
         let why = repo
@@ -62,13 +85,7 @@ pub(super) fn learning_scenario() -> Result<Value> {
             .context("the project ran its own command")?;
         assert!(format!("{why:#}").contains("stored policy"), "{why:#}");
     }
-    Ok(json!({
-        "files_per_patch": 2,
-        "invalid_paths_blocked": 3,
-        "historical_pairs": 1,
-        "repeated_probe": true,
-        "reported_model_calls": 11
-    }))
+    Ok(())
 }
 
 fn check_pair(repo: &Repo, plan: Plan) -> Result<()> {
@@ -174,6 +191,10 @@ fn check_report(repo: &Repo) -> Result<()> {
             "moonshotai/kimi-k3.1-pro" => (42136.0, false),
             "glm-5.3" => (14560.0, false),
             "deepseek/deepseek-v4.1-flash-1214" => (3402.0, false),
+            "thinkingmachines/inkling-2-mini" => (1515.0, false),
+            "qwen/qwen4-35b-a3b" => (2986.0, false),
+            "mimo-v2.6-flash" => (2921.0, false),
+            "glm-5.3-flash" => (2525.0, false),
             _ => bail!("unexpected model {name}"),
         };
         let calls = totals["metered_calls"].as_u64().context("missing calls")?;
@@ -208,27 +229,30 @@ fn check_report(repo: &Repo) -> Result<()> {
 }
 
 fn check_standings(report: &Value) -> Result<()> {
-    use symbiote_providers::catalog::{DEEPSEEK, ERGO, GLM, KIMI};
     let jobs = &report["standings"];
-    let row = |job: &str, model: &str| {
-        let of = |kind: &str| {
-            let tally = &jobs[job][model][kind];
-            [tally["right"].as_f64(), tally["tries"].as_f64()].map(Option::unwrap_or_default)
-        };
-        [of("unsound"), of("sound")]
+    let of = |job: &str, kind: &str| -> Result<[f64; 2]> {
+        let models = jobs[job].as_object().context("missing job")?;
+        let rows = models.values().map(|tally| &tally[kind]);
+        let counts = rows.map(|row| [&row["right"], &row["tries"]].map(Value::as_f64));
+        Ok(counts.fold([0.0; 2], |sum, row| {
+            [0, 1].map(|at| sum[at] + row[at].unwrap_or_default())
+        }))
     };
-    let fixes = [ERGO, GLM].map(|model| row("repair", model));
-    let [broken, held] = [[[0.0, 1.0], [0.0; 2]], [[0.0; 2], [1.0; 2]]];
-    assert_eq!(fixes, [broken, held], "a fix that came back held");
-    let judged = row("judge", GLM);
-    assert_eq!(judged, [[0.0; 2], [1.0; 2]], "a real bug counted as false");
-    for (model, unsound, sound) in [
-        (GLM, [0.0, 1.0], [0.0; 2]),
-        (KIMI, [0.0, 1.0], [1.0; 2]),
-        (DEEPSEEK, [0.0; 2], [1.0; 2]),
+    for (job, unsound, sound) in [
+        ("repair", [0.0, 1.0], [1.0; 2]),
+        ("judge", [0.0; 2], [1.0; 2]),
+        ("review", [0.0, 2.0], [2.0; 2]),
     ] {
-        let reviewed = row("review", model);
-        assert_eq!(reviewed, [unsound, sound], "{model} reviewed");
+        assert_eq!(
+            of(job, "unsound")?,
+            unsound,
+            "{job}: a fix that came back held"
+        );
+        assert_eq!(
+            of(job, "sound")?,
+            sound,
+            "{job}: a real bug counted as false"
+        );
     }
     let sum = |rows: &Value, key: &str| -> Result<f64> {
         let rows = rows.as_object().context("missing rows")?;

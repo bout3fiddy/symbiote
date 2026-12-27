@@ -77,7 +77,7 @@ fn searched(asked: &Asked) -> Result<Vec<u64>> {
 
 fn searches(repo: &Repo, count: usize) -> Result<Vec<Vec<u64>>> {
     let mut all = vec![];
-    for _ in 0..4 * count {
+    for _ in 0..12 * count {
         let asked = round(repo, answers)?.1;
         if asked[0].0 == "find" {
             all.push(searched(&asked)?);

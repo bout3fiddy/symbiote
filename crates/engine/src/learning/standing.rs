@@ -186,6 +186,15 @@ impl Trace {
             };
             let nano_usd = bill.estimated_nano_usd.unwrap_or_default();
             standings.spent(job, model, nano_usd, weight);
+            let is_answered = !matches!(
+                bill.reason.as_deref(),
+                Some("interrupted" | "provider_failure")
+            );
+            if job != Action::Hunt && is_answered {
+                let whole_ms = bill.duration_ms.unwrap_or_default();
+                let own_ms = whole_ms.saturating_sub(bill.wait_ms.unwrap_or_default());
+                standings.took(job, model, own_ms as f64 / 60_000.0, weight);
+            }
         }
     }
 }

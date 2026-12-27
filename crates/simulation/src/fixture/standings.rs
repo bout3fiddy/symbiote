@@ -740,8 +740,7 @@ fn check_seats(repo: &Repo) -> Result<()> {
         (&Step::Hunt, &[]),
         &[KIMI, DEEPSEEK, MIMO, GLM],
     )?;
-    let line = [GLM_FLASH, ERGO, DEEPSEEK, QWEN];
-    check_line(repo, &plan, (&repair, &[]), &line)?;
+    check_line(repo, &plan, (&repair, &[]), &[])?;
     check_line(
         repo,
         &plan,
@@ -752,12 +751,7 @@ fn check_seats(repo: &Repo) -> Result<()> {
         let standings = &mut plan.standings;
         standings.tried(Action::Repair, KIMI, Truth::Shown(true), true, 1.0);
     }
-    check_line(
-        repo,
-        &plan,
-        (&repair, &[]),
-        &[GLM_FLASH, KIMI, ERGO, INKLING],
-    )?;
+    check_line(repo, &plan, (&repair, &[]), &[])?;
     check_line(
         repo,
         &plan,
@@ -768,12 +762,7 @@ fn check_seats(repo: &Repo) -> Result<()> {
         let standings = &mut plan.standings;
         standings.tried(Action::Repair, model, Truth::Open, false, 1.0);
     }
-    check_line(
-        repo,
-        &plan,
-        (&repair, &[]),
-        &[KIMI, ERGO, GLM_FLASH, INKLING],
-    )?;
+    check_line(repo, &plan, (&repair, &[]), &[])?;
     check_line(
         repo,
         &plan,
@@ -798,6 +787,12 @@ fn check_line(
     };
     let reply = team.execute(step, plan, &repo.snapshot(plan)?, &mut sheet);
     assert!(reply.is_err());
-    assert_eq!(team.model.0, line, "{:?} after {writers:?}", step.action());
+    let (asked, job) = (team.model.0, step.action().context("no job")?);
+    if line.is_empty() {
+        let known = plan.standings.line(job, MODELS, &asked[..1]);
+        assert_eq!(asked[1..], known[..3], "{job:?} after a trial");
+    } else {
+        assert_eq!(asked, line, "{job:?} after {writers:?}");
+    }
     Ok(())
 }

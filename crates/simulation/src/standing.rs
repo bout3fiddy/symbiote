@@ -16,6 +16,8 @@ pub(super) fn replay() -> Result<()> {
     }
     turns(Action::Derive);
     prices();
+    times();
+    starts();
     writers();
     Ok(())
 }
@@ -134,21 +136,22 @@ fn unproven(job: Action) {
 fn turns(job: Action) {
     let mut standings = Standings::default();
     let pool = [KIMI, ERGO, GLM, DEEPSEEK];
-    for turn in 0..40 {
+    let seat = |standings: &mut Standings| {
         let next = standings.pick(job, Seat::Trial, &pool, &[]);
         let next = next.expect("a model for the job");
-        assert_eq!(next, pool[turn % 4], "unproven work went by its price");
-        let nano_usd = if next == DEEPSEEK {
-            1_000_000
-        } else {
-            900_000_000
-        };
+        let nano_usd = [900_000_000, 1_000_000][usize::from(next == DEEPSEEK)];
         standings.spent(job, next, nano_usd, 1.0);
         standings.tried(job, next, Open, false, 1.0);
+        next
+    };
+    for turn in 0..40 {
+        let next = seat(&mut standings);
+        assert_eq!(next, pool[turn % 4], "unproven work went by its price");
     }
-    standings.tried(job, GLM, Shown(true), true, 1.0);
-    let next = standings.pick(job, Seat::Trial, &pool, &[]);
-    assert_eq!(next, Some(GLM), "the first proof changed nothing");
+    standings.tried(job, DEEPSEEK, Shown(true), true, 1.0);
+    let seats: Vec<_> = (0..40).map(|_| seat(&mut standings)).collect();
+    let cheap = seats.iter().filter(|model| **model == DEEPSEEK).count();
+    assert!(cheap > 20, "the first proof changed nothing: {seats:?}");
 }
 
 fn newcomers(job: Action) {
@@ -165,40 +168,29 @@ fn newcomers(job: Action) {
     let pool = [KIMI, ERGO, GLM, DEEPSEEK];
     let line = standings.line(job, &pool, &[]);
     assert_eq!(line, [DEEPSEEK, ERGO, GLM, KIMI], "a newcomer stood in");
-    let trial = |standings: &Standings| {
-        let without = [DEEPSEEK.to_owned()];
-        standings.pick(job, Seat::Trial, &pool, &without)
-    };
-    assert_eq!(trial(&standings), Some(KIMI), "a newcomer never got a seat");
     let without = [ERGO, DEEPSEEK].map(str::to_owned);
     let line = standings.line(job, &pool, &without);
     assert_eq!(line, [GLM, KIMI], "nobody known on the first seat");
     let without = pool.map(str::to_owned);
     assert_eq!(standings.pick(job, Seat::Trial, &pool, &without), None);
-    for tries in 1..=20 {
+    let seats = |standings: &mut Standings| {
+        let without = [DEEPSEEK.to_owned()];
+        let next = (0..100).filter(|_| {
+            let next = standings.pick(job, Seat::Trial, &pool, &without);
+            let next = next.expect("a second voter");
+            standings.tried(job, next, Open, true, 1.0);
+            next == KIMI
+        });
+        next.count()
+    };
+    let new = seats(&mut standings);
+    assert!((5..60).contains(&new), "a newcomer sat {new} times");
+    for _ in 0..20 {
         standings.tried(job, KIMI, Shown(false), false, 1.0);
         assert_eq!(standings.line(job, &pool, &[])[0], DEEPSEEK, "led");
-        let is_over = trial(&standings) == Some(ERGO);
-        assert!(tries < 6 || is_over, "{tries} misses, still seated");
     }
-    let mut proven = Standings::default();
-    for turn in 0..40 {
-        for model in [ERGO, GLM, DEEPSEEK] {
-            proven.tried(job, model, Shown(true), true, 1.0);
-            proven.tried(job, model, Shown(false), turn % 10 > 0, 1.0);
-        }
-    }
-    let mut seats = vec![];
-    for turn in 0..50 {
-        let next = trial(&proven).expect("a second voter");
-        let truth = if turn < 3 { Shown(true) } else { Open };
-        proven.tried(job, next, truth, true, 1.0);
-        seats.push(next);
-    }
-    let new = seats.iter().position(|model| *model != KIMI);
-    assert!(new.is_some_and(|new| (3..10).contains(&new)), "{seats:?}");
-    let rare = seats.iter().filter(|model| **model == KIMI).count();
-    assert!(rare < 10, "a newcomer kept the seat: {seats:?}");
+    let new = seats(&mut standings);
+    assert!(new < 3, "20 misses, still seated {new} times");
     let mut flood = Standings::default();
     for turn in 0..60 {
         flood.tried(job, GLM, Shown(true), true, 1.0);
@@ -229,16 +221,63 @@ fn prices() {
     assert_eq!(line(5, 0), [ERGO, KIMI], "price beat quality");
     let old = line(5, 35 * 86_400_000);
     assert_eq!(old, [KIMI, ERGO], "old misses counted forever");
+    for (dear, line) in [(150_000_000, [ERGO, KIMI]), (1_500_000_000, [KIMI, ERGO])] {
+        let mut standings = Standings::default();
+        for turn in 0..1000 {
+            for (model, nano_usd, caught) in [(KIMI, 1_000_000, 8), (ERGO, dear, 10)] {
+                standings.tried(job, model, Shown(true), true, 1.0);
+                standings.tried(job, model, Shown(false), turn % 10 < caught, 1.0);
+                standings.spent(job, model, nano_usd, 1.0);
+            }
+        }
+        let known = standings.line(job, &[KIMI, ERGO], &[]);
+        assert_eq!(known, line, "a tenth more caught for {dear}");
+    }
+}
+
+fn times() {
     let mut standings = Standings::default();
-    for turn in 0..1000 {
-        for (model, nano_usd, caught) in [(KIMI, 1_000_000, 8), (ERGO, 1_500_000_000, 10)] {
-            standings.tried(job, model, Shown(true), true, 1.0);
-            standings.tried(job, model, Shown(false), turn % 10 < caught, 1.0);
-            standings.spent(job, model, nano_usd, 1.0);
+    for _ in 0..20 {
+        for (model, minutes) in [(ERGO, 30.0), (KIMI, 5.0)] {
+            standings.tried(Action::Repair, model, Shown(true), true, 1.0);
+            standings.spent(Action::Repair, model, 50_000_000, 1.0);
+            standings.took(Action::Repair, model, minutes, 1.0);
         }
     }
-    let line = standings.line(job, &[KIMI, ERGO], &[]);
-    assert_eq!(line, [ERGO, KIMI], "a low price beat surely better work");
+    let line = |standings: &Standings| standings.line(Action::Repair, &[ERGO, KIMI], &[]);
+    assert_eq!(
+        line(&standings),
+        [KIMI, ERGO],
+        "equal work took six times as long"
+    );
+    let cost: Vec<_> = standings.rows().map(|row| row.2.usd).collect();
+    assert_eq!(cost[0], cost[1], "minutes on the bill");
+    for _ in 0..10 {
+        standings.tried(Action::Repair, KIMI, Shown(false), false, 1.0);
+    }
+    assert_eq!(line(&standings), [ERGO, KIMI], "speed beat quality");
+}
+
+fn starts() {
+    for job in [Action::Hunt, Action::Judge, Action::Repair, Action::Review] {
+        let mut standings = Standings::default();
+        standings.starts(job, KIMI, [8, 10]);
+        let line = |standings: &Standings| standings.line(job, &[ERGO, KIMI], &[])[0];
+        assert_eq!(
+            line(&standings),
+            KIMI,
+            "{job:?}: a start counted for nothing"
+        );
+        for turn in 0..60 {
+            standings.tried(job, ERGO, Shown(turn % 2 == 0), true, 1.0);
+            standings.tried(job, KIMI, Shown(turn % 2 == 0), turn % 4 == 0, 1.0);
+        }
+        assert_eq!(
+            line(&standings),
+            ERGO,
+            "{job:?}: a start outlived its proof"
+        );
+    }
 }
 
 fn writers() {

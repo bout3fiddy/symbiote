@@ -105,10 +105,6 @@ impl Model for RecoverNext {
             let answer = match self.calls {
                 0 => {
                     self.hunter = model.to_owned();
-                    assert!(
-                        model == "moonshotai/kimi-k3.1-pro",
-                        "expected Kimi after Ergo and GLM failed, got {model}"
-                    );
                     json!({
                         "finding":{
                             "title": "clampToMaximum returns the larger input",

@@ -25,6 +25,7 @@ const RULES_MAX: usize = 64;
 const EXPECTATIONS_MAX: usize = 8;
 const SEED_OVERVIEW_PATHS_MAX: usize = 20;
 
+const START_TRIES_MAX: u8 = 10;
 const IDLE_POLICY: &str = "policy_idle.json";
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -60,6 +61,8 @@ pub struct Guidance {
     pub after: BTreeMap<Action, Vec<String>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub idle: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub starts: BTreeMap<Action, BTreeMap<String, [u8; 2]>>,
     pub areas: Vec<AreaWeight>,
     pub rules: Vec<Rule>,
     pub groups: Vec<Vec<String>>,
@@ -79,6 +82,7 @@ impl Default for Guidance {
             mutation_verify: None,
             after: BTreeMap::new(),
             idle: None,
+            starts: BTreeMap::new(),
             areas: vec![],
             rules: vec![],
             groups: vec![],
@@ -138,6 +142,13 @@ impl Guidance {
         ensure!(
             self.after.keys().all(|step| *step == Action::Repair),
             "after takes only the step repair"
+        );
+        let mut starts = self.starts.values().flatten();
+        ensure!(
+            starts.all(|(model, [right, tries])| !model.is_empty()
+                && right <= tries
+                && *tries <= START_TRIES_MAX),
+            "a start is at most {START_TRIES_MAX} tries and how many of them were right"
         );
         ensure!(
             self.areas.len() <= RULES_MAX

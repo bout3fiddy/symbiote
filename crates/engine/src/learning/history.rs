@@ -14,6 +14,7 @@ impl Repo {
     pub(crate) fn standings(&self, learning: bool) -> Result<Standings> {
         let policy = Guidance {
             learning,
+            starts: self.guidance(None)?.starts,
             ..Guidance::default()
         };
         let standings = self.history(&policy)?.standings;
@@ -31,6 +32,11 @@ impl Repo {
                 history.signals.entry(p.clone()).or_default().prior_fixes += 1;
             }
             history.groups.push(paths);
+        }
+        for (job, models) in &policy.starts {
+            for (model, start) in models {
+                history.standings.starts(*job, model, *start);
+            }
         }
         let seed_count = history.groups.len();
         assert!(seed_count <= FIXES_MAX);

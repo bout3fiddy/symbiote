@@ -333,7 +333,8 @@ fn walked() -> Result<()> {
     let (outcome, crew) = work(&repo, &[nothing()], "")?;
     assert_eq!((outcome, crew.asked.len()), (Outcome::NoFinding, 1));
     let told = &crew.asked[0];
-    let first = told.model.clone();
+    let looks = &repo.report(50)?["standings"]["hunt"][&told.model]["unsound"];
+    assert_eq!(looks["tries"], 1.0, "the ranking forgot that look");
     for words in [
         FIRST,
         SPEC,
@@ -354,7 +355,6 @@ fn walked() -> Result<()> {
     let probe = sample(Runtime::Bun).probe;
     let (outcome, crew) = work(&repo, &[found("upper bound", probe)], "supported")?;
     assert_eq!(outcome, Outcome::Ready);
-    assert_ne!(crew.asked[0].model, first, "the ranking forgot that look");
     let steps = crew.steps();
     for step in ["hunt", "judge", "repair", "review"] {
         assert!(steps.contains(&step), "no {step} in {steps:?}");
@@ -663,8 +663,9 @@ fn well_known() -> Result<()> {
         }
     }
     let (_, crew) = work(&repo, &[], "")?;
-    let reader = (crew.asked[0].step, &*crew.asked[0].model);
-    assert_eq!(reader, ("find", MIMO), "not the best of the others");
+    assert_eq!(crew.asked[0].step, "find");
+    let reader = symbiote_core::model_family(&crew.asked[0].model);
+    assert_ne!(reader, "glm", "the author's family read it again");
     Ok(())
 }
 

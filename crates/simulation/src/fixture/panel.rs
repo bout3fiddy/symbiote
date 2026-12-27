@@ -1,7 +1,7 @@
 use super::*;
 use symbiote_core::standing::Truth;
 use symbiote_engine::BudgetStop;
-use symbiote_providers::catalog::{DEEPSEEK, ERGO, GLM, KIMI};
+use symbiote_providers::catalog::{DEEPSEEK, ERGO, GLM, KIMI, MODELS};
 use symbiote_providers::model::{Finish, Usage};
 
 pub(super) fn efficiency_pool_and_panel_replay() -> Result<()> {
@@ -146,15 +146,16 @@ fn seats(plan: &mut Plan, snap: &Snapshot) -> Result<()> {
         proof,
         edit: serde_json::from_value(edits(&[["src/server/a.ts", "b(n) + c(n)", "b(n)"]]))?,
     });
-    for (step, silent, refuses, expected) in [
-        (&judge, "", "", vec![ERGO]),
-        (&judge, ERGO, "", vec![ERGO, DEEPSEEK]),
-        (&judge, "", ERGO, vec![ERGO, KIMI, DEEPSEEK]),
-        (&judge, ERGO, DEEPSEEK, vec![ERGO, DEEPSEEK, KIMI, GLM]),
-        (&judge, KIMI, ERGO, vec![ERGO, KIMI, DEEPSEEK, GLM]),
-        (&review, "", "", vec![ERGO, KIMI]),
-        (&review, ERGO, "", vec![ERGO, KIMI, DEEPSEEK]),
-        (&review, KIMI, ERGO, vec![ERGO, KIMI, DEEPSEEK, GLM]),
+    use symbiote_core::standing::Seat::{Known, Trial};
+    for (step, silent, refuses, seats) in [
+        (&judge, None, None, vec![Known]),
+        (&judge, Some(0), None, vec![Known; 2]),
+        (&judge, None, Some(0), vec![Known, Trial, Known]),
+        (&judge, Some(0), Some(1), vec![Known, Known, Trial, Known]),
+        (&judge, Some(1), Some(0), vec![Known, Trial, Known, Known]),
+        (&review, None, None, vec![Known, Trial]),
+        (&review, Some(0), None, vec![Known, Trial, Known]),
+        (&review, Some(1), Some(0), vec![Known, Trial, Known, Known]),
     ] {
         let mut team = Team {
             model: Seated {
@@ -168,23 +169,33 @@ fn seats(plan: &mut Plan, snap: &Snapshot) -> Result<()> {
         let reply = team.execute(step, plan, snap, &mut sheet)?;
         assert!(matches!(reply, Reply::Judge(true) | Reply::Review(true)));
         let asked = &team.model.asked;
-        assert_eq!(*asked, expected, "{silent:?} hung, {refuses:?} refused");
+        let told = format!("{asked:?}: {silent:?} hung, {refuses:?} refused");
+        assert_eq!(asked.len(), seats.len(), "{told}");
+        for (nr, seat) in seats.into_iter().enumerate() {
+            let job = step.action().context("no job")?;
+            let left = plan.standings.line(job, MODELS, &asked[..nr]);
+            let family = symbiote_core::model_family(&asked[nr]);
+            let mut others = left.iter().map(|model| symbiote_core::model_family(model));
+            assert!(others.any(|other| other == family), "{told}: asked twice");
+            assert!(left[0] == asked[nr] || seat == Trial, "{told}: seat {nr}");
+        }
     }
     Ok(())
 }
 
 struct Seated {
-    silent: &'static str,
-    refuses: &'static str,
+    silent: Option<usize>,
+    refuses: Option<usize>,
     asked: Vec<String>,
 }
 
 impl Model for Seated {
     fn complete(&mut self, input: Request<'_>) -> Result<Response> {
         let voter = input.profile.id;
+        let nr = Some(self.asked.len());
         self.asked.push(voter.to_owned());
-        ensure!(voter != self.silent, "Boundless HTTP 502");
-        let is_yes = voter != self.refuses;
+        ensure!(nr != self.silent, "Boundless HTTP 502");
+        let is_yes = nr != self.refuses;
         let reason = ["ambiguous", "supported"][usize::from(is_yes)];
         let vote = json!({"approve": is_yes, "reason": reason, "summary": "x"});
         model::scripted(input, |_| Ok(metered_response(vote, json!({}))))

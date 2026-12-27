@@ -49,7 +49,13 @@ pub(super) fn replay() -> Result<()> {
     let r2 = controller.round(&mut team)?;
     let r2 = r2.context("missing phase 1 round")?;
     assert!(r2.outcome == Outcome::NoFinding, "expected no finding");
-    credited(&repo, last, &[("hunt", ERGO)])?;
+    let own = "SELECT json_quote(record ->> '$.meter.model' = record ->> '$.meter.calls[0].model')
+        FROM stage WHERE run > ?1 AND record ->> '$.action' = 'hunt'";
+    assert_eq!(
+        repo.read::<u64>(own, [last])?,
+        [1],
+        "credited another model"
+    );
     stood_in(&repo, last, &[])?;
     Ok(())
 }

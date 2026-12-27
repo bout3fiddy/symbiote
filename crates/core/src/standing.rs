@@ -5,11 +5,15 @@ use std::collections::{BTreeMap, BTreeSet};
 const HALF_LIFE_MS: f64 = 7.0 * 86_400_000.0;
 const PRIOR: f64 = 0.5;
 const DOUBT: f64 = 0.25;
+const LUCK: f64 = 0.5;
+const USD_PER_MINUTE: f64 = 0.01;
 
 const _: () = {
     assert!(HALF_LIFE_MS > 0.0);
     assert!(PRIOR > 0.0 && PRIOR < 1.0);
     assert!(DOUBT > 0.0 && DOUBT < PRIOR);
+    assert!(LUCK > 0.0 && LUCK <= 1.0);
+    assert!(USD_PER_MINUTE > 0.0);
 };
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize)]
@@ -17,7 +21,11 @@ pub struct Tally {
     pub tries: [f64; 2],
     pub right: [f64; 2],
     pub open: f64,
+    pub given: f64,
     pub usd: f64,
+    pub minutes: f64,
+    #[serde(skip)]
+    pub results: u64,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -81,6 +89,11 @@ impl Tally {
         self.count() + self.open
     }
 
+    fn paid(&self) -> f64 {
+        assert!(self.given >= 0.0 && self.given <= self.count());
+        self.tried() - self.given
+    }
+
     fn add(self, other: &Self) -> Self {
         let sum = |a: [f64; 2], b: [f64; 2]| [a[0] + b[0], a[1] + b[1]];
         assert!(self.usd >= 0.0 && other.usd >= 0.0);
@@ -88,8 +101,18 @@ impl Tally {
             tries: sum(self.tries, other.tries),
             right: sum(self.right, other.right),
             open: self.open + other.open,
+            given: self.given + other.given,
             usd: self.usd + other.usd,
+            minutes: self.minutes + other.minutes,
+            results: self.results + other.results,
         }
+    }
+
+    fn cost(&self) -> f64 {
+        assert!(self.usd >= 0.0 && self.minutes >= 0.0);
+        let cost = self.usd + self.minutes * USD_PER_MINUTE;
+        assert!(cost.is_finite());
+        cost
     }
 
     fn shares(&self) -> [[f64; 2]; 2] {
@@ -117,10 +140,35 @@ impl Standings {
         assert!(tally.usd.is_finite());
     }
 
+    pub fn took(&mut self, job: Action, model: &str, minutes: f64, weight: f64) {
+        assert!((0.0..=1.0).contains(&weight));
+        assert!(minutes >= 0.0);
+        self.tally(job, model).minutes += minutes * weight;
+    }
+
+    pub fn starts(&mut self, job: Action, model: &str, [right, tries]: [u8; 2]) {
+        assert!(right <= tries);
+        let [right, tries] = [f64::from(right), f64::from(tries)];
+        let tally = self.tally(job, model);
+        let is_vote = matches!(job, Action::Judge | Action::Review);
+        let shares = if is_vote {
+            [[right / 2.0, tries / 2.0]; 2]
+        } else {
+            [[0.0, tries - right], [right, right]]
+        };
+        for (kind, [right, tries]) in shares.into_iter().enumerate() {
+            tally.right[kind] += right;
+            tally.tries[kind] += tries;
+        }
+        tally.given += tries;
+        assert!(tally.count() >= tries);
+    }
+
     pub fn tried(&mut self, job: Action, model: &str, truth: Truth, right: bool, weight: f64) {
         assert!((0.0..=1.0).contains(&weight));
         let kind = usize::from(truth == Truth::Shown(true));
         let tally = self.tally(job, model);
+        tally.results += 1;
         if truth == Truth::Open {
             tally.open += weight;
             return;
@@ -161,22 +209,45 @@ impl Standings {
         own
     }
 
-    fn worth(&self, job: Action, model: &str) -> (f64, f64) {
+    fn worth(&self, job: Action, model: &str) -> [f64; 3] {
         let own = self.own(job, model);
         let all = self.0.get(&job).into_iter().flat_map(BTreeMap::values);
         let all = all.fold(Tally::default(), Tally::add);
         let share = |[right, tries]: [f64; 2], usual: f64| (right + usual) / (tries + 1.0);
         let usual = all.shares().map(|all| share(all, PRIOR));
         assert!(usual.iter().all(|usual| *usual > 0.0 && *usual < 1.0));
-        let quality = own.shares().into_iter().zip(usual);
-        let quality: f64 = quality.map(|(own, usual)| share(own, usual)).sum();
-        let usual_usd = all.usd / (all.tried() + 1.0);
-        let usd = (own.usd + usual_usd) / (own.tried() + 1.0);
+        let shares = own.shares().into_iter().zip(usual);
+        let (mut quality, mut spread) = (0.0, 0.0);
+        for (own, usual) in shares {
+            let right = share(own, usual);
+            quality += right;
+            spread += right * (1.0 - right) / (own[1] + 2.0);
+        }
+        let usual_usd = all.cost() / (all.paid() + 1.0);
+        let usd = (own.cost() + usual_usd) / (own.paid() + 1.0);
+        let price = usd * 1e9 / NANO_USD_MAX as f64;
         let doubt = DOUBT * ((all.count() + 2.0).ln() / (own.count() + 1.0)).sqrt();
-        let price = (usd * 1e9 / NANO_USD_MAX as f64).min(doubt);
-        assert!(doubt > 0.0);
-        assert!((0.0..=doubt).contains(&price));
-        (quality - price, doubt)
+        assert!(price.is_finite() && price >= 0.0);
+        assert!(doubt > 0.0 && spread > 0.0);
+        [quality - price, doubt, spread.sqrt()]
+    }
+
+    fn luck(&self, job: Action, model: &str) -> f64 {
+        const DRAWS: u64 = 12;
+        let all = self.0.get(&job).into_iter().flat_map(BTreeMap::values);
+        let mix = |seed: u64, next: u64| (seed ^ next).wrapping_mul(0x0100_0000_01b3);
+        let now = all.map(|tally| tally.results);
+        let seed = now.fold(job as u64 + 1, |seed, now| mix(seed ^ (seed >> 32), now));
+        let seed = model.bytes().map(u64::from).fold(seed, mix);
+        let draws = (1..=DRAWS).map(|nr| {
+            let mut bits = seed.wrapping_add(nr.wrapping_mul(0x9e37_79b9_7f4a_7c15));
+            bits = (bits ^ (bits >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+            bits = (bits ^ (bits >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+            (bits ^ (bits >> 31)) as f64 / u64::MAX as f64
+        });
+        let luck = draws.sum::<f64>() - DRAWS as f64 / 2.0;
+        assert!(luck.abs() <= DRAWS as f64 / 2.0);
+        luck
     }
 
     pub fn pick<'a>(
@@ -189,33 +260,26 @@ impl Standings {
         assert!(!pool.is_empty());
         let is_once = |model: &&str| pool.iter().filter(|other| *other == model).count() == 1;
         assert!(pool.iter().all(is_once), "a model is twice in the pool");
-        let score = |model: &str| {
-            let (worth, doubt) = self.worth(job, model);
-            assert!(worth.is_finite());
-            worth - doubt
-        };
         let is_out = |model: &&str| {
             let family = model_family(model);
             without.iter().any(|other| model_family(other) == family)
         };
         let left = pool.iter().copied().filter(|model| !is_out(model));
-        if seat == Seat::Trial {
-            let tried = |model: &str| self.own(job, model).tried();
-            let tries = pool.iter().map(|model| tried(model)).sum::<f64>();
-            let is_proven = pool.iter().any(|model| self.own(job, model).count() > 0.0);
-            let few = [f64::INFINITY, (tries + 2.0).ln()][usize::from(is_proven)];
-            let new = left.clone().min_by(|a, b| tried(a).total_cmp(&tried(b)));
-            if let Some(new) = new.filter(|model| tried(model) < few) {
-                return Some(new);
-            }
+        let tried = |model: &str| self.own(job, model).tried();
+        if seat == Seat::Trial && !pool.iter().any(|model| self.own(job, model).count() > 0.0) {
+            return left.min_by(|a, b| tried(a).total_cmp(&tried(b)));
         }
-        left.reduce(|best, next| {
-            if score(next) > score(best) {
-                next
-            } else {
-                best
+        let score = |model: &str| {
+            let [worth, doubt, spread] = self.worth(job, model);
+            assert!(worth.is_finite());
+            match seat {
+                Seat::Known => worth - doubt,
+                Seat::Trial => worth + LUCK * self.luck(job, model) * spread,
             }
-        })
+        };
+        let scored = left.map(|model| (model, score(model)));
+        let best = scored.reduce(|best, next| if next.1 > best.1 { next } else { best });
+        best.map(|(model, _)| model)
     }
 
     pub fn line<'a>(&self, job: Action, pool: &[&'a str], without: &[String]) -> Vec<&'a str> {
@@ -235,7 +299,7 @@ impl Standings {
         self.0.iter().flat_map(move |(job, models)| {
             known.clone().into_iter().map(move |model| {
                 let tally = models.get(model).copied().unwrap_or_default();
-                (*job, model.as_str(), tally, self.worth(*job, model).0)
+                (*job, model.as_str(), tally, self.worth(*job, model)[0])
             })
         })
     }

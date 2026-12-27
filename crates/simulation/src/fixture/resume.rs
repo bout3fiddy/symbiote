@@ -4,7 +4,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use symbiote_core::Feedback;
 use symbiote_core::line::{Kind, STANDING};
 use symbiote_engine::line::{AGENT, Progress};
-use symbiote_providers::catalog::{DEEPSEEK, ERGO, GLM, KIMI, MIMO, MODELS};
+use symbiote_providers::catalog::{DEEPSEEK, ERGO, GLM, KIMI, MODELS};
 
 static STOP: AtomicBool = AtomicBool::new(false);
 const STEPS: [Action; 7] = [
@@ -815,6 +815,7 @@ pub(super) fn search_dynamic_proven_replay() -> Result<()> {
             turn: 0,
             probe: case.probe.into(),
             fail_first_round: true,
+            writer: String::new(),
         },
         sandbox: Disposable::new(case)?,
     };
@@ -838,6 +839,7 @@ fn resume(repo: &Repo, case: Sample) -> Result<()> {
             turn: 0,
             probe: case.probe.into(),
             fail_first_round: false,
+            writer: String::new(),
         },
         sandbox: Disposable::new(case)?,
     };
@@ -874,6 +876,7 @@ struct DynamicModel {
     turn: usize,
     probe: String,
     fail_first_round: bool,
+    writer: String,
 }
 impl Model for DynamicModel {
     fn complete(&mut self, input: Request<'_>) -> Result<Response> {
@@ -903,13 +906,13 @@ impl Model for DynamicModel {
                             "lost why the trial failed: {trial}"
                         );
                         assert_eq!(payload["judge_reasons"], json!(["mechanism holds"]));
-                        assert_eq!(q["model"], MIMO, "a failed writer went first again");
+                        self.writer = q["model"].as_str().context("no writer")?.to_owned();
                         edits(&[["helper.ts", "Math.max", "Math.max.bind(null, 50)"]])
                     }
                     1 => {
                         repairs::corrected(
                             &q,
-                            MIMO,
+                            &self.writer,
                             "Math.max.bind(null, 50)",
                             "\"probe_output\":",
                         )?;

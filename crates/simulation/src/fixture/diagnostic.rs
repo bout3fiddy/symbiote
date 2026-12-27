@@ -29,6 +29,7 @@ test("preserves equal five", () => {
                 case,
                 reject_review,
                 is_forgotten,
+                verdicts: vec![],
             },
             sandbox: Disposable::new(case)?,
         };
@@ -97,6 +98,7 @@ struct CheckRetry {
     case: Sample,
     reject_review: bool,
     is_forgotten: bool,
+    verdicts: Vec<(Value, &'static str)>,
 }
 impl Model for CheckRetry {
     fn complete(&mut self, input: Request<'_>) -> Result<Response> {
@@ -119,12 +121,10 @@ impl Model for CheckRetry {
                 }
             } else {
                 let earlier = VERDICTS.map(|verdict| q["messages"].to_string().contains(verdict));
-                let is_known = !self.is_forgotten;
+                let is_own = |verdict| self.verdicts.contains(&(q["model"].clone(), verdict));
                 let expected = match turn {
-                    7 => [is_known, false],
-                    8 | 11 => [false, is_known],
                     6 | 9 | 10 => [true; 2],
-                    _ => [false; 2],
+                    _ => VERDICTS.map(|verdict| !self.is_forgotten && is_own(verdict)),
                 };
                 assert_eq!(earlier, expected, "turn {turn} has the wrong conversation");
                 let draft = |turn| edits(&[[c.path, c.before, ["Math.min", LIMITED][turn % 2]]]);
@@ -133,6 +133,7 @@ impl Model for CheckRetry {
                     1 | 2 | 11 | 12 => json!({"approve":true,"reason":"supported"}),
                     4 | 5 | 7 | 8 => {
                         let summary = VERDICTS[(turn - 1) % 3];
+                        self.verdicts.push((q["model"].clone(), summary));
                         json!({"approve":false,"reason":"overfit","summary":summary})
                     }
                     3 => draft(0),
