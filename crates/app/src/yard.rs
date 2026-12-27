@@ -19,14 +19,19 @@ const HEAD_BEAT: Duration = Duration::from_secs(20);
 const BUDGET_BEAT: Duration = Duration::from_secs(45);
 const FOLLOWERS_MAX: usize = 48;
 const STATUS_BYTES_MAX: usize = 128 * 1024;
-const ROWS: &str = "SELECT json_object('id', bug.id, 'after', iif(up.kind = 'fix', up.run, NULL),
-        'of', above.id, 'outcome', bug.outcome,
-        'is_over', json(iif(bug.state = 'done', 'true', 'false')))
+const ROWS_MS: u64 = 8 * 24 * 60 * 60 * 1000;
+const ROWS: &str = "SELECT json_patch('{}', json_object('id', bug.id,
+        'after', iif(up.kind = 'fix', up.run, NULL), 'of', above.id, 'outcome', bug.outcome,
+        'is_over', json(iif(bug.state = 'done', 'true', 'false')), 'found_ms', bug.added_ms,
+        'settled_ms', iif(bug.state = 'done',
+            (SELECT record ->> '$.finished_ms' FROM run WHERE id = bug.run), NULL),
+        'harm', bug.harm, 'file', iif(bug.state = 'done', NULL, bug.body ->> '$.target'),
+        'title', iif(bug.state = 'done', NULL, substr(bug.words, 1, 240))))
     FROM line AS bug LEFT JOIN line AS up ON up.id = bug.parent
     LEFT JOIN line AS above
         ON above.id = iif(up.kind = 'files', up.parent, up.id) AND above.kind = 'bug'
     WHERE bug.kind = 'bug' AND (bug.state <> 'done' OR bug.outcome = 'disputed'
-        OR up.kind = 'fix' OR above.id IS NOT NULL
+        OR up.kind = 'fix' OR above.id IS NOT NULL OR bug.added_ms > ?2
         OR bug.id IN (SELECT value FROM json_each(?1)))";
 const _: () = {
     assert!(BEAT.as_millis() < HEAD_BEAT.as_millis());
@@ -52,12 +57,17 @@ pub struct News {
 
 type Lists = (Vec<Value>, Vec<Value>);
 
+const CHECK: &str = "SELECT json_object('head', substr(key, 1, instr(key, ':') - 1),
+        'failing', json_array_length(failures))
+    FROM baseline ORDER BY rowid DESC LIMIT 1";
+
 #[derive(Default, PartialEq, Serialize)]
 struct Service {
     running: bool,
     paused: bool,
     hunts: Option<u64>,
     automatic: bool,
+    check: Option<Value>,
 }
 
 #[derive(Serialize)]
@@ -78,7 +88,7 @@ struct Sheet<'a> {
     map: Option<&'a Map>,
     invariants: u64,
     disputes: &'a [Value],
-    rows: &'a [Value],
+    rows: Option<&'a [Value]>,
 }
 
 pub struct Yard {
@@ -282,7 +292,7 @@ impl Yard {
             map: (self.map_version > since).then_some(&self.map),
             invariants: self.line_version,
             disputes: &self.disputes,
-            rows: &self.rows,
+            rows: (self.line_version > since).then_some(&*self.rows),
         };
         assert!(sheet.runs.len() <= self.runs.kept.len());
         serde_json::to_vec(&sheet).unwrap_or_default()
@@ -339,7 +349,8 @@ impl Yard {
         let runs = self.runs.kept.values().map(|(_, run)| run);
         let is_disputed = |run: &&Run| run.end.bug.is_some_and(|(_, word)| word == DISPUTED);
         let disputed: Vec<_> = runs.filter(is_disputed).filter_map(|run| run.row).collect();
-        let rows = self.repo.read(ROWS, [json!(disputed).to_string()])?;
+        let since = now_ms()?.saturating_sub(ROWS_MS);
+        let rows = self.repo.read(ROWS, (json!(disputed).to_string(), since))?;
         assert!(disputed.len() <= self.runs.kept.len());
         let found = self.repo.invariants(INVARIANTS_MAX)?;
         let rules = found["invariants"].as_array().context("no invariants")?;
@@ -357,7 +368,15 @@ impl Yard {
             paused: self.repo.is_paused()?,
             hunts: self.hunts().unwrap_or(None),
             automatic: self.repo.automatic()?,
+            check: self.check()?,
         })
+    }
+
+    fn check(&self) -> Result<Option<Value>> {
+        assert!(CHECK.ends_with("LIMIT 1"));
+        let mut found: Vec<Value> = self.repo.read(CHECK, [])?;
+        assert!(found.len() <= 1);
+        Ok(found.pop())
     }
 
     fn hunts(&self) -> Result<Option<u64>> {

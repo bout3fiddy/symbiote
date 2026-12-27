@@ -38,8 +38,14 @@ main > [layer-name='Empty'] { margin: var(--spacing-l); }
 .side { grid-column: span 5; }
 .map { grid-column: span 9; }
 .beside { grid-column: span 3; padding-left: var(--spacing-m); }
-.points { grid-column: span 8; gap: 0 !important; }
-.handled { grid-column: span 4; padding: var(--spacing-l) 0 0 var(--spacing-l); gap: var(--spacing-l) !important; }
+.health { row-gap: calc(var(--spacing-l) + var(--spacing-s)); column-gap: calc(var(--spacing-m) + var(--spacing-l)); }
+.fact { grid-column: span 4; padding-top: var(--spacing-l); border-top: var(--spacing-hair) solid var(--color-line); }
+.ruled { border-top: var(--spacing-hair) solid var(--color-line); }
+.ruled > .figures { padding-top: var(--spacing-l); }
+.counts .name { flex-direction: row; align-items: flex-end; gap: calc(var(--spacing-m) + var(--spacing-l)); }
+.counts .plain { display: flex; flex-direction: column; gap: var(--spacing-s); }
+.ground { position: relative; width: 100%; }
+.ground > a { position: absolute; display: block; }
 .projects { gap: 0 !important; }
 .under { display: flex; flex-wrap: wrap; justify-content: space-between; gap: var(--spacing-s) var(--spacing-l); padding-top: var(--spacing-xs); }
 .half > section, .wide > section { flex: 1; }
@@ -79,12 +85,16 @@ input::placeholder { color: var(--color-quiet); }
 }
 @media (max-width: 999px) {
   .wide, .side, .map, .beside { grid-column: span 12; }
-  .points, .handled { grid-column: span 12; }
-  .beside, .handled { padding-left: 0; }
+  .beside { padding-left: 0; }
+  .counts .name { max-width: none; }
+  .counts .days { position: static; margin-top: var(--spacing-m); }
+  .counts [layer-name='Tally'] { height: auto !important; padding-top: 0 !important; }
 }
 @media (max-width: 699px) {
-  .half, .third { grid-column: span 12 !important; }
+  .half, .third, .fact { grid-column: span 12 !important; }
   .grid { gap: var(--spacing-m); }
+  .health { row-gap: var(--spacing-l); }
+  .counts .days { display: grid; grid-template-columns: repeat(3, 1fr); row-gap: var(--spacing-m); }
   .top { justify-content: space-between; padding-left: var(--spacing-m); padding-right: var(--spacing-m); }
   main { padding-bottom: calc(var(--spacing-bar) + var(--spacing-l) + env(safe-area-inset-bottom)); }
   .grid { padding: var(--spacing-m) var(--spacing-m) 0; }

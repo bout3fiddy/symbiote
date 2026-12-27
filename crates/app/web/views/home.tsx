@@ -1,65 +1,145 @@
+import { useMemo } from 'preact/hooks'
 import type { Facts } from '../facts'
-import { ago, base, is_lost, many, money, spent, tries } from '../facts'
+import { base, gap, is_lost, money, span, tries } from '../facts'
 import type { Point } from '../focus'
-import { points_of } from '../focus'
-import { Head } from '../head'
+import { doing, points_of } from '../focus'
+import { bugs_by, proved_ms, reading_by, rules_by, severities, severity_of } from '../health'
 import { to_bug, to_view } from '../links'
-import { Empty, Event, Figure, Focus, Names, Panel, Row, Tally, Words } from '../parts'
+import { Band, Columns, Empty, Figure, Focus, Key, Names, Panel, Row, State, Tally, Words } from '../parts'
+import { Probe } from '../probe'
 import { useClock } from '../store'
+import { Ground, Wide } from '../whole'
+import { use_rules } from './invariants'
 
-const hour = 3_600_000
+const day = 86_400_000
+const rows_shown = 6
+type Bugs = ReturnType<typeof bugs_by>
 
 function Proof({ point: { sides, bugs } }: { point: Point }) {
   if (sides.length) return <div class="list">{sides.map(([title, note], k) => <Row key={title} title={title} note={note} end={<span />} last={k === sides.length - 1} />)}</div>
   return bugs.length ? <Names names={bugs.slice(0, 7).map((b) => b.title)} tone="good" more={bugs.length > 7 ? `and ${bugs.length - 7} more` : ''} /> : null
 }
 
-function last_day(facts: Facts, now: number): { value: string; name: string; note: string }[] {
-  const from = now - 24 * hour
-  const clean = facts.runs.filter((r) => (r.finished_ms ?? 0) > from && r.end.kind === 'clean')
-  const usd = facts.every.flatMap(tries).filter((s) => s.started_ms > from).reduce((sum, s) => sum + s.usd, 0)
-  const seen = facts.files.filter((f) => f.checks > 0).length
-  const figures = [
-    { value: String(facts.bugs.filter((b) => b.word === 'Fixed' && b.fixed_ms > from).length), name: 'Bugs fixed', note: 'in the last day' },
-    { value: String(new Set(clean.map((r) => r.file)).size), name: 'Files clean', note: 'read, nothing wrong' },
-    { value: facts.files.length ? `${Math.round((100 * seen) / facts.files.length)}%` : '0%', name: 'Checked', note: `of ${many(facts.files.length, 'file')} so far` },
-    { value: money(usd), name: 'Spent', note: 'in the last day' },
-  ]
-  return is_lost(facts.yard) ? figures.map((each) => ({ ...each, value: '?' })) : figures
+function Counts({ bugs, lost }: { bugs: Bugs; lost: boolean }) {
+  const said = (n: number) => (lost ? '?' : n.toLocaleString('en-GB'))
+  return (
+    <div class="band counts">
+      <Band tone="stone">
+        <div class="named">
+          <div class="name">
+            <a class="plain" href={to_view('bugs/open')}><Words kind="vast">{said(bugs.open.length)}</Words><Words kind="title">Proven bugs open</Words></a>
+            <a class="plain" href={to_view('bugs/claimed')}><Words kind="hero">{said(bugs.claims.length)}</Words><State kind="claimed" word="Not yet proven" /></a>
+          </div>
+          <div class="days">
+            {severities.map((each) => <Tally key={each} kind={each} name={{ critical: 'Critical', high: 'High', medium: 'Medium', low: 'Low', unrated: 'Not rated' }[each]} value={said(bugs.open.filter((b) => severity_of(b.severity) === each).length)} note={`${said(bugs.claims.filter((c) => c.severity === each).length)} not proven`} />)}
+          </div>
+        </div>
+      </Band>
+    </div>
+  )
 }
 
-export function Home({ facts, size }: { facts: Facts; size: number }) {
+function OverDays({ days }: { days: Bugs['days'] }) {
+  const columns = days.map((d) => ({ name: d.name, parts: [...severities.map((each) => ({ tone: each as string, value: d.open.filter((b) => severity_of(b.severity) === each).length })), { tone: 'claimed', value: d.claimed }] }))
+  const said = (at: number) => (days[at] ? `${days[at].name}: ${days[at].open.length} proven, ${days[at].claimed} not yet proven` : 'Open at the end of each day')
+  return <Probe count={days.length}>{(at) => <Columns at={at} height={196} caption={said(at)} columns={columns} />}</Probe>
+}
+
+function Read({ facts, now }: { facts: Facts; now: number }) {
+  const days = useMemo(() => reading_by(facts, now), [facts])
+  const columns = days.map((d) => ({ name: d.name, parts: [{ tone: 'good', value: d.checked }, { tone: 'changed', value: d.changed }, { tone: 'bare', value: d.bare }] }))
+  return (
+    <Panel bare title="" note="">
+      <Figure hero value={facts.files.length ? `${Math.round(days.at(-1)!.checked)}%` : '?'} label="Code read since last change" href={to_view('code')} />
+      <Probe count={days.length}>{(at) => <Columns percent last="Now" at={at} height={72} columns={columns} names={[{ name: 'Read', tone: 'good', above: true }, { name: 'Changed', tone: 'changed' }, { name: 'Never', tone: 'bare' }]} />}</Probe>
+    </Panel>
+  )
+}
+
+function Fixed({ bugs }: { bugs: Bugs }) {
+  const columns = bugs.days.map((d) => ({ name: d.name, parts: [{ tone: 'bug', value: d.proved }, { tone: 'fixed', value: d.fixed }] }))
+  return (
+    <Panel bare title="" note="">
+      <Figure hero value={bugs.fixed.toLocaleString('en-GB')} label={`Bugs fixed, of ${(bugs.fixed + bugs.open.length).toLocaleString('en-GB')} proven`} href={to_view('bugs/fixed')} />
+      <Probe count={columns.length}>{(at) => <Columns beside last="Today" at={at} height={72} columns={columns} names={[{ name: 'Proven', tone: 'bug' }, { name: 'Fixed', tone: 'fixed' }]} />}</Probe>
+    </Panel>
+  )
+}
+
+function Rules({ facts, now }: { facts: Facts; now: number }) {
+  const found = use_rules(facts)
+  const days = useMemo(() => rules_by(found?.rules ?? [], facts, now), [found, facts])
+  const { all, broken, held } = days.at(-1)!
+  const columns = days.map((d) => ({ name: d.name, parts: [{ tone: 'bug', value: d.broken }, { tone: 'fixed', value: d.fixed }, { tone: 'good', value: d.held }, { tone: 'bare', value: d.bare }] }))
+  const names = [{ name: 'Broken', tone: 'bug', above: true }, { name: 'Bug fixed', tone: 'fixed' }, ...(held ? [{ name: 'No break found', tone: 'good' }] : []), { name: 'Not checked', tone: 'bare' }]
+  return (
+    <Panel bare title="" note="">
+      <Figure hero value={found ? broken.toLocaleString('en-GB') : '?'} label={`Rules broken, of ${all.toLocaleString('en-GB')}`} href={to_view('invariants')} />
+      <Probe count={days.length}>{(at) => <Columns last="Now" at={at} height={72} columns={columns} names={names} />}</Probe>
+    </Panel>
+  )
+}
+
+function Small({ facts, bugs, now }: { facts: Facts; bugs: Bugs; now: number }) {
+  const { check } = facts.yard
+  const back = facts.bugs.filter((b) => b.runs.some((r) => r.end.said === gap)).length
+  return (
+    <div class="figures">
+      {check && <Figure value={check.failing.toLocaleString('en-GB')} label="Failing tests, last run" />}
+      <Figure value={back.toLocaleString('en-GB')} label="Fixes that came back" href={to_view('bugs/fixed')} />
+      {bugs.open.length > 0 && <Figure value={span(now - bugs.oldest_ms)} label="Oldest open bug" />}
+      <Figure value={facts.files.reduce((sum, f) => sum + f.lines, 0).toLocaleString('en-GB')} label={`Lines of code, ${facts.files.length.toLocaleString('en-GB')} files`} href={to_view('code')} />
+    </div>
+  )
+}
+
+function Itself({ facts, now }: { facts: Facts; now: number }) {
+  const from = now - day
+  const usd = facts.every.flatMap(tries).filter((s) => s.started_ms > from).reduce((sum, s) => sum + s.usd, 0)
+  const fixed = facts.bugs.filter((b) => b.word === 'Fixed' && b.fixed_ms > from).length
+  const { kind, word, note } = doing(facts, now)
+  const spent = is_lost(facts.yard) || usd === 0 ? '' : `${money(usd)} in a day${fixed ? `, ${money(usd / fixed)} a fix` : ''}`
+  return <Row last href={to_view('performance')} title="Symbiote" note={kind === 'working' ? note : `${word}. ${note}`} end={<Words kind="small" firm>{spent || 'Speed and cost'}</Words>} />
+}
+
+export function Home({ facts }: { facts: Facts }) {
   const now = useClock(false)
-  const wide = size >= 1100
-  if (facts.every.length === 0 && !is_lost(facts.yard)) {
-    return (
-      <>
-        <Head title="Not started yet" note={facts.yard.project} />
-        <div class="grid"><div class="full"><Empty title="No file here has been read" body="Run symbiote attach on this project and Symbiote starts looking for bugs. Until then, Code shows what is in it." /></div></div>
-      </>
-    )
-  }
-  const points = points_of(facts, now)
-  const day = last_day(facts, now)
-  const fixed = facts.bugs.filter((b) => b.word === 'Fixed').sort((a, b) => b.fixed_ms - a.fixed_ms)
-  const shown = fixed.slice(0, size < 700 ? 4 : 8)
+  const bugs = useMemo(() => bugs_by(facts, now), [facts])
+  const lost = is_lost(facts.yard)
+  const points = points_of(facts)
+  const shown = bugs.open.slice(0, rows_shown)
+  const area = (path: string) => facts.by_path.get(path)?.area
   return (
     <>
-      <Head title={points.length ? `${many(points.length, 'thing')} to look at` : 'Nothing needs you'} note={points.length > 1 ? `${facts.yard.project}, most important first` : facts.yard.project}>
-        {wide && <div class="days">{day.map((each) => <Tally key={each.name} {...each} />)}</div>}
-      </Head>
-      <div class="grid">
-        <div class="points">
-          {points.map((point, k) => <Focus key={point.title + point.quote} number={k + 1} tone={point.tone} title={point.title} quote={point.quote} note={point.note} act={point.act} href={point.href} first={k === 0}><Proof point={point} /></Focus>)}
-          {points.length === 0 && <Empty title="Symbiote is getting on by itself" body="Anything that needs a person shows here first." />}
-        </div>
-        <div class="handled">
-          {!wide && <Panel bare title="The last day" note=""><div class="figures">{day.map((each) => <Figure key={each.name} value={each.value} label={each.name.toLowerCase()} />)}</div></Panel>}
-          <Panel bare title="Handled without you" note={fixed.length ? `Newest first, of ${many(fixed.length, 'bug')} fixed.` : ''}>
-            {shown.length ? <div>{shown.map((b, k) => <a key={b.id} class="plain" data-press="" href={to_bug(b.id)}><Event tone="good" title={b.title} body={base(b.file)} when={ago(b.fixed_ms, now).replace(' ago', '')} took="" last={k === shown.length - 1} /></a>)}</div> : <Empty title={is_lost(facts.yard) ? 'Not known right now' : 'No bug fixed yet'} body="Each one shows here once its fix is merged." />}
-          </Panel>
-          {size < 700 && <Row last href={to_view('performance')} title="How well Symbiote works" note="Spending, speed and how runs end" end={<Words kind="small" firm>{is_lost(facts.yard) ? '' : `${money(facts.every.reduce((sum, r) => sum + spent(r), 0))} in all`}</Words>} />}
-        </div>
+      <Counts bugs={bugs} lost={lost} />
+      <div class="grid health">
+        {!lost && <>
+          <div class="side"><OverDays days={bugs.days} /></div>
+          <div class="wide">
+            {facts.files.length ? <Wide>{(wide) => <Ground facts={facts} wide={wide} tall={wide < 500 ? 340 : 214} now={now} />}</Wide> : <Empty title="Reading the code" body="" />}
+            <Key><State kind="checked" word="Read since last change" /><State kind="changed" word="Changed since read" /><State kind="bare" word="Never read" /></Key>
+          </div>
+          <div class="fact"><Read facts={facts} now={now} /></div>
+          <div class="fact"><Fixed bugs={bugs} /></div>
+          <div class="fact"><Rules facts={facts} now={now} /></div>
+          <div class="full ruled"><Small facts={facts} bugs={bugs} now={now} /></div>
+          {shown.length > 0 && (
+            <div class={points.length ? 'wide' : 'full'}>
+              <Panel bare title="Proven bugs, most serious first" note="">
+                <div class="list">{shown.map((b, k) => <Row key={b.id} href={to_bug(b.id)} title={b.title} note={`${base(b.file)}${area(b.file) ? ` in ${area(b.file)}` : ''}, open ${span(now - proved_ms(b))}`} end={<State kind={severity_of(b.severity)} />} last={k === shown.length - 1} />)}</div>
+                {bugs.open.length > shown.length && <a class="link" href={to_view('bugs/open')}><Words kind="small" firm>All bugs</Words></a>}
+              </Panel>
+            </div>
+          )}
+          {points.length > 0 && (
+            <div class={shown.length ? 'side' : 'full'}>
+              <Panel bare title="Waiting for you" note="">
+                <div>{points.map((point, k) => <Focus key={point.title + point.quote} number={k + 1} tone={point.tone} title={point.title} quote={point.quote} note="" act={point.act} href={point.href} first={k === 0}><Proof point={point} /></Focus>)}</div>
+              </Panel>
+            </div>
+          )}
+        </>}
+        <div class="full ruled"><Itself facts={facts} now={now} /></div>
       </div>
     </>
   )

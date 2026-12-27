@@ -12,7 +12,7 @@ export type Run = {
 export type Fn = { name: string; line: number; lines: number; branches: number }
 export type File = {
   path: string; lines: number; branches: number; hardest: Fn | null
-  month: number; edits: number; fixes: number; edited_ms: number
+  month: number; edits: number; fixes: number; edited: number[]
 }
 export type Day = { day: string; code: number; tests: number; commits: number }
 export type Code = { head: string; files: File[]; days: Day[] }
@@ -29,9 +29,10 @@ export type Budget = Record<string, Record<string, unknown> | boolean | number>
 export type Yard = {
   boot: number; version: number; now_ms: number; project: string; branch: string; reading: boolean; unread: string[]; running: boolean; paused: boolean; hunts: number | null
   active: number[]; budget: Budget | null; runs: Map<number, Run>; code: Code | null; map: Atlas | null; invariants: number; ahead_ms: number
-  disputes: Invariant[]; rows: { id: number; after: number | null; of: number | null; outcome: string | null; is_over: boolean }[]; automatic: boolean
+  check: { head: string; failing: number } | null; disputes: Invariant[]; rows: BugRow[]; automatic: boolean
 }
-type Sheet = Omit<Yard, 'runs' | 'ahead_ms'> & { runs: Run[] }
+export type BugRow = { id: number; after?: number; of?: number; outcome?: string; is_over: boolean; found_ms: number; settled_ms?: number; harm?: string; file?: string; title?: string }
+type Sheet = Omit<Yard, 'runs' | 'rows' | 'ahead_ms'> & { runs: Run[]; rows: BugRow[] | null }
 
 let names: string[] | null = null
 let here = true
@@ -63,7 +64,7 @@ function keep(sheet: Sheet): void {
   const runs = new Map<number, Run>(same?.runs)
   for (const run of sheet.runs) runs.set(run.id, run)
   ahead = sheet.now_ms - Date.now()
-  yards.set(sheet.project, { ...sheet, runs, code: sheet.code ?? same?.code ?? null, map: sheet.map ?? same?.map ?? null, ahead_ms: ahead })
+  yards.set(sheet.project, { ...sheet, runs, code: sheet.code ?? same?.code ?? null, map: sheet.map ?? same?.map ?? null, rows: sheet.rows ?? same?.rows ?? [], ahead_ms: ahead })
 }
 
 async function pull(name: string): Promise<void> {

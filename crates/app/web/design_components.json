@@ -7,7 +7,7 @@
       "file": "parts/words.tsx",
       "uses": [],
       "paper": "Ca1",
-      "sent": "16261202713077764866"
+      "sent": "1064010681221525091"
     },
     {
       "name": "Mark",
@@ -44,7 +44,7 @@
       "file": "parts/area.tsx",
       "uses": [],
       "paper": "Ca2",
-      "sent": "16781046094953897394"
+      "sent": "174299966962339788"
     },
     {
       "name": "Diagram",
@@ -94,7 +94,7 @@
         "Words"
       ],
       "paper": "Ca6",
-      "sent": "4984103840172022909"
+      "sent": "7174531082344574871"
     },
     {
       "name": "Key",
@@ -224,7 +224,7 @@
         "Words"
       ],
       "paper": "CaE",
-      "sent": "2751419801894955054"
+      "sent": "12763308656791781779"
     },
     {
       "name": "Code",
@@ -272,10 +272,11 @@
       "about": "A number in the band at the top of a page, with what it counts.",
       "file": "parts/tally.tsx",
       "uses": [
+        "State",
         "Words"
       ],
       "paper": "CaR",
-      "sent": "7839866078524895882"
+      "sent": "14905908696478732961"
     },
     {
       "name": "Tries",
@@ -306,7 +307,7 @@
         "Words"
       ],
       "paper": "CaV",
-      "sent": "17708429582067942999"
+      "sent": "15426862107155002017"
     },
     {
       "name": "Project",
@@ -319,7 +320,7 @@
         "Words"
       ],
       "paper": "CaW",
-      "sent": "3412870542446527718"
+      "sent": "11718959351071280443"
     },
     {
       "name": "Switch",

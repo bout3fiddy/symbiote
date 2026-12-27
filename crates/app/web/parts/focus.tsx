@@ -33,7 +33,7 @@ export default function Focus({
         <a layer-name="Said" {...(href ? { href } : {})} style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-start', gap: 6, flex: '6 1 280px', minWidth: 0, color: 'inherit', textDecoration: 'none' }}>
           <Words kind="title">{title}</Words>
           {quote !== '' && <Words firm>{quote}</Words>}
-          <Words tone="quiet">{note}</Words>
+          {note !== '' && <Words tone="quiet">{note}</Words>}
           {act !== '' && (
             <span layer-name="Act" style={{ display: 'flex', alignItems: 'flex-end', minHeight: 32, paddingBottom: 2, borderBottom: '2px solid var(--color-ink)' }}>
               <Words firm>{act}</Words>

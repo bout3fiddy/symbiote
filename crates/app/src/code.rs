@@ -11,6 +11,7 @@ const LOG_BYTES_MAX: usize = 256 * 1024 * 1024;
 const DAYS_MAX: usize = 2000;
 const TOGETHER_MAX: usize = 12;
 const MONTH_MS: u64 = 30 * 24 * 60 * 60 * 1000;
+const EDITED_MS: u64 = 8 * 24 * 60 * 60 * 1000;
 const FIXES: [&str; 7] = ["fix", "repair", "bug", "broke", "crash", "correct", "mend"];
 const _: () = {
     assert!(TREE_BYTES_MAX < LOG_BYTES_MAX);
@@ -27,7 +28,7 @@ pub struct File {
     pub month: u32,
     pub edits: u32,
     pub fixes: u32,
-    pub edited_ms: u64,
+    pub edited: Vec<u64>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -192,7 +193,22 @@ struct Past {
     month: u32,
     edits: u32,
     fixes: u32,
-    edited_ms: u64,
+    edited: Vec<u64>,
+}
+
+impl Past {
+    fn edit(&mut self, when: u64, now_ms: u64, is_fix: bool) {
+        assert!(now_ms > MONTH_MS);
+        self.edits += 1;
+        self.month += u32::from(now_ms.saturating_sub(when) < MONTH_MS);
+        self.fixes += u32::from(is_fix);
+        let second = self.edited.get(1);
+        if second.is_some_and(|edit| now_ms.saturating_sub(*edit) > EDITED_MS) {
+            self.edited.remove(0);
+        }
+        self.edited.push(when);
+        assert!(self.edited.len() <= self.edits as usize);
+    }
 }
 
 struct Log {
@@ -272,10 +288,7 @@ fn log(repo: &Repo, head: &str, scope: &Scope, now_ms: u64) -> Result<Log> {
             files.push(path.to_owned());
         }
         let past = out.past.entry(path.to_owned()).or_default();
-        past.edits += 1;
-        past.month += u32::from(now_ms.saturating_sub(when) < MONTH_MS);
-        past.fixes += u32::from(fix);
-        past.edited_ms = when;
+        past.edit(when, now_ms, fix);
     }
     let extra = out.days.len().saturating_sub(DAYS_MAX);
     out.days.drain(..extra);
@@ -341,7 +354,7 @@ pub fn read(repo: &Repo, now_ms: u64) -> Result<Code> {
                 month: past.month,
                 edits: past.edits,
                 fixes: past.fixes,
-                edited_ms: past.edited_ms,
+                edited: past.edited,
             }
         })
         .collect();

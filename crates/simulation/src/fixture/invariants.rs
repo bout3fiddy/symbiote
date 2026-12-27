@@ -366,7 +366,7 @@ fn decided(repo: &Repo, app: &App) -> Result<()> {
     assert_eq!(said["bugs"]["two sources"], "Decided");
     let open = "Two sources disagree";
     assert_eq!(said["bugs"]["nobody has its row"], open, "without a record");
-    assert_eq!(said["points"], json!(["stopped", "disputed"]));
+    assert_eq!(said["points"], json!([open]));
     Ok(())
 }
 
@@ -422,8 +422,7 @@ fn unread(app: &App, before: &str) -> Result<()> {
     assert!(app.ask("invariants").is_err(), "an unread map looks empty");
     let none = json!({"behaviours":[],"invariants":[]});
     let said = page(&none, &sheet)?;
-    assert_eq!(said["points"][0], "unread", "nothing seems to be wrong");
-    assert_eq!(said["word"], "Cannot be read");
+    assert_eq!(said["word"], "Cannot be read", "nothing seems to be wrong");
     assert_eq!(said["bugs"]["two sources"].as_str().unwrap_or(""), before);
     Ok(())
 }
@@ -603,7 +602,8 @@ fn first(repo: &Repo, app: &App) -> Result<Value> {
         "nobody has its row":"Two sources disagree", "its test passes":"Fixed meanwhile",
         "another test passes":"Fix outdated"});
     assert_eq!(said["bugs"], words);
-    let points = json!(["stopped", "disputed", "disputed", "disputed"]);
+    let open = "Two sources disagree";
+    let points = json!([open, "Rule in doubt", open]);
     assert_eq!(
         (&said["points"], &said["word"]),
         (&points, &json!("Stopped"))

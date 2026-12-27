@@ -1,7 +1,7 @@
 const paint = { ink: 'var(--color-ink)', quiet: 'var(--color-quiet)', bug: 'var(--color-bug-text)', good: 'var(--color-good-text)', work: 'var(--color-work)', light: 'var(--color-sheet)' }
-const sizes = { small: 'var(--text-small)', body: 'var(--text-body)', title: 'var(--text-title)', figure: 'var(--text-figure)', hero: 'var(--text-hero)' }
-const leads = { small: 'var(--leading-small)', body: 'var(--leading-body)', title: 'var(--leading-title)', figure: 'var(--leading-figure)', hero: 'var(--leading-hero)' }
-const codes = { small: '12px', body: '13px', title: '17px', figure: 'var(--text-figure)', hero: 'var(--text-hero)' }
+const sizes = { small: 'var(--text-small)', body: 'var(--text-body)', title: 'var(--text-title)', figure: 'var(--text-figure)', hero: 'var(--text-hero)', vast: 'var(--text-vast)' }
+const leads = { small: 'var(--leading-small)', body: 'var(--leading-body)', title: 'var(--leading-title)', figure: 'var(--leading-figure)', hero: 'var(--leading-hero)', vast: 'var(--leading-vast)' }
+const codes = { small: '12px', body: '13px', title: '17px', figure: 'var(--text-figure)', hero: 'var(--text-hero)', vast: 'var(--text-vast)' }
 
 const marked = /`([^`\n]+)`|\*\*(\S(?:[^*\n]*\S)?)\*\*|(?<![\w*])\*([^\s*](?:[^*\n]*[^\s*])?)\*(?![\w*])|\[([^\]\n]+)\]\([^\s()]+\)|(?<![\w$./@-])((?:[\w.@~-]*\/)+[\w.@-]+\.[a-z]\w{0,4}(?::\d+(?:[-–,]\d+)*)?|(?![A-Z][a-z]+\.js\b)[\w-]{2,}(?:\.[\w-]+)*\.(?:tsx?|jsx?|mjs|json|css|html|md|py|rs|go|zig|sh|sql|toml|ya?ml|swift)(?::\d+(?:[-–,]\d+)*)?|__\w+__|(?:[A-Za-z_]\w*::)+[A-Za-z_]\w*(?:\([\w$., ]*\))?|[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*\(\)|[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)+\([\w$., ]*\)(?:\.\w+)*|(?:[A-Za-z_$][\w$]*\.)*(?:_*[a-z][a-z\d]*(?:_[a-z\d]+)+|[A-Z][A-Z\d]*(?:_[A-Z\d]+)+|[a-z][a-z\d]+(?:[A-Z][a-z\d]*)+)(?:\.[A-Za-z_$][\w$]*)*(?:\([\w$., ]*\))?|this(?:\.\w+)+|[A-Za-z]\w{2,}\.[a-z]\w{2,})(?![\w$/])/g
 
@@ -26,13 +26,13 @@ export default function Words({
   cut = false,
   children = 'Words on the page, with `code` in the face of code',
 }: {
-  kind?: 'small' | 'body' | 'title' | 'figure' | 'hero'
+  kind?: 'small' | 'body' | 'title' | 'figure' | 'hero' | 'vast'
   tone?: 'ink' | 'quiet' | 'bug' | 'good' | 'work' | 'light'
   firm?: boolean
   cut?: boolean
   children?: string
 }) {
-  const large = kind === 'figure' || kind === 'hero'
+  const large = ['figure', 'hero', 'vast'].includes(kind)
   const heavy = firm || kind === 'title'
   return (
     <span

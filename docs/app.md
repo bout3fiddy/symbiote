@@ -14,15 +14,25 @@ Everyone the tailnet lets through can read it too. Never use `tailscale funnel` 
 
 ## Projects and home
 
-The first page lists every project, with the project most in need of a person at the top. With one project, the app opens its home at once. Home lists what to look at, most important first:
+The first page lists every project, the one with the most open bugs at the top. With one project, the app opens its home at once. Both pages show counts and pictures from the records and leave the judging to you.
 
-1. Symbiote cannot read some of its records, so the page may be missing something that needs you.
-2. Symbiote has stopped.
-3. A rule it cannot judge: two sources of the project disagree, or models called the rule wrong.
-4. Fixes that wait for you, in a project that does not merge by itself.
-5. Today's allowance is used up.
+- **Proven bugs open**: a failing test has shown the bug is real, and no fix for it has been merged.
+- **Not yet proven**: a bug that was found or handed in, with no failing test so far. It counts once, however many times it was tried.
+- **Critical, High, Medium, Low**: how serious the finder rated the bug. A bug handed in by a person or an agent is **Not rated** until a finder has read it.
+- **Code read since last change**: the share of lines in files that Symbiote started to read after their last edit. Earlier days use today's file sizes.
+- **Bugs fixed**: fixes that were merged, and bugs whose failing test passes by now.
+- **Rules broken**: invariants with a proven bug that is still open. Bugs handed in without a rule are left out.
+- **Fixes that came back**: bugs whose merged fix was marked wrong later.
 
-A line is there only while it is true. The rules are in `crates/app/web/focus.ts`.
+Touch a day in a chart to read its figures. Days begin at midnight on the device that shows the page. In the picture of the code, a file with an open bug has the colour of its most serious one, and a file with only unproven bugs is dotted orange.
+
+`Waiting for you` is there only while something waits:
+
+1. A rule Symbiote cannot judge: two sources of the project disagree, or models called the rule wrong.
+2. Fixes to approve, in a project that does not merge by itself.
+3. Today's allowance is used up.
+
+The counts are in `crates/app/web/health.ts`, the waiting list in `crates/app/web/focus.ts`.
 
 ## The map
 

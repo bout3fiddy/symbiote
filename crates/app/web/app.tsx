@@ -80,7 +80,7 @@ function Body({ facts, view, rest, now, size }: { facts: Facts; view: string; re
     case 'run': return <RunView facts={facts} id={Number(rest)} key={rest} />
     case 'performance': return <Performance facts={facts} now={now} />
   }
-  return <Home facts={facts} size={size} />
+  return <Home facts={facts} />
 }
 
 function App() {
@@ -114,7 +114,7 @@ function App() {
       </header>
       <main>
         {!names || (known && !facts) ? <Empty title={here ? 'Opening the project' : 'Symbiote cannot be reached'} body={here ? 'Reading every run so far.' : 'Start it with symbiote app, then this page fills in by itself.'} />
-          : !project ? <Projects yards={shown} count={names.length} size={size} />
+          : !project ? <Projects yards={shown} size={size} />
           : facts ? <Body facts={facts} view={view} rest={rest} now={now} size={size} />
           : <Empty title={`${project} is not here`} body="Press the logo for every project Symbiote is attached to." />}
       </main>
