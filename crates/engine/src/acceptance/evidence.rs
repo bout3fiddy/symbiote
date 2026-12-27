@@ -152,7 +152,7 @@ fn validate_checks(prove: &crate::Meter, verify: &crate::Meter, failure: &str) -
         verify.checks.iter().all(|c| c.code == 0)
     };
     ensure!(
-        suite_index.is_some() && checks_ok && verify.guards.values().all(|r| r == "pass"),
+        suite_index.is_some() && checks_ok && verify.has_held(),
         "project checks incomplete"
     );
     Ok(())

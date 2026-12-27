@@ -9,6 +9,7 @@ use std::collections::BTreeSet;
 use std::time::{SystemTime, UNIX_EPOCH};
 use symbiote_core::{Action, Claim, Feedback, Observation, Outcome, Reply, Verdict, clipped};
 
+pub const STALE: &str = "stale";
 pub(crate) const STAGES_MAX: usize = 32;
 pub(crate) const TRACE_BYTES_MAX: usize = 1024 * 1024;
 pub(crate) const PROOF_BYTES_MAX: usize = 4 * 1024 * 1024;
@@ -343,11 +344,18 @@ impl Meter {
         voted.any(|family| families.contains(family))
     }
 
+    pub fn has_held(&self) -> bool {
+        assert!(self.guards.len() <= crate::learning::GUARDS_MAX);
+        assert!(self.guards.values().all(|label| !label.is_empty()));
+        let mut labels = self.guards.values();
+        labels.all(|label| ["pass", STALE].contains(&label.as_str()))
+    }
+
     pub(crate) fn clean_suite(&self) -> bool {
         let suite = self.checks.iter().filter(|c| c.phase == "check");
         let clean = symbiote_core::clean_suite(self.differential_pass, suite.map(|c| c.code))
             && self.checks.iter().all(|c| c.code == 0)
-            && self.guards.values().all(|r| r == "pass");
+            && self.has_held();
         if clean {
             assert!(!self.differential_pass);
             assert!(self.checks.iter().any(|c| c.phase == "check"));

@@ -16,7 +16,7 @@ mod round;
 mod sheet;
 pub mod simulator;
 pub use bill::Bill;
-pub use journal::{Check, Meter, Trace};
+pub use journal::{Check, Meter, STALE, Trace};
 pub use learning::{Guidance, bounded};
 pub use line::Bug;
 pub use round::{Held, Round, Task, Unfinished, Working};

@@ -7,6 +7,7 @@ type Answer = (u8, &'static str);
 
 const PASSED: Answer = (0, "SYMBIOTE_PASS");
 const BROKEN: Answer = (1, "AssertionError: 12 != 9");
+const WORSE: Answer = (1, "AssertionError: 12 != 7");
 const SILENT: Answer = (124, "");
 
 pub(super) fn replay() -> Result<()> {
@@ -38,12 +39,10 @@ fn verdicts(repo: &Repo, case: Sample) -> Result<()> {
     };
     plan.guards = vec![(1, claim("first")), (2, claim("second"))];
     let snapshot = repo.snapshot(&plan)?;
-    let look = |step: &Step, answers: &[Answer]| {
-        let (mut sandbox, mut sheet) = (Stored(answers.to_vec()), Sheet::default());
-        let reply = check_sandbox(&mut sandbox, step, &plan, &snapshot, &mut sheet);
-        Ok::<_, anyhow::Error>((reply?, sheet))
+    let look = |step: &Step, answers: &[Answer], before: &[Answer]| {
+        look((&plan, &snapshot), step, (answers, before))
     };
-    let unready = look(&Step::Baseline, &[]);
+    let unready = look(&Step::Baseline, &[], &[]);
     assert!(unready.is_err(), "judged main without running a test");
     let fix = Step::Verify(Candidate {
         proof: Proof {
@@ -61,7 +60,7 @@ fn verdicts(repo: &Repo, case: Sample) -> Result<()> {
         ([SILENT, BROKEN], Some("second"), Some("second")),
     ] {
         let known = back.map_or(Reply::Baseline, |title| Reply::Recurrence(claim(title)));
-        let (reply, sheet) = look(&Step::Baseline, &answers)?;
+        let (reply, sheet) = look(&Step::Baseline, &[], &answers)?;
         assert_eq!(reply, known, "{answers:?}");
         let words = answers.map(|answer| match answer {
             PASSED => "pass",
@@ -69,7 +68,7 @@ fn verdicts(repo: &Repo, case: Sample) -> Result<()> {
             _ => "invalid",
         });
         assert!(sheet.meter.guards.values().eq(words), "{answers:?}");
-        let (reply, sheet) = look(&fix, &answers)?;
+        let (reply, sheet) = look(&fix, &answers, &[PASSED; 2])?;
         assert_eq!(reply.repair_failed(), blamed.is_some(), "{answers:?}");
         let told = sheet.correction.map(|told| told["failed_guard"].clone());
         let answer = answers.iter().find(|answer| **answer == BROKEN);
@@ -80,6 +79,63 @@ fn verdicts(repo: &Repo, case: Sample) -> Result<()> {
             |title| json!({"title":title,"test":test,"path":at,"command":run,"output":output});
         assert_eq!(told, blamed.map(guard), "{answers:?}");
     }
+    outlived((&plan, &snapshot), &fix)
+}
+
+type Checkout<'a> = (&'a Plan, &'a Snapshot);
+
+fn look(
+    (plan, snapshot): Checkout<'_>,
+    step: &Step,
+    (answers, before): (&[Answer], &[Answer]),
+) -> Result<(Reply, Sheet)> {
+    let mut sandbox = Stored(answers.to_vec(), before.to_vec());
+    let mut sheet = Sheet::default();
+    let reply = check_sandbox(&mut sandbox, step, plan, snapshot, &mut sheet)?;
+    Ok((reply, sheet))
+}
+
+fn outlived(at: Checkout<'_>, fix: &Step) -> Result<()> {
+    for (answers, before, words, blamed) in [
+        ([PASSED, BROKEN], [PASSED, BROKEN], ["pass", "stale"], None),
+        ([BROKEN, BROKEN], [BROKEN, BROKEN], ["stale", "stale"], None),
+        (
+            [SILENT, BROKEN],
+            [SILENT, BROKEN],
+            ["invalid", "stale"],
+            Some("first"),
+        ),
+        (
+            [SILENT, BROKEN],
+            [BROKEN, SILENT],
+            ["invalid", "failed"],
+            Some("second"),
+        ),
+        (
+            [BROKEN, WORSE],
+            [BROKEN, BROKEN],
+            ["stale", "failed"],
+            Some("second"),
+        ),
+        (
+            [BROKEN, BROKEN],
+            [BROKEN, PASSED],
+            ["stale", "failed"],
+            Some("second"),
+        ),
+        ([PASSED, PASSED], [BROKEN, BROKEN], ["pass", "pass"], None),
+    ] {
+        let (reply, sheet) = look(at, fix, (&answers, &before))?;
+        let failed = reply.repair_failed();
+        assert_eq!(failed, blamed.is_some(), "{answers:?} after {before:?}");
+        assert_eq!(sheet.meter.has_held(), !failed);
+        assert!(sheet.meter.guards.values().eq(words), "{answers:?}");
+        let told = sheet.correction.map(|mut told| told["failed_guard"].take());
+        let told = told.map(|mut told| told["title"].take());
+        assert_eq!(told, blamed.map(|title| json!(title)));
+    }
+    let halved = look(at, fix, (&[BROKEN; 2], &[BROKEN]));
+    assert!(halved.is_err(), "a test before the fix is missing");
     Ok(())
 }
 
@@ -107,14 +163,14 @@ fn fell_silent(repo: &Repo, case: Sample) -> Result<()> {
         (SILENT, false),
     ] {
         look_again(repo)?;
-        let run = round(repo, &mut Quiet(Stored(vec![answer])))?;
+        let run = round(repo, &mut Quiet(Stored(vec![], vec![answer])))?;
         let run = run.context("missing round")?;
         assert_eq!(run.outcome, Outcome::NoFinding, "stopped by {answer:?}");
         assert_eq!(count()?, usize::from(is_kept), "after {answer:?}");
     }
     retold(repo, count)?;
     look_again(repo)?;
-    let run = round(repo, &mut Quiet(Stored(vec![])))?;
+    let run = round(repo, &mut Quiet(Stored(vec![], vec![])))?;
     let run = repo.inspect(run.context("missing round")?.ticket.id, false)?;
     assert_eq!(run["stages"][0]["action"], "hunt", "asked a silent test");
     Ok(())
@@ -125,6 +181,8 @@ fn retold(repo: &Repo, count: impl Fn() -> Result<usize>) -> Result<()> {
     for (action, label, is_earlier, kept) in [
         ("baseline", "failed", false, 1),
         ("verify", "invalid", false, 1),
+        ("verify", "stale", false, 1),
+        ("verify", "pass", false, 1),
         ("baseline", "invalid", true, 0),
     ] {
         for id in [last - 1, last] {
@@ -175,7 +233,7 @@ impl Workers for Quiet {
     }
 }
 
-struct Stored(Vec<Answer>);
+struct Stored(Vec<Answer>, Vec<Answer>);
 
 impl Sandbox for Stored {
     fn machine(&self) -> &dyn Machine {
@@ -184,13 +242,14 @@ impl Sandbox for Stored {
 
     fn run(&mut self, _: &Plan, root: &Path) -> Result<Vec<u8>> {
         let is_suite = fixture_text(root.join(RUNNER))?.contains(r#"\"suite\":true"#);
+        let answers = if is_suite { &self.0 } else { &self.1 };
         let tell = |(code, output): &Answer| json!({"code": code, "output": output});
         let check = json!({"phase": "check", "index": 0, "code": 0, "duration_ms": 1});
         let result = json!({
-            "checks": !self.0.is_empty(),
+            "checks": !answers.is_empty(),
             "probes": vec![tell(&PASSED); if is_suite { REPLAYS } else { 0 }],
             "timings": vec![check; usize::from(is_suite)],
-            "guards": self.0.iter().map(tell).collect::<Vec<_>>(),
+            "guards": answers.iter().map(tell).collect::<Vec<_>>(),
         });
         Ok(format!("SYMBIOTE_RESULT={result}\n").into_bytes())
     }

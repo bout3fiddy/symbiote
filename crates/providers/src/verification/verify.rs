@@ -12,7 +12,7 @@ use std::time::Instant;
 use symbiote_core::{Candidate, Claim, Observation};
 use symbiote_core::{REPLAYS, Reply, Step};
 use symbiote_engine::process::KILLED;
-use symbiote_engine::{Check, Patch, Sheet};
+use symbiote_engine::{Check, Patch, STALE, Sheet};
 use symbiote_engine::{Plan, Recipe, Snapshot};
 
 use super::differential::{Differential, check_hardening};
@@ -64,7 +64,15 @@ pub fn check(
     let mut verdict = ran.inspect_err(|error| sheet.meter.checks.extend(died(error, started)))?;
     sheet.meter.checks = std::mem::take(&mut verdict.timings);
     assert!(sheet.meter.checks.len() <= TIMINGS_MAX);
-    let guards = guard_results(plan, step, &mut verdict, sheet)?;
+    let is_held = |probe: &Probe| probe.observe(plan.recipe.runtime) == Observation::Pass;
+    let is_fix = matches!(step, Step::Verify(_)) && plan.undo.is_none();
+    let is_worse = is_fix && !verdict.guards.iter().all(is_held);
+    let before = if is_worse {
+        run(sandbox, &Step::Baseline, plan, snapshot, Checks::default())?.guards
+    } else {
+        Vec::new()
+    };
+    let guards = guard_results(plan, step, (&mut verdict, &before), sheet)?;
     match step {
         Step::Baseline => baseline(&verdict, &guards),
         Step::Prove(claim) => prove(plan, claim, verdict, sheet),
@@ -151,6 +159,7 @@ pub(crate) fn commands(
     commands
 }
 
+#[derive(Default)]
 struct Checks {
     hardening: bool,
     is_fast: bool,
@@ -310,7 +319,7 @@ fn kept_test_fault(
 fn guard_results<'a>(
     plan: &'a Plan,
     step: &Step,
-    verdict: &mut ResultSet,
+    (verdict, before): (&mut ResultSet, &[Probe]),
     sheet: &mut Sheet,
 ) -> Result<Guards<'a>> {
     let is_ready = verdict.checks || verdict.suite_only_fail;
@@ -319,10 +328,19 @@ fn guard_results<'a>(
         verdict.guards.len() == if is_due { plan.guards.len() } else { 0 },
         "incomplete guard replay"
     );
+    ensure!(
+        before.is_empty() || before.len() == verdict.guards.len(),
+        "incomplete guard replay before the fix"
+    );
     let mut guards = Guards::default();
-    for ((id, claim), probe) in plan.guards.iter().zip(std::mem::take(&mut verdict.guards)) {
-        let label = match probe.observe(plan.recipe.runtime) {
+    let replays = plan.guards.iter().zip(std::mem::take(&mut verdict.guards));
+    for (at, ((id, claim), probe)) in replays.enumerate() {
+        let earlier = before.get(at).map(|old| old.observe(plan.recipe.runtime));
+        let seen = probe.observe(plan.recipe.runtime);
+        let is_known = matches!(seen, Observation::Assertion(_)) && earlier.as_ref() == Some(&seen);
+        let label = match seen {
             Observation::Pass => "pass",
+            _ if is_known => STALE,
             Observation::Assertion(_) => {
                 guards.broken.get_or_insert((claim, probe.diagnostic()));
                 "failed"
@@ -339,10 +357,7 @@ fn guard_results<'a>(
     assert!(is_due || failed.is_none());
     let labels = &sheet.meter.guards;
     assert!(!is_due || plan.guards.iter().all(|(id, _)| labels.contains_key(id)));
-    assert_eq!(
-        failed.is_none(),
-        labels.values().all(|label| label == "pass")
-    );
+    assert_eq!(failed.is_none(), sheet.meter.has_held());
     Ok(guards)
 }
 
