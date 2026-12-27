@@ -1,6 +1,6 @@
 use super::*;
 use std::os::unix::fs::PermissionsExt;
-use symbiote_core::{Claim, Proof};
+use symbiote_core::{Candidate, Claim, Proof};
 use symbiote_engine::Origin;
 use symbiote_providers::sandbox::Unavailable;
 
@@ -29,6 +29,7 @@ pub(super) fn replay() -> Result<()> {
     look_around((&plan, &snapshot), case)?;
     fix_there((&plan, &snapshot), case)?;
     drafted((&plan, &snapshot), case)?;
+    reviewed((&plan, &snapshot), case)?;
     out_of_turns((&plan, &snapshot), case)?;
     checks_shown((&plan, &snapshot), case)?;
     machine_fails((&plan, &snapshot), case)?;
@@ -251,6 +252,26 @@ fn drafted(place: (&Plan, &Snapshot), case: Sample) -> Result<()> {
             .context("a fix that does not fit")?;
         assert_eq!(files[0].contents, case.source.replace(case.before, after));
     }
+    Ok(())
+}
+
+fn reviewed(place: (&Plan, &Snapshot), case: Sample) -> Result<()> {
+    let Step::Repair(proof) = proven(case) else {
+        bail!("no proof")
+    };
+    let edit = whole(place.1.path(), case.fix())?;
+    let names = "git show --name-only --format=";
+    let yes = json!({"approve":true,"reason":"supported","summary":"ok"});
+    let look = json!([format!("{names} HEAD"), format!("{names} HEAD~1")]);
+    let step = Step::Review(Candidate { proof, edit });
+    let says = [look, yes.clone(), yes];
+    let (reply, heard, _) = talk(&step, place, &says, Watched::new(None));
+    assert_eq!(reply?, Reply::Review(true));
+    let shown = [case.path, &place.1.probe_path].map(|path| format!("exit 0\n{path}\n"));
+    assert_eq!(
+        heard[1], shown,
+        "the test of the bug is told as a part of the fix"
+    );
     Ok(())
 }
 

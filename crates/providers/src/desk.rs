@@ -89,9 +89,15 @@ impl<'a> Desk<'a> {
         machine::prepare(self.machine, plan, snapshot)?;
         self.close()?;
         let copy = Copy::of(self.machine, plan, self.name.clone())?;
-        let files = json!(self.files).to_string().into_bytes();
-        let place = format!("{WRITE}\n{COMMIT}");
-        let commit = String::from_utf8(copy.must(&place, files, own(HEAD_BYTES))?)?;
+        let place = |files: Value| {
+            let script = format!("{WRITE}\n{COMMIT}");
+            copy.must(&script, files.to_string().into_bytes(), own(HEAD_BYTES))
+        };
+        let probe = self.files.get(&snapshot.probe_path);
+        if let Some(probe) = probe.filter(|_| self.files.len() > 1) {
+            place(json!({ snapshot.probe_path.as_str(): probe }))?;
+        }
+        let commit = String::from_utf8(place(json!(self.files))?)?;
         let commit = commit.trim().to_owned();
         assert!(commit.len() >= 40);
         assert!(commit.bytes().all(|byte| byte.is_ascii_hexdigit()));
