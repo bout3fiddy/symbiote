@@ -42,6 +42,7 @@ pub(super) fn in_turn(open: &[Row]) -> Vec<Open> {
         Some(Open {
             id: row.id,
             place: job.phase.place(job.merged_nr),
+            tries: job.tries,
             is_taken: row.state == Progress::Taken,
             after_ms: row.after_ms,
         })

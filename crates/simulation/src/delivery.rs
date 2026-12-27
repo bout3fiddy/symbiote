@@ -47,6 +47,7 @@ fn in_turn() {
     let place = |(nr, place)| Open {
         id: nr as u64 + 1,
         place,
+        tries: 0,
         is_taken: false,
         after_ms: 0,
     };
@@ -62,6 +63,7 @@ fn in_turn() {
         open[id as usize - 1] = Open {
             id,
             place,
+            tries: 0,
             is_taken,
             after_ms,
         };
@@ -88,6 +90,9 @@ fn in_turn() {
         let both = [resting[0], watched[1], watched[2], watched[3]];
         assert_eq!(due(&both, 8), Some(4), "a resting fix held up the line");
     }
+    let mut failed = open[3..].to_vec();
+    failed[0].tries = 1;
+    assert_eq!(due(&failed, 0), Some(5), "a failed fix held up the line");
     for gate in [Gate::Running, Gate::Failed, Gate::Passed] {
         let rests = [Next::Rebase, Next::Retry, Next::Wait].map(|next| rest_ms(Some((next, gate))));
         assert_eq!(rests[0], 0);

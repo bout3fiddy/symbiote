@@ -57,6 +57,7 @@ pub enum Place {
 pub struct Open {
     pub id: u64,
     pub place: Place,
+    pub tries: u32,
     pub is_taken: bool,
     pub after_ms: u64,
 }
@@ -79,7 +80,8 @@ pub fn turns(open: &[Open], now_ms: u64) -> impl Iterator<Item = &Open> {
 
 pub fn due(open: &[Open], now_ms: u64) -> Option<u64> {
     let is_due = |fix: &&Open| !fix.is_taken && fix.after_ms <= now_ms;
-    let due = turns(open, now_ms).find(is_due)?;
+    let order = |fix: &&Open| (!matches!(fix.place, Place::Merged(_)), fix.tries, fix.id);
+    let due = turns(open, now_ms).filter(is_due).min_by_key(order)?;
     assert!(due.id > 0);
     assert!(due.after_ms <= now_ms);
     Some(due.id)
