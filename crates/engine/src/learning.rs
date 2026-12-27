@@ -602,6 +602,14 @@ impl Repo {
         assert!(advice.fixed_here.len() <= history.landed.len());
     }
 
+    fn has_test(&self, name: &serde_json::Value, head: &str) -> bool {
+        assert!(!head.is_empty());
+        assert!(name.is_null() || name.is_string());
+        let name = name.as_str().filter(|name| !name.is_empty());
+        let is_there = |name| self.git(&["grep", "-qF", "-e", name, head]).is_ok();
+        name.is_some_and(is_there)
+    }
+
     pub(crate) fn guards(
         &self,
         history: &History,
@@ -624,11 +632,8 @@ impl Repo {
             let Some(proposal) = &t.run.proposal else {
                 continue;
             };
-            let sha = t
-                .delivery
-                .as_ref()
-                .and_then(|d| d.merged.as_ref())
-                .unwrap_or(&proposal.commit);
+            let merged = t.delivery.as_ref().and_then(|d| d.merged.as_ref());
+            let sha = merged.unwrap_or(&proposal.commit);
             ensure!(
                 sha.len() == base.head.len() && sha.bytes().all(|b| b.is_ascii_hexdigit()),
                 "invalid repair commit"
@@ -646,8 +651,12 @@ impl Repo {
                 continue;
             }
             let info = self.inspect(t.run.id, true)?;
+            let fix = &info["evidence"]["candidate"];
+            if self.has_test(&fix["edit"]["test"], &base.head) {
+                continue;
+            }
             let claim: symbiote_core::Claim =
-                serde_json::from_value(info["evidence"]["candidate"]["proof"]["claim"].clone())?;
+                serde_json::from_value(fix["proof"]["claim"].clone())?;
             let fingerprint = crate::journal::claim_fingerprint(
                 target,
                 &claim.probe,

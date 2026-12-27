@@ -49,7 +49,24 @@ fn regrouped(case: Sample, group: &str, end: &str) -> Result<()> {
     assert_eq!(settled.0, end);
     assert_eq!(host.merges, u32::from(end == "landed"));
     assert_eq!(probe.verify_calls, 1, "never ran the test again");
+    if end == "landed" {
+        repo.git(&["reset", "-q", "--hard", &host.main])?;
+        assert_eq!(
+            replayed(&repo, case)?,
+            0,
+            "the project has a test of its own"
+        );
+        commit(&repo, path, None)?;
+        assert_eq!(replayed(&repo, case)?, 1, "nobody tests the old bug");
+    }
     Ok(())
+}
+
+fn replayed(repo: &Repo, case: Sample) -> Result<usize> {
+    let lens = symbiote_core::Lens::Break;
+    let plan = repo.plan_at("HEAD", case.path, lens, "fixture", Some(case.runtime))?;
+    assert_eq!(plan.target, case.path);
+    Ok(plan.guards.len())
 }
 
 fn beside(case: Sample) -> Result<()> {
