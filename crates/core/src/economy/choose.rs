@@ -5,6 +5,8 @@ use crate::{
 };
 use std::collections::{BTreeMap, BTreeSet};
 
+const PRICED: f64 = 2.0;
+
 pub type Arm<'a> = (&'a str, Effort);
 type Key = (String, usize, Option<Effort>, Option<Effort>);
 
@@ -13,6 +15,7 @@ pub struct Economy {
     pub books: Books,
     writers: BTreeMap<Key, Mean>,
     gains: Vec<(f64, f64)>,
+    prices: BTreeMap<(String, usize), Mean>,
     seed: Option<u64>,
 }
 
@@ -40,6 +43,9 @@ impl Economy {
                 let gain = economy.books.left(run, round) - economy.books.value(round);
                 let arm = (turn.writer.as_str(), turn.effort);
                 economy.credit(arm, (round, turn.word), gain, run.weight);
+                let price = (turn.writer.clone(), round);
+                let price = economy.prices.entry(price).or_default();
+                price.add(turn.cost, run.recent);
                 mass += run.weight;
                 economy.gains.push((mass, gain));
             }
@@ -97,7 +103,17 @@ impl Economy {
             gain = own.value;
         }
         assert!(gain.is_finite());
-        gain
+        let most = self.most(model, round).filter(|_| level.is_none());
+        most.map_or(gain, |most| gain.min(most))
+    }
+
+    fn most(&self, model: &str, round: usize) -> Option<f64> {
+        let price = self.prices.get(&(model.into(), round));
+        let price = price.filter(|price| self.seed.is_some() && price.weight >= PRICED)?;
+        let most = 1.0 - self.books.lambda * price.value - self.books.value(round);
+        assert!(price.value >= 0.0);
+        assert!(most.is_finite());
+        Some(most)
     }
 
     pub fn arms(&self) -> impl Iterator<Item = (Arm<'_>, usize, Option<Effort>)> {

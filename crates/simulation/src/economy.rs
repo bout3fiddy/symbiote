@@ -47,6 +47,7 @@ pub(super) fn replay(seed: u64) {
     }
     newcomers();
     rescued();
+    dear();
     effort(&mut random);
 }
 
@@ -251,6 +252,36 @@ fn rescued() {
         1.0 / 3.0,
         "the price of last week"
     );
+}
+
+fn dear() {
+    let turn = |(writer, cost): (&str, f64)| Turn {
+        writer: writer.to_owned(),
+        cost,
+        ..Turn::default()
+    };
+    let runs = (1..=16).map(|id| Episode {
+        id,
+        weight: 1.0,
+        recent: 1.0,
+        is_landed: id % 4 > 0,
+        before: 0.0,
+        turns: match id {
+            1 | 2 => vec![turn(("ash", 8.0))],
+            _ => vec![turn(("oak", 1.0))],
+        },
+    });
+    let mut runs: Vec<_> = runs.collect();
+    let firsts = |runs: &[Episode]| {
+        let is_first = |seed: &u64| {
+            let book = Economy::new(runs.to_vec(), &BTreeMap::new(), Some(*seed));
+            book.line(&WRITERS[..2], &[], 0)[0] == "ash"
+        };
+        (0..512).filter(is_first).count()
+    };
+    assert_eq!(firsts(&runs), 0, "luck forgave a price no fix is worth");
+    runs[0].recent = 0.5;
+    assert!(firsts(&runs) > 0, "an old price shut a writer out");
 }
 
 fn effort(random: &mut Stream) {

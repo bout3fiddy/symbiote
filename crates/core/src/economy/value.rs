@@ -24,7 +24,7 @@ pub struct Episode {
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(super) struct Mean {
     pub(super) value: f64,
-    weight: f64,
+    pub(super) weight: f64,
 }
 
 #[derive(Debug, Default, PartialEq)]
