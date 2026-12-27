@@ -117,6 +117,7 @@ fn check_runtime(case: Sample, path: &str, command: &str) -> Result<()> {
     existing_probe(&mut sandbox, &plan, &snapshot, path)?;
     assert_eq!(sandbox.calls, 1);
     plan.recipe.checks.insert(0, vec!["typecheck".into()]);
+    plan.missed_tests = vec![path.to_owned()];
     fast_verify(&mut sandbox, &plan, &snapshot, case)?;
     assert_eq!(sandbox.calls, 2);
     assert_eq!(
@@ -186,6 +187,8 @@ fn fast_verify(
     let result = check_sandbox(sandbox, &step, plan, snapshot, &mut sheet)?;
     assert!(matches!(result, Reply::Verify { checks: false, .. }));
     assert!(sandbox.request["existing"].is_null());
+    let named: Vec<_> = sheet.meter.checks.iter().map(|check| &check.test).collect();
+    assert_eq!(named, [&None, &plan.missed_tests.first().cloned()]);
     let restored = bounded(&snapshot.path().join(case.path), case.source.len())?;
     assert_eq!(restored, case.source.as_bytes());
     Ok(())
@@ -219,7 +222,9 @@ impl Sandbox for Capture {
         let failure = json!({"code":1,"output":"AssertionError: expected 9"});
         let result = json!({
             "checks":proving,
-            "timings":[],
+            "timings":(0..=u8::from(!proving)).map(|index| json!({
+                "phase":"check","index":index,"code":0,"duration_ms":1
+            })).collect::<Vec<_>>(),
             "guards":[],
             "probes":vec![failure;REPLAYS]
         });

@@ -289,6 +289,7 @@ fn after(edit: Edit, task: Exchange<'_>, sheet: &mut Sheet) -> Result<Edit> {
         index: 0,
         code,
         duration_ms: started.elapsed().as_millis() as u64,
+        test: None,
     });
     Ok(changed.unwrap_or(edit))
 }

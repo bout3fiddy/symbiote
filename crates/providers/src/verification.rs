@@ -10,7 +10,7 @@ use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::fs;
 use symbiote_core::REPLAYS;
-use symbiote_engine::{Plan, RUNNER, SOURCE_BYTES_MAX, Snapshot, bounded};
+use symbiote_engine::{Check, Plan, RUNNER, SOURCE_BYTES_MAX, Snapshot, bounded};
 
 pub use differential::known_failures;
 pub use verify::check;
@@ -36,7 +36,7 @@ struct ResultSet {
     suite_only_fail: bool,
     checks: bool,
     probes: Vec<Probe>,
-    timings: Vec<symbiote_engine::Check>,
+    timings: Vec<Check>,
     guards: Vec<Probe>,
     #[serde(skip)]
     ran: Vec<Vec<String>>,
@@ -320,6 +320,22 @@ impl ResultSet {
         assert!(self.probes.is_empty());
         assert_eq!(count, REPLAYS);
         Ok(values)
+    }
+
+    fn name_tests(&mut self, plan: &Plan) {
+        assert!(self.timings.len() <= TIMINGS_MAX);
+        for path in &plan.missed_tests {
+            let command = plan.recipe.test_command(path, None);
+            let at = self
+                .ran
+                .iter()
+                .position(|ran| Some(ran) == command.as_ref());
+            let is_it = |check: &&mut Check| check.phase == "check" && Some(check.index) == at;
+            for check in self.timings.iter_mut().filter(is_it) {
+                let named = check.test.get_or_insert_with(|| path.clone());
+                assert!(!named.is_empty());
+            }
+        }
     }
 
     fn baseline(&self) -> Option<Vec<[String; 2]>> {

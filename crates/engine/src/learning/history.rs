@@ -68,6 +68,7 @@ impl Repo {
             let age_ms = now_ms.saturating_sub(trace.finished_ms.unwrap_or(now_ms));
             assert!(age_ms == 0 || trace.outcome.is_some());
             trace.rate(&mut history.standings, weight(age_ms), &history.proven);
+            history.time(&trace);
             if let Some(outcome) = trace.outcome {
                 let is_open = trace
                     .run
@@ -94,6 +95,22 @@ impl Repo {
 }
 
 impl History {
+    fn time(&mut self, trace: &Trace) {
+        let known = self.quick.len();
+        let stages = trace.stages.iter().chain(&trace.prior_attempts);
+        for stage in stages {
+            let is_refused = stage.result == "checks_failed";
+            for check in &stage.meter.checks {
+                let Some(test) = &check.test else { continue };
+                assert!(!test.is_empty());
+                let quick = self.quick.entry(test.clone()).or_default();
+                quick.ms = quick.ms.saturating_add(check.duration_ms);
+                quick.caught += u64::from(is_refused && check.code != 0);
+            }
+        }
+        assert!(self.quick.len() >= known);
+    }
+
     fn record(&mut self, trace: Trace, outcome: Outcome, base: &Base, is_free: bool) {
         assert_eq!(trace.run.base.branch, base.branch);
         assert_eq!(trace.outcome, Some(outcome));

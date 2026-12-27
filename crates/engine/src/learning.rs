@@ -329,6 +329,12 @@ struct Seed {
 }
 
 #[derive(Default)]
+pub(crate) struct Quick {
+    pub ms: u64,
+    pub caught: u64,
+}
+
+#[derive(Default)]
 pub(crate) struct History {
     pub blocked: BTreeMap<String, u64>,
     pub landed: Vec<crate::Trace>,
@@ -340,6 +346,7 @@ pub(crate) struct History {
     pub signals: BTreeMap<String, Signals>,
     pub groups: Vec<Vec<String>>,
     pub refusals: Vec<String>,
+    pub quick: BTreeMap<String, Quick>,
     heard: BTreeMap<u64, Vec<bool>>,
     proven: Proven,
 }

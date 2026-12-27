@@ -1,11 +1,12 @@
 mod companions;
 use super::*;
-use crate::learning::{Focus, History};
+use crate::learning::{Focus, History, Quick};
 use std::collections::BTreeMap;
 use symbiote_core::standing::Seat;
 use symbiote_core::{Action, Lens};
 
 const MISSED_TESTS_MAX: usize = 3;
+const REFUSAL_MS: u64 = 600_000;
 
 #[derive(Default)]
 struct Request<'a> {
@@ -190,7 +191,7 @@ impl Planning<'_> {
         let editable = targets.iter().map(|f| (f.path.clone(), f.mode.clone()));
         let editable = editable.collect();
         let context = context_paths(files, guidance, config, runtime);
-        let missed_tests = self.missed_tests(&context);
+        let missed_tests = self.missed_tests(&context, &recipe);
         let own = self.inventory.own_test(&recipe, primary);
         let hardening = self.hardening(&editable, own.as_ref())?;
         assert!(editable.contains_key(primary));
@@ -231,11 +232,18 @@ impl Planning<'_> {
         })
     }
 
-    fn missed_tests(&self, context: &[String]) -> Vec<String> {
+    fn missed_tests(&self, context: &[String], recipe: &Recipe) -> Vec<String> {
         let refusals = &self.history.refusals;
         let refused = |path: &String| refusals.iter().filter(|r| r.contains(path)).count();
         let tests = context.iter().filter(|path| self.runtime.is_test(path));
-        let mut missed: Vec<_> = tests.filter(|path| refused(path) > 0).cloned().collect();
+        let earned_ms = |quick: &Quick| (quick.caught + 1).saturating_mul(REFUSAL_MS);
+        let quick = self.history.quick.iter();
+        let spent = quick.filter(|(_, quick)| quick.ms > earned_ms(quick));
+        let command = |path: &String| recipe.test_command(path, None);
+        let spent: Vec<_> = spent.filter_map(|(path, _)| command(path)).collect();
+        let is_spent = |path: &String| command(path).is_some_and(|own| spent.contains(&own));
+        let missed = tests.filter(|path| refused(path) > 0 && !is_spent(path));
+        let mut missed: Vec<_> = missed.cloned().collect();
         missed.sort_by_cached_key(|path| std::cmp::Reverse(refused(path)));
         missed.truncate(MISSED_TESTS_MAX);
         assert!(missed.len() <= MISSED_TESTS_MAX);

@@ -92,11 +92,23 @@ fn most_often() -> Result<()> {
     assert_eq!(repo.write(sent, [delivery])?, refusals.len());
     let plan = repo.plan(repo.discover(None)?, Runtime::Bun)?;
     let often = [4, 1, 2].map(|at: usize| &tests[at]);
-    assert!(
-        plan.missed_tests.iter().eq(often),
-        "{:?}",
-        plan.missed_tests
-    );
+    let named = &plan.missed_tests;
+    assert!(named.iter().eq(often), "{named:?}");
+    for (id, minutes, code, often) in [
+        (7, 10, 0, [4, 1, 2]),
+        (8, 1, 0, [1, 2, 0]),
+        (9, 1, 1, [4, 1, 2]),
+    ] {
+        let result = ["passed", "checks_failed"][code];
+        let mut stage = standings::stage("verify", result, &[]);
+        stage["meter"]["checks"] = json!([{"phase": "check", "index": 1, "code": code,
+            "duration_ms": minutes * 60_000, "test": &tests[4]}]);
+        standings::record(&repo, id, 0, Outcome::Rejected, json!([stage]))?;
+        let plan = repo.plan(repo.discover(None)?, Runtime::Bun)?;
+        let often = often.map(|at: usize| &tests[at]);
+        let named = &plan.missed_tests;
+        assert!(named.iter().eq(often), "{minutes} minutes, {named:?}");
+    }
     Ok(())
 }
 

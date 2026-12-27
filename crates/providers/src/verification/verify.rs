@@ -97,6 +97,7 @@ fn died(error: &anyhow::Error, started: Instant) -> Option<Check> {
         index: 0,
         code: KILLED,
         duration_ms: started.elapsed().as_millis() as u64,
+        test: None,
     })
 }
 
@@ -129,6 +130,7 @@ fn run(
         let mut seen = run_once(sandbox, (plan, snapshot), &config)?;
         if matches!(step, Step::Verify(_)) {
             seen.ran = serde_json::from_value(config["recipe"]["checks"].take())?;
+            seen.name_tests(plan);
         }
         Ok(seen)
     });
