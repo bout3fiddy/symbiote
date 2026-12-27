@@ -69,15 +69,16 @@ pub(super) fn evaluate(
         heard.push(voter.to_owned());
         Some(voter)
     };
-    let one = pick(Seat::Known).expect("a voter");
-    let two = (job == Action::Review).then(|| pick(Seat::Trial).expect("a second voter"));
-    assert!(two.is_none_or(|two| model_family(two) != model_family(one)));
+    let is_review = job == Action::Review;
     let mut ballot = Ballot {
         job,
         votes: Vec::with_capacity(VOTERS_MAX),
         summaries: Vec::with_capacity(VOTERS_MAX),
         silent: Vec::new(),
     };
+    let one = pick(ballot.seat()).expect("a voter");
+    let two = is_review.then(|| pick(Seat::Trial).expect("a second voter"));
+    assert!(two.is_none_or(|two| model_family(two) != model_family(one)));
     let (mut first, mut second) = (Sheet::default(), Sheet::default());
     let (left, right) = match two {
         Some(two) => model.run_parallel(
@@ -95,10 +96,9 @@ pub(super) fn evaluate(
     };
     assert_eq!(sheet.meter.calls.len(), expected);
     result.and(sibling)?;
-    while verdict(job, &ballot.votes).is_none() {
-        let is_second = ballot.silent.is_empty() && ballot.votes.len() == 1;
-        let seat = [Seat::Known, Seat::Trial][usize::from(is_second)];
-        let Some(voter) = pick(seat) else { break };
+    while verdict(job, &ballot.votes).is_none()
+        && let Some(voter) = pick(ballot.seat())
+    {
         let mut payload = stage.clone();
         ballot.dispute(&task.plan.target, &mut payload);
         let mut local = Sheet::default();
@@ -243,6 +243,15 @@ fn dispute_swap(target: &str, first: Option<&str>, second: Option<&str>) -> bool
 }
 
 impl Ballot {
+    fn seat(&self) -> Seat {
+        assert!(matches!(self.job, Action::Judge | Action::Review));
+        assert!(self.votes.len() <= VOTERS_MAX);
+        match self.job {
+            Action::Judge if self.votes.is_empty() => Seat::Alone,
+            _ => Seat::Known,
+        }
+    }
+
     fn record(
         &mut self,
         voter: &str,

@@ -46,6 +46,7 @@ pub struct Fate {
 pub enum Seat {
     Known,
     Trial,
+    Alone,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -284,6 +285,12 @@ impl Standings {
             without.iter().any(|other| model_family(other) == family)
         };
         let left = pool.iter().copied().filter(|model| !is_out(model));
+        let is_shown = |model: &&str| self.own(job, model).right[0] > 0.0;
+        let seat = match seat {
+            Seat::Alone if !left.clone().any(|model| is_shown(&model)) => Seat::Known,
+            seat => seat,
+        };
+        let left = left.filter(|model| seat != Seat::Alone || is_shown(model));
         let tried = |model: &str| self.own(job, model).tried();
         if seat == Seat::Trial && !pool.iter().any(|model| self.own(job, model).count() > 0.0) {
             return left.min_by(|a, b| tried(a).total_cmp(&tried(b)));
@@ -293,7 +300,7 @@ impl Standings {
             assert!(worth.is_finite());
             match seat {
                 Seat::Known => worth - doubt,
-                Seat::Trial => worth + LUCK * self.luck(job, model) * spread,
+                Seat::Trial | Seat::Alone => worth + LUCK * self.luck(job, model) * spread,
             }
         };
         let scored = left.map(|model| (model, score(model)));

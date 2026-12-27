@@ -69,6 +69,7 @@ fn play(table: &Table, policy: usize, runs: &mut Vec<Episode>) -> [u64; 2] {
             runs.extend((ways > 0).then(|| Episode {
                 id: runs.len() as u64 + 1,
                 weight: (alive * ways) as f64 / PATHS as f64,
+                recent: (alive * ways) as f64 / PATHS as f64,
                 is_landed,
                 before: table.before as f64,
                 turns: turns.clone(),
@@ -195,6 +196,7 @@ fn newcomers() {
     let runs = (1..).zip(runs).map(|(id, (writer, is_landed))| Episode {
         id,
         weight: 1.0,
+        recent: 1.0,
         is_landed,
         before: 1.0,
         turns: vec![Turn {
@@ -232,6 +234,7 @@ fn rescued() {
     let runs = (1..).zip(runs).map(|(id, (turns, is_landed))| Episode {
         id,
         weight: 1.0,
+        recent: 1.0,
         is_landed,
         before: 0.0,
         turns: turns.map(turn).into(),
@@ -239,8 +242,15 @@ fn rescued() {
     let runs: Vec<_> = runs.collect();
     let books = Books::new(&runs);
     assert!(books.left(&runs[1], 0) > books.left(&runs[0], 0));
-    let line = Economy::new(runs, &BTreeMap::new(), None).line(&WRITERS[..2], &[], 0);
+    let line = Economy::new(runs.clone(), &BTreeMap::new(), None).line(&WRITERS[..2], &[], 0);
     assert_eq!(line, ["ash", "oak"], "a cheap turn that nobody can rescue");
+    let mut later = runs;
+    later[0].recent = 0.0;
+    assert_eq!(
+        Books::new(&later).lambda,
+        1.0 / 3.0,
+        "the price of last week"
+    );
 }
 
 fn effort(random: &mut Stream) {
@@ -265,6 +275,7 @@ fn effort(random: &mut Stream) {
             runs.push(Episode {
                 id,
                 weight: 1.0,
+                recent: 1.0,
                 before: 1.0,
                 is_landed: need(word) == Low || effort == High,
                 turns: vec![Turn {

@@ -15,6 +15,7 @@ pub struct Turn {
 pub struct Episode {
     pub id: u64,
     pub weight: f64,
+    pub recent: f64,
     pub is_landed: bool,
     pub before: f64,
     pub turns: Vec<Turn>,
@@ -56,8 +57,9 @@ impl Books {
         for run in runs {
             assert!(run.turns.len() <= TURNS_MAX);
             let costs = run.turns.iter().map(|turn| turn.cost);
-            landed += run.weight * f64::from(run.is_landed);
-            spent += run.weight * (run.before + costs.sum::<f64>());
+            assert!((0.0..=1.0).contains(&run.recent));
+            landed += run.recent * f64::from(run.is_landed);
+            spent += run.recent * (run.before + costs.sum::<f64>());
         }
         let mut books = Self {
             lambda: if spent > 0.0 { landed / spent } else { 0.0 },

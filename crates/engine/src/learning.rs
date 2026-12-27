@@ -26,7 +26,7 @@ const RULES_MAX: usize = 64;
 const EXPECTATIONS_MAX: usize = 8;
 const SEED_OVERVIEW_PATHS_MAX: usize = 20;
 
-const START_TRIES_MAX: u8 = 10;
+const START_TRIES_MAX: u8 = 100;
 const IDLE_POLICY: &str = "policy_idle.json";
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 use symbiote_core::economy::{Economy, Episode, Turn, price};
 use symbiote_core::{Action, HARNESS_EPOCH, Outcome, knobs::Effort, standing::weight};
 
+const RECENT: f64 = 256.0;
 type Given = (BTreeMap<String, [u8; 2]>, Option<u64>);
 
 impl Proven {
@@ -18,7 +19,11 @@ impl Proven {
             let age_ms = now_ms.saturating_sub(trace.finished_ms?);
             trace.episode(weight(age_ms), places, self)
         });
-        let episodes: Vec<_> = episodes.collect();
+        let mut episodes: Vec<_> = episodes.collect();
+        episodes.sort_by_key(|run| std::cmp::Reverse(run.id));
+        for (newer, run) in episodes.iter_mut().enumerate() {
+            run.recent = 0.5_f64.powf(newer as f64 / RECENT);
+        }
         assert!(places > 0);
         assert!(episodes.len() <= traces.len());
         Ok(Economy::new(episodes, &starts, seed))
@@ -75,6 +80,7 @@ impl Trace {
         Some(Episode {
             id: self.run.id,
             weight,
+            recent: 1.0,
             is_landed,
             before,
             turns,

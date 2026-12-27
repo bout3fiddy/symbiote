@@ -21,7 +21,7 @@ pub(super) fn learning_scenario() -> Result<Value> {
         r#"{"after":{"repair":[]}}"#,
         r#"{"idle":[]}"#,
         r#"{"starts":{"repair":{"glm-5.3":[3,2]}}}"#,
-        r#"{"starts":{"repair":{"glm-5.3":[8,11]}}}"#,
+        r#"{"starts":{"repair":{"glm-5.3":[8,101]}}}"#,
     ] {
         fs::write(&policy, wrong)?;
         assert!(repo.policy(Some(&policy)).is_err(), "took {wrong}");

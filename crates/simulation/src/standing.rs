@@ -139,6 +139,8 @@ fn turns(job: Action) {
     let seat = |standings: &mut Standings| {
         let next = standings.pick(job, Seat::Trial, &pool, &[]);
         let next = next.expect("a model for the job");
+        let known = standings.pick(job, Seat::Known, &pool, &[]);
+        assert_eq!(standings.pick(job, Seat::Alone, &pool, &[]), known);
         let nano_usd = [900_000_000, 1_000_000][usize::from(next == DEEPSEEK)];
         standings.spent(job, next, nano_usd, 1.0);
         standings.tried(job, next, Open, false, 1.0);
@@ -178,6 +180,8 @@ fn newcomers(job: Action) {
         let next = (0..100).filter(|_| {
             let next = standings.pick(job, Seat::Trial, &pool, &without);
             let next = next.expect("a second voter");
+            let alone = standings.pick(job, Seat::Alone, &pool, &without);
+            assert_ne!(alone, Some(KIMI), "a newcomer decided alone");
             standings.tried(job, next, Open, true, 1.0);
             next == KIMI
         });
