@@ -3,6 +3,7 @@ use symbiote_core::accept::{Next, is_refused};
 use symbiote_core::{Action, Step as Check};
 
 const SETTLED_MAX: usize = 8;
+const REDS_SURE: usize = 3;
 
 struct Observation {
     current: String,
@@ -254,6 +255,12 @@ impl Repo {
             }
             Next::Wait => {}
         }
+        if fix.job.is_merged()
+            && fix.row.merged().is_none()
+            && let Err(error) = self.confirm_earlier(&main.merged, &fix.policy, remote)
+        {
+            eprintln!("Earlier merges stay unconfirmed: {error:#}");
+        }
         assert_eq!(fix.row.run, Some(fix.id));
         assert!(next != Next::Publish || fix.job.phase.sha().is_some());
         assert!(next != Next::Monitor || fix.job.is_merged());
@@ -276,9 +283,36 @@ impl Repo {
         if gate == Gate::Failed && remote.rerun(policy, &policy.branch, &observed.current)? {
             return Ok(Step::Reruns);
         }
+        if gate == Gate::Failed {
+            let next = self.confirm_earlier(&main.merged[1..], policy, remote)?;
+            if next != Next::Learn {
+                return Ok(Step::Rests(next, gate));
+            }
+        }
         let oldest = main.merged.chunks(SETTLED_MAX).last();
+        let oldest = oldest.context("nothing merged")?;
+        let Some(told) = self.settle(oldest, policy, remote, gate)? else {
+            return Ok(Step::Rests(Next::Wait, gate));
+        };
+        assert_eq!(told["outcome"], "landed");
+        if main.merged.len() > SETTLED_MAX {
+            return Ok(Step::Rests(Next::Retry, gate));
+        }
+        let _ = remote.delete_branch(policy, &fix.job.branch);
+        Ok(Step::Ended(told))
+    }
+
+    fn settle(
+        &self,
+        merged: &[Row],
+        policy: &Policy,
+        remote: &mut impl Remote,
+        gate: Gate,
+    ) -> Result<Option<Value>> {
+        assert!(matches!(gate, Gate::Passed | Gate::Failed));
+        assert!((1..=SETTLED_MAX).contains(&merged.len()));
         let mut ended = vec![];
-        for row in oldest.context("nothing merged")? {
+        for row in merged {
             let job = row.approval()?;
             let head = job.phase.sha().context("missing merged revision")?;
             let own = remote.checks(policy, &policy.branch, head)?;
@@ -286,21 +320,49 @@ impl Repo {
             if receipt.broke_main() {
                 let before = self.main_checks(remote, policy, &job.base)?;
                 if [own, before].contains(&Gate::Running) {
-                    return Ok(Step::Rests(Next::Wait, gate));
+                    return Ok(None);
                 }
                 receipt.before = Some(before);
             }
             ended.push((row.clone(), receipt));
         }
-        assert!((1..=SETTLED_MAX).contains(&ended.len()));
-        let is_last = ended.len() == main.merged.len();
-        assert_eq!(is_last, ended.iter().any(|(row, _)| *row == fix.row));
-        let told = self.end(&ended, None, vec![])?;
-        if !is_last {
-            return Ok(Step::Rests(Next::Retry, gate));
+        assert_eq!(ended.len(), merged.len());
+        self.end(&ended, None, vec![]).map(Some)
+    }
+
+    fn confirm_earlier(
+        &self,
+        merged: &[Row],
+        policy: &Policy,
+        remote: &mut impl Remote,
+    ) -> Result<Next> {
+        let mut gates = vec![];
+        for row in merged {
+            let head = row.merged().context("missing merged revision")?;
+            let gate = remote.checks(policy, &policy.branch, head)?;
+            if gate == Gate::Passed {
+                break;
+            }
+            gates.push(gate);
         }
-        let _ = remote.delete_branch(policy, &fix.job.branch);
-        Ok(Step::Ended(told))
+        let (open, held) = merged.split_at(gates.len());
+        let mut reds = (0..open.len()).filter(|&at| gates[at] == Gate::Failed);
+        let third = reds.nth(REDS_SURE - 1);
+        let sure = third.filter(|&at| !gates[at..].contains(&Gate::Running));
+        let sure = sure.map_or(&[][..], |at| &open[at..]);
+        let held = held.chunks(SETTLED_MAX).map(|rows| (rows, Gate::Passed));
+        let sure = sure.chunks(SETTLED_MAX).map(|rows| (rows, Gate::Failed));
+        let is_open = gates.contains(&Gate::Running);
+        let mut next = if is_open { Next::Wait } else { Next::Learn };
+        for (rows, gate) in held.rev().chain(sure.rev()) {
+            if self.settle(rows, policy, remote, gate)?.is_none() {
+                break;
+            }
+            next = Next::Retry;
+        }
+        assert!(next != Next::Retry || !merged.is_empty());
+        assert!(gates.len() <= merged.len());
+        Ok(next)
     }
 
     pub(super) fn main_checks(

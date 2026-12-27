@@ -9,6 +9,9 @@ enum Main {
     FailsLate,
     Cancelled,
     Blames,
+    RedTwice,
+    RedThrice,
+    RedRuns,
 }
 
 pub(super) struct Burst {
@@ -31,6 +34,9 @@ pub(super) fn replay(case: Sample) -> Result<()> {
         Main::FailsLate,
         Main::Cancelled,
         Main::Blames,
+        Main::RedTwice,
+        Main::RedThrice,
+        Main::RedRuns,
     ] {
         burst(case, main).with_context(|| format!("second fix while main {main:?}"))?;
     }
@@ -76,6 +82,9 @@ fn burst(case: Sample, main: Main) -> Result<()> {
         Main::Fails => fails(run, first, second),
         Main::Cancelled => cancelled(run, first),
         Main::Blames => blames(run, second),
+        Main::RedTwice => confirms(run, (first, second), &[104, 106], None),
+        Main::RedThrice => confirms(run, (first, second), &[104, 106, 108], None),
+        Main::RedRuns => confirms(run, (first, second), &[105, 106, 108], Some(104)),
         _ => overtakes(run, (first, second), main == Main::FailsLate),
     }
 }
@@ -115,8 +124,12 @@ fn overtakes(mut run: Burst, (first, second): (u64, u64), fails: bool) -> Result
         run.step(second)?;
     }
     let left = fixes(&run.repo, true)?;
-    assert_eq!(left.len(), 8, "settled too many at once");
-    assert_eq!(left[..2], [first, second], "settled the newest first");
+    if fails {
+        assert_eq!(left, [second], "a passed main confirms what it holds");
+    } else {
+        assert_eq!(left.len(), 8, "settled too many at once");
+        assert_eq!(left[..2], [first, second], "settled the newest first");
+    }
     run.step(second)?;
     let good = run.repo.good_merges()?;
     assert!(run.repo.approvals()?.is_empty());
@@ -127,9 +140,78 @@ fn overtakes(mut run: Burst, (first, second): (u64, u64), fails: bool) -> Result
         assert_eq!(receipt["outcome"], "landed");
         assert_eq!(good.contains(&merged), is_good, "a bad fix is a model");
         assert_eq!(receipt["merged"], merged);
-        assert_eq!(receipt["gate"], if fails { "failed" } else { "passed" });
+        assert_eq!(receipt["gate"], if is_good { "passed" } else { "failed" });
         assert_eq!(receipt["own"], if is_good { "passed" } else { "failed" });
     }
+    Ok(())
+}
+
+fn confirms(
+    mut run: Burst,
+    (first, second): (u64, u64),
+    reds: &[u64],
+    running: Option<u64>,
+) -> Result<()> {
+    let is_sure = reds.len() > 2 && running.is_none();
+    let earlier = run.host.main.clone();
+    crowd(&run.repo, first)?;
+    run.host.branch_running = false;
+    let before = run.repo.git(&["rev-parse", "HEAD^"])?;
+    run.host.told.insert(before, Gate::Passed);
+    for id in 101..=108_u64 {
+        let gate = match id {
+            _ if reds.contains(&id) => Gate::Failed,
+            _ if running == Some(id) => Gate::Running,
+            101 | 103 => Gate::Passed,
+            _ => Gate::Missing,
+        };
+        run.host.told.insert(format!("{id:040x}"), gate);
+    }
+    assert!(run.host.main_running);
+    run.step(second)?;
+    assert_eq!(run.host.merges, 2);
+    let mut left = vec![first, second];
+    left.extend(if is_sure { 105..=108 } else { 104..=108 });
+    assert_eq!(
+        fixes(&run.repo, true)?,
+        left,
+        "sure of a red main: {is_sure}"
+    );
+    let told = |id| Ok::<_, anyhow::Error>(run.repo.inspect(id, false)?["delivery"].clone());
+    for (id, own) in [(103, "passed"), (102, "missing")] {
+        assert_eq!([&told(id)?["own"], &told(id)?["gate"]], [own, "passed"]);
+    }
+    assert_eq!(told(104)?["before"] == "passed", is_sure, "wrong blame");
+    let came_back = &run.repo.report(200)?["north_star"]["came_back"];
+    assert_eq!(*came_back, u32::from(is_sure), "blamed without proof");
+    let Some(running) = running else {
+        return Ok(());
+    };
+    let red = [
+        (earlier, Gate::Missing),
+        (run.host.main.clone(), Gate::Failed),
+    ];
+    run.host.told.extend(red);
+    run.host.main_running = false;
+    for _ in 0..3 {
+        run.step(second)?;
+        assert_eq!(
+            fixes(&run.repo, true)?,
+            left,
+            "blamed before the last check"
+        );
+    }
+    run.host
+        .told
+        .insert(format!("{running:040x}"), Gate::Passed);
+    for _ in 0..3 {
+        run.step(second)?;
+    }
+    assert!(run.repo.approvals()?.is_empty(), "never settled");
+    assert_eq!(
+        run.repo.inspect(running, false)?["delivery"]["gate"],
+        "passed"
+    );
     Ok(())
 }
 
