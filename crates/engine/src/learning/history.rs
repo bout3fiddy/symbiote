@@ -29,18 +29,15 @@ impl Repo {
             return Ok(history);
         }
         for paths in self.seed()?.commits.into_values() {
-            for p in &paths {
-                history.signals.entry(p.clone()).or_default().prior_fixes += 1;
+            for path in paths {
+                history.signals.entry(path).or_default().prior_fixes += 1;
             }
-            history.groups.push(paths);
         }
         for (job, models) in &policy.starts {
             for (model, start) in models {
                 history.standings.starts(*job, model, *start);
             }
         }
-        let seed_count = history.groups.len();
-        assert!(seed_count <= FIXES_MAX);
         let (base, now_ms) = (self.base()?, crate::now_ms()?);
         let merged = self.merged_runs(&base.head)?;
         let mut traces = self.traces(TRAINING_RUNS)?;
@@ -89,7 +86,6 @@ impl Repo {
         assert!(history.covered.len() <= 2 * trace_count);
         assert!(history.refusals.len() <= trace_count);
         assert!(history.blocked.len() <= trace_count);
-        assert_eq!(history.groups.len(), seed_count + history.landed.len());
         Ok(history)
     }
 }
@@ -161,7 +157,6 @@ impl History {
 
     fn notes(&mut self, trace: Trace, outcome: Outcome, is_free: bool) {
         assert_eq!(trace.outcome, Some(outcome));
-        assert!(self.landed.len() <= self.groups.len());
         let notes = trace
             .notes()
             .filter(|(_, note)| is_free && !note.trim().is_empty());
@@ -192,7 +187,6 @@ impl History {
             ));
         }
         if outcome == Outcome::Landed && trace.feedback != Some(Feedback::FalsePositive) {
-            self.groups.push(trace.changed.clone());
             self.landed.push(trace);
         }
     }

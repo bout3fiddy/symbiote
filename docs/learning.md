@@ -22,8 +22,7 @@ The first command stores a policy in `.git/symbiote`, and the second shows what 
   ],
   "areas": [
     {"path": "src/auth", "weight": 4, "focus": "Sessions end when a user is removed. Attack: a token that outlives its user."}
-  ],
-  "groups": [["src/range.py", "src/limit.py"]]
+  ]
 }
 ```
 
@@ -34,7 +33,6 @@ The first command stores a policy in `.git/symbiote`, and the second shows what 
 | `references` | Files models may read but not change | None |
 | `rules` | What must stay true in a file or folder, up to 64. The first 8 that match a file count. | None |
 | `areas` | `weight` from 1 to 5 puts a file or folder ahead of others that come up at the same time. `focus` tells every model what to watch for there, and the first matching area with a focus counts. `files` lists files that belong to it. | None |
-| `groups` | Files that belong together and may be fixed together | None |
 | `max_files` | How many files one fix may change, up to 64. A test it brings along doesn't count. | 1 |
 | `proposals_only` | Blocks `land` and `--auto-land` | `false` |
 | `learning` | `false` disables everything described under [Learning](#learning), though rounds are still recorded | `true` |
@@ -106,7 +104,7 @@ symbiote learn . --file fixes.txt
 symbiote coverage . --json
 ```
 
-`learn` takes up to 512 commit ids of earlier bug fixes, one on each line, and remembers which files they changed. Files that were fixed together are read together. `coverage` shows which of those files Symbiote could work on today and why it could not touch the others. Neither calls a service.
+`learn` takes up to 512 commit ids of earlier bug fixes, one on each line, and remembers which files they changed. `coverage` shows which of those files Symbiote could work on today and why it could not touch the others. Neither calls a service.
 
 ## Records
 

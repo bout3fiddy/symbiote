@@ -44,6 +44,7 @@ mod learning;
 mod line;
 mod memory;
 mod model;
+mod near;
 mod overruled;
 mod panel;
 mod pipeline;
@@ -129,7 +130,7 @@ const SCENE_THREADS: usize = 4;
 
 type Scene = (&'static str, fn() -> Result<()>);
 
-const SCENES: [Scene; 40] = [
+const SCENES: [Scene; 41] = [
     ("service", service::replay),
     ("interrupted bug", resume::interrupted_replay),
     ("existing assertion history", checks::existing_test_history),
@@ -150,6 +151,7 @@ const SCENES: [Scene; 40] = [
     ("mend turns", rollover::mend_turns_and_patch_error_replay),
     ("handoff", handoff::episodic_handoff_and_diff_replay),
     ("pipelining", pipeline::pipelining_and_recovery_replay),
+    ("neighbours", near::neighbours),
     ("panel", panel::efficiency_pool_and_panel_replay),
     ("durability", durability::north_star_durability_replay),
     ("standings", standings::replay),

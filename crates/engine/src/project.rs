@@ -38,7 +38,6 @@ pub const HARDENING_ADDED_BYTES_MAX: usize = 6 * 1024;
 pub const PROD_NET_DELETED_LINES_MAX: usize = 40;
 pub const PROD_NET_ADDED_LINES_MAX: usize = 100;
 pub const RUNNER: &str = ".symbiote-run.py";
-const IMPORTS_MAX: usize = 8;
 const LINKS_MAX: usize = 64;
 const _: () = {
     assert!(FILES_MAX * 65 <= TREE_BYTES_MAX);
@@ -408,9 +407,7 @@ impl Repo {
             .path_scope(runtime)
             .into_iter()
             .filter(|(p, scope)| {
-                *scope == "eligible"
-                    && (inventory.guidance.related(path, p)
-                        || stem.as_deref().is_some_and(|s| matches_source_stem(p, s)))
+                *scope == "eligible" && stem.as_deref().is_some_and(|s| matches_source_stem(p, s))
             })
             .map(|(p, _)| p.to_owned())
             .collect::<Vec<_>>();

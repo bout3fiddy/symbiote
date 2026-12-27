@@ -1,6 +1,18 @@
 use super::*;
 
 const PRIOR_RULES_MAX: usize = 8;
+const TOGETHER_MAX: usize = 11;
+const IMPORT_WEIGHT: u64 = 27_720;
+const TIES_BYTES_MAX: usize = 16 << 20;
+const TIES_SECS: u64 = 5;
+const FOLDER_STEMS: [&str; 3] = ["index", "mod", "__init__"];
+const _: () = {
+    let mut others = 1;
+    while others <= TOGETHER_MAX {
+        assert!(IMPORT_WEIGHT.is_multiple_of(others as u64));
+        others += 1;
+    }
+};
 
 impl Planning<'_> {
     pub(super) fn companions(
@@ -10,10 +22,12 @@ impl Planning<'_> {
         advice: &mut Advice,
     ) -> Vec<Source> {
         assert!(targets.iter().any(|file| file.path == *primary));
-        let history = &self.history;
-        let guidance = &self.inventory.guidance;
-        let base = &self.inventory.base;
-        for trace in history.landed.iter().filter(|t| t.run.target == *primary) {
+        for trace in self
+            .history
+            .landed
+            .iter()
+            .filter(|t| t.run.target == *primary)
+        {
             if let Some(rule) = trace.rule_id()
                 && !advice.prior_rules.contains(rule)
             {
@@ -24,86 +38,112 @@ impl Planning<'_> {
             }
         }
         assert!(advice.prior_rules.len() <= PRIOR_RULES_MAX);
-        let mut related = std::collections::BTreeMap::<&str, usize>::new();
-        for group in history.groups.iter().filter(|g| g.contains(primary)) {
-            for p in group {
-                *related.entry(p).or_default() += 1;
-            }
+        if self.inventory.guidance.max_files == 1 {
+            return vec![];
         }
-        let primary_text = self
-            .repo
-            .bytes(
-                &["cat-file", "blob", &format!("{}:{primary}", base.head)],
-                vec![],
-                SOURCE_BYTES_MAX,
-            )
-            .ok()
-            .and_then(|b| String::from_utf8(b).ok());
-        let imported: BTreeSet<String> = if guidance.max_files > 1 {
-            let candidates: BTreeSet<&str> = targets.iter().map(|f| f.path.as_str()).collect();
-            primary_text
-                .as_deref()
-                .map(|text| {
-                    local_imports(primary, text, &candidates, IMPORTS_MAX)
-                        .into_iter()
-                        .collect()
-                })
-                .unwrap_or_default()
-        } else {
-            BTreeSet::new()
+        let known: BTreeSet<&str> = targets.iter().map(|file| file.path.as_str()).collect();
+        let mut ties = BTreeMap::<String, u64>::new();
+        self.changed_with(primary, &known, &mut ties);
+        for path in self
+            .uses(primary, &known)
+            .into_iter()
+            .chain(self.used_by(primary, &known))
+        {
+            *ties.entry(path).or_default() += IMPORT_WEIGHT;
+        }
+        assert!(!ties.contains_key(primary));
+        assert!(ties.keys().all(|path| known.contains(path.as_str())));
+        let tie = |file: &&File| ties.get(&file.path).copied();
+        let mut near: Vec<_> = targets
+            .iter()
+            .copied()
+            .filter(|file| tie(file).is_some())
+            .collect();
+        near.sort_by_key(|file| std::cmp::Reverse(tie(file)));
+        near.truncate(self.inventory.guidance.max_files - 1);
+        assert!(near.iter().all(|file| file.path != *primary));
+        let source = |file: &File| Source {
+            path: file.path.clone(),
+            mode: file.mode.clone(),
         };
-        self.related(primary, targets, &related, &imported)
+        near.into_iter().map(source).collect()
     }
 
-    fn related(
+    fn git(&self, args: &[&str]) -> String {
+        assert!(!args.is_empty());
+        let mut command = crate::git::command(&self.repo.root);
+        let bytes = crate::process::run(command.args(args), vec![], TIES_BYTES_MAX, TIES_SECS);
+        let bytes = bytes.unwrap_or_default();
+        assert!(bytes.len() <= TIES_BYTES_MAX);
+        String::from_utf8_lossy(&bytes).into_owned()
+    }
+
+    fn changed_with(
         &self,
         primary: &str,
-        targets: &[&File],
-        related: &BTreeMap<&str, usize>,
-        imported: &BTreeSet<String>,
-    ) -> Vec<Source> {
-        let guidance = &self.inventory.guidance;
-        assert!(imported.len() <= IMPORTS_MAX);
-        assert!(!imported.contains(primary));
-        let mut peers = Vec::new();
-
-        let area_peers = guidance.area_peers(primary);
-        if guidance.max_files > 1 {
-            for file in targets {
-                if file.path == primary {
-                    continue;
+        known: &BTreeSet<&str>,
+        ties: &mut BTreeMap<String, u64>,
+    ) {
+        assert!(known.contains(primary));
+        let which = ["--literal-pathspecs", "log", "-n64", "--no-merges"];
+        let shape = ["--full-diff", "--name-only", "-z", "--format=%x01"];
+        let place = [&*self.inventory.base.head, "--", primary];
+        let log = self.git(&[&which[..], &shape, &place].concat());
+        for commit in log.split('\u{1}') {
+            let paths = commit
+                .split(['\0', '\n'])
+                .filter(|path| known.contains(path));
+            let paths: BTreeSet<&str> = paths.filter(|path| *path != primary).collect();
+            if (1..=TOGETHER_MAX).contains(&paths.len()) {
+                let share = 3 * IMPORT_WEIGHT / paths.len() as u64;
+                for path in paths {
+                    *ties.entry(path.to_owned()).or_default() += share;
                 }
-                let explicit = guidance.related(primary, &file.path)
-                    || area_peers.contains(&file.path.as_str());
-                let count = related.get(file.path.as_str()).copied().unwrap_or_default();
-                let is_imported = imported.contains(&file.path);
-                let rank = if explicit {
-                    0u8
-                } else if count > 0 {
-                    1u8
-                } else if is_imported {
-                    2u8
-                } else {
-                    continue;
-                };
-                peers.push((rank, std::cmp::Reverse(count), *file));
             }
         }
-        peers.sort_by_key(|(rank, count, _)| (*rank, *count));
-        assert!(
-            peers
-                .windows(2)
-                .all(|p| (p[0].0, p[0].1) <= (p[1].0, p[1].1))
-        );
-        assert!(peers.len() < targets.len());
-        assert!(peers.iter().all(|(_, _, f)| f.path != primary));
-        peers
-            .into_iter()
-            .take(guidance.max_files - 1)
-            .map(|(_, _, f)| Source {
-                path: f.path.clone(),
-                mode: f.mode.clone(),
-            })
-            .collect()
+        assert!(!ties.contains_key(primary));
+    }
+
+    fn uses(&self, primary: &str, known: &BTreeSet<&str>) -> Vec<String> {
+        assert!(known.contains(primary));
+        let blob = format!("{}:{primary}", self.inventory.base.head);
+        let text = self.git(&["cat-file", "blob", &blob]);
+        let used = local_imports(primary, &text, known, LINKS_MAX);
+        assert!(used.iter().all(|path| path != primary));
+        used
+    }
+
+    fn used_by(&self, primary: &str, known: &BTreeSet<&str>) -> Vec<String> {
+        assert!(known.contains(primary));
+        let path = Path::new(primary);
+        let folder = path.parent().and_then(Path::file_name);
+        let names = [path.file_stem(), folder].map(|name| name.and_then(|name| name.to_str()));
+        let [stem, folder] = names.map(|name| name.unwrap_or(primary));
+        let name = [stem, folder][usize::from(FOLDER_STEMS.contains(&stem))];
+        let shape = [
+            "grep",
+            "-IwFz",
+            "--no-line-number",
+            "--no-column",
+            "--no-color",
+        ];
+        let place = ["-e", stem, "-e", name, &*self.inventory.base.head];
+        let found = self.git(&[&shape[..], &place].concat());
+        let mut lines = BTreeMap::<&str, String>::new();
+        for (place, line) in found.lines().filter_map(|line| line.split_once('\0')) {
+            let path = place.split_once(':').map_or(place, |(_, path)| path);
+            if path != primary && known.contains(path) {
+                *lines.entry(path).or_default() += &format!("{line}\n");
+            }
+        }
+        let is_user = |(path, text): &(&str, String)| {
+            local_imports(path, text, known, LINKS_MAX)
+                .iter()
+                .any(|used| used == primary)
+        };
+        let users = lines.into_iter().filter(is_user);
+        let users: Vec<_> = users.map(|(path, _)| path.to_owned()).collect();
+        assert!(users.iter().all(|path| path != primary));
+        users
     }
 }

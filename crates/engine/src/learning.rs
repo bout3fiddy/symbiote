@@ -66,7 +66,6 @@ pub struct Guidance {
     pub starts: BTreeMap<Action, BTreeMap<String, [u8; 2]>>,
     pub areas: Vec<AreaWeight>,
     pub rules: Vec<Rule>,
-    pub groups: Vec<Vec<String>>,
 }
 
 impl Default for Guidance {
@@ -86,7 +85,6 @@ impl Default for Guidance {
             starts: BTreeMap::new(),
             areas: vec![],
             rules: vec![],
-            groups: vec![],
         }
     }
 }
@@ -170,16 +168,6 @@ impl Guidance {
                     && !r.expectation.chars().any(char::is_control)),
             "invalid behavior rule"
         );
-        ensure!(
-            self.groups.len() <= RULES_MAX
-                && self
-                    .groups
-                    .iter()
-                    .all(|g| (2..=FILES_PER_REPAIR).contains(&g.len())
-                        && g.iter().all(|p| valid(p) && !p.ends_with('/'))
-                        && g.iter().collect::<BTreeSet<_>>().len() == g.len()),
-            "invalid file groups"
-        );
         Ok(())
     }
 
@@ -241,19 +229,6 @@ impl Guidance {
         focus
     }
 
-    pub(crate) fn area_peers(&self, path: &str) -> Vec<&str> {
-        let peers: Vec<_> = self
-            .areas
-            .iter()
-            .filter(|a| matches(path, &a.path) || a.files.iter().any(|f| f == path))
-            .flat_map(|a| a.files.iter().map(String::as_str))
-            .filter(|&p| p != path)
-            .collect();
-        assert!(peers.len() <= RULES_MAX * FILES_PER_REPAIR);
-        assert!(!peers.contains(&path));
-        peers
-    }
-
     pub(crate) fn explain(&self, path: &str, signal: Signals) -> Advice {
         let advice = Advice {
             learning: self.learning,
@@ -280,13 +255,6 @@ impl Guidance {
                 .all(|rule| rule.len() <= RULE_BYTES_MAX)
         );
         advice
-    }
-
-    pub(crate) fn related(&self, first: &str, other: &str) -> bool {
-        assert_ne!(first, other);
-        self.groups
-            .iter()
-            .any(|g| g.iter().any(|p| p == first) && g.iter().any(|p| p == other))
     }
 }
 
@@ -344,7 +312,6 @@ pub(crate) struct History {
     pub standings: symbiote_core::standing::Standings,
     pub economy: symbiote_core::economy::Economy,
     pub signals: BTreeMap<String, Signals>,
-    pub groups: Vec<Vec<String>>,
     pub refusals: Vec<String>,
     pub quick: BTreeMap<String, Quick>,
     heard: BTreeMap<u64, Vec<bool>>,
