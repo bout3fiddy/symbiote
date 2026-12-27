@@ -1,8 +1,8 @@
+use super::places::{open_files, places};
 use crate::catalog::MODELS;
 use crate::verification::{commands, probe_of};
 use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
-use std::collections::BTreeMap;
 use symbiote_core::economy::Arm;
 use symbiote_core::knobs::KNOBS;
 use symbiote_core::{Action, Lens, Step, clipped};
@@ -96,11 +96,13 @@ pub(super) fn prepare<'a>(
         _ => bail!("invalid inference stage"),
     };
 
-    if !matches!(step, Step::Repair(_)) {
-        for claim in ["/claim", "/proof/claim"] {
-            let claim = evidence.pointer_mut(claim).and_then(Value::as_object_mut);
-            claim.map(|claim| claim.remove("fix"));
-        }
+    for proof in ["", "/proof"] {
+        let proof = evidence.pointer_mut(proof).and_then(Value::as_object_mut);
+        let Some(proof) = proof else { continue };
+        proof.remove("judge_reasons");
+        let claim = proof.get_mut("claim").and_then(Value::as_object_mut);
+        let claim = claim.filter(|_| !matches!(step, Step::Repair(_)));
+        claim.map(|claim| claim.remove("fix"));
     }
     assert!(!system.is_empty());
     assert_eq!(
@@ -173,7 +175,7 @@ fn message(step: &Step, plan: &Plan, system: &str, evidence: Value, sheet: &mut 
     );
     let mut stage = json!({
         "instructions": stage_instructions,
-        "guidance": plan.advice,
+        "guidance": guidance(step, plan),
         "evidence": evidence,
         "correction": sheet.correction.take(),
     });
@@ -199,11 +201,6 @@ fn message(step: &Step, plan: &Plan, system: &str, evidence: Value, sheet: &mut 
         stage["request"] = json!(asked.join("\n\n"));
     }
     if let Step::Repair(proof) = step {
-        let open = plan
-            .hardening
-            .keys()
-            .filter(|path| !plan.closed.contains(*path));
-        stage["hardening_files"] = json!(folders(open));
         if let Ok(path) = &plan.kept_test {
             stage["test_file"] = json!(path);
         }
@@ -232,7 +229,7 @@ pub(super) fn read_source(snapshot: &Snapshot, path: &str) -> Result<String> {
     Ok(String::from_utf8(source)?)
 }
 
-fn page(text: &str) -> &str {
+pub(super) fn page(text: &str) -> &str {
     let page = clipped(text, PAGE_BYTES);
     assert!(page.len() <= PAGE_BYTES);
     assert!(text.starts_with(page));
@@ -262,19 +259,6 @@ fn companions(snapshot: &Snapshot) -> Vec<Value> {
     companions
 }
 
-fn folders<'a>(paths: impl Iterator<Item = &'a String>) -> BTreeMap<&'a str, String> {
-    let mut folders = BTreeMap::<&str, String>::new();
-    for path in paths {
-        let (folder, name) = path.rsplit_once('/').unwrap_or(("", path));
-        assert!(!name.is_empty() && !name.contains('/'));
-        let files = folders.entry(folder).or_default();
-        let gap = if files.is_empty() { "" } else { " " };
-        *files += &format!("{gap}{name}");
-    }
-    assert!(folders.values().all(|files| !files.is_empty()));
-    folders
-}
-
 pub(crate) fn shown(command: &[String]) -> String {
     assert!(!command.is_empty());
     let is_plain = |c: char| c.is_ascii_alphanumeric() || "_@%+=:,./-".contains(c);
@@ -289,28 +273,44 @@ pub(crate) fn shown(command: &[String]) -> String {
     shown
 }
 
+fn guidance(step: &Step, plan: &Plan) -> Value {
+    let mut told = json!(plan.advice);
+    let used: &[&str] = match step {
+        Step::Judge(_) => &["expectations", "fixed_here", "refuted_claims"],
+        Step::Repair(_) => &["expectations"],
+        Step::Review(_) => &["expectations", "prior_rules"],
+        _ => return told,
+    };
+    let parts = told.as_object_mut().expect("advice is an object");
+    parts.retain(|name, _| used.contains(&name.as_str()));
+    assert!(parts.len() <= used.len());
+    told
+}
+
 pub(super) fn prefix(
     plan: &Plan,
     snapshot: &Snapshot,
     step: &Step,
     is_fast: bool,
 ) -> Result<String> {
-    let is_vote = matches!(step, Step::Judge(_) | Step::Review(_));
-    let mut prefix = match step {
-        Step::Find => {
-            json!({"runtime": plan.recipe.runtime, "package": snapshot.package})
-        }
-        _ => focused(plan, snapshot, step, is_fast)?,
-    };
-    if !is_vote && !matches!(step, Step::Find) {
-        prefix["companions"] = json!(companions(snapshot));
-    }
+    let mut project = json!({
+        "runtime": plan.recipe.runtime,
+        "project_probe_format": plan.recipe.probe_format,
+        "package": snapshot.package,
+    });
     if !snapshot.repo_docs.is_empty() {
         let docs = snapshot.repo_docs.iter();
         let docs = docs.map(|(path, text)| json!({"path": path, "excerpt": text}));
-        prefix["repo_docs"] = docs.collect();
+        project["repo_docs"] = docs.collect();
     }
-    let prefix = prefix.to_string();
+    let mut prefix = project.to_string();
+    if !matches!(step, Step::Find) {
+        let focused = focused(plan, snapshot, step, is_fast)?.to_string();
+        assert!(prefix.ends_with('}') && focused.len() > 2);
+        prefix.pop();
+        prefix.push(',');
+        prefix += &focused[1..];
+    }
     assert!(prefix.starts_with('{'));
     assert!(prefix.ends_with('}'));
     Ok(prefix)
@@ -330,21 +330,27 @@ fn focused(plan: &Plan, snapshot: &Snapshot, step: &Step, is_fast: bool) -> Resu
         "probe_path": probe_path,
         "probe_command": shown(&probe_command),
         "checks": checks,
-        "runtime": plan.recipe.runtime,
-        "project_probe_format": plan.recipe.probe_format,
-        "package": snapshot.package,
         "source": source,
         "source_size": snapshot.source.len(),
         "neighbor": snapshot.neighbor.as_deref().map(page),
         "max_files": plan.files_max(),
     });
-    if let Some(diff) = &plan.change_diff {
-        focused["change_diff"] = json!(diff);
+    if let Some(claim) = step.claim() {
+        let is_writer = matches!(step, Step::Repair(_));
+        let fix = claim.fix.as_deref().filter(|_| is_writer);
+        let told: Vec<_> = claim.evidence.as_deref().into_iter().chain(fix).collect();
+        focused["places"] = json!(places(plan, snapshot, &told));
+        if is_writer {
+            focused["hardening_files"] = json!(open_files(plan, snapshot));
+        }
+    } else {
+        focused["companions"] = json!(companions(snapshot));
+        focused["change_diff"] = json!(plan.change_diff);
     }
     if let Some(focus) = &plan.area_focus {
         focused["focus"] = json!(focus);
     }
     assert!(focused["path"].is_string());
-    assert!(focused["companions"].is_null());
+    assert_eq!(focused["companions"].is_null(), step.claim().is_some());
     Ok(focused)
 }

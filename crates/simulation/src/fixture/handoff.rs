@@ -138,8 +138,10 @@ impl HandoffModel {
         if payload["source_size"].as_u64().is_some_and(|n| n > 0) {
             self.saw_source_size = true;
         }
-        self.saw_change_diff = payload["change_diff"]
+        let has_change = payload["change_diff"]
             .as_str()
             .is_some_and(|d| d.starts_with("ext-edit\n") && d.contains("+export const extra = 1"));
+        assert!(!has_change || payload["guidance"]["signal"].is_object());
+        self.saw_change_diff |= has_change;
     }
 }

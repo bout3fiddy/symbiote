@@ -3,6 +3,7 @@ pub(crate) use context::shown;
 mod exchange;
 mod intent;
 mod panel;
+mod places;
 
 use crate::{
     catalog::MODELS,

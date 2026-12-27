@@ -2,7 +2,8 @@ use super::*;
 use symbiote_core::model_family;
 use symbiote_providers::sandbox::Unavailable;
 
-const FIX: &str = "Take the smaller of the two in range line 1.";
+const FIX: &str = "Take the smaller of the two in range line 1 and ./limit.py:1-2, not in \
+    ../limit.py:4, limit.py:0, limit.py:99999999999, gone.py:7, or a:b.";
 
 pub(super) fn script(case: Sample) -> Result<Team<Script, Disposable>> {
     Ok(Team {
@@ -50,7 +51,7 @@ impl Script {
                         "kind": "security",
                         "severity": "high",
                         "claim": "exceeds upper bound",
-                        "evidence": "range line 1",
+                        "evidence": format!("range line 1, {}:1", self.case.path),
                         "fix": FIX,
                         "probe": self.case.probe
                     },
@@ -59,7 +60,7 @@ impl Script {
             }
             1 => json!({"approve":true,"effort":"low"}),
             3 | 4 => json!({"approve":true}),
-            2 if payload["companions"][0]["path"] == "limit.py" => edits(&[
+            2 if payload["places"][0]["path"] == "limit.py" => edits(&[
                 [self.case.path, self.case.before, self.case.after],
                 ["limit.py", "max(", "min("],
             ]),
@@ -117,20 +118,41 @@ impl Script {
         let is_vote = matches!(self.calls, 1 | 3 | 4);
         let tools = request["tools"].as_array().context("missing tools")?;
         assert_eq!(tools.len(), 1, "wrong tools");
-        assert_eq!(
-            payload["companions"].is_null(),
-            is_vote,
-            "in the wrong place"
-        );
-        let kept = &mut self.prefix_user[usize::from(is_vote)];
-        if self.prefix_system.is_empty() {
-            self.prefix_system = sys.to_owned();
+        let is_hunt = self.calls == 0;
+        for (part, is_there) in [
+            ("companions", is_hunt),
+            ("places", !is_hunt),
+            ("hardening_files", self.calls == 2),
+        ] {
+            assert_eq!(
+                !payload[part].is_null(),
+                is_there,
+                "{part} in the wrong place"
+            );
         }
-        if kept.is_empty() {
-            usr.clone_into(kept);
+        let places = payload["places"].as_array().map_or(&[][..], Vec::as_slice);
+        assert!(places.len() <= usize::from(self.calls == 2), "{places:?}");
+        for place in places {
+            let source = place["source"].as_str().context("no excerpt")?;
+            assert!(source.contains("max("), "{source}");
+            let told = (&place["path"], &place["first_line"]);
+            assert_eq!(told, (&json!("limit.py"), &json!(1)));
+        }
+        let advice = payload["guidance"].as_object().context("no guidance")?;
+        assert_eq!(advice.contains_key("signal"), is_hunt);
+        let project = usr.split("\"runtime\":").next().unwrap_or_default();
+        let [known, voted] = &mut self.prefix_user;
+        if known.is_empty() {
+            sys.clone_into(&mut self.prefix_system);
+            project.clone_into(known);
+        }
+        if is_vote && voted.is_empty() {
+            usr.clone_into(voted);
         }
         assert!(self.prefix_system == sys);
-        assert!(kept == usr, "prefix cache invalidated across stages");
+        assert!(project.len() < usr.len(), "no project first");
+        assert!(known == project, "prefix cache invalidated across stages");
+        assert!(!is_vote || voted == usr, "votes that share no prefix");
         assert!(payload["runtime"] == json!(self.case.runtime));
         assert!(payload["path"] == self.case.path, "another file");
 
