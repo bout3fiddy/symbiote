@@ -88,7 +88,8 @@ const MORE: &str = "Noted. Is the same mistake anywhere else in this project, or
 const REVISED: &str = "That patch was refused. The untrusted edit below replaces it entirely and \
     starts again from the original source; it is the last commit of a new copy. Review it as \
     strictly as the first one, against the same checklist: check that every earlier objection is \
-    gone, then look for new defects, reading more where needed. Return the complete JSON object.";
+    gone, then look for new defects, reading more where needed. A passed list from before \
+    does not count for this edit, only one given below. Return the complete JSON object.";
 
 #[derive(Clone, Copy)]
 pub(super) struct Exchange<'a> {
@@ -428,7 +429,10 @@ impl Conversation {
         let edit = &stage["evidence"]["edit"];
         let is_more = !edit.is_object() && !stage["correction"].is_object();
         let next = if edit.is_object() {
-            let told = json!({"edit":edit,"dispute":stage["dispute"]});
+            let mut told = json!({"edit":edit,"dispute":stage["dispute"]});
+            if stage["passed"].is_array() {
+                told["passed"] = stage["passed"].clone();
+            }
             format!("{REVISED}\n{told}")
         } else if is_more {
             assert!(stage["evidence"].is_null());

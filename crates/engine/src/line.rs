@@ -49,7 +49,8 @@ const TAKE: &str =
         misses = 0
     WHERE id = ?1 AND state = 'waiting' AND after_ms <= ?3 AND (kind <> 'files' OR parent NOT IN (
         SELECT id FROM line WHERE kind = 'invariant' AND outcome = 'disputed')) RETURNING record";
-const DONE: &str = "UPDATE line SET state = 'done', outcome = ?3
+const DONE: &str = "UPDATE line SET state = 'done', outcome = ?3,
+        body = json_remove(body, '$.attempts.passed')
     WHERE id = ?1 AND state = 'taken' AND takes = ?2";
 const PUT_BACK: &str = "UPDATE line SET state = 'waiting', after_ms = ?3, tries = ?4
     WHERE id = ?1 AND state = 'taken' AND takes = ?2";
@@ -67,9 +68,11 @@ const REOPEN: &str = "WITH RECURSIVE below (id) AS (
         AND kind IN ('project', 'behaviour', 'invariant', 'files')";
 const OPEN: &str = "SELECT record FROM line
     WHERE run = ?1 AND kind IN ('proof', 'fix') AND state <> 'done' ORDER BY kind LIMIT 1";
-const CLOSE: &str = "UPDATE line SET state = 'done', outcome = ?2
+const CLOSE: &str = "UPDATE line SET state = 'done', outcome = ?2,
+        body = json_remove(body, '$.attempts.passed')
     WHERE run = ?1 AND kind IN ('proof', 'fix') AND state <> 'done'";
-const WITHDRAW: &str = "UPDATE line SET state = 'done', outcome = ?2
+const WITHDRAW: &str = "UPDATE line SET state = 'done', outcome = ?2,
+        body = json_remove(body, '$.attempts.passed')
     WHERE id = ?1 AND state = 'waiting'";
 const DUE: &str = "SELECT id FROM line
     WHERE iif(kind = 'approval', state <> 'done' AND body ->> '$.merged_nr' IS NULL,

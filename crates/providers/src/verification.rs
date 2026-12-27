@@ -38,6 +38,8 @@ struct ResultSet {
     probes: Vec<Probe>,
     timings: Vec<symbiote_engine::Check>,
     guards: Vec<Probe>,
+    #[serde(skip)]
+    ran: Vec<Vec<String>>,
 }
 
 fn results(output: Vec<u8>) -> Result<ResultSet> {

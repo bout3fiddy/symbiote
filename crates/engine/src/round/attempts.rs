@@ -17,6 +17,8 @@ pub(super) struct Attempts {
     last_edit_hash: Option<String>,
     pub(super) approval: Option<Sheet>,
     approved_patch: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    passed: Vec<String>,
 }
 
 impl Attempts {
@@ -70,6 +72,7 @@ impl Attempts {
         Sheet {
             correction: self.correction.take(),
             exclude_models,
+            passed: std::mem::take(&mut self.passed),
             ..Default::default()
         }
     }
@@ -95,6 +98,9 @@ impl Attempts {
         }
         if reply.repair_failed() {
             self.failure(step, sheet)
+        }
+        if matches!(step, Step::Verify(_)) {
+            self.passed = std::mem::take(&mut sheet.passed);
         }
         let target = sheet.target.as_ref().unwrap_or(&plan.target);
         if let Reply::Hunt(Some(claim)) = reply

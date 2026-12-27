@@ -272,7 +272,13 @@ impl Scene {
             ensure!(parts.eq(["attempts", "hunter", "step"]), "{step}");
             let is_holding = step.to_string().contains(r#""request":"#);
             ensure!(!is_holding, "an answer waits in a saved step: {step}");
+            let is_early = step["step"]["review"].is_null();
+            let passed = &step["attempts"]["passed"];
+            ensure!(!is_early || passed.is_null(), "kept too long: {passed}");
         }
+        let kept = "SELECT id FROM line
+            WHERE state = 'done' AND body ->> '$.attempts.passed' IS NOT NULL";
+        ensure!(self.repo.read::<u64>(kept, [])?.is_empty(), "kept for good");
         Ok(())
     }
 

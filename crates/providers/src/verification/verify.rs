@@ -3,6 +3,7 @@ use super::{
     hardening_commands, hashes, quick, restore_files, restore_snapshot, run_once,
 };
 use crate::Probe;
+use crate::inference::shown;
 use crate::sandbox::Unavailable;
 use anyhow::{Context, Result, bail, ensure};
 use serde_json::json;
@@ -110,8 +111,14 @@ fn run(
 
     assert!(!paths.is_empty());
     assert_eq!(originals.is_empty(), !matches!(step, Step::Verify(_)));
-    let outcome = configuration(plan, snapshot, step, &paths, probe, options)
-        .and_then(|config| run_once(sandbox, (plan, snapshot), &config));
+    let ready = configuration(plan, snapshot, step, &paths, probe, options);
+    let outcome = ready.and_then(|mut config| {
+        let mut seen = run_once(sandbox, (plan, snapshot), &config)?;
+        if matches!(step, Step::Verify(_)) {
+            seen.ran = serde_json::from_value(config["recipe"]["checks"].take())?;
+        }
+        Ok(seen)
+    });
     if let Step::Verify(candidate) = step {
         assert_eq!(paths.len(), originals.len());
         restore_snapshot(snapshot, plan, originals, candidate)?;
@@ -396,6 +403,7 @@ impl Verification<'_> {
         let passed = probes.iter().all(|p| *p == Observation::Pass);
         let failed_guard = guards.failed();
         let mut checks = verdict.checks && failed_guard.is_none();
+        let ran = std::mem::take(&mut verdict.ran);
         let mut failures = Differential::from_verdict(verdict, checks);
         let is_open = !checks && failed_guard.is_none() && passed;
         if is_open && failures.suite_only && !is_fast {
@@ -435,6 +443,9 @@ impl Verification<'_> {
                 "failed_tests": effective_failed,
                 "failed_guard": failed_guard,
             }));
+        }
+        if checks && passed && !sheet.meter.differential_pass {
+            sheet.passed = ran.iter().map(|command| shown(command)).collect();
         }
         Ok(Reply::Verify { checks, probes })
     }

@@ -203,8 +203,10 @@ fn message(step: &Step, plan: &Plan, system: &str, evidence: Value, sheet: &mut 
         }
     }
 
-    let is_search = matches!(step, Step::Hunt);
-    assert_eq!(stage["evidence"].is_null(), is_search);
+    if matches!(step, Step::Review(_)) && !sheet.passed.is_empty() {
+        stage["passed"] = json!(sheet.passed);
+    }
+    assert_eq!(stage["evidence"].is_null(), matches!(step, Step::Hunt));
     assert!(sheet.correction.is_none());
     stage
 }

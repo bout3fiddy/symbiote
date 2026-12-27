@@ -886,8 +886,13 @@ impl Model for DynamicModel {
                 self.failed_search(messages, turn)?
             } else {
                 match turn {
-                    2 | 3 => json!({"approve":true,"reason":"supported"}),
+                    2 | 3 => {
+                        assert_eq!(payload["passed"], payload["checks"]);
+                        assert!(payload["passed"].is_array());
+                        json!({"approve":true,"reason":"supported"})
+                    }
                     0 => {
+                        assert!(payload["passed"].is_null());
                         let open = &payload["guidance"]["open_findings"];
                         assert!(open.is_null(), "a writer hears of open bugs: {open}");
                         let earlier = &payload["correction"]["earlier_failures"];
