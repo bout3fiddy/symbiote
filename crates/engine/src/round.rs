@@ -177,6 +177,12 @@ impl Controller<'_> {
             Turn::Step(round) => round.run(self, workers)?,
             done => done,
         };
+        let done = match done {
+            Turn::Step(round) if matches!(round.next.step, Step::Publish(_)) => {
+                round.hand_over(self, workers)?
+            }
+            done => done,
+        };
         assert_eq!(done.run(), id);
         let done = match done {
             Turn::Step(round) => ControlFlow::Continue(round),
@@ -361,14 +367,20 @@ impl Round {
     }
 
     fn begin(mut self: Box<Self>, controller: &mut Controller<'_>) -> Result<Option<Turn>> {
-        let (repo, id) = (controller.repo, self.ticket.id);
         let Some(action) = self.next.step.action() else {
             return self.finish(controller).map(Some);
         };
         if !controller.options.can_ask && !action.is_free() {
             return Ok(None);
         }
+        let is_begun = self.enter(controller, action)?;
+        Ok(is_begun.then_some(Turn::Step(self)))
+    }
+
+    fn enter(&mut self, controller: &mut Controller<'_>, action: Action) -> Result<bool> {
+        let (repo, id) = (controller.repo, self.ticket.id);
         assert!(id > 0);
+        assert_eq!(self.next.step.action(), Some(action));
         let is_begun = repo.change(|db| {
             if repo.is_paused()? {
                 return Ok(false);
@@ -378,11 +390,24 @@ impl Round {
             journal::update(db, id, |trace| trace.begin(action))?;
             Ok(true)
         })?;
-        if !is_begun {
-            return Ok(None);
+        if is_begun {
+            (controller.emit)(Event::Dispatch { id, action });
         }
-        (controller.emit)(Event::Dispatch { id, action });
-        Ok(Some(Turn::Step(self)))
+        assert!(self.ticket.proposal.is_none());
+        Ok(is_begun)
+    }
+
+    fn hand_over(
+        mut self: Box<Self>,
+        controller: &mut Controller<'_>,
+        workers: &mut impl Workers,
+    ) -> Result<Turn> {
+        assert!(self.ticket.id > 0);
+        assert!(self.row.is_some());
+        if (controller.options.stop)() || !self.enter(controller, Action::Publish)? {
+            return Ok(Turn::Step(self));
+        }
+        self.run(controller, workers)
     }
 
     fn run(
