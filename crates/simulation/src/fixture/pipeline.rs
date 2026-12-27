@@ -33,18 +33,13 @@ pub(super) fn pipelining_and_recovery_replay() -> Result<()> {
     let indented = "    return limit(n, max)";
     let fix = ["view.tsx", "return limit(n, max + 1)", indented];
     let weaker = ["view.test.ts", "toBe(2)", "toBeDefined()"];
-    let refused = snap.try_patched(&plan, &serde_json::from_value(edits(&[fix, weaker]))?);
+    let refused = snap.try_patched(&plan, &whole(snap.path(), edits(&[fix, weaker]))?);
     let why = refused.err().context("a test was open for editing")?;
     assert!(why.contains("view.test.ts is not an editable"), "{why}");
-    let indent_edit = serde_json::from_value(edits(&[fix]))?;
-    let patched = snap
-        .try_patched(&plan, &indent_edit)
-        .map_err(|e| anyhow::anyhow!("whitespace fallback failed: {e}"))?;
-    assert!(
-        patched[0].contents.contains("    return limit(n, max)"),
-        "whitespace fallback content wrong: {}",
-        patched[0].contents
-    );
+    let part = serde_json::from_value(edits(&[fix]))?;
+    let why = snap.try_patched(&plan, &part).err();
+    let why = why.context("an edit within a line fits elsewhere too")?;
+    assert!(why.contains("not found"), "{why}");
 
     check_recovery(&plan, &snap)
 }

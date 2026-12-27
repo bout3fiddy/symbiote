@@ -1,5 +1,8 @@
+use anyhow::Result;
 use serde_json::{Value, json};
-use symbiote_engine::Runtime;
+use std::path::Path;
+use symbiote_core::Edit;
+use symbiote_engine::{Runtime, SOURCE_BYTES_MAX, bounded};
 
 #[derive(Clone, Copy)]
 pub struct Sample {
@@ -27,6 +30,25 @@ pub fn edits(all: &[[&str; 3]]) -> Value {
         .collect::<Value>();
     assert_eq!(edits.as_array().map(Vec::len), Some(all.len()));
     json!({ "edits": edits })
+}
+
+pub fn whole(root: &Path, all: Value) -> Result<Edit> {
+    let mut edit: Edit = serde_json::from_value(all)?;
+    for own in edit.edits.iter_mut().filter(|own| !own.before.is_empty()) {
+        let source = bounded(&root.join(&own.path), SOURCE_BYTES_MAX).unwrap_or_default();
+        let source = String::from_utf8(source)?;
+        let Some((above, below)) = source.split_once(&*own.before) else {
+            continue;
+        };
+        let up = above.rfind('\n').map_or(0, |at| at + 1);
+        let is_open = !own.before.ends_with('\n');
+        let down = below.find('\n').map_or(below.len(), |at| at + 1) * usize::from(is_open);
+        own.before = format!("{}{}{}", &above[up..], own.before, &below[..down]);
+        own.after = format!("{}{}{}", &above[up..], own.after, &below[..down]);
+        assert!(source.contains(&own.before));
+    }
+    assert!(!edit.edits.is_empty());
+    Ok(edit)
 }
 
 pub fn sample(runtime: Runtime) -> Sample {

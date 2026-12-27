@@ -447,11 +447,11 @@ fn follow(
     host: &mut MemHost,
     probe: &mut RebaseProbe,
 ) -> Result<(String, u32)> {
-    let mut errors = 0;
+    let (mut errors, mut last) = (0, None);
     for _ in 0..SETTLE_STEPS_MAX {
         match deliver(repo, id, host, probe) {
-            Err(_) => {
-                errors += 1;
+            Err(why) => {
+                (errors, last) = (errors + 1, Some(why));
                 waited(repo)?;
             }
             Ok(step) => {
@@ -461,7 +461,7 @@ fn follow(
             }
         }
     }
-    bail!("a moved fix never settled")
+    bail!("a moved fix never settled: {last:?}")
 }
 
 fn waited(repo: &Repo) -> Result<usize> {

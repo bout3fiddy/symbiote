@@ -594,7 +594,9 @@ fn carried() -> Result<()> {
     let case = sample(Runtime::Bun);
     let dir = tempdir()?;
     let repo = init(dir.path(), case)?;
-    switch_on(&repo)?;
+    let policy = repo.root.join(".git/policy.json");
+    fs::write(&policy, r#"{"retain_regression":true,"max_files":3}"#)?;
+    repo.policy(Some(&policy))?;
     let lines: String = (0..64).map(|nr| format!("// line {nr}\n")).collect();
     let code = format!("{}{lines}", case.source);
     let tests = |own: &str| {

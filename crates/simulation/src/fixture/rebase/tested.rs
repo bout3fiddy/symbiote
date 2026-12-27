@@ -18,28 +18,29 @@ pub(super) fn replay(case: Sample) -> Result<()> {
         moved(case, change, failures, (end, paid))
             .with_context(|| format!("{change:?}, {failures} failed runs"))?;
     }
-    for (group, end) in [("describe", "landed"), ("describe.skip", "stale")] {
-        regrouped(case, group, end).with_context(|| format!("its test in {group}"))?;
+    let head =
+        "import { expect, test } from 'bun:test'\nimport { clampToMaximum } from './range'\n";
+    let beside = format!("{head}test('theirs', () => expect(1).toBe(1))\n");
+    let skipped = head.replace("test }", "test as own }") + "const test = own.skip\n";
+    for (theirs, end) in [(beside, "landed"), (skipped, "stale")] {
+        joined(case, [head, &theirs], end).with_context(|| format!("own test beside {theirs}"))?;
     }
     Ok(())
 }
 
-fn regrouped(case: Sample, group: &str, end: &str) -> Result<()> {
+fn joined(case: Sample, [old, new]: [&str; 2], end: &str) -> Result<()> {
     let dir = tempdir()?;
     let repo = init(dir.path(), case)?;
     let (path, title) = ("range.test.ts", "never above its limit");
-    let old = "import { describe, expect, test } from 'bun:test'\n\
-        import { clampToMaximum } from './range'\ndescribe('range', () => {\n})\n";
     commit(&repo, path, Some(old))?;
     switch_on(&repo)?;
     crate::delivery::preflight(&repo)?;
-    let own = format!("  test('{title}', () => expect(clampToMaximum(20, 10)).toBe(10))\n}})\n");
-    let mut edit = edits(&[[case.path, case.before, case.after], [path, "})\n", &own]]);
+    let own = format!("test('{title}', () => expect(clampToMaximum(20, 10)).toBe(10))\n");
+    let mut edit = edits(&[[case.path, case.before, case.after], [path, "", &own]]);
     edit["test"] = json!(title);
     edit["invariant"] = json!("The lower number wins.");
     let id = redone::round(&repo, case, edit, false)?.ticket.id;
-    let new = format!("{old}{group}('more', () => {{\n}})\n");
-    commit(&repo, path, Some(&new))?;
+    commit(&repo, path, Some(new))?;
     let mut host = MemHost {
         main: repo.base()?.head,
         ..Default::default()
@@ -63,8 +64,8 @@ fn regrouped(case: Sample, group: &str, end: &str) -> Result<()> {
 }
 
 fn replayed(repo: &Repo, case: Sample) -> Result<usize> {
-    let lens = symbiote_core::Lens::Break;
-    let plan = repo.plan_at("HEAD", case.path, lens, "fixture", Some(case.runtime))?;
+    let found = repo.discover(None)?;
+    let plan = repo.plan_for_target(found, case.runtime, case.path, None, None)?;
     assert_eq!(plan.target, case.path);
     Ok(plan.guards.len())
 }

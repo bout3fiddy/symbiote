@@ -95,7 +95,7 @@ fn check_pair(repo: &Repo, plan: Plan) -> Result<()> {
     let snapshot = repo.snapshot(&plan)?;
     for path in ["", "missing.py", "../limit.py"] {
         let edit = edits(&[["clamp.py", "max(", "min("], [path, "max(", "min("]]);
-        let edit = serde_json::from_value(edit)?;
+        let edit = whole(snapshot.path(), edit)?;
         let patched = snapshot.patched(&plan, &edit);
         assert!(patched.is_none(), "accepted an edit of {path:?}");
     }

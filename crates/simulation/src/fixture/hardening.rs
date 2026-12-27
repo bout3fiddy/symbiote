@@ -469,7 +469,7 @@ fn out_of_reach(case: Sample) -> Result<()> {
         let mut fix = case.fix();
         fix["test"] = json!(test);
         let snapshot = repo.snapshot(&plan)?;
-        let fit = snapshot.fitting(&plan, serde_json::from_value(fix)?);
+        let fit = snapshot.fitting(&plan, whole(snapshot.path(), fix)?);
         let fit = fit.map_err(anyhow::Error::msg)?;
         assert_eq!(fit.test, None, "a test that nobody ran: {test:?}");
     }
@@ -487,7 +487,7 @@ fn out_of_reach(case: Sample) -> Result<()> {
     assert_eq!(plan.kept_test, Ok(TEST.into()));
     let snapshot = repo.snapshot(&plan)?;
     for (added, told) in [("let two = 2", "oversized"), ("\0", "NUL")] {
-        let edit = serde_json::from_value(named(case, [TEST, NAME, added]))?;
+        let edit = whole(snapshot.path(), named(case, [TEST, NAME, added]))?;
         let why = snapshot.try_patched(&plan, &edit).err();
         assert!(why.is_some_and(|why| why.contains(told)), "took {added:?}");
     }
@@ -600,7 +600,7 @@ fn reject_weakened(repo: &Repo) -> Result<()> {
     let weaker = "expect(clampToMaximum(5, 5)).toBeDefined()";
     let skipped = format!("expect(clampToMaximum(20, 10)).toBe(10)\n  return\n  {EQUAL}");
     for after in [weaker, &skipped] {
-        let edit = serde_json::from_value(edits(&[FIX, [TEST, EQUAL, after]]))?;
+        let edit = whole(snapshot.path(), edits(&[FIX, [TEST, EQUAL, after]]))?;
         assert!(
             snapshot.patched(&plan, &edit).is_none(),
             "weakening hardening edit was accepted: {after}"

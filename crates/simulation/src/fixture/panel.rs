@@ -56,6 +56,12 @@ fn install_panel_project(root: &Path) -> Result<()> {
     Ok(())
 }
 
+fn fixed(snap: &Snapshot) -> Result<symbiote_core::Edit> {
+    let fix = ["src/server/a.ts", "b(n) + c(n)", "b(n)"];
+    assert!(snap.path().join(fix[0]).is_file());
+    whole(snap.path(), edits(&[fix]))
+}
+
 fn panel_repair(plan: &Plan, snap: &Snapshot) -> Result<()> {
     let par_count = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let glm_repair = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
@@ -96,7 +102,7 @@ fn panel_repair(plan: &Plan, snap: &Snapshot) -> Result<()> {
     assert_eq!(par_count.load(std::sync::atomic::Ordering::SeqCst), 0);
     let review = Step::Review(symbiote_core::Candidate {
         proof: proof.clone(),
-        edit: serde_json::from_value(edits(&[["src/server/a.ts", "b(n) + c(n)", "b(n)"]]))?,
+        edit: fixed(snap)?,
     });
     let mut vsheet = symbiote_engine::Sheet::default();
     let vreply = team.execute(&review, plan, snap, &mut vsheet)?;
@@ -144,7 +150,7 @@ fn seats(plan: &mut Plan, snap: &Snapshot) -> Result<()> {
     let judge = Step::Judge(proof.clone());
     let review = Step::Review(symbiote_core::Candidate {
         proof,
-        edit: serde_json::from_value(edits(&[["src/server/a.ts", "b(n) + c(n)", "b(n)"]]))?,
+        edit: fixed(snap)?,
     });
     use symbiote_core::standing::Seat::{Known, Trial};
     for (step, silent, refuses, seats) in [

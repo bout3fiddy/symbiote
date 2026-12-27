@@ -445,10 +445,12 @@ impl Trace {
         let is_own = |s: &&Stage| s.started_ms > after && s.action != Action::Hunt;
         let mut own = self.prior_attempts.iter().filter(is_own);
         let last = own.rfind(|stage| stage.is_done())?;
+        let is_shown = |replay: &String| replay.starts_with("assertion:");
+        let is_told = last.meter.clean_suite() || last.meter.replays.iter().any(is_shown);
         let is_good = match (last.action, &*last.result) {
             (_, "reproduced" | "passed" | "approved") => Some(true),
             (Action::Prove, "invalid_probe" | "inconsistent") => None,
-            (Action::Verify, "checks_failed") => None,
+            (Action::Verify, "checks_failed") if !is_told => None,
             _ => Some(false),
         };
         assert_ne!(last.action, Action::Repair);

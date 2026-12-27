@@ -17,7 +17,7 @@ use symbiote_providers::{Model, Request, Response, Sandbox, Team};
 use tempfile::tempdir;
 
 use crate::copies::{self, FOLDERS};
-use crate::samples::{Sample, edits, sample};
+use crate::samples::{Sample, edits, sample, whole};
 use symbiote_engine::{Access, Held, Runtime, connect};
 use symbiote_providers::machine::Machine;
 

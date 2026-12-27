@@ -2,7 +2,7 @@ mod history;
 mod proven;
 mod standing;
 
-use super::{Repo, profile::valid_arglist, state::atomic};
+use super::{Repo, profile::valid_arglist, project::skips, state::atomic};
 use anyhow::{Context, Result, ensure};
 pub(crate) use proven::{Proven, SECOND_READER};
 use serde::{Deserialize, Serialize};
@@ -602,12 +602,17 @@ impl Repo {
         assert!(advice.fixed_here.len() <= history.landed.len());
     }
 
-    fn has_test(&self, name: &serde_json::Value, head: &str) -> bool {
-        assert!(!head.is_empty());
-        assert!(name.is_null() || name.is_string());
-        let name = name.as_str().filter(|name| !name.is_empty());
-        let is_there = |name| self.git(&["grep", "-qF", "-e", name, head]).is_ok();
-        name.is_some_and(is_there)
+    fn has_test(&self, fix: &serde_json::Value, trace: &crate::Trace, ends: [&str; 2]) -> bool {
+        let name = fix["edit"]["test"].as_str().unwrap_or_default();
+        assert!(ends.iter().all(|end| !end.is_empty()));
+        assert!(trace.runtime.is_some());
+        let is_test = |path: &&String| trace.runtime.is_some_and(|runtime| runtime.is_test(path));
+        let is_run = |path: &String| {
+            let text = |end| self.git(&["show", &format!("{end}:{path}")]).ok();
+            let texts = text(ends[0]).zip(text(ends[1]));
+            texts.is_some_and(|(old, new)| new.contains(name) && skips(&new) <= skips(&old))
+        };
+        !name.is_empty() && trace.changed.iter().filter(is_test).any(is_run)
     }
 
     pub(crate) fn guards(
@@ -619,21 +624,17 @@ impl Repo {
     ) -> Result<Vec<(u64, symbiote_core::Claim)>> {
         let mut guards = vec![];
         let mut seen = BTreeSet::new();
-        for t in history
-            .landed
-            .iter()
-            .filter(|t| t.run.target == target && t.runtime == Some(runtime))
-        {
+        let is_near = |t: &&crate::Trace| t.run.target == target && t.runtime == Some(runtime);
+        for t in history.landed.iter().filter(is_near) {
             assert_eq!(t.outcome, Some(symbiote_core::Outcome::Landed));
             ensure!(
                 t.run.base.branch == base.branch,
                 "branch changed while loading history"
             );
-            let Some(proposal) = &t.run.proposal else {
+            let merged = t.delivery.as_ref().and_then(|d| d.merged.as_ref());
+            let Some(sha) = merged.or(t.run.proposal.as_ref().map(|own| &own.commit)) else {
                 continue;
             };
-            let merged = t.delivery.as_ref().and_then(|d| d.merged.as_ref());
-            let sha = merged.unwrap_or(&proposal.commit);
             ensure!(
                 sha.len() == base.head.len() && sha.bytes().all(|b| b.is_ascii_hexdigit()),
                 "invalid repair commit"
@@ -645,14 +646,16 @@ impl Repo {
             {
                 continue;
             }
-            let saved = t.fingerprint.as_ref();
-            let key = saved.context("missing probe fingerprint")?;
+            let key = t
+                .fingerprint
+                .as_ref()
+                .context("missing probe fingerprint")?;
             if !seen.insert(key) || history.is_silent(t.run.id) {
                 continue;
             }
             let info = self.inspect(t.run.id, true)?;
             let fix = &info["evidence"]["candidate"];
-            if self.has_test(&fix["edit"]["test"], &base.head) {
+            if self.has_test(fix, t, [sha, &base.head]) {
                 continue;
             }
             let claim: symbiote_core::Claim =

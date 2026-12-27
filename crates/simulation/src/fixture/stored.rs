@@ -51,7 +51,7 @@ fn verdicts(repo: &Repo, case: Sample) -> Result<()> {
             failure: "12 != 9".into(),
             judge_reasons: vec![],
         },
-        edit: serde_json::from_value(case.fix())?,
+        edit: whole(snapshot.path(), case.fix())?,
     });
     for (answers, back, blamed) in [
         ([PASSED, PASSED], None, None),

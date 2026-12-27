@@ -62,7 +62,10 @@ fn as_told() -> Result<()> {
         (deleted + 1 + added, true),
         (deleted + 2 + added, false),
     ] {
-        let edit = serde_json::from_value(edits(&[["big.ts", &before, &source(lines)]]))?;
+        let edit = whole(
+            snapshot.path(),
+            edits(&[["big.ts", &before, &source(lines)]]),
+        )?;
         let why = snapshot.try_patched(&plan, &edit).err();
         assert_eq!(why.is_none(), is_taken, "{lines} lines, {why:?}");
     }

@@ -1,11 +1,11 @@
 use crate::copies::FOLDERS;
 use crate::fixture::init;
-use crate::samples::{Sample, sample};
+use crate::samples::{Sample, sample, whole};
 use anyhow::{Context, Result};
 use serde_json::{Value, json};
 use std::fs;
 use std::path::Path;
-use symbiote_core::{Candidate, Claim, Edit, Observation, Proof, REPLAYS, Reply, Step};
+use symbiote_core::{Candidate, Claim, Observation, Proof, REPLAYS, Reply, Step};
 use symbiote_engine::{Plan, RUNNER, Runtime, Sheet, Snapshot, bounded};
 use symbiote_providers::machine::Machine;
 use symbiote_providers::{Sandbox, check_sandbox};
@@ -172,7 +172,7 @@ fn fast_verify(
     case: Sample,
 ) -> Result<()> {
     let claim: Claim = serde_json::from_value(json!({"title":TEST_NAME,"probe":case.probe}))?;
-    let edit: Edit = serde_json::from_value(case.fix())?;
+    let edit = whole(snapshot.path(), case.fix())?;
     let proof = Proof {
         claim,
         failure: "expected 9".into(),

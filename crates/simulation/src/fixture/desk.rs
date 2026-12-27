@@ -1,6 +1,6 @@
 use super::*;
 use std::os::unix::fs::PermissionsExt;
-use symbiote_core::{Claim, Edit, Proof};
+use symbiote_core::{Claim, Proof};
 use symbiote_engine::Origin;
 use symbiote_providers::sandbox::Unavailable;
 
@@ -223,16 +223,9 @@ fn look_around(place: (&Plan, &Snapshot), case: Sample) -> Result<()> {
 }
 
 fn drafted(place: (&Plan, &Snapshot), case: Sample) -> Result<()> {
-    let edit = |after: &str| Edit {
-        edits: vec![symbiote_core::FileEdit {
-            path: case.path.into(),
-            before: case.before.into(),
-            after: after.into(),
-        }],
-        test: None,
-        invariant: Some("The limit holds.".into()),
-    };
-    let refused = edit("Math.trunc");
+    let mut refused = edits(&[[case.path, case.before, "Math.trunc"]]);
+    refused["invariant"] = json!("The limit holds.");
+    let refused = whole(place.1.path(), refused)?;
     let done = json!({"invariant":"The limit holds."});
     let mend = format!(
         "sed -i.old s/Math.trunc/{}/ {1}; rm {1}.old",

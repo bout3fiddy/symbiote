@@ -255,7 +255,7 @@ fn reject_large_edits(repo: &Repo) -> Result<()> {
             "INV == TRUE\n",
             "INV == TRUE\nINV2 == TRUE\n",
         ];
-        let edit = serde_json::from_value(edits(&[["a.ts", &big, &after], spec]))?;
+        let edit = whole(gsnap.path(), edits(&[["a.ts", &big, &after], spec]))?;
         let why = gsnap.try_patched(&gplan, &edit).err().unwrap_or_default();
         assert!(why.contains(refusal), "unexpected refusal: {why}");
         assert_eq!(why.is_empty(), refusal.is_empty(), "{why}");
@@ -270,7 +270,7 @@ fn reject_spec_changes(gplan: &Plan, gsnap: &Snapshot) -> Result<()> {
         bloat.push_str(&format!("INV{i} == TRUE\n"));
     }
     let bloat = ["spec/rules.tla", "INV == TRUE\n", &bloat];
-    let bloat_edit = serde_json::from_value(edits(&[fix, bloat]))?;
+    let bloat_edit = whole(gsnap.path(), edits(&[fix, bloat]))?;
     let bloat_err = gsnap
         .try_patched(gplan, &bloat_edit)
         .err()
@@ -281,7 +281,7 @@ fn reject_spec_changes(gplan: &Plan, gsnap: &Snapshot) -> Result<()> {
     );
     let skip = "INV == TRUE\ntest.skip('x', () => {})\n";
     let skip = ["spec/rules.tla", "INV == TRUE\n", skip];
-    let skip_edit = serde_json::from_value(edits(&[fix, skip]))?;
+    let skip_edit = whole(gsnap.path(), edits(&[fix, skip]))?;
     let skip_err = gsnap
         .try_patched(gplan, &skip_edit)
         .err()

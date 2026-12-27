@@ -5,6 +5,17 @@ use std::ops::Range;
 use symbiote_core::Claim;
 
 const PLAIN: &str = "new file mode 100644";
+const SKIPS: [&str; 9] = [
+    "test.skip(",
+    "it.skip(",
+    "describe.skip(",
+    "test.only(",
+    "it.only(",
+    "describe.only(",
+    "#[ignore]",
+    "@pytest.mark.skip",
+    "t.Skip(",
+];
 const ODD: [&str; 4] = [
     "old mode ",
     "new file mode ",
@@ -86,6 +97,7 @@ impl Snapshot {
         let edits = files.lines().enumerate().map(|(nr, file)| {
             let (_, path) = file.rsplit_once('\t').context("no file")?;
             let texts = (&*read(self, path)?, &*read(&patched, path)?);
+            ensure!(texts.0 != texts.1, "{path} is new and empty");
             let part = parts.get(nr).copied().unwrap_or_default();
             let last = plan.hardening.contains_key(path);
             let last = last.then(|| at_end(path, texts)).flatten();
@@ -139,6 +151,13 @@ impl Snapshot {
         tests.dedup();
         Ok(tests)
     }
+}
+
+pub(crate) fn skips(text: &str) -> usize {
+    let count = SKIPS.iter().map(|skip| text.matches(skip).count()).sum();
+    assert!(count <= text.len());
+    assert!(!text.is_empty() || count == 0);
+    count
 }
 
 fn only_text(patch: &str) -> Result<()> {
@@ -275,8 +294,8 @@ fn narrowed(
         let up = old[first - above.min(more)..first].concat();
         let down = old[last..last + below.min(more)].concat();
         let [before, after] = own.each_ref().map(|own| format!("{up}{own}{down}"));
-        let is_one = source.find(&before) == source.rfind(&before);
-        (is_one && !before.trim().is_empty()).then_some((before, after))
+        let is_one = !before.trim().is_empty() && places(source, &before).count() == 1;
+        is_one.then_some((before, after))
     })
 }
 
@@ -426,21 +445,7 @@ fn check_hardening(file: &Patch, orig: &str, plan: &Plan) -> Result<(), String> 
             file.path
         ));
     }
-    let skip_tokens = [
-        "test.skip(",
-        "it.skip(",
-        "describe.skip(",
-        "test.only(",
-        "it.only(",
-        "describe.only(",
-        "#[ignore]",
-        "@pytest.mark.skip",
-        "t.Skip(",
-    ];
-    if skip_tokens
-        .iter()
-        .any(|tok| file.contents.matches(tok).count() > orig.matches(tok).count())
-    {
+    if skips(&file.contents) > skips(orig) {
         return Err(format!(
             "hardening edit in {} must not skip or filter tests",
             file.path
@@ -459,15 +464,30 @@ fn replace(path: &str, source: &str, before: &str, after: &str) -> Result<String
     if before == after {
         return Err(format!("before and after are identical for {path}"));
     }
-    let first = source.find(before);
+    let mut places = places(source, before);
+    let first = places.next();
     let first = first.ok_or_else(|| format!("before substring not found in {path}"))?;
-    if source.rfind(before) != Some(first) {
+    if places.next().is_some() {
         return Err(format!("before substring matched multiple times in {path}"));
     }
-    let replaced = source.replacen(before, after, 1);
+    let end = first + before.len();
+    if end < source.len() && !after.is_empty() && !after.ends_with('\n') {
+        return Err(format!("the last line of {path} is no longer the last"));
+    }
+    let replaced = [&source[..first], after, &source[end..]].concat();
     assert_eq!(replaced.len(), source.len() - before.len() + after.len());
     assert!(replaced[first..].starts_with(after));
     Ok(replaced)
+}
+
+fn places<'a>(source: &'a str, lines: &'a str) -> impl Iterator<Item = usize> + 'a {
+    assert!(!lines.is_empty());
+    let ends = source.match_indices('\n').map(|(at, _)| at + 1);
+    let starts = std::iter::once(0).chain(ends);
+    starts.filter(move |at| {
+        let rest = source[*at..].strip_prefix(lines);
+        rest.is_some_and(|rest| lines.ends_with('\n') || rest.is_empty())
+    })
 }
 
 pub fn normalized_text(text: &str) -> String {
