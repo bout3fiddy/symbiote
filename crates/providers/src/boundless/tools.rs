@@ -7,7 +7,8 @@ pub(super) fn tools_schema() -> Value {
             "name": "run",
             "description": concat!(
                 "Run a command line in your own copy of the project, with bash, in its root. ",
-                "Returns the exit code and the output, of a long one the beginning and the end."
+                "Returns the exit code and the output, of a long one the beginning and the end. ",
+                "Call it up to 8 times in one reply for all that does not wait for another answer."
             ),
             "parameters": {
                 "type": "object",
