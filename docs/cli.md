@@ -187,6 +187,18 @@ A running `attach` reads the limit again before every batch. When it sleeps beca
 
 A project's own records are in `.git/symbiote`. They contain code and failure details, so keep them private. Symbiote does not delete old records or `symbiote/…` branches.
 
+## Spending
+
+Set your own limit in `~/.symbiote/budget.json`, from 0.5 to 72 dollars a day. It covers model use for every project on this computer and starts over at midnight UTC.
+
+```json
+{"usd_per_day": 20}
+```
+
+Symbiote counts with the prices in its code and sends no more requests once the limit is reached. Requests already under way can go slightly over it. It starts with $3 and gets $3 more each hour, so a small daily limit can be used up within the first hours. `symbiote budget` shows what is left today.
+
+Every request gets its own row in `~/.symbiote/ledger.db`, with its round and its price. When a reply gets lost, its money stays reserved and that round sends nothing new until the provider's own list shows what the request cost. If the list has no clear answer after 16 minutes, the full $0.25 reserved for it counts as spent and that round ends.
+
 ## advisories
 
 ```sh

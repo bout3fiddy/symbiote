@@ -1,23 +1,23 @@
 # Symbiote
 
-**Autonomous bug hunting and verified repair for Git repositories — at ~20¢ per merged fix.**
+**Autonomous bug hunting and verified repair for Git repositories.**
 
-Symbiote reads your docs, specs and code, proves every bug with a failing test, writes a minimal fix, runs your test suite, and gets two independent models to review it before it lands.
+Symbiote reads your docs, specs and code, proves every bug with a failing test, writes a minimal fix, runs the bug's test and the tests near the change, and gets two independent models to review it before your project's CI confirms the merge.
 
-![Symbiote's pipeline: 20¢ per merged fix, 44 min work, 87% pass rate, 124 merged in 24 hours](docs/images/pipeline.png)
+![Symbiote's pipeline: about 20¢ and 44 min of work per merged fix over the last 30 repairs (searching and failed tries included, waiting not counted), 87% pass rate, 124 merged in 24 hours](docs/images/pipeline.png)
 
 ## Why Symbiote
 
 - **Proof before repair.** No bug enters the queue until a failing test reproduces it three times in a fresh copy of your repository.
-- **Small steps, independent gates.** One model hunts, another judges, a third writes the patch, your own checks run, two other models review, and your repository's CI confirms the merge.
-- **Priced by results.** Every step picks the model with the best merge odds for its price. Tuning the pipeline brought a merged fix down from $1.35 to ~20¢ and cut work from 92 to 44 minutes.
+- **Small steps, independent gates.** One model hunts, another judges, a third writes the patch, the bug's test and nearby tests run, two other models review, and your repository's CI runs the full suite before merge.
+- **Priced by results.** Every step picks the model with the best merge odds for its price. Over the last 30 repairs on a live production codebase, tuning brought a merged fix down from $1.35 to about 20¢ (searching and failed tries included) and cut work from 92 to 44 minutes (waiting not counted).
 - **Works on real stacks.** Automatic support for Rust, TypeScript/JavaScript (Bun & Node.js), Python, Go and Zig, plus custom stacks via `.symbiote.json`.
 
 ![Cost and work per merged fix over time: cost dropping from 172¢ to 20¢, work dropping from 149 min to 44 min](docs/images/cost-and-speed.png)
 
 ## Live dashboard, facts only
 
-Run `symbiote app` to open a local dashboard showing open proven bugs by severity, a code map built automatically from imports and Git history, coverage since last edit, and rule status.
+Run `symbiote app` to open a local dashboard showing open proven bugs by severity, a map of your code, how much of the code it has read since the last edit, and rule status.
 
 ![Symbiote live dashboard home page shown with sample project data](docs/images/dashboard.png)
 
@@ -55,7 +55,7 @@ To let your coding agent merge approved fixes:
 
 - **Code sharing:** Symbiote sends source files, docs, specs and test output to [Boundless](https://inference.boundless.network/). Files named like secrets (`.env`, `*.pem`, etc.) stay local; see [SECURITY.md](SECURITY.md).
 - **Isolation:** Models run commands in throwaway copies without keys or internet (except dependency install). Run Symbiote on a dedicated Linux machine.
-- **Spending:** Capped at $5/day by default; configure `~/.symbiote/budget.json` (`{"usd_per_day": 20}`) and inspect with `symbiote budget`.
+- **Spending:** Capped at $5/day by default; configure `~/.symbiote/budget.json` (`{"usd_per_day": 20}`) and inspect with `symbiote budget`. See [spending rules](docs/cli.md#spending).
 
 ## Docs
 
