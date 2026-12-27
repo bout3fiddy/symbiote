@@ -135,8 +135,11 @@ impl Repo {
             None => None,
         };
         assert!(!trace.changed.is_empty());
-        let is_touched = self.is_touched(trace, earlier)?;
-        let step = Step::after_recheck(fix, done, is_touched);
+        let moved = self.moved(trace, earlier)?;
+        let runtime = trace.runtime.context("missing runtime")?;
+        let is_test_touched = moved.iter().any(|path| runtime.is_test(path));
+        assert!(!is_test_touched || !moved.is_empty());
+        let step = Step::after_recheck(fix, done, (!moved.is_empty(), is_test_touched));
         let is_ended = matches!(step, Step::Stop(_) | Step::Publish(_));
         if !is_ended && (trace.is_full() || job.left.is_given_up()) {
             return Ok(Some(Step::Stop(Outcome::Stale)));
@@ -163,14 +166,17 @@ impl Repo {
         })
     }
 
-    pub(crate) fn is_touched(&self, trace: &Trace, earlier: &str) -> Result<bool> {
+    pub(crate) fn moved(&self, trace: &Trace, earlier: &str) -> Result<BTreeSet<String>> {
         let base = &trace.run.base.head;
         assert!(sha(earlier));
         let diff = self.git(&["diff", "--name-only", "--no-renames", "-z", earlier, base])?;
-        let moved: BTreeSet<&str> = diff.split_terminator('\0').collect();
-        let mut own = trace.changed.iter().chain(&trace.companions);
-        let is_moved = |path: &String| moved.contains(path.as_str());
-        Ok(is_moved(&trace.run.target) || own.any(is_moved))
+        let own = trace.changed.iter().chain(&trace.companions);
+        let own: BTreeSet<_> = own.chain([&trace.run.target]).collect();
+        let moved = diff.split_terminator('\0').map(str::to_owned);
+        let moved: BTreeSet<_> = moved.filter(|path| own.contains(path)).collect();
+        assert!(moved.len() <= own.len());
+        assert!(moved.iter().all(|path| !path.is_empty()));
+        Ok(moved)
     }
 
     fn sealed(&self, trace: &Trace) -> Result<(Candidate, Vec<String>)> {
@@ -200,10 +206,14 @@ impl Repo {
             Err(_) if plan.undo.is_some() => return Ok(None),
             taken => taken?,
         };
-        let is_tested = snapshot.kept_tests(&plan, &candidate.edit).is_ok();
-        let changes = snapshot.patched(&plan, &candidate.edit);
-        let Some(changes) = changes.filter(|_| is_tested) else {
-            return Ok(None);
+        let tested = snapshot.kept_tests(&plan, &candidate.edit);
+        let changes = tested.and_then(|_| snapshot.try_patched(&plan, &candidate.edit));
+        let changes = match changes {
+            Ok(changes) => changes,
+            Err(why) => {
+                eprintln!("Run {} no longer fits main: {why}", trace.run.id);
+                return Ok(None);
+            }
         };
         assert!(!changes.is_empty());
         assert!(changes.len() <= plan.files_max());

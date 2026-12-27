@@ -1,4 +1,6 @@
 use super::*;
+use crate::fixture::hardening::switch_on;
+use crate::fixture::intent::commit;
 
 pub(super) fn replay(case: Sample) -> Result<()> {
     beside(case).context("other work beside a re-check")?;
@@ -16,6 +18,37 @@ pub(super) fn replay(case: Sample) -> Result<()> {
         moved(case, change, failures, (end, paid))
             .with_context(|| format!("{change:?}, {failures} failed runs"))?;
     }
+    for (group, end) in [("describe", "landed"), ("describe.skip", "stale")] {
+        regrouped(case, group, end).with_context(|| format!("its test in {group}"))?;
+    }
+    Ok(())
+}
+
+fn regrouped(case: Sample, group: &str, end: &str) -> Result<()> {
+    let dir = tempdir()?;
+    let repo = init(dir.path(), case)?;
+    let (path, title) = ("range.test.ts", "never above its limit");
+    let old = "import { describe, expect, test } from 'bun:test'\n\
+        import { clampToMaximum } from './range'\ndescribe('range', () => {\n})\n";
+    commit(&repo, path, Some(old))?;
+    switch_on(&repo)?;
+    crate::delivery::preflight(&repo)?;
+    let own = format!("  test('{title}', () => expect(clampToMaximum(20, 10)).toBe(10))\n}})\n");
+    let mut edit = edits(&[[case.path, case.before, case.after], [path, "})\n", &own]]);
+    edit["test"] = json!(title);
+    edit["invariant"] = json!("The lower number wins.");
+    let id = redone::round(&repo, case, edit, false)?.ticket.id;
+    let new = format!("{old}{group}('more', () => {{\n}})\n");
+    commit(&repo, path, Some(&new))?;
+    let mut host = MemHost {
+        main: repo.base()?.head,
+        ..Default::default()
+    };
+    let mut probe = RebaseProbe::new(case, Verdict::Approve)?;
+    let settled = follow(&repo, id, &mut host, &mut probe)?;
+    assert_eq!(settled.0, end);
+    assert_eq!(host.merges, u32::from(end == "landed"));
+    assert_eq!(probe.verify_calls, 1, "never ran the test again");
     Ok(())
 }
 

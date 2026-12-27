@@ -123,7 +123,10 @@ fn list_failure(repo: &Repo, plan: &Plan) -> Result<bool> {
         };
         let key = journal::claim_fingerprint(&focused.target, &probe, Some(&path), &title);
         let (runs, _) = bugs::related(&repo.store().open()?, None, Some(&key))?;
-        let is_same = |run: &Trace| repo.is_touched(run, &plan.base.head).is_ok_and(|is| !is);
+        let is_same = |run: &Trace| {
+            repo.moved(run, &plan.base.head)
+                .is_ok_and(|moved| moved.is_empty())
+        };
         if focused.blocked.contains_key(&key) || runs.last().is_some_and(is_same) {
             continue;
         }

@@ -412,15 +412,20 @@ impl Step {
         }
     }
 
-    pub fn after_recheck(known: Candidate, done: Option<(Action, bool)>, is_touched: bool) -> Self {
+    pub fn after_recheck(
+        known: Candidate,
+        done: Option<(Action, bool)>,
+        (is_touched, is_test_touched): (bool, bool),
+    ) -> Self {
         use Action::{Prove, Review, Verify};
+        assert!(is_touched || !is_test_touched);
         let has_test = known
             .edit
             .test
             .as_ref()
             .is_some_and(|test| !test.is_empty());
         let next = match done {
-            None if !has_test => Self::Prove(known.proof.claim),
+            None if !has_test || is_test_touched => Self::Prove(known.proof.claim),
             Some((Prove, true)) => Self::Verify(known),
             None | Some((Verify, true)) if is_touched => Self::Review(known),
             None | Some((Verify | Review, true)) => Self::Publish(known),

@@ -49,8 +49,8 @@ fn rechecks() {
     let tests = [None, Some(""), Some("limit test")];
     let ways = tests
         .into_iter()
-        .flat_map(|test| [(false, test), (true, test)]);
-    for (is_touched, test) in ways {
+        .flat_map(|test| [(false, false), (true, false), (true, true)].map(|moved| (moved, test)));
+    for ((is_touched, is_test_touched), test) in ways {
         let edit = Edit {
             invariant: None,
             test: test.map(str::to_owned),
@@ -63,8 +63,8 @@ fn rechecks() {
             false => Step::Publish(fix.clone()),
         };
         let first = match test {
-            None | Some("") => Step::Prove(claim.clone()),
-            Some(_) => checked.clone(),
+            Some("limit test") if !is_test_touched => checked.clone(),
+            _ => Step::Prove(claim.clone()),
         };
         for (done, next) in [
             (None, first),
@@ -75,8 +75,9 @@ fn rechecks() {
             (Some((Review, true)), Step::Publish(fix.clone())),
             (Some((Review, false)), Step::Stop(Outcome::Rejected)),
         ] {
-            let told = Step::after_recheck(fix.clone(), done, is_touched);
-            assert_eq!(told, next, "{done:?}, touched: {is_touched}, {test:?}");
+            let moved = (is_touched, is_test_touched);
+            let told = Step::after_recheck(fix.clone(), done, moved);
+            assert_eq!(told, next, "{done:?}, touched: {moved:?}, {test:?}");
         }
     }
 }

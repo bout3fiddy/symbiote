@@ -15,6 +15,7 @@ const NAME: &str = "a number stays below its limit";
 
 pub(super) fn replay() -> Result<()> {
     patches()?;
+    carried().context("a fix on a newer main")?;
     refused()?;
     for (kind, step, end) in [
         ("project", "read", "written"),
@@ -554,7 +555,20 @@ fn patches() -> Result<()> {
     }
     let line = patch("Math.min");
     let outside = line.replace("range.ts", "../range.ts");
-    for wrong in ["", "no patch", &line[..line.len() / 2], &line, &outside] {
+    let twice = [("one", "b"), ("two", "one")].map(|(own, next)| {
+        let hunk = format!("@@ -1,2 +1,3 @@\n // a\n+// {own}\n // {next}\n");
+        format!("--- a/{0}\n+++ b/{0}\n{hunk}", case.path)
+    });
+    assert_eq!(snapshot.edits(&plan, &twice[0])?.len(), 1);
+    let twice = twice.concat();
+    for wrong in [
+        "",
+        "no patch",
+        &line[..line.len() / 2],
+        &line,
+        &outside,
+        &twice,
+    ] {
         assert!(snapshot.edits(&plan, wrong).is_err(), "took {wrong}");
     }
     for (make, told) in [
@@ -572,6 +586,73 @@ fn patches() -> Result<()> {
         let why = snapshot.edits(&plan, &String::from_utf8(patch)?);
         let why = why.err().context("took what is no text")?.to_string();
         assert!(why.contains(told), "{make}: {why}");
+    }
+    Ok(())
+}
+
+fn carried() -> Result<()> {
+    let case = sample(Runtime::Bun);
+    let dir = tempdir()?;
+    let repo = init(dir.path(), case)?;
+    switch_on(&repo)?;
+    let lines: String = (0..64).map(|nr| format!("// line {nr}\n")).collect();
+    let code = format!("{}{lines}", case.source);
+    let tests = |own: &str| {
+        let head = "import { test, expect, describe } from 'bun:test'\n";
+        let old = "  test('old', () => expect(1).toBe(1))\n";
+        format!("{head}describe('range', () => {{\n{old}{own}}})\n")
+    };
+    let [ours, theirs] =
+        ["ours", "theirs"].map(|name| format!("  test('{name}', () => expect(2).toBe(2))\n"));
+    let list = |own: &str| format!("export const known = [\n  'old',\n{own}]\n");
+    let paths = [case.path, "range.test.ts", "known.test.ts"];
+    let write = |texts: [&str; 3]| {
+        let mut all = paths.iter().zip(texts);
+        all.try_for_each(|(path, text)| fs::write(repo.root.join(path), text))
+    };
+    for (path, text) in paths.iter().zip([&code, &tests(""), &list("")]) {
+        commit(&repo, path, Some(text))?;
+    }
+    let plan = || repo.plan_for_target(repo.discover(None)?, Runtime::Bun, case.path, None, None);
+    let old = plan()?;
+    let fix = |code: &str| {
+        let code = code.replace(case.before, case.after);
+        code.replace("// line 40\n", "// our line\n")
+    };
+    write([&fix(&code), &tests(&ours), &list("  'ours',\n")])?;
+    let patch = repo.bytes(&["diff"], vec![], OUTPUT_BYTES_MAX)?;
+    let there = repo.snapshot(&old)?;
+    let edits = there.edits(&old, &String::from_utf8(patch)?)?;
+    assert_eq!(edits.len(), 4, "one edit a change: {edits:?}");
+    let is_short = |edit: &symbiote_core::FileEdit| edit.before.lines().count() < 4;
+    assert!(
+        edits.iter().all(is_short),
+        "kept what nobody changed: {edits:?}"
+    );
+    let edit = Edit {
+        invariant: None,
+        test: None,
+        edits,
+    };
+    let moved = code.replace("// line 20\n", "// their line\n");
+    for (moved, is_fit) in [
+        (moved, true),
+        (code.replace("// line 40", "// both"), false),
+    ] {
+        write([&moved, &tests(&theirs), &list("  'theirs',\n")])?;
+        repo.git(&["-c", "commit.gpgSign=false", "commit", "-qam", "theirs"])?;
+        let new = plan()?;
+        let files = repo.snapshot(&new)?.try_patched(&new, &edit);
+        let why = files.as_ref().err();
+        assert_eq!(why.is_none(), is_fit, "{why:?}");
+        let Ok(files) = files else { continue };
+        let both = [
+            fix(&moved),
+            tests(&(theirs.clone() + &ours)),
+            list("  'theirs',\n  'ours',\n"),
+        ];
+        let files: Vec<_> = files.into_iter().map(|file| file.contents).collect();
+        assert!(both.iter().all(|text| files.contains(text)), "{files:?}");
     }
     Ok(())
 }

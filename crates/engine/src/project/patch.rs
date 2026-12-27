@@ -1,6 +1,7 @@
 use super::*;
 use crate::keeps_tests;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+use std::ops::Range;
 use symbiote_core::Claim;
 
 const PLAIN: &str = "new file mode 100644";
@@ -70,16 +71,28 @@ impl Snapshot {
         };
         let files = apply(&["--numstat"])?;
         apply(&[])?;
+        let paths = files.lines().filter_map(|file| file.rsplit_once('\t'));
+        let paths: BTreeSet<_> = paths.map(|(_, path)| path).collect();
+        ensure!(
+            paths.len() == files.lines().count(),
+            "the patch names a file twice"
+        );
         let read = |snapshot: &Self, path: &str| {
             let is_there = snapshot.path().join(path).try_exists()?;
             let source = is_there.then(|| snapshot_source(snapshot.path(), path));
             Ok::<_, anyhow::Error>(source.transpose()?.unwrap_or_default())
         };
-        let edits = files.lines().map(|file| {
+        let parts: Vec<_> = patch.split("\ndiff --git ").collect();
+        let edits = files.lines().enumerate().map(|(nr, file)| {
             let (_, path) = file.rsplit_once('\t').context("no file")?;
-            Ok(narrowed(path, &read(self, path)?, &read(&patched, path)?))
+            let texts = (&*read(self, path)?, &*read(&patched, path)?);
+            let part = parts.get(nr).copied().unwrap_or_default();
+            let last = plan.hardening.contains_key(path);
+            let last = last.then(|| at_end(path, texts)).flatten();
+            let edits = last.map(|edit| vec![edit]);
+            Ok(edits.unwrap_or_else(|| changes(path, texts, part)))
         });
-        let edits = edits.collect::<Result<Vec<_>>>()?;
+        let edits = edits.collect::<Result<Vec<_>>>()?.concat();
         assert!(!edits.is_empty());
         assert!(edits.iter().all(|edit| !edit.path.is_empty()));
         Ok(edits)
@@ -143,28 +156,128 @@ fn only_text(patch: &str) -> Result<()> {
     Ok(())
 }
 
-fn narrowed(path: &str, source: &str, patched: &str) -> FileEdit {
-    let [old, new] = [source, patched].map(|text| text.split_inclusive('\n').collect::<Vec<_>>());
-    let is_same = |(old, new): &(&&str, &&str)| old == new;
-    let head = old.iter().zip(&new).take_while(is_same).count();
-    let rest = old[head..].iter().rev().zip(new[head..].iter().rev());
-    let tail = rest.take_while(is_same).count();
-    let around = |lines: &[&str], more: usize| {
-        lines[head.saturating_sub(more)..lines.len() - tail.saturating_sub(more)].concat()
-    };
-    let is_one = |more: &usize| {
-        let before = around(&old, *more);
-        !before.trim().is_empty() && source.find(&before) == source.rfind(&before)
-    };
-    let more = (0..old.len()).find(is_one).unwrap_or(old.len());
-    let (before, after) = (around(&old, more), around(&new, more));
-    assert!(source.contains(&before));
-    assert!(patched.contains(&after));
-    FileEdit {
-        path: path.to_owned(),
-        before,
-        after,
+fn is_closing(text: &str) -> bool {
+    let is_closing = text
+        .chars()
+        .all(|sign| sign.is_whitespace() || "])};,".contains(sign));
+    assert!(is_closing || !text.trim().is_empty());
+    assert!(!is_closing || !text.contains('('));
+    is_closing
+}
+
+fn at_end(path: &str, (source, patched): (&str, &str)) -> Option<FileEdit> {
+    assert!(!path.is_empty());
+    let ends = source
+        .split_inclusive('\n')
+        .rev()
+        .scan(source.len(), |at, line| {
+            *at -= line.len();
+            is_closing(line).then_some(*at)
+        });
+    let edit = std::iter::once(source.len()).chain(ends).find_map(|at| {
+        let (body, closing) = source.split_at(at);
+        let after = patched.strip_prefix(body)?;
+        let edit = FileEdit {
+            path: path.to_owned(),
+            before: closing.to_owned(),
+            after: after.to_owned(),
+        };
+        (append(&edit, source) == patched).then_some(edit)
+    });
+    assert!(edit.iter().all(|edit| is_closing(&edit.before)));
+    edit
+}
+
+fn append(edit: &FileEdit, source: &str) -> String {
+    assert!(is_closing(&edit.before));
+    let body = source.strip_suffix(&*edit.before);
+    let body = body.expect("the file ends as the edit says");
+    assert!(body.len() <= source.len());
+    if !edit.before.is_empty() {
+        return format!("{body}{}", edit.after);
     }
+    let parts = [body.trim_end(), edit.after.trim()];
+    let parts: Vec<_> = parts.into_iter().filter(|part| !part.is_empty()).collect();
+    parts.join("\n\n") + "\n"
+}
+
+fn ranges(line: &str) -> Option<[Range<usize>; 2]> {
+    let mut words = line.strip_prefix("@@ ")?.split(' ');
+    let mut range = |sign| {
+        let word = words.next()?.strip_prefix(sign)?;
+        let (at, count) = word.split_once(',').unwrap_or((word, "1"));
+        let (at, count) = (at.parse::<usize>().ok()?, count.parse::<usize>().ok()?);
+        let start = at.checked_sub(usize::from(count > 0))?;
+        Some(start..start + count)
+    };
+    let [from, to] = [range('-')?, range('+')?];
+    assert!(from.start <= from.end);
+    assert!(to.start <= to.end);
+    Some([from, to])
+}
+
+fn changes(path: &str, (source, patched): (&str, &str), patch: &str) -> Vec<FileEdit> {
+    let lines = [source, patched].map(|text| text.split_inclusive('\n').collect::<Vec<_>>());
+    let whole = [0..lines[0].len(), 0..lines[1].len()];
+    let hunks: Vec<_> = patch.lines().filter_map(ranges).collect();
+    let is_fit = |edits: &Vec<FileEdit>| {
+        let mut text = Ok(source.to_owned());
+        for edit in edits {
+            text = text.and_then(|text| replace(path, &text, &edit.before, &edit.after));
+        }
+        text.is_ok_and(|text| text == patched)
+    };
+    assert!(!path.is_empty());
+    assert_ne!(source, patched, "a file without a change");
+    let edits = [hunks, vec![whole]].into_iter().find_map(|hunks| {
+        let edits = hunks.iter().enumerate().map(|(nr, hunk)| {
+            let last = nr.checked_sub(1).map_or(0, |nr| hunks[nr][0].end);
+            let next = hunks
+                .get(nr + 1)
+                .map_or(lines[0].len(), |next| next[0].start);
+            let (before, after) = narrowed(source, &lines, hunk, last..next)?;
+            let path = path.to_owned();
+            Some(FileEdit {
+                path,
+                before,
+                after,
+            })
+        });
+        edits.collect::<Option<Vec<_>>>().filter(is_fit)
+    });
+    edits.unwrap_or_else(|| {
+        vec![FileEdit {
+            path: path.to_owned(),
+            before: source.to_owned(),
+            after: patched.to_owned(),
+        }]
+    })
+}
+
+fn narrowed(
+    source: &str,
+    [old, new]: &[Vec<&str>; 2],
+    [from, to]: &[Range<usize>; 2],
+    room: Range<usize>,
+) -> Option<(String, String)> {
+    let (was, is) = (old.get(from.clone())?, new.get(to.clone())?);
+    let is_same = |(old, new): &(&&str, &&str)| old == new;
+    let head = was.iter().zip(is).take_while(is_same).count();
+    let rest = was[head..].iter().rev().zip(is[head..].iter().rev());
+    let tail = rest.take_while(is_same).count();
+    let own = [was, is].map(|lines| lines[head..lines.len() - tail].concat());
+    let (first, last) = (from.start + head, from.end - tail);
+    let above = first.checked_sub(room.start)?;
+    let below = room.end.checked_sub(last)?;
+    assert!(first <= last);
+    assert!(room.end <= old.len());
+    (0..=above.max(below)).find_map(|more| {
+        let up = old[first - above.min(more)..first].concat();
+        let down = old[last..last + below.min(more)].concat();
+        let [before, after] = own.each_ref().map(|own| format!("{up}{own}{down}"));
+        let is_one = source.find(&before) == source.rfind(&before);
+        (is_one && !before.trim().is_empty()).then_some((before, after))
+    })
 }
 
 impl Edits {
@@ -197,10 +310,9 @@ impl Edits {
         assert_eq!(self.files.len(), self.originals.len());
         let file = self.files.iter_mut().find(|file| file.path == *path);
         let file = file.expect("an opened file");
-        file.contents = if change.before.is_empty() && plan.hardening.contains_key(path) {
-            let parts = [file.contents.trim_end(), change.after.trim()];
-            let parts: Vec<_> = parts.into_iter().filter(|part| !part.is_empty()).collect();
-            parts.join("\n\n") + "\n"
+        let is_last = is_closing(&change.before) && file.contents.ends_with(&change.before);
+        file.contents = if is_last && plan.hardening.contains_key(path) {
+            append(change, &file.contents)
         } else {
             replace(path, &file.contents, &change.before, &change.after)?
         };
@@ -347,64 +459,15 @@ fn replace(path: &str, source: &str, before: &str, after: &str) -> Result<String
     if before == after {
         return Err(format!("before and after are identical for {path}"));
     }
-    if let Some(first) = source.find(before) {
-        if source.rfind(before) != Some(first) {
-            return Err(format!("before substring matched multiple times in {path}"));
-        }
-        let replaced = source.replacen(before, after, 1);
-        assert_eq!(replaced.len(), source.len() - before.len() + after.len());
-        assert!(replaced[first..].starts_with(after));
-        Ok(replaced)
-    } else {
-        replace_lines(path, source, before, after)
+    let first = source.find(before);
+    let first = first.ok_or_else(|| format!("before substring not found in {path}"))?;
+    if source.rfind(before) != Some(first) {
+        return Err(format!("before substring matched multiple times in {path}"));
     }
-}
-
-fn replace_lines(path: &str, source: &str, before: &str, after: &str) -> Result<String, String> {
-    let src_lines: Vec<&str> = source.split_inclusive('\n').collect();
-    let before_lines: Vec<&str> = before.lines().collect();
-    if before_lines.is_empty() || before_lines.len() > src_lines.len() {
-        return Err(format!("before substring not found in {path}"));
-    }
-    let mut matched_idx: Option<usize> = None;
-    for start in 0..=src_lines.len() - before_lines.len() {
-        let ok = before_lines
-            .iter()
-            .enumerate()
-            .all(|(k, b)| src_lines[start + k].trim() == b.trim());
-        if ok {
-            if matched_idx.is_some() {
-                return Err(format!("before substring matched multiple times in {path}"));
-            }
-            matched_idx = Some(start);
-        }
-    }
-    let Some(start) = matched_idx else {
-        return Err(format!("before substring not found in {path}"));
-    };
-    let byte_start: usize = src_lines[..start].iter().map(|s| s.len()).sum();
-    let byte_len: usize = src_lines[start..start + before_lines.len()]
-        .iter()
-        .map(|s| s.len())
-        .sum();
-    assert!(byte_start + byte_len <= source.len());
-    assert!(source.is_char_boundary(byte_start));
-    assert!(source.is_char_boundary(byte_start + byte_len));
-    let matched_slice = &source[byte_start..byte_start + byte_len];
-    let trailing_nl = matched_slice.ends_with('\n') && !after.ends_with('\n');
-    let bytes = source.len() - byte_len + after.len() + usize::from(trailing_nl);
-    let mut rebuilt = String::with_capacity(bytes);
-    rebuilt.push_str(&source[..byte_start]);
-    rebuilt.push_str(after);
-    if trailing_nl {
-        rebuilt.push('\n');
-    }
-    rebuilt.push_str(&source[byte_start + byte_len..]);
-
-    assert_eq!(rebuilt.len(), bytes);
-    assert!(rebuilt.starts_with(&source[..byte_start]));
-    assert!(rebuilt.ends_with(&source[byte_start + byte_len..]));
-    Ok(rebuilt)
+    let replaced = source.replacen(before, after, 1);
+    assert_eq!(replaced.len(), source.len() - before.len() + after.len());
+    assert!(replaced[first..].starts_with(after));
+    Ok(replaced)
 }
 
 pub fn normalized_text(text: &str) -> String {
