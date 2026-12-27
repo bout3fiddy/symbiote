@@ -10,7 +10,7 @@ use symbiote_engine::{HARDENING_ADDED_BYTES_MAX, HARDENING_ADDED_LINES_MAX, HARD
 use symbiote_engine::{PROD_NET_ADDED_LINES_MAX, PROD_NET_DELETED_LINES_MAX, TEST_NAME_CHARS_MAX};
 use symbiote_engine::{Plan, SOURCE_BYTES_MAX, Sheet, Snapshot, bounded};
 
-const COMPANION_CHARS_MAX: usize = 64000;
+const COMPANIONS_BYTES_MAX: usize = 64 * 1024;
 const PAGE_BYTES: usize = 32 * 1024;
 const NEARBY: &str = "the tests next to every other file the fix changes";
 const AFTER: &str = "runs on a fix as soon as it is handed in. prior has the fix as it was checked \
@@ -236,25 +236,25 @@ pub(super) fn page(text: &str) -> &str {
     page
 }
 
-fn excerpt(source: &str, count: usize) -> String {
-    assert!(count > 0);
-    let share = COMPANION_CHARS_MAX / count;
-    assert!(share <= COMPANION_CHARS_MAX);
-    page(source).chars().take(share).collect()
-}
-
 fn companions(snapshot: &Snapshot) -> Vec<Value> {
-    let count = snapshot.companions.len();
+    let mut whole: Vec<_> = snapshot.companions.iter().collect();
+    whole.sort_by_key(|file| file.source.len());
+    let mut room = COMPANIONS_BYTES_MAX;
+    whole.retain(|file| {
+        let fits = file.source.len() <= room.min(PAGE_BYTES);
+        room -= if fits { file.source.len() } else { 0 };
+        fits
+    });
     let companions = snapshot.companions.iter().map(|file| {
-        let source = excerpt(&file.source, count);
+        let is_whole = whole.iter().any(|known| known.path == file.path);
         json!({
             "path": file.path,
             "size": file.source.len(),
-            "source": source,
+            "source": is_whole.then_some(&file.source),
         })
     });
     let companions: Vec<_> = companions.collect();
-    assert_eq!(companions.len(), count);
+    assert_eq!(companions.len(), snapshot.companions.len());
     assert!(companions.iter().all(|one| one["path"].is_string()));
     companions
 }
