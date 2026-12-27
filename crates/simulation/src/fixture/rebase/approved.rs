@@ -10,6 +10,9 @@ const LATER_MS: u64 = 60_000;
 pub(super) fn replay(case: Sample) -> Result<()> {
     by_hand(case).context("a fix approved by hand")?;
     at_once(case).context("two fixes at once")?;
+    for again in [false, true] {
+        failed(case, again).with_context(|| format!("a fix that fails its check, {again}"))?;
+    }
     resting(case).context("a fix that rests")?;
     away(case).context("a fix that can't go on")?;
     paused(case).context("a fix that waits for the end of a pause")?;
@@ -98,6 +101,10 @@ fn at_once(case: Sample) -> Result<()> {
     })?;
     assert_eq!(due(&run.repo, 0)?, None, "a second fix on its way");
     assert_eq!(due(&run.repo, SOON_MS)?, Some(first));
+    both_land(&mut run, [first, second])
+}
+
+fn both_land(run: &mut Burst, ids: [u64; 2]) -> Result<()> {
     for _ in 0..4 * SETTLE_STEPS_MAX {
         let Some(id) = run.repo.due_delivery(u64::MAX)? else {
             break;
@@ -107,9 +114,63 @@ fn at_once(case: Sample) -> Result<()> {
     }
     assert!(run.repo.approvals()?.is_empty(), "left a fix behind");
     assert_eq!(run.host.merges, 2);
-    for id in [first, second] {
+    for id in ids {
         assert_eq!(run.repo.inspect(id, false)?["outcome"], "landed");
     }
+    Ok(())
+}
+
+fn failed(case: Sample, again: bool) -> Result<()> {
+    let dir = tempdir()?;
+    let (mut run, [first, second]) = two(dir.path(), case)?;
+    run.step(first)?;
+    run.host.failures = 1;
+    fuse::light(&run.repo.store(), &crash::TABLES, Cut::AtSave)?;
+    fuse::refuel(&run.repo.store(), 1)?;
+    assert!(run.step(first).is_err(), "outlived its last save");
+    assert!(run.host.branch.is_some(), "lost its branch too early");
+    fuse::refuel(&run.repo.store(), SAVES_MAX)?;
+    assert!(run.repo.recover_workers()?.is_empty());
+    assert_eq!(run.step(first)?["pending"]["tries"], 1);
+    assert!(run.host.branch.is_none(), "left its branch behind");
+    assert_eq!(due(&run.repo, LATER_MS)?, Some(second), "held up the line");
+    run.host.failures = 0;
+    if again {
+        fails_unnamed(&mut run, [first, second])?;
+    }
+    both_land(&mut run, [first, second])?;
+    let flaky = run.repo.flaky()?;
+    assert!(flaky.is_empty(), "what another fix mended is called flaky");
+    Ok(())
+}
+
+fn fails_unnamed(run: &mut Burst, [first, second]: [u64; 2]) -> Result<()> {
+    for _ in 0..2 {
+        run.step(second)?;
+        run.repo.git(&["reset", "-q", "--hard", &run.host.main])?;
+    }
+    assert_eq!(run.host.merges, 1);
+    run.host.real = Some(Repo::open(&run.repo.root)?);
+    run.host.lost_writes = 2;
+    let mut head = None;
+    for _ in 0..SETTLE_STEPS_MAX {
+        let Ok(next) = run.step(first) else {
+            run.host.lost_writes = 0;
+            waited(&run.repo)?;
+            continue;
+        };
+        head = next["pending"]["phase"]["checking"]
+            .as_str()
+            .map(str::to_owned);
+        if head.is_some() {
+            break;
+        }
+    }
+    assert_eq!(run.host.lost_writes, 0, "never lost its branch");
+    let head = head.context("never checked on the new base")?;
+    run.host.told.insert(head, Gate::Failed);
+    run.host.naming = Naming::Nothing;
+    assert_eq!(run.step(first)?["pending"]["tries"], 2);
     Ok(())
 }
 

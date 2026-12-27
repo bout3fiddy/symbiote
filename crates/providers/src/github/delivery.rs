@@ -441,9 +441,10 @@ impl Remote for Github {
         Ok(Merge::Confirmed)
     }
 
-    fn rerun(&mut self, p: &Policy, branch: &str, head: &str) -> Result<bool> {
+    fn rerun(&mut self, p: &Policy, head: &str) -> Result<bool> {
         revision(head)?;
-        assert!(branch == p.branch || candidate_ref(p, branch).is_ok());
+        let branch = &p.branch;
+        assert!(!branch.is_empty());
         let query = format!("actions/runs?head_sha={head}&branch={branch}&per_page={SUITES_MAX}");
         let data = self.get(p, &query)?;
         let runs = data["workflow_runs"].as_array().context("missing runs")?;
@@ -458,7 +459,7 @@ impl Remote for Github {
             }
             let attempts = run["run_attempt"].as_u64().filter(|&n| n > 0);
             let attempts = attempts.context("missing attempt")?;
-            if !may_rerun(attempts, branch == p.branch) {
+            if !may_rerun(attempts) {
                 return Ok(false);
             }
             let id = run["id"].as_u64().context("missing run id")?;

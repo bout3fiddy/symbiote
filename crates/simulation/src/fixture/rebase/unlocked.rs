@@ -214,7 +214,7 @@ fn late_step(case: Sample, is_merged: bool) -> Result<()> {
     host.branch_running = false;
     let mut idle = RebaseProbe::new(case, Verdict::Approve)?;
     let failed = "UPDATE line SET body = json_set(body, '$.tries', 1,
-        '$.failed', json_array('slow')) WHERE kind = 'approval'";
+        '$.failed_on', body ->> '$.base', '$.failed', json_array('slow')) WHERE kind = 'approval'";
     assert_eq!(repo.write(failed, [])?, 1);
     if is_merged {
         repo.accept(id, || Ok(&mut host))?;

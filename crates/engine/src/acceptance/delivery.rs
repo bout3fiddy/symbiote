@@ -115,6 +115,8 @@ impl Repo {
             if fix.job.phase.sha().is_some() {
                 fix.job.unpublish();
                 fix.save(self, |_| Ok(()))?;
+            }
+            if fix.job.refused.is_some() {
                 let _ = remote.delete_branch(&fix.policy, &fix.job.branch);
             }
             return self.advance_rebase(fix, observed);
@@ -251,7 +253,7 @@ impl Repo {
                 _ => fix.job.unpublish(),
             },
             Next::Wait if fix.job.is_merged() && gate == Gate::Missing => {
-                remote.rerun(&fix.policy, &fix.policy.branch, &observed.current)?;
+                remote.rerun(&fix.policy, &observed.current)?;
             }
             Next::Wait => {}
         }
@@ -280,7 +282,7 @@ impl Repo {
         let is_ours = main.merged.first() == Some(&fix.row);
         ensure!(is_ours, "the delivery went on");
         assert!(fix.job.is_merged());
-        if gate == Gate::Failed && remote.rerun(policy, &policy.branch, &observed.current)? {
+        if gate == Gate::Failed && remote.rerun(policy, &observed.current)? {
             return Ok(Step::Reruns);
         }
         if gate == Gate::Failed {
@@ -406,8 +408,7 @@ impl Repo {
         let is_final = is_refused(&told.tests, &job.failed, &flaky, job.tries);
         let mut passed = vec![];
         if !told.tests.is_empty() {
-            passed = std::mem::replace(&mut job.failed, told.tests);
-            passed.retain(|test| !job.failed.contains(test));
+            passed = job.recovered(told.tests);
         }
         if is_final {
             let _ = remote.delete_branch(&fix.policy, &fix.job.branch);
@@ -419,11 +420,10 @@ impl Repo {
         let id = fix.id;
         fix.job.tries += 1;
         assert!(fix.job.tries < TRIES_MAX);
-        if !remote.rerun(&fix.policy, &fix.job.branch, &head)? {
-            fix.job.phase = Phase::Preparing;
-        }
-        fix.job.refused = Some(head);
+        fix.job.unpublish();
+        assert_eq!(fix.job.refused, Some(head));
         fix.save(self, |db| journal::flaked(db, id, passed))?;
+        let _ = remote.delete_branch(&fix.policy, &fix.job.branch);
         Ok(Step::Reruns)
     }
 
@@ -489,7 +489,7 @@ impl Repo {
             "remote moved"
         );
         fix.job.phase = Phase::Merging(head.clone());
-        let (id, passed) = (fix.id, std::mem::take(&mut fix.job.failed));
+        let (id, passed) = (fix.id, fix.job.recovered(vec![]));
         fix.save(self, |db| journal::flaked(db, id, passed))?;
         assert_eq!(fix.row.approval()?.phase, fix.job.phase);
         if remote.merge(&fix.policy, &head)? == Merge::Refused {

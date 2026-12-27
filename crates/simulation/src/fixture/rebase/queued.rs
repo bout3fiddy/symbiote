@@ -244,7 +244,9 @@ fn cancelled(mut run: Burst, first: u64) -> Result<()> {
 
 fn blames(mut run: Burst, second: u64) -> Result<()> {
     (run.host.branch_running, run.host.red) = (false, true);
-    assert_eq!(run.step(second)?["rerun"], true);
+    let failed = run.step(second)?;
+    assert_eq!(failed["pending"]["phase"], "preparing", "held up the line");
+    run.step(second)?;
     let closed = run.step(second)?;
     assert_eq!(
         closed["outcome"], "rejected",

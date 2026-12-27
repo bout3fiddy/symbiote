@@ -678,12 +678,7 @@ impl symbiote_engine::acceptance::Remote for &mut MemHost {
         self.lose(MERGE_ANSWER)?;
         Ok(symbiote_core::accept::Merge::Confirmed)
     }
-    fn rerun(
-        &mut self,
-        _: &symbiote_engine::acceptance::Policy,
-        _: &str,
-        head: &str,
-    ) -> Result<bool> {
+    fn rerun(&mut self, _: &symbiote_engine::acceptance::Policy, head: &str) -> Result<bool> {
         self.reruns += 1;
         let last = self.rerun.replace(head.to_owned());
         let allowed = !self.denied && last.as_deref() != Some(head);

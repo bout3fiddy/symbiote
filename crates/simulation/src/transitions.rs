@@ -25,8 +25,8 @@ pub(super) fn replay() {
 }
 
 fn reruns() {
-    let reruns = |is_main| (1..=9).filter(|&n| may_rerun(n, is_main)).count();
-    assert_eq!([false, true].map(reruns), [1, 3], "main gave up too early");
+    let reruns = (1..=9).filter(|&n| may_rerun(n)).count();
+    assert_eq!(reruns, 3, "main gave up too early");
     use Outcome::{Declined, Duplicate, Interrupted, Landed, NoFinding, NoRepair};
     use Outcome::{Ready, Refuted, Regression, Rejected, Stale, Unproven};
     let unreal = [NoFinding, Duplicate, Unproven, Refuted, Interrupted];

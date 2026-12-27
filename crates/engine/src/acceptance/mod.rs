@@ -119,6 +119,8 @@ pub struct Approval {
     refused: Option<String>,
     tries: u32,
     failed: Vec<String>,
+    #[serde(default)]
+    failed_on: Option<String>,
     merged_nr: Option<u32>,
     pub phase: Phase,
 }
@@ -221,6 +223,7 @@ impl Approval {
             refused: None,
             tries: 0,
             failed: vec![],
+            failed_on: None,
             merged_nr: None,
             phase: Phase::Preparing,
         };
@@ -228,6 +231,16 @@ impl Approval {
         assert!(approval.matches_run(run));
         assert!(approval.phase.sha().is_none());
         Ok(approval)
+    }
+
+    fn recovered(&mut self, failed: Vec<String>) -> Vec<String> {
+        assert!(!self.is_merged());
+        let is_here = self.failed_on.as_ref() == Some(&self.base);
+        self.failed_on = (!failed.is_empty()).then(|| self.base.clone());
+        let mut passed = std::mem::replace(&mut self.failed, failed);
+        passed.retain(|test| is_here && !self.failed.contains(test));
+        assert!(passed.iter().all(|test| !test.is_empty()));
+        passed
     }
 
     fn validate(&self, run: u64) -> Result<()> {
@@ -241,6 +254,7 @@ impl Approval {
                 && self.proven_on.as_deref().is_none_or(sha)
                 && self.verified_tree.as_deref().is_none_or(sha)
                 && self.refused.as_deref().is_none_or(sha)
+                && self.failed_on.as_deref().is_none_or(sha)
                 && self.left.id == run
                 && self.tries < TRIES_MAX
                 && (self.tries > 0 || self.failed.is_empty())
@@ -292,7 +306,7 @@ pub trait Remote {
     fn verify(&mut self, policy: &Policy, head: &str, tree: &str, base: &str) -> Result<()>;
     fn contains(&mut self, policy: &Policy, head: &str, tip: &str) -> Result<bool>;
     fn merge(&mut self, policy: &Policy, head: &str) -> Result<Merge>;
-    fn rerun(&mut self, _policy: &Policy, _branch: &str, _head: &str) -> Result<bool> {
+    fn rerun(&mut self, _policy: &Policy, _head: &str) -> Result<bool> {
         Ok(false)
     }
     fn failure(&mut self, _: &Policy, _branch: &str, _head: &str) -> Result<Refusal> {

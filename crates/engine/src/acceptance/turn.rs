@@ -133,7 +133,7 @@ impl Main {
         let is_ours = newest.and_then(|last| last.phase.sha()) == Some(base);
         let gate = repo.main_checks(remote, policy, base)?;
         if gate == Gate::Failed && newest.is_none() {
-            remote.rerun(policy, &policy.branch, base)?;
+            remote.rerun(policy, base)?;
         }
         Ok(gate == Gate::Failed || gate == Gate::Running && !is_ours)
     }

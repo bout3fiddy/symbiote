@@ -374,7 +374,8 @@ impl Rebase {
         let earlier = job.proven_on.take().or(Some(earlier));
         job.proven_on = earlier.filter(|on| *on != job.base);
         job.rechecked_after = trace.latest();
-        (job.failure, job.left) = (None, job.left.tried(None, false));
+        (job.failure, job.refused) = (None, None);
+        job.left = job.left.tried(None, false);
         assert!(job.rechecked_after > 0);
         (job.commit, job.branch) = (commit, branch);
         job.tree.clone_from(&self.tree);

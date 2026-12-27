@@ -39,8 +39,7 @@ pub enum Merge {
     Refused,
 }
 
-const BRANCH_ATTEMPTS_MAX: u64 = 2;
-const MAIN_ATTEMPTS_MAX: u64 = 4;
+const ATTEMPTS_MAX: u64 = 4;
 const LOOK_MS: u64 = 5_000;
 const LINE_LOOK_MS: u64 = 30_000;
 pub const LEASE_MS: u64 = 2 * 3_600_000;
@@ -96,15 +95,10 @@ pub fn rest_ms(done: Option<(Next, Gate)>) -> u64 {
     }
 }
 
-pub fn may_rerun(attempts: u64, is_main: bool) -> bool {
-    const { assert!(BRANCH_ATTEMPTS_MAX < MAIN_ATTEMPTS_MAX) };
+pub fn may_rerun(attempts: u64) -> bool {
+    const { assert!(ATTEMPTS_MAX > 1) };
     assert!(attempts > 0);
-    let limit = if is_main {
-        MAIN_ATTEMPTS_MAX
-    } else {
-        BRANCH_ATTEMPTS_MAX
-    };
-    attempts < limit
+    attempts < ATTEMPTS_MAX
 }
 
 pub fn is_refused(failed: &[String], earlier: &[String], flaky: &[String], tries: u32) -> bool {

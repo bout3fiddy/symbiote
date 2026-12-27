@@ -83,7 +83,8 @@ fn flaky(
         failures - u32::from(!passes)
     };
     assert_eq!(retries, again, "blamed the fix too early or too late");
-    assert_eq!(host.reruns, again + u32::from(merged && !passes));
+    let reruns = u32::from(merged) * (again + u32::from(!passes));
+    assert_eq!(host.reruns, reruns, "held up the line");
     let flaky = match naming {
         _ if merged => 0,
         Naming::Same => usize::from(known || passes),
