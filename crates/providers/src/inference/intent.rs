@@ -41,8 +41,8 @@ pub(super) fn write(
     let id = plan.standings.pick(job, Seat::Trial, MODELS, &without);
     let id = id.expect("a model for each job");
     assert!(!without.iter().any(|model| model == id));
-    let stand_in =
-        |tried: &[String], meter: &Meter| next((plan, job), (&[], &without), (tried, meter));
+    let job = (plan, job, None, KNOBS.hunt);
+    let stand_in = |tried: &[String], meter: &Meter| next(job, (&[], &without), (tried, meter));
     let prefix = match step {
         Step::Find => context::prefix(plan, snapshot, step, false)?,
         _ => passage(basis),

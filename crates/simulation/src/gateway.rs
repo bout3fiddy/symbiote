@@ -51,6 +51,7 @@ fn context_policy() -> Result<()> {
 fn request_policy() {
     for (model, effort, allowed) in [
         ("amazon/ergo", "high", true),
+        ("amazon/ergo", "max", false),
         ("amazon/ergo", "xhigh", false),
         ("amazon/ergo", "none", false),
         ("glm-5.3", "none", false),

@@ -1,8 +1,8 @@
 use super::Proven;
-use crate::{Meter, Trace, journal::Stage, line::AGENT};
+use crate::{Trace, journal::Stage, line::AGENT};
 use std::collections::BTreeMap;
 use symbiote_core::economy::{Economy, Episode, Turn, price};
-use symbiote_core::{Action, HARNESS_EPOCH, Outcome, standing::weight};
+use symbiote_core::{Action, HARNESS_EPOCH, Outcome, knobs::Effort, standing::weight};
 
 type Given = (BTreeMap<String, [u8; 2]>, Option<u64>);
 
@@ -44,13 +44,22 @@ impl Trace {
         );
         let is_told = is_ours && !fate.is_false && (is_landed || is_lost || fate.is_broken);
         let (mut before, mut turns) = (0.0, Vec::<Turn>::new());
+        let mut word = None;
         for stage in stages {
+            if stage.action == Action::Judge && stage.result == "approved" {
+                word = stage.meter.effort;
+            }
             for bill in stage.meter.bills() {
                 let writer = bill.writer().filter(|_| is_told && stage.is_draft());
                 let is_same = |last: &Turn| Some(&last.writer) == writer;
                 if let Some(writer) = writer.filter(|_| !turns.last().is_some_and(is_same)) {
                     let writer = writer.clone();
-                    turns.push(Turn { writer, cost: 0.0 });
+                    turns.push(Turn {
+                        writer,
+                        effort: bill.level(),
+                        word,
+                        cost: 0.0,
+                    });
                 }
                 let cost = turns.last_mut().map_or(&mut before, |turn| &mut turn.cost);
                 let usd = bill.estimated_nano_usd.unwrap_or_default() as f64 / 1e9;
@@ -80,11 +89,13 @@ impl Stage {
         is_draft
     }
 
-    pub(crate) fn writers(&self) -> impl Iterator<Item = &String> {
+    pub(crate) fn writers(&self) -> impl Iterator<Item = (&String, Effort)> {
         let bills = self.meter.bills();
         assert!(!bills.is_empty());
         assert!(self.started_ms > 0);
-        let writers = bills.iter().filter_map(Meter::writer);
+        let writers = bills
+            .iter()
+            .filter_map(|bill| Some((bill.writer()?, bill.level())));
         writers.filter(|_| self.is_draft())
     }
 

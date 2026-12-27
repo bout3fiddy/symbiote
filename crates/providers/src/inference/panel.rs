@@ -36,6 +36,8 @@ struct Quotes {
 
 #[derive(Deserialize)]
 struct Opinion {
+    #[serde(default)]
+    effort: Value,
     #[serde(flatten)]
     vote: Vote,
     rule_id: Option<String>,
@@ -266,6 +268,7 @@ impl Ballot {
         let opinion = serde_json::from_value::<Opinion>(vote).ok();
         let opinion = opinion.filter(|opinion| opinion.vote.is_valid());
         let Some(Opinion {
+            effort,
             vote,
             rule_id,
             summary,
@@ -281,6 +284,11 @@ impl Ballot {
             sheet.meter.model = Some(voter.into());
         }
         let is_review = self.job == Action::Review;
+        if !is_review && vote.approve && sheet.meter.effort.is_none() {
+            sheet.meter.effort = serde_json::from_value(effort)
+                .ok()
+                .filter(|level| symbiote_core::knobs::LEVELS.contains(level));
+        }
         if is_review && vote.approve && sheet.meter.rule_id.is_none() {
             sheet.meter.rule_id = rule_id.filter(|s| {
                 (3..=49).contains(&s.len())

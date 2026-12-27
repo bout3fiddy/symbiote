@@ -7,6 +7,7 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
 use std::time::{SystemTime, UNIX_EPOCH};
+use symbiote_core::knobs::Effort;
 use symbiote_core::{Action, Claim, Feedback, Observation, Outcome, Reply, Verdict, clipped};
 
 pub const STALE: &str = "stale";
@@ -26,6 +27,10 @@ const _: () = {
 #[derive(Default, Serialize, Deserialize, Debug)]
 #[serde(deny_unknown_fields)]
 pub struct Meter {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<Effort>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub assigned: Option<Effort>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub started_ms: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -286,6 +291,12 @@ impl Meter {
         self.calls.is_empty() && self.checks.is_empty()
     }
 
+    pub fn level(&self) -> Effort {
+        assert!(self.calls.is_empty());
+        assert!(self.assigned.is_none() || self.effort.is_some());
+        self.assigned.or(self.effort).unwrap_or_default()
+    }
+
     pub fn writer(&self) -> Option<&String> {
         assert!(self.calls.is_empty());
         let is_idle = matches!(
@@ -373,15 +384,23 @@ impl Trace {
         spent.fold(0, u64::saturating_add)
     }
 
+    pub(crate) fn judge(&self) -> Option<&Meter> {
+        let judged = |s: &&Stage| s.action == Action::Judge && s.result == "approved";
+        assert!(self.stages.len() <= STAGES_MAX);
+        let stage = self.stages.iter().rfind(judged)?;
+        assert!(stage.is_done());
+        Some(&stage.meter)
+    }
+
     pub(crate) fn approval(&self) -> Option<Meter> {
         let vote = |meter: &Meter| Meter {
             model: meter.model.clone(),
+            effort: meter.effort,
             reason: meter.reason.clone(),
             summary: meter.summary.clone(),
             ..Meter::default()
         };
-        let judged = |s: &&Stage| s.action == Action::Judge && s.result == "approved";
-        let judge = &self.stages.iter().rfind(judged)?.meter;
+        let judge = self.judge()?;
         let approved = |call: &&Meter| call.reason.as_deref() == Some("approved");
         let calls: Vec<_> = judge.calls.iter().filter(approved).map(vote).collect();
         assert!(calls.len() <= judge.calls.len());

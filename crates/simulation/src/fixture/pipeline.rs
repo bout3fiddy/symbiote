@@ -118,6 +118,12 @@ fn check_recovery(plan: &Plan, snap: &Snapshot) -> Result<()> {
     let reply = team.execute(&symbiote_core::Step::Judge(proof), plan, snap, &mut sheet)?;
     assert!(reply == symbiote_core::Reply::Judge(true));
     assert!(team.model.saw_low_recovery);
+    assert_eq!(json!(sheet.meter.effort), "high");
+    assert_eq!(json!(sheet.meter.calls[0].effort), "high");
+    assert_ne!(
+        sheet.meter.calls.last().context("missing call")?.effort,
+        sheet.meter.effort
+    );
     assert!(
         team.model.saw_repo_docs,
         "recovery/rollover check failed: reply={reply:?} low={} docs={}",
@@ -172,7 +178,7 @@ impl Model for RecoveryModel {
                     }
 
                     return Ok(metered_response(
-                        json!({"approve":true,"reason":"supported","summary":"line 3"}),
+                        json!({"approve":true,"reason":"supported","effort":"high"}),
                         usage,
                     ));
                 }

@@ -1,5 +1,6 @@
 use super::*;
 use symbiote_core::dispatch::SPARES_MAX;
+use symbiote_core::knobs::{Effort, LEVELS};
 use symbiote_core::line::Kind;
 use symbiote_core::standing::Standings;
 use symbiote_core::{Feedback, REPAIRS_MAX};
@@ -710,13 +711,14 @@ fn counted(jobs: &Value, rows: &[Row<'_>], parts: f64) -> Result<()> {
 }
 
 struct Refusing {
-    asked: Vec<String>,
+    asked: Vec<(String, Effort)>,
     is_begun: bool,
 }
 
 impl Model for Refusing {
     fn complete(&mut self, input: Request<'_>) -> Result<Response> {
-        self.asked.push(input.profile.id.to_owned());
+        assert!(input.profile.allows(input.effort));
+        self.asked.push((input.profile.id.to_owned(), input.effort));
         ensure!(std::mem::take(&mut self.is_begun), "Boundless HTTP 502");
         Ok(Response {
             text: "soon".into(),
@@ -768,6 +770,19 @@ fn check_seats(repo: &Repo) -> Result<()> {
             check_line(repo, &plan, (&repair, writers, is_begun), &line)?;
         }
     }
+    for level in LEVELS {
+        let sheet = symbiote_engine::Sheet {
+            writers: vec![KIMI.to_owned()],
+            level,
+            ..Default::default()
+        };
+        let asked = unanswered(repo, &plan, (&repair, sheet, false))?;
+        assert_eq!(
+            asked[0],
+            (KIMI.to_owned(), level),
+            "a writer changed its level"
+        );
+    }
     Ok(())
 }
 
@@ -777,6 +792,22 @@ fn check_line(
     (step, writers, is_begun): (&Step, &[&str], bool),
     line: &[&str],
 ) -> Result<()> {
+    let sheet = symbiote_engine::Sheet {
+        writers: writers.iter().map(|model| model.to_string()).collect(),
+        is_stuck: true,
+        ..Default::default()
+    };
+    let asked = unanswered(repo, plan, (step, sheet, is_begun))?;
+    let asked: Vec<_> = asked.iter().map(|(model, _)| model).collect();
+    assert_eq!(asked, line, "{step:?} after {writers:?}");
+    Ok(())
+}
+
+fn unanswered(
+    repo: &Repo,
+    plan: &Plan,
+    (step, mut sheet, is_begun): (&Step, symbiote_engine::Sheet, bool),
+) -> Result<Vec<(String, Effort)>> {
     let mut team = Team {
         model: Refusing {
             asked: vec![],
@@ -784,14 +815,8 @@ fn check_line(
         },
         sandbox: Disposable::new(sample(Runtime::Bun))?,
     };
-    let mut sheet = symbiote_engine::Sheet {
-        writers: writers.iter().map(|model| model.to_string()).collect(),
-        is_stuck: true,
-        ..Default::default()
-    };
     let reply = team.execute(step, plan, &repo.snapshot(plan)?, &mut sheet);
     assert!(reply.is_err());
-    let (asked, job) = (team.model.asked, step.action().context("no job")?);
-    assert_eq!(asked, line, "{job:?} after {writers:?}");
-    Ok(())
+    assert!(!team.model.asked.is_empty());
+    Ok(team.model.asked)
 }

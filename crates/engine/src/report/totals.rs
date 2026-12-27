@@ -324,7 +324,7 @@ impl<'a> Totals<'a> {
             assert_eq!((job, model), (now.0, now.1));
             let of = |kind: usize| json!({"tries":tally.tries[kind],"right":tally.right[kind]});
             let worth = match job {
-                Action::Repair => (first + self.economy.gain(model, 0)) * fix_usd,
+                Action::Repair => (first + self.economy.gain(model, 0, None, None)) * fix_usd,
                 _ => now.3,
             };
             let row = json!({
@@ -337,6 +337,16 @@ impl<'a> Totals<'a> {
     }
 
     pub(super) fn summary(&self) -> Value {
+        let books = &self.economy.books;
+        let arms: Vec<_> = self
+            .economy
+            .arms()
+            .map(|(arm, round, word)| {
+                let worth = books.value(round) + self.economy.gain(arm.0, round, Some(arm.1), word);
+                json!({"model":arm.0,"effort":arm.1,"round":round,"word":word,
+                   "worth":worth / books.lambda.max(1e-9)})
+            })
+            .collect();
         let elapsed = &self.elapsed;
         let percentile = |p: usize| {
             elapsed
@@ -360,7 +370,7 @@ impl<'a> Totals<'a> {
             "sandbox_dispatches":usage.sandbox_calls,"sandbox_wall_ms":usage.sandbox_ms,
             "check_failures":usage.checks,"stages":usage.stages,
             "models":usage.models,"targets":self.files,
-            "standings":self.standings(),"knobs":KNOBS,
+            "arms":arms,"standings":self.standings(),"knobs":KNOBS,
             "knob_sources":BTreeMap::from(SOURCES)
         })
     }

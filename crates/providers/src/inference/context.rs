@@ -3,6 +3,8 @@ use crate::verification::{commands, probe_of};
 use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
+use symbiote_core::economy::Arm;
+use symbiote_core::knobs::KNOBS;
 use symbiote_core::{Action, Lens, Step, clipped};
 use symbiote_engine::{HARDENING_ADDED_BYTES_MAX, HARDENING_ADDED_LINES_MAX, HARDENING_FILES_MAX};
 use symbiote_engine::{PROD_NET_ADDED_LINES_MAX, PROD_NET_DELETED_LINES_MAX, TEST_NAME_CHARS_MAX};
@@ -59,7 +61,7 @@ pub(super) fn prepare<'a>(
     plan: &'a Plan,
     sheet: &mut Sheet,
     is_mend: bool,
-) -> Result<(&'a str, Value)> {
+) -> Result<(Arm<'a>, Value)> {
     if matches!(step, Step::Hunt) && plan.hunter_model.as_ref().is_some_and(String::is_empty) {
         bail!("missing hunter model");
     }
@@ -70,9 +72,9 @@ pub(super) fn prepare<'a>(
     let is_free = |own: &&str| !without.iter().any(|other| other == own);
     let hunter = plan.hunter_model.as_deref().filter(is_free).unwrap_or(best);
     let (hunt, repair) = (hunting(plan), repairing());
-    let (id, system, mut evidence) = match step {
+    let (arm, system, mut evidence) = match step {
         Step::Hunt => (
-            hunter,
+            (hunter, KNOBS.hunt),
             if is_mend {
                 include_str!("../../prompts/hunt_mend.txt")
             } else {
@@ -80,10 +82,14 @@ pub(super) fn prepare<'a>(
             },
             Value::Null,
         ),
-        Step::Judge(proof) => ("", include_str!("../../prompts/judge.txt"), json!(proof)),
+        Step::Judge(proof) => (
+            ("", KNOBS.judge),
+            include_str!("../../prompts/judge.txt"),
+            json!(proof),
+        ),
         Step::Repair(proof) => (writer(plan, sheet), repair.as_str(), json!(proof)),
         Step::Review(candidate) => (
-            "",
+            ("", KNOBS.review),
             include_str!("../../prompts/review.txt"),
             json!(candidate),
         ),
@@ -98,10 +104,10 @@ pub(super) fn prepare<'a>(
     }
     assert!(!system.is_empty());
     assert_eq!(
-        id.is_empty(),
+        arm.0.is_empty(),
         matches!(step, Step::Judge(_) | Step::Review(_))
     );
-    Ok((id, message(step, plan, system, evidence, sheet)))
+    Ok((arm, message(step, plan, system, evidence, sheet)))
 }
 
 fn hunting(plan: &Plan) -> String {
@@ -135,14 +141,17 @@ fn repairing() -> String {
     told
 }
 
-fn writer(plan: &Plan, sheet: &Sheet) -> &'static str {
-    let last = sheet.writers.last().filter(|_| !sheet.is_stuck);
+fn writer(plan: &Plan, sheet: &Sheet) -> Arm<'static> {
+    let turns = &sheet.writers;
+    let last = turns.last().filter(|_| !sheet.is_stuck);
     let same = last.and_then(|last| MODELS.iter().find(|model| *model == last));
-    let next = || plan.economy.next(MODELS, &sheet.writers, &[]);
+    let next = || plan.economy.next(MODELS, turns, &[]);
     let writer = same.copied().or_else(next).expect("a writer");
+    let next = || plan.economy.level(writer, turns.len(), sheet.word);
+    let level = same.map_or_else(next, |_| sheet.level);
     assert!(MODELS.contains(&writer));
-    assert!(!sheet.is_stuck || sheet.writers.last().is_none_or(|last| last != writer));
-    writer
+    assert!(!sheet.is_stuck || turns.last().is_none_or(|last| last != writer));
+    (writer, level)
 }
 
 fn message(step: &Step, plan: &Plan, system: &str, evidence: Value, sheet: &mut Sheet) -> Value {

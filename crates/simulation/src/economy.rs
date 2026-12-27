@@ -1,6 +1,10 @@
 use super::Stream;
 use std::collections::{BTreeMap, BTreeSet};
 use symbiote_core::economy::{Books, Economy, Episode, Turn};
+use symbiote_core::knobs::{
+    Effort::{High, Low},
+    LEVELS,
+};
 use symbiote_core::model_family;
 
 const ROUNDS: usize = 3;
@@ -43,6 +47,7 @@ pub(super) fn replay(seed: u64) {
     }
     newcomers();
     rescued();
+    effort(&mut random);
 }
 
 fn play(table: &Table, policy: usize, runs: &mut Vec<Episode>) -> [u64; 2] {
@@ -55,6 +60,7 @@ fn play(table: &Table, policy: usize, runs: &mut Vec<Episode>) -> [u64; 2] {
         turns.push(Turn {
             writer: WRITERS[writer].to_owned(),
             cost: cost as f64,
+            ..Turn::default()
         });
         spent += alive * cost;
         alive /= 4;
@@ -177,7 +183,7 @@ fn chosen(runs: &[Episode], random: &mut Stream) {
     let again = economy.line(&WRITERS, &two[3..], WRITERS.len());
     assert_eq!(economy.next(&WRITERS, &two, &[]), Some(again[0]));
     assert_eq!(economy.next(&WRITERS, &one, &two), None);
-    let gains = line.iter().map(|model| economy.gain(model, 0));
+    let gains = line.iter().map(|model| economy.gain(model, 0, None, None));
     assert!(gains.is_sorted_by(|a, b| a >= b));
 }
 
@@ -194,6 +200,7 @@ fn newcomers() {
         turns: vec![Turn {
             writer: writer.to_owned(),
             cost: 1.0,
+            ..Turn::default()
         }],
     });
     let runs: Vec<_> = runs.collect();
@@ -216,6 +223,7 @@ fn rescued() {
     let turn = |(writer, cost): (&str, f64)| Turn {
         writer: writer.to_owned(),
         cost,
+        ..Turn::default()
     };
     let runs = [
         ([("oak", 1.0), ("ash", 1.0)], false),
@@ -233,4 +241,55 @@ fn rescued() {
     assert!(books.left(&runs[1], 0) > books.left(&runs[0], 0));
     let line = Economy::new(runs, &BTreeMap::new(), None).line(&WRITERS[..2], &[], 0);
     assert_eq!(line, ["ash", "oak"], "a cheap turn that nobody can rescue");
+}
+
+fn effort(random: &mut Stream) {
+    let old = serde_json::to_value(symbiote_engine::Meter::default()).expect("old bill");
+    assert!(old.get("effort").is_none());
+    let bill: symbiote_engine::Meter = serde_json::from_value(old).expect("old record");
+    assert_eq!(bill.level(), High);
+    let (mut hits, mut found) = (0, 0);
+    for world in 0..64 {
+        let need = |word| match (world % 2, word) {
+            (0, word) => word,
+            (_, Low) => High,
+            _ => Low,
+        };
+        let mut runs = Vec::new();
+        for id in 1..=128 {
+            let word = LEVELS[id as usize % 2];
+            let draw = Some(random.next());
+            let book = Economy::new(runs.clone(), &BTreeMap::new(), draw);
+            let effort = book.level("oak", 0, Some(word));
+            hits += usize::from(id > 96 && effort == need(word));
+            runs.push(Episode {
+                id,
+                weight: 1.0,
+                before: 1.0,
+                is_landed: need(word) == Low || effort == High,
+                turns: vec![Turn {
+                    writer: "oak".into(),
+                    effort,
+                    word: Some(word),
+                    cost: if effort == Low { 1.0 } else { 2.0 },
+                }],
+            });
+        }
+        let book = Economy::new(runs.clone(), &BTreeMap::new(), None);
+        for run in &mut runs {
+            run.before *= 8.0;
+            run.turns[0].cost *= 8.0;
+        }
+        let scaled = Economy::new(runs, &BTreeMap::new(), None);
+        for word in LEVELS {
+            let best = book.level("oak", 0, Some(word));
+            found += usize::from(best == need(word));
+            assert_eq!(scaled.level("oak", 0, Some(word)), best);
+        }
+    }
+    assert!(
+        found * 20 >= 19 * 128,
+        "found the level {found} times of 128"
+    );
+    assert!(hits * 10 >= 8 * 32 * 64, "right {hits} times of 2048");
 }

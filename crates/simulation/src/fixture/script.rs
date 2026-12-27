@@ -57,7 +57,8 @@ impl Script {
                     "covered": "checked clamp bounds"
                 })
             }
-            1 | 3 | 4 => json!({"approve":true}),
+            1 => json!({"approve":true,"effort":"low"}),
+            3 | 4 => json!({"approve":true}),
             2 if payload["companions"][0]["path"] == "limit.py" => edits(&[
                 [self.case.path, self.case.before, self.case.after],
                 ["limit.py", "max(", "min("],
@@ -96,7 +97,16 @@ impl Script {
     }
 
     fn check_prefix(&mut self, request: &Value, payload: &Value, model: &str) -> Result<()> {
-        assert_eq!(request["reasoning_effort"], "high", "{model} held back");
+        let level = &request["reasoning_effort"];
+        if self.calls == 2 {
+            let mut levels = symbiote_core::knobs::LEVELS.iter();
+            assert!(
+                levels.any(|known| level == &json!(known)),
+                "{model}: {level}"
+            );
+        } else {
+            assert_eq!(level, "high", "{model} held back");
+        }
         assert_eq!(request["max_tokens"], 131_072, "{model} cut short");
         let sys = request["messages"][0]["content"]
             .as_str()

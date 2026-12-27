@@ -62,6 +62,8 @@ fn check_length(ds_plan: &Plan, ds_snap: &Snapshot) -> Result<()> {
         let ds_reply = ds_team.execute(&symbiote_core::Step::Hunt, ds_plan, ds_snap, &mut ds_sheet);
         assert!(ds_team.model.saw_high_first);
         let calls = &ds_sheet.meter.calls;
+        assert_eq!(json!(calls[0].effort), "high");
+        assert!(calls.iter().all(|call| call.effort.is_some()));
         assert_eq!(calls.len(), (answerless + 1).min(everyone), "asked on");
         let handed = calls.iter().filter(|call| call.instead_of.is_some());
         let expected = (answerless / SILENT_CALLS).min(SPARES_MAX);
@@ -228,7 +230,7 @@ impl Model for LengthWrapModel {
             self.calls += 1;
             let usage = json!({"input_tokens": 100, "output_tokens": 20});
             if self.calls <= self.answerless {
-                if request["reasoning_effort"] == "high" {
+                if request["reasoning_effort"] == json!(symbiote_core::knobs::KNOBS.hunt) {
                     self.saw_high_first = true;
                 }
                 return Ok(json!({
@@ -278,7 +280,7 @@ impl ParallelToolsModel {
         assert!(request["tools"].as_array().is_some_and(|t| t.len() == 1));
         assert!(request.get("tool_choice").is_none());
         assert!(
-            request["reasoning_effort"] == "high",
+            request["reasoning_effort"] == json!(symbiote_core::knobs::KNOBS.hunt),
             "expected tools without tool_choice on deepseek turn 0: {request}"
         );
         self.tools_turn0 = request["tools"].clone();

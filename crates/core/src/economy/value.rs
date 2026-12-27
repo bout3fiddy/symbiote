@@ -1,10 +1,12 @@
-use crate::pace::USD_HOUR;
+use crate::{knobs::Effort, pace::USD_HOUR};
 
 pub const EPISODES_MAX: usize = 4096;
 const TURNS_MAX: usize = 64;
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct Turn {
+    pub effort: Effort,
+    pub word: Option<Effort>,
     pub writer: String,
     pub cost: f64,
 }

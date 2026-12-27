@@ -158,6 +158,7 @@ fn dispute(turn: usize, q: &Value) -> Result<Value> {
             json!({
                 "approve": true,
                 "reason": "supported",
+                "effort": "low",
                 "summary": "line 1 uses Math.max instead of Math.min"
             })
         }
@@ -184,7 +185,7 @@ fn rewrite(turn: usize, q: &Value, c: Sample) -> Result<Value> {
     Ok(match turn {
         8 => {
             assert_eq!(q["model"], ERGO, "wrong first writer");
-            assert_eq!(q["reasoning_effort"], json!(KNOBS.repair));
+            assert_eq!(q["reasoning_effort"], "high");
             edits(&[[c.path, c.before, "Math.max.bind(null, 30)"]])
         }
         9 => {
@@ -216,7 +217,7 @@ fn rewrite(turn: usize, q: &Value, c: Sample) -> Result<Value> {
             let payload = merge_payload(q)?;
             let refused = &payload["correction"]["prior"]["replace_patch"];
             assert_eq!(q["model"], GLM, "a refused writer went on");
-            assert_eq!(q["reasoning_effort"], json!(KNOBS.repair));
+            assert_eq!(q["reasoning_effort"], "high");
             assert_eq!(refused["edits"].as_array().map(Vec::len), Some(1));
             c.fix()
         }
@@ -231,7 +232,10 @@ fn rewrite(turn: usize, q: &Value, c: Sample) -> Result<Value> {
 
 pub(super) fn corrected(q: &Value, writer: &str, draft: &str, problem: &str) -> Result<()> {
     assert_eq!(q["model"], writer, "correction changed the writer");
-    assert_eq!(q["reasoning_effort"], "high");
+    assert!(matches!(
+        q["reasoning_effort"].as_str(),
+        Some("low" | "high")
+    ));
     assert_ne!(q["tool_choice"], "none");
     let messages = q["messages"].as_array().context("missing messages")?;
     let [.., answer, evidence] = messages.as_slice() else {

@@ -97,7 +97,8 @@ const REVISED: &str = "That patch was refused. The untrusted edit below replaces
     gone, then look for new defects, reading more where needed. A passed list from before \
     does not count for this edit, only one given below. Return the complete JSON object.";
 
-type StandIn<'a> = &'a (dyn Fn(&[String], &Meter) -> Option<&'static str> + Sync);
+type StandIn<'a> =
+    &'a (dyn Fn(&[String], &Meter) -> Option<symbiote_core::economy::Arm<'static>> + Sync);
 
 #[derive(Clone, Copy)]
 pub(super) struct Exchange<'a> {
@@ -118,6 +119,8 @@ pub(super) struct Exchange<'a> {
 #[derive(Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Conversation {
+    #[serde(default)]
+    effort: Effort,
     model: String,
     tried: Vec<String>,
     instead_of: Option<String>,
@@ -255,7 +258,7 @@ impl<'a> Exchange<'a> {
         while chat.answer.is_some() || chat.turns <= TURNS_END {
             let is_known = chat.answer.is_some();
             let data = if let Some(known) = chat.answer.take() {
-                sheet.meter.calls.push(resumed(self.id)?);
+                sheet.meter.calls.push(resumed(self.id, chat.effort)?);
                 known
             } else {
                 let meter = &mut sheet.meter;
@@ -321,7 +324,7 @@ impl<'a> Exchange<'a> {
         ensure!(message_bytes <= CONTEXT_BYTES_MAX, "context full");
         assert_eq!(profile.id, self.id);
         if let Some(reply) = chat.reply.take() {
-            meter.calls.push(resumed(self.id)?);
+            meter.calls.push(resumed(self.id, chat.effort)?);
             return Ok((message_bytes, Ok(reply)));
         }
         self.save(chat)?;
@@ -348,10 +351,11 @@ impl<'a> Exchange<'a> {
     }
 }
 
-fn resumed(id: &str) -> Result<Meter> {
+fn resumed(id: &str, effort: Effort) -> Result<Meter> {
     assert!(!id.is_empty());
     assert!(MODELS.contains(&id));
     Ok(Meter {
+        effort: Some(effort),
         model: Some(id.to_owned()),
         started_ms: Some(now_ms()?),
         duration_ms: Some(0),
@@ -396,6 +400,7 @@ impl Conversation {
         assert!(MODELS.contains(&task.id));
         Self {
             model: task.id.to_owned(),
+            effort: task.effort,
             messages: opening(task.prefix.into(), stage, task.id),
             base: desk.base(),
             copy: desk.name.clone(),
@@ -452,6 +457,7 @@ impl Conversation {
         self.messages.push(Message::User(next));
         Self {
             model: self.model,
+            effort: self.effort,
             tried: self.tried,
             messages: self.messages,
             base: self.base,
@@ -485,6 +491,7 @@ impl Conversation {
             self.wrap_up(message_bytes);
             let keep = |reply: &Response| task.keep(self, reply);
             let request = self.request(task, profile, &keep);
+            call.assigned = (self.effort != request.effort).then_some(self.effort);
             let error = match complete(model, request, &mut call, asked) {
                 Err(error) => error,
                 answer => {
@@ -557,7 +564,7 @@ impl Conversation {
         assert!(!self.messages.is_empty());
         Request {
             profile,
-            effort: profile.effort(task.effort, self.wrapping),
+            effort: profile.effort(self.effort, self.wrapping),
             max_tokens: profile.tokens_max,
             can_call: !self.wrapping,
             messages: &self.messages,
@@ -588,10 +595,11 @@ impl Conversation {
             return None;
         }
         self.tried.push(self.model.clone());
-        let next = (task.stand_in)(&self.tried, meter)?;
+        let (next, effort) = (task.stand_in)(&self.tried, meter)?;
         assert!(!self.tried.iter().any(|model| model == next));
         assert_ne!(meter.model.as_deref(), Some(next));
         let profile = resolve(next)?;
+        self.effort = effort;
         let before = std::mem::replace(&mut self.model, next.to_owned());
         self.instead_of.get_or_insert(before);
         meter.model = meter.model.take().map(|_| profile.id.into());

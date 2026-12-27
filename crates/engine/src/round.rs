@@ -410,9 +410,13 @@ impl Round {
         if matches!(step, Step::Judge(_) | Step::Repair(_) | Step::Review(_)) {
             repo.rank(&mut self.plan)?;
         }
-        let writers = run.stages.iter().flat_map(journal::Stage::writers);
-        sheet.writers = writers.cloned().collect();
+        assert!(sheet.writers.is_empty());
+        for (writer, level) in run.stages.iter().flat_map(journal::Stage::writers) {
+            sheet.writers.push(writer.clone());
+            sheet.level = level;
+        }
         sheet.writers.dedup();
+        sheet.word = run.judge().and_then(|judge| judge.effort);
         let retries = sheet
             .correction
             .as_ref()

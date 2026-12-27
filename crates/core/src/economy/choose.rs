@@ -1,11 +1,17 @@
 use super::value::{Books, Episode, Mean};
-use crate::model_family;
+use crate::{
+    knobs::{Effort, LEVELS},
+    model_family,
+};
 use std::collections::{BTreeMap, BTreeSet};
+
+pub type Arm<'a> = (&'a str, Effort);
+type Key = (String, usize, Option<Effort>, Option<Effort>);
 
 #[derive(Debug, Default, PartialEq)]
 pub struct Economy {
     pub books: Books,
-    writers: BTreeMap<(String, usize), Mean>,
+    writers: BTreeMap<Key, Mean>,
     gains: Vec<(f64, f64)>,
     seed: Option<u64>,
 }
@@ -32,7 +38,8 @@ impl Economy {
         for run in &runs {
             for (round, turn) in run.turns.iter().enumerate() {
                 let gain = economy.books.left(run, round) - economy.books.value(round);
-                economy.credit((&turn.writer, round), gain, run.weight);
+                let arm = (turn.writer.as_str(), turn.effort);
+                economy.credit(arm, (round, turn.word), gain, run.weight);
                 mass += run.weight;
                 economy.gains.push((mass, gain));
             }
@@ -43,17 +50,24 @@ impl Economy {
             for at in 0..*tries {
                 let gain = f64::from(at < *right) - economy.books.value(0);
                 let weight = own.map_or(1.0, |own| luck(own, u64::from(at)));
-                economy.credit((model, 0), gain, weight);
+                economy.credit((model, Effort::High), (0, None), gain, weight);
             }
         }
         economy
     }
 
-    fn credit(&mut self, (writer, round): (&str, usize), gain: f64, weight: f64) {
-        assert!(!writer.is_empty());
+    fn credit(
+        &mut self,
+        (model, level): Arm<'_>,
+        (round, word): (usize, Option<Effort>),
+        gain: f64,
+        weight: f64,
+    ) {
+        assert!(!model.is_empty());
         assert!(gain.is_finite());
-        let writer = self.writers.entry((writer.to_owned(), round));
-        writer.or_default().add(gain, weight);
+        for key in keys(model, round, Some(level), word) {
+            self.writers.entry(key).or_default().add(gain, weight);
+        }
     }
 
     fn usual(&self, at: f64) -> f64 {
@@ -64,15 +78,53 @@ impl Economy {
         self.gains.get(at).map_or(0.0, |(_, gain)| *gain)
     }
 
-    pub fn gain(&self, model: &str, round: usize) -> f64 {
+    pub fn gain(
+        &self,
+        model: &str,
+        round: usize,
+        level: Option<Effort>,
+        word: Option<Effort>,
+    ) -> f64 {
         assert!(!model.is_empty());
         let seed = self.seed.map(|seed| spelled(seed, model));
-        let usual = seed.map_or(0.0, |seed| self.usual(chance(seed, u64::MAX)));
-        let own = self.writers.get(&(model.to_owned(), round));
-        let mut own = own.copied().unwrap_or_default();
-        own.add(usual, seed.map_or(1.0, |seed| luck(seed, u64::MAX - 1)));
-        assert!(own.value.is_finite());
-        own.value
+        let mut gain = 0.0;
+        for (nr, key) in (0..).step_by(3).zip(keys(model, round, level, word)) {
+            let seed = seed.map(|seed| key.2.map_or(seed, |level| mix(seed, level as u64)));
+            let draw = |nr| seed.map_or(0.0, |seed| self.usual(chance(seed, u64::MAX - nr)));
+            gain += draw(nr) - key.2.map_or(0.0, |_| draw(nr + 1));
+            let mut own = self.writers.get(&key).copied().unwrap_or_default();
+            own.add(gain, seed.map_or(1.0, |seed| luck(seed, u64::MAX - 2 - nr)));
+            gain = own.value;
+        }
+        assert!(gain.is_finite());
+        gain
+    }
+
+    pub fn arms(&self) -> impl Iterator<Item = (Arm<'_>, usize, Option<Effort>)> {
+        assert!(self.writers.is_empty() || self.writers.len() >= 2);
+        assert!(
+            self.writers
+                .keys()
+                .all(|key| key.2.is_some() || key.3.is_none())
+        );
+        self.writers
+            .keys()
+            .filter_map(|(model, round, level, word)| {
+                Some(((model.as_str(), (*level)?), *round, *word))
+            })
+    }
+
+    pub fn level(&self, model: &str, round: usize, word: Option<Effort>) -> Effort {
+        assert!(!model.is_empty());
+        assert!(word.is_none_or(|word| LEVELS.contains(&word)));
+        let seed = self.seed.filter(|_| !self.gains.is_empty());
+        let seed = seed.map(|seed| spelled(seed, model));
+        let mut levels = LEVELS.map(|level| {
+            let tie = seed.map_or(0, |seed| mix(seed, level as u64));
+            (self.gain(model, round, Some(level), word), tie, level)
+        });
+        levels.sort_by(|a, b| b.0.total_cmp(&a.0).then(b.1.cmp(&a.1)));
+        levels[0].2
     }
 
     pub fn next<'a>(
@@ -101,7 +153,7 @@ impl Economy {
         let seed = self.seed.filter(|_| !self.gains.is_empty());
         let rank = |model| {
             let tie = seed.map_or(0, |seed| spelled(seed, model));
-            (self.gain(model, round), tie, model)
+            (self.gain(model, round, None, None), tie, model)
         };
         let mut line: Vec<_> = pool.iter().copied().map(rank).collect();
         line.sort_by(|a, b| b.0.total_cmp(&a.0).then(b.1.cmp(&a.1)));
@@ -109,6 +161,21 @@ impl Economy {
         assert!(line.len() <= seen.len());
         line.into_iter().map(|(.., model)| model).collect()
     }
+}
+
+fn keys(
+    model: &str,
+    round: usize,
+    level: Option<Effort>,
+    word: Option<Effort>,
+) -> impl Iterator<Item = Key> {
+    let path = [(None, None), (level, None), (level, word)];
+    let depth = 1 + usize::from(level.is_some()) + usize::from(word.is_some());
+    assert!(word.is_none() || level.is_some());
+    assert!(level.is_none_or(|e| LEVELS.contains(&e)));
+    path.into_iter()
+        .take(depth)
+        .map(move |(level, word)| (model.into(), round, level, word))
 }
 
 fn spelled(seed: u64, model: &str) -> u64 {
