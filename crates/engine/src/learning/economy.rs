@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use symbiote_core::economy::{Economy, Episode, Turn, price};
 use symbiote_core::{Action, HARNESS_EPOCH, Outcome, knobs::Effort, standing::weight};
 
-const RECENT: f64 = 256.0;
+const RECENT: f64 = 64.0;
 type Given = (BTreeMap<String, [u8; 2]>, Option<u64>);
 
 impl Proven {
@@ -36,7 +36,11 @@ impl Trace {
         if self.harness_epoch < HARNESS_EPOCH {
             return None;
         }
-        let mut stages: Vec<_> = self.prior_attempts.iter().chain(&self.stages).collect();
+        let stages = self.prior_attempts.iter().chain(&self.stages);
+        let mut stages: Vec<_> = stages.filter(|stage| !stage.is_search()).collect();
+        if stages.is_empty() {
+            return None;
+        }
         stages.sort_by_key(|stage| stage.started_ms);
         let writers = stages.iter().filter(|stage| stage.is_draft());
         let mut writers = writers.map(|stage| stage.meter.model.as_deref().unwrap_or_default());
@@ -73,7 +77,7 @@ impl Trace {
             let cost = turns.last_mut().map_or(&mut before, |turn| &mut turn.cost);
             *cost += price(0.0, stage.minutes(), places);
         }
-        assert!(before.is_finite());
+        assert!(before.is_finite() && before >= 0.0);
         assert!(is_told || turns.is_empty());
         assert!(!is_landed || is_ours);
         assert!(turns.iter().all(|turn| turn.cost.is_finite()));
@@ -105,12 +109,17 @@ impl Stage {
         writers.filter(|_| self.is_draft())
     }
 
+    fn is_search(&self) -> bool {
+        assert!(self.started_ms > 0);
+        matches!(self.action, Action::Baseline | Action::Hunt) || self.action.is_front()
+    }
+
     fn minutes(&self) -> f64 {
-        let is_hunt = self.action == Action::Hunt || self.action.is_front();
-        let ms = self.duration_ms.filter(|_| self.is_done() && !is_hunt);
+        let ms = self.duration_ms.filter(|_| self.is_done());
         let minutes = ms.unwrap_or_default() as f64 / 60_000.0;
-        assert!(!is_hunt || minutes == 0.0);
+        assert!(!self.is_search());
         assert!(minutes.is_finite());
+        assert!(minutes >= 0.0);
         minutes
     }
 }
