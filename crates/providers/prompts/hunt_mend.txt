@@ -14,4 +14,4 @@ Inspect correction.prior.repair_probe, correction.review_summary, correction.pro
 - Withdraw only if a probe that runs shows that the code does the right thing. A probe that is hard to mend is no reason.
 
 OUTPUT:
-Return raw double-quoted JSON only with no Markdown: {"finding":{"title":"short single line","kind":"security|bug","severity":"critical|high|medium|low","claim":"...","evidence":"..."}}, or {"finding":null} to withdraw.
+Return raw double-quoted JSON only with no Markdown: {"finding":{"title":"short single line","kind":"security|bug","severity":"critical|high|medium|low","claim":"...","evidence":"...","fix":"..."}}, or {"finding":null} to withdraw.

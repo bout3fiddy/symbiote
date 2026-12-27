@@ -2,6 +2,8 @@ use super::*;
 use symbiote_core::model_family;
 use symbiote_providers::sandbox::Unavailable;
 
+const FIX: &str = "Take the smaller of the two in range line 1.";
+
 pub(super) fn script(case: Sample) -> Result<Team<Script, Disposable>> {
     Ok(Team {
         model: Script::new(case),
@@ -31,6 +33,10 @@ impl Script {
         let payload = merge_payload(&request)?;
         self.check_prefix(&request, &payload, model)?;
         self.check_model(model);
+        let is_told = request["messages"].to_string().contains(FIX);
+        let is_writer = self.calls == 2;
+        assert!(!is_told || is_writer, "a note for the writer alone");
+        assert!(is_told || !is_writer || self.first.is_empty(), "lost note");
         let answer = match self.calls {
             0 => {
                 let hunter = symbiote_providers::catalog::resolve(model);
@@ -45,6 +51,7 @@ impl Script {
                         "severity": "high",
                         "claim": "exceeds upper bound",
                         "evidence": "range line 1",
+                        "fix": FIX,
                         "probe": self.case.probe
                     },
                     "covered": "checked clamp bounds"

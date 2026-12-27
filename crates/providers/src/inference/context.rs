@@ -71,7 +71,7 @@ pub(super) fn prepare<'a>(
     let is_free = |own: &&str| !without.iter().any(|other| other == own);
     let hunter = plan.hunter_model.as_deref().filter(is_free).unwrap_or(best);
     let (hunt, repair) = (hunting(plan), repairing());
-    let (id, system, evidence) = match step {
+    let (id, system, mut evidence) = match step {
         Step::Hunt => (
             hunter,
             if is_mend {
@@ -91,6 +91,12 @@ pub(super) fn prepare<'a>(
         _ => bail!("invalid inference stage"),
     };
 
+    if !matches!(step, Step::Repair(_)) {
+        for claim in ["/claim", "/proof/claim"] {
+            let claim = evidence.pointer_mut(claim).and_then(Value::as_object_mut);
+            claim.map(|claim| claim.remove("fix"));
+        }
+    }
     assert!(!system.is_empty());
     assert_eq!(
         id.is_empty(),

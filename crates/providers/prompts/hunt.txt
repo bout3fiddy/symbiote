@@ -20,4 +20,4 @@ VERIFICATION METHOD:
 
 OUTPUT:
 If nothing holds up, return {"finding":null,"covered":"what you inspected and ruled out in at most 3 sentences"} (a clean abstain beats a weak claim). Otherwise return raw double-quoted JSON only with no Markdown, where kind is security if someone gets or does something they have no right to:
-{"finding":{"title":"short single line","kind":"bug|security","severity":"critical|high|medium|low","claim":"who can do what, what breaks, and which invariant or guard fails","evidence":"exact file:line and code or test basis"},"covered":"what you inspected and ruled out in at most 3 sentences"}
+{"finding":{"title":"short single line","kind":"bug|security","severity":"critical|high|medium|low","claim":"who can do what, what breaks, and which invariant or guard fails","evidence":"exact file:line and code or test basis","fix":"for whoever repairs it, at most 1000 characters: the cause as file:line, every other place with the same flaw, the smallest change that closes it step by step, and what you tried or ruled out. Judges and reviewers do not see it"},"covered":"what you inspected and ruled out in at most 3 sentences"}

@@ -77,6 +77,7 @@ fn panel_repair(plan: &Plan, snap: &Snapshot) -> Result<()> {
             severity: None,
             claim: None,
             evidence: None,
+            fix: None,
         },
         failure: "t: Expected: 2 | Received: 1".into(),
         judge_reasons: vec![],

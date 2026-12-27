@@ -111,6 +111,7 @@ fn check_recovery(plan: &Plan, snap: &Snapshot) -> Result<()> {
             severity: None,
             claim: None,
             evidence: None,
+            fix: None,
         },
         failure: "b: expect(received).toBe(expected) | Expected: 5 | Received: 6".into(),
         judge_reasons: vec![],

@@ -188,5 +188,6 @@ fn sample_claim() -> Claim {
         severity: None,
         claim: None,
         evidence: None,
+        fix: None,
     }
 }

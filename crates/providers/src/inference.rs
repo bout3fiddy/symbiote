@@ -307,7 +307,7 @@ fn clean_summary(text: Option<String>) -> Option<String> {
 }
 
 fn finding(runtime: Runtime, data: Value) -> Result<Option<Claim>> {
-    let raw = if let Some(obj) = data.as_object() {
+    let mut raw = if let Some(obj) = data.as_object() {
         if let Some(inner) = obj.get("finding") {
             if inner.is_null() {
                 return Ok(None);
@@ -321,6 +321,11 @@ fn finding(runtime: Runtime, data: Value) -> Result<Option<Claim>> {
     } else {
         bail!("invalid finding: expected an object");
     };
+    if let Some(fix) = raw.get_mut("fix").filter(|fix| !fix.is_string()) {
+        let steps = fix.as_array().into_iter().flatten();
+        let steps: Vec<_> = steps.filter_map(Value::as_str).collect();
+        *fix = steps.join("\n").into();
+    }
     let mut claim: Claim =
         serde_json::from_value(raw).map_err(|why| anyhow::anyhow!("invalid claim: {why}"))?;
     claim.existing = None;
@@ -329,6 +334,7 @@ fn finding(runtime: Runtime, data: Value) -> Result<Option<Claim>> {
     assert!(claim.title.len() <= TITLE_BYTES_MAX);
     claim.claim = clean_text(claim.claim.take(), CLAIM_TEXT_CHARS_MAX);
     claim.evidence = clean_text(claim.evidence.take(), CLAIM_TEXT_CHARS_MAX);
+    claim.fix = clean_text(claim.fix.take(), CLAIM_TEXT_CHARS_MAX);
     ensure!(
         claim.probe.len() <= PROBE_BYTES_MAX
             && !claim.probe.trim().is_empty()
