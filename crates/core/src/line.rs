@@ -148,7 +148,7 @@ pub fn has_seat(step: Action, working: &[Action]) -> bool {
     let seat = |step| match step {
         Action::Plan | Action::Baseline => Action::Hunt,
         Action::Prove => Action::Judge,
-        Action::Verify | Action::Publish => Action::Review,
+        Action::Verify | Action::Publish => Action::Repair,
         _ => step,
     };
     let seats = SEATS.iter().find(|seats| seats.0 == seat(step));
