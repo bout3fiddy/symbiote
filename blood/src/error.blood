@@ -1,9 +1,0 @@
-namespace symbiote
-
-@derive(Copy, Eq)
-pub enum Retry { Failed, Paused, Unpriced }
-
-pub struct Error {
-    pub message: str
-    pub retry: Retry = .Failed
-}
