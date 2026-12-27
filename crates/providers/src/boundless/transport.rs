@@ -151,7 +151,7 @@ impl<'a> Boundless<'a> {
         assert!(secs <= WAIT_SECS_MAX);
         for _ in 0..secs {
             if self.cancelled() {
-                return Err(BudgetStop("cancelled").into());
+                return Err(BudgetStop::CANCELLED.into());
             }
             std::thread::sleep(Duration::from_secs(1));
         }
@@ -163,7 +163,7 @@ impl<'a> Boundless<'a> {
         loop {
             let _ = self.settle_due();
             if self.cancelled() {
-                return Err(BudgetStop("cancelled").into());
+                return Err(BudgetStop::CANCELLED.into());
             }
             let secs = match self.pace.send(model, origin)? {
                 Ok(sent) => return Ok(sent),

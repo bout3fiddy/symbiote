@@ -36,7 +36,7 @@ pub fn parse_sse(mut reader: impl BufRead, mut stop: impl FnMut(usize) -> bool) 
     let mut line = String::new();
     loop {
         if stop(response.bytes()) {
-            return Err(BudgetStop("cancelled").into());
+            return Err(BudgetStop::CANCELLED.into());
         }
         line.clear();
 

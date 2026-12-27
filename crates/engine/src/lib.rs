@@ -61,6 +61,7 @@ impl std::error::Error for StreamFailure {}
 pub struct BudgetStop(pub &'static str);
 
 impl BudgetStop {
+    pub const CANCELLED: Self = Self("cancelled");
     pub const LOST: Self = Self("a lost reply without a known charge");
     pub const UNPRICED: Self = Self("an earlier request has no known price");
 
@@ -72,6 +73,9 @@ impl BudgetStop {
     pub(crate) fn cut_off(error: &anyhow::Error) -> Result<CutOff> {
         if error.downcast_ref() == Some(&Self::UNPRICED) {
             return Ok(CutOff::Unpriced);
+        }
+        if error.downcast_ref() == Some(&Self::CANCELLED) {
+            return Ok(CutOff::Stopped);
         }
         let never_ran = error.downcast_ref().is_some_and(Unavailable::never_ran);
         assert!(!never_ran || !Self::is_pause(error));

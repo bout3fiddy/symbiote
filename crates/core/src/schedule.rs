@@ -33,6 +33,7 @@ pub enum CutOff {
     Killed,
     Failed(u64),
     Paused(u64),
+    Stopped,
     Unpriced,
 }
 
@@ -40,23 +41,24 @@ impl Unfinished {
     pub fn cut_off(self, by: CutOff) -> Self {
         let cut_offs = match by {
             CutOff::Unpriced => CUT_OFFS_MAX,
-            CutOff::Paused(_) => self.cut_offs,
+            CutOff::Paused(_) | CutOff::Stopped => self.cut_offs,
             _ => self.cut_offs.saturating_add(1).min(CUT_OFFS_MAX),
         };
         let wait = cut_offs.max(1) as usize - 1;
         let wait_ms = 1000 * CUT_OFF_SECS.get(wait).unwrap_or(&0);
         let after_ms = match by {
             CutOff::Failed(now) | CutOff::Paused(now) => now.saturating_add(wait_ms),
-            CutOff::Killed | CutOff::Unpriced => 0,
+            CutOff::Killed | CutOff::Stopped | CutOff::Unpriced => 0,
         };
         let left = Self {
             cut_offs,
             after_ms,
             ..self
         };
-        let is_try = !matches!(by, CutOff::Paused(_)) && !self.is_given_up();
+        let is_pause = matches!(by, CutOff::Paused(_) | CutOff::Stopped);
+        let is_try = !is_pause && !self.is_given_up();
         assert_eq!(cut_offs > self.cut_offs, is_try);
-        assert!(by != CutOff::Killed || left.is_due(0));
+        assert!(!matches!(by, CutOff::Killed | CutOff::Stopped) || left.is_due(0));
         assert_eq!(left.is_given_up(), wait_ms == 0);
         left
     }
