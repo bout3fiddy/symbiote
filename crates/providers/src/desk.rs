@@ -3,7 +3,7 @@ use anyhow::{Context, Result};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::time::Instant;
-use symbiote_core::FileEdit;
+use symbiote_core::{Edit, FileEdit};
 use symbiote_engine::process::{KILLED, Ran, TIMED_OUT};
 use symbiote_engine::{PROBE_BYTES_MAX, Plan, Snapshot};
 
@@ -14,13 +14,13 @@ const TAIL_BYTES: usize = 20 * 1024;
 const DIFF_BYTES_MAX: usize = 2 * 1024 * 1024;
 const OWN_SECS: u64 = 120;
 const COMMAND: &str = "cat >\"$HOME/.command\"; exec bash \"$HOME/.command\" </dev/null";
-const PLACE: &str = "set -e
+const WRITE: &str = "set -e
 python3 -c 'import json, pathlib, sys
 for path, text in json.load(sys.stdin).items():
     path = pathlib.Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_bytes(text.encode())'
-git -c core.hooksPath=/dev/null add -A
+    path.write_bytes(text.encode())'";
+const COMMIT: &str = "git -c core.hooksPath=/dev/null add -A
 git -c core.hooksPath=/dev/null -c user.name=symbiote -c user.email=symbiote@localhost \\
     commit -qm symbiote --allow-empty
 git rev-parse HEAD";
@@ -43,6 +43,7 @@ pub(crate) struct Desk<'a> {
     pub place: (&'a Plan, &'a Snapshot),
     pub name: String,
     pub files: &'a BTreeMap<String, String>,
+    pub draft: Option<&'a Edit>,
     pub original: Option<String>,
 }
 
@@ -89,10 +90,19 @@ impl<'a> Desk<'a> {
         self.close()?;
         let copy = Copy::of(self.machine, plan, self.name.clone())?;
         let files = json!(self.files).to_string().into_bytes();
-        let commit = String::from_utf8(copy.must(PLACE, files, own(HEAD_BYTES))?)?;
+        let place = format!("{WRITE}\n{COMMIT}");
+        let commit = String::from_utf8(copy.must(&place, files, own(HEAD_BYTES))?)?;
         let commit = commit.trim().to_owned();
         assert!(commit.len() >= 40);
         assert!(commit.bytes().all(|byte| byte.is_ascii_hexdigit()));
+        if let Some(edit) = self.draft
+            && let Some(mut draft) = snapshot.patched(plan, edit)
+        {
+            draft.retain(|file| edit.edits.iter().any(|own| own.path == file.path));
+            let draft = draft.into_iter().map(|file| (file.path, file.contents));
+            let draft = json!(draft.collect::<BTreeMap<_, _>>());
+            copy.must(WRITE, draft.to_string().into_bytes(), own(HEAD_BYTES))?;
+        }
         self.original = Some(commit);
         Ok(copy)
     }

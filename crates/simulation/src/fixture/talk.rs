@@ -247,10 +247,11 @@ impl Worker<'_> {
         let fixed = case.source.replace(case.before, case.after);
         let is_fix = !is_hunt(stage) && !is_vote(stage);
         let is_again = asked.contains("left over");
+        let is_given = is_fix && is_again && asked.contains(STARTS[0]);
         let write = if is_fix {
             let spare = [SPARE, ""][usize::from(is_again)];
-            let path = case.path;
-            format!("! grep '{TIDY}' {path} && cat >{path} <<'END'\n{fixed}{spare}END\n")
+            let (path, not) = (case.path, ["! ", ""][usize::from(is_given)]);
+            format!("{not}grep '{TIDY}' {path} && cat >{path} <<'END'\n{fixed}{spare}END\n")
         } else {
             let probe = case.probe;
             format!("cat >{place} <<'END'\n{probe}\nEND\necho noted >>{NOTE}\n")
@@ -267,7 +268,7 @@ impl Worker<'_> {
         let Some(last) = told.last() else {
             return Ok(json!([write, "cd /; python3 -B -c 'import clamp'"]));
         };
-        let is_changed = is_fix && last.contains(TIDY);
+        let is_changed = is_fix && !is_given && last.contains(TIDY);
         assert!(!is_changed, "changed the copy of the writer");
         let Some(seen) = last
             .strip_prefix("exit 0\n")

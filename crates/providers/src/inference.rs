@@ -51,6 +51,8 @@ pub fn ask(
             .as_ref()
             .is_some_and(|c| c.get("prior").and_then(|p| p.get("repair_probe")).is_some());
 
+    let prior = sheet.correction.as_ref().map(|told| &told["prior"]);
+    let draft = prior.and_then(|prior| Edit::deserialize(&prior["replace_patch"]).ok());
     let (id, message) = context::prepare(step, plan, sheet, is_mend)?;
     let prefix = context::prefix(plan, snapshot, step, sheet.fast)?;
     let job = [Action::Hunt, Action::Repair][usize::from(matches!(step, Step::Repair(_)))];
@@ -77,6 +79,7 @@ pub fn ask(
         origin: origin.as_ref(),
         machine,
         files: &files,
+        draft: draft.as_ref(),
     };
     if matches!(step, Step::Judge(_) | Step::Review(_)) {
         assert!(!is_mend);
@@ -249,6 +252,7 @@ fn after(edit: Edit, task: Exchange<'_>, sheet: &mut Sheet) -> Result<Edit> {
     let mut desk = Exchange {
         origin: None,
         files: &files,
+        draft: None,
         ..task
     }
     .desk();
@@ -579,6 +583,7 @@ pub fn check_reachability(
         origin: None,
         machine,
         files: &BTreeMap::new(),
+        draft: None,
     }
     .run(model, &stage, sheet)?;
     match serde_json::from_value::<ReachVerdict>(data) {

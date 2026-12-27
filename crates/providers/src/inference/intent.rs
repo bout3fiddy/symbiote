@@ -61,6 +61,7 @@ pub(super) fn write(
         origin: origin.as_ref(),
         machine,
         files: &BTreeMap::new(),
+        draft: None,
     };
     sheet.meter.model = Some(id.to_owned());
     let stage = json!({"instructions": told(step, basis), "request": basis.request});

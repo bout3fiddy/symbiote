@@ -1,6 +1,6 @@
 use super::*;
 use std::os::unix::fs::PermissionsExt;
-use symbiote_core::{Claim, Proof};
+use symbiote_core::{Claim, Edit, Proof};
 use symbiote_engine::Origin;
 use symbiote_providers::sandbox::Unavailable;
 
@@ -28,6 +28,7 @@ pub(super) fn replay() -> Result<()> {
     let snapshot = repo.snapshot(&plan)?;
     look_around((&plan, &snapshot), case)?;
     fix_there((&plan, &snapshot), case)?;
+    drafted((&plan, &snapshot), case)?;
     out_of_turns((&plan, &snapshot), case)?;
     checks_shown((&plan, &snapshot), case)?;
     machine_fails((&plan, &snapshot), case)?;
@@ -218,6 +219,45 @@ fn look_around(place: (&Plan, &Snapshot), case: Sample) -> Result<()> {
         "wrote outside its copy"
     );
     assert_eq!(fixture_text(place.1.path().join(case.path))?, case.source);
+    Ok(())
+}
+
+fn drafted(place: (&Plan, &Snapshot), case: Sample) -> Result<()> {
+    let edit = |after: &str| Edit {
+        edits: vec![symbiote_core::FileEdit {
+            path: case.path.into(),
+            before: case.before.into(),
+            after: after.into(),
+        }],
+        test: None,
+        invariant: Some("The limit holds.".into()),
+    };
+    let refused = edit("Math.trunc");
+    let done = json!({"invariant":"The limit holds."});
+    let mend = format!(
+        "sed -i.old s/Math.trunc/{}/ {1}; rm {1}.old",
+        case.after, case.path
+    );
+    for (command, after) in [("git status -s", "Math.trunc"), (&mend, case.after)] {
+        let sheet = Sheet {
+            correction: Some(json!({"prior":{"replace_patch":refused}})),
+            ..Sheet::default()
+        };
+        let says = [json!([format!("{command}; git diff")]), done.clone()];
+        let (reply, heard, _) = talk_on(sheet, &proven(case), place, &says, Watched::new(None));
+        assert!(heard[1][0].contains(&format!(
+            "+{}",
+            case.source.replace(case.before, after).trim()
+        )));
+        let Reply::Repair(Some(fix)) = reply? else {
+            bail!("no fix from a draft")
+        };
+        let files = place
+            .1
+            .patched(place.0, &fix)
+            .context("a fix that does not fit")?;
+        assert_eq!(files[0].contents, case.source.replace(case.before, after));
+    }
     Ok(())
 }
 

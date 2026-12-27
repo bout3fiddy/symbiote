@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::{fmt::Display, time::Instant};
+use symbiote_core::Edit;
 use symbiote_core::dispatch::{
     ATTEMPTS_MAX, Attempts, CORRECTIONS_MAX, Corrections, Decision, Fault, SPARES_MAX,
 };
@@ -107,6 +108,7 @@ pub(super) struct Exchange<'a> {
     pub origin: Option<&'a Origin>,
     pub machine: &'a dyn Machine,
     pub files: &'a BTreeMap<String, String>,
+    pub draft: Option<&'a Edit>,
 }
 
 #[derive(Default, Serialize, Deserialize)]
@@ -193,6 +195,7 @@ impl<'a> Exchange<'a> {
             place: (self.plan, self.snapshot),
             name,
             files: self.files,
+            draft: self.draft,
             original: None,
         }
     }

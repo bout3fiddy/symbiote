@@ -262,6 +262,9 @@ fn patch_digest(patches: &[Patch]) -> String {
     assert!(patches.len() <= learning::FILES_PER_REPAIR);
     assert!(patches.iter().all(|p| p.contents.len() <= SOURCE_BYTES_MAX));
     let mut hash = Sha256::new();
+    let mut patches = Vec::from_iter(patches);
+    patches.sort_by_key(|patch| &patch.path);
+    assert!(patches.windows(2).all(|two| two[0].path < two[1].path));
     for patch in patches {
         hash.update(patch.path.as_bytes());
         hash.update(b"\0");
