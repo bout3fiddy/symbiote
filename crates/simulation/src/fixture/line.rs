@@ -12,7 +12,7 @@ use symbiote_providers::budget::Pace;
 const SEATS: [(Kind, Action, usize); 8] = [
     (Kind::Approval, Action::Land, 1),
     (Kind::Fix, Action::Review, 2),
-    (Kind::Proof, Action::Repair, 2),
+    (Kind::Proof, Action::Repair, 3),
     (Kind::Bug, Action::Prove, 2),
     (Kind::Behaviour, Action::Derive, 2),
     (Kind::Project, Action::Read, 4),
@@ -204,7 +204,7 @@ fn seated() {
         ..waiting(1, Kind::Proof)
     };
     let taken = "a judge takes a writer's seat";
-    assert_eq!(ids(vec![judged], &[Repair; 2]), [1], "{taken}");
+    assert_eq!(ids(vec![judged], &[Repair; 3]), [1], "{taken}");
     assert!(has_seat(Repair, &[Judge; 2]), "{taken}");
 }
 
@@ -319,7 +319,7 @@ fn mixed() -> Result<()> {
     }
     let seats = SEATS.map(|(kind, step, seats)| vec![(kind, step); seats]);
     assert_eq!(taken, seats.concat(), "another number of seats");
-    assert_eq!((taken.len(), sent), (19, FLYING_MAX), "requests at once");
+    assert_eq!((taken.len(), sent), (20, FLYING_MAX), "requests at once");
     Ok(())
 }
 
