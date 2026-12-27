@@ -469,16 +469,15 @@ fn by_command() -> Result<()> {
             is_automated: true,
             ..Reporter::new(&repo, case)
         };
-        assert!(!is_lead()?, "not its turn");
-        let (end, actions, _) = alone(&repo, model())?;
-        assert_eq!((end, &actions[..]), (Outcome::Written, &[Action::Find][..]));
-        assert!(is_lead()?, "two turns in a row");
+        assert!(is_lead()?, "a find with its test waits for a search");
         if is_known {
             let later = "UPDATE line SET after_ms = ?1 WHERE id = ?2";
             repo.write(later, [now_ms()? + 3_600_000, lead])?;
         } else {
             repo.write("DELETE FROM line WHERE id = ?1", [lead])?;
         }
+        let (end, actions, _) = alone(&repo, model())?;
+        assert_eq!((end, &actions[..]), (Outcome::Written, &[Action::Find][..]));
         let (end, actions, _) = alone(&repo, model())?;
         assert_eq!(actions[0], Action::Hunt);
         assert_eq!(
@@ -487,7 +486,8 @@ fn by_command() -> Result<()> {
         );
         let told = "SELECT json_quote(added_by) FROM line WHERE id = ?1";
         let told = repo.read::<String>(told, [lead])?;
-        assert!(told.iter().all(|who| who == DEEPSEEK), "{told:?}");
+        let is_kept = told.iter().all(|who| who == DEEPSEEK);
+        assert!(is_kept || !is_known, "{told:?}");
     }
     Ok(())
 }

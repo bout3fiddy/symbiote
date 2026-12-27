@@ -104,6 +104,28 @@ fn in_order() {
         bug(8, 0, Rank::Report, None),
     ];
     assert_eq!(ids(bugs, &[]), [8, 7, 1, 6, 4, 5, 2, 3]);
+    let asked = |id, kind| Waiting {
+        rank: Rank::Asked,
+        ..waiting(id, kind)
+    };
+    let mut rows = vec![
+        asked(1, Kind::Files),
+        waiting(2, Kind::Files),
+        waiting(3, Kind::Bug),
+    ];
+    assert_eq!(
+        ids(rows.clone(), &[]),
+        [3, 1, 2],
+        "a find waits for a search"
+    );
+    for was_idle in [false, true] {
+        let begun = vec![waiting(4, Kind::Fix), asked(5, Kind::Proof)];
+        let first = line_up(begun, &[], was_idle)[0].id;
+        assert_eq!(first, 5, "an asked repair waits for another");
+    }
+    let starts = |row: &Waiting| row.starts(Rank::Asked, true, true);
+    rows.retain(starts);
+    assert_eq!(ids(rows, &[]), [3, 1]);
 }
 
 fn by_turns() {
@@ -121,8 +143,8 @@ fn by_turns() {
     let more = (4..).zip(more).map(|(id, kind)| idle(id, kind));
     let rows: Vec<_> = own.into_iter().chain(more).chain([told]).collect();
     for (was_idle, order) in [
-        (false, [7, 6, 4, 5, 3, 1, 2]),
-        (true, [7, 3, 1, 2, 6, 4, 5]),
+        (false, [7, 6, 4, 3, 1, 5, 2]),
+        (true, [7, 3, 1, 6, 4, 2, 5]),
     ] {
         let rows = line_up(rows.clone(), &[], was_idle);
         let ids: Vec<_> = rows.iter().map(|row| row.id).collect();
@@ -227,7 +249,8 @@ fn rests() {
             let rows = (3..).take(count).map(|id| waiting(id, next));
             let rows = ids(rows.chain([waiting(1, kind), told]).collect(), &[]);
             assert_eq!(!rows.contains(&1), is_resting, "{kind:?} at {count}");
-            assert_eq!(rows[0], 2, "a {kind:?} handed in waited");
+            let finds = [0, count][usize::from(next == Bug)];
+            assert_eq!(rows[finds], 2, "a {kind:?} handed in waited");
         }
     }
     let quiet = |kind, count| {

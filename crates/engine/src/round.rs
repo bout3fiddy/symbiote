@@ -263,7 +263,7 @@ impl Controller<'_> {
         let can_hunt = can_ask && self.repo.hunts_today()? < self.options.hunts_per_day;
         let is_open = can_ask && rank == Rank::Own && has_seat(Action::Hunt, &self.repo.steps()?);
         let mut offered = self.repo.offered(now_ms()?)?.into_iter();
-        let is_new = offered.any(|row| row.starts(rank, can_ask, can_hunt));
+        let is_new = offered.any(|row| row.rank <= rank && row.starts(rank, can_ask, can_hunt));
         let is_idle = is_open && self.repo.is_quiet(now_ms()?, &BTreeSet::new(), can_hunt)?;
         if !is_new && !is_idle {
             return Ok(None);

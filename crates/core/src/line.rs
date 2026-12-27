@@ -87,13 +87,21 @@ pub struct Waiting {
 }
 
 impl Waiting {
+    fn turn(&self) -> Rank {
+        let is_found = self.kind >= Kind::Bug;
+        let turn = [self.rank, self.rank.min(Rank::Asked)][usize::from(is_found)];
+        assert!(turn <= self.rank);
+        assert!(is_found || turn == self.rank);
+        turn
+    }
+
     pub fn starts(&self, rank: Rank, can_ask: bool, can_hunt: bool) -> bool {
         assert!(self.id > 0);
         let is_own = self.rank == Rank::Own;
-        let is_held = self.rank > rank || is_own && !can_hunt && self.kind == Kind::Files;
+        let is_held = self.turn() > rank || is_own && !can_hunt && self.kind == Kind::Files;
         let is_held = is_held || !can_ask && !self.step.is_free();
         let starts = self.kind <= Kind::Bug && !is_held;
-        assert!(!starts || self.rank <= rank);
+        assert!(!starts || self.turn() <= rank);
         starts
     }
 }
@@ -203,7 +211,11 @@ pub fn line_up(mut waiting: Vec<Waiting>, working: &[Action], was_idle: bool) ->
         is_open && !row.is_behind && has_seat(row.step, working)
     });
     let is_late = |row: &Waiting| row.rank == Rank::Own && row.is_idle == was_idle;
-    let turn = |row: &Waiting| (row.rank, is_late(row), row.is_again, place(row));
+    let is_search = |row: &Waiting| row.kind < Kind::Bug;
+    let turn = |row: &Waiting| {
+        let first = (row.turn(), is_search(row), row.rank);
+        (first, is_late(row), row.is_again, place(row))
+    };
     waiting.sort_unstable_by_key(|row| {
         let is_tried = row.tries > 0;
         let harm = (row.harm.is_some(), Reverse(row.harm));
