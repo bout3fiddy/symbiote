@@ -1,4 +1,4 @@
-use super::hunt::{Crew, at_once, drafted, files, found, nothing, one, work};
+use super::hunt::{Call, Crew, at_once, drafted, files, found, nothing, one, work};
 use super::intent::{GUIDE, TEXT, commit, listed, quarters, start};
 use super::told::symbiote;
 use super::*;
@@ -175,17 +175,16 @@ fn heard(crew: &Crew<'_>, step: &str, words: &str) -> Vec<bool> {
 
 fn read_again() -> Result<()> {
     let dir = tempdir()?;
-    let (repo, row) = ready(dir.path(), Kind::Fix)?;
-    refuse(&repo, row, WHY, false)?;
-    at_once(&repo)?;
-    let (_, crew) = work(&repo, &[], "incomplete")?;
+    let repo = one(dir.path())?;
+    let hunt = found("upper bound", sample(Runtime::Bun).probe);
+    let (_, crew) = work(&repo, &[hunt], "incomplete")?;
     let (mut newest, mut drafts) = (String::new(), vec![]);
-    for call in &crew.asked {
+    let is_fix = |call: &&Call| ["repair", "review"].contains(&call.step);
+    for call in crew.asked.iter().filter(is_fix) {
         if call.step == "repair" {
             newest = format!("{}(n, limit)", drafted(&call.messages));
             continue;
         }
-        assert_eq!(call.step, "review");
         assert!(call.messages.contains(&newest), "a vote on a patch unseen");
         drafts.push(newest.clone());
     }

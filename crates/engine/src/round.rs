@@ -15,7 +15,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::ops::ControlFlow;
 use symbiote_core::line::{Kind, Rank, Waiting, has_seat};
 use symbiote_core::schedule::{CutOff, WORKERS_MAX};
-use symbiote_core::{Claim, Lens, Proof, REPAIRS_MAX, Slice, Verdict};
+use symbiote_core::{Claim, Lens, Proof, Slice, Verdict};
 
 const HELD_MAX: usize = 2 * WORKERS_MAX;
 const MISSES_MAX: usize = 3;
@@ -442,11 +442,6 @@ impl Round {
         }
         sheet.writers.dedup();
         sheet.word = run.judge().and_then(|judge| judge.effort);
-        let retries = sheet
-            .correction
-            .as_ref()
-            .and_then(|told| told["retry"].as_u64());
-        sheet.is_stuck = retries >= Some(u64::from(REPAIRS_MAX / 2));
         let nth = (&step, run.stages.len(), &self.plan);
         sheet.origin = Some(Origin::new(repo, (run.run.id, run.latest()), nth));
         let given = match step {
@@ -553,9 +548,6 @@ impl Round {
         let over = std::mem::take(&mut sheet.over);
         self.note(db, (&step, &reply), sheet, changed)?;
         talk::over(db, self.ticket.id, &over)?;
-        if revise.is_some() && self.next.attempts.is_for_another() {
-            talk::forget(db, self.ticket.id, "repair")?;
-        }
         self.next.step = match revise {
             Some(next) if !self.is_overspent(db, &next)? => next,
             _ => self.advance(db, step, reply, is_partial)?,

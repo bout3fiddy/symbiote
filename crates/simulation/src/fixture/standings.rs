@@ -640,8 +640,10 @@ fn three_times() -> Result<()> {
         .map(|stage| stage["meter"]["model"].as_str())
         .collect();
     assert_eq!(writers.len(), REPAIRS_MAX as usize);
-    let is_best = |(at, writer): (usize, &Option<&str>)| (at < 3) == (*writer == Some(GLM));
-    assert!(writers.iter().enumerate().all(is_best), "{writers:?}");
+    assert!(
+        writers.iter().all(|writer| *writer == Some(GLM)),
+        "{writers:?}"
+    );
     Ok(())
 }
 
@@ -777,10 +779,12 @@ fn check_seats(repo: &Repo) -> Result<()> {
             let mut turns: Vec<_> = writers.iter().map(|model| model.to_string()).collect();
             let (mut tried, mut line) = (vec![], vec![]);
             while tried.len() <= SPARES_MAX {
-                let next = plan.economy.next(MODELS, &turns, &tried);
+                let same = writers.last().copied().filter(|_| tried.is_empty());
+                let next = same.or_else(|| plan.economy.next(MODELS, &turns, &tried));
                 let next = next.context("nobody is left")?;
                 if is_begun && tried.is_empty() {
                     turns.push(next.to_owned());
+                    turns.dedup();
                     line.push(next);
                 }
                 tried.push(next.to_owned());
@@ -813,7 +817,6 @@ fn check_line(
 ) -> Result<()> {
     let sheet = symbiote_engine::Sheet {
         writers: writers.iter().map(|model| model.to_string()).collect(),
-        is_stuck: true,
         ..Default::default()
     };
     let asked = unanswered(repo, plan, (step, sheet, is_begun))?;

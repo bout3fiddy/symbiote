@@ -77,7 +77,7 @@ fn revise() -> Result<()> {
     let r = ctl.round(&mut team)?.context("no repair")?;
     assert!(r.outcome == Outcome::Ready);
     let run = repo.inspect(r.ticket.id, false)?;
-    assert!(team.model.0 == 17, "revision failed {:?}", run["stages"]);
+    assert!(team.model.0 == 16, "revision failed {:?}", run["stages"]);
     assert_eq!(run["knobs"], json!(KNOBS), "the record hides its settings");
     let review = repo.review(r.ticket.id)?;
     assert!(
@@ -127,7 +127,7 @@ impl Model for Repair {
                 4 => json!({"finding":{"title":"upper bound","probe":c.probe}}),
 
                 5..=7 => dispute(turn, &q)?,
-                8..=16 => rewrite(turn, &q, c)?,
+                8..=15 => rewrite(turn, &q, c)?,
                 _ => bail!("unexpected extra turn"),
             };
             Ok(response(answer))
@@ -211,18 +211,10 @@ fn rewrite(turn: usize, q: &Value, c: Sample) -> Result<Value> {
         }
         13 => {
             corrected(q, ERGO, "null, 40", "\"probe_output\":\"error")?;
-            edits(&[[c.path, c.before, "Math.max.bind(null, 50)"]])
-        }
-        14 => {
-            let payload = merge_payload(q)?;
-            let refused = &payload["correction"]["prior"]["replace_patch"];
-            assert_eq!(q["model"], GLM, "a refused writer went on");
-            assert_eq!(q["reasoning_effort"], "high");
-            assert_eq!(refused["edits"].as_array().map(Vec::len), Some(1));
             c.fix()
         }
-        15 | 16 => {
-            assert_eq!(q["model"], [ERGO, KIMI][turn - 15], "wrong reviewer");
+        14 | 15 => {
+            assert_eq!(q["model"], [ERGO, GLM][turn - 14], "wrong reviewer");
             json!({"approve":true,"reason":"supported"})
         }
 

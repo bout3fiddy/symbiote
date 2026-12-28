@@ -79,11 +79,11 @@ fn run_phase(
 
 fn check_first(repo: &Repo) -> Result<()> {
     let report = repo.report(16)?;
-    let third = report["models"]["deepseek/deepseek-v4.1-flash-1214"]["estimated_usd"]
+    let third = report["models"]["moonshotai/kimi-k3.1-pro"]["estimated_usd"]
         .as_f64()
         .context("missing cost of the third vote")?;
     assert!(
-        (third * 1e9 - 3402.0).abs() < 1e-6,
+        (third * 1e9 - 42136.0).abs() < 1e-6,
         "third vote priced wrong: {third}"
     );
     Ok(())
@@ -121,11 +121,11 @@ impl Model for EpisodicModel {
             let model = q["model"].as_str().context("missing model")?;
             let turn = self.turn;
             self.turn += 1;
-            if self.phase == 0 && turn >= 8 {
+            if self.phase == 0 && turn >= 6 {
                 let asked = merge_payload(&q)?;
                 let asked = asked["instructions"].as_str().context("no question")?;
                 let is_first = asked.contains("works less well with it?");
-                assert_eq!(is_first, turn == 8, "question for another seat: {turn}");
+                assert_eq!(is_first, turn == 6, "question for another seat: {turn}");
                 assert_ne!(is_first, asked.contains("ADVERSARIAL CHECKLIST"));
             }
             let usage = json!({
@@ -181,32 +181,29 @@ impl EpisodicModel {
                 json!({"finding":{"title":"f1 returns max","probe":probe(1)}})
             }
             1 | 2 => json!({"approve":true,"reason":"supported"}),
-            3..=6 => edits(&[[
+            3..=4 => edits(&[[
                 "other.ts",
                 "const f1 = (a: number, b: number) => Math.max(a, b)",
                 "const f1 = (a: number, b: number) => Math.max(a, b + 1)",
             ]]),
-            7 => {
-                assert_eq!(model, "glm-5.3", "wrong second writer");
+            5 => {
+                assert_eq!(model, "amazon/ergo", "the writer changed");
                 edits(&[[
                     "other.ts",
                     "const f1 = (a: number, b: number) => Math.max(a, b)",
                     "const f1 = (a: number, b: number) => Math.min(a, b)",
                 ]])
             }
-            8 => {
+            6 => {
                 assert_eq!(model, "amazon/ergo", "wrong reviewer");
                 json!({"approve":true,"reason":"supported","summary":"fixes f1"})
             }
-            9 => {
-                assert_eq!(model, "moonshotai/kimi-k3.1-pro", "wrong reviewer");
+            7 => {
+                assert_eq!(model, "glm-5.3", "wrong reviewer");
                 json!({"approve":false,"reason":"ambiguous","summary":"check f1"})
             }
-            10 => {
-                assert_eq!(
-                    model, "deepseek/deepseek-v4.1-flash-1214",
-                    "wrong tie-breaker"
-                );
+            8 => {
+                assert_eq!(model, "moonshotai/kimi-k3.1-pro", "wrong tie-breaker");
                 self.saw_third = true;
                 json!({"approve":true,"reason":"supported","summary":"confirmed f1"})
             }

@@ -535,9 +535,9 @@ fn costly_bug(case: Sample) -> Result<()> {
         meter["estimated_nano_usd"] = json!(nano_usd);
     };
     for (spent, first, repairs, end) in [
-        (0, Action::Prove, 6, Outcome::NoRepair),
-        (limit - 1, Action::Prove, 6, Outcome::NoRepair),
-        (limit, Action::Hunt, 6, Outcome::NoRepair),
+        (0, Action::Prove, 3, Outcome::NoRepair),
+        (limit - 1, Action::Prove, 3, Outcome::NoRepair),
+        (limit, Action::Hunt, 3, Outcome::NoRepair),
     ] {
         let dir = tempdir()?;
         let repo = init(dir.path(), case)?;
@@ -957,8 +957,8 @@ impl DynamicModel {
                 json!({"finding":{"title":"helper uses max","probe":self.probe}})
             }
             3 => json!({"approve":true,"reason":"supported","summary":"mechanism holds"}),
-            4..=38 => edits(&[["missing.ts", "x", "y"]]),
-            39 => edits(&[["helper.ts", "Math.max", "Math.max.bind(null, 50)"]]),
+            4..=17 => edits(&[["missing.ts", "x", "y"]]),
+            18 => edits(&[["helper.ts", "Math.max", "Math.max.bind(null, 50)"]]),
             _ => bail!("unexpected fail-round turn {turn}"),
         })
     }

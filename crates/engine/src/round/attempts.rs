@@ -186,11 +186,6 @@ impl Attempts {
         Some(revise)
     }
 
-    pub(super) fn is_for_another(&self) -> bool {
-        assert!(self.retries.repairs <= REPAIRS_MAX);
-        self.retries.repairs == REPAIRS_MAX / 2
-    }
-
     pub(super) fn untested(&mut self, fix: &Candidate, why: &str) {
         assert!(!why.is_empty());
         assert!(self.correction.is_none());

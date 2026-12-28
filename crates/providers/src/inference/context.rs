@@ -145,14 +145,15 @@ fn repairing() -> String {
 
 fn writer(plan: &Plan, sheet: &Sheet) -> Arm<'static> {
     let turns = &sheet.writers;
-    let last = turns.last().filter(|_| !sheet.is_stuck);
-    let same = last.and_then(|last| MODELS.iter().find(|model| *model == last));
+    let same = turns
+        .last()
+        .and_then(|last| MODELS.iter().find(|model| *model == last));
     let next = || plan.economy.next(MODELS, turns, &[]);
     let writer = same.copied().or_else(next).expect("a writer");
     let next = || plan.economy.level(writer, turns.len(), sheet.word);
     let level = same.map_or_else(next, |_| sheet.level);
     assert!(MODELS.contains(&writer));
-    assert!(!sheet.is_stuck || turns.last().is_none_or(|last| last != writer));
+    assert!(same.is_none_or(|same| turns.last().is_some_and(|last| last == same)));
     (writer, level)
 }
 

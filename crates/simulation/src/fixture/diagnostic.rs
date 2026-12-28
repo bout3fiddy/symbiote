@@ -1,5 +1,5 @@
 use super::*;
-use symbiote_providers::catalog::{ERGO, GLM, MIMO};
+use symbiote_providers::catalog::{ERGO, MIMO};
 
 const LIMITED: &str = "Math.min.bind(null, 99)";
 const VERDICTS: [&str; 2] = ["special-cased inputs", "missing general fix"];
@@ -55,7 +55,7 @@ test("preserves equal five", () => {
                 ControlFlow::Continue(round) => held.insert(run, Some(round)),
             };
         };
-        let expected_turns = if reject_review { 13 } else { 7 };
+        let expected_turns = if reject_review { 12 } else { 7 };
         assert_eq!(r.outcome, Outcome::Ready);
         assert_eq!(team.model.turn, expected_turns, "diagnostic replay failed");
         let refused = "SELECT json_quote(count(*)) FROM line
@@ -77,8 +77,8 @@ fn handoff(repo: &Repo, case: Sample) -> Result<()> {
         WHERE record ->> '$.action' = 'repair' AND record ->> '$.result' = 'proposed'
         ORDER BY run, nr";
     let writers = repo.read::<String>(writers, [])?;
-    assert_eq!(writers, [ERGO, ERGO, GLM], "handoff after three refusals");
-    rebase::interrupted::read_by_others(repo, case, &[MIMO, ERGO, GLM])
+    assert_eq!(writers, [ERGO; 3], "a refused writer goes on");
+    rebase::interrupted::read_by_others(repo, case, &[MIMO, ERGO])
 }
 
 fn found_by(repo: &Repo, finder: &str) -> Result<()> {
@@ -125,14 +125,14 @@ impl Model for CheckRetry {
                 let own = |verdict| (q["model"].clone(), is_first, verdict);
                 let is_own = |verdict| self.verdicts.contains(&own(verdict));
                 let expected = match turn {
-                    6 | 9 | 10 => [true; 2],
+                    6 | 9 => [true; 2],
                     _ => VERDICTS.map(|verdict| !self.is_forgotten && is_own(verdict)),
                 };
                 assert_eq!(earlier, expected, "turn {turn} has the wrong conversation");
                 let draft = |turn| edits(&[[c.path, c.before, ["Math.min", LIMITED][turn % 2]]]);
                 match turn {
                     0 => json!({"finding":{"title":"upper bound","probe":c.probe}}),
-                    1 | 2 | 11 | 12 => json!({"approve":true,"reason":"supported"}),
+                    1 | 2 | 10 | 11 => json!({"approve":true,"reason":"supported"}),
                     4 | 5 | 7 | 8 => {
                         let summary = VERDICTS[(turn - 1) % 3];
                         self.verdicts.push(own(summary));
@@ -156,14 +156,10 @@ impl Model for CheckRetry {
                         );
                         let summary = corr["review_summary"].to_string();
                         assert!(summary.contains(VERDICTS[0]), "{corr}");
-                        draft(retry)
-                    }
-                    10 => {
-                        let corr = afresh(&q, GLM)?;
-                        let why = corr["patch_error"].as_str().context("tested again")?;
-                        assert!(why.contains("matches a prior failed attempt"), "{corr}");
-                        assert_eq!(corr["retry"], 3);
-                        edits(&[[c.path, "Math.max(n, limit)", "Math.min(limit, n)"]])
+                        match retry {
+                            1 => draft(retry),
+                            _ => edits(&[[c.path, "Math.max(n, limit)", "Math.min(limit, n)"]]),
+                        }
                     }
                     _ => bail!("unexpected review rejection turn {turn}"),
                 }
