@@ -507,7 +507,6 @@ fn write_below(
     }
     let below = |entry: &Entry| {
         let (words, body) = match entry {
-            Entry::Gone(rule) => return lose(db, &[*rule]),
             Entry::Filed(filing) => return file(db, row.id, filing, model),
             Entry::Wrong(why) => return refuse(db, row.id, (Disputed, why), false).map(drop),
             Entry::Behaviour(told) => {
@@ -557,7 +556,7 @@ fn write_below(
     entries.iter().try_for_each(below)
 }
 
-fn shelved(sql: &str) -> String {
+pub(super) fn shelved(sql: &str) -> String {
     assert!(sql.starts_with("SELECT ") || sql.starts_with("UPDATE "));
     let shelves = shelves("NOT MATERIALIZED");
     assert!(!shelves.is_empty());

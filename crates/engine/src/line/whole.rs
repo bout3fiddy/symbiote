@@ -1,4 +1,4 @@
-use super::basis::{KNOWN_BYTES_MAX, KNOWN_MAX, fitting};
+use super::basis::{fitting, shelved};
 use super::documents::renew;
 use super::*;
 use crate::Plan;
@@ -29,6 +29,7 @@ const KNOWN: &str = ", last (id) AS (
         'sentences', count(*),
         'fresh', count(*) FILTER (WHERE said.id > last.id)
     ) FROM said, last";
+const BOOKED: &str = "SELECT json_quote(count(*)) FROM book";
 const REPLACED: &str = "UPDATE line SET state = 'done', outcome = 'stale'
     WHERE kind = 'project' AND body ->> '$.path' = ?1 AND state <> 'taken'";
 const SENTENCES: &str = "
@@ -37,15 +38,14 @@ const SENTENCES: &str = "
     ORDER BY row_number() OVER (
         PARTITION BY source ORDER BY instr('critical high medium low', harm), id
     ), source LIMIT ?2";
-const WIDE: &str = "SELECT json_array(json(record), iif(outcome = 'declined', ' (declined'
-        || coalesce(': ' || (body ->> '$.wrong'), ' by a person') || ')', '')) FROM line
-    WHERE kind = 'invariant' AND body ->> '$.spans' IS NOT NULL AND outcome IS NOT 'stale'
-    ORDER BY id DESC LIMIT ?1";
 const _: () = assert!(CODE_BYTES_MAX < TEXT_BYTES_MAX);
 
 impl Repo {
     pub(super) fn step_back(&self, head: &str) -> Result<()> {
         assert!(!head.is_empty());
+        if self.read::<u32>(&shelved(BOOKED), [])? != [0] {
+            return Ok(());
+        }
         let known = self.read::<Known>(&format!("{SAID}{KNOWN}"), [WHOLE])?;
         assert!(known.len() <= 1);
         if !known.first().is_some_and(is_due) {
@@ -61,21 +61,6 @@ impl Repo {
         let all: Vec<(u64, Said)> =
             self.read(&format!("{SAID}{SENTENCES}"), (row.id, SENTENCES_MAX))?;
         let count = all.len();
-        let is_said = |span: &&Said| all.iter().any(|(_, said)| said.words == span.words);
-        let known = self.read::<(Row, String)>(WIDE, [KNOWN_MAX])?;
-        let known = known.iter().map(|(rule, mark)| {
-            let Body::Invariant(Invariant { spans, harm, .. }) = &rule.body else {
-                bail!("row {} is no invariant", rule.id);
-            };
-            let (stands, gone): (Vec<_>, Vec<_>) = spans.iter().partition(is_said);
-            let words =
-                |all: Vec<&Said>| all.iter().map(|one| json!(one.words)).collect::<Vec<_>>();
-            Ok(json!({"name": rule.id.to_string(), "harm": harm,
-                "words": format!("{}{mark}", rule.words),
-                "rests_on": words(stands), "no_longer_said": words(gone)}))
-        });
-        let known = known.collect::<Result<Vec<_>>>()?;
-        let known = fitting(known, KNOWN_BYTES_MAX[1], |rule| rule.to_string().len());
         let bytes = |(_, said): &(u64, Said)| said.words.len() + said.source.len();
         let sentences: BTreeMap<_, _> = fitting(all, TEXT_BYTES_MAX, bytes).into_iter().collect();
         let mut documents: BTreeMap<&str, String> = BTreeMap::new();
@@ -88,15 +73,14 @@ impl Repo {
         }
         let documents = documents.iter();
         let text = documents.map(|(source, said)| format!("{source}\n{said}\n"));
-        let names = known.iter().filter_map(|rule| rule["name"].as_str());
         assert!(count >= sentences.len());
         Ok(Some(Basis {
             rows: vec![row.clone()],
             source: None,
             text: text.collect(),
-            checks: names.map(str::to_owned).collect(),
-            request: json!({"known": known, "sentences": count, "code": outline(plan)}),
+            request: json!({"sentences": count, "code": outline(plan)}),
             sentences,
+            ..Basis::default()
         }))
     }
 }

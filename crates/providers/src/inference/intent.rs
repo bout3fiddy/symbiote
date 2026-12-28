@@ -9,8 +9,8 @@ use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use symbiote_core::intent::{
-    BEHAVIOURS_MAX, Behaviour, Entry, Filing, Gone, HOW_CHARS_MAX, INVARIANTS_MAX, Invariant,
-    NewBook, PLACES_MAX, Place, Places, Reason, Skipped, WAYS_MAX, squeezed,
+    BEHAVIOURS_MAX, Behaviour, Entry, Filing, HOW_CHARS_MAX, INVARIANTS_MAX, Invariant, NewBook,
+    PLACES_MAX, Place, Places, Reason, Skipped, WAYS_MAX, squeezed,
 };
 use symbiote_core::knobs::KNOBS;
 use symbiote_core::standing::Seat;
@@ -265,33 +265,13 @@ fn rules(data: &Value, basis: &Basis) -> Checked {
     let said = &basis.sentences;
     let source = |number| said.get(&number).map(|said| &*said.source);
     let all = list::<Invariant>(data, "invariants", INVARIANTS_MAX).into_iter();
-    let (good, mut bad) = sorted(all.map(|entry| entry?.spanning(source)));
-    let is_told = !data["gone"].is_null();
-    let all = is_told.then(|| list::<Gone>(data, "gone", INVARIANTS_MAX));
-    let all = all.unwrap_or_default().into_iter();
-    let (gone, wrong) = sorted(all.map(|entry| entry?.checked(&basis.checks)));
-    bad.extend(wrong.iter().map(|why| format!("gone, {why}")));
-    let known = basis.request["known"]
-        .as_array()
-        .map_or(&[][..], Vec::as_slice);
-    let why = gone.iter().map(|one| {
-        let rule = known.iter().find(|rule| rule["name"] == *one.name);
-        let words = rule.and_then(|rule| rule["words"].as_str());
-        format!(
-            " No longer true: {} {}.",
-            words.unwrap_or(&one.name),
-            one.why
-        )
-    });
-    let why: String = why.collect();
-    let none = reason(data, good.len() + gone.len() + bad.len() == 0);
+    let (good, bad) = sorted(all.map(|entry| entry?.spanning(source)));
+    let none = reason(data, good.len() + bad.len() == 0);
     let none = none.map_or_else(String::new, |none| format!(" {none}"));
     let (shown, all) = (said.len(), &basis.request["sentences"]);
-    let note = format!("{shown} of {all} sentences read together.{why}{none}");
-    let gone = gone.iter().filter_map(|one| one.name.parse().ok());
-    let entries = good.into_iter().map(Entry::Invariant);
-    let entries: Vec<_> = entries.chain(gone.map(Entry::Gone)).collect();
-    assert!(entries.len() <= 2 * INVARIANTS_MAX);
+    let note = format!("{shown} of {all} sentences read together.{none}");
+    let entries: Vec<_> = good.into_iter().map(Entry::Invariant).collect();
+    assert!(entries.len() <= INVARIANTS_MAX);
     assert!(!said.is_empty());
     (entries, bad, Some(note))
 }

@@ -96,7 +96,6 @@ pub enum Entry {
     Invariant(Invariant),
     Files(Places),
     Filed(Filing),
-    Gone(u64),
     Wrong(String),
 }
 
@@ -105,13 +104,6 @@ pub enum Entry {
 pub struct Skipped {
     pub name: String,
     pub why: Reason,
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(deny_unknown_fields)]
-pub struct Gone {
-    pub name: String,
-    pub why: String,
 }
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -346,20 +338,6 @@ impl Skipped {
         assert!(checks.contains(&self.name));
         assert!(!self.name.is_empty());
         Ok(self)
-    }
-}
-
-impl Gone {
-    pub fn checked(self, known: &[String]) -> Result<Self, String> {
-        if !known.contains(&self.name) {
-            return Err(format!("{:.80} is no name from request.known", self.name));
-        }
-        let why = brief(&self.why, SENTENCE_CHARS_MAX);
-        let why = why.map_err(|why| format!("why of {} {why}", self.name))?;
-        let why = why.trim_end_matches('.').to_owned();
-        assert!(known.contains(&self.name));
-        assert!(!why.contains('\n'));
-        Ok(Self { why, ..self })
     }
 }
 

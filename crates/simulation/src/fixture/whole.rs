@@ -157,10 +157,7 @@ fn spanned() -> Result<()> {
         WHERE state <> 'done' AND kind IN ('project', 'behaviour')";
     assert_eq!(repo.read::<u32>(open, [])?, [0], "documents are still due");
     let told = request(&asked[0])?;
-    assert_eq!(
-        (&told["known"], &told["sentences"]),
-        (&json!([]), &json!(6))
-    );
+    assert_eq!(told["sentences"], 6);
     assert_eq!(told["code"], json!(["helper.ts", "other.ts", "range.ts"]));
     let refused = asked[1].1.to_string();
     for why in [
@@ -262,71 +259,19 @@ fn hunted(repo: &Repo, rule: u64) -> Result<()> {
 }
 
 fn grown(repo: &Repo) -> Result<()> {
-    use Outcome::{Stale, Written};
-    let next: Answers = |step, tries, request| {
-        if !request["sentences"].is_u64() {
-            return answers(step, tries, request);
-        }
-        let known = &request["known"];
-        let new = [TYPED, FILED].map(|source| number(request, &sentence(source, 2)));
-        let new = wide(SECOND, new);
-        let gone = |name: &Value| json!([{"name":name,"why":"Numbers have no limit now."}]);
-        match (known.as_array().map(Vec::len), tries) {
-            (Some(1), 0) => json!({"invariants":[new],"gone":gone(&json!("999"))}),
-            (Some(1), _) => json!({"invariants":[new]}),
-            _ => json!({"invariants":[],"gone":gone(&known[1]["name"])}),
-        }
+    write_documents(repo, &[LIST, "docs/shown.md"])?;
+    let again: Answers = |step, tries, request| match request["sentences"].is_u64() {
+        true => json!({"invariants":[]}),
+        false => answers(step, tries, request),
     };
-    commit(repo, LIST, Some(&sentence(LIST, 0)))?;
-    let one: Answers = |step, tries, request| match step {
-        "read" => json!({"behaviours":[{"words":"It is shown.","quote":promises(LIST)[0]}]}),
-        _ => answers(step, tries, request),
-    };
-    for step in ["read", "derive", "hunt"] {
-        assert_eq!(
-            round(repo, one)?.1[0].0,
-            step,
-            "one sentence more, and all again"
-        );
+    let mut steps = vec![];
+    for _ in 0..16 {
+        steps.push(round(repo, again)?.1[0].0);
     }
-    commit(repo, TYPED, Some(&promises(TYPED)[1..].join(".\n\n")))?;
-    write_documents(repo, &["docs/shown.md"])?;
-    let files = ends(repo, Kind::Files)?;
-    let (outcome, asked) = until_whole(repo, next)?;
-    assert_eq!((outcome, asked.len()), (Written, 2));
-    let told = asked[1].1.to_string();
-    assert!(told.contains("999 is no name from request.known"), "{told}");
-    let known = &request(&asked[0])?["known"][0];
-    assert_eq!(
-        (&known["words"], &known["harm"]),
-        (&json!(RULE), &json!("high"))
-    );
-    let [typed, filed] = [TYPED, FILED].map(|source| json!([sentence(source, 0)]));
-    assert_eq!(
-        (&known["no_longer_said"], &known["rests_on"]),
-        (&typed, &filed)
-    );
-    let rules = [Some(Written), None];
-    assert_eq!(
-        ends(repo, Kind::Invariant)?,
-        rules,
-        "threw a known rule away"
-    );
-    assert_eq!(ends(repo, Kind::Files)?, files, "hunts a known rule again");
-    assert_eq!(round(repo, next)?.1[0].0, "find");
-    write_documents(repo, &["docs/a.md", "docs/b.md"])?;
-    assert_eq!(until_whole(repo, next)?.0, Written);
-    let last: u64 = repo.read("SELECT json_quote(max(id)) FROM run", [])?[0];
-    let covered = repo.inspect(last, false)?["covered"].to_string();
-    let told = format!("No longer true: {RULE} Numbers have no limit now.");
-    assert!(covered.contains(&told), "{covered}");
-    assert_eq!(ends(repo, Kind::Invariant)?, [Some(Stale), Some(Written)]);
-    let whole = "SELECT json_quote(coalesce(outcome, state)) FROM line
-        WHERE kind = 'project' AND body ->> '$.path' = '.' ORDER BY id";
-    assert_eq!(
-        repo.read::<String>(whole, [])?,
-        ["stale", "stale", "written"]
-    );
+    let whole = "SELECT json_quote(count(*)) FROM line
+        WHERE kind = 'project' AND body ->> '$.path' = '.'";
+    let asked = repo.read::<u32>(whole, [])?;
+    assert_eq!(asked, [1], "a book, and the whole again: {steps:?}");
     Ok(())
 }
 
@@ -546,14 +491,6 @@ fn crowded() -> Result<()> {
     let passage = asked[0].1["messages"][1]["content"].as_str();
     let passage: Value = serde_json::from_str(passage.context("no text")?)?;
     let text = passage["text"].as_str().context("no text")?;
-    let known = request(&asked[0])?["known"].take();
-    let why = format!(": {against}");
-    for (at, (rule, why)) in [(JUDGED, &*why), (RULE, " by a person")]
-        .into_iter()
-        .enumerate()
-    {
-        assert_eq!(known[at]["words"], format!("{rule} (declined{why})"));
-    }
     assert!((150_000..175_000).contains(&text.len()), "{}", text.len());
     assert!(!text.contains(SECOND), "told what two sources disagree on");
     let last = format!("docs/z.md\n{COUNT}. ");
