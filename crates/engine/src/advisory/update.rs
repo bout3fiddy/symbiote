@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::fs;
-use std::path::{Component, Path};
+use std::path::{Component, Path, PathBuf};
 use symbiote_core::advisory::{AdvisoryRecord, compatible};
 use symbiote_core::{Change, Claim, Edit, FindingKind, Severity, Update};
 use tempfile::TempDir;
@@ -233,16 +233,23 @@ impl Snapshot {
         let lock = read(&update.lockfile)?;
         let parsed = read_bun_lock(&lock).context("unreadable lockfile")?;
         let folders = parsed["workspaces"].as_object().context("no workspaces")?;
-        ensure!(folders.len() <= FOLDERS_MAX, "too many workspaces");
+        let folders = folders.keys().map(|at| Path::new(at).join("package.json"));
+        let patches = parsed["patchedDependencies"].as_object();
+        let patches = patches.into_iter().flat_map(|patches| patches.values());
+        let patches = patches.filter_map(Value::as_str).map(PathBuf::from);
+        let paths: Vec<_> = folders.chain(patches).collect();
+        ensure!(
+            paths.len() <= FOLDERS_MAX,
+            "too many workspaces and patches"
+        );
         let dir = scratch()?;
         fs::write(dir.path().join(LOCKFILE), &lock)?;
         let mut texts = None;
-        for folder in folders.keys() {
-            let path = Path::new(folder).join("package.json");
+        for path in paths {
             let is_inside = path
                 .components()
                 .all(|part| matches!(part, Component::Normal(_)));
-            ensure!(is_inside, "a workspace outside the project");
+            ensure!(is_inside, "a workspace or patch outside the project");
             let full = path.display().to_string();
             let mut text = read(&full)?;
             if full == update.manifest {

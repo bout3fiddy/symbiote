@@ -20,7 +20,8 @@ pub fn resolve(
         Ok(resolution) => resolution,
         Err(why) => return Ok(Err(format!("{why:#}"))),
     };
-    let answer = machine::resolve(sandbox.machine(), resolution.path(), &resolution.config())?;
+    let answer = machine::resolve(sandbox.machine(), resolution.path(), &resolution.config());
+    let answer = answer.inspect_err(|why| eprintln!("An update did not resolve: {why:#}"))?;
     let mut resolved = match resolution.accept(&answer) {
         Ok(resolved) => resolved,
         Err(why) => return Ok(Err(format!("{why:#}"))),

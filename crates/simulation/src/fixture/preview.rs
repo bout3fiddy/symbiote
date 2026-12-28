@@ -29,6 +29,8 @@ impl Machine for Registry {
             assert!(!folder.join("clamp.ts").exists(), "resolved beside code");
             let has_workspace = folder.join("packages/b/package.json").is_file();
             assert_eq!(has_workspace, variant == "beside");
+            let has_patch = folder.join("patches/left@1.0.0.patch").is_file();
+            assert_eq!(has_patch, variant == "beside", "resolved without its patch");
             let asked = String::from_utf8(input)?;
             assert!(asked.contains(NPM), "not asked of the default registry");
             return Ok(resolved(&variant, &lock));
@@ -154,6 +156,18 @@ const PLAIN: Case = Case {
     tested: "4.6.6",
 };
 
+const PATCHED: &str = r#""patchedDependencies":{"left@1.0.0":"patches/left@1.0.0.patch"},"#;
+
+fn beside(root: &Path) -> Result<()> {
+    assert!(root.is_dir());
+    for folder in ["packages/b", "patches"] {
+        fs::create_dir_all(root.join(folder))?;
+    }
+    fs::write(root.join("packages/b/package.json"), r#"{"name":"b"}"#)?;
+    fs::write(root.join("patches/left@1.0.0.patch"), "--- a\n+++ b\n")?;
+    Ok(())
+}
+
 fn project(root: &Path, case: Case) -> Result<Repo> {
     let repo = empty_repo(root)?;
     let code = sample(Runtime::Bun);
@@ -172,8 +186,7 @@ fn project(root: &Path, case: Case) -> Result<Repo> {
     let mut workspaces = format!(r#""":{{"name":"{variant}"{comma}{own}}}"#);
     let at = if is_nested { folder } else { "." };
     if variant == "beside" {
-        fs::create_dir_all(root.join("packages/b"))?;
-        fs::write(root.join("packages/b/package.json"), r#"{"name":"b"}"#)?;
+        beside(root)?;
         workspaces += r#","packages/b":{"name":"b"}"#;
     }
     if is_nested {
@@ -191,6 +204,7 @@ fn project(root: &Path, case: Case) -> Result<Repo> {
         \"left\": [\"left@1.0.0\", \"\", {{}}, \"sha512-left\"],\n\
         \"b/zod\": [\"zod@4.6.6\", \"\", {{}}, \"sha512-held\"]\n"
     );
+    let patched = if variant == "beside" { PATCHED } else { "" };
     let count = if variant == "big" { 16_000 } else { 0 };
     let padding = (0..count).map(|at| {
         let filler = "f".repeat(64);
@@ -199,7 +213,7 @@ fn project(root: &Path, case: Case) -> Result<Repo> {
     let packages = packages + &String::from_iter(padding);
     let lock = format!(
         r#"{{"lockfileVersion":1,"trustedDependencies":["left"],"workspaces":{{{workspaces}}},
-        "packages":{{{packages}}}}}"#
+        {patched}"packages":{{{packages}}}}}"#
     );
     let spoil = match variant {
         "rewrites" => "await Bun.write('bun.lock', 'spoiled')\n  ",
