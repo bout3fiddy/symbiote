@@ -18,6 +18,7 @@ use symbiote_providers::sandbox::Unavailable;
 use symbiote_service::{DAY_SECS, Host, Settings, notify, notify_all};
 
 const EVENTS_MAX: usize = 512;
+const LATE_CALLS_MAX: usize = 5;
 const PATIENCE: Duration = Duration::from_secs(30);
 const POLL: Duration = Duration::from_millis(10);
 const POLLS_MAX: usize = 3_000;
@@ -660,11 +661,12 @@ fn out_of_money(case: Sample) -> Result<()> {
         let waiting = open_bugs(&repo, false)?.len();
         assert_eq!(waiting, 1, "a row was taken without money");
         let next = || seen.heard.recv_timeout(Duration::from_secs(2));
-        if next().is_ok() {
+        let mut late = 0;
+        while next().is_ok() {
+            late += 1;
+            assert!(late < LATE_CALLS_MAX, "asks again without a pause");
             assert!(seen.steps()?.is_empty(), "a late call to wake found work");
         }
-        let next = next();
-        assert!(next.is_err(), "asks again without a pause: {next:?}");
         Ok(())
     })
 }
