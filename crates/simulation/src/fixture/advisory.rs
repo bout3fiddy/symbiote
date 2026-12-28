@@ -2,9 +2,9 @@ use super::*;
 use symbiote_core::pace::DAY_MS;
 use symbiote_core::{
     Severity,
-    advisory::{AdvisoryRecord, LockedPackage},
+    advisory::{AdvisoryRecord, LockedPackage, classify, order},
 };
-use symbiote_engine::advisory::{AdvisorySource, Reachability, Verdict, scan};
+use symbiote_engine::advisory::{AdvisorySource, Reachability, Report, Verdict, scan};
 
 struct Local {
     name: &'static str,
@@ -33,6 +33,8 @@ impl AdvisorySource for Local {
             severity: Severity::Medium,
             summary: "fixture record".into(),
             fixed: "none yet".into(),
+            cure: None,
+            direct: vec![],
             reachable: None,
             reason: None,
         }])
@@ -153,5 +155,157 @@ fn commit_lock(repo: &Repo, version: &str) -> Result<()> {
     fs::write(repo.root.join("uv.lock"), body)?;
     repo.git(&["add", "-f", "--", "uv.lock"])?;
     repo.git(&["-c", "commit.gpgSign=false", "commit", "-qm", "lock"])?;
+    Ok(())
+}
+
+type Hole = (&'static str, &'static str, &'static str, [&'static str; 2]);
+
+struct Known(&'static [Hole]);
+
+impl AdvisorySource for Known {
+    fn name(&self) -> &'static str {
+        "known"
+    }
+
+    fn fetch(&mut self, packages: &[LockedPackage]) -> Result<Vec<AdvisoryRecord>> {
+        assert!(!packages.is_empty());
+        let mut records = vec![];
+        for package in packages {
+            let mut entries = vec![];
+            for (id, name, from, [end, at]) in self.0 {
+                let events = json!([{"introduced": from}, { *end: at }]);
+                let named = json!({"ecosystem": "npm", "name": name});
+                let ranges = json!([{"type": "SEMVER", "events": events}]);
+                let report = json!({"id": id, "affected": [{"package": named,
+                    "ranges": ranges}]});
+                let report: Report = serde_json::from_value(report)?;
+                let held = order("npm", &package.version, at);
+                let is_under = held.is_lt() || *end == "last_affected" && held.is_eq();
+                let is_hit = *name == package.name
+                    && order("npm", &package.version, from).is_ge()
+                    && is_under;
+                entries.extend(report.about(package).filter(|_| is_hit));
+            }
+            records.extend(classify(package, entries));
+        }
+        Ok(records)
+    }
+}
+
+const LOCK: &str = r#"{
+  "lockfileVersion": 1,
+  "workspaces": {
+    "": { "name": "root", "devDependencies": { "left": "1.0.0", }, },
+    "packages/a": { "name": "a", "dependencies": { "zod": "^4.0.0", }, },
+    "packages/b": { "name": "b", "dependencies": { "zod": "^3.0.0", "gone": "1.0.0", }, },
+  },
+  "packages": {
+    "a": ["a@workspace:packages/a"],
+    "b": ["b@workspace:packages/b"],
+    "left": ["left@1.0.0", "", {}, "sha512-a, }"],
+    "deep": ["deep@2.0.0", "", {}, "sha512-b"],
+    "zod": ["zod@4.3.6", "", {}, "sha512-c"],
+    "b/zod": ["zod@3.0.0", "", {}, "sha512-d"],
+  },
+}
+"#;
+
+fn workspace(root: &Path) -> Result<Repo> {
+    let repo = empty_repo(root)?;
+    for (folder, manifest) in [
+        ("", r#"{"devDependencies":{"left":"1.0.0"}}"#),
+        ("packages/a", r#"{"dependencies":{"zod":"^4.0.0"}}"#),
+        (
+            "packages/b",
+            r#"{"dependencies":{"zod":"^3.0.0","gone":"2.0.0"}}"#,
+        ),
+    ] {
+        fs::create_dir_all(root.join(folder))?;
+        fs::write(root.join(folder).join("package.json"), manifest)?;
+    }
+    fs::write(root.join("bun.lock"), LOCK)?;
+    commit(&repo)?;
+    Ok(repo)
+}
+
+fn commit(repo: &Repo) -> Result<()> {
+    repo.git(&["add", "-f", "-A"])?;
+    repo.git(&["-c", "commit.gpgSign=false", "commit", "-qm", "change"])?;
+    Ok(())
+}
+
+fn item(ledger: &symbiote_engine::advisory::AdvisoryLedger, id: &str) -> Result<Value> {
+    let found = ledger.items.iter().find(|item| item.id == id);
+    Ok(serde_json::to_value(found.context("a hole is missing")?)?)
+}
+
+pub(super) fn holes() -> Result<()> {
+    let dir = tempdir()?;
+    let repo = workspace(dir.path())?;
+    let mut source = Known(&[
+        ("GHSA-zod", "zod", "4.0.0", ["fixed", "4.6.6"]),
+        ("GHSA-old", "zod", "0", ["fixed", "3.1.0"]),
+        ("GHSA-open", "zod", "3.0.0", ["last_affected", "3.2.0"]),
+        ("GHSA-deep", "deep", "0", ["fixed", "2.0.1"]),
+        ("GHSA-left", "left", "0", ["fixed", "1.0.1"]),
+        ("GHSA-more", "left", "0", ["fixed", "1.0.2"]),
+    ]);
+    let found = scan(&repo, &mut source, None, None, false)?;
+    let zod = item(&found, "GHSA-zod")?;
+    assert_eq!(
+        zod,
+        json!({"id": "GHSA-zod", "ecosystem": "npm", "package": "zod",
+            "version": "4.3.6", "severity": "medium", "summary": "",
+            "fixed": "4.6.6", "cure": "4.6.6", "direct": [{"lockfile": "bun.lock",
+            "manifest": "packages/a/package.json", "section": "dependencies",
+            "requirement": "^4.0.0"}]})
+    );
+    let old = item(&found, "GHSA-old")?;
+    assert_eq!(old["direct"][0]["manifest"], "packages/b/package.json");
+    assert_eq!(old["fixed"], "3.1.0");
+    assert_eq!(old["cure"], Value::Null, "cured a hole that has no fix");
+    assert_eq!(item(&found, "GHSA-deep")?["direct"], Value::Null);
+    let left = item(&found, "GHSA-left")?;
+    assert_eq!(left["direct"][0]["section"], "devDependencies");
+    assert_eq!(
+        (&left["fixed"], &left["cure"]),
+        (&json!("1.0.1"), &json!("1.0.2"))
+    );
+    older(&repo, &mut source, &found)?;
+    moved(&repo, &mut source, &found)
+}
+
+fn older(
+    repo: &Repo,
+    source: &mut Known,
+    found: &symbiote_engine::advisory::AdvisoryLedger,
+) -> Result<()> {
+    let file = repo.state_dir.join("advisories.json");
+    let mut saved: Value = serde_json::from_slice(&fixture_bytes(&file)?)?;
+    let items = saved["items"].as_array_mut().context("no items")?;
+    for item in items {
+        let item = item.as_object_mut().context("no item")?;
+        item.remove("cure");
+        item.remove("direct");
+    }
+    fs::write(&file, saved.to_string())?;
+    let read = scan(repo, source, None, None, false)?;
+    assert_eq!(read.scanned_ms, found.scanned_ms, "asked again");
+    assert!(read.items.iter().all(|item| item.direct.is_empty()));
+    Ok(())
+}
+
+fn moved(
+    repo: &Repo,
+    source: &mut Known,
+    found: &symbiote_engine::advisory::AdvisoryLedger,
+) -> Result<()> {
+    let manifest = repo.root.join("packages/a/package.json");
+    fs::write(&manifest, r#"{"dependencies":{"zod":"^4.6.0"}}"#)?;
+    commit(repo)?;
+    let stale = scan(repo, source, None, None, false)?;
+    assert_ne!(stale.lock_hash, found.lock_hash);
+    let zod = item(&stale, "GHSA-zod")?;
+    assert_eq!(zod["direct"], Value::Null, "named from a stale lockfile");
     Ok(())
 }

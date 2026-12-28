@@ -9,8 +9,12 @@ use cache::Cached;
 pub use pages::{BATCH_MAX, Page, Query, named};
 pub use report::Report;
 use serde::{Deserialize, Serialize};
-use symbiote_core::advisory::{ADVISORIES_MAX, AdvisoryRecord, LOCKED_PACKAGES_MAX, LockedPackage};
+use symbiote_core::advisory::{
+    ADVISORIES_MAX, AdvisoryRecord, Declared, LOCKED_PACKAGES_MAX, LockedPackage,
+};
 use symbiote_core::pace::DAY_MS;
+
+const DECLARED_MAX: usize = 32;
 
 pub trait AdvisorySource {
     fn name(&self) -> &'static str;
@@ -49,7 +53,8 @@ pub fn scan(
     force: bool,
 ) -> Result<AdvisoryLedger> {
     let base = repo.base()?;
-    let (lock_hash, packages) = inventory::collect_locked(repo, &base.head)?;
+    let locked = inventory::collect_locked(repo, &base.head)?;
+    let (lock_hash, packages) = (locked.hash, locked.packages);
     assert!(packages.len() <= LOCKED_PACKAGES_MAX);
     let name = source.name();
     ensure!(!name.is_empty(), "missing advisory source");
@@ -70,6 +75,7 @@ pub fn scan(
     } else {
         let mut records = source.fetch(&packages)?;
         records.sort_by_key(|record| std::cmp::Reverse(record.severity));
+        carry(&mut records, &locked.direct);
         ensure!(records.len() <= ADVISORIES_MAX, "too many advisories");
         ensure!(
             records
@@ -102,6 +108,21 @@ pub fn scan(
     ensure!(repo.base()? == base, "base changed during advisory scan");
     cache::save(repo, &entry)?;
     Ok(entry.ledger)
+}
+
+fn carry(records: &mut [AdvisoryRecord], direct: &[(LockedPackage, Declared)]) {
+    for record in records {
+        let is_held = |package: &LockedPackage| {
+            package.ecosystem == record.ecosystem
+                && package.name == record.package
+                && package.version == record.version
+        };
+        let held = direct.iter().filter(|(package, _)| is_held(package));
+        let held = held.map(|(_, declared)| declared.clone());
+        record.direct = held.take(DECLARED_MAX).collect();
+        assert!(record.direct.len() <= DECLARED_MAX);
+        assert!(record.direct.len() <= direct.len());
+    }
 }
 
 #[derive(Serialize, Deserialize, PartialEq, Eq)]

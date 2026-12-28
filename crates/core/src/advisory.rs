@@ -26,6 +26,15 @@ pub struct LockedPackage {
     pub version: String,
 }
 
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct Declared {
+    pub lockfile: String,
+    pub manifest: String,
+    pub section: String,
+    pub requirement: String,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AdvisoryInput {
     pub names: BTreeSet<String>,
@@ -46,6 +55,10 @@ pub struct AdvisoryRecord {
     pub severity: Severity,
     pub summary: String,
     pub fixed: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cure: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub direct: Vec<Declared>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reachable: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -90,7 +103,24 @@ pub fn classify(pkg: &LockedPackage, entries: Vec<AdvisoryInput>) -> Vec<Advisor
     }
     assert!(holes.len() <= given);
     assert_eq!(holes.is_empty(), given == 0);
-    holes.iter().map(|hole| record(pkg, hole)).collect()
+    let cure = cure(pkg, &holes);
+    let records = holes.iter().map(|hole| record(pkg, hole, cure.clone()));
+    records.collect()
+}
+
+fn cure(pkg: &LockedPackage, holes: &[AdvisoryInput]) -> Option<String> {
+    let says = |affected: &Affected| match affected {
+        Affected::Range(events) => !events.is_empty(),
+        Affected::Versions(versions) => !versions.is_empty(),
+    };
+    if !holes.iter().all(|hole| hole.affected.iter().any(says)) {
+        return None;
+    }
+    let affected = holes.iter().flat_map(|hole| hole.affected.iter().cloned());
+    let affected: Vec<_> = affected.collect();
+    assert!(affected.len() >= holes.len());
+    assert!(!pkg.version.is_empty());
+    first_fixed(&pkg.ecosystem, &affected, &pkg.version)
 }
 
 fn joined(mut hole: AdvisoryInput, other: AdvisoryInput) -> AdvisoryInput {
@@ -105,7 +135,7 @@ fn joined(mut hole: AdvisoryInput, other: AdvisoryInput) -> AdvisoryInput {
     hole
 }
 
-fn record(pkg: &LockedPackage, hole: &AdvisoryInput) -> AdvisoryRecord {
+fn record(pkg: &LockedPackage, hole: &AdvisoryInput, cure: Option<String>) -> AdvisoryRecord {
     let ranks = ["MAL-", "GHSA-", "CVE-"];
     let rank = |name: &&String| ranks.iter().position(|kind| name.starts_with(kind));
     let id = hole
@@ -127,6 +157,8 @@ fn record(pkg: &LockedPackage, hole: &AdvisoryInput) -> AdvisoryRecord {
         severity: hole.severity,
         summary: clip(&hole.summary, FIELD_CHARS_MAX),
         fixed: fixed.unwrap_or_else(|| UNFIXED.into()),
+        cure,
+        direct: Vec::new(),
         reachable: None,
         reason: None,
     }

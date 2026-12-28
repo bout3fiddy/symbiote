@@ -1,9 +1,16 @@
+use serde_json::Value;
 use std::collections::BTreeSet;
 use symbiote_core::advisory::{LOCKED_PACKAGES_MAX, LockedPackage};
 
 const READ_MAX: usize = LOCKED_PACKAGES_MAX + 1;
 const NAME_BYTES_MAX: usize = 256;
 const VERSION_BYTES_MAX: usize = 128;
+const SECTIONS: [&str; 4] = [
+    "dependencies",
+    "devDependencies",
+    "optionalDependencies",
+    "peerDependencies",
+];
 
 fn push_package(
     out: &mut Vec<LockedPackage>,
@@ -66,6 +73,66 @@ pub fn parse_bun_lock(text: &str) -> Vec<LockedPackage> {
     assert_eq!(seen.len(), out.len());
     assert!(out.iter().all(|package| package.ecosystem == "npm"));
     out
+}
+
+pub(crate) fn read_bun_lock(text: &str) -> Option<Value> {
+    let mut json = String::with_capacity(text.len());
+    let (mut is_quoted, mut is_escaped) = (false, false);
+    for next in text.chars() {
+        if !is_quoted && matches!(next, '}' | ']') && json.trim_end().ends_with(',') {
+            json.truncate(json.trim_end().len() - 1);
+        }
+        is_quoted ^= next == '"' && !is_escaped;
+        is_escaped = is_quoted && next == '\\' && !is_escaped;
+        json.push(next);
+    }
+    assert!(json.len() <= text.len());
+    assert!(is_quoted || !is_escaped);
+    serde_json::from_str(&json).ok()
+}
+
+pub(crate) fn bun_direct(
+    lock: &Value,
+    folder: &str,
+    manifest: &Value,
+) -> Vec<(LockedPackage, &'static str, String)> {
+    let workspace = &lock["workspaces"][folder];
+    let owner = workspace["name"].as_str();
+    let mut found = Vec::new();
+    if !folder.is_empty() && owner.is_none() {
+        return found;
+    }
+    let owner = owner.filter(|_| !folder.is_empty());
+    for section in SECTIONS {
+        for (name, requirement) in manifest[section].as_object().into_iter().flatten() {
+            let Some(requirement) = requirement.as_str() else {
+                continue;
+            };
+            if workspace[section][name].as_str() != Some(requirement) {
+                continue;
+            }
+            let own = owner.and_then(|owner| lock["packages"].get(format!("{owner}/{name}")));
+            let entry = own.or_else(|| lock["packages"].get(name));
+            let spec = entry.and_then(|entry| entry[0].as_str());
+            let Some((resolved, version)) = spec.and_then(|spec| spec.rsplit_once('@')) else {
+                continue;
+            };
+            if resolved == name && version.starts_with(|first: char| first.is_ascii_digit()) {
+                let package = LockedPackage {
+                    ecosystem: "npm".into(),
+                    name: name.clone(),
+                    version: version.into(),
+                };
+                found.push((package, section, requirement.into()));
+            }
+        }
+    }
+    assert!(
+        found
+            .iter()
+            .all(|(package, ..)| !package.version.is_empty())
+    );
+    found
 }
 
 pub fn parse_cargo_lock(text: &str) -> Vec<LockedPackage> {
