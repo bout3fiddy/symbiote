@@ -63,7 +63,7 @@ pub(super) fn replay(case: Sample) -> Result<()> {
         let mut told = Value::Null;
         for _ in 0..SETTLE_STEPS_MAX {
             if let Some(fix) = repo.take_recheck(ANY_TIME, true, &|_| false) {
-                fix.run(&repo, &mut team)?;
+                fix.run(&repo, &mut team)??;
                 own.main.clone_from(&team.next.1.main);
             } else if told["outcome"].is_null() {
                 told = repo.accept_with(id, ANY_TIME, || Ok(Some(&mut own)))?;

@@ -120,6 +120,7 @@ impl<H: Host> Service<'_, H> {
                     }
                     assert!(!matches!(watch.access, Login::In(..)));
                     eprintln!("Could not deliver run {id}: {error:#}");
+                    watch.recover(self.repo)?;
                     let is_github = format!("{error:#}").contains("GitHub");
                     self.mark(
                         ["review_attention", "github_attention"][usize::from(is_github)],

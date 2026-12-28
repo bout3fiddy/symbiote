@@ -111,8 +111,18 @@ impl Repo {
 
     pub fn recover_workers(&self) -> Result<Vec<u64>> {
         self.forget_writing();
-        let jobs: Vec<_> = self.working()?.iter().map(|job| job.id).collect();
-        let fixes = self.approvals()?;
+        let jobs = self.recover(&|_| false)?;
+        assert!(self.working()?.is_empty());
+        let left = self.approvals()?;
+        assert!(left.iter().all(|fix| fix.state == Progress::Waiting));
+        Ok(jobs)
+    }
+
+    pub fn recover(&self, is_out: &impl Fn(&u64) -> bool) -> Result<Vec<u64>> {
+        let mut jobs: Vec<_> = self.working()?.iter().map(|job| job.id).collect();
+        let mut fixes = self.approvals()?;
+        jobs.retain(|run| !is_out(run));
+        fixes.retain(|fix| !fix.run.as_ref().is_some_and(is_out));
         if jobs.len() + fixes.len() > 0 {
             self.change(|db| {
                 for id in &jobs {
@@ -122,10 +132,8 @@ impl Repo {
                 fixes.try_for_each(|fix| self.take_back(db, fix))
             })?;
         }
-        assert!(self.working()?.is_empty());
+        assert!(jobs.iter().all(|run| !is_out(run)));
         assert!(jobs.is_sorted_by(|one, next| one < next));
-        let left = self.approvals()?;
-        assert!(left.iter().all(|fix| fix.state == Progress::Waiting));
         Ok(jobs)
     }
 

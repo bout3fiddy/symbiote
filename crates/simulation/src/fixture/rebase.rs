@@ -445,7 +445,7 @@ pub(super) fn deliver(
         let Some(fix) = repo.take_recheck(ANY_TIME, true, &|_| false) else {
             break;
         };
-        fix.run(repo, workers)?;
+        fix.run(repo, workers)??;
     }
     repo.accept_with(id, ANY_TIME, || Ok(Some(host)))
 }

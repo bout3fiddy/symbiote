@@ -102,6 +102,14 @@ impl<H: Host> Service<'_, H> {
 }
 
 impl<S: SignIn> Watch<S> {
+    pub(super) fn recover(&self, repo: &Repo) -> Result<()> {
+        let is_out = |run: &u64| self.held.get(run).is_some_and(Option::is_none);
+        let lost = repo.recover(&is_out)?;
+        assert!(lost.len() <= WORKERS_MAX);
+        assert!(lost.iter().all(|run| *run > 0));
+        Ok(())
+    }
+
     fn receive_result(
         &mut self,
         message: Result<Message, RecvTimeoutError>,
@@ -265,7 +273,7 @@ impl<H: Host> Pool<'_, H> {
             };
             loop {
                 if flight.is_due && batch.has_room(room) {
-                    let task = self.pick(&mut watch.held, hunters, &batch, width, &mut broken);
+                    let task = self.pick(watch, hunters, &batch, width, &mut broken);
                     let task = task.unwrap_or_else(|error| {
                         broken.note(error);
                         None
@@ -303,7 +311,7 @@ impl<H: Host> Pool<'_, H> {
 
     fn pick(
         &self,
-        held: &mut Held,
+        watch: &mut Watch<H::Access>,
         hunters: &[&str],
         batch: &Batch,
         width: usize,
@@ -317,10 +325,10 @@ impl<H: Host> Pool<'_, H> {
                 control.options.hunts_per_day = 0;
             }
             if broken.0.is_some() {
-                control.recover(held)?;
+                watch.recover(control.repo)?;
                 broken.0 = None;
             }
-            control.pick(held, hunters)
+            control.pick(&mut watch.held, hunters)
         })
     }
 

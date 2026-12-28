@@ -253,7 +253,7 @@ impl Repo {
 }
 
 impl Recheck {
-    pub fn run(self, repo: &Repo, workers: &mut impl Workers) -> Result<()> {
+    pub fn run(self, repo: &Repo, workers: &mut impl Workers) -> Result<Result<()>> {
         let mut fix = self.fix;
         assert_eq!(fix.id, self.ticket.id);
         assert!(!fix.job.is_merged());
@@ -268,22 +268,22 @@ impl Recheck {
             fix.row = fix.changed();
         }
         let done = done.map(|()| Turn::Rests(Next::Rebase, Gate::Running));
-        let given = repo.give_back(fix, &done);
-        done.and(given).map(drop)
+        repo.give_back(fix, &done)?;
+        Ok(done.map(drop))
     }
 
-    pub(crate) fn work(self, repo: &Repo, workers: &mut impl Workers) -> Record {
+    pub(crate) fn work(self, repo: &Repo, workers: &mut impl Workers) -> Result<Record> {
         let ticket = self.ticket.clone();
         assert!(ticket.proposal.is_some());
         assert_eq!(ticket.id, self.id());
-        let outcome = self.run(repo, workers).map_or_else(
+        let outcome = self.run(repo, workers)?.map_or_else(
             |error| {
                 eprintln!("Could not check run {} again: {error:#}", ticket.id);
                 Outcome::Interrupted
             },
             |()| Outcome::Ready,
         );
-        Record { ticket, outcome }
+        Ok(Record { ticket, outcome })
     }
 
     pub(crate) fn id(&self) -> u64 {

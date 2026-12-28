@@ -340,7 +340,7 @@ impl Scene {
             self.is_moved = true;
         }
         if let Some(fix) = self.repo.take_recheck(ANY_TIME, true, &|_| false) {
-            return fix.run(&self.repo, &mut self.team);
+            return fix.run(&self.repo, &mut self.team)?;
         }
         if let Some(fix) = self.repo.due_delivery(ANY_TIME)? {
             let step = self
