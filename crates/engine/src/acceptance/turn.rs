@@ -43,12 +43,13 @@ fn in_turn(open: &[Row], own: Option<u64>) -> Vec<Open> {
     };
     let fix = |row: &Row| {
         let job = row.approval().ok().filter(|job| job.policy.is_some())?;
-        (!is_apart(row, job)).then(|| Open {
+        Some(Open {
             id: row.id,
             place: job.phase.place(job.merged_nr),
             tries: job.tries,
             added_ms: row.added_ms,
             is_taken: row.state == Progress::Taken,
+            is_apart: is_apart(row, job),
             after_ms: row.after_ms,
         })
     };

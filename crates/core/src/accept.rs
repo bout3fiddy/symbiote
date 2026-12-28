@@ -44,6 +44,7 @@ const ATTEMPTS_MAX: u64 = 4;
 const LOOK_MS: u64 = 5_000;
 const LINE_LOOK_MS: u64 = 30_000;
 const FLIGHTS_MAX: usize = 2;
+const PUSHED_MAX: usize = 4;
 const START_MS_MAX: u64 = 600_000;
 pub const LEASE_MS: u64 = 2 * HOUR_MS;
 pub const TRIES_MAX: u32 = 5;
@@ -62,6 +63,7 @@ pub struct Open {
     pub tries: u32,
     pub added_ms: u64,
     pub is_taken: bool,
+    pub is_apart: bool,
     pub after_ms: u64,
 }
 
@@ -70,14 +72,18 @@ pub fn turns(open: &[Open], now_ms: u64) -> impl Iterator<Item = &Open> {
         Place::Merged(nr) => Some(nr),
         _ => None,
     };
-    let merged = open.iter().filter(move |fix| merged_nr(fix).is_some());
+    const { assert!(FLIGHTS_MAX < PUSHED_MAX) };
     assert!(open.is_sorted_by(|one, next| one.id < next.id));
-    let ahead = open.iter().filter(move |fix| merged_nr(fix).is_none());
+    let is_away = |fix: &Open| fix.is_taken || fix.place == Place::InFlight;
+    let is_pushed = |fix: &&Open| merged_nr(fix).is_none() && is_away(fix);
+    let pushed = open.iter().filter(is_pushed).count();
+    let ours = open.iter().filter(|fix| !fix.is_apart);
+    let merged = ours.clone().filter(move |fix| merged_nr(fix).is_some());
+    let ahead = ours.filter(move |fix| merged_nr(fix).is_none());
     let is_near = move |fix: &Open| fix.after_ms <= now_ms.saturating_add(LOOK_MS);
     let is_flying = move |fix: &Open| fix.place == Place::InFlight && is_near(fix);
     let flights = ahead.clone().filter(|fix| fix.is_taken || is_flying(fix));
-    let has_room = flights.count() < FLIGHTS_MAX;
-    let is_away = |fix: &Open| fix.is_taken || fix.place == Place::InFlight;
+    let has_room = flights.count() < FLIGHTS_MAX && pushed < PUSHED_MAX;
     let ahead = ahead.filter(move |fix| has_room || is_away(fix));
     merged.max_by_key(merged_nr).into_iter().chain(ahead)
 }

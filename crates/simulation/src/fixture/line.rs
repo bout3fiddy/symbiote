@@ -513,7 +513,7 @@ fn crowded() -> Result<()> {
     assert_eq!(taken[50..52], [Invariant, Behaviour], "a new kind waits");
     let (early, late) = (count(&taken[6..50], Project), count(&taken[6..50], Files));
     assert_eq!(early + late, 44);
-    assert!(late >= 12 && early >= late, "{early} read, {late} hunted");
+    assert!(early >= 12 && late >= early, "{early} read, {late} hunted");
     let sought = taken.iter().rposition(|kind| *kind == Invariant);
     assert_eq!(sought, Some(taken.len() - 1));
     let own = 51

@@ -39,6 +39,7 @@ pub fn sweep() -> Result<()> {
         assert!(merging.decide("base", "later", None, gate, true) == Next::Monitor);
     }
     in_turn();
+    beside();
     rests();
     Ok(())
 }
@@ -52,6 +53,7 @@ fn in_turn() {
         tries: 0,
         added_ms: HOUR_MS,
         is_taken: false,
+        is_apart: false,
         after_ms: 0,
     };
     let open: Vec<_> = open.into_iter().enumerate().map(place).collect();
@@ -69,6 +71,7 @@ fn in_turn() {
             tries: 0,
             added_ms: HOUR_MS,
             is_taken,
+            is_apart: false,
             after_ms,
         };
         open
@@ -109,6 +112,37 @@ fn in_turn() {
     for (added_ms, first) in [(1, 5), (0, 4)] {
         failed[0].added_ms = added_ms;
         assert_eq!(due(&failed, 0), Some(first), "a failed fix has no turn");
+    }
+}
+
+fn beside() {
+    let fix = |id, place, is_apart| Open {
+        id,
+        place,
+        tries: 0,
+        added_ms: 0,
+        is_taken: is_apart,
+        is_apart,
+        after_ms: 0,
+    };
+    for apart in 0..=4 {
+        for flying in 0..=2 {
+            let pushed = (1..).zip([[true; 4], [false; 4]].concat());
+            let pushed = pushed.filter(|(id, _)| *id <= apart || (5..5 + flying).contains(id));
+            let mut open: Vec<_> = pushed
+                .map(|(id, is_apart)| fix(id, Place::InFlight, is_apart))
+                .collect();
+            open.push(fix(9, Place::InLine, false));
+            let ids = Vec::from_iter(turns(&open, 0).map(|fix| fix.id));
+            assert!(ids.iter().all(|id| *id > 4), "two hands on one fix");
+            let has_room = flying < 2 && apart + flying < 4;
+            assert_eq!(ids.contains(&9), has_room, "{apart} beside {flying}");
+            for fix in open.iter_mut().filter(|fix| fix.id < 9) {
+                (fix.is_taken, fix.is_apart, fix.after_ms) = (false, false, 60_000);
+            }
+            let is_offered = turns(&open, 0).any(|fix| fix.id == 9);
+            assert_eq!(is_offered, apart + flying < 4, "forgot those at rest");
+        }
     }
 }
 
