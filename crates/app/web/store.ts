@@ -167,6 +167,28 @@ export function useAnswers<T>(urls: string[]): (T | null)[] | undefined {
   return !key ? [] : held?.key === key ? held.values as (T | null)[] : undefined
 }
 
+export function useFirst<T>(urls: string[]): { at: number; value: T } | null | undefined {
+  const key = urls.join('\n')
+  const [held, hold] = useState<{ key: string; found: { at: number; value: T } | null } | null>(null)
+  useEffect(() => {
+    if (!key) return
+    let gone = false
+    const seek = async () => {
+      for (const [at, url] of key.split('\n').entries()) {
+        const value = (await answer(url)) as T | null
+        if (gone) return
+        if (value !== null) return hold({ key, found: { at, value } })
+      }
+      hold({ key, found: null })
+    }
+    void seek()
+    return () => {
+      gone = true
+    }
+  }, [key])
+  return held?.key === key ? held.found : undefined
+}
+
 export function useAnswer<T>(url: string): T | null | undefined {
   const all = useAnswers<T>(url ? [url] : [])
   return url ? all && all[0]! : undefined

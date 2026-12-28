@@ -7,7 +7,7 @@ import type { Facts } from '../facts'
 import { ago, base, cost, is_early, many, money, span, stage_of, wrote, tries } from '../facts'
 import { severity_of } from '../health'
 import { name_of } from '../invariants'
-import { scene_of, Stand } from '../stand'
+import { hits_of, scene_of, Stand } from '../stand'
 import type { Inside } from '../links'
 import { api, fn_token, to_area, to_bug, to_file, to_inside, to_invariant, to_outside, to_run } from '../links'
 import { Agent, Area, Choice, Code, Empty, Face, Figure, Key, Meter, Prose, Row, State, Strand, Strip, Words } from '../parts'
@@ -201,7 +201,8 @@ function RunIn({ facts, id, now }: { facts: Facts; id: number; now: number }) {
   if (!run) return <Empty title="That agent is done" body="Symbiote no longer keeps its record." mood="asleep" />
   const going = facts.yard.active.includes(id)
   const lines = source?.text.split('\n').length ?? 0
-  const marks = hop && hop.to > 0 ? [{ id: 'now', from: hop.from, to: Math.min(hop.to, lines), tone: 'now' as const }] : hop?.path ? [{ id: 'now', from: 1, to: lines, tone: 'now' as const }] : []
+  const hits = source && hop?.verb === 'Searching' ? hits_of(source.text, hop) : null
+  const marks = hits ? hits.map((line) => ({ id: `hit ${line}`, from: line, to: line, tone: 'now' as const })) : hop && hop.to > 0 ? [{ id: 'now', from: hop.from, to: Math.min(hop.to, lines), tone: 'now' as const }] : hop?.path ? [{ id: 'now', from: 1, to: lines, tone: 'now' as const }] : []
   const command = shown ? log_command(shown.move.command) : []
   const start = run.about ? found?.promises.get(run.about) : undefined
   const why = run.title ? short(run.title, 160) : start ? `For: ${short(start.words, 160)}` : ''
@@ -214,7 +215,7 @@ function RunIn({ facts, id, now }: { facts: Facts; id: number; now: number }) {
       {text && <Part title="What it is writing" note="Each sentence is a rule. They are checked before they count."><div class="list">{rules_in(text).map((rule, k, all) => <div key={k} class="said"><Typed text={rule} is_last={k === all.length - 1} /></div>)}</div></Part>}
       <Changes facts={facts} run={run} going={going} />
       {!live && !text && <Empty title={going ? 'No command yet' : 'Nothing to watch'} body={going ? 'What it opens shows here as soon as it runs its first command.' : 'Its whole story is in the run.'} mood={going ? 'awake' : 'asleep'} />}
-      {source && hop?.path && lines > 1 && <Part title={base(path)} note={hop.to > 0 ? `Blue is what it has open, ${many(Math.min(hop.to, lines) - hop.from + 1, 'line')} of ${lines.toLocaleString('en-GB')}.` : `All ${lines.toLocaleString('en-GB')} lines, no part named.`}>
+      {source && hop?.path && lines > 1 && <Part title={base(path)} note={hits ? (hits.length ? `Blue is where it finds ${hop.word}, ${many(hits.length, 'line')} of ${lines.toLocaleString('en-GB')}.` : `${code?.none}.`) : hop.to > 0 ? `Blue is what it has open, ${many(Math.min(hop.to, lines) - hop.from + 1, 'line')} of ${lines.toLocaleString('en-GB')}.` : `All ${lines.toLocaleString('en-GB')} lines, no part named.`}>
         <div><Wide>{(wide) => <Strand lines={lines} marks={marks} ground="bare" wide={wide} />}</Wide></div>
         {code && code.rows.length > 0 && <div class="tall"><Stand key={code.key} scene={code} does={look_of(hop.verb, stage_of(run))} wears={stage_of(run)} seed={id} /></div>}
         {['repair', 'verify'].includes(run.steps.at(-1)?.action ?? '') && <Words kind="small" tone="quiet">This is the project as it was at the start, without what the agent changed.</Words>}

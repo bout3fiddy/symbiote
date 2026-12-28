@@ -10,7 +10,7 @@ import { look_of } from '../crew'
 import { said_of } from '../moves'
 import { Agent, Code, Words } from '../parts'
 import type { Run } from '../store'
-import { useAnswers } from '../store'
+import { useFirst } from '../store'
 import type { Scene } from '../stand'
 import { scene_changed, scene_of, Stand } from '../stand'
 import { use_told } from './shared'
@@ -34,16 +34,15 @@ export function Changes({ facts, run, going }: { facts: Facts; run: Run; going: 
   )
 }
 
-function Card({ facts, run, live, all }: { facts: Facts; run: Run; live: Live | undefined; all: Changed[] }) {
+function Card({ facts, run, live, all, diff }: { facts: Facts; run: Run; live: Live | undefined; all: Changed[]; diff: string }) {
   const told = use_told(run)
   const now = live?.now
   const hops = (live?.past ?? []).map((each) => each.hop).filter((each, k, past) => each.path.includes('/') && past.findIndex(({ path }) => path === each.path) === k).slice(0, tried_most)
   const own = all.find(({ path }) => path === hops[0]?.path) ?? all.find(({ path }) => path === run.file) ?? all.at(-1)
   const is_own = own !== undefined && (!hops[0] || own.path === hops[0].path || now?.verb === 'Writing' || now?.verb === 'Testing')
-  const sources = useAnswers<{ text: string }>(told && !is_own ? hops.map(({ path }) => api('source', `head=${told.run.run.base.head}&path=${encodeURIComponent(path)}`)) : [])
-  const found = sources?.findIndex(Boolean) ?? -1
-  const [hop, text] = [hops[found], sources?.[found]?.text]
-  const fresh = useMemo(() => (is_own ? { path: own.path, scene: scene_changed(own.rows, own.path) } : hop && text !== undefined ? { path: hop.path, scene: scene_of(text, hop, hop.path) } : null), [is_own ? own.path + own.rows.map((row) => `${row.n}${row.tone}`).join() : text, hop?.nr, hop?.from, hop?.word, hop?.path])
+  const source = useFirst<{ text: string }>(told && !is_own ? hops.map(({ path }) => api('source', `head=${told.run.run.base.head}&path=${encodeURIComponent(path)}`)) : [])
+  const [hop, text] = source ? [hops[source.at], source.value.text] : []
+  const fresh = useMemo(() => (is_own ? { path: own.path, scene: scene_changed(own.rows, own.path) } : hop && text !== undefined ? { path: hop.path, scene: scene_of(text, hop, hop.path) } : null), [is_own ? `${own.path}\n${diff}` : text, hop?.nr, hop?.from, hop?.word, hop?.path])
   const kept = useRef<{ path: string; scene: Scene } | null>(null)
   if (fresh) kept.current = fresh
   const scene = kept.current?.scene
@@ -52,7 +51,7 @@ function Card({ facts, run, live, all }: { facts: Facts; run: Run; live: Live | 
   return (
     <a class="edit" href={to_inside('run', run.id)}>
       <div><Words firm cut>{`${base(path)}${area ? ` in ${area}` : ''}`}</Words><Words kind="small" tone="work" cut>{now ? said_of(now) : `${stage_of(run)} stage`}</Words><Words kind="small" tone="quiet" cut>{all.length ? said_in(all) : `${stage_of(run)} stage, nothing changed`}</Words></div>
-      {scene?.rows.length ? <Stand key={scene.key} scene={scene} does={now ? look_of(now.verb, stage_of(run)) : stage_of(run)} wears={stage_of(run)} seed={run.id} /> : <div class="stand"><span class="worker resting"><Agent size={44} does={stage_of(run)} wears={stage_of(run)} seed={run.id} /></span></div>}
+      {scene?.rows.length ? <Stand key={scene.key} scene={scene} does={now ? look_of(now.verb, stage_of(run)) : stage_of(run)} wears={stage_of(run)} seed={run.id} /> : <div class="stand"><span class="worker resting"><Agent size={44} does={stage_of(run)} wears={stage_of(run)} seed={run.id} /></span>{scene?.none && <span class="none"><Words kind="small" tone="quiet">{scene.none}</Words></span>}</div>}
     </a>
   )
 }
@@ -74,7 +73,7 @@ export function InCode({ facts, narrow }: { facts: Facts; narrow: boolean }) {
   return (
     <div class="full ruled opens">
       <div class="title"><div><Words kind="title">Agents in the code</Words><Words kind="small" tone="quiet">Each agent stands in the code it has open, in blue. Orange and green lines are its own changes. Press one to look over its shoulder.</Words></div></div>
-      {all.length ? <div class="edits">{all.slice(0, first + more).map(({ run, changed }) => <Card key={run.id} facts={facts} run={run} live={lives.get(run.id)} all={changed} />)}</div> : <div class="wait" />}
+      {all.length ? <div class="edits">{all.slice(0, first + more).map(({ run, changed }) => <Card key={run.id} facts={facts} run={run} live={lives.get(run.id)} all={changed} diff={texts.get(run.id) ?? ''} />)}</div> : <div class="wait" />}
       {all.length > first + more && <button class="more" onClick={() => grow(more + first)}><Words kind="small" firm>{`Show more of ${many(all.length, 'agent')}`}</Words></button>}
     </div>
   )

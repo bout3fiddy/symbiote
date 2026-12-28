@@ -6,7 +6,7 @@ import { Agent, Code } from './parts'
 import type { Line } from './story'
 import { place } from './story'
 
-export type Scene = { key: string; rows: Line[]; steps: number[]; beat_ms: number }
+export type Scene = { key: string; rows: Line[]; steps: number[]; beat_ms: number; none: string }
 
 const lines_most = 60
 const finds_most = 8
@@ -18,18 +18,21 @@ const above = 104
 const steps_of = (rows: Line[], tones: string[]) => rows.flatMap((row, k) => (tones.includes(row.tone) ? [k] : []))
 const lit = (rows: Line[]) => rows.map((row) => (row.tone === 'mark' ? { ...row, tone: 'now' } : row))
 
+export const hits_of = (text: string, { word }: Hop) => (word ? text.split('\n').flatMap((each, k) => (each.includes(word) ? [k + 1] : [])) : [])
+
 export function scene_of(text: string, found: Hop, path: string): Scene {
   const key = `${found.nr} ${path} ${found.from} ${found.word}`
   const all = text.split('\n')
-  const hits = found.word ? all.flatMap((each, k) => (each.includes(found.word) ? [k + 1] : [])).slice(0, finds_most) : []
+  const hits = hits_of(text, found).slice(0, finds_most)
+  if (found.verb === 'Searching' && !hits.length) return { key, rows: [], steps: [], beat_ms: find_ms, none: found.word ? `No line has exactly ${found.word}` : 'Searching the whole file' }
   const cites = hits.length ? hits.map((line) => ({ file: path, line, end: line })) : [{ file: path, line: Math.min(Math.max(1, found.from), all.length), end: Math.min(found.to || lines_most, all.length) }]
   const rows = lit(place(text, cites, path, lines_most))
-  return { key, rows, steps: steps_of(rows, ['now']), beat_ms: hits.length ? find_ms : read_ms }
+  return { key, rows, steps: steps_of(rows, ['now']), beat_ms: hits.length ? find_ms : read_ms, none: '' }
 }
 
 export function scene_changed(rows: Line[], path: string): Scene {
   const steps = steps_of(rows, ['add', 'cut']).slice(-1)
-  return { key: `changed ${path}`, rows, steps, beat_ms: read_ms }
+  return { key: `changed ${path}`, rows, steps, beat_ms: read_ms, none: '' }
 }
 
 export function Stand({ scene, does, wears, seed }: { scene: Scene; does: string; wears: string; seed: number }) {

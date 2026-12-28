@@ -71,7 +71,13 @@ export function use_changes(runs: number[]): Map<number, string> {
         const all = await Promise.all(key.split(',').map((run) => ask<{ changes: string }>(api('changes', `run=${run}`)).then(({ changes }) => [Number(run), changes] as const, () => null)))
         if (is_over) return
         if (all.every((each) => each === null)) wait = quiet_ms
-        keep((old) => (all.every((each) => !each || old.get(each[0]) === each[1]) ? old : new Map([...old, ...all.filter((each) => each !== null)])))
+        keep((old) => {
+          const next = new Map(key.split(',').flatMap((run, k) => {
+            const text = all[k]?.[1] ?? old.get(Number(run))
+            return text === undefined ? [] : [[Number(run), text] as const]
+          }))
+          return next.size === old.size && [...next].every(([run, text]) => old.get(run) === text) ? old : next
+        })
       }
       timer = setTimeout(() => void look(), wait)
     }

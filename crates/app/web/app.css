@@ -118,6 +118,7 @@ main > [layer-name='Empty'] { margin: var(--spacing-l); }
 .roll { padding-left: 38px; transition: transform var(--time-move) var(--ease-move); }
 .roll [layer-name='Lines'] { border-width: 0 0 0 1px !important; }
 .roll [data-here] { box-shadow: inset 0 1px 0 var(--color-work), inset 0 -1px 0 var(--color-work); }
+.none { position: absolute; left: var(--spacing-m); right: var(--spacing-m); bottom: var(--spacing-m); text-align: center; overflow-wrap: anywhere; }
 .worker.resting { left: 50%; top: 50%; translate: -50% -50%; }
 .fresh [data-tone='add'], .fresh [data-tone='cut'] { animation: come 500ms var(--ease-move) backwards; }
 
