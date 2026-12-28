@@ -1,8 +1,8 @@
 use super::*;
 use std::collections::BTreeSet;
 use std::sync::atomic::{AtomicBool, Ordering};
-use symbiote_core::Feedback;
 use symbiote_core::line::{Kind, STANDING};
+use symbiote_core::{Feedback, Severity};
 use symbiote_engine::line::{AGENT, Progress};
 use symbiote_providers::catalog::{DEEPSEEK, ERGO, GLM, KIMI, MODELS};
 
@@ -606,9 +606,21 @@ test("control", () => expect(clampToMaximum(0, 0)).toBe(0))"#,
         assert!(run.is_some_and(|run| run.outcome == Outcome::Interrupted));
         assert_eq!(repo.unfinished()?.len(), 1, "gave up a known bug");
         wake(&repo)?;
+        let asked = repo.add_row(&Draft {
+            parent: None,
+            words: "Zero is a limit too.".into(),
+            body: Body::rule(None, Severity::High, vec![]),
+            added_by: AGENT.into(),
+            run: None,
+        })?;
         let (run, actions) = next_round(&repo, next, verdict)?;
         assert_eq!((run.ticket.id, run.outcome), (2, expected.0));
-        assert_eq!(actions.first(), Some(&Action::Hunt));
+        assert_eq!(
+            actions.first(),
+            Some(&Action::Hunt),
+            "a bug waits for a search"
+        );
+        assert_eq!(repo.write("DELETE FROM line WHERE id = ?1", [asked])?, 1);
         assert_eq!(actions.last(), Some(&expected.1));
         if expected.0 == Outcome::NoRepair {
             assert_eq!(finish(&repo, case, "")?.0, Outcome::Ready);

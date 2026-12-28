@@ -131,7 +131,9 @@ impl Repo {
             "SELECT coalesce(record ->> '$.run.bug', record ->> '$.run.row') FROM run
                 WHERE id IN (SELECT id FROM unfinished WHERE after_ms <= ?1)",
             "SELECT json_array(run.id, unfinished.record -> '$.step',
-                    CASE asked WHEN 2 THEN 'report' WHEN 1 THEN 'asked' ELSE 'own' END)
+                    CASE WHEN asked = 2 THEN 'report'
+                        WHEN asked = 1 OR run.record ->> '$.run.bug' IS NOT NULL THEN 'asked'
+                        ELSE 'own' END)
                 FROM unfinished JOIN run USING (id) LEFT JOIN up ON up.parent IS NULL
                     AND up.id = coalesce(run.record ->> '$.run.bug', run.record ->> '$.run.row')
                 WHERE after_ms <= ?1 ORDER BY run.id",
