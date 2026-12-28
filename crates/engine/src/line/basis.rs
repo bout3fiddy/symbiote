@@ -8,7 +8,7 @@ use crate::{Plan, Ticket, bugs};
 use serde_json::{Map, Value};
 use symbiote_core::intent::{Entry, INVARIANTS_MAX, definition, says};
 use symbiote_core::line::{LOOKS_MAX, STANDING, due_again};
-use symbiote_core::{Lens, Outcome::Disputed, Step};
+use symbiote_core::{Lens, Outcome::Disputed, Step, clipped};
 
 pub(super) const KNOWN_BYTES_MAX: [usize; 2] = [24 * 1024, 48 * 1024];
 pub(super) const KNOWN_MAX: u32 = 1024;
@@ -39,6 +39,11 @@ const SIBLINGS: &str = "SELECT json_quote(near.body ->> '$.quote')
     WHERE line.id = ?1 AND near.id <> ?1 AND near.kind = 'behaviour'
         AND near.outcome IS NOT 'stale' AND near.body ->> '$.quote' <> ''
     ORDER BY near.id LIMIT ?2";
+const WIDER: &str = "SELECT json_object('words', ruled.words, 'book', book.words,
+        'spans', json(ruled.spans))
+    FROM ruled JOIN book ON book.id = ruled.book WHERE ruled.id = ?1";
+const WIDER_WORDS_BYTES_MAX: usize = 2 * 1024;
+const WIDER_SPANS_BYTES_MAX: usize = 4 * 1024;
 const SHELF: &str = "SELECT json_object('book', id, 'words', words) FROM book
     ORDER BY id DESC LIMIT ?1";
 const FILE: &str = "UPDATE line SET body = json_set(body, '$.book', ?2)
@@ -53,6 +58,13 @@ const UNTRIED: &str = "UPDATE line SET tries = tries - 1
     WHERE id = ?1 AND state = 'taken' AND run = ?2
         AND NOT EXISTS (SELECT 1 FROM line WHERE kind = 'bug' AND body ->> '$.hunt' = ?2)";
 const _: () = assert!(KNOWN_BYTES_MAX[0] < KNOWN_BYTES_MAX[1]);
+
+#[derive(Deserialize)]
+struct Wider {
+    words: String,
+    book: String,
+    spans: Vec<Said>,
+}
 
 impl Row {
     pub(crate) fn step(&self) -> Option<Step> {
@@ -286,7 +298,32 @@ impl Repo {
         if let Some(automated) = self.automated(all)? {
             told.insert("automated".into(), automated);
         }
+        if told.contains_key("invariant")
+            && let Some(rule) = self.widened(rows)?
+        {
+            told.insert("rule".into(), rule);
+        }
         Ok(told)
+    }
+
+    fn widened(&self, rows: &[Row]) -> Result<Option<Value>> {
+        assert!(rows.len() <= ABOVE_MAX);
+        let named = |row: &Row| match &row.body {
+            Body::Invariant(invariant) => invariant.case_of,
+            _ => None,
+        };
+        let Some(rule) = rows.iter().find_map(named) else {
+            return Ok(None);
+        };
+        let wider = self.read::<Wider>(&shelved(WIDER), [rule])?.pop();
+        Ok(wider.map(|wider| {
+            let bytes = |said: &Said| said.source.len() + said.words.len();
+            let spans = fitting(wider.spans, WIDER_SPANS_BYTES_MAX, bytes);
+            let words = clipped(&wider.words, WIDER_WORDS_BYTES_MAX);
+            let book = clipped(&wider.book, WIDER_WORDS_BYTES_MAX);
+            assert!(!words.is_empty());
+            json!({"words": words, "book": book, "spans": spans})
+        }))
     }
 
     fn asks(&self, step: Step, basis: &mut Basis) -> Result<()> {
@@ -321,7 +358,11 @@ impl Repo {
                 let along = self.read::<Row>(ALONG, along)?.into_iter();
                 basis.rows.extend(along.filter(|near| near.is_said(text)));
                 let rules = basis.rows.iter().map(|rule| {
-                    let mut told = told(std::slice::from_ref(rule));
+                    let alone = std::slice::from_ref(rule);
+                    let mut told = told(alone);
+                    if let Some(wider) = self.widened(alone)? {
+                        told.insert("rule".into(), wider);
+                    }
                     let refused = refusals(&self.looks(rule.id)?);
                     told.extend([
                         ("row".into(), json!(rule.id)),

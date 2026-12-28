@@ -29,6 +29,7 @@ mod database;
 mod desk;
 mod diagnostic;
 mod durability;
+mod examples;
 mod failures;
 mod finds;
 mod first_run;
@@ -130,7 +131,7 @@ const SCENE_THREADS: usize = 4;
 
 type Scene = (&'static str, fn() -> Result<()>);
 
-const SCENES: [Scene; 42] = [
+const SCENES: [Scene; 43] = [
     ("known holes", advisory::holes),
     ("service", service::replay),
     ("interrupted bug", resume::interrupted_replay),
@@ -167,6 +168,7 @@ const SCENES: [Scene; 42] = [
     ("overruled tests", overruled::replay),
     ("several finds", finds::replay),
     ("rules of the whole application", whole::replay),
+    ("examples under a rule", examples::replay),
     ("changed files", changes::replay),
     ("reported bug", reported::replay),
     ("rows by hand", told::replay),
