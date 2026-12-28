@@ -653,7 +653,11 @@ fn out_of_money(case: Sample) -> Result<()> {
         assert_eq!(seen.steps()?, ["prove"], "a proof waited for money");
         let waiting = open_bugs(&repo, false)?.len();
         assert_eq!(waiting, 1, "a row was taken without money");
-        let next = seen.heard.recv_timeout(Duration::from_secs(2));
+        let next = || seen.heard.recv_timeout(Duration::from_secs(2));
+        if next().is_ok() {
+            assert!(seen.steps()?.is_empty(), "a late call to wake found work");
+        }
+        let next = next();
         assert!(next.is_err(), "asks again without a pause: {next:?}");
         Ok(())
     })

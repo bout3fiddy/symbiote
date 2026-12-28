@@ -214,7 +214,7 @@ fn overtaken_by(writer: Option<&str>) -> Result<String> {
     let (outcome, crew) = work(&repo, &[], "supported")?;
     assert_eq!(outcome, Outcome::Ready);
     assert_eq!(heard(&crew, "repair", PATCH), [true], "the patch is gone");
-    assert_eq!(heard(&crew, "review", WHY), [false; 2]);
+    assert_eq!(heard(&crew, "review", WHY), [false; 3]);
     assert!(resume::apart(&repo, repo.last_run()?)? >= 3);
     let voter = crew.asked.iter().rfind(|call| call.step == "review");
     Ok(voter.context("no review")?.model.clone())
