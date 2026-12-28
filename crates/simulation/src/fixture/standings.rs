@@ -764,6 +764,7 @@ fn check_seats(repo: &Repo) -> Result<()> {
         claim: symbiote_core::Claim::default(),
         failure: "x".into(),
         judge_reasons: vec![],
+        update: None,
     };
     let (judge, repair) = (Step::Judge(proof.clone()), Step::Repair(proof));
     let everyone = [INKLING, GLM, KIMI, QWEN, ERGO, DEEPSEEK, MIMO];

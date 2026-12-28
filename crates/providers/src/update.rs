@@ -1,11 +1,11 @@
 use crate::machine;
 use crate::sandbox::Sandbox;
 use crate::verification;
-use anyhow::{Result, bail, ensure};
+use anyhow::{Context, Result, bail, ensure};
 use serde_json::{Value, json};
-use symbiote_core::Update;
+use symbiote_core::{Candidate, Claim, Proof, Reply, Update};
 use symbiote_engine::advisory::{AdvisoryLedger, AdvisorySource, Resolved, choose};
-use symbiote_engine::{Repo, Sheet};
+use symbiote_engine::{Plan, Repo, Sheet, Snapshot};
 
 pub fn resolve(
     sandbox: &mut impl Sandbox,
@@ -24,6 +24,28 @@ pub fn resolve(
     assert!(!resolved.edit.edits.is_empty());
     assert_eq!(resolved.package().version, update.to);
     Ok(resolved)
+}
+
+pub fn prove(
+    sandbox: &mut impl Sandbox,
+    source: &mut impl AdvisorySource,
+    (plan, snapshot): (&Plan, &Snapshot),
+    claim: &Claim,
+) -> Result<Reply> {
+    let update = plan.update.as_ref().context("no update")?;
+    let asked = (&plan.base.head[..], update);
+    let Resolved { change, edit, .. } = resolve(sandbox, snapshot.repo(), asked, source)?;
+    let ids = update.ids.join(", ");
+    let failure = format!("{} {} is affected by {ids}", update.package, update.from);
+    assert!(!update.ids.is_empty());
+    assert!(!edit.edits.is_empty());
+    let proof = Proof {
+        claim: claim.clone(),
+        failure,
+        judge_reasons: vec![],
+        update: Some(Box::new(change)),
+    };
+    Ok(Reply::Updated(Box::new(Candidate { proof, edit })))
 }
 
 pub fn preview(

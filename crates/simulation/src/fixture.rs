@@ -132,9 +132,10 @@ const SCENE_THREADS: usize = 4;
 
 type Scene = (&'static str, fn() -> Result<()>);
 
-const SCENES: [Scene; 43] = [
+const SCENES: [Scene; 45] = [
     ("known holes", advisory::holes),
     ("previewed update", preview::replay),
+    ("sealed update", preview::sealing),
     ("service", service::replay),
     ("interrupted bug", resume::interrupted_replay),
     ("existing assertion history", checks::existing_test_history),

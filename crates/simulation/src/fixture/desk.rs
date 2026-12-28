@@ -285,6 +285,7 @@ fn proven(case: Sample) -> Step {
         claim,
         failure: "Expected: 9\nReceived: 12".into(),
         judge_reasons: vec![],
+        update: None,
     })
 }
 

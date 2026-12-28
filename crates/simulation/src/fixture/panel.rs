@@ -88,6 +88,7 @@ fn panel_repair(plan: &Plan, snap: &Snapshot) -> Result<()> {
         },
         failure: "t: Expected: 2 | Received: 1".into(),
         judge_reasons: vec![],
+        update: None,
     };
     let mut jsheet = symbiote_engine::Sheet::default();
     let jreply = team.execute(&Step::Judge(proof.clone()), plan, snap, &mut jsheet)?;
@@ -130,7 +131,6 @@ fn panel_repair(plan: &Plan, snap: &Snapshot) -> Result<()> {
         "wrong first writer: {:?}",
         rsheet.meter.model
     );
-
     Ok(())
 }
 
@@ -140,6 +140,7 @@ fn seats(plan: &mut Plan, snap: &Snapshot) -> Result<()> {
         claim: symbiote_core::Claim::default(),
         failure: "x".into(),
         judge_reasons: vec![],
+        update: None,
     };
     for (turn, job) in (0..40).flat_map(|turn| [(turn, Judge), (turn, Review)]) {
         for (model, caught) in [(ERGO, 10), (DEEPSEEK, 9), (GLM, 8)] {
@@ -239,6 +240,7 @@ fn twice(plan: &Plan, snap: &Snapshot) -> Result<()> {
         claim: symbiote_core::Claim::default(),
         failure: "x".into(),
         judge_reasons: vec![],
+        update: None,
     };
     let edit = fixed(snap)?;
     let review = Step::Review(symbiote_core::Candidate { proof, edit });

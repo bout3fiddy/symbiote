@@ -120,6 +120,7 @@ pub struct Base {
     pub branch: String,
 }
 
+#[derive(Clone)]
 pub struct Repo {
     pub root: PathBuf,
     pub state_dir: PathBuf,

@@ -11,6 +11,7 @@ const PACKAGE_PREFIX_BYTES_MAX: u64 = 8192;
 pub struct Snapshot {
     pub companions: Vec<Companion>,
     dir: TempDir,
+    repo: Repo,
     pub(super) undone: Vec<Patch>,
     pub source: String,
     pub neighbor: Option<String>,
@@ -25,6 +26,12 @@ impl Snapshot {
         self.dir.path()
     }
 
+    pub fn repo(&self) -> &Repo {
+        assert!(self.repo.root.is_absolute());
+        assert!(!self.probe_path.is_empty());
+        &self.repo
+    }
+
     pub(crate) fn twin(&self, plan: &Plan) -> Result<Self> {
         let dir = scratch()?;
         for file in &plan.files {
@@ -37,6 +44,7 @@ impl Snapshot {
         Ok(Self {
             companions: self.companions.clone(),
             dir,
+            repo: self.repo.clone(),
             undone: self.undone.clone(),
             source: self.source.clone(),
             neighbor: self.neighbor.clone(),
@@ -113,6 +121,7 @@ impl Repo {
             companions,
             package,
             dir,
+            repo: self.clone(),
             undone,
             source,
             neighbor,
@@ -194,7 +203,7 @@ impl Repo {
 fn target_source(plan: &Plan, dir: &Path) -> Result<String> {
     assert!(!plan.target.is_empty());
     if !plan.editable.contains_key(&plan.target) {
-        assert!(plan.basis.is_some());
+        assert!(plan.basis.is_some() || plan.update.is_some());
         return Ok(String::new());
     }
     let source = snapshot_source(dir, &plan.target)?;

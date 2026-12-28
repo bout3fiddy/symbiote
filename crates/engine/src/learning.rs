@@ -661,7 +661,7 @@ impl Repo {
                 claim.probe.len() <= crate::PROBE_BYTES_MAX && *key == fingerprint,
                 "changed regression evidence"
             );
-            if claim.existing.is_none() {
+            if claim.existing.is_none() && fix["proof"]["update"].is_null() {
                 guards.push((t.run.id, claim));
             }
             if guards.len() == GUARDS_MAX {

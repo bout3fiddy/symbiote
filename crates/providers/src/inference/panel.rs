@@ -130,9 +130,16 @@ fn closely(
 ) -> Result<Option<Opinion>> {
     assert!(!voter.is_empty());
     assert!(local.meter.calls.is_empty());
+    let worse = Exchange {
+        who: CHANGES,
+        ..task
+    };
+    if task.plan.update.is_some() {
+        return vote(model, worse, voter, stage, local);
+    }
     let changes = about(stage, include_str!("../../prompts/review_changes.txt"));
     let open = about(stage, include_str!("../../prompts/review_open.txt"));
-    let [worse, still] = [CHANGES, OPEN].map(|who| Exchange { who, ..task });
+    let still = Exchange { who: OPEN, ..task };
     if !is_twice {
         return vote(model, worse, voter, &changes, local);
     }

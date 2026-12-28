@@ -68,9 +68,15 @@ impl Repo {
             step.is_none() || run.run.bug.is_none(),
             "saved by another version"
         );
-        let mut plan = if step.is_some_and(|step| step.is_front()) {
+        let update = rows
+            .iter()
+            .find_map(|row| row.bug().ok()?.update.as_deref());
+        let mut plan = if update.is_some() || step.is_some_and(|step| step.is_front()) {
             let mut plan = self.plan(inventory, runtime)?;
             plan.target.clone_from(target);
+            update
+                .into_iter()
+                .for_each(|update| plan.for_update(update));
             plan
         } else {
             self.plan_for_target(inventory, runtime, target, run.lens, hunter)?
@@ -191,7 +197,6 @@ impl Planning<'_> {
         let editable = targets.iter().map(|f| (f.path.clone(), f.mode.clone()));
         let editable = editable.collect();
         let context = context_paths(files, guidance, config, runtime);
-        let missed_tests = self.missed_tests(&context, &recipe);
         let own = self.inventory.own_test(&recipe, primary);
         let hardening = self.hardening(&editable, own.as_ref())?;
         assert!(editable.contains_key(primary) && companions.len() < guidance.max_files);
@@ -204,7 +209,7 @@ impl Planning<'_> {
             mutation_verify: guidance.mutation_verify.clone(),
             after: guidance.after.clone(),
             max_files: guidance.max_files,
-            missed_tests,
+            missed_tests: self.missed_tests(&context, &recipe),
             context,
             blocked: self.history.blocked,
             proposals_only: guidance.proposals_only,
@@ -226,6 +231,7 @@ impl Planning<'_> {
             overruled: Vec::new(),
             closed: BTreeSet::new(),
             installed: None,
+            update: None,
             documents: self.inventory.documents(),
             config: Default::default(),
             files: Vec::new(),

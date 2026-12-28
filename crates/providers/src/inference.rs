@@ -120,6 +120,9 @@ fn speaker(step: &Step) -> Result<String> {
 
 fn standing(step: &Step, plan: &Plan, snapshot: &Snapshot) -> Result<BTreeMap<String, String>> {
     let mut files = BTreeMap::new();
+    if plan.update.is_some() {
+        return Ok(files);
+    }
     if let Step::Review(fix) = step {
         let fixed = snapshot.try_patched(plan, &fix.edit);
         let fixed = fixed.map_err(anyhow::Error::msg)?.into_iter();

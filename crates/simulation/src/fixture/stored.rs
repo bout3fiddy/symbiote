@@ -49,6 +49,7 @@ fn verdicts(repo: &Repo, case: Sample) -> Result<()> {
             claim: claim("third"),
             failure: "12 != 9".into(),
             judge_reasons: vec![],
+            update: None,
         },
         edit: whole(snapshot.path(), case.fix())?,
     });

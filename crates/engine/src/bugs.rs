@@ -103,7 +103,7 @@ pub(crate) fn settle(db: &Saving<'_>, bug: u64, run: u64) -> Result<()> {
             .is_some_and(is_miss);
         return match &mut row.body {
             _ if !is_taken => Ok(()),
-            Body::Bug(bug) if is_missed => {
+            Body::Bug(bug) if is_missed && bug.update.is_none() => {
                 bug.claim = None;
                 line::write(db, &row, Some(0))
             }

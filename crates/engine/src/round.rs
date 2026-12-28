@@ -208,6 +208,7 @@ impl Controller<'_> {
         let claim = next.step.claim().or(known);
         let (plan, snapshot) = self.rebuild(run, claim, next.hunter.as_deref())?;
         if let Step::Verify(fix) | Step::Review(fix) | Step::Publish(fix) = &next.step
+            && fix.proof.update.is_none()
             && let Err(why) = snapshot.kept_tests(&plan, &fix.edit)
         {
             next.attempts.untested(fix, &why);
@@ -323,7 +324,7 @@ impl Controller<'_> {
 impl Round {
     fn reserve(&mut self, controller: &mut Controller<'_>, selection: Selection) -> Result<()> {
         let is_code = self.plan.editable.contains_key(&self.plan.target);
-        assert!(is_code || selection.row.is_some());
+        assert!(is_code || selection.row.is_some() || self.plan.update.is_some());
         if let Some(known) = selection.known {
             self.resume(known);
         }
@@ -450,12 +451,12 @@ impl Round {
             Step::Review(_) => repo.given(Kind::Approval, self.row.as_ref().map(|row| row.id))?,
             _ => None,
         };
-        let result = match (&step, &given) {
+        let result = self.install(&step).and_then(|()| match (&step, &given) {
             (_, Some(row)) => self.snapshot.hand_in(&self.plan, row, &mut sheet),
             (Step::Publish(candidate), _) => self.publish(repo, candidate),
             (Step::Simulate(slice), _) => self.simulate(repo, workers, (&step, slice), &mut sheet),
             _ => workers.execute(&step, &self.plan, &self.snapshot, &mut sheet),
-        };
+        });
         match result {
             Ok(reply) => self.record(repo, reply, sheet, given)?,
             Err(error) => {
@@ -467,6 +468,18 @@ impl Round {
             Step::Stop(_) => self.finish(controller),
             _ => Ok(Turn::Step(self)),
         }
+    }
+
+    fn install(&mut self, step: &Step) -> Result<()> {
+        let (Step::Verify(fix) | Step::Review(fix) | Step::Publish(fix)) = step else {
+            return Ok(());
+        };
+        let update = self.plan.update.clone();
+        let Some(update) = update.filter(|_| self.plan.installed.is_none()) else {
+            return Ok(());
+        };
+        assert!(fix.proof.update.is_some());
+        self.snapshot.install(&mut self.plan, (&update, &fix.edit))
     }
 
     fn simulate(

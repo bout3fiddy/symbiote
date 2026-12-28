@@ -21,7 +21,8 @@ pub(crate) struct Next {
 impl Next {
     pub(crate) fn first(plan: &Plan, step: Step) -> Self {
         assert!(!plan.target.is_empty());
-        assert!(plan.basis.is_some() || plan.editable.contains_key(&plan.target));
+        let is_code = plan.editable.contains_key(&plan.target);
+        assert!(is_code || plan.basis.is_some() || plan.update.is_some());
         Self {
             step,
             hunter: plan.hunter_model.clone(),

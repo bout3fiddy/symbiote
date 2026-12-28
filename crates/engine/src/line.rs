@@ -274,6 +274,8 @@ pub struct Bug {
     pub undo: Option<Undo>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub overruled: Vec<Overruled>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub update: Option<Box<symbiote_core::Update>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

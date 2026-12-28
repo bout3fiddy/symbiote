@@ -43,6 +43,18 @@ pub fn check(
     snapshot: &Snapshot,
     sheet: &mut Sheet,
 ) -> Result<Reply> {
+    if let Step::Verify(fix) = step
+        && fix.proof.update.is_some()
+    {
+        let fault = installed(sandbox, plan, snapshot, sheet)?;
+        if fault.is_none() {
+            sheet.passed = plan.recipe.checks.iter().map(|one| shown(one)).collect();
+        }
+        sheet.meter.summary.clone_from(&fault);
+        assert_eq!(sheet.passed.is_empty(), fault.is_some());
+        assert!(plan.installed.is_some());
+        return Ok(Reply::Installed(fault.is_none()));
+    }
     let is_fast = matches!(step, Step::Verify(_)) && sheet.fast;
     let mut hardening = match step {
         Step::Verify(candidate) => snapshot

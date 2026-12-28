@@ -532,9 +532,11 @@ impl Trace {
             return false;
         };
         assert_eq!(stage.action, Action::Verify);
+        let is_update = self.stages.iter().any(|s| s.result == "resolved");
+        let replays = [symbiote_core::REPLAYS, 0][usize::from(is_update)];
         stage.result == "passed"
             && stage.duration_ms.is_some()
-            && stage.meter.replays.len() == symbiote_core::REPLAYS
+            && stage.meter.replays.len() == replays
             && stage.meter.replays.iter().all(|r| r == "pass")
             && stage.meter.clean_suite()
     }
@@ -837,6 +839,12 @@ impl Trace {
             Reply::SourcesDisagree => "sources_disagree",
             Reply::Judge(true) | Reply::Review(true) => "approved",
             Reply::Judge(false) | Reply::Review(false) => "rejected",
+            Reply::Updated(fix) => {
+                self.edited_paths(&fix.edit);
+                "resolved"
+            }
+            Reply::Installed(true) => "passed",
+            Reply::Installed(false) => "checks_failed",
             Reply::Repair(None) => "no_valid_edit",
             Reply::Repair(Some(edit)) => {
                 self.edited_paths(edit);

@@ -1,4 +1,6 @@
 use super::*;
+mod sealed;
+pub(super) use sealed::replay as sealing;
 use symbiote_core::advisory::{AdvisoryRecord, LockedPackage, classify, order};
 use symbiote_engine::advisory::{
     AdvisorySource, REGISTRY as REGISTRY_DEFAULT, Report, choose, scan,

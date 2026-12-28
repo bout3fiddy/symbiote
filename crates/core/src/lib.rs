@@ -119,6 +119,8 @@ pub struct Proof {
     pub failure: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub judge_reasons: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub update: Option<Box<Change>>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -233,6 +235,8 @@ pub enum Reply {
         probes: [Observation; REPLAYS],
     },
     Review(bool),
+    Updated(Box<Candidate>),
+    Installed(bool),
     Publish {
         branch: String,
         commit: String,
@@ -296,7 +300,7 @@ fn verified(checks: bool, probes: &[Observation; REPLAYS]) -> bool {
 impl Reply {
     pub fn repair_failed(&self) -> bool {
         match self {
-            Self::Repair(None) | Self::Review(false) => true,
+            Self::Repair(None) | Self::Review(false) | Self::Installed(false) => true,
             Self::Verify { checks, probes } => !verified(*checks, probes),
             _ => false,
         }
@@ -384,6 +388,7 @@ impl Step {
                     claim,
                     failure: failure.to_owned(),
                     judge_reasons: vec![],
+                    update: None,
                 }),
                 None => Stop(Unproven),
             },
@@ -393,7 +398,18 @@ impl Step {
             (Judge(_) | Review(_), Reply::InvalidProbe) => Stop(Unproven),
             (Repair(proof), Reply::Repair(Some(edit))) => Verify(Candidate { proof, edit }),
             (Repair(_), Reply::Repair(None)) => Stop(NoRepair),
-            (Verify(candidate), Reply::Verify { checks, probes }) => {
+            (Prove(claim), Reply::Updated(fix))
+                if fix.proof.claim == claim && fix.proof.update.is_some() =>
+            {
+                Verify(*fix)
+            }
+            (Verify(fix), Reply::Installed(true)) if fix.proof.update.is_some() => Review(fix),
+            (Verify(fix), Reply::Installed(false)) if fix.proof.update.is_some() => {
+                Stop(Regression)
+            }
+            (Verify(candidate), Reply::Verify { checks, probes })
+                if candidate.proof.update.is_none() =>
+            {
                 if verified(checks, &probes) {
                     Review(candidate)
                 } else {
@@ -499,7 +515,7 @@ impl Retries {
             (Step::Verify(c), Reply::Verify { checks, probes }) if !verified(*checks, probes) => {
                 &c.proof
             }
-            (Step::Review(c), Reply::Review(false)) => &c.proof,
+            (Step::Review(c), Reply::Review(false)) if c.proof.update.is_none() => &c.proof,
             _ => return None,
         };
         assert!(reply.repair_failed());

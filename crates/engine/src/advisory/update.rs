@@ -182,6 +182,7 @@ impl Repo {
 
 impl Snapshot {
     pub fn install(&self, plan: &mut Plan, (update, edit): (&Update, &Edit)) -> Result<()> {
+        assert!(plan.installed.is_none());
         let (_, updating) = updating(&update.lockfile)?;
         let paths = [&update.manifest, &update.lockfile];
         let is_ours = |path: &String| paths.contains(&path);
@@ -205,6 +206,7 @@ impl Snapshot {
                 contents: text,
             });
         }
+        assert_eq!(files.len(), paths.len());
         let installed = (updating.installed)(&update.package, &update.to);
         let install = (updating.install)(&update.registry);
         let edit = edit.clone();

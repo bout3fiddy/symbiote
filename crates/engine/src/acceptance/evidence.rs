@@ -1,12 +1,13 @@
 use crate::line::AGENT;
 use crate::{Overruled, Repo, Ticket, Trace, journal, keeps_tests};
-use anyhow::{Context, Result, ensure};
-use serde::Serialize;
+use anyhow::{Context, Result, bail, ensure};
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use symbiote_core::{Action, Feedback, Outcome, REPLAYS, ballot::MAJORITY};
 
 const FILE_BYTES_MAX: usize = crate::project::SOURCE_BYTES_MAX;
+const LOCK_BYTES_MAX: usize = 4 * 1024 * 1024;
 
 pub(crate) fn seal(ticket: &Ticket, candidate: &impl Serialize, trace: &Trace) -> Result<String> {
     assert_eq!(ticket.id, trace.run.id);
@@ -60,7 +61,44 @@ pub(crate) fn validate(trace: &Trace, candidate: &Value, finders: &[String]) -> 
                 )),
         "probe mismatch"
     );
-    verify_stages(trace, failure, finders)
+    match candidate["proof"]["update"].is_object() {
+        true => verify_update(trace),
+        false => verify_stages(trace, failure, finders),
+    }
+}
+
+fn verify_update(trace: &Trace) -> Result<()> {
+    assert_eq!(trace.outcome, Some(Outcome::Ready));
+    assert!(trace.run.proposal.is_some());
+    let end = trace
+        .stages
+        .iter()
+        .position(|s| s.action == Action::Publish);
+    let stages = &trace.stages[..=end.context("missing publication")?];
+    let proof = stages.iter().rposition(|s| s.action == Action::Prove);
+    let stages = &stages[proof.context("missing evidence stage")?..];
+    let [prove, verify, review, publish] = stages else {
+        bail!("incomplete verification sequence");
+    };
+    let due = [
+        (prove, Action::Prove, "resolved"),
+        (verify, Action::Verify, "passed"),
+        (review, Action::Review, "approved"),
+        (publish, Action::Publish, "completed"),
+    ];
+    let is_done = |&(stage, action, label): &(&journal::Stage, Action, &str)| {
+        stage.action == action && stage.result == label && stage.duration_ms.is_some()
+    };
+    ensure!(due.iter().all(is_done), "incomplete or out-of-order review");
+    ensure!(
+        review.meter.approvers().len() >= MAJORITY,
+        "panel incomplete"
+    );
+    ensure!(
+        verify.meter.replays.is_empty() && verify.meter.clean_suite(),
+        "project checks incomplete"
+    );
+    Ok(())
 }
 
 fn verify_stages(trace: &Trace, failure: &str, finders: &[String]) -> Result<()> {
@@ -199,13 +237,15 @@ impl Repo {
             "changed file set"
         );
         let scope = inventory.path_scope(runtime);
+        let is_update = !info["evidence"]["candidate"]["proof"]["update"].is_null();
         let mut files = Vec::with_capacity(paths.len());
         for path in paths {
-            let eligible = scope.get(path.as_str()) == Some(&"eligible");
+            let eligible = is_update || scope.get(path.as_str()) == Some(&"eligible");
             let is_test = !eligible && runtime.is_test(&path);
             let is_open = inventory.guidance.takes_checks(runtime, &path);
             let is = (eligible, is_test, is_open);
-            files.push(self.bundle_file(path, (base, commit), is, &tests)?);
+            let most = [FILE_BYTES_MAX, LOCK_BYTES_MAX][usize::from(is_update)];
+            files.push(self.bundle_file(path, (base, commit), (is, most), &tests)?);
         }
         assert_eq!(files.len(), actual.split_terminator('\0').count());
         assert!(!files.is_empty());
@@ -255,6 +295,14 @@ impl Repo {
     ) -> Result<()> {
         let ticket = &trace.run;
         let base = &ticket.base.head;
+        let proof = &info["evidence"]["candidate"]["proof"]["update"];
+        if !proof.is_null() {
+            let update = symbiote_core::Update::deserialize(&proof["update"])?;
+            let due = [&update.manifest, &update.lockfile];
+            let is_both = due.iter().all(|path| trace.changed.contains(path));
+            ensure!(is_both && trace.changed.len() == 2, "repair outside policy");
+            return Ok(());
+        }
         let scope = inventory.path_scope(runtime);
         let paths = &trace.changed;
         let probe = info["evidence"]["candidate"]["proof"]["claim"]["probe"]
@@ -297,7 +345,7 @@ impl Repo {
         &self,
         path: String,
         (base, commit): (&str, &str),
-        (eligible, is_test, is_open): (bool, bool, bool),
+        ((eligible, is_test, is_open), most): ((bool, bool, bool), usize),
         tests: &[Overruled],
     ) -> Result<crate::Patch> {
         let entry = self.git(&["--literal-pathspecs", "ls-tree", "-z", commit, "--", &path])?;
@@ -320,7 +368,7 @@ impl Repo {
         let contents = String::from_utf8(self.bytes(
             &["cat-file", "blob", &format!("{commit}:{path}")],
             vec![],
-            FILE_BYTES_MAX,
+            most,
         )?)?;
         if !eligible && !is_new {
             let before = String::from_utf8(self.bytes(

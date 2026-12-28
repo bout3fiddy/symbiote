@@ -24,11 +24,46 @@ pub use verification::{check as check_sandbox, known_failures};
 
 use anyhow::Result;
 use symbiote_core::{Reply, Step};
+use symbiote_engine::advisory::AdvisorySource;
 use symbiote_engine::{Plan, Sheet, Snapshot, Workers};
 
 pub struct Team<M, S> {
     pub model: M,
     pub sandbox: S,
+}
+
+pub struct Updating<M, S, A> {
+    pub team: Team<M, S>,
+    pub source: A,
+}
+
+impl<M: ModelProvider, S: Sandbox, A: AdvisorySource> Workers for Updating<M, S, A> {
+    fn models(&self) -> &'static [&'static str] {
+        self.team.models()
+    }
+    fn execute(
+        &mut self,
+        step: &Step,
+        plan: &Plan,
+        snapshot: &Snapshot,
+        sheet: &mut Sheet,
+    ) -> Result<Reply> {
+        assert!(!plan.target.is_empty());
+        assert_eq!(plan.recipe.probe_path, snapshot.probe_path);
+        if let Step::Prove(claim) = step
+            && plan.update.is_some()
+        {
+            let place = (plan, snapshot);
+            return update::prove(&mut self.team.sandbox, &mut self.source, place, claim);
+        }
+        self.team.execute(step, plan, snapshot, sheet)
+    }
+
+    fn tidy(&self, project: &str, run: u64) -> Result<()> {
+        assert!(!project.is_empty());
+        assert!(run > 0);
+        self.team.tidy(project, run)
+    }
 }
 
 impl<M: ModelProvider, S: Sandbox> Workers for Team<M, S> {

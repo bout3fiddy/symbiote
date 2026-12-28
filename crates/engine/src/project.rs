@@ -105,6 +105,7 @@ pub struct Plan {
     pub overruled: Vec<crate::Overruled>,
     pub closed: BTreeSet<String>,
     pub installed: Option<Installed>,
+    pub update: Option<symbiote_core::Update>,
     pub(crate) documents: std::collections::BTreeMap<String, String>,
     config: (Config, serde_json::Value),
     files: Vec<File>,
@@ -237,6 +238,17 @@ impl Plan {
         assert!(!new.files.is_empty());
         self.installed = Some(new);
         Ok(())
+    }
+
+    pub(crate) fn for_update(&mut self, update: &symbiote_core::Update) {
+        assert!(self.update.is_none());
+        assert!(self.installed.is_none());
+        self.target.clone_from(&update.manifest);
+        self.companions.clear();
+        self.change_diff = None;
+        self.max_files = self.max_files.max(2);
+        self.spare_test(true, "an update changes no code");
+        self.update = Some(update.clone());
     }
 
     pub(crate) fn mode(&self, path: &str) -> Result<String> {

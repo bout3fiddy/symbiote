@@ -178,6 +178,7 @@ fn fast_verify(
         claim,
         failure: "expected 9".into(),
         judge_reasons: Vec::new(),
+        update: None,
     };
     let step = Step::Verify(Candidate { proof, edit });
     let mut sheet = Sheet {

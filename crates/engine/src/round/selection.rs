@@ -196,7 +196,7 @@ impl Selection {
         assert!(selected.start.is_some() || selected.known.is_none());
         if let Some(Step::Prove(claim)) = &selected.start {
             assert!(!held.contains(&plan.target));
-            assert!(plan.editable.contains_key(&plan.target));
+            assert!(plan.editable.contains_key(&plan.target) || plan.update.is_some());
             plan.keep_to(claim);
         }
         Ok(selected)
@@ -274,6 +274,15 @@ impl Selection {
         let own = row.bug()?.runtime;
         if let Some(own) = own.filter(|own| *own != plan.recipe.runtime) {
             return leave_to(repo, next, own);
+        }
+        if let Some(update) = &row.bug()?.update {
+            if !held.contains(&update.manifest) {
+                plan.for_update(update);
+                self.bug = Some(id);
+                self.start = row.bug()?.claim.clone().map(Step::Prove);
+                ensure!(self.start.is_some(), "an update without a claim");
+            }
+            return Ok(());
         }
         let runs = bugs::runs_on(&repo.store().open()?, id)?;
         let seen = self.seen(repo, row.bug()?, &runs)?;

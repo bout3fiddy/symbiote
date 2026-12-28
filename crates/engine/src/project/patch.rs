@@ -32,6 +32,11 @@ struct Edits {
 impl Snapshot {
     pub fn try_patched(&self, plan: &Plan, edit: &Edit) -> Result<Vec<Patch>, String> {
         assert!(plan.files_max() <= crate::learning::FILES_PER_REPAIR);
+        if let Some(installed) = &plan.installed {
+            let is_it = installed.edit == *edit;
+            let files = is_it.then(|| installed.files.clone());
+            return files.ok_or_else(|| "not the resolved update".into());
+        }
         let mut edits = Edits::default();
         for change in &edit.edits {
             edits.apply(self, plan, change)?;

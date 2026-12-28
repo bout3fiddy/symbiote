@@ -44,6 +44,7 @@ fn rechecks() {
         claim: claim.clone(),
         failure: "limit".into(),
         judge_reasons: vec![],
+        update: None,
     };
     let lost = Step::Stop(Outcome::Stale);
     let tests = [None, Some(""), Some("limit test")];

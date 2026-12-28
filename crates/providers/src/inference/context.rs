@@ -96,7 +96,10 @@ pub(super) fn prepare<'a>(
         Step::Repair(proof) => (writer(plan, sheet), repair.as_str(), json!(proof)),
         Step::Review(candidate) => (
             ("", KNOBS.review),
-            include_str!("../../prompts/review.txt"),
+            match candidate.proof.update {
+                Some(_) => include_str!("../../prompts/review_update.txt"),
+                None => include_str!("../../prompts/review.txt"),
+            },
             json!(candidate),
         ),
         _ => bail!("invalid inference stage"),
@@ -171,7 +174,9 @@ fn message(step: &Step, plan: &Plan, system: &str, evidence: Value, sheet: &mut 
     };
     let stage_instructions = format!(
         "{system}\nprobe_format\n{}",
-        if existing {
+        if plan.update.is_some() {
+            "An update has no probe."
+        } else if existing {
             "The probe is the original tracked test file. Its named test failed three times on \
                 the unchanged revision. Treat the assertions as fixed. Preserve all supported \
                 behavior and reject changes that drop features, suppress failures or special-case \
@@ -311,7 +316,7 @@ pub(super) fn prefix(
         project["repo_docs"] = docs.collect();
     }
     let mut prefix = project.to_string();
-    if !matches!(step, Step::Find) {
+    if !matches!(step, Step::Find) && plan.update.is_none() {
         let focused = focused(plan, snapshot, step, is_fast)?.to_string();
         assert!(prefix.ends_with('}') && focused.len() > 2);
         prefix.pop();
