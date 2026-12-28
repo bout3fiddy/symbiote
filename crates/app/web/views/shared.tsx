@@ -3,7 +3,7 @@ import { useMemo } from 'preact/hooks'
 import type { Bug, Facts, Rated } from '../facts'
 import { ago, base, many, span } from '../facts'
 import type { Open } from '../health'
-import { given_up, pile_names, piles, severity_names, standing } from '../health'
+import { back, given_up, pile_names, piles, resting, severity_names, standing } from '../health'
 import { api, to_bug, to_file, to_run, to_view } from '../links'
 import { Code, Empty, Key, Lines, Piles, Row, State, Words } from '../parts'
 import type { Run } from '../store'
@@ -36,11 +36,12 @@ export function OpenRows({ bugs, facts, now }: { bugs: Open[]; facts: Facts; now
 }
 
 export function Stands({ stands, now, chosen = '', children }: { stands: Open[]; now: number; chosen?: string; children?: ComponentChildren }) {
-  const shown = piles.map((step) => {
+  const shown = piles.flatMap((step) => {
     const bugs = stands.filter((bug) => bug.step === step)
+    if (step === given_up && !bugs.length && chosen !== step) return []
     const longest = bugs.length ? span(now - Math.min(...bugs.map((bug) => bug.since_ms))) : ''
     return {
-      name: pile_names[step]!, href: to_view(`bugs/${step}`), apart: step === given_up, note: bugs.length > 1 ? `Up to ${longest}` : longest,
+      name: pile_names[step]!, href: to_view(`bugs/${step}`), apart: step === given_up || step === resting, note: step === resting && bugs.length ? `Next ${back(Math.min(...bugs.map((bug) => bug.until_ms ?? 0)), now)}` : bugs.length > 1 ? `Up to ${longest}` : longest,
       bugs: bugs.map((bug) => `${bug.is_proven ? bug.severity : 'claimed'}${bug.is_now ? ' now' : ''}`),
     }
   })

@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'preact/hooks'
 import type { Bug, Facts } from '../facts'
-import { ago, base, cost, disagree, ending, gap, is_lost, many, money, span, spent, track, tries, useful, won } from '../facts'
+import { ago, base, cost, date, disagree, ending, gap, is_lost, many, money, span, spent, time, track, tries, useful, won } from '../facts'
 import { Head } from '../head'
 import { bugs_by, pile_names, piles, severities, stands_of } from '../health'
 import { to_file, to_run, to_view } from '../links'
@@ -63,6 +63,7 @@ function Why({ facts, bug, now }: { facts: Facts; bug: Bug; now: number }) {
   const next = bug.word === disagree ? ['A person has to decide', 'Tell an agent whether this is a bug. Symbiote then fixes it, or leaves it alone.']
     : is_lost(facts.yard) ? ['Not known whether Symbiote goes on', 'It cannot read its records right now.']
     : bug.row ? ['Symbiote goes on with it', 'It waits for its turn.']
+    : bug.rests_until_ms ? ['Symbiote lets it rest', bug.rests_until_ms > now ? `It runs the test again on ${date(bug.rests_until_ms)} at ${time(bug.rests_until_ms)}.` : 'It runs the test again soon.']
     : ['Symbiote has stopped trying', 'It starts again once the bug is reported again with `symbiote bug`.']
   return (
     <Panel title="Why it is still open" note={written ? `Symbiote wrote ${many(written, 'fix', 'fixes')}, and ${written === 1 ? 'it did not hold' : 'none held'}.` : ''}>

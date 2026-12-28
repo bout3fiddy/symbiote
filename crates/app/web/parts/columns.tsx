@@ -11,7 +11,7 @@ const paint: Record<string, string> = {
   critical: 'var(--color-bug-deep)',
   high: 'var(--color-bug-text)',
   medium: 'var(--color-bug)',
-  low: 'var(--color-bug-mid)',
+  low: 'var(--color-bug-low)',
   unrated: 'var(--color-pipe)',
 }
 

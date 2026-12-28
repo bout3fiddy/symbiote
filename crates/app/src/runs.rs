@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
+use symbiote_core::Outcome;
 use symbiote_engine::Repo;
 
 const RUNS_MAX: usize = 16 * 1024;
@@ -38,6 +39,7 @@ pub struct Run {
     pub started_ms: u64,
     pub finished_ms: Option<u64>,
     pub end: End,
+    pub merged: bool,
     pub title: Option<String>,
     pub severity: Option<String>,
     pub story: Option<String>,
@@ -219,6 +221,7 @@ fn summary(trace: &Value, proof: &Value, hunt_nano_usd: u64) -> Result<Run> {
     let evidence = claim["evidence"].as_str().unwrap_or_default();
     let marked = trace["feedback"].as_str();
     let reason = marked.unwrap_or_else(|| last_reason(&steps));
+    let outcome: Option<Outcome> = Option::deserialize(&trace["outcome"])?;
     Ok(Run {
         id: head.id,
         row: trace["run"]["bug"].as_u64(),
@@ -227,7 +230,8 @@ fn summary(trace: &Value, proof: &Value, hunt_nano_usd: u64) -> Result<Run> {
         lens: text(&trace["lens"]).unwrap_or_default(),
         started_ms: trace["started_ms"].as_u64().unwrap_or(0),
         finished_ms: trace["finished_ms"].as_u64(),
-        end: End::of(Option::deserialize(&trace["outcome"])?, reason),
+        end: End::of(outcome, reason),
+        merged: outcome == Some(Outcome::Landed),
         title,
         severity: text(&claim["severity"]),
         story: text(&claim["claim"]),

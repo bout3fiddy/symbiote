@@ -3,9 +3,9 @@ import type { Facts } from '../facts'
 import { gap, is_lost, money, span, tries } from '../facts'
 import type { Point } from '../focus'
 import { doing, points_of } from '../focus'
-import { bugs_by, reading_by, rules_by, severities, severity_names, severity_of, stands_of } from '../health'
+import { bugs_by, reading_by, repairs_by, rules_by, severities, severity_names, severity_of, stands_of } from '../health'
 import { to_view } from '../links'
-import { Band, Columns, Empty, Figure, Focus, Key, Names, Panel, Row, State, Tally, Words } from '../parts'
+import { Band, Columns, Empty, Figure, Focus, Key, Names, Panel, Row, State, Tally, Trends, Words } from '../parts'
 import { Probe } from '../probe'
 import { useClock } from '../store'
 import { Ground, Wide } from '../whole'
@@ -14,6 +14,7 @@ import { OpenRows, Stands } from './shared'
 
 const day = 86_400_000
 const rows_shown = 6
+const cents_goal = 10
 type Bugs = ReturnType<typeof bugs_by>
 
 function Proof({ point: { sides, bugs } }: { point: Point }) {
@@ -94,12 +95,26 @@ function Small({ facts, bugs, now }: { facts: Facts; bugs: Bugs; now: number }) 
   )
 }
 
+function Repairs({ facts, now }: { facts: Facts; now: number }) {
+  const { days, last } = useMemo(() => repairs_by(facts, now), [facts])
+  const cents = (each: typeof last) => (each.merged ? Math.round(each.fixing + each.finding).toLocaleString('en-GB') : '')
+  const share = (each: typeof last) => (each.share === null ? '' : `${Math.round(each.share)}%`)
+  const part = (name: string, each: typeof last, value: number) => ({ name: each.merged ? `${name} ${Math.round(value)}` : name, tone: name === 'Fixing' ? 'plain' : 'dim' })
+  const names = days.map((each, k) => (k === days.length - 1 ? 'Today so\u00a0far' : each.name))
+  if (!days.some((each) => each.merged || each.share !== null)) return null
+  const rows = (each: typeof last) => [
+    { name: 'Fixes merged', value: each.merged.toLocaleString('en-GB'), said: days.map((d) => d.merged.toLocaleString('en-GB')), parts: days.map((d) => [{ tone: 'fixed', value: d.merged }]) },
+    { name: 'Cents a merged fix', value: cents(each) || '–', said: days.map(cents), goal: cents_goal, tall: 88, names: [part('Fixing', each, each.fixing), part('Finding', each, each.finding), { name: `Goal ${cents_goal}`, tone: 'goal' }], parts: days.map((d) => [{ tone: 'plain', value: d.fixing }, { tone: 'dim', value: d.finding }]) },
+    { name: 'Repairs that get through', value: share(each) || '–', said: days.map(share), parts: days.map((d) => (d.share === null ? [] : [{ tone: 'fixed', value: d.share }, { tone: 'bare', value: 100 - d.share }])) },
+  ]
+  return <Wide>{(wide) => <Probe count={days.length}>{(at) => <Trends wide={wide} at={at} days={names} rows={rows(days[at] ?? last)} />}</Probe>}</Wide>
+}
+
 function Itself({ facts, now }: { facts: Facts; now: number }) {
   const from = now - day
   const usd = facts.every.flatMap(tries).filter((s) => s.started_ms > from).reduce((sum, s) => sum + s.usd, 0)
-  const fixed = facts.bugs.filter((b) => b.word === 'Fixed' && b.fixed_ms > from).length
   const { kind, word, note } = doing(facts, now)
-  const spent = is_lost(facts.yard) || usd === 0 ? '' : `${money(usd)} in a day${fixed ? `, ${money(usd / fixed)} a fix` : ''}`
+  const spent = is_lost(facts.yard) || usd === 0 ? '' : `${money(usd)} in 24 hours`
   return <Row last href={to_view('performance')} title="Symbiote" note={kind === 'working' ? note : `${word}. ${note}`} end={<Words kind="small" firm>{spent || 'Speed and cost'}</Words>} />
 }
 
@@ -141,7 +156,10 @@ export function Home({ facts }: { facts: Facts }) {
             </div>
           )}
         </>}
-        <div class="full ruled"><Itself facts={facts} now={now} /></div>
+        <div class="full ruled">
+          <Itself facts={facts} now={now} />
+          {!lost && <Repairs facts={facts} now={now} />}
+        </div>
       </div>
     </>
   )

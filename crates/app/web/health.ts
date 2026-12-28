@@ -1,5 +1,5 @@
 import type { Bug, Facts, Rated } from './facts'
-import { action_of, ago, answered, disagree, gap, order, since, span, step_names, tries } from './facts'
+import { action_of, ago, answered, date, disagree, gap, order, since, span, step_names, tries } from './facts'
 import type { Rule } from './invariants'
 import { looked } from './invariants'
 import type { BugRow, Run } from './store'
@@ -22,7 +22,7 @@ export const days_of = (now: number): Day[] =>
     from.setDate(from.getDate() + k + 1 - days_shown)
     to.setTime(from.getTime())
     to.setDate(to.getDate() + 1)
-    return { name: from.toLocaleDateString('en-GB', { day: 'numeric', month: 'short' }), from: from.getTime(), to: Math.min(now, to.getTime()) }
+    return { name: date(from.getTime()), from: from.getTime(), to: Math.min(now, to.getTime()) }
   })
 
 const proof_ms = (run: Run) => Math.min(Infinity, ...tries(run).filter((s) => s.action === 'prove' && s.result === 'reproduced').map((s) => s.started_ms + (s.ms ?? 0)))
@@ -65,11 +65,12 @@ export function bugs_by(facts: Facts, now: number) {
   return { open, claims, days, oldest_ms, fixed, again }
 }
 
-export type Stand = { step: string; since_ms: number; is_now: boolean }
+export type Stand = { step: string; since_ms: number; is_now: boolean; until_ms?: number }
 export type Open = Stand & { id: number; title: string; file: string; severity: Severity; first_ms: number; run: number; is_proven: boolean }
 export const given_up = 'stopped'
-export const piles = [given_up, ...order]
-export const pile_names: Record<string, string> = { [given_up]: 'Given up', ...step_names }
+export const resting = 'resting'
+export const piles = [given_up, resting, ...order]
+export const pile_names: Record<string, string> = { [given_up]: 'Given up', [resting]: 'Resting', ...step_names }
 
 function stand_of({ yard }: Facts, row: BugRow | undefined, last: Run | undefined, still: string, first_ms: number): Stand {
   const run = yard.runs.get(row?.run ?? 0) ?? last
@@ -79,14 +80,32 @@ function stand_of({ yard }: Facts, row: BugRow | undefined, last: Run | undefine
 }
 
 export function stands_of(facts: Facts, { open, claims }: Pick<ReturnType<typeof bugs_by>, 'open' | 'claims'>): Open[] {
-  const still = (bug: Bug) => (bug.kind === 'ready' ? 'publish' : bug.word === disagree ? 'judge' : given_up)
-  const proven = open.map((bug) => ({ id: bug.id, title: bug.title, file: bug.file, severity: severity_of(bug.severity), first_ms: proved_ms(bug), run: bug.runs.at(-1)!.id, is_proven: true, ...stand_of(facts, bug.row, bug.runs.at(-1), still(bug), bug.first_ms) }))
+  const still = (bug: Bug) => (bug.kind === 'ready' ? 'publish' : bug.word === disagree ? 'judge' : bug.rests_until_ms ? resting : given_up)
+  const proven = open.map((bug) => ({ id: bug.id, title: bug.title, file: bug.file, severity: severity_of(bug.severity), first_ms: proved_ms(bug), run: bug.runs.at(-1)!.id, is_proven: true, until_ms: bug.rests_until_ms, ...stand_of(facts, bug.row, bug.runs.at(-1), still(bug), bug.first_ms) }))
   const rest = claims.map((claim) => ({ id: claim.id, title: claim.title, file: claim.file, severity: claim.severity, first_ms: claim.found_ms, run: claim.row?.run ?? 0, is_proven: false, ...stand_of(facts, claim.row, undefined, 'prove', claim.found_ms) }))
   return [...proven, ...rest]
 }
 
-export const standing = ({ step, since_ms, is_now }: Stand, now: number) =>
-  is_now ? `in ${pile_names[step]} for ${span(now - since_ms)}` : step === given_up ? `given up ${ago(since_ms, now)}` : `waiting ${span(now - since_ms)} for ${pile_names[step]}`
+export const back = (until_ms: number, now: number) => (until_ms > now ? `in ${span(until_ms - now)}` : 'soon')
+export const standing = ({ step, since_ms, is_now, until_ms = 0 }: Stand, now: number) =>
+  is_now ? `in ${pile_names[step]} for ${span(now - since_ms)}` : step === given_up ? `given up ${ago(since_ms, now)}` : step === resting ? `resting, back ${back(until_ms, now)}` : `waiting ${span(now - since_ms)} for ${pile_names[step]}`
+
+const fixing = new Set(['judge', 'repair', 'verify', 'review', 'publish'])
+const is_decided = (run: Run) => run.finished_ms !== null && !['lost', 'paused', 'ready'].includes(run.end.kind)
+
+export function repairs_by({ every }: Facts, now: number) {
+  const steps = every.flatMap(tries)
+  const ended = every.filter(is_decided)
+  const between = (from: number, to: number) => {
+    const own = ended.filter((run) => run.finished_ms! > from && run.finished_ms! <= to)
+    const repairs = own.filter((run) => tries(run).some((step) => step.action === 'repair'))
+    const merged = own.filter((run) => run.merged).length
+    const paid = steps.filter((step) => step.started_ms > from && step.started_ms <= to)
+    const cents = (is_fixing: boolean) => (100 * paid.reduce((sum, step) => sum + (fixing.has(step.action) === is_fixing ? step.usd : 0), 0)) / Math.max(1, merged)
+    return { merged, fixing: merged ? cents(true) : 0, finding: merged ? cents(false) : 0, share: repairs.length ? (100 * repairs.filter((run) => run.merged).length) / repairs.length : null }
+  }
+  return { days: days_of(now).map(({ name, from, to }) => ({ name, ...between(from, to) })), last: between(now - 86_400_000, now) }
+}
 
 type Reading = 'checked' | 'changed' | 'bare'
 

@@ -4,7 +4,7 @@ const paint: Record<string, string> = {
   critical: 'var(--color-bug-deep)',
   high: 'var(--color-bug-text)',
   medium: 'var(--color-bug)',
-  low: 'var(--color-bug-mid)',
+  low: 'var(--color-bug-low)',
   unrated: 'var(--color-pipe)',
 }
 const grain = 'conic-gradient(var(--color-bug) 25%, transparent 0 50%, var(--color-bug) 0 75%, transparent 0)'
@@ -15,7 +15,7 @@ const rest = 14
 
 export default function Piles({
   piles = [
-    { name: 'Given up', note: 'Up to 3 days', bugs: ['critical', 'high', 'high', 'medium', 'medium', 'low'], apart: true },
+    { name: 'Resting', note: 'Next in 3 h', bugs: ['critical', 'high', 'high', 'medium', 'medium', 'low'], apart: true },
     { name: 'Read', note: 'Up to 24 h', bugs: ['claimed', 'claimed', 'claimed', 'claimed'] },
     { name: 'Prove', note: 'Up to 37 h', bugs: ['high', 'medium', 'claimed', 'claimed', 'claimed', 'claimed', 'claimed', 'claimed', 'claimed'] },
     { name: 'Check', bugs: [] },

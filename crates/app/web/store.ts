@@ -7,7 +7,7 @@ export type End = {
 }
 export type Run = {
   id: number; row: number | null; file: string; home: string; lens: string; started_ms: number; finished_ms: number | null
-  end: End; title: string | null; severity: string | null; story: string | null; test: string | null; steps: Step[]; earlier: Step[]; hunt_usd: number; noted: boolean
+  end: End; merged: boolean; title: string | null; severity: string | null; story: string | null; test: string | null; steps: Step[]; earlier: Step[]; hunt_usd: number; noted: boolean
 }
 export type Fn = { name: string; line: number; lines: number; branches: number }
 export type File = {
@@ -31,7 +31,7 @@ export type Yard = {
   active: number[]; budget: Budget | null; runs: Map<number, Run>; code: Code | null; map: Atlas | null; invariants: number; ahead_ms: number
   check: { head: string; failing: number } | null; disputes: Invariant[]; rows: BugRow[]; automatic: boolean
 }
-export type BugRow = { id: number; after?: number; of?: number; outcome?: string; is_over: boolean; found_ms: number; settled_ms?: number; harm?: string; file?: string; title?: string; run?: number; step?: string }
+export type BugRow = { id: number; after?: number; of?: number; outcome?: string; is_over: boolean; found_ms: number; settled_ms?: number; rests_until_ms?: number; harm?: string; file?: string; title?: string; run?: number; step?: string }
 type Sheet = Omit<Yard, 'runs' | 'rows' | 'ahead_ms'> & { runs: Run[]; rows: BugRow[] | null }
 
 let names: string[] | null = null

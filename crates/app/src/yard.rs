@@ -12,6 +12,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
+use symbiote_core::pace::DAY_MS;
 use symbiote_engine::{Repo, bounded, now_ms};
 
 const BEAT: Duration = Duration::from_millis(700);
@@ -19,7 +20,7 @@ const HEAD_BEAT: Duration = Duration::from_secs(20);
 const BUDGET_BEAT: Duration = Duration::from_secs(45);
 const FOLLOWERS_MAX: usize = 48;
 const STATUS_BYTES_MAX: usize = 128 * 1024;
-const ROWS_MS: u64 = 8 * 24 * 60 * 60 * 1000;
+const ROWS_MS: u64 = 8 * DAY_MS;
 const ROWS: &str = "WITH part AS MATERIALIZED (
         SELECT id, parent, run, CASE kind WHEN 'files' THEN 'hunt'
             WHEN 'approval' THEN 'publish'
@@ -31,6 +32,12 @@ const ROWS: &str = "WITH part AS MATERIALIZED (
         'is_over', json(iif(bug.state = 'done', 'true', 'false')), 'found_ms', bug.added_ms,
         'settled_ms', iif(bug.state = 'done',
             (SELECT record ->> '$.finished_ms' FROM run WHERE id = bug.run), NULL),
+        'rests_until_ms', iif(bug.outcome IN ('no_repair', 'regression', 'rejected')
+            AND bug.body ->> '$.claim' IS NOT NULL AND bug.body ->> '$.undo' IS NULL
+            AND NOT EXISTS (SELECT 1 FROM line AS later
+                WHERE later.kind = 'bug' AND later.same = bug.same AND later.id > bug.id),
+            (SELECT record ->> '$.finished_ms' + (?3 << min(bug.takes, 16) - 1) FROM run
+                WHERE id = bug.run AND record ->> '$.feedback' IS NOT 'false-positive'), NULL),
         'harm', bug.harm, 'file', iif(bug.state = 'done', NULL, bug.body ->> '$.target'),
         'title', iif(bug.state = 'done', NULL, substr(bug.words, 1, 240)),
         'run', iif(bug.state = 'done', NULL, coalesce(part.run, bug.run)),
@@ -44,7 +51,8 @@ const ROWS: &str = "WITH part AS MATERIALIZED (
         ON above.id = iif(up.kind = 'files', up.parent, up.id) AND above.kind = 'bug'
     LEFT JOIN part ON part.id = (SELECT max(id) FROM part AS near
         WHERE bug.state <> 'done' AND (near.parent = bug.id OR near.run = bug.run))
-    WHERE bug.kind = 'bug' AND (bug.state <> 'done' OR bug.outcome = 'disputed'
+    WHERE bug.kind = 'bug' AND (bug.state <> 'done'
+        OR bug.outcome IN ('disputed', 'no_repair', 'regression', 'rejected')
         OR up.kind = 'fix' OR above.id IS NOT NULL OR bug.added_ms > ?2
         OR bug.id IN (SELECT value FROM json_each(?1)))
     ORDER BY bug.id";
@@ -370,7 +378,8 @@ impl Yard {
         let is_disputed = |run: &&Run| run.end.bug.is_some_and(|(_, word)| word == DISPUTED);
         let disputed: Vec<_> = runs.filter(is_disputed).filter_map(|run| run.row).collect();
         let since = now_ms()?.saturating_sub(ROWS_MS);
-        let rows = self.repo.read(ROWS, (json!(disputed).to_string(), since))?;
+        let disputed_ids = json!(disputed).to_string();
+        let rows = self.repo.read(ROWS, (disputed_ids, since, DAY_MS))?;
         assert!(disputed.len() <= self.runs.kept.len());
         let found = self.repo.invariants(INVARIANTS_MAX)?;
         let rules = found["invariants"].as_array().context("no invariants")?;

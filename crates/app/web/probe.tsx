@@ -7,6 +7,7 @@ export function Probe({ count, children }: { count: number; children: (at: numbe
     const plot = (event.currentTarget as HTMLElement).querySelector('[layer-name="Plot"]')
     if (!plot || count < 1) return
     const box = plot.getBoundingClientRect()
+    if (event.clientX < box.left) return move(-1)
     const share = (event.clientX - box.left) / Math.max(1, box.width)
     const cells = [...plot.children].map((cell) => cell.getBoundingClientRect())
     const near = cells.length > 1 || count === 1 ? cells.findLastIndex((cell) => cell.left <= event.clientX) : Math.round(share * (count - 1))

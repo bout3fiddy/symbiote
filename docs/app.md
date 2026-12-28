@@ -20,11 +20,20 @@ The first page lists every project, the one with the most open bugs at the top. 
 - **Not yet proven**: a bug that was found or handed in, with no failing test so far. It counts once, however many times it was tried.
 - **Critical, High, Medium, Low**: how serious the finder rated the bug. A bug handed in by a person or an agent is **Not rated** until a finder has read it.
 - **Open bugs by step**: every square is an open bug, piled up at the step it waits for. It has the colour of how serious the bug is, or is dotted while the bug is not yet proven. A blue edge means it is being worked on. The time says how long the one that has waited longest has been there. A proven bug goes back to `Prove` when its test has to be written again.
-- **Given up**: Symbiote has stopped trying. It starts again once the bug is reported again with `symbiote bug`.
+- **Resting**: a proven bug whose rounds have all failed so far. Symbiote runs its test again by itself after a rest, and the time says when the next one is due. The [command line guide](cli.md) has the rule for how long.
+- **Given up**: Symbiote has stopped trying, and the bug is not coming back by itself. It starts again once the bug is reported again with `symbiote bug`. The pile is there only while it holds a bug.
 - **Code read since last change**: the share of lines in files that Symbiote started to read after their last edit. Earlier days use today's file sizes.
 - **Bugs fixed**: fixes that were merged, and bugs whose failing test passes by now.
 - **Rules broken**: invariants with a proven bug that is still open. Bugs handed in without a rule are left out.
 - **Fixes that came back**: bugs whose merged fix was marked wrong later.
+
+The last part of a project's home is about Symbiote itself. Its three drawings share the same seven days, and the large numbers beside them count the last 24 hours, or the day you touch.
+
+- **Fixes merged**: rounds whose fix was merged on that day, also when the fix was marked wrong later. `Bugs fixed` further up counts bugs instead, so the two can differ.
+- **Cents a merged fix**: everything spent on that day, divided by the fixes merged on that day. Searches that found nothing and refused fixes are in it. `Finding` is every step up to the failing test, `Fixing` every step after it. The dashed line is the goal of 10 cents. A day more than three times as dear as the middle one is cut off, with a gap near its top; its number is still the whole amount. A day with no merged fix has no number.
+- **Repairs that get through**: of the rounds that wrote a fix and ended on that day, the share that was merged. Rounds that were cut off or still wait to be merged are left out.
+
+Today is dotted, because it is not over yet.
 
 Touch a pile to see its bugs, and a day in a chart to read its figures. Days begin at midnight on the device that shows the page. In the picture of the code, a file with an open bug has the colour of its most serious one, and a file with only unproven bugs is dotted orange.
 

@@ -44,7 +44,7 @@
       "file": "parts/area.tsx",
       "uses": [],
       "paper": "Ca2",
-      "sent": "816314621343513157"
+      "sent": "16769931622769222336"
     },
     {
       "name": "Diagram",
@@ -94,7 +94,7 @@
         "Words"
       ],
       "paper": "Ca6",
-      "sent": "7174531082344574871"
+      "sent": "3886329361620088198"
     },
     {
       "name": "Key",
@@ -224,7 +224,17 @@
         "Words"
       ],
       "paper": "CaE",
-      "sent": "12763308656791781779"
+      "sent": "14607242133897380356"
+    },
+    {
+      "name": "Trends",
+      "about": "A few measures by day, one below the other on the same days. Dots mark the day that is not over, a dashed line the goal, and a gap a column too tall to draw.",
+      "file": "parts/trends.tsx",
+      "uses": [
+        "Words"
+      ],
+      "paper": "CaZ",
+      "sent": "16872312384620273225"
     },
     {
       "name": "Piles",
@@ -234,7 +244,7 @@
         "Words"
       ],
       "paper": "CaY",
-      "sent": "2380771483633989048"
+      "sent": "11450121756221161948"
     },
     {
       "name": "Code",
