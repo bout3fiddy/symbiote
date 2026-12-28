@@ -4,7 +4,7 @@ use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
 
 const FILE: &str = "advisories.json";
-const LEDGER_BYTES_MAX: usize = 512 * 1024;
+const LEDGER_BYTES_MAX: usize = 4 * 1024 * 1024;
 const HASH_CHARS: usize = 64;
 const SOURCE_BYTES_MAX: usize = 64;
 

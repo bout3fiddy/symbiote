@@ -62,15 +62,15 @@ pub(super) fn collect_locked(repo: &Repo, head: &str) -> Result<(String, Vec<Loc
             _ => vec![],
         };
         for pkg in parsed {
-            if packages.len() >= LOCKED_PACKAGES_MAX {
-                break;
-            }
             if seen.insert(pkg.clone()) {
                 packages.push(pkg);
             }
         }
+        ensure!(
+            packages.len() <= LOCKED_PACKAGES_MAX,
+            "too many locked packages to look at"
+        );
     }
     assert_eq!(seen.len(), packages.len());
-    assert!(packages.len() <= LOCKED_PACKAGES_MAX);
     Ok((format!("{:x}", hasher.finalize()), packages))
 }

@@ -1,6 +1,7 @@
 use std::collections::BTreeSet;
 use symbiote_core::advisory::{LOCKED_PACKAGES_MAX, LockedPackage};
 
+const READ_MAX: usize = LOCKED_PACKAGES_MAX + 1;
 const NAME_BYTES_MAX: usize = 256;
 const VERSION_BYTES_MAX: usize = 128;
 
@@ -13,7 +14,7 @@ fn push_package(
 ) {
     assert_eq!(out.len(), seen.len());
     assert!(matches!(eco, "npm" | "crates.io" | "PyPI" | "Go"));
-    if out.len() >= LOCKED_PACKAGES_MAX {
+    if out.len() >= READ_MAX {
         return;
     }
     let name = name.trim();
@@ -34,7 +35,7 @@ fn push_package(
             name: key.1,
             version: key.2,
         });
-        assert!(out.len() <= LOCKED_PACKAGES_MAX);
+        assert!(out.len() <= READ_MAX);
         assert_eq!(seen.len(), out.len());
     }
 }
@@ -43,7 +44,7 @@ pub fn parse_bun_lock(text: &str) -> Vec<LockedPackage> {
     let mut out = Vec::new();
     let mut seen = BTreeSet::new();
     for line in text.lines() {
-        if out.len() == LOCKED_PACKAGES_MAX {
+        if out.len() == READ_MAX {
             break;
         }
         let trimmed = line.trim();
@@ -82,7 +83,7 @@ fn parse_toml_lock(text: &str, ecosystem: &str) -> Vec<LockedPackage> {
     let mut name: Option<&str> = None;
     let mut version: Option<&str> = None;
     for raw in text.lines() {
-        if out.len() == LOCKED_PACKAGES_MAX {
+        if out.len() == READ_MAX {
             break;
         }
         assert!(in_package || name.is_none());
@@ -126,7 +127,7 @@ pub fn parse_go_sum(text: &str) -> Vec<LockedPackage> {
     let mut out = Vec::new();
     let mut seen = BTreeSet::new();
     for line in text.lines() {
-        if out.len() == LOCKED_PACKAGES_MAX {
+        if out.len() == READ_MAX {
             break;
         }
         let mut parts = line.split_whitespace();
@@ -150,7 +151,7 @@ pub(crate) fn parse_package_lock(text: &str) -> anyhow::Result<Vec<LockedPackage
     let mut seen = BTreeSet::new();
     if let Some(packages) = value["packages"].as_object() {
         for (path, meta) in packages {
-            if out.len() == LOCKED_PACKAGES_MAX {
+            if out.len() == READ_MAX {
                 break;
             }
             if let Some((_, name)) = path.rsplit_once("node_modules/")
@@ -161,6 +162,6 @@ pub(crate) fn parse_package_lock(text: &str) -> anyhow::Result<Vec<LockedPackage
         }
     }
     assert_eq!(out.len(), seen.len());
-    assert!(out.len() <= LOCKED_PACKAGES_MAX);
+    assert!(out.len() <= READ_MAX);
     Ok(out)
 }

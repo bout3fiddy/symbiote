@@ -1,4 +1,5 @@
 use anyhow::{Context, Result};
+use serde_json::{Value, json};
 
 pub(super) fn replay() -> Result<()> {
     advisory_sweep()?;
@@ -235,47 +236,159 @@ fn advisory_sweep() -> Result<()> {
     assert!(uv[0].ecosystem == "PyPI");
     assert!(uv[0].name == "urllib3", "uv.lock parse mismatch: {uv:?}");
 
-    classification(&bun[0])
+    versions();
+    paged()?;
+    classification()
 }
 
-fn classification(pkg: &symbiote_core::advisory::LockedPackage) -> Result<()> {
+fn paged() -> Result<()> {
+    use symbiote_core::advisory::LockedPackage;
+    use symbiote_engine::advisory::{Page, Query, named};
+    let package = |nr: usize| LockedPackage {
+        ecosystem: "npm".into(),
+        name: format!("p{nr}"),
+        version: "1.0.0".into(),
+    };
+    let packages: Vec<_> = (0..600).map(package).collect();
+    let page = |ids: &[&str], next: Option<&str>| Page {
+        ids: ids.iter().map(|id| (*id).into()).collect(),
+        next: next.map(Into::into),
+    };
+    let answer = |(package, asked): &Query| match (&package.name[..], asked.as_deref()) {
+        ("p0", None) => page(&["A"], Some("2")),
+        ("p0", Some("2")) => page(&["A", "B"], None),
+        ("p599", None) => page(&["A"], None),
+        (_, None) => Page::default(),
+        other => panic!("asked again: {other:?}"),
+    };
+    let mut asked = vec![];
+    let found = named(&packages, |batch| {
+        asked.push(batch.len());
+        Ok(batch.iter().map(answer).collect())
+    })?;
+    assert_eq!(asked, [256, 256, 89]);
+    let found = found
+        .iter()
+        .map(|(package, id)| (&package.name[..], &id[..]));
+    let expected = [("p0", "A"), ("p0", "B"), ("p599", "A")];
+    assert_eq!(found.collect::<Vec<_>>(), expected);
+    let short = named(&packages, |_| Ok(vec![]));
+    assert!(short.is_err(), "a missing answer taken for no hole");
+    let endless = |batch: &[Query]| Ok(batch.iter().map(|_| page(&[], Some("on"))).collect());
+    assert!(named(&packages, endless).is_err());
+    Ok(())
+}
+
+fn versions() {
+    use symbiote_core::advisory::order;
+    for (ecosystem, pair) in [
+        ("Go", ["0", "0.0.0-20200101000000-abc"]),
+        ("Go", ["1.21.9", "v1.22.0-rc.1"]),
+        ("crates.io", ["0.2.1-0", "0.2.1"]),
+        ("npm", ["1.0.0-alpha.9", "1.0.0-alpha.10"]),
+        ("npm", ["1.0.0-rc10", "1.0.0-rc2"]),
+        ("npm", ["1.0.0-1", "1.0.0-alpha"]),
+        ("npm", ["1.9.9", "1.10.0"]),
+        ("PyPI", ["0", "0.0.dev1"]),
+        ("PyPI", ["1.0.dev1", "1.0a1"]),
+        ("PyPI", ["1.0a1.dev2", "1.0a1"]),
+        ("PyPI", ["1.0b2", "1.0rc1"]),
+        ("PyPI", ["1.0rc9", "1.0rc10"]),
+        ("PyPI", ["1.0c1", "1.0"]),
+        ("PyPI", ["1.0", "1.0.post1"]),
+        ("PyPI", ["1.0-1", "1.0.post2"]),
+        ("PyPI", ["2026.1", "1!1.0"]),
+    ] {
+        assert!(order(ecosystem, pair[0], pair[1]).is_lt(), "{pair:?}");
+        assert!(order(ecosystem, pair[1], pair[0]).is_gt(), "{pair:?}");
+    }
+    assert!(order("npm", "1.0.0", "v1.0.0+build").is_eq());
+    assert!(order("PyPI", "1.0", "1.0.0+local").is_eq());
+    assert!(order("PyPI", "1.0RC1", "1.0-c.1").is_eq());
+}
+
+fn classification() -> Result<()> {
     use symbiote_core::{
         Severity,
-        advisory::{AdvisoryInput, classify, dedup_advisories},
+        advisory::{LockedPackage, classify},
     };
-    let base_entry = |id: &str| AdvisoryInput {
-        id: id.into(),
-        aliases: vec!["CVE-2026-0001".into()],
-        summary: "bad input".into(),
-        details: String::new(),
-        withdrawn: false,
-        informational: None,
-        severity: Some("moderate".into()),
-        fixed: Some("1.2.4".into()),
+    use symbiote_engine::advisory::Report;
+    let package = LockedPackage {
+        ecosystem: "PyPI".into(),
+        name: "some-pkg".into(),
+        version: "1.0".into(),
     };
-    let mut withdrawn = base_entry("GHSA-1");
-    withdrawn.withdrawn = true;
-    assert!(classify(pkg, &withdrawn).is_none(), "withdrawn accepted");
-    let mut unmaint = base_entry("GHSA-2");
-    unmaint.informational = Some("unmaintained".into());
-    assert!(
-        classify(pkg, &unmaint).is_none(),
-        "unmaintained informational accepted"
+    let entry = |name: &str, events: Value| {
+        let package = json!({"ecosystem":"PyPI","name":name});
+        json!({"package":package,"ranges":[{"type":"ECOSYSTEM","events":events}]})
+    };
+    let about = |id: &str, aliases: &[&str], word: &str, affected: &Value| -> Result<_> {
+        let report = json!({"id":id,"aliases":aliases,"summary":format!(" {id} "),
+            "database_specific":{"severity":word},"affected":affected});
+        Ok(serde_json::from_value::<Report>(report)?.about(&package))
+    };
+    let first = json!([
+        entry("other", json!([{"introduced":"0"},{"fixed":"1.0.1"}])),
+        entry(
+            "Some_Pkg",
+            json!([{"introduced":"0"},{"fixed":"1.1"},
+            {"introduced":"1.2"},{"fixed":"1.4"}])
+        ),
+    ]);
+    let mut second = json!([entry(
+        "some.pkg",
+        json!([{"introduced":"0"},{"fixed":"1.3"}])
+    )]);
+    second[0]["versions"] = json!(["1.0", "1.4.0"]);
+    let ranges = second[0]["ranges"].as_array_mut().context("no ranges")?;
+    ranges.push(json!({"type":"GIT","events":[{"introduced":"0"},{"limit":"a"}]}));
+    ranges.push(json!({"type":"ECOSYSTEM","events":[{"fixed":"1.5"}]}));
+    let open = json!([entry(
+        "some-pkg",
+        json!([{"introduced":"0"},{"last_affected":"2.0"}])
+    )]);
+    let all = [
+        about("PYSEC-1", &["CVE-1"], "", &first)?,
+        about("OTHER-1", &["GHSA-1"], "HIGH", &second)?,
+        about("GHSA-2", &["CVE-2"], "low", &open)?,
+        about("GHSA-1", &["CVE-1"], "moderate", &json!([]))?,
+    ];
+    for turn in 0..all.len() {
+        let mut turned = all.to_vec();
+        turned.rotate_left(turn);
+        let holes = classify(&package, turned.into_iter().flatten().collect());
+        assert_eq!(holes.len(), 2, "one hole twice, or two as one: {holes:?}");
+        let hole = holes.iter().find(|hole| hole.id == "GHSA-1");
+        let hole = hole.context("the best known name is missing")?;
+        assert_eq!(hole.aliases, ["CVE-1", "OTHER-1", "PYSEC-1"]);
+        assert_eq!(hole.severity, Severity::High, "the milder word won");
+        assert_eq!(hole.fixed, "1.5", "a version that another range holds");
+        let open = holes.iter().find(|hole| hole.id == "GHSA-2");
+        assert_eq!(open.context("a hole is missing")?.fixed, "none yet");
+    }
+    assert_eq!(
+        all[0].as_ref().map(|entry| &entry.summary[..]),
+        Some("PYSEC-1")
     );
-    let mut unsound = base_entry("GHSA-3");
-    unsound.informational = Some("unsound".into());
-    let rec1 = classify(pkg, &unsound).context("unsound rejected")?;
-    assert!(
-        rec1.severity == Severity::Medium,
-        "moderate severity mismatch"
-    );
-    let mal = classify(pkg, &base_entry("MAL-2026-99")).context("MAL rejected")?;
-    assert!(
-        mal.severity == Severity::Critical,
-        "MAL severity not critical"
-    );
-    let deduped = dedup_advisories(vec![rec1, mal]);
-    assert!(deduped.len() == 1, "alias dedup failed: {deduped:?}");
+    let mal = about("MAL-1", &[], "low", &json!([]))?.context("a planted package")?;
+    assert_eq!(mal.severity, Severity::Critical);
+    notices(&package)
+}
+
+fn notices(package: &symbiote_core::advisory::LockedPackage) -> Result<()> {
+    use symbiote_engine::advisory::Report;
+    let named = json!({"ecosystem": package.ecosystem, "name": package.name});
+    for (key, value, is_kept) in [
+        ("withdrawn", json!("2026-01-01T00:00:00Z"), false),
+        ("informational", json!("unmaintained"), false),
+        ("informational", json!("unsound"), true),
+    ] {
+        let mut report = json!({"id":"R-1","affected":[{"package": named}]});
+        report[key] = value.clone();
+        report["affected"][0]["database_specific"] = json!({ key: value });
+        let report: Report = serde_json::from_value(report)?;
+        assert_eq!(report.about(package).is_some(), is_kept, "{key}");
+    }
     Ok(())
 }
 

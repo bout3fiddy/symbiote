@@ -1,13 +1,15 @@
 mod cache;
 mod inventory;
+mod pages;
+mod report;
 
 use crate::{Base, Plan, Repo, Runtime, Snapshot, now_ms};
 use anyhow::{Result, ensure};
 use cache::Cached;
+pub use pages::{BATCH_MAX, Page, Query, named};
+pub use report::Report;
 use serde::{Deserialize, Serialize};
-use symbiote_core::advisory::{
-    ADVISORIES_MAX, AdvisoryRecord, LOCKED_PACKAGES_MAX, LockedPackage, dedup_advisories,
-};
+use symbiote_core::advisory::{ADVISORIES_MAX, AdvisoryRecord, LOCKED_PACKAGES_MAX, LockedPackage};
 use symbiote_core::pace::DAY_MS;
 
 pub trait AdvisorySource {
@@ -66,7 +68,8 @@ pub fn scan(
         }
         saved.reset(&base.head)
     } else {
-        let records = source.fetch(&packages)?;
+        let mut records = source.fetch(&packages)?;
+        records.sort_by_key(|record| std::cmp::Reverse(record.severity));
         ensure!(records.len() <= ADVISORIES_MAX, "too many advisories");
         ensure!(
             records
@@ -79,7 +82,7 @@ pub fn scan(
             lock_hash,
             scanned_ms: now_ms,
             packages_scanned: packages.len(),
-            items: dedup_advisories(records),
+            items: records,
         };
         Cached {
             source: name.to_owned(),

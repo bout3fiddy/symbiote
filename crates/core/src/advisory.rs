@@ -2,8 +2,12 @@ use crate::Severity;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
-pub const LOCKED_PACKAGES_MAX: usize = 2048;
-pub const ADVISORIES_MAX: usize = 256;
+mod version;
+pub use version::{Affected, Event, first_fixed, order};
+
+pub const LOCKED_PACKAGES_MAX: usize = 16 * 1024;
+pub const ADVISORIES_MAX: usize = 1024;
+const UNFIXED: &str = "none yet";
 const FIELD_CHARS_MAX: usize = 512;
 const ALIASES_MAX: usize = 8;
 const ID_CHARS_MAX: usize = 64;
@@ -24,14 +28,10 @@ pub struct LockedPackage {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AdvisoryInput {
-    pub id: String,
-    pub aliases: Vec<String>,
+    pub names: BTreeSet<String>,
     pub summary: String,
-    pub details: String,
-    pub withdrawn: bool,
-    pub informational: Option<String>,
-    pub severity: Option<String>,
-    pub fixed: Option<String>,
+    pub severity: Severity,
+    pub affected: Vec<Affected>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -64,93 +64,70 @@ fn clip(text: &str, max: usize) -> String {
     clipped
 }
 
-pub fn classify(pkg: &LockedPackage, entry: &AdvisoryInput) -> Option<AdvisoryRecord> {
-    if entry.withdrawn {
-        return None;
-    }
-    if let Some(info) = entry.informational.as_deref()
-        && !info.is_empty()
-        && !info.eq_ignore_ascii_case("unsound")
-    {
-        return None;
-    }
-    let severity = if entry.id.starts_with("MAL-") {
-        Severity::Critical
-    } else {
-        match entry
-            .severity
-            .as_deref()
-            .unwrap_or("medium")
-            .to_ascii_lowercase()
-            .as_str()
-        {
-            "critical" => Severity::Critical,
-            "high" => Severity::High,
-            "low" => Severity::Low,
-            _ => Severity::Medium,
-        }
+pub fn severity(id: &str, word: Option<&str>) -> Severity {
+    assert!(!id.is_empty());
+    let word = word.unwrap_or_default().to_ascii_lowercase();
+    let severity = match word.as_str() {
+        _ if id.starts_with("MAL-") => Severity::Critical,
+        "critical" => Severity::Critical,
+        "high" => Severity::High,
+        "low" => Severity::Low,
+        _ => Severity::Medium,
     };
-    let summary = if entry.summary.trim().is_empty() {
-        clip(&entry.details, FIELD_CHARS_MAX)
-    } else {
-        clip(&entry.summary, FIELD_CHARS_MAX)
-    };
-    let record = AdvisoryRecord {
-        id: clip(&entry.id, ID_CHARS_MAX),
-        aliases: entry
-            .aliases
-            .iter()
-            .take(ALIASES_MAX)
-            .map(|a| clip(a, ID_CHARS_MAX))
-            .filter(|a| !a.is_empty())
-            .collect(),
+    assert!(!id.starts_with("MAL-") || severity == Severity::Critical);
+    severity
+}
+
+pub fn classify(pkg: &LockedPackage, entries: Vec<AdvisoryInput>) -> Vec<AdvisoryRecord> {
+    let given = entries.len();
+    let mut holes: Vec<AdvisoryInput> = Vec::new();
+    for entry in entries {
+        assert!(!entry.names.is_empty());
+        let is_same = |hole: &AdvisoryInput| !hole.names.is_disjoint(&entry.names);
+        let (same, rest): (Vec<_>, Vec<_>) = holes.into_iter().partition(is_same);
+        holes = rest;
+        holes.extend(same.into_iter().chain([entry]).reduce(joined));
+    }
+    assert!(holes.len() <= given);
+    assert_eq!(holes.is_empty(), given == 0);
+    holes.iter().map(|hole| record(pkg, hole)).collect()
+}
+
+fn joined(mut hole: AdvisoryInput, other: AdvisoryInput) -> AdvisoryInput {
+    if hole.summary.is_empty() || other.severity > hole.severity && !other.summary.is_empty() {
+        hole.summary = other.summary;
+    }
+    hole.severity = hole.severity.max(other.severity);
+    hole.names.extend(other.names);
+    hole.affected.extend(other.affected);
+    assert!(hole.severity >= other.severity);
+    assert!(!hole.names.is_empty());
+    hole
+}
+
+fn record(pkg: &LockedPackage, hole: &AdvisoryInput) -> AdvisoryRecord {
+    let ranks = ["MAL-", "GHSA-", "CVE-"];
+    let rank = |name: &&String| ranks.iter().position(|kind| name.starts_with(kind));
+    let id = hole
+        .names
+        .iter()
+        .min_by_key(|name| rank(name).unwrap_or(ranks.len()));
+    let id = id.map(|id| clip(id, ID_CHARS_MAX)).unwrap_or_default();
+    let names = hole.names.iter().map(|name| clip(name, ID_CHARS_MAX));
+    let aliases: Vec<_> = names.filter(|name| *name != id).take(ALIASES_MAX).collect();
+    let fixed = first_fixed(&pkg.ecosystem, &hole.affected, &pkg.version);
+    assert!(!id.is_empty());
+    assert!(aliases.len() <= ALIASES_MAX);
+    AdvisoryRecord {
+        id,
+        aliases,
         ecosystem: pkg.ecosystem.clone(),
         package: pkg.name.clone(),
         version: pkg.version.clone(),
-        severity,
-        summary,
-        fixed: entry
-            .fixed
-            .as_deref()
-            .map(|f| clip(f, ID_CHARS_MAX))
-            .filter(|f| !f.is_empty())
-            .unwrap_or_else(|| "none yet".into()),
+        severity: hole.severity,
+        summary: clip(&hole.summary, FIELD_CHARS_MAX),
+        fixed: fixed.map_or(UNFIXED.into(), |version| clip(&version, ID_CHARS_MAX)),
         reachable: None,
         reason: None,
-    };
-    assert!(!record.fixed.is_empty());
-    assert!(record.aliases.len() <= ALIASES_MAX);
-    assert!(record.aliases.iter().all(|alias| !alias.is_empty()));
-    if entry.id.starts_with("MAL-") {
-        assert_eq!(record.severity, Severity::Critical);
     }
-    Some(record)
-}
-
-pub fn dedup_advisories(records: Vec<AdvisoryRecord>) -> Vec<AdvisoryRecord> {
-    let capacity = records.len().min(ADVISORIES_MAX);
-    let mut seen = BTreeSet::new();
-    let mut out = Vec::new();
-    for rec in records {
-        if out.len() >= ADVISORIES_MAX {
-            break;
-        }
-        let ids: Vec<&str> = std::iter::once(rec.id.as_str())
-            .chain(rec.aliases.iter().map(String::as_str))
-            .collect();
-        if ids
-            .iter()
-            .any(|id| seen.contains(&(rec.package.clone(), (*id).to_owned())))
-        {
-            continue;
-        }
-        for id in ids {
-            seen.insert((rec.package.clone(), id.to_owned()));
-        }
-        assert!(seen.contains(&(rec.package.clone(), rec.id.clone())));
-        out.push(rec);
-        assert!(out.len() <= capacity);
-        assert!(out.len() <= seen.len());
-    }
-    out
 }
