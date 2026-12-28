@@ -129,7 +129,13 @@ impl Pace {
     pub fn send(&self, model: &str, origin: Option<&Origin>) -> Result<Result<Sent, u64>> {
         assert!(!model.is_empty());
         assert!(origin.is_none_or(|from| from.run > 0));
-        self.change(|books| books.send(model, origin))
+        self.change(|books| books.send(model, origin, false))
+    }
+
+    pub fn stay(&self, model: &str, origin: Option<&Origin>) -> Result<Result<Sent, u64>> {
+        assert!(!model.is_empty());
+        assert!(origin.is_none_or(|from| from.run > 0));
+        self.change(|books| books.send(model, origin, true))
     }
 
     pub fn settle(&self, sent: &Sent, charge: &Charge) -> Result<()> {

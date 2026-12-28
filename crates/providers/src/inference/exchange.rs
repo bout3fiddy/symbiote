@@ -130,6 +130,8 @@ struct Conversation {
     turns: usize,
     corrections: Corrections,
     wrapping: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    is_brief: bool,
     warned: bool,
     forced: bool,
     late: usize,
@@ -574,9 +576,10 @@ impl Conversation {
     ) -> Request<'b> {
         assert_eq!(profile.id, task.id);
         assert!(!self.messages.is_empty());
+        let is_brief = self.wrapping && self.is_brief;
         Request {
             profile,
-            effort: profile.effort(self.effort, self.wrapping),
+            effort: profile.effort(self.effort, is_brief),
             max_tokens: profile.tokens_max,
             can_call: !self.wrapping,
             messages: &self.messages,
@@ -617,7 +620,7 @@ impl Conversation {
         meter.model = meter.model.take().map(|_| profile.id.into());
         self.corrections = Corrections::default();
         self.partial.clear();
-        (self.wrapping, self.late) = (self.forced, 0);
+        (self.wrapping, self.is_brief, self.late) = (self.forced, false, 0);
         self.prompt(TAKE_OVER);
         self.prompt(profile.discipline());
         Some(profile)
@@ -634,6 +637,7 @@ impl Conversation {
     fn correct(&mut self, draft: &str, prompt: String, wrapping: bool) {
         assert!(self.corrections.is_any());
         assert!(!prompt.is_empty());
+        self.is_brief = wrapping && self.wrapping;
         self.wrapping = wrapping;
         if !draft.is_empty() {
             self.messages.push(Message::Assistant(draft.into()));
@@ -703,7 +707,7 @@ impl Conversation {
             self.redraft(text.trim());
             return Ok(None);
         }
-        self.wrapping = self.forced;
+        (self.wrapping, self.is_brief) = (self.forced, false);
         data.map(Some)
     }
 
@@ -719,12 +723,14 @@ impl Conversation {
             let cut = count.saturating_sub(DRAFT_PROJECTION_CHARS_MAX);
             let end: String = thinking.chars().skip(cut).collect();
             self.correct(&end, ABSTAIN.into(), true);
+            self.is_brief = true;
             ensure!(may_ask, "incomplete inference");
         } else {
             ensure!(!self.partial.ends_with(text), "incomplete inference");
             self.partial.push_str(text);
             self.messages.push(Message::Assistant(text.into()));
             self.prompt(CONTINUE);
+            self.is_brief = self.wrapping;
         }
         assert!(self.partial.len() < CONTEXT_BYTES_MAX);
         assert!(self.wrapping || !self.partial.is_empty());

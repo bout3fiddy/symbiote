@@ -332,7 +332,7 @@ impl ParallelToolsModel {
         assert!(request["tools"] == self.tools_turn0);
         assert!(request["tool_choice"] == "none");
         assert!(
-            request["reasoning_effort"] == "none",
+            request["reasoning_effort"] == json!(symbiote_core::knobs::KNOBS.hunt),
             "wrap turn broke tool_choice or tools cache prefix: {request}"
         );
         self.saw_wrap_none_same_tools = true;

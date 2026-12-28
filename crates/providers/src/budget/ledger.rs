@@ -185,18 +185,23 @@ impl<'a> Books<'a> {
     }
 
     pub(crate) fn wait_ms(&self) -> Result<u64> {
-        let (wait_ms, key) = self.pick(None)?;
+        let (wait_ms, key) = self.pick(None, false)?;
         assert!(self.accounts.contains_key(&key));
         assert!(wait_ms >= self.accounts[&key].call_wait_ms(self.now));
         Ok(wait_ms)
     }
 
-    fn pick(&self, last: Option<Last>) -> Result<(u64, String)> {
+    fn pick(&self, last: Option<Last>, is_patient: bool) -> Result<(u64, String)> {
         let sql = "SELECT json_quote(key) FROM request
             WHERE charge IS NULL AND next_ms IS NULL AND closes_ms > ?1";
         let flying: Vec<String> = rows(self.db, sql, [self.now])?;
         assert!(flying.len() <= OPEN_MAX);
         assert_eq!(self.accounts.len(), self.limits.len());
+        let own = last.as_ref().filter(|last| is_patient && !last.is_refused);
+        let own = own.filter(|last| {
+            let account = self.accounts.get(&last.key);
+            account.is_some_and(|own| !own.resting && own.call_wait_ms(self.now) == 0)
+        });
         let ways = self.accounts.iter().map(|(key, account)| {
             let at_once = self.limits[key].requests_at_once.unwrap_or(AT_ONCE);
             let sent = count(&flying, key) as usize;
@@ -205,9 +210,10 @@ impl<'a> Books<'a> {
             let share = sent * FLYING_MAX / at_once;
             let last = last.as_ref();
             let is_strange = last.is_some_and(|last| (last.key == *key) == last.is_refused);
-            (wait_ms, account.resting, is_strange, share, key)
+            let is_left = own.is_some_and(|last| last.key != *key);
+            (is_left, wait_ms, account.resting, is_strange, share, key)
         });
-        let (wait_ms, .., key) = ways.min().context("no key")?;
+        let (_, wait_ms, .., key) = ways.min().context("no key")?;
         assert!(self.limits.contains_key(key));
         assert!(wait_ms >= self.accounts[key].call_wait_ms(self.now));
         Ok((wait_ms, key.clone()))
@@ -217,6 +223,7 @@ impl<'a> Books<'a> {
         &mut self,
         model: &str,
         origin: Option<&Origin>,
+        is_patient: bool,
     ) -> Result<Result<Sent, u64>> {
         let project = origin.map(|origin| origin.project.as_str());
         let run = origin.map(|origin| origin.run);
@@ -232,9 +239,10 @@ impl<'a> Books<'a> {
         let look_ms = looks.map(|next| next.saturating_sub(self.now).max(BLOCKED_MS));
         let sql = "SELECT json_object('key', key,
                 'is_refused', json(iif(charge = '\"refused\"', 'true', 'false')))
-            FROM request WHERE project IS ?1 AND run IS ?2 ORDER BY id DESC LIMIT 1";
-        let last = rows(self.db, sql, (project, run))?.pop();
-        let (free_ms, key) = self.pick(last)?;
+            FROM request WHERE project IS ?1 AND run IS ?2 AND model = ?3
+            ORDER BY id DESC LIMIT 1";
+        let last = rows(self.db, sql, (project, run, model))?.pop();
+        let (free_ms, key) = self.pick(last, is_patient)?;
         let wait_ms = free_ms.max(look_ms.max().unwrap_or_default());
         if wait_ms > 0 {
             return Ok(Err(wait_ms));

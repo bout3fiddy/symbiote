@@ -77,11 +77,11 @@ impl Profile {
         }
     }
 
-    pub fn effort(self, wanted: Effort, wrapping: bool) -> Effort {
-        let effort = if wrapping { self.wrap } else { wanted };
+    pub fn effort(self, wanted: Effort, is_brief: bool) -> Effort {
+        let effort = if is_brief { self.wrap } else { wanted };
         assert!(self.allows(effort));
-        assert!(!wrapping || !matches!(effort, Effort::High | Effort::ExtraHigh | Effort::Max));
-        assert!(wrapping || effort == wanted);
+        assert!(!is_brief || !matches!(effort, Effort::High | Effort::ExtraHigh | Effort::Max));
+        assert!(is_brief || effort == wanted);
         effort
     }
 

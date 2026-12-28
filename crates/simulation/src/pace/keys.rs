@@ -15,6 +15,7 @@ const BOTH: &str = r#"{"BOUNDLESS_API_KEY":{"usd_per_day":72,"requests_at_once":
 
 pub(super) fn replay() -> Result<()> {
     fill_evenly()?;
+    stay_on()?;
     pass_on()?;
     reopened()?;
     run_dry()?;
@@ -64,6 +65,35 @@ fn fill_evenly() -> Result<()> {
     let now = Pace::acquire_in(dir.path(), None)?;
     let spent = [MODEL_KEY, OTHER].map(|key| now.accounts()[key].today.estimated_usd);
     assert_eq!(spent, [0.01, 0.02], "one key pays for the other");
+    Ok(())
+}
+
+fn stay_on() -> Result<()> {
+    let dir = tempdir()?;
+    let pace = both(dir.path())?;
+    let sent = (1..=8).map(|run| send(&pace, run));
+    let sent = sent.collect::<Result<Vec<_>>>()?;
+    let on = |key: &str| sent.iter().filter(|s| s.key == key).collect::<Vec<_>>();
+    let (small, large) = (on(MODEL_KEY), on(OTHER));
+    pace.settle(small[0], &Charge::Answered(10_000_000))?;
+    let own = send(&pace, 9)?;
+    assert_eq!(own.key, MODEL_KEY);
+    pace.settle(large[0], &Charge::Answered(10_000_000))?;
+    let talk = origin("a", small[0].id);
+    let held = pace.stay("any", Some(&talk))?.err();
+    assert_eq!(held, Some(1_000), "left its key for an idle one at once");
+    let other = pace.stay("another", Some(&talk))?.ok();
+    let other = other.context("a new conversation was held back")?;
+    assert_eq!(other.key, OTHER, "waits for a key it never used");
+    pace.settle(&other, &Charge::Answered(0))?;
+    let moved = send(&pace, talk.run)?;
+    assert_eq!(moved.key, OTHER, "waits for ever");
+    pace.settle(&own, &Charge::Answered(0))?;
+    pace.settle(small[1], &Charge::Answered(0))?;
+    pace.refused(large[1], Refusal::Other, 600)?;
+    let next = pace.stay("any", Some(&talk))?.ok();
+    let next = next.context("waits for a closed key")?;
+    assert_eq!(next.key, MODEL_KEY);
     Ok(())
 }
 
