@@ -41,7 +41,14 @@ fn asked(stage: &Stage) -> BTreeSet<&str> {
         _ => true,
     };
     let own = stage.meter.bills().iter().filter(is_own);
-    let asked: BTreeSet<_> = own.filter_map(|call| call.model.as_deref()).collect();
+    let mut asked: BTreeSet<_> = own.filter_map(|call| call.model.as_deref()).collect();
+    for call in stage.meter.bills().iter().filter(|call| !is_own(call)) {
+        let is_vote = call.reason.as_deref() != Some("discarded");
+        call.model
+            .as_deref()
+            .filter(|_| is_vote)
+            .map(|model| asked.remove(model));
+    }
     assert!(asked.len() <= stage.meter.bills().len());
     assert!(!asked.contains(""));
     asked

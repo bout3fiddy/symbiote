@@ -5,7 +5,7 @@ use crate::catalog::MODELS;
 use anyhow::{Context, Result, ensure};
 use serde::Deserialize;
 use serde_json::{Value, json};
-use symbiote_core::ballot::{MAJORITY, VOTERS_MAX, Vote, verdict};
+use symbiote_core::ballot::{MAJORITY, Reason, VOTERS_MAX, Vote, verdict};
 use symbiote_core::intent::says;
 use symbiote_core::standing::{Seat, Standings};
 use symbiote_core::{Action, Reply, Step, model_family};
@@ -44,7 +44,10 @@ struct Opinion {
     vote: Vote,
     rule_id: Option<String>,
     summary: Option<String>,
-    also: Option<String>,
+    #[serde(default)]
+    ways: Value,
+    #[serde(skip)]
+    is_final: bool,
 }
 
 pub(super) fn evaluate(
@@ -81,12 +84,9 @@ pub(super) fn evaluate(
     };
     assert!(right.is_some() || second.meter.calls.is_empty());
     let expected = sheet.meter.calls.len() + first.meter.calls.len() + second.meter.calls.len();
-    let left = left.flatten();
-    let is_final = is_review && left.as_ref().is_ok_and(stands);
     let result = ballot.record(one, left, first, sheet);
-    ballot.is_final = is_final && ballot.summaries.iter().any(Option::is_some);
     let sibling = match two.zip(right) {
-        Some((two, right)) => ballot.record(two, right.flatten(), second, sheet),
+        Some((two, right)) => ballot.record(two, right, second, sheet),
         None => Ok(()),
     };
     assert_eq!(sheet.meter.calls.len(), expected);
@@ -97,7 +97,7 @@ pub(super) fn evaluate(
         let mut payload = stage.clone();
         ballot.dispute(&task.plan.target, &mut payload);
         let mut local = Sheet::default();
-        let vote = vote(model, task, voter, &payload, &mut local).flatten();
+        let vote = vote(model, task, voter, &payload, &mut local);
         if let Some(call) = local.meter.calls.first_mut() {
             call.instead_of = ballot.silent.pop();
         }
@@ -127,7 +127,7 @@ fn closely(
     voter: &str,
     (stage, is_twice): (&Value, bool),
     local: &mut Sheet,
-) -> Result<Result<Value>> {
+) -> Result<Option<Opinion>> {
     assert!(!voter.is_empty());
     assert!(local.meter.calls.is_empty());
     let changes = about(stage, include_str!("../../prompts/review_changes.txt"));
@@ -141,11 +141,11 @@ fn closely(
         |worker| vote(worker, worse, voter, &changes, &mut first),
         |worker| vote(worker, still, voter, &open, &mut second),
     );
-    let is_stopped = left.is_err() || right.as_ref().is_some_and(Result::is_err);
-    let refuses = |said: &Result<Value>| said.as_ref().is_ok_and(|vote| vote["approve"] == false);
-    let [is_worse, is_open] = [Some(&left), right.as_ref()]
-        .map(|said| said.is_some_and(|said| said.as_ref().is_ok_and(refuses)));
-    let is_led = is_open && !is_worse && matches!(&left, Ok(Ok(_)));
+    let right = right.unwrap_or(Ok(None));
+    let is_led = match (&left, &right) {
+        (Ok(Some(left)), Ok(Some(right))) => right.weight() > left.weight(),
+        _ => false,
+    };
     let sheets = if is_led {
         [first, second]
     } else {
@@ -155,41 +155,51 @@ fn closely(
         local.meter.calls.extend(sheet.meter.calls);
         local.over.extend(sheet.over);
     }
-    if is_stopped {
-        let stopped = [Some(left), right].into_iter().flatten();
-        return stopped.into_iter().find(Result::is_err).expect("a stop");
-    }
-    let right = right.expect("a second answer")?;
-    let (mut said, other) = if is_led {
-        (right, left?)
-    } else {
-        (left?, right)
-    };
-    if is_worse && is_open {
-        let other = other.expect("a refusal");
-        said = said.map(|mut vote| {
-            vote["also"] = other["summary"].clone();
-            vote
-        });
+    let (left, right) = (left?, right?);
+    let (mut said, other) = if is_led { (right, left) } else { (left, right) };
+    assert!(!is_led || said.as_ref().is_some_and(|said| !said.vote.approve));
+    if let (Some(said), Some(other)) = (&mut said, other)
+        && !other.vote.approve
+    {
+        let told = [said.summary.take(), other.summary].into_iter().flatten();
+        let told = Vec::from_iter(told).join(" | ");
+        said.summary = (!told.is_empty()).then_some(told);
     }
     Ok(said)
 }
 
-fn stands(vote: &Value) -> bool {
-    let is_told = |way: &Value, key| {
-        way[key]
-            .as_str()
-            .is_some_and(|said| !said.trim().is_empty())
-    };
-    let is_open = |way: &Value| {
-        way["closed"] == false && ["way", "where"].into_iter().all(|key| is_told(way, key))
-    };
-    let ways = vote["ways"].as_array();
-    assert!(ways.is_none() || vote.is_object());
-    match vote["reason"].as_str() {
-        Some("regression") => ways.is_none(),
-        Some("incomplete" | "overfit") => ways.is_some_and(|ways| ways.iter().any(is_open)),
-        _ => false,
+impl Opinion {
+    fn read(said: Value, question: &str) -> Option<Self> {
+        assert!(!question.is_empty());
+        let mut own: Self = serde_json::from_value(said).ok()?;
+        if !own.vote.is_valid() {
+            return None;
+        }
+        own.summary = clean_summary(own.summary);
+        let is_shown = match (question, own.vote.reason) {
+            (CHANGES, Some(Reason::Regression)) => true,
+            (OPEN, Some(Reason::Incomplete | Reason::Overfit)) => own.is_open(),
+            _ => false,
+        };
+        own.is_final = is_shown && own.summary.is_some();
+        assert!(!own.is_final || !own.vote.approve);
+        Some(own)
+    }
+
+    fn is_open(&self) -> bool {
+        assert!(!self.vote.approve);
+        let is_told = |said: &Value| said.as_str().is_some_and(|said| !said.trim().is_empty());
+        let is_open = |way: &Value| {
+            way["closed"] == false && [&way["way"], &way["where"]].into_iter().all(is_told)
+        };
+        self.ways
+            .as_array()
+            .is_some_and(|ways| ways.iter().any(is_open))
+    }
+
+    fn weight(&self) -> (bool, bool) {
+        assert!(!self.is_final || !self.vote.approve);
+        (self.is_final, !self.vote.approve)
     }
 }
 
@@ -333,10 +343,11 @@ fn vote(
     voter: &str,
     stage: &Value,
     local: &mut Sheet,
-) -> Result<Result<Value>> {
+) -> Result<Option<Opinion>> {
     assert!(!voter.is_empty());
     assert!(local.meter.calls.is_empty());
-    let who = format!("{} {voter}", task.who);
+    let question = task.who;
+    let who = format!("{question} {voter}");
     let task = Exchange {
         id: voter,
         who: &who,
@@ -354,10 +365,18 @@ fn vote(
             .iter()
             .all(|call| call.model.as_deref() == Some(voter))
     );
-    match outcome {
-        Err(err) if can_resume(&err) => Err(err),
-        other => Ok(other.and_then(|vote| vote.map_err(anyhow::Error::msg))),
+    let said = match outcome {
+        Err(err) if can_resume(&err) => return Err(err),
+        Err(_) | Ok(Err(_)) => return Ok(None),
+        Ok(Ok(said)) => said,
+    };
+    let opinion = Opinion::read(said, question);
+    if let Some(call) = local.meter.calls.last_mut()
+        && opinion.is_none()
+    {
+        call.reason = Some("invalid_vote".into());
     }
+    Ok(opinion)
 }
 
 fn dispute_swap(target: &str, first: Option<&str>, second: Option<&str>) -> bool {
@@ -393,7 +412,7 @@ impl Ballot {
     fn record(
         &mut self,
         voter: &str,
-        outcome: Result<Value>,
+        opinion: Result<Option<Opinion>>,
         local: Sheet,
         sheet: &mut Sheet,
     ) -> Result<()> {
@@ -403,28 +422,15 @@ impl Ballot {
         sheet.meter.calls.extend(local.meter.calls);
         sheet.over.extend(local.over);
         let last = sheet.meter.calls[start..].last_mut();
-        let vote = match outcome {
-            Ok(v) => v,
-            Err(err) if !can_resume(&err) => {
-                self.silent.push(voter.to_owned());
-                return Ok(());
-            }
-            Err(err) => return Err(err),
-        };
-
-        let opinion = serde_json::from_value::<Opinion>(vote).ok();
-        let opinion = opinion.filter(|opinion| opinion.vote.is_valid());
         let Some(Opinion {
             effort,
             vote,
             rule_id,
             summary,
-            also,
-        }) = opinion
+            is_final,
+            ..
+        }) = opinion?
         else {
-            if let Some(call) = last {
-                call.reason = Some("invalid_vote".into());
-            }
             self.silent.push(voter.to_owned());
             return Ok(());
         };
@@ -450,12 +456,8 @@ impl Ballot {
             call.reason = Some(word.into());
         }
         self.votes.push(vote);
-        let told: Vec<_> = [summary, also]
-            .into_iter()
-            .filter_map(clean_summary)
-            .collect();
-        self.summaries
-            .push((!told.is_empty()).then(|| told.join(" | ")));
+        self.summaries.push(summary);
+        self.is_final |= is_final;
         assert_eq!(self.votes.len(), self.summaries.len());
         Ok(())
     }

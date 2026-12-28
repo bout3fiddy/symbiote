@@ -33,6 +33,12 @@ impl Script {
         let model = request["model"].as_str().context("missing model")?;
         let payload = merge_payload(&request)?;
         self.check_prefix(&request, &payload, model)?;
+        let instructions = payload["instructions"].as_str().unwrap_or_default();
+        if instructions.contains("still happen with this patch?") {
+            assert!(self.calls == 4 && model == self.voter, "{model} asks alone");
+            let usage = json!({"input_tokens":12,"output_tokens":9});
+            return Ok(metered_response(json!({"approve":true}), usage));
+        }
         self.check_model(model);
         let is_told = request["messages"].to_string().contains(FIX);
         let is_writer = self.calls == 2;

@@ -248,6 +248,9 @@ fn twice(plan: &Plan, snap: &Snapshot) -> Result<()> {
     let way = json!([{"way": "twice", "where": "a.ts:1", "closed": false}]);
     let shown = || no("incomplete", way.clone());
     let worse = json!({"approve": false, "reason": "regression", "summary": "worse"});
+    let garbled = json!({"approve": false, "reason": "incomplete", "summary": ["x"], "ways": way});
+    let stray = json!({"approve": false, "reason": "regression", "summary": "worse", "ways": []});
+    let bare = json!({"approve": false, "reason": "regression", "summary": "debug prints"});
     let closed = json!([{"way": "twice", "where": "a.ts:1", "closed": true}]);
     for (answers, end, votes) in [
         ([yes(), yes()], Ok(()), 3),
@@ -255,7 +258,10 @@ fn twice(plan: &Plan, snap: &Snapshot) -> Result<()> {
         ([yes(), shown()], Err(("incomplete", 1)), 3),
         ([yes(), no("incomplete", closed)], Ok(()), 4),
         ([yes(), no("regression", way.clone())], Ok(()), 4),
-        ([worse, shown()], Err(("regression", 2)), 3),
+        ([worse.clone(), shown()], Err(("regression", 2)), 3),
+        ([worse.clone(), garbled], Err(("regression", 1)), 3),
+        ([stray, yes()], Err(("regression", 1)), 3),
+        ([yes(), bare], Ok(()), 4),
     ] {
         let (asks, heard) = std::sync::mpsc::sync_channel(8);
         let model = Twice { answers, asks };
