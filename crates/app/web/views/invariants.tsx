@@ -11,6 +11,7 @@ import type { Behaviour, Line, RuleBook, Taken } from '../store'
 import { ask } from '../store'
 import { short } from '../text'
 import { Whole, Wide } from '../whole'
+import { BookRows } from './books'
 import { BugRows } from './shared'
 
 type Found = { behaviours: Behaviour[]; rules: Rule[] }
@@ -66,7 +67,7 @@ function Counts({ rules }: { rules: Rule[] }) {
   return <div class="days">{notes.map(([kind, note]) => <Tally key={kind} value={count(kind).toLocaleString('en-GB')} name={words[kind]} note={note} />)}</div>
 }
 
-function Behaviours({ behaviours, rules, whole, narrow }: Found & { whole: boolean; narrow: boolean }) {
+function Behaviours({ title, behaviours, rules, whole, narrow }: Found & { title: string; whole: boolean; narrow: boolean }) {
   const [kind, turn] = useState<Kind | ''>('')
   const [find, seek] = useState('')
   const wanted = find.trim().toLowerCase()
@@ -77,7 +78,7 @@ function Behaviours({ behaviours, rules, whole, narrow }: Found & { whole: boole
   const listed = [...groups, ...bare.map((b): [Behaviour | null, Rule[]] => [b, []])]
   const shown = present(rules)
   return (
-    <Panel title="Behaviours" note="What the project promises. Each block is one rule that keeps it.">
+    <Panel title={title} note={title === 'Behaviours' ? 'What the project promises. Each block is one rule that keeps it.' : 'Rules that keep none of the promises above, by where they come from.'}>
       <div onInput={(e) => seek((e.target as HTMLInputElement).value)}><Field hint="Find a behaviour, a rule or a file" /></div>
       <div onClick={(e) => {
         const name = (e.target as Element).closest('a')?.getAttribute('layer-name')
@@ -125,9 +126,11 @@ function Map_of({ facts, rules, area, narrow }: { facts: Facts; rules: Rule[]; a
 
 export function Invariants({ facts, area: asked, size }: { facts: Facts; area: string; size: number }) {
   const found = use_rules(facts)
-  const { behaviours, rules: every, more, more_behaviours } = found ?? { behaviours: [], rules: [], more: 0, more_behaviours: 0 }
+  const { behaviours, rules: every, more, more_behaviours, books } = found ?? { behaviours: [], rules: [], more: 0, more_behaviours: 0, books: [] }
   const rules = every.filter((r) => r.kind !== 'quiet' && r.behaviour?.id !== 0)
   const area = facts.areas.includes(asked) ? asked : ''
+  const filed = new Set(books.map((book) => book.id))
+  const loose = every.filter((r) => !filed.has(r.id) && !filed.has(r.book ?? 0))
   const inside = rules.filter((r) => !area || r.area === area)
   const broken = inside.filter((r) => r.kind === 'open')
   const undecided = inside.filter(is_undecided)
@@ -158,7 +161,8 @@ export function Invariants({ facts, area: asked, size }: { facts: Facts; area: s
           <More count={more_behaviours} one="behaviour" />
         </div>
         {size < 1000 ? [beside, map] : [map, beside]}
-        {behaviours.length + every.length > 0 && <div class="full"><Behaviours behaviours={behaviours} rules={every.filter((r) => !area || r.area === area)} whole={!area} narrow={size < 700} /></div>}
+        {!area && books.length > 0 && <div class="full"><Panel title="In a book" note="Each book is one promise, with the rules that keep it."><BookRows books={books} rules={rules} /></Panel></div>}
+        {behaviours.length + every.length > 0 && <div class="full"><Behaviours title={!area && books.length ? 'In no book yet' : 'Behaviours'} behaviours={behaviours} rules={area ? every.filter((r) => r.area === area) : loose} whole={!area} narrow={size < 700} /></div>}
       </div>
     </>
   )

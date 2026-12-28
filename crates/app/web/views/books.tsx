@@ -2,12 +2,12 @@ import { useState } from 'preact/hooks'
 import type { Facts } from '../facts'
 import { base, many } from '../facts'
 import type { Rule } from '../invariants'
-import { blocks_of, in_book, kinds, title_of, words } from '../invariants'
+import { blocks_of, in_book, kinds, name_of, title_of, words } from '../invariants'
 import { to_inside, to_view } from '../links'
 import { Area, Book, Empty, Figure, Key, Row, State, Words } from '../parts'
 import type { RuleBook } from '../store'
 import { Wide } from '../whole'
-import { RuleRows, use_rules } from './invariants'
+import { List, RuleRows, use_rules } from './invariants'
 
 const shelf_most = 8
 const shelf_narrow = 4
@@ -29,13 +29,55 @@ export function Shelf({ facts, narrow }: { facts: Facts; narrow: boolean }) {
   return (
     <div class="full ruled opens">
       <div class="title"><div><Words kind="title">Rule books</Words><Words kind="small" tone="quiet">Each book is one promise. The wide block is the promise itself, and each small one is a rule that keeps it.</Words></div></div>
-      <div class="shelf">{shown.map((book) => <Book key={book.id} title={title_of(book)} harm={book.harm} promise={inside.get(book.id)!.promise?.kind ?? 'bare'} rules={inside.get(book.id)!.rules.map((rule) => rule.kind)} counts={[{ value: String(book.rules), label: book.rules === 1 ? 'rule' : 'rules' }, ...(book.looks === undefined ? [] : [{ value: String(book.looks), label: book.looks === 1 ? 'look' : 'looks' }])]} broken={inside.get(book.id)!.proven} href={to_inside('book', book.id)} />)}</div>
+      <div class="shelf">{shown.map((book) => <Book key={book.id} title={name_of(book)} said={book.name ? title_of(book) : ''} harm={book.harm} promise={inside.get(book.id)!.promise?.kind ?? 'bare'} rules={inside.get(book.id)!.rules.map((rule) => rule.kind)} counts={[{ value: String(book.rules), label: book.rules === 1 ? 'rule' : 'rules' }, ...(book.looks === undefined ? [] : [{ value: String(book.looks), label: book.looks === 1 ? 'look' : 'looks' }])]} broken={inside.get(book.id)!.proven} href={to_inside('book', book.id)} />)}</div>
       <div class="under"><Key>{seen.map((kind) => <State key={kind} kind={kind} word={words[kind]} />)}</Key><Words kind="small" tone="quiet">The darker its back, the worse if it breaks.</Words></div>
       <div class="foot plainly">
         {books.length > most ? <button class="link follow" onClick={() => open(!is_all)}><Words kind="small" firm>{is_all ? 'Show fewer' : `All ${books.length} books`}</Words></button> : <span />}
         {(found.unfiled ?? 0) > 0 && <a class="link" href={to_view('invariants')}><Words kind="small" firm>{many(found.unfiled!, 'rule in no book', 'rules in no book')}</Words></a>}
       </div>
     </div>
+  )
+}
+
+const wall_tall = 58
+
+export function Wall({ books, rules, busy, narrow }: { books: RuleBook[]; rules: Rule[]; busy?: Set<string>; narrow: boolean }) {
+  const drawn = (own: Rule[], id = 0) => blocks_of(own).map((block) => ({ ...block, size: block.id === String(id) ? 3 * block.size : block.size, state: busy?.has(block.id) ? 'working' : block.state }))
+  const known = new Set(books.map((book) => book.id))
+  const inside: Inside = new Map(books.map((book) => [book.id, in_book(rules, book.id)]))
+  const loose = rules.filter((rule) => !known.has(rule.id) && !known.has(rule.book ?? 0))
+  const press = (e: MouseEvent) => {
+    const id = (e.target as Element).closest('[data-file]')?.getAttribute('data-file')
+    if (id) location.hash = to_inside('rule', id)
+  }
+  return (
+    <div class="wall shelved" onClick={press}>
+      {[...books].sort(worst_first(inside)).map((book) => {
+        const { promise, rules: own, proven } = inside.get(book.id)!
+        return (
+          <div key={book.id}>
+            <a class="plain" href={to_inside('book', book.id)}><Words kind="small" firm cut>{name_of(book)}</Words>{proven > 0 && <Words kind="small" firm tone="bug">{many(proven, 'bug')}</Words>}</a>
+            <Wide>{(wide) => <Area small named={false} name="" bugs={0} files={drawn(promise ? [promise, ...own] : own, book.id)} wide={wide} tall={wall_tall} />}</Wide>
+          </div>
+        )
+      })}
+      {loose.length > 0 && (
+        <div class="loose">
+          <a class="plain" href={to_view('invariants')}><Words kind="small" firm>{books.length ? 'In no book yet' : 'Rules'}</Words><Words kind="small" tone="quiet">{many(loose.length, 'rule')}</Words></a>
+          <Wide>{(wide) => <Area small={books.length > 0} named={false} name="" bugs={0} files={drawn(loose)} wide={wide} tall={narrow ? 150 : 100} />}</Wide>
+        </div>
+      )}
+    </div>
+  )
+}
+
+export function BookRows({ books, rules }: { books: RuleBook[]; rules: Rule[] }) {
+  const inside: Inside = new Map(books.map((book) => [book.id, in_book(rules, book.id)]))
+  return (
+    <List items={[...books].sort(worst_first(inside))} first={8} stacked row={(book, last) => {
+      const { proven, tested } = inside.get(book.id)!
+      return <Row key={book.id} href={to_inside('book', book.id)} title={name_of(book)} note={`${many(book.rules, 'rule')}. ${book.words}`} end={proven ? <State kind="open" word={many(proven, 'open bug')} /> : tested ? <State kind="working" word="Being checked" /> : <span />} last={last} />
+    }} />
   )
 }
 

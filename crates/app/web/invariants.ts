@@ -106,6 +106,8 @@ const flaws_in = (rules: Rule[], kind: Flaw['kind']) => {
   return new Set(own.map((flaw) => flaw.known ?? flaw.id)).size
 }
 
+export const name_of = (book: { name?: string | null; words: string }) => book.name || title_of(book)
+
 export function in_book(all: Rule[], id: number): { promise: Rule | undefined; rules: Rule[]; proven: number; tested: number; fixed: number } {
   const rules = all.filter((rule) => rule.kind !== 'quiet' && rule.book === id && rule.id !== id)
   const promise = all.find((rule) => rule.id === id)

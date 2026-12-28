@@ -2,14 +2,14 @@ import { useMemo } from 'preact/hooks'
 import type { Facts } from '../facts'
 import { base, many } from '../facts'
 import type { Kind } from '../invariants'
-import { blocks_of, kinds, words } from '../invariants'
+import { kinds, words } from '../invariants'
 import { to_inside, to_run, to_view } from '../links'
-import { Area, Bench, Face, Key, State, Words } from '../parts'
+import { Bench, Face, Key, State, Words } from '../parts'
 import type { Run } from '../store'
 import { short } from '../text'
-import { Wide } from '../whole'
 import { use_live, use_writing } from '../live'
 import { rules_in, said_of } from '../moves'
+import { Wall } from './books'
 import { use_rules } from './invariants'
 import { Writers } from './writers'
 
@@ -41,12 +41,7 @@ export function Promises({ facts, narrow }: { facts: Facts; narrow: boolean }) {
     ...(rest.length ? [{ name: 'Running the simulator', seats: rest }] : []),
   ]
   const looked = new Set(facts.learning.filter((run) => on(run) === 'find').map((run) => String(run.about)))
-  const blocks = blocks_of(rules).map((block) => (looked.has(block.id) ? { ...block, state: 'working' } : block))
   const broken = of('open')
-  const press = (e: MouseEvent) => {
-    const id = (e.target as Element).closest('[data-file]')?.getAttribute('data-file')
-    if (id) location.hash = to_inside('rule', id)
-  }
   return (
     <div class="full">
       <div class="full title">
@@ -56,8 +51,8 @@ export function Promises({ facts, narrow }: { facts: Facts; narrow: boolean }) {
       <Writers writers={writers} rules={rules} books={found?.books ?? []} promise={promise} most={most} />
       <Bench small={narrow} groups={narrow && groups.some(({ seats }) => seats.length) ? groups.filter(({ seats }) => seats.length) : groups} />
       {rules.length > 0 && <>
-        <div class="tiles wall" onClick={press}><Wide>{(wide) => <Area named={false} name="Rules" bugs={0} files={blocks} wide={wide} tall={narrow ? 170 : 124} />}</Wide></div>
-        <div class="under"><Key>{kinds.filter((kind) => of(kind)).map((kind) => <State key={kind} kind={kind} word={`${words[kind]} ${of(kind)}`} />)}</Key><Words kind="small" tone="quiet">Each block is a rule. Press one to see what breaks it.</Words></div>
+        <Wall books={found?.books ?? []} rules={rules} busy={looked} narrow={narrow} />
+        <div class="under"><Key>{kinds.filter((kind) => of(kind)).map((kind) => <State key={kind} kind={kind} word={`${words[kind]} ${of(kind)}`} />)}</Key><Words kind="small" tone="quiet">Each block is a rule, under the promise it keeps. Press one to see what breaks it.</Words></div>
       </>}
     </div>
   )

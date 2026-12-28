@@ -24,7 +24,7 @@ export type Invariant = {
   files: { path: string; why: string }[]; files_total: number; files_seen: number; files_begun: number; files_left: number; looks: Look[]; looks_total: number; bugs: (Taken & { id: number; look: number; words: string; is_settled: boolean; is_other: boolean; misread: string | null })[]; bugs_total: number
 }
 export type Behaviour = { id: number; kind: 'project' | 'behaviour'; words: string; source: string; quote: string | null; invariants: number }
-export type RuleBook = { id: number; words: string; harm: string; rules: number; looks?: number; places_open?: number }
+export type RuleBook = { id: number; name?: string | null; words: string; harm: string; rules: number; looks?: number; places_open?: number }
 export type Line = { books?: RuleBook[]; unfiled?: number; behaviours: Behaviour[]; behaviours_total: number; invariants: Invariant[]; invariants_total: number }
 export type Budget = Record<string, Record<string, unknown> | boolean | number>
 export type Yard = {

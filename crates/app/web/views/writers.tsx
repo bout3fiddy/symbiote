@@ -2,7 +2,7 @@ import { useEffect, useState } from 'preact/hooks'
 import { span } from '../facts'
 import { is_calm } from '../hop'
 import type { Rule } from '../invariants'
-import { title_of } from '../invariants'
+import { name_of } from '../invariants'
 import { to_inside } from '../links'
 import { rules_in } from '../moves'
 import { Agent, State, Words } from '../parts'
@@ -30,7 +30,7 @@ export function Writers({ writers, rules, books, promise, most }: { writers: { r
   const live = writers.slice(0, most)
   const last = [...rules].sort((a, b) => b.added_ms - a.added_ms || b.id - a.id).slice(0, most - live.length)
   if (!live.length && !last.length) return null
-  const by_id = new Map(books.map((book) => [book.id, title_of(book)]))
+  const by_id = new Map(books.map((book) => [book.id, name_of(book)]))
   return (
     <div class="writers">
       {live.map(({ run, text }) => {

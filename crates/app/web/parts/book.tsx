@@ -8,7 +8,8 @@ const page_rules = 12
 const pages_most = 5
 
 export default function Book({
-  title = 'What the reader saves is still there tomorrow',
+  title = 'Saved means saved',
+  said = 'What the reader saves is still there tomorrow',
   harm = 'critical',
   promise = 'open',
   rules = ['open', 'open', 'fixed', 'working', ...Array.from({ length: 21 }, () => 'bare')],
@@ -17,6 +18,7 @@ export default function Book({
   href = '',
 }: {
   title?: string
+  said?: string
   harm?: string
   promise?: string
   rules?: string[]
@@ -31,6 +33,7 @@ export default function Book({
         <div layer-name="Back" style={{ width: 18, flexShrink: 0, boxSizing: 'border-box', backgroundColor: backs[harm] ?? backs.low, borderLeft: '2px solid var(--color-ink)', borderRight: '2px solid var(--color-ink)' }} />
         <div layer-name="Front" style={{ display: 'flex', flexDirection: 'column', gap: 'var(--spacing-m)', flex: '1 1 0', minWidth: 0, padding: 'var(--spacing-m)' }}>
           <div layer-name="Title" style={{ display: '-webkit-box', WebkitBoxOrient: 'vertical', WebkitLineClamp: 5, overflow: 'hidden' }}><Words firm>{title}</Words></div>
+          {said !== '' && <div layer-name="Said" style={{ display: '-webkit-box', WebkitBoxOrient: 'vertical', WebkitLineClamp: 4, overflow: 'hidden', marginTop: 'calc(-1 * var(--spacing-s))' }}><Words kind="small" tone="quiet">{said}</Words></div>}
           <div layer-name="Rules" style={{ display: 'flex', flexWrap: 'wrap', alignContent: 'flex-end', gap: 2, flexGrow: 1 }}>
             <span layer-name="Promise" data-state={promise} style={{ width: 40, height: 12, ...(paint[promise] ? { backgroundColor: paint[promise] } : grain) }} />
             {rules.map((state, k) => <span key={k} layer-name="Rule" data-state={state} style={{ width: 12, height: 12, ...(paint[state] ? { backgroundColor: paint[state] } : grain) }} />)}
