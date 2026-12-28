@@ -71,7 +71,8 @@ const AS_RULE: &str = "UPDATE line
         '$.spans', json_array(json(?3)))
     WHERE id = ?1 AND ?2 IN (SELECT id FROM book)";
 const OPENED: &str = "UPDATE line SET state = 'done', outcome = 'written'
-    WHERE id = ?1 AND state = 'waiting' AND body ->> '$.book' IS NULL";
+    WHERE id = ?1 AND state = 'waiting' AND body ->> '$.book' IS NULL
+        AND body ->> '$.case_of' IS NULL";
 const PUT_OFF: &str = "UPDATE line SET misses = ?2, after_ms = ?3
     WHERE id = ?1 AND state = 'waiting'";
 const IS_BUG: &str = "SELECT kind = 'bug' FROM line WHERE id = ?1";

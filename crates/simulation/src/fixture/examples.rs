@@ -16,7 +16,8 @@ pub(super) fn replay() -> Result<()> {
     in_turn(Kind::Files)?;
     one_a_batch()?;
     counted()?;
-    filed()
+    filed()?;
+    former_book()
 }
 
 fn invariant(repo: &Repo, words: &str, change: impl FnOnce(&mut Invariant)) -> Result<u64> {
@@ -387,5 +388,45 @@ fn kept(repo: &Repo, rule: u64) -> Result<()> {
     assert_eq!(repo.above(promise)?[0].outcome, Some(Outcome::Written));
     assert_eq!((held(repo, rule)?, held(repo, typed)?), before);
     assert_eq!(held(repo, case)?.case_of, Some(rule));
+    Ok(())
+}
+
+fn former_book() -> Result<()> {
+    let dir = tempdir()?;
+    let repo = start(dir.path())?;
+    let book = wide(&repo, BOOK, None)?;
+    let rule = wide(&repo, RULE, Some(book))?;
+    let former = wide(&repo, DONE, None)?;
+    let filed = "UPDATE line SET state = 'waiting', outcome = NULL, after_ms = 4102444800000,
+        body = json_set(body, '$.name', 'Work stays done', '$.case_of', ?2) WHERE id = ?1";
+    assert_eq!(repo.write(filed, (former, rule))?, 1);
+    assert_eq!(
+        repo.invariants(100)?["books"].as_array().map(Vec::len),
+        Some(1)
+    );
+    let promise = promised(&repo, "Work is never undone")?;
+    end(&repo, promise, "written")?;
+    let mut rows = vec![];
+    for words in [SAVED, SENT] {
+        let row = invariant(&repo, words, |_| {})?;
+        let below = "UPDATE line SET parent = ?2 WHERE id = ?1";
+        assert_eq!(repo.write(below, (row, promise))?, 1);
+        rows.push(row);
+    }
+    for _ in &rows {
+        round(&repo, filing)?;
+    }
+    assert_eq!(
+        held(&repo, rows[0])?.book,
+        None,
+        "an example was taken for a book"
+    );
+    let new = held(&repo, rows[1])?.book.context("no new book")?;
+    assert_ne!(new, former, "an example was taken for a book");
+    assert_eq!(
+        repo.above(former)?[0].outcome,
+        None,
+        "an example was opened as a book"
+    );
     Ok(())
 }

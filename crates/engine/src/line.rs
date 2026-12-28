@@ -38,6 +38,7 @@ const ABOVE_MAX: usize = 16;
 pub(crate) const BOOKS: &str =
     "SELECT id, words, harm, outcome, body ->> '$.name' AS name FROM line
     WHERE kind = 'invariant' AND body ->> '$.spans' IS NOT NULL AND body ->> '$.book' IS NULL
+        AND body ->> '$.case_of' IS NULL
         AND coalesce(outcome, '') NOT IN ('stale', 'declined', 'disputed')";
 pub(crate) const RULED: &str = "SELECT id, words, body ->> '$.book' AS book,
         body -> '$.spans' AS spans FROM line
