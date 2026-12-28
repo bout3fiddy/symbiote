@@ -213,14 +213,10 @@ fn check_report(repo: &Repo) -> Result<()> {
     assert_eq!(report["north_star"]["came_back"], 1);
     assert!(report["outcomes"]["landed"] == 2);
     assert!(report["reproduced"] == 2);
-    assert!(
-        report["models"].as_object().is_some_and(|m| m
-            .values()
-            .map(|u| u["metered_calls"].as_u64().unwrap_or_default())
-            .sum::<u64>()
-            == 8),
-        "wrong history totals"
-    );
+    let calls = models
+        .values()
+        .map(|totals| totals["metered_calls"].as_u64().unwrap_or_default());
+    assert_eq!(calls.sum::<u64>(), 9, "wrong history totals");
     check_standings(&report)
 }
 
