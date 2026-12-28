@@ -80,6 +80,8 @@ Text is shown the way it was written: bold, lists and code blocks are formatted,
 
 A blue block with eyes is one of Symbiote's agents, and there is one for each run going on now. On the map an agent stands on the file it has open right now, outlined in blue. When it opens another one it hops there, and for a few seconds a flag says whether it is reading, searching, testing or writing. An agent that opens a test stands on the file that test is for. On the other pages the agents stand in the band at the top. Touch one there to open its run. It wears and holds what its work needs: glasses and a book while it reads, a lens while it searches, a pencil while it writes, goggles and a flask while it proves a bug, a stopwatch while it tests, and a clipboard while it reviews. One that is fixing keeps its hard hat on whatever it does, and takes out a soldering iron or a hammer when it changes the code. When nothing is being worked on, one grey agent sleeps there instead.
 
+The page of a run that prepared something shows what came out of it: the rules it wrote, the files it found, or the promises in a document. The page of a document shows the rules that came from it.
+
 An agent looks over the edge of an opened file or bug while Symbiote is working on that file.
 
 The small agent under the tabs shows the page you are on. All of this stands still if the device asks for less motion.

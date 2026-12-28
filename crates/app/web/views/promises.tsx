@@ -8,8 +8,8 @@ import { Area, Bench, Face, Key, State, Words } from '../parts'
 import type { Run } from '../store'
 import { short } from '../text'
 import { Wide } from '../whole'
-import { use_writing } from '../live'
-import { rules_in } from '../moves'
+import { use_live, use_writing } from '../live'
+import { rules_in, said_of } from '../moves'
 import { use_rules } from './invariants'
 import { Writers } from './writers'
 
@@ -22,8 +22,13 @@ export function Promises({ facts, narrow }: { facts: Facts; narrow: boolean }) {
   const by_id = useMemo(() => new Map((found?.rules ?? []).map((rule) => [rule.id, rule])), [found])
   const of = (kind: Kind) => rules.filter((rule) => rule.kind === kind).length
   const doing = (action: string, does: string, said: (run: Run) => string) => facts.learning.filter((run) => on(run) === action).map((run) => ({ id: run.id, does, said: said(run), href: to_inside('run', run.id) }))
-  const promise = (run: Run) => short(found?.promises.get(run.about ?? 0)?.words ?? (run.file === '.' ? 'A promise of the project' : `A promise in ${base(run.file)}`), said_most)
-  const rule = (run: Run) => short(by_id.get(run.about ?? 0)?.words ?? 'A new rule', said_most)
+  const lives = use_live(facts)
+  const now_doing = (run: Run) => {
+    const live = lives.get(run.id)
+    return live ? said_of(live.now) : run.file === '.' ? 'Starting to read the project' : `Starting on ${base(run.file)}`
+  }
+  const promise = (run: Run) => short((run.about ? found?.promises.get(run.about)?.words : '') || now_doing(run), said_most)
+  const rule = (run: Run) => short((run.about ? by_id.get(run.about)?.words : '') || now_doing(run), said_most)
   const rest = facts.learning.filter((run) => !['read', 'derive', 'find'].includes(on(run))).map((run) => ({ id: run.id, does: 'test', said: 'Running the simulator', href: to_run(run.id) }))
   const texts = use_writing(facts)
   const writers = facts.learning.flatMap((run) => (on(run) === 'derive' && rules_in(texts.get(run.id) ?? '').length ? [{ run, text: texts.get(run.id)! }] : []))

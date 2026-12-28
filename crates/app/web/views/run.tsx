@@ -6,6 +6,7 @@ import { to_file } from '../links'
 import { Choice, Empty, Event, Figure, Panel, Prose, Steps } from '../parts'
 import { useClock } from '../store'
 import { event } from '../story'
+import { Lesson } from './lesson'
 import { CodeOf, use_told } from './shared'
 
 export function RunView({ facts, id }: { facts: Facts; id: number }) {
@@ -28,6 +29,7 @@ export function RunView({ facts, id }: { facts: Facts; id: number }) {
         </div>
         {!is_early(run) && <Steps states={track(run, going)} />}
       </div>
+      {is_early(run) && <Lesson facts={facts} run={run} told={told} />}
       <div class={run.title ? 'half' : 'full'}>
         <Panel title="What happened" note={`Run ${run.id}, started at ${time(run.started_ms)}.`}>
           <div>{run.steps.map((step, k) => {

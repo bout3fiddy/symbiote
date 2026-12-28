@@ -1,6 +1,6 @@
 import type { Bug, Facts } from './facts'
 import { base, disagree, known_as, many } from './facts'
-import type { Behaviour, Invariant, Line, Look, Taken } from './store'
+import type { Behaviour, Invariant, Line, Look, Run, Taken } from './store'
 import type { Held } from './whole'
 
 export type Kind = 'open' | 'working' | 'bare' | 'fixed' | 'checked' | 'quiet'
@@ -112,4 +112,13 @@ export function touched(rules: Rule[], most = 2): string {
   const count = Math.max(paths.length, ...rules.map((r) => r.files_total))
   const said = count > most ? [...names, many(count - most, 'more file')] : names
   return said.length > 1 ? `${said.slice(0, -1).join(', ')} and ${said.at(-1)}` : said[0]!
+}
+
+export const is_from = (path: string, { behaviour, formula, spans }: Pick<Rule, 'behaviour' | 'formula' | 'spans'>) => behaviour?.source === path || formula?.file === path || spans.some(({ source }) => source === path)
+
+const saved_ms = 5000
+
+export function written_by(run: Run, rules: Rule[], start: Behaviour | undefined): Rule[] {
+  const until = (run.finished_ms ?? Infinity) + saved_ms
+  return rules.filter((rule) => rule.behaviour?.id !== 0 && rule.added_ms >= run.started_ms - saved_ms && rule.added_ms <= until && (start ? rule.behaviour === start : is_from(run.file, rule)))
 }

@@ -184,6 +184,7 @@ function RunIn({ facts, id, now }: { facts: Facts; id: number; now: number }) {
   const [held, hold] = useState('')
   const run = facts.yard.runs.get(id)
   const told = use_told(run)
+  const found = use_rules(facts)
   const key = ({ hop, move }: { hop: Hop; move: Move }) => `${move.nr} ${said_of(hop)}`
   const shown = live?.past.find((each) => key(each) === held) ?? live?.past[0]
   const hop = shown?.hop
@@ -195,7 +196,8 @@ function RunIn({ facts, id, now }: { facts: Facts; id: number; now: number }) {
   const marks = hop && hop.to > 0 ? [{ id: 'now', from: hop.from, to: Math.min(hop.to, lines), tone: 'now' as const }] : hop?.path ? [{ id: 'now', from: 1, to: lines, tone: 'now' as const }] : []
   const code = source && hop?.path ? place(source.text, [{ file: path, line: Math.max(1, hop.from), end: hop.to || seen_most }], path, seen_most).map((line) => (line.tone === 'mark' ? { ...line, tone: 'now' } : line)) : []
   const command = shown ? log_command(shown.move.command) : []
-  const why = run.title ? short(run.title, 160) : ''
+  const start = run.about ? found?.promises.get(run.about) : undefined
+  const why = run.title ? short(run.title, 160) : start ? `For: ${short(start.words, 160)}` : ''
   return (
     <>
       <div class="told">

@@ -90,7 +90,7 @@ const hands = {
     </g>
   ),
   merge: (
-    <g layer-name="Crate"><rect x="25" y="12.6" width="11" height="11" fill={gold} stroke={ink} strokeWidth="1.4" /><path d="M25 16.2h11M30.5 12.6v3.6" stroke={ink} strokeWidth="1.2" /></g>
+    <g layer-name="Crate"><rect x="21.6" y="13" width="10" height="10.6" fill={gold} stroke={ink} strokeWidth="1.4" /><path d="M21.6 16.6h10M26.6 13v3.6" stroke={ink} strokeWidth="1.2" /></g>
   ),
 }
 
