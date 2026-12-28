@@ -21,6 +21,7 @@ pub const STANDING: [(Lens, &str); 2] = [
 ];
 const RESTS_MS: [u64; 2] = [600_000, 2_400_000];
 const TABLE_PLACES: usize = 8;
+const SHARES: usize = 1_000;
 const ALONE: [Action; 2] = [Action::Simulate, Action::Land];
 const SEATS: [(Action, usize); 7] = [
     (Action::Review, 3),
@@ -44,6 +45,7 @@ const PLACES: [(Kind, usize); 8] = [
 const _: () = {
     assert!(OPEN_MAX > 10_000);
     assert!(TABLE_PLACES > 0);
+    assert!(SHARES > TABLE_PLACES);
     assert!(LOOKS_MAX as usize == RESTS_MS.len() + 1);
     assert!(RESTS_MS[0] < RESTS_MS[1]);
 };
@@ -168,6 +170,12 @@ impl Seats {
     }
 
     pub fn has(&self, step: Action) -> bool {
+        let share = self.share(step);
+        assert!(share == 0 || !self.working.is_empty());
+        share < SHARES
+    }
+
+    fn share(&self, step: Action) -> usize {
         let seat = |step| match step {
             Action::Plan | Action::Baseline => Action::Hunt,
             Action::Prove => Action::Judge,
@@ -186,7 +194,8 @@ impl Seats {
             ALONE.contains(&step),
             "a step without a seat"
         );
-        busy.count() < count
+        assert!(count > 0);
+        busy.count() * SHARES / count
     }
 }
 
@@ -248,9 +257,14 @@ pub fn line_up(mut waiting: Vec<Waiting>, seats: &Seats, was_idle: bool) -> Vec<
     let is_late = |row: &Waiting| row.rank > Rank::Report && row.is_idle == was_idle;
     let turn = |row: &Waiting| {
         let first = (row.turn(), is_search(row), row.rank);
-        (first, is_late(row), row.is_again, place(row))
+        let share = if is_search(row) {
+            seats.share(row.step)
+        } else {
+            0
+        };
+        (first, is_late(row), row.is_again, share, place(row))
     };
-    waiting.sort_unstable_by_key(|row| {
+    waiting.sort_by_cached_key(|row| {
         let is_tried = row.tries > 0;
         let harm = (row.harm.is_some(), Reverse(row.harm));
         let is_known = row.is_again && !row.is_changed;

@@ -23,6 +23,7 @@ const PROMISE: &str = "The total is the sum of the parts";
 pub(super) fn replay() -> Result<()> {
     in_order();
     by_turns();
+    shared();
     alternating()?;
     seated();
     mixed()?;
@@ -131,6 +132,28 @@ fn in_order() {
     let starts = |row: &Waiting| row.starts(Rank::Asked, true, true);
     rows.retain(starts);
     assert_eq!(ids(rows, &[]), [3, 1]);
+}
+
+fn shared() {
+    use Action::{Derive, Find, Hunt};
+    let kinds = [Kind::Behaviour, Kind::Files, Kind::Invariant];
+    let rows = (1..).zip(kinds).map(|(id, kind)| waiting(id, kind));
+    let rows: Vec<_> = rows.collect();
+    let mut working = vec![];
+    for _ in 0..32 {
+        let next = line_up(rows.clone(), &Seats::new(working.clone(), 32), false);
+        working.push(next[0].step);
+    }
+    let count = |step| working.iter().filter(|other| **other == step).count();
+    let shares = [Derive, Hunt, Find].map(count);
+    assert_eq!(
+        shares,
+        [8, 16, 8],
+        "one kind of search waits for the others"
+    );
+    working.truncate(12);
+    let count = |step| working.iter().filter(|other| **other == step).count();
+    assert_eq!([Derive, Hunt, Find].map(count), [3, 6, 3]);
 }
 
 fn by_turns() {
@@ -438,21 +461,25 @@ fn crowded() -> Result<()> {
             assert_eq!(queue.0.write(told, [])?, 1);
         }
     }
-    let order = [
-        (Fix, 2),
-        (Proof, 2),
-        (Bug, 2),
-        (Project, 44),
-        (Invariant, 1),
-        (Behaviour, 1),
-        (Project, 56),
-        (Files, 40),
-        (Invariant, 299),
-    ];
-    let order = order.map(|(kind, count)| vec![kind; count]);
-    assert_eq!(taken, order.concat(), "another order");
-    let open = "SELECT json_quote(count(*)) FROM line WHERE state <> 'done'";
-    assert_eq!(queue.0.read::<u64>(open, [])?, [0], "somebody starved");
+    let count = |kinds: &[Kind], kind| kinds.iter().filter(|other| **other == kind).count();
+    assert_eq!(taken[..6], [Fix, Fix, Proof, Proof, Bug, Bug]);
+    assert_eq!(taken[50..52], [Invariant, Behaviour], "a new kind waits");
+    let (early, late) = (count(&taken[6..50], Project), count(&taken[6..50], Files));
+    assert_eq!(early + late, 44);
+    assert!(late >= 12 && early >= late, "{early} read, {late} hunted");
+    let sought = taken.iter().rposition(|kind| *kind == Invariant);
+    assert_eq!(sought, Some(taken.len() - 1));
+    let own = 51
+        + taken[51..]
+            .iter()
+            .position(|kind| *kind == Invariant)
+            .context("none")?;
+    assert!(
+        count(&taken[..own], Files) > 28,
+        "sought before it was hunted"
+    );
+    assert_eq!(count(&taken, Files), 40);
+    assert_eq!(count(&taken, Invariant), 300);
     Ok(())
 }
 
