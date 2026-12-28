@@ -1,5 +1,6 @@
 use anyhow::{Result, bail, ensure};
 use std::sync::mpsc::{Receiver, TryRecvError, sync_channel};
+use std::thread::JoinHandle;
 use std::time::Duration;
 use symbiote_core::advisory::AdvisoryRecord;
 use symbiote_engine::advisory::{AdvisorySource, Due, Wanted, due, record};
@@ -30,6 +31,7 @@ struct Pending {
 #[derive(Default)]
 pub struct Look {
     pending: Option<Pending>,
+    fetching: Option<JoinHandle<()>>,
     seen: Option<(String, u64)>,
     after_ms: u64,
 }
@@ -73,13 +75,17 @@ impl Look {
         let now_ms = clock();
         match pending.answer.try_recv() {
             Ok(records) => {
+                self.join()?;
                 let check = checked(clock, is_over);
                 let wanted = (pending.wanted, records?);
                 if !record(repo, pending.name, wanted, now_ms, &check)? {
                     self.seen = None;
                 }
             }
-            Err(TryRecvError::Disconnected) => bail!("the source stopped without an answer"),
+            Err(TryRecvError::Disconnected) => {
+                self.join()?;
+                bail!("the source stopped without an answer")
+            }
             Err(TryRecvError::Empty) => {
                 let waited_ms = now_ms.saturating_sub(pending.asked_ms);
                 ensure!(waited_ms < FETCH_MS_MAX, "the source never answered");
@@ -87,6 +93,15 @@ impl Look {
             }
         }
         assert!(self.pending.is_none() || now_ms < u64::MAX);
+        Ok(())
+    }
+
+    fn join(&mut self) -> Result<()> {
+        assert!(self.pending.is_none());
+        let fetch = self.fetching.take();
+        assert!(self.fetching.is_none());
+        let ended = fetch.map(JoinHandle::join).transpose();
+        ensure!(ended.is_ok(), "the source panicked");
         Ok(())
     }
 
@@ -99,10 +114,17 @@ impl Look {
     ) -> Result<()> {
         assert!(self.pending.is_none());
         let now_ms = clock();
+        if self.after_ms > now_ms.saturating_add(LOOK_RETRY_MS) {
+            (self.seen, self.after_ms) = (None, now_ms);
+        }
         if now_ms < self.after_ms {
             return Ok(());
         }
         self.after_ms = now_ms.saturating_add(LOOK_AGAIN_MS);
+        let is_busy = |fetch: &JoinHandle<()>| !fetch.is_finished();
+        if self.fetching.as_ref().is_some_and(is_busy) {
+            return Ok(());
+        }
         let head = repo.base()?.head;
         let is_seen = |(seen, due_ms): &(String, u64)| *seen == head && now_ms < *due_ms;
         if self.seen.as_ref().is_some_and(is_seen) {
@@ -115,9 +137,9 @@ impl Look {
             Due::Now(wanted) => {
                 let (sender, answer) = sync_channel(1);
                 let packages = wanted.packages().to_vec();
-                std::thread::spawn(move || {
+                self.fetching = Some(std::thread::spawn(move || {
                     let _ = sender.send(source.fetch(&packages));
-                });
+                }));
                 let asked_ms = clock();
                 self.pending = Some(Pending {
                     name,

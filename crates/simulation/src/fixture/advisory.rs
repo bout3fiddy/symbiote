@@ -529,7 +529,7 @@ fn cut_short(daily: &mut Daily<'_>, at_ms: u64) -> Result<()> {
     let why = turned.err().context("an endless inventory")?;
     assert!(why.to_string().contains("took too long"), "{why:#}");
     let again_ms = ticks.get() + LOOK_RETRY_MS;
-    assert_eq!(daily.turn(at_ms + LOOK_AGAIN_MS, Feed::Answers)?, asked);
+    assert_eq!(daily.turn(ticks.get(), Feed::Answers)?, asked);
     let source = Feed::Answers(daily.asked.clone());
     let turned = daily
         .look
@@ -555,11 +555,27 @@ fn unanswered(daily: &mut Daily<'_>, at_ms: u64) -> Result<()> {
     assert!(daily.look.is_looking(), "gave up early");
     assert!(turn(daily, at_ms + FETCH_MS_MAX).is_err());
     assert!(!daily.look.is_looking(), "never gave up");
-    let _ = release.send(());
-    turn(daily, at_ms + FETCH_MS_MAX + LOOK_AGAIN_MS)?;
-    assert_eq!(daily.saved()?, kept, "took a late answer");
-    daily.turn(at_ms + FETCH_MS_MAX + LOOK_RETRY_MS, Feed::Answers)?;
-    assert_ne!(daily.saved()?, kept);
+    let retry_ms = at_ms + FETCH_MS_MAX + LOOK_RETRY_MS;
+    let held = daily.turn(retry_ms, Feed::Answers)?;
+    assert_eq!(held, daily.asked.load(Ordering::SeqCst));
+    assert_eq!(daily.saved()?, kept, "asked beside a hung fetch");
+    release.send(())?;
+    let mut at_ms = retry_ms;
+    waited(|| {
+        at_ms += LOOK_AGAIN_MS;
+        let turned = daily.turn(at_ms, Feed::Answers);
+        turned.is_ok_and(|asked| asked > held)
+    })?;
+    assert_eq!(daily.saved()?["scanned_ms"], at_ms, "took a late answer");
+    Ok(())
+}
+
+fn ahead(daily: &mut Daily<'_>, at_ms: u64) -> Result<()> {
+    let (asked, ahead_ms) = (daily.asked.load(Ordering::SeqCst), at_ms + 10 * DAY_MS);
+    assert_eq!(daily.turn(ahead_ms, Feed::Answers)?, asked + 1);
+    assert_eq!(daily.saved()?["scanned_ms"], ahead_ms);
+    assert_eq!(daily.turn(at_ms, Feed::Answers)?, asked + 2);
+    assert_eq!(daily.saved()?["scanned_ms"], at_ms);
     Ok(())
 }
 
@@ -601,7 +617,7 @@ fn overtaken(daily: &mut Daily<'_>, at_ms: u64) -> Result<()> {
     release.send(())?;
     daily.turn(code_ms, Feed::Answers)?;
     assert_eq!(daily.saved()?["scanned_ms"], code_ms);
-    Ok(())
+    ahead(daily, code_ms + LOOK_AGAIN_MS)
 }
 
 fn failed(daily: &mut Daily<'_>, at_ms: u64) -> Result<()> {
@@ -654,7 +670,7 @@ fn stopped(repo: &Repo) -> Result<()> {
     Ok(())
 }
 
-fn waited(is_done: impl Fn() -> bool) -> Result<()> {
+fn waited(mut is_done: impl FnMut() -> bool) -> Result<()> {
     for _ in 0..POLLS_MAX / 4 {
         if is_done() {
             return Ok(());

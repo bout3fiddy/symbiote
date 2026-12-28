@@ -30,7 +30,9 @@ impl Cached {
         self.source == source
             && self.ledger.lock_hash == locked.hash
             && self.ledger.packages_scanned == locked.packages.len()
-            && now_ms.saturating_sub(self.ledger.scanned_ms) < DAY_MS
+            && now_ms
+                .checked_sub(self.ledger.scanned_ms)
+                .is_some_and(|age_ms| age_ms < DAY_MS)
     }
 
     pub fn reset(mut self, head: &str) -> Self {
