@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 use symbiote_core::advisory::{
     ADVISORIES_MAX, AdvisoryRecord, LOCKED_PACKAGES_MAX, LockedPackage, dedup_advisories,
 };
+use symbiote_core::pace::DAY_MS;
 
 pub trait AdvisorySource {
     fn name(&self) -> &'static str;
@@ -50,11 +51,13 @@ pub fn scan(
     assert!(packages.len() <= LOCKED_PACKAGES_MAX);
     let name = source.name();
     ensure!(!name.is_empty(), "missing advisory source");
+    let now_ms = now_ms()?;
     let previous = if force { None } else { cache::load(repo)? };
     let mut entry = if let Some(saved) = previous
         && saved.source == name
         && saved.ledger.lock_hash == lock_hash
         && saved.ledger.packages_scanned == packages.len()
+        && now_ms.saturating_sub(saved.ledger.scanned_ms) < DAY_MS
     {
         if saved.ledger.head == base.head
             && (review.is_none() || saved.review == Some(Review { runtime }))
@@ -74,7 +77,7 @@ pub fn scan(
         let ledger = AdvisoryLedger {
             head: base.head.clone(),
             lock_hash,
-            scanned_ms: now_ms()?,
+            scanned_ms: now_ms,
             packages_scanned: packages.len(),
             items: dedup_advisories(records),
         };

@@ -1,4 +1,5 @@
 use super::*;
+use symbiote_core::pace::DAY_MS;
 use symbiote_core::{
     Severity,
     advisory::{AdvisoryRecord, LockedPackage},
@@ -122,6 +123,13 @@ pub(super) fn replay() -> Result<()> {
     fs::write(&file, serde_json::to_vec(&changed)?)?;
     scan(&repo, &mut source, None, runtime, false)?;
     assert_eq!(source.calls, before + 3);
+    for (age_ms, calls) in [(DAY_MS - 60_000, 3), (DAY_MS, 4), (0, 4)] {
+        let mut saved: serde_json::Value = serde_json::from_slice(&fixture_bytes(&file)?)?;
+        saved["scanned_ms"] = json!(symbiote_engine::now_ms()? - age_ms);
+        fs::write(&file, saved.to_string())?;
+        scan(&repo, &mut source, None, runtime, false)?;
+        assert_eq!(source.calls, before + calls, "asked again after {age_ms}");
+    }
     Ok(())
 }
 
