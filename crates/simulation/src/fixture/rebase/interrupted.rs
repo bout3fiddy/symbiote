@@ -54,7 +54,11 @@ fn cut_in_review(repo: &Repo, case: Sample, id: u64) -> Result<(MemHost, RebaseP
     assert!(cut.is_err(), "an unknown review counted");
     assert_eq!((probe.dispatches, host.merges), (3, 0));
     let soon = symbiote_engine::now_ms()? + SOON_MS;
-    assert_eq!(repo.due_delivery(soon)?, None, "looks before it may ask");
+    assert_eq!(
+        repo.due_delivery(soon, &|_| false)?,
+        None,
+        "looks before it may ask"
+    );
     probe.inner.model.verdict = Verdict::Approve;
     assert_eq!(waited(repo)?, 1);
     Ok((host, probe))

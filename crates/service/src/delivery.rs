@@ -107,7 +107,8 @@ impl<H: Host> Service<'_, H> {
         }
         for nr in 0..DELIVERY_STEPS_MAX {
             let now_ms = now_ms()?;
-            let Some(id) = self.repo.due_delivery(now_ms)? else {
+            let due = self.repo.due_delivery(now_ms, &|run| watch.is_out(run))?;
+            let Some(id) = due else {
                 break;
             };
             assert!(now_ms > 0);

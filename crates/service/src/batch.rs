@@ -102,9 +102,14 @@ impl<H: Host> Service<'_, H> {
 }
 
 impl<S: SignIn> Watch<S> {
+    pub(super) fn is_out(&self, run: &u64) -> bool {
+        assert!(*run > 0);
+        assert!(!self.held.contains_key(&0));
+        self.held.get(run).is_some_and(Option::is_none)
+    }
+
     pub(super) fn recover(&self, repo: &Repo) -> Result<()> {
-        let is_out = |run: &u64| self.held.get(run).is_some_and(Option::is_none);
-        let lost = repo.recover(&is_out)?;
+        let lost = repo.recover(&|run| self.is_out(run))?;
         assert!(lost.len() <= WORKERS_MAX);
         assert!(lost.iter().all(|run| *run > 0));
         Ok(())

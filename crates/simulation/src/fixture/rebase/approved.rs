@@ -53,7 +53,7 @@ pub(super) fn two(root: &Path, case: Sample) -> Result<(Burst, [u64; 2])> {
 }
 
 fn due(repo: &Repo, wait_ms: u64) -> Result<Option<u64>> {
-    repo.due_delivery(now_ms()? + wait_ms)
+    repo.due_delivery(now_ms()? + wait_ms, &|_| false)
 }
 
 fn by_hand(case: Sample) -> Result<()> {
@@ -120,7 +120,7 @@ fn at_once(case: Sample) -> Result<()> {
 
 fn both_land(run: &mut Burst, ids: [u64; 2]) -> Result<()> {
     for _ in 0..4 * SETTLE_STEPS_MAX {
-        let Some(id) = run.repo.due_delivery(u64::MAX)? else {
+        let Some(id) = run.repo.due_delivery(u64::MAX, &|_| false)? else {
             break;
         };
         run.step(id)?;

@@ -142,7 +142,7 @@ fn outrun(case: Sample, is_paused: bool) -> Result<()> {
         advance(&repo, case, Change::Disjoint)?;
         host.main = repo.base()?.head;
     }
-    assert!(fix.run(&repo, &mut probe).is_err(), "checked another main");
+    assert!(fix.run(&repo, &mut probe)?.is_err(), "checked another main");
     assert_eq!(probe.dispatches, 0);
     assert!(repo.pause(false)?.is_empty());
     waited(&repo)?;

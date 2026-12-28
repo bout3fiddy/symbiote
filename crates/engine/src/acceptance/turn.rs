@@ -204,12 +204,18 @@ impl Repo {
         Ok(open)
     }
 
-    pub fn due_delivery(&self, now_ms: u64) -> Result<Option<u64>> {
+    pub fn due_delivery(&self, now_ms: u64, is_out: &impl Fn(&u64) -> bool) -> Result<Option<u64>> {
         let open = self.deliveries()?;
-        let due = due(&in_turn(&open, None), now_ms);
+        let mut fixes = in_turn(&open, None);
+        let is_held = |row: &&Row| row.run.as_ref().is_some_and(is_out);
+        let held: BTreeSet<_> = open.iter().filter(is_held).map(|row| row.id).collect();
+        for fix in &mut fixes {
+            fix.is_taken |= held.contains(&fix.id);
+        }
+        let due = due(&fixes, now_ms);
         let next = open.iter().find(|row| Some(row.id) == due);
         assert_eq!(next.is_some(), due.is_some());
-        assert!(next.is_none_or(|row| row.after_ms <= now_ms));
+        assert!(next.is_none_or(|row| row.after_ms <= now_ms && !held.contains(&row.id)));
         Ok(next.and_then(|row| row.run))
     }
 
