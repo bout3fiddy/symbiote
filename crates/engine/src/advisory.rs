@@ -15,7 +15,7 @@ use symbiote_core::advisory::{
     ADVISORIES_MAX, AdvisoryRecord, Declared, LOCKED_PACKAGES_MAX, LockedPackage,
 };
 use symbiote_core::pace::DAY_MS;
-pub use update::{REGISTRY, Resolution, Resolved, choose};
+pub use update::{Resolution, Resolved};
 
 const DECLARED_MAX: usize = 32;
 
@@ -122,6 +122,7 @@ pub fn due(repo: &Repo, source: &str, now_ms: u64, check: &dyn Fn() -> Result<()
     {
         let at_ms = saved.ledger.scanned_ms.saturating_add(DAY_MS);
         assert!(at_ms > now_ms);
+        repo.line_up_updates(&saved.ledger)?;
         return Ok(Due::At(at_ms));
     }
     Ok(Due::Now(Wanted {
@@ -152,6 +153,7 @@ pub fn record(
         review: None,
     };
     cache::save(repo, &entry)?;
+    repo.line_up_updates(&entry.ledger)?;
     Ok(true)
 }
 

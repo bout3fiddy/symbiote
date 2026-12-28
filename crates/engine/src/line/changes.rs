@@ -31,11 +31,26 @@ const RESTED: &str = "UPDATE OR IGNORE line
     WHERE kind = 'bug' AND state = 'done'
         AND outcome IN ('no_repair', 'regression', 'rejected')
         AND body ->> '$.claim' IS NOT NULL AND body ->> '$.undo' IS NULL
+        AND body ->> '$.update' IS NULL
         AND NOT EXISTS (SELECT 1 FROM line AS later
             WHERE later.kind = 'bug' AND later.same = line.same AND later.id > line.id)
         AND EXISTS (SELECT 1 FROM run
             WHERE id = line.run AND record ->> '$.feedback' IS NOT 'false-positive'
                 AND record ->> '$.finished_ms' + (?2 << min(takes, 16) - 1) <= ?1)";
+const RESTING: &str = "SELECT json_quote(count(*)) FROM line LEFT JOIN run ON run.id = line.run
+    WHERE line.kind = 'bug' AND line.same = ?1 AND line.state = 'done'
+        AND line.body ->> '$.update.from' = ?2 ->> '$.from'
+        AND line.body ->> '$.update.to' = ?2 ->> '$.to'
+        AND (line.outcome IN ('landed', 'declined', 'refuted')
+            OR run.record ->> '$.feedback' IS NOT NULL
+            OR run.record ->> '$.delivery.note' IS NOT NULL
+            OR line.outcome NOT IN ('stale', 'interrupted')
+                AND line.body ->> '$.update.lock' = ?2 ->> '$.lock')";
+const UNWANTED: &str = "UPDATE line SET state = 'done', outcome = 'stale'
+    WHERE kind = 'bug' AND state = 'waiting' AND run IS NULL AND body ->> '$.update' IS NOT NULL
+        AND same NOT IN (SELECT value FROM json_each(?1))";
+const WANTED: &str = "UPDATE line SET words = ?2 ->> '$.words', body = ?2 ->> '$.body'
+    WHERE id = ?1 AND state = 'waiting'";
 const RENEWED: &str = "UPDATE OR IGNORE line SET body = ?2 ->> '$.body', same = ?3
     WHERE id = ?1 AND state = 'waiting'";
 const GONE: &str = "UPDATE line SET state = 'done', outcome = 'stale'
@@ -59,6 +74,29 @@ struct Due {
 }
 
 impl Repo {
+    pub(crate) fn list_updates(&self, drafts: &[Draft]) -> Result<()> {
+        let keys: Vec<_> = drafts.iter().map(Draft::same).collect();
+        assert!(keys.iter().all(|key| key.starts_with('[')));
+        assert_eq!(keys.len(), drafts.len());
+        self.change(|db| {
+            let gone = db.execute(UNWANTED, [json!(keys).to_string()])?;
+            assert!(gone <= OPEN_MAX as usize);
+            for (draft, key) in drafts.iter().zip(&keys) {
+                let Body::Bug(bug) = &draft.body else {
+                    bail!("an update is a bug");
+                };
+                let asked = (key, json!(bug.update).to_string());
+                if db.query_row(RESTING, asked, |row| row.get::<_, String>(0))? != "0" {
+                    continue;
+                }
+                let id = add(db, draft)?;
+                let record = database::record(draft, ROW_BYTES_MAX)?;
+                assert!(db.execute(WANTED, (id, record))? <= 1);
+            }
+            Ok(())
+        })
+    }
+
     pub(super) fn look_again(&self, inventory: &Inventory) -> Result<()> {
         let now = crate::now_ms()?;
         self.change(|db| Ok(db.execute(RESTED, (now, DAY_MS))?))?;

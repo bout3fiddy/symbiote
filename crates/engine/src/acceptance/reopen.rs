@@ -141,6 +141,8 @@ impl Repo {
         ensure!(is_merged, "run {id} merged no fix");
         let own = trace.run.bug.map(|bug| self.row(bug)).transpose()?;
         let own = own.map(|row| row.bug().cloned()).transpose()?;
+        let is_update = own.as_ref().is_some_and(|bug| bug.update.is_some());
+        ensure!(!is_update, "run {id} merged an update, which is not redone");
         let finder = own.and_then(|bug| bug.finder);
         let finder = finder.or(trace.finders().next().cloned());
         let commit = trace.run.proposal.context("missing proposal")?.commit;

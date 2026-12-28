@@ -416,6 +416,10 @@ impl Draft {
                 let files = place.files.iter().map(|file| (&file.path, &file.oid));
                 json!([self.parent, files.collect::<BTreeSet<_>>()])
             }
+            Body::Bug(Bug {
+                update: Some(update),
+                ..
+            }) => json!([update.manifest, update.section, update.package]),
             Body::Bug(bug) => {
                 let claim = bug.claim.as_ref();
                 let title = claim.filter(|claim| claim.existing.is_some());
@@ -561,6 +565,13 @@ pub fn write(db: &Saving<'_>, row: &Row, after_ms: Option<u64>) -> Result<()> {
     let body = database::record(&row.body, ROW_BYTES_MAX)?;
     let written = db.execute(WRITE, (row.id, row.takes, body, after_ms))?;
     changed(written, row.id)
+}
+
+pub(crate) fn hold(db: &Saving<'_>, id: u64, after_ms: u64) -> Result<()> {
+    assert!(id > 0);
+    let sql = "UPDATE line SET after_ms = ?2 WHERE id = ?1 AND state = 'waiting'";
+    assert!(db.execute(sql, (id, after_ms))? <= 1);
+    Ok(())
 }
 
 pub fn withdraw(db: &Saving<'_>, id: u64, outcome: Outcome) -> Result<()> {

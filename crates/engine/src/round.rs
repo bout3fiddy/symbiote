@@ -776,6 +776,11 @@ impl Round {
             let over = std::mem::take(&mut sheet.over);
             journal::update(db, id, |trace| trace.measured(sheet, Err(error)))?;
             talk::over(db, id, &over)?;
+            if let (Some(&Young(until_ms)), Some(bug)) = (error.downcast_ref(), ticket.bug) {
+                let ended = state::finish(db, ticket, Outcome::Interrupted)?;
+                line::hold(db, bug, until_ms)?;
+                return Ok(ended);
+            }
             if ticket.bug.is_some() || matches!(by, CutOff::Paused(_) | CutOff::Stopped) {
                 return state::leave(db, id, by);
             }

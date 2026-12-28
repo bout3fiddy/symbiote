@@ -133,7 +133,7 @@ pub struct Update {
     pub lockfile: String,
     pub manifest: String,
     pub section: String,
-    pub registry: String,
+    pub lock: String,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -397,15 +397,14 @@ impl Step {
             (Judge(_) | Review(_), Reply::InvalidProbe) => Stop(Unproven),
             (Repair(proof), Reply::Repair(Some(edit))) => Verify(Candidate { proof, edit }),
             (Repair(_), Reply::Repair(None)) => Stop(NoRepair),
+            (Prove(_), Reply::Installed(false)) => Stop(NoRepair),
             (Prove(claim), Reply::Updated(fix))
                 if fix.proof.claim == claim && fix.proof.update.is_some() =>
             {
                 Verify(*fix)
             }
             (Verify(fix), Reply::Installed(true)) if fix.proof.update.is_some() => Review(fix),
-            (Verify(fix), Reply::Installed(false)) if fix.proof.update.is_some() => {
-                Stop(Regression)
-            }
+            (Verify(_), Reply::Installed(false)) => Stop(Regression),
             (Verify(candidate), Reply::Verify { checks, probes })
                 if candidate.proof.update.is_none() =>
             {

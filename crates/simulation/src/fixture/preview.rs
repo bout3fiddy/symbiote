@@ -2,14 +2,16 @@ use super::*;
 mod sealed;
 pub(super) use sealed::replay as sealing;
 use symbiote_core::advisory::{AdvisoryRecord, LockedPackage, classify, order};
-use symbiote_engine::advisory::{
-    AdvisorySource, REGISTRY as REGISTRY_DEFAULT, Report, choose, scan,
-};
+use symbiote_core::line::Kind;
+use symbiote_engine::advisory::{AdvisorySource, Due, Report, Resolved, due, record};
+use symbiote_engine::line::Row;
+use symbiote_engine::now_ms;
 use symbiote_engine::process::Ran;
 use symbiote_providers::sandbox::Local;
-use symbiote_providers::update::preview;
+use symbiote_providers::update::resolve;
 
 static REGISTRY: Registry = Registry;
+const NPM: &str = "https://registry.npmjs.org";
 const STARTED: &str = "symbiote:started\n";
 
 struct Registry;
@@ -28,9 +30,8 @@ impl Machine for Registry {
             let has_workspace = folder.join("packages/b/package.json").is_file();
             assert_eq!(has_workspace, variant == "beside");
             let asked = String::from_utf8(input)?;
-            let mut registries = [REGISTRY_DEFAULT, HERE].into_iter();
-            let registry = registries.find(|at| asked.contains(at));
-            return Ok(resolved(&variant, &lock, registry.context("no registry")?));
+            assert!(asked.contains(NPM), "not asked of the default registry");
+            return Ok(resolved(&variant, &lock));
         }
         let script = String::from_utf8(input)?;
         assert_eq!(script.matches("--frozen-lockfile").count(), 1);
@@ -70,22 +71,18 @@ fn said(code: i32, text: String) -> Ran {
     }
 }
 
-fn resolved(variant: &Value, lock: &str, registry: &str) -> Ran {
+fn resolved(variant: &Value, lock: &str) -> Ran {
     let held = match variant.as_str() {
         Some("foreign") => "https://elsewhere",
-        _ => registry,
+        _ => NPM,
     };
     let tarball = format!("{held}/zod/-/zod-4.6.6.tgz");
-    let source = match registry {
-        REGISTRY_DEFAULT => "",
-        _ => &tarball,
+    let published = match variant.as_str() {
+        Some("young") => "2999-01-01T00:00:00Z",
+        _ => "2026-01-01T00:00:00Z",
     };
     let moved = lock
-        .replacen(
-            r#""zod@4.3.6", """#,
-            &format!(r#""zod@4.6.6", "{source}""#),
-            1,
-        )
+        .replacen(r#""zod@4.3.6", """#, r#""zod@4.6.6", """#, 1)
         .replace(r#""zod":"4.3.6""#, r#""zod":"4.6.6""#)
         .replace("sha512-old", "sha512-new");
     assert_ne!(moved, lock);
@@ -99,11 +96,10 @@ fn resolved(variant: &Value, lock: &str, registry: &str) -> Ran {
         Some("dropped") => moved.replace(r#""trustedDependencies":["left"],"#, ""),
         Some("longer") => moved.replace(r#""sha512-new""#, r#""sha512-new", "more""#),
         Some("grown") => moved.replace(r#"{}, "sha512-new""#, r#"{"bin":"z"}, "sha512-new""#),
-        Some("elsewhere") => moved.replace("zod-4.6.6.tgz", "zod-4.6.7.tgz"),
         _ => moved,
     };
     let release = json!({"integrity": "sha512-new", "tarball": tarball,
-        "published": "2026-01-01T00:00:00Z"});
+        "published": published});
     said(0, format!("{release}\n{text}"))
 }
 
@@ -186,8 +182,12 @@ fn project(root: &Path, case: Case) -> Result<Repo> {
         fs::write(root.join(folder).join("package.json"), manifest)?;
         workspaces += &format!(r#","{folder}":{{"name":"a",{declared}}}"#);
     }
+    let source = match variant {
+        "mirrored" => "http://mirror.local/zod-4.3.6.tgz",
+        _ => "",
+    };
     let packages = format!(
-        "\n\"{name}\": [\"zod@4.3.6\", \"\", {{}}, \"sha512-old\"],\n\
+        "\n\"{name}\": [\"zod@4.3.6\", \"{source}\", {{}}, \"sha512-old\"],\n\
         \"left\": [\"left@1.0.0\", \"\", {{}}, \"sha512-left\"],\n\
         \"b/zod\": [\"zod@4.6.6\", \"\", {{}}, \"sha512-held\"]\n"
     );
@@ -219,22 +219,39 @@ fn project(root: &Path, case: Case) -> Result<Repo> {
     Ok(repo)
 }
 
-const HERE: &str = "http://registry.local";
-
-fn tried(repo: &Repo, holes: &[Hole]) -> Result<Value> {
-    tried_at(repo, holes, HERE)
+fn looked(repo: &Repo, holes: &[Hole]) -> Result<Vec<Row>> {
+    let cache = repo.state_dir.join("advisory-ledger.json");
+    if cache.try_exists()? {
+        fs::remove_file(cache)?;
+    }
+    again(repo, holes)
 }
 
-fn tried_at(repo: &Repo, holes: &[Hole], registry: &str) -> Result<Value> {
+fn again(repo: &Repo, holes: &[Hole]) -> Result<Vec<Row>> {
     let mut source = Known(holes.to_vec());
-    let ledger = scan(repo, &mut source, None, None, true)?;
+    let check = || Ok(());
+    if let Due::Now(wanted) = due(repo, "known", now_ms()?, &check)? {
+        let records = source.fetch(wanted.packages())?;
+        let is_kept = record(repo, "known", (wanted, records), now_ms()?, &check)?;
+        assert!(is_kept, "the look was overtaken");
+    }
+    let mut rows = repo.rows(Some(Kind::Bug), None)?;
+    rows.retain(|row| row.outcome.is_none());
+    assert!(rows.len() <= 1, "more than one row for one package");
+    Ok(rows)
+}
+
+fn tried(repo: &Repo, holes: &[Hole]) -> Result<Resolved> {
+    let rows = looked(repo, &[CURED])?;
+    let row = rows.first().context("no row")?;
+    let update = row.bug()?.update.clone().context("no update")?;
+    let base = repo.base()?;
+    let plan = repo.plan(repo.discover(None)?, Runtime::Bun)?;
+    let snapshot = repo.snapshot(&plan)?;
+    let mut source = Known(holes.to_vec());
     let mut sandbox = Local(&REGISTRY);
-    preview(
-        &mut sandbox,
-        repo,
-        (&ledger, "GHSA-zod", registry),
-        &mut source,
-    )
+    let asked = (&base, &*update);
+    resolve(&mut sandbox, &snapshot, asked, &mut source)?.map_err(anyhow::Error::msg)
 }
 
 fn refused(case: Case, holes: &[Hole], why: &str) -> Result<()> {
@@ -248,30 +265,11 @@ fn refused(case: Case, holes: &[Hole], why: &str) -> Result<()> {
 }
 
 pub(super) fn replay() -> Result<()> {
-    installed_anew()?;
     let with = |variant| Case { variant, ..PLAIN };
-    for case in [with("beside"), with("own-setup")] {
-        let dir = tempdir()?;
-        let repo = project(dir.path(), case)?;
-        if case.variant == "own-setup" {
-            let own = r#"{"setup":[["bun","install","--production"]]}"#;
-            fs::write(repo.root.join(".symbiote.json"), own)?;
-            repo.git(&["add", "-f", "-A"])?;
-            repo.git(&["-c", "commit.gpgSign=false", "commit", "-qm", "setup"])?;
-        }
-        let done = tried(&repo, &[CURED])?;
-        assert_eq!(done["update"]["to"], "4.6.6");
-    }
     let dir = tempdir()?;
-    let done = tried_at(&project(dir.path(), PLAIN)?, &[CURED], REGISTRY_DEFAULT)?;
-    assert_eq!(done["verified"], true);
-    let nested = Case {
-        folder: "packages/a",
-        ..with("nested")
-    };
-    refused(nested, &[CURED], "a manifest in a subfolder")?;
+    let done = tried(&project(dir.path(), with("beside"))?, &[CURED])?;
+    assert_eq!(done.change.update.to, "4.6.6");
     let beyond = "beyond this package's own entry";
-    let release = "not the published release";
     for (variant, why) in [
         ("unpublished", "no version matching"),
         ("unmoved", beyond),
@@ -281,85 +279,62 @@ pub(super) fn replay() -> Result<()> {
         ("longer", beyond),
         ("grown", beyond),
         ("swapped", beyond),
-        ("elsewhere", beyond),
-        ("foreign", release),
-        ("stale", "does not pass the checks"),
-        ("impostor", "does not pass the checks"),
+        ("foreign", "not the published release"),
     ] {
         refused(with(variant), &[CURED], why)?;
     }
-    let broken = Case {
-        tested: "4.3.6",
-        ..with("broken")
-    };
-    refused(broken, &[CURED], "does not pass the checks")?;
     let later = ("GHSA-new", "4.6.0", "4.7.0");
     refused(PLAIN, &[CURED, later], "brings in GHSA-new")?;
+    refused(PLAIN, &[], "no advisory names zod 4.3.6 any more")?;
     unsuitable()
 }
 
-fn installed_anew() -> Result<()> {
-    let dir = tempdir()?;
-    let repo = project(dir.path(), PLAIN)?;
-    let base = repo.base()?;
-    let inventory = repo.discover(Some(Runtime::Bun))?;
-    let plan = repo.plan(inventory, Runtime::Bun)?;
-    let snapshot = repo.snapshot(&plan)?;
-    Local(&REGISTRY).prepare(&plan, &snapshot)?;
-    let done = tried(&repo, &[CURED])?;
-    assert_eq!(done["verified"], true);
-    assert_eq!(done["update"]["from"], "4.3.6");
-    assert_eq!(done["update"]["to"], "4.6.6");
-    assert_eq!(repo.base()?, base);
-    assert!(repo.clean()?, "the preview changed the project");
-    assert!(repo.approvals()?.is_empty());
-    Ok(())
-}
-
 fn unsuitable() -> Result<()> {
-    let pinned = "not an exact version";
-    for (name, requirement, fixed, why) in [
-        ("zod", "4.3.6", "5.0.0", "compatible successor"),
-        ("zod", "4.3.6", "4.6.6-rc.1", "compatible successor"),
-        ("zod", "^4.0.0", "4.6.6", pinned),
-        ("z", "npm:zod@4.3.6", "4.6.6", pinned),
+    let nested = Case {
+        folder: "packages/a",
+        ..PLAIN
+    };
+    let named = |name, requirement| Case {
+        name,
+        requirement,
+        ..PLAIN
+    };
+    for (case, fixed) in [
+        (PLAIN, "5.0.0"),
+        (PLAIN, "4.6.6-rc.1"),
+        (named("zod", "^4.0.0"), "4.6.6"),
+        (named("z", "npm:zod@4.3.6"), "4.6.6"),
+        (nested, "4.6.6"),
+        (
+            Case {
+                variant: "mirrored",
+                ..PLAIN
+            },
+            "4.6.6",
+        ),
     ] {
         let dir = tempdir()?;
-        let case = Case {
-            name,
-            requirement,
-            ..PLAIN
-        };
         let repo = project(dir.path(), case)?;
-        let holes = vec![("GHSA-zod", "4.0.0", fixed)];
-        let ledger = scan(&repo, &mut Known(holes), None, None, true)?;
-        let error = choose(&ledger, "GHSA-zod", HERE).err().context("chose")?;
-        assert!(
-            format!("{error:#}").contains(why),
-            "{requirement}: {error:#}"
-        );
+        let rows = looked(&repo, &[("GHSA-zod", "4.0.0", fixed)])?;
+        assert!(rows.is_empty(), "listed {} {fixed}", case.requirement);
     }
     let dir = tempdir()?;
     let repo = project(dir.path(), PLAIN)?;
-    let mut ledger = scan(&repo, &mut Known(vec![CURED]), None, None, true)?;
-    ledger.items[0].direct[0].lockfile = "sub/bun.lock".into();
-    let mut update = choose(&ledger, "GHSA-zod", HERE)?;
-    let base = repo.base()?;
-    let plan = repo.plan(repo.discover(Some(Runtime::Bun))?, Runtime::Bun)?;
-    let snapshot = repo.snapshot(&plan)?;
-    let error = snapshot.resolution(&base, &update).err();
-    let error = error.context("took a nested lockfile")?;
-    assert!(format!("{error:#}").contains("at the root"), "{error:#}");
-    update.lockfile = "bun.lock".into();
-    for address in ["ftp://x", "https://name@x", "https://x/"] {
-        update.registry = address.into();
-        assert!(snapshot.resolution(&base, &update).is_err());
-    }
-    update.registry = HERE.into();
-    assert!(snapshot.resolution(&base, &update).is_ok());
     let shut = r#"{"exclude":["bun.lock"]}"#;
-    fs::write(repo.state_dir.join("policy.json"), shut)?;
-    let error = snapshot.resolution(&base, &update).err();
+    let policy = repo.state_dir.join("policy.json");
+    fs::create_dir_all(&repo.state_dir)?;
+    fs::write(&policy, shut)?;
+    assert!(
+        looked(&repo, &[CURED])?.is_empty(),
+        "listed past the policy"
+    );
+    fs::remove_file(&policy)?;
+    let rows = again(&repo, &[CURED])?;
+    let update = rows[0].bug()?.update.clone().context("no update")?;
+    let plan = repo.plan(repo.discover(None)?, Runtime::Bun)?;
+    let snapshot = repo.snapshot(&plan)?;
+    fs::write(&policy, shut)?;
+    let error = snapshot.resolution(&repo.base()?, &update).err();
     let error = error.context("took a file the policy shuts out")?;
     assert!(format!("{error:#}").contains("shuts"), "{error:#}");
     Ok(())

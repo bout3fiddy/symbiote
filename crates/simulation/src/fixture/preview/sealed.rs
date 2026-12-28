@@ -1,9 +1,9 @@
 use super::*;
 use crate::fixture::Case as _;
 use crate::fixture::rebase::{MemHost, SETTLE_STEPS_MAX, deliver};
-use symbiote_core::{Claim, FindingKind};
-use symbiote_engine::line::{Body, Bug, Draft};
-use symbiote_engine::{BudgetStop, now_ms};
+use symbiote_core::Severity;
+use symbiote_engine::BudgetStop;
+use symbiote_engine::line::Progress;
 use symbiote_providers::Updating;
 use symbiote_providers::boundless::{decode, encode};
 
@@ -49,29 +49,12 @@ impl Model for Reviewer {
 }
 
 fn listed(repo: &Repo) -> Result<u64> {
-    let mut source = Known(vec![CURED]);
-    let ledger = scan(repo, &mut source, None, None, true)?;
-    let update = choose(&ledger, "GHSA-zod", HERE)?;
-    let title = format!("Update {} to {}", update.package, update.to);
-    let claim = Claim {
-        title: title.clone(),
-        probe: format!("npm {} {} -> {}", update.package, update.from, update.to),
-        kind: Some(FindingKind::Security),
-        ..Claim::default()
-    };
-    repo.add_row(&Draft {
-        parent: None,
-        words: title,
-        body: Body::Bug(Bug {
-            target: Some(update.manifest.clone()),
-            runtime: Some(Runtime::Bun),
-            claim: Some(claim),
-            update: Some(Box::new(update)),
-            ..Bug::default()
-        }),
-        added_by: "symbiote".into(),
-        run: None,
-    })
+    let rows = looked(repo, &[CURED])?;
+    let row = rows.first().context("no row")?;
+    let claim = row.bug()?.claim.as_ref().context("no claim")?;
+    assert_eq!(claim.title, "Update zod to 4.6.6");
+    assert!(claim.severity >= Some(Severity::Low));
+    Ok(row.id)
 }
 
 fn worked(repo: &Repo, says: Says, holes: &[Hole]) -> Result<symbiote_engine::Record> {
@@ -144,8 +127,14 @@ fn sealed(repo: &Repo) -> Result<()> {
         None,
     )?;
     let lock = fixture_text(repo.root.join("bun.lock"))?;
-    assert!(lock.contains("zod@4.6.6\", \"http://registry.local"));
+    assert!(lock.contains("zod@4.6.6\", \"\""));
     assert_eq!(repo.above(row)?[0].outcome, Some(Outcome::Landed));
+    let error = repo.redo(id).err().context("redid an update")?;
+    assert!(format!("{error:#}").contains("not redone"), "{error:#}");
+    assert!(looked(repo, &[CURED])?.is_empty());
+    repo.git(&["revert", "--no-edit", "HEAD"])?;
+    touch(repo)?;
+    assert!(looked(repo, &[CURED])?.is_empty(), "undid a reversal");
     Ok(())
 }
 
@@ -161,23 +150,77 @@ fn turned_down(case: Case, says: Says, end: Outcome, due: &[&str]) -> Result<()>
     let repo = project(dir.path(), case)?;
     let row = listed(&repo)?;
     let run = worked(&repo, says, &[CURED])?;
-    assert_eq!(run.outcome, end);
+    assert_eq!(run.outcome, end, "{}", case.variant);
     assert_eq!(stages(&repo, run.ticket.id)?, due, "handed to a writer");
     assert!(repo.approvals()?.is_empty());
-    let row = repo.above(row)?.swap_remove(0);
-    assert!(row.bug()?.claim.is_some() && row.bug()?.update.is_some());
+    assert_eq!(repo.above(row)?[0].outcome, Some(end), "left to try again");
+    assert!(looked(&repo, &[CURED])?.is_empty(), "tried twice");
+    touch(&repo)?;
+    let rows = looked(&repo, &[CURED])?;
+    assert!(rows.first().is_some_and(|next| next.id != row));
     Ok(())
 }
 
-fn unproven(case: Case, holes: &[Hole]) -> Result<()> {
+fn touch(repo: &Repo) -> Result<()> {
+    let lock = fixture_text(repo.root.join("bun.lock"))?;
+    let touched = lock.replace("left@1.0.0", "left@1.0.1");
+    assert_ne!(touched, lock);
+    fs::write(repo.root.join("bun.lock"), touched)?;
+    repo.git(&["-c", "commit.gpgSign=false", "commit", "-qam", "touched"])?;
+    Ok(())
+}
+
+fn kept_rows() -> Result<()> {
     let dir = tempdir()?;
-    let repo = project(dir.path(), case)?;
+    let repo = project(dir.path(), PLAIN)?;
+    let two = [CURED, ("GHSA-two", "4.2.0", "4.6.6")];
+    let row = looked(&repo, &two)?.swap_remove(0);
+    let update = row.bug()?.update.clone().context("no update")?;
+    assert_eq!(update.ids.len(), 2);
+    touch(&repo)?;
+    let renewed = looked(&repo, &[CURED])?.swap_remove(0);
+    let next = renewed.bug()?.update.clone().context("no update")?;
+    assert_eq!((renewed.id, next.ids.len()), (row.id, 1));
+    assert_ne!(next.lock, update.lock);
+    let again = again(&repo, &[])?.swap_remove(0);
+    assert_eq!(again, renewed, "a cached look changed the row");
+    assert!(looked(&repo, &[])?.is_empty(), "kept a closed hole");
+    let row = listed(&repo)?;
+    let cut = worked(&repo, Says::Cut, &[CURED])?;
+    assert_eq!(cut.outcome, Outcome::Interrupted);
+    let held = repo.above(row)?.swap_remove(0);
+    assert_eq!(held.state, Progress::Taken);
+    let lock = fixture_text(repo.root.join("bun.lock"))?;
+    fs::write(repo.root.join("bun.lock"), lock.replace("1.0.1", "1.0.2"))?;
+    repo.git(&["-c", "commit.gpgSign=false", "commit", "-qam", "moved"])?;
+    assert_eq!(looked(&repo, &[CURED])?, [held], "replaced a taken row");
+    Ok(())
+}
+
+fn waits(variant: &'static str) -> Result<()> {
+    let dir = tempdir()?;
+    let repo = project(dir.path(), Case { variant, ..PLAIN })?;
+    let row = listed(&repo)?;
+    let run = worked(&repo, Says::Yes, &[CURED])?;
+    assert_eq!(run.outcome, Outcome::Interrupted, "{variant}");
+    let row = repo.above(row)?.swap_remove(0);
+    assert_eq!(row.outcome, None, "{variant} counted as an attempt");
+    let is_late = row.after_ms > 30_000_000_000_000;
+    assert_eq!(is_late, variant == "young", "{}", row.after_ms);
+    Ok(())
+}
+
+fn refusal_kept() -> Result<()> {
+    let dir = tempdir()?;
+    let repo = project(dir.path(), PLAIN)?;
     listed(&repo)?;
-    let run = worked(&repo, Says::Yes, holes)?;
-    assert_eq!(run.outcome, Outcome::Interrupted, "{}", case.variant);
-    let done = stages(&repo, run.ticket.id)?;
-    assert!(!done.iter().any(|stage| stage == "passed"), "{done:?}");
-    assert!(repo.approvals()?.is_empty());
+    let run = worked(&repo, Says::Yes, &[CURED])?;
+    assert_eq!(run.outcome, Outcome::Ready);
+    let fix = repo.approvals()?.swap_remove(0);
+    let unsent = || -> Result<&mut MemHost> { bail!("nothing was sent") };
+    repo.refuse(fix.id, ("not now", false), unsent)?;
+    touch(&repo)?;
+    assert!(looked(&repo, &[CURED])?.is_empty(), "asked again");
     Ok(())
 }
 
@@ -210,6 +253,8 @@ fn moved(file: &str, change: fn(&str) -> String, end: &str) -> Result<()> {
     }
     assert_eq!(told["outcome"], end, "{file}: {told}");
     assert_eq!(team.team.model.asked, 0, "asked about it again");
+    let is_again = !looked(&repo, &[CURED])?.is_empty();
+    assert_eq!(is_again, end == "stale", "{file}");
     let Some(merged) = host.merged.first() else {
         assert_ne!(end, "landed");
         return Ok(());
@@ -239,24 +284,50 @@ pub(in super::super) fn replay() -> Result<()> {
         |lock| lock.replace("left@1.0.0", "left@1.0.1"),
         "stale",
     )?;
-    let big = Case {
-        variant: "big",
-        ..PLAIN
-    };
+    let with = |variant| Case { variant, ..PLAIN };
     let dir = tempdir()?;
-    sealed(&project(dir.path(), big)?)?;
-    unproven(PLAIN, &[])?;
-    let rewrites = Case {
-        variant: "rewrites",
-        ..PLAIN
-    };
-    unproven(rewrites, &[CURED])?;
+    sealed(&project(dir.path(), with("big"))?)?;
+    kept_rows()?;
+    refusal_kept()?;
+    for variant in ["young", "unpublished", "rewrites"] {
+        waits(variant)?;
+    }
     let broken = Case {
         tested: "4.3.6",
         ..PLAIN
     };
-    let due = ["resolved", "checks_failed"];
-    turned_down(broken, Says::Yes, Outcome::Regression, &due)?;
+    let failed = ["resolved", "checks_failed"];
+    for case in [broken, with("stale"), with("impostor")] {
+        turned_down(case, Says::Yes, Outcome::Regression, &failed)?;
+    }
+    let refused = ["checks_failed"];
+    turned_down(with("foreign"), Says::Yes, Outcome::NoRepair, &refused)?;
     let due = ["resolved", "passed", "rejected"];
-    turned_down(PLAIN, Says::No, Outcome::Rejected, &due)
+    turned_down(PLAIN, Says::No, Outcome::Rejected, &due)?;
+    set_up(with("own-setup"))?;
+    installed_anew()
+}
+
+fn set_up(case: Case) -> Result<()> {
+    let dir = tempdir()?;
+    let repo = project(dir.path(), case)?;
+    let own = r#"{"setup":[["bun","install","--production"]]}"#;
+    fs::write(repo.root.join(".symbiote.json"), own)?;
+    repo.git(&["add", "-f", "-A"])?;
+    repo.git(&["-c", "commit.gpgSign=false", "commit", "-qm", "setup"])?;
+    listed(&repo)?;
+    assert_eq!(worked(&repo, Says::Yes, &[CURED])?.outcome, Outcome::Ready);
+    Ok(())
+}
+
+fn installed_anew() -> Result<()> {
+    let dir = tempdir()?;
+    let repo = project(dir.path(), PLAIN)?;
+    let inventory = repo.discover(Some(Runtime::Bun))?;
+    let plan = repo.plan(inventory, Runtime::Bun)?;
+    let snapshot = repo.snapshot(&plan)?;
+    Local(&REGISTRY).prepare(&plan, &snapshot)?;
+    listed(&repo)?;
+    assert_eq!(worked(&repo, Says::Yes, &[CURED])?.outcome, Outcome::Ready);
+    Ok(())
 }

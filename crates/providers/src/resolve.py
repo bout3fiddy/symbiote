@@ -1,8 +1,6 @@
 import subprocess
-import time
 import urllib.parse
 import urllib.request
-from datetime import datetime
 from pathlib import Path
 
 LOG_TAIL_BYTES = 2000
@@ -28,9 +26,6 @@ def release():
     published = times.get(version) if isinstance(times, dict) else None
     if not isinstance(published, str):
         refuse(f"the registry does not say when {name} {version} was published")
-    moment = datetime.fromisoformat(published)
-    if moment.tzinfo is None or time.time() - moment.timestamp() < config["age_secs"]:
-        refuse(f"{name} {version} was published too recently")
     listed = told.get("versions")
     entry = listed.get(version) if isinstance(listed, dict) else None
     dist = entry.get("dist") if isinstance(entry, dict) else None

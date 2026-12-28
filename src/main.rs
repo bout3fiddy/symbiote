@@ -99,8 +99,7 @@ fn main() -> Result<()> {
             runtime,
             check_reachability,
             force,
-            trial,
-        } => advisories(project, runtime, (check_reachability, force), trial, json)?,
+        } => advisories(project, runtime, (check_reachability, force), json)?,
         Cmd::Replay(args) => replay::run(args, json)?,
     }
     Ok(())
@@ -280,14 +279,9 @@ fn advisories(
     project: Project,
     runtime: Option<Runtime>,
     (check, force): (bool, bool),
-    Trial { preview, registry }: Trial,
     json: bool,
 ) -> Result<()> {
     let repo = project.repo()?;
-    if let Some(id) = preview {
-        report(factory::preview(&repo, &id, &registry, force)?, json);
-        return Ok(());
-    }
     let ledger = factory::advisories(&repo, runtime, check, force, || {
         STOP.load(Ordering::Relaxed)
     })?;
@@ -458,30 +452,9 @@ enum Cmd {
         check_reachability: bool,
         #[arg(long, help = factory::REFRESH_HELP)]
         force: bool,
-        #[command(flatten)]
-        trial: Trial,
     },
     #[command(about=help::REPLAY)]
     Replay(replay::Args),
-}
-
-#[derive(Args)]
-struct Trial {
-    #[arg(
-        long,
-        value_name = "ID",
-        conflicts_with = "check_reachability",
-        help = "Try the update that cures this hole and run the checks, saving nothing"
-    )]
-    preview: Option<String>,
-    #[arg(
-        long,
-        value_name = "URL",
-        requires = "preview",
-        default_value = factory::REGISTRY,
-        help = "The package registry a preview resolves and installs from"
-    )]
-    registry: String,
 }
 
 #[derive(Args)]

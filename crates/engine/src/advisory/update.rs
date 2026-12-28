@@ -1,27 +1,28 @@
 use super::AdvisoryLedger;
 use crate::git::scratch;
+use crate::line::Bug;
+use crate::line::Draft;
 use crate::lockfiles::read_bun_lock;
 use crate::profile::argv;
 use crate::project::{Installed, Patch, lines_changed, replace};
-use crate::{Base, Plan, Snapshot, bounded};
-use anyhow::{Context, Result, bail, ensure};
+use crate::{Base, Plan, Repo, Runtime, Snapshot, bounded};
+use anyhow::{Context, Result, ensure};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Component, Path};
 use symbiote_core::advisory::{AdvisoryRecord, LockedPackage, compatible};
-use symbiote_core::{Change, Edit, Update};
+use symbiote_core::{Change, Claim, Edit, FindingKind, Severity, Update};
 use tempfile::TempDir;
 
 const FILE_BYTES_MAX: usize = 4 * 1024 * 1024;
 const FOLDERS_MAX: usize = 256;
-const RELEASE_AGE_SECS: u64 = 72 * 60 * 60;
 const RESOLVE_SECS: u64 = 600;
 const LOCKFILE: &str = "bun.lock";
-pub const REGISTRY: &str = "https://registry.npmjs.org";
+const REGISTRY: &str = "https://registry.npmjs.org";
 const NOT_RELEASE: &str = "the resolved package is not the published release";
-const PINNED_ONLY: &str = "a declaration that is not an exact version is not supported yet";
 const ENTRY_ONLY: &str = "a lock change beyond this package's own entry is not supported yet";
 
 const _: () = {
@@ -30,54 +31,108 @@ const _: () = {
     assert!(RESOLVE_SECS > 0);
 };
 
-pub fn choose(ledger: &AdvisoryLedger, id: &str, registry: &str) -> Result<Update> {
-    let named =
-        |item: &&AdvisoryRecord| item.id == id || item.aliases.iter().any(|alias| alias == id);
-    let mut items = ledger.items.iter().filter(named).peekable();
-    ensure!(items.peek().is_some(), "no known hole is called {id}");
-    let item = items.find(|item| !item.direct.is_empty());
-    let item = item.context("no direct dependency carries it")?;
+fn candidate(ledger: &AdvisoryLedger, item: &AdvisoryRecord) -> Option<Update> {
     let [declared] = &item.direct[..] else {
-        bail!("a package declared more than once is not supported yet");
+        return None;
     };
+    let to = item.cure.clone()?;
     let is_pinned = declared.name == item.package && declared.requirement == item.version;
-    ensure!(is_pinned, PINNED_ONLY);
-    let to = item.cure.clone();
-    let to = to.context("no version cures every known hole")?;
-    ensure!(
-        compatible(&item.ecosystem, &item.version, &to),
-        "{to} is not a stable, compatible successor of {}",
-        item.version
-    );
+    let is_root = declared.lockfile == LOCKFILE && declared.manifest == "package.json";
+    if !(is_pinned && is_root && compatible(&item.ecosystem, &item.version, &to)) {
+        return None;
+    }
     assert!(!item.package.is_empty());
     assert_ne!(item.version, to);
-    assert!(declared.manifest.ends_with("package.json"));
     let held = |other: &&AdvisoryRecord| {
         (&other.ecosystem, &other.package, &other.version)
             == (&item.ecosystem, &item.package, &item.version)
     };
-    let ids = ledger
-        .items
-        .iter()
-        .filter(held)
-        .map(|other| other.id.clone());
-    Ok(Update {
-        ids: ids.collect(),
-        registry: registry.to_owned(),
+    let ids = ledger.items.iter().filter(held);
+    Some(Update {
+        ids: ids.map(|other| other.id.clone()).collect(),
         package: item.package.clone(),
         from: item.version.clone(),
         to,
         lockfile: declared.lockfile.clone(),
         manifest: declared.manifest.clone(),
         section: declared.section.clone(),
+        lock: ledger.lock_hash.clone(),
     })
 }
 
-fn install_command(flag: &str, registry: &str) -> Vec<String> {
+fn is_plain(entry: &Value, name: &str, version: &str) -> bool {
+    assert!(!name.is_empty());
+    assert!(!version.is_empty());
+    let spec = format!("{name}@{version}");
+    entry.as_array().is_some_and(|entry| entry.len() == 4)
+        && entry[0] == *spec
+        && entry[1] == ""
+        && entry[2].is_object()
+}
+
+impl Repo {
+    pub(super) fn line_up_updates(&self, ledger: &AdvisoryLedger) -> Result<()> {
+        let mut wanted = BTreeMap::new();
+        for item in &ledger.items {
+            if let Some(update) = candidate(ledger, item) {
+                let key = (update.section.clone(), update.package.clone());
+                wanted.entry(key).or_insert((update, item.severity));
+            }
+        }
+        let mut drafts = vec![];
+        if !wanted.is_empty() {
+            let base = self.base()?;
+            let blob = format!("{}:{LOCKFILE}", base.head);
+            let lock = self.bytes(&["cat-file", "blob", &blob], vec![], FILE_BYTES_MAX)?;
+            let lock = read_bun_lock(&String::from_utf8(lock)?).context("unreadable lockfile")?;
+            let inventory = self.discover_base(base, None)?;
+            let mut choices = inventory.choices.iter();
+            let runtime = choices.find(|choice| choice.manifest == LOCKFILE);
+            let is_wanted = |update: &Update| {
+                let entry = &lock["packages"][&update.package];
+                let is_open = [&update.manifest, &update.lockfile]
+                    .iter()
+                    .all(|path| inventory.guidance.permits(path));
+                is_open && is_plain(entry, &update.package, &update.from)
+            };
+            for (update, severity) in wanted.into_values().filter(|(one, _)| is_wanted(one)) {
+                let runtime = runtime.map(|choice| choice.runtime);
+                drafts.extend(runtime.map(|runtime| drafted(update, runtime, severity)));
+            }
+        }
+        assert!(drafts.len() <= ledger.items.len());
+        self.list_updates(&drafts)
+    }
+}
+
+fn drafted(update: Update, runtime: Runtime, severity: Severity) -> Draft {
+    let Update {
+        package, from, to, ..
+    } = &update;
+    let claim = Claim {
+        title: format!("Update {package} to {to}"),
+        probe: format!("npm {package} {from} -> {to}"),
+        kind: Some(FindingKind::Security),
+        severity: Some(severity),
+        ..Claim::default()
+    };
+    assert!(!update.ids.is_empty());
+    assert_eq!(update.lockfile, LOCKFILE);
+    let bug = Bug {
+        target: Some(update.manifest.clone()),
+        runtime: Some(runtime),
+        claim: Some(claim),
+        update: Some(Box::new(update)),
+        ..Bug::default()
+    };
+    bug.draft()
+}
+
+fn install_command(flag: &str) -> Vec<String> {
     let mut args = argv("bun install --ignore-scripts");
-    args.extend([flag.to_owned(), format!("--registry={registry}")]);
+    args.extend([flag.to_owned(), format!("--registry={REGISTRY}")]);
     assert!(flag.starts_with("--"));
-    assert!(!registry.is_empty());
+    assert!(args.len() > 2);
     args
 }
 
@@ -158,18 +213,6 @@ impl Snapshot {
             .iter()
             .all(|path| guidance.permits(path));
         ensure!(is_open, "the policy shuts the update out of its files");
-        ensure!(
-            update.lockfile == LOCKFILE,
-            "only a bun.lock at the root is supported yet"
-        );
-        ensure!(
-            update.manifest == "package.json",
-            "a manifest in a subfolder is not supported yet"
-        );
-        let registry = &update.registry;
-        let is_web = registry.starts_with("https://") || registry.starts_with("http://");
-        let is_bare = !registry.contains(['@', '?', '#', ' ']) && !registry.ends_with('/');
-        ensure!(is_web && is_bare, "give the registry as a plain address");
         let read = |path: &str| -> Result<String> {
             let raw = bounded(&self.path().join(path), FILE_BYTES_MAX)?;
             Ok(String::from_utf8(raw)?)
@@ -239,7 +282,7 @@ impl Snapshot {
         assert_eq!(files.len(), paths.len());
         ensure!(digest(&files) == change.resolved, "not the files resolved");
         let installed = installed_command(&update.package, &update.to);
-        let install = install_command("--frozen-lockfile", &update.registry);
+        let install = install_command("--frozen-lockfile");
         let edit = edit.clone();
         plan.install(install, installed, Installed { edit, files })
     }
@@ -251,14 +294,12 @@ impl Resolution {
     }
 
     pub fn config(&self) -> Value {
-        assert!(!self.update.registry.is_empty());
+        assert!(!self.update.package.is_empty());
         assert!(self.dir.path().join(&self.update.manifest).is_file());
-        let registry = &self.update.registry;
-        let command = install_command("--lockfile-only", registry);
-        json!({"command": command, "registry": registry,
+        let command = install_command("--lockfile-only");
+        json!({"command": command, "registry": REGISTRY,
             "package": self.update.package, "version": self.update.to,
-            "lockfile": LOCKFILE, "age_secs": RELEASE_AGE_SECS,
-            "seconds": RESOLVE_SECS})
+            "lockfile": LOCKFILE, "seconds": RESOLVE_SECS})
     }
 
     pub fn accept(&self, answer: &str) -> Result<Resolved> {
@@ -274,13 +315,11 @@ impl Resolution {
         let spec = |version: &str| format!("{name}@{version}");
         let is_plain = was.as_array().is_some_and(|entry| entry.len() == 4) && was[2].is_object();
         ensure!(is_plain && was[0] == spec(&update.from), ENTRY_ONLY);
-        let path = release.tarball.strip_prefix(&update.registry);
+        let path = release.tarball.strip_prefix(REGISTRY);
         ensure!(path.is_some_and(|at| at.starts_with('/')), NOT_RELEASE);
-        let is_default = update.registry == REGISTRY;
-        let source = if is_default { "" } else { &release.tarball };
         let mut expected = self.lock.clone();
         expected["workspaces"][""][&update.section][name] = update.to.as_str().into();
-        expected["packages"][name] = json!([spec(&update.to), source, was[2], release.integrity]);
+        expected["packages"][name] = json!([spec(&update.to), "", was[2], release.integrity]);
         ensure!(expected == after, ENTRY_ONLY);
         let new = [&self.manifest[..], resolved];
         let mut edits = vec![];

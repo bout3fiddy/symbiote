@@ -57,6 +57,17 @@ impl std::fmt::Display for StreamFailure {
 
 impl std::error::Error for StreamFailure {}
 
+#[derive(Debug)]
+pub struct Young(pub u64);
+
+impl std::fmt::Display for Young {
+    fn fmt(&self, to: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        to.write_str("the release is not old enough yet")
+    }
+}
+
+impl std::error::Error for Young {}
+
 #[derive(Debug, Eq, PartialEq)]
 pub struct BudgetStop(pub &'static str);
 

@@ -101,7 +101,7 @@ pub fn check(
     }
 }
 
-pub(crate) fn installed(
+fn installed(
     sandbox: &mut impl Sandbox,
     plan: &Plan,
     snapshot: &Snapshot,
@@ -109,7 +109,7 @@ pub(crate) fn installed(
 ) -> Result<Option<String>> {
     let files = &plan.installed.as_ref().context("nothing installed")?.files;
     let paths: Vec<_> = files.iter().map(|file| file.path.clone()).collect();
-    assert!(paths.contains(&plan.target) || plan.update.is_none());
+    assert!(paths.contains(&plan.target));
     let step = Step::Baseline;
     let mut config = configuration(plan, snapshot, &step, &paths, None, Checks::default())?;
     config["suite"] = true.into();
