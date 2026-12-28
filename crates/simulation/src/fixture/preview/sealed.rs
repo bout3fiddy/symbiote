@@ -89,6 +89,8 @@ fn shut_out(repo: &Repo, id: u64) -> Result<()> {
     fs::write(&policy, r#"{"exclude":["bun.lock"]}"#)?;
     let error = repo.review(id).err().context("delivered past the policy")?;
     assert!(format!("{error:#}").contains("policy"), "{error:#}");
+    let here = repo.land_run(id).err().context("landed past the policy")?;
+    assert!(format!("{here:#}").contains("policy"), "{here:#}");
     fs::remove_file(policy)?;
     Ok(())
 }
@@ -374,7 +376,11 @@ fn set_up(case: Case) -> Result<()> {
     repo.git(&["add", "-f", "-A"])?;
     repo.git(&["-c", "commit.gpgSign=false", "commit", "-qm", "setup"])?;
     listed(&repo)?;
-    assert_eq!(worked(&repo, Says::Yes, &[CURED])?.outcome, Outcome::Ready);
+    let run = worked(&repo, Says::Yes, &[CURED])?;
+    assert_eq!(run.outcome, Outcome::Ready);
+    let landed = repo.land_run(run.ticket.id)?;
+    assert_eq!(landed.outcome, Outcome::Landed);
+    assert!(fixture_text(repo.root.join("bun.lock"))?.contains("zod@4.6.6"));
     Ok(())
 }
 

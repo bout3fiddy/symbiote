@@ -101,6 +101,25 @@ fn verify_update(trace: &Trace) -> Result<()> {
     Ok(())
 }
 
+pub(crate) fn update_scope(
+    info: &Value,
+    guidance: &crate::Guidance,
+    changed: &[String],
+) -> Result<Option<bool>> {
+    let proof = &info["evidence"]["candidate"]["proof"]["update"];
+    if proof.is_null() {
+        return Ok(None);
+    }
+    let update = symbiote_core::Update::deserialize(&proof["update"])?;
+    let due = [&update.manifest, &update.lockfile];
+    assert_ne!(due[0], due[1]);
+    assert!(!update.manifest.is_empty());
+    let is_both = due
+        .iter()
+        .all(|path| guidance.permits(path) && changed.contains(path));
+    Ok(Some(is_both && changed.len() == due.len()))
+}
+
 fn verify_stages(trace: &Trace, failure: &str, finders: &[String]) -> Result<()> {
     let end = trace
         .stages
@@ -295,15 +314,8 @@ impl Repo {
     ) -> Result<()> {
         let ticket = &trace.run;
         let base = &ticket.base.head;
-        let proof = &info["evidence"]["candidate"]["proof"]["update"];
-        if !proof.is_null() {
-            let update = symbiote_core::Update::deserialize(&proof["update"])?;
-            let due = [&update.manifest, &update.lockfile];
-            let is_open = |path: &&String| inventory.guidance.permits(path);
-            let is_both = due
-                .iter()
-                .all(|path| is_open(path) && trace.changed.contains(path));
-            ensure!(is_both && trace.changed.len() == 2, "repair outside policy");
+        if let Some(is_in) = update_scope(info, &inventory.guidance, &trace.changed)? {
+            ensure!(is_in, "repair outside policy");
             return Ok(());
         }
         let scope = inventory.path_scope(runtime);
