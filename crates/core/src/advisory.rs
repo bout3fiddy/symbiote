@@ -3,7 +3,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
 mod version;
-pub use version::{Affected, Event, first_fixed, order};
+pub use version::{Affected, Event, compatible, first_fixed, order};
 
 pub const LOCKED_PACKAGES_MAX: usize = 16 * 1024;
 pub const ADVISORIES_MAX: usize = 1024;

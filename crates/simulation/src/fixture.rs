@@ -49,6 +49,7 @@ mod near;
 mod overruled;
 mod panel;
 mod pipeline;
+mod preview;
 mod rebase;
 mod recovery;
 mod redaction;
@@ -133,6 +134,7 @@ type Scene = (&'static str, fn() -> Result<()>);
 
 const SCENES: [Scene; 43] = [
     ("known holes", advisory::holes),
+    ("previewed update", preview::replay),
     ("service", service::replay),
     ("interrupted bug", resume::interrupted_replay),
     ("existing assertion history", checks::existing_test_history),

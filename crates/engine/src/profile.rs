@@ -18,8 +18,9 @@ mod zig;
 pub use overruled::{Overruled, keeps_tests, test_text};
 pub use verdict::Probe;
 
-pub(crate) use factory::choices;
+pub(crate) use factory::Updating;
 use factory::{Profile, Project};
+pub(crate) use factory::{choices, updating};
 pub(crate) use paths::{own_test, test_stem};
 use std::str::FromStr;
 

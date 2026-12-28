@@ -31,6 +31,7 @@ pub(super) const PROFILE: Profile = Profile {
         .then(|| body.join("\n"))
     },
     prepare,
+    updating: None,
 };
 
 fn test_command(recipe: &Recipe, _: &str, title: Option<&str>) -> Vec<String> {

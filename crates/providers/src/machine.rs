@@ -49,6 +49,8 @@ const PREPARE: &str = "set -e; cat >.symbiote-run.py; python3 .symbiote-run.py
     commit -qam ready --allow-empty";
 const CHECK: &str = "set -e; git ls-files -z | xargs -0r rm -f --
     tar -xzmf -; exec python3 .symbiote-run.py";
+const RESOLVE: &str = "set -e; cat >.symbiote-resolve.py; python3 .symbiote-resolve.py";
+const RESOLVED_BYTES_MAX: usize = 4 * 1024 * 1024;
 const _: () = {
     assert!(RUNNER.len() == ".symbiote-run.py".len());
     assert!(WAIT_SECS < VERB_SECS);
@@ -232,7 +234,10 @@ pub(crate) fn base(plan: &Plan) -> String {
     let undo = undo.map(|undo| &undo.commit);
     assert!(!plan.base.head.is_empty());
     assert!(recipe.setup.iter().all(|command| !command.is_empty()));
-    let same = json!([plan.base.head, recipe.runtime, recipe.setup, undo]);
+    let mut same = json!([plan.base.head, recipe.runtime, recipe.setup, undo]);
+    if let (Some(parts), Some(installed)) = (same.as_array_mut(), &plan.installed) {
+        parts.push(json!(installed));
+    }
     format!("base-{}", digest(&same))
 }
 
@@ -307,11 +312,40 @@ pub(crate) fn prepare(machine: &dyn Machine, plan: &Plan, snapshot: &Snapshot) -
     Ok(())
 }
 
+pub(crate) fn resolve(machine: &dyn Machine, root: &Path, config: &Value) -> Result<String> {
+    let script = configured(config, include_str!("resolve.py"))?.into_bytes();
+    let draft = Copy::known(machine, passing());
+    let limits = Limits {
+        kept: [NOTE_BYTES_MAX, 0],
+        secs: PREPARE_SECS,
+        is_online: false,
+    };
+    let files = archive(root)?;
+    assert!(!files.is_empty());
+    verb(machine, &["new", &draft.name])?;
+    let ran = draft.must(UNPACK, files, limits).and_then(|_| {
+        let limits = Limits {
+            kept: [RESOLVED_BYTES_MAX, 0],
+            is_online: true,
+            ..limits
+        };
+        draft.must(RESOLVE, script, limits)
+    });
+    draft.drop()?;
+    let resolved = String::from_utf8(ran.context("the update was not resolved")?)?;
+    assert!(resolved.len() <= RESOLVED_BYTES_MAX);
+    Ok(resolved)
+}
+
 pub(crate) fn script(config: &Value) -> Result<String> {
+    configured(config, include_str!("runner.py"))
+}
+
+fn configured(config: &Value, runner: &str) -> Result<String> {
     assert!(config.is_object());
     let quoted = serde_json::to_string(&config.to_string())?;
-    let runner = include_str!("runner.py");
     let script = format!("import json\nconfig = json.loads({quoted})\n{runner}");
+    assert!(script.contains(runner));
     assert!(script.len() > runner.len());
     Ok(script)
 }

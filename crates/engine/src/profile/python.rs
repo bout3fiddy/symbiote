@@ -30,6 +30,7 @@ pub(super) const PROFILE: Profile = Profile {
             .then(|| line.to_owned())
     },
     prepare,
+    updating: None,
 };
 
 const PATHS: &str = "export PYTHONPATH=\"$PWD:$PWD/src\"; ";

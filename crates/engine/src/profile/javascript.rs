@@ -1,3 +1,4 @@
+use super::factory::Updating;
 use super::verdict::LINE_CHARS_MAX;
 use super::*;
 
@@ -10,6 +11,30 @@ const DETAILS: [&str; 6] = [
     "- Expected",
     "+ Received",
 ];
+
+const BUN_UPDATING: Updating = Updating {
+    lockfile: "bun.lock",
+    resolve: |registry| {
+        let mut args = argv("bun install --lockfile-only --ignore-scripts");
+        args.push(format!("--registry={registry}"));
+        args
+    },
+    install: |registry| {
+        let mut args = argv("bun install --frozen-lockfile --ignore-scripts");
+        args.push(format!("--registry={registry}"));
+        args
+    },
+    installed: |name, version| {
+        let (name, version) = (serde_json::json!(name), serde_json::json!(version));
+        let script = format!(
+            "const fs=require('fs');const at='node_modules/'+{name}+'/package.json';\
+             const is=fs.existsSync(at)&&JSON.parse(fs.readFileSync(at));\
+             if(!is||is.name!=={name}||is.version!=={version}){{\
+             console.log('not installed: '+{name});process.exit(1)}}"
+        );
+        vec!["bun".into(), "-e".into(), script]
+    },
+};
 
 pub(super) const BUN: Profile = Profile {
     runtime: Runtime::Bun,
@@ -32,6 +57,7 @@ pub(super) const BUN: Profile = Profile {
     assertion_exit: 1,
     failure: Probe::bun_failure,
     prepare,
+    updating: Some(&BUN_UPDATING),
 };
 
 pub(super) const NODE: Profile = Profile {
@@ -79,6 +105,7 @@ pub(super) const NODE: Profile = Profile {
         )
     },
     prepare,
+    updating: None,
 };
 
 fn is_test(name: &str, path: &str) -> bool {

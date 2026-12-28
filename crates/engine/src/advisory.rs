@@ -2,6 +2,7 @@ mod cache;
 mod inventory;
 mod pages;
 mod report;
+mod update;
 
 use crate::{Base, Plan, Repo, Runtime, Snapshot, now_ms};
 use anyhow::{Result, ensure};
@@ -14,6 +15,7 @@ use symbiote_core::advisory::{
     ADVISORIES_MAX, AdvisoryRecord, Declared, LOCKED_PACKAGES_MAX, LockedPackage,
 };
 use symbiote_core::pace::DAY_MS;
+pub use update::{REGISTRY, Resolution, Update, choose};
 
 const DECLARED_MAX: usize = 32;
 

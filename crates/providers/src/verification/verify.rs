@@ -89,6 +89,28 @@ pub fn check(
     }
 }
 
+pub(crate) fn installed(
+    sandbox: &mut impl Sandbox,
+    plan: &Plan,
+    snapshot: &Snapshot,
+) -> Result<()> {
+    let paths = std::slice::from_ref(&plan.target);
+    let step = Step::Baseline;
+    let mut config = configuration(plan, snapshot, &step, paths, None, Checks::default())?;
+    config["suite"] = true.into();
+    assert!(config["probe"].is_null());
+    let verdict = run_once(sandbox, (plan, snapshot), &config)?;
+    assert!(verdict.probes.is_empty());
+    let said = verdict.check_diagnostic.unwrap_or_default();
+    ensure!(verdict.checks, "a check fails: {said:.2000}");
+    let is_held = |probe: &Probe| probe.observe(plan.recipe.runtime) == Observation::Pass;
+    ensure!(
+        verdict.guards.len() == plan.guards.len() && verdict.guards.iter().all(is_held),
+        "a test of an earlier fix fails"
+    );
+    Ok(())
+}
+
 fn died(error: &anyhow::Error, started: Instant) -> Option<Check> {
     let fault = error.downcast_ref::<Unavailable>()?;
     assert!(!fault.0.is_empty());

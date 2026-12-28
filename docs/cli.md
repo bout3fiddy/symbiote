@@ -214,6 +214,8 @@ symbiote advisories . --json
 
 `advisories` sends the names and versions of up to 2,048 packages to [OSV](https://osv.dev/) and lists the security holes known there. It reads `Cargo.lock`, `package-lock.json`, `bun.lock`, `uv.lock` and `go.sum` and skips every other lockfile. With `--check-reachability` a paid model also judges whether your code can reach them. That judgement is kept while only code changes, at most until the next daily look replaces the report.
 
+`--preview ID` tries the update for one hole in a Bun project. It moves the direct dependency to the version that cures every known hole, resolves and installs it in a disposable copy without lifecycle scripts, and runs your checks there. Your project is not changed. For now it needs `bun.lock` at the root of the repository, one declaration of the package in the root `package.json` that pins an exact version, and a new version that changes nothing in the lockfile but that package's own entry. What is resolved has to be the release the registry names, with the same checksum and address. The new version must have been published at least 72 hours ago, according to the registry, which `--registry URL` selects.
+
 ## simulate
 
 ```sh

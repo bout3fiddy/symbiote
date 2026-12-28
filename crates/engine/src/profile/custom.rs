@@ -21,6 +21,7 @@ pub(super) const PROFILE: Profile = Profile {
         output.strip_prefix("SYMBIOTE_FAIL ").map(str::to_owned)
     },
     prepare,
+    updating: None,
 };
 
 fn prepare(recipe: &mut Recipe, project: &Project<'_>) -> Result<Vec<String>> {

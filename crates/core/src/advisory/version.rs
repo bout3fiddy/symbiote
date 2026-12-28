@@ -35,6 +35,23 @@ pub fn order(ecosystem: &str, left: &str, right: &str) -> Ordering {
     result
 }
 
+pub fn compatible(ecosystem: &str, from: &str, to: &str) -> bool {
+    let release = |version: &str| {
+        let parts = plain(version)
+            .split('.')
+            .map(|part| part.parse::<u64>().ok());
+        parts.collect::<Option<Vec<_>>>()
+    };
+    let (Some(was), Some(is)) = (release(from), release(to)) else {
+        return false;
+    };
+    let held = was.iter().position(|part| *part > 0);
+    let held = held.map_or(was.len(), |at| at + 1);
+    assert!(held <= was.len());
+    assert!(!ecosystem.is_empty());
+    order(ecosystem, from, to).is_lt() && is.get(..held) == was.get(..held)
+}
+
 fn semantic(version: &str) -> Semantic {
     let text = plain(version);
     let (release, before) = text

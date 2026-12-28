@@ -194,8 +194,7 @@ impl Planning<'_> {
         let missed_tests = self.missed_tests(&context, &recipe);
         let own = self.inventory.own_test(&recipe, primary);
         let hardening = self.hardening(&editable, own.as_ref())?;
-        assert!(editable.contains_key(primary));
-        assert!(companions.len() < guidance.max_files);
+        assert!(editable.contains_key(primary) && companions.len() < guidance.max_files);
         Ok(Plan {
             change_diff: excerpt(self.repo, &base.head, primary),
             area_focus: guidance.area_focus(primary),
@@ -226,6 +225,7 @@ impl Planning<'_> {
             basis: None,
             overruled: Vec::new(),
             closed: BTreeSet::new(),
+            installed: None,
             documents: self.inventory.documents(),
             config: Default::default(),
             files: Vec::new(),

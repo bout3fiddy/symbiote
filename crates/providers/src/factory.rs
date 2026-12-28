@@ -48,6 +48,16 @@ pub fn advisory_source() -> impl AdvisorySource + Send + 'static {
     Osv
 }
 
+pub use symbiote_engine::advisory::REGISTRY;
+
+pub fn preview(repo: &Repo, id: &str, registry: &str, force: bool) -> Result<Value> {
+    assert!(!id.is_empty());
+    assert!(repo.root.is_absolute());
+    let ledger = scan(repo, &mut Osv, None, None, force)?;
+    let mut sandbox = LOCAL;
+    crate::update::preview(&mut sandbox, repo, (&ledger, id, registry), &mut Osv)
+}
+
 pub fn advisories(
     repo: &Repo,
     runtime: Option<Runtime>,

@@ -104,6 +104,7 @@ pub struct Plan {
     pub basis: Option<Basis>,
     pub overruled: Vec<crate::Overruled>,
     pub closed: BTreeSet<String>,
+    pub installed: Option<String>,
     pub(crate) documents: std::collections::BTreeMap<String, String>,
     config: (Config, serde_json::Value),
     files: Vec<File>,
@@ -209,6 +210,29 @@ pub struct Inventory {
 }
 
 impl Plan {
+    pub(crate) fn install(
+        &mut self,
+        install: Vec<String>,
+        installed: Vec<String>,
+        digest: String,
+    ) -> Result<()> {
+        self.recipe.setup = vec![install];
+        self.recipe.checks.insert(0, installed);
+        self.recipe.probe_checks.clear();
+        let is_bounded = |commands: &[Vec<String>]| {
+            commands.len() <= 6
+                && commands
+                    .iter()
+                    .all(|args| crate::profile::valid_arglist(args))
+        };
+        ensure!(is_bounded(&self.recipe.setup), "too many setup commands");
+        ensure!(is_bounded(&self.recipe.checks), "too many checks");
+        assert!(self.installed.is_none());
+        assert!(!digest.is_empty());
+        self.installed = Some(digest);
+        Ok(())
+    }
+
     pub fn key(&self) -> String {
         format!("{}:{:?}", self.base.head, self.recipe.runtime)
     }
