@@ -98,14 +98,11 @@ impl Repo {
             return Ok(None);
         }
         for row in open.iter().filter(is_due) {
-            match self.recheck_of(row, can_ask) {
-                Ok(Some(ticket)) => {
-                    assert_eq!(row.run, Some(ticket.id));
-                    return Ok(Some((ticket, now_ms.max(row.after_ms))));
-                }
-                Ok(None) => {}
-                Err(error) => eprintln!("Left a moved fix for later: {error:#}"),
-            }
+            let Ok(Some(ticket)) = self.recheck_of(row, can_ask) else {
+                continue;
+            };
+            assert_eq!(row.run, Some(ticket.id));
+            return Ok(Some((ticket, now_ms.max(row.after_ms))));
         }
         Ok(None)
     }

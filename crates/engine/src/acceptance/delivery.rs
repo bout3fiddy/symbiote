@@ -1,5 +1,5 @@
 use super::*;
-use symbiote_core::accept::{Next, is_refused};
+use symbiote_core::accept::{Next, is_lost, is_refused};
 use symbiote_core::{Action, Step as Check};
 
 const SETTLED_MAX: usize = 8;
@@ -114,6 +114,7 @@ impl Repo {
         assert!(observed.next != Next::Rebase || !fix.job.is_merged());
         let is_sent = matches!(fix.job.phase, Phase::Checking(_));
         let is_due = observed.settling(&fix.job);
+        let is_late = is_due && is_lost(observed.gate, fix.job.sent_ms, crate::now_ms()?);
         let is_open = is_due || is_sent && matches!(observed.next, Next::Rebase | Next::Reject);
         if is_open && fix.job.proven_on.is_some() {
             assert!(!is_due || observed.current == fix.job.base);
@@ -131,9 +132,15 @@ impl Repo {
                     let _ = remote.delete_branch(&fix.policy, &fix.job.branch);
                     return Ok(ended);
                 }
-                _ if is_due => return Ok(Step::Rests(Next::Wait, observed.gate)),
+                _ if is_due && !is_late => {
+                    return Ok(Step::Rests(Next::Wait, observed.gate));
+                }
                 _ => {}
             }
+        }
+        if is_late {
+            fix.job.unpublish();
+            return Ok(Step::Rests(Next::Retry, observed.gate));
         }
         if observed.next == Next::Rebase {
             let current = &observed.current;
@@ -481,6 +488,7 @@ impl Repo {
         let is_new = fix.job.refused.as_ref() != Some(&head);
         ensure!(is_new, "same refused revision");
         fix.job.phase = Phase::Publishing(head.clone());
+        fix.job.sent_ms = crate::now_ms()?;
         fix.save(self, |_| Ok(()))?;
         assert_eq!(fix.row.approval()?.phase, fix.job.phase);
         remote.publish(&fix.policy, &fix.job.branch, &head)?;

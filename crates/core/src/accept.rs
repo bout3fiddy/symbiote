@@ -43,6 +43,7 @@ const ATTEMPTS_MAX: u64 = 4;
 const LOOK_MS: u64 = 5_000;
 const LINE_LOOK_MS: u64 = 30_000;
 const FLIGHTS_MAX: usize = 2;
+const START_MS_MAX: u64 = 600_000;
 pub const LEASE_MS: u64 = 2 * 3_600_000;
 pub const TRIES_MAX: u32 = 5;
 
@@ -100,6 +101,12 @@ pub fn rest_ms(done: Option<(Next, Gate)>) -> u64 {
         None | Some((Next::Wait, Gate::Failed | Gate::Passed)) => LINE_LOOK_MS,
         _ => LOOK_MS,
     }
+}
+
+pub fn is_lost(gate: Gate, sent_ms: u64, now_ms: u64) -> bool {
+    const { assert!(START_MS_MAX > LINE_LOOK_MS) };
+    assert!(now_ms > 0);
+    gate == Gate::Missing && now_ms.saturating_sub(sent_ms) > START_MS_MAX
 }
 
 pub fn may_rerun(attempts: u64) -> bool {

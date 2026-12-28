@@ -122,6 +122,8 @@ pub struct Approval {
     #[serde(default)]
     failed_on: Option<String>,
     merged_nr: Option<u32>,
+    #[serde(default)]
+    sent_ms: u64,
     pub phase: Phase,
 }
 
@@ -225,6 +227,7 @@ impl Approval {
             failed: vec![],
             failed_on: None,
             merged_nr: None,
+            sent_ms: 0,
             phase: Phase::Preparing,
         };
         approval.validate(run.id)?;
