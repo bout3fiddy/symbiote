@@ -1,16 +1,17 @@
 import type { ComponentChildren } from 'preact'
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks'
 import type { Facts } from '../facts'
-import { action_of, ago, answered, base, limits, many, money, order, since, span, stage_means, stage_of, step_names, time, track } from '../facts'
+import { action_of, answered, base, limits, many, money, order, since, span, stage_means, stage_of, step_names, time, track } from '../facts'
 import { Crew, workers_of } from '../crew'
 import { Head } from '../head'
-import { to_area, to_bug, to_file, to_run, to_view } from '../links'
-import { Agent, Area, Columns, Empty, Event, Figure, Job, Key, Meter, Panel, Row, Stage, Uses, Words } from '../parts'
+import { to_area, to_inside, to_run, to_view } from '../links'
+import { Agent, Area, Columns, Empty, Event, Face, Job, Key, Meter, Panel, Row, Stage, Strip, Uses, Words } from '../parts'
 import { Probe } from '../probe'
 import { useClock } from '../store'
 import { doing, event } from '../story'
+import { short } from '../text'
 import { files_in, Whole, Wide } from '../whole'
-import { FileState } from './shared'
+import { Sides, use_rules } from './invariants'
 
 function Jobs({ children }: { children: ComponentChildren }) {
   const list = useRef<HTMLDivElement>(null)
@@ -36,7 +37,7 @@ function Going({ facts, area }: { facts: Facts; area: string }) {
   return <Jobs>{shown.map((run) => <Job key={run.id} seed={run.id} href={to_run(run.id)} file={base(run.file)} stage={stage_of(run)} time={span(now - since(run))} states={track(run, true)} />)}{learning.map((run, k) => <Row key={run.id} href={to_run(run.id)} lead={<Agent size={18} does="read" seed={run.id} />} title={doing(run)} note={run.file === '.' ? '' : base(run.file)} end={<Words kind="small" tone="quiet">{span(now - since(run))}</Words>} last={k === learning.length - 1} />)}</Jobs>
 }
 
-function Top({ facts, area, open, wide }: { facts: Facts; area: string; open: number; wide: boolean }) {
+export function Top({ facts, area, open, wide }: { facts: Facts; area: string; open: number; wide: boolean }) {
   const { going, learning, yard } = facts
   const preparing = area ? 0 : learning.length
   const busy = area ? going.filter((r) => facts.by_path.get(r.file)?.area === area).length : going.length
@@ -56,16 +57,33 @@ function Linked({ facts, area }: { facts: Facts; area: string }) {
   return <Uses name={area} before={before} after={after} stacked />
 }
 
+function RulesNow({ facts }: { facts: Facts }) {
+  const found = use_rules(facts)
+  const rules = (found?.rules ?? []).filter((rule) => rule.kind !== 'quiet' && rule.behaviour?.id !== 0)
+  const of = (...kinds: string[]) => rules.filter((rule) => kinds.includes(rule.kind))
+  const broken = of('open')
+  const share = (list: unknown[]) => list.length / Math.max(1, rules.length)
+  if (found && !rules.length) return null
+  return (
+    <Panel title="Rules" note="What the project must always do. A test shows each broken one.">
+      <div class="told">
+        <Face mood={!found ? 'bare' : broken.length ? 'bad' : of('bare').length ? 'bare' : 'good'} size={44} />
+        <div><Words kind="figure">{found ? `${broken.length} broken` : '?'}</Words><Words kind="small" tone="quiet">{found ? `of ${rules.length}, ${of('working').length} being checked now` : 'Not known right now'}</Words></div>
+      </div>
+      <Strip parts={[{ tone: 'medium', share: share(broken) }, { tone: 'checked', share: share(of('checked', 'fixed')) }, { tone: 'bare', share: share(of('bare', 'working')) }]} />
+      <div class="list">{broken.slice(0, 2).map((rule, k, all) => <Row key={rule.id} href={to_inside('rule', rule.id)} title={short(rule.words, 90)} note="" end={<span />} last={k === all.length - 1} />)}</div>
+      <a class="link" href={to_view('invariants')}><Words kind="small" firm>All rules on the map</Words></a>
+    </Panel>
+  )
+}
+
 export function Now({ facts, focus, size }: { facts: Facts; focus: string; size: number }) {
-  const [chosen, choose] = useState('')
   const now = useClock(false)
   const narrow = size < 700
   const { files, bugs, runs, yard, areas } = facts
   const area = areas.includes(focus) ? focus : ''
-  const picked = facts.by_path.get(chosen)
   const open = bugs.filter((b) => b.kind === 'open' || b.kind === 'ready')
   const fixed = bugs.filter((b) => b.kind === 'fixed')
-  const seen = files.filter((f) => f.checks > 0).length
   const real = bugs.filter((b) => b.kind !== 'quiet')
   const day = now - 86_400_000
   const hours = Array.from({ length: 24 }, (_, k) => {
@@ -77,13 +95,14 @@ export function Now({ facts, focus, size }: { facts: Facts; focus: string; size:
   const workers = useMemo(() => workers_of(facts), [facts])
   const purse = limits(yard)
   const latest = facts.every.flatMap((run) => run.steps.map((step, k) => ({ run, step, k, at: step.started_ms + (step.ms ?? 0) })))
-    .filter((e) => e.step.ms !== null && e.step.action !== 'baseline' && !['error', 'interrupted', 'reconciled'].includes(e.step.result)).sort((a, b) => b.at - a.at).slice(0, 5)
+    .filter((e) => e.step.ms !== null && e.step.action !== 'baseline' && !['error', 'interrupted', 'reconciled'].includes(e.step.result)).sort((a, b) => b.at - a.at)
+    .filter((e, k, all) => !k || e.run.file !== all[k - 1]!.run.file || e.step.action !== all[k - 1]!.step.action).slice(0, 5)
   const pick = (e: MouseEvent) => {
     const at = e.target as Element
     const file = at.closest('[data-file]')?.getAttribute('data-file') ?? ''
     const name = at.closest('[data-area]')?.getAttribute('data-area') ?? facts.by_path.get(file)?.area ?? ''
     if (narrow && !area && name) location.hash = to_area('now', name)
-    else if (file) choose(file === chosen ? '' : file)
+    else if (file) location.hash = to_inside('file', file)
     else if (name && name !== area) location.hash = to_area('now', name)
   }
   const here = open.filter((b) => !area || facts.by_path.get(b.file)?.area === area).length
@@ -91,13 +110,13 @@ export function Now({ facts, focus, size }: { facts: Facts; focus: string; size:
     <>
     <Top facts={facts} area={area} open={here} wide={size >= 1100} />
     <div class="grid">
+      {!area && <div class="full"><Sides value="Files" /></div>}
       <div class="map">
         {files.length > 0 ? (
-          <div class="tiles" onClick={pick}><Crew workers={workers} small={narrow && !area}><Wide>{(wide) => area ? <Area named={false} name={area} bugs={0} files={files_in(facts, area)} wide={wide} tall={narrow ? 380 : 560} chosen={chosen} /> : <Whole facts={facts} wide={wide} chosen={chosen} />}</Wide></Crew></div>
+          <div class="tiles" onClick={pick}><Crew workers={workers} small={narrow && !area}><Wide>{(wide) => area ? <Area named={false} name={area} bugs={0} files={files_in(facts, area)} wide={wide} tall={narrow ? 380 : 560} /> : <Whole facts={facts} wide={wide} />}</Wide></Crew></div>
         ) : (
           <Empty title="Reading the code" body="The map is drawn once every file has been measured." />
         )}
-        {picked && <div class="picked"><Panel title="" note=""><Row last href={to_file(picked.path)} title={base(picked.path)} note={`${many(picked.lines, 'line')} in ${picked.area}, ${picked.checks ? `checked ${ago(picked.checked_ms, now)}` : 'not checked yet'}`} end={<FileState file={picked} />} /></Panel></div>}
         <div class="under"><Key />{!area && !narrow && <Words kind="small" tone="quiet">Each block is a file. An arrow points to what an area uses most.</Words>}</div>
       </div>
       <div class="beside"><div class="held">
@@ -105,19 +124,13 @@ export function Now({ facts, focus, size }: { facts: Facts; focus: string; size:
         {area && <Panel bare title="How it connects" note="A link is one file using another."><Linked facts={facts} area={area} /></Panel>}
       </div></div>
       <div class="third">
-        <Panel title="So far" note="Bugs are counted once each, however often Symbiote meets them.">
-          <div class="figures">
-            <Figure hero tone="bug" value={String(open.length)} label="bugs open" href={to_view('bugs/open')} />
-            <Figure hero value={String(fixed.length)} label="bugs fixed" href={to_view('bugs/fixed')} />
-            <Figure hero value={files.length ? `${Math.round((100 * seen) / files.length)}%` : ''} label="of files checked" href={to_view('code')} />
-          </div>
-          {purse.cap > 0 && <Meter label="Spent on models today" value={`${money(purse.spent)} of ${money(purse.cap)}`} share={purse.spent / purse.cap} />}
-          {purse.machines_max > 0 && <Meter label="Test machines running" value={`${purse.machines} of ${purse.machines_max}`} share={purse.machines / purse.machines_max} />}
-        </Panel>
+        <RulesNow facts={facts} />
       </div>
       <div class="third">
         <Panel title="Last 24 hours" note="For each hour: files read with nothing found, new bugs, and bugs fixed.">
           <Probe count={24}>{(at) => <Columns columns={hours} at={at} height={narrow ? 150 : 200} names={[{ name: 'Nothing found', tone: 'dim' }, { name: 'New bugs', tone: 'bug' }, { name: 'Bugs fixed', tone: 'good' }]} />}</Probe>
+          {purse.cap > 0 && <Meter label="Spent on models today" value={`${money(purse.spent)} of ${money(purse.cap)}`} share={purse.spent / purse.cap} />}
+          {purse.machines_max > 0 && <Meter label="Test machines running" value={`${purse.machines} of ${purse.machines_max}`} share={purse.machines / purse.machines_max} />}
         </Panel>
       </div>
       <div class="third">
@@ -126,7 +139,7 @@ export function Now({ facts, focus, size }: { facts: Facts; focus: string; size:
             {latest.map((e, k) => {
               const said = event(e.run, e.step, e.k, null)
               const bug = bugs.find((b) => b.runs.includes(e.run))
-              return <a key={`${e.run.id}-${e.k}`} class="plain" data-press="" href={bug && answered(e.run) ? to_bug(bug.id) : to_run(e.run.id)}><Event title={said.title} body={said.title.includes(base(e.run.file)) ? '' : base(e.run.file)} tone={said.tone} when={time(e.at)} took="" last={k === latest.length - 1} /></a>
+              return <a key={`${e.run.id}-${e.k}`} class="plain" data-press="" href={bug && answered(e.run) ? to_inside('bug', bug.id) : to_run(e.run.id)}><Event title={said.title} body={said.title.includes(base(e.run.file)) ? '' : base(e.run.file)} tone={said.tone} when={time(e.at)} took="" last={k === latest.length - 1} /></a>
             })}
           </div>
         </Panel>

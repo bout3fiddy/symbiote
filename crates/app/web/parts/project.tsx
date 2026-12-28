@@ -1,4 +1,5 @@
 import Area from './area'
+import Face from './face'
 import Figure from './figure'
 import State from './state'
 import Words from './words'
@@ -8,6 +9,7 @@ export default function Project({
   kind = 'working',
   word = 'Working',
   note = 'Testing a fix in sync_queue.ts',
+  mood = 'bad',
   first = false,
   figures = [{ value: '5', label: 'Proven bugs open' }, { value: '9', label: 'Not yet proven' }, { value: '61%', label: 'Read since last change' }],
   needs = ['4 fixes wait for approval'],
@@ -18,6 +20,7 @@ export default function Project({
   kind?: 'open' | 'working' | 'quiet'
   word?: string
   note?: string
+  mood?: 'bad' | 'some' | 'bare' | 'good'
   first?: boolean
   figures?: { value: string; label: string }[]
   needs?: string[]
@@ -28,7 +31,10 @@ export default function Project({
     <a layer-name="Project" {...(href ? { href, 'data-press': '' } : {})} style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'flex-start', rowGap: 'var(--spacing-m)', columnGap: 'var(--spacing-l)', width: '100%', boxSizing: 'border-box', paddingTop: 'var(--spacing-l)', paddingBottom: 'var(--spacing-l)', borderTop: first ? 'none' : 'var(--spacing-hair) solid var(--color-line)', color: 'inherit', textDecoration: 'none' }}>
       <div layer-name="Said" style={{ display: 'flex', flexDirection: 'column', gap: 'var(--spacing-l)', flex: '5 1 320px', minWidth: 0 }}>
         <div layer-name="Name" style={{ display: 'flex', flexDirection: 'column', gap: 'var(--spacing-s)' }}>
-          <Words kind="figure">{name}</Words>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--spacing-m)' }}>
+            <Face mood={mood} size={44} />
+            <Words kind="figure">{name}</Words>
+          </div>
           <div style={{ display: 'flex', flexWrap: 'wrap', gap: 'var(--spacing-s)' }}>
             <State kind={kind} word={word} />
             <Words kind="small" tone="quiet">{note}</Words>

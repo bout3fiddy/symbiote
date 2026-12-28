@@ -4,7 +4,7 @@ import type { Bug, Facts, Rated } from '../facts'
 import { ago, base, many, span } from '../facts'
 import type { Open } from '../health'
 import { back, given_up, pile_names, piles, resting, severity_names, standing } from '../health'
-import { api, to_bug, to_file, to_run, to_view } from '../links'
+import { api, to_inside, to_run, to_view } from '../links'
 import { Code, Empty, Key, Lines, Piles, Row, State, Words } from '../parts'
 import type { Run } from '../store'
 import { useAnswer, useAnswers } from '../store'
@@ -23,7 +23,7 @@ export function BugRows({ bugs, now, area_of }: { bugs: Bug[]; now: number; area
   return (
     <div class="list">
       {bugs.map((b, k) => (
-        <Row key={b.id} href={to_bug(b.id)} title={b.title} note={`${base(b.file)}${area_of(b.file) ? ` in ${area_of(b.file)}` : ''}, ${b.kind === 'fixed' ? `fixed ${ago(b.fixed_ms, now)}` : `found ${ago(b.first_ms, now)}`}`} end={<State kind={b.kind} word={b.word} />} last={k === bugs.length - 1} />
+        <Row key={b.id} href={to_inside('bug', b.id)} title={b.title} note={`${base(b.file)}${area_of(b.file) ? ` in ${area_of(b.file)}` : ''}, ${b.kind === 'fixed' ? `fixed ${ago(b.fixed_ms, now)}` : `found ${ago(b.first_ms, now)}`}`} end={<State kind={b.kind} word={b.word} />} last={k === bugs.length - 1} />
       ))}
     </div>
   )
@@ -31,7 +31,7 @@ export function BugRows({ bugs, now, area_of }: { bugs: Bug[]; now: number; area
 
 export function OpenRows({ bugs, facts, now }: { bugs: Open[]; facts: Facts; now: number }) {
   const place = (path: string) => (path ? `${base(path)}${facts.by_path.has(path) ? ` in ${facts.by_path.get(path)!.area}` : ''}` : 'No file yet')
-  const link = (bug: Open) => (bug.is_proven ? to_bug(bug.id) : bug.run ? to_run(bug.run) : '')
+  const link = (bug: Open) => (bug.is_proven ? to_inside('bug', bug.id) : bug.run ? to_run(bug.run) : '')
   return <div class="list">{bugs.map((b, k) => <Row key={`${b.is_proven} ${b.id}`} href={link(b)} title={short(b.title, 140)} note={`${place(b.file)}, ${b.is_proven ? `open ${span(now - b.first_ms)}` : `found ${ago(b.first_ms, now)}`}, ${standing(b, now)}`} end={<State kind={b.is_proven ? b.severity : 'claimed'} word={b.is_proven ? '' : severity_names[b.severity]} />} last={k === bugs.length - 1} />)}</div>
 }
 
@@ -66,7 +66,7 @@ export function FileRow({ file, last }: { file: Rated; last: boolean }) {
   const values = past?.days.map((d) => d.hardest) ?? []
   return (
     <Row
-      href={to_file(file.path)} title={base(file.path)} note={file.why || `${file.lines} lines`} last={last}
+      href={to_inside('file', file.path)} title={base(file.path)} note={file.why || `${file.lines} lines`} last={last}
       lead={<Lines small series={[{ name: 'Hardest function', tone: 'plain', values: values.length > 1 ? values : [...values, ...values, 0].slice(0, 2) }]} labels={values.length > 1 ? values.map(String) : ['', '']} />}
       end={<Words kind="title" tone={file.risk >= 70 ? 'bug' : 'ink'}>{String(file.risk)}</Words>}
     />

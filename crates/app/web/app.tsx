@@ -6,30 +6,32 @@ import { facts_of } from './facts'
 import { doing } from './focus'
 import { Guide, workers_of, Working } from './crew'
 import { watch } from './hop'
+import { follow } from './pop'
 import { enter, root_of } from './links'
 import { Empty, Mark, State, Switch, Tabs } from './parts'
 import { minute_ms, start, useClock, useYards, want } from './store'
 import { Bugs, BugView } from './views/bugs'
-import { CodeView } from './views/code'
 import { FileView } from './views/file'
 import { Home } from './views/home'
+import { InsideView } from './views/inside'
 import { Invariants, InvariantView } from './views/invariants'
 import { Now } from './views/now'
-import { Performance } from './views/performance'
 import { Projects } from './views/projects'
 import { RunView } from './views/run'
 
-type Tab = 'Home' | 'Now' | 'Code' | 'Bugs' | 'Performance'
-type Place = [project: string, view: string, rest: string]
+type Tab = 'Home' | 'Now' | 'Bugs'
+type Place = [project: string, view: string, rest: string, inside: string]
 
-const tab_of: Record<string, Tab> = { home: 'Home', now: 'Now', code: 'Code', file: 'Code', invariants: 'Code', invariant: 'Code', bugs: 'Bugs', bug: 'Bugs', run: 'Now', performance: 'Performance' }
+const tab_of: Record<string, Tab> = { home: 'Home', now: 'Now', file: 'Home', invariants: 'Now', invariant: 'Now', bugs: 'Bugs', bug: 'Bugs', run: 'Now' }
+const moved = new Set(['code', 'performance'])
 
 function read(): Place {
-  const [, project = '', view = '', rest = ''] = location.hash.split('/')
+  const [, project = '', view = '', rest = '', inside = ''] = location.hash.split('/')
   try {
-    return [decodeURIComponent(project), view || 'home', decodeURIComponent(rest)]
+    if (moved.has(view)) return [decodeURIComponent(project), 'home', '', view === 'code' && rest ? `area:${decodeURIComponent(rest)}` : '']
+    return [decodeURIComponent(project), view || 'home', decodeURIComponent(rest), decodeURIComponent(inside)]
   } catch {
-    return ['', 'home', '']
+    return ['', 'home', '', '']
   }
 }
 
@@ -45,6 +47,10 @@ function useRoute(): Place {
       spots.set(hash, scrollY)
       hash = location.hash
       const next = read()
+      if (next.slice(0, 3).join('/') === last.slice(0, 3).join('/')) {
+        last = next
+        return go(next)
+      }
       const change = () => {
         flushSync(() => go(next))
         if (next[0] !== last[0] || next[1] !== last[1] || next[1] !== 'now') scrollTo(0, spots.get(hash) ?? 0)
@@ -73,21 +79,19 @@ function useSize(): number {
 function Body({ facts, view, rest, now, size }: { facts: Facts; view: string; rest: string; now: number; size: number }) {
   switch (view) {
     case 'now': return <Now facts={facts} focus={rest} size={size} />
-    case 'code': return <CodeView facts={facts} area={rest} key={rest} />
     case 'file': return <FileView facts={facts} path={rest} now={now} key={rest} />
     case 'invariants': return <Invariants facts={facts} area={rest} size={size} key={rest} />
     case 'invariant': return <InvariantView facts={facts} id={Number(rest)} now={now} size={size} key={rest} />
     case 'bugs': return <Bugs facts={facts} kind={rest} now={now} key={rest} />
     case 'bug': return <BugView facts={facts} id={Number(rest)} now={now} key={rest} />
     case 'run': return <RunView facts={facts} id={Number(rest)} key={rest} />
-    case 'performance': return <Performance facts={facts} now={now} />
   }
-  return <Home facts={facts} now={now} />
+  return <Home facts={facts} now={now} size={size} />
 }
 
 function App() {
   const { names, yards, here } = useYards()
-  const [asked, view, rest] = useRoute()
+  const [asked, view, rest, inside] = useRoute()
   const size = useSize()
   const narrow = size < 700
   const only = names?.length === 1 ? names[0]! : ''
@@ -98,7 +102,7 @@ function App() {
   const now = useClock(true, minute_ms)
   const shown = (names ?? []).flatMap((name) => yards.get(name) ?? [])
   const busy = project ? (facts ? doing(facts, now) : null) : shown.some((y) => y.active.length > 0) ? { kind: 'working' as const, word: 'Working' } : null
-  const tab = narrow && view === 'performance' ? 'Home' : tab_of[view] ?? 'Home'
+  const tab = tab_of[view] ?? 'Home'
   const workers = useMemo(() => (project ? [facts].flatMap((each) => each ?? []) : shown.map(facts_of)).flatMap(workers_of), [facts, project, shown.map((y) => `${y.project}${y.version}`).join()])
   enter(project)
   useEffect(() => {
@@ -122,6 +126,7 @@ function App() {
           : facts ? <Body facts={facts} view={view} rest={rest} now={now} size={size} />
           : <Empty title={`${project} is not here`} body="Press the logo for every project Symbiote is attached to." />}
       </main>
+      {facts && inside && <InsideView facts={facts} token={inside} now={now} />}
       {narrow && tabs && <footer class="tabs">{tabs}<Guide tab={tab} low busy={workers.length > 0} /></footer>}
     </Working.Provider>
   )
@@ -129,4 +134,5 @@ function App() {
 
 start()
 watch()
+follow()
 render(<App />, document.getElementById('app')!)

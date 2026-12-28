@@ -2,8 +2,7 @@ import type { ComponentChildren } from 'preact'
 import { useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks'
 import type { Facts, Rated } from './facts'
 import { base } from './facts'
-import { files_by } from './health'
-import { to_area } from './links'
+import type { Shown } from './care'
 import { Area, Diagram } from './parts'
 import { plan_of } from './plan'
 
@@ -11,8 +10,8 @@ export function Wide({ children }: { children: (wide: number) => ComponentChildr
   const box = useRef<HTMLDivElement>(null)
   const [wide, measure] = useState(0)
   useLayoutEffect(() => {
-    const read = () => measure(Math.floor(box.current?.clientWidth ?? 0))
-    const watch = new ResizeObserver(read)
+    const read = () => box.current && measure(Math.floor(box.current.clientWidth))
+    const watch = new ResizeObserver(() => requestAnimationFrame(read))
     watch.observe(box.current!)
     read()
     return () => watch.disconnect()
@@ -41,15 +40,15 @@ function split(list: { name: string; lines: number }[], x: number, y: number, w:
   return beside ? [...split(one, x, y, w * share, h), ...split(two, x + w * share, y, w * (1 - share), h)] : [...split(one, x, y, w, h * share), ...split(two, x, y + h * share, w, h * (1 - share))]
 }
 
-export function Ground({ facts, wide, tall, now }: { facts: Facts; wide: number; tall: number; now: number }) {
-  const files = useMemo(() => files_by(facts, now), [facts])
-  const between = 6
+export function Ground({ facts, shown, wide, tall, worst }: { facts: Facts; shown: Shown[]; wide: number; tall: number; worst: string }) {
+  const small = wide < 660
+  const between = small ? 6 : 12
   return (
     <div class="ground" style={{ height: tall }}>
       {split(facts.stations, 0, 0, wide + between, tall + between).map(({ name, x, y, w, h }) => (
-        <a key={name} href={to_area('code', name)} aria-label={name} style={{ left: x, top: y }}>
-          <Area small name={name} bugs={facts.stations.find((s) => s.name === name)!.open} files={files.filter(({ file }) => file.area === name).map(({ file, state }) => ({ id: file.path, name: base(file.path), size: Math.max(16, file.lines), state }))} wide={Math.floor(w - between)} tall={Math.floor(h - between)} />
-        </a>
+        <div key={name} class="plot" style={{ left: x, top: y }}>
+          <Area small={small} worst={worst} name={name} bugs={facts.stations.find((s) => s.name === name)!.open} files={shown.filter(({ file }) => file.area === name).map(({ file, state }) => ({ id: file.path, name: base(file.path), size: Math.max(16, file.lines), state }))} wide={Math.floor(w - between)} tall={Math.floor(h - between)} />
+        </div>
       ))}
     </div>
   )

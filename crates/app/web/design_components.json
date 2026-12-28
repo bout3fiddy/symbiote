@@ -18,6 +18,30 @@
       "sent": "15294012013430243024"
     },
     {
+      "name": "Face",
+      "about": "How a part of the code is doing: orange and cross with bugs, pale and wary, grey and shut when little is known, green and glad. Never an agent.",
+      "file": "parts/face.tsx",
+      "uses": [],
+      "paper": "Ca11",
+      "sent": "4984890234055083474"
+    },
+    {
+      "name": "Strip",
+      "about": "The make-up of a part of the code in one bar: open bugs first, then what was read, then what was not.",
+      "file": "parts/strip.tsx",
+      "uses": [],
+      "paper": "Ca12",
+      "sent": "616943426309004761"
+    },
+    {
+      "name": "Strand",
+      "about": "One file from its first line to its last, a square for a few lines. Orange is a bug, dark is a function that is hard to test.",
+      "file": "parts/strand.tsx",
+      "uses": [],
+      "paper": "Ca13",
+      "sent": "4755152681780572487"
+    },
+    {
       "name": "Mark",
       "about": "The Symbiote logo: a solid mushroom, with or without the name. One colour, and it never moves.",
       "file": "parts/mark.tsx",
@@ -53,7 +77,7 @@
       "file": "parts/area.tsx",
       "uses": [],
       "paper": "Ca2",
-      "sent": "15158956199657118077"
+      "sent": "10644732785052843266"
     },
     {
       "name": "Diagram",
@@ -195,7 +219,7 @@
         "Words"
       ],
       "paper": "CaA",
-      "sent": "11906337274178845165"
+      "sent": "6674289972532920071"
     },
     {
       "name": "Lines",
@@ -348,12 +372,13 @@
       "file": "parts/project.tsx",
       "uses": [
         "Area",
+        "Face",
         "Figure",
         "State",
         "Words"
       ],
       "paper": "CaW",
-      "sent": "11718959351071280443"
+      "sent": "14348437134881605489"
     },
     {
       "name": "Switch",

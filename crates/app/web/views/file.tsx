@@ -1,7 +1,7 @@
 import type { Facts } from '../facts'
 import { ago, base, ending, many, money, spent, stage_of, why_near } from '../facts'
 import { Head } from '../head'
-import { to_area, to_file, to_run } from '../links'
+import { to_file, to_run, to_view } from '../links'
 import { Bars, Columns, Empty, Figure, Lines, Panel, Prose, Row, Uses, Words } from '../parts'
 import { Probe } from '../probe'
 import { told as prose } from '../text'
@@ -29,7 +29,7 @@ export function FileView({ facts, path, now }: { facts: Facts; path: string; now
   const known = !file ? '' : file.checks ? `checked ${ago(file.checked_ms, now)}` : 'not checked yet'
   return (
     <>
-    <Head title={base(path)} back={file?.area ?? 'Code'} to={to_area('code', file?.area ?? '')} live={Boolean(going)} note={going ? `Being worked on, ${stage_of(going).toLowerCase()} stage` : `In ${path.slice(0, path.lastIndexOf('/')) || 'the top folder'}, ${known}`} bugs={file?.open ? many(file.open, 'open bug') : ''} />
+    <Head title={base(path)} back="The code" to={to_view('home')} live={Boolean(going)} note={going ? `Being worked on, ${stage_of(going).toLowerCase()} stage` : `In ${path.slice(0, path.lastIndexOf('/')) || 'the top folder'}, ${known}`} bugs={file?.open ? many(file.open, 'open bug') : ''} />
     <div class="grid">
       <div class="full">
         {file && (

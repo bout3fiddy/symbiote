@@ -2,6 +2,7 @@ import { useMemo } from 'preact/hooks'
 import { base, facts_of, is_lost } from '../facts'
 import { Crew, workers_of } from '../crew'
 import { doing, points_of } from '../focus'
+import { care_of, shown_of } from '../care'
 import { Head } from '../head'
 import { bugs_by, files_by, reading_by } from '../health'
 import { root_of } from '../links'
@@ -13,17 +14,17 @@ import { Wide } from '../whole'
 function health_of(yard: Yard, now: number) {
   const facts = facts_of(yard)
   const { open, claims } = bugs_by(facts, now)
-  return { facts, open: open.length, claimed: claims.length, read: reading_by(facts, now).at(-1)!.checked, files: files_by(facts, now).map(({ file, state }) => ({ id: file.path, name: base(file.path), size: Math.max(16, file.lines), state })) }
+  return { facts, mood: care_of(yard.project, shown_of(facts, now)).mood, open: open.length, claimed: claims.length, read: reading_by(facts, now).at(-1)!.checked, files: files_by(facts, now).map(({ file, state }) => ({ id: file.path, name: base(file.path), size: Math.max(16, file.lines), state })) }
 }
 
-function One({ health: { facts, open, claimed, read, files }, first, now, narrow }: { health: ReturnType<typeof health_of>; first: boolean; now: number; narrow: boolean }) {
+function One({ health: { facts, mood, open, claimed, read, files }, first, now, narrow }: { health: ReturnType<typeof health_of>; first: boolean; now: number; narrow: boolean }) {
   const { project } = facts.yard
   const said = doing(facts, now)
   const lost = is_lost(facts.yard)
   const count = (n: number) => (lost ? '?' : n.toLocaleString('en-GB'))
   return (
     <Project
-      name={project} kind={said.kind} word={said.word} note={said.note} first={first} href={`${root_of(project)}/home`}
+      name={project} mood={mood} kind={said.kind} word={said.word} note={said.note} first={first} href={`${root_of(project)}/home`}
       figures={[{ value: count(open), label: 'Proven bugs open' }, { value: count(claimed), label: 'Not yet proven' }, { value: files.length && !lost ? `${Math.round(read)}%` : '?', label: 'Read since last change' }]}
       needs={points_of(facts).map((p) => (p.quote ? `${p.title}: ${p.quote}` : p.title))}
     >

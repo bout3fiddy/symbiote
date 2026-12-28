@@ -81,7 +81,9 @@ export function Crew({ workers, small = false, children }: { workers: Worker[]; 
   const settle = () => {
     const home = ground.current!.getBoundingClientRect()
     const tiles = new Map([...ground.current!.querySelectorAll('[data-file]')].map((tile) => [tile.getAttribute('data-file')!, tile]))
-    const taken: Box[] = []
+    const zoom = home.width / Math.max(1, ground.current!.offsetWidth) || 1
+    const within = (box: DOMRect): Box => ({ x: (box.x - home.x) / zoom, y: (box.y - home.y) / zoom, w: box.width / zoom, h: box.height / zoom })
+    const taken = [...ground.current!.querySelectorAll('text[data-area]')].map((each) => within(each.getBoundingClientRect()))
     const now = new Map<number, Stood>()
     for (const body of layer.current!.querySelectorAll<HTMLElement>('[data-slot]')) {
       const slot = Number(body.dataset.slot)
@@ -89,11 +91,11 @@ export function Crew({ workers, small = false, children }: { workers: Worker[]; 
       const box = tiles.get(file)?.getBoundingClientRect()
       body.hidden = !box
       if (!box) continue
-      const spot = place({ x: box.x - home.x, y: box.y - home.y, w: box.width, h: box.height }, { w: body.offsetWidth, h: body.offsetHeight }, small ? 0.4 : 1, taken, { w: home.width, h: home.height })
+      const spot = place(within(box), { w: body.offsetWidth, h: body.offsetHeight }, small ? 0.4 : 1, taken, { w: home.width / zoom, h: home.height / zoom })
       taken.push(spot)
       const before = last.current.get(slot)
       body.style.transform = at(spot)
-      if (!before) hop(body, { x: spot.x, y: spot.y - 90 }, spot, { high: 0, wait: 60 * taken.length, fade: 'in' })
+      if (!before) hop(body, { x: spot.x, y: spot.y - 90 }, spot, { high: 0, wait: 60 * now.size, fade: 'in' })
       else if (before.file !== file) hop(body, before.spot, spot, { high: 70 })
       now.set(slot, { file, spot, body })
     }
@@ -102,7 +104,7 @@ export function Crew({ workers, small = false, children }: { workers: Worker[]; 
   }
   useLayoutEffect(settle)
   useLayoutEffect(() => {
-    const watch = new ResizeObserver(settle)
+    const watch = new ResizeObserver(() => requestAnimationFrame(() => (ground.current ? settle() : undefined)))
     watch.observe(ground.current!)
     return () => watch.disconnect()
   }, [])
@@ -134,7 +136,7 @@ export function Guide({ tab, low, busy }: { tab: string; low: boolean; busy: boo
   }
   useLayoutEffect(settle, [tab, low])
   useLayoutEffect(() => {
-    const watch = new ResizeObserver(settle)
+    const watch = new ResizeObserver(() => requestAnimationFrame(() => (body.current ? settle() : undefined)))
     watch.observe(body.current!.parentElement!)
     return () => watch.disconnect()
   }, [tab, low])

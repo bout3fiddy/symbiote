@@ -12,6 +12,23 @@ tailscale serve --bg --https=7443 http://127.0.0.1:7420
 
 Everyone the tailnet lets through can read it too. Never use `tailscale funnel` with it.
 
+## Finding the way in
+
+A project has three pages. `Home` shows how the code is doing, `Now` shows what is going on, and `Bugs` lists every bug. `Now` has two sides: the files being worked on, and the rules the project must always keep.
+
+Everything else is one press deeper. Press an area, a file, a bug or a figure on `Home` and it opens in front of the page: an area shows its files and which of them have bugs, a file shows its bugs, where they are in it and what else makes it risky, and a bug shows the code, the failing test and the fix. The path at the top leads back up. Escape, the cross or a press beside it closes it, and the browser's back button works at every level.
+
+The coloured faces on `Home` stand for parts of the code, not for agents:
+
+- **Orange and cross**: a critical or high bug is open, or files with open bugs hold a tenth of the code or more.
+- **Pale orange**: only lesser bugs are open.
+- **Grey, eyes shut**: no open bug is known, but less than 40% was read since it last changed.
+- **Green**: no open bug is known, and at least 40% was read.
+
+The bar beside a face shows the same area by lines of code: files with open bugs, then files that were read, changed since, or never read.
+
+`Most likely to break` scores each file out of 100: up to 40 for open bugs, 30 for its hardest function and 30 for edits this month. `Holding up best` lists the files read most often with nothing open, and no change since. The rules for all of this are in `crates/app/web/care.ts`.
+
 ## Projects and home
 
 The first page lists every project, the one with the most open bugs at the top. With one project, the app opens its home at once. Both pages show counts and pictures from the records and leave the judging to you.
@@ -27,7 +44,7 @@ The first page lists every project, the one with the most open bugs at the top. 
 - **Rules broken**: invariants with a proven bug that is still open. Bugs handed in without a rule are left out.
 - **Fixes that came back**: bugs whose merged fix was marked wrong later.
 
-The last part of a project's home is about Symbiote itself. Its three drawings share the same seven days, and the large numbers beside them count the last 24 hours, or the day you touch.
+The last part of a project's home is about Symbiote itself: what a fix costs, how many runs gave an answer, the slowest step, and the model that wrote the most merged fixes. Press one for the details. The three drawings behind the cost share the same seven days, and the large numbers beside them count the last 24 hours, or the day you touch.
 
 - **Fixes merged**: rounds whose fix was merged, also when the fix was marked wrong later. A fix counts on the day Symbiote confirmed its merge on the main branch, which can be some hours after the merge itself. `Bugs fixed` further up counts bugs instead, so the two can differ.
 - **Cents a merged fix**: everything spent on that day, divided by the fixes merged on that day. Searches that found nothing and refused fixes are in it. `Finding` is every step up to the failing test, `Fixing` every step after it. The dashed line is the goal of 10 cents. A day more than three times as dear as the middle one is cut off, with a gap near its top; its number is still the whole amount. A day with no merged fix has no number.
@@ -62,6 +79,8 @@ Text is shown the way it was written: bold, lists and code blocks are formatted,
 ## The agents
 
 A blue block with eyes is one of Symbiote's agents, and there is one for each run going on now. On the map an agent stands on its file and hops to the next one when it is done. On the other pages the agents stand in the band at the top. Touch one there, or on the large map, to open its run. How it moves follows its stage: it looks from side to side while it reads, and bobs while it writes. When nothing is being worked on, one grey agent sleeps there instead.
+
+An agent looks over the edge of an opened file or bug while Symbiote is working on that file.
 
 The small agent under the tabs shows the page you are on. All of this stands still if the device asks for less motion.
 

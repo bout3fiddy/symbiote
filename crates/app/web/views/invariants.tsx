@@ -5,7 +5,7 @@ import { Crew } from '../crew'
 import { Head } from '../head'
 import type { Flaw, Kind, Rule } from '../invariants'
 import { blocks_of, bugs_at, held_by, is_undecided, kinds, line_of, looked, read_of, reason_of, rules_of, said_of, sources_of, take, touched, twins_of, want, words } from '../invariants'
-import { to_area, to_file, to_invariant, to_run, to_view } from '../links'
+import { to_area, to_file, to_inside, to_invariant, to_run, to_view } from '../links'
 import { Area, Choice, Code, Empty, Field, Key, Panel, Row, State, Tally, Words } from '../parts'
 import type { Behaviour, Line, Taken } from '../store'
 import { ask } from '../store'
@@ -27,7 +27,7 @@ export function use_rules(facts: Facts): (Found & { more: number; more_behaviour
   return useMemo(() => line && { ...rules_of({ ...line, invariants: line.invariants.map((r) => (r.behaviour === 0 ? { ...r, words: short(r.words, 160) } : r)) }, facts), more: line.invariants_total - line.invariants.length, more_behaviours: line.behaviours_total - line.behaviours.length }, [line, facts])
 }
 
-export const Unread = () => <Empty title="The invariants cannot be read" body="Symbiote tries again by itself." />
+export const Unread = () => <Empty title="The rules cannot be read" body="Symbiote tries again by itself." />
 
 export const More = ({ count, one }: { count: number; one: string }) => (count > 0 ? <Words kind="small" tone="quiet">{`${many(count, `more ${one}`)} not shown. The open ones come first.`}</Words> : null)
 
@@ -41,15 +41,17 @@ function List<T>({ items, first, row }: { items: T[]; first: number; row: (item:
   )
 }
 
+const plain_most = 100
+
 export const RuleRows = ({ rules, note, plain = false, first = 8 }: { rules: Rule[]; note: (rule: Rule) => string; plain?: boolean; first?: number }) =>
-  <List items={rules} first={first} row={(r, last) => <Row key={r.id} href={to_invariant(r.id)} title={r.words} note={note(r)} end={plain ? <span /> : <State kind={r.kind} word={r.said} />} last={last} />} />
+  <List items={rules} first={first} row={(r, last) => <Row key={r.id} href={to_inside('rule', r.id)} title={plain ? short(r.words, plain_most) : r.words} note={plain ? short(note(r), plain_most) : note(r)} end={plain ? <span /> : <State kind={r.kind} word={r.said} />} last={last} />} />
 
 function FileRows({ rule }: { rule: Rule }) {
   const paths = rule.files.map((f) => f.path)
   return <List items={rule.files} first={6} row={(f, last) => <Row key={f.path} href={to_file(f.path)} title={known_as(f.path, paths)} note={f.why} end={bugs_at(f.path, rule) ? <State kind="open" word={many(bugs_at(f.path, rule), 'bug')} /> : <span />} last={last} />} />
 }
 
-export const Sides = ({ value }: { value: 'Files' | 'Invariants' }) => <Choice options={['Files', 'Invariants']} value={value} hrefs={[to_view('code'), to_view('invariants')]} />
+export const Sides = ({ value }: { value: 'Files' | 'Rules' }) => <Choice options={['Files', 'Rules']} value={value} hrefs={[to_view('now'), to_view('invariants')]} />
 
 const present = (rules: Rule[]) => kinds.filter((kind) => !['working', 'quiet'].includes(kind) || rules.some((r) => r.kind === kind))
 
@@ -76,8 +78,8 @@ function Behaviours({ behaviours, rules, whole, narrow }: Found & { whole: boole
   const listed = [...groups, ...bare.map((b): [Behaviour | null, Rule[]] => [b, []])]
   const shown = present(rules)
   return (
-    <Panel title="Behaviours" note="What the project promises. Each block is one invariant that keeps it.">
-      <div onInput={(e) => seek((e.target as HTMLInputElement).value)}><Field hint="Find a behaviour, an invariant or a file" /></div>
+    <Panel title="Behaviours" note="What the project promises. Each block is one rule that keeps it.">
+      <div onInput={(e) => seek((e.target as HTMLInputElement).value)}><Field hint="Find a behaviour, a rule or a file" /></div>
       <div onClick={(e) => {
         const name = (e.target as Element).closest('a')?.getAttribute('layer-name')
         if (name) turn(kinds.find((each) => words[each] === name) ?? '')
@@ -85,7 +87,7 @@ function Behaviours({ behaviours, rules, whole, narrow }: Found & { whole: boole
       <List key={`${kind} ${wanted}`} items={listed} first={8} row={([behaviour, own], last) => (
         <Row
           key={behaviour?.id ?? 0} href={own[0] ? to_invariant(own[0].id) : ''} title={behaviour?.words ?? 'Added on their own'} last={last}
-          note={own.length ? `${many(own.length, behaviour?.id === 0 ? 'report' : 'invariant')}, ${touched(own)}` : 'No invariant yet'}
+          note={own.length ? `${many(own.length, behaviour?.id === 0 ? 'report' : 'rule')}, ${touched(own)}` : 'No rule yet'}
           lead={<Area small named={false} name="" bugs={0} files={blocks_of(own)} wide={narrow ? 56 : 120} tall={44} />}
           end={own[0] && !narrow ? <State kind={own[0].kind} word={said_of(own)} /> : <span />}
         />
@@ -96,31 +98,28 @@ function Behaviours({ behaviours, rules, whole, narrow }: Found & { whole: boole
 }
 
 function Map_of({ facts, rules, area, narrow }: { facts: Facts; rules: Rule[]; area: string; narrow: boolean }) {
-  const [chosen, choose] = useState('')
   const held = useMemo(() => held_by(rules, facts), [rules, facts])
   const workers = useMemo(() => rules.filter((r) => r.kind === 'working').map((r) => ({ id: r.id, file: String(r.id), does: 'Check', said: r.words, href: to_invariant(r.id) })), [rules])
   const loose = rules.filter((r) => !r.area)
   const placed = loose.length < rules.length
-  const picked = rules.find((r) => String(r.id) === chosen)
   const pick = (e: MouseEvent) => {
     const at = e.target as Element
     const id = at.closest('[data-file]')?.getAttribute('data-file') ?? ''
     const name = at.closest('[data-area]')?.getAttribute('data-area') ?? rules.find((r) => String(r.id) === id)?.area ?? ''
     const known = facts.areas.includes(name)
     if (narrow && !area && known) location.hash = to_area('invariants', name)
-    else if (id) choose(id === chosen ? '' : id)
+    else if (id) location.hash = to_inside('rule', id)
     else if (known && name !== area) location.hash = to_area('invariants', name)
   }
   return (
     <div class="map">
-      <div class="tiles" onClick={pick}><Crew small workers={workers}><Wide>{(wide) => area ? <Area named={false} name={area} bugs={0} files={held.get(area)!.files} wide={wide} tall={narrow ? 380 : 560} chosen={chosen} /> : (
+      <div class="tiles" onClick={pick}><Crew small workers={workers}><Wide>{(wide) => area ? <Area named={false} name={area} bugs={0} files={held.get(area)!.files} wide={wide} tall={narrow ? 380 : 560} /> : (
         <>
-          {placed && <Whole facts={facts} held={held} wide={wide} chosen={chosen} />}
-          {loose.length > 0 && <Area name={loose.some((r) => r.files_total) ? 'Not in one area' : 'No files yet'} bugs={0} files={blocks_of(loose)} wide={wide} tall={placed ? 110 : 380} chosen={chosen} />}
+          {placed && <Whole facts={facts} held={held} wide={wide} />}
+          {loose.length > 0 && <Area name={loose.some((r) => r.files_total) ? 'Not in one area' : 'No files yet'} bugs={0} files={blocks_of(loose)} wide={wide} tall={placed ? 110 : 380} />}
         </>
       )}</Wide></Crew></div>
-      {picked && <div class="picked"><Panel title="" note=""><Row last href={to_invariant(picked.id)} title={picked.words} note={`${touched([picked], 3)}, ${picked.harm} if it breaks`} end={<State kind={picked.kind} word={picked.said} />} /></Panel></div>}
-      <div class="under"><Key>{present(rules).map((kind) => <State key={kind} kind={kind} word={words[kind]} />)}</Key>{!narrow && <Words kind="small" tone="quiet">Each block is an invariant. The bigger it is, the worse if it breaks.</Words>}</div>
+      <div class="under"><Key>{present(rules).map((kind) => <State key={kind} kind={kind} word={words[kind]} />)}</Key>{!narrow && <Words kind="small" tone="quiet">Each block is a rule. The bigger it is, the worse if it breaks.</Words>}</div>
     </div>
   )
 }
@@ -141,23 +140,23 @@ export function Invariants({ facts, area: asked, size }: { facts: Facts; area: s
   const beside = drawn && (
     <div key="beside" class="beside">
       <Panel bare title="Broken now" note={broken.length ? 'A failing test shows each one. The worst is first.' : ''}>
-        {broken.length ? <RuleRows plain first={size < 1000 ? 3 : 8} rules={broken} note={(r) => r.flaws.find((f) => f.kind === 'open')!.words} /> : <Empty title="No known break" body="An invariant shows here once a test proves that it can fail." />}
+        {broken.length ? <RuleRows plain first={size < 1000 ? 3 : 5} rules={broken} note={(r) => r.flaws.find((f) => f.kind === 'open')!.words} /> : <Empty title="No known break" body="A rule shows here once a test proves that it can fail." />}
       </Panel>
       {undecided.length > 0 && <Panel bare title="A person has to decide" note="Symbiote leaves these alone until then."><RuleRows plain rules={undecided} note={(r) => r.said} /></Panel>}
     </div>
   )
   return (
     <>
-      <Head title={area || 'Invariants'} back={area ? 'Invariants' : ''} to={to_view('invariants')} note={inside.length ? `${many(inside.length, 'rule')} that must always hold${counted ? '' : `, ${Math.round((100 * seen) / inside.length)}% looked at`}` : 'What must always hold'} bugs={broken.length && !counted ? `${broken.length} broken now` : ''}>
+      <Head title={area || 'Rules'} back={area ? 'Rules' : ''} to={to_view('invariants')} note={inside.length ? `${many(inside.length, 'rule')} that must always hold${counted ? '' : `, ${Math.round((100 * seen) / inside.length)}% looked at`}` : 'What must always hold'} bugs={broken.length && !counted ? `${broken.length} broken now` : ''}>
         {counted && <Counts rules={inside} />}
       </Head>
       <div class="grid">
         <div class="full">
-          <Sides value="Invariants" />
+          {!area && <Sides value="Rules" />}
           {found === undefined && <div class="wait" />}
           {found === null && <Unread />}
           {none && <Empty title="No invariant yet" body="They show here once Symbiote has read what the project promises." />}
-          <More count={more} one="invariant" />
+          <More count={more} one="rule" />
           <More count={more_behaviours} one="behaviour" />
         </div>
         {size < 1000 ? [beside, map] : [map, beside]}
@@ -192,7 +191,7 @@ export function InvariantView({ facts, id, now, size }: { facts: Facts; id: numb
   const rule = found?.rules.find((r) => r.id === id)
   if (found === undefined) return <div class="grid"><div class="full"><div class="wait" /></div></div>
   if (found === null) return <Unread />
-  if (!rule) return <Empty title="That invariant is not here" body="It may have been taken out since." />
+  if (!rule) return <Empty title="That rule is not here" body="It may have been taken out since." />
   const { behaviour, flaws, others, files, files_total, formula } = rule
   const rest = files_total - files.length
   const ran = (look: Taken) => facts.yard.runs.get(look.run ?? 0)
@@ -228,7 +227,7 @@ export function InvariantView({ facts, id, now, size }: { facts: Facts; id: numb
   )
   return (
     <>
-      <Head title={rule.words} back={rule.area || 'Invariants'} to={to_area('invariants', rule.area)} live={rule.kind === 'working'} note={[...(rule.kind === 'open' ? [] : [rule.said]), ...(again && rule.files_seen || rule.is_dropped && !files_total ? [] : [read || many(files_total, 'file')]), ...(checked ? [`looked at ${ago(checked, now)}`] : [])].join(', ')} bugs={rule.kind === 'open' ? rule.said : ''} />
+      <Head title={rule.words} back={rule.area || 'Rules'} to={to_area('invariants', rule.area)} live={rule.kind === 'working'} note={[...(rule.kind === 'open' ? [] : [rule.said]), ...(again && rule.files_seen || rule.is_dropped && !files_total ? [] : [read || many(files_total, 'file')]), ...(checked ? [`looked at ${ago(checked, now)}`] : [])].join(', ')} bugs={rule.kind === 'open' ? rule.said : ''} />
       <div class="grid">
         {size < 1000 ? [beside, map] : [map, beside]}
         <div class="half">

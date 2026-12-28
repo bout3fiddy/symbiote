@@ -2,7 +2,7 @@ import type { Atlas, BugRow, Code, End, File, Run, Step, Yard } from './store'
 
 export type BugKind = NonNullable<End['bug']>[0]
 export type Bug = { id: number; title: string; file: string; kind: BugKind | 'bare'; word: string; story: string; severity: string; runs: Run[]; first_ms: number; last_ms: number; fixed_ms: number; row?: BugRow; rests_until_ms?: number }
-export type Rated = File & { area: string; open: number; fixed: number; checks: number; checked_ms: number; risk: number; why: string; state: string }
+export type Rated = File & { area: string; open: number; fixed: number; checks: number; checked_ms: number; risk: number; risks: [number, number, number]; why: string; state: string }
 
 export type Near = { path: string; uses: boolean; used: boolean; edits: number; traced: number; pull: number }
 export type Use = { from: string; to: string; count: number }
@@ -137,6 +137,7 @@ export function rate(code: Code, map: Atlas | null, runs: Run[], bugs: Bug[], ac
     return {
       ...file, area: map?.areas[map.of[k] ?? 0]?.name ?? 'Code', open: bad, fixed: good, checks: seen, checked_ms: at, why,
       risk: Math.round(100 * (0.4 * Math.min(1, bad / 2) + 0.3 * hard[k]! + 0.3 * often[k]!)),
+      risks: [Math.min(1, bad / 2), hard[k]!, often[k]!],
       state: working.has(file.path) ? 'working' : bad ? 'open' : good ? 'fixed' : seen ? 'checked' : 'bare',
     }
   })
