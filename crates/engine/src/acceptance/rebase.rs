@@ -94,14 +94,27 @@ impl Repo {
                 && row.approval().is_ok_and(is_unproven)
                 && is_next(&open, row.id, now_ms)
         };
-        let Some(row) = open.iter().find(is_due) else {
+        if self.is_paused()? {
             return Ok(None);
-        };
+        }
+        for row in open.iter().filter(is_due) {
+            match self.recheck_of(row, can_ask) {
+                Ok(Some(ticket)) => {
+                    assert_eq!(row.run, Some(ticket.id));
+                    return Ok(Some((ticket, now_ms.max(row.after_ms))));
+                }
+                Ok(None) => {}
+                Err(error) => eprintln!("Left a moved fix for later: {error:#}"),
+            }
+        }
+        Ok(None)
+    }
+
+    fn recheck_of(&self, row: &Row, can_ask: bool) -> Result<Option<Ticket>> {
         let (id, job) = (row.run.context("missing run")?, row.approval()?);
-        assert!(!is_out(&id));
         assert!(!job.is_merged());
-        let is_current = self.base()?.head == job.base && job.policy == Some(self.binding()?);
-        if self.is_paused()? || !is_current {
+        assert!(job.proven_on.is_some());
+        if self.base()?.head != job.base || job.policy != Some(self.binding()?) {
             return Ok(None);
         }
         let trace = self.trace(id)?.context("missing trace")?;
@@ -109,7 +122,7 @@ impl Repo {
         assert_eq!(trace.run.id, id);
         let is_open = |step: Action| step != Action::Publish && (can_ask || step.is_free());
         let is_open = step.and_then(|step| step.action()).is_some_and(is_open);
-        Ok(is_open.then_some((trace.run, now_ms.max(row.after_ms))))
+        Ok(is_open.then_some(trace.run))
     }
 
     pub(super) fn recheck_step(&self, trace: &Trace, job: &Approval) -> Result<Option<Step>> {

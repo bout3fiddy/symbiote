@@ -106,16 +106,14 @@ fn at_once(case: Sample) -> Result<()> {
     let (mut run, [first, second]) = two(dir.path(), case)?;
     let (repo, host) = (&run.repo, &mut run.host);
     repo.accept(first, || {
-        for id in [first, second] {
-            let other = repo.accept(id, || -> Result<&mut MemHost> {
-                bail!("asked GitHub about two fixes at once")
-            });
-            let refused = other.err().context("two fixes at once")?;
-            assert!(!format!("{refused:#}").contains("asked"), "{refused:#}");
-        }
+        let other = repo.accept(first, || -> Result<&mut MemHost> {
+            bail!("asked GitHub about one fix twice at once")
+        });
+        let refused = other.err().context("one fix twice at once")?;
+        assert!(!format!("{refused:#}").contains("asked"), "{refused:#}");
         Ok(host)
     })?;
-    assert_eq!(due(&run.repo, 0)?, None, "a second fix on its way");
+    assert_eq!(due(&run.repo, 0)?, Some(second), "one check at a time");
     assert_eq!(due(&run.repo, SOON_MS)?, Some(first));
     both_land(&mut run, [first, second])
 }
@@ -256,7 +254,6 @@ fn resting(case: Sample) -> Result<()> {
     run.step(second)?;
     assert_eq!(due(&run.repo, SOON_MS)?, Some(second));
     assert_eq!(due(&run.repo, LATER_MS)?, Some(second), "two at once");
-    assert!(run.step(first).is_err(), "two at once by hand");
     run.step(second)?;
     assert_eq!(
         (run.host.merges, fixes(&run.repo, true)?),
@@ -272,7 +269,7 @@ fn away(case: Sample) -> Result<()> {
     let dir = tempdir()?;
     let (mut run, [first, second]) = two(dir.path(), case)?;
     run.step(first)?;
-    assert_eq!(due(&run.repo, 0)?, None);
+    assert_eq!(due(&run.repo, 0)?, Some(second), "one check at a time");
     let seen = std::mem::replace(&mut run.host.main, "d".repeat(40));
     assert!(run.step(first).is_err(), "built on a main it can't see");
     let phase = &run.repo.deliveries()?[0].approval()?.phase.clone();
@@ -298,9 +295,9 @@ fn paused(case: Sample) -> Result<()> {
     move_main(&mut run, "notes.md", "someone else was here\n")?;
     run.step(first)?;
     assert!(run.repo.pause(true)?.is_empty());
-    for next in [None, Some(second)] {
+    for _ in 0..2 {
         run.step(first)?;
-        assert_eq!(due(&run.repo, 0)?, next, "held up by a pause");
+        assert_eq!(due(&run.repo, 0)?, Some(second), "held up by a pause");
     }
     assert_eq!((run.probe.dispatches, run.host.merges), (0, 0));
     assert!(run.repo.pause(false)?.is_empty());

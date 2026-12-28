@@ -70,17 +70,27 @@ fn in_turn() {
         open
     };
     for (place, is_taken) in [(InFlight, false), (InLine, true), (InFlight, true)] {
-        let busy = change(4, place, is_taken, 9);
-        assert_eq!(ids(&busy), [2, 4], "two fixes in flight");
-        assert_eq!(due(&busy[3..], 8), None, "a fix overtook the one in flight");
-        assert_eq!(due(&busy[3..], 9), (!is_taken).then_some(4));
+        let one = change(4, place, is_taken, 9);
+        assert_eq!(ids(&one), [2, 1, 4, 5], "one check at a time");
+        assert_eq!(due(&one[3..], 8), Some(5), "waited for the one in flight");
+        for other in [(InFlight, false), (InLine, true), (InFlight, true)] {
+            let mut both = one.clone();
+            (both[4].place, both[4].is_taken, both[4].after_ms) = (other.0, other.1, 10);
+            assert_eq!(ids(&both), [2, 4, 5], "three fixes in flight");
+            assert_eq!(due(&both[3..], 8), None, "a fix overtook those in flight");
+            assert_eq!(due(&both[3..], 9), (!is_taken).then_some(4));
+        }
+        let far = Open {
+            place: InFlight,
+            after_ms: 60_000,
+            ..open[4]
+        };
+        let rests = [one[0], one[3], far];
+        assert_eq!(ids(&rests), [1, 4, 5], "a fix at rest is in flight");
+        assert_eq!(due(&rests, 8), Some(1));
+        let woken = [one[0], one[3], Open { after_ms: 8, ..far }];
+        assert_eq!(due(&woken, 8), Some(5), "a new fix before one in flight");
     }
-    let far = change(4, InFlight, false, 60_000);
-    assert_eq!(ids(&far), [2, 1, 4, 5], "a fix at rest is in flight");
-    assert_eq!(due(&far[3..], 8), Some(5));
-    let mut both = change(4, InFlight, true, 9);
-    both[4].place = InFlight;
-    assert_eq!(ids(&both), [2, 4], "two fixes in flight");
     let resting = change(1, InLine, false, 9);
     assert_eq!(due(&resting[..1], 8), None);
     assert_eq!(due(&resting[..1], 9), Some(1));

@@ -42,6 +42,7 @@ pub enum Merge {
 const ATTEMPTS_MAX: u64 = 4;
 const LOOK_MS: u64 = 5_000;
 const LINE_LOOK_MS: u64 = 30_000;
+const FLIGHTS_MAX: usize = 2;
 pub const LEASE_MS: u64 = 2 * 3_600_000;
 pub const TRIES_MAX: u32 = 5;
 
@@ -72,14 +73,20 @@ pub fn turns(open: &[Open], now_ms: u64) -> impl Iterator<Item = &Open> {
     let is_near = move |fix: &Open| fix.after_ms <= now_ms.saturating_add(LOOK_MS);
     let is_flying = move |fix: &Open| fix.place == Place::InFlight && is_near(fix);
     let flights = ahead.clone().filter(|fix| fix.is_taken || is_flying(fix));
-    let flight = flights.max_by_key(|fix| fix.is_taken);
-    let ahead = ahead.filter(move |fix| flight.is_none_or(|flight| flight.id == fix.id));
+    let has_room = flights.count() < FLIGHTS_MAX;
+    let is_away = |fix: &Open| fix.is_taken || fix.place == Place::InFlight;
+    let ahead = ahead.filter(move |fix| has_room || is_away(fix));
     merged.max_by_key(merged_nr).into_iter().chain(ahead)
 }
 
 pub fn due(open: &[Open], now_ms: u64) -> Option<u64> {
     let is_due = |fix: &&Open| !fix.is_taken && fix.after_ms <= now_ms;
-    let order = |fix: &&Open| (!matches!(fix.place, Place::Merged(_)), fix.tries, fix.id);
+    let far = |fix: &Open| match fix.place {
+        Place::Merged(_) => 0,
+        Place::InFlight => 1,
+        Place::InLine => 2,
+    };
+    let order = |fix: &&Open| (far(fix), fix.tries, fix.id);
     let due = turns(open, now_ms).filter(is_due).min_by_key(order)?;
     assert!(due.id > 0);
     assert!(due.after_ms <= now_ms);

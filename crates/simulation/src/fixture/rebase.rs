@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 use symbiote_core::accept::Gate;
 
+mod abreast;
 mod alone;
 mod apart;
 mod approved;
@@ -43,7 +44,7 @@ enum Change {
     Untested,
 }
 
-pub(super) const SCENES: [Scene; 19] = [
+pub(super) const SCENES: [Scene; 20] = [
     ("cut off at every save", crash::replay),
     ("approved fixes", || approved::replay(bun())),
     ("file freed by a merge", || freed::replay(bun())),
@@ -59,6 +60,7 @@ pub(super) const SCENES: [Scene; 19] = [
     ("refused fix", || refused(bun(), false)),
     ("refused fix after a move", || refused(bun(), true)),
     ("fix checked apart", || apart::replay(bun())),
+    ("fixes abreast", || abreast::replay(bun())),
     ("queued fixes", || queued::replay(bun())),
     ("redone fix", || redone::replay(bun())),
     ("unlocked delivery", || unlocked::replay(bun())),
