@@ -566,7 +566,97 @@ impl Model for Looker<'_> {
     }
 }
 
+struct Shown<'a> {
+    own: Watched,
+    repo: &'a Repo,
+    told: AtomicUsize,
+}
+
+impl Machine for Shown<'_> {
+    fn call(
+        &self,
+        args: &[&str],
+        input: Vec<u8>,
+        kept: [usize; 2],
+        secs: u64,
+    ) -> Result<process::Ran> {
+        assert!(!args.is_empty());
+        if args[args.len() - 1].contains("diff-index") {
+            let sql = "SELECT json(count(*)) FROM talk, json_each(record, '$.messages') AS message
+                WHERE who = 'repair' AND message.value -> '$.Tool' IS NOT NULL";
+            let told = self.repo.read::<usize>(sql, []).expect("a readable talk");
+            let before = self.told.load(Ordering::Relaxed);
+            self.told.store(10 * before + told[0], Ordering::Relaxed);
+        }
+        let ran = self.own.call(args, input, kept, secs)?;
+        assert!(ran.size >= ran.head.len());
+        Ok(ran)
+    }
+}
+
+impl Sandbox for Shown<'_> {
+    fn machine(&self) -> &dyn Machine {
+        self
+    }
+
+    fn run(&mut self, _: &Plan, _: &Path) -> Result<Vec<u8>> {
+        bail!("nothing to prove here")
+    }
+}
+
+pub(super) fn forgets_looks(repo: &Repo, origin: &Origin) -> Result<()> {
+    let over = Origin {
+        run: origin.run + 7,
+        ..origin.clone()
+    };
+    origin.show_changes("diff open");
+    over.show_changes("diff over");
+    assert_eq!(repo.changes(origin.run)?, "diff open");
+    let left = || fs::read_dir(Path::new(&origin.project).join("writing")).map(Iterator::count);
+    assert_eq!(left()?, 3);
+    symbiote_engine::forget_closed(&origin.project)?;
+    assert_eq!(left()?, 2, "kept the change of a run that is over");
+    assert!(origin.is_watched(), "forgot a run that is open");
+    assert!(repo.changes(over.run).is_err());
+    assert!(!over.is_watched(), "a late look marks a run that is over");
+    origin.end_changes();
+    assert_eq!(left()?, 0);
+    Ok(())
+}
+
 pub(super) fn looked_at(repo: &Repo, origin: &Origin, case: Sample) -> Result<()> {
+    let fails = Some(("diff-index", 1));
+    for fails in [None, fails] {
+        let over = "DELETE FROM talk WHERE who = 'repair'";
+        repo.write(over, [])?;
+        origin.show_changes("diff old");
+        let (seen, told) = looks(repo, origin, case, fails)?;
+        assert_eq!(told, 23, "a look before the answers were kept");
+        let has = |words: &str| {
+            let has = seen.iter().map(|seen| seen.contains(words));
+            has.collect::<Vec<_>>()
+        };
+        let is_shown = fails.is_none();
+        assert_eq!(has("diff old"), [true, false, false], "an old change stays");
+        assert_eq!(
+            has(&format!("+++ b/{}", case.path)),
+            [false, is_shown, is_shown]
+        );
+        assert_eq!(has("+++ b/new.txt"), [false, is_shown, false]);
+        assert!(!origin.is_watched(), "a finished talk is still watched");
+        assert_eq!(repo.changes(origin.run)?, "", "a finished change stays");
+        assert!(origin.is_watched());
+        origin.end_changes();
+    }
+    forgets_looks(repo, origin)
+}
+
+fn looks(
+    repo: &Repo,
+    origin: &Origin,
+    case: Sample,
+    fails: Option<(&'static str, i32)>,
+) -> Result<(Vec<String>, usize)> {
     let choices = repo.discover(Some(case.runtime))?;
     let lens = Some(symbiote_core::Lens::Break);
     let plan = repo.plan_for_target(choices, case.runtime, case.path, lens, None)?;
@@ -575,7 +665,7 @@ pub(super) fn looked_at(repo: &Repo, origin: &Origin, case: Sample) -> Result<()
     let write = format!("cat >{} <<'END'\n{fixed}END\necho x >new.txt", case.path);
     let done = json!({"invariant":"The limit holds."});
     let says = vec![
-        json!([write]),
+        json!([write, "ls"]),
         json!(["git status --short; rm new.txt"]),
         done,
     ];
@@ -588,9 +678,13 @@ pub(super) fn looked_at(repo: &Repo, origin: &Origin, case: Sample) -> Result<()
             look: (repo, origin.run),
             seen: vec![],
         },
-        sandbox: Desk(Watched::new(None)),
+        sandbox: Shown {
+            own: Watched::new(fails),
+            repo,
+            told: AtomicUsize::default(),
+        },
     };
-    team.sandbox.0.note(&["new", "talk-that-was-answered"]);
+    team.sandbox.own.note(&["new", "talk-that-was-answered"]);
     let mut sheet = Sheet {
         origin: Some(origin.clone()),
         ..Sheet::default()
@@ -601,21 +695,7 @@ pub(super) fn looked_at(repo: &Repo, origin: &Origin, case: Sample) -> Result<()
     let Looker { typist, seen, .. } = team.model;
     let told = &typist.heard[2][0];
     assert!(told.contains("?? new.txt"), "changed its index: {told}");
-    let is_fix = |seen: &String| seen.contains(&format!("+++ b/{}", case.path));
-    assert_eq!(
-        seen.iter().map(is_fix).collect::<Vec<_>>(),
-        [false, true, true]
-    );
-    let is_new = |seen: &String| seen.contains("+++ b/new.txt");
-    assert_eq!(
-        seen.iter().map(is_new).collect::<Vec<_>>(),
-        [false, true, false]
-    );
-    assert!(!origin.is_watched(), "a finished talk is still watched");
-    assert_eq!(repo.changes(origin.run)?, "", "a finished change stays");
-    assert!(origin.is_watched());
-    origin.end_changes();
-    Ok(())
+    Ok((seen, team.sandbox.told.into_inner()))
 }
 
 fn machine_fails(place: (&Plan, &Snapshot), case: Sample) -> Result<()> {

@@ -9,7 +9,9 @@ use std::path::Path;
 use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 use symbiote_engine::process::{self, KILLED, Ran, TIMED_OUT, is_gone};
-use symbiote_engine::{Origin, Plan, RUNNER, Snapshot, open_copies, open_runs, storage_home};
+use symbiote_engine::{
+    Origin, Plan, RUNNER, Snapshot, forget_closed, open_copies, open_runs, storage_home,
+};
 
 const TOOL: &str = "/usr/local/sbin/copy";
 const STARTED: &[u8] = b"symbiote:started\n";
@@ -317,6 +319,7 @@ pub(crate) fn script(config: &Value) -> Result<String> {
 pub fn tidy(machine: &dyn Machine, project: &str, run: Option<u64>) -> Result<()> {
     assert!(!project.is_empty());
     let own = format!("talk-{}-", digest(&json!(project)));
+    forget_closed(project)?;
     let names = names(machine)?;
     let (open, runs) = (open_copies(project)?, open_runs(project)?);
     assert!(open.iter().all(|name| name.starts_with(&own)));

@@ -1,7 +1,7 @@
 use crate::database::{self, Database, Saving, rows};
 use crate::state::folder;
 use crate::{Origin, Plan, Repo};
-use anyhow::Result;
+use anyhow::{Result, ensure};
 use serde::Serialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -151,6 +151,11 @@ impl Repo {
         let mut mark = NamedTempFile::new_in(&dir)?;
         mark.write_all(b"1")?;
         mark.persist(dir.join(format!("{run}.{WATCHED}")))?;
+        let is_open = open_runs(&self.project())?.contains(&run);
+        if !is_open {
+            forget_closed(&self.project())?;
+        }
+        ensure!(is_open, "run {run} is over");
         Ok(self.aside(&format!("{run}.{CHANGES}")))
     }
 
@@ -180,6 +185,26 @@ pub fn open_runs(project: &str) -> Result<Vec<u64>> {
     let open = database::store(Path::new(project)).read::<u64>(sql, [])?;
     assert!(open.iter().all(|run| *run > 0));
     Ok(open)
+}
+
+pub fn forget_closed(project: &str) -> Result<()> {
+    assert!(Path::new(project).is_absolute());
+    let dir = Path::new(project).join(WRITING);
+    if !dir.is_dir() {
+        return Ok(());
+    }
+    let named: Vec<_> = fs::read_dir(&dir)?.collect::<Result<_, _>>()?;
+    let open = open_runs(project)?;
+    assert!(open.iter().all(|run| *run > 0));
+    for file in named {
+        let name = file.file_name();
+        let run = name.to_str().and_then(|name| name.split('.').next());
+        let run = run.and_then(|run| run.parse::<u64>().ok());
+        if run.is_some_and(|run| !open.contains(&run)) {
+            drop(fs::remove_file(file.path()));
+        }
+    }
+    Ok(())
 }
 
 pub fn open_copies(project: &str) -> Result<Vec<String>> {

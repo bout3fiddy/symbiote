@@ -30,8 +30,8 @@ const DIFF: &str = "set -e; given=(); while IFS= read -r line; do given+=(\"$lin
 git -c core.hooksPath=/dev/null add -A
 git diff --cached --binary --no-renames --no-color --no-ext-diff --no-textconv \\
     --src-prefix=a/ --dst-prefix=b/ \"${given[0]}\" -- \"${given[@]:1}\"";
-const LOOK: &str = "set -e; IFS= read -r original; own=$(mktemp -d)
-trap 'rm -rf \"$own\"' EXIT; cp .git/index \"$own/index\"
+const LOOK: &str = "set -e; IFS= read -r original; own=\"$HOME/.look\"
+trap 'rm -rf \"$own\"' EXIT; rm -rf \"$own\"; mkdir \"$own\"; cp .git/index \"$own/index\"
 export GIT_INDEX_FILE=\"$own/index\" GIT_OBJECT_DIRECTORY=\"$own\"
 export GIT_ALTERNATE_OBJECT_DIRECTORIES=\"$PWD/.git/objects\"
 git -c core.hooksPath=/dev/null -c core.fsmonitor=false add -A

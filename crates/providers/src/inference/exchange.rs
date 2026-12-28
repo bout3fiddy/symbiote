@@ -349,12 +349,11 @@ impl<'a> Exchange<'a> {
 
     fn show(&self, desk: &Desk<'_>) {
         assert!(!self.who.is_empty());
-        let Some(own) = self.origin.filter(|own| own.is_watched()) else {
+        let Some(own) = self.origin else {
             return;
         };
-        if let Some(changes) = desk.look() {
-            own.show_changes(&changes);
-        }
+        let changes = own.is_watched().then(|| desk.look()).flatten();
+        own.show_changes(&changes.unwrap_or_default());
     }
 
     fn save(&self, chat: &Conversation) -> Result<()> {
@@ -791,7 +790,6 @@ impl Conversation {
                 Some((command, secs)) => {
                     has_run = true;
                     let told = desk.run(&command, secs)?;
-                    task.show(desk);
                     self.original.clone_from(&desk.original);
                     meter.note_paths(&command, &task.plan.context);
                     told
@@ -810,6 +808,7 @@ impl Conversation {
         self.late = self.late.saturating_sub(1) * usize::from(!is_full);
         self.wrapping = self.forced && self.late == 0;
         if has_run {
+            task.show(desk);
             self.corrections.read_on(true);
         } else if is_wrong {
             self.misled(meter)?;
