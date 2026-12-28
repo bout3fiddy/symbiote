@@ -83,6 +83,28 @@ impl Probe {
         )
     }
 
+    pub fn unsteady(runs: &[Self], rt: Runtime) -> Option<String> {
+        assert!(!runs.is_empty());
+        let ends: Vec<_> = runs.iter().map(|run| run.observe(rt)).collect();
+        if ends.iter().all(|end| *end == ends[0]) {
+            return None;
+        }
+        let mut told = "This does not count as a proof: its runs on the same code ended \
+            differently. Find what changes from run to run, such as a time, a random value, an \
+            order or too short a wait, and pin it down. Then run the probe several times."
+            .to_owned();
+        for (nr, (run, end)) in (1..).zip(runs.iter().zip(ends)) {
+            let end = match end {
+                Observation::Assertion(why) => why,
+                Observation::Pass => "every test passes".into(),
+                Observation::Other => run.bun_refusal().into(),
+            };
+            told += &format!("\nRun {nr}: {end}");
+        }
+        assert!(told.lines().count() > runs.len());
+        Some(told)
+    }
+
     pub(super) fn exact(&self, text: &str) -> bool {
         self.output.lines().filter(|s| s.trim() == text).count() == 1
     }

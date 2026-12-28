@@ -379,7 +379,10 @@ fn prove(plan: &Plan, claim: &Claim, mut verdict: ResultSet, sheet: &mut Sheet) 
         output if is_new => format!("{}\n{output}", probe.told(plan.recipe.runtime)),
         output => output,
     };
-    let mut probe_output = verdict.probes.first().map(told).filter(|s| !s.is_empty());
+    let unsteady = || Probe::unsteady(&verdict.probes, plan.recipe.runtime);
+    let unsteady = is_new.then(unsteady).flatten();
+    let first = || verdict.probes.first().map(told).filter(|s| !s.is_empty());
+    let mut probe_output = unsteady.or_else(first);
 
     assert!(verdict.guards.is_empty());
     assert!(verdict.timings.is_empty());

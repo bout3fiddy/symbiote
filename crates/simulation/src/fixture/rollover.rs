@@ -133,6 +133,11 @@ impl Model for RolloverModel {
 }
 
 pub(super) fn mend_turns_and_patch_error_replay() -> Result<()> {
+    mended("clampToMaximum(5, 5)).toBe(5)", PASSED)?;
+    mended("clampToMaximum(12, 9)).toBe(Math.random())", UNSTEADY)
+}
+
+fn mended(first: &'static str, said: &'static str) -> Result<()> {
     let case = sample(Runtime::Bun);
     let dir = tempdir()?;
     let repo = init(dir.path(), case)?;
@@ -155,6 +160,8 @@ pub(super) fn mend_turns_and_patch_error_replay() -> Result<()> {
             saw_patch_error: false,
             judge_turns: 0,
             case,
+            first,
+            said,
         },
         sandbox: Disposable::new(case)?,
     };
@@ -183,6 +190,8 @@ pub(super) fn mend_turns_and_patch_error_replay() -> Result<()> {
 }
 
 const PASSED: &str = "This does not count as a proof: every test passes";
+const UNSTEADY: &str =
+    "This does not count as a proof: its runs on the same code ended differently";
 
 struct MendTurnsModel {
     stage_calls: usize,
@@ -190,6 +199,8 @@ struct MendTurnsModel {
     saw_patch_error: bool,
     judge_turns: usize,
     case: Sample,
+    first: &'static str,
+    said: &'static str,
 }
 
 impl Model for MendTurnsModel {
@@ -206,7 +217,10 @@ impl Model for MendTurnsModel {
                 );
                 let why = payload["correction"]["probe_output"].as_str();
                 let why = why.context("missing reason")?;
-                assert!(why.starts_with(PASSED), "mends without the reason: {why}");
+                assert!(
+                    why.starts_with(self.said),
+                    "mends without the reason: {why}"
+                );
                 return Ok(response(
                     json!({"finding":{"title":"upper bound","probe":self.case.probe}}),
                 ));
@@ -234,12 +248,14 @@ impl Model for MendTurnsModel {
                 ));
             }
             self.stage_calls += 1;
-            let passing_probe = "import { test, expect } from 'bun:test'\n\
-            import { clampToMaximum } from './range'\n\
-            test('passes unmodified', () => expect(clampToMaximum(5, \
-            5)).toBe(5))";
+            let probe = format!(
+                "import {{ test, expect }} from 'bun:test'\n\
+                import {{ clampToMaximum }} from './range'\n\
+                test('no proof yet', () => expect({})",
+                self.first
+            );
             Ok(response(
-                json!({"finding":{"title":"upper bound","probe":passing_probe}}),
+                json!({"finding":{"title":"upper bound","probe":probe}}),
             ))
         })
     }
