@@ -6,6 +6,7 @@ use std::cmp::Reverse;
 pub const OPEN_MAX: u32 = 65_536;
 const FRESH_SHARE: u32 = 4;
 pub const LOOKS_MAX: u32 = 3;
+const LOOKS_A_TURN: u32 = 4;
 pub const IDLE_MAX: u32 = 12;
 pub const STANDING: [(Lens, &str); 2] = [
     (
@@ -47,6 +48,7 @@ const _: () = {
     assert!(TABLE_PLACES > 0);
     assert!(SHARES > TABLE_PLACES);
     assert!(LOOKS_MAX as usize == RESTS_MS.len() + 1);
+    assert!(LOOKS_A_TURN > 0);
     assert!(RESTS_MS[0] < RESTS_MS[1]);
 };
 
@@ -78,6 +80,8 @@ pub struct Waiting {
     pub kind: Kind,
     pub run: Option<u64>,
     pub tries: u32,
+    pub looks: u32,
+    pub days: u32,
     pub misses: u32,
     pub step: Action,
     pub is_behind: bool,
@@ -270,6 +274,7 @@ pub fn line_up(mut waiting: Vec<Waiting>, seats: &Seats, was_idle: bool) -> Vec<
         let is_known = row.is_again && !row.is_changed;
         let order = (
             is_known,
+            (row.looks / LOOKS_A_TURN).saturating_sub(row.days),
             harm,
             is_tried,
             !row.is_changed,

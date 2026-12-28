@@ -40,6 +40,8 @@ fn in_turn() {
         kind: Kind::Files,
         run: None,
         tries: 0,
+        looks: 0,
+        days: 0,
         misses: 0,
         step: Action::Hunt,
         is_behind: false,
@@ -80,6 +82,22 @@ fn in_turn() {
             .any(|row| row.kind == kind);
         assert_eq!(is_open, look != first, "repeated looks held up find");
     }
+    let looked = [
+        (1, 5, 0, Critical),
+        (2, 4, 0, High),
+        (3, 3, 0, Low),
+        (4, 0, 0, High),
+        (5, 9, 0, Critical),
+        (6, 9, 2, Critical),
+    ];
+    let looked = looked.map(|(id, looks, days, harm)| Waiting {
+        looks,
+        days,
+        ..row(id, (looks > 3, false), harm)
+    });
+    let ids = line_up(looked.to_vec(), &empty, false);
+    let ids = ids.iter().map(|row| row.id).collect::<Vec<_>>();
+    assert_eq!(ids, [6, 4, 3, 1, 2, 5], "one rule keeps the others waiting");
 }
 
 fn next(repo: &Repo, answers: Answers) -> Result<(&'static str, Value)> {

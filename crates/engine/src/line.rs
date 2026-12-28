@@ -108,7 +108,8 @@ const WAS_IDLE: &str = "SELECT json_quote(is_idle) FROM up JOIN (
 const HUNTS: &str = "SELECT json_quote(count(*)) FROM due JOIN up USING (id) JOIN line USING (id)
     WHERE up.parent IS NULL AND kind = 'files' AND asked IS NOT TRUE";
 const OFFERED: &str = "SELECT json_object('id', id, 'run', run, 'tries', tries, 'harm', up.harm,
-        'misses', misses,
+        'misses', misses, 'looks', coalesce(looks, 0),
+        'days', min(999, max(0, ?1 - added_ms) / 86400000),
         'rank', CASE asked WHEN 2 THEN 'report' WHEN 1 THEN 'asked' ELSE 'own' END,
         'is_idle', json(iif(is_idle, 'true', 'false')),
         'is_wide', json(iif(is_wide, 'true', 'false')),
@@ -131,6 +132,10 @@ const OFFERED: &str = "SELECT json_object('id', id, 'run', run, 'tries', tries, 
             WHEN 'fix' THEN iif(body ->> '$.step.review' IS NULL, 'verify', 'review')
             ELSE 'land' END)
     FROM up JOIN line USING (id) LEFT JOIN (
+        SELECT parent AS looked, sum(tries) AS looks FROM line
+        WHERE kind = 'files' AND state = 'done' AND outcome NOT IN ('stale', 'interrupted')
+        GROUP BY parent
+    ) ON kind = 'files' AND looked = line.parent LEFT JOIN (
         SELECT max(id) AS last, parent AS rule, same AS was, (SELECT group_concat(path) FROM (
             SELECT value ->> '$.path' AS path FROM json_each(body, '$.files') ORDER BY path
         )) AS paths

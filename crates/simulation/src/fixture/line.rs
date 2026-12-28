@@ -51,6 +51,8 @@ fn waiting(id: u64, kind: Kind) -> Waiting {
         kind,
         run: None,
         tries: 0,
+        looks: 0,
+        days: 0,
         misses: 0,
         step: SEATS
             .iter()
