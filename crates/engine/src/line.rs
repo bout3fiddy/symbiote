@@ -37,7 +37,12 @@ const LISTED_MAX: usize = 100;
 const ABOVE_MAX: usize = 16;
 pub(crate) const BOOKS: &str =
     "SELECT id, words, harm, outcome, body ->> '$.name' AS name FROM line
-    WHERE kind = 'invariant' AND body ->> '$.spans' IS NOT NULL
+    WHERE kind = 'invariant' AND body ->> '$.spans' IS NOT NULL AND body ->> '$.book' IS NULL
+        AND coalesce(outcome, '') NOT IN ('stale', 'declined', 'disputed')";
+pub(crate) const RULED: &str = "SELECT id, words, body ->> '$.book' AS book,
+        body -> '$.spans' AS spans FROM line
+    WHERE kind = 'invariant' AND body ->> '$.spans' IS NOT NULL AND body ->> '$.case_of' IS NULL
+        AND body ->> '$.book' IN (SELECT id FROM book)
         AND coalesce(outcome, '') NOT IN ('stale', 'declined', 'disputed')";
 const ADD: &str = "INSERT INTO line (kind, parent, words, body, added_by, run, same)
     VALUES (?1 ->> '$.kind', ?1 ->> '$.parent', ?1 ->> '$.words',
@@ -203,6 +208,8 @@ pub struct Invariant {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub book: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub case_of: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wrong: Option<String>,
@@ -330,6 +337,7 @@ impl Body {
             harm,
             spans,
             book: None,
+            case_of: None,
             name: None,
             wrong: None,
             is_source_wrong: false,

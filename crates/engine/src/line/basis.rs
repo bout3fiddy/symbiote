@@ -459,9 +459,9 @@ fn write_below(
 }
 
 fn shelved(sql: &str) -> String {
-    assert!(BOOKS.starts_with("SELECT "));
+    assert!(BOOKS.starts_with("SELECT ") && RULED.starts_with("SELECT "));
     assert!(sql.contains(" book"));
-    format!("WITH book AS NOT MATERIALIZED ({BOOKS}) {sql}")
+    format!("WITH book AS NOT MATERIALIZED ({BOOKS}), ruled AS NOT MATERIALIZED ({RULED}) {sql}")
 }
 
 fn file(db: &Saving<'_>, rule: u64, book: u64) -> Result<()> {
