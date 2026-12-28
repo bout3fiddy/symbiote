@@ -65,7 +65,7 @@ const CASES: [Case; 33] = [
     ),
     (
         "a bug waits for its test",
-        "Being tested",
+        "Found, not proven yet",
         &["written", "waiting"],
         &[("waiting", 2)],
     ),
@@ -223,7 +223,7 @@ const DROPPED: [Case; 8] = [
     ),
     (
         "its text is gone and a bug waits for its test",
-        "Being tested, no longer promised",
+        "Found, not proven yet, no longer promised",
         &["written", "stale"],
         &[("waiting", 2)],
     ),
