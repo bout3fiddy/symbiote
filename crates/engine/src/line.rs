@@ -569,7 +569,7 @@ impl Repo {
         waiting.retain(|row| row.kind >= Kind::Bug || !tried.contains(&row.id));
         assert!(waiting.len() + tried.len() >= count);
         waiting.retain(|row| can_hunt || row.kind != Kind::Files);
-        Ok(is_quiet(&waiting))
+        Ok(is_quiet(&waiting, &self.seats()?))
     }
 
     pub fn hunts_today(&self) -> Result<u32> {

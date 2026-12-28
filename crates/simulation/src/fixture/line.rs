@@ -282,29 +282,33 @@ fn seated() {
 fn rests() {
     use Kind::{Approval, Behaviour, Bug, Files, Fix, Invariant, Project, Proof};
     for (kind, next, count) in [
-        (Project, Behaviour, 200),
-        (Behaviour, Invariant, 1000),
+        (Project, Behaviour, 50),
+        (Behaviour, Invariant, 250),
         (Invariant, Files, 12),
         (Files, Bug, 12),
         (Bug, Proof, 12),
         (Proof, Fix, 12),
         (Fix, Approval, 12),
     ] {
-        for (count, is_resting) in [(count - 1, false), (count, true)] {
-            let told = Waiting {
-                rank: Rank::Asked,
-                ..waiting(2, kind)
-            };
-            let rows = (3..).take(count).map(|id| waiting(id, next));
-            let rows = ids(rows.chain([waiting(1, kind), told]).collect(), &[]);
-            assert_eq!(!rows.contains(&1), is_resting, "{kind:?} at {count}");
-            let finds = [0, count][usize::from(next == Bug)];
-            assert_eq!(rows[finds], 2, "a {kind:?} handed in waited");
+        for (count, places) in [(count, 8), (4 * count, 32)] {
+            for (count, is_resting) in [(count - 1, false), (count, true)] {
+                let told = Waiting {
+                    rank: Rank::Asked,
+                    ..waiting(2, kind)
+                };
+                let rows = (3..).take(count).map(|id| waiting(id, next));
+                let rows = rows.chain([waiting(1, kind), told]).collect();
+                let rows = line_up(rows, &Seats::new(vec![], places), false);
+                let is_open = rows.iter().any(|row| row.id == 1);
+                assert_eq!(!is_open, is_resting, "{kind:?} at {count} of {places}");
+                let finds = [0, count][usize::from(next == Bug)];
+                assert_eq!(rows[finds].id, 2, "a {kind:?} handed in waited");
+            }
         }
     }
     let quiet = |kind, count| {
         let rows: Vec<_> = (1..).take(count).map(|id| waiting(id, kind)).collect();
-        is_quiet(&rows)
+        is_quiet(&rows, &taken(&[]))
     };
     assert!(
         quiet(Bug, 11) && !quiet(Bug, 12),
@@ -360,11 +364,15 @@ impl Queue {
     }
 }
 
+fn tables() -> Result<usize> {
+    Ok(symbiote_engine::places()?.div_ceil(8))
+}
+
 fn mixed() -> Result<()> {
     let dir = tempdir()?;
     let mut queue = Queue::new(dir.path())?;
     let pace = Pace::acquire_in(&dir.path().join(".git/home"), None)?;
-    let tables = symbiote_engine::places()?.div_ceil(8);
+    let tables = tables()?;
     let mut sent = 0;
     for (kind, step, seats) in SEATS {
         let body = match kind {
@@ -409,15 +417,16 @@ fn mixed() -> Result<()> {
 fn piled_up() -> Result<()> {
     let dir = tempdir()?;
     let queue = Queue::new(dir.path())?;
+    let full = 12 * tables()?;
     queue.add(1, Kind::Fix, &json!({}))?;
-    queue.add(12, Kind::Approval, &json!({}))?;
+    queue.add(full, Kind::Approval, &json!({}))?;
     let is_offered = |kind| -> Result<bool> {
         let rows = queue.0.offered(0)?;
         Ok(rows.iter().any(|row| row.kind == kind))
     };
     assert!(is_offered(Kind::Approval)? && !is_offered(Kind::Fix)?);
     let resting = "UPDATE line SET after_ms = 9 WHERE kind = 'approval'";
-    assert_eq!(queue.0.write(resting, [])?, 12);
+    assert_eq!(queue.0.write(resting, [])?, full);
     assert!(!is_offered(Kind::Fix)?, "a resting approval makes room");
     let merged = "UPDATE line SET body = json_set(body, '$.merged_nr', 1)
         WHERE id = (SELECT max(id) FROM line)";
@@ -429,6 +438,7 @@ fn piled_up() -> Result<()> {
 fn crowded() -> Result<()> {
     use Kind::{Behaviour, Bug, Files, Fix, Invariant, Project, Proof};
     const ROOM: usize = 3;
+    let tables = tables()?;
     let dir = tempdir()?;
     let mut queue = Queue::new(dir.path())?;
     let begun = [
@@ -440,8 +450,8 @@ fn crowded() -> Result<()> {
         queue.add(2, kind, &body)?;
     }
     queue.add(100, Project, &json!({"path":"a.md"}))?;
-    queue.add(300, Invariant, &json!({}))?;
-    queue.add(40, Files, &json!({}))?;
+    queue.add(200, Invariant, &json!({}))?;
+    queue.add(40 * tables, Files, &json!({}))?;
     let (mut busy, mut taken) = (VecDeque::new(), vec![]);
     loop {
         while busy.len() < ROOM
@@ -475,11 +485,11 @@ fn crowded() -> Result<()> {
             .position(|kind| *kind == Invariant)
             .context("none")?;
     assert!(
-        count(&taken[..own], Files) > 28,
+        count(&taken[..own], Files) > 28 * tables,
         "sought before it was hunted"
     );
-    assert_eq!(count(&taken, Files), 40);
-    assert_eq!(count(&taken, Invariant), 300);
+    assert_eq!(count(&taken, Files), 40 * tables);
+    assert_eq!(count(&taken, Invariant), 200);
     Ok(())
 }
 

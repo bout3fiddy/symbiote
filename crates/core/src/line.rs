@@ -37,8 +37,8 @@ const PLACES: [(Kind, usize); 8] = [
     (Kind::Fix, 12),
     (Kind::Proof, 12),
     (Kind::Bug, 12),
-    (Kind::Behaviour, 1000),
-    (Kind::Project, 200),
+    (Kind::Behaviour, 250),
+    (Kind::Project, 50),
     (Kind::Files, 12),
     (Kind::Invariant, 12),
 ];
@@ -175,6 +175,18 @@ impl Seats {
         share < SHARES
     }
 
+    fn rests(&self, kind: Kind, waiting: &[Waiting]) -> bool {
+        let next = kind as usize + 1;
+        let is_extra = |row: &Waiting| row.is_again || row.is_changed || has_own_places(row);
+        let is_next = |row: &&Waiting| row.kind as usize == next && !is_extra(row);
+        let count = waiting.iter().filter(is_next).count();
+        assert!(PLACES.iter().any(|place| place.0 == kind));
+        assert!(count <= waiting.len());
+        PLACES
+            .iter()
+            .any(|place| place.0 == kind && count >= place.1.saturating_mul(self.tables))
+    }
+
     fn share(&self, step: Action) -> usize {
         let seat = |step| match step {
             Action::Plan | Action::Baseline => Action::Hunt,
@@ -203,28 +215,16 @@ fn has_own_places(row: &Waiting) -> bool {
     row.is_idle && row.kind <= Kind::Bug
 }
 
-fn is_resting(kind: Kind, waiting: &[Waiting]) -> bool {
-    let next = kind as usize + 1;
-    let is_extra = |row: &Waiting| row.is_again || row.is_changed || has_own_places(row);
-    let is_next = |row: &&Waiting| row.kind as usize == next && !is_extra(row);
-    let count = waiting.iter().filter(is_next).count();
-    assert!(PLACES.iter().any(|place| place.0 == kind));
-    assert!(count <= waiting.len());
-    PLACES
-        .iter()
-        .any(|place| place.0 == kind && count >= place.1)
-}
-
-pub fn is_quiet(waiting: &[Waiting]) -> bool {
+pub fn is_quiet(waiting: &[Waiting], seats: &Seats) -> bool {
     let is_early = waiting.iter().any(|row| row.kind < Kind::Bug);
-    let is_quiet = !is_early && !is_resting(Kind::Files, waiting);
+    let is_quiet = !is_early && !seats.rests(Kind::Files, waiting);
     assert!(!is_quiet || waiting.iter().all(|row| !row.is_again));
     is_quiet
 }
 
 pub fn line_up(mut waiting: Vec<Waiting>, seats: &Seats, was_idle: bool) -> Vec<Waiting> {
     let place = |row: &Waiting| PLACES.iter().position(|place| place.0 == row.kind);
-    let open = PLACES.iter().map(|place| !is_resting(place.0, &waiting));
+    let open = PLACES.iter().map(|place| !seats.rests(place.0, &waiting));
     let open: Vec<_> = open.collect();
     assert!(waiting.iter().all(|row| place(row).is_some()));
     let is_kind = |is_so: bool, row: &Waiting, kind| !is_so || row.kind == kind;
