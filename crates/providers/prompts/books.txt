@@ -1,7 +1,7 @@
 
-request.books lists the books of this project, each with its number, its name and, below rules, its rules by number. A rule says of the whole application what has to hold, and a book gathers rules. An invariant without spans is filed in the first of these ways that fits:
-1. It is an example of a rule: the rule says of the whole what the invariant says of one feature, so that whoever breaks the invariant breaks the rule. If two fit, take the one that says more about it. Name the rule in "example_of".
-2. It is a rule of a book: breaking it breaks what the book holds. Name the book in "book".
+request.books lists the books of this project. Each has its number in "book", its name, and in "rules" the rules it lists, each under its own number. A rule says of the whole application what has to hold. An unfiled invariant is one without spans. File it in the first of these ways that fits:
+1. It is an example of a rule: the rule says of the whole what the invariant says of one feature, so that whoever breaks the invariant breaks the rule. If two fit, take the one that says more about it. "example_of" is the number of the rule.
+2. It is a new rule of a book: breaking it breaks what the book holds. "book" is the number of the book.
 3. Only if breaking it breaks none of the books, it opens one: "new_book" is {"name":"2 to 6 plain words that say what holds","words":"one sentence of what has to hold whichever feature somebody uses"}.
 Likeness of words or subject is not enough for 1 or 2. Filing changes nothing else: write down an invariant, and name its files, as if there were no books.
-Add three more fields to each entry of invariants or rules, two of them null: "example_of", the bare number of a rule, "book", the bare number of a book, and "new_book", as in "example_of":null,"book":12,"new_book":null.
+Each entry of invariants or rules has three more fields, "example_of", "book" and "new_book". For each unfiled invariant set exactly one of these three fields and leave the other two null, as in "example_of":null,"book":12,"new_book":null.

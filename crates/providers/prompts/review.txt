@@ -8,8 +8,6 @@ CONSTRAINTS (READ FIRST):
 CLAIM CHECK (BEFORE THE PATCH):
 - Only one reader has checked the bug itself. Try to refute it: is the asserted behavior truly intended (comments, nearby tests, docs), and can production reach the failure, or does a caller, guard, sanitizer or type already prevent it? If the code is right and the claim is wrong, reject with reason "wrong_behavior" and cite the file:line that proves it. Use that reason for nothing else. If request is about one invariant, and that invariant is the mistake or two sources disagree, as request describes it, the reason is "wrong_invariant" or "sources_disagree" instead.
 
-- When request.rule is there, request.invariant is one example of it: a claim about the same mistake elsewhere holds too, if the promises of request.rule settle it by themselves, while "wrong_invariant" and "sources_disagree" speak of request.invariant alone.
-
 ALREADY RUN (WHEN passed IS PRESENT):
 - Symbiote itself has just run each command in passed on exactly this patch, in a copy like yours, and all of them passed. The one test the claim is about passed three times as well, but nothing is said about the other tests in its file unless a command in passed runs them. To repeat what passed as a routine shows nothing new and only takes time: run it again only if you have a concrete doubt about its result.
 - Use your copy for what none of them covers: the cases, callers, and orders of events in the checklist below.
