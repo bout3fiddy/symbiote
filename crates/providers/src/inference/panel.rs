@@ -14,6 +14,7 @@ use symbiote_engine::{Basis, Origin, Plan, Sheet, Snapshot};
 const CHANGES: &str = "review_changes";
 const OPEN: &str = "review_open";
 const STILL: &str = "review_still";
+const LAST: &str = "review_last";
 const QUOTE_CHARS_MIN: usize = 12;
 const UNQUOTED: &str = "An invariant is only wrong with quotes: rule, words of the invariant, and \
     source, at least 12 characters of its own source (of passage or fixed, if the request has \
@@ -62,7 +63,7 @@ pub(super) fn evaluate(
     assert!(matches!(job, Action::Judge | Action::Review));
     let is_review = job == Action::Review;
     let mut voters = Voters::new(task, job, sheet.exclude_models.clone())?;
-    let who = if is_review { CHANGES } else { task.who };
+    let [who, next] = [[task.who; 2], [CHANGES, LAST]][usize::from(is_review)];
     let is_twice = is_review && sheet.asks_twice;
     let mut ballot = Ballot {
         job,
@@ -93,11 +94,12 @@ pub(super) fn evaluate(
     assert_eq!(sheet.meter.calls.len(), expected);
     result.and(sibling)?;
     while ballot.verdict().is_none()
-        && let Some(voter) = voters.pick(ballot.seat(), task.who)
+        && let Some(voter) = voters.pick(ballot.seat(), next)
     {
         let mut payload = stage.clone();
         ballot.dispute(&task.plan.target, &mut payload);
         let mut local = Sheet::default();
+        let task = Exchange { who: next, ..task };
         let vote = vote(model, task, voter, &payload, &mut local);
         if let Some(call) = local.meter.calls.first_mut() {
             call.instead_of = ballot.silent.pop();
