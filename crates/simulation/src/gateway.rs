@@ -78,7 +78,7 @@ fn events() -> Result<()> {
         "\n",
         "data: [DONE]\n"
     );
-    let parsed = parse_sse(std::io::Cursor::new(sse.as_bytes()), |_| false)?;
+    let parsed = parse_sse(std::io::Cursor::new(sse.as_bytes()), |_, _| false)?;
     assert!(parsed["choices"][0]["finish_reason"] == "stop");
     assert!(parsed["choices"][0]["message"]["content"] == "{\"approve\":true}");
     assert!(
@@ -86,7 +86,7 @@ fn events() -> Result<()> {
         "sse reconstruction mismatch: {parsed}"
     );
     let mut received = 0;
-    let stopped = parse_sse(sse.as_bytes(), |bytes| {
+    let stopped = parse_sse(sse.as_bytes(), |bytes, _| {
         received = bytes;
         bytes >= 16
     });
@@ -97,7 +97,8 @@ fn events() -> Result<()> {
     let truncated = "data: {\"choices\":[{\"delta\":{\"content\":\"{\"}}]}\n";
     let errored = "data: {\"error\":{\"message\":\"boom\"}}\n";
     for body in [truncated, errored] {
-        let failure = parse_sse(body.as_bytes(), |_| false).expect_err("invalid stream accepted");
+        let failure =
+            parse_sse(body.as_bytes(), |_, _| false).expect_err("invalid stream accepted");
         assert!(failure.is::<symbiote_engine::StreamFailure>());
         assert!(!failure.is::<symbiote_engine::BudgetStop>());
     }
@@ -181,7 +182,7 @@ fn parallel_tools() -> Result<()> {
         "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":120,\"completion_tokens\":40}}\n\n",
         "data: [DONE]\n"
     );
-    let parsed_tools = parse_sse(std::io::Cursor::new(tool_sse.as_bytes()), |_| false)?;
+    let parsed_tools = parse_sse(std::io::Cursor::new(tool_sse.as_bytes()), |_, _| false)?;
     assert!(parsed_tools["choices"][0]["finish_reason"] == "tool_calls");
     assert!(
         parsed_tools["choices"][0]["message"]["reasoning_content"] == "inspect caller and helper"
@@ -349,7 +350,7 @@ fn parser_sweep() -> Result<()> {
         ));
     }
     sse.push_str("data: [DONE]\n");
-    let long = parse_sse(sse.as_bytes(), |_| false)?;
+    let long = parse_sse(sse.as_bytes(), |_, _| false)?;
     let thought = long["choices"][0]["message"]["reasoning_content"].as_str();
     assert_eq!(
         thought.map(str::len),

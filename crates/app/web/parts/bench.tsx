@@ -28,8 +28,8 @@ export default function Bench({
             <Words kind="small" firm tone={seats.length ? 'work' : 'quiet'}>{String(seats.length)}</Words>
           </div>
           <div layer-name="Seats" style={{ display: 'flex', flexDirection: 'column', gap: 6, minHeight: small ? 0 : most * (size + 6) - 6 }}>
-            {seats.slice(0, most).map(({ id, does, said, href }) => <a key={id} {...(href ? { href } : {})} title={said} style={{ display: 'flex', alignItems: 'center', gap: 'var(--spacing-s)', minWidth: 0, color: 'inherit', textDecoration: 'none' }}><Agent size={size} does={does} seed={id} /><Words kind="small" cut>{said}</Words></a>)}
-            {seats.length > most && <div layer-name="Rest" style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>{seats.slice(most).map(({ id, does, said, href }) => <a key={id} {...(href ? { href } : {})} title={said} aria-label={said} style={{ display: 'flex' }}><Agent size={size} does={does} seed={id} /></a>)}</div>}
+            {seats.slice(0, most).map(({ id, does, said, href }) => <a key={id} {...(href ? { href } : {})} title={said} style={{ display: 'flex', alignItems: 'center', gap: 'var(--spacing-m)', minWidth: 0, color: 'inherit', textDecoration: 'none' }}><Agent size={size} does={does} seed={id} /><Words kind="small" cut>{said}</Words></a>)}
+            {seats.length > most && <div layer-name="Rest" style={{ display: 'flex', flexWrap: 'wrap', gap: '6px 14px' }}>{seats.slice(most).map(({ id, does, said, href }) => <a key={id} {...(href ? { href } : {})} title={said} aria-label={said} style={{ display: 'flex' }}><Agent size={size} does={does} seed={id} /></a>)}</div>}
             {seats.length === 0 && !small && <Words kind="small" tone="quiet">Nobody here right now</Words>}
           </div>
         </div>

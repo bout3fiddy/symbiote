@@ -4,6 +4,7 @@ use anyhow::Result;
 use serde::Serialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
+use std::fs;
 use std::path::Path;
 use symbiote_core::Step;
 
@@ -14,7 +15,12 @@ const ENDED: &str = "DELETE FROM talk
     WHERE run IN (SELECT id FROM run WHERE record ->> '$.outcome' IS NOT NULL)
         AND run NOT IN (SELECT run FROM line
             WHERE kind = 'approval' AND state <> 'done' AND run IS NOT NULL)";
-const _: () = assert!(TALK_BYTES_MAX < 8 * 1024 * 1024);
+const WRITING: &str = "writing";
+const WRITING_BYTES_MAX: usize = 64 * 1024;
+const _: () = {
+    assert!(TALK_BYTES_MAX < 8 * 1024 * 1024);
+    assert!(WRITING_BYTES_MAX < TALK_BYTES_MAX);
+};
 
 impl Origin {
     pub(crate) fn new(
@@ -67,7 +73,36 @@ impl Origin {
     }
 }
 
+impl Origin {
+    pub fn show(&self, said: &str) {
+        assert!(self.run > 0);
+        assert!(Path::new(&self.project).is_absolute());
+        let dir = Path::new(&self.project).join(WRITING);
+        let (file, draft) = (
+            dir.join(self.run.to_string()),
+            dir.join(format!("{}.new", self.run)),
+        );
+        let end = said.len().min(WRITING_BYTES_MAX);
+        let shown = if said.is_empty() {
+            fs::remove_file(file)
+        } else {
+            fs::create_dir_all(&dir)
+                .and_then(|()| fs::write(&draft, &said.as_bytes()[..end]))
+                .and_then(|()| fs::rename(&draft, file))
+        };
+        drop(shown);
+    }
+}
+
 impl Repo {
+    pub fn writing(&self, run: u64) -> String {
+        assert!(run > 0);
+        let file = self.state_dir.join(WRITING).join(run.to_string());
+        let said = crate::bounded(&file, WRITING_BYTES_MAX).unwrap_or_default();
+        assert!(said.len() <= WRITING_BYTES_MAX);
+        String::from_utf8_lossy(&said).into_owned()
+    }
+
     pub(crate) fn told_probe(&self, run: u64) -> Result<Option<String>> {
         assert!(run > 0);
         let sql = "SELECT json_quote(record ->> '$.messages[1].User') FROM talk WHERE run = ?1";

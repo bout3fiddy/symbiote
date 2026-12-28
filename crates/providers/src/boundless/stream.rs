@@ -29,13 +29,16 @@ struct Response {
     usage_val: Value,
 }
 
-pub fn parse_sse(mut reader: impl BufRead, mut stop: impl FnMut(usize) -> bool) -> Result<Value> {
+pub fn parse_sse(
+    mut reader: impl BufRead,
+    mut stop: impl FnMut(usize, &str) -> bool,
+) -> Result<Value> {
     let mut response = Response::default();
     let mut saw_done = false;
     let mut total_bytes = 0usize;
     let mut line = String::new();
     loop {
-        if stop(response.bytes()) {
+        if stop(response.bytes(), &response.content) {
             return Err(BudgetStop::CANCELLED.into());
         }
         line.clear();

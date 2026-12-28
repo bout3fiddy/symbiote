@@ -17,7 +17,7 @@ export default function Stage({
   const inside = <Tally value={String(count)} name={name} note={means} line={!follows ? 'none' : on ? 'soft' : 'plain'} light={on} />
   return (
     <div layer-name="Stage" style={{ display: 'flex', flexDirection: 'column', flex: '1 1 0', minWidth: 0, height: 212 }}>
-      {on ? <Band tone="work" pad={false}>{[<div key="a" style={{ display: 'flex', position: 'relative', height: 140 }}>{inside}<span layer-name="Face" style={{ display: 'block', position: 'absolute', top: count > 9 ? 25 : 18, right: 0 }}><Agent size={count > 9 ? 44 : 62} mood="inside" does={name} seed={name.length + count} /></span></div>]}</Band> : <div style={{ display: 'flex', height: 140 }}>{inside}</div>}
+      {on ? <Band tone="work" pad={false}>{[<div key="a" style={{ display: 'flex', position: 'relative', height: 140 }}>{inside}<span layer-name="Face" style={{ display: 'block', position: 'absolute', top: 32, right: 22 }}><Agent size={count > 9 ? 30 : 38} mood="inside" does={name} seed={name.length + count} /></span></div>]}</Band> : <div style={{ display: 'flex', height: 140 }}>{inside}</div>}
     </div>
   )
 }

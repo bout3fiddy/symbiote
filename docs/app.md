@@ -78,17 +78,17 @@ Text is shown the way it was written: bold, lists and code blocks are formatted,
 
 ## The agents
 
-A blue block with eyes is one of Symbiote's agents, and there is one for each run going on now. On the map an agent stands on the file it has open right now, outlined in blue. When it opens another one it hops there, a line shows where it came from, and a flag says whether it is reading, searching, testing or writing. Both fade after a few seconds. An agent that opens a test stands on the file that test is for. On the other pages the agents stand in the band at the top. Touch one there to open its run. How it moves follows its stage: it looks from side to side while it reads, and bobs while it writes. When nothing is being worked on, one grey agent sleeps there instead.
+A blue block with eyes is one of Symbiote's agents, and there is one for each run going on now. On the map an agent stands on the file it has open right now, outlined in blue. When it opens another one it hops there, and for a few seconds a flag says whether it is reading, searching, testing or writing. An agent that opens a test stands on the file that test is for. On the other pages the agents stand in the band at the top. Touch one there to open its run. It wears and holds what its work needs: glasses and a book while it reads, a lens while it searches, a pencil while it writes, goggles and a flask while it proves a bug, a stopwatch while it tests, and a clipboard while it reviews. One that is fixing keeps its hard hat on whatever it does, and takes out a soldering iron or a hammer when it changes the code. When nothing is being worked on, one grey agent sleeps there instead.
 
 An agent looks over the edge of an opened file or bug while Symbiote is working on that file.
 
 The small agent under the tabs shows the page you are on. All of this stands still if the device asks for less motion.
 
-The number at the top of the live page counts those agents. An agent that is `preparing` is reading documents, writing down rules, running the simulator or looking for files, and is not in one of the seven stages yet. It stands under `Rules`, beside the rule or document it is working on. An agent whose file the map does not draw stands below the map. Together they add up to the number at the top.
+The number at the top of the live page counts those agents. An agent that is `preparing` is reading documents, writing down rules, running the simulator or looking for files, and is not in one of the seven stages yet. It stands under `Rules`, beside the rule or document it is working on. While an agent writes a rule down, a card shows the sentence as it is being written, a few seconds late. When fewer are writing, the cards show the rules that were written last. A sentence on a card is a draft: Symbiote still checks it, and may refuse it. An agent whose file the map does not draw stands below the map. Together they add up to the number at the top.
 
 Touch an agent on the map or under `Rules` to look over its shoulder: the file it has open with those lines in blue, the command it runs, and where it has been. It follows the agent until you press an earlier place, and again when you ask it to.
 
-The app learns all this from the commands Symbiote saves for each run. It reads them every few seconds, only while somebody has the page open and only for runs going on now, so what you see is a few seconds late. It shows the code as it was when the run started: what an agent changes in its own copy since then is not shown.
+The app learns all this from the commands Symbiote saves for each run, and from the answer a model is giving, which Symbiote keeps in one small file per run and deletes when the answer is complete. It reads them every few seconds, only while somebody has the page open and only for runs going on now, so what you see is a few seconds late. It shows the code as it was when the run started: what an agent changes in its own copy since then is not shown.
 
 `Being worked on` is never taller than the map. When more files are going on than fit, the list scrolls and says how many are below.
 

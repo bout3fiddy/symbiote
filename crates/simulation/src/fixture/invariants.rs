@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 use std::thread;
 use std::time::Duration;
 use symbiote_core::Severity;
+use symbiote_engine::Origin;
 use symbiote_engine::line::{
     Body, Bug, Document, Draft, Files, Place, SYMBIOTE, done, put_back, take,
 };
@@ -442,6 +443,15 @@ fn moved(repo: &Repo, app: &App) -> Result<()> {
     });
     let sql = "INSERT INTO talk (run, who, step, record) VALUES (?1, 'hunter', 'hunt', ?2)";
     repo.write(sql, (BUSY, talk.to_string()))?;
+    let own = Origin {
+        project: repo.project(),
+        run: BUSY,
+        attempt: 1,
+        step: "hunt".into(),
+    };
+    let begun = "{\"invariants\":[{\"words\":\"A total is";
+    own.show(begun);
+    assert_eq!(repo.writing(BUSY), begun);
     let is_on = |id: &Value| *id == json!(BUSY);
     app.sheet(|sheet| {
         let active = sheet["active"].as_array();
@@ -455,6 +465,9 @@ fn moved(repo: &Repo, app: &App) -> Result<()> {
         }
         assert_eq!(said[0]["run"], BUSY);
         assert_eq!(said[0]["total"], 2);
+        assert_eq!(said[0]["writes"], begun);
+        own.show("");
+        assert_eq!(repo.writing(BUSY), "", "a finished answer stays");
         let done = json!({"nr":0,"command":"cat sum.ts","code":1,"is_done":true});
         assert_eq!(said[0]["moves"][0], done);
         assert_eq!(said[0]["moves"][1]["is_done"], false, "it still runs");

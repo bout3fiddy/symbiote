@@ -8,7 +8,10 @@ import { Area, Bench, Face, Key, State, Words } from '../parts'
 import type { Run } from '../store'
 import { short } from '../text'
 import { Wide } from '../whole'
+import { use_writing } from '../live'
+import { rules_in } from '../moves'
 import { use_rules } from './invariants'
+import { Writers } from './writers'
 
 const said_most = 150
 const on = (run: Run) => run.steps.at(-1)?.action ?? ''
@@ -22,9 +25,13 @@ export function Promises({ facts, narrow }: { facts: Facts; narrow: boolean }) {
   const promise = (run: Run) => short(found?.promises.get(run.about ?? 0)?.words ?? (run.file === '.' ? 'A promise of the project' : `A promise in ${base(run.file)}`), said_most)
   const rule = (run: Run) => short(by_id.get(run.about ?? 0)?.words ?? 'A new rule', said_most)
   const rest = facts.learning.filter((run) => !['read', 'derive', 'find'].includes(on(run))).map((run) => ({ id: run.id, does: 'test', said: 'Running the simulator', href: to_run(run.id) }))
+  const texts = use_writing(facts)
+  const writers = facts.learning.flatMap((run) => (on(run) === 'derive' && rules_in(texts.get(run.id) ?? '').length ? [{ run, text: texts.get(run.id)! }] : []))
+  const most = narrow ? 2 : 3
+  const is_shown = new Set(writers.slice(0, most).map(({ run }) => run.id))
   const groups = [
     { name: 'Reading documents', seats: doing('read', 'read', (run) => base(run.file)) },
-    { name: 'Writing rules down', seats: doing('derive', 'prove', promise) },
+    { name: 'Working out rules', seats: doing('derive', 'read', promise).filter(({ id }) => !is_shown.has(id)) },
     { name: 'Finding the files a rule needs', seats: doing('find', 'check', rule) },
     ...(rest.length ? [{ name: 'Running the simulator', seats: rest }] : []),
   ]
@@ -41,6 +48,7 @@ export function Promises({ facts, narrow }: { facts: Facts; narrow: boolean }) {
         <div><Words kind="title">Rules</Words><Words kind="small" tone="quiet">What the project must always do. Agents read the documents, write rules down, then try to break them.</Words></div>
         {found && rules.length > 0 && <a class="told" href={to_view('invariants')}><Face mood={broken ? 'bad' : of('bare') ? 'bare' : 'good'} size={36} /><div><Words firm tone={broken ? 'bug' : 'ink'}>{`${broken} broken`}</Words><Words kind="small" tone="quiet">{`of ${many(rules.length, 'rule')}`}</Words></div></a>}
       </div>
+      <Writers writers={writers} rules={rules} promise={promise} most={most} />
       <Bench small={narrow} groups={narrow && groups.some(({ seats }) => seats.length) ? groups.filter(({ seats }) => seats.length) : groups} />
       {rules.length > 0 && <>
         <div class="tiles wall" onClick={press}><Wide>{(wide) => <Area named={false} name="Rules" bugs={0} files={blocks} wide={wide} tall={narrow ? 170 : 124} />}</Wide></div>

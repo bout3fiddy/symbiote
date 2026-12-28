@@ -99,7 +99,7 @@ export function Now({ facts, focus, size }: { facts: Facts; focus: string; size:
     <Top facts={facts} area={area} open={here} wide={size >= 1100} />
     <div class="grid">
       {!area && <Promises facts={facts} narrow={narrow} />}
-      {!area && <div class="full title ruled opens"><div><Words kind="title">The code</Words><Words kind="small" tone="quiet">Each agent stands on the file it has open, and a line shows where it came from. Press one to look over its shoulder.</Words></div></div>}
+      {!area && <div class="full title ruled opens"><div><Words kind="title">The code</Words><Words kind="small" tone="quiet">Each agent stands on the file it has open. Press one to look over its shoulder.</Words></div></div>}
       <div class="map">
         {files.length > 0 ? (
           <div class="tiles" onClick={pick}><Moving facts={facts} workers={workers} small={narrow && !area}><Wide>{(wide) => area ? <Area named={false} name={area} bugs={0} files={files_in(facts, area)} wide={wide} tall={narrow ? 380 : 560} /> : <Whole facts={facts} wide={wide} />}</Wide></Moving></div>

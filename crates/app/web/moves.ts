@@ -1,5 +1,5 @@
 export type Move = { nr: number; command: string; code: number | null; is_done: boolean }
-export type Trail = { run: number; who: string; total: number; moves: Move[] }
+export type Trail = { run: number; who: string; total: number; moves: Move[]; writes?: string }
 export type Verb = 'Reading' | 'Searching' | 'Testing' | 'Writing'
 export type Hop = { nr: number; verb: Verb; path: string; from: number; to: number; word: string }
 
@@ -72,4 +72,14 @@ export function said_of({ verb, path, from, to, word }: Hop): string {
   if (verb === 'Searching') return `${verb}${word ? ` for ${word}` : ''}${name ? ` in ${name}` : ''}`
   if (verb === 'Testing') return name ? `Running ${name}` : 'Running the tests'
   return `${verb} ${name || word}${to > 0 ? `, lines ${from} to ${to}` : ''}`
+}
+
+export function rules_in(text: string): string[] {
+  return [...text.matchAll(/"words"\s*:\s*"((?:[^"\\]|\\.)*)/g)].map(([, words]) => {
+    try {
+      return JSON.parse(`"${words}"`) as string
+    } catch {
+      return words!
+    }
+  }).filter(Boolean)
 }

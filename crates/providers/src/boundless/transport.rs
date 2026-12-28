@@ -30,6 +30,7 @@ const TIMEOUT_SECS: u64 = CALL_MS_MAX / 1000;
 const CLOSED_SECS: u64 = 600;
 const LIST_SECS: u64 = 3;
 const LEAVE_SECS: u64 = 120;
+const SHOWN_EVERY: Duration = Duration::from_millis(700);
 const LIST_BYTES_MAX: u64 = 128 * 1024;
 const LOOKS_MS: [u64; 3] = [LISTED_MS, 2_000, 5_000];
 const REQUEST_BYTES_MAX: usize = 2 * 1024 * 1024;
@@ -269,7 +270,7 @@ impl<'a> Boundless<'a> {
             }
             Ok(response) => {
                 self.observe_limits(&response, &sent)?;
-                match self.read_reply(response, &mut call) {
+                match self.read_reply(response, &mut call, request.origin) {
                     Ok(reply) => return self.finished(request, sent, call, reply),
                     Err(error) => error,
                 }
@@ -389,7 +390,12 @@ impl<'a> Boundless<'a> {
         Ok(())
     }
 
-    fn read_reply(&self, mut response: HttpReply, call: &mut Call) -> Result<Value> {
+    fn read_reply(
+        &self,
+        mut response: HttpReply,
+        call: &mut Call,
+        origin: Option<&Origin>,
+    ) -> Result<Value> {
         assert!(response.status().is_success());
         let is_sse = response
             .headers()
@@ -399,13 +405,22 @@ impl<'a> Boundless<'a> {
         if is_sse {
             let reader = BufReader::new(response.into_body().into_reader());
             let mut left: Option<Instant> = None;
-            parse_sse(reader, |bytes| {
+            let (mut shown, mut shown_at) = (0, Instant::now());
+            let reply = parse_sse(reader, |bytes, said| {
+                if said.len() > shown && shown_at.elapsed() >= SHOWN_EVERY {
+                    origin.inspect(|own| own.show(said));
+                    (shown, shown_at) = (said.len(), Instant::now());
+                }
                 call.received_bytes = bytes;
                 if self.cancelled() {
                     left.get_or_insert_with(Instant::now);
                 }
                 call.stalled() || left.is_some_and(|at| at.elapsed().as_secs() >= LEAVE_SECS)
-            })
+            });
+            if shown > 0 {
+                origin.inspect(|own| own.show(""));
+            }
+            reply
         } else {
             response
                 .body_mut()

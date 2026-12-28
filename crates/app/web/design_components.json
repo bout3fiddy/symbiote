@@ -10,12 +10,22 @@
       "sent": "1064010681221525091"
     },
     {
-      "name": "Agent",
-      "about": "One of Symbiote's agents: a blue block with eyes. Grey with its eyes shut when nothing is being worked on.",
-      "file": "parts/agent.tsx",
+      "name": "Gear",
+      "about": "What an agent wears and holds: glasses and a book to read, a lens to search, a pencil to write, a hard hat with a soldering iron or a hammer to fix.",
+      "file": "parts/gear.tsx",
       "uses": [],
+      "paper": "Ca15",
+      "sent": "10282565002126835981"
+    },
+    {
+      "name": "Agent",
+      "about": "One of Symbiote's agents: a blue block with eyes, dressed for what it is doing. Grey with its eyes shut when nothing is being worked on.",
+      "file": "parts/agent.tsx",
+      "uses": [
+        "Gear"
+      ],
       "paper": "Ca10",
-      "sent": "15294012013430243024"
+      "sent": "12322433537108426873"
     },
     {
       "name": "Face",
@@ -68,7 +78,7 @@
         "Words"
       ],
       "paper": "Ca14",
-      "sent": "14002410848510528106"
+      "sent": "3447074327833849415"
     },
     {
       "name": "Stage",
@@ -80,7 +90,7 @@
         "Tally"
       ],
       "paper": "CaQ",
-      "sent": "3068703687672199368"
+      "sent": "6219232508447112224"
     },
     {
       "name": "Area",
@@ -182,7 +192,7 @@
         "Steps"
       ],
       "paper": "CaK",
-      "sent": "6303343164566020314"
+      "sent": "9985605163074939080"
     },
     {
       "name": "Meter",

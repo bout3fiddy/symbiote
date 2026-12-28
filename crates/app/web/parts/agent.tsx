@@ -1,12 +1,16 @@
+import Gear from './gear'
+
 export default function Agent({
   size = 26,
   mood = 'awake',
   does = '',
+  wears = '',
   seed = 0,
 }: {
   size?: number
   mood?: 'awake' | 'asleep' | 'inside'
   does?: string
+  wears?: string
   seed?: number
 }) {
   const late = { animationDelay: `${-((seed * 1.37) % 6).toFixed(2)}s` }
@@ -15,6 +19,7 @@ export default function Agent({
   const eye = { display: 'block', width: '28%', height: shut ? '22%' : '100%', backgroundColor: 'var(--color-sheet)', ...late }
   return (
     <span layer-name="Agent" data-mood={mood} data-does={does.toLowerCase()} style={{ display: 'block', position: 'relative', flexShrink: 0, width: size, height: size, backgroundColor: paint, ...late }}>
+      {mood !== 'asleep' && <Gear does={does.toLowerCase()} wears={wears.toLowerCase()} seed={seed} most={size >= 22} />}
       <span layer-name="Eyes" style={{ display: 'flex', position: 'absolute', justifyContent: 'space-between', alignItems: 'flex-end', left: '23%', top: '32%', width: '54%', height: '25%', ...late }}>
         <span layer-name="Eye" style={eye} />
         <span layer-name="Eye" style={eye} />

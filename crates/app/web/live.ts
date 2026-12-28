@@ -15,6 +15,7 @@ const turns = 3
 const past_most = 12
 const queue_most = 8
 const kept = new Map<string, Map<number, Kept>>()
+const writing = new Map<string, Map<number, string>>()
 const ears = new Set<() => void>()
 let facts: Facts | null = null
 let polling: ReturnType<typeof setTimeout> | undefined
@@ -34,6 +35,7 @@ function step(old: Live | null, { hop, move }: { hop: Hop; move: Move }, total: 
 
 function hear(trails: Trail[]): void {
   const all = own()
+  writing.set(facts!.yard.project, new Map(trails.flatMap(({ run, writes }) => (writes ? [[run, writes] as const] : []))))
   for (const id of all.keys()) if (!trails.some(({ run }) => run === id)) all.delete(id)
   for (const { run, total, moves } of trails) {
     const old = all.get(run)
@@ -78,7 +80,7 @@ async function poll(): Promise<void> {
   if (ears.size) polling = setTimeout(() => void poll(), wait)
 }
 
-export function use_live(of: Facts): Map<number, Live> {
+function use_ear(of: Facts): void {
   const [, turn] = useState(0)
   facts = of
   useEffect(() => {
@@ -93,5 +95,14 @@ export function use_live(of: Facts): Map<number, Live> {
       if (!ears.size) clearInterval(beating)
     }
   }, [])
+}
+
+export function use_live(of: Facts): Map<number, Live> {
+  use_ear(of)
   return new Map([...own()].flatMap(([run, { live }]) => (live ? [[run, live] as const] : [])))
+}
+
+export function use_writing(of: Facts): Map<number, string> {
+  use_ear(of)
+  return writing.get(of.yard.project) ?? new Map()
 }

@@ -2,16 +2,16 @@ import type { ComponentChildren } from 'preact'
 import { useMemo, useState } from 'preact/hooks'
 import type { AreaCare, Mood, Shown } from '../care'
 import { areas_by, is_bad, mood_of, mood_words, reasons_of, risky, shown_of, solid, solid_words } from '../care'
-import { Moving, workers_of } from '../crew'
+import { look_of, Moving, workers_of } from '../crew'
 import type { Facts } from '../facts'
 import { ago, base, cost, is_early, many, money, span, stage_of, wrote, tries } from '../facts'
 import { severity_of } from '../health'
 import type { Inside } from '../links'
 import { api, to_area, to_bug, to_file, to_inside, to_invariant, to_outside, to_run } from '../links'
 import { Agent, Area, Choice, Code, Empty, Face, Figure, Key, Meter, Prose, Row, State, Strand, Strip, Words } from '../parts'
-import { use_live } from '../live'
+import { use_live, use_writing } from '../live'
 import type { Hop, Move } from '../moves'
-import { said_of } from '../moves'
+import { rules_in, said_of } from '../moves'
 import { Pop } from '../pop'
 import { useAnswer, useAnswers } from '../store'
 import type { Told } from '../story'
@@ -23,6 +23,7 @@ import { use_rules } from './invariants'
 import type { Measure } from './measures'
 import { Measured, measure_titles, measures } from './measures'
 import { CodeOf, use_past, use_told } from './shared'
+import { Typed } from './writers'
 
 const rows_most = 6
 const cited_most = 5
@@ -179,6 +180,7 @@ function log_command(command: string) {
 
 function RunIn({ facts, id, now }: { facts: Facts; id: number; now: number }) {
   const live = use_live(facts).get(id)
+  const text = use_writing(facts).get(id) ?? ''
   const [held, hold] = useState('')
   const run = facts.yard.runs.get(id)
   const told = use_told(run)
@@ -197,10 +199,11 @@ function RunIn({ facts, id, now }: { facts: Facts; id: number; now: number }) {
   return (
     <>
       <div class="told">
-        <Agent size={60} does={hop ? { Reading: 'read', Searching: 'check', Testing: 'test', Writing: 'fix' }[hop.verb] : stage_of(run)} mood={going ? 'awake' : 'asleep'} seed={id} />
-        <div><Words kind="title">{!going ? 'This agent is done' : hop ? said_of(hop) : doing(run)}</Words><Words firm tone="quiet">{[is_early(run) ? doing(run) : `${stage_of(run)} stage${run.file === '.' ? '' : `, started on ${base(run.file)}`}`, `${span(now - run.started_ms)} so far`, live ? many(live.total, 'command') : ''].filter(Boolean).join(', ')}</Words>{why && <Words kind="small" tone="quiet">{why}</Words>}</div>
+        <Agent size={60} does={text ? 'write' : hop ? look_of(hop.verb, stage_of(run)) : stage_of(run)} wears={stage_of(run)} mood={going ? 'awake' : 'asleep'} seed={id} />
+        <div><Words kind="title">{!going ? 'This agent is done' : text ? 'Writing rules' : hop ? said_of(hop) : doing(run)}</Words><Words firm tone="quiet">{[is_early(run) ? doing(run) : `${stage_of(run)} stage${run.file === '.' ? '' : `, started on ${base(run.file)}`}`, `${span(now - run.started_ms)} so far`, live ? many(live.total, 'command') : ''].filter(Boolean).join(', ')}</Words>{why && <Words kind="small" tone="quiet">{why}</Words>}</div>
       </div>
-      {!live && <Empty title={going ? 'No command yet' : 'Nothing to watch'} body={going ? 'What it opens shows here as soon as it runs its first command.' : 'Its whole story is in the run.'} mood={going ? 'awake' : 'asleep'} />}
+      {text && <Part title="What it is writing" note="Each sentence is a rule. They are checked before they count."><div class="list">{rules_in(text).map((rule, k, all) => <div key={k} class="said"><Typed text={rule} is_last={k === all.length - 1} /></div>)}</div></Part>}
+      {!live && !text && <Empty title={going ? 'No command yet' : 'Nothing to watch'} body={going ? 'What it opens shows here as soon as it runs its first command.' : 'Its whole story is in the run.'} mood={going ? 'awake' : 'asleep'} />}
       {source && hop?.path && lines > 1 && <Part title={base(path)} note={hop.to > 0 ? `Blue is what it has open, ${many(Math.min(hop.to, lines) - hop.from + 1, 'line')} of ${lines.toLocaleString('en-GB')}.` : `All ${lines.toLocaleString('en-GB')} lines, no part named.`}>
         <div><Wide>{(wide) => <Strand lines={lines} marks={marks} ground="bare" wide={wide} />}</Wide></div>
         {code.length > 0 && <Code says={[]} lines={code} />}

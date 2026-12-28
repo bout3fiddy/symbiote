@@ -33,6 +33,7 @@ struct Trail {
     who: String,
     total: usize,
     moves: Vec<Move>,
+    writes: String,
 }
 
 #[derive(Default)]
@@ -98,6 +99,7 @@ fn trail(run: u64, who: String, talk: &Value) -> Trail {
         who,
         total,
         moves,
+        writes: String::new(),
     }
 }
 
@@ -124,6 +126,9 @@ impl Trails {
         self.kept
             .retain(|run, own| there.contains(&(*run, own.who.clone())));
         assert!(self.kept.len() <= self.marks.len());
+        for (run, own) in &mut self.kept {
+            own.writes = repo.writing(*run);
+        }
         self.read_at = Some(Instant::now());
         Ok(json!(self.kept.values().collect::<Vec<_>>()))
     }
