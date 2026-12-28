@@ -14,7 +14,7 @@ Everyone the tailnet lets through can read it too. Never use `tailscale funnel` 
 
 ## Finding the way in
 
-A project has three pages. `Home` shows how the code is doing, `Now` shows what is going on, and `Bugs` lists every bug. `Now` starts with the rules the project must always keep and the agents working on them, and then shows the code with an agent on every file that is open.
+A project has three pages. `Home` shows how the code is doing, `Now` shows what is going on, and `Bugs` lists every bug. `Now` starts with the rules the project must always keep and the agents working on them, and then shows the code with an agent on every file that is open. On a phone, `Home`, `Now` and the rules show one part at a time, with tabs under the header that stay in reach while you scroll.
 
 Nothing the app shows asks a model anything. It counts and draws from three things: the code in the repository, Symbiote's records, and the files Symbiote has already saved. It works the same with no model key and no agent running.
 

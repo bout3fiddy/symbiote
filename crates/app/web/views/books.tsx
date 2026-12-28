@@ -41,7 +41,7 @@ export function Shelf({ facts, narrow }: { facts: Facts; narrow: boolean }) {
 
 const wall_tall = 58
 const wall_most = 15
-const wall_narrow = 8
+const wall_narrow = 6
 
 export function Wall({ books, rules, busy, narrow }: { books: RuleBook[]; rules: Rule[]; busy?: Set<string>; narrow: boolean }) {
   const drawn = (own: Rule[], id = 0) => blocks_of(own).map((block) => ({ ...block, size: block.id === String(id) ? 3 * block.size : block.size, state: busy?.has(block.id) ? 'working' : block.state }))
@@ -77,10 +77,10 @@ export function Wall({ books, rules, busy, narrow }: { books: RuleBook[]; rules:
   )
 }
 
-export function BookRows({ books, rules }: { books: RuleBook[]; rules: Rule[] }) {
+export function BookRows({ books, rules, first = 8 }: { books: RuleBook[]; rules: Rule[]; first?: number }) {
   const inside: Inside = new Map(books.map((book) => [book.id, in_book(rules, book.id)]))
   return (
-    <List items={[...books].sort(worst_first(inside))} first={8} stacked row={(book, last) => {
+    <List items={[...books].sort(worst_first(inside))} first={first} stacked row={(book, last) => {
       const { proven, doing } = inside.get(book.id)!
       return <Row key={book.id} href={to_inside('book', book.id)} title={name_of(book)} note={`${many(book.rules, 'rule')}. ${book.words}`} end={proven ? <State kind="open" word={many(proven, 'open bug')} /> : doing ? <State kind="working" word={doing} /> : <span />} last={last} />
     }} />

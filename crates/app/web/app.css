@@ -297,9 +297,17 @@ input::placeholder { color: var(--color-quiet); }
   .shelf, .shelved { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--spacing-m) 12px; }
   .half, .third, .fact { grid-column: span 12 !important; }
   .writers { grid-template-columns: minmax(0, 1fr); }
-  .writer { height: 244px; }
+  .writer { height: 208px; }
+  .tabbed { position: sticky; top: calc(var(--spacing-bar) + env(safe-area-inset-top)); z-index: 1; margin: calc(-1 * var(--spacing-m)) calc(-1 * var(--spacing-m)) 0; padding-inline: var(--spacing-m); background: var(--color-paper); border-bottom: var(--spacing-hair) solid var(--color-line); }
+  .tabbed [layer-name='Choice'] { border-bottom: 0 !important; }
+  .tabbed + .ruled { border-top: 0; padding-top: 0; }
+  .grid:has(> .tabbed) { min-height: calc(100dvh - 2 * var(--spacing-bar)); align-content: start; }
   .grid { gap: var(--spacing-m); }
-  .counts .days { display: grid; grid-template-columns: repeat(3, 1fr); row-gap: var(--spacing-m); }
+  .counts .days { display: grid; grid-template-columns: repeat(5, auto); }
+  .counts .days [layer-name='Tally'] > :nth-child(n + 3) { display: none !important; }
+  .counts .days [layer-name='Tally'] { padding-left: var(--spacing-s) !important; }
+  .counts .days [layer-name='State'] { flex-direction: column !important; align-items: flex-start !important; gap: var(--spacing-xs) !important; }
+  .title { row-gap: var(--spacing-m); }
   .top { justify-content: space-between; padding-left: var(--spacing-m); padding-right: var(--spacing-m); }
   main { padding-bottom: calc(var(--spacing-bar) + var(--spacing-l) + env(safe-area-inset-bottom)); }
   .grid { padding: var(--spacing-m) var(--spacing-m) 0; }

@@ -16,10 +16,12 @@ import { use_rules } from './invariants'
 import { Marks } from './inside'
 import { Doors } from './measures'
 import { FileRow, OpenRows, Stands } from './shared'
+import { use_tabs } from '../tabbed'
 
 const day = 86_400_000
 const rows_shown = 5
 const ends_shown = 5
+const narrow_shown = 3
 const found_shown = 7
 const minute_of = (ms: number) => Math.floor(ms / minute_ms)
 type Bugs = ReturnType<typeof bugs_by>
@@ -155,7 +157,7 @@ function Code({ facts, now, size }: { facts: Facts; now: number; size: number })
   )
 }
 
-function Ends({ facts, now }: { facts: Facts; now: number }) {
+function Ends({ facts, now, most }: { facts: Facts; now: number; most: number }) {
   const shown = useMemo(() => shown_of(facts, now), [facts, minute_of(now)])
   const good = solid(shown)
   const bad = risky(shown)
@@ -164,13 +166,13 @@ function Ends({ facts, now }: { facts: Facts; now: number }) {
     <>
       <div class="half">
         <Panel bare title="Most likely to break" note="Open bugs, hard functions and frequent edits, out of 100.">
-          <div class="list">{bad.slice(0, ends_shown).map((each, k) => <FileRow key={each.file.path} file={each.file} last={k === ends_shown - 1} />)}</div>
+          <div class="list">{bad.slice(0, most).map((each, k) => <FileRow key={each.file.path} file={each.file} last={k === most - 1} />)}</div>
           <a class="link" href={to_inside('more', 'files')}><Words kind="small" firm>Every file</Words></a>
         </Panel>
       </div>
       <div class="half">
         <Panel bare title="Holding up best" note={good.length ? `Read again and again, with nothing open. ${many(good.length, 'file')} like this.` : ''}>
-          {good.length ? <div class="list">{good.slice(0, ends_shown).map((each, k) => <Row key={each.file.path} href={to_inside('file', each.file.path)} lead={<Face mood="good" size={28} seed={k} />} title={base(each.file.path)} note={`${solid_words(each, now)}, ${each.file.area}`} end={<Words kind="small" tone="quiet">{many(each.file.lines, 'line')}</Words>} last={k === Math.min(good.length, ends_shown) - 1} />)}</div> : <Empty title="None yet" body="A file shows here once it was read since its last change with nothing open." />}
+          {good.length ? <div class="list">{good.slice(0, most).map((each, k) => <Row key={each.file.path} href={to_inside('file', each.file.path)} lead={<Face mood="good" size={28} seed={k} />} title={base(each.file.path)} note={`${solid_words(each, now)}, ${each.file.area}`} end={<Words kind="small" tone="quiet">{many(each.file.lines, 'line')}</Words>} last={k === Math.min(good.length, most) - 1} />)}</div> : <Empty title="None yet" body="A file shows here once it was read since its last change with nothing open." />}
         </Panel>
       </div>
     </>
@@ -182,25 +184,28 @@ export function Home({ facts, now, size }: { facts: Facts; now: number; size: nu
   const lost = is_lost(facts.yard)
   const points = points_of(facts)
   const stands = useMemo(() => stands_of(facts, bugs), [bugs])
-  const shown = stands.filter((bug) => bug.is_proven).slice(0, rows_shown)
+  const narrow = size < 700
+  const shown = stands.filter((bug) => bug.is_proven).slice(0, narrow ? narrow_shown : rows_shown)
+  const { tabs, shows } = use_tabs('home', ['Code', ...(points.length ? ['For you'] : []), 'Rules', 'Bugs', 'Health'], narrow && !lost)
   return (
     <>
       <Counts bugs={bugs} lost={lost} />
       <div class="grid health">
         {!lost && <>
-          <Code facts={facts} now={now} size={size} />
-          {points.length > 0 && (
+          {tabs}
+          {shows('Code') && <Code facts={facts} now={now} size={size} />}
+          {points.length > 0 && shows('For you') && (
             <div class="full ruled opens">
               <Panel bare title="Waiting for you" note="">
                 <div>{points.map((point, k) => <Focus key={point.title + point.quote} number={k + 1} tone={point.tone} title={point.title} quote={point.quote} note="" act={point.act} href={point.href} first={k === 0}><Proof point={point} /></Focus>)}</div>
               </Panel>
             </div>
           )}
-          <Shelf facts={facts} narrow={size < 700} />
-          <Ends facts={facts} now={now} />
-          {stands.length > 0 && <div class="full ruled opens"><Stands stands={stands} now={now} /></div>}
-          <div class="side"><OverDays days={bugs.days} /></div>
-          {shown.length > 0 && (
+          {shows('Rules') && <Shelf facts={facts} narrow={narrow} />}
+          {shows('Health') && <Ends facts={facts} now={now} most={narrow ? narrow_shown : ends_shown} />}
+          {stands.length > 0 && shows('Bugs') && <div class="full ruled opens"><Stands stands={stands} now={now} /></div>}
+          {shows('Bugs') && <div class="side"><OverDays days={bugs.days} /></div>}
+          {shown.length > 0 && shows('Bugs') && (
             <div class="wide">
               <Panel bare title="Proven bugs, most serious first" note="">
                 <OpenRows bugs={shown} facts={facts} now={now} />
@@ -208,15 +213,15 @@ export function Home({ facts, now, size }: { facts: Facts; now: number; size: nu
               </Panel>
             </div>
           )}
-          <div class="fact"><Read facts={facts} now={now} /></div>
-          <div class="fact"><Fixed bugs={bugs} /></div>
-          <div class="fact"><Rules facts={facts} now={now} /></div>
-          <div class="full ruled"><Small facts={facts} bugs={bugs} now={now} /></div>
+          {shows('Health') && <div class="fact"><Read facts={facts} now={now} /></div>}
+          {shows('Bugs') && <div class="fact"><Fixed bugs={bugs} /></div>}
+          {shows('Rules') && <div class="fact"><Rules facts={facts} now={now} /></div>}
+          {shows('Health') && <div class="full ruled"><Small facts={facts} bugs={bugs} now={now} /></div>}
         </>}
-        <div class="full ruled opens">
+        {shows('Health') && <div class="full ruled opens">
           <Itself facts={facts} now={now} />
           {!lost && <Doors facts={facts} now={now} />}
-        </div>
+        </div>}
       </div>
     </>
   )

@@ -13,8 +13,8 @@ import { BugRows, CodeOf, day_name, OpenRows, Stands, use_told } from './shared'
 
 const lists = [['open', 'Open'], ['claimed', 'Not yet proven'], ['ready', 'Fix ready'], ['fixed', 'Fixed'], ['quiet', 'Dismissed']] as const
 
-export function Bugs({ facts, kind, now }: { facts: Facts; kind: string; now: number }) {
-  const [more, grow] = useState(14)
+export function Bugs({ facts, kind, now, narrow }: { facts: Facts; kind: string; now: number; narrow: boolean }) {
+  const [more, grow] = useState(narrow ? 5 : 14)
   const at = lists.find(([id]) => id === kind) ?? (piles.includes(kind) ? ([kind, pile_names[kind]!] as const) : lists[0])
   const shown = facts.bugs.filter((b) => b.kind === at[0]).sort((a, b) => (at[0] === 'fixed' ? b.fixed_ms - a.fixed_ms : b.first_ms - a.first_ms))
   const stands = useMemo(() => stands_of(facts, bugs_by(facts, now)), [facts])

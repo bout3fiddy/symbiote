@@ -13,6 +13,7 @@ import { short } from '../text'
 import { Whole, Wide } from '../whole'
 import { BookRows } from './books'
 import { BugRows } from './shared'
+import { use_tabs } from '../tabbed'
 
 type Found = { behaviours: Behaviour[]; rules: Rule[] }
 type Known = Found & { promises: Map<number | null, Behaviour>; more: number; more_behaviours: number; books: RuleBook[]; unfiled: number }
@@ -86,7 +87,7 @@ function Behaviours({ title, behaviours, rules, whole, narrow }: Found & { title
         const name = (e.target as Element).closest('a')?.getAttribute('layer-name')
         if (name) turn(kinds.find((each) => words[each] === name) ?? '')
       }}><Choice options={['All', ...shown.map((each) => words[each])]} value={kind ? words[kind] : 'All'} hrefs={[]} counts={[rules.filter((r) => r.kind !== 'quiet').length, ...shown.map((each) => rules.filter((r) => r.kind === each).length)]} /></div>
-      <List key={`${kind} ${wanted}`} items={listed} first={8} row={([behaviour, own], last) => (
+      <List key={`${kind} ${wanted}`} items={listed} first={narrow ? 5 : 8} row={([behaviour, own], last) => (
         <Row
           key={behaviour?.id ?? 0} href={own[0] ? to_invariant(own[0].id) : ''} title={behaviour?.words ?? 'Added on their own'} last={last}
           note={own.length ? `${many(own.length, behaviour?.id === 0 ? 'report' : 'rule')}, ${touched(own)}` : 'No rule yet'}
@@ -140,6 +141,8 @@ export function Invariants({ facts, area: asked, size }: { facts: Facts; area: s
   const seen = inside.filter((r) => !['bare', 'working'].includes(r.kind)).length
   const none = found && !behaviours.length && !every.length
   const counted = size >= 1100 && inside.length > 0
+  const narrow = size < 700
+  const { tabs, shows } = use_tabs('rules', ['Overview', 'Books', ...(loose.length ? ['In no book'] : [])], narrow && !area && books.length > 0)
   const drawn = rules.length > 0 && facts.stations.length > 0
   const map = drawn && <Map_of key="map" facts={facts} rules={rules} area={area} narrow={size < 700} />
   const beside = drawn && (
@@ -163,9 +166,10 @@ export function Invariants({ facts, area: asked, size }: { facts: Facts; area: s
           <More count={more} one="rule" />
           <More count={more_behaviours} one="behaviour" />
         </div>
-        {size < 1000 ? [beside, map] : [map, beside]}
-        {!area && books.length > 0 && <div class="full"><Panel title="In a book" note="Each book is one promise, with the rules that keep it."><BookRows books={books} rules={rules} /></Panel></div>}
-        {(area || !books.length ? behaviours.length + every.length : loose.length) > 0 && <div class="full"><Behaviours key={String(is_all_filed)} title={area || !books.length ? 'Behaviours' : is_all_filed ? closed : 'In no book yet'} behaviours={behaviours} rules={area ? every.filter((r) => r.area === area) : loose} whole={!area} narrow={size < 700} /></div>}
+        {tabs}
+        {shows('Overview') && (size < 1000 ? [beside, map] : [map, beside])}
+        {!area && books.length > 0 && shows('Books') && <div class="full"><Panel title="In a book" note="Each book is one promise, with the rules that keep it."><BookRows books={books} rules={rules} first={narrow ? 6 : 8} /></Panel></div>}
+        {(area || !books.length ? behaviours.length + every.length : loose.length) > 0 && shows('In no book') && <div class="full"><Behaviours key={String(is_all_filed)} title={area || !books.length ? 'Behaviours' : is_all_filed ? closed : 'In no book yet'} behaviours={behaviours} rules={area ? every.filter((r) => r.area === area) : loose} whole={!area} narrow={size < 700} /></div>}
       </div>
     </>
   )

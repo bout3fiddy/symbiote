@@ -32,7 +32,7 @@ export function Promises({ facts, narrow }: { facts: Facts; narrow: boolean }) {
   const rest = facts.learning.filter((run) => !['read', 'derive', 'find'].includes(on(run))).map((run) => ({ id: run.id, does: 'test', said: 'Running the simulator', href: to_run(run.id) }))
   const texts = use_writing(facts)
   const writers = facts.learning.flatMap((run) => (on(run) === 'derive' && rules_in(texts.get(run.id) ?? '').length ? [{ run, text: texts.get(run.id)! }] : []))
-  const most = narrow ? 2 : 3
+  const most = narrow ? 1 : 3
   const is_shown = new Set(writers.slice(0, most).map(({ run }) => run.id))
   const groups = [
     { name: 'Reading documents', seats: doing('read', 'read', (run) => base(run.file)) },
