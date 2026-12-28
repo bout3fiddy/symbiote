@@ -11,6 +11,7 @@ use symbiote_core::request::{
     CALL_MS_MAX, Charge, GROUP_MS, HOLD_NANO_USD as HOLD, LISTED_MS, Listed, OPEN_MAX, Sent,
 };
 use symbiote_engine::database::{Database, rows};
+use symbiote_engine::process::MODEL_KEY;
 use symbiote_engine::{BudgetStop, Origin};
 use symbiote_providers::budget::{Pace, store};
 use tempfile::tempdir;
@@ -37,7 +38,7 @@ pub(crate) fn pass(home: &Path, ms: u64) -> Result<()> {
     store(home).change(|db| Ok(db.execute(sql, [ms]).map(|_| ())?))
 }
 
-fn origin(project: &str, run: u64) -> Origin {
+pub(super) fn origin(project: &str, run: u64) -> Origin {
     Origin {
         project: project.into(),
         run,
@@ -66,7 +67,7 @@ pub(crate) fn booked(home: &Path) -> Result<(u64, u32)> {
         coalesce(sum(iif(charge = '\"unknown\"', ?1, nano_usd)), 0), count(*) - count(charge)
     ) FROM request";
     let (nano_usd, open) = store(home).read(sql, [HOLD])?.pop().context("no sum")?;
-    let today = Pace::acquire_in(home, None)?.account_snapshot().today;
+    let today = Pace::acquire_in(home, None)?.accounts()[MODEL_KEY].today;
     assert!(
         close(today.estimated_usd, nano_usd as f64 / 1e9),
         "{today:?}"
@@ -155,8 +156,9 @@ fn stays_stopped(home: &Path, own: &Origin, unknown: u64) -> Result<()> {
         pass(home, ms)?;
         stops()?;
     }
-    let far = "INSERT INTO request (id, model, refusals, at_ms, closes_ms, ended_ms, settled_ms,
-        charge, entered) VALUES (1000000, 'any', 0, 0, 0, 0, 0, '\"refused\"', 1)";
+    let far =
+        "INSERT INTO request (id, key, model, refusals, at_ms, closes_ms, ended_ms, settled_ms,
+        charge, entered) VALUES (1000000, 'any', 'any', 0, 0, 0, 0, 0, '\"refused\"', 1)";
     books.change(|db| Ok(db.execute(far, ())?))?;
     let last = pay(&other)?;
     let ids: Vec<u64> = books.read("SELECT json_quote(id) FROM request ORDER BY id", ())?;
@@ -322,7 +324,7 @@ fn cut_short() -> Result<()> {
 
 fn without_end(set: &str, at_once: usize) -> Result<()> {
     let dir = tempdir()?;
-    let limit = format!(r#"{{"usd_per_day":72{set}}}"#);
+    let limit = format!(r#"{{"BOUNDLESS_API_KEY":{{"usd_per_day":72{set}}}}}"#);
     fs::write(dir.path().join("budget.json"), limit)?;
     let pace = Pace::acquire_in(dir.path(), None)?;
     for run in 1..=OPEN_MAX {
@@ -363,6 +365,7 @@ impl Told {
         Self {
             sent: Sent {
                 id,
+                key: "any".into(),
                 model: "any".into(),
                 refusals: 0,
                 at_ms,

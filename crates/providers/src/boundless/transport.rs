@@ -4,19 +4,22 @@ use super::{
     wire::{context_bytes, decode_measured},
 };
 use crate::{
-    budget::Pace,
+    budget::{self, Pace},
     catalog::{PAYLOAD_BYTES_MAX, Profile, resolve},
     model::{Message, ModelProvider, REPLY_BYTES_MAX, Request, Response, Usage},
 };
 use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
+use std::collections::BTreeMap;
 use std::io::BufReader;
 use std::time::{Duration, Instant};
 use symbiote_core::dispatch::{Fault, Flow, PATIENCE_MS, WAIT_SECS_MAX};
+use symbiote_core::pace::Refusal;
 use symbiote_core::request::{CALL_MS_MAX, Charge, GROUP_MS, LISTED_MS, Listed, SURE_MS, Sent};
-use symbiote_engine::{BudgetStop, Origin, StreamFailure};
+use symbiote_engine::{BudgetStop, Origin, StreamFailure, storage_home};
 
 type HttpReply = ureq::http::Response<ureq::Body>;
+pub type Keys = BTreeMap<String, String>;
 
 const KEY_BYTES_MAX: usize = 4096;
 const CONNECT_SECS: u64 = 30;
@@ -24,6 +27,7 @@ const ERROR_CODE_BYTES_MAX: usize = 64;
 const REFUSAL_BYTES_MAX: u64 = 4096;
 const API: &str = "https://api.inference.boundless.network/v1";
 const TIMEOUT_SECS: u64 = CALL_MS_MAX / 1000;
+const CLOSED_SECS: u64 = 600;
 const LIST_SECS: u64 = 3;
 const LEAVE_SECS: u64 = 120;
 const LIST_BYTES_MAX: u64 = 128 * 1024;
@@ -35,6 +39,7 @@ const _: () = {
     assert!(LIST_SECS < CONNECT_SECS);
     assert!(LOOKS_MS[0] + LOOKS_MS[1] + LOOKS_MS[2] > SURE_MS);
     assert!(WAIT_SECS_MAX < TIMEOUT_SECS);
+    assert!(CLOSED_SECS < WAIT_SECS_MAX);
     assert!(LEAVE_SECS < WAIT_SECS_MAX);
     assert!(ERROR_CODE_BYTES_MAX as u64 <= REFUSAL_BYTES_MAX);
     assert!(REFUSAL_BYTES_MAX <= LIST_BYTES_MAX);
@@ -47,7 +52,7 @@ pub struct Boundless<'a> {
     pace: &'a Pace,
     agent: ureq::Agent,
     api: String,
-    key: String,
+    keys: Keys,
     stop: fn() -> bool,
     failure_usage: Option<Usage>,
 }
@@ -103,29 +108,32 @@ impl Call {
     }
 }
 
-pub(super) fn key() -> Result<String> {
-    let key =
-        std::env::var("BOUNDLESS_API_KEY").context("export BOUNDLESS_API_KEY before attaching")?;
-    ensure!(
-        (1..=KEY_BYTES_MAX).contains(&key.len()) && key.bytes().all(|b| b.is_ascii_graphic()),
-        "invalid BOUNDLESS_API_KEY"
-    );
-    Ok(key)
-}
-
-pub(crate) fn check_key() -> Result<()> {
-    key().map(drop)
+pub(crate) fn keys() -> Result<Keys> {
+    let names = budget::keys(&storage_home()?)?;
+    assert!(!names.is_empty());
+    let known = names.into_iter().map(|name| {
+        let key =
+            std::env::var(&name).with_context(|| format!("export {name} before attaching"))?;
+        ensure!(
+            (1..=KEY_BYTES_MAX).contains(&key.len()) && key.bytes().all(|b| b.is_ascii_graphic()),
+            "invalid {name}"
+        );
+        Ok((name, key))
+    });
+    let keys: Keys = known.collect::<Result<_>>()?;
+    assert!(!keys.is_empty());
+    Ok(keys)
 }
 
 impl<'a> Boundless<'a> {
     pub fn from_env(pace: &'a Pace, stop: fn() -> bool) -> Result<Self> {
         assert!(API.starts_with("https://"));
-        Ok(Self::at(API, key()?, pace, stop))
+        Ok(Self::at(API, keys()?, pace, stop))
     }
 
-    pub fn at(api: &str, key: String, pace: &'a Pace, stop: fn() -> bool) -> Self {
+    pub fn at(api: &str, keys: Keys, pace: &'a Pace, stop: fn() -> bool) -> Self {
         assert!(!api.ends_with('/'));
-        assert!(!key.is_empty());
+        assert!(!keys.is_empty());
         let config = ureq::Agent::config_builder()
             .timeout_connect(Some(Duration::from_secs(CONNECT_SECS)))
             .timeout_global(Some(Duration::from_secs(TIMEOUT_SECS)))
@@ -136,7 +144,7 @@ impl<'a> Boundless<'a> {
             pace,
             agent: ureq::Agent::new_with_config(config),
             api: api.to_owned(),
-            key,
+            keys,
             stop,
             failure_usage: None,
         }
@@ -201,22 +209,27 @@ impl<'a> Boundless<'a> {
         let hints = parse_ratelimit(policy_hdr, limit_hdr);
         let limited = hints.window_exhausted || limit_hdr.is_some_and(|s| !s.trim().is_empty());
         let message = rejection_message(response);
-        let wait = seconds.max(hints.reset_secs.unwrap_or_default()).max(1);
+        let (kind, least) = if response.status().as_u16() == 429 {
+            (refusal(seconds, limited, &message), 1)
+        } else {
+            (Refusal::Other, CLOSED_SECS)
+        };
+        let wait = seconds.max(hints.reset_secs.unwrap_or_default()).max(least);
         assert!(wait >= seconds);
-        assert!(wait >= hints.reset_secs.unwrap_or_default());
-        let kind = refusal(seconds, limited, &message);
-        self.pace.change(|books| {
-            books.settle(sent, &Charge::Refused)?;
-            books.account.observe_limits(hints, books.now);
-            books.account.refused(kind, wait, books.now);
-            assert_eq!(books.account.last_refusal, Some(kind));
-            assert!(books.account.retry_ms >= books.now);
-            Ok(())
-        })?;
-        Ok(wait)
+        self.pace.observe_limits(sent, hints)?;
+        let free_ms = self.pace.refused(sent, kind, wait)?;
+        Ok(free_ms.div_ceil(1000).max(1))
     }
 
-    fn post(&self, payload: &Value, call: &Call) -> Result<HttpReply> {
+    fn bearer(&self, sent: &Sent) -> Result<String> {
+        assert!(!sent.key.is_empty());
+        let key = self.keys.get(&sent.key);
+        let key = key.with_context(|| format!("{} is not in use", sent.key))?;
+        assert!(!key.is_empty());
+        Ok(format!("Bearer {key}"))
+    }
+
+    fn post(&self, payload: &Value, call: &Call, bearer: &str) -> Result<HttpReply> {
         assert_eq!(payload["model"], call.profile.id);
         assert_eq!(payload["stream"], true);
         assert_eq!(payload["stream_options"]["include_usage"], true);
@@ -227,7 +240,7 @@ impl<'a> Boundless<'a> {
             .timeout_recv_response(patience)
             .timeout_per_read(patience)
             .build()
-            .header("Authorization", format!("Bearer {}", self.key))
+            .header("Authorization", bearer)
             .send_json(payload)
             .map_err(|_| anyhow::anyhow!("Boundless transport error"))
     }
@@ -240,14 +253,18 @@ impl<'a> Boundless<'a> {
         let sent = self.reserve(request.profile.id, request.origin)?;
         assert_eq!(sent.model, request.profile.id);
         assert!(sent.charge.is_none());
+        let Ok(bearer) = self.bearer(&sent) else {
+            self.pace.settle(&sent, &Charge::Refused)?;
+            return Err(BudgetStop("a key without a value").into());
+        };
         let mut call = Call::new(request.profile, sent.id, &payload, asked);
-        let error = match self.post(&payload, &call) {
+        let error = match self.post(&payload, &call, &bearer) {
             Err(error) => error,
             Ok(response) if !response.status().is_success() => {
                 return Err(self.reject(sent, response, call)?);
             }
             Ok(response) => {
-                self.observe_limits(&response)?;
+                self.observe_limits(&response, &sent)?;
                 match self.read_reply(response, &mut call) {
                     Ok(reply) => return self.finished(request, sent, call, reply),
                     Err(error) => error,
@@ -280,22 +297,24 @@ impl<'a> Boundless<'a> {
     fn reject(&mut self, sent: Sent, mut response: HttpReply, call: Call) -> Result<anyhow::Error> {
         let code = response.status().as_u16();
         assert!(!response.status().is_success());
-        if code == 429 {
+        if matches!(code, 401..=403 | 429) {
             let seconds = self.refused(&sent, &mut response)?;
             assert!(seconds > 0);
-            let error = anyhow::Error::new(BudgetStop("HTTP 429"));
+            let why = match code {
+                402 => "HTTP 402 budget exceeded",
+                429 => "HTTP 429",
+                _ => "a refused key",
+            };
+            let error = anyhow::Error::new(BudgetStop(why));
             return Ok(error.context(Fault::RateLimited(seconds)));
         }
-        if !matches!(code, 400..=405 | 413 | 415 | 422) {
+        if !matches!(code, 400 | 404 | 405 | 413 | 415 | 422) {
             assert_eq!(call.received_bytes, 0);
             let error = anyhow::anyhow!("Boundless HTTP {code}");
             return self.unfinished(&sent, call, error);
         }
         assert!(response.status().is_client_error());
         self.pace.settle(&sent, &Charge::Refused)?;
-        if code == 402 {
-            return Ok(BudgetStop("HTTP 402 budget exceeded").into());
-        }
         let body = rejection_message(&mut response);
         if code == 404 && body.to_ascii_lowercase().contains("capacity") {
             return Ok(anyhow::anyhow!("model_at_capacity").context(Fault::Capacity));
@@ -348,22 +367,19 @@ impl<'a> Boundless<'a> {
             .config()
             .timeout_global(Some(Duration::from_secs(LIST_SECS)))
             .build()
-            .header("Authorization", format!("Bearer {}", self.key))
+            .header("Authorization", self.bearer(sent)?)
             .call()?;
         ensure!(response.status().is_success(), "no request list");
         let body = response.body_mut().with_config().limit(LIST_BYTES_MAX);
         listed(profile, &body.read_json()?)
     }
 
-    fn observe_limits(&self, response: &HttpReply) -> Result<()> {
+    fn observe_limits(&self, response: &HttpReply, sent: &Sent) -> Result<()> {
         assert!(response.status().is_success());
         let header = |name: &str| response.headers().get(name).and_then(|v| v.to_str().ok());
         let hints = parse_ratelimit(header("ratelimit-policy"), header("ratelimit"));
         if hints.concurrency_cap.is_some() || hints.min_remaining.is_some() {
-            self.pace.change(|books| {
-                books.account.observe_limits(hints, books.now);
-                Ok(())
-            })?;
+            self.pace.observe_limits(sent, hints)?;
         }
         Ok(())
     }

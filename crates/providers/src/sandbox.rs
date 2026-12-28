@@ -1,9 +1,10 @@
+use crate::budget::Accounts;
 use crate::machine::{self, Machine};
 use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
 use std::path::Path;
 use std::process::Command;
-use symbiote_core::pace::{Account, DAY_MS, MAX_PERIOD_MS, Month};
+use symbiote_core::pace::{DAY_MS, MAX_PERIOD_MS, Month};
 use symbiote_core::schedule::WORKERS_MAX;
 pub use symbiote_engine::Unavailable;
 use symbiote_engine::{Plan, Snapshot, process};
@@ -93,18 +94,20 @@ impl Availability {
         Ok(report)
     }
 
-    pub(crate) fn wait_ms(&self, account: Account, now: u64) -> u64 {
-        let wait = account
-            .hunt_wait_ms(now)
+    pub(crate) fn wait_ms(&self, accounts: &Accounts, now: u64) -> u64 {
+        let waits = accounts.values().map(|account| account.hunt_wait_ms(now));
+        let wait = waits
+            .min()
+            .unwrap_or_default()
             .max(self.retry_at_ms.saturating_sub(now));
-        assert!(wait >= account.call_wait_ms(now));
-        assert!(now.saturating_add(wait) >= account.sandbox_resume_ms);
+        assert!(!accounts.is_empty());
         assert!(now.saturating_add(wait) >= self.retry_at_ms);
         wait
     }
 
-    pub(crate) fn room(&self, account: Account, now: u64) -> usize {
-        let resume_ms = self.retry_at_ms.max(account.sandbox_resume_ms);
+    pub(crate) fn room(&self, accounts: &Accounts, now: u64) -> usize {
+        let resumes = accounts.values().map(|account| account.sandbox_resume_ms);
+        let resume_ms = self.retry_at_ms.max(resumes.min().unwrap_or_default());
         assert!(self.parallel_starts <= WORKERS_MAX);
         if self.blocked.is_some() || resume_ms > now {
             return 0;

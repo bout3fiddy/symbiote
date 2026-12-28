@@ -9,6 +9,7 @@ use std::time::{Duration, Instant};
 
 const EXIT_POLL_INTERVAL: Duration = Duration::from_millis(5);
 const CHUNK_BYTES: usize = 16 * 1024;
+pub const MODEL_KEY: &str = "BOUNDLESS_API_KEY";
 pub const TIMED_OUT: i32 = 124;
 pub const KILLED: i32 = 137;
 const _: () = assert!(TIMED_OUT < KILLED);
@@ -19,7 +20,12 @@ pub fn guarded(cmd: &mut Command) -> &mut Command {
     if kept != path && !cmd.get_envs().any(|(name, _)| name == "PATH") {
         cmd.env("PATH", kept);
     }
-    cmd.env_remove("BOUNDLESS_API_KEY")
+    for (name, _) in std::env::vars_os() {
+        if name.to_string_lossy().starts_with(MODEL_KEY) {
+            cmd.env_remove(name);
+        }
+    }
+    cmd
 }
 
 pub fn absolute(path: &OsStr) -> OsString {

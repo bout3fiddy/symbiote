@@ -180,6 +180,23 @@ pub struct Daily {
     pub concurrency_refusals: u32,
 }
 
+impl std::ops::Add for Daily {
+    type Output = Self;
+
+    fn add(self, other: Self) -> Self {
+        assert!(other.estimated_usd >= 0.0);
+        let sum = Self {
+            estimated_usd: self.estimated_usd + other.estimated_usd,
+            unconfirmed_calls: self.unconfirmed_calls + other.unconfirmed_calls,
+            metered_calls: self.metered_calls + other.metered_calls,
+            refusals: self.refusals + other.refusals,
+            concurrency_refusals: self.concurrency_refusals + other.concurrency_refusals,
+        };
+        assert!(sum.refusals >= sum.concurrency_refusals);
+        sum
+    }
+}
+
 impl Daily {
     pub fn reserved_usd(&self) -> f64 {
         f64::from(self.unconfirmed_calls) * HUNT_USD
@@ -226,6 +243,17 @@ impl Account {
         width
     }
 
+    pub fn ready(&self, now: u64) -> usize {
+        let ready = if self.inference_wait_ms(now) == 0 {
+            self.width()
+        } else {
+            0
+        };
+        assert!(ready <= self.flights as usize);
+        assert!(ready == 0 || !self.resting);
+        ready
+    }
+
     pub fn day_left_usd(&self) -> f64 {
         self.day_usd - self.today.estimated_usd - self.today.reserved_usd()
     }
@@ -234,12 +262,13 @@ impl Account {
         self.jar.left_usd.min(self.day_left_usd()) >= usd
     }
 
-    pub fn send(&mut self, model: &str, now: u64) -> Sent {
-        assert!(!model.is_empty());
+    pub fn send(&mut self, key: &str, model: &str, now: u64) -> Sent {
+        assert!(!key.is_empty() && !model.is_empty());
         self.debit(None, now);
         assert!(self.today.unconfirmed_calls > 0);
         Sent {
             id: 0,
+            key: key.to_owned(),
             model: model.to_owned(),
             refusals: self.today.refusals,
             at_ms: now,

@@ -1,6 +1,6 @@
 use crate::Team;
 use crate::advisory::{self, osv::Osv};
-use crate::boundless::{Boundless, check_key};
+use crate::boundless::{Boundless, keys};
 use crate::budget::{self, Pace};
 use crate::machine::{self, Machine, Vm};
 use crate::sandbox::{Capacity, Local, Sandbox};
@@ -17,7 +17,7 @@ pub const ADVISORIES_HELP: &str =
     "Scan locked dependencies against OSV advisories (cached by lockfile hash)";
 pub const REFRESH_HELP: &str = "Bypass lockfile hash cache and re-query OSV";
 pub const LOGIN_HELP: &str =
-    "Check that BOUNDLESS_API_KEY is set and that this machine can make project copies";
+    "Check that every model key is set and that this machine can make project copies";
 pub const BUDGET_HELP: &str = "Show estimated model allowance and sandbox provider capacity";
 
 pub fn workers(pace: &Pace, stop: fn() -> bool) -> Result<impl Workers + '_> {
@@ -36,7 +36,7 @@ pub fn pace() -> Result<Pace> {
 }
 
 pub fn login() -> Result<()> {
-    check_key()?;
+    keys()?;
     LOCAL.available().map(drop)
 }
 

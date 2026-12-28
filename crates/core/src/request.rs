@@ -26,6 +26,7 @@ const _: () = {
 #[serde(deny_unknown_fields)]
 pub struct Sent {
     pub id: u64,
+    pub key: String,
     pub model: String,
     pub refusals: u32,
     pub at_ms: u64,

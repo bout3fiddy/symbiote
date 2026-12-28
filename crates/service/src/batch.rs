@@ -2,12 +2,12 @@ use super::*;
 use std::ops::ControlFlow;
 use std::sync::mpsc::{self, RecvTimeoutError};
 use symbiote_core::Outcome;
-use symbiote_core::pace::Account;
 use symbiote_core::schedule::{
     Batch, Completion, DELIVERY_WAIT_SECS, REMOTE_WAKE_SECS, WORKERS_MAX, after_batch, delay,
     sync_due,
 };
 use symbiote_engine::{Controller, Options, Record, Round, Task, now_ms};
+use symbiote_providers::budget::Accounts;
 
 pub(super) const TICK_SECS: u64 = 1;
 const RAMP_SECS: u64 = 15;
@@ -145,7 +145,7 @@ struct Pool<'a, H> {
 struct Flight {
     delivery: bool,
     is_due: bool,
-    ramp_baseline: Account,
+    ramp_baseline: Accounts,
     last_ramp: Instant,
 }
 
@@ -187,7 +187,7 @@ impl<H: Host> Pool<'_, H> {
         let mut flight = Flight {
             delivery: active,
             is_due: true,
-            ramp_baseline: self.pace.account_snapshot(),
+            ramp_baseline: self.pace.accounts().clone(),
             last_ramp: Instant::now(),
         };
         let result = self.execute(watch, &mut flight);

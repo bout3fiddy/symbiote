@@ -1,4 +1,5 @@
 mod capacity;
+mod keys;
 mod ledger;
 
 pub(crate) use capacity::{Offer, fill, replay as replay_capacity, substitute_sandbox};
@@ -21,6 +22,7 @@ pub fn replay() -> Result<()> {
     keep_limit();
     pace_month()?;
     ledger::kept_apart()?;
+    keys::replay()?;
     ramp()
 }
 
@@ -101,7 +103,7 @@ fn settle_parallel() -> Result<()> {
     let initial = concurrent;
     let mut requests = vec![];
     for _ in 0..initial.width() {
-        requests.push(concurrent.send("any", 0));
+        requests.push(concurrent.send("a", "any", 0));
     }
     assert!(close(concurrent.today.reserved_usd(), 1.25), "sent unheld");
     for sent in requests.into_iter().rev() {
@@ -128,7 +130,7 @@ fn settle_parallel() -> Result<()> {
 
 fn reserve_overnight() -> Result<()> {
     let mut held = Account::new(DAY_MS);
-    let sent = held.send("any", DAY_MS);
+    let sent = held.send("a", "any", DAY_MS);
     let mut held: Account = serde_json::from_slice(&serde_json::to_vec(&held)?)?;
     assert!(close(held.today.reserved_usd(), 0.25));
     assert!(held.today.metered_calls == 0, "lost reservation");
@@ -341,7 +343,7 @@ fn transaction(
             0.0
         }
         1 => {
-            open.push(account.send("any", now));
+            open.push(account.send("a", "any", now));
             report.unconfirmed += 1;
             0.25
         }

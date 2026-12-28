@@ -55,7 +55,7 @@ To let your coding agent merge approved fixes:
 
 - **Code sharing:** Symbiote sends source files, docs, specs and test output to [Boundless](https://inference.boundless.network/). Files named like secrets (`.env`, `*.pem`, etc.) stay local; see [SECURITY.md](SECURITY.md).
 - **Isolation:** Models run commands in throwaway copies without keys or internet (except dependency install). Run Symbiote on a dedicated Linux machine.
-- **Spending:** Capped at $5/day by default; configure `~/.symbiote/budget.json` (`{"usd_per_day": 20}`) and inspect with `symbiote budget`. See [spending rules](docs/cli.md#spending).
+- **Spending:** Capped at $5/day by default; configure `~/.symbiote/budget.json` (`{"BOUNDLESS_API_KEY": {"usd_per_day": 20}}`) and inspect with `symbiote budget`. See [spending rules](docs/cli.md#spending).
 
 ## Docs
 

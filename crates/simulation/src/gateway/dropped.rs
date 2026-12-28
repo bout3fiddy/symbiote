@@ -9,8 +9,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use symbiote_core::dispatch::Fault;
 use symbiote_core::request::Charge;
+use symbiote_engine::process::MODEL_KEY;
 use symbiote_engine::{BudgetStop, Origin, now_ms};
-use symbiote_providers::boundless::Boundless;
+use symbiote_providers::boundless::{Boundless, Keys};
 use symbiote_providers::budget::{Pace, store};
 use symbiote_providers::catalog::{GLM, Profile, resolve};
 use symbiote_providers::model::{Effort, Message, Usage};
@@ -99,6 +100,8 @@ pub(super) fn replay() -> Result<()> {
         unread(List::Down),
         unread(List::Endless),
         asks(429, Fault::RateLimited(7)),
+        asks(401, Fault::RateLimited(600)),
+        asks(402, Fault::RateLimited(600)),
         asks(400, Fault::UnsupportedHistory),
     ];
     thread::scope(|scope| {
@@ -118,7 +121,7 @@ fn leaves() -> Result<()> {
     let pace = Pace::acquire_in(dir.path(), None)?;
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
     let api = format!("http://{}/v1", listener.local_addr()?);
-    let mut model = Boundless::at(&api, "key".into(), &pace, || LEAVES.load(Ordering::Acquire));
+    let mut model = Boundless::at(&api, keys(), &pace, || LEAVES.load(Ordering::Acquire));
     let origin = Origin {
         project: "a".into(),
         run: 7,
@@ -146,6 +149,10 @@ fn leaves() -> Result<()> {
     })
 }
 
+fn keys() -> Keys {
+    Keys::from([(MODEL_KEY.to_owned(), "key".to_owned())])
+}
+
 fn play(scene: &Scene) -> Result<()> {
     let dir = tempdir()?;
     let pace = Pace::acquire_in(dir.path(), None)?;
@@ -155,7 +162,7 @@ fn play(scene: &Scene) -> Result<()> {
         let server = scope.spawn(|| serve(&listener, dir.path(), scene));
         let goodbye = Goodbye(address);
         let api = format!("http://{address}/v1");
-        let mut model = Boundless::at(&api, "key".into(), &pace, || false);
+        let mut model = Boundless::at(&api, keys(), &pace, || false);
         let told = converse(&mut model, &pace, dir.path(), scene);
         told.with_context(|| format!("{:?} listed at {}", scene.answer, scene.listed_at))?;
         drop(goodbye);
@@ -187,12 +194,12 @@ fn converse(model: &mut Boundless<'_>, pace: &Pace, home: &Path, scene: &Scene) 
     let usage = reply.map_or(spent.unwrap_or_default(), |reply| reply.usage);
     let paid = scene.is_priced.then_some(price);
     assert_eq!(usage.estimated_nano_usd, paid);
-    let is_sent = !matches!(scene.answer, Status(429 | 400));
+    let is_sent = !matches!(scene.answer, Status(400..=402 | 429));
     assert_eq!(usage.request, is_sent.then_some(1));
     let paid = paid.unwrap_or_default();
     assert_eq!(booked(home)?, (paid, u32::from(scene.is_open)));
     let held = pace.send(GLM, Some(&origin))?;
-    let waits = scene.is_open || matches!(scene.answer, Status(429));
+    let waits = scene.is_open || matches!(scene.answer, Status(401 | 402 | 429));
     assert_eq!(held.is_err(), waits, "asked again blindly");
     if let Ok(other) = held {
         pace.settle(&other, &Charge::Refused)?;

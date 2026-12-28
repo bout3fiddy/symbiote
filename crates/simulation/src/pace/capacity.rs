@@ -11,6 +11,7 @@ use symbiote_core::pace::{Account, DAY_MS, HOUR_MS, Month};
 use symbiote_core::request::Charge;
 use symbiote_core::schedule::WORKERS_MAX;
 use symbiote_core::{Lens, Reply, Step};
+use symbiote_engine::process::MODEL_KEY;
 use symbiote_engine::{Plan, RUNNER, Repo, Sheet, now_ms};
 use symbiote_providers::budget::{Pace, store};
 use symbiote_providers::check_sandbox;
@@ -112,7 +113,7 @@ fn independent_capacity() -> Result<()> {
     assert_eq!((pace.width(), pace.room), (2, 2));
     let other = Pace::acquire_in(dir.path(), Some(Box::new(Offer::Free)))?;
     assert_eq!(other.width(), 2, "one project blocks another");
-    let mut baseline = pace.account_snapshot();
+    let mut baseline = pace.accounts().clone();
     assert_eq!(pace.live_width(&mut baseline, true)?, 2);
     let sent = other.send("any", None)?.ok().context("held back")?;
     other.settle(&sent, &Charge::Answered(2_400_000_000))?;
@@ -144,7 +145,7 @@ fn damaged_ledger() -> Result<()> {
         pace.settle(&sent, &Charge::Answered(nano_usd))
     };
     spend(500_000_000)?;
-    assert_eq!(pace.account_snapshot().jar.left_usd, 3.0);
+    assert_eq!(pace.accounts()[MODEL_KEY].jar.left_usd, 3.0);
     for (field, value) in [("$.today.estimated_usd", -1), ("$.boat_resume_ms", 0)] {
         let sql = "UPDATE account SET record = json_set(record, ?1, ?2)";
         let books = store(dir.path());
@@ -154,25 +155,32 @@ fn damaged_ledger() -> Result<()> {
         let good = good[0].to_string();
         books.change(|db| Ok(db.execute("UPDATE account SET record = ?1", [good])?))?;
     }
-    let today = Pace::acquire_in(dir.path(), None)?.account_snapshot().today;
+    let today = Pace::acquire_in(dir.path(), None)?.accounts()[MODEL_KEY].today;
     assert_eq!((today.estimated_usd, today.metered_calls), (0.5, 1));
     Ok(())
 }
 
 fn daily_limit() -> Result<()> {
     let dir = tempdir()?;
-    let limit = || Pace::acquire_in(dir.path(), None).map(|pace| pace.account_snapshot().day_usd);
+    let limit =
+        || Pace::acquire_in(dir.path(), None).map(|pace| pace.accounts()[MODEL_KEY].day_usd);
     assert_eq!(limit()?, 5.0, "spends freely before anyone set a limit");
     for (text, expected) in [
-        (r#"{"usd_per_day":72}"#, Some(72.0)),
-        (r#"{"usd_per_day":0.5}"#, Some(0.5)),
+        (r#"{"BOUNDLESS_API_KEY":{"usd_per_day":72}}"#, Some(72.0)),
+        (r#"{"BOUNDLESS_API_KEY":{"usd_per_day":0.5}}"#, Some(0.5)),
         ("{}", Some(5.0)),
-        (r#"{"usd_per_day":240,"requests_at_once":32}"#, Some(240.0)),
-        (r#"{"usd_per_day":240.5}"#, None),
-        (r#"{"requests_at_once":33}"#, None),
-        (r#"{"requests_at_once":0}"#, None),
-        (r#"{"usd_per_day":0.4}"#, None),
-        (r#"{"usd_per_hour":1}"#, None),
+        (
+            r#"{"BOUNDLESS_API_KEY":{"usd_per_day":240,"requests_at_once":32}}"#,
+            Some(240.0),
+        ),
+        (r#"{"BOUNDLESS_API_KEY":{"usd_per_day":240.5}}"#, None),
+        (r#"{"BOUNDLESS_API_KEY":{"requests_at_once":33}}"#, None),
+        (r#"{"BOUNDLESS_API_KEY":{"requests_at_once":0}}"#, None),
+        (r#"{"BOUNDLESS_API_KEY":{"usd_per_day":0.4}}"#, None),
+        (r#"{"BOUNDLESS_API_KEY":{"usd_per_hour":1}}"#, None),
+        (r#"{"BOUNDLESS_API_KEY":{}}"#, Some(5.0)),
+        (r#"{"PATH":{}}"#, None),
+        (r#"{"BOUNDLESS_API_KEY=x":{}}"#, None),
         ("5", None),
     ] {
         fs::write(dir.path().join("budget.json"), text)?;
@@ -222,7 +230,7 @@ fn failed_refresh() -> Result<()> {
     drop(pace);
     assert_eq!(calls.load(Ordering::Relaxed), 2);
     let inference = Pace::acquire_in(dir.path(), None)?;
-    let saved = inference.account_snapshot();
+    let saved = inference.accounts()[MODEL_KEY];
     assert_eq!(saved.today.estimated_usd, 3.0);
     assert_eq!(saved.today.metered_calls, 1);
     assert!(saved.sandbox_resume_ms > at);

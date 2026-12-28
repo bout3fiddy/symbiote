@@ -2,12 +2,12 @@ mod ledger;
 
 use crate::sandbox::{Availability, Capacity};
 use anyhow::{Result, ensure};
-pub(crate) use ledger::Books;
-pub use ledger::store;
+pub use ledger::{Accounts, store};
+pub(crate) use ledger::{Books, keys};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
-use symbiote_core::pace::{Account, RUN_USD, USD_DAY, USD_HOUR};
-use symbiote_core::request::{Charge, Listed, Sent};
+use symbiote_core::pace::{Account, Daily, RUN_USD, RateHints, Refusal, USD_DAY};
+use symbiote_core::request::{Charge, Listed, OPEN_MAX, Sent};
 use symbiote_core::schedule::WORKERS_MAX;
 use symbiote_engine::{Origin, Repo, storage_home};
 
@@ -22,7 +22,7 @@ struct SandboxBudget {
 
 pub struct Pace {
     home: PathBuf,
-    account: Account,
+    accounts: Accounts,
     sandbox: Option<SandboxBudget>,
     pub wait_ms: u64,
     pub room: usize,
@@ -44,9 +44,10 @@ impl Pace {
         } else {
             None
         };
-        let (account, now) = ledger::change(home, |books| Ok((books.account, books.now)))?;
+        let (accounts, now) =
+            ledger::change(home, |books| Ok((books.accounts.clone(), books.now)))?;
         let wait_ms = if let Some(budget) = &sandbox {
-            let wait = budget.report.wait_ms(account, now);
+            let wait = budget.report.wait_ms(&accounts, now);
             if wait == 0 {
                 if let Some(reason) = budget.report.blocked {
                     return Err(
@@ -59,23 +60,18 @@ impl Pace {
                         anyhow::anyhow!("no sandbox capacity").context(budget.source.unavailable())
                     );
                 }
-                assert!(account.sandbox_resume_ms <= now);
                 assert!(budget.report.retry_at_ms <= now);
             }
             wait
         } else {
-            account.inference_wait_ms(now)
+            inference_wait_ms(&accounts, now)
         };
-        if wait_ms == 0 {
-            assert_eq!(account.call_wait_ms(now), 0);
-            assert!(!account.resting);
-            assert!(account.width() > 0);
-        }
+        assert!(wait_ms > 0 || accounts.values().any(|account| account.ready(now) > 0));
         let room = sandbox.as_ref();
-        let room = room.map_or(0, |budget| budget.report.room(account, now));
+        let room = room.map_or(0, |budget| budget.report.room(&accounts, now));
         Ok(Self {
             home: home.to_owned(),
-            account,
+            accounts,
             sandbox,
             wait_ms,
             room,
@@ -83,46 +79,45 @@ impl Pace {
     }
 
     pub fn width(&self) -> usize {
-        self.bounded_width(self.account, self.wait_ms)
-    }
-
-    fn bounded_width(&self, account: Account, wait_ms: u64) -> usize {
-        if wait_ms > 0 {
+        if self.wait_ms > 0 {
             return 0;
         }
+        self.bounded_width(&self.accounts)
+    }
+
+    fn bounded_width(&self, accounts: &Accounts) -> usize {
         assert!(self.room <= WORKERS_MAX);
         assert!(self.room == 0 || self.sandbox.is_some());
-        let width = account.width().min(self.room);
-        assert!(width <= account.flights as usize);
-        if width > 0 {
-            assert!(!account.resting);
-            assert!(width as f64 * RUN_USD <= account.jar.left_usd);
-        }
+        let ready = accounts
+            .values()
+            .map(|account| account.ready(account.jar.at_ms));
+        let width = ready.sum::<usize>().min(self.room);
+        assert!(width <= WORKERS_MAX);
         width
     }
 
-    pub fn account_snapshot(&self) -> Account {
-        self.account
+    pub fn accounts(&self) -> &Accounts {
+        assert!(!self.accounts.is_empty());
+        assert!(self.accounts.values().all(Account::valid));
+        &self.accounts
     }
 
-    pub fn live_width(&self, baseline: &mut Account, allow_ramp: bool) -> Result<usize> {
+    pub fn live_width(&self, baseline: &mut Accounts, allow_ramp: bool) -> Result<usize> {
         self.change(|books| {
-            let (account, now) = (&mut books.account, books.now);
-            if account.today.concurrency_refusals != baseline.today.concurrency_refusals
-                || (allow_ramp && account.ramp_progress(*baseline, now))
-            {
-                *baseline = *account;
+            for (key, account) in &mut books.accounts {
+                let known = baseline.entry(key.clone()).or_insert(*account);
+                if account.today.concurrency_refusals != known.today.concurrency_refusals
+                    || (allow_ramp && account.ramp_progress(*known, books.now))
+                {
+                    *known = *account;
+                }
+                assert_eq!(
+                    known.today.concurrency_refusals,
+                    account.today.concurrency_refusals
+                );
             }
-            assert_eq!(
-                baseline.today.concurrency_refusals,
-                account.today.concurrency_refusals
-            );
-            let wait_ms = self.wait_ms.min(account.inference_wait_ms(now));
-            let width = self.bounded_width(*account, wait_ms);
-            assert!(width <= WORKERS_MAX);
-            if self.sandbox.is_none() {
-                assert_eq!(width, 0);
-            }
+            let width = self.bounded_width(&books.accounts);
+            assert!(self.sandbox.is_some() || width == 0);
             Ok(width)
         })
     }
@@ -140,6 +135,30 @@ impl Pace {
     pub fn settle(&self, sent: &Sent, charge: &Charge) -> Result<()> {
         assert!(sent.id > 0);
         self.change(|books| books.settle(sent, charge))
+    }
+
+    pub fn refused(&self, sent: &Sent, kind: Refusal, secs: u64) -> Result<u64> {
+        assert!(secs > 0);
+        self.change(|books| {
+            books.settle(sent, &Charge::Refused)?;
+            if let Some(account) = books.accounts.get_mut(&sent.key) {
+                account.refused(kind, secs, books.now);
+                assert_eq!(account.last_refusal, Some(kind));
+                assert!(account.retry_ms >= books.now);
+            }
+            books.wait_ms()
+        })
+    }
+
+    pub fn observe_limits(&self, sent: &Sent, hints: RateHints) -> Result<()> {
+        assert!(!sent.key.is_empty());
+        self.change(|books| {
+            if let Some(account) = books.accounts.get_mut(&sent.key) {
+                account.observe_limits(hints, books.now);
+                assert!(account.valid());
+            }
+            Ok(())
+        })
     }
 
     pub fn ended(&self, sent: &Sent) -> Result<()> {
@@ -206,18 +225,17 @@ impl Pace {
             None
         };
         self.change(|books| {
-            let (account, now) = (&mut books.account, books.now);
-            let reserved = account.today.unconfirmed_calls;
-            let spent = account.today.metered_calls;
-            let resume_ms = account.sandbox_resume_ms;
-            account.ramp(self.account, now);
-            if let Some((before, current)) = periods {
-                account.settle_capacity(before, current, self.account.jar.at_ms, now);
-            } else {
-                assert_eq!(account.sandbox_resume_ms, resume_ms);
+            for (key, account) in &mut books.accounts {
+                let Some(before) = self.accounts.get(key) else {
+                    continue;
+                };
+                let (now, spent) = (books.now, account.today.metered_calls);
+                account.ramp(*before, now);
+                if let Some((old, new)) = periods {
+                    account.settle_capacity(old, new, before.jar.at_ms, now);
+                }
+                assert_eq!(account.today.metered_calls, spent);
             }
-            assert_eq!(account.today.unconfirmed_calls, reserved);
-            assert_eq!(account.today.metered_calls, spent);
             Ok(())
         })
     }
@@ -234,31 +252,56 @@ pub fn status(capacity: &impl Capacity, model_name: &str) -> Result<Value> {
     }
     let mut report = Availability::observe(capacity)?;
     let home = storage_home()?;
-    let (account, now) = ledger::change(&home, |books| Ok((books.account, books.now)))?;
-    let wait = report.wait_ms(account, now);
+    let (accounts, now) = ledger::change(&home, |books| Ok((books.accounts.clone(), books.now)))?;
+    let wait = report.wait_ms(&accounts, now);
     let ready = report.blocked.is_none() && report.parallel_starts > 0 && wait == 0;
-    if ready {
-        assert!(account.retry_ms <= now);
-        assert!(account.sandbox_resume_ms <= now);
-        assert!(report.retry_at_ms <= now);
-        assert!(account.width() > 0);
-    }
+    assert!(!ready || accounts.values().any(|account| account.ready(now) > 0));
     report.details["blocked"] = json!(report.blocked);
-    report.details["resume_in_ms"] = json!(account.sandbox_resume_ms.saturating_sub(now));
+    let mut model = total(&accounts, now);
+    let own = accounts.iter().map(|(key, account)| {
+        let alone = Accounts::from([(key.clone(), *account)]);
+        (key.clone(), total(&alone, now))
+    });
+    model["keys"] = own.collect::<serde_json::Map<_, _>>().into();
     Ok(json!({
         "provider_budget_ready":ready,
         "wait_ms": wait,
-        (model_name):{
-            "flights":account.flights,"admissible":account.width(),
-            "source":"local_rate_card",
-            "estimated_left_usd":account.jar.left_usd,"cap_usd":account.jar.cap_usd,
-            "refill_usd_per_hour":USD_HOUR,"daily_limit_usd":account.day_usd,
-            "left_today_usd":account.day_left_usd().max(0.0),
-            "full_in_ms":account.jar.refill_ms(account.jar.cap_usd),"run_usd":RUN_USD,
-            "resting":account.resting,"retry_in_ms":account.retry_ms.saturating_sub(now),
-            "last_refusal":account.last_refusal,"today_utc":account.today,
-            "reserved_usd":account.today.reserved_usd()
-        },
+        (model_name):model,
         (name):report.details
     }))
+}
+
+fn total(accounts: &Accounts, now: u64) -> Value {
+    assert!(!accounts.is_empty());
+    let sum = |of: fn(&Account) -> f64| accounts.values().map(of).sum::<f64>();
+    let least = |of: fn(&Account, u64) -> u64| accounts.values().map(|one| of(one, now)).min();
+    let count = |of: fn(&Account) -> usize| accounts.values().map(of).sum::<usize>();
+    let last = accounts.values().max_by_key(|account| account.retry_ms);
+    let today = accounts
+        .values()
+        .fold(Daily::default(), |sum, one| sum + one.today);
+    assert!(today.estimated_usd >= 0.0);
+    assert!(today.unconfirmed_calls as usize <= OPEN_MAX);
+    json!({
+        "flights":count(|one| one.flights as usize),"admissible":count(Account::width),
+        "source":"local_rate_card",
+        "estimated_left_usd":sum(|one| one.jar.left_usd),"cap_usd":sum(|one| one.jar.cap_usd),
+        "refill_usd_per_hour":sum(|one| one.jar.hour_usd),"daily_limit_usd":sum(|one| one.day_usd),
+        "left_today_usd":sum(|one| one.day_left_usd().max(0.0)),
+        "full_in_ms":least(|one, _| one.jar.refill_ms(one.jar.cap_usd)),"run_usd":RUN_USD,
+        "resting":accounts.values().all(|one| one.resting),
+        "retry_in_ms":least(|one, now| one.retry_ms.saturating_sub(now)),
+        "last_refusal":last.and_then(|one| one.last_refusal),"today_utc":today,
+        "reserved_usd":today.reserved_usd()
+    })
+}
+
+pub(crate) fn inference_wait_ms(accounts: &Accounts, now: u64) -> u64 {
+    assert!(!accounts.is_empty());
+    let waits = accounts
+        .values()
+        .map(|account| account.inference_wait_ms(now));
+    let wait_ms = waits.min().unwrap_or_default();
+    assert!(wait_ms > 0 || accounts.values().any(|account| !account.resting));
+    wait_ms
 }

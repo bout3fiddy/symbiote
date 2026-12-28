@@ -1,25 +1,29 @@
 use crate::settings;
 use anyhow::{Context, Result, ensure};
 use serde::Deserialize;
+use std::collections::BTreeMap;
 use std::path::Path;
 use symbiote_core::pace::{Account, RUN_USD, USD_DAY_MAX};
 use symbiote_core::request::{Charge, FLYING_MAX, GROUP_MS, LISTED_MS, OPEN_MAX, Sent};
 use symbiote_engine::database::{Database, Saving, record, rows};
+use symbiote_engine::process::MODEL_KEY;
 use symbiote_engine::{Bill, BudgetStop, Origin, now_ms};
 
 const FILE: &str = "ledger.db";
 const SCHEMA: &str = include_str!("ledger.sql");
-const VERSION: u32 = 2;
+const VERSION: u32 = 3;
 const LIMIT: &str = "budget.json";
 const DAY_USD: f64 = 5.0;
 const AT_ONCE: usize = 8;
+const KEYS_MAX: usize = 8;
 const RECORD_BYTES_MAX: usize = 4096;
 const REQUESTS_MAX: u64 = 200_000;
 const ID_BYTES_MAX: usize = 24;
 const BLOCKED_MS: u64 = 1_000;
 const BILLS_MAX: u64 = 10_000;
 const SENT: &str = "SELECT json_object(
-  'id', id, 'model', model, 'refusals', refusals, 'at_ms', at_ms, 'closes_ms', closes_ms,
+  'id', id, 'key', key, 'model', model, 'refusals', refusals,
+  'at_ms', at_ms, 'closes_ms', closes_ms,
   'ended_ms', ended_ms, 'charge', json(charge),
   'is_cut', json(iif(ended_ms IS NULL AND next_ms IS NOT NULL, 'true', 'false'))
 ) FROM request WHERE ";
@@ -32,13 +36,17 @@ const _: () = {
     assert!(DAY_USD >= RUN_USD);
     assert!(DAY_USD <= USD_DAY_MAX);
     assert!(AT_ONCE <= FLYING_MAX);
+    assert!(KEYS_MAX > 0);
     assert!(REQUESTS_MAX > OPEN_MAX as u64);
     assert!(BLOCKED_MS < LISTED_MS);
     assert!(BILLS_MAX > OPEN_MAX as u64);
     assert!(BILLS_MAX < REQUESTS_MAX);
 };
 
-#[derive(Default, Deserialize)]
+pub type Accounts = BTreeMap<String, Account>;
+type Limits = BTreeMap<String, Limit>;
+
+#[derive(Clone, Copy, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Limit {
     usd_per_day: Option<f64>,
@@ -47,75 +55,148 @@ struct Limit {
 
 pub(crate) struct Books<'a> {
     db: &'a Saving<'a>,
-    pub(crate) account: Account,
+    limits: Limits,
+    pub(crate) accounts: Accounts,
     pub(crate) now: u64,
-    at_once: usize,
 }
 
 pub fn store(home: &Path) -> Database {
     Database::new(home.join(FILE), SCHEMA, VERSION)
 }
 
+pub(crate) fn keys(home: &Path) -> Result<Vec<String>> {
+    let keys = Vec::from_iter(limits(home)?.into_keys());
+    assert!(!keys.is_empty());
+    assert!(keys.iter().all(|key| key.starts_with(MODEL_KEY)));
+    Ok(keys)
+}
+
+fn limits(home: &Path) -> Result<Limits> {
+    let mut limits: Limits = settings::read(home, LIMIT)?;
+    if limits.is_empty() {
+        limits.insert(MODEL_KEY.to_owned(), Limit::default());
+    }
+    ensure!(
+        limits.len() <= KEYS_MAX,
+        "{LIMIT} names over {KEYS_MAX} keys"
+    );
+    for (key, limit) in &limits {
+        let is_name = |b: u8| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_';
+        ensure!(
+            key.starts_with(MODEL_KEY) && key.bytes().all(is_name),
+            "{key} in {LIMIT} must be a variable whose name begins with {MODEL_KEY}"
+        );
+        ensure!(
+            limit
+                .usd_per_day
+                .is_none_or(|usd| (RUN_USD..=USD_DAY_MAX).contains(&usd)),
+            "usd_per_day of {key} in {LIMIT} must be {RUN_USD} to {USD_DAY_MAX}"
+        );
+        ensure!(
+            limit
+                .requests_at_once
+                .is_none_or(|most| (1..=FLYING_MAX).contains(&most)),
+            "requests_at_once of {key} in {LIMIT} must be 1 to {FLYING_MAX}"
+        );
+    }
+    assert!(!limits.is_empty());
+    assert!(limits.len() <= KEYS_MAX);
+    Ok(limits)
+}
+
 pub(super) fn change<T>(home: &Path, work: impl FnOnce(&mut Books<'_>) -> Result<T>) -> Result<T> {
     store(home).change(|db| {
         let mut books = Books::open(db, home)?;
-        let known = books.account;
+        let known = books.accounts.clone();
         let done = work(&mut books)?;
-        assert!(books.account.jar.at_ms >= known.jar.at_ms);
-        assert_eq!(books.account.today.unconfirmed_calls, count_open(db)?);
-        if books.account != known {
-            books.save()?;
+        let open = open_requests(db)?;
+        assert!(books.accounts.keys().eq(known.keys()));
+        for (key, account) in &books.accounts {
+            assert!(account.jar.at_ms >= known[key].jar.at_ms);
+            assert_eq!(account.today.unconfirmed_calls, count(&open, key));
+            if *account != known[key] {
+                books.save(key, account)?;
+            }
         }
         Ok(done)
     })
 }
 
-fn count_open(db: &Saving<'_>) -> Result<u32> {
-    let sql = "SELECT json(count(*)) FROM request WHERE charge IS NULL";
-    let open: u32 = rows(db, sql, ())?.pop().context("missing count")?;
-    ensure!(open as usize <= OPEN_MAX, "too many open requests");
+fn open_requests(db: &Saving<'_>) -> Result<Vec<String>> {
+    let sql = "SELECT json_quote(key) FROM request WHERE charge IS NULL";
+    let open: Vec<String> = rows(db, sql, ())?;
+    ensure!(open.len() <= OPEN_MAX, "too many open requests");
+    assert!(open.iter().all(|key| !key.is_empty()));
+    assert!(u32::try_from(open.len()).is_ok());
     Ok(open)
+}
+
+fn count(keys: &[String], key: &str) -> u32 {
+    assert!(keys.len() <= OPEN_MAX);
+    assert!(!key.is_empty());
+    keys.iter().filter(|other| *other == key).count() as u32
 }
 
 impl<'a> Books<'a> {
     fn open(db: &'a Saving<'a>, home: &Path) -> Result<Self> {
         let now = now_ms()?;
-        let saved = rows::<Account>(db, "SELECT record FROM account", ());
-        let saved = saved.context("invalid budget")?.pop();
-        let mut account = saved.unwrap_or_else(|| Account::new(now));
-        let limit: Limit = settings::read(home, LIMIT)?;
-        let day_usd = limit.usd_per_day.unwrap_or(DAY_USD);
-        ensure!(
-            (RUN_USD..=USD_DAY_MAX).contains(&day_usd),
-            "usd_per_day in {LIMIT} must be {RUN_USD} to {USD_DAY_MAX}"
-        );
-        let at_once = limit.requests_at_once.unwrap_or(AT_ONCE);
-        ensure!(
-            (1..=FLYING_MAX).contains(&at_once),
-            "requests_at_once in {LIMIT} must be 1 to {FLYING_MAX}"
-        );
-        account.limit(day_usd);
-        account.today.unconfirmed_calls = count_open(db)?;
-        ensure!(account.valid(), "invalid budget state");
-        account.advance(now);
-        assert!(account.valid());
-        assert!(account.resting || account.jar.left_usd >= RUN_USD);
+        let (limits, open) = (limits(home)?, open_requests(db)?);
+        let mut accounts = Accounts::new();
+        for (key, limit) in &limits {
+            let saved = rows::<Account>(db, "SELECT record FROM account WHERE key = ?1", [key]);
+            let saved = saved.context("invalid budget")?.pop();
+            let mut account = saved.unwrap_or_else(|| Account::new(now));
+            account.limit(limit.usd_per_day.unwrap_or(DAY_USD));
+            account.today.unconfirmed_calls = count(&open, key);
+            ensure!(account.valid(), "invalid budget state");
+            account.advance(now);
+            assert!(account.valid());
+            assert!(account.resting || account.jar.left_usd >= RUN_USD);
+            accounts.insert(key.clone(), account);
+        }
         Ok(Self {
             db,
-            account,
+            limits,
+            accounts,
             now,
-            at_once,
         })
     }
 
-    fn save(&self) -> Result<()> {
-        ensure!(self.account.valid(), "invalid budget state");
-        assert!(self.account.width() <= self.account.flights as usize);
-        let record = record(&self.account, RECORD_BYTES_MAX)?;
-        let sql = "INSERT INTO account VALUES (1, ?1)
-            ON CONFLICT (id) DO UPDATE SET record = excluded.record";
-        assert_eq!(self.db.execute(sql, [record])?, 1);
+    fn save(&self, key: &str, account: &Account) -> Result<()> {
+        ensure!(account.valid(), "invalid budget state");
+        assert!(account.width() <= account.flights as usize);
+        let record = record(account, RECORD_BYTES_MAX)?;
+        let sql = "INSERT INTO account VALUES (?1, ?2)
+            ON CONFLICT (key) DO UPDATE SET record = excluded.record";
+        assert_eq!(self.db.execute(sql, (key, record))?, 1);
         Ok(())
+    }
+
+    pub(crate) fn wait_ms(&self) -> Result<u64> {
+        let (wait_ms, key) = self.pick(None)?;
+        assert!(self.accounts.contains_key(&key));
+        assert!(wait_ms >= self.accounts[&key].call_wait_ms(self.now));
+        Ok(wait_ms)
+    }
+
+    fn pick(&self, last: Option<&String>) -> Result<(u64, String)> {
+        let sql = "SELECT json_quote(key) FROM request
+            WHERE charge IS NULL AND next_ms IS NULL AND closes_ms > ?1";
+        let flying: Vec<String> = rows(self.db, sql, [self.now])?;
+        assert!(flying.len() <= OPEN_MAX);
+        assert_eq!(self.accounts.len(), self.limits.len());
+        let ways = self.accounts.iter().map(|(key, account)| {
+            let at_once = self.limits[key].requests_at_once.unwrap_or(AT_ONCE);
+            let sent = count(&flying, key) as usize;
+            let full_ms = if sent < at_once { 0 } else { BLOCKED_MS };
+            let wait_ms = account.call_wait_ms(self.now).max(full_ms);
+            let share = sent * FLYING_MAX / at_once;
+            (wait_ms, account.resting, last != Some(key), share, key)
+        });
+        let (wait_ms, .., key) = ways.min().context("no key")?;
+        assert!(self.limits.contains_key(key));
+        assert!(wait_ms >= self.accounts[key].call_wait_ms(self.now));
+        Ok((wait_ms, key.clone()))
     }
 
     pub(super) fn send(
@@ -133,28 +214,26 @@ impl<'a> Books<'a> {
             WHERE charge IS NULL AND next_ms IS NOT NULL AND project IS ?1 AND run IS ?2";
         let unknown: Vec<u64> = rows(self.db, sql, (project, run))?;
         assert!(unknown.len() <= OPEN_MAX);
-        let looks = unknown
-            .into_iter()
-            .map(|next| next.saturating_sub(self.now));
-        let sql = "SELECT json_quote(id) FROM request
-            WHERE charge IS NULL AND next_ms IS NULL AND closes_ms > ?1";
-        let flying: Vec<u64> = rows(self.db, sql, [self.now])?;
-        assert!(flying.len() <= OPEN_MAX);
-        let full = (flying.len() >= self.at_once).then_some(0);
-        let blocked_ms = looks.chain(full).max();
-        let blocked_ms = blocked_ms.map_or(0, |wait| wait.max(BLOCKED_MS));
-        let wait_ms = self.account.call_wait_ms(self.now).max(blocked_ms);
+        let looks = unknown.into_iter();
+        let look_ms = looks.map(|next| next.saturating_sub(self.now).max(BLOCKED_MS));
+        let sql = "SELECT json_quote(key) FROM request
+            WHERE project = ?1 AND run = ?2 ORDER BY id DESC LIMIT 1";
+        let last: Vec<String> = rows(self.db, sql, (project, run))?;
+        let (free_ms, key) = self.pick(last.first())?;
+        let wait_ms = free_ms.max(look_ms.max().unwrap_or_default());
         if wait_ms > 0 {
             return Ok(Err(wait_ms));
         }
-        let is_full = self.account.today.unconfirmed_calls as usize >= OPEN_MAX;
+        let is_full = open_requests(self.db)?.len() >= OPEN_MAX;
         ensure!(!is_full, BudgetStop("too many requests without an answer"));
-        let mut sent = self.account.send(model, self.now);
+        let account = self.accounts.get_mut(&key).context("no key")?;
+        let mut sent = account.send(&key, model, self.now);
         let sql = "INSERT INTO request
-              (project, run, attempt, model, refusals, at_ms, closes_ms)
-            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)";
+              (key, project, run, attempt, model, refusals, at_ms, closes_ms)
+            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)";
         let attempt = origin.map(|origin| origin.attempt);
         let row = (
+            &sent.key,
             project,
             run,
             attempt,
@@ -219,9 +298,14 @@ impl<'a> Books<'a> {
 
     pub(super) fn near(&self, sent: &Sent) -> Result<Vec<Sent>> {
         let reach_ms = GROUP_MS + LISTED_MS;
-        let sql = format!("{SENT} model = ?1 AND id <> ?2 AND at_ms BETWEEN ?3 AND ?4");
+        let sql =
+            format!("{SENT} key = ?1 AND model = ?2 AND id <> ?3 AND at_ms BETWEEN ?4 AND ?5");
         let (from_ms, to_ms) = (sent.at_ms.saturating_sub(reach_ms), sent.at_ms + reach_ms);
-        let near: Vec<Sent> = rows(self.db, &sql, (&sent.model, sent.id, from_ms, to_ms))?;
+        let near: Vec<Sent> = rows(
+            self.db,
+            &sql,
+            (&sent.key, &sent.model, sent.id, from_ms, to_ms),
+        )?;
         let is_near = |other: &Sent| other.at_ms.abs_diff(sent.at_ms) <= reach_ms;
         assert!(near.iter().all(is_near));
         Ok(near)
@@ -259,10 +343,12 @@ impl<'a> Books<'a> {
         let is_free = *charge == Charge::Refused;
         let settled = self.db.execute(sql, (sent.id, record, self.now, is_free))?;
         assert!(settled <= 1);
-        if settled == 1 {
-            self.account.settle(sent, charge, self.now);
+        if settled == 1
+            && let Some(account) = self.accounts.get_mut(&sent.key)
+        {
+            account.settle(sent, charge, self.now);
+            assert!(account.valid());
         }
-        assert!(self.account.valid());
         Ok(())
     }
 }
