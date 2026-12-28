@@ -132,7 +132,7 @@ fn sealed(repo: &Repo) -> Result<()> {
     assert_eq!(change["update"]["ids"], json!(["GHSA-zod"]));
     assert_eq!(change["integrity"], "sha512-new");
     assert_eq!(change["published"], "2026-01-01T00:00:00Z");
-    assert_ne!(change["before"], change["after"]);
+    assert_eq!(change["resolved"].as_str().map(str::len), Some(64));
     shut_out(repo, id)?;
     let review = repo.review(id)?;
     assert_eq!(review["proposals_only"], false, "{review}");

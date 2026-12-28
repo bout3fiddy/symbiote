@@ -11,24 +11,6 @@ pub(super) struct Project<'a> {
 
 type Commands = fn(&Recipe, &str, Option<&str>) -> Vec<String>;
 
-pub(crate) struct Updating {
-    pub lockfile: &'static str,
-    pub resolve: fn(&str) -> Vec<String>,
-    pub install: fn(&str) -> Vec<String>,
-    pub installed: fn(&str, &str) -> Vec<String>,
-}
-
-pub(crate) fn updating(lockfile: &str) -> Result<(Runtime, &'static Updating)> {
-    let name = lockfile.rsplit('/').next().unwrap_or(lockfile);
-    let found = Runtime::ALL.into_iter().find_map(|runtime| {
-        let updating = runtime.profile().updating?;
-        (updating.lockfile == name).then_some((runtime, updating))
-    });
-    assert!(!name.contains('/'));
-    assert!(found.is_none_or(|(_, updating)| updating.lockfile == name));
-    found.context("updates are not supported for this lockfile")
-}
-
 pub(super) struct Profile {
     pub runtime: Runtime,
     pub name: &'static str,
@@ -44,7 +26,6 @@ pub(super) struct Profile {
     pub passed: fn(&Probe) -> bool,
     pub failure: fn(&Probe) -> Option<String>,
     pub matches_probe: fn(&str) -> bool,
-    pub updating: Option<&'static Updating>,
 }
 
 impl Runtime {

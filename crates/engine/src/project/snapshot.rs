@@ -11,7 +11,7 @@ const PACKAGE_PREFIX_BYTES_MAX: u64 = 8192;
 pub struct Snapshot {
     pub companions: Vec<Companion>,
     dir: TempDir,
-    repo: Repo,
+    pub(crate) repo: Repo,
     pub(super) undone: Vec<Patch>,
     pub source: String,
     pub neighbor: Option<String>,
@@ -24,12 +24,6 @@ pub struct Snapshot {
 impl Snapshot {
     pub fn path(&self) -> &Path {
         self.dir.path()
-    }
-
-    pub fn repo(&self) -> &Repo {
-        assert!(self.repo.root.is_absolute());
-        assert!(!self.probe_path.is_empty());
-        &self.repo
     }
 
     pub(crate) fn twin(&self, plan: &Plan) -> Result<Self> {

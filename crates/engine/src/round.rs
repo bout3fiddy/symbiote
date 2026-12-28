@@ -474,12 +474,15 @@ impl Round {
         let (Step::Verify(fix) | Step::Review(fix) | Step::Publish(fix)) = step else {
             return Ok(());
         };
-        let update = self.plan.update.clone();
-        let Some(update) = update.filter(|_| self.plan.installed.is_none()) else {
+        if self.plan.update.is_none() || self.plan.installed.is_some() {
             return Ok(());
-        };
-        assert!(fix.proof.update.is_some());
-        self.snapshot.install(&mut self.plan, (&update, &fix.edit))
+        }
+        let change = fix
+            .proof
+            .update
+            .as_deref()
+            .context("an update without its change")?;
+        self.snapshot.install(&mut self.plan, (change, &fix.edit))
     }
 
     fn simulate(

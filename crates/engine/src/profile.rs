@@ -18,9 +18,8 @@ mod zig;
 pub use overruled::{Overruled, keeps_tests, test_text};
 pub use verdict::Probe;
 
-pub(crate) use factory::Updating;
+pub(crate) use factory::choices;
 use factory::{Profile, Project};
-pub(crate) use factory::{choices, updating};
 pub(crate) use paths::{own_test, test_stem};
 use std::str::FromStr;
 
@@ -89,7 +88,7 @@ const CHECK_COMMANDS_MAX: usize = 8;
 const ARGUMENTS_MAX: usize = 64;
 const ARGUMENT_BYTES_MAX: usize = 1024;
 
-fn argv(s: &str) -> Vec<String> {
+pub(crate) fn argv(s: &str) -> Vec<String> {
     let args: Vec<_> = s.split_ascii_whitespace().map(str::to_string).collect();
     assert!(valid_arglist(&args), "invalid built-in command");
     args

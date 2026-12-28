@@ -274,14 +274,14 @@ pub(super) fn replay() -> Result<()> {
     let release = "not the published release";
     for (variant, why) in [
         ("unpublished", "no version matching"),
-        ("unmoved", "did not move"),
+        ("unmoved", beyond),
         ("churn", beyond),
         ("integrity", beyond),
         ("dropped", beyond),
         ("longer", beyond),
         ("grown", beyond),
-        ("swapped", release),
-        ("elsewhere", release),
+        ("swapped", beyond),
+        ("elsewhere", beyond),
         ("foreign", release),
         ("stale", "does not pass the checks"),
         ("impostor", "does not pass the checks"),
@@ -345,19 +345,21 @@ fn unsuitable() -> Result<()> {
     ledger.items[0].direct[0].lockfile = "sub/bun.lock".into();
     let mut update = choose(&ledger, "GHSA-zod", HERE)?;
     let base = repo.base()?;
-    let error = repo.resolution(&base, &update).err();
+    let plan = repo.plan(repo.discover(Some(Runtime::Bun))?, Runtime::Bun)?;
+    let snapshot = repo.snapshot(&plan)?;
+    let error = snapshot.resolution(&base, &update).err();
     let error = error.context("took a nested lockfile")?;
-    assert!(format!("{error:#}").contains("subfolder"), "{error:#}");
+    assert!(format!("{error:#}").contains("at the root"), "{error:#}");
     update.lockfile = "bun.lock".into();
     for address in ["ftp://x", "https://name@x", "https://x/"] {
         update.registry = address.into();
-        assert!(repo.resolution(&base, &update).is_err());
+        assert!(snapshot.resolution(&base, &update).is_err());
     }
     update.registry = HERE.into();
-    assert!(repo.resolution(&base, &update).is_ok());
+    assert!(snapshot.resolution(&base, &update).is_ok());
     let shut = r#"{"exclude":["bun.lock"]}"#;
     fs::write(repo.state_dir.join("policy.json"), shut)?;
-    let error = repo.resolution(&base, &update).err();
+    let error = snapshot.resolution(&base, &update).err();
     let error = error.context("took a file the policy shuts out")?;
     assert!(format!("{error:#}").contains("shuts"), "{error:#}");
     Ok(())

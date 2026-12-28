@@ -10,13 +10,13 @@ use symbiote_engine::{Base, Plan, Repo, Sheet, Snapshot};
 
 pub fn resolve(
     sandbox: &mut impl Sandbox,
-    repo: &Repo,
+    snapshot: &Snapshot,
     (base, update): (&Base, &Update),
     source: &mut impl AdvisorySource,
 ) -> Result<Resolved> {
-    let resolution = repo.resolution(base, update)?;
+    let resolution = snapshot.resolution(base, update)?;
     let answer = machine::resolve(sandbox.machine(), resolution.path(), &resolution.config())?;
-    let resolved = resolution.accept(repo, &answer)?;
+    let resolved = resolution.accept(&answer)?;
     let new = resolved.package();
     let old = LockedPackage {
         version: update.from.clone(),
@@ -43,7 +43,7 @@ pub fn prove(
 ) -> Result<Reply> {
     let update = plan.update.as_ref().context("no update")?;
     let asked = (&plan.base, update);
-    let Resolved { change, edit, .. } = resolve(sandbox, snapshot.repo(), asked, source)?;
+    let Resolved { change, edit, .. } = resolve(sandbox, snapshot, asked, source)?;
     let ids = update.ids.join(", ");
     let failure = format!("{} {} is affected by {ids}", update.package, update.from);
     assert!(!update.ids.is_empty());
@@ -66,12 +66,12 @@ pub fn preview(
     let base = repo.base()?;
     ensure!(ledger.head == base.head, "the report is for another commit");
     let update = choose(ledger, id, registry)?;
-    let resolved = resolve(sandbox, repo, (&base, &update), source)?;
-    let runtime = resolved.runtime;
-    let inventory = repo.discover_base(base.clone(), Some(runtime))?;
+    let inventory = repo.discover_base(base.clone(), None)?;
+    let runtime = inventory.selection();
     let mut plan = repo.plan(inventory, runtime)?;
     let snapshot = repo.snapshot(&plan)?;
-    snapshot.install(&mut plan, (&update, &resolved.edit))?;
+    let resolved = resolve(sandbox, &snapshot, (&base, &update), source)?;
+    snapshot.install(&mut plan, (&resolved.change, &resolved.edit))?;
     assert!(plan.installed.is_some());
     sandbox.prepare(&plan, &snapshot)?;
     let fault = verification::installed(sandbox, &plan, &snapshot, &mut Sheet::default())?;

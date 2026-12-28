@@ -28,7 +28,6 @@ pub(super) const PROFILE: Profile = Profile {
         Some(line.trim().into())
     },
     prepare,
-    updating: None,
 };
 
 fn package(path: &str) -> String {

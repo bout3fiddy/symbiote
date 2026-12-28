@@ -142,8 +142,7 @@ pub struct Change {
     pub update: Update,
     pub integrity: String,
     pub published: String,
-    pub before: String,
-    pub after: String,
+    pub resolved: String,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]

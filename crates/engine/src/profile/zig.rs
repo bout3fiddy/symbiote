@@ -29,7 +29,6 @@ pub(super) const PROFILE: Profile = Profile {
         Some(format!("expected {detail}"))
     },
     prepare,
-    updating: None,
 };
 
 fn test_command(recipe: &Recipe, path: &str, title: Option<&str>) -> Vec<String> {
