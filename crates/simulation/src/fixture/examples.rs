@@ -11,6 +11,7 @@ const PROMISE: &str = "A shown number is never above the limit";
 
 pub(super) fn replay() -> Result<()> {
     told()?;
+    every_other()?;
     in_turn(Kind::Invariant)?;
     in_turn(Kind::Files)?;
     one_a_batch()?;
@@ -74,7 +75,9 @@ fn told() -> Result<()> {
     let dir = tempdir()?;
     let repo = start(dir.path())?;
     let book = wide(&repo, BOOK, None)?;
+    wide(&repo, "Nothing is lost.", None)?;
     let rule = wide(&repo, RULE, Some(book))?;
+    assert_eq!(rule % 2, 1);
     let wider = json!({"words":RULE,"book":BOOK,
         "spans":[{"source":"docs/shown.md","words":PROMISE}]});
     example(&repo, "A typed number is never above the limit.", rule)?;
@@ -91,6 +94,24 @@ fn told() -> Result<()> {
     for step in ["find", "hunt"] {
         let told = asked_for(&repo, step)?;
         assert!(told["rule"].is_null(), "told of a disputed rule: {told}");
+    }
+    Ok(())
+}
+
+fn every_other() -> Result<()> {
+    let dir = tempdir()?;
+    let repo = start(dir.path())?;
+    let book = wide(&repo, BOOK, None)?;
+    let rule = wide(&repo, RULE, Some(book))?;
+    assert_eq!(rule % 2, 0);
+    example(&repo, "A typed number is never above the limit.", rule)?;
+    for step in ["find", "hunt"] {
+        let told = asked_for(&repo, step)?;
+        assert_eq!(
+            told["invariant"],
+            "A typed number is never above the limit."
+        );
+        assert!(told["rule"].is_null(), "the other half is told: {told}");
     }
     Ok(())
 }

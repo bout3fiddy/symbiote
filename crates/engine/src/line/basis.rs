@@ -333,7 +333,8 @@ impl Repo {
             Body::Invariant(invariant) => invariant.case_of,
             _ => None,
         };
-        let Some(rule) = rows.iter().find_map(named) else {
+        let tried = rows.iter().find_map(named);
+        let Some(rule) = tried.filter(|rule| rule % 2 == 1) else {
             return Ok(None);
         };
         let wider = self.read::<Wider>(&shelved(WIDER), [rule])?.pop();
