@@ -93,10 +93,11 @@ const UP: &str = "up (id, asked, is_idle, is_wide, harm, parent) AS (
         FROM up JOIN line ON line.id = up.parent
     )";
 const TODAY: &str = "SELECT record ->> '$.run.row' FROM run WHERE record ->> '$.started_ms' >= ?1";
-const LAST: &str = "SELECT coalesce(record ->> '$.run.bug', record ->> '$.run.row') FROM run";
+const LAST: &str = "SELECT coalesce(record ->> '$.run.bug', record ->> '$.run.row')
+    FROM (SELECT record FROM run ORDER BY id DESC LIMIT 64)";
 const WAS_IDLE: &str = "SELECT json_quote(is_idle) FROM up JOIN (
         SELECT max(id) AS last, coalesce(record ->> '$.run.bug', record ->> '$.run.row') AS id
-        FROM run GROUP BY 2) USING (id)
+        FROM (SELECT id, record FROM run ORDER BY id DESC LIMIT 64) GROUP BY 2) USING (id)
     WHERE up.parent IS NULL AND asked IS NOT 2
     ORDER BY last DESC LIMIT 1";
 const HUNTS: &str = "SELECT json_quote(count(*)) FROM due JOIN up USING (id) JOIN line USING (id)
