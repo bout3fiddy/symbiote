@@ -237,6 +237,9 @@ impl Snapshot {
         let patches = parsed["patchedDependencies"].as_object();
         let patches = patches.into_iter().flat_map(|patches| patches.values());
         let patches = patches.filter_map(Value::as_str).map(PathBuf::from);
+        let patches: Vec<_> = patches.collect();
+        let is_patch = |path: &PathBuf| path.extension() == Some("patch".as_ref());
+        ensure!(patches.iter().all(is_patch), "a patch under another ending");
         let paths: Vec<_> = folders.chain(patches).collect();
         ensure!(
             paths.len() <= FOLDERS_MAX,
@@ -250,9 +253,6 @@ impl Snapshot {
                 .components()
                 .all(|part| matches!(part, Component::Normal(_)));
             ensure!(is_inside, "a workspace or patch outside the project");
-            let is_known =
-                path.ends_with("package.json") || path.extension() == Some("patch".as_ref());
-            ensure!(is_known, "a patch under another ending");
             let full = path.display().to_string();
             let mut text = read(&full)?;
             if full == update.manifest {
