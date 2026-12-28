@@ -1,0 +1,452 @@
+use super::finds::{act, find, finish, landed, pick, team};
+use super::hunt::{nothing, one, told_otherwise};
+use super::intent::{self, MODULE, SPEC, commit, listed, project, request, round, start, tried};
+use super::*;
+use symbiote_core::Severity;
+use symbiote_core::line::Kind;
+use symbiote_engine::line::{Invariant, Progress, Said};
+use symbiote_providers::catalog::DEEPSEEK;
+
+const BOOK: &str = "What a person sets is kept.";
+const RULE: &str = "No number above the limit is ever shown.";
+const PROMISE: &str = "A shown number is never above the limit";
+
+pub(super) fn replay() -> Result<()> {
+    filed()?;
+    unquoted()?;
+    said_again()?;
+    read_again()?;
+    own_first()?;
+    standing_aside()?;
+    for closed in ["stale", "duplicate"] {
+        for verdict in ["supported", "wrong_invariant"] {
+            closed_under_a_bug(closed, verdict)?;
+        }
+    }
+    Ok(())
+}
+
+fn invariant(repo: &Repo, words: &str, change: impl FnOnce(&mut Invariant)) -> Result<u64> {
+    let mut body = Body::rule(None, Severity::High, vec![]);
+    if let Body::Invariant(invariant) = &mut body {
+        change(invariant);
+    }
+    repo.add_row(&Draft {
+        parent: None,
+        words: words.into(),
+        body,
+        added_by: DEEPSEEK.into(),
+        run: None,
+    })
+}
+
+fn end(repo: &Repo, row: u64, outcome: &str) -> Result<()> {
+    let sql = "UPDATE line SET state = 'done', outcome = ?2 WHERE id = ?1";
+    assert_eq!(repo.write(sql, (row, outcome))?, 1);
+    Ok(())
+}
+
+fn wide(repo: &Repo, words: &str, book: Option<u64>) -> Result<u64> {
+    let row = invariant(repo, words, |invariant| {
+        let (source, words) = ("docs/shown.md".into(), PROMISE.into());
+        invariant.spans = vec![Said { source, words }];
+        invariant.book = book;
+    })?;
+    end(repo, row, "written")?;
+    Ok(row)
+}
+
+const TYPED: &str = "A typed number is kept.";
+const SHOWN: &str = "A shown number is kept.";
+const SAVED: &str = "A saved number is kept.";
+const SENT: &str = "A sent number is kept.";
+const CHECKED: &str = "A checked number is kept.";
+const DONE: &str = "Work that was done stays done.";
+const ECHOED: &str = "An echoed number is kept.";
+const BARE: &str = "A bare number is kept.";
+const WIDE_SHOWN: &str = "Whatever is shown stays.";
+const WIDE_SAVED: &str = "Whatever is saved stays.";
+const WIDE_SENT: &str = "Whatever is sent stays.";
+const WIDE_CHECKED: &str = "Whatever is checked holds.";
+const WIDE_ONE: &str = "Everything stays.";
+const DEFINITION: &str = "Kept == TRUE";
+
+fn filing(step: &str, _: usize, request: &Value) -> Value {
+    if step == "hunt" {
+        return json!({"finding":null});
+    }
+    let book = &request["books"][0]["book"];
+    let rules = request["books"][0]["rules"].as_object();
+    let rules = rules.into_iter().flat_map(|rules| rules.keys());
+    let rules: Vec<u64> = rules.filter_map(|rule| rule.parse().ok()).collect();
+    let new = |name: &str, words: &str| json!({"name":name,"words":words});
+    let filed = |words: &str, filing: (&str, Value)| {
+        let mut entry = json!({"words":words,"harm":"low"});
+        entry[filing.0] = filing.1;
+        entry
+    };
+    if step == "derive" {
+        let (first, own) = (rules.first(), rules.last());
+        return json!({"invariants":[
+            filed(SHOWN, ("covered_by", json!(first))),
+            filed(SHOWN, ("covered_by", json!(own))),
+            {"words":SHOWN,"harm":"low","wide":WIDE_ONE,
+                "new_book":new("Another book", "Nothing is lost.")},
+            {"words":TYPED,"harm":"low","wide":WIDE_ONE,"book":book},
+            {"words":"One thing is kept.","harm":"low","book":book,"wide":WIDE_ONE},
+            {"words":"Two things are kept.","harm":"low","book":book,"wide":WIDE_ONE},
+            {"words":WIDE_SHOWN,"harm":"low"}]});
+    }
+    let (key, value, wide) = match request["invariant"].as_str() {
+        Some(TYPED) => ("covered_by", json!(rules.first()), None),
+        Some(SHOWN) => ("book", book.clone(), Some(WIDE_SHOWN)),
+        Some(ECHOED) => ("book", book.clone(), Some(WIDE_SHOWN)),
+        Some(BARE) => ("book", book.clone(), Some("")),
+        Some(SAVED) => ("new_book", new("Work stays done.", DONE), Some(WIDE_SAVED)),
+        Some(SENT) => {
+            let named = new("WORK STAYS DONE", "A job is not undone.");
+            ("new_book", named, Some(WIDE_SENT))
+        }
+        _ => {
+            let named = new("Formal work", WIDE_CHECKED);
+            ("new_book", named, Some(WIDE_CHECKED))
+        }
+    };
+    let files = match request["invariant"].as_str() {
+        Some(TYPED | SHOWN) => json!([{"path":"other.ts","why":"It shows numbers."}]),
+        _ => json!([]),
+    };
+    let mut answer = json!({"how":"It is shown.","files":files});
+    answer[key] = value;
+    answer["wide"] = json!(wide);
+    answer
+}
+
+fn held(repo: &Repo, row: u64) -> Result<Invariant> {
+    match repo.above(row)?.into_iter().next().map(|row| row.body) {
+        Some(Body::Invariant(invariant)) => Ok(invariant),
+        _ => bail!("row {row} is no invariant"),
+    }
+}
+
+fn said(source: &str, words: &str) -> Vec<Said> {
+    let (source, words) = (source.into(), words.into());
+    vec![Said { source, words }]
+}
+
+fn promised(repo: &Repo, quote: &str) -> Result<u64> {
+    repo.add_row(&Draft {
+        parent: None,
+        words: format!("{quote}, as promised."),
+        body: Body::promise("docs/shown.md".into(), quote.into()),
+        added_by: DEEPSEEK.into(),
+        run: None,
+    })
+}
+
+fn quoted(repo: &Repo, words: &str) -> Result<u64> {
+    let promise = promised(repo, &format!("As said: {words}"))?;
+    end(repo, promise, "written")?;
+    let row = invariant(repo, words, |_| {})?;
+    let below = "UPDATE line SET parent = ?2 WHERE id = ?1";
+    assert_eq!(repo.write(below, (row, promise))?, 1);
+    Ok(row)
+}
+
+fn filed() -> Result<()> {
+    let dir = tempdir()?;
+    let repo = start(dir.path())?;
+    let book = wide(&repo, BOOK, None)?;
+    let rule = wide(&repo, RULE, Some(book))?;
+    let mut rows = vec![];
+    for words in [TYPED, SHOWN, SAVED, SENT, ECHOED, BARE] {
+        rows.push(quoted(&repo, words)?);
+    }
+    rows.push(invariant(&repo, CHECKED, |_| {})?);
+    let formula = "UPDATE line SET body = json_set(body, '$.formula', json_object(
+        'file', 'docs/shown.md', 'name', 'Kept', 'definition', ?2)) WHERE id = ?1";
+    assert_eq!(repo.write(formula, (rows[6], DEFINITION))?, 1);
+    for (at, row) in rows.iter().enumerate() {
+        let told = find_next(&repo)?;
+        assert_eq!(told["row"], *row, "{told}");
+        if at == 0 {
+            let rules = json!({rule.to_string(): RULE});
+            let books = json!([{"book":book,"name":BOOK,"rules":rules}]);
+            assert_eq!(told["books"], books);
+        }
+    }
+    three_ways(&repo, (book, rule), &rows)?;
+    kept(&repo, rows[1])
+}
+
+fn find_next(repo: &Repo) -> Result<Value> {
+    for _ in 0..4 {
+        let (_, asked) = round(repo, filing)?;
+        if asked[0].0 == "find" {
+            return request(&asked[0]);
+        }
+    }
+    bail!("nothing is found")
+}
+
+fn three_ways(repo: &Repo, (book, rule): (u64, u64), rows: &[u64]) -> Result<()> {
+    covered(repo, rows[0], rule)?;
+    let shown = held(repo, rows[1])?;
+    assert_eq!(shown.book, Some(book));
+    assert_eq!(
+        shown.spans,
+        said("docs/shown.md", &format!("As said: {SHOWN}"))
+    );
+    let new = held(repo, rows[2])?.book.context("no new book")?;
+    assert_eq!(held(repo, rows[3])?.book, Some(new), "a book twice");
+    let opened = held(repo, new)?;
+    assert_eq!(
+        (opened.name.as_deref(), opened.book),
+        (Some("Work stays done"), None)
+    );
+    assert_eq!(
+        opened.spans,
+        said("docs/shown.md", &format!("As said: {SAVED}"))
+    );
+    let row = &repo.above(new)?[0];
+    assert_eq!((&*row.words, row.outcome), (DONE, Some(Outcome::Written)));
+    assert_ne!(row.added_by, SYMBIOTE, "places would be made for it");
+    let checked = held(repo, rows[6])?;
+    let definition = said("docs/shown.md", DEFINITION);
+    assert_eq!(checked.spans, definition);
+    let formal = checked.book.context("no formal book")?;
+    assert_eq!(repo.above(formal)?[0].words, WIDE_CHECKED);
+    assert_eq!(held(repo, formal)?.spans, definition);
+    let found = repo.invariants(100)?;
+    assert_eq!(found["books"].as_array().map(Vec::len), Some(3));
+    assert_eq!(found["books"][0]["rules"], 2);
+    assert_eq!(found["unfiled"], 1, "only the one without wide words");
+    wide_words(repo, rows)
+}
+
+fn wide_words(repo: &Repo, rows: &[u64]) -> Result<()> {
+    let words = |row: u64| Ok::<_, anyhow::Error>(repo.above(row)?[0].words.clone());
+    assert_eq!(words(rows[1])?, WIDE_SHOWN);
+    assert_eq!(words(rows[2])?, WIDE_SAVED);
+    assert_eq!(words(rows[5])?, BARE);
+    assert_eq!(words(rows[6])?, WIDE_CHECKED);
+    let echoed = &repo.above(rows[4])?[0];
+    assert_eq!(echoed.outcome, Some(Outcome::Duplicate), "one rule twice");
+    assert_eq!(held(repo, rows[5])?.book, None);
+    let mut places = listed(repo, Kind::Files)?;
+    places.retain(|place| place.parent == Some(rows[1]));
+    assert_eq!(places.len(), 1);
+    assert_eq!(places[0].words, WIDE_SHOWN, "hunted by the narrow words");
+    Ok(())
+}
+
+fn covered(repo: &Repo, row: u64, rule: u64) -> Result<()> {
+    let closed = &repo.above(row)?[0];
+    assert_eq!(closed.outcome, Some(Outcome::Duplicate));
+    let told = held(repo, row)?;
+    assert_eq!((told.book, told.spans), (None, vec![]));
+    let mut places = listed(repo, Kind::Files)?;
+    places.retain(|place| place.parent == Some(row));
+    assert_eq!(places.len(), 1, "no place was named: {places:?}");
+    assert_eq!(places[0].outcome, Some(Outcome::Stale), "it is searched");
+    assert_eq!(repo.above(rule)?[0].outcome, Some(Outcome::Written));
+    let found = repo.invariants(100)?;
+    let listed = found["invariants"].as_array().context("no invariants")?;
+    assert!(listed.iter().all(|one| one["id"] != row), "still listed");
+    Ok(())
+}
+
+fn kept(repo: &Repo, rule: u64) -> Result<()> {
+    let typed = "SELECT json_quote(id) FROM line WHERE words = ?1";
+    let typed = *repo
+        .read::<u64>(typed, [TYPED])?
+        .first()
+        .context("no row")?;
+    let before = (held(repo, rule)?, held(repo, typed)?);
+    let count = listed(repo, Kind::Invariant)?.len();
+    let promise = promised(repo, "A number stays")?;
+    for _ in 0..8 {
+        let (_, asked) = round(repo, filing)?;
+        if asked[0].0 == "derive" {
+            let known = request(&asked[0])?["known"].to_string();
+            assert!(!known.contains(TYPED), "covered, yet known: {known}");
+            break;
+        }
+    }
+    assert_eq!(repo.above(promise)?[0].outcome, Some(Outcome::Written));
+    assert_eq!((held(repo, rule)?, held(repo, typed)?), before);
+    assert_eq!(repo.above(typed)?[0].outcome, Some(Outcome::Duplicate));
+    let new = &listed(repo, Kind::Invariant)?[count..];
+    let told: Vec<_> = new.iter().map(|row| (&*row.words, row.outcome)).collect();
+    let second = ("Two things are kept.", Some(Outcome::Duplicate));
+    assert_eq!(told, [(WIDE_ONE, None), second], "not one rule");
+    Ok(())
+}
+
+fn unquoted() -> Result<()> {
+    let dir = tempdir()?;
+    let repo = start(dir.path())?;
+    let book = wide(&repo, BOOK, None)?;
+    let rule = wide(&repo, RULE, Some(book))?;
+    let mut rows = vec![];
+    for words in [TYPED, SHOWN, SAVED] {
+        rows.push(invariant(&repo, words, |_| {})?);
+    }
+    for _ in &rows {
+        round(&repo, filing)?;
+    }
+    assert_eq!(repo.above(rows[0])?[0].outcome, Some(Outcome::Duplicate));
+    assert_eq!(repo.above(rule)?[0].outcome, Some(Outcome::Written));
+    for row in &rows[1..] {
+        let loose = held(&repo, *row)?;
+        assert_eq!(
+            (loose.book, loose.spans),
+            (None, vec![]),
+            "its own evidence"
+        );
+    }
+    assert_eq!(
+        repo.invariants(100)?["books"].as_array().map(Vec::len),
+        Some(1)
+    );
+    Ok(())
+}
+
+fn said_again() -> Result<()> {
+    let again: intent::Answers = |step, tries, request| match step {
+        "derive" => json!({"invariants":[{"words":RULE.to_uppercase(),"harm":"low"}]}),
+        _ => covers(step, tries, request),
+    };
+    let dir = tempdir()?;
+    let repo = start(dir.path())?;
+    let book = wide(&repo, BOOK, None)?;
+    wide(&repo, RULE, Some(book))?;
+    let before = listed(&repo, Kind::Invariant)?.len();
+    let promise = promised(&repo, "No number above the limit")?;
+    for _ in 0..4 {
+        if round(&repo, again)?.1[0].0 == "derive" {
+            break;
+        }
+    }
+    assert_eq!(repo.above(promise)?[0].outcome, Some(Outcome::Written));
+    let after = listed(&repo, Kind::Invariant)?.len();
+    assert_eq!(after, before, "written a second time");
+    Ok(())
+}
+
+fn covers(step: &str, _: usize, request: &Value) -> Value {
+    let rules = request["books"][0]["rules"].as_object();
+    let rule = rules.and_then(|rules| rules.keys().next());
+    let rule: Option<u64> = rule.and_then(|rule| rule.parse().ok());
+    let names = request["checks"].as_array().into_iter().flatten();
+    let covered = |name: &Value| {
+        let words = format!("{} holds.", name.as_str().unwrap_or_default());
+        json!({"formula":name,"words":words,"harm":"low","covered_by":rule})
+    };
+    match step {
+        "derive" => json!({"invariants":names.map(covered).collect::<Vec<_>>()}),
+        _ => json!({"behaviours":[]}),
+    }
+}
+
+fn read_all(repo: &Repo) -> Result<Vec<&'static str>> {
+    let mut steps = vec![];
+    for _ in 0..8 {
+        let (outcome, asked) = tried(repo, covers)?;
+        steps.extend(asked.iter().map(|(step, _)| *step));
+        if outcome.is_err() {
+            return Ok(steps);
+        }
+    }
+    bail!("there is always more to do")
+}
+
+fn read_again() -> Result<()> {
+    let dir = tempdir()?;
+    let repo = project(dir.path())?;
+    let book = wide(&repo, BOOK, None)?;
+    wide(&repo, RULE, Some(book))?;
+    let steps = read_all(&repo)?;
+    assert!(steps.contains(&"derive"), "{steps:?}");
+    let before = listed(&repo, Kind::Invariant)?;
+    assert!(before.len() > 2, "nothing was derived");
+    let more = format!("{MODULE}\n\\* Read once more.\n");
+    commit(&repo, SPEC, Some(&more))?;
+    let steps = read_all(&repo)?;
+    assert!(!steps.contains(&"derive"), "derived again: {steps:?}");
+    assert_eq!(listed(&repo, Kind::Invariant)?.len(), before.len());
+    Ok(())
+}
+
+fn own_first() -> Result<()> {
+    let dir = tempdir()?;
+    let repo = start(dir.path())?;
+    commit(&repo, "docs/shown.md", Some(PROMISE))?;
+    let book = wide(&repo, BOOK, None)?;
+    let elsewhere = "UPDATE line SET body = json_set(body, '$.spans[0].source', 'docs/other.md')
+        WHERE id = ?1";
+    for nr in 0..30 {
+        let words = format!("Rule {nr}: {}", "kept ".repeat(380));
+        let rule = wide(&repo, &words, Some(book))?;
+        assert_eq!(repo.write(elsewhere, [rule])?, 1);
+    }
+    let words = format!("Own: {}", "kept ".repeat(380));
+    let own = wide(&repo, &words, Some(book))?;
+    promised(&repo, PROMISE)?;
+    for _ in 0..4 {
+        let (_, asked) = round(&repo, covers)?;
+        if asked[0].0 == "derive" {
+            let books = request(&asked[0])?["books"].clone();
+            let rules = books[0]["rules"].as_object().context("no rules")?;
+            assert!(rules.len() < 31, "all of them fit, nothing is tried");
+            assert!(rules.contains_key(&own.to_string()), "left out its own");
+            return Ok(());
+        }
+    }
+    bail!("nothing was derived")
+}
+
+fn standing_aside() -> Result<()> {
+    let dir = tempdir()?;
+    let repo = start(dir.path())?;
+    let book = wide(&repo, BOOK, None)?;
+    wide(&repo, RULE, Some(book))?;
+    let other = wide(&repo, "Nothing is lost.", Some(book))?;
+    let own = "UPDATE line SET added_by = 'symbiote' WHERE id = ?1";
+    assert_eq!(repo.write(own, [other])?, 1);
+    let found = repo.invariants(100)?;
+    assert_eq!(found["books"][0]["rules"], 1, "a standing rule in the list");
+    Ok(())
+}
+
+fn closed_under_a_bug(closed: &str, verdict: &'static str) -> Result<()> {
+    let dir = tempdir()?;
+    let repo = one(dir.path())?;
+    told_otherwise(&repo)?;
+    let mut held = Held::new();
+    let mut hunters = team(&[find("first way"), nothing()], "")?;
+    let hunt = pick(&repo, &mut held, &hunters)?;
+    assert_eq!(act(&repo, &mut held, hunt, &mut hunters)?, None);
+    let hunt = pick(&repo, &mut held, &hunters)?;
+    let close = "UPDATE line SET state = 'done', outcome = ?1 WHERE kind = 'invariant'";
+    assert!(repo.write(close, [closed])? > 0);
+    let mut others = team(&[], verdict)?;
+    let proof = pick(&repo, &mut held, &others)?;
+    let end = finish(&repo, &mut held, proof, &mut others)?;
+    act(&repo, &mut held, hunt, &mut hunters)?;
+    if verdict == "supported" {
+        assert_eq!(end, Outcome::Ready, "{closed}");
+        landed(&repo, 0)?;
+    }
+    drop(tried(&repo, covers)?);
+    let places = listed(&repo, Kind::Files)?;
+    let is_over = |place: &Row| place.state != Progress::Waiting;
+    assert!(
+        places.iter().all(is_over),
+        "{closed} {verdict}: searched on"
+    );
+    let rules = listed(&repo, Kind::Invariant)?;
+    let is_closed = |rule: &Row| json!(rule.outcome) == closed;
+    assert!(rules.iter().all(is_closed), "{verdict}: {rules:?}");
+    Ok(())
+}

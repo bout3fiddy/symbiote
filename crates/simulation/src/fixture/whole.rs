@@ -315,24 +315,25 @@ fn filing(step: &str, _: usize, request: &Value) -> Value {
         "read" => json!({"behaviours":[{"words":"It is shown.","quote":promises(LIST)[0]}]}),
         "derive" if request["sentences"].is_u64() => json!({"invariants":[]}),
         "derive" => json!({"invariants":[
-            {"words":JUDGED,"harm":"low","book":book},
-            {"words":SECOND,"harm":"low","book":999},
-            {"words":QUOTED,"harm":"low","book":"7","name":["7"]},
-            {"words":STANDING[0].1,"harm":"low","book":book},
-            {"words":OLD,"harm":"low","book":book}]}),
+            {"words":JUDGED,"harm":"low","wide":JUDGED,"book":book},
+            {"words":SECOND,"harm":"low","wide":SECOND,"book":999},
+            {"words":QUOTED,"harm":"low","wide":QUOTED,"book":"7","name":["7"]},
+            {"words":STANDING[0].1,"harm":"low","wide":STANDING[0].1,"book":book},
+            {"words":OLD,"harm":"low","wide":OLD,"book":book}]}),
         "find" if request["invariant"] == STRAY => {
             let files = json!([{"path":"other.ts","why":"It shows numbers."}]);
+            let wide = &request["invariant"];
             json!({"places":[{"how":"It is shown.","book":null,"files":files},
-                {"how":"It is shown again.","book":book,"files":files}]})
+                {"how":"It is shown again.","book":book,"wide":wide,"files":files}]})
         }
         "find"
             if [SECOND, LONE, HANDED]
                 .iter()
                 .any(|rule| request["invariant"] == *rule) =>
         {
-            json!({"how":"Nothing here.","book":book,"files":[]})
+            json!({"how":"Nothing here.","book":book,"wide":request["invariant"],"files":[]})
         }
-        "find" => json!({"how":"It is shown.","book":book,
+        "find" => json!({"how":"It is shown.","book":book,"wide":request["invariant"],
             "files":[{"path":"other.ts","why":"It shows numbers."}]}),
         _ => nothing(),
     }

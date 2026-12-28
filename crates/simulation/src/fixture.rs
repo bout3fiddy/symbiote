@@ -23,13 +23,13 @@ use symbiote_providers::machine::Machine;
 
 mod advisory;
 mod app;
+mod books;
 mod changes;
 mod checks;
 mod database;
 mod desk;
 mod diagnostic;
 mod durability;
-mod examples;
 mod failures;
 mod finds;
 mod first_run;
@@ -171,7 +171,7 @@ const SCENES: [Scene; 45] = [
     ("overruled tests", overruled::replay),
     ("several finds", finds::replay),
     ("rules of the whole application", whole::replay),
-    ("examples under a rule", examples::replay),
+    ("rules in books", books::replay),
     ("changed files", changes::replay),
     ("reported bug", reported::replay),
     ("rows by hand", told::replay),

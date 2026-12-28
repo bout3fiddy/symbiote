@@ -20,7 +20,7 @@ rule AS MATERIALIZED (
     rule.id, iif(rule.kind = 'bug', 0, rule.parent) AS parent, rule.words, rule.body,
     coalesce(rule.harm, 'critical') AS harm, rule.added_by, rule.added_ms, rule.outcome,
     rule.kind = 'invariant' AND (
-      coalesce(rule.outcome, '') IN ('stale', 'declined')
+      coalesce(rule.outcome, '') IN ('stale', 'declined', 'duplicate')
       OR up.kind = 'behaviour' AND coalesce(up.outcome, '') IN ('stale', 'declined')
     ) AS is_dropped,
     rule.body ->> '$.harm' IS NOT NULL
@@ -75,12 +75,9 @@ behaviour AS MATERIALIZED (
     AND coalesce(up.outcome, '') NOT IN ('stale', 'declined')
 ),
 filed AS MATERIALIZED (
-  SELECT id, id AS book, NULL AS of_rule FROM book
+  SELECT id, id AS book, true AS is_own FROM book
   UNION ALL
-  SELECT id, book, id FROM ruled
-  UNION ALL
-  SELECT cases.example, ruled.book, ruled.id FROM cases JOIN ruled ON ruled.id = cases.head
-  WHERE cases.example IN (SELECT id FROM rule WHERE NOT is_dropped)
+  SELECT id, book, false FROM ruled
 ),
 sight AS MATERIALIZED (
   SELECT filed.book, count(*) AS total, sum(place.state <> 'done') AS open
@@ -91,7 +88,7 @@ sight AS MATERIALIZED (
 seen AS MATERIALIZED (
   SELECT
     filed.book, count(*) AS looks,
-    count(DISTINCT filed.of_rule) AS begun
+    count(DISTINCT filed.id) FILTER (WHERE NOT is_own) AS begun
   FROM filed JOIN line AS done ON done.parent = filed.id
   WHERE done.kind = 'files' AND done.state = 'done'
     AND done.outcome NOT IN ('stale', 'interrupted')
@@ -104,7 +101,7 @@ catch AS MATERIALIZED (
   GROUP BY filed.book
 ),
 size AS MATERIALIZED (
-  SELECT book, count(DISTINCT of_rule) AS rules FROM filed GROUP BY book
+  SELECT book, sum(NOT is_own) AS rules FROM filed GROUP BY book
 )
 SELECT json_object(
   'behaviours_total', (SELECT count(*) FROM behaviour),
@@ -150,9 +147,7 @@ SELECT json_object(
     SELECT json_group_array(json_object(
       'id', id,
       'behaviour', parent,
-      'book', (SELECT book FROM filed WHERE id = rule.id AND of_rule IS NOT NULL),
-      'case_of', (SELECT of_rule FROM filed WHERE id = rule.id AND of_rule <> filed.id),
-      'examples', (SELECT count(*) FROM filed WHERE of_rule = rule.id AND id <> rule.id),
+      'book', (SELECT book FROM filed WHERE id = rule.id AND NOT is_own),
       'words', words,
       'harm', harm,
       'formula', body -> '$.formula',

@@ -199,9 +199,9 @@ fn readable(entry: &mut Value) {
         return;
     };
     entry.retain(|key, value| match key.as_str() {
-        "example_of" | "book" => value.is_u64(),
+        "covered_by" | "book" => value.is_u64(),
         "new_book" => NewBook::deserialize(&*value).is_ok(),
-        "name" => value.is_string(),
+        "name" | "wide" => value.is_string(),
         _ => true,
     });
     assert!(entry.get("book").is_none_or(Value::is_u64));

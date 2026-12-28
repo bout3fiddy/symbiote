@@ -203,7 +203,10 @@ pub(crate) fn decline(db: &Saving<'_>, row: &Row, why: Option<&String>) -> Resul
         let end = answer(db, row)?;
         return end.map_or(Ok(()), |end| looked(db, row, end, true));
     }
-    if matches!(rule.outcome, Some(Outcome::Stale | Outcome::Declined)) {
+    if matches!(
+        rule.outcome,
+        Some(Outcome::Stale | Outcome::Declined | Outcome::Duplicate)
+    ) {
         return close(db, row, Outcome::Stale);
     }
     close(db, row, Outcome::Declined)?;

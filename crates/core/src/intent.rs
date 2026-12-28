@@ -54,11 +54,13 @@ pub struct NewBook {
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Filing {
     #[serde(default)]
-    pub example_of: Option<u64>,
+    pub covered_by: Option<u64>,
     #[serde(default)]
     pub book: Option<u64>,
     #[serde(default)]
     pub new_book: Option<NewBook>,
+    #[serde(default)]
+    pub wide: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -267,18 +269,20 @@ impl Filing {
         is_rule: impl Fn(u64) -> bool,
         is_book: impl Fn(u64) -> bool,
     ) -> Option<Self> {
-        let example_of = self.example_of.filter(|rule| is_rule(*rule));
+        let covered_by = self.covered_by.filter(|rule| is_rule(*rule));
         let book = self.book.filter(|book| is_book(*book));
-        let book = book.filter(|_| example_of.is_none());
-        let is_loose = example_of.is_none() && book.is_none();
+        let book = book.filter(|_| covered_by.is_none());
+        let is_loose = covered_by.is_none() && book.is_none();
         let new_book = self.new_book.filter(|_| is_loose);
         let new_book = new_book.and_then(NewBook::checked);
-        assert!(example_of.is_none() || book.is_none());
+        let wide = self.wide.and_then(|words| sentence(&words).ok());
+        assert!(covered_by.is_none() || book.is_none());
         assert!(is_loose || new_book.is_none());
         let filed = Self {
-            example_of,
+            covered_by,
             book,
             new_book,
+            wide,
         };
         (filed != Self::default()).then_some(filed)
     }

@@ -9,7 +9,7 @@ use symbiote_core::line::STANDING;
 const RULES: &str = "SELECT record FROM line WHERE kind = 'invariant' AND added_by = 'symbiote'";
 const NEWEST: &str = "SELECT place.record FROM place JOIN line AS rule ON rule.id = place.parent
     WHERE iif(rule.kind = 'bug', place.state <> 'done',
-            rule.outcome NOT IN ('stale', 'declined', 'disputed'))
+            rule.outcome NOT IN ('stale', 'declined', 'disputed', 'duplicate'))
         AND place.outcome IS NOT 'stale'
     ORDER BY place.id";
 const OLDEST: &str = "SELECT place.record FROM place JOIN line AS rule ON rule.id = place.parent

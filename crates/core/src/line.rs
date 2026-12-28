@@ -81,7 +81,6 @@ pub struct Waiting {
     pub run: Option<u64>,
     pub tries: u32,
     pub looks: u32,
-    pub own: u32,
     pub days: u32,
     pub misses: u32,
     pub step: Action,
@@ -282,8 +281,6 @@ pub fn line_up(mut waiting: Vec<Waiting>, seats: &Seats, was_idle: bool) -> Vec<
             is_tried,
             !row.is_changed,
             !row.is_wide,
-            row.looks,
-            row.own,
             row.id,
         );
         (turn(row), order)

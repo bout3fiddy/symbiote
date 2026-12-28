@@ -41,7 +41,7 @@ pub(super) fn replay() -> Result<()> {
     refused_untried()
 }
 
-fn team(hunts: &[Value], verdict: &'static str) -> Result<Hunters> {
+pub(super) fn team(hunts: &[Value], verdict: &'static str) -> Result<Hunters> {
     Ok(Team {
         sandbox: Disposable::new(sample(Runtime::Bun))?,
         model: Crew::new(hunts, verdict),
@@ -53,11 +53,11 @@ fn probe(title: &str) -> String {
     format!("{probe}\nexport const way = '{title}'\n")
 }
 
-fn find(title: &str) -> Value {
+pub(super) fn find(title: &str) -> Value {
     found(title, &probe(title))
 }
 
-fn pick(repo: &Repo, held: &mut Held, team: &Hunters) -> Result<Task> {
+pub(super) fn pick(repo: &Repo, held: &mut Held, team: &Hunters) -> Result<Task> {
     let mut controller = Controller {
         repo,
         options: options(),
@@ -67,7 +67,12 @@ fn pick(repo: &Repo, held: &mut Held, team: &Hunters) -> Result<Task> {
     task.context("no work")
 }
 
-fn act(repo: &Repo, held: &mut Held, task: Task, team: &mut Hunters) -> Result<Option<Outcome>> {
+pub(super) fn act(
+    repo: &Repo,
+    held: &mut Held,
+    task: Task,
+    team: &mut Hunters,
+) -> Result<Option<Outcome>> {
     let run = task.run;
     let mut controller = Controller {
         repo,
@@ -85,7 +90,12 @@ fn act(repo: &Repo, held: &mut Held, task: Task, team: &mut Hunters) -> Result<O
     Ok(Some(left.outcome))
 }
 
-fn finish(repo: &Repo, held: &mut Held, first: Task, team: &mut Hunters) -> Result<Outcome> {
+pub(super) fn finish(
+    repo: &Repo,
+    held: &mut Held,
+    first: Task,
+    team: &mut Hunters,
+) -> Result<Outcome> {
     let (run, mut task) = (first.run, first);
     for _ in 0..STEPS_MAX {
         if let Some(end) = act(repo, held, task, team)? {
@@ -103,7 +113,7 @@ fn hunted(repo: &Repo, team: &mut Hunters) -> Result<Outcome> {
     finish(repo, &mut held, task, team)
 }
 
-fn landed(repo: &Repo, at: usize) -> Result<()> {
+pub(super) fn landed(repo: &Repo, at: usize) -> Result<()> {
     let bug = &listed(repo, Kind::Bug)?[at];
     assert_eq!(
         repo.land_run(bug.run.context("no fix")?)?.outcome,
