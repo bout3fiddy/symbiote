@@ -127,7 +127,7 @@ export default function Gear({
   const worn = (['fix', 'test', 'merge'].includes(wears) ? wears : kind) as keyof typeof heads
   const tool = kind === 'fix' ? (seed % 2 ? hammer : solder) : hands[kind]
   return (
-    <span layer-name="Gear" style={{ display: 'block', position: 'absolute', inset: 0, pointerEvents: 'none' }}>
+    <span data-gear="" layer-name="Gear" style={{ display: 'block', position: 'absolute', inset: 0, pointerEvents: 'none' }}>
       <svg layer-name="Worn" viewBox="0 0 24 24" aria-hidden="true" style={{ position: 'absolute', inset: 0, width: '100%', height: '100%', overflow: 'visible' }}>{kind in heads && heads[worn]}</svg>
       {most && kind in heads && <svg layer-name="Held" viewBox="0 0 24 24" aria-hidden="true" style={{ position: 'absolute', inset: 0, width: '100%', height: '100%', overflow: 'visible', zIndex: 1 }}>{tool}</svg>}
     </span>

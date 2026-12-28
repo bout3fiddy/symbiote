@@ -114,7 +114,7 @@ export default function Area({
       {named && bugs > 0 && <text layer-name="Bugs" data-area={name} x={wide - 10} y={head * 0.68} textAnchor="end" style={{ fontFamily: 'var(--font-read)', fontWeight: 'var(--weight-firm)', fill: 'var(--color-bug-text)', fontSize: small ? 11 : 13 }}>{small ? String(bugs) : `${bugs} ${bugs === 1 ? 'bug' : 'bugs'}`}</text>}
       <g layer-name="Files">
         {all.map((t) => (
-          <rect key={t.file.id} layer-name={t.file.name} data-file={t.file.id} data-state={t.file.id === worst ? 'worst' : t.file.state} x={(t.x + gap).toFixed(1)} y={(t.y + gap).toFixed(1)} width={Math.max(0.8, t.w - 2 * gap).toFixed(1)} height={Math.max(0.8, t.h - 2 * gap).toFixed(1)} fill={paint[t.file.state] ? undefined : `url(#${grain(t.file.state)})`} style={{ ...(paint[t.file.state] ? { fill: paint[t.file.state] } : {}), ...shade(t.file.id), transition: 'fill var(--time-move)' }} />
+          <rect key={t.file.id} layer-name="Block" data-file={t.file.id} data-state={t.file.id === worst ? 'worst' : t.file.state} x={(t.x + gap).toFixed(1)} y={(t.y + gap).toFixed(1)} width={Math.max(0.8, t.w - 2 * gap).toFixed(1)} height={Math.max(0.8, t.h - 2 * gap).toFixed(1)} fill={paint[t.file.state] ? undefined : `url(#${grain(t.file.state)})`} style={{ ...(paint[t.file.state] ? { fill: paint[t.file.state] } : {}), ...shade(t.file.id), transition: 'fill var(--time-move)' }} />
         ))}
       </g>
       {picked && <rect layer-name="Chosen" x={picked.x} y={picked.y} width={picked.w} height={picked.h} pointerEvents="none" style={{ fill: 'none', stroke: 'var(--color-ink)', strokeWidth: 2.5 }} />}

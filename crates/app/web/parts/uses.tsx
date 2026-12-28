@@ -48,7 +48,7 @@ export default function Uses({
       <Words kind="small" tone="quiet">{title}</Words>
       <div style={{ display: 'flex', flexDirection: 'column', justifyContent: 'center', height: stacked ? 'auto' : tall }}>
         {items.map((each) => (
-          <a key={each.name + each.note} layer-name={each.name} {...(each.href ? { href: each.href, 'data-press': '' } : {})} style={{ display: 'flex', alignItems: 'center', gap: 'var(--spacing-s)', height: row, minWidth: 0, color: 'inherit', textDecoration: 'none' }}>
+          <a key={each.name + each.note} layer-name="Used" {...(each.href ? { href: each.href, 'data-press': '' } : {})} style={{ display: 'flex', alignItems: 'center', gap: 'var(--spacing-s)', height: row, minWidth: 0, color: 'inherit', textDecoration: 'none' }}>
             <svg layer-name="State" width="12" height="12" viewBox="0 0 12 12" style={{ flexShrink: 0 }}><path d={paint[each.state] ? 'M0 0H12V12H0Z' : 'M0 0H3V3H0ZM6 0H9V3H6ZM3 3H6V6H3ZM9 3H12V6H9ZM0 6H3V9H0ZM6 6H9V9H6ZM3 9H6V12H3ZM9 9H12V12H9Z'} style={{ fill: paint[each.state] ?? 'var(--color-pipe)' }} /></svg>
             <span style={{ display: 'flex', flexDirection: 'column', minWidth: 0 }}>
               <Words kind="small" firm cut>{each.name}</Words>

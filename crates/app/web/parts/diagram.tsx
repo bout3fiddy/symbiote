@@ -41,7 +41,7 @@ export default function Diagram({
         <path layer-name="Heads" d={heads.join('')} style={{ fill: 'var(--color-pipe)' }} />
       </svg>
       {areas.map((a) => (
-        <div key={a.name} layer-name={a.name} style={{ display: 'flex', position: 'absolute', left: a.x, top: a.y }}>
+        <div key={a.name} layer-name="Station" style={{ display: 'flex', position: 'absolute', left: a.x, top: a.y }}>
           <Area name={a.name} bugs={a.bugs} files={a.files} wide={a.w} tall={a.h} chosen={chosen} lit={lit} />
         </div>
       ))}

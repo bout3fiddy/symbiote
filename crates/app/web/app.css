@@ -35,7 +35,7 @@ span.worker { pointer-events: none; }
 .elsewhere .one { align-items: center; }
 .title > div:first-child { flex: 1 1 300px; }
 .title > .told { flex: none; }
-.told > [layer-name='Agent'] { margin-right: var(--spacing-l); }
+.told > [layer-name='Agent']:where([data-mood]) { margin-right: var(--spacing-l); }
 a.told { min-height: var(--spacing-target); color: inherit; text-decoration: none; }
 .crowd { position: absolute; right: 0; bottom: -58px; display: flex; align-items: flex-end; }
 .one { display: flex; align-items: flex-end; justify-content: center; width: 42px; height: var(--spacing-target); animation: arrive 480ms var(--ease-move) backwards; animation-delay: calc(sibling-index() * 45ms); }
@@ -143,7 +143,7 @@ input::placeholder { color: var(--color-quiet); }
   .tiles text[data-area]:hover { text-decoration: underline; text-underline-offset: 3px; }
 }
 
-[layer-name='Agent'] { transform-origin: 50% 100%; animation: breathe 3.1s ease-in-out infinite; }
+[layer-name='Agent']:where([data-mood]) { transform-origin: 50% 100%; animation: breathe 3.1s ease-in-out infinite; }
 [layer-name='Eyes'] { translate: var(--look, 0 0); transition: translate var(--time-quick) linear; }
 [layer-name='Eye'] { transform-origin: 50% 60%; animation: blink 4.7s linear infinite; }
 [data-mood='asleep'] [layer-name='Eye'] { animation: none; }
@@ -151,31 +151,31 @@ input::placeholder { color: var(--color-quiet); }
 [data-does='read'] [layer-name='Eyes'], [data-does='review'] [layer-name='Eyes'] { animation: scan 3.4s steps(1) infinite; }
 [data-does='check'] [layer-name='Eyes'] { animation: doubt 3.8s var(--ease-move) infinite; }
 [data-does='prove'], [data-does='fix'] { animation: type 1.9s linear infinite; }
-[layer-name='Held'] *, [layer-name='Worn'] * { transform-box: fill-box; transform-origin: center; }
-[layer-name='Page'] { transform-origin: 0 50% !important; animation: leaf 4.2s ease-in-out infinite; }
-[layer-name='Said'] { transform-origin: 0 50% !important; animation: said 3.6s linear infinite; }
-[layer-name='Said']:nth-of-type(2) { animation-delay: 0.7s; }
-[layer-name='Said']:nth-of-type(3) { animation-delay: 1.4s; }
-[layer-name='Pencil'] { animation: scribble 0.7s linear infinite; }
-[layer-name='Bubble'] { animation: bubble 1.6s linear infinite; }
-[layer-name='Bubble'] + [layer-name='Bubble'] { animation-delay: 0.8s; }
-[layer-name='Lens'] { animation: sweep-over 3.8s var(--ease-move) infinite; }
-[layer-name='Hand'] { transform-origin: 50% 100% !important; animation: spin 4s steps(8) infinite; }
-[layer-name='Tick'] { animation: ticked 3.2s steps(1) infinite; }
-[layer-name='Tick'] + [layer-name='Tick'] { animation-delay: 0.9s; }
-[layer-name='Crate'] { animation: shove 1.7s ease-in-out infinite; }
-[layer-name='Iron'] { animation: dab 1.4s ease-in-out infinite; }
-[layer-name='Hammer'] { transform-origin: 0 100% !important; animation: strike 0.9s ease-in infinite; }
-[layer-name='Smoke'] { animation: smoke 1.4s linear infinite; }
-[layer-name='Spark'] { animation: spark 0.9s linear infinite; }
-[layer-name='Spark']:nth-child(1) { --to: 9px, -9px; }
-[layer-name='Spark']:nth-child(2) { --to: -6px, -10px; animation-delay: 0.08s; }
-[layer-name='Spark']:nth-child(3) { --to: 12px, -3px; animation-delay: 0.16s; }
+[data-gear] * { transform-box: fill-box; transform-origin: center; }
+[data-gear] [layer-name='Page'] { transform-origin: 0 50% !important; animation: leaf 4.2s ease-in-out infinite; }
+[data-gear] [layer-name='Said'] { transform-origin: 0 50% !important; animation: said 3.6s linear infinite; }
+[data-gear] [layer-name='Said']:nth-of-type(2) { animation-delay: 0.7s; }
+[data-gear] [layer-name='Said']:nth-of-type(3) { animation-delay: 1.4s; }
+[data-gear] [layer-name='Pencil'] { animation: scribble 0.7s linear infinite; }
+[data-gear] [layer-name='Bubble'] { animation: bubble 1.6s linear infinite; }
+[data-gear] [layer-name='Bubble'] + [layer-name='Bubble'] { animation-delay: 0.8s; }
+[data-gear] [layer-name='Lens'] { animation: sweep-over 3.8s var(--ease-move) infinite; }
+[data-gear] [layer-name='Hand'] { transform-origin: 50% 100% !important; animation: spin 4s steps(8) infinite; }
+[data-gear] [layer-name='Tick'] { animation: ticked 3.2s steps(1) infinite; }
+[data-gear] [layer-name='Tick'] + [layer-name='Tick'] { animation-delay: 0.9s; }
+[data-gear] [layer-name='Crate'] { animation: shove 1.7s ease-in-out infinite; }
+[data-gear] [layer-name='Iron'] { animation: dab 1.4s ease-in-out infinite; }
+[data-gear] [layer-name='Hammer'] { transform-origin: 0 100% !important; animation: strike 0.9s ease-in infinite; }
+[data-gear] [layer-name='Smoke'] { animation: smoke 1.4s linear infinite; }
+[data-gear] [layer-name='Spark'] { animation: spark 0.9s linear infinite; }
+[data-gear] [layer-name='Spark']:nth-child(1) { --to: 9px, -9px; }
+[data-gear] [layer-name='Spark']:nth-child(2) { --to: -6px, -10px; animation-delay: 0.08s; }
+[data-gear] [layer-name='Spark']:nth-child(3) { --to: 12px, -3px; animation-delay: 0.16s; }
 [data-does='test'] { animation: bounce 1.5s ease-in-out infinite; }
 [data-does='merge'] { animation: push 1.7s ease-in-out infinite; }
 [data-mood='inside'] { animation: none; }
-.worker:active > [layer-name='Agent'], .one:active > [layer-name='Agent'] { animation: squash var(--time-move) both; }
-@media (hover: hover) { .worker:hover > [layer-name='Agent'], .one:hover > [layer-name='Agent'] { animation: bounce 0.6s ease-in-out infinite; } }
+.worker:active > [layer-name='Agent']:where([data-mood]), .one:active > [layer-name='Agent']:where([data-mood]) { animation: squash var(--time-move) both; }
+@media (hover: hover) { .worker:hover > [layer-name='Agent']:where([data-mood]), .one:hover > [layer-name='Agent']:where([data-mood]) { animation: bounce 0.6s ease-in-out infinite; } }
 
 .grid > * { animation: settle 420ms var(--ease-move) backwards; animation-delay: calc(min(sibling-index(), 10) * 35ms); }
 [layer-name='Columns'] [layer-name='Plot'] > div > *, [layer-name='Trends'] [layer-name='Plot'] > div > div { transform-origin: 50% 100%; animation: rise 520ms var(--ease-move) backwards; }

@@ -22,7 +22,7 @@ export default function Bars({
   return (
     <div layer-name="Bars" style={{ display: 'flex', flexDirection: 'column', gap: 'var(--spacing-xs)', width: '100%', minWidth: 0 }}>
       {rows.map((row) => (
-        <a key={row.name} layer-name={row.name} {...(row.href ? { href: row.href, 'data-press': '' } : {})} style={{ display: 'flex', flexDirection: 'column', justifyContent: 'center', gap: 6, minHeight: 'var(--spacing-target)', color: 'inherit', textDecoration: 'none' }}>
+        <a key={row.name} layer-name="Bar row" {...(row.href ? { href: row.href, 'data-press': '' } : {})} style={{ display: 'flex', flexDirection: 'column', justifyContent: 'center', gap: 6, minHeight: 'var(--spacing-target)', color: 'inherit', textDecoration: 'none' }}>
           <div style={{ display: 'flex', justifyContent: 'space-between', gap: 'var(--spacing-m)' }}>
             <Words kind="small" firm cut>{row.name}</Words>
             <Words kind="small" tone="quiet" cut>{row.said}</Words>
