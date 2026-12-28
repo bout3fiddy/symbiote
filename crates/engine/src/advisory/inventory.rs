@@ -29,7 +29,12 @@ pub(super) struct Locked {
     pub direct: Vec<(LockedPackage, Declared)>,
 }
 
-pub(super) fn collect_locked(repo: &Repo, head: &str) -> Result<Locked> {
+pub(super) fn collect_locked(
+    repo: &Repo,
+    head: &str,
+    check: &dyn Fn() -> Result<()>,
+) -> Result<Locked> {
+    check()?;
     let tree = repo.bytes(
         &["ls-tree", "-r", "--name-only", "-z", head],
         vec![],
@@ -53,6 +58,7 @@ pub(super) fn collect_locked(repo: &Repo, head: &str) -> Result<Locked> {
     let mut locked = Locked::default();
     let mut seen = BTreeSet::new();
     for path in lock_paths {
+        check()?;
         let raw = repo.bytes(
             &["cat-file", "blob", &format!("{head}:{path}")],
             vec![],
@@ -65,7 +71,8 @@ pub(super) fn collect_locked(repo: &Repo, head: &str) -> Result<Locked> {
         hasher.update(b"\0");
         let text = String::from_utf8(raw)?;
         if let Some(folder) = path.strip_suffix("bun.lock") {
-            declared(repo, (head, folder), &text, &mut hasher, &mut locked.direct)?;
+            let into = (&mut hasher, &mut locked.direct);
+            declared(repo, (head, folder), &text, into, check)?;
         }
         let parsed = match path.rsplit('/').next().unwrap_or(&path) {
             "bun.lock" => parse_bun_lock(&text),
@@ -94,15 +101,21 @@ fn declared(
     repo: &Repo,
     (head, root): (&str, &str),
     text: &str,
-    hasher: &mut Sha256,
-    direct: &mut Vec<(LockedPackage, Declared)>,
+    (hasher, direct): (&mut Sha256, &mut Vec<(LockedPackage, Declared)>),
+    check: &dyn Fn() -> Result<()>,
 ) -> Result<()> {
     assert!(root.is_empty() || root.ends_with('/'));
     let Some(lock) = read_bun_lock(text) else {
         return Ok(());
     };
     let workspaces = lock["workspaces"].as_object().into_iter().flatten();
-    for (folder, _) in workspaces.take(WORKSPACES_MAX) {
+    let folders: Vec<_> = workspaces.take(WORKSPACES_MAX + 1).collect();
+    ensure!(
+        folders.len() <= WORKSPACES_MAX,
+        "more than {WORKSPACES_MAX} workspaces in {root}bun.lock"
+    );
+    for (folder, _) in folders {
+        check()?;
         let slash = if folder.is_empty() { "" } else { "/" };
         let manifest = format!("{root}{folder}{slash}package.json");
         let blob = format!("{head}:{manifest}");
@@ -116,15 +129,8 @@ fn declared(
         let Ok(read) = serde_json::from_slice(&raw) else {
             continue;
         };
-        for (package, section, requirement) in bun_direct(&lock, folder, &read) {
-            let declared = Declared {
-                lockfile: format!("{root}bun.lock"),
-                manifest: manifest.clone(),
-                section: section.into(),
-                requirement,
-            };
-            direct.push((package, declared));
-        }
+        let lockfile = format!("{root}bun.lock");
+        direct.extend(bun_direct(&lock, folder, &read, (&lockfile, &manifest)));
         ensure!(direct.len() <= LOCKED_PACKAGES_MAX, "too many declarations");
     }
     Ok(())

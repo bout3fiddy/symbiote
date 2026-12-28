@@ -195,29 +195,32 @@ impl Repo {
     }
 
     fn advisory_status(&self, attention: &mut BTreeSet<&'static str>) -> Result<Value> {
-        let advisories = self.read_status("advisories.json")?;
-        let reachable_advisories = advisories["items"]
+        let advisories = self.read_status("advisory-ledger.json")?;
+        let items = advisories["items"]
             .as_array()
-            .map(|items| {
-                items
-                    .iter()
-                    .filter(|item| item["reachable"].as_bool() != Some(false))
-                    .count()
-            })
-            .unwrap_or_default();
-        if reachable_advisories > 0 {
+            .map_or(&[][..], Vec::as_slice);
+        let judged = |verdict| {
+            let held = items.iter();
+            held.filter(|item| item["reachable"].as_bool() == verdict)
+                .count()
+        };
+        let (reachable, unchecked) = (judged(Some(true)), judged(None));
+        if reachable + unchecked > 0 {
             attention.insert("reachable_advisory");
         }
-        let count = advisories["items"].as_array().map_or(0, Vec::len);
-        assert!(reachable_advisories <= count);
-        Ok(json!({"count":count,"reachable":reachable_advisories}))
+        let more = items.iter().filter_map(|item| item["direct_more"].as_u64());
+        assert!(reachable + unchecked <= items.len());
+        Ok(
+            json!({"count":items.len(),"reachable":reachable,"unchecked":unchecked,
+            "more_declarations":more.sum::<u64>()}),
+        )
     }
 
     pub(crate) fn read_status(&self, name: &str) -> Result<Value> {
         const STATUS_BYTES_MAX: usize = 16 * 1024 * 1024;
         assert!(matches!(
             name,
-            "simulation.json" | "advisories.json" | "idle.json"
+            "simulation.json" | "advisory-ledger.json" | "idle.json"
         ));
         let path = self.state_dir.join(name);
         if !path.try_exists()? {
@@ -297,7 +300,7 @@ impl Repo {
             "escape_shas": seeds.get("escape_shas").cloned().unwrap_or_else(|| json!([])),
             "failure": seeds.get("failure").cloned().unwrap_or(Value::Null),
         });
-        let advisories = self.read_status("advisories.json")?;
+        let advisories = self.read_status("advisory-ledger.json")?;
         Ok(json!({
             "current": current,
             "window": last,

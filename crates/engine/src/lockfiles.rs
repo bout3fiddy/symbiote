@@ -1,6 +1,6 @@
 use serde_json::Value;
 use std::collections::BTreeSet;
-use symbiote_core::advisory::{LOCKED_PACKAGES_MAX, LockedPackage};
+use symbiote_core::advisory::{Declared, LOCKED_PACKAGES_MAX, LockedPackage};
 
 const READ_MAX: usize = LOCKED_PACKAGES_MAX + 1;
 const NAME_BYTES_MAX: usize = 256;
@@ -95,7 +95,8 @@ pub(crate) fn bun_direct(
     lock: &Value,
     folder: &str,
     manifest: &Value,
-) -> Vec<(LockedPackage, &'static str, String)> {
+    (lockfile, path): (&str, &str),
+) -> Vec<(LockedPackage, Declared)> {
     let workspace = &lock["workspaces"][folder];
     let owner = workspace["name"].as_str();
     let mut found = Vec::new();
@@ -112,27 +113,45 @@ pub(crate) fn bun_direct(
                 continue;
             }
             let own = owner.and_then(|owner| lock["packages"].get(format!("{owner}/{name}")));
-            let entry = own.or_else(|| lock["packages"].get(name));
-            let spec = entry.and_then(|entry| entry[0].as_str());
+            let is_peer = section == "peerDependencies";
+            let is_optional = manifest["peerDependenciesMeta"][name]["optional"] == true;
+            let is_hoisted = !is_peer || owner.is_none() && !is_optional;
+            let hoisted = lock["packages"].get(name).filter(|_| is_hoisted);
+            let spec = own.or(hoisted).and_then(|entry| entry[0].as_str());
             let Some((resolved, version)) = spec.and_then(|spec| spec.rsplit_once('@')) else {
                 continue;
             };
-            if resolved == name && version.starts_with(|first: char| first.is_ascii_digit()) {
+            let is_number = version.starts_with(|first: char| first.is_ascii_digit());
+            if resolved == aliased(name, requirement) && is_number {
                 let package = LockedPackage {
                     ecosystem: "npm".into(),
-                    name: name.clone(),
+                    name: resolved.into(),
                     version: version.into(),
                 };
-                found.push((package, section, requirement.into()));
+                let declared = Declared {
+                    lockfile: lockfile.into(),
+                    manifest: path.into(),
+                    section: section.into(),
+                    name: name.clone(),
+                    requirement: requirement.into(),
+                };
+                found.push((package, declared));
             }
         }
     }
-    assert!(
-        found
-            .iter()
-            .all(|(package, ..)| !package.version.is_empty())
-    );
+    assert!(found.iter().all(|(package, _)| !package.version.is_empty()));
     found
+}
+
+fn aliased<'a>(name: &'a str, requirement: &'a str) -> &'a str {
+    let Some(target) = requirement.strip_prefix("npm:") else {
+        return name;
+    };
+    let bare = target.rsplit_once('@').map(|(bare, _)| bare);
+    let resolved = bare.filter(|bare| !bare.is_empty()).unwrap_or(target);
+    assert!(target.starts_with(resolved));
+    assert!(resolved.len() <= requirement.len());
+    resolved
 }
 
 pub fn parse_cargo_lock(text: &str) -> Vec<LockedPackage> {

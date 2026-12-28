@@ -4,7 +4,7 @@ use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
 use symbiote_core::pace::DAY_MS;
 
-const FILE: &str = "advisories.json";
+const FILE: &str = "advisory-ledger.json";
 const LEDGER_BYTES_MAX: usize = 4 * 1024 * 1024;
 const HASH_CHARS: usize = 64;
 const SOURCE_BYTES_MAX: usize = 64;
@@ -107,6 +107,13 @@ pub(super) fn load(repo: &Repo) -> Result<Option<Cached>> {
     saved.validate()?;
     assert!(saved.ledger.items.len() <= ADVISORIES_MAX);
     Ok(Some(saved))
+}
+
+pub(super) fn is_overtaken(repo: &Repo, began_ms: u64, now_ms: u64) -> bool {
+    assert!(began_ms > 0);
+    assert!(repo.state_dir.is_absolute());
+    matches!(load(repo), Ok(Some(saved))
+        if saved.ledger.scanned_ms > began_ms && saved.ledger.scanned_ms <= now_ms)
 }
 
 pub(super) fn save(repo: &Repo, entry: &Cached) -> Result<()> {

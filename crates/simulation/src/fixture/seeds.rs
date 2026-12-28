@@ -325,7 +325,7 @@ fn skip_broken(repo: &Repo, head: &str) -> Result<()> {
 
 fn check_advisories(repo: &Repo) -> Result<()> {
     fs::write(
-        repo.state_dir.join("advisories.json"),
+        repo.state_dir.join("advisory-ledger.json"),
         serde_json::to_vec(&json!({
             "head": repo.base()?.head,
             "lock_hash": "abc",
@@ -342,12 +342,19 @@ fn check_advisories(repo: &Repo) -> Result<()> {
                 "fixed": "2.2.3",
                 "reachable": true,
                 "reason": "called by client"
+            }, {
+                "id": "GHSA-test-2",
+                "package": "idna",
+                "direct_more": 2
             }]
         }))?,
     )?;
     let adv_report = repo.report(16)?;
     let adv_inbox = repo.inbox(16)?;
-    assert!(adv_report["advisories"]["reachable"] == 1);
+    assert_eq!(
+        adv_report["advisories"],
+        json!({"count": 2, "reachable": 1, "unchecked": 1, "more_declarations": 2})
+    );
     assert!(
         adv_report["attention"]
             .as_array()
@@ -356,7 +363,7 @@ fn check_advisories(repo: &Repo) -> Result<()> {
     assert!(
         adv_inbox["advisories"]
             .as_array()
-            .is_some_and(|a| a.len() == 1),
+            .is_some_and(|a| a.len() == 2),
         "advisory surfacing failed: report={adv_report}"
     );
 

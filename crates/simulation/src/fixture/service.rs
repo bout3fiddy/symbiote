@@ -34,6 +34,7 @@ pub(super) fn replay() -> Result<()> {
     handed_in(case).context("a bug handed in during a long hunt")?;
     crowded(case).context("a jar with two places left")?;
     out_of_money(case).context("steps without an allowance")?;
+    restarted(case).context("a look while a delivery waits")?;
     delivered(case).context("rounds with a code host")
 }
 
@@ -690,6 +691,31 @@ fn signs_in(seen: &Loop<'_>) -> Result<()> {
     seen.until("github_login_pending")?;
     assert_eq!(seen.logins(), 4, "went on with a lost connection");
     Ok(())
+}
+
+fn restarted(case: Sample) -> Result<()> {
+    let dir = tempdir()?;
+    let origin = init(dir.path(), case)?;
+    let url = format!("file://{}", origin.root.display());
+    let connected = connect(Path::new(&url), Access::Preview)?;
+    let repo = Arc::new(connected.repo);
+    crate::delivery::preflight(&repo)?;
+    repo.git(&["config", "user.name", "Host"])?;
+    repo.git(&["config", "user.email", "host@localhost"])?;
+    attached(&repo, false, 1, |seen| {
+        seen.until("ready")?;
+        Ok(())
+    })?;
+    assert!(!repo.deliveries()?.is_empty(), "nothing waits");
+    let ledger = repo.state_dir.join("advisory-ledger.json");
+    if ledger.exists() {
+        fs::remove_file(&ledger)?;
+    }
+    attached(&repo, false, 1, |_| {
+        idle::until("a look for known holes", || ledger.exists())?;
+        assert!(!repo.deliveries()?.is_empty(), "nothing waited");
+        Ok(())
+    })
 }
 
 fn delivered(case: Sample) -> Result<()> {

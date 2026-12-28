@@ -212,7 +212,7 @@ Every request gets its own row in `~/.symbiote/ledger.db`, with its round and it
 symbiote advisories . --json
 ```
 
-`advisories` sends the names and versions of up to 2,048 packages to [OSV](https://osv.dev/) and lists the security holes known there. It reads `Cargo.lock`, `package-lock.json`, `bun.lock`, `uv.lock` and `go.sum` and skips every other lockfile. With `--check-reachability` a paid model also judges whether your code can reach them.
+`advisories` sends the names and versions of up to 2,048 packages to [OSV](https://osv.dev/) and lists the security holes known there. It reads `Cargo.lock`, `package-lock.json`, `bun.lock`, `uv.lock` and `go.sum` and skips every other lockfile. With `--check-reachability` a paid model also judges whether your code can reach them. That judgement is kept while only code changes, at most until the next daily look replaces the report.
 
 ## simulate
 

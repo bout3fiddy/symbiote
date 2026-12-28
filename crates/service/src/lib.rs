@@ -2,7 +2,7 @@ mod batch;
 mod delivery;
 mod look;
 mod notice;
-pub use look::{LOOK_AGAIN_MS, LOOK_RETRY_MS, Look, look_out};
+pub use look::{FETCH_MS_MAX, INVENTORY_MS_MAX, LOOK_AGAIN_MS, LOOK_RETRY_MS, Look, look_out};
 pub use notice::{notify, notify_all, status};
 
 use anyhow::{Context, Result};
@@ -57,7 +57,6 @@ struct Service<'a, H> {
     repo: &'a Repo,
     settings: &'a Settings,
     host: &'a H,
-    is_synced: AtomicBool,
 }
 
 struct Watch<S: SignIn> {
@@ -77,7 +76,6 @@ pub fn run<H: Host>(repo: &Repo, settings: &Settings, host: &H) -> Result<()> {
         repo,
         settings,
         host,
-        is_synced: AtomicBool::new(false),
     };
     let socket = notice::socket(&settings.home, repo);
     let signal = notice::listen(&socket)?;
@@ -85,8 +83,7 @@ pub fn run<H: Host>(repo: &Repo, settings: &Settings, host: &H) -> Result<()> {
     std::thread::scope(|scope| {
         if !settings.once {
             let is_over = || is_over.load(Ordering::Relaxed) || service.stopped();
-            let is_ready =
-                || service.is_synced.load(Ordering::Relaxed) && !repo.is_paused().unwrap_or(true);
+            let is_ready = || !repo.is_paused().unwrap_or(true);
             scope.spawn(move || idle::keep(H::MACHINE, (repo, settings.runtime), is_over));
             scope.spawn(move || look_out(repo, || host.advisories(), is_ready, is_over));
         }

@@ -54,7 +54,7 @@ pub fn scan(
     force: bool,
 ) -> Result<AdvisoryLedger> {
     let base = repo.base()?;
-    let locked = inventory::collect_locked(repo, &base.head)?;
+    let locked = inventory::collect_locked(repo, &base.head, &|| Ok(()))?;
     assert!(locked.packages.len() <= LOCKED_PACKAGES_MAX);
     let name = source.name();
     ensure!(!name.is_empty(), "missing advisory source");
@@ -87,7 +87,9 @@ pub fn scan(
         entry.review = Some(Review { runtime });
     }
     ensure!(repo.base()? == base, "base changed during advisory scan");
-    cache::save(repo, &entry)?;
+    if !cache::is_overtaken(repo, now_ms, crate::now_ms()?) {
+        cache::save(repo, &entry)?;
+    }
     Ok(entry.ledger)
 }
 
@@ -99,6 +101,7 @@ pub enum Due {
 pub struct Wanted {
     head: String,
     locked: Locked,
+    began_ms: u64,
 }
 
 impl Wanted {
@@ -107,10 +110,10 @@ impl Wanted {
     }
 }
 
-pub fn due(repo: &Repo, source: &str, now_ms: u64) -> Result<Due> {
+pub fn due(repo: &Repo, source: &str, now_ms: u64, check: &dyn Fn() -> Result<()>) -> Result<Due> {
     ensure!(!source.is_empty(), "missing advisory source");
     let head = repo.base()?.head;
-    let locked = inventory::collect_locked(repo, &head)?;
+    let locked = inventory::collect_locked(repo, &head, check)?;
     assert!(locked.packages.len() <= LOCKED_PACKAGES_MAX);
     if let Some(saved) = cache::load(repo)?
         && saved.is_current(source, &locked, now_ms)
@@ -119,24 +122,35 @@ pub fn due(repo: &Repo, source: &str, now_ms: u64) -> Result<Due> {
         assert!(at_ms > now_ms);
         return Ok(Due::At(at_ms));
     }
-    Ok(Due::Now(Wanted { head, locked }))
+    Ok(Due::Now(Wanted {
+        head,
+        locked,
+        began_ms: now_ms,
+    }))
 }
 
 pub fn record(
     repo: &Repo,
     source: &str,
-    wanted: Wanted,
-    records: Vec<AdvisoryRecord>,
+    (wanted, records): (Wanted, Vec<AdvisoryRecord>),
     now_ms: u64,
-) -> Result<()> {
+    check: &dyn Fn() -> Result<()>,
+) -> Result<bool> {
     assert!(!source.is_empty());
     assert!(!wanted.head.is_empty());
+    let head = repo.base()?.head;
+    let is_moved = head != wanted.head
+        && inventory::collect_locked(repo, &head, check)?.hash != wanted.locked.hash;
+    if is_moved || cache::is_overtaken(repo, wanted.began_ms, now_ms) {
+        return Ok(false);
+    }
     let entry = Cached {
         source: source.to_owned(),
-        ledger: ledger(wanted.head, wanted.locked, records, now_ms)?,
+        ledger: ledger(wanted.head, wanted.locked, records, wanted.began_ms)?,
         review: None,
     };
-    cache::save(repo, &entry)
+    cache::save(repo, &entry)?;
+    Ok(true)
 }
 
 fn ledger(
@@ -173,7 +187,11 @@ fn carry(records: &mut [AdvisoryRecord], direct: &[(LockedPackage, Declared)]) {
         };
         let held = direct.iter().filter(|(package, _)| is_held(package));
         let held = held.map(|(_, declared)| declared.clone());
-        record.direct = held.take(DECLARED_MAX).collect();
+        let mut held: Vec<_> = held.collect();
+        let more = held.len().saturating_sub(DECLARED_MAX);
+        held.truncate(DECLARED_MAX);
+        record.direct = held;
+        record.direct_more = (more > 0).then_some(more);
         assert!(record.direct.len() <= DECLARED_MAX);
         assert!(record.direct.len() <= direct.len());
     }

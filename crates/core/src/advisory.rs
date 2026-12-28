@@ -32,6 +32,7 @@ pub struct Declared {
     pub lockfile: String,
     pub manifest: String,
     pub section: String,
+    pub name: String,
     pub requirement: String,
 }
 
@@ -59,6 +60,8 @@ pub struct AdvisoryRecord {
     pub cure: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub direct: Vec<Declared>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub direct_more: Option<usize>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reachable: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -159,6 +162,7 @@ fn record(pkg: &LockedPackage, hole: &AdvisoryInput, cure: Option<String>) -> Ad
         fixed: fixed.unwrap_or_else(|| UNFIXED.into()),
         cure,
         direct: Vec::new(),
+        direct_more: None,
         reachable: None,
         reason: None,
     }
