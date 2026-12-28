@@ -236,7 +236,9 @@ pub(crate) fn base(plan: &Plan) -> String {
     assert!(recipe.setup.iter().all(|command| !command.is_empty()));
     let mut same = json!([plan.base.head, recipe.runtime, recipe.setup, undo]);
     if let (Some(parts), Some(installed)) = (same.as_array_mut(), &plan.installed) {
-        parts.push(json!(installed));
+        let files = installed.files.iter();
+        let files: Vec<_> = files.map(|file| (&file.path, &file.contents)).collect();
+        parts.push(json!(files));
     }
     format!("base-{}", digest(&same))
 }

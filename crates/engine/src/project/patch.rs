@@ -273,6 +273,23 @@ fn changes(path: &str, (source, patched): (&str, &str), patch: &str) -> Vec<File
     })
 }
 
+pub(crate) fn lines_changed(path: &str, (old, new): (&str, &str)) -> Result<Vec<FileEdit>> {
+    let lines = |text: &str| text.split_inclusive('\n').count();
+    ensure!(lines(old) == lines(new), "{path} gained or lost lines");
+    ensure!(old != new, "{path} did not change");
+    let pairs = old.split_inclusive('\n').zip(new.split_inclusive('\n'));
+    let hunks = pairs.enumerate().filter(|(_, (old, new))| old != new);
+    let hunks: String = hunks
+        .map(|(at, _)| format!("@@ -{0} +{0} @@\n", at + 1))
+        .collect();
+    assert!(!hunks.is_empty());
+    let edits = changes(path, (old, new), &hunks);
+    let fits = |edit: &FileEdit| edit.before.len().max(edit.after.len()) <= EDIT_BYTES_MAX;
+    ensure!(edits.iter().all(fits), "{path} cannot be changed in place");
+    assert!(!edits.is_empty());
+    Ok(edits)
+}
+
 fn narrowed(
     source: &str,
     [old, new]: &[Vec<&str>; 2],
@@ -454,10 +471,12 @@ fn check_hardening(file: &Patch, orig: &str, plan: &Plan) -> Result<(), String> 
     Ok(())
 }
 
-fn replace(path: &str, source: &str, before: &str, after: &str) -> Result<String, String> {
-    if source.len() > SOURCE_BYTES_MAX {
-        return Err(format!("oversized original for {path}"));
-    }
+pub(crate) fn replace(
+    path: &str,
+    source: &str,
+    before: &str,
+    after: &str,
+) -> Result<String, String> {
     if before.trim().is_empty() {
         return Err(format!("empty before substring for {path}"));
     }

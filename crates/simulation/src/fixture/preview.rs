@@ -100,7 +100,8 @@ fn resolved(variant: &Value, lock: &str, registry: &str) -> Ran {
         Some("elsewhere") => moved.replace("zod-4.6.6.tgz", "zod-4.6.7.tgz"),
         _ => moved,
     };
-    let release = json!({"integrity": "sha512-new", "tarball": tarball});
+    let release = json!({"integrity": "sha512-new", "tarball": tarball,
+        "published": "2026-01-01T00:00:00Z"});
     said(0, format!("{release}\n{text}"))
 }
 
@@ -320,7 +321,7 @@ fn unsuitable() -> Result<()> {
         let repo = project(dir.path(), case)?;
         let holes = vec![("GHSA-zod", "4.0.0", fixed)];
         let ledger = scan(&repo, &mut Known(holes), None, None, true)?;
-        let error = choose(&ledger, "GHSA-zod").err().context("chose")?;
+        let error = choose(&ledger, "GHSA-zod", HERE).err().context("chose")?;
         assert!(
             format!("{error:#}").contains(why),
             "{requirement}: {error:#}"
@@ -330,14 +331,15 @@ fn unsuitable() -> Result<()> {
     let repo = project(dir.path(), PLAIN)?;
     let mut ledger = scan(&repo, &mut Known(vec![CURED]), None, None, true)?;
     ledger.items[0].direct[0].lockfile = "sub/bun.lock".into();
-    let mut update = choose(&ledger, "GHSA-zod")?;
+    let mut update = choose(&ledger, "GHSA-zod", HERE)?;
     let head = repo.base()?.head;
-    let error = repo.resolution(&head, &update, HERE).err();
+    let error = repo.resolution(&head, &update).err();
     let error = error.context("took a nested lockfile")?;
     assert!(format!("{error:#}").contains("subfolder"), "{error:#}");
     update.lockfile = "bun.lock".into();
     for address in ["ftp://x", "https://name@x", "https://x/"] {
-        assert!(repo.resolution(&head, &update, address).is_err());
+        update.registry = address.into();
+        assert!(repo.resolution(&head, &update).is_err());
     }
     Ok(())
 }

@@ -1,10 +1,30 @@
 use crate::machine;
 use crate::sandbox::Sandbox;
 use crate::verification;
-use anyhow::{Context, Result, ensure};
+use anyhow::{Result, bail, ensure};
 use serde_json::{Value, json};
-use symbiote_engine::Repo;
-use symbiote_engine::advisory::{AdvisoryLedger, AdvisorySource, choose};
+use symbiote_core::Update;
+use symbiote_engine::advisory::{AdvisoryLedger, AdvisorySource, Resolved, choose};
+use symbiote_engine::{Repo, Sheet};
+
+pub fn resolve(
+    sandbox: &mut impl Sandbox,
+    repo: &Repo,
+    (head, update): (&str, &Update),
+    source: &mut impl AdvisorySource,
+) -> Result<Resolved> {
+    let resolution = repo.resolution(head, update)?;
+    let answer = machine::resolve(sandbox.machine(), resolution.path(), &resolution.config())?;
+    let resolved = resolution.accept(repo, &answer)?;
+    let holes = source.fetch(&[resolved.package()])?;
+    if let Some(hole) = holes.first() {
+        bail!("the update brings in {} in {}", hole.id, hole.package);
+    }
+    assert_eq!(&resolved.change.update, update);
+    assert!(!resolved.edit.edits.is_empty());
+    assert_eq!(resolved.package().version, update.to);
+    Ok(resolved)
+}
 
 pub fn preview(
     sandbox: &mut impl Sandbox,
@@ -14,24 +34,19 @@ pub fn preview(
 ) -> Result<Value> {
     let base = repo.base()?;
     ensure!(ledger.head == base.head, "the report is for another commit");
-    let update = choose(ledger, id)?;
-    let resolution = repo.resolution(&base.head, &update, registry)?;
-    let resolved = machine::resolve(sandbox.machine(), resolution.path(), &resolution.config())?;
-    let (candidate, resolved) = resolution.candidate(&resolved)?;
-    assert_eq!(candidate.name, update.package);
-    assert_eq!(candidate.version, update.to);
-    let holes = source.fetch(std::slice::from_ref(&candidate))?;
-    if let Some(hole) = holes.first() {
-        anyhow::bail!("the update brings in {} in {}", hole.id, hole.package);
-    }
-    let inventory = repo.discover_base(base.clone(), Some(resolution.runtime()))?;
-    let mut plan = repo.plan(inventory, resolution.runtime())?;
+    let update = choose(ledger, id, registry)?;
+    let resolved = resolve(sandbox, repo, (&base.head, &update), source)?;
+    let runtime = resolved.runtime;
+    let inventory = repo.discover_base(base.clone(), Some(runtime))?;
+    let mut plan = repo.plan(inventory, runtime)?;
     let snapshot = repo.snapshot(&plan)?;
-    resolution.apply(&mut plan, &snapshot, resolved)?;
+    snapshot.install(&mut plan, (&update, &resolved.edit))?;
     assert!(plan.installed.is_some());
     sandbox.prepare(&plan, &snapshot)?;
-    verification::installed(sandbox, &plan, &snapshot)
-        .context("the installed update does not pass the checks")?;
+    let fault = verification::installed(sandbox, &plan, &snapshot, &mut Sheet::default())?;
+    if let Some(why) = fault {
+        bail!("the installed update does not pass the checks: {why}");
+    }
     ensure!(repo.base()? == base, "base changed during the preview");
     Ok(json!({"update": update, "verified": true}))
 }

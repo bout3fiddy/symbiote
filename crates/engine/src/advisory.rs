@@ -15,7 +15,7 @@ use symbiote_core::advisory::{
     ADVISORIES_MAX, AdvisoryRecord, Declared, LOCKED_PACKAGES_MAX, LockedPackage,
 };
 use symbiote_core::pace::DAY_MS;
-pub use update::{REGISTRY, Resolution, Update, choose};
+pub use update::{REGISTRY, Resolution, Resolved, choose};
 
 const DECLARED_MAX: usize = 32;
 

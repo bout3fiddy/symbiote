@@ -35,7 +35,7 @@ def release():
     entry = listed.get(version) if isinstance(listed, dict) else None
     dist = entry.get("dist") if isinstance(entry, dict) else None
     dist = dist if isinstance(dist, dict) else {}
-    found = {key: dist.get(key) for key in ("integrity", "tarball")}
+    found = {key: dist.get(key) for key in ("integrity", "tarball")} | {"published": published}
     if not all(isinstance(value, str) for value in found.values()):
         refuse(f"the registry does not say what {name} {version} holds")
     return found

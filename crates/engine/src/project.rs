@@ -6,7 +6,7 @@ mod snapshot;
 
 pub(crate) use documents::{CONFIGURATION, SPEC};
 pub use patch::normalized_text;
-pub(crate) use patch::skips;
+pub(crate) use patch::{lines_changed, replace, skips};
 use paths::{
     context_paths, local_imports, matches_source_stem, safe_path, secret_path, secret_paths,
 };
@@ -104,7 +104,7 @@ pub struct Plan {
     pub basis: Option<Basis>,
     pub overruled: Vec<crate::Overruled>,
     pub closed: BTreeSet<String>,
-    pub installed: Option<String>,
+    pub installed: Option<Installed>,
     pub(crate) documents: std::collections::BTreeMap<String, String>,
     config: (Config, serde_json::Value),
     files: Vec<File>,
@@ -115,7 +115,13 @@ pub struct Companion {
     pub path: String,
     pub source: String,
 }
-#[derive(Clone)]
+#[derive(Debug)]
+pub struct Installed {
+    pub edit: Edit,
+    pub files: Vec<Patch>,
+}
+
+#[derive(Clone, Debug)]
 pub struct Patch {
     pub path: String,
     pub mode: String,
@@ -214,7 +220,7 @@ impl Plan {
         &mut self,
         install: Vec<String>,
         installed: Vec<String>,
-        digest: String,
+        new: Installed,
     ) -> Result<()> {
         self.recipe.setup = vec![install];
         self.recipe.checks.insert(0, installed);
@@ -228,9 +234,17 @@ impl Plan {
         ensure!(is_bounded(&self.recipe.setup), "too many setup commands");
         ensure!(is_bounded(&self.recipe.checks), "too many checks");
         assert!(self.installed.is_none());
-        assert!(!digest.is_empty());
-        self.installed = Some(digest);
+        assert!(!new.files.is_empty());
+        self.installed = Some(new);
         Ok(())
+    }
+
+    pub(crate) fn mode(&self, path: &str) -> Result<String> {
+        let file = self.files.iter().find(|file| file.path == path);
+        let mode = file.with_context(|| format!("the project holds no {path}"))?;
+        assert!(matches!(&*mode.mode, "100644" | "100755"));
+        assert_eq!(mode.path, path);
+        Ok(mode.mode.clone())
     }
 
     pub fn key(&self) -> String {

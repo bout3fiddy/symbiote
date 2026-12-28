@@ -93,22 +93,26 @@ pub(crate) fn installed(
     sandbox: &mut impl Sandbox,
     plan: &Plan,
     snapshot: &Snapshot,
-) -> Result<()> {
+    sheet: &mut Sheet,
+) -> Result<Option<String>> {
+    assert!(plan.installed.is_some());
     let paths = std::slice::from_ref(&plan.target);
     let step = Step::Baseline;
     let mut config = configuration(plan, snapshot, &step, paths, None, Checks::default())?;
     config["suite"] = true.into();
     assert!(config["probe"].is_null());
-    let verdict = run_once(sandbox, (plan, snapshot), &config)?;
+    let started = Instant::now();
+    let ran = run_once(sandbox, (plan, snapshot), &config);
+    let mut verdict = ran.inspect_err(|error| sheet.meter.checks.extend(died(error, started)))?;
+    sheet.meter.checks = std::mem::take(&mut verdict.timings);
     assert!(verdict.probes.is_empty());
-    let said = verdict.check_diagnostic.unwrap_or_default();
-    ensure!(verdict.checks, "a check fails: {said:.2000}");
-    let is_held = |probe: &Probe| probe.observe(plan.recipe.runtime) == Observation::Pass;
-    ensure!(
-        verdict.guards.len() == plan.guards.len() && verdict.guards.iter().all(is_held),
-        "a test of an earlier fix fails"
-    );
-    Ok(())
+    if !verdict.checks {
+        let said = verdict.check_diagnostic.unwrap_or_default();
+        return Ok(Some(format!("a check fails: {said:.2000}")));
+    }
+    let guards = guard_results(plan, &step, (&mut verdict, &[]), sheet)?;
+    let failed = guards.failed(&plan.recipe);
+    Ok(failed.map(|_| "a test of an earlier fix fails".into()))
 }
 
 fn died(error: &anyhow::Error, started: Instant) -> Option<Check> {

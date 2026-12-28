@@ -122,6 +122,29 @@ pub struct Proof {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct Update {
+    pub ids: Vec<String>,
+    pub package: String,
+    pub from: String,
+    pub to: String,
+    pub lockfile: String,
+    pub manifest: String,
+    pub section: String,
+    pub registry: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct Change {
+    pub update: Update,
+    pub integrity: String,
+    pub published: String,
+    pub before: String,
+    pub after: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Candidate {
     pub proof: Proof,
     pub edit: Edit,

@@ -1,15 +1,17 @@
 use super::AdvisoryLedger;
+use super::inventory::collect_locked;
 use crate::git::scratch;
 use crate::lockfiles::read_bun_lock;
 use crate::profile::{Updating, updating};
-use crate::{Plan, Repo, Runtime, Snapshot};
+use crate::project::{Installed, Patch, lines_changed, replace};
+use crate::{Plan, Repo, Runtime, Snapshot, bounded};
 use anyhow::{Context, Result, bail, ensure};
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
 use std::fs;
 use std::path::{Component, Path};
-use symbiote_core::advisory::{LockedPackage, compatible};
+use symbiote_core::advisory::{AdvisoryRecord, LockedPackage, compatible};
+use symbiote_core::{Change, Edit, Update};
 use tempfile::TempDir;
 
 const FILE_BYTES_MAX: usize = 4 * 1024 * 1024;
@@ -27,21 +29,9 @@ const _: () = {
     assert!(RESOLVE_SECS > 0);
 };
 
-#[derive(Clone, Debug, Serialize)]
-pub struct Update {
-    pub id: String,
-    pub package: String,
-    pub from: String,
-    pub to: String,
-    pub lockfile: String,
-    pub manifest: String,
-    pub section: String,
-}
-
-pub fn choose(ledger: &AdvisoryLedger, id: &str) -> Result<Update> {
-    let named = |item: &&symbiote_core::advisory::AdvisoryRecord| {
-        item.id == id || item.aliases.iter().any(|alias| alias == id)
-    };
+pub fn choose(ledger: &AdvisoryLedger, id: &str, registry: &str) -> Result<Update> {
+    let named =
+        |item: &&AdvisoryRecord| item.id == id || item.aliases.iter().any(|alias| alias == id);
     let mut items = ledger.items.iter().filter(named).peekable();
     ensure!(items.peek().is_some(), "no known hole is called {id}");
     let item = items.find(|item| !item.direct.is_empty());
@@ -61,8 +51,18 @@ pub fn choose(ledger: &AdvisoryLedger, id: &str) -> Result<Update> {
     assert!(!item.package.is_empty());
     assert_ne!(item.version, to);
     assert!(declared.manifest.ends_with("package.json"));
+    let held = |other: &&AdvisoryRecord| {
+        (&other.ecosystem, &other.package, &other.version)
+            == (&item.ecosystem, &item.package, &item.version)
+    };
+    let ids = ledger
+        .items
+        .iter()
+        .filter(held)
+        .map(|other| other.id.clone());
     Ok(Update {
-        id: item.id.clone(),
+        ids: ids.collect(),
+        registry: registry.to_owned(),
         package: item.package.clone(),
         from: item.version.clone(),
         to,
@@ -101,6 +101,14 @@ fn declaring(text: &str, update: &Update) -> Result<String> {
 struct Release {
     integrity: String,
     tarball: String,
+    published: String,
+}
+
+#[derive(Clone, Debug)]
+pub struct Resolved {
+    pub change: Change,
+    pub edit: Edit,
+    pub runtime: Runtime,
 }
 
 pub struct Resolution {
@@ -108,13 +116,14 @@ pub struct Resolution {
     update: Update,
     updating: &'static Updating,
     runtime: Runtime,
-    registry: String,
+    head: String,
     lock: Value,
+    old: [String; 2],
     manifest: String,
 }
 
 impl Repo {
-    pub fn resolution(&self, head: &str, update: &Update, registry: &str) -> Result<Resolution> {
+    pub fn resolution(&self, head: &str, update: &Update) -> Result<Resolution> {
         let (runtime, updating) = updating(&update.lockfile)?;
         ensure!(
             update.lockfile == updating.lockfile,
@@ -124,6 +133,7 @@ impl Repo {
             update.manifest == "package.json",
             "a manifest in a subfolder is not supported yet"
         );
+        let registry = &update.registry;
         let is_web = registry.starts_with("https://") || registry.starts_with("http://");
         let is_bare = !registry.contains(['@', '?', '#', ' ']) && !registry.ends_with('/');
         ensure!(is_web && is_bare, "give the registry as a plain address");
@@ -138,7 +148,7 @@ impl Repo {
         ensure!(folders.len() <= FOLDERS_MAX, "too many workspaces");
         let dir = scratch()?;
         fs::write(dir.path().join(updating.lockfile), &lock)?;
-        let mut manifest = None;
+        let mut texts = None;
         for folder in folders.keys() {
             let path = Path::new(folder).join("package.json");
             let is_inside = path
@@ -148,23 +158,57 @@ impl Repo {
             let full = path.display().to_string();
             let mut text = read(&full)?;
             if full == update.manifest {
-                text = declaring(&text, update)?;
-                manifest = Some(text.clone());
+                let new = declaring(&text, update)?;
+                texts = Some((std::mem::replace(&mut text, new.clone()), new));
             }
             let into = dir.path().join(&path);
             fs::create_dir_all(into.parent().context("no folder")?)?;
             fs::write(into, text)?;
         }
         assert!(dir.path().join(updating.lockfile).is_file());
+        let (was, manifest) = texts.context("the lockfile knows no such manifest")?;
         Ok(Resolution {
             dir,
             update: update.clone(),
             updating,
             runtime,
-            registry: registry.to_owned(),
+            head: head.to_owned(),
             lock: parsed,
-            manifest: manifest.context("the lockfile knows no such manifest")?,
+            old: [was, lock],
+            manifest,
         })
+    }
+}
+
+impl Snapshot {
+    pub fn install(&self, plan: &mut Plan, (update, edit): (&Update, &Edit)) -> Result<()> {
+        let (_, updating) = updating(&update.lockfile)?;
+        let paths = [&update.manifest, &update.lockfile];
+        let is_ours = |path: &String| paths.contains(&path);
+        ensure!(
+            edit.edits.iter().all(|one| is_ours(&one.path)),
+            "an update changes its manifest and lockfile alone"
+        );
+        let mut files = vec![];
+        for path in paths {
+            let into = self.path().join(path);
+            assert!(into.starts_with(self.path()));
+            let mut text = String::from_utf8(bounded(&into, FILE_BYTES_MAX)?)?;
+            for one in edit.edits.iter().filter(|one| one.path == *path) {
+                let done = replace(path, &text, &one.before, &one.after);
+                text = done.map_err(anyhow::Error::msg)?;
+            }
+            fs::write(into, &text)?;
+            files.push(Patch {
+                path: path.clone(),
+                mode: plan.mode(path)?,
+                contents: text,
+            });
+        }
+        let installed = (updating.installed)(&update.package, &update.to);
+        let install = (updating.install)(&update.registry);
+        let edit = edit.clone();
+        plan.install(install, installed, Installed { edit, files })
     }
 }
 
@@ -173,20 +217,17 @@ impl Resolution {
         self.dir.path()
     }
 
-    pub fn runtime(&self) -> Runtime {
-        self.runtime
-    }
-
     pub fn config(&self) -> Value {
-        assert!(!self.registry.is_empty());
+        assert!(!self.update.registry.is_empty());
         assert!(self.dir.path().join(&self.update.manifest).is_file());
-        json!({"command": (self.updating.resolve)(&self.registry), "registry": self.registry,
+        let registry = &self.update.registry;
+        json!({"command": (self.updating.resolve)(registry), "registry": registry,
             "package": self.update.package, "version": self.update.to,
             "lockfile": self.updating.lockfile, "age_secs": RELEASE_AGE_SECS,
             "seconds": RESOLVE_SECS})
     }
 
-    pub fn candidate<'a>(&self, answer: &'a str) -> Result<(LockedPackage, &'a str)> {
+    pub fn accept(&self, repo: &Repo, answer: &str) -> Result<Resolved> {
         assert!(!self.manifest.is_empty());
         assert!(self.lock["packages"].is_object());
         let (release, resolved) = answer.split_once('\n').context("no release")?;
@@ -204,9 +245,9 @@ impl Resolution {
             "{name} did not move to {}",
             update.to
         );
-        let path = release.tarball.strip_prefix(&self.registry);
+        let path = release.tarball.strip_prefix(&update.registry);
         ensure!(path.is_some_and(|at| at.starts_with('/')), NOT_RELEASE);
-        let is_default = self.registry == REGISTRY;
+        let is_default = update.registry == REGISTRY;
         let source = if is_default { "" } else { &release.tarball };
         ensure!(
             is[1] == source && is[3] == release.integrity.as_str(),
@@ -216,34 +257,49 @@ impl Resolution {
         expected["workspaces"][""][&update.section][name] = update.to.as_str().into();
         expected["packages"][name] = json!([spec(&update.to), source, was[2], release.integrity]);
         ensure!(expected == after, ENTRY_ONLY);
-        let moved = LockedPackage {
-            ecosystem: "npm".into(),
-            name: name.clone(),
-            version: update.to.clone(),
-        };
-        Ok((moved, resolved))
-    }
-
-    pub fn apply(&self, plan: &mut Plan, snapshot: &Snapshot, resolved: &str) -> Result<()> {
-        let update = &self.update;
-        assert!(plan.installed.is_none());
-        let mut hash = Sha256::new();
-        for (path, text) in [
-            (&update.manifest, &self.manifest[..]),
-            (&update.lockfile, resolved),
-        ] {
-            let into = snapshot.path().join(path);
-            assert!(into.starts_with(snapshot.path()));
-            ensure!(into.is_file(), "the snapshot holds no {path}");
-            fs::write(into, text)?;
-            hash.update(path.as_bytes());
-            hash.update(b"\0");
-            hash.update(text.as_bytes());
-            hash.update(b"\0");
+        let new = [&self.manifest[..], resolved];
+        let mut edits = vec![];
+        let mut files = vec![];
+        for (at, path) in [&update.manifest, &update.lockfile].into_iter().enumerate() {
+            edits.extend(lines_changed(path, (&self.old[at], new[at]))?);
+            files.push(Patch {
+                path: path.clone(),
+                mode: "100644".into(),
+                contents: new[at].to_owned(),
+            });
         }
-        assert!(!resolved.is_empty());
-        let installed = (self.updating.installed)(&update.package, &update.to);
-        let install = (self.updating.install)(&self.registry);
-        plan.install(install, installed, format!("{:x}", hash.finalize()))
+        let tree = repo.stage_tree(&self.head, &files)?;
+        let hash = |of: &str| collect_locked(repo, of, &|| Ok(())).map(|locked| locked.hash);
+        let change = Change {
+            update: update.clone(),
+            integrity: release.integrity,
+            published: release.published,
+            before: hash(&self.head)?,
+            after: hash(&tree)?,
+        };
+        let edit = Edit {
+            invariant: None,
+            test: None,
+            edits,
+        };
+        let runtime = self.runtime;
+        Ok(Resolved {
+            change,
+            edit,
+            runtime,
+        })
+    }
+}
+
+impl Resolved {
+    pub fn package(&self) -> LockedPackage {
+        let update = &self.change.update;
+        assert!(!update.package.is_empty());
+        assert_ne!(update.from, update.to);
+        LockedPackage {
+            ecosystem: "npm".into(),
+            name: update.package.clone(),
+            version: update.to.clone(),
+        }
     }
 }
