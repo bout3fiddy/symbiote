@@ -1,7 +1,6 @@
 use crate::Project;
 use crate::assets::{self, Asset};
 use crate::history;
-use crate::ideas::ideas;
 use crate::yard::{Ask, News};
 use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
@@ -242,7 +241,6 @@ impl Desk {
                 json!({"changes": project.repo.changes(run)?})
             }
             "/api/file" => history::file(&project.repo, request.value("path"))?,
-            "/api/ideas" => ideas(&project.repo)?,
             "/api/invariants" => project.repo.invariants(INVARIANTS_MAX)?,
             "/api/source" => {
                 Self::source(&project.repo, request.value("path"), request.value("head"))?
