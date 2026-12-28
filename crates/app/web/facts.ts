@@ -39,6 +39,7 @@ const wins = new Set(['found', 'existing_test', 'no_finding', 'reproduced', 'app
 export const won = (step: Step) => wins.has(step.result)
 const useless = new Set(['error', 'interrupted', 'invalid_probe', 'no_valid_edit', 'failed', 'pending'])
 export const useful = (step: Step) => !useless.has(step.result)
+export const wrote = (step: Step) => step.action === 'repair' && step.result === 'proposed'
 export const tries = (run: Run) => [...run.earlier, ...run.steps]
 export const spent = (run: Run) => tries(run).reduce((sum, s) => sum + s.usd, 0)
 export const cost = (bug: Bug) => bug.runs.reduce((sum, r) => sum + spent(r), bug.runs.at(-1)!.hunt_usd)

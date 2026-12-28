@@ -7,7 +7,7 @@ import { bugs_by, reading_by, repairs_by, rules_by, severities, severity_names, 
 import { to_view } from '../links'
 import { Band, Columns, Empty, Figure, Focus, Key, Names, Panel, Row, State, Tally, Trends, Words } from '../parts'
 import { Probe } from '../probe'
-import { useClock } from '../store'
+import { minute_ms } from '../store'
 import { Ground, Wide } from '../whole'
 import { use_rules } from './invariants'
 import { OpenRows, Stands } from './shared'
@@ -15,6 +15,7 @@ import { OpenRows, Stands } from './shared'
 const day = 86_400_000
 const rows_shown = 6
 const cents_goal = 10
+const minute_of = (ms: number) => Math.floor(ms / minute_ms)
 type Bugs = ReturnType<typeof bugs_by>
 
 function Proof({ point: { sides, bugs } }: { point: Point }) {
@@ -48,7 +49,7 @@ function OverDays({ days }: { days: Bugs['days'] }) {
 }
 
 function Read({ facts, now }: { facts: Facts; now: number }) {
-  const days = useMemo(() => reading_by(facts, now), [facts])
+  const days = useMemo(() => reading_by(facts, now), [facts, minute_of(now)])
   const columns = days.map((d) => ({ name: d.name, parts: [{ tone: 'good', value: d.checked }, { tone: 'changed', value: d.changed }, { tone: 'bare', value: d.bare }] }))
   return (
     <Panel bare title="" note="">
@@ -70,7 +71,7 @@ function Fixed({ bugs }: { bugs: Bugs }) {
 
 function Rules({ facts, now }: { facts: Facts; now: number }) {
   const found = use_rules(facts)
-  const days = useMemo(() => rules_by(found?.rules ?? [], facts, now), [found, facts])
+  const days = useMemo(() => rules_by(found?.rules ?? [], facts, now), [found, facts, minute_of(now)])
   const { all, broken, held } = days.at(-1)!
   const columns = days.map((d) => ({ name: d.name, parts: [{ tone: 'bug', value: d.broken }, { tone: 'fixed', value: d.fixed }, { tone: 'good', value: d.held }, { tone: 'bare', value: d.bare }] }))
   const names = [{ name: 'Broken', tone: 'bug', above: true }, { name: 'Bug fixed', tone: 'fixed' }, ...(held ? [{ name: 'No break found', tone: 'good' }] : []), { name: 'Not checked', tone: 'bare' }]
@@ -96,7 +97,7 @@ function Small({ facts, bugs, now }: { facts: Facts; bugs: Bugs; now: number }) 
 }
 
 function Repairs({ facts, now }: { facts: Facts; now: number }) {
-  const { days, last } = useMemo(() => repairs_by(facts, now), [facts])
+  const { days, last } = useMemo(() => repairs_by(facts, now), [facts, minute_of(now)])
   const cents = (each: typeof last) => (each.merged ? Math.round(each.fixing + each.finding).toLocaleString('en-GB') : '')
   const share = (each: typeof last) => (each.share === null ? '' : `${Math.round(each.share)}%`)
   const part = (name: string, each: typeof last, value: number) => ({ name: each.merged ? `${name} ${Math.round(value)}` : name, tone: name === 'Fixing' ? 'plain' : 'dim' })
@@ -118,9 +119,8 @@ function Itself({ facts, now }: { facts: Facts; now: number }) {
   return <Row last href={to_view('performance')} title="Symbiote" note={kind === 'working' ? note : `${word}. ${note}`} end={<Words kind="small" firm>{spent || 'Speed and cost'}</Words>} />
 }
 
-export function Home({ facts }: { facts: Facts }) {
-  const now = useClock(false)
-  const bugs = useMemo(() => bugs_by(facts, now), [facts])
+export function Home({ facts, now }: { facts: Facts; now: number }) {
+  const bugs = useMemo(() => bugs_by(facts, now), [facts, minute_of(now)])
   const lost = is_lost(facts.yard)
   const points = points_of(facts)
   const stands = useMemo(() => stands_of(facts, bugs), [bugs])

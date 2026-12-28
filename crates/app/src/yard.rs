@@ -34,8 +34,7 @@ const ROWS: &str = "WITH part AS MATERIALIZED (
             (SELECT record ->> '$.finished_ms' FROM run WHERE id = bug.run), NULL),
         'rests_until_ms', iif(bug.outcome IN ('no_repair', 'regression', 'rejected')
             AND bug.body ->> '$.claim' IS NOT NULL AND bug.body ->> '$.undo' IS NULL
-            AND NOT EXISTS (SELECT 1 FROM line AS later
-                WHERE later.kind = 'bug' AND later.same = bug.same AND later.id > bug.id),
+            AND bug.id IN (SELECT max(id) FROM line WHERE kind = 'bug' GROUP BY same),
             (SELECT record ->> '$.finished_ms' + (?3 << min(bug.takes, 16) - 1) FROM run
                 WHERE id = bug.run AND record ->> '$.feedback' IS NOT 'false-positive'), NULL),
         'harm', bug.harm, 'file', iif(bug.state = 'done', NULL, bug.body ->> '$.target'),

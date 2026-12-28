@@ -6,7 +6,7 @@ import { facts_of } from './facts'
 import { doing } from './focus'
 import { enter, root_of } from './links'
 import { Empty, Mark, State, Switch, Tabs } from './parts'
-import { now_ms, start, useYards, want } from './store'
+import { minute_ms, start, useClock, useYards, want } from './store'
 import { Bugs, BugView } from './views/bugs'
 import { CodeView } from './views/code'
 import { FileView } from './views/file'
@@ -80,7 +80,7 @@ function Body({ facts, view, rest, now, size }: { facts: Facts; view: string; re
     case 'run': return <RunView facts={facts} id={Number(rest)} key={rest} />
     case 'performance': return <Performance facts={facts} now={now} />
   }
-  return <Home facts={facts} />
+  return <Home facts={facts} now={now} />
 }
 
 function App() {
@@ -93,7 +93,7 @@ function App() {
   const known = project !== '' && (names?.includes(project) ?? false)
   const yard = known ? yards.get(project) : undefined
   const facts = useMemo(() => (yard ? facts_of(yard) : null), [yard])
-  const now = now_ms()
+  const now = useClock(true, minute_ms)
   const shown = (names ?? []).flatMap((name) => yards.get(name) ?? [])
   const busy = project ? (facts ? doing(facts, now) : null) : shown.some((y) => y.active.length > 0) ? { kind: 'working' as const, word: 'Working' } : null
   const tab = narrow && view === 'performance' ? 'Home' : tab_of[view] ?? 'Home'

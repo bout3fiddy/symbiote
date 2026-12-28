@@ -1,5 +1,5 @@
 import type { Facts } from '../facts'
-import { early, many, money, order, span, spent, step_names, tries, useful } from '../facts'
+import { early, many, money, order, span, spent, step_names, tries, useful, wrote } from '../facts'
 import { Head } from '../head'
 import { Bars, Columns, Figure, Panel } from '../parts'
 import { Probe } from '../probe'
@@ -45,7 +45,7 @@ export function Performance({ facts, now }: { facts: Facts; now: number }) {
   }
   const written = new Map<string, { merged: number; runs: number }>()
   for (const run of runs.filter((r) => !lost(r))) {
-    const writer = tries(run).findLast((s) => s.action === 'repair' && s.result === 'proposed')?.model
+    const writer = tries(run).findLast(wrote)?.model
     if (!writer) continue
     const own = written.get(writer) ?? { merged: 0, runs: 0 }
     written.set(writer, { merged: own.merged + Number(run.end.kind === 'fixed'), runs: own.runs + 1 })

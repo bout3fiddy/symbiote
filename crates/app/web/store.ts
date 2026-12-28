@@ -171,12 +171,14 @@ export function useAnswer<T>(url: string): T | null | undefined {
   return url ? all && all[0]! : undefined
 }
 
-export function useClock(on: boolean): number {
-  const [now, tick] = useState(Date.now())
+export const minute_ms = 60_000
+
+export function useClock(on: boolean, beat_ms = 1000): number {
+  const [, tick] = useState(0)
   useEffect(() => {
     if (!on) return
-    const timer = setInterval(() => tick(Date.now()), 1000)
+    const timer = setInterval(() => tick((n) => n + 1), beat_ms)
     return () => clearInterval(timer)
-  }, [on])
-  return now + ahead
+  }, [on, beat_ms])
+  return now_ms()
 }

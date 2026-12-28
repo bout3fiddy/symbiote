@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'preact/hooks'
 import type { Bug, Facts } from '../facts'
-import { ago, base, cost, date, disagree, ending, gap, is_lost, many, money, span, spent, time, track, tries, useful, won } from '../facts'
+import { ago, base, cost, date, disagree, ending, gap, is_lost, many, money, span, spent, time, track, tries, useful, won, wrote } from '../facts'
 import { Head } from '../head'
 import { bugs_by, pile_names, piles, severities, stands_of } from '../health'
 import { to_file, to_run, to_view } from '../links'
@@ -59,7 +59,7 @@ function Why({ facts, bug, now }: { facts: Facts; bug: Bug; now: number }) {
   const k = lost < 0 ? last.steps.length - 1 : lost
   const heard = event(last, last.steps[k]!, k, told ?? null)
   const title = ends[bug.word] ?? (last.steps[k]!.action === 'publish' && heard.tone === 'good' ? 'The fix passed, but it was not merged' : heard.title)
-  const written = bug.runs.flatMap(tries).filter((s) => s.action === 'repair' && s.result === 'proposed').length
+  const written = bug.runs.flatMap(tries).filter(wrote).length
   const next = bug.word === disagree ? ['A person has to decide', 'Tell an agent whether this is a bug. Symbiote then fixes it, or leaves it alone.']
     : is_lost(facts.yard) ? ['Not known whether Symbiote goes on', 'It cannot read its records right now.']
     : bug.row ? ['Symbiote goes on with it', 'It waits for its turn.']

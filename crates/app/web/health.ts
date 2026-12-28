@@ -1,5 +1,5 @@
 import type { Bug, Facts, Rated } from './facts'
-import { action_of, ago, answered, date, disagree, gap, order, since, span, step_names, tries } from './facts'
+import { action_of, ago, answered, date, disagree, gap, order, since, span, step_names, tries, wrote } from './facts'
 import type { Rule } from './invariants'
 import { looked } from './invariants'
 import type { BugRow, Run } from './store'
@@ -98,7 +98,7 @@ export function repairs_by({ every }: Facts, now: number) {
   const ended = every.filter(is_decided)
   const between = (from: number, to: number) => {
     const own = ended.filter((run) => run.finished_ms! > from && run.finished_ms! <= to)
-    const repairs = own.filter((run) => tries(run).some((step) => step.action === 'repair'))
+    const repairs = own.filter((run) => tries(run).some(wrote))
     const merged = own.filter((run) => run.merged).length
     const paid = steps.filter((step) => step.started_ms > from && step.started_ms <= to)
     const cents = (is_fixing: boolean) => (100 * paid.reduce((sum, step) => sum + (fixing.has(step.action) === is_fixing ? step.usd : 0), 0)) / Math.max(1, merged)
