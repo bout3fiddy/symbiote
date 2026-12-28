@@ -34,7 +34,8 @@ const WORDS_CHARS_MAX: usize = 2000;
 const ROW_BYTES_MAX: usize = PROOF_BYTES_MAX;
 const LISTED_MAX: usize = 100;
 const ABOVE_MAX: usize = 16;
-pub(crate) const BOOKS: &str = "SELECT id, words, harm, outcome FROM line
+pub(crate) const BOOKS: &str =
+    "SELECT id, words, harm, outcome, body ->> '$.name' AS name FROM line
     WHERE kind = 'invariant' AND body ->> '$.spans' IS NOT NULL
         AND coalesce(outcome, '') NOT IN ('stale', 'declined', 'disputed')";
 const ADD: &str = "INSERT INTO line (kind, parent, words, body, added_by, run, same)
@@ -196,6 +197,8 @@ pub struct Invariant {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub book: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wrong: Option<String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub is_source_wrong: bool,
@@ -321,6 +324,7 @@ impl Body {
             harm,
             spans,
             book: None,
+            name: None,
             wrong: None,
             is_source_wrong: false,
             overruled: Vec::new(),

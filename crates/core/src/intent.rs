@@ -8,6 +8,7 @@ pub const PLACES_MAX: usize = 12;
 pub const WAYS_MAX: usize = 8;
 const SPANS_MAX: usize = 12;
 pub const SENTENCE_CHARS_MAX: usize = 300;
+pub const NAME_CHARS_MAX: usize = 40;
 const QUOTE_CHARS_MIN: usize = 20;
 const DEFINITION_BYTES_MAX: usize = 4 * 1024;
 const GAP: &str = "\n\n";
@@ -54,6 +55,8 @@ pub struct Invariant {
     pub spans: BTreeSet<u64>,
     #[serde(default)]
     pub book: Option<u64>,
+    #[serde(default)]
+    pub name: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -274,7 +277,14 @@ impl Invariant {
         }
         assert!(rule.formula.is_none());
         assert!(sources.len() <= rule.spans.len());
-        Ok(Self { book: None, ..rule })
+        let name = rule.name.as_deref().unwrap_or_default();
+        let name = brief(name, NAME_CHARS_MAX).map_err(|why| format!("name {why}"))?;
+        let name = name.trim_end_matches('.').to_owned();
+        Ok(Self {
+            book: None,
+            name: Some(name),
+            ..rule
+        })
     }
 }
 

@@ -13,6 +13,7 @@ const SECOND: &str = "A number that was taken out never comes back.";
 const JUDGED: &str = "Every number is shown twice.";
 const OLD: &str = "A typed number is never above the limit.";
 const QUOTED: &str = "A number is never shown as a word.";
+const NAME: &str = "Numbers keep their limit";
 const LIMIT: &str = "export const limit = 9\n";
 const SHOWN: &str = "import { limit } from './helper'\n\
     export const shown = (n: number) => Math.min(n, limit)\n";
@@ -115,7 +116,7 @@ fn answers(step: &str, tries: usize, request: &Value) -> Value {
 }
 
 fn wide(words: &str, spans: [u64; 2]) -> Value {
-    json!({"words":words,"harm":"high","spans":spans})
+    json!({"name":NAME,"words":words,"harm":"high","spans":spans})
 }
 
 fn first_rule(step: &str, tries: usize, request: &Value) -> Value {
@@ -165,7 +166,7 @@ fn spanned() -> Result<()> {
     let [rule] = &listed(&repo, Kind::Invariant)?[..] else {
         bail!("not one rule")
     };
-    let Body::Invariant(Invariant { spans, .. }) = &rule.body else {
+    let Body::Invariant(Invariant { spans, name, .. }) = &rule.body else {
         bail!("no rule")
     };
     let said = [FILED, TYPED].map(|source| Said {
@@ -173,6 +174,8 @@ fn spanned() -> Result<()> {
         words: sentence(source, 0),
     });
     assert_eq!((&*rule.words, &spans[..]), (RULE, &said[..]));
+    assert_eq!(name.as_deref(), Some(NAME));
+    assert_eq!(repo.invariants(100)?["books"][0]["name"], NAME);
     let (outcome, asked) = round(&repo, first_rule)?;
     assert_eq!((outcome, asked.len()), (Outcome::Written, 2));
     assert_eq!(request(&asked[0])?["spans"], json!(said));

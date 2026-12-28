@@ -420,7 +420,11 @@ fn write_below(
                 let said = |number| basis.sentences.get(number).cloned();
                 let spans: Vec<_> = told.spans.iter().filter_map(said).collect();
                 assert!(basis.sentences.is_empty() || spans.len() == told.spans.len());
-                (&told.words, Body::rule(formula, told.harm, spans))
+                let mut body = Body::rule(formula, told.harm, spans);
+                if let Body::Invariant(rule) = &mut body {
+                    rule.name = told.name.clone().filter(|_| !rule.spans.is_empty());
+                }
+                (&told.words, body)
             }
             Entry::Files(place) => {
                 let file = |file: &symbiote_core::intent::Place| {
