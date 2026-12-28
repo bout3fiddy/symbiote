@@ -136,7 +136,11 @@ fn list<T: DeserializeOwned>(data: &Value, key: &str, count_max: usize) -> Vec<R
         return vec![Err(format!("the answer needs a list named {key}"))];
     };
     let (count, entries) = (all.len(), all.iter().take(count_max));
-    let read = |entry: &Value| T::deserialize(entry).map_err(|why| why.to_string());
+    let read = |entry: &Value| {
+        let mut entry = entry.clone();
+        readable(&mut entry);
+        T::deserialize(&entry).map_err(|why| why.to_string())
+    };
     let mut entries: Vec<_> = entries.map(read).collect();
     if count > count_max {
         let why = format!("{count} in {key}, at most {count_max} are allowed");
@@ -204,19 +208,8 @@ fn readable(entry: &mut Value) {
     assert!(entry.get("name").is_none_or(Value::is_string));
 }
 
-fn all_readable(data: &Value) -> Value {
-    let mut kept = data.clone();
-    let rules = kept.get_mut("invariants").and_then(Value::as_array_mut);
-    let count = rules.as_ref().map_or(0, |rules| rules.len());
-    rules.into_iter().flatten().for_each(readable);
-    assert!(kept["invariants"].as_array().map_or(0, Vec::len) == count);
-    assert_eq!(kept.is_object(), data.is_object());
-    kept
-}
-
 fn invariants(data: &Value, basis: &Basis) -> Checked {
     let checks = &basis.checks[..];
-    let data = &all_readable(data);
     let all = list::<Invariant>(data, "invariants", INVARIANTS_MAX).into_iter();
     let (mut good, mut bad) = sorted(all.map(|entry| entry?.checked(checks)));
     for rule in &mut good {
@@ -261,7 +254,6 @@ fn invariants(data: &Value, basis: &Basis) -> Checked {
 }
 
 fn rules(data: &Value, basis: &Basis) -> Checked {
-    let data = &all_readable(data);
     let said = &basis.sentences;
     let source = |number| said.get(&number).map(|said| &*said.source);
     let all = list::<Invariant>(data, "invariants", INVARIANTS_MAX).into_iter();

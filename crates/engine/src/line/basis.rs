@@ -48,12 +48,11 @@ const WIDER: &str = "SELECT json_object('words', ruled.words, 'book', book.words
     FROM ruled JOIN book ON book.id = ruled.book WHERE ruled.id = ?1";
 const WIDER_WORDS_BYTES_MAX: usize = 2 * 1024;
 const WIDER_SPANS_BYTES_MAX: usize = 4 * 1024;
-const SHELF: &str = "SELECT json_array(id, coalesce(name, words)) FROM book
-    ORDER BY id LIMIT ?1";
 const SHELVED: &str = "SELECT json_array(book, id, words) FROM ruled
     ORDER BY row_number() OVER (PARTITION BY book ORDER BY id), book LIMIT ?1";
 const NAME_BYTES_MAX: usize = 160;
-const TITLES: &str = "SELECT json_array(id, coalesce(name, words), words) FROM book ORDER BY id";
+const TITLES: &str = "SELECT json_array(id, coalesce(name, words), words) FROM book
+    ORDER BY id LIMIT ?1";
 const FILABLE: &str = "SELECT json_array(
         coalesce(line.body ->> '$.formula.file', up.body ->> '$.source', ''),
         coalesce(nullif(line.body ->> '$.formula.definition', ''),
@@ -421,8 +420,8 @@ impl Repo {
 
     fn catalogue(&self) -> Result<Vec<Value>> {
         let bytes_max = KNOWN_BYTES_MAX[1];
-        let books = self.read::<(u64, String)>(&shelved(SHELF), [KNOWN_MAX])?;
-        let books = books.into_iter().map(|(book, name)| {
+        let books = self.read::<(u64, String, String)>(&shelved(TITLES), [KNOWN_MAX])?;
+        let books = books.into_iter().map(|(book, name, _)| {
             let name = clipped(&name, NAME_BYTES_MAX);
             json!({"book": book, "name": name, "rules": {}})
         });
@@ -621,7 +620,7 @@ fn open_book(
 ) -> Result<u64> {
     assert!(!new.name.is_empty());
     assert!(!model.is_empty());
-    let titles = rows::<(u64, String, String)>(db, &shelved(TITLES), [])?;
+    let titles = rows::<(u64, String, String)>(db, &shelved(TITLES), [OPEN_MAX])?;
     let is_same = |(_, name, words): &&(u64, String, String)| {
         plain(name) == plain(&new.name) || plain(words) == plain(&new.words)
     };
