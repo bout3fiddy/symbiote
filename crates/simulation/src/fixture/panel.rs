@@ -284,11 +284,12 @@ fn twice(plan: &Plan, snap: &Snapshot) -> Result<()> {
                 .map(|(_, by)| by)
         };
         assert_eq!(own(true), own(false), "two models for the first reviewer");
-        let marked = sheet
-            .meter
-            .calls
-            .iter()
-            .filter(|call| matches!(call.reason.as_deref(), Some("approved" | "rejected")));
+        let marked = sheet.meter.calls.iter().filter(|call| {
+            matches!(
+                call.reason.as_deref(),
+                Some("approved" | "rejected" | "invalid_vote")
+            )
+        });
         assert_eq!(marked.count(), votes - 1, "one reviewer voted twice");
         if let Err((reason, told)) = end {
             assert_eq!(sheet.meter.reason.as_deref(), Some(reason));
