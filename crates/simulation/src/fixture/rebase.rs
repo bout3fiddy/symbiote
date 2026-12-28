@@ -435,7 +435,12 @@ impl Workers for RebaseProbe {
     }
 }
 
-fn deliver(repo: &Repo, id: u64, host: &mut MemHost, workers: &mut impl Workers) -> Result<Value> {
+pub(super) fn deliver(
+    repo: &Repo,
+    id: u64,
+    host: &mut MemHost,
+    workers: &mut impl Workers,
+) -> Result<Value> {
     for _ in 0..RECHECKS_MAX {
         let Some(fix) = repo.take_recheck(ANY_TIME, true, &|_| false) else {
             break;
@@ -531,12 +536,12 @@ enum Naming {
 }
 
 #[derive(Default)]
-struct MemHost {
+pub(super) struct MemHost {
     main: String,
     real: Option<Repo>,
     branch: Option<(String, String)>,
     published: Vec<String>,
-    merged: Vec<String>,
+    pub(super) merged: Vec<String>,
     candidate: String,
     passed: Option<String>,
     parent: String,
@@ -559,6 +564,13 @@ struct MemHost {
 }
 
 impl MemHost {
+    pub(super) fn at(main: String) -> Self {
+        Self {
+            main,
+            ..Default::default()
+        }
+    }
+
     fn lose(&mut self, turn: u32) -> Result<()> {
         ensure!(self.lost_writes != turn, "GitHub transport failed");
         self.frail.as_ref().map_or(Ok(()), crash::lives)

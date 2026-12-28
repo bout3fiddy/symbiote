@@ -465,7 +465,9 @@ impl Step {
             .as_ref()
             .is_some_and(|test| !test.is_empty());
         let next = match done {
-            None if !has_test || is_test_touched => Self::Prove(known.proof.claim),
+            None if known.proof.update.is_none() && (!has_test || is_test_touched) => {
+                Self::Prove(known.proof.claim)
+            }
             Some((Prove, true)) => Self::Verify(known),
             None | Some((Verify, true)) if is_touched => Self::Review(known),
             None | Some((Verify | Review, true)) => Self::Publish(known),

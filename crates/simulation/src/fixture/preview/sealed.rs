@@ -1,5 +1,6 @@
 use super::*;
 use crate::fixture::Case as _;
+use crate::fixture::rebase::{MemHost, SETTLE_STEPS_MAX, deliver};
 use symbiote_core::{Claim, FindingKind};
 use symbiote_engine::line::{Body, Bug, Draft};
 use symbiote_engine::{BudgetStop, now_ms};
@@ -74,13 +75,7 @@ fn listed(repo: &Repo) -> Result<u64> {
 }
 
 fn worked(repo: &Repo, says: Says, holes: &[Hole]) -> Result<symbiote_engine::Record> {
-    let mut team = Updating {
-        team: Team {
-            model: Reviewer { says, asked: 0 },
-            sandbox: Local(&REGISTRY),
-        },
-        source: Known(holes.to_vec()),
-    };
+    let mut team = team(says, holes);
     let mut ignored = |_| {};
     let mut controller = intent::controller(repo, &mut ignored);
     let run = controller.round(&mut team)?.context("no round")?;
@@ -186,7 +181,64 @@ fn unproven(case: Case, holes: &[Hole]) -> Result<()> {
     Ok(())
 }
 
+fn moved(file: &str, change: fn(&str) -> String, end: &str) -> Result<()> {
+    let dir = tempdir()?;
+    let repo = project(dir.path(), PLAIN)?;
+    crate::delivery::preflight(&repo)?;
+    listed(&repo)?;
+    let cut = worked(&repo, Says::Cut, &[CURED])?;
+    wake(&repo)?;
+    let run = worked(&repo, Says::Yes, &[CURED])?;
+    assert_eq!(run.ticket.id, cut.ticket.id);
+    let due = ["bun.lock", "package.json"].map(|path| {
+        let at = format!("{}:{path}", run.ticket.proposal.as_ref()?.commit);
+        repo.git(&["show", &at]).ok()
+    });
+    let text = fixture_text(repo.root.join(file)).unwrap_or_default();
+    fs::write(repo.root.join(file), change(&text))?;
+    repo.git(&["add", "-f", file])?;
+    repo.git(&["-c", "commit.gpgSign=false", "commit", "-qm", "moved"])?;
+    let main = repo.base()?.head;
+    let mut host = MemHost::at(main.clone());
+    let mut team = team(Says::Yes, &[]);
+    let mut told = Value::Null;
+    for _ in 0..SETTLE_STEPS_MAX {
+        if told["outcome"].is_string() {
+            break;
+        }
+        told = deliver(&repo, run.ticket.id, &mut host, &mut team)?;
+    }
+    assert_eq!(told["outcome"], end, "{file}: {told}");
+    assert_eq!(team.team.model.asked, 0, "asked about it again");
+    let Some(merged) = host.merged.first() else {
+        assert_ne!(end, "landed");
+        return Ok(());
+    };
+    let changed = repo.git(&["diff", "--name-only", &main, merged])?;
+    assert_eq!(changed, "bun.lock\npackage.json");
+    for (path, due) in ["bun.lock", "package.json"].into_iter().zip(due) {
+        assert_eq!(repo.git(&["show", &format!("{merged}:{path}")]).ok(), due);
+    }
+    Ok(())
+}
+
+fn team(says: Says, holes: &[Hole]) -> Updating<Reviewer, Local, Known> {
+    Updating {
+        team: Team {
+            model: Reviewer { says, asked: 0 },
+            sandbox: Local(&REGISTRY),
+        },
+        source: Known(holes.to_vec()),
+    }
+}
+
 pub(in super::super) fn replay() -> Result<()> {
+    moved("other.ts", |_| "export const extra = 1\n".into(), "landed")?;
+    moved(
+        "bun.lock",
+        |lock| lock.replace("left@1.0.0", "left@1.0.1"),
+        "stale",
+    )?;
     let big = Case {
         variant: "big",
         ..PLAIN

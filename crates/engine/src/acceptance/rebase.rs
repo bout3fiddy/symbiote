@@ -207,7 +207,7 @@ impl Repo {
             return Ok(None);
         }
         let claim = Some(&candidate.proof.claim);
-        let Ok(plan) = self.plan_for_run(full_inv, trace, claim, None) else {
+        let Ok(mut plan) = self.plan_for_run(full_inv, trace, claim, None) else {
             return Ok(None);
         };
         assert_eq!(plan.recipe.runtime, runtime);
@@ -216,7 +216,11 @@ impl Repo {
             Err(_) if plan.undo.is_some() => return Ok(None),
             taken => taken?,
         };
-        let tested = snapshot.kept_tests(&plan, &candidate.edit);
+        let installed = candidate.proof.update.as_deref().map_or(Ok(()), |change| {
+            let done = snapshot.install(&mut plan, (change, &candidate.edit));
+            done.map_err(|why| format!("{why:#}"))
+        });
+        let tested = installed.and_then(|()| snapshot.kept_tests(&plan, &candidate.edit));
         let changes = tested.and_then(|_| snapshot.try_patched(&plan, &candidate.edit));
         let changes = match changes {
             Ok(changes) => changes,
