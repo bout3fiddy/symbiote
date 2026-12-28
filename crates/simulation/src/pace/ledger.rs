@@ -8,8 +8,7 @@ use std::fs;
 use std::path::Path;
 use symbiote_core::pace::DAY_MS;
 use symbiote_core::request::{
-    CALL_MS_MAX, Charge, FLYING_MAX, GROUP_MS, HOLD_NANO_USD as HOLD, LISTED_MS, Listed, OPEN_MAX,
-    Sent,
+    CALL_MS_MAX, Charge, GROUP_MS, HOLD_NANO_USD as HOLD, LISTED_MS, Listed, OPEN_MAX, Sent,
 };
 use symbiote_engine::database::{Database, rows};
 use symbiote_engine::{BudgetStop, Origin};
@@ -27,7 +26,8 @@ pub(super) fn replay() -> Result<()> {
     beyond_reach()?;
     seconds_apart()?;
     cut_short()?;
-    without_end()?;
+    without_end("", 8)?;
+    without_end(r#","requests_at_once":24"#, 24)?;
     interrupted()
 }
 
@@ -320,16 +320,17 @@ fn cut_short() -> Result<()> {
     Ok(())
 }
 
-fn without_end() -> Result<()> {
+fn without_end(set: &str, at_once: usize) -> Result<()> {
     let dir = tempdir()?;
-    fs::write(dir.path().join("budget.json"), r#"{"usd_per_day":72}"#)?;
+    let limit = format!(r#"{{"usd_per_day":72{set}}}"#);
+    fs::write(dir.path().join("budget.json"), limit)?;
     let pace = Pace::acquire_in(dir.path(), None)?;
     for run in 1..=OPEN_MAX {
         let sent = pace.send("any", Some(&origin("a", run as u64)))?;
         let sent = sent.ok().context("held back")?;
-        if run >= FLYING_MAX {
+        if run >= at_once {
             let held = pace.send("any", None)?.err();
-            assert_eq!(held, Some(1_000), "more than {FLYING_MAX} in the air");
+            assert_eq!(held, Some(1_000), "more than {at_once} in the air");
             pace.ended(&sent)?;
         }
     }

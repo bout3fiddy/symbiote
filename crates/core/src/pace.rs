@@ -5,9 +5,10 @@ pub const HOUR_MS: u64 = 3_600_000;
 pub const DAY_MS: u64 = 24 * HOUR_MS;
 pub const USD_HOUR: f64 = 3.0;
 pub const USD_DAY: f64 = USD_HOUR * 24.0;
+pub const USD_DAY_MAX: f64 = 240.0;
 pub const HUNT_USD: f64 = 0.25;
 pub const RUN_USD: f64 = 0.5;
-const CAP_MAX: f64 = USD_HOUR * 4.0;
+const CAP_HOURS: f64 = 4.0;
 const FALLBACK_MS: u64 = 58 * 60_000;
 const OVER_PACE: f64 = 1.25;
 const STARTUP_MS: u64 = 120_000;
@@ -19,9 +20,10 @@ const _: () = {
     assert!(HUNT_USD * 1e9 == HOLD_NANO_USD as f64);
     assert!(HUNT_USD <= RUN_USD);
     assert!(RUN_USD <= USD_HOUR);
-    assert!(CAP_MAX >= USD_HOUR);
-    assert!(CAP_MAX <= USD_DAY);
-    assert!(USD_DAY < MAX_DEBIT_USD);
+    assert!(CAP_HOURS >= 1.0);
+    assert!(CAP_HOURS <= 24.0);
+    assert!(USD_DAY <= USD_DAY_MAX);
+    assert!(USD_DAY_MAX < MAX_DEBIT_USD);
     assert!(STARTUP_MS < FALLBACK_MS);
     assert!(FALLBACK_MS < HOUR_MS);
     assert!(OVER_PACE > 1.0);
@@ -56,16 +58,32 @@ pub struct Jar {
     pub at_ms: u64,
     pub left_usd: f64,
     pub cap_usd: f64,
+    #[serde(skip, default = "full_hour")]
+    pub hour_usd: f64,
+}
+
+pub fn full_hour() -> f64 {
+    USD_HOUR
 }
 
 impl Jar {
     pub fn new(now: u64, cap: f64) -> Self {
-        let cap_usd = cap.clamp(USD_HOUR, CAP_MAX);
+        let hour_usd = USD_HOUR;
+        let cap_usd = cap.clamp(hour_usd, hour_usd * CAP_HOURS);
         Self {
             at_ms: now,
             cap_usd,
             left_usd: cap_usd,
+            hour_usd,
         }
+    }
+
+    fn widen(&mut self, hour_usd: f64) {
+        assert!(hour_usd >= USD_HOUR);
+        self.hour_usd = hour_usd;
+        self.cap_usd = self.cap_usd.clamp(hour_usd, hour_usd * CAP_HOURS);
+        self.left_usd = self.left_usd.min(self.cap_usd);
+        assert!(self.left_usd <= self.cap_usd);
     }
 
     pub fn refill(&mut self, now: u64) {
@@ -73,7 +91,7 @@ impl Jar {
         let elapsed = now.saturating_sub(self.at_ms);
         self.left_usd = self
             .cap_usd
-            .min(self.left_usd + elapsed as f64 * USD_HOUR / HOUR_MS as f64);
+            .min(self.left_usd + elapsed as f64 * self.hour_usd / HOUR_MS as f64);
         self.at_ms += elapsed;
         assert!(self.at_ms >= previous);
         assert!(self.at_ms >= now);
@@ -82,26 +100,27 @@ impl Jar {
 
     pub fn spend(&mut self, usd: f64, now: u64, sent_left: f64) {
         self.refill(now);
+        let cap_max = self.hour_usd * CAP_HOURS;
         if sent_left < 0.0 && self.left_usd < 0.0 {
-            self.cap_usd = CAP_MAX.min(self.cap_usd - self.left_usd.max(sent_left));
+            self.cap_usd = cap_max.min(self.cap_usd - self.left_usd.max(sent_left));
             self.left_usd = -usd;
         } else {
             self.left_usd -= usd;
         }
-        assert!(self.cap_usd <= CAP_MAX);
+        assert!(self.cap_usd <= cap_max);
         assert!(self.left_usd <= self.cap_usd);
     }
 
     pub fn refused(&mut self, seconds: u64, now: u64) {
         self.refill(now);
-        self.cap_usd = USD_HOUR.max(self.cap_usd - self.left_usd.max(0.0));
-        self.left_usd = -(seconds as f64) * USD_HOUR / 3600.0;
+        self.cap_usd = self.hour_usd.max(self.cap_usd - self.left_usd.max(0.0));
+        self.left_usd = -(seconds as f64) * self.hour_usd / 3600.0;
         assert!(self.left_usd <= 0.0);
-        assert!(self.cap_usd >= USD_HOUR);
+        assert!(self.cap_usd >= self.hour_usd);
     }
 
     pub fn refill_ms(&self, usd: f64) -> u64 {
-        ((usd - self.left_usd).max(0.0) * HOUR_MS as f64 / USD_HOUR).ceil() as u64
+        ((usd - self.left_usd).max(0.0) * HOUR_MS as f64 / self.hour_usd).ceil() as u64
     }
 }
 
@@ -183,13 +202,20 @@ pub struct Account {
 }
 
 const FLIGHTS_START: u32 = 5;
-const FLIGHTS_MAX: u32 = 16;
+const FLIGHTS_MAX: u32 = 32;
 const COOLDOWN_MS: u64 = 60_000;
 pub fn full_day() -> f64 {
     USD_DAY
 }
 
 impl Account {
+    pub fn limit(&mut self, day_usd: f64) {
+        assert!((RUN_USD..=USD_DAY_MAX).contains(&day_usd));
+        self.day_usd = day_usd;
+        self.jar.widen(USD_HOUR.max(day_usd / 24.0));
+        assert!(self.jar.hour_usd >= USD_HOUR);
+    }
+
     pub fn width(&self) -> usize {
         let width = (1..=self.flights)
             .take_while(|runs| self.can_spend(f64::from(*runs) * RUN_USD))
@@ -300,11 +326,12 @@ impl Account {
 
     pub fn valid(&self) -> bool {
         (1..=FLIGHTS_MAX).contains(&self.flights)
-            && (USD_HOUR..=CAP_MAX).contains(&self.jar.cap_usd)
+            && (USD_HOUR..=USD_DAY_MAX / 24.0).contains(&self.jar.hour_usd)
+            && (self.jar.hour_usd..=self.jar.hour_usd * CAP_HOURS).contains(&self.jar.cap_usd)
             && (-MAX_DEBIT_USD..=self.jar.cap_usd).contains(&self.jar.left_usd)
             && (0.0..=MAX_DEBIT_USD).contains(&self.today.estimated_usd)
-            && self.today.reserved_usd() <= USD_DAY
-            && (RUN_USD..=USD_DAY).contains(&self.day_usd)
+            && self.today.reserved_usd() <= USD_DAY_MAX
+            && (RUN_USD..=USD_DAY_MAX).contains(&self.day_usd)
             && self.retry_ms <= self.jar.at_ms.saturating_add(DAY_MS)
             && self.sandbox_resume_ms <= self.jar.at_ms.saturating_add(MAX_PERIOD_MS)
     }

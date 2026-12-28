@@ -1,8 +1,8 @@
 use crate::pace::DAY_MS;
 use serde::{Deserialize, Serialize};
 
-pub const OPEN_MAX: usize = 32;
-pub const FLYING_MAX: usize = 8;
+pub const OPEN_MAX: usize = 128;
+pub const FLYING_MAX: usize = 32;
 pub const CALL_MS_MAX: u64 = 16 * 60_000;
 pub const LISTED_MS: u64 = 5_000;
 pub const SURE_MS: u64 = 2 * LISTED_MS;

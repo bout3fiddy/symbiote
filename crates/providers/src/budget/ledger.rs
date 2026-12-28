@@ -2,7 +2,7 @@ use crate::settings;
 use anyhow::{Context, Result, ensure};
 use serde::Deserialize;
 use std::path::Path;
-use symbiote_core::pace::{Account, RUN_USD, USD_DAY};
+use symbiote_core::pace::{Account, RUN_USD, USD_DAY_MAX};
 use symbiote_core::request::{Charge, FLYING_MAX, GROUP_MS, LISTED_MS, OPEN_MAX, Sent};
 use symbiote_engine::database::{Database, Saving, record, rows};
 use symbiote_engine::{Bill, BudgetStop, Origin, now_ms};
@@ -12,6 +12,7 @@ const SCHEMA: &str = include_str!("ledger.sql");
 const VERSION: u32 = 2;
 const LIMIT: &str = "budget.json";
 const DAY_USD: f64 = 5.0;
+const AT_ONCE: usize = 8;
 const RECORD_BYTES_MAX: usize = 4096;
 const REQUESTS_MAX: u64 = 200_000;
 const ID_BYTES_MAX: usize = 24;
@@ -29,7 +30,8 @@ const PAID: &str = "SELECT json_object(
 ORDER BY run, id LIMIT ?2";
 const _: () = {
     assert!(DAY_USD >= RUN_USD);
-    assert!(DAY_USD <= USD_DAY);
+    assert!(DAY_USD <= USD_DAY_MAX);
+    assert!(AT_ONCE <= FLYING_MAX);
     assert!(REQUESTS_MAX > OPEN_MAX as u64);
     assert!(BLOCKED_MS < LISTED_MS);
     assert!(BILLS_MAX > OPEN_MAX as u64);
@@ -40,12 +42,14 @@ const _: () = {
 #[serde(deny_unknown_fields)]
 struct Limit {
     usd_per_day: Option<f64>,
+    requests_at_once: Option<usize>,
 }
 
 pub(crate) struct Books<'a> {
     db: &'a Saving<'a>,
     pub(crate) account: Account,
     pub(crate) now: u64,
+    at_once: usize,
 }
 
 pub fn store(home: &Path) -> Database {
@@ -80,17 +84,28 @@ impl<'a> Books<'a> {
         let saved = saved.context("invalid budget")?.pop();
         let mut account = saved.unwrap_or_else(|| Account::new(now));
         let limit: Limit = settings::read(home, LIMIT)?;
-        account.day_usd = limit.usd_per_day.unwrap_or(DAY_USD);
+        let day_usd = limit.usd_per_day.unwrap_or(DAY_USD);
         ensure!(
-            (RUN_USD..=USD_DAY).contains(&account.day_usd),
-            "usd_per_day in {LIMIT} must be {RUN_USD} to {USD_DAY}"
+            (RUN_USD..=USD_DAY_MAX).contains(&day_usd),
+            "usd_per_day in {LIMIT} must be {RUN_USD} to {USD_DAY_MAX}"
         );
+        let at_once = limit.requests_at_once.unwrap_or(AT_ONCE);
+        ensure!(
+            (1..=FLYING_MAX).contains(&at_once),
+            "requests_at_once in {LIMIT} must be 1 to {FLYING_MAX}"
+        );
+        account.limit(day_usd);
         account.today.unconfirmed_calls = count_open(db)?;
         ensure!(account.valid(), "invalid budget state");
         account.advance(now);
         assert!(account.valid());
         assert!(account.resting || account.jar.left_usd >= RUN_USD);
-        Ok(Self { db, account, now })
+        Ok(Self {
+            db,
+            account,
+            now,
+            at_once,
+        })
     }
 
     fn save(&self) -> Result<()> {
@@ -125,7 +140,7 @@ impl<'a> Books<'a> {
             WHERE charge IS NULL AND next_ms IS NULL AND closes_ms > ?1";
         let flying: Vec<u64> = rows(self.db, sql, [self.now])?;
         assert!(flying.len() <= OPEN_MAX);
-        let full = (flying.len() >= FLYING_MAX).then_some(0);
+        let full = (flying.len() >= self.at_once).then_some(0);
         let blocked_ms = looks.chain(full).max();
         let blocked_ms = blocked_ms.map_or(0, |wait| wait.max(BLOCKED_MS));
         let wait_ms = self.account.call_wait_ms(self.now).max(blocked_ms);

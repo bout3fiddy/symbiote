@@ -2,7 +2,6 @@ use super::*;
 use std::collections::VecDeque;
 use symbiote_core::Severity::{self, Critical, High, Low};
 use symbiote_core::line::{Kind, Rank, Waiting, due_again, has_seat, is_quiet, line_up};
-use symbiote_core::request::FLYING_MAX;
 use symbiote_engine::line::{
     AGENT, Body, Bug, Document, Draft, Files, Formula, Place, Progress, Row, SYMBIOTE, done,
     put_back, take, withdraw, write,
@@ -359,7 +358,7 @@ fn mixed() -> Result<()> {
     }
     let seats = SEATS.map(|(kind, step, seats)| vec![(kind, step); seats]);
     assert_eq!(taken, seats.concat(), "another number of seats");
-    assert_eq!((taken.len(), sent), (22, FLYING_MAX), "requests at once");
+    assert_eq!((taken.len(), sent), (22, 8), "requests at once");
     Ok(())
 }
 

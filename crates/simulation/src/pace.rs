@@ -178,7 +178,19 @@ fn keep_limit() {
     }
     account.advance(DAY_MS * 2);
     assert_eq!(account.width(), 5, "limit outlived its day");
-    account.day_usd = 72.5;
+    for (day_usd, hour_usd) in [(5.0, 3.0), (72.0, 3.0), (180.0, 7.5), (240.0, 10.0)] {
+        let mut account = Account::new(0);
+        account.limit(day_usd);
+        assert!(account.valid(), "refused ${day_usd} a day");
+        account.debit(Some(3.0), 0);
+        account.advance(HOUR_MS);
+        assert!(close(account.jar.left_usd, hour_usd), "${day_usd} a day");
+        account.jar.cap_usd = hour_usd * 4.0 + 1.0;
+        assert!(!account.valid(), "holds more than four hours");
+        account.limit(5.0);
+        assert!(account.valid(), "kept a cap the limit no longer allows");
+    }
+    account.day_usd = 240.5;
     assert!(!account.valid(), "accepted an unpaid limit");
 }
 

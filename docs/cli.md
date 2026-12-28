@@ -179,7 +179,7 @@ Your decision applies to the text you read: once somebody changes that test or t
 | Name | Meaning |
 | --- | --- |
 | `BOUNDLESS_API_KEY` | The model key. Symbiote never saves it or passes it to another program. |
-| `~/.symbiote/budget.json` | `{"usd_per_day": 5}`, the daily limit for models, from 0.5 to 72 |
+| `~/.symbiote/budget.json` | `{"usd_per_day": 5, "requests_at_once": 8}`: the daily limit for models, from 0.5 to 240, and how many requests may run at the same time, from 1 to 32 |
 | `~/.symbiote/ledger.db` | Every request to a model with its round and its price, and what is left of the allowance |
 | `SYMBIOTE_HOME` | An absolute folder to use instead of `~/.symbiote` |
 
@@ -189,13 +189,13 @@ A project's own records are in `.git/symbiote`. They contain code and failure de
 
 ## Spending
 
-Set your own limit in `~/.symbiote/budget.json`, from 0.5 to 72 dollars a day. It covers model use for every project on this computer and starts over at midnight UTC.
+Set your own limit in `~/.symbiote/budget.json`, from 0.5 to 240 dollars a day. It covers model use for every project on this computer and starts over at midnight UTC.
 
 ```json
 {"usd_per_day": 20}
 ```
 
-Symbiote counts with the prices in its code and sends no more requests once the limit is reached. Requests already under way can go slightly over it. It starts with $3 and gets $3 more each hour, so a small daily limit can be used up within the first hours. `symbiote budget` shows what is left today.
+Symbiote counts with the prices in its code and sends no more requests once the limit is reached. Requests already under way can go slightly over it. It starts with $3 and gets $3 more each hour, or a 24th of a daily limit above $72, so a small limit can be used up within the first hours. At most 8 requests run at the same time; set `requests_at_once` to what your plan allows. `symbiote budget` shows what is left today.
 
 Every request gets its own row in `~/.symbiote/ledger.db`, with its round and its price. When a reply gets lost, its money stays reserved and that round sends nothing new until the provider's own list shows what the request cost. If the list has no clear answer after 16 minutes, the full $0.25 reserved for it counts as spent and that round ends.
 
