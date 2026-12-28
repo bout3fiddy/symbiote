@@ -145,7 +145,8 @@ fn count(keys: &[String], key: &str) -> u32 {
 
 fn saved(db: &Saving<'_>, key: &str) -> Result<Option<Account>> {
     let sql = "SELECT json_set(record, '$.today.unconfirmed_calls',
-            (SELECT count(*) FROM request WHERE charge IS NULL AND key = ?1))
+            (SELECT count(*) FROM request INDEXED BY request_open
+                WHERE charge IS NULL AND key = ?1))
         FROM account WHERE key = ?1";
     let mut saved: Vec<Account> = rows(db, sql, [key]).context("invalid budget")?;
     assert!(!key.is_empty());
@@ -286,7 +287,7 @@ impl<'a> Books<'a> {
 
     pub(super) fn runs_elsewhere(&self, project: &str) -> Result<usize> {
         assert!(!project.is_empty());
-        let sql = "SELECT json_quote(max(id)) FROM request
+        let sql = "SELECT json_quote(max(id)) FROM request INDEXED BY request_open
             WHERE charge IS NULL AND next_ms IS NULL AND closes_ms > ?1 AND project <> ?2
             GROUP BY project, run";
         let runs: Vec<u64> = rows(self.db, sql, (self.now, project))?;
