@@ -19,7 +19,8 @@ pub(super) fn replay() -> Result<()> {
     filed()?;
     former_book()?;
     unquoted()?;
-    said_again()
+    said_again()?;
+    standing_aside()
 }
 
 fn invariant(repo: &Repo, words: &str, change: impl FnOnce(&mut Invariant)) -> Result<u64> {
@@ -481,5 +482,23 @@ fn said_again() -> Result<()> {
     assert_eq!(repo.above(promise)?[0].outcome, Some(Outcome::Written));
     let after = listed(&repo, Kind::Invariant)?.len();
     assert_eq!(after, before, "written a second time");
+    Ok(())
+}
+
+fn standing_aside() -> Result<()> {
+    let dir = tempdir()?;
+    let repo = start(dir.path())?;
+    let book = wide(&repo, BOOK, None)?;
+    let rule = wide(&repo, RULE, Some(book))?;
+    let case = example(&repo, "Nothing harms the program.", rule)?;
+    let other = wide(&repo, "Nothing is lost.", Some(book))?;
+    let own = "UPDATE line SET added_by = 'symbiote' WHERE id IN (?1, ?2)";
+    assert_eq!(repo.write(own, (case, other))?, 2);
+    let found = repo.invariants(100)?;
+    assert_eq!(found["books"][0]["rules"], 1, "a standing rule in the list");
+    let listed = found["invariants"].as_array().context("no invariants")?;
+    let held = listed.iter().find(|one| one["id"] == rule);
+    let held = held.context("not listed")?;
+    assert_eq!(held["examples"], 0, "a standing rule as an example");
     Ok(())
 }

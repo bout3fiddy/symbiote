@@ -43,10 +43,11 @@ pub(crate) const BOOKS: &str =
 pub(crate) const RULED: &str = "SELECT id, words, body ->> '$.book' AS book,
         body -> '$.spans' AS spans FROM line
     WHERE kind = 'invariant' AND body ->> '$.spans' IS NOT NULL AND body ->> '$.case_of' IS NULL
-        AND body ->> '$.book' IN (SELECT id FROM book)
+        AND added_by <> 'symbiote' AND body ->> '$.book' IN (SELECT id FROM book)
         AND coalesce(outcome, '') NOT IN ('stale', 'declined', 'disputed')";
 pub(crate) const CASES: &str = "SELECT id AS example, body ->> '$.case_of' AS head FROM line
-    WHERE kind = 'invariant' AND body ->> '$.case_of' IN (SELECT id FROM ruled)";
+    WHERE kind = 'invariant' AND added_by <> 'symbiote'
+        AND body ->> '$.case_of' IN (SELECT id FROM ruled)";
 const SOUGHT: &str = "sought (of, done, waiting) AS MATERIALIZED (
         SELECT parent, sum(CASE WHEN state = 'taken' THEN 1
                 WHEN state = 'done' AND outcome NOT IN ('stale', 'interrupted') THEN tries
