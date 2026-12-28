@@ -5,13 +5,14 @@ use crate::catalog::MODELS;
 use anyhow::{Context, Result, ensure};
 use serde::Deserialize;
 use serde_json::{Value, json};
-use symbiote_core::ballot::{MAJORITY, Reason, VOTERS_MAX, Vote, verdict};
+use symbiote_core::ballot::{MAJORITY, VOTERS_MAX, Vote, verdict};
 use symbiote_core::intent::says;
 use symbiote_core::standing::{Seat, Standings};
 use symbiote_core::{Action, Reply, Step, model_family};
 use symbiote_engine::{Basis, Origin, Plan, Sheet, Snapshot};
 
 const CHANGES: &str = "review_changes";
+const OPEN: &str = "review_open";
 const QUOTE_CHARS_MIN: usize = 12;
 const UNQUOTED: &str = "An invariant is only wrong with quotes: rule, words of the invariant, and \
     source, at least 12 characters of its own source (of passage or fixed, if the request has \
@@ -25,7 +26,7 @@ struct Ballot {
     votes: Vec<Vote>,
     summaries: Vec<Option<String>>,
     silent: Vec<String>,
-    is_worse: bool,
+    is_final: bool,
 }
 
 #[derive(Deserialize)]
@@ -43,6 +44,7 @@ struct Opinion {
     vote: Vote,
     rule_id: Option<String>,
     summary: Option<String>,
+    also: Option<String>,
 }
 
 pub(super) fn evaluate(
@@ -57,15 +59,13 @@ pub(super) fn evaluate(
     let is_review = job == Action::Review;
     let mut voters = Voters::new(task, job, sheet.exclude_models.clone())?;
     let who = if is_review { CHANGES } else { task.who };
-    let special = Exchange { who, ..task };
-    let asked = is_review.then(|| about_changes(stage));
-    let asked = asked.as_ref().unwrap_or(stage);
+    let is_twice = is_review && sheet.asks_twice;
     let mut ballot = Ballot {
         job,
         votes: Vec::with_capacity(VOTERS_MAX),
         summaries: Vec::with_capacity(VOTERS_MAX),
         silent: Vec::new(),
-        is_worse: false,
+        is_final: false,
     };
     let one = voters.pick(ballot.seat(), who).expect("a voter");
     let two = is_review.then(|| voters.pick(Seat::Trial, task.who));
@@ -74,15 +74,17 @@ pub(super) fn evaluate(
     let (mut first, mut second) = (Sheet::default(), Sheet::default());
     let (left, right) = match two {
         Some(two) => model.run_parallel(
-            |worker| vote(worker, special, one, asked, &mut first),
+            |worker| closely(worker, task, one, (stage, is_twice), &mut first),
             |worker| vote(worker, task, two, stage, &mut second),
         ),
-        None => (vote(model, special, one, asked, &mut first), None),
+        None => (vote(model, task, one, stage, &mut first), None),
     };
     assert!(right.is_some() || second.meter.calls.is_empty());
     let expected = sheet.meter.calls.len() + first.meter.calls.len() + second.meter.calls.len();
-    let result = ballot.record(one, left.flatten(), first, sheet);
-    ballot.is_worse = is_review && ballot.is_regression();
+    let left = left.flatten();
+    let is_final = is_review && left.as_ref().is_ok_and(stands);
+    let result = ballot.record(one, left, first, sheet);
+    ballot.is_final = is_final && ballot.summaries.iter().any(Option::is_some);
     let sibling = match two.zip(right) {
         Some((two, right)) => ballot.record(two, right.flatten(), second, sheet),
         None => Ok(()),
@@ -108,16 +110,87 @@ pub(super) fn evaluate(
     })
 }
 
-fn about_changes(stage: &Value) -> Value {
+fn about(stage: &Value, question: &str) -> Value {
     let whole = include_str!("../../prompts/review.txt");
-    let changes = include_str!("../../prompts/review_changes.txt");
     let told = stage["instructions"].as_str().unwrap_or_default();
-    let asked = told.replacen(whole, changes, 1);
-    assert!(asked.starts_with(changes));
-    assert!(asked.len() + whole.len() == told.len() + changes.len());
+    let asked = told.replacen(whole, question, 1);
+    assert!(asked.starts_with(question));
+    assert!(asked.len() + whole.len() == told.len() + question.len());
     let mut stage = stage.clone();
     stage["instructions"] = json!(asked);
     stage
+}
+
+fn closely(
+    model: &mut impl ModelProvider,
+    task: Exchange<'_>,
+    voter: &str,
+    (stage, is_twice): (&Value, bool),
+    local: &mut Sheet,
+) -> Result<Result<Value>> {
+    assert!(!voter.is_empty());
+    assert!(local.meter.calls.is_empty());
+    let changes = about(stage, include_str!("../../prompts/review_changes.txt"));
+    let open = about(stage, include_str!("../../prompts/review_open.txt"));
+    let [worse, still] = [CHANGES, OPEN].map(|who| Exchange { who, ..task });
+    if !is_twice {
+        return vote(model, worse, voter, &changes, local);
+    }
+    let (mut first, mut second) = (Sheet::default(), Sheet::default());
+    let (left, right) = model.run_parallel(
+        |worker| vote(worker, worse, voter, &changes, &mut first),
+        |worker| vote(worker, still, voter, &open, &mut second),
+    );
+    let is_stopped = left.is_err() || right.as_ref().is_some_and(Result::is_err);
+    let refuses = |said: &Result<Value>| said.as_ref().is_ok_and(|vote| vote["approve"] == false);
+    let [is_worse, is_open] = [Some(&left), right.as_ref()]
+        .map(|said| said.is_some_and(|said| said.as_ref().is_ok_and(refuses)));
+    let is_led = is_open && !is_worse && matches!(&left, Ok(Ok(_)));
+    let sheets = if is_led {
+        [first, second]
+    } else {
+        [second, first]
+    };
+    for sheet in sheets {
+        local.meter.calls.extend(sheet.meter.calls);
+        local.over.extend(sheet.over);
+    }
+    if is_stopped {
+        let stopped = [Some(left), right].into_iter().flatten();
+        return stopped.into_iter().find(Result::is_err).expect("a stop");
+    }
+    let right = right.expect("a second answer")?;
+    let (mut said, other) = if is_led {
+        (right, left?)
+    } else {
+        (left?, right)
+    };
+    if is_worse && is_open {
+        let other = other.expect("a refusal");
+        said = said.map(|mut vote| {
+            vote["also"] = other["summary"].clone();
+            vote
+        });
+    }
+    Ok(said)
+}
+
+fn stands(vote: &Value) -> bool {
+    let is_told = |way: &Value, key| {
+        way[key]
+            .as_str()
+            .is_some_and(|said| !said.trim().is_empty())
+    };
+    let is_open = |way: &Value| {
+        way["closed"] == false && ["way", "where"].into_iter().all(|key| is_told(way, key))
+    };
+    let ways = vote["ways"].as_array();
+    assert!(ways.is_none() || vote.is_object());
+    match vote["reason"].as_str() {
+        Some("regression") => ways.is_none(),
+        Some("incomplete" | "overfit") => ways.is_some_and(|ways| ways.iter().any(is_open)),
+        _ => false,
+    }
 }
 
 struct Voters<'a> {
@@ -176,6 +249,7 @@ fn begun(task: Exchange<'_>) -> Result<Vec<(String, String)>> {
     assert!(!task.who.is_empty());
     let voters = known.filter_map(|who| {
         let (job, voter) = who.split_once(' ')?;
+        let job = if job == OPEN { CHANGES } else { job };
         Some((job.to_owned(), voter.to_owned()))
     });
     let voters: Vec<_> = voters.collect();
@@ -299,18 +373,12 @@ fn dispute_swap(target: &str, first: Option<&str>, second: Option<&str>) -> bool
 }
 
 impl Ballot {
-    fn is_regression(&self) -> bool {
-        assert!(self.votes.len() <= 1);
-        let is_worse = |vote: &Vote| vote.reason == Some(Reason::Regression);
-        self.votes.iter().any(is_worse) && self.summaries.iter().any(Option::is_some)
-    }
-
     fn verdict(&self) -> Option<Reply> {
         let is_yes = self.votes.iter().all(|vote| vote.approve);
-        assert!(!self.is_worse || self.job == Action::Review && !is_yes);
+        assert!(!self.is_final || self.job == Action::Review && !is_yes);
         assert_eq!(self.votes.len(), self.summaries.len());
-        let worse = self.is_worse.then_some(Reply::Review(false));
-        verdict(self.job, &self.votes).or(worse)
+        let refused = self.is_final.then_some(Reply::Review(false));
+        verdict(self.job, &self.votes).or(refused)
     }
 
     fn seat(&self) -> Seat {
@@ -351,6 +419,7 @@ impl Ballot {
             vote,
             rule_id,
             summary,
+            also,
         }) = opinion
         else {
             if let Some(call) = last {
@@ -381,7 +450,12 @@ impl Ballot {
             call.reason = Some(word.into());
         }
         self.votes.push(vote);
-        self.summaries.push(clean_summary(summary));
+        let told: Vec<_> = [summary, also]
+            .into_iter()
+            .filter_map(clean_summary)
+            .collect();
+        self.summaries
+            .push((!told.is_empty()).then(|| told.join(" | ")));
         assert_eq!(self.votes.len(), self.summaries.len());
         Ok(())
     }
@@ -418,7 +492,7 @@ impl Ballot {
             job,
             votes,
             summaries,
-            is_worse,
+            is_final,
             ..
         } = self;
         assert!(votes.len() <= VOTERS_MAX);
@@ -429,8 +503,12 @@ impl Ballot {
         let winners: Vec<_> = winners
             .filter(|(vote, _)| vote.approve == approved)
             .collect();
-        let reason = winners.last().and_then(|(vote, _)| vote.reason);
-        let reason = is_worse.then_some(Reason::Regression).or(reason);
+        let leading = if is_final {
+            winners.first()
+        } else {
+            winners.last()
+        };
+        let reason = leading.and_then(|(vote, _)| vote.reason);
         sheet.meter.reason = json!(reason).as_str().map(str::to_owned);
         let summaries: Vec<String> = winners.into_iter().filter_map(|(_, said)| said).collect();
         if !summaries.is_empty() {
@@ -440,7 +518,7 @@ impl Ballot {
         }
         let is_yes = matches!(reply, Reply::Judge(true) | Reply::Review(true));
         assert_eq!(is_yes, approved);
-        assert!(!is_worse || !approved);
+        assert!(!is_final || !approved);
         if job == Action::Judge && approved {
             sheet.judge_summaries = summaries;
         } else if !approved {

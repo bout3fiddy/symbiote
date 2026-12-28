@@ -39,6 +39,8 @@ pub struct Sheet {
     pub over: Vec<String>,
     #[serde(skip)]
     pub passed: Vec<String>,
+    #[serde(skip)]
+    pub asks_twice: bool,
 }
 
 impl Repo {

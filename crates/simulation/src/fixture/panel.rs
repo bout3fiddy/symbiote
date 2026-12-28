@@ -25,6 +25,7 @@ pub(super) fn efficiency_pool_and_panel_replay() -> Result<()> {
     );
 
     panel_repair(&plan, &snap)?;
+    twice(&plan, &snap)?;
     seats(&mut plan, &snap)
 }
 
@@ -231,6 +232,95 @@ fn seated(
         assert!(left[0] == asked[nr] || is_trial, "{told}: seat {nr}");
     }
     Ok(())
+}
+
+fn twice(plan: &Plan, snap: &Snapshot) -> Result<()> {
+    let proof = symbiote_core::Proof {
+        claim: symbiote_core::Claim::default(),
+        failure: "x".into(),
+        judge_reasons: vec![],
+    };
+    let edit = fixed(snap)?;
+    let review = Step::Review(symbiote_core::Candidate { proof, edit });
+    let no =
+        |reason, ways| json!({"approve": false, "reason": reason, "summary": reason, "ways": ways});
+    let yes = || json!({"approve": true, "reason": "supported", "summary": "fine"});
+    let way = json!([{"way": "twice", "where": "a.ts:1", "closed": false}]);
+    let shown = || no("incomplete", way.clone());
+    let worse = json!({"approve": false, "reason": "regression", "summary": "worse"});
+    let closed = json!([{"way": "twice", "where": "a.ts:1", "closed": true}]);
+    for (answers, end, votes) in [
+        ([yes(), yes()], Ok(()), 3),
+        ([yes(), Value::Null], Ok(()), 3),
+        ([yes(), shown()], Err(("incomplete", 1)), 3),
+        ([yes(), no("incomplete", closed)], Ok(()), 4),
+        ([yes(), no("regression", way.clone())], Ok(()), 4),
+        ([worse, shown()], Err(("regression", 2)), 3),
+    ] {
+        let (asks, heard) = std::sync::mpsc::sync_channel(8);
+        let model = Twice { answers, asks };
+        let sandbox = Disposable::new(sample(Runtime::Bun))?;
+        let mut team = Team { model, sandbox };
+        let mut sheet = symbiote_engine::Sheet {
+            asks_twice: true,
+            ..Default::default()
+        };
+        let reply = team.execute(&review, plan, snap, &mut sheet)?;
+        drop(team);
+        let asked: Vec<_> = heard.iter().collect();
+        assert!(reply == Reply::Review(end.is_ok()), "{end:?}: {asked:?}");
+        assert_eq!(asked.len(), votes, "{end:?}: {asked:?}");
+        let own = |open| {
+            asked
+                .iter()
+                .find(|(is, _)| *is == Some(open))
+                .map(|(_, by)| by)
+        };
+        assert_eq!(own(true), own(false), "two models for the first reviewer");
+        let marked = sheet
+            .meter
+            .calls
+            .iter()
+            .filter(|call| matches!(call.reason.as_deref(), Some("approved" | "rejected")));
+        assert_eq!(marked.count(), votes - 1, "one reviewer voted twice");
+        if let Err((reason, told)) = end {
+            assert_eq!(sheet.meter.reason.as_deref(), Some(reason));
+            let correction = sheet.correction.context("no word for the writer")?;
+            let said = correction["review_summary"][0]
+                .as_str()
+                .context("no words")?;
+            assert_eq!(said.split(" | ").count(), told, "{said}");
+        }
+    }
+    Ok(())
+}
+
+#[derive(Clone)]
+struct Twice {
+    answers: [Value; 2],
+    asks: std::sync::mpsc::SyncSender<(Option<bool>, String)>,
+}
+
+impl Model for Twice {
+    fn complete(&mut self, input: Request<'_>) -> Result<Response> {
+        let voter = input.profile.id.to_owned();
+        let has = |words| {
+            input
+                .messages
+                .iter()
+                .any(|said| json!(said).to_string().contains(words))
+        };
+        let is_open = has("still happen with this patch?");
+        let is_own = is_open || has("works less well with it?");
+        let nr = is_own.then_some(is_open);
+        self.asks.send((nr, voter))?;
+        let vote = match nr {
+            Some(open) => self.answers[usize::from(open)].clone(),
+            None => json!({"approve": true, "reason": "supported", "summary": "fine"}),
+        };
+        ensure!(!vote.is_null(), "Boundless HTTP 502");
+        model::scripted(input, |_| Ok(metered_response(vote, json!({}))))
+    }
 }
 
 struct Seated {
