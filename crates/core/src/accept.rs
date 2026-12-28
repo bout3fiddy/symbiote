@@ -1,3 +1,4 @@
+use crate::pace::HOUR_MS;
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -44,9 +45,8 @@ const LOOK_MS: u64 = 5_000;
 const LINE_LOOK_MS: u64 = 30_000;
 const FLIGHTS_MAX: usize = 2;
 const START_MS_MAX: u64 = 600_000;
-pub const LEASE_MS: u64 = 2 * 3_600_000;
+pub const LEASE_MS: u64 = 2 * HOUR_MS;
 pub const TRIES_MAX: u32 = 5;
-pub const TRY_MS: u64 = 3_600_000;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Place {
@@ -89,7 +89,7 @@ pub fn due(open: &[Open], now_ms: u64) -> Option<u64> {
         Place::InFlight => 1,
         Place::InLine => 2,
     };
-    let since_ms = |fix: &Open| fix.added_ms.saturating_add(u64::from(fix.tries) * TRY_MS);
+    let since_ms = |fix: &Open| fix.added_ms.saturating_add(u64::from(fix.tries) * HOUR_MS);
     let order = |fix: &&Open| (far(fix), since_ms(fix), fix.id);
     let due = turns(open, now_ms).filter(is_due).min_by_key(order)?;
     assert!(due.id > 0);

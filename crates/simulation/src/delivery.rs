@@ -4,7 +4,8 @@ use serde_json::{Value, json};
 use std::fs;
 use symbiote_core::{
     Outcome,
-    accept::{Gate, Merge, Next, Open, Phase, Place, TRY_MS, due, rest_ms, turns},
+    accept::{Gate, Merge, Next, Open, Phase, Place, due, rest_ms, turns},
+    pace::HOUR_MS,
 };
 use symbiote_engine::{
     Repo,
@@ -49,7 +50,7 @@ fn in_turn() {
         id: nr as u64 + 1,
         place,
         tries: 0,
-        added_ms: TRY_MS,
+        added_ms: HOUR_MS,
         is_taken: false,
         after_ms: 0,
     };
@@ -66,7 +67,7 @@ fn in_turn() {
             id,
             place,
             tries: 0,
-            added_ms: TRY_MS,
+            added_ms: HOUR_MS,
             is_taken,
             after_ms,
         };
