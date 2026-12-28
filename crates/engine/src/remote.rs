@@ -181,11 +181,11 @@ impl Repo {
     pub fn refresh(&self) -> Result<()> {
         let begun = Instant::now();
         let mut done = self.update();
-        for _ in 1..UPDATES_MAX {
+        for tries in 1..UPDATES_MAX {
             if done.is_ok() || begun.elapsed() > UPDATE_MAX {
                 break;
             }
-            thread::sleep(UPDATE_PAUSE);
+            thread::sleep(UPDATE_PAUSE * (1 << tries));
             done = self.update();
         }
         done
