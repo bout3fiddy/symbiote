@@ -146,7 +146,7 @@ impl Model for EpisodicModel {
                                 "finding":{"title":format!("f{k} returns max"),"probe":probe(k)}
                             })
                         }
-                        1 | 2 | 4 | 5 => json!({"approve":true,"reason":"supported"}),
+                        1 | 2 | 4..=6 => json!({"approve":true,"reason":"supported"}),
                         3 => {
                             let line = |body| format!("const f{k} = {ARGUMENTS} => {body}");
                             let (before, after) = (line("Math.max(a, b)"), line("Math.min(a, b)"));

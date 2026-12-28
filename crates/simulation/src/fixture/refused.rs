@@ -163,7 +163,7 @@ fn fix(kind: Kind) -> Result<()> {
         "the same patch again"
     );
     assert_eq!(heard(&crew, "repair", PATCH), [false; 2]);
-    assert_eq!(heard(&crew, "review", WHY), [true; 2], "no reviewer knows");
+    assert_eq!(heard(&crew, "review", WHY), [true; 3], "no reviewer knows");
     Ok(())
 }
 
