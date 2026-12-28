@@ -464,10 +464,12 @@ impl Daily<'_> {
     }
 
     fn ask(&mut self, at_ms: u64) -> Result<SyncSender<()>> {
+        let before = self.asked.load(Ordering::SeqCst);
         let (release, held) = sync_channel(1);
         let source = Feed::Hangs(self.asked.clone(), held);
         self.look.turn(self.repo, || source, &|| at_ms, &|| false)?;
         assert!(self.look.is_looking());
+        waited(|| self.asked.load(Ordering::SeqCst) > before)?;
         Ok(release)
     }
 
