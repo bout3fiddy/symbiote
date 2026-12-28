@@ -75,6 +75,20 @@ impl Controller<'_> {
         Ok(Some(Task { run, turn }))
     }
 
+    pub fn recover(&self, held: &Held) -> Result<()> {
+        let is_out = |run: &u64| held.get(run).is_some_and(Option::is_none);
+        let mut lost = self.repo.working()?;
+        lost.retain(|job| !is_out(&job.id));
+        assert!(lost.len() <= WORKERS_MAX);
+        for job in lost {
+            let left = self
+                .repo
+                .change(|db| state::leave(db, job.id, CutOff::Killed))?;
+            assert_eq!(left.outcome, Outcome::Interrupted);
+        }
+        Ok(())
+    }
+
     fn turn(&mut self, held: &mut Held, hunters: &[&str]) -> Result<Option<Turn>> {
         assert!(held.keys().all(|run| *run > 0));
         for _ in 0..MISSES_MAX {

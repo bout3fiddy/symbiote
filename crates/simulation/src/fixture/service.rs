@@ -32,6 +32,7 @@ pub(super) fn replay() -> Result<()> {
     unattended(case).context("rounds without a code host")?;
     beside(case).context("the idle command beside the loop")?;
     muddled(case).context("a round that breaks off")?;
+    broken_beside(case).context("a round that breaks off beside a long hunt")?;
     handed_in(case).context("a bug handed in during a long hunt")?;
     crowded(case).context("a jar with two places left")?;
     out_of_money(case).context("steps without an allowance")?;
@@ -158,7 +159,7 @@ impl<W: Workers> Workers for Shift<'_, W> {
         if matches!(step, Step::Hunt) && switches.is_fruitless.swap(false, Ordering::Relaxed) {
             return Ok(Reply::Hunt(None));
         }
-        if matches!(step, Step::Hunt) && switches.is_muddled.swap(false, Ordering::Relaxed) {
+        if switches.is_muddled.swap(false, Ordering::Relaxed) {
             return Ok(Reply::Judge(true));
         }
         if matches!(step, Step::Baseline) {
@@ -547,18 +548,13 @@ fn muddled(case: Sample) -> Result<()> {
         add(&repo, "other.py", case.source)?;
         attached(&repo, true, rounds, |seen| {
             seen.until("sandbox_unavailable")?;
-            let is_alone = rounds == 1;
             let is_fruitless = &seen.switches.is_fruitless;
-            is_fruitless.store(!is_alone, Ordering::Relaxed);
+            is_fruitless.store(rounds == 2, Ordering::Relaxed);
             seen.switches.is_muddled.store(true, Ordering::Relaxed);
             seen.switches.is_down.store(false, Ordering::Relaxed);
             seen.wake()?;
-            if is_alone {
-                seen.until("controller_error")?;
-            } else {
-                let told = seen.until("complete")?;
-                assert_eq!(told["wait_secs"], 0, "left a broken round for later");
-            }
+            let told = seen.until("ready")?;
+            assert_eq!(told["wait_secs"], 0, "left a broken round for later");
             assert!(seen.rests()?);
             assert_eq!(repo.last_run()?, u64::from(rounds) + 1);
             assert_eq!(repo.approvals()?.len(), 1);
@@ -568,6 +564,30 @@ fn muddled(case: Sample) -> Result<()> {
         })?;
     }
     Ok(())
+}
+
+fn broken_beside(case: Sample) -> Result<()> {
+    let dir = tempdir()?;
+    let repo = Arc::new(init(dir.path(), case)?);
+    add(&repo, "other.py", case.source)?;
+    attached(&repo, true, 1, |seen| {
+        seen.until("sandbox_unavailable")?;
+        seen.switches.is_held.store(true, Ordering::Relaxed);
+        seen.switches.is_down.store(false, Ordering::Relaxed);
+        seen.wake()?;
+        assert_eq!(seen.until("dispatch")?["id"], 1);
+        seen.switches.is_muddled.store(true, Ordering::Relaxed);
+        report(&repo, "a limit is not kept", Some(case.path), None)?;
+        for _ in 0..2 {
+            assert_eq!(seen.until("dispatch")?["id"], 2, "waited for the long hunt");
+        }
+        assert!(!seen.switches.is_muddled.load(Ordering::Relaxed));
+        assert_eq!(repo.working()?.first().map(|run| run.id), Some(1));
+        seen.switches.is_held.store(false, Ordering::Relaxed);
+        seen.until("ready")?;
+        assert_eq!(repo.last_run()?, 3, "began a broken step anew");
+        Ok(())
+    })
 }
 
 fn handed_in(case: Sample) -> Result<()> {

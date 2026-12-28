@@ -106,7 +106,7 @@ impl<S: SignIn> Watch<S> {
         &mut self,
         message: Result<Message, RecvTimeoutError>,
         batch: &mut Batch,
-        first_error: &mut Option<anyhow::Error>,
+        broken: &mut Broken,
     ) -> Result<()> {
         let active = batch.active();
         assert!(active > 0);
@@ -124,15 +124,32 @@ impl<S: SignIn> Watch<S> {
                 None
             }
             Ok(Err(error)) => {
-                first_error.get_or_insert(error);
-                batch.drain();
-                None
+                broken.note(error);
+                Some(Outcome::Interrupted)
             }
             Err(panic) => std::panic::resume_unwind(panic),
         };
         batch.finish(run, outcome);
         assert_eq!(batch.active() + 1, active);
         Ok(())
+    }
+}
+
+#[derive(Default)]
+struct Broken(Option<anyhow::Error>);
+
+impl Broken {
+    fn note(&mut self, error: anyhow::Error) {
+        let told = format!("{error:#}");
+        assert!(!told.is_empty());
+        if self
+            .0
+            .replace(error)
+            .is_none_or(|last| format!("{last:#}") != told)
+        {
+            eprintln!("A step broke off: {told}");
+        }
+        assert!(self.0.is_some());
     }
 }
 
@@ -231,7 +248,7 @@ impl<H: Host> Pool<'_, H> {
         let team = host.workers(self.pace)?;
         let hunters = team.models();
         let mut batch = Batch::new(settings.once || settings.auto_land);
-        let (mut width, mut first_error) = (self.pace.width(), None);
+        let (mut width, mut broken) = (self.pace.width(), Broken::default());
         assert!((1..=WORKERS_MAX).contains(&room));
         assert_eq!(width == 0, self.pace.wait_ms > 0);
         std::thread::scope(|scope| -> Result<()> {
@@ -248,10 +265,9 @@ impl<H: Host> Pool<'_, H> {
             };
             loop {
                 if flight.is_due && batch.has_room(room) {
-                    let task = self.pick(&mut watch.held, hunters, &batch, width);
+                    let task = self.pick(&mut watch.held, hunters, &batch, width, &mut broken);
                     let task = task.unwrap_or_else(|error| {
-                        first_error.get_or_insert(error);
-                        batch.drain();
+                        broken.note(error);
                         None
                     });
                     flight.is_due = task.is_some();
@@ -267,25 +283,21 @@ impl<H: Host> Pool<'_, H> {
                 let wait_secs = if is_next { 0 } else { TICK_SECS };
                 let message = receiver.recv_timeout(Duration::from_secs(wait_secs));
                 flight.is_due |= message.is_ok();
-                watch.receive_result(message, &mut batch, &mut first_error)?;
+                watch.receive_result(message, &mut batch, &mut broken)?;
                 if self.service.stopped() {
                     batch.drain();
                 }
                 width = flight.tick(self, watch, &batch).unwrap_or_else(|error| {
-                    first_error.get_or_insert(error);
+                    broken.note(error);
                     0
                 });
             }
         })?;
         assert!(watch.held.values().all(Option::is_some));
         assert_eq!(batch.active(), 0);
-        match (batch.completion(), first_error) {
-            (None, Some(error)) => Err(error),
-            (outcome, None) => Ok(outcome),
-            (outcome, Some(error)) => {
-                eprintln!("A round broke off: {error:#}");
-                Ok(outcome)
-            }
+        match (batch.completion(), broken.0) {
+            (None | Some(Completion::Interrupted), Some(error)) => Err(error),
+            (outcome, _) => Ok(outcome),
         }
     }
 
@@ -295,6 +307,7 @@ impl<H: Host> Pool<'_, H> {
         hunters: &[&str],
         batch: &Batch,
         width: usize,
+        broken: &mut Broken,
     ) -> Result<Option<Task>> {
         assert!(batch.has_room(self.pace.room));
         let elsewhere = self.pace.runs_elsewhere(&self.service.repo.project())?;
@@ -302,6 +315,10 @@ impl<H: Host> Pool<'_, H> {
             control.options.can_ask = batch.has_room(width);
             if !batch.leaves_room(width, elsewhere) {
                 control.options.hunts_per_day = 0;
+            }
+            if broken.0.is_some() {
+                control.recover(held)?;
+                broken.0 = None;
             }
             control.pick(held, hunters)
         })
