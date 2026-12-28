@@ -26,10 +26,10 @@ const tab_of: Record<string, Tab> = { home: 'Home', now: 'Now', file: 'Home', in
 const moved = new Set(['code', 'performance'])
 
 function read(): Place {
-  const [, project = '', view = '', rest = '', inside = ''] = location.hash.split('/')
+  const [, project = '', view = '', rest = '', ...inside] = location.hash.split('/')
   try {
     if (moved.has(view)) return [decodeURIComponent(project), 'home', '', view === 'code' && rest ? `area:${decodeURIComponent(rest)}` : '']
-    return [decodeURIComponent(project), view || 'home', decodeURIComponent(rest), decodeURIComponent(inside)]
+    return [decodeURIComponent(project), view || 'home', decodeURIComponent(rest), decodeURIComponent(inside.join('/'))]
   } catch {
     return ['', 'home', '', '']
   }
