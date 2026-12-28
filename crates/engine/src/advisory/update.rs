@@ -4,7 +4,7 @@ use crate::git::scratch;
 use crate::lockfiles::read_bun_lock;
 use crate::profile::{Updating, updating};
 use crate::project::{Installed, Patch, lines_changed, replace};
-use crate::{Plan, Repo, Runtime, Snapshot, bounded};
+use crate::{Base, Plan, Repo, Runtime, Snapshot, bounded};
 use anyhow::{Context, Result, bail, ensure};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -123,7 +123,13 @@ pub struct Resolution {
 }
 
 impl Repo {
-    pub fn resolution(&self, head: &str, update: &Update) -> Result<Resolution> {
+    pub fn resolution(&self, base: &Base, update: &Update) -> Result<Resolution> {
+        let head = &base.head;
+        let guidance = self.discover_base(base.clone(), None)?.guidance;
+        let is_open = [&update.manifest, &update.lockfile]
+            .iter()
+            .all(|path| guidance.permits(path));
+        ensure!(is_open, "the policy shuts the update out of its files");
         let (runtime, updating) = updating(&update.lockfile)?;
         ensure!(
             update.lockfile == updating.lockfile,
@@ -172,7 +178,7 @@ impl Repo {
             update: update.clone(),
             updating,
             runtime,
-            head: head.to_owned(),
+            head: head.clone(),
             lock: parsed,
             old: [was, lock],
             manifest,

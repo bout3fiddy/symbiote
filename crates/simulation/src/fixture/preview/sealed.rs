@@ -73,19 +73,18 @@ fn listed(repo: &Repo) -> Result<u64> {
     })
 }
 
-fn worked(repo: &Repo, says: Says) -> Result<symbiote_engine::Record> {
+fn worked(repo: &Repo, says: Says, holes: &[Hole]) -> Result<symbiote_engine::Record> {
     let mut team = Updating {
         team: Team {
             model: Reviewer { says, asked: 0 },
             sandbox: Local(&REGISTRY),
         },
-        source: Known(vec![CURED]),
+        source: Known(holes.to_vec()),
     };
     let mut ignored = |_| {};
     let mut controller = intent::controller(repo, &mut ignored);
     let run = controller.round(&mut team)?.context("no round")?;
     assert_eq!(run.ticket.target, "package.json");
-    assert_eq!(says == Says::Cut, run.outcome == Outcome::Interrupted);
     Ok(run)
 }
 
@@ -96,11 +95,33 @@ fn stages(repo: &Repo, id: u64) -> Result<Vec<String>> {
     Ok(results.flatten().map(str::to_owned).collect())
 }
 
+fn configured(repo: &Repo) -> Result<()> {
+    let checks = vec![["bun", "test"]; 8];
+    let config = json!({"checks": checks, "guidance": {"max_files": 1}});
+    fs::write(repo.root.join(".symbiote.json"), config.to_string())?;
+    repo.git(&["add", "-f", "-A"])?;
+    repo.git(&["-c", "commit.gpgSign=false", "commit", "-qm", "config"])?;
+    let lock = fs::metadata(repo.root.join("bun.lock"))?;
+    assert!(lock.len() > 1024 * 1024);
+    Ok(())
+}
+
+fn shut_out(repo: &Repo, id: u64) -> Result<()> {
+    let policy = repo.state_dir.join("policy.json");
+    fs::write(&policy, r#"{"exclude":["bun.lock"]}"#)?;
+    let error = repo.review(id).err().context("delivered past the policy")?;
+    assert!(format!("{error:#}").contains("policy"), "{error:#}");
+    fs::remove_file(policy)?;
+    Ok(())
+}
+
 fn sealed(repo: &Repo) -> Result<()> {
+    configured(repo)?;
     let row = listed(repo)?;
-    let cut = worked(repo, Says::Cut)?;
+    let cut = worked(repo, Says::Cut, &[CURED])?;
+    assert_eq!(cut.outcome, Outcome::Interrupted);
     wake(repo)?;
-    let run = worked(repo, Says::Yes)?;
+    let run = worked(repo, Says::Yes, &[CURED])?;
     assert_eq!(run.ticket.id, cut.ticket.id, "the run started again");
     assert_eq!(run.outcome, Outcome::Ready);
     let id = run.ticket.id;
@@ -112,6 +133,7 @@ fn sealed(repo: &Repo) -> Result<()> {
     assert_eq!(change["integrity"], "sha512-new");
     assert_eq!(change["published"], "2026-01-01T00:00:00Z");
     assert_ne!(change["before"], change["after"]);
+    shut_out(repo, id)?;
     let review = repo.review(id)?;
     assert_eq!(review["proposals_only"], false, "{review}");
     let next = repo.next(now_ms()?)?.context("nothing waits")?;
@@ -143,7 +165,7 @@ fn turned_down(case: Case, says: Says, end: Outcome, due: &[&str]) -> Result<()>
     let dir = tempdir()?;
     let repo = project(dir.path(), case)?;
     let row = listed(&repo)?;
-    let run = worked(&repo, says)?;
+    let run = worked(&repo, says, &[CURED])?;
     assert_eq!(run.outcome, end);
     assert_eq!(stages(&repo, run.ticket.id)?, due, "handed to a writer");
     assert!(repo.approvals()?.is_empty());
@@ -152,9 +174,31 @@ fn turned_down(case: Case, says: Says, end: Outcome, due: &[&str]) -> Result<()>
     Ok(())
 }
 
-pub(in super::super) fn replay() -> Result<()> {
+fn unproven(case: Case, holes: &[Hole]) -> Result<()> {
     let dir = tempdir()?;
-    sealed(&project(dir.path(), PLAIN)?)?;
+    let repo = project(dir.path(), case)?;
+    listed(&repo)?;
+    let run = worked(&repo, Says::Yes, holes)?;
+    assert_eq!(run.outcome, Outcome::Interrupted, "{}", case.variant);
+    let done = stages(&repo, run.ticket.id)?;
+    assert!(!done.iter().any(|stage| stage == "passed"), "{done:?}");
+    assert!(repo.approvals()?.is_empty());
+    Ok(())
+}
+
+pub(in super::super) fn replay() -> Result<()> {
+    let big = Case {
+        variant: "big",
+        ..PLAIN
+    };
+    let dir = tempdir()?;
+    sealed(&project(dir.path(), big)?)?;
+    unproven(PLAIN, &[])?;
+    let rewrites = Case {
+        variant: "rewrites",
+        ..PLAIN
+    };
+    unproven(rewrites, &[CURED])?;
     let broken = Case {
         tested: "4.3.6",
         ..PLAIN

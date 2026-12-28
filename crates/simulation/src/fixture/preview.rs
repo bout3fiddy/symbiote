@@ -191,13 +191,23 @@ fn project(root: &Path, case: Case) -> Result<Repo> {
         \"left\": [\"left@1.0.0\", \"\", {{}}, \"sha512-left\"],\n\
         \"b/zod\": [\"zod@4.6.6\", \"\", {{}}, \"sha512-held\"]\n"
     );
+    let count = if variant == "big" { 16_000 } else { 0 };
+    let padding = (0..count).map(|at| {
+        let filler = "f".repeat(64);
+        format!(",\"p{at}\": [\"p{at}@1.0.0\", \"\", {{}}, \"sha512-{filler}\"]\n")
+    });
+    let packages = packages + &String::from_iter(padding);
     let lock = format!(
         r#"{{"lockfileVersion":1,"trustedDependencies":["left"],"workspaces":{{{workspaces}}},
         "packages":{{{packages}}}}}"#
     );
+    let spoil = match variant {
+        "rewrites" => "await Bun.write('bun.lock', 'spoiled')\n  ",
+        _ => "",
+    };
     let test = format!(
         "import {{ expect, test }} from 'bun:test'\ntest('moved', async () => {{\n  \
-        const all = (await Bun.file('{at}/package.json').json()).dependencies\n  \
+        {spoil}const all = (await Bun.file('{at}/package.json').json()).dependencies\n  \
         expect(all['{name}']).toBe('{tested}')\n}})\n"
     );
     fs::write(root.join("package.json"), manifest)?;
@@ -334,14 +344,21 @@ fn unsuitable() -> Result<()> {
     let mut ledger = scan(&repo, &mut Known(vec![CURED]), None, None, true)?;
     ledger.items[0].direct[0].lockfile = "sub/bun.lock".into();
     let mut update = choose(&ledger, "GHSA-zod", HERE)?;
-    let head = repo.base()?.head;
-    let error = repo.resolution(&head, &update).err();
+    let base = repo.base()?;
+    let error = repo.resolution(&base, &update).err();
     let error = error.context("took a nested lockfile")?;
     assert!(format!("{error:#}").contains("subfolder"), "{error:#}");
     update.lockfile = "bun.lock".into();
     for address in ["ftp://x", "https://name@x", "https://x/"] {
         update.registry = address.into();
-        assert!(repo.resolution(&head, &update).is_err());
+        assert!(repo.resolution(&base, &update).is_err());
     }
+    update.registry = HERE.into();
+    assert!(repo.resolution(&base, &update).is_ok());
+    let shut = r#"{"exclude":["bun.lock"]}"#;
+    fs::write(repo.state_dir.join("policy.json"), shut)?;
+    let error = repo.resolution(&base, &update).err();
+    let error = error.context("took a file the policy shuts out")?;
+    assert!(format!("{error:#}").contains("shuts"), "{error:#}");
     Ok(())
 }

@@ -107,10 +107,11 @@ pub(crate) fn installed(
     snapshot: &Snapshot,
     sheet: &mut Sheet,
 ) -> Result<Option<String>> {
-    assert!(plan.installed.is_some());
-    let paths = std::slice::from_ref(&plan.target);
+    let files = &plan.installed.as_ref().context("nothing installed")?.files;
+    let paths: Vec<_> = files.iter().map(|file| file.path.clone()).collect();
+    assert!(paths.contains(&plan.target) || plan.update.is_none());
     let step = Step::Baseline;
-    let mut config = configuration(plan, snapshot, &step, paths, None, Checks::default())?;
+    let mut config = configuration(plan, snapshot, &step, &paths, None, Checks::default())?;
     config["suite"] = true.into();
     assert!(config["probe"].is_null());
     let started = Instant::now();

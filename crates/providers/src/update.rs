@@ -3,23 +3,32 @@ use crate::sandbox::Sandbox;
 use crate::verification;
 use anyhow::{Context, Result, bail, ensure};
 use serde_json::{Value, json};
+use symbiote_core::advisory::LockedPackage;
 use symbiote_core::{Candidate, Claim, Proof, Reply, Update};
 use symbiote_engine::advisory::{AdvisoryLedger, AdvisorySource, Resolved, choose};
-use symbiote_engine::{Plan, Repo, Sheet, Snapshot};
+use symbiote_engine::{Base, Plan, Repo, Sheet, Snapshot};
 
 pub fn resolve(
     sandbox: &mut impl Sandbox,
     repo: &Repo,
-    (head, update): (&str, &Update),
+    (base, update): (&Base, &Update),
     source: &mut impl AdvisorySource,
 ) -> Result<Resolved> {
-    let resolution = repo.resolution(head, update)?;
+    let resolution = repo.resolution(base, update)?;
     let answer = machine::resolve(sandbox.machine(), resolution.path(), &resolution.config())?;
     let resolved = resolution.accept(repo, &answer)?;
-    let holes = source.fetch(&[resolved.package()])?;
-    if let Some(hole) = holes.first() {
+    let new = resolved.package();
+    let old = LockedPackage {
+        version: update.from.clone(),
+        ..new.clone()
+    };
+    let holes = source.fetch(&[old, new])?;
+    if let Some(hole) = holes.iter().find(|hole| hole.version == update.to) {
         bail!("the update brings in {} in {}", hole.id, hole.package);
     }
+    let is_named = holes.iter().any(|hole| update.ids.contains(&hole.id));
+    let held = format!("{} {}", update.package, update.from);
+    ensure!(is_named, "no advisory names {held} any more");
     assert_eq!(&resolved.change.update, update);
     assert!(!resolved.edit.edits.is_empty());
     assert_eq!(resolved.package().version, update.to);
@@ -33,7 +42,7 @@ pub fn prove(
     claim: &Claim,
 ) -> Result<Reply> {
     let update = plan.update.as_ref().context("no update")?;
-    let asked = (&plan.base.head[..], update);
+    let asked = (&plan.base, update);
     let Resolved { change, edit, .. } = resolve(sandbox, snapshot.repo(), asked, source)?;
     let ids = update.ids.join(", ");
     let failure = format!("{} {} is affected by {ids}", update.package, update.from);
@@ -57,7 +66,7 @@ pub fn preview(
     let base = repo.base()?;
     ensure!(ledger.head == base.head, "the report is for another commit");
     let update = choose(ledger, id, registry)?;
-    let resolved = resolve(sandbox, repo, (&base.head, &update), source)?;
+    let resolved = resolve(sandbox, repo, (&base, &update), source)?;
     let runtime = resolved.runtime;
     let inventory = repo.discover_base(base.clone(), Some(runtime))?;
     let mut plan = repo.plan(inventory, runtime)?;

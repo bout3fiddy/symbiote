@@ -25,6 +25,7 @@ const TIMINGS_MAX: usize = 48;
 const TIMING_SLOTS_MAX: usize = 32;
 const RUNNER_BYTES_MAX: usize = 16 * 1024 * 1024;
 const HASH_HEX_BYTES: usize = 64;
+const EXPECTED_BYTES_MAX: usize = 4 * 1024 * 1024;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -116,7 +117,7 @@ fn hashes(
 ) -> Result<std::collections::BTreeMap<String, String>> {
     let mut expected = std::collections::BTreeMap::new();
     for path in paths {
-        let bytes = bounded(&snapshot.path().join(path), SOURCE_BYTES_MAX * 2)?;
+        let bytes = bounded(&snapshot.path().join(path), EXPECTED_BYTES_MAX)?;
         let hash = format!("{:x}", Sha256::digest(bytes));
         assert_eq!(hash.len(), HASH_HEX_BYTES);
         ensure!(

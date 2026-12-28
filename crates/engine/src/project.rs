@@ -226,14 +226,9 @@ impl Plan {
         self.recipe.setup = vec![install];
         self.recipe.checks.insert(0, installed);
         self.recipe.probe_checks.clear();
-        let is_bounded = |commands: &[Vec<String>]| {
-            commands.len() <= 6
-                && commands
-                    .iter()
-                    .all(|args| crate::profile::valid_arglist(args))
-        };
-        ensure!(is_bounded(&self.recipe.setup), "too many setup commands");
-        ensure!(is_bounded(&self.recipe.checks), "too many checks");
+        let mut own = self.recipe.setup.iter().chain(&self.recipe.checks[..1]);
+        let is_bounded = own.all(|args| crate::profile::valid_arglist(args));
+        ensure!(is_bounded, "an install command is too long");
         assert!(self.installed.is_none());
         assert!(!new.files.is_empty());
         self.installed = Some(new);
@@ -245,6 +240,7 @@ impl Plan {
         assert!(self.installed.is_none());
         self.target.clone_from(&update.manifest);
         self.companions.clear();
+        self.guards.clear();
         self.change_diff = None;
         self.max_files = self.max_files.max(2);
         self.spare_test(true, "an update changes no code");

@@ -299,7 +299,10 @@ impl Repo {
         if !proof.is_null() {
             let update = symbiote_core::Update::deserialize(&proof["update"])?;
             let due = [&update.manifest, &update.lockfile];
-            let is_both = due.iter().all(|path| trace.changed.contains(path));
+            let is_open = |path: &&String| inventory.guidance.permits(path);
+            let is_both = due
+                .iter()
+                .all(|path| is_open(path) && trace.changed.contains(path));
             ensure!(is_both && trace.changed.len() == 2, "repair outside policy");
             return Ok(());
         }
