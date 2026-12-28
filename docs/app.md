@@ -65,6 +65,8 @@ A blue block with eyes is one of Symbiote's agents, and there is one for each ru
 
 The small agent under the tabs shows the page you are on. All of this stands still if the device asks for less motion.
 
+The number at the top of the live page counts those agents. An agent that is `preparing` is reading documents, writing down rules, running the simulator or looking for files, and is not in one of the seven stages yet.
+
 `Being worked on` is never taller than the map. When more files are going on than fit, the list scrolls and says how many are below.
 
 ## Design

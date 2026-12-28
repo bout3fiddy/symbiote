@@ -37,13 +37,12 @@ function Going({ facts, area }: { facts: Facts; area: string }) {
 }
 
 function Top({ facts, area, open, wide }: { facts: Facts; area: string; open: number; wide: boolean }) {
-  const { going, yard } = facts
+  const { going, learning, yard } = facts
+  const preparing = area ? 0 : learning.length
   const busy = area ? going.filter((r) => facts.by_path.get(r.file)?.area === area).length : going.length
-  const seats = limits(yard).machines_max
-  const idle = !area && seats > going.length ? `, ${seats - going.length} idle` : ''
   const live = order.map((action) => going.filter((r) => action_of(r) === action).length)
   return (
-    <Head title={area || `${yard.project}, live`} back={area ? 'Everything' : ''} to={to_view('now')} note={`${busy ? many(busy, 'file') : 'No file'} being worked on${idle}`} bugs={open ? many(open, 'open bug') : 'No open bugs'} crowd={!wide && !area}>
+    <Head title={area || `${yard.project}, live`} back={area ? 'Everything' : ''} to={to_view('now')} count={busy + preparing ? `${many(busy + preparing, 'agent')} active` : ''} note={busy + preparing ? [...(busy ? [`${busy} on ${busy === 1 ? 'a file' : 'files'}`] : []), ...(preparing ? [`${preparing} preparing`] : [])].join(', ') : 'No agents active'} bugs={open ? many(open, 'open bug') : 'No open bugs'} crowd={!wide && !area}>
       {wide && !area && <div class="stages">{order.map((action, k) => <Stage key={action} name={step_names[action]!} means={stage_means[action]!} count={live[k]!} follows={k > 0 && (live[k]! > 0) === (live[k - 1]! > 0)} />)}</div>}
     </Head>
   )
