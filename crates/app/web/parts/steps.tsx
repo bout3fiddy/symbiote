@@ -26,7 +26,7 @@ export default function Steps({
                   <path d="M0 0h2v2h-2zM3 3h2v2h-2z" style={{ fill: 'var(--color-grain)' }} />
                 </pattern>
               </defs>
-              <rect width="100%" height="12" fill={paint[state] ? undefined : 'url(#steps-grain)'} style={{ ...(paint[state] ? { fill: paint[state] } : {}), transition: 'fill var(--time-move)' }} />
+              <rect layer-name={state === 'now' ? 'Moving' : 'Bar'} width="100%" height="12" fill={paint[state] ? undefined : 'url(#steps-grain)'} style={{ ...(paint[state] ? { fill: paint[state] } : {}), transition: 'fill var(--time-move)' }} />
             </svg>
             {words && <Words kind="small" firm={state === 'now'} tone={state === 'now' ? 'work' : 'quiet'}>{name}</Words>}
           </div>

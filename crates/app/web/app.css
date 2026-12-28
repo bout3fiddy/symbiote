@@ -114,6 +114,8 @@ input::placeholder { color: var(--color-quiet); }
 [layer-name='Lines'] [layer-name='Plot'] svg, [layer-name='Small line'] svg { animation: draw 700ms ease-out backwards; }
 [layer-name='Bugs'] > div { animation: fall 420ms cubic-bezier(0.5, 0, 0.8, 0.6) backwards; animation-delay: calc(min(sibling-index(), 60) * 9ms); }
 
+[layer-name='Moving'] { animation: pulse 1.5s ease-in-out infinite; }
+@keyframes pulse { 50% { opacity: 0.35; } }
 @keyframes breathe { 50% { transform: scale(1.03, 0.96); } }
 @keyframes blink { 0%, 95%, 100% { transform: none; } 97%, 98% { transform: scaleY(0.16); } }
 @keyframes scan { 0%, 100% { transform: translateX(-18%); } 20% { transform: translateX(-8%); } 40% { transform: translateX(8%); } 60% { transform: translateX(18%); } 78% { transform: translate(-18%, 14%); } }
