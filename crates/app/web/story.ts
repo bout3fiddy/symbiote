@@ -22,7 +22,7 @@ export function doing(run: Run): string {
   const last = run.steps.at(-1)
   if (last?.ms !== null && last?.ms !== undefined) return 'Getting the next step ready'
   return {
-    simulate: 'Running the project’s simulator', read: `Reading ${base(run.file)}`, derive: 'Working out invariants', find: 'Finding the files this is about',
+    simulate: 'Running the project’s simulator', read: `Reading ${base(run.file)}`, derive: 'Working out rules', find: 'Finding the files this is about',
     baseline: 'Checking that no fixed bug is back', hunt: 'Reading the file for a bug', prove: 'Writing a test that shows the bug', judge: 'Asking a second model if the bug is real',
     repair: 'Writing a fix', verify: 'Testing the fix', review: 'Having the fix reviewed', publish: 'Merging the fix',
   }[last?.action ?? 'hunt'] ?? 'Working'

@@ -2,10 +2,10 @@ import type { ComponentChildren } from 'preact'
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks'
 import type { Facts } from '../facts'
 import { action_of, answered, base, limits, many, money, order, since, span, stage_means, stage_of, step_names, time, track } from '../facts'
-import { Crew, workers_of } from '../crew'
+import { benches_of, Crew, workers_of } from '../crew'
 import { Head } from '../head'
 import { to_area, to_inside, to_run, to_view } from '../links'
-import { Agent, Area, Columns, Empty, Event, Face, Job, Key, Meter, Panel, Row, Stage, Strip, Uses, Words } from '../parts'
+import { Agent, Area, Bench, Columns, Empty, Event, Face, Job, Key, Meter, Panel, Row, Stage, Strip, Uses, Words } from '../parts'
 import { Probe } from '../probe'
 import { useClock } from '../store'
 import { doing, event } from '../story'
@@ -112,6 +112,7 @@ export function Now({ facts, focus, size }: { facts: Facts; focus: string; size:
     <div class="grid">
       {!area && <div class="full"><Sides value="Files" /></div>}
       <div class="map">
+        {!area && files.length > 0 && <><Words kind="small" tone="quiet">Preparing: these agents have no file on the map yet.</Words><Bench small={narrow} groups={benches_of(facts)} /></>}
         {files.length > 0 ? (
           <div class="tiles" onClick={pick}><Crew workers={workers} small={narrow && !area}><Wide>{(wide) => area ? <Area named={false} name={area} bugs={0} files={files_in(facts, area)} wide={wide} tall={narrow ? 380 : 560} /> : <Whole facts={facts} wide={wide} />}</Wide></Crew></div>
         ) : (
@@ -139,7 +140,7 @@ export function Now({ facts, focus, size }: { facts: Facts; focus: string; size:
             {latest.map((e, k) => {
               const said = event(e.run, e.step, e.k, null)
               const bug = bugs.find((b) => b.runs.includes(e.run))
-              return <a key={`${e.run.id}-${e.k}`} class="plain" data-press="" href={bug && answered(e.run) ? to_inside('bug', bug.id) : to_run(e.run.id)}><Event title={said.title} body={said.title.includes(base(e.run.file)) ? '' : base(e.run.file)} tone={said.tone} when={time(e.at)} took="" last={k === latest.length - 1} /></a>
+              return <a key={`${e.run.id}-${e.k}`} class="plain" data-press="" href={bug && answered(e.run) ? to_inside('bug', bug.id) : to_run(e.run.id)}><Event title={said.title} body={e.run.file === '.' || said.title.includes(base(e.run.file)) ? '' : base(e.run.file)} tone={said.tone} when={time(e.at)} took="" last={k === latest.length - 1} /></a>
             })}
           </div>
         </Panel>

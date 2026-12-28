@@ -1,5 +1,6 @@
 import type { ComponentChildren, ComponentProps, FunctionComponent } from 'preact'
 import band from './parts/band'
+import bench from './parts/bench'
 import focus from './parts/focus'
 import key from './parts/key'
 import panel from './parts/panel'
@@ -41,6 +42,7 @@ export { default as Names } from './parts/names'
 export { default as Switch } from './parts/switch'
 export { default as Tally } from './parts/tally'
 export const Band = band as unknown as Holds<ComponentProps<typeof band>>
+export const Bench = bench as unknown as Holds<ComponentProps<typeof bench>>
 export const Focus = focus as unknown as Holds<ComponentProps<typeof focus>>
 export const Key = key as unknown as Holds<ComponentProps<typeof key>>
 export const Panel = panel as unknown as Holds<ComponentProps<typeof panel>>

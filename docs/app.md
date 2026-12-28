@@ -84,7 +84,7 @@ An agent looks over the edge of an opened file or bug while Symbiote is working 
 
 The small agent under the tabs shows the page you are on. All of this stands still if the device asks for less motion.
 
-The number at the top of the live page counts those agents. An agent that is `preparing` is reading documents, writing down rules, running the simulator or looking for files, and is not in one of the seven stages yet.
+The number at the top of the live page counts those agents. An agent that is `preparing` is reading documents, writing down rules, running the simulator or looking for files, and is not in one of the seven stages yet. It stands in the strip above the map, under what it is doing, and so does an agent whose file the map does not draw. The agents in the strip and on the map add up to the number at the top.
 
 `Being worked on` is never taller than the map. When more files are going on than fit, the list scrolls and says how many are below.
 

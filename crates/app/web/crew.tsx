@@ -27,6 +27,17 @@ export function workers_of({ going, learning, yard }: Facts): Worker[] {
   ]
 }
 
+const benches: [string, string, string][] = [['read', 'Reading documents', 'read'], ['derive', 'Working out rules', 'prove'], ['find', 'Finding files', 'check'], ['simulate', 'Running the simulator', 'test']]
+const always = 3
+
+export function benches_of({ going, learning, by_path, yard }: Facts) {
+  const seat = (run: Run, does: string, said: string) => ({ id: run.id, does, said, href: `${root_of(yard.project)}/run/${run.id}` })
+  const on = (run: Run) => benches.findIndex(([action]) => action === run.steps.at(-1)?.action)
+  const groups = benches.map(([, name, does], k) => ({ name, seats: learning.filter((run) => Math.max(0, on(run)) === k).map((run) => seat(run, does, doing(run))) }))
+  const strays = going.filter((run) => !by_path.has(run.file)).map((run) => seat(run, stage_of(run), `${stage_of(run)}, ${base(run.file)}`))
+  return [...groups, { name: 'On files not drawn', seats: strays }].filter(({ seats }, k) => k < always || seats.length > 0)
+}
+
 export const Working = createContext<Worker[] | null>(null)
 
 export function Crowd() {

@@ -60,6 +60,17 @@
       "sent": "9718243957980328730"
     },
     {
+      "name": "Bench",
+      "about": "The agents that have no place on the map yet, grouped by what they are doing. One agent for each run.",
+      "file": "parts/bench.tsx",
+      "uses": [
+        "Agent",
+        "Words"
+      ],
+      "paper": "Ca14",
+      "sent": "17221033012392810984"
+    },
+    {
       "name": "Stage",
       "about": "One of the seven stages in the band. Blue only while a file is in it.",
       "file": "parts/stage.tsx",
