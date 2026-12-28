@@ -26,6 +26,16 @@ const OLDEST: &str = "SELECT place.record FROM place JOIN line AS rule ON rule.i
 const GIVEN_UP: &str =
     "SELECT json_quote(id) FROM line WHERE outcome = 'interrupted' AND takes < ?1
     AND kind IN ('project', 'behaviour', 'invariant') ORDER BY run, id LIMIT 1";
+const RESTED: &str = "UPDATE OR IGNORE line
+    SET state = 'waiting', outcome = NULL, tries = 0, after_ms = 0
+    WHERE kind = 'bug' AND state = 'done'
+        AND outcome IN ('no_repair', 'regression', 'rejected')
+        AND body ->> '$.claim' IS NOT NULL AND body ->> '$.undo' IS NULL
+        AND NOT EXISTS (SELECT 1 FROM line AS later
+            WHERE later.kind = 'bug' AND later.same = line.same AND later.id > line.id)
+        AND EXISTS (SELECT 1 FROM run
+            WHERE id = line.run AND record ->> '$.feedback' IS NOT 'false-positive'
+                AND record ->> '$.finished_ms' + (?2 << min(takes, 16) - 1) <= ?1)";
 const RENEWED: &str = "UPDATE OR IGNORE line SET body = ?2 ->> '$.body', same = ?3
     WHERE id = ?1 AND state = 'waiting'";
 const GONE: &str = "UPDATE line SET state = 'done', outcome = 'stale'
@@ -50,6 +60,8 @@ struct Due {
 
 impl Repo {
     pub(super) fn look_again(&self, inventory: &Inventory) -> Result<()> {
+        let now = crate::now_ms()?;
+        self.change(|db| Ok(db.execute(RESTED, (now, DAY_MS))?))?;
         let rules = self.standing()?;
         let files = inventory.versions();
         let is_standing = |rule| rules.iter().any(|known| known.id == rule);

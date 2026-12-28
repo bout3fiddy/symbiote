@@ -536,7 +536,7 @@ fn costly_bug(case: Sample) -> Result<()> {
     };
     for (spent, first, repairs, end) in [
         (0, Action::Prove, 6, Outcome::NoRepair),
-        (limit - 1, Action::Prove, 1, Outcome::Regression),
+        (limit - 1, Action::Prove, 6, Outcome::NoRepair),
         (limit, Action::Hunt, 6, Outcome::NoRepair),
     ] {
         let dir = tempdir()?;

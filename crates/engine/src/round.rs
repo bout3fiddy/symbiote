@@ -730,7 +730,7 @@ impl Round {
     }
 
     fn is_overspent(&self, db: &Saving<'_>, next: &Step) -> Result<bool> {
-        use symbiote_core::bug::{NANO_USD_MAX, nano_usd};
+        use symbiote_core::bug::NANO_USD_MAX;
         if !matches!(next, Step::Repair(_)) {
             return Ok(false);
         }
@@ -738,7 +738,7 @@ impl Round {
         let runs = bugs::tried(db, bug, &bugs::runs_on(db, bug)?)?;
         assert!(runs.last().is_some_and(|run| run.outcome.is_none()));
         assert!(runs.iter().rev().skip(1).all(|run| run.outcome.is_some()));
-        Ok(nano_usd(&runs) >= NANO_USD_MAX)
+        Ok(runs.last().is_some_and(|run| run.nano_usd >= NANO_USD_MAX))
     }
 
     fn evidence(&self, db: &Saving<'_>, step: &Step) -> Result<()> {

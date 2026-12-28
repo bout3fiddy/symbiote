@@ -3,6 +3,7 @@ use super::intent::{GUIDE, TEXT, commit, listed, quarters, start};
 use super::told::symbiote;
 use super::*;
 use symbiote_core::bug::NANO_USD_MAX;
+use symbiote_core::pace::DAY_MS;
 use symbiote_engine::line::{AGENT, Progress, Told};
 use symbiote_providers::catalog::ERGO;
 
@@ -269,6 +270,45 @@ fn last_round() -> Result<()> {
         );
         at_once(&repo)?;
     }
+    rested(&repo)
+}
+
+fn rested(repo: &Repo) -> Result<()> {
+    let earlier = "UPDATE run SET record = json_set(record, '$.finished_ms',
+        record ->> '$.finished_ms' - ?1) WHERE id = ?2";
+    let known = last(repo, Kind::Bug)?;
+    assert_eq!((known.state, known.takes), (Progress::Done, 4));
+    let run = known.run.context("no run")?;
+    assert_eq!(repo.write(earlier, (7 * DAY_MS, run))?, 1);
+    let (_, crew) = hunt::work_as(repo, Crew::new(&[nothing()], ""))?;
+    assert!(!crew.steps().contains(&"repair"), "back before its time");
+    assert_eq!(last(repo, Kind::Bug)?.state, Progress::Done);
+    assert_eq!(repo.write(earlier, (2 * DAY_MS, run))?, 1);
+    let (outcome, crew) = work(repo, &[], "supported")?;
+    assert_eq!(outcome, Outcome::Ready);
+    assert_eq!(crew.steps().first(), Some(&"repair"), "judged anew");
+    let fix = last(repo, Kind::Fix)?.id.to_string();
+    symbiote(repo, &["refuse", &fix, "--because", WHY])?;
+    let run = last(repo, Kind::Bug)?.run.context("no run")?;
+    assert_eq!(repo.write(earlier, (17 * DAY_MS, run))?, 1);
+    let fixed = sample(Runtime::Bun);
+    commit(
+        repo,
+        fixed.path,
+        Some(&fixed.source.replace(fixed.before, fixed.after)),
+    )?;
+    let (outcome, crew) = work(repo, &[], "")?;
+    assert_eq!(outcome, Outcome::Unproven);
+    assert!(crew.asked.is_empty(), "paid for a bug that is gone");
+    let rejected = "UPDATE line SET outcome = 'rejected' WHERE id = ?1 AND state = 'done'";
+    assert_eq!(repo.write(rejected, [known.id])?, 1);
+    symbiote(repo, &["refuse", &known.id.to_string(), "--because", WHY])?;
+    let run = last(repo, Kind::Bug)?.run.context("no run")?;
+    assert_eq!(repo.write(earlier, (40 * DAY_MS, run))?, 1);
+    hunt::work_as(repo, Crew::new(&[nothing()], ""))?;
+    let row = last(repo, Kind::Bug)?;
+    let end = (row.id, row.takes, row.outcome);
+    assert_eq!(end, (known.id, 6, Some(Outcome::Rejected)), "refused");
     Ok(())
 }
 
