@@ -97,7 +97,7 @@ const LAST: &str = "SELECT coalesce(record ->> '$.run.bug', record ->> '$.run.ro
 const WAS_IDLE: &str = "SELECT json_quote(is_idle) FROM up JOIN (
         SELECT max(id) AS last, coalesce(record ->> '$.run.bug', record ->> '$.run.row') AS id
         FROM run GROUP BY 2) USING (id)
-    WHERE up.parent IS NULL AND asked IS NOT 1 AND asked IS NOT 2
+    WHERE up.parent IS NULL AND asked IS NOT 2
     ORDER BY last DESC LIMIT 1";
 const HUNTS: &str = "SELECT json_quote(count(*)) FROM due JOIN up USING (id) JOIN line USING (id)
     WHERE up.parent IS NULL AND kind = 'files' AND asked IS NOT TRUE";

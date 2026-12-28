@@ -97,7 +97,7 @@ impl Waiting {
 
     pub fn starts(&self, rank: Rank, can_ask: bool, can_hunt: bool) -> bool {
         assert!(self.id > 0);
-        let is_own = self.rank == Rank::Own;
+        let is_own = self.rank == Rank::Own || self.is_idle && self.rank == Rank::Asked;
         let is_held = self.turn() > rank || is_own && !can_hunt && self.kind == Kind::Files;
         let is_held = is_held || !can_ask && !self.step.is_free();
         let starts = self.kind <= Kind::Bug && !is_held;
@@ -210,8 +210,18 @@ pub fn line_up(mut waiting: Vec<Waiting>, working: &[Action], was_idle: bool) ->
         let is_open = is_open || row.rank < Rank::Own || has_own_places(row);
         is_open && !row.is_behind && has_seat(row.step, working)
     });
-    let is_late = |row: &Waiting| row.rank == Rank::Own && row.is_idle == was_idle;
     let is_search = |row: &Waiting| row.kind < Kind::Bug;
+    let others = waiting.iter().filter(|row| !row.is_idle && is_search(row));
+    let first = others
+        .map(|row| row.rank)
+        .filter(|rank| *rank > Rank::Report);
+    let first = first.min().unwrap_or(Rank::Own);
+    for row in &mut waiting {
+        if row.is_idle && is_search(row) {
+            row.rank = row.rank.min(first);
+        }
+    }
+    let is_late = |row: &Waiting| row.rank > Rank::Report && row.is_idle == was_idle;
     let turn = |row: &Waiting| {
         let first = (row.turn(), is_search(row), row.rank);
         (first, is_late(row), row.is_again, place(row))

@@ -440,12 +440,13 @@ fn asked_once() -> Result<()> {
     let asked = add(None, "It is asked.", Body::rule(None, Low, vec![]), AGENT)?;
     let written = "UPDATE line SET state = 'done', outcome = 'written' WHERE id = ?1";
     assert_eq!(repo.write(written, [asked])?, 1);
-    let mut look = found(&repo, asked, &[OTHER])?;
+    let first = found(&repo, asked, &[OTHER])?;
+    let mut look = first;
     for words in ["It is loud.", "It is slow."] {
         add(None, words, Body::Bug(Bug::default()), IDLE)?;
     }
     let mut turns = vec![];
-    for turn in 0..5 {
+    for _ in 0..5 {
         let hunts = repo.hunts_today()?;
         let step = next(&repo, answers)?.0;
         let run = repo.inspect(repo.last_run()?, false)?;
@@ -455,15 +456,14 @@ fn asked_once() -> Result<()> {
         if row != look {
             continue;
         }
-        let is_first = turn == 0;
         let is_counted = repo.hunts_today()? > hunts;
-        assert_eq!(is_counted, !is_first, "a look at what was asked for");
+        assert_eq!(is_counted, look != first, "a look at what was asked for");
         let body = repo.above(look)?.swap_remove(0).body;
         look = add(Some(asked), "It is asked.", body, SYMBIOTE)?;
     }
     let turns: Vec<_> = turns.iter().map(|(_, words)| &**words).collect();
-    let [asked, loud] = ["It is asked.", "It is loud."];
-    assert_eq!(turns, [asked, loud, asked, loud, asked], "whose turn it is");
+    let [asked, loud, slow] = ["It is asked.", "It is loud.", "It is slow."];
+    assert_eq!(turns, [loud, asked, loud, asked, slow], "whose turn it is");
     Ok(())
 }
 

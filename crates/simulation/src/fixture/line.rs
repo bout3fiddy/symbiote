@@ -150,6 +150,22 @@ fn by_turns() {
         let ids: Vec<_> = rows.iter().map(|row| row.id).collect();
         assert_eq!(ids, order, "{was_idle:?}");
     }
+    let hunt = Waiting {
+        rank: Rank::Asked,
+        ..waiting(1, Kind::Files)
+    };
+    let rows = vec![hunt, idle(2, Kind::Files), idle(3, Kind::Invariant)];
+    for (was_idle, can_hunt, order) in [
+        (false, true, &[2, 3, 1][..]),
+        (true, true, &[1, 2, 3]),
+        (false, false, &[3, 1]),
+        (true, false, &[1, 3]),
+    ] {
+        let mut rows = line_up(rows.clone(), &[], was_idle);
+        rows.retain(|row| row.starts(Rank::Asked, true, can_hunt));
+        let ids: Vec<_> = rows.iter().map(|row| row.id).collect();
+        assert_eq!(ids, order, "a find takes turns with what is asked");
+    }
     for is_idle in [true, false] {
         let bugs = (10..22).map(|id| Waiting {
             is_idle,
@@ -184,24 +200,25 @@ fn alternating() -> Result<()> {
         queue.end(run)?;
     }
     assert_eq!(taken, [5, 2, 6, 3, 7, 4], "one source took every turn");
-    one_turn()
+    ["x", "agent"].into_iter().try_for_each(one_turn)
 }
 
-fn one_turn() -> Result<()> {
+fn one_turn(other: &str) -> Result<()> {
     let dir = tempdir()?;
     let mut queue = Queue::new(dir.path())?;
     queue.add(2, Kind::Invariant, &json!({}))?;
     queue.add(2, Kind::Files, &json!({}))?;
-    queue
-        .0
-        .write("UPDATE line SET added_by = 'idle' WHERE id IN (1, 2)", [])?;
+    queue.0.write(
+        "UPDATE line SET added_by = iif(id < 3, 'idle', ?1)",
+        [other],
+    )?;
     let mut taken = vec![];
     while let Some(first) = queue.first()? {
         taken.push(first.id);
         let run = queue.begin(first.id, Some(first.step))?;
         queue.end(run)?;
     }
-    assert_eq!(taken, [1, 3, 2, 4], "a turn for each kind of row");
+    assert_eq!(taken, [1, 3, 2, 4], "a turn for each, next to {other}");
     Ok(())
 }
 
