@@ -23,6 +23,8 @@ rule AS MATERIALIZED (
       coalesce(rule.outcome, '') IN ('stale', 'declined')
       OR up.kind = 'behaviour' AND coalesce(up.outcome, '') IN ('stale', 'declined')
     ) AS is_dropped,
+    rule.body ->> '$.harm' IS NOT NULL AND rule.body ->> '$.spans' IS NULL
+      AND rule.added_by NOT IN ('agent', 'idle', 'symbiote') AS is_narrow,
     rule.id IN (SELECT of FROM bug WHERE NOT is_settled) AS is_open
   FROM line AS rule LEFT JOIN line AS up ON up.id = rule.parent
   WHERE rule.kind = 'invariant' AND (
@@ -75,7 +77,7 @@ filed AS MATERIALIZED (
   SELECT id, id AS book, true AS is_own FROM book
   UNION ALL
   SELECT id, body ->> '$.book', false FROM rule
-  WHERE NOT is_dropped AND body ->> '$.spans' IS NULL
+  WHERE NOT is_dropped AND is_narrow
     AND body ->> '$.book' IN (SELECT id FROM book)
 ),
 sight AS MATERIALIZED (
@@ -139,9 +141,7 @@ SELECT json_object(
   )),
   'unfiled', (
     SELECT count(*) FROM rule
-    WHERE NOT is_dropped AND id NOT IN (SELECT id FROM filed)
-      AND body ->> '$.harm' IS NOT NULL AND body ->> '$.spans' IS NULL
-      AND added_by <> 'symbiote'
+    WHERE NOT is_dropped AND is_narrow AND id NOT IN (SELECT id FROM filed)
   ),
   'invariants_total', (SELECT count(*) FROM rule),
   'invariants', json((

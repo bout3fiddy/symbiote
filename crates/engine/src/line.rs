@@ -30,6 +30,7 @@ pub(crate) use told::{drop_bug, hand_over};
 pub const AGENT: &str = "agent";
 pub const IDLE: &str = "idle";
 pub const SYMBIOTE: &str = "symbiote";
+pub(crate) const NO_MODELS: [&str; 3] = [AGENT, IDLE, SYMBIOTE];
 const WORDS_CHARS_MAX: usize = 2000;
 const ROW_BYTES_MAX: usize = PROOF_BYTES_MAX;
 const LISTED_MAX: usize = 100;

@@ -2,8 +2,8 @@ use super::hunt::{found, nothing, work};
 use super::intent::{Answers, commit, ends, listed, request, round, start, tried};
 use super::*;
 use symbiote_core::Severity;
-use symbiote_core::line::Kind;
-use symbiote_engine::line::{Body, Draft, Files, Formula, Invariant, Said};
+use symbiote_core::line::{Kind, STANDING};
+use symbiote_engine::line::{AGENT, Body, Draft, Files, Formula, Invariant, Said};
 use symbiote_providers::catalog::DEEPSEEK;
 
 const TYPED: &str = "docs/typed.md";
@@ -16,6 +16,7 @@ const OLD: &str = "A typed number is never above the limit.";
 const LONE: &str = "No number is asked for twice.";
 const STRAY: &str = "A number is shown in full.";
 const QUOTED: &str = "A number is never shown as a word.";
+const HANDED: &str = "A number is never sent to a stranger.";
 const NAME: &str = "Numbers keep their limit";
 const LIMIT: &str = "export const limit = 9\n";
 const SHOWN: &str = "import { limit } from './helper'\n\
@@ -204,7 +205,9 @@ fn unnamed() -> Result<()> {
         let (mut first, mut second) = (wide(RULE, of(0)), wide(SECOND, of(2)));
         first["name"] = Value::Null;
         second["name"] = json!("n".repeat(41));
-        json!({"invariants":[first, second]})
+        let mut third = wide(JUDGED, of(1));
+        third["name"] = json!(7);
+        json!({"invariants":[first, second, third]})
     };
     let (outcome, asked) = until_whole(&repo, answers)?;
     assert_eq!((outcome, asked.len()), (Outcome::Written, 1));
@@ -213,7 +216,7 @@ fn unnamed() -> Result<()> {
         Body::Invariant(rule) => (rule.spans.len(), rule.name.as_deref()),
         _ => (0, None),
     });
-    assert_eq!(names.collect::<Vec<_>>(), [(2, None), (2, None)]);
+    assert_eq!(names.collect::<Vec<_>>(), [(2, None); 3]);
     Ok(())
 }
 
@@ -369,14 +372,19 @@ fn filing(step: &str, _: usize, request: &Value) -> Value {
         "derive" => json!({"invariants":[
             {"words":JUDGED,"harm":"low","book":book},
             {"words":SECOND,"harm":"low","book":999},
-            {"words":QUOTED,"harm":"low","book":"7"},
+            {"words":QUOTED,"harm":"low","book":"7","name":["7"]},
+            {"words":STANDING[0].1,"harm":"low","book":book},
             {"words":OLD,"harm":"low","book":book}]}),
         "find" if request["invariant"] == STRAY => {
             let files = json!([{"path":"other.ts","why":"It shows numbers."}]);
             json!({"places":[{"how":"It is shown.","book":null,"files":files},
                 {"how":"It is shown again.","book":book,"files":files}]})
         }
-        "find" if request["invariant"] == SECOND || request["invariant"] == LONE => {
+        "find"
+            if [SECOND, LONE, HANDED]
+                .iter()
+                .any(|rule| request["invariant"] == *rule) =>
+        {
             json!({"how":"Nothing here.","book":book,"files":[]})
         }
         "find" => json!({"how":"It is shown.","book":book,
@@ -416,14 +424,20 @@ fn filed() -> Result<()> {
         }
     };
     assert_eq!(count(&repo)?, (json!(0), json!(0)));
-    for (words, outcome, named) in [
-        (LONE, Outcome::NoFinding, Some(book)),
-        (STRAY, Outcome::Written, None),
+    for (words, added_by, outcome, named) in [
+        (LONE, DEEPSEEK, Outcome::NoFinding, Some(book)),
+        (STRAY, DEEPSEEK, Outcome::Written, None),
+        (HANDED, AGENT, Outcome::NoFinding, None),
     ] {
-        repo.add_row(&narrow(words, Severity::Critical))?;
+        repo.add_row(&Draft {
+            added_by: added_by.into(),
+            ..narrow(words, Severity::Critical)
+        })?;
         let (ended, asked) = round(&repo, filing)?;
         assert_eq!((ended, asked[0].0), (outcome, "find"), "{words}");
         assert_eq!(held(words)?, named, "{words}");
+        let is_offered = request(&asked[0])?["books"].is_array();
+        assert_eq!(is_offered, added_by != AGENT, "{words}");
     }
     repo.add_row(&narrow(OLD, Severity::High))?;
     assert_eq!(count(&repo)?, (json!(1), json!(2)));
@@ -437,6 +451,10 @@ fn filed() -> Result<()> {
             assert_eq!(held(SECOND)?, None, "a book nobody offered");
             assert_eq!(held(QUOTED)?, None, "a bad number costs the rule");
             assert_eq!(held(OLD)?, Some(book), "a rule said again gets no book");
+            let rules = repo.rows(Some(Kind::Invariant), None)?;
+            let mut standing = rules.iter().filter(|rule| rule.words == STANDING[0].1);
+            let rule = standing.next().context("no standing rule")?;
+            assert!(matches!(&rule.body, Body::Invariant(rule) if rule.book.is_none()));
         }
         if count(&repo)?.1 == 1 && steps.contains(&"derive") {
             break;

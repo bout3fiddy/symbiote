@@ -186,16 +186,24 @@ fn filed(named: Option<u64>, basis: &Basis) -> Option<u64> {
     book
 }
 
+fn readable(data: &Value) -> Value {
+    let mut kept = data.clone();
+    let rules = kept.get_mut("invariants").and_then(Value::as_array_mut);
+    for rule in rules.into_iter().flatten().filter_map(Value::as_object_mut) {
+        rule.retain(|key, value| match key.as_str() {
+            "book" => value.is_u64(),
+            "name" => value.is_string(),
+            _ => true,
+        });
+        assert!(rule.get("book").is_none_or(Value::is_u64));
+        assert!(rule.get("name").is_none_or(Value::is_string));
+    }
+    kept
+}
+
 fn invariants(data: &Value, basis: &Basis) -> Checked {
     let checks = &basis.checks[..];
-    let mut data = data.clone();
-    for rule in data["invariants"].as_array_mut().into_iter().flatten() {
-        let is_number = rule["book"].is_u64();
-        if let Some(rule) = rule.as_object_mut().filter(|_| !is_number) {
-            rule.remove("book");
-        }
-    }
-    let data = &data;
+    let data = &readable(data);
     let all = list::<Invariant>(data, "invariants", INVARIANTS_MAX).into_iter();
     let (mut good, mut bad) = sorted(all.map(|entry| entry?.checked(checks)));
     for rule in &mut good {
@@ -240,6 +248,7 @@ fn invariants(data: &Value, basis: &Basis) -> Checked {
 }
 
 fn rules(data: &Value, basis: &Basis) -> Checked {
+    let data = &readable(data);
     let said = &basis.sentences;
     let source = |number| said.get(&number).map(|said| &*said.source);
     let all = list::<Invariant>(data, "invariants", INVARIANTS_MAX).into_iter();

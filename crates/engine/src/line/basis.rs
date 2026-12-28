@@ -43,6 +43,7 @@ const SHELF: &str = "SELECT json_object('book', id, 'words', words) FROM book
     ORDER BY id DESC LIMIT ?1";
 const FILE: &str = "UPDATE line SET body = json_set(body, '$.book', ?2)
     WHERE id = ?1 AND kind = 'invariant' AND body ->> '$.spans' IS NULL
+        AND added_by NOT IN ('agent', 'idle', 'symbiote')
         AND EXISTS (SELECT 1 FROM book WHERE book.id = ?2)
         AND NOT EXISTS (SELECT 1 FROM book WHERE book.id = line.body ->> '$.book')";
 const PUT_OFF: &str = "UPDATE line SET misses = ?2, after_ms = ?3
@@ -341,7 +342,8 @@ impl Repo {
         let is_unfiled = |row: &Row| match &row.body {
             Body::Invariant(rule) => {
                 let is_filed = books.iter().any(|book| book["book"].as_u64() == rule.book);
-                rule.spans.is_empty() && !is_filed
+                let is_by_model = !NO_MODELS.contains(&&*row.added_by);
+                rule.spans.is_empty() && is_by_model && !is_filed
             }
             _ => step == Step::Derive,
         };
