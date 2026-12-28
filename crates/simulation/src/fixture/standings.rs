@@ -35,6 +35,7 @@ pub(super) fn replay() -> Result<()> {
     finished(&repo)?;
     unlanded(&repo)?;
     drafts()?;
+    vetoed()?;
     above()?;
     declined()?;
     last_word()?;
@@ -299,6 +300,32 @@ fn drafts() -> Result<()> {
         ("review", MIMO, [0, 0], [4, 4], 0, 1),
     ];
     check_quarters(&repo.report(50)?["standings"], &each)
+}
+
+fn vetoed() -> Result<()> {
+    let dir = tempdir()?;
+    let repo = init(dir.path(), sample(Runtime::Bun))?;
+    let (approved, rejected) = (Some("approved"), Some("rejected"));
+    let draft = |model| stage("repair", "proposed", &[(model, None, 1)]);
+    let review = |end, vote| stage("review", end, &[(GLM, vote, 1), (QWEN, approved, 1)]);
+    let stages = json!([
+        draft(MIMO),
+        review("rejected", rejected),
+        draft(KIMI),
+        review("approved", approved),
+    ]);
+    record(&repo, 1, 0, Outcome::Landed, stages)?;
+    let each = [
+        ("hunt", DEEPSEEK, [0, 0], [0, 0], 0, 5),
+        ("repair", GLM, [0, 4], [0, 0], 0, 1),
+        ("repair", MIMO, [0, 0], [0, 0], 4, 1),
+        ("repair", KIMI, [0, 0], [4, 4], 0, 1),
+        ("review", GLM, [0, 0], [4, 4], 4, 2),
+        ("review", KIMI, [0, 0], [4, 4], 0, 2),
+        ("review", QWEN, [0, 0], [4, 4], 4, 2),
+    ];
+    check_quarters(&repo.report(50)?["standings"], &each)
+        .context("credit for a refusal nobody confirmed")
 }
 
 fn above() -> Result<()> {

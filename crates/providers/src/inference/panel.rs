@@ -5,7 +5,7 @@ use crate::catalog::MODELS;
 use anyhow::{Context, Result, ensure};
 use serde::Deserialize;
 use serde_json::{Value, json};
-use symbiote_core::ballot::{MAJORITY, VOTERS_MAX, Vote, verdict};
+use symbiote_core::ballot::{MAJORITY, Reason, VOTERS_MAX, Vote, verdict};
 use symbiote_core::intent::says;
 use symbiote_core::standing::{Seat, Standings};
 use symbiote_core::{Action, Reply, Step, model_family};
@@ -25,6 +25,7 @@ struct Ballot {
     votes: Vec<Vote>,
     summaries: Vec<Option<String>>,
     silent: Vec<String>,
+    is_worse: bool,
 }
 
 #[derive(Deserialize)]
@@ -64,6 +65,7 @@ pub(super) fn evaluate(
         votes: Vec::with_capacity(VOTERS_MAX),
         summaries: Vec::with_capacity(VOTERS_MAX),
         silent: Vec::new(),
+        is_worse: false,
     };
     let one = voters.pick(ballot.seat(), who).expect("a voter");
     let two = is_review.then(|| voters.pick(Seat::Trial, task.who));
@@ -80,13 +82,14 @@ pub(super) fn evaluate(
     assert!(right.is_some() || second.meter.calls.is_empty());
     let expected = sheet.meter.calls.len() + first.meter.calls.len() + second.meter.calls.len();
     let result = ballot.record(one, left.flatten(), first, sheet);
+    ballot.is_worse = is_review && ballot.is_regression();
     let sibling = match two.zip(right) {
         Some((two, right)) => ballot.record(two, right.flatten(), second, sheet),
         None => Ok(()),
     };
     assert_eq!(sheet.meter.calls.len(), expected);
     result.and(sibling)?;
-    while verdict(job, &ballot.votes).is_none()
+    while ballot.verdict().is_none()
         && let Some(voter) = voters.pick(ballot.seat(), task.who)
     {
         let mut payload = stage.clone();
@@ -296,6 +299,20 @@ fn dispute_swap(target: &str, first: Option<&str>, second: Option<&str>) -> bool
 }
 
 impl Ballot {
+    fn is_regression(&self) -> bool {
+        assert!(self.votes.len() <= 1);
+        let is_worse = |vote: &Vote| vote.reason == Some(Reason::Regression);
+        self.votes.iter().any(is_worse) && self.summaries.iter().any(Option::is_some)
+    }
+
+    fn verdict(&self) -> Option<Reply> {
+        let is_yes = self.votes.iter().all(|vote| vote.approve);
+        assert!(!self.is_worse || self.job == Action::Review && !is_yes);
+        assert_eq!(self.votes.len(), self.summaries.len());
+        let worse = self.is_worse.then_some(Reply::Review(false));
+        verdict(self.job, &self.votes).or(worse)
+    }
+
     fn seat(&self) -> Seat {
         assert!(matches!(self.job, Action::Judge | Action::Review));
         assert!(self.votes.len() <= VOTERS_MAX);
@@ -396,10 +413,12 @@ impl Ballot {
     }
 
     fn conclude(self, sheet: &mut Sheet) -> Result<Reply> {
+        let reply = self.verdict().context("unresolved panel")?;
         let Self {
             job,
             votes,
             summaries,
+            is_worse,
             ..
         } = self;
         assert!(votes.len() <= VOTERS_MAX);
@@ -411,6 +430,7 @@ impl Ballot {
             .filter(|(vote, _)| vote.approve == approved)
             .collect();
         let reason = winners.last().and_then(|(vote, _)| vote.reason);
+        let reason = is_worse.then_some(Reason::Regression).or(reason);
         sheet.meter.reason = json!(reason).as_str().map(str::to_owned);
         let summaries: Vec<String> = winners.into_iter().filter_map(|(_, said)| said).collect();
         if !summaries.is_empty() {
@@ -418,9 +438,9 @@ impl Ballot {
             let joined = joined.chars().take(MAJORITY * SUMMARY_CHARS_MAX).collect();
             sheet.meter.summary = Some(joined);
         }
-        let reply = verdict(job, &votes).context("unresolved panel")?;
         let is_yes = matches!(reply, Reply::Judge(true) | Reply::Review(true));
         assert_eq!(is_yes, approved);
+        assert!(!is_worse || !approved);
         if job == Action::Judge && approved {
             sheet.judge_summaries = summaries;
         } else if !approved {

@@ -82,10 +82,20 @@ fn drafted(later: &[Stage], fate: Fate) -> Truth {
         (Action::Verify, "checks_failed" | "probe_failed") => Some(Truth::Shown(false)),
         (Action::Review, "error" | "interrupted") => None,
         (Action::Review, "approved") => Some(held),
+        (Action::Review, _) if stage.is_vetoed() => Some(Truth::Open),
         (Action::Review, _) if held == Truth::Shown(true) => Some(Truth::Shown(false)),
         _ => None,
     });
     verdict.unwrap_or(Truth::Open)
+}
+
+impl Stage {
+    fn is_vetoed(&self) -> bool {
+        let calls = self.meter.calls.iter();
+        let refusals = calls.filter(|call| call.reason.as_deref() == Some("rejected"));
+        assert!(!self.result.is_empty());
+        (self.action, &*self.result, refusals.count()) == (Action::Review, "rejected", 1)
+    }
 }
 
 impl Trace {
@@ -150,7 +160,9 @@ impl Trace {
         for stages in [&self.stages, &self.prior_attempts] {
             for (at, stage) in stages.iter().enumerate() {
                 let job = stage.action;
-                let is_refused = (job, &*stage.result) == (Action::Review, "rejected");
+                let is_vetoed = stage.is_vetoed();
+                let is_refused =
+                    !is_vetoed && (job, &*stage.result) == (Action::Review, "rejected");
                 let weight = if is_refused {
                     weight * UNTESTED
                 } else {
@@ -160,6 +172,7 @@ impl Trace {
                     (_, "interrupted") => continue,
                     (Action::Repair, "no_valid_edit") => Truth::Shown(false),
                     (Action::Repair, _) => drafted(&stages[at + 1..], fate),
+                    _ if is_vetoed => Truth::Open,
                     _ if is_refused => Truth::Shown(false),
                     (Action::Judge | Action::Review, end) => fate.proves(job, end == "approved"),
                     (job, _) if job.is_front() => Truth::Open,

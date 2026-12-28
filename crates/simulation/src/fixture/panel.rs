@@ -153,57 +153,101 @@ fn seats(plan: &mut Plan, snap: &Snapshot) -> Result<()> {
         edit: fixed(snap)?,
     });
     use symbiote_core::standing::Seat::{Known, Trial};
+    let (unsure, worse) = ("ambiguous", "regression");
     for (step, silent, refuses, seats) in [
         (&judge, None, None, vec![Known]),
         (&judge, Some(0), None, vec![Known; 2]),
-        (&judge, None, Some(0), vec![Known, Trial, Known]),
-        (&judge, Some(0), Some(1), vec![Known, Known, Trial, Known]),
-        (&judge, Some(1), Some(0), vec![Known, Trial, Known, Known]),
+        (&judge, None, Some((0, worse)), vec![Known, Trial, Known]),
+        (
+            &judge,
+            Some(0),
+            Some((1, unsure)),
+            vec![Known, Known, Trial, Known],
+        ),
+        (
+            &judge,
+            Some(1),
+            Some((0, unsure)),
+            vec![Known, Trial, Known, Known],
+        ),
         (&review, None, None, vec![Known, Trial]),
         (&review, Some(0), None, vec![Known, Trial, Known]),
-        (&review, Some(1), Some(0), vec![Known, Trial, Known, Known]),
+        (&review, None, Some((0, unsure)), vec![Known, Trial, Known]),
+        (&review, None, Some((1, worse)), vec![Known, Trial, Known]),
+        (
+            &review,
+            Some(0),
+            Some((1, worse)),
+            vec![Known, Trial, Known, Known],
+        ),
+        (
+            &review,
+            Some(1),
+            Some((0, unsure)),
+            vec![Known, Trial, Known, Known],
+        ),
+        (&review, None, Some((0, worse)), vec![Known, Trial]),
+        (&review, Some(1), Some((0, worse)), vec![Known, Trial]),
     ] {
-        let mut team = Team {
-            model: Seated {
-                silent,
-                refuses,
-                asked: vec![],
-            },
-            sandbox: Disposable::new(sample(Runtime::Bun))?,
-        };
-        let mut sheet = symbiote_engine::Sheet::default();
-        let reply = team.execute(step, plan, snap, &mut sheet)?;
-        assert!(matches!(reply, Reply::Judge(true) | Reply::Review(true)));
-        let asked = &team.model.asked;
-        let told = format!("{asked:?}: {silent:?} hung, {refuses:?} refused");
-        assert_eq!(asked.len(), seats.len(), "{told}");
-        for (nr, seat) in seats.into_iter().enumerate() {
-            let job = step.action().context("no job")?;
-            let left = plan.standings.line(job, MODELS, &asked[..nr]);
-            let family = symbiote_core::model_family(&asked[nr]);
-            let mut others = left.iter().map(|model| symbiote_core::model_family(model));
-            assert!(others.any(|other| other == family), "{told}: asked twice");
-            assert!(left[0] == asked[nr] || seat == Trial, "{told}: seat {nr}");
-        }
+        seated(plan, snap, step, (silent, refuses), &seats)?;
+    }
+    Ok(())
+}
+
+fn seated(
+    plan: &Plan,
+    snap: &Snapshot,
+    step: &Step,
+    (silent, refuses): (Option<usize>, Option<(usize, &'static str)>),
+    seats: &[symbiote_core::standing::Seat],
+) -> Result<()> {
+    let job = step.action().context("no job")?;
+    let mut team = Team {
+        model: Seated {
+            silent,
+            refuses,
+            asked: vec![],
+        },
+        sandbox: Disposable::new(sample(Runtime::Bun))?,
+    };
+    let mut sheet = symbiote_engine::Sheet::default();
+    let reply = team.execute(step, plan, snap, &mut sheet)?;
+    let is_worse = job == symbiote_core::Action::Review && refuses == Some((0, "regression"));
+    let is_yes = matches!(reply, Reply::Judge(true) | Reply::Review(true));
+    assert_eq!(is_yes, !is_worse);
+    assert_eq!(
+        is_worse,
+        sheet.meter.reason.as_deref() == Some("regression")
+    );
+    let asked = &team.model.asked;
+    let told = format!("{asked:?}: {silent:?} hung, {refuses:?} refused");
+    assert_eq!(asked.len(), seats.len(), "{told}");
+    for (nr, seat) in seats.iter().enumerate() {
+        let left = plan.standings.line(job, MODELS, &asked[..nr]);
+        let family = symbiote_core::model_family(&asked[nr]);
+        let mut others = left.iter().map(|model| symbiote_core::model_family(model));
+        assert!(others.any(|other| other == family), "{told}: asked twice");
+        let is_trial = *seat == symbiote_core::standing::Seat::Trial;
+        assert!(left[0] == asked[nr] || is_trial, "{told}: seat {nr}");
     }
     Ok(())
 }
 
 struct Seated {
     silent: Option<usize>,
-    refuses: Option<usize>,
+    refuses: Option<(usize, &'static str)>,
     asked: Vec<String>,
 }
 
 impl Model for Seated {
     fn complete(&mut self, input: Request<'_>) -> Result<Response> {
         let voter = input.profile.id;
-        let nr = Some(self.asked.len());
+        let nr = self.asked.len();
         self.asked.push(voter.to_owned());
-        ensure!(nr != self.silent, "Boundless HTTP 502");
-        let is_yes = nr != self.refuses;
-        let reason = ["ambiguous", "supported"][usize::from(is_yes)];
-        let vote = json!({"approve": is_yes, "reason": reason, "summary": "x"});
+        ensure!(Some(nr) != self.silent, "Boundless HTTP 502");
+        let refusal = self.refuses.filter(|(at, _)| *at == nr);
+        let reason = refusal.map_or("supported", |(_, reason)| reason);
+        let vote = json!({"approve": refusal.is_none(), "reason": reason, "summary": "x"});
         model::scripted(input, |_| Ok(metered_response(vote, json!({}))))
     }
 }
