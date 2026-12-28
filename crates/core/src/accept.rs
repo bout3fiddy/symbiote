@@ -46,6 +46,7 @@ const FLIGHTS_MAX: usize = 2;
 const START_MS_MAX: u64 = 600_000;
 pub const LEASE_MS: u64 = 2 * 3_600_000;
 pub const TRIES_MAX: u32 = 5;
+pub const TRY_MS: u64 = 3_600_000;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Place {
@@ -59,6 +60,7 @@ pub struct Open {
     pub id: u64,
     pub place: Place,
     pub tries: u32,
+    pub added_ms: u64,
     pub is_taken: bool,
     pub after_ms: u64,
 }
@@ -87,7 +89,8 @@ pub fn due(open: &[Open], now_ms: u64) -> Option<u64> {
         Place::InFlight => 1,
         Place::InLine => 2,
     };
-    let order = |fix: &&Open| (far(fix), fix.tries, fix.id);
+    let since_ms = |fix: &Open| fix.added_ms.saturating_add(u64::from(fix.tries) * TRY_MS);
+    let order = |fix: &&Open| (far(fix), since_ms(fix), fix.id);
     let due = turns(open, now_ms).filter(is_due).min_by_key(order)?;
     assert!(due.id > 0);
     assert!(due.after_ms <= now_ms);

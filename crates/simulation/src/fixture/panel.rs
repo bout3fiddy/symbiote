@@ -235,15 +235,9 @@ fn seated(
     Ok(())
 }
 
-fn twice(plan: &Plan, snap: &Snapshot) -> Result<()> {
-    let proof = symbiote_core::Proof {
-        claim: symbiote_core::Claim::default(),
-        failure: "x".into(),
-        judge_reasons: vec![],
-        update: None,
-    };
-    let edit = fixed(snap)?;
-    let review = Step::Review(symbiote_core::Candidate { proof, edit });
+type Case = ([Value; 3], Result<(), (&'static str, usize)>, usize);
+
+fn cases() -> Vec<Case> {
     let no =
         |reason, ways| json!({"approve": false, "reason": reason, "summary": reason, "ways": ways});
     let yes = || json!({"approve": true, "reason": "supported", "summary": "fine"});
@@ -254,8 +248,7 @@ fn twice(plan: &Plan, snap: &Snapshot) -> Result<()> {
     let stray = json!({"approve": false, "reason": "regression", "summary": "worse", "ways": []});
     let bare = json!({"approve": false, "reason": "regression", "summary": "debug prints"});
     let closed = json!([{"way": "twice", "where": "a.ts:1", "closed": true}]);
-    let mut lead = String::new();
-    for (answers, end, votes) in [
+    vec![
         ([yes(), yes(), yes()], Ok(()), 3),
         ([yes(), yes(), yes()], Ok(()), 3),
         ([yes(), Value::Null, yes()], Ok(()), 3),
@@ -274,7 +267,20 @@ fn twice(plan: &Plan, snap: &Snapshot) -> Result<()> {
         ([yes(), yes(), shown()], Err(("incomplete", 1)), 3),
         ([yes(), yes(), no("incomplete", closed.clone())], Ok(()), 4),
         ([yes(), yes(), no("regression", way.clone())], Ok(()), 4),
-    ] {
+    ]
+}
+
+fn twice(plan: &Plan, snap: &Snapshot) -> Result<()> {
+    let proof = symbiote_core::Proof {
+        claim: symbiote_core::Claim::default(),
+        failure: "x".into(),
+        judge_reasons: vec![],
+        update: None,
+    };
+    let edit = fixed(snap)?;
+    let review = Step::Review(symbiote_core::Candidate { proof, edit });
+    let mut lead = String::new();
+    for (answers, end, votes) in cases() {
         let (asks, heard) = std::sync::mpsc::sync_channel(8);
         let model = Twice {
             answers,

@@ -4,7 +4,7 @@ use serde_json::{Value, json};
 use std::fs;
 use symbiote_core::{
     Outcome,
-    accept::{Gate, Merge, Next, Open, Phase, Place, due, rest_ms, turns},
+    accept::{Gate, Merge, Next, Open, Phase, Place, TRY_MS, due, rest_ms, turns},
 };
 use symbiote_engine::{
     Repo,
@@ -38,6 +38,7 @@ pub fn sweep() -> Result<()> {
         assert!(merging.decide("base", "later", None, gate, true) == Next::Monitor);
     }
     in_turn();
+    rests();
     Ok(())
 }
 
@@ -48,6 +49,7 @@ fn in_turn() {
         id: nr as u64 + 1,
         place,
         tries: 0,
+        added_ms: TRY_MS,
         is_taken: false,
         after_ms: 0,
     };
@@ -64,6 +66,7 @@ fn in_turn() {
             id,
             place,
             tries: 0,
+            added_ms: TRY_MS,
             is_taken,
             after_ms,
         };
@@ -102,7 +105,13 @@ fn in_turn() {
     }
     let mut failed = open[3..].to_vec();
     failed[0].tries = 1;
-    assert_eq!(due(&failed, 0), Some(5), "a failed fix held up the line");
+    for (added_ms, first) in [(1, 5), (0, 4)] {
+        failed[0].added_ms = added_ms;
+        assert_eq!(due(&failed, 0), Some(first), "a failed fix has no turn");
+    }
+}
+
+fn rests() {
     for gate in [Gate::Running, Gate::Failed, Gate::Passed] {
         let rests = [Next::Rebase, Next::Retry, Next::Wait].map(|next| rest_ms(Some((next, gate))));
         assert_eq!(rests[0], 0);

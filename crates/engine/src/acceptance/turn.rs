@@ -47,6 +47,7 @@ fn in_turn(open: &[Row], own: Option<u64>) -> Vec<Open> {
             id: row.id,
             place: job.phase.place(job.merged_nr),
             tries: job.tries,
+            added_ms: row.added_ms,
             is_taken: row.state == Progress::Taken,
             after_ms: row.after_ms,
         })
