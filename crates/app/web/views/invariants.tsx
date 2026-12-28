@@ -4,7 +4,7 @@ import { ago, base, disagree, is_lost, known_as, many } from '../facts'
 import { Crew } from '../crew'
 import { Head } from '../head'
 import type { Flaw, Kind, Rule } from '../invariants'
-import { blocks_of, bugs_at, held_by, is_undecided, kinds, line_of, looked, read_of, reason_of, rules_of, said_of, sources_of, take, touched, twins_of, want, words } from '../invariants'
+import { blocks_of, bugs_at, held_by, is_undecided, kinds, line_of, looked, read_of, reason_of, rules_of, said_of, sources_of, take, touched, twins_of, want, words, tested_as } from '../invariants'
 import { to_area, to_file, to_inside, to_invariant, to_run, to_view } from '../links'
 import { Area, Choice, Code, Empty, Field, Key, Panel, Row, State, Tally, Words } from '../parts'
 import type { Behaviour, Line, RuleBook, Taken } from '../store'
@@ -173,7 +173,7 @@ function Flaws({ flaws, now }: { flaws: Flaw[]; now: number }) {
   return (
     <>
       {known.length > 0 && <BugRows bugs={known} now={now} area_of={() => ''} />}
-      {flaws.filter((f) => !f.known).map((f) => <Row key={f.id} last href={f.run ? to_run(f.run) : ''} title={f.words} note="" end={<State kind={f.kind} word={f.kind === 'working' ? 'Being tested' : f.kind === 'bare' ? disagree : ''} />} />)}
+      {flaws.filter((f) => !f.known).map((f) => <Row key={f.id} last href={f.run ? to_run(f.run) : ''} title={f.words} note="" end={<State kind={f.kind} word={f.kind === 'working' ? tested_as([f]) : f.kind === 'bare' ? disagree : ''} />} />)}
     </>
   )
 }

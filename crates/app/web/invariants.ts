@@ -43,12 +43,14 @@ function flaw_of(bug: Invariant['bugs'][number], known: Bug | undefined): Flaw {
   return { ...bug, known, kind: fixed ? 'fixed' : open ? 'open' : bug.state === 'done' ? 'quiet' : 'working' }
 }
 
+export const tested_as = (flaws: Pick<Flaw, 'state'>[]) => (flaws.some(({ state }) => state === 'taken') ? 'Being tested' : 'Found, not proven yet')
+
 function state_of(rule: Invariant, flaws: Flaw[]): [Kind, string] {
   const has = (kind: Flaw['kind']) => flaws.some((f) => f.kind === kind)
   const { files_total: all, files_seen: seen, files_begun: begun } = rule
   const more = rule.files_left ? ', looking for more' : ''
   if (has('open')) return ['open', `Broken${more}`]
-  if (has('working')) return ['working', 'Being tested']
+  if (has('working')) return ['working', tested_as(flaws.filter((f) => f.kind === 'working'))]
   if (rule.looks.some((look) => look.state === 'taken')) return ['working', rule.looks.some(looked) ? 'Being checked again' : 'Being checked']
   if (rule.outcome === 'disputed') return ['bare', has('bare') ? disagree : 'Called wrong, a person has to decide']
   if (rule.is_dropped && has('fixed')) return ['quiet', 'Bug fixed, no longer promised']
@@ -108,11 +110,14 @@ const flaws_in = (rules: Rule[], kind: Flaw['kind']) => {
 
 export const name_of = (book: { name?: string | null; words: string }) => book.name || title_of(book)
 
-export function in_book(all: Rule[], id: number): { promise: Rule | undefined; rules: Rule[]; proven: number; tested: number; fixed: number } {
+export function in_book(all: Rule[], id: number): { promise: Rule | undefined; rules: Rule[]; proven: number; tested: number; fixed: number; doing: string } {
   const rules = all.filter((rule) => rule.kind !== 'quiet' && rule.book === id && rule.id !== id)
   const promise = all.find((rule) => rule.id === id)
   const whole = promise ? [promise, ...rules] : rules
-  return { promise, rules, proven: flaws_in(whole, 'open'), tested: flaws_in(whole, 'working'), fixed: flaws_in(whole, 'fixed') }
+  const tested = flaws_in(whole, 'working')
+  const is_looked = whole.some((rule) => rule.looks.some((look) => look.state === 'taken'))
+  const doing = is_looked ? 'Being checked' : tested ? tested_as(whole.flatMap((rule) => rule.flaws.filter((flaw) => flaw.kind === 'working'))) : ''
+  return { promise, rules, proven: flaws_in(whole, 'open'), tested, fixed: flaws_in(whole, 'fixed'), doing }
 }
 
 export const blocks_of = (rules: Rule[]) => rules.map((r) => ({ id: String(r.id), name: r.kind, size: 2 ** (harms.length - harms.indexOf(r.harm)), state: r.kind, stage: '' }))
