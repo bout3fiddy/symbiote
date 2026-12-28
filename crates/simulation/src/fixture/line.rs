@@ -491,7 +491,10 @@ fn grown(repo: &Repo) -> Result<u64> {
             files: files.iter().map(place).collect(),
             read: None,
         };
-        draft(Some(invariant), PROMISE, Body::Files(files))
+        Draft {
+            added_by: "finder".into(),
+            ..draft(Some(invariant), PROMISE, Body::Files(files))
+        }
     };
     let (one, two) = (("one.ts", "a"), ("two.ts", "a"));
     let files = repo.add_row(&places(&[one, two]))?;

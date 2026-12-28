@@ -80,7 +80,8 @@ const DUE: &str = "SELECT id FROM line
     AND (kind NOT IN ('fix', 'approval') OR run IS NOT NULL) AND (kind <> 'files' OR parent NOT IN (
         SELECT id FROM line WHERE kind = 'invariant' AND outcome = 'disputed'))";
 const UP: &str = "up (id, asked, is_idle, is_wide, harm, parent) AS (
-        SELECT id, iif(added_by = 'agent', 1 + (kind = 'bug'), 0), added_by = 'idle',
+        SELECT id, CASE added_by WHEN 'agent' THEN 1 + (kind = 'bug')
+                WHEN 'symbiote' THEN iif(kind = 'files', NULL, 0) ELSE 0 END, added_by = 'idle',
             body ->> '$.spans' IS NOT NULL, harm, parent FROM line
         WHERE id IN (SELECT id FROM due)
         UNION ALL

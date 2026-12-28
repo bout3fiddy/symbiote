@@ -66,6 +66,8 @@ Symbiote works through the queue in this order:
 3. Files that have not had the two general looks yet, along with the second look at a rule whose bug was just fixed.
 4. Another pass by other models when nothing else is left, starting where files were left unread or a look was cut off.
 
+What you asked for goes before all of these the first time. Another look at it waits its turn like any other.
+
 Once every model has looked, Symbiote rests and spends nothing.
 
 Once a fix is merged, the rule that the bug broke joins your invariants, unless it was one already. Symbiote then looks for every other place that has to keep it and hunts there for the same mistake.

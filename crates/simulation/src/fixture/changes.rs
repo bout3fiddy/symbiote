@@ -4,7 +4,7 @@ use invariants::end;
 use std::collections::BTreeSet;
 use symbiote_core::Severity::{self, Critical, High, Low};
 use symbiote_core::line::{Kind, Rank, STANDING, Waiting, line_up};
-use symbiote_engine::line::{AGENT, Body, Draft, Files, Place, Progress, Row, SYMBIOTE};
+use symbiote_engine::line::{AGENT, Body, Bug, Draft, Files, IDLE, Place, Progress, Row, SYMBIOTE};
 use symbiote_providers::catalog::MODELS;
 
 const OTHER: &str = "other.ts";
@@ -28,6 +28,7 @@ pub(super) fn replay() -> Result<()> {
     gone(&repo)?;
     weighed()?;
     changed_first()?;
+    asked_once()?;
     once_more()?;
     unread_first()?;
     older_search()
@@ -419,6 +420,51 @@ fn hunted(repo: &Repo) -> Result<((u64, String), String)> {
     let model = model.as_str().context("no model")?;
     let file = run["run"]["target"].as_str().context("no file")?;
     Ok(((rule.context("no rule")?, file.into()), model.into()))
+}
+
+fn asked_once() -> Result<()> {
+    let dir = tempdir()?;
+    let repo = start(dir.path())?;
+    learn(&repo)?;
+    let seen = "UPDATE line SET state = 'done', outcome = 'no_finding' WHERE kind = 'files'";
+    assert_eq!(repo.write(seen, [])?, 2 * STANDING.len());
+    let add = |parent, words: &str, body, added_by: &str| {
+        repo.add_row(&Draft {
+            parent,
+            words: words.into(),
+            body,
+            added_by: added_by.into(),
+            run: None,
+        })
+    };
+    let asked = add(None, "It is asked.", Body::rule(None, Low, vec![]), AGENT)?;
+    let written = "UPDATE line SET state = 'done', outcome = 'written' WHERE id = ?1";
+    assert_eq!(repo.write(written, [asked])?, 1);
+    let mut look = found(&repo, asked, &[OTHER])?;
+    for words in ["It is loud.", "It is slow."] {
+        add(None, words, Body::Bug(Bug::default()), IDLE)?;
+    }
+    let mut turns = vec![];
+    for turn in 0..5 {
+        let hunts = repo.hunts_today()?;
+        let step = next(&repo, answers)?.0;
+        let run = repo.inspect(repo.last_run()?, false)?;
+        let row = run["run"]["row"].as_u64().context("a round of no row")?;
+        let top = repo.above(row)?.pop().context("no row")?;
+        turns.push((step, top.words));
+        if row != look {
+            continue;
+        }
+        let is_first = turn == 0;
+        let is_counted = repo.hunts_today()? > hunts;
+        assert_eq!(is_counted, !is_first, "a look at what was asked for");
+        let body = repo.above(look)?.swap_remove(0).body;
+        look = add(Some(asked), "It is asked.", body, SYMBIOTE)?;
+    }
+    let turns: Vec<_> = turns.iter().map(|(_, words)| &**words).collect();
+    let [asked, loud] = ["It is asked.", "It is loud."];
+    assert_eq!(turns, [asked, loud, asked, loud, asked], "whose turn it is");
+    Ok(())
 }
 
 fn once_more() -> Result<()> {
