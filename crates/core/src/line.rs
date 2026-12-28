@@ -23,8 +23,8 @@ const RESTS_MS: [u64; 2] = [600_000, 2_400_000];
 const SEATS: [(Action, usize); 9] = [
     (Action::Simulate, 1),
     (Action::Land, 1),
-    (Action::Review, 2),
-    (Action::Repair, 3),
+    (Action::Review, 3),
+    (Action::Repair, 4),
     (Action::Judge, 2),
     (Action::Derive, 2),
     (Action::Read, 4),
