@@ -14,7 +14,8 @@ pub(super) fn replay() -> Result<()> {
     in_turn(Kind::Invariant)?;
     in_turn(Kind::Files)?;
     one_a_batch()?;
-    counted()
+    counted()?;
+    filed()
 }
 
 fn invariant(repo: &Repo, words: &str, change: impl FnOnce(&mut Invariant)) -> Result<u64> {
@@ -219,5 +220,151 @@ fn counted() -> Result<()> {
         (&counts["rules"], &found["unfiled"]),
         (&json!(0), &json!(2))
     );
+    Ok(())
+}
+
+const TYPED: &str = "A typed number is kept.";
+const SHOWN: &str = "A shown number is kept.";
+const SAVED: &str = "A saved number is kept.";
+const SENT: &str = "A sent number is kept.";
+const CHECKED: &str = "A checked number is kept.";
+const DONE: &str = "Work that was done stays done.";
+const DEFINITION: &str = "Kept == TRUE";
+
+fn filing(step: &str, _: usize, request: &Value) -> Value {
+    let book = &request["books"][0]["book"];
+    let rules = request["books"][0]["rules"].as_object();
+    let rules = rules.into_iter().flat_map(|rules| rules.keys());
+    let rules: Vec<u64> = rules.filter_map(|rule| rule.parse().ok()).collect();
+    let new = |name: &str, words: &str| json!({"name":name,"words":words});
+    let filed = |words: &str, filing: (&str, Value)| {
+        let mut entry = json!({"words":words,"harm":"low"});
+        entry[filing.0] = filing.1;
+        entry
+    };
+    if step == "derive" {
+        let (first, own) = (rules.first(), rules.last());
+        return json!({"invariants":[
+            filed(SHOWN, ("example_of", json!(first))),
+            filed(SHOWN, ("example_of", json!(own))),
+            filed(SHOWN, ("new_book", new("Another book", "Nothing is lost."))),
+            filed(TYPED, ("book", book.clone()))]});
+    }
+    let (key, value) = match request["invariant"].as_str() {
+        Some(TYPED) => ("example_of", json!(rules.first())),
+        Some(SHOWN) => ("book", book.clone()),
+        Some(SAVED) => ("new_book", new("Work stays done.", DONE)),
+        Some(SENT) => ("new_book", new("WORK STAYS DONE", "A job is not undone.")),
+        _ => ("new_book", new("Formal work", "A checked thing holds.")),
+    };
+    let mut answer = json!({"how":"Nothing here.","files":[]});
+    answer[key] = value;
+    answer
+}
+
+fn held(repo: &Repo, row: u64) -> Result<Invariant> {
+    match repo.above(row)?.into_iter().next().map(|row| row.body) {
+        Some(Body::Invariant(invariant)) => Ok(invariant),
+        _ => bail!("row {row} is no invariant"),
+    }
+}
+
+fn said(source: &str, words: &str) -> Vec<Said> {
+    let (source, words) = (source.into(), words.into());
+    vec![Said { source, words }]
+}
+
+fn promised(repo: &Repo, quote: &str) -> Result<u64> {
+    repo.add_row(&Draft {
+        parent: None,
+        words: format!("{quote}, as promised."),
+        body: Body::promise("docs/shown.md".into(), quote.into()),
+        added_by: DEEPSEEK.into(),
+        run: None,
+    })
+}
+
+fn filed() -> Result<()> {
+    let dir = tempdir()?;
+    let repo = start(dir.path())?;
+    let book = wide(&repo, BOOK, None)?;
+    let rule = wide(&repo, RULE, Some(book))?;
+    let promise = promised(&repo, "What is shown stays")?;
+    end(&repo, promise, "written")?;
+    let mut rows = vec![];
+    for words in [TYPED, SHOWN, SAVED, SENT, CHECKED] {
+        let row = invariant(&repo, words, |_| {})?;
+        if words == SHOWN {
+            let below = "UPDATE line SET parent = ?2 WHERE id = ?1";
+            assert_eq!(repo.write(below, (row, promise))?, 1);
+        }
+        rows.push(row);
+    }
+    let formula = "UPDATE line SET body = json_set(body, '$.formula', json_object(
+        'file', 'docs/shown.md', 'name', 'Kept', 'definition', ?2)) WHERE id = ?1";
+    assert_eq!(repo.write(formula, (rows[4], DEFINITION))?, 1);
+    for (at, row) in rows.iter().enumerate() {
+        let (_, asked) = round(&repo, filing)?;
+        let told = request(&asked[0])?;
+        assert_eq!(told["row"], *row, "{told}");
+        if at == 0 {
+            let rules = json!({rule.to_string(): RULE});
+            let books = json!([{"book":book,"name":BOOK,"rules":rules}]);
+            assert_eq!(told["books"], books);
+        }
+    }
+    three_ways(&repo, (book, rule), &rows)?;
+    kept(&repo, rows[1])
+}
+
+fn three_ways(repo: &Repo, (book, rule): (u64, u64), rows: &[u64]) -> Result<()> {
+    let typed = held(repo, rows[0])?;
+    let filing = (typed.case_of, typed.book, typed.spans);
+    assert_eq!(filing, (Some(rule), None, vec![]));
+    let shown = held(repo, rows[1])?;
+    assert_eq!((shown.case_of, shown.book), (None, Some(book)));
+    assert_eq!(shown.spans, said("docs/shown.md", "What is shown stays"));
+    let new = held(repo, rows[2])?.book.context("no new book")?;
+    assert_eq!(held(repo, rows[3])?.book, Some(new), "a book twice");
+    let opened = held(repo, new)?;
+    assert_eq!(
+        (opened.name.as_deref(), opened.book),
+        (Some("Work stays done"), None)
+    );
+    assert_eq!(opened.spans, said("", SAVED));
+    let row = &repo.above(new)?[0];
+    assert_eq!((&*row.words, row.outcome), (DONE, Some(Outcome::Written)));
+    assert_ne!(row.added_by, SYMBIOTE, "places would be made for it");
+    let checked = held(repo, rows[4])?;
+    let definition = said("docs/shown.md", DEFINITION);
+    assert_eq!(checked.spans, definition);
+    let formal = checked.book.context("no formal book")?;
+    assert_eq!(held(repo, formal)?.spans, definition);
+    assert_eq!(
+        repo.invariants(100)?["books"].as_array().map(Vec::len),
+        Some(3)
+    );
+    Ok(())
+}
+
+fn kept(repo: &Repo, rule: u64) -> Result<()> {
+    let case = example(repo, "A printed number is kept.", rule)?;
+    end(repo, case, "written")?;
+    let typed = "SELECT json_quote(id) FROM line WHERE words = ?1";
+    let typed = *repo
+        .read::<u64>(typed, [TYPED])?
+        .first()
+        .context("no row")?;
+    let before = (held(repo, rule)?, held(repo, typed)?);
+    let promise = promised(repo, "A number stays")?;
+    for _ in 0..4 {
+        let (_, asked) = round(repo, filing)?;
+        if asked[0].0 == "derive" {
+            break;
+        }
+    }
+    assert_eq!(repo.above(promise)?[0].outcome, Some(Outcome::Written));
+    assert_eq!((held(repo, rule)?, held(repo, typed)?), before);
+    assert_eq!(held(repo, case)?.case_of, Some(rule));
     Ok(())
 }

@@ -284,7 +284,7 @@ impl Reply {
             return false;
         };
         assert!(rows.iter().all(|(row, _)| *row > 0));
-        let is_row = |entry: &intent::Entry| !matches!(entry, intent::Entry::Book(_));
+        let is_row = |entry: &intent::Entry| !matches!(entry, intent::Entry::Filed(_));
         rows.iter().any(|(_, entries)| entries.iter().any(is_row))
     }
 }

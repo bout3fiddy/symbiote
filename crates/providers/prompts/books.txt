@@ -1,3 +1,7 @@
 
-request.books lists rules of the whole application, each with its number. An invariant without spans belongs to one if it says of one feature what that rule says of all: whoever breaks the invariant breaks that rule. If two fit, take the one that says more about it. If none does, there is no book: likeness of words or subject is not enough. A book changes nothing else: write down an invariant, and name its files, as if there were none.
-Add one more field to each entry of invariants or rules: "book", the bare number of its rule in request.books, as in "book":12, or "book":null.
+request.books lists the books of this project, each with its number, its name and, below rules, its rules by number. A rule says of the whole application what has to hold, and a book gathers rules. An invariant without spans is filed in the first of these ways that fits:
+1. It is an example of a rule: the rule says of the whole what the invariant says of one feature, so that whoever breaks the invariant breaks the rule. If two fit, take the one that says more about it. Name the rule in "example_of".
+2. It is a rule of a book: breaking it breaks what the book holds. Name the book in "book".
+3. Only if breaking it breaks none of the books, it opens one: "new_book" is {"name":"2 to 6 plain words that say what holds","words":"one sentence of what has to hold whichever feature somebody uses"}.
+Likeness of words or subject is not enough for 1 or 2. Filing changes nothing else: write down an invariant, and name its files, as if there were no books.
+Add three more fields to each entry of invariants or rules, two of them null: "example_of", the bare number of a rule, "book", the bare number of a book, and "new_book", as in "example_of":null,"book":12,"new_book":null.

@@ -225,7 +225,9 @@ impl Repo {
                     && match entry {
                         Entry::Behaviour(told) => says(&text, &told.quote),
                         Entry::Invariant(told) => told.formula.as_ref().is_none_or(is_checked),
-                        Entry::Files(_) | Entry::Book(_) | Entry::Gone(_) | Entry::Wrong(_) => true,
+                        Entry::Files(_) | Entry::Filed(_) | Entry::Gone(_) | Entry::Wrong(_) => {
+                            true
+                        }
                     }
             });
             lost -= entries.len();

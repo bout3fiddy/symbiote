@@ -46,6 +46,22 @@ pub struct Behaviour {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct NewBook {
+    pub name: String,
+    pub words: String,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Filing {
+    #[serde(default)]
+    pub example_of: Option<u64>,
+    #[serde(default)]
+    pub book: Option<u64>,
+    #[serde(default)]
+    pub new_book: Option<NewBook>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Invariant {
     pub words: String,
     #[serde(default)]
@@ -53,8 +69,8 @@ pub struct Invariant {
     pub harm: Severity,
     #[serde(default)]
     pub spans: BTreeSet<u64>,
-    #[serde(default)]
-    pub book: Option<u64>,
+    #[serde(flatten)]
+    pub filing: Filing,
     #[serde(default)]
     pub name: Option<String>,
 }
@@ -79,7 +95,7 @@ pub enum Entry {
     Behaviour(Behaviour),
     Invariant(Invariant),
     Files(Places),
-    Book(u64),
+    Filed(Filing),
     Gone(u64),
     Wrong(String),
 }
@@ -242,6 +258,40 @@ impl Behaviour {
     }
 }
 
+impl NewBook {
+    fn checked(self) -> Option<Self> {
+        let words = sentence(&self.words).ok()?;
+        let name = self.name.trim().trim_end_matches('.');
+        let name = brief(name, NAME_CHARS_MAX).ok()?;
+        assert!(!name.is_empty());
+        assert!(words.chars().count() <= SENTENCE_CHARS_MAX);
+        Some(Self { name, words })
+    }
+}
+
+impl Filing {
+    pub fn checked(
+        self,
+        is_rule: impl Fn(u64) -> bool,
+        is_book: impl Fn(u64) -> bool,
+    ) -> Option<Self> {
+        let example_of = self.example_of.filter(|rule| is_rule(*rule));
+        let book = self.book.filter(|book| is_book(*book));
+        let book = book.filter(|_| example_of.is_none());
+        let is_loose = example_of.is_none() && book.is_none();
+        let new_book = self.new_book.filter(|_| is_loose);
+        let new_book = new_book.and_then(NewBook::checked);
+        assert!(example_of.is_none() || book.is_none());
+        assert!(is_loose || new_book.is_none());
+        let filed = Self {
+            example_of,
+            book,
+            new_book,
+        };
+        (filed != Self::default()).then_some(filed)
+    }
+}
+
 impl Invariant {
     pub fn checked(self, checks: &[String]) -> Result<Self, String> {
         let words = sentence(&self.words).map_err(|why| format!("words {why}"))?;
@@ -281,7 +331,7 @@ impl Invariant {
         let name = name.trim().trim_end_matches('.');
         let name = brief(name, NAME_CHARS_MAX).ok();
         Ok(Self {
-            book: None,
+            filing: Filing::default(),
             name,
             ..rule
         })

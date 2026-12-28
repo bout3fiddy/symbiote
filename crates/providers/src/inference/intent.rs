@@ -5,12 +5,12 @@ use crate::catalog::MODELS;
 use crate::machine::Machine;
 use crate::model::ModelProvider;
 use anyhow::{Context, Result, ensure};
-use serde::de::DeserializeOwned;
+use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use symbiote_core::intent::{
-    BEHAVIOURS_MAX, Behaviour, Entry, Gone, HOW_CHARS_MAX, INVARIANTS_MAX, Invariant, PLACES_MAX,
-    Place, Places, Reason, Skipped, WAYS_MAX, squeezed,
+    BEHAVIOURS_MAX, Behaviour, Entry, Filing, Gone, HOW_CHARS_MAX, INVARIANTS_MAX, Invariant,
+    NewBook, PLACES_MAX, Place, Places, Reason, Skipped, WAYS_MAX, squeezed,
 };
 use symbiote_core::knobs::KNOBS;
 use symbiote_core::standing::Seat;
@@ -177,37 +177,50 @@ fn behaviours(data: &Value, text: &str) -> Checked {
     (good, bad, why)
 }
 
-fn filed(named: Option<u64>, basis: &Basis) -> Option<u64> {
-    let books = basis.request["books"].as_array();
-    let mut books = books.into_iter().flatten();
-    let book = named.filter(|named| books.any(|book| book["book"] == *named));
-    assert!(book.is_none_or(|book| book > 0));
-    assert!(book.is_none() || book == named);
-    book
+fn filed(named: Filing, basis: &Basis) -> Option<Filing> {
+    let books = basis.request["books"].as_array()?;
+    let is_book = |named: u64| books.iter().any(|book| book["book"] == named);
+    let is_rule = |named: u64| {
+        let named = named.to_string();
+        books.iter().any(|book| !book["rules"][&named].is_null())
+    };
+    let filed = named.checked(is_rule, is_book);
+    assert!(filed.iter().all(|filed| *filed != Filing::default()));
+    assert!(filed.iter().all(|one| one.book.is_none_or(is_book)));
+    filed
 }
 
-fn readable(data: &Value) -> Value {
+fn readable(entry: &mut Value) {
+    let Some(entry) = entry.as_object_mut() else {
+        return;
+    };
+    entry.retain(|key, value| match key.as_str() {
+        "example_of" | "book" => value.is_u64(),
+        "new_book" => NewBook::deserialize(&*value).is_ok(),
+        "name" => value.is_string(),
+        _ => true,
+    });
+    assert!(entry.get("book").is_none_or(Value::is_u64));
+    assert!(entry.get("name").is_none_or(Value::is_string));
+}
+
+fn all_readable(data: &Value) -> Value {
     let mut kept = data.clone();
     let rules = kept.get_mut("invariants").and_then(Value::as_array_mut);
-    for rule in rules.into_iter().flatten().filter_map(Value::as_object_mut) {
-        rule.retain(|key, value| match key.as_str() {
-            "book" => value.is_u64(),
-            "name" => value.is_string(),
-            _ => true,
-        });
-        assert!(rule.get("book").is_none_or(Value::is_u64));
-        assert!(rule.get("name").is_none_or(Value::is_string));
-    }
+    let count = rules.as_ref().map_or(0, |rules| rules.len());
+    rules.into_iter().flatten().for_each(readable);
+    assert!(kept["invariants"].as_array().map_or(0, Vec::len) == count);
+    assert_eq!(kept.is_object(), data.is_object());
     kept
 }
 
 fn invariants(data: &Value, basis: &Basis) -> Checked {
     let checks = &basis.checks[..];
-    let data = &readable(data);
+    let data = &all_readable(data);
     let all = list::<Invariant>(data, "invariants", INVARIANTS_MAX).into_iter();
     let (mut good, mut bad) = sorted(all.map(|entry| entry?.checked(checks)));
     for rule in &mut good {
-        rule.book = filed(rule.book, basis);
+        rule.filing = filed(std::mem::take(&mut rule.filing), basis).unwrap_or_default();
     }
     if checks.is_empty() {
         let why = reason(data, good.is_empty() && bad.is_empty());
@@ -248,7 +261,7 @@ fn invariants(data: &Value, basis: &Basis) -> Checked {
 }
 
 fn rules(data: &Value, basis: &Basis) -> Checked {
-    let data = &readable(data);
+    let data = &all_readable(data);
     let said = &basis.sentences;
     let source = |number| said.get(&number).map(|said| &*said.source);
     let all = list::<Invariant>(data, "invariants", INVARIANTS_MAX).into_iter();
@@ -292,7 +305,7 @@ fn found(data: &Value, basis: &Basis, from: (&Plan, &Snapshot)) -> Vec<(u64, Che
         let (mut good, bad, note) =
             differs(&own, rule, from).unwrap_or_else(|| ways(&own, basis, from.0));
         let is_narrow = matches!(&rule.body, Body::Invariant(told) if told.spans.is_empty());
-        let books = good.extract_if(.., |entry| matches!(entry, Entry::Book(_)));
+        let books = good.extract_if(.., |entry| matches!(entry, Entry::Filed(_)));
         let mut books: Vec<_> = books.collect();
         books.dedup();
         let is_kept = bad.is_empty() || !good.is_empty();
@@ -365,7 +378,11 @@ fn ways(own: &[&Value], basis: &Basis, plan: &Plan) -> Checked {
 }
 
 fn places(data: &Value, basis: &Basis, plan: &Plan) -> Checked {
-    let book = filed(data["book"].as_u64(), basis).map(Entry::Book);
+    let mut named = data.clone();
+    readable(&mut named);
+    let named = Filing::deserialize(&named).ok();
+    let filing = named.and_then(|named| filed(named, basis));
+    let filing = filing.map(Entry::Filed);
     let is_known = |path: &str| plan.editable.contains_key(path);
     let all = list::<Place>(data, "files", PLACES_MAX).into_iter();
     let (mut files, mut bad) = sorted(all.map(|entry| entry?.checked(is_known)));
@@ -380,11 +397,11 @@ fn places(data: &Value, basis: &Basis, plan: &Plan) -> Checked {
         return (vec![], bad, None);
     }
     if files.is_empty() {
-        let book = book.filter(|_| bad.is_empty());
-        return (Vec::from_iter(book), bad, Some(how));
+        let filing = filing.filter(|_| bad.is_empty());
+        return (Vec::from_iter(filing), bad, Some(how));
     }
     let entries = [Entry::Files(Places { how, files })]
         .into_iter()
-        .chain(book);
+        .chain(filing);
     (entries.collect(), bad, None)
 }

@@ -365,7 +365,7 @@ fn filing(step: &str, _: usize, request: &Value) -> Value {
     let books = request["books"].as_array().map_or(&[][..], Vec::as_slice);
     assert!(books.len() < 2, "a refused rule is a book");
     let book = books.first().map(|book| &book["book"]);
-    assert!(books.iter().all(|book| book["words"] == RULE));
+    assert!(books.iter().all(|book| book["name"] == RULE));
     match step {
         "read" => json!({"behaviours":[{"words":"It is shown.","quote":promises(LIST)[0]}]}),
         "derive" if request["sentences"].is_u64() => json!({"invariants":[]}),

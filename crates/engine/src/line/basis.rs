@@ -6,7 +6,7 @@ use super::*;
 use crate::project::{Basis, CONFIGURATION, SPEC, Source};
 use crate::{Plan, Ticket, bugs};
 use serde_json::{Map, Value};
-use symbiote_core::intent::{Entry, INVARIANTS_MAX, definition, says};
+use symbiote_core::intent::{Entry, Filing, INVARIANTS_MAX, NewBook, definition, plain, says};
 use symbiote_core::line::{LOOKS_MAX, STANDING, due_again};
 use symbiote_core::{Lens, Outcome::Disputed, Step, clipped};
 
@@ -21,7 +21,8 @@ const KNOWN: &str = "SELECT json_quote(line.words
             || coalesce(': ' || (line.body ->> '$.wrong'), ' by a person') || ')', ''))
     FROM line LEFT JOIN line AS up ON up.id = line.parent
     WHERE line.kind = ?1 AND line.added_by <> 'symbiote'
-        AND coalesce(line.outcome, '') <> 'stale' AND line.body ->> '$.spans' IS NULL
+        AND coalesce(line.outcome, '') <> 'stale' AND (line.body ->> '$.spans' IS NULL
+            OR line.outcome = 'declined' AND line.body ->> '$.book' IS NOT NULL)
     ORDER BY line.outcome IS NOT 'declined', ?2 IS NOT coalesce(line.body ->> '$.source',
         line.body ->> '$.formula.file', up.body ->> '$.source'), line.id DESC
     LIMIT ?3";
@@ -47,13 +48,30 @@ const WIDER: &str = "SELECT json_object('words', ruled.words, 'book', book.words
     FROM ruled JOIN book ON book.id = ruled.book WHERE ruled.id = ?1";
 const WIDER_WORDS_BYTES_MAX: usize = 2 * 1024;
 const WIDER_SPANS_BYTES_MAX: usize = 4 * 1024;
-const SHELF: &str = "SELECT json_object('book', id, 'words', words) FROM book
-    ORDER BY id DESC LIMIT ?1";
-const FILE: &str = "UPDATE line SET body = json_set(body, '$.book', ?2)
-    WHERE id = ?1 AND kind = 'invariant' AND body ->> '$.spans' IS NULL
-        AND added_by NOT IN ('agent', 'idle', 'symbiote')
-        AND EXISTS (SELECT 1 FROM book WHERE book.id = ?2)
-        AND NOT EXISTS (SELECT 1 FROM book WHERE book.id = line.body ->> '$.book')";
+const SHELF: &str = "SELECT json_array(id, coalesce(name, words)) FROM book
+    ORDER BY id LIMIT ?1";
+const SHELVED: &str = "SELECT json_array(book, id, words) FROM ruled
+    ORDER BY row_number() OVER (PARTITION BY book ORDER BY id), book LIMIT ?1";
+const NAME_BYTES_MAX: usize = 160;
+const TITLES: &str = "SELECT json_array(id, coalesce(name, words), words) FROM book ORDER BY id";
+const FILABLE: &str = "SELECT json_array(json_object(
+            'source', coalesce(line.body ->> '$.formula.file', up.body ->> '$.source', ''),
+            'words', coalesce(line.body ->> '$.formula.definition',
+                nullif(up.body ->> '$.quote', ''), line.words)), line.harm)
+    FROM line LEFT JOIN line AS up ON up.id = line.parent
+    WHERE line.id = ?1 AND line.kind = 'invariant' AND line.body ->> '$.spans' IS NULL
+        AND line.added_by NOT IN (SELECT value FROM json_each(?2))
+        AND coalesce(line.outcome, '') NOT IN ('stale', 'declined', 'disputed')
+        AND line.id NOT IN (SELECT example FROM cases)";
+const AS_EXAMPLE: &str = "UPDATE line
+    SET body = json_set(json_remove(body, '$.book'), '$.case_of', ?2)
+    WHERE id = ?1 AND ?2 IN (SELECT id FROM ruled)";
+const AS_RULE: &str = "UPDATE line
+    SET body = json_set(json_remove(body, '$.case_of'), '$.book', ?2,
+        '$.spans', json_array(json(?3)))
+    WHERE id = ?1 AND ?2 IN (SELECT id FROM book)";
+const OPENED: &str = "UPDATE line SET state = 'done', outcome = 'written'
+    WHERE id = ?1 AND state = 'waiting' AND body ->> '$.book' IS NULL";
 const PUT_OFF: &str = "UPDATE line SET misses = ?2, after_ms = ?3
     WHERE id = ?1 AND state = 'waiting'";
 const IS_BUG: &str = "SELECT kind = 'bug' FROM line WHERE id = ?1";
@@ -380,20 +398,43 @@ impl Repo {
         if step == Step::Read {
             return Ok(());
         }
-        let books: Vec<Value> = self.read(&shelved(SHELF), [KNOWN_MAX])?;
-        let books = fitting(books, KNOWN_BYTES_MAX[0], |book| book.to_string().len());
-        let is_unfiled = |row: &Row| match &row.body {
-            Body::Invariant(rule) => {
-                let is_filed = books.iter().any(|book| book["book"].as_u64() == rule.book);
-                let is_by_model = !NO_MODELS.contains(&&*row.added_by);
-                rule.spans.is_empty() && is_by_model && !is_filed
+        let mut is_unfiled = step == Step::Derive;
+        if step == Step::Find {
+            for row in &basis.rows {
+                let asked = (row.id, json!(NO_MODELS).to_string());
+                let filable = self.read::<(Said, Severity)>(&shelved(FILABLE), asked)?;
+                is_unfiled |= !filable.is_empty();
             }
-            _ => step == Step::Derive,
-        };
-        if !books.is_empty() && basis.rows.iter().any(is_unfiled) {
-            basis.request["books"] = json!(books);
+        }
+        if is_unfiled {
+            basis.request["books"] = json!(self.catalogue()?);
         }
         Ok(())
+    }
+
+    fn catalogue(&self) -> Result<Vec<Value>> {
+        let bytes_max = KNOWN_BYTES_MAX[1];
+        let books = self.read::<(u64, String)>(&shelved(SHELF), [KNOWN_MAX])?;
+        let books = books.into_iter().map(|(book, name)| {
+            let name = clipped(&name, NAME_BYTES_MAX);
+            json!({"book": book, "name": name, "rules": {}})
+        });
+        let bytes = |book: &Value| book.to_string().len() + 1;
+        let mut books = fitting(books.collect(), bytes_max - 1, bytes);
+        let mut used = json!(books).to_string().len();
+        let rules = self.read::<(u64, u64, String)>(&shelved(SHELVED), [KNOWN_MAX])?;
+        for (book, rule, words) in rules {
+            let rule = rule.to_string();
+            let more = rule.len() + json!(words).to_string().len() + 4;
+            let of = books.iter_mut().find(|one| one["book"] == book);
+            if let Some(of) = of.filter(|_| used + more <= bytes_max) {
+                of["rules"][rule] = json!(words);
+                used += more;
+            }
+        }
+        assert!(json!(books).to_string().len() <= used);
+        assert!(used <= bytes_max);
+        Ok(books)
     }
 
     fn along(&self, row: u64, text: &str) -> Result<Vec<Row>> {
@@ -457,7 +498,7 @@ fn write_below(
     assert!(!model.is_empty());
     assert!(entries.len() <= 2 * INVARIANTS_MAX);
     let source = basis.source.as_deref().unwrap_or_default();
-    let is_empty = entries.iter().all(|entry| matches!(entry, Entry::Book(_)));
+    let is_empty = entries.iter().all(|entry| matches!(entry, Entry::Filed(_)));
     let outcome = [Outcome::Written, Outcome::NoFinding][usize::from(is_empty)];
     match row.body {
         Body::Bug(_) if outcome == Outcome::Written => {}
@@ -467,7 +508,7 @@ fn write_below(
     let below = |entry: &Entry| {
         let (words, body) = match entry {
             Entry::Gone(rule) => return lose(db, &[*rule]),
-            Entry::Book(book) => return file(db, row.id, *book),
+            Entry::Filed(filing) => return file(db, row.id, filing, model),
             Entry::Wrong(why) => return refuse(db, row.id, (Disputed, why), false).map(drop),
             Entry::Behaviour(told) => {
                 let (source, quote) = (source.to_owned(), told.quote.clone());
@@ -509,7 +550,7 @@ fn write_below(
         };
         let id = add(db, &draft)?;
         match entry {
-            Entry::Invariant(told) => told.book.map_or(Ok(()), |book| file(db, id, book)),
+            Entry::Invariant(told) => file(db, id, &told.filing, model),
             _ => Ok(()),
         }
     };
@@ -523,12 +564,61 @@ fn shelved(sql: &str) -> String {
     format!("WITH {shelves} {sql}")
 }
 
-fn file(db: &Saving<'_>, rule: u64, book: u64) -> Result<()> {
-    assert!(rule > 0);
-    assert_ne!(rule, book);
-    let filed = db.execute(&shelved(FILE), (rule, book))?;
+fn file(db: &Saving<'_>, row: u64, filing: &Filing, model: &str) -> Result<()> {
+    assert!(row > 0);
+    if *filing == Filing::default() {
+        return Ok(());
+    }
+    let asked = (row, json!(NO_MODELS).to_string());
+    let filable = rows::<(Said, Severity)>(db, &shelved(FILABLE), asked)?.pop();
+    let Some((said, harm)) = filable else {
+        return Ok(());
+    };
+    if let Some(rule) = filing.example_of {
+        let filed = db.execute(&shelved(AS_EXAMPLE), (row, rule))?;
+        assert!(filed <= 1);
+        return Ok(());
+    }
+    let new = filing.new_book.as_ref();
+    let new = new.map(|new| open_book(db, new, (harm, said.clone()), model));
+    let Some(book) = new.transpose()?.or(filing.book) else {
+        return Ok(());
+    };
+    let filed = db.execute(&shelved(AS_RULE), (row, book, json!(said).to_string()))?;
     assert!(filed <= 1);
     Ok(())
+}
+
+fn open_book(
+    db: &Saving<'_>,
+    new: &NewBook,
+    (harm, said): (Severity, Said),
+    model: &str,
+) -> Result<u64> {
+    assert!(!new.name.is_empty());
+    assert!(!model.is_empty());
+    let titles = rows::<(u64, String, String)>(db, &shelved(TITLES), [])?;
+    let is_same = |(_, name, words): &&(u64, String, String)| {
+        plain(name) == plain(&new.name) || plain(words) == plain(&new.words)
+    };
+    if let Some((book, ..)) = titles.iter().find(is_same) {
+        return Ok(*book);
+    }
+    let mut body = Body::rule(None, harm, vec![said]);
+    if let Body::Invariant(book) = &mut body {
+        book.name = Some(new.name.clone());
+    }
+    let draft = Draft {
+        parent: None,
+        words: new.words.clone(),
+        body,
+        added_by: model.to_owned(),
+        run: None,
+    };
+    let book = add(db, &draft)?;
+    let opened = db.execute(OPENED, [book])?;
+    assert!(opened <= 1);
+    Ok(book)
 }
 
 fn ask_on(db: &Saving<'_>, basis: &Basis) -> Result<()> {
