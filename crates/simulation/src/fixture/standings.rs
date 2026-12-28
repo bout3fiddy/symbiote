@@ -705,7 +705,7 @@ const TALLIES: [Row<'_>; 22] = [
     ("review", KIMI, [0, 8], [4, 4], 0, 12),
     ("review", ERGO, [2, 2], [0, 0], 0, 2),
     ("review", INKLING, [0, 4], [0, 0], 0, 1),
-    ("review", MIMO, [0, 2], [0, 0], 0, 2),
+    ("review", MIMO, [0, 2], [0, 0], 0, 4),
     ("review", QWEN, [2, 2], [4, 4], 12, 31),
 ];
 
