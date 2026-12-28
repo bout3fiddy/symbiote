@@ -32,6 +32,7 @@ CREATE TABLE request (
 CREATE UNIQUE INDEX request_listed ON request (listed);
 CREATE INDEX request_open ON request (id) WHERE charge IS NULL;
 CREATE INDEX request_near ON request (key, model, at_ms);
+CREATE INDEX request_own ON request (project, run, id);
 CREATE INDEX request_paid ON request (project, run, id)
 WHERE charge IS NOT NULL AND NOT entered;
 

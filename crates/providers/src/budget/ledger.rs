@@ -43,6 +43,12 @@ const _: () = {
     assert!(BILLS_MAX < REQUESTS_MAX);
 };
 
+#[derive(Deserialize)]
+struct Last {
+    key: String,
+    is_refused: bool,
+}
+
 pub type Accounts = BTreeMap<String, Account>;
 type Limits = BTreeMap<String, Limit>;
 
@@ -137,17 +143,23 @@ fn count(keys: &[String], key: &str) -> u32 {
     keys.iter().filter(|other| *other == key).count() as u32
 }
 
+fn saved(db: &Saving<'_>, key: &str) -> Result<Option<Account>> {
+    let sql = "SELECT json_set(record, '$.today.unconfirmed_calls',
+            (SELECT count(*) FROM request WHERE charge IS NULL AND key = ?1))
+        FROM account WHERE key = ?1";
+    let mut saved: Vec<Account> = rows(db, sql, [key]).context("invalid budget")?;
+    assert!(!key.is_empty());
+    assert!(saved.len() <= 1);
+    Ok(saved.pop())
+}
+
 impl<'a> Books<'a> {
     fn open(db: &'a Saving<'a>, home: &Path) -> Result<Self> {
-        let now = now_ms()?;
-        let (limits, open) = (limits(home)?, open_requests(db)?);
+        let (now, limits) = (now_ms()?, limits(home)?);
         let mut accounts = Accounts::new();
         for (key, limit) in &limits {
-            let saved = rows::<Account>(db, "SELECT record FROM account WHERE key = ?1", [key]);
-            let saved = saved.context("invalid budget")?.pop();
-            let mut account = saved.unwrap_or_else(|| Account::new(now));
+            let mut account = saved(db, key)?.unwrap_or_else(|| Account::new(now));
             account.limit(limit.usd_per_day.unwrap_or(DAY_USD));
-            account.today.unconfirmed_calls = count(&open, key);
             ensure!(account.valid(), "invalid budget state");
             account.advance(now);
             assert!(account.valid());
@@ -179,7 +191,7 @@ impl<'a> Books<'a> {
         Ok(wait_ms)
     }
 
-    fn pick(&self, last: Option<&String>) -> Result<(u64, String)> {
+    fn pick(&self, last: Option<Last>) -> Result<(u64, String)> {
         let sql = "SELECT json_quote(key) FROM request
             WHERE charge IS NULL AND next_ms IS NULL AND closes_ms > ?1";
         let flying: Vec<String> = rows(self.db, sql, [self.now])?;
@@ -191,7 +203,9 @@ impl<'a> Books<'a> {
             let full_ms = if sent < at_once { 0 } else { BLOCKED_MS };
             let wait_ms = account.call_wait_ms(self.now).max(full_ms);
             let share = sent * FLYING_MAX / at_once;
-            (wait_ms, account.resting, last != Some(key), share, key)
+            let last = last.as_ref();
+            let is_strange = last.is_some_and(|last| (last.key == *key) == last.is_refused);
+            (wait_ms, account.resting, is_strange, share, key)
         });
         let (wait_ms, .., key) = ways.min().context("no key")?;
         assert!(self.limits.contains_key(key));
@@ -216,10 +230,11 @@ impl<'a> Books<'a> {
         assert!(unknown.len() <= OPEN_MAX);
         let looks = unknown.into_iter();
         let look_ms = looks.map(|next| next.saturating_sub(self.now).max(BLOCKED_MS));
-        let sql = "SELECT json_quote(key) FROM request
-            WHERE project = ?1 AND run = ?2 ORDER BY id DESC LIMIT 1";
-        let last: Vec<String> = rows(self.db, sql, (project, run))?;
-        let (free_ms, key) = self.pick(last.first())?;
+        let sql = "SELECT json_object('key', key,
+                'is_refused', json(iif(charge = '\"refused\"', 'true', 'false')))
+            FROM request WHERE project IS ?1 AND run IS ?2 ORDER BY id DESC LIMIT 1";
+        let last = rows(self.db, sql, (project, run))?.pop();
+        let (free_ms, key) = self.pick(last)?;
         let wait_ms = free_ms.max(look_ms.max().unwrap_or_default());
         if wait_ms > 0 {
             return Ok(Err(wait_ms));
@@ -335,7 +350,21 @@ impl<'a> Books<'a> {
         Ok(())
     }
 
+    fn retired(&self, key: &str) -> Result<Option<Account>> {
+        assert!(!key.is_empty());
+        if self.accounts.contains_key(key) {
+            return Ok(None);
+        }
+        let mut account = saved(self.db, key)?;
+        if let Some(account) = &mut account {
+            account.limit((account.jar.cap_usd * 24.0).min(USD_DAY_MAX));
+            assert!(account.valid());
+        }
+        Ok(account)
+    }
+
     pub(crate) fn settle(&mut self, sent: &Sent, charge: &Charge) -> Result<()> {
+        let mut retired = self.retired(&sent.key)?;
         let sql = "UPDATE request
             SET charge = ?2, settled_ms = ?3, ended_ms = coalesce(ended_ms, ?3), entered = ?4
             WHERE id = ?1 AND charge IS NULL";
@@ -343,12 +372,13 @@ impl<'a> Books<'a> {
         let is_free = *charge == Charge::Refused;
         let settled = self.db.execute(sql, (sent.id, record, self.now, is_free))?;
         assert!(settled <= 1);
-        if settled == 1
-            && let Some(account) = self.accounts.get_mut(&sent.key)
-        {
+        if settled == 0 {
+            return Ok(());
+        }
+        if let Some(account) = retired.as_mut().or(self.accounts.get_mut(&sent.key)) {
             account.settle(sent, charge, self.now);
             assert!(account.valid());
         }
-        Ok(())
+        retired.map_or(Ok(()), |account| self.save(&sent.key, &account))
     }
 }

@@ -446,7 +446,8 @@ impl Account {
         if kind == Refusal::Allowance {
             self.jar.refused(seconds, now);
         }
-        self.retry_ms = self.jar.at_ms.saturating_add(seconds.max(1) * 1000);
+        let retry_ms = self.jar.at_ms.saturating_add(seconds.max(1) * 1000);
+        self.retry_ms = self.retry_ms.max(retry_ms);
         assert!(self.flights <= width);
         assert!(self.flights > 0);
         assert!(self.retry_ms >= now);

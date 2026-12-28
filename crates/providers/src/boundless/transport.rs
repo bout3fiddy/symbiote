@@ -110,18 +110,21 @@ impl Call {
 
 pub(crate) fn keys() -> Result<Keys> {
     let names = budget::keys(&storage_home()?)?;
+    let mut keys = Keys::new();
     assert!(!names.is_empty());
-    let known = names.into_iter().map(|name| {
-        let key =
-            std::env::var(&name).with_context(|| format!("export {name} before attaching"))?;
-        ensure!(
-            (1..=KEY_BYTES_MAX).contains(&key.len()) && key.bytes().all(|b| b.is_ascii_graphic()),
-            "invalid {name}"
-        );
-        Ok((name, key))
-    });
-    let keys: Keys = known.collect::<Result<_>>()?;
-    assert!(!keys.is_empty());
+    for name in &names {
+        let key = std::env::var(name).unwrap_or_default();
+        let is_key =
+            (1..=KEY_BYTES_MAX).contains(&key.len()) && key.bytes().all(|b| b.is_ascii_graphic());
+        if is_key && !keys.values().any(|known| *known == key) {
+            keys.insert(name.clone(), key);
+        } else {
+            eprintln!("{name} holds no key of its own, so nothing is sent with it");
+        }
+    }
+    let names = names.join(" or ");
+    ensure!(!keys.is_empty(), "export {names} before attaching");
+    assert!(keys.values().all(|key| key.len() <= KEY_BYTES_MAX));
     Ok(keys)
 }
 
@@ -221,12 +224,11 @@ impl<'a> Boundless<'a> {
         Ok(free_ms.div_ceil(1000).max(1))
     }
 
-    fn bearer(&self, sent: &Sent) -> Result<String> {
+    fn bearer(&self, sent: &Sent) -> Option<String> {
         assert!(!sent.key.is_empty());
-        let key = self.keys.get(&sent.key);
-        let key = key.with_context(|| format!("{} is not in use", sent.key))?;
+        let key = self.keys.get(&sent.key)?;
         assert!(!key.is_empty());
-        Ok(format!("Bearer {key}"))
+        Some(format!("Bearer {key}"))
     }
 
     fn post(&self, payload: &Value, call: &Call, bearer: &str) -> Result<HttpReply> {
@@ -253,9 +255,11 @@ impl<'a> Boundless<'a> {
         let sent = self.reserve(request.profile.id, request.origin)?;
         assert_eq!(sent.model, request.profile.id);
         assert!(sent.charge.is_none());
-        let Ok(bearer) = self.bearer(&sent) else {
-            self.pace.settle(&sent, &Charge::Refused)?;
-            return Err(BudgetStop("a key without a value").into());
+        let Some(bearer) = self.bearer(&sent) else {
+            let free_ms = self.pace.refused(&sent, Refusal::Other, CLOSED_SECS)?;
+            let seconds = free_ms.div_ceil(1000).max(1);
+            let error = anyhow::Error::new(BudgetStop("a key without a value"));
+            return Err(error.context(Fault::RateLimited(seconds)));
         };
         let mut call = Call::new(request.profile, sent.id, &payload, asked);
         let error = match self.post(&payload, &call, &bearer) {
@@ -355,6 +359,7 @@ impl<'a> Boundless<'a> {
         let Some(profile) = resolve(&sent.model) else {
             return Ok(vec![]);
         };
+        let bearer = self.bearer(sent).context("no key to ask with")?;
         let from = sent.at_ms.saturating_sub(GROUP_MS) / 1000;
         let to = (sent.at_ms + GROUP_MS) / 1000 + 1;
         assert!((from..to).contains(&(sent.at_ms / 1000)));
@@ -367,7 +372,7 @@ impl<'a> Boundless<'a> {
             .config()
             .timeout_global(Some(Duration::from_secs(LIST_SECS)))
             .build()
-            .header("Authorization", self.bearer(sent)?)
+            .header("Authorization", bearer)
             .call()?;
         ensure!(response.status().is_success(), "no request list");
         let body = response.body_mut().with_config().limit(LIST_BYTES_MAX);

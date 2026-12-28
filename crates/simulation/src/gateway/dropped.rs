@@ -112,7 +112,49 @@ pub(super) fn replay() -> Result<()> {
         let mut plays = plays.into_iter().map(|play| play.join());
         plays.try_for_each(|play| play.expect("a scene stopped"))
     })?;
-    leaves()
+    leaves()?;
+    without_value()
+}
+
+fn without_value() -> Result<()> {
+    let dir = tempdir()?;
+    let limits = r#"{"BOUNDLESS_API_KEY":{},"BOUNDLESS_API_KEY_2":{}}"#;
+    std::fs::write(dir.path().join("budget.json"), limits)?;
+    let pace = Pace::acquire_in(dir.path(), None)?;
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
+    let api = format!("http://{}/v1", listener.local_addr()?);
+    let keys = Keys::from([("BOUNDLESS_API_KEY_2".to_owned(), "key".to_owned())]);
+    let mut model = Boundless::at(&api, keys, &pace, || false);
+    let origin = origin();
+    let profile = resolve(GLM).context("missing model")?;
+    let (answer, spent) = ask(&mut model, profile, &origin);
+    let error = answer.err().context("sent without a key")?;
+    let fault = error.downcast_ref::<Fault>();
+    assert_eq!(fault, Some(&Fault::RateLimited(1)));
+    assert!(spent.is_none());
+    thread::scope(|scope| {
+        let server = scope.spawn(|| -> Result<()> {
+            let (mut stream, _) = listener.accept()?;
+            read(&stream)?;
+            reply(&mut stream, Whole)
+        });
+        let (answer, _) = ask(&mut model, profile, &origin);
+        server.join().expect("the provider stopped")?;
+        let usage = answer.context("one missing key stops the other")?.usage;
+        assert_eq!(usage.estimated_nano_usd, Some(price(profile)?));
+        Ok(())
+    })
+}
+
+fn origin() -> Origin {
+    let origin = Origin {
+        project: "a".into(),
+        run: 7,
+        attempt: 5,
+        step: "any".into(),
+    };
+    assert!(origin.run > 0);
+    origin
 }
 
 fn leaves() -> Result<()> {
@@ -122,12 +164,7 @@ fn leaves() -> Result<()> {
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
     let api = format!("http://{}/v1", listener.local_addr()?);
     let mut model = Boundless::at(&api, keys(), &pace, || LEAVES.load(Ordering::Acquire));
-    let origin = Origin {
-        project: "a".into(),
-        run: 7,
-        attempt: 5,
-        step: "any".into(),
-    };
+    let origin = origin();
     let profile = resolve(GLM).context("missing model")?;
     let price = price(profile)?;
     thread::scope(|scope| {
@@ -175,12 +212,7 @@ fn play(scene: &Scene) -> Result<()> {
 fn converse(model: &mut Boundless<'_>, pace: &Pace, home: &Path, scene: &Scene) -> Result<()> {
     let profile = resolve(GLM).context("missing model")?;
     let price = price(profile)?;
-    let origin = Origin {
-        project: "a".into(),
-        run: 7,
-        attempt: 5,
-        step: "any".into(),
-    };
+    let origin = origin();
     let (reply, spent) = ask(model, profile, &origin);
     let end = match &reply {
         Ok(_) => Answered,
@@ -207,8 +239,9 @@ fn converse(model: &mut Boundless<'_>, pace: &Pace, home: &Path, scene: &Scene) 
     if !scene.is_settled() {
         return Ok(());
     }
-    let sql = "UPDATE request SET next_ms = 0 WHERE charge IS NULL";
-    store(home).change(|db| Ok(db.execute(sql, ())?))?;
+    let look = "UPDATE request SET next_ms = 0 WHERE charge IS NULL";
+    let reopen = "UPDATE account SET record = json_set(record, '$.retry_ms', 0)";
+    store(home).change(|db| Ok(db.execute(look, ())? + db.execute(reopen, ())?))?;
     let (reply, spent) = ask(model, profile, &origin);
     assert_eq!(reply?.usage.estimated_nano_usd, Some(price));
     assert!(spent.is_none());

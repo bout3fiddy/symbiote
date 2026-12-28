@@ -200,7 +200,7 @@ Set your own limits in `~/.symbiote/budget.json`. They cover model use for every
 
 Each entry is an environment variable that holds a key; its name begins with `BOUNDLESS_API_KEY`. `usd_per_day` goes from 0.5 to 240 and is 5 if left out, `requests_at_once` goes from 1 to 32 and is 8. Set it to what the plan allows. Without the file, `BOUNDLESS_API_KEY` is used with these values. Start `attach` again after adding a key.
 
-With several keys, a request goes to the one with the largest share free, and a round stays with its key while that has room. Every key has its own account: when one is refused, spent or full, the others go on.
+With several keys, a request goes to the one with the largest share free, and a round stays with its key while that has room. Every key has its own account: when one is refused, spent, full or missing, the others go on. The account belongs to the name, so give a new key a new name.
 
 Symbiote counts with the prices in its code and sends no more requests once the limit is reached. Requests already under way can go slightly over it. A key starts with $3 and gets $3 more each hour, or a 24th of a daily limit above $72, so a small limit can be used up within the first hours. `symbiote budget` shows what is left today.
 

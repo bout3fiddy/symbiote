@@ -1,3 +1,4 @@
+use super::close;
 use super::ledger::{origin, pass};
 use anyhow::{Context, Result};
 use std::fs;
@@ -5,7 +6,7 @@ use std::path::Path;
 use symbiote_core::pace::{HOUR_MS, Refusal};
 use symbiote_core::request::{Charge, Sent};
 use symbiote_engine::process::MODEL_KEY;
-use symbiote_providers::budget::Pace;
+use symbiote_providers::budget::{Pace, store};
 use tempfile::tempdir;
 
 const OTHER: &str = "BOUNDLESS_API_KEY_2";
@@ -15,6 +16,7 @@ const BOTH: &str = r#"{"BOUNDLESS_API_KEY":{"usd_per_day":72,"requests_at_once":
 pub(super) fn replay() -> Result<()> {
     fill_evenly()?;
     pass_on()?;
+    reopened()?;
     run_dry()?;
     taken_out()
 }
@@ -82,6 +84,31 @@ fn pass_on() -> Result<()> {
     Ok(())
 }
 
+fn reopened() -> Result<()> {
+    let dir = tempdir()?;
+    let pace = both(dir.path())?;
+    let sent = (1..=6).map(|run| send(&pace, run));
+    let sent = sent.collect::<Result<Vec<_>>>()?;
+    let own: Vec<_> = sent.iter().filter(|sent| sent.key == OTHER).collect();
+    pace.refused(own[0], Refusal::Other, 600)?;
+    pace.refused(own[1], Refusal::Other, 1)?;
+    let wait_ms =
+        |pace: &Pace| pace.accounts()[OTHER].inference_wait_ms(pace.accounts()[OTHER].jar.at_ms);
+    let now = Pace::acquire_in(dir.path(), None)?;
+    assert!(
+        wait_ms(&now) > 590_000,
+        "a later refusal opened a closed key"
+    );
+    let sql = "UPDATE account SET record = json_set(record, '$.retry_ms', 0)";
+    assert_eq!(store(dir.path()).change(|db| Ok(db.execute(sql, ())?))?, 2);
+    assert_eq!(wait_ms(&Pace::acquire_in(dir.path(), None)?), 0);
+    let first = sent.iter().find(|sent| sent.key == MODEL_KEY);
+    pace.settle(first.context("an idle key")?, &Charge::Answered(0))?;
+    let next = send(&pace, u64::from(own[0].id == 1) + 1)?;
+    assert_eq!(next.key, MODEL_KEY, "went back to the key that refused");
+    Ok(())
+}
+
 fn run_dry() -> Result<()> {
     let dir = tempdir()?;
     let pace = both(dir.path())?;
@@ -105,10 +132,15 @@ fn taken_out() -> Result<()> {
     pass(dir.path(), HOUR_MS)?;
     assert_eq!(pace.due()?.len(), sent.len(), "forgot a request");
     for sent in &sent {
-        pace.settle(sent, &Charge::Unknown)?;
+        pace.settle(sent, &Charge::Answered(10_000_000))?;
     }
     let now = Pace::acquire_in(dir.path(), None)?;
     assert!(now.accounts().keys().eq([MODEL_KEY]));
-    assert_eq!(now.accounts()[MODEL_KEY].today.unconfirmed_calls, 0);
+    let again = both(dir.path())?;
+    for (key, usd) in [(MODEL_KEY, 0.01), (OTHER, 0.03)] {
+        let today = again.accounts()[key].today;
+        assert_eq!(today.unconfirmed_calls, 0);
+        assert!(close(today.estimated_usd, usd), "{key} forgot {today:?}");
+    }
     Ok(())
 }
