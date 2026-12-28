@@ -1,8 +1,8 @@
 import Words from './words'
 
 const ink: Record<string, string> = { '': 'var(--color-ink)', word: 'var(--color-code-word)', string: 'var(--color-code-string)', value: 'var(--color-code-value)', call: 'var(--color-code-call)', remark: 'var(--color-code-remark)' }
-const edge: Record<string, string> = { now: 'var(--color-work)', mark: 'var(--color-bug)', cut: 'var(--color-bug)', add: 'var(--color-good-text)', good: 'var(--color-good-text)' }
-const wash: Record<string, string> = { now: 'var(--color-work-wash)', mark: 'var(--color-bug-soft)', cut: 'var(--color-bug-soft)', add: 'var(--color-good-soft)', good: 'var(--color-good-soft)' }
+const edge: Record<string, string> = { turn: 'var(--color-iron)', now: 'var(--color-work)', mark: 'var(--color-bug)', cut: 'var(--color-bug)', add: 'var(--color-good-text)', good: 'var(--color-good-text)' }
+const wash: Record<string, string> = { turn: 'var(--color-wash)', now: 'var(--color-work-wash)', mark: 'var(--color-bug-soft)', cut: 'var(--color-bug-soft)', add: 'var(--color-good-soft)', good: 'var(--color-good-soft)' }
 const hot: Record<string, string> = { cut: 'var(--color-bug-mid)', add: 'var(--color-good-mid)' }
 const sign: Record<string, string> = { cut: '-', add: '+' }
 
@@ -48,7 +48,7 @@ export default function Code({
               <Words kind="small" firm={l.tone === 'file'} tone={l.tone === 'file' ? 'ink' : 'quiet'}>{l.tone === 'gap' ? 'Lines left out' : l.text}</Words>
             </div>
           ) : (
-            <div key={k} style={{ display: 'flex', width: '100%', boxSizing: 'border-box', borderLeft: `4px solid ${edge[l.tone] ?? 'transparent'}`, backgroundColor: wash[l.tone] ?? 'transparent', fontFamily: 'var(--font-plate)', fontSize: 'var(--text-small)', lineHeight: 'var(--leading-body)', letterSpacing: '-0.02em' }}>
+            <div key={k} data-line={l.n ?? undefined} data-tone={l.tone} style={{ display: 'flex', width: '100%', boxSizing: 'border-box', borderLeft: `4px solid ${edge[l.tone] ?? 'transparent'}`, backgroundColor: wash[l.tone] ?? 'transparent', fontFamily: 'var(--font-plate)', fontSize: 'var(--text-small)', lineHeight: 'var(--leading-body)', letterSpacing: '-0.02em' }}>
               {counted && <span style={{ width: 36, flexShrink: 0, textAlign: 'right', color: 'var(--color-quiet)' }}>{l.n === null ? '' : String(l.n)}</span>}
               {counted && <span style={{ width: 22, flexShrink: 0, textAlign: 'center', color: edge[l.tone] ? 'var(--color-ink)' : 'transparent', fontWeight: 'var(--weight-firm)' }}>{sign[l.tone] ?? ''}</span>}
               <span style={{ display: 'block', flex: '1 1 0', minWidth: 0, whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', marginLeft: counted ? 0 : 'var(--spacing-m)', marginRight: 'var(--spacing-s)', paddingLeft: `${((split(l).deep + 2) * 0.68).toFixed(2)}em`, textIndent: '-1.36em', color: 'var(--color-ink)' }}>

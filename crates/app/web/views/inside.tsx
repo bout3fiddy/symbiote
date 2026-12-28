@@ -7,26 +7,26 @@ import type { Facts } from '../facts'
 import { ago, base, cost, is_early, many, money, span, stage_of, wrote, tries } from '../facts'
 import { severity_of } from '../health'
 import type { Inside } from '../links'
-import { api, to_area, to_bug, to_file, to_inside, to_invariant, to_outside, to_run } from '../links'
+import { api, fn_token, to_area, to_bug, to_file, to_inside, to_invariant, to_outside, to_run } from '../links'
 import { Agent, Area, Choice, Code, Empty, Face, Figure, Key, Meter, Prose, Row, State, Strand, Strip, Words } from '../parts'
 import { use_live, use_writing } from '../live'
 import type { Hop, Move } from '../moves'
 import { rules_in, said_of } from '../moves'
 import { Pop } from '../pop'
-import { useAnswer, useAnswers } from '../store'
-import type { Told } from '../story'
-import { cites_of, doing, place, proof_of } from '../story'
+import { useAnswer } from '../store'
+import { doing, place, proof_of } from '../story'
 import { short, told as prose } from '../text'
 import { Wide } from '../whole'
 import { Every, Growth } from './growth'
 import { use_rules } from './invariants'
 import type { Measure } from './measures'
 import { Measured, measure_titles, measures } from './measures'
-import { CodeOf, use_past, use_told } from './shared'
+import { Changes } from './edits'
+import { FnIn, Tangled } from './paths'
+import { CodeOf, use_cites, use_past, use_told } from './shared'
 import { Typed } from './writers'
 
 const rows_most = 6
-const cited_most = 5
 const hard_least = 15
 const why: Record<Mood, string> = { bad: 'What makes it red', some: 'What to watch', bare: 'Why it is not well known', good: 'What makes it green' }
 
@@ -40,7 +40,8 @@ function Top({ mood, title, note, end }: { mood?: Mood; title: string; note: str
   )
 }
 
-const Part = ({ title, note = '', children }: { title: string; note?: string; children: ComponentChildren }) => <section class="part"><div><Words kind="title">{title}</Words>{note && <Words kind="small" tone="quiet">{note}</Words>}</div>{children}</section>
+export const Part = ({ title, note = '', children }: { title: string; note?: string; children: ComponentChildren }) => <section class="part"><div><Words kind="title">{title}</Words>{note && <Words kind="small" tone="quiet">{note}</Words>}</div>{children}</section>
+const Says = ({ href, children }: { href: string; children: string }) => (href ? <Whole href={href}>{children}</Whole> : <Words kind="small" tone="quiet">{children}</Words>)
 const Whole = ({ href, children }: { href: string; children: string }) => <a class="link" href={href}><Words kind="small" firm>{children}</Words></a>
 
 export const file_state = ({ state, file }: Shown) => (is_bad(state) ? <State kind={state as 'high'} word={many(file.open, 'open bug')} /> : <State kind={state as 'checked' | 'changed' | 'bare' | 'claimed'} word={state === 'checked' ? 'Read since last change' : ''} />)
@@ -78,23 +79,27 @@ function Lines_of({ facts, shown, bugs }: { facts: Facts; shown: Shown; bugs: { 
   const { file, state } = shown
   const [near, point] = useState('')
   const past = use_past(file.path)
-  const runs = bugs.slice(0, cited_most).flatMap(({ id }) => facts.bugs.find((bug) => bug.id === id)?.runs.findLast((run) => run.story) ?? [])
-  const told = useAnswers<Told>(runs.map((run) => api('run', `id=${run.id}&at=${run.finished_ms ?? `${run.steps.length}-${run.steps.at(-1)?.result}`}`)))
-  if (past === undefined || told === undefined) return <div class="wait" />
-  const cited = told.flatMap((each, k) => (each ? cites_of(each.run.run.target, proof_of(each).proof.claim ?? {}).filter((cite) => cite.file === file.path).map((cite) => ({ id: `bug ${bugs[k]!.id}`, from: cite.line, to: cite.end, tone: 'bug' as const })) : []))
-  const hard = (past?.functions ?? []).filter((each) => each.branches > hard_least).map((each) => ({ id: each.name, from: each.line, to: each.line + each.lines, tone: 'hard' as const }))
+  const found = use_cites(facts, file.path, bugs)
+  if (past === undefined || found === undefined) return <div class="wait" />
+  const cited = found.at.map(({ bug, from, to }) => ({ id: `bug ${bug}`, from, to, tone: 'bug' as const }))
+  const tangled = (past?.functions ?? []).filter((each) => each.branches > hard_least)
+  const hard = tangled.map((each) => ({ id: fn_token(file.path, each), from: each.line, to: each.line + each.lines, tone: 'hard' as const }))
   const lines = Math.max(file.lines, ...cited.map((each) => each.to), ...(past?.functions ?? []).map((each) => each.line + each.lines))
-  const moved = runs.some((run) => file.edited.some((ms) => ms > run.started_ms))
   const bug = bugs.find(({ id }) => near === `bug ${id}`)
-  const fn = past?.functions.find(({ name }) => name === near)
-  const read = (e: Event) => point((e.target as Element).closest('[data-mark]')?.getAttribute('data-mark') ?? '')
-  const open = () => { if (bug) location.hash = to_inside('bug', bug.id) }
+  const fn = tangled.find((each) => fn_token(file.path, each) === near)
+  const read = (e: Event) => {
+    const mark = (e.target as Element).closest('[data-mark]')?.getAttribute('data-mark')
+    if (mark) point(mark)
+  }
+  const inside = bug ? to_inside('bug', bug.id) : fn ? to_inside('fn', near) : ''
+  const open = () => { if (inside) location.hash = inside }
   return (
-    <Part title="Where in the file" note={`From the first line to the last.${cited.length && moved ? ' Bugs are marked where they were when found.' : ''}`}>
-      <div class="strand" onPointerMove={read} onPointerDown={read} onPointerLeave={() => point('')} onClick={open}>
+    <Part title="Where in the file" note={`From the first line to the last.${found.is_moved ? ' Bugs are marked where they were when found.' : ''}`}>
+      <div class="strand" onPointerMove={read} onPointerDown={read} onClick={open}>
         <Wide>{(wide) => <Strand lines={lines} marks={[...cited, ...hard]} ground={is_bad(state) || state === 'claimed' ? (file.checks ? 'changed' : 'bare') : (state as 'checked')} chosen={near} wide={wide} />}</Wide>
       </div>
-      <Words kind="small" firm={near !== ''} tone={near ? 'ink' : 'quiet'}>{bug ? bug.title : fn ? `${fn.name}, ${many(fn.branches, 'path')} through ${many(fn.lines, 'line')}` : [cited.length ? 'Orange is where a bug is, press it to look.' : '', hard.length ? 'Dark is a function that is hard to test.' : ''].filter(Boolean).join(' ') || 'No bug and no hard function in it.'}</Words>
+      <Says href={inside}>{bug ? bug.title : fn ? `${fn.name}, ${many(fn.branches, 'path')} through ${many(fn.lines, 'line')}` : [cited.length ? 'Orange is where a bug is, press it to look.' : '', hard.length ? 'Dark is a function that is hard to test, press it to see its paths.' : ''].filter(Boolean).join(' ') || 'No bug and no hard function in it.'}</Says>
+      <Tangled path={file.path} functions={tangled} />
     </Part>
   )
 }
@@ -205,11 +210,12 @@ function RunIn({ facts, id, now }: { facts: Facts; id: number; now: number }) {
         <div><Words kind="title">{!going ? 'This agent is done' : text ? 'Writing rules' : hop ? said_of(hop) : doing(run)}</Words><Words firm tone="quiet">{[is_early(run) ? doing(run) : `${stage_of(run)} stage${run.file === '.' ? '' : `, started on ${base(run.file)}`}`, `${span(now - run.started_ms)} so far`, live ? many(live.total, 'command') : ''].filter(Boolean).join(', ')}</Words>{why && <Words kind="small" tone="quiet">{why}</Words>}</div>
       </div>
       {text && <Part title="What it is writing" note="Each sentence is a rule. They are checked before they count."><div class="list">{rules_in(text).map((rule, k, all) => <div key={k} class="said"><Typed text={rule} is_last={k === all.length - 1} /></div>)}</div></Part>}
+      <Changes facts={facts} run={run} going={going} />
       {!live && !text && <Empty title={going ? 'No command yet' : 'Nothing to watch'} body={going ? 'What it opens shows here as soon as it runs its first command.' : 'Its whole story is in the run.'} mood={going ? 'awake' : 'asleep'} />}
       {source && hop?.path && lines > 1 && <Part title={base(path)} note={hop.to > 0 ? `Blue is what it has open, ${many(Math.min(hop.to, lines) - hop.from + 1, 'line')} of ${lines.toLocaleString('en-GB')}.` : `All ${lines.toLocaleString('en-GB')} lines, no part named.`}>
         <div><Wide>{(wide) => <Strand lines={lines} marks={marks} ground="bare" wide={wide} />}</Wide></div>
         {code.length > 0 && <Code says={[]} lines={code} />}
-        {['repair', 'verify'].includes(run.steps.at(-1)?.action ?? '') && <Words kind="small" tone="quiet">This is the project as it was at the start. The agent may have changed its own copy since.</Words>}
+        {['repair', 'verify'].includes(run.steps.at(-1)?.action ?? '') && <Words kind="small" tone="quiet">This is the project as it was at the start, without what the agent changed.</Words>}
       </Part>}
       {command.length > 0 && <Part title="The command" note={shown!.move.is_done ? (shown!.move.code ? `Ended with code ${shown!.move.code}.` : 'Ended well.') : 'Running now.'}><Code says={[]} lines={command} /></Part>}
       {live && live.past.length > 1 && <Part title="Where it has been" note="Newest first. Press one to look at it."><div class="list" onClick={(e) => {
@@ -242,7 +248,8 @@ export function InsideView({ facts, token, now }: { facts: Facts; token: string;
   const shown = useMemo(() => shown_of(facts, now), [facts])
   const areas = useMemo(() => areas_by(facts, shown), [shown])
   const bug = kind === 'bug' ? facts.bugs.find((each) => each.id === Number(id)) : undefined
-  const path = kind === 'file' ? id : bug?.file ?? ''
+  const fn_name = kind === 'fn' ? id.split(':')[1] ?? '' : ''
+  const path = kind === 'file' ? id : kind === 'fn' ? id.split(':').slice(2).join(':') : bug?.file ?? ''
   const file = shown.find((each) => each.file.path === path)
   const area = kind === 'area' ? id : file?.file.area ?? ''
   const care = areas.find(({ name }) => name === area)
@@ -252,6 +259,7 @@ export function InsideView({ facts, token, now }: { facts: Facts; token: string;
     ...(care ? [{ name: area, href: to_inside('area', area) }] : []),
     ...(file ? [{ name: base(path), href: to_inside('file', path) }] : []),
     ...(kind === 'bug' ? [{ name: 'Bug', href: to_inside('bug', id) }] : []),
+    ...(kind === 'fn' ? [{ name: fn_name, href: to_inside('fn', id) }] : []),
     ...(kind === 'run' ? [{ name: `Run ${id}`, href: to_inside('run', id) }] : []),
     ...(kind === 'rule' ? [{ name: 'Rule', href: to_inside('rule', id) }] : []),
     ...(kind === 'more' ? [{ name: more_titles[id]?.[0] ?? '', href: to_inside('more', id) }] : []),
@@ -262,6 +270,7 @@ export function InsideView({ facts, token, now }: { facts: Facts; token: string;
       {kind === 'area' ? (care ? <AreaIn facts={facts} care={care} now={now} /> : none)
         : kind === 'file' ? (file ? <FileIn facts={facts} shown={file} now={now} /> : none)
         : kind === 'bug' ? <BugIn facts={facts} id={Number(id)} now={now} />
+        : kind === 'fn' ? (file ? <FnIn key={id} facts={facts} shown={file} token={id} now={now} /> : none)
         : kind === 'run' ? <RunIn key={id} facts={facts} id={Number(id)} now={now} />
         : kind === 'rule' ? <RuleIn facts={facts} id={Number(id)} />
         : <MoreIn facts={facts} id={id} now={now} />}

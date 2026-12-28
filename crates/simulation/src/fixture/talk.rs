@@ -556,6 +556,8 @@ fn no_bloat() -> Result<()> {
     desk::gives_up(&repo, hunt.clone(), sample(Runtime::Python))?;
     assert_eq!(repo.write(over, [])?, 1);
     desk::answered_late(&repo, &hunt, sample(Runtime::Python))?;
+    assert_eq!(repo.write(over, [])?, 1);
+    desk::looked_at(&repo, &hunt, sample(Runtime::Python))?;
     own.own.note(&["new", "talk-of-the-writer"]);
     assert_eq!(repo.write(over, [])?, 1);
     let team = crew(&own, &lives, End::Never);

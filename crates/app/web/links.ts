@@ -10,7 +10,8 @@ export const to_bug = (id: number) => to_view(`bug/${id}`)
 export const to_invariant = (id: number) => to_view(`invariant/${id}`)
 export const to_run = (id: number) => to_view(`run/${id}`)
 export const to_area = (view: string, area: string) => to_view(area ? `${view}/${encodeURIComponent(area)}` : view)
-export type Inside = 'area' | 'file' | 'bug' | 'rule' | 'run' | 'more'
+export type Inside = 'area' | 'file' | 'bug' | 'rule' | 'run' | 'fn' | 'more'
+export const fn_token = (path: string, fn: { name: string; line: number }) => `${fn.line}:${fn.name}:${path}`
 const spot = () => location.hash.split('/').slice(1, 4)
 export const to_inside = (kind: Inside, id: string | number) => {
   const [name = '', view = '', rest = ''] = spot()

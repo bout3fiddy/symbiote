@@ -13,6 +13,8 @@ const HEAD_BYTES: usize = 12 * 1024;
 const TAIL_BYTES: usize = 20 * 1024;
 const DIFF_BYTES_MAX: usize = 2 * 1024 * 1024;
 const OWN_SECS: u64 = 120;
+const LOOK_SECS: u64 = 10;
+const LOOK_BYTES_MAX: usize = 64 * 1024;
 const COMMAND: &str = "cat >\"$HOME/.command\"; exec bash \"$HOME/.command\" </dev/null";
 const WRITE: &str = "set -e
 python3 -c 'import json, pathlib, sys
@@ -28,6 +30,13 @@ const DIFF: &str = "set -e; given=(); while IFS= read -r line; do given+=(\"$lin
 git -c core.hooksPath=/dev/null add -A
 git diff --cached --binary --no-renames --no-color --no-ext-diff --no-textconv \\
     --src-prefix=a/ --dst-prefix=b/ \"${given[0]}\" -- \"${given[@]:1}\"";
+const LOOK: &str = "set -e; IFS= read -r original; own=$(mktemp -d)
+trap 'rm -rf \"$own\"' EXIT; cp .git/index \"$own/index\"
+export GIT_INDEX_FILE=\"$own/index\" GIT_OBJECT_DIRECTORY=\"$own\"
+export GIT_ALTERNATE_OBJECT_DIRECTORIES=\"$PWD/.git/objects\"
+git -c core.hooksPath=/dev/null -c core.fsmonitor=false add -A
+git -c core.fsmonitor=false diff-index --cached -p --no-renames --no-color --no-ext-diff \\
+    --no-textconv --src-prefix=a/ --dst-prefix=b/ \"$original\"";
 const READ: &str = "IFS= read -r path; cat -- \"$path\"";
 const LOST: &str = "your copy has no usable Git history any more. Bring it back, the fix is the \
     difference between your files and the commit you started from";
@@ -143,6 +152,23 @@ impl<'a> Desk<'a> {
         };
         assert!(ran.size >= ran.head.len() + ran.tail.len());
         Ok(told(&ran, &why))
+    }
+
+    pub(crate) fn look(&self) -> Option<String> {
+        assert!(!self.name.is_empty());
+        let original = self.original.as_ref()?;
+        assert!(original.len() >= 40);
+        assert!(original.bytes().all(|byte| byte.is_ascii_hexdigit()));
+        let limits = Limits {
+            secs: LOOK_SECS,
+            ..own(LOOK_BYTES_MAX)
+        };
+        let ran = self
+            .copy()
+            .run(LOOK, format!("{original}\n").into(), limits);
+        let ran = ran.ok().filter(|ran| ran.code == 0)?;
+        let said = String::from_utf8_lossy(&ran.head).into_owned();
+        Some(said).filter(|said| said.is_empty() || said.starts_with("diff "))
     }
 
     pub(crate) fn after(&mut self, command: &str) -> Result<(i32, Option<Vec<FileEdit>>)> {

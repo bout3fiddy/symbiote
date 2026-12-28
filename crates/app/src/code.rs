@@ -346,11 +346,13 @@ pub fn read(repo: &Repo, now_ms: u64) -> Result<Code> {
         .map(|((path, _), text)| {
             let found = measure(path, text);
             let past = log.past.remove(path).unwrap_or_default();
+            let mut hardest = found.functions.into_iter().max_by_key(|f| f.branches);
+            hardest.iter_mut().for_each(|f| f.forks.clear());
             File {
                 path: path.clone(),
                 lines: found.lines,
                 branches: found.branches,
-                hardest: found.functions.into_iter().max_by_key(|f| f.branches),
+                hardest,
                 month: past.month,
                 edits: past.edits,
                 fixes: past.fixes,

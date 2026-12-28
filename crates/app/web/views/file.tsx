@@ -2,7 +2,7 @@ import type { Facts } from '../facts'
 import { ago, base, ending, many, money, spent, stage_of, why_near } from '../facts'
 import { Head } from '../head'
 import { is_from, touched } from '../invariants'
-import { to_file, to_run, to_view } from '../links'
+import { fn_token, to_file, to_inside, to_run, to_view } from '../links'
 import { Bars, Columns, Empty, Figure, Lines, Panel, Prose, Row, Uses, Words } from '../parts'
 import { Probe } from '../probe'
 import { told as prose } from '../text'
@@ -83,8 +83,8 @@ export function FileView({ facts, path, now }: { facts: Facts; path: string; now
         </Panel>
       </div>}
       {(past?.functions.length || past === undefined && file) && <div class="half">
-        <Panel title="Functions" note="The most tangled ones, by ways through them.">
-          {past?.functions.length ? <Bars rows={past.functions.slice(0, 8).map((f) => ({ name: f.name, said: `${f.branches} paths, line ${f.line}`, href: '', parts: [{ share: f.branches / top, tone: f.branches > 20 ? 'bug' : 'plain' }] }))} /> : <div class="wait" />}
+        <Panel title="Functions" note="The most tangled ones, by ways through them. Press one to see where they are.">
+          {past?.functions.length ? <Bars rows={past.functions.slice(0, 8).map((f) => ({ name: f.name, said: `${f.branches} paths, line ${f.line}`, href: to_inside('fn', fn_token(path, f)), parts: [{ share: f.branches / top, tone: f.branches > 20 ? 'bug' : 'plain' }] }))} /> : <div class="wait" />}
         </Panel>
       </div>}
       {runs.length > 0 && (

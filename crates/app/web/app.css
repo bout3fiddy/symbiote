@@ -94,7 +94,17 @@ main > [layer-name='Empty'] { margin: var(--spacing-l); }
 .door > .bar { margin-top: auto; padding-top: var(--spacing-s); }
 .risks { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--spacing-l); }
 .strand { cursor: crosshair; }
-.strand [data-mark^='bug'] { cursor: pointer; }
+.strand [data-mark] { cursor: pointer; }
+.kinds { cursor: pointer; }
+.kinds a[data-on] { box-shadow: -8px 0 0 var(--color-wash), 8px 0 0 var(--color-wash); background: var(--color-wash); }
+.turns [data-line] { scroll-margin: 120px; }
+.turns [data-found] { animation: found 1.6s; }
+@keyframes found { from, 60% { outline: 2px solid var(--color-ink); } }
+.edits { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(420px, 100%), 1fr)); gap: var(--spacing-m); }
+.edit { display: flex; flex-direction: column; gap: var(--spacing-m); min-width: 0; padding: var(--spacing-m); border: 2px solid var(--color-work); background: var(--color-sheet); color: inherit; text-decoration: none; }
+.edit > .told > div { flex: 1; }
+.edit .code { height: 268px; overflow: hidden; }
+.fresh [data-tone='add'], .fresh [data-tone='cut'] { animation: come 500ms var(--ease-move) backwards; }
 
 html:has(.pop[open]) { overflow: hidden; }
 .pop { width: min(920px, calc(100vw - 2 * var(--spacing-l))); max-width: none; max-height: none; margin: auto; padding: 0; border: 0; overflow: visible; background: none; color: inherit; outline: none; }

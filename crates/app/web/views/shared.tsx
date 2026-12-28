@@ -13,10 +13,24 @@ import { cites_of, fix_lines, pieces_of, place, proof_of, test_lines, verdict } 
 import { short } from '../text'
 import { Wide } from '../whole'
 
-export type Past = { path: string; days: { day: string; lines: number; branches: number; hardest: number; edits: number; fixes: number }[]; functions: { name: string; line: number; lines: number; branches: number }[] }
+export type Turn = { line: number; kind: string }
+export type Fn = { name: string; line: number; lines: number; branches: number; forks?: Turn[] }
+export type Past = { path: string; days: { day: string; lines: number; branches: number; hardest: number; edits: number; fixes: number }[]; functions: Fn[] }
 
 export const use_past = (path: string) => useAnswer<Past>(path ? api('file', `path=${encodeURIComponent(path)}`) : '')
 export const use_told = (run: Run | undefined) => useAnswer<Told>(run ? api('run', `id=${run.id}&at=${run.finished_ms ?? `${run.steps.length}-${run.steps.at(-1)?.result}`}`) : '')
+const cited_most = 5
+export function use_cites(facts: Facts, path: string, bugs: { id: number }[]): { at: { bug: number; from: number; to: number }[]; is_moved: boolean } | undefined {
+  const file = facts.by_path.get(path)
+  const runs = bugs.slice(0, cited_most).flatMap(({ id }) => {
+    const run = facts.bugs.find((bug) => bug.id === id)?.runs.findLast((each) => each.story)
+    return run ? [{ id, run }] : []
+  })
+  const told = useAnswers<Told>(runs.map(({ run }) => api('run', `id=${run.id}&at=${run.finished_ms ?? `${run.steps.length}-${run.steps.at(-1)?.result}`}`)))
+  if (told === undefined) return undefined
+  const at = told.flatMap((each, k) => (each ? cites_of(each.run.run.target, proof_of(each).proof.claim ?? {}).filter((cite) => cite.file === path).map((cite) => ({ bug: runs[k]!.id, from: cite.line, to: cite.end })) : []))
+  return { at, is_moved: at.length > 0 && runs.some(({ run }) => file?.edited.some((ms) => ms > run.started_ms)) }
+}
 export const day_name = (day: string) => new Date(`${day}T12:00`).toLocaleDateString('en-GB', { day: 'numeric', month: 'short' })
 
 export function BugRows({ bugs, now, area_of }: { bugs: Bug[]; now: number; area_of: (path: string) => string }) {

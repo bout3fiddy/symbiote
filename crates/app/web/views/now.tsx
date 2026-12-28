@@ -12,6 +12,7 @@ import { event } from '../story'
 import { files_in, Whole, Wide } from '../whole'
 import { use_live } from '../live'
 import { said_of } from '../moves'
+import { Edits } from './edits'
 import { use_rules } from './invariants'
 import { Promises } from './promises'
 
@@ -99,6 +100,7 @@ export function Now({ facts, focus, size }: { facts: Facts; focus: string; size:
     <Top facts={facts} area={area} open={here} wide={size >= 1100} />
     <div class="grid">
       {!area && <Promises facts={facts} narrow={narrow} />}
+      {!area && <Edits facts={facts} narrow={narrow} />}
       {!area && <div class="full title ruled opens"><div><Words kind="title">The code</Words><Words kind="small" tone="quiet">Each agent stands on the file it has open. Press one to look over its shoulder.</Words></div></div>}
       <div class="map">
         {files.length > 0 ? (

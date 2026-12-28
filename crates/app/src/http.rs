@@ -9,7 +9,7 @@ use std::net::TcpStream;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, mpsc};
 use std::time::Duration;
-use symbiote_engine::Repo;
+use symbiote_engine::{Repo, open_runs};
 
 const HEAD_BYTES_MAX: usize = 16 * 1024;
 const READ_BYTES: usize = 2048;
@@ -234,6 +234,11 @@ impl Desk {
                 let mut run = project.repo.inspect(id, true)?;
                 let proof = run["evidence"].take();
                 json!({"run": run, "proof": proof})
+            }
+            "/api/changes" => {
+                let run: u64 = request.value("run").parse()?;
+                ensure!(run > 0 && open_runs(&project.repo.project())?.contains(&run));
+                json!({"changes": project.repo.changes(run)?})
             }
             "/api/file" => history::file(&project.repo, request.value("path"))?,
             "/api/invariants" => project.repo.invariants(INVARIANTS_MAX)?,

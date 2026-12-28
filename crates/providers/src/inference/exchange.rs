@@ -233,6 +233,9 @@ impl<'a> Exchange<'a> {
             Ok(done) => done.is_ok(),
             Err(error) => can_resume(error),
         };
+        if let Some(own) = self.origin {
+            own.end_changes();
+        }
         match self.origin {
             Some(_) if !is_kept => sheet.over.push(self.who.to_owned()),
             Some(_) => {}
@@ -342,6 +345,16 @@ impl<'a> Exchange<'a> {
         let mut chat = json!(chat);
         chat["reply"] = json!(reply);
         own.save(self.who, &chat)
+    }
+
+    fn show(&self, desk: &Desk<'_>) {
+        assert!(!self.who.is_empty());
+        let Some(own) = self.origin.filter(|own| own.is_watched()) else {
+            return;
+        };
+        if let Some(changes) = desk.look() {
+            own.show_changes(&changes);
+        }
     }
 
     fn save(&self, chat: &Conversation) -> Result<()> {
@@ -778,6 +791,7 @@ impl Conversation {
                 Some((command, secs)) => {
                     has_run = true;
                     let told = desk.run(&command, secs)?;
+                    task.show(desk);
                     self.original.clone_from(&desk.original);
                     meter.note_paths(&command, &task.plan.context);
                     told

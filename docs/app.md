@@ -2,7 +2,7 @@
 
 `symbiote app [PATH] --port 7420` serves a live dashboard on this computer and prints its address. It shows every project attached by URL, up to 16. A project attached by path only shows up when you give that path, or when no project is attached by URL and you start the app in its folder. If the app is already open on that port, the command prints its address and ends. The app finds projects when it starts, so start it again after attaching a new one.
 
-It cannot start, stop, or land anything, and it runs beside `attach` without touching it.
+It cannot start, stop, or land anything. It runs beside `attach`, and the only thing it ever writes is the small mark that says which agents somebody is watching.
 
 It listens on `127.0.0.1` and answers only requests addressed to `localhost`, `127.0.0.1`, or a `ts.net` name. There is no password, so every account on this computer can read the code, claims, and proofs shown there while it is open. To open it on a phone, share the port inside your own tailnet:
 
@@ -16,7 +16,9 @@ Everyone the tailnet lets through can read it too. Never use `tailscale funnel` 
 
 A project has three pages. `Home` shows how the code is doing, `Now` shows what is going on, and `Bugs` lists every bug. `Now` starts with the rules the project must always keep and the agents working on them, and then shows the code with an agent on every file that is open.
 
-Everything else is one press deeper. Press an area, a file, a bug or a figure on `Home` and it opens in front of the page: an area shows its files and which of them have bugs, a file shows its bugs, where they are in it and what else makes it risky, and a bug shows the code, the failing test and the fix. The path at the top leads back up. Escape, the cross or a press beside it closes it, and the browser's back button works at every level.
+Nothing the app shows asks a model anything. It counts and draws from three things: the code in the repository, Symbiote's records, and the files Symbiote has already saved. It works the same with no model key and no agent running.
+
+Everything else is one press deeper. Press an area, a file, a bug or a figure on `Home` and it opens in front of the page: an area shows its files and which of them have bugs, a file shows its bugs, where they are in it and what else makes it risky, and a bug shows the code, the failing test and the fix. A function that is hard to test is dark in the picture of its file and listed below it. Press one to see how many paths go through it, what makes them, and each line where it can turn: one path straight through, and one more for every `if`, loop, case, `catch`, `&&`, `||`, `??` and `? :`. The path at the top leads back up. Escape, the cross or a press beside it closes it, and the browser's back button works at every level.
 
 The coloured faces on `Home` stand for parts of the code, not for agents:
 
@@ -90,7 +92,9 @@ The number at the top of the live page counts those agents. An agent that is `pr
 
 Touch an agent on the map or under `Rules` to look over its shoulder: the file it has open with those lines in blue, the command it runs, and where it has been. It follows the agent until you press an earlier place, and again when you ask it to.
 
-The app learns all this from the commands Symbiote saves for each run, and from the answer a model is giving, which Symbiote keeps in one small file per run and deletes when the answer is complete. It reads them every few seconds, only while somebody has the page open and only for runs going on now, so what you see is a few seconds late. It shows the code as it was when the run started: what an agent changes in its own copy since then is not shown.
+The app learns the rest from the commands Symbiote saves for each run, and from the answer a model is giving, which Symbiote keeps in one small file per run and deletes when the answer is complete. It reads them every few seconds, only while somebody has the page open and only for runs going on now, so what you see is a few seconds late. The file it has open is shown as it was when the run started.
+
+`Code being changed` shows what agents have changed in their own copies so far, and opening an agent shows all of it. After each command of an agent somebody is watching, Symbiote compares its copy with the commit it started from, and keeps up to 64 KB of the difference in a small file that is deleted when the agent is done with the step. That takes about a fifth of a second a command. The app asks for it by touching a file beside it every few seconds, for at most six agents at a time, and Symbiote does nothing extra when nobody is looking. None of it is in the project before it has passed every check.
 
 `Being worked on` is never taller than the map. When more files are going on than fit, the list scrolls and says how many are below.
 

@@ -46,7 +46,8 @@ impl App {
         let (address, project) = (&self.address, &self.project);
         let mut stream = TcpStream::connect(address)?;
         stream.set_read_timeout(Some(PATIENCE))?;
-        let path = format!("/api/{what}?project={project}");
+        let sign = if what.contains('?') { '&' } else { '?' };
+        let path = format!("/api/{what}{sign}project={project}");
         write!(stream, "GET {path} HTTP/1.1\r\nHost: {address}\r\n\r\n")?;
         let mut reply = String::new();
         stream.take(ANSWER_BYTES_MAX).read_to_string(&mut reply)?;

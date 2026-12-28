@@ -16,12 +16,20 @@ pub enum Family {
     Indents,
 }
 
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Fork {
+    pub line: u32,
+    pub kind: &'static str,
+}
+
 #[derive(Clone, Debug, Serialize)]
 pub struct Function {
     pub name: String,
     pub line: u32,
     pub lines: u32,
     pub branches: u32,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub forks: Vec<Fork>,
 }
 
 #[derive(Clone, Debug, Default, Serialize)]
@@ -130,9 +138,18 @@ fn blanked(text: &[u8], family: Family) -> Vec<u8> {
     out
 }
 
-const WORDS: [&str; 9] = [
-    "if", "for", "while", "case", "catch", "elif", "except", "loop", "guard",
-];
+fn kind_of(word: &str) -> Option<&'static str> {
+    assert!(!word.is_empty());
+    let kind = match word {
+        "if" | "elif" | "guard" => "if",
+        "for" | "while" | "loop" => "loop",
+        "case" => "case",
+        "catch" | "except" => "catch",
+        _ => return None,
+    };
+    assert!(!kind.is_empty());
+    Some(kind)
+}
 
 fn is_name(byte: u8) -> bool {
     byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'$'
@@ -152,12 +169,15 @@ struct Walk<'a> {
 }
 
 impl Walk<'_> {
-    fn branch(&mut self) {
+    fn branch(&mut self, kind: &'static str) {
         self.out.branches += 1;
         let inner = self.open.iter().rev().find_map(|each| *each);
         if let Some(index) = inner {
-            self.out.functions[index].branches += 1;
-            assert!(self.out.functions[index].branches <= self.out.branches + 1);
+            let line = self.line;
+            let function = &mut self.out.functions[index];
+            function.branches += 1;
+            function.forks.push(Fork { line, kind });
+            assert!(function.branches <= self.out.branches + 1);
         }
         assert!(self.out.branches > 0);
     }
@@ -165,8 +185,8 @@ impl Walk<'_> {
     fn word(&mut self, word: &str) {
         assert!(!word.is_empty());
         assert!(word.bytes().all(is_name));
-        if WORDS.contains(&word) {
-            self.branch();
+        if let Some(kind) = kind_of(word) {
+            self.branch(kind);
         }
         if matches!(&*self.word, "function" | "fn" | "func") {
             self.pending = Some(word.to_owned());
@@ -179,7 +199,7 @@ impl Walk<'_> {
     fn start(&mut self) {
         let method = self.closed.take().filter(|name| {
             !name.is_empty()
-                && !WORDS.contains(&&**name)
+                && kind_of(name).is_none()
                 && !matches!(&**name, "switch" | "with" | "function" | "match" | "return")
         });
         let name = self.pending.take().or(method);
@@ -193,6 +213,7 @@ impl Walk<'_> {
                 line: self.line,
                 lines: 1,
                 branches: 1,
+                forks: vec![],
             });
             self.out.functions.len() - 1
         });
@@ -242,9 +263,10 @@ impl Walk<'_> {
                 };
             }
             b':' if last != b')' && self.called.is_empty() => self.assigned = self.word.clone(),
-            b'&' if next == b'&' => self.branch(),
-            b'|' if next == b'|' && last != b'(' => self.branch(),
-            b'?' if next == b'?' || (next == b' ' && last == b' ') => self.branch(),
+            b'&' if next == b'&' => self.branch("both"),
+            b'|' if next == b'|' && last != b'(' => self.branch("either"),
+            b'?' if next == b'?' => self.branch("missing"),
+            b'?' if next == b' ' && last == b' ' => self.branch("choice"),
             _ => {}
         }
         assert!(self.line > 0);
@@ -307,13 +329,18 @@ fn indents(code: &str) -> Measure {
                 line: row,
                 lines: 1,
                 branches: 1,
+                forks: vec![],
             });
         }
-        let count = body
-            .split(|c: char| !c.is_alphanumeric() && c != '_')
-            .filter(|word| WORDS.contains(word) || matches!(*word, "and" | "or"))
-            .count();
-        let count = u32::try_from(count).unwrap_or(u32::MAX);
+        let words = body.split(|c: char| !c.is_alphanumeric() && c != '_');
+        let kinds = words.filter_map(|word| match word {
+            "" => None,
+            "and" => Some("both"),
+            "or" => Some("either"),
+            _ => kind_of(word),
+        });
+        let forks: Vec<Fork> = kinds.map(|kind| Fork { line: row, kind }).collect();
+        let count = u32::try_from(forks.len()).unwrap_or(u32::MAX);
         out.branches = out.branches.saturating_add(count);
         for (_, index) in &open {
             let function = &mut out.functions[*index];
@@ -321,10 +348,12 @@ fn indents(code: &str) -> Measure {
         }
         if let Some((_, index)) = open.last() {
             out.functions[*index].branches += count;
+            out.functions[*index].forks.extend(forks);
         }
     }
     assert!(out.functions.len() <= FUNCTIONS_MAX);
-    assert!(out.functions.iter().all(|f| f.line > 0));
+    let is_whole = |f: &Function| f.line > 0 && f.forks.len() + 1 == f.branches as usize;
+    assert!(out.functions.iter().all(is_whole));
     out
 }
 

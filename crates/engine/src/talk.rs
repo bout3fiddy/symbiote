@@ -8,6 +8,7 @@ use sha2::{Digest, Sha256};
 use std::fs;
 use std::io::Write;
 use std::path::Path;
+use std::time::Duration;
 use symbiote_core::Step;
 use tempfile::NamedTempFile;
 
@@ -20,6 +21,9 @@ const ENDED: &str = "DELETE FROM talk
             WHERE kind = 'approval' AND state <> 'done' AND run IS NOT NULL)";
 const WRITING: &str = "writing";
 const WRITING_BYTES_MAX: usize = 64 * 1024;
+const CHANGES: &str = "changes";
+const WATCHED: &str = "watched";
+const WATCHED_FOR: Duration = Duration::from_secs(10);
 const _: () = {
     assert!(TALK_BYTES_MAX < 8 * 1024 * 1024);
     assert!(WRITING_BYTES_MAX < TALK_BYTES_MAX);
@@ -77,13 +81,13 @@ impl Origin {
 }
 
 impl Origin {
-    pub fn show(&self, said: &str) {
+    fn aside(&self, name: &str, said: &str) {
         assert!(self.run > 0);
         assert!(Path::new(&self.project).is_absolute());
         let dir = Path::new(&self.project).join(WRITING);
         let end = said.len().min(WRITING_BYTES_MAX);
         let keep = || -> Result<()> {
-            let file = dir.join(self.run.to_string());
+            let file = dir.join(name);
             if said.is_empty() {
                 return Ok(fs::remove_file(file)?);
             }
@@ -95,15 +99,59 @@ impl Origin {
         };
         drop(keep());
     }
+
+    pub fn show(&self, said: &str) {
+        assert!(self.run > 0);
+        assert!(!self.step.is_empty());
+        self.aside(&self.run.to_string(), said);
+    }
+
+    pub fn show_changes(&self, changes: &str) {
+        assert!(self.run > 0);
+        assert!(changes.is_empty() || changes.starts_with("diff "));
+        self.aside(&format!("{}.{CHANGES}", self.run), changes);
+    }
+
+    pub fn is_watched(&self) -> bool {
+        assert!(self.run > 0);
+        assert!(Path::new(&self.project).is_absolute());
+        let dir = Path::new(&self.project).join(WRITING);
+        let seen = fs::metadata(dir.join(format!("{}.{WATCHED}", self.run)));
+        let age = seen.and_then(|seen| seen.modified()).map(|at| at.elapsed());
+        matches!(age, Ok(Ok(age)) if age < WATCHED_FOR)
+    }
+
+    pub fn end_changes(&self) {
+        assert!(self.run > 0);
+        assert!(!self.step.is_empty());
+        self.show_changes("");
+        self.aside(&format!("{}.{WATCHED}", self.run), "");
+    }
 }
 
 impl Repo {
-    pub fn writing(&self, run: u64) -> String {
-        assert!(run > 0);
-        let file = self.state_dir.join(WRITING).join(run.to_string());
+    fn aside(&self, name: &str) -> String {
+        assert!(!name.is_empty());
+        let file = self.state_dir.join(WRITING).join(name);
         let said = crate::bounded(&file, WRITING_BYTES_MAX).unwrap_or_default();
         assert!(said.len() <= WRITING_BYTES_MAX);
         String::from_utf8_lossy(&said).into_owned()
+    }
+
+    pub fn writing(&self, run: u64) -> String {
+        assert!(run > 0);
+        self.aside(&run.to_string())
+    }
+
+    pub fn changes(&self, run: u64) -> Result<String> {
+        assert!(run > 0);
+        assert!(self.state_dir.is_absolute());
+        let dir = self.state_dir.join(WRITING);
+        folder(&dir)?;
+        let mut mark = NamedTempFile::new_in(&dir)?;
+        mark.write_all(b"1")?;
+        mark.persist(dir.join(format!("{run}.{WATCHED}")))?;
+        Ok(self.aside(&format!("{run}.{CHANGES}")))
     }
 
     pub(crate) fn forget_writing(&self) {

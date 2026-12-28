@@ -550,6 +550,74 @@ pub(super) fn answered_late(repo: &Repo, origin: &Origin, case: Sample) -> Resul
     Ok(())
 }
 
+struct Looker<'a> {
+    typist: Typist,
+    look: (&'a Repo, u64),
+    seen: Vec<String>,
+}
+
+impl Model for Looker<'_> {
+    fn complete(&mut self, input: Request<'_>) -> Result<Response> {
+        let (repo, run) = self.look;
+        assert!(run > 0);
+        self.seen.push(repo.changes(run)?);
+        assert!(!self.seen.is_empty());
+        self.typist.complete(input)
+    }
+}
+
+pub(super) fn looked_at(repo: &Repo, origin: &Origin, case: Sample) -> Result<()> {
+    let choices = repo.discover(Some(case.runtime))?;
+    let lens = Some(symbiote_core::Lens::Break);
+    let plan = repo.plan_for_target(choices, case.runtime, case.path, lens, None)?;
+    let snapshot = repo.snapshot(&plan)?;
+    let fixed = case.source.replace(case.before, case.after);
+    let write = format!("cat >{} <<'END'\n{fixed}END\necho x >new.txt", case.path);
+    let done = json!({"invariant":"The limit holds."});
+    let says = vec![
+        json!([write]),
+        json!(["git status --short; rm new.txt"]),
+        done,
+    ];
+    let mut team = Team {
+        model: Looker {
+            typist: Typist {
+                says,
+                heard: vec![],
+            },
+            look: (repo, origin.run),
+            seen: vec![],
+        },
+        sandbox: Desk(Watched::new(None)),
+    };
+    team.sandbox.0.note(&["new", "talk-that-was-answered"]);
+    let mut sheet = Sheet {
+        origin: Some(origin.clone()),
+        ..Sheet::default()
+    };
+    assert!(!origin.is_watched(), "watched before anyone looked");
+    let reply = team.execute(&proven(case), &plan, &snapshot, &mut sheet)?;
+    assert!(matches!(reply, Reply::Repair(Some(_))));
+    let Looker { typist, seen, .. } = team.model;
+    let told = &typist.heard[2][0];
+    assert!(told.contains("?? new.txt"), "changed its index: {told}");
+    let is_fix = |seen: &String| seen.contains(&format!("+++ b/{}", case.path));
+    assert_eq!(
+        seen.iter().map(is_fix).collect::<Vec<_>>(),
+        [false, true, true]
+    );
+    let is_new = |seen: &String| seen.contains("+++ b/new.txt");
+    assert_eq!(
+        seen.iter().map(is_new).collect::<Vec<_>>(),
+        [false, true, false]
+    );
+    assert!(!origin.is_watched(), "a finished talk is still watched");
+    assert_eq!(repo.changes(origin.run)?, "", "a finished change stays");
+    assert!(origin.is_watched());
+    origin.end_changes();
+    Ok(())
+}
+
 fn machine_fails(place: (&Plan, &Snapshot), case: Sample) -> Result<()> {
     let nothing = json!({"finding":null,"covered":"ok"});
     for (code, words) in [(1, FULL), (137, KILLED)] {

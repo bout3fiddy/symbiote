@@ -280,6 +280,7 @@ pub(super) fn replay() -> Result<()> {
     decided(&repo, &app)?;
     again(&repo, &app)?;
     moved(&repo, &app)?;
+    turned(&repo, &app)?;
     repo.write("ALTER TABLE line RENAME TO lost", [])?;
     assert!(repo.invariants(1).is_err(), "an unread line looks empty");
     assert!(repo.line_mark().is_err());
@@ -422,6 +423,21 @@ fn again(repo: &Repo, app: &App) -> Result<()> {
     Ok(())
 }
 
+fn turned(repo: &Repo, app: &App) -> Result<()> {
+    let text = "function ways(a, b) {\n  if (a && b) return a ? 1 : 2\n  for (;;) {}\n}\n";
+    fs::write(repo.root.join("ways.ts"), text)?;
+    repo.git(&["add", "ways.ts"])?;
+    repo.git(&["-c", "commit.gpgSign=false", "commit", "-qm", "ways"])?;
+    let past = app.ask("file?path=ways.ts")?;
+    let known = json!([{"name":"ways","line":1,"lines":4,"branches":5,"forks":[
+        {"line":2,"kind":"if"}, {"line":2,"kind":"both"}, {"line":2,"kind":"choice"},
+        {"line":3,"kind":"loop"},
+    ]}]);
+    assert_eq!(past["functions"], known);
+    assert!(app.ask("file?path=../ways.ts").is_err());
+    Ok(())
+}
+
 fn moved(repo: &Repo, app: &App) -> Result<()> {
     assert_eq!(app.ask("moves")?, json!([]), "nobody works yet");
     let mut open = step("hunt", "started", "");
@@ -468,6 +484,9 @@ fn moved(repo: &Repo, app: &App) -> Result<()> {
         assert_eq!(said[0]["writes"], begun);
         own.show("");
         assert_eq!(repo.writing(BUSY), "", "a finished answer stays");
+        let shown = app.ask(&format!("changes?run={BUSY}"))?;
+        assert_eq!(shown["changes"], "", "nothing was changed");
+        assert!(app.ask("changes?run=99999").is_err(), "shows any run");
         own.show(begun);
         repo.write("DELETE FROM stage WHERE run = ?1", [BUSY])?;
         assert!(repo.recover_workers()?.is_empty());
