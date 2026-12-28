@@ -182,7 +182,9 @@ impl Seats {
 
     fn rests(&self, kind: Kind, waiting: &[Waiting]) -> bool {
         let next = kind as usize + 1;
-        let is_extra = |row: &Waiting| row.is_again || row.is_changed || has_own_places(row);
+        let is_behind = |row: &Waiting| row.is_behind && row.kind == Kind::Bug;
+        let is_again = |row: &Waiting| row.is_again || row.is_changed;
+        let is_extra = |row: &Waiting| is_again(row) || is_behind(row) || has_own_places(row);
         let is_next = |row: &&Waiting| row.kind as usize == next && !is_extra(row);
         let count = waiting.iter().filter(is_next).count();
         assert!(PLACES.iter().any(|place| place.0 == kind));
@@ -241,7 +243,7 @@ pub fn line_up(mut waiting: Vec<Waiting>, seats: &Seats, was_idle: bool) -> Vec<
     assert!(
         waiting
             .iter()
-            .all(|row| is_kind(row.is_behind, row, Kind::Behaviour))
+            .all(|row| row.kind == Kind::Bug || is_kind(row.is_behind, row, Kind::Behaviour))
     );
     waiting.retain(|row| {
         let is_open = place(row).is_some_and(|place| open[place]);

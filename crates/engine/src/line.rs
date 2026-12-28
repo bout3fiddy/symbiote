@@ -125,6 +125,13 @@ const WAS_IDLE: &str = "SELECT json_quote(is_idle) FROM up JOIN (
     ORDER BY last DESC LIMIT 1";
 const HUNTS: &str = "SELECT json_quote(count(*)) FROM due JOIN up USING (id) JOIN line USING (id)
     WHERE up.parent IS NULL AND kind = 'files' AND asked IS NOT TRUE";
+const HELD: &str = "approved (record) AS MATERIALIZED (
+        SELECT run.record FROM line JOIN run ON run.id = line.run
+        WHERE kind = 'approval' AND state <> 'done' AND body ->> '$.merged_nr' IS NULL
+    ), held (path) AS MATERIALIZED (
+        SELECT record ->> '$.run.target' FROM approved UNION
+        SELECT value FROM approved, json_each(record, '$.changed')
+    )";
 const OFFERED: &str = "SELECT json_object('id', id, 'run', run, 'tries', tries, 'harm', up.harm,
         'misses', misses,
         'looks', CASE kind WHEN 'files' THEN coalesce(shared.done, 0)
@@ -139,9 +146,12 @@ const OFFERED: &str = "SELECT json_object('id', id, 'run', run, 'tries', tries, 
         'is_again', json(iif(kind = 'files' AND added_by = 'symbiote' AND (was IS NULL
             OR line.parent IN (SELECT id FROM line WHERE kind = 'invariant'
                 AND added_by = 'symbiote')), 'true', 'false')),
-        'is_behind', json(iif(kind = 'behaviour' AND EXISTS (SELECT 1 FROM line AS near
-            WHERE near.parent = line.parent AND near.kind = 'behaviour' AND near.state = 'taken'),
-            'true', 'false')),
+        'is_behind', json(iif(CASE kind
+            WHEN 'behaviour' THEN EXISTS (SELECT 1 FROM line AS near WHERE near.kind = 'behaviour'
+                AND near.parent = line.parent AND near.state = 'taken')
+            WHEN 'bug' THEN body ->> '$.claim' IS NOT NULL
+                AND coalesce(body ->> '$.target', body ->> '$.update.manifest')
+                    IN (SELECT path FROM held) END, 'true', 'false')),
         'kind', iif(kind = 'bug' AND body ->> '$.claim' IS NULL, 'invariant', kind),
         'step', CASE kind
             WHEN 'project' THEN iif(body ->> '$.path' = '.' OR body ->> '$.path' GLOB '*.tla',
@@ -600,7 +610,7 @@ impl Repo {
     }
 
     fn waiting(&self, now_ms: u64) -> Result<Vec<Waiting>> {
-        let offered = format!(", {}, {SOUGHT} {OFFERED}", shelves("MATERIALIZED"));
+        let offered = format!(", {HELD}, {}, {SOUGHT} {OFFERED}", shelves("MATERIALIZED"));
         let waiting = self.read::<Waiting>(&climbing(DUE, &offered), [now_ms])?;
         assert!(waiting.len() / (Kind::Approval as usize + 1) <= OPEN_MAX as usize);
         assert!(waiting.iter().all(|row| row.id > 0));

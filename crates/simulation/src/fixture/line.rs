@@ -28,6 +28,7 @@ pub(super) fn replay() -> Result<()> {
     seated();
     mixed()?;
     piled_up()?;
+    held_up()?;
     crowded()?;
     rests();
     rested();
@@ -435,6 +436,39 @@ fn piled_up() -> Result<()> {
         WHERE id = (SELECT max(id) FROM line)";
     assert_eq!(queue.0.write(merged, [])?, 1);
     assert!(is_offered(Kind::Fix)?, "a merged fix holds up the others");
+    Ok(())
+}
+
+fn held_up() -> Result<()> {
+    let dir = tempdir()?;
+    let queue = Queue::new(dir.path())?;
+    let bug = |target| json!({"claim":{},"target":target});
+    keep(
+        &queue.0,
+        &json!({"run":{"id":1,"target":"a.ts"},"changed":["a.ts", "b.ts"]}),
+    )?;
+    queue.add(1, Kind::Approval, &json!({}))?;
+    queue.add(1, Kind::Files, &json!({}))?;
+    queue.add(12 * tables()? - 1, Kind::Bug, &bug("c.ts"))?;
+    queue.add(9, Kind::Bug, &bug("a.ts"))?;
+    queue.add(9, Kind::Bug, &bug("b.ts"))?;
+    queue.add(
+        1,
+        Kind::Bug,
+        &json!({"claim":{},"update":{"manifest":"b.ts"}}),
+    )?;
+    let offered = |kind| -> Result<usize> {
+        let rows = queue.0.offered(0)?;
+        Ok(rows.iter().filter(|row| row.kind == kind).count())
+    };
+    let free = 12 * tables()? - 1;
+    assert_eq!(offered(Kind::Bug)?, free, "a find on a file someone holds");
+    assert_eq!(offered(Kind::Files)?, 1, "held finds stop the searches");
+    let merged = "UPDATE line SET body = json_set(body, '$.merged_nr', 1)
+        WHERE kind = 'approval'";
+    assert_eq!(queue.0.write(merged, [])?, 1);
+    assert_eq!(offered(Kind::Bug)?, free + 19, "a merged fix holds a file");
+    assert_eq!(offered(Kind::Files)?, 0, "searches without end");
     Ok(())
 }
 
