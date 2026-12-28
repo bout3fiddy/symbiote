@@ -40,19 +40,24 @@ export function Shelf({ facts, narrow }: { facts: Facts; narrow: boolean }) {
 }
 
 const wall_tall = 58
+const wall_most = 15
+const wall_narrow = 8
 
 export function Wall({ books, rules, busy, narrow }: { books: RuleBook[]; rules: Rule[]; busy?: Set<string>; narrow: boolean }) {
   const drawn = (own: Rule[], id = 0) => blocks_of(own).map((block) => ({ ...block, size: block.id === String(id) ? 3 * block.size : block.size, state: busy?.has(block.id) ? 'working' : block.state }))
   const known = new Set(books.map((book) => book.id))
   const inside: Inside = new Map(books.map((book) => [book.id, in_book(rules, book.id)]))
   const loose = rules.filter((rule) => !known.has(rule.id) && !known.has(rule.book ?? 0))
+  const [is_all, open] = useState(false)
+  const most = narrow ? wall_narrow : wall_most
+  const sorted = [...books].sort(worst_first(inside))
   const press = (e: MouseEvent) => {
     const id = (e.target as Element).closest('[data-file]')?.getAttribute('data-file')
     if (id) location.hash = to_inside('rule', id)
   }
   return (
     <div class="wall shelved" onClick={press}>
-      {[...books].sort(worst_first(inside)).map((book) => {
+      {(is_all ? sorted : sorted.slice(0, most)).map((book) => {
         const { promise, rules: own, proven } = inside.get(book.id)!
         return (
           <div key={book.id}>
@@ -61,6 +66,7 @@ export function Wall({ books, rules, busy, narrow }: { books: RuleBook[]; rules:
           </div>
         )
       })}
+      {books.length > most && <div class="loose"><button class="more" onClick={() => open(!is_all)}><Words kind="small" firm>{is_all ? 'Show fewer' : `Show all ${books.length} books`}</Words></button></div>}
       {loose.length > 0 && (
         <div class="loose">
           <a class="plain" href={to_view('invariants')}><Words kind="small" firm>{books.length ? 'In no book yet' : 'Rules'}</Words><Words kind="small" tone="quiet">{many(loose.length, 'rule')}</Words></a>
@@ -121,7 +127,7 @@ export function BookIn({ facts, id }: { facts: Facts; id: number }) {
         <div class="tiles wall" onClick={press}><Wide>{(wide) => <Area named={false} name="Rules" bugs={0} files={blocks_of(all).map((block) => (block.id === String(id) ? { ...block, size: 3 * block.size } : block))} wide={wide} tall={150} />}</Wide></div>
         <Key>{kinds.filter((kind) => all.some((rule) => rule.kind === kind)).map((kind) => <State key={kind} kind={kind} word={words[kind]} />)}</Key>
       </section>
-      <section class="part"><div><Words kind="title">The promise and its rules</Words><Words kind="small" tone="quiet">Press one for its bugs, its files and where it comes from.</Words></div><RuleRows rules={all} note={(rule) => (rule.id === id ? `The promise itself, kept by ${many(rule.files_total, 'file')}` : rule.files_total ? `Kept by ${many(rule.files_total, 'file')}` : 'No files found for it yet')} /></section>
+      <section class="part"><div><Words kind="title">The promise and its rules</Words><Words kind="small" tone="quiet">Press one for its bugs, its files and where it comes from.</Words></div><RuleRows rules={all} note={(rule) => (rule.id === id ? (rule.files_total ? `The promise itself, kept by ${many(rule.files_total, 'file')}` : 'The promise itself') : rule.files_total ? `Kept by ${many(rule.files_total, 'file')}` : 'No files found for it yet')} /></section>
       {files.length > 0 && <section class="part"><div><Words kind="title">Files that keep it</Words></div><div class="list">{files.slice(0, files_most).map((file, k, shown) => <Row key={file.path} href={to_inside('file', file.path)} title={base(file.path)} note={many(file.rules, 'rule')} end={file.broken ? <State kind="open" word={many(file.broken, 'bug')} /> : <span />} last={k === shown.length - 1} />)}</div></section>}
     </>
   )

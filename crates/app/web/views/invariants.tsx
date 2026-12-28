@@ -67,8 +67,10 @@ function Counts({ rules }: { rules: Rule[] }) {
   return <div class="days">{notes.map(([kind, note]) => <Tally key={kind} value={count(kind).toLocaleString('en-GB')} name={words[kind]} note={note} />)}</div>
 }
 
+const closed = 'Closed rules'
+
 function Behaviours({ title, behaviours, rules, whole, narrow }: Found & { title: string; whole: boolean; narrow: boolean }) {
-  const [kind, turn] = useState<Kind | ''>('')
+  const [kind, turn] = useState<Kind | ''>(title === closed ? 'quiet' : '')
   const [find, seek] = useState('')
   const wanted = find.trim().toLowerCase()
   const fits = (r: Rule) => (kind ? r.kind === kind : wanted || r.kind !== 'quiet') && [r.words, r.behaviour?.words ?? '', ...r.files.map((f) => f.path)].some((text) => text.toLowerCase().includes(wanted))
@@ -78,7 +80,7 @@ function Behaviours({ title, behaviours, rules, whole, narrow }: Found & { title
   const listed = [...groups, ...bare.map((b): [Behaviour | null, Rule[]] => [b, []])]
   const shown = present(rules)
   return (
-    <Panel title={title} note={title === 'Behaviours' ? 'What the project promises. Each block is one rule that keeps it.' : 'Rules that keep none of the promises above, by where they come from.'}>
+    <Panel title={title} note={title === 'Behaviours' ? 'What the project promises. Each block is one rule that keeps it.' : title === closed ? 'Symbiote no longer checks these.' : 'Rules that keep none of the promises above, by where they come from.'}>
       <div onInput={(e) => seek((e.target as HTMLInputElement).value)}><Field hint="Find a behaviour, a rule or a file" /></div>
       <div onClick={(e) => {
         const name = (e.target as Element).closest('a')?.getAttribute('layer-name')
@@ -131,6 +133,7 @@ export function Invariants({ facts, area: asked, size }: { facts: Facts; area: s
   const area = facts.areas.includes(asked) ? asked : ''
   const filed = new Set(books.map((book) => book.id))
   const loose = every.filter((r) => !filed.has(r.id) && !filed.has(r.book ?? 0))
+  const is_all_filed = books.length > 0 && loose.length > 0 && loose.every((r) => r.kind === 'quiet')
   const inside = rules.filter((r) => !area || r.area === area)
   const broken = inside.filter((r) => r.kind === 'open')
   const undecided = inside.filter(is_undecided)
@@ -162,7 +165,7 @@ export function Invariants({ facts, area: asked, size }: { facts: Facts; area: s
         </div>
         {size < 1000 ? [beside, map] : [map, beside]}
         {!area && books.length > 0 && <div class="full"><Panel title="In a book" note="Each book is one promise, with the rules that keep it."><BookRows books={books} rules={rules} /></Panel></div>}
-        {behaviours.length + every.length > 0 && <div class="full"><Behaviours title={!area && books.length ? 'In no book yet' : 'Behaviours'} behaviours={behaviours} rules={area ? every.filter((r) => r.area === area) : loose} whole={!area} narrow={size < 700} /></div>}
+        {(area || !books.length ? behaviours.length + every.length : loose.length) > 0 && <div class="full"><Behaviours key={String(is_all_filed)} title={area || !books.length ? 'Behaviours' : is_all_filed ? closed : 'In no book yet'} behaviours={behaviours} rules={area ? every.filter((r) => r.area === area) : loose} whole={!area} narrow={size < 700} /></div>}
       </div>
     </>
   )

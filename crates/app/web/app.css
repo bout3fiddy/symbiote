@@ -106,6 +106,7 @@ main > [layer-name='Empty'] { margin: var(--spacing-l); }
 .shelved > div > a > :first-child { min-width: 0; }
 .shelved > div > a > :last-child:not(:first-child) { flex-shrink: 0; white-space: nowrap; }
 .shelved > .loose { grid-column: 1 / -1; }
+.shelved > .loose > .more { width: 100%; }
 .kinds { cursor: pointer; }
 .kinds a[data-on] { box-shadow: -8px 0 0 var(--color-wash), 8px 0 0 var(--color-wash); background: var(--color-wash); }
 .turns [data-line] { scroll-margin: 120px; }
