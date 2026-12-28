@@ -259,7 +259,8 @@ fn twice(plan: &Plan, snap: &Snapshot) -> Result<()> {
         ([yes(), no("incomplete", closed)], Ok(()), 4),
         ([yes(), no("regression", way.clone())], Ok(()), 4),
         ([worse.clone(), shown()], Err(("regression", 2)), 3),
-        ([worse.clone(), garbled], Err(("regression", 1)), 3),
+        ([worse.clone(), garbled.clone()], Err(("regression", 1)), 3),
+        ([yes(), garbled], Ok(()), 3),
         ([stray, yes()], Err(("regression", 1)), 3),
         ([yes(), bare], Ok(()), 4),
     ] {

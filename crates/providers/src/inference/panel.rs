@@ -146,12 +146,15 @@ fn closely(
         (Ok(Some(left)), Ok(Some(right))) => right.weight() > left.weight(),
         _ => false,
     };
-    let sheets = if is_led {
+    let [mut aside, leading] = if is_led {
         [first, second]
     } else {
         [second, first]
     };
-    for sheet in sheets {
+    if let Some(call) = aside.meter.calls.last_mut() {
+        call.reason.take_if(|reason| reason == "invalid_vote");
+    }
+    for sheet in [aside, leading] {
         local.meter.calls.extend(sheet.meter.calls);
         local.over.extend(sheet.over);
     }
