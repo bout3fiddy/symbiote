@@ -11,7 +11,7 @@ const LOOKS: &str = "WITH RECURSIVE below (id) AS (
         SELECT id FROM line WHERE id = ?1 OR kind = 'files'
             AND parent = (SELECT parent FROM line WHERE id = ?1 AND kind = 'files')
         UNION SELECT line.id FROM below JOIN line ON line.parent = below.id
-        WHERE line.kind IN ('files', 'bug')
+        WHERE +line.kind IN ('files', 'bug')
     )
     SELECT record FROM trace WHERE id IN (
         SELECT id FROM run WHERE record ->> '$.run.row' IN (SELECT id FROM below)

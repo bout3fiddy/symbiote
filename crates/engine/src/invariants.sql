@@ -70,7 +70,7 @@ behaviour AS MATERIALIZED (
   SELECT up.id, up.kind, up.words, up.body, coalesce(below.count, 0) AS invariants
   FROM line AS up
   LEFT JOIN (SELECT parent, count(*) AS count FROM rule GROUP BY parent) AS below
-    ON below.parent = up.id
+    ON below.parent = +up.id
   WHERE below.count > 0 OR up.kind = 'behaviour'
     AND coalesce(up.outcome, '') NOT IN ('stale', 'declined')
 ),
