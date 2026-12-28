@@ -1,3 +1,4 @@
+use super::basis::shelved;
 use super::told::SEARCHED;
 use super::*;
 use crate::learning::SECOND_READER;
@@ -53,6 +54,11 @@ const UNWANTED: &str = "UPDATE line SET state = 'done', outcome = 'stale'
             AND value ->> 2 = line.body ->> '$.update.to')";
 const WANTED: &str = "UPDATE line SET words = ?2 ->> '$.words', body = ?2 ->> '$.body'
     WHERE id = ?1 AND state = 'waiting'";
+const UNCOVERED: &str = "UPDATE line SET state = 'waiting', outcome = NULL, tries = 0,
+        after_ms = 0, body = json_remove(body, '$.covered_by')
+    WHERE kind = 'invariant' AND outcome = 'duplicate'
+        AND body ->> '$.covered_by' IS NOT NULL
+        AND body ->> '$.covered_by' NOT IN (SELECT id FROM ruled)";
 const RENEWED: &str = "UPDATE OR IGNORE line SET body = ?2 ->> '$.body', same = ?3
     WHERE id = ?1 AND state = 'waiting'";
 const GONE: &str = "UPDATE line SET state = 'done', outcome = 'stale'
@@ -109,7 +115,10 @@ impl Repo {
 
     pub(super) fn look_again(&self, inventory: &Inventory) -> Result<()> {
         let now = crate::now_ms()?;
-        self.change(|db| Ok(db.execute(RESTED, (now, DAY_MS))?))?;
+        self.change(|db| {
+            db.execute(&shelved(UNCOVERED), [])?;
+            Ok(db.execute(RESTED, (now, DAY_MS))?)
+        })?;
         let rules = self.standing()?;
         let files = inventory.versions();
         let is_standing = |rule| rules.iter().any(|known| known.id == rule);

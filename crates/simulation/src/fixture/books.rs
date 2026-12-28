@@ -4,7 +4,7 @@ use super::intent::{self, MODULE, SPEC, commit, listed, project, request, round,
 use super::*;
 use symbiote_core::Severity;
 use symbiote_core::line::Kind;
-use symbiote_engine::line::{Invariant, Progress, Said};
+use symbiote_engine::line::{Files, Invariant, Place, Progress, Said};
 use symbiote_providers::catalog::DEEPSEEK;
 
 const BOOK: &str = "What a person sets is kept.";
@@ -18,6 +18,13 @@ pub(super) fn replay() -> Result<()> {
     read_again()?;
     own_first()?;
     standing_aside()?;
+    for closed in ["declined", "disputed", "stale"] {
+        uncovered(closed)?;
+    }
+    hands_off()?;
+    not_by_a_closed_rule()?;
+    from_a_repair()?;
+    in_turn()?;
     for closed in ["stale", "duplicate"] {
         for verdict in ["supported", "wrong_invariant"] {
             closed_under_a_bug(closed, verdict)?;
@@ -382,24 +389,24 @@ fn own_first() -> Result<()> {
     let dir = tempdir()?;
     let repo = start(dir.path())?;
     commit(&repo, "docs/shown.md", Some(PROMISE))?;
-    let book = wide(&repo, BOOK, None)?;
+    let books = [wide(&repo, BOOK, None)?, wide(&repo, DONE, None)?];
     let elsewhere = "UPDATE line SET body = json_set(body, '$.spans[0].source', 'docs/other.md')
         WHERE id = ?1";
-    for nr in 0..30 {
-        let words = format!("Rule {nr}: {}", "kept ".repeat(380));
-        let rule = wide(&repo, &words, Some(book))?;
+    let long = "kept ".repeat(380);
+    for nr in 0..20 {
+        let rule = wide(&repo, &format!("Rule {nr}: {long}"), Some(books[0]))?;
         assert_eq!(repo.write(elsewhere, [rule])?, 1);
     }
-    let words = format!("Own: {}", "kept ".repeat(380));
-    let own = wide(&repo, &words, Some(book))?;
+    let own = (0..20).map(|nr| wide(&repo, &format!("Own {nr}: {long}"), Some(books[1])));
+    let own = own.collect::<Result<Vec<_>>>()?;
     promised(&repo, PROMISE)?;
     for _ in 0..4 {
         let (_, asked) = round(&repo, covers)?;
         if asked[0].0 == "derive" {
             let books = request(&asked[0])?["books"].clone();
-            let rules = books[0]["rules"].as_object().context("no rules")?;
-            assert!(rules.len() < 31, "all of them fit, nothing is tried");
-            assert!(rules.contains_key(&own.to_string()), "left out its own");
+            let listed = |at: usize| books[at]["rules"].as_object().context("no rules");
+            assert!(listed(0)?.len() < 20, "all of them fit, nothing is tried");
+            assert_eq!(listed(1)?.len(), own.len(), "left out its own");
             return Ok(());
         }
     }
@@ -448,5 +455,147 @@ fn closed_under_a_bug(closed: &str, verdict: &'static str) -> Result<()> {
     let rules = listed(&repo, Kind::Invariant)?;
     let is_closed = |rule: &Row| json!(rule.outcome) == closed;
     assert!(rules.iter().all(is_closed), "{verdict}: {rules:?}");
+    Ok(())
+}
+
+fn uncovered(closed: &str) -> Result<()> {
+    let dir = tempdir()?;
+    let repo = start(dir.path())?;
+    let book = wide(&repo, BOOK, None)?;
+    let rule = wide(&repo, RULE, Some(book))?;
+    let row = quoted(&repo, TYPED)?;
+    find_next(&repo)?;
+    assert_eq!(held(&repo, row)?.covered_by, Some(rule));
+    end(&repo, rule, closed)?;
+    drop(tried(&repo, filing)?);
+    assert_eq!(held(&repo, row)?.covered_by, None, "{closed}");
+    let outcome = repo.above(row)?[0].outcome;
+    assert_ne!(outcome, Some(Outcome::Duplicate), "{closed}: stays closed");
+    Ok(())
+}
+
+fn again(step: &str, tries: usize, request: &Value) -> Value {
+    let book = &request["books"][0]["book"];
+    let rules = request["books"][0]["rules"].as_object();
+    let rule = rules.and_then(|rules| rules.keys().next());
+    let rule: Option<u64> = rule.and_then(|rule| rule.parse().ok());
+    match step {
+        "derive" => json!({"invariants":[
+            {"words":TYPED,"harm":"low","covered_by":rule},
+            {"words":SAVED,"harm":"low","book":book,"wide":WIDE_SAVED}]}),
+        _ => filing(step, tries, request),
+    }
+}
+
+fn hands_off() -> Result<()> {
+    let dir = tempdir()?;
+    let repo = start(dir.path())?;
+    let book = wide(&repo, BOOK, None)?;
+    wide(&repo, RULE, Some(book))?;
+    quoted(&repo, BARE)?;
+    find_next(&repo)?;
+    let rows = [quoted(&repo, TYPED)?, quoted(&repo, SAVED)?];
+    taken(&repo, rows[0])?;
+    end(&repo, rows[1], "written")?;
+    let found = quoted(&repo, SHOWN)?;
+    place(&repo, found)?;
+    let looked = listed(&repo, Kind::Files)?[0].id;
+    end(&repo, looked, "no_finding")?;
+    let before = (held(&repo, rows[0])?, held(&repo, rows[1])?);
+    let promise = promised(&repo, "A number stays")?;
+    for _ in 0..8 {
+        drop(tried(&repo, again)?);
+    }
+    assert_eq!(repo.above(promise)?[0].outcome, Some(Outcome::Written));
+    assert_eq!((held(&repo, rows[0])?, held(&repo, rows[1])?), before);
+    assert_eq!(repo.above(rows[1])?[0].words, SAVED);
+    assert_eq!(repo.above(found)?[0].words, WIDE_SHOWN);
+    assert_eq!(repo.above(looked)?[0].words, "It is shown.", "rewritten");
+    Ok(())
+}
+
+fn not_by_a_closed_rule() -> Result<()> {
+    let dir = tempdir()?;
+    let repo = start(dir.path())?;
+    let book = wide(&repo, BOOK, None)?;
+    let closed = wide(&repo, WIDE_SHOWN, Some(book))?;
+    end(&repo, closed, "declined")?;
+    let row = quoted(&repo, SHOWN)?;
+    find_next(&repo)?;
+    assert_eq!(held(&repo, row)?.book, Some(book));
+    assert_ne!(repo.above(row)?[0].outcome, Some(Outcome::Duplicate));
+    Ok(())
+}
+
+fn from_a_repair() -> Result<()> {
+    let dir = tempdir()?;
+    let repo = start(dir.path())?;
+    let book = wide(&repo, BOOK, None)?;
+    let broken = "A number passed the limit.";
+    let bug = repo.add_row(&Draft {
+        parent: None,
+        words: broken.into(),
+        body: Body::Bug(Default::default()),
+        added_by: DEEPSEEK.into(),
+        run: None,
+    })?;
+    end(&repo, bug, "landed")?;
+    let promise = promised(&repo, "")?;
+    let below = "UPDATE line SET parent = ?2 WHERE id = ?1";
+    let source = "UPDATE line SET body = json_set(body, '$.source', 'range.ts') WHERE id = ?1";
+    assert_eq!(repo.write(source, [promise])?, 1);
+    end(&repo, promise, "written")?;
+    let row = invariant(&repo, SHOWN, |_| {})?;
+    assert_eq!(repo.write(below, (row, promise))?, 1);
+    let held_by = "UPDATE line SET id = id + 1000, parent = ?2 WHERE id = ?1";
+    assert_eq!(repo.write(held_by, (row, promise))?, 1);
+    let moved = "UPDATE line SET parent = ?2 WHERE id = ?1";
+    assert_eq!(repo.write(moved, (promise, bug))?, 1);
+    find_next(&repo)?;
+    let told = held(&repo, row + 1000)?;
+    assert_eq!(told.book, Some(book));
+    assert_eq!(told.spans, said("range.ts", broken));
+    Ok(())
+}
+
+fn taken(repo: &Repo, row: u64) -> Result<()> {
+    let run = "INSERT OR IGNORE INTO run (id, record, written) VALUES (1, '{}', 1)";
+    repo.write(run, [])?;
+    let take = "UPDATE line SET state = 'taken', run = (SELECT max(id) FROM run) WHERE id = ?1";
+    assert_eq!(repo.write(take, [row])?, 1);
+    Ok(())
+}
+
+fn place(repo: &Repo, invariant: u64) -> Result<()> {
+    let path = "other.ts".to_owned();
+    let (oid, why) = ("a".repeat(40), String::new());
+    let files = vec![Place { path, oid, why }];
+    let (how, read) = (String::new(), None);
+    repo.add_row(&Draft {
+        parent: Some(invariant),
+        words: "It is shown.".into(),
+        body: Body::Files(Files { how, files, read }),
+        added_by: DEEPSEEK.into(),
+        run: None,
+    })?;
+    Ok(())
+}
+
+fn in_turn() -> Result<()> {
+    let dir = tempdir()?;
+    let repo = start(dir.path())?;
+    let book = wide(&repo, BOOK, None)?;
+    let many = wide(&repo, RULE, Some(book))?;
+    let few = wide(&repo, "Nothing is lost.", Some(book))?;
+    place(&repo, many)?;
+    let first = listed(&repo, Kind::Files)?[0].id;
+    taken(&repo, first)?;
+    place(&repo, many)?;
+    place(&repo, few)?;
+    let mut offered = repo.offered(0)?.into_iter();
+    let next = offered
+        .find(|row| row.kind == Kind::Files)
+        .context("none")?;
+    assert_eq!(repo.above(next.id)?[1].id, few, "one rule takes both");
     Ok(())
 }

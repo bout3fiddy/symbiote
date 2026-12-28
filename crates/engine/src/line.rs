@@ -147,8 +147,9 @@ const OFFERED: &str = "SELECT json_object('id', id, 'run', run, 'tries', tries, 
             WHEN 'fix' THEN iif(body ->> '$.step.review' IS NULL, 'verify', 'review')
             ELSE 'land' END)
     FROM up JOIN line USING (id) LEFT JOIN (
-        SELECT parent AS looked, sum(tries) AS looks FROM line
-        WHERE kind = 'files' AND state = 'done' AND outcome NOT IN ('stale', 'interrupted')
+        SELECT parent AS looked, sum(iif(state = 'taken', 1, tries)) AS looks FROM line
+        WHERE kind = 'files' AND (state = 'taken'
+            OR state = 'done' AND outcome NOT IN ('stale', 'interrupted'))
         GROUP BY parent
     ) ON kind = 'files' AND looked = line.parent LEFT JOIN (
         SELECT max(id) AS last, parent AS rule, same AS was, (SELECT group_concat(path) FROM (
@@ -217,6 +218,8 @@ pub struct Invariant {
     pub spans: Vec<Said>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub book: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub covered_by: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -347,6 +350,7 @@ impl Body {
             harm,
             spans,
             book: None,
+            covered_by: None,
             name: None,
             wrong: None,
             is_source_wrong: false,

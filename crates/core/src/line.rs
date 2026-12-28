@@ -281,6 +281,7 @@ pub fn line_up(mut waiting: Vec<Waiting>, seats: &Seats, was_idle: bool) -> Vec<
             is_tried,
             !row.is_changed,
             !row.is_wide,
+            row.looks,
             row.id,
         );
         (turn(row), order)
