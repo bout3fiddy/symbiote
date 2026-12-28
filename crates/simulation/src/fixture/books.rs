@@ -498,7 +498,7 @@ fn hands_off() -> Result<()> {
     taken(&repo, rows[0])?;
     end(&repo, rows[1], "written")?;
     let found = quoted(&repo, SHOWN)?;
-    place(&repo, found)?;
+    place(&repo, found, "other.ts")?;
     let looked = listed(&repo, Kind::Files)?[0].id;
     end(&repo, looked, "no_finding")?;
     let before = (held(&repo, rows[0])?, held(&repo, rows[1])?);
@@ -566,8 +566,8 @@ fn taken(repo: &Repo, row: u64) -> Result<()> {
     Ok(())
 }
 
-fn place(repo: &Repo, invariant: u64) -> Result<()> {
-    let path = "other.ts".to_owned();
+fn place(repo: &Repo, invariant: u64, path: &str) -> Result<()> {
+    let path = path.to_owned();
     let (oid, why) = ("a".repeat(40), String::new());
     let files = vec![Place { path, oid, why }];
     let (how, read) = (String::new(), None);
@@ -587,11 +587,12 @@ fn in_turn() -> Result<()> {
     let book = wide(&repo, BOOK, None)?;
     let many = wide(&repo, RULE, Some(book))?;
     let few = wide(&repo, "Nothing is lost.", Some(book))?;
-    place(&repo, many)?;
+    place(&repo, many, "other.ts")?;
     let first = listed(&repo, Kind::Files)?[0].id;
     taken(&repo, first)?;
-    place(&repo, many)?;
-    place(&repo, few)?;
+    place(&repo, many, "range.ts")?;
+    place(&repo, few, "other.ts")?;
+    assert_eq!(listed(&repo, Kind::Files)?.len(), 3);
     let mut offered = repo.offered(0)?.into_iter();
     let next = offered
         .find(|row| row.kind == Kind::Files)
