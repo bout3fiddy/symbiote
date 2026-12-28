@@ -50,6 +50,7 @@ fn in_turn(open: &[Row], own: Option<u64>) -> Vec<Open> {
             added_ms: row.added_ms,
             is_taken: row.state == Progress::Taken,
             is_apart: is_apart(row, job),
+            sent_ms: job.sent_ms,
             after_ms: row.after_ms,
         })
     };

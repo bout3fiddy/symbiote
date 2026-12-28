@@ -54,6 +54,7 @@ fn in_turn() {
         added_ms: HOUR_MS,
         is_taken: false,
         is_apart: false,
+        sent_ms: 0,
         after_ms: 0,
     };
     let open: Vec<_> = open.into_iter().enumerate().map(place).collect();
@@ -64,15 +65,12 @@ fn in_turn() {
         "the last one merged, then the line"
     );
     let change = |id: usize, place, is_taken, after_ms| {
-        let (mut open, id) = (open.clone(), id as u64);
-        open[id as usize - 1] = Open {
-            id,
+        let mut open = open.clone();
+        open[id - 1] = Open {
             place,
-            tries: 0,
-            added_ms: HOUR_MS,
             is_taken,
-            is_apart: false,
             after_ms,
+            ..open[id - 1]
         };
         open
     };
@@ -123,6 +121,7 @@ fn beside() {
         added_ms: 0,
         is_taken: is_apart,
         is_apart,
+        sent_ms: 0,
         after_ms: 0,
     };
     for apart in 0..=4 {
@@ -137,6 +136,8 @@ fn beside() {
             assert!(ids.iter().all(|id| *id > 4), "two hands on one fix");
             let has_room = flying < 2 && apart + flying < 4;
             assert_eq!(ids.contains(&9), has_room, "{apart} beside {flying}");
+            let later = turns(&open, HOUR_MS).any(|fix| fix.id == 9);
+            assert_eq!(later, flying < 2, "{apart} hold on after their check");
             for fix in open.iter_mut().filter(|fix| fix.id < 9) {
                 (fix.is_taken, fix.is_apart, fix.after_ms) = (false, false, 60_000);
             }

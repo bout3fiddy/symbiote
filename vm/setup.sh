@@ -61,7 +61,7 @@ UNIT
 
 limits() {
     memory_mb=$(awk '/^MemTotal/ {print int($2 / 1024)}' /proc/meminfo)
-    checks_mb=$((memory_mb / 4))
+    checks_mb=$((memory_mb * 3 / 8))
     share checks "$checks_mb" 400
     share agents $((memory_mb - checks_mb - 1536)) 50
     share idle 2048 1

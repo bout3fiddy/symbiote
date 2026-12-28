@@ -97,7 +97,13 @@ pub fn check(
 fn installed(verdict: ResultSet, plan: &Plan, sheet: &mut Sheet) -> Reply {
     assert!(plan.installed.is_some());
     assert!(plan.update.is_some());
-    let said = verdict.check_diagnostic.unwrap_or_default();
+    let mut said: Vec<_> = verdict
+        .failed_tests
+        .iter()
+        .map(|at| at.join(": "))
+        .collect();
+    said.extend(verdict.check_diagnostic);
+    let said = said.join("\n");
     let fault = (!verdict.checks).then(|| format!("a check fails: {said:.2000}"));
     if fault.is_none() {
         sheet.passed = plan.recipe.checks.iter().map(|one| shown(one)).collect();
