@@ -30,7 +30,7 @@ const SEATS: [(Action, usize); 7] = [
     (Action::Judge, 2),
     (Action::Derive, 2),
     (Action::Read, 4),
-    (Action::Hunt, 4),
+    (Action::Hunt, 6),
     (Action::Find, 2),
 ];
 const PLACES: [(Kind, usize); 8] = [

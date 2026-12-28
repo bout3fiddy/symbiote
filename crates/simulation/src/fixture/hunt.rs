@@ -1658,7 +1658,7 @@ fn seated() -> Result<()> {
         };
         repo.add_row(&draft)
     };
-    let seats = 4 * symbiote_engine::places()?.div_ceil(8);
+    let seats = 6 * symbiote_engine::places()?.div_ceil(8);
     let rows = (0..seats).map(more).collect::<Result<Vec<_>>>()?;
     for row in &rows {
         hold(&repo, *row, Action::Hunt)?;

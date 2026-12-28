@@ -15,7 +15,7 @@ const SEATS: [(Kind, Action, usize); 8] = [
     (Kind::Bug, Action::Prove, 2),
     (Kind::Behaviour, Action::Derive, 2),
     (Kind::Project, Action::Read, 4),
-    (Kind::Files, Action::Hunt, 4),
+    (Kind::Files, Action::Hunt, 6),
     (Kind::Invariant, Action::Find, 2),
 ];
 const PROMISE: &str = "The total is the sum of the parts";
@@ -152,12 +152,12 @@ fn shared() {
     let shares = [Derive, Hunt, Find].map(count);
     assert_eq!(
         shares,
-        [8, 16, 8],
+        [7, 19, 6],
         "one kind of search waits for the others"
     );
     working.truncate(12);
     let count = |step| working.iter().filter(|other| **other == step).count();
-    assert_eq!([Derive, Hunt, Find].map(count), [3, 6, 3]);
+    assert_eq!([Derive, Hunt, Find].map(count), [3, 7, 2]);
 }
 
 fn by_turns() {
@@ -267,8 +267,8 @@ fn seated() {
         (Repair, Verify),
         (Repair, Publish),
     ] {
-        assert!(!taken(&[other; 4]).has(step), "{other:?} has its own seats");
-        assert!(!taken(&[step; 4]).has(other), "{other:?} has its own seats");
+        assert!(!taken(&[other; 6]).has(step), "{other:?} has its own seats");
+        assert!(!taken(&[step; 6]).has(other), "{other:?} has its own seats");
     }
     let judged = Waiting {
         step: Judge,
@@ -276,7 +276,7 @@ fn seated() {
     };
     assert_eq!(ids(vec![judged], &[Repair; 4]), [1], "in a writer's seat");
     assert!(taken(&[Judge; 2]).has(Repair), "in a judge's seat");
-    for (places, hunts, lands) in [(1, 4, 1), (8, 4, 1), (9, 8, 1), (32, 16, 1)] {
+    for (places, hunts, lands) in [(1, 6, 1), (8, 6, 1), (9, 12, 1), (32, 24, 1)] {
         let has = |step, busy| Seats::new(vec![step; busy], places).has(step);
         assert!(has(Hunt, hunts - 1) && !has(Hunt, hunts), "at {places}");
         assert!(has(Land, lands - 1) && !has(Land, lands), "at {places}");
