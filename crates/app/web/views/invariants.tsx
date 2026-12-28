@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'preact/hooks'
 import type { Facts } from '../facts'
 import { ago, base, disagree, is_lost, known_as, many } from '../facts'
+import { Crew } from '../crew'
 import { Head } from '../head'
 import type { Flaw, Kind, Rule } from '../invariants'
 import { blocks_of, bugs_at, held_by, is_undecided, kinds, line_of, looked, read_of, reason_of, rules_of, said_of, sources_of, take, touched, twins_of, want, words } from '../invariants'
@@ -97,6 +98,7 @@ function Behaviours({ behaviours, rules, whole, narrow }: Found & { whole: boole
 function Map_of({ facts, rules, area, narrow }: { facts: Facts; rules: Rule[]; area: string; narrow: boolean }) {
   const [chosen, choose] = useState('')
   const held = useMemo(() => held_by(rules, facts), [rules, facts])
+  const workers = useMemo(() => rules.filter((r) => r.kind === 'working').map((r) => ({ id: r.id, file: String(r.id), does: 'Check', said: r.words, href: to_invariant(r.id) })), [rules])
   const loose = rules.filter((r) => !r.area)
   const placed = loose.length < rules.length
   const picked = rules.find((r) => String(r.id) === chosen)
@@ -111,12 +113,12 @@ function Map_of({ facts, rules, area, narrow }: { facts: Facts; rules: Rule[]; a
   }
   return (
     <div class="map">
-      <div class="tiles" onClick={pick}><Wide>{(wide) => area ? <Area named={false} name={area} bugs={0} files={held.get(area)!.files} wide={wide} tall={narrow ? 380 : 560} chosen={chosen} /> : (
+      <div class="tiles" onClick={pick}><Crew small workers={workers}><Wide>{(wide) => area ? <Area named={false} name={area} bugs={0} files={held.get(area)!.files} wide={wide} tall={narrow ? 380 : 560} chosen={chosen} /> : (
         <>
           {placed && <Whole facts={facts} held={held} wide={wide} chosen={chosen} />}
           {loose.length > 0 && <Area name={loose.some((r) => r.files_total) ? 'Not in one area' : 'No files yet'} bugs={0} files={blocks_of(loose)} wide={wide} tall={placed ? 110 : 380} chosen={chosen} />}
         </>
-      )}</Wide></div>
+      )}</Wide></Crew></div>
       {picked && <div class="picked"><Panel title="" note=""><Row last href={to_invariant(picked.id)} title={picked.words} note={`${touched([picked], 3)}, ${picked.harm} if it breaks`} end={<State kind={picked.kind} word={picked.said} />} /></Panel></div>}
       <div class="under"><Key>{present(rules).map((kind) => <State key={kind} kind={kind} word={words[kind]} />)}</Key>{!narrow && <Words kind="small" tone="quiet">Each block is an invariant. The bigger it is, the worse if it breaks.</Words>}</div>
     </div>

@@ -1,22 +1,39 @@
-import { useState } from 'preact/hooks'
+import type { ComponentChildren } from 'preact'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks'
 import type { Facts } from '../facts'
 import { action_of, ago, answered, base, limits, many, money, order, since, span, stage_means, stage_of, step_names, time, track } from '../facts'
+import { Crew, workers_of } from '../crew'
 import { Head } from '../head'
 import { to_area, to_bug, to_file, to_run, to_view } from '../links'
-import { Area, Columns, Empty, Event, Figure, Job, Key, Meter, Panel, Row, Stage, Uses, Words } from '../parts'
+import { Agent, Area, Columns, Empty, Event, Figure, Job, Key, Meter, Panel, Row, Stage, Uses, Words } from '../parts'
 import { Probe } from '../probe'
 import { useClock } from '../store'
 import { doing, event } from '../story'
 import { files_in, Whole, Wide } from '../whole'
 import { FileState } from './shared'
 
+function Jobs({ children }: { children: ComponentChildren }) {
+  const list = useRef<HTMLDivElement>(null)
+  const [below, count] = useState(0)
+  const read = () => {
+    const end = list.current!.getBoundingClientRect().bottom
+    count([...list.current!.children].filter((each) => each.getBoundingClientRect().bottom > end + 12).length)
+  }
+  useLayoutEffect(read)
+  useEffect(() => {
+    addEventListener('resize', read)
+    return () => removeEventListener('resize', read)
+  }, [])
+  return <><div class="jobs" ref={list} onScroll={read}>{children}</div>{below > 0 && <Words kind="small" firm tone="quiet">{`${below} more below`}</Words>}</>
+}
+
 function Going({ facts, area }: { facts: Facts; area: string }) {
   const learning = area ? [] : facts.learning
   const now = useClock(facts.going.length + learning.length > 0)
   const place = (file: string) => order.indexOf(action_of(facts.going.find((r) => r.file === file)!))
   const shown = facts.going.filter((r) => !area || facts.by_path.get(r.file)?.area === area).sort((a, b) => place(b.file) - place(a.file) || a.id - b.id)
-  if (shown.length + learning.length === 0) return <Empty title={area ? 'No file here is being worked on' : 'No file is being worked on'} body="The next one shows here as soon as it starts." />
-  return <div>{shown.map((run) => <Job key={run.id} href={to_run(run.id)} file={base(run.file)} stage={stage_of(run)} time={span(now - since(run))} states={track(run, true)} />)}{learning.map((run, k) => <Row key={run.id} href={to_run(run.id)} title={doing(run)} note={base(run.file)} end={<Words kind="small" tone="quiet">{span(now - since(run))}</Words>} last={k === learning.length - 1} />)}</div>
+  if (shown.length + learning.length === 0) return <Empty title={area ? 'No file here is being worked on' : 'No file is being worked on'} body="The next one shows here as soon as it starts." mood="asleep" />
+  return <Jobs>{shown.map((run) => <Job key={run.id} seed={run.id} href={to_run(run.id)} file={base(run.file)} stage={stage_of(run)} time={span(now - since(run))} states={track(run, true)} />)}{learning.map((run, k) => <Row key={run.id} href={to_run(run.id)} lead={<Agent size={18} does="read" seed={run.id} />} title={doing(run)} note={run.file === '.' ? '' : base(run.file)} end={<Words kind="small" tone="quiet">{span(now - since(run))}</Words>} last={k === learning.length - 1} />)}</Jobs>
 }
 
 function Top({ facts, area, open, wide }: { facts: Facts; area: string; open: number; wide: boolean }) {
@@ -26,7 +43,7 @@ function Top({ facts, area, open, wide }: { facts: Facts; area: string; open: nu
   const idle = !area && seats > going.length ? `, ${seats - going.length} idle` : ''
   const live = order.map((action) => going.filter((r) => action_of(r) === action).length)
   return (
-    <Head title={area || `${yard.project}, live`} back={area ? 'Everything' : ''} to={to_view('now')} note={`${busy ? many(busy, 'file') : 'No file'} being worked on${idle}`} bugs={open ? many(open, 'open bug') : 'No open bugs'}>
+    <Head title={area || `${yard.project}, live`} back={area ? 'Everything' : ''} to={to_view('now')} note={`${busy ? many(busy, 'file') : 'No file'} being worked on${idle}`} bugs={open ? many(open, 'open bug') : 'No open bugs'} crowd={!wide && !area}>
       {wide && !area && <div class="stages">{order.map((action, k) => <Stage key={action} name={step_names[action]!} means={stage_means[action]!} count={live[k]!} follows={k > 0 && (live[k]! > 0) === (live[k - 1]! > 0)} />)}</div>}
     </Head>
   )
@@ -58,6 +75,7 @@ export function Now({ facts, focus, size }: { facts: Facts; focus: string; size:
     const within = (ms: number) => ms >= from && ms < from + 3_600_000
     return { name: time(from), parts: [{ value: ended.filter((r) => r.end.kind === 'clean').length, tone: 'dim' }, { value: real.filter((b) => within(b.first_ms)).length, tone: 'bug' }, { value: fixed.filter((b) => within(b.fixed_ms)).length, tone: 'good' }] }
   })
+  const workers = useMemo(() => workers_of(facts), [facts])
   const purse = limits(yard)
   const latest = facts.every.flatMap((run) => run.steps.map((step, k) => ({ run, step, k, at: step.started_ms + (step.ms ?? 0) })))
     .filter((e) => e.step.ms !== null && e.step.action !== 'baseline' && !['error', 'interrupted', 'reconciled'].includes(e.step.result)).sort((a, b) => b.at - a.at).slice(0, 5)
@@ -76,17 +94,17 @@ export function Now({ facts, focus, size }: { facts: Facts; focus: string; size:
     <div class="grid">
       <div class="map">
         {files.length > 0 ? (
-          <div class="tiles" onClick={pick}><Wide>{(wide) => area ? <Area named={false} name={area} bugs={0} files={files_in(facts, area)} wide={wide} tall={narrow ? 380 : 560} chosen={chosen} /> : <Whole facts={facts} wide={wide} chosen={chosen} />}</Wide></div>
+          <div class="tiles" onClick={pick}><Crew workers={workers} small={narrow && !area}><Wide>{(wide) => area ? <Area named={false} name={area} bugs={0} files={files_in(facts, area)} wide={wide} tall={narrow ? 380 : 560} chosen={chosen} /> : <Whole facts={facts} wide={wide} chosen={chosen} />}</Wide></Crew></div>
         ) : (
           <Empty title="Reading the code" body="The map is drawn once every file has been measured." />
         )}
         {picked && <div class="picked"><Panel title="" note=""><Row last href={to_file(picked.path)} title={base(picked.path)} note={`${many(picked.lines, 'line')} in ${picked.area}, ${picked.checks ? `checked ${ago(picked.checked_ms, now)}` : 'not checked yet'}`} end={<FileState file={picked} />} /></Panel></div>}
         <div class="under"><Key />{!area && !narrow && <Words kind="small" tone="quiet">Each block is a file. An arrow points to what an area uses most.</Words>}</div>
       </div>
-      <div class="beside">
+      <div class="beside"><div class="held">
         <Panel bare title="Being worked on" note="The bar shows how far each file has come."><Going facts={facts} area={area} /></Panel>
         {area && <Panel bare title="How it connects" note="A link is one file using another."><Linked facts={facts} area={area} /></Panel>}
-      </div>
+      </div></div>
       <div class="third">
         <Panel title="So far" note="Bugs are counted once each, however often Symbiote meets them.">
           <div class="figures">

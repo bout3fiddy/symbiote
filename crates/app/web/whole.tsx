@@ -1,7 +1,7 @@
 import type { ComponentChildren } from 'preact'
 import { useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks'
 import type { Facts, Rated } from './facts'
-import { base, stage_of } from './facts'
+import { base } from './facts'
 import { files_by } from './health'
 import { to_area } from './links'
 import { Area, Diagram } from './parts'
@@ -20,12 +20,11 @@ export function Wide({ children }: { children: (wide: number) => ComponentChildr
   return <div class="wide-box" ref={box}>{wide > 0 && children(wide)}</div>
 }
 
-export type Held = Map<string, { bugs: number; files: { id: string; name: string; size: number; state: string; stage: string }[] }>
+export type Held = Map<string, { bugs: number; files: { id: string; name: string; size: number; state: string }[] }>
 
 export function files_in(facts: Facts, area: string) {
-  const stages = new Map(facts.going.map((run) => [run.file, stage_of(run)]))
   const state = (f: Rated) => (f.state === 'fixed' ? 'checked' : f.state)
-  return facts.files.filter((f) => f.area === area).map((f) => ({ id: f.path, name: base(f.path), size: Math.max(16, f.lines), state: state(f), stage: stages.get(f.path) ?? '' }))
+  return facts.files.filter((f) => f.area === area).map((f) => ({ id: f.path, name: base(f.path), size: Math.max(16, f.lines), state: state(f) }))
 }
 
 type Spot = { name: string; x: number; y: number; w: number; h: number }
@@ -49,7 +48,7 @@ export function Ground({ facts, wide, tall, now }: { facts: Facts; wide: number;
     <div class="ground" style={{ height: tall }}>
       {split(facts.stations, 0, 0, wide + between, tall + between).map(({ name, x, y, w, h }) => (
         <a key={name} href={to_area('code', name)} aria-label={name} style={{ left: x, top: y }}>
-          <Area small name={name} bugs={facts.stations.find((s) => s.name === name)!.open} files={files.filter(({ file }) => file.area === name).map(({ file, state }) => ({ id: file.path, name: base(file.path), size: Math.max(16, file.lines), state, stage: '' }))} wide={Math.floor(w - between)} tall={Math.floor(h - between)} />
+          <Area small name={name} bugs={facts.stations.find((s) => s.name === name)!.open} files={files.filter(({ file }) => file.area === name).map(({ file, state }) => ({ id: file.path, name: base(file.path), size: Math.max(16, file.lines), state }))} wide={Math.floor(w - between)} tall={Math.floor(h - between)} />
         </a>
       ))}
     </div>

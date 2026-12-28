@@ -55,9 +55,17 @@ Nothing about a project is written down manually. The files are the ones Symbiot
 
 Files that pull on each other most become an area, nine at most. An area takes its name from the words its file names, folders, and notes share and other areas lack. The map is drawn again after every finished run and every new commit, so it sharpens as Symbiote works, at no cost. The same code and runs always give the same map.
 
-Each block is a file, sized by its lines of code. Blue is being worked on and shows its stage, orange has an open bug, green is checked, and grain is not checked yet. An arrow points from an area to the one or two areas it imports from most, and a thicker arrow means more imports. When two areas import from each other, the arrow follows the larger number. Very weak links get no arrow.
+Each block is a file, sized by its lines of code. Pale blue is being worked on, with an agent on it that shows its stage, orange has an open bug, green is checked, and grain is not checked yet. An arrow points from an area to the one or two areas it imports from most, and a thicker arrow means more imports. When two areas import from each other, the arrow follows the larger number. Very weak links get no arrow.
 
 Text is shown the way it was written: bold, lists and code blocks are formatted, and names from the code are set as code even without marks. Code is coloured by its language. Behind a line, orange means trouble or taken out, and green means added or right. The words that changed within a line are bold.
+
+## The agents
+
+A blue block with eyes is one of Symbiote's agents, and there is one for each run going on now. On the map an agent stands on its file and hops to the next one when it is done. On the other pages the agents stand in the band at the top. Touch one there, or on the large map, to open its run. How it moves follows its stage: it looks from side to side while it reads, and bobs while it writes. When nothing is being worked on, one grey agent sleeps there instead.
+
+The small agent under the tabs shows the page you are on. All of this stands still if the device asks for less motion.
+
+`Being worked on` is never taller than the map. When more files are going on than fit, the list scrolls and says how many are below.
 
 ## Design
 

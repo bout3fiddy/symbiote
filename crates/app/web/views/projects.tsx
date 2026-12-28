@@ -1,5 +1,6 @@
 import { useMemo } from 'preact/hooks'
 import { base, facts_of, is_lost } from '../facts'
+import { Crew, workers_of } from '../crew'
 import { doing, points_of } from '../focus'
 import { Head } from '../head'
 import { bugs_by, files_by, reading_by } from '../health'
@@ -12,7 +13,7 @@ import { Wide } from '../whole'
 function health_of(yard: Yard, now: number) {
   const facts = facts_of(yard)
   const { open, claims } = bugs_by(facts, now)
-  return { facts, open: open.length, claimed: claims.length, read: reading_by(facts, now).at(-1)!.checked, files: files_by(facts, now).map(({ file, state }) => ({ id: file.path, name: base(file.path), size: Math.max(16, file.lines), state, stage: '' })) }
+  return { facts, open: open.length, claimed: claims.length, read: reading_by(facts, now).at(-1)!.checked, files: files_by(facts, now).map(({ file, state }) => ({ id: file.path, name: base(file.path), size: Math.max(16, file.lines), state })) }
 }
 
 function One({ health: { facts, open, claimed, read, files }, first, now, narrow }: { health: ReturnType<typeof health_of>; first: boolean; now: number; narrow: boolean }) {
@@ -26,7 +27,7 @@ function One({ health: { facts, open, claimed, read, files }, first, now, narrow
       figures={[{ value: count(open), label: 'Proven bugs open' }, { value: count(claimed), label: 'Not yet proven' }, { value: files.length && !lost ? `${Math.round(read)}%` : '?', label: 'Read since last change' }]}
       needs={points_of(facts).map((p) => (p.quote ? `${p.title}: ${p.quote}` : p.title))}
     >
-      {files.length > 0 && !lost ? <Wide>{(wide) => <Area named={false} name={project} bugs={0} files={files} wide={wide} tall={narrow ? 190 : 210} small={wide < 500} />}</Wide> : <Empty title={lost ? 'Not known right now' : 'Reading the code'} body="" />}
+      {files.length > 0 && !lost ? <Crew small workers={workers_of(facts)}><Wide>{(wide) => <Area named={false} name={project} bugs={0} files={files} wide={wide} tall={narrow ? 190 : 210} small={wide < 500} />}</Wide></Crew> : <Empty title={lost ? 'Not known right now' : 'Reading the code'} body="" />}
     </Project>
   )
 }

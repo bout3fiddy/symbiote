@@ -1,3 +1,4 @@
+import Agent from './agent'
 import Words from './words'
 
 export default function Steps({
@@ -17,6 +18,7 @@ export default function Steps({
         const state = states[k] ?? 'wait'
         return (
           <div key={name} layer-name={name} style={{ display: 'flex', flexDirection: 'column', gap: 'var(--spacing-s)', flex: '1 1 0', minWidth: 0 }}>
+            {words && going && <span layer-name="Above" style={{ display: 'flex', alignItems: 'flex-end', height: 26, marginBottom: 'calc(-1 * var(--spacing-s))' }}>{state === 'now' && <Agent size={24} does={name} />}</span>}
             <svg width="100%" style={{ display: 'block', width: '100%', height: words ? 12 : 8 }}>
               <defs>
                 <pattern id="steps-grain" width="6" height="6" patternUnits="userSpaceOnUse">

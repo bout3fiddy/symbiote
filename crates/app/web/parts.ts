@@ -7,6 +7,7 @@ import project from './parts/project'
 
 type Holds<P> = FunctionComponent<Omit<P, 'children'> & { children?: ComponentChildren }>
 
+export { default as Agent } from './parts/agent'
 export { default as Area } from './parts/area'
 export { default as Back } from './parts/back'
 export { default as Bars } from './parts/bars'

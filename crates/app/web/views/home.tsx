@@ -2,10 +2,11 @@ import { useMemo } from 'preact/hooks'
 import type { Facts } from '../facts'
 import { gap, is_lost, money, span, tries } from '../facts'
 import type { Point } from '../focus'
+import { Crew, Crowd, workers_of } from '../crew'
 import { doing, points_of } from '../focus'
 import { bugs_by, reading_by, repairs_by, rules_by, severities, severity_names, severity_of, stands_of } from '../health'
 import { to_view } from '../links'
-import { Band, Columns, Empty, Figure, Focus, Key, Names, Panel, Row, State, Tally, Trends, Words } from '../parts'
+import { Agent, Band, Columns, Empty, Figure, Focus, Key, Names, Panel, Row, State, Tally, Trends, Words } from '../parts'
 import { Probe } from '../probe'
 import { minute_ms } from '../store'
 import { Ground, Wide } from '../whole'
@@ -36,6 +37,7 @@ function Counts({ bugs, lost }: { bugs: Bugs; lost: boolean }) {
           <div class="days">
             {severities.map((each) => <Tally key={each} kind={each} name={severity_names[each]} value={said(bugs.open.filter((b) => severity_of(b.severity) === each).length)} note={`${said(bugs.claims.filter((c) => c.severity === each).length)} not proven`} />)}
           </div>
+          <Crowd />
         </div>
       </Band>
     </div>
@@ -116,13 +118,14 @@ function Itself({ facts, now }: { facts: Facts; now: number }) {
   const usd = facts.every.flatMap(tries).filter((s) => s.started_ms > from).reduce((sum, s) => sum + s.usd, 0)
   const { kind, word, note } = doing(facts, now)
   const spent = is_lost(facts.yard) || usd === 0 ? '' : `${money(usd)} in 24 hours`
-  return <Row last href={to_view('performance')} title="Symbiote" note={kind === 'working' ? note : `${word}. ${note}`} end={<Words kind="small" firm>{spent || 'Speed and cost'}</Words>} />
+  return <Row last lead={<Agent size={36} mood={kind === 'working' ? 'awake' : 'asleep'} />} href={to_view('performance')} title="Symbiote" note={kind === 'working' ? note : `${word}. ${note}`} end={<Words kind="small" firm>{spent || 'Speed and cost'}</Words>} />
 }
 
 export function Home({ facts, now }: { facts: Facts; now: number }) {
   const bugs = useMemo(() => bugs_by(facts, now), [facts, minute_of(now)])
   const lost = is_lost(facts.yard)
   const points = points_of(facts)
+  const workers = useMemo(() => workers_of(facts), [facts])
   const stands = useMemo(() => stands_of(facts, bugs), [bugs])
   const shown = stands.filter((bug) => bug.is_proven).slice(0, rows_shown)
   return (
@@ -133,8 +136,8 @@ export function Home({ facts, now }: { facts: Facts; now: number }) {
           {stands.length > 0 && <div class="full"><Stands stands={stands} now={now} /></div>}
           <div class="side"><OverDays days={bugs.days} /></div>
           <div class="wide">
-            {facts.files.length ? <Wide>{(wide) => <Ground facts={facts} wide={wide} tall={wide < 500 ? 340 : 188} now={now} />}</Wide> : <Empty title="Reading the code" body="" />}
-            <Key><State kind="checked" word="Read since last change" /><State kind="changed" word="Changed since read" /><State kind="bare" word="Never read" /></Key>
+            {facts.files.length ? <Crew small workers={workers}><Wide>{(wide) => <Ground facts={facts} wide={wide} tall={wide < 500 ? 340 : 188} now={now} />}</Wide></Crew> : <Empty title="Reading the code" body="" />}
+            <Key><State kind="checked" word="Read since last change" /><State kind="changed" word="Changed since read" /><State kind="bare" word="Never read" />{facts.going.length > 0 && <State kind="working" />}</Key>
           </div>
           <div class="fact"><Read facts={facts} now={now} /></div>
           <div class="fact"><Fixed bugs={bugs} /></div>

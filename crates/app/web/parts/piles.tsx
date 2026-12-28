@@ -1,3 +1,4 @@
+import Agent from './agent'
 import Words from './words'
 
 const paint: Record<string, string> = {
@@ -47,7 +48,7 @@ export default function Piles({
             {bugs.map((bug, k) => {
               const [kind = '', now = ''] = bug.split(' ')
               const fill = kind === 'claimed' ? { backgroundImage: grain, backgroundSize: '6px 6px' } : { backgroundColor: paint[kind] }
-              return <div key={k} style={{ boxSizing: 'border-box', width: size, height: size, border: now ? '2px solid var(--color-work)' : 'none', ...fill }} />
+              return <div key={k} style={{ boxSizing: 'border-box', width: size, height: size, border: now ? '2px solid var(--color-work)' : 'none', ...fill }}>{now && size > 9 && <span layer-name="Alive" style={{ display: 'block', margin: -2 }}><Agent size={size} mood="inside" does={name} seed={k} /></span>}</div>
             })}
           </div>
           <div layer-name="Line" style={{ width: apart ? cell - rest : '100%', height: name === chosen ? 3 : 1, backgroundColor: name === chosen ? 'var(--color-ink)' : 'var(--color-line)' }} />

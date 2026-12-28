@@ -1,4 +1,4 @@
-type File = { id: string; name: string; size: number; state: string; stage: string }
+type File = { id: string; name: string; size: number; state: string }
 type Tile = { file: File; x: number; y: number; w: number; h: number }
 
 const paint: Record<string, string> = {
@@ -9,15 +9,14 @@ const paint: Record<string, string> = {
   low: 'var(--color-bug-low)',
   unrated: 'var(--color-pipe)',
   checked: 'var(--color-good)',
-  working: 'var(--color-work)',
+  working: 'var(--color-work-soft)',
   fixed: 'var(--color-good-text)',
 }
 
 function sample(): File[] {
   return Array.from({ length: 34 }, (_, k) => {
     const spin = (k * 17 + 5) % 23
-    const stage = k === 4 ? 'Fix' : k === 9 ? 'Check' : ''
-    return { id: `file_${k}.ts`, name: `file_${k}.ts`, size: 900 / (k + 2) + ((k * 7919) % 40), state: stage ? 'working' : spin < 10 ? 'bare' : spin === 14 ? 'open' : 'checked', stage }
+    return { id: `file_${k}.ts`, name: `file_${k}.ts`, size: 900 / (k + 2) + ((k * 7919) % 40), state: k === 4 || k === 9 ? 'working' : spin < 10 ? 'bare' : spin === 14 ? 'open' : 'checked' }
   })
 }
 
@@ -62,35 +61,6 @@ function tiles(list: File[], x: number, y: number, w: number, h: number): Tile[]
   return out
 }
 
-type Box = [number, number, number, number]
-const shared = (a: Box, b: Box) => Math.max(0, Math.min(a[0] + a[2], b[0] + b[2]) - Math.max(a[0], b[0])) * Math.max(0, Math.min(a[1] + a[3], b[1] + b[3]) - Math.max(a[1], b[1]))
-const box_of = (t: Tile): Box => [t.x, t.y, t.w, t.h]
-
-function flags(all: Tile[], [x, y, w, h]: Box, size: number): { box: Box; word: string; inside: boolean }[] {
-  const out: { box: Box; word: string; inside: boolean }[] = []
-  const [tall, wide_of] = [size + 9, (t: Tile) => t.file.stage.length * size * 0.6 + 12]
-  const holds = (t: Tile) => t.w >= wide_of(t) && t.h >= tall
-  for (const t of all.filter((each) => each.file.stage !== '').sort((a, b) => Number(holds(b)) - Number(holds(a)))) {
-    const wide = wide_of(t)
-    if (holds(t)) {
-      out.push({ box: [t.x + (t.w - wide) / 2, t.y + (t.h - tall) / 2, wide, tall], word: t.file.stage, inside: true })
-      continue
-    }
-    const spots: Box[] = Array.from({ length: 9 }, (_, k) => k / 8).flatMap((k): Box[] => {
-      const down = t.y - tall + 2 + (t.h + tall - 4) * k
-      const over = t.x - wide + 2 + (t.w + wide - 4) * k
-      return [[t.x + t.w - 2, down, wide, tall], [t.x - wide + 2, down, wide, tall], [over, t.y - tall + 2, wide, tall], [over, t.y + t.h - 2, wide, tall]]
-    })
-    const cost = (at: Box) =>
-      all.reduce((sum, each) => sum + (each === t ? 0 : each.file.stage ? 6 : each.file.state === 'open' ? 3 : 0) * shared(at, box_of(each)), 0) +
-      0.5 * Math.hypot(at[0] + wide / 2 - t.x - t.w / 2, at[1] + tall / 2 - t.y - t.h / 2)
-    const fits = spots.filter((at) => at[0] >= x && at[0] + wide <= x + w && at[1] >= y && at[1] + tall <= y + h)
-    const best = fits.filter((at) => out.every((each) => shared(at, each.box) === 0)).sort((a, b) => cost(a) - cost(b))[0]
-    if (best) out.push({ box: best, word: t.file.stage, inside: false })
-  }
-  return out
-}
-
 export default function Area({
   name = 'Feed',
   bugs = 2,
@@ -104,7 +74,7 @@ export default function Area({
 }: {
   name?: string
   bugs?: number
-  files?: { id: string; name: string; size: number; state: string; stage: string }[]
+  files?: { id: string; name: string; size: number; state: string }[]
   wide?: number
   tall?: number
   small?: boolean
@@ -113,8 +83,7 @@ export default function Area({
   lit?: string[]
 }) {
   const head = named ? (small ? 25 : 34) : 6
-  const size = small ? 11 : 13
-  const inner: Box = [5, head, Math.max(1, wide - 10), Math.max(1, tall - head - 5)]
+  const inner: [number, number, number, number] = [5, head, Math.max(1, wide - 10), Math.max(1, tall - head - 5)]
   const all = tiles(files, ...inner)
   const gap = small ? 0.7 : 1.2
   const room = Math.floor((wide - 20 - (bugs === 0 ? 0 : 7 * String(bugs).length + (small ? 4 : 44))) / (small ? 7.4 : 8.4))
@@ -147,16 +116,6 @@ export default function Area({
         ))}
       </g>
       {picked && <rect layer-name="Chosen" x={picked.x} y={picked.y} width={picked.w} height={picked.h} pointerEvents="none" style={{ fill: 'none', stroke: 'var(--color-ink)', strokeWidth: 2.5 }} />}
-      {!small && lit.length === 0 && (
-        <g layer-name="Stages" pointerEvents="none">
-          {flags(all, inner, size).map((f, k) => (
-            <g key={k}>
-              {!f.inside && <rect x={f.box[0]} y={f.box[1]} width={f.box[2]} height={f.box[3]} style={{ fill: 'var(--color-work)' }} />}
-              <text x={f.box[0] + f.box[2] / 2} y={f.box[1] + f.box[3] / 2 + size * 0.36} textAnchor="middle" style={{ fontFamily: 'var(--font-read)', fontWeight: 'var(--weight-firm)', fill: 'var(--color-sheet)', fontSize: size }}>{f.word}</text>
-            </g>
-          ))}
-        </g>
-      )}
       {!small && <g layer-name="Handles" pointerEvents="none">{corners.map(([x, y], k) => <rect key={k} x={x! - 3.5} y={y! - 3.5} width={7} height={7} style={{ fill: 'var(--color-sheet)', stroke: 'var(--color-iron)', strokeWidth: 1.2 }} />)}</g>}
     </svg>
   )

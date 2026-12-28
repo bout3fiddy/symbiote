@@ -1,7 +1,8 @@
 import type { ComponentChildren } from 'preact'
-import { Back, Band, Words } from './parts'
+import { Crowd } from './crew'
+import { Agent, Back, Band, Words } from './parts'
 
-export function Head({ title, note = '', bugs = '', back = '', to = '', live = false, children }: { title: string; note?: string; bugs?: string; back?: string; to?: string; live?: boolean; children?: ComponentChildren }) {
+export function Head({ title, note = '', bugs = '', back = '', to = '', live = false, crowd = true, children }: { title: string; note?: string; bugs?: string; back?: string; to?: string; live?: boolean; crowd?: boolean; children?: ComponentChildren }) {
   const tone = live ? 'light' : 'ink'
   return (
     <div class="band">
@@ -14,6 +15,7 @@ export function Head({ title, note = '', bugs = '', back = '', to = '', live = f
             {bugs && <Words firm tone={live ? 'light' : 'bug'}>{bugs}</Words>}
           </div>
           {children}
+          {live ? <span class="face"><Agent size={innerWidth < 700 ? 84 : 168} mood="inside" does="read" /></span> : crowd && <Crowd />}
         </div>
       </Band>
     </div>

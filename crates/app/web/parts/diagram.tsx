@@ -1,12 +1,11 @@
 import Area from './area'
 
-type File = { id: string; name: string; size: number; state: string; stage: string }
+type File = { id: string; name: string; size: number; state: string }
 
 function sample(name: string, count: number, busy: number): File[] {
   return Array.from({ length: count }, (_, k) => {
     const spin = (k * 17 + name.length * 5) % 23
-    const stage = k === busy ? 'Test' : ''
-    return { id: `${name}-${k}`, name: `${name.toLowerCase()}_${k}.ts`, size: 900 / (k + 2) + ((k * 7919) % 60), state: stage ? 'working' : spin < 11 ? 'bare' : spin === 14 ? 'open' : 'checked', stage }
+    return { id: `${name}-${k}`, name: `${name.toLowerCase()}_${k}.ts`, size: 900 / (k + 2) + ((k * 7919) % 60), state: k === busy ? 'working' : spin < 11 ? 'bare' : spin === 14 ? 'open' : 'checked' }
   })
 }
 
@@ -29,7 +28,7 @@ export default function Diagram({
 }: {
   wide?: number
   tall?: number
-  areas?: { name: string; bugs: number; files: { id: string; name: string; size: number; state: string; stage: string }[]; x: number; y: number; w: number; h: number }[]
+  areas?: { name: string; bugs: number; files: { id: string; name: string; size: number; state: string }[]; x: number; y: number; w: number; h: number }[]
   pipes?: { d: string; width: number; tone: string }[]
   heads?: string[]
   chosen?: string

@@ -1,0 +1,142 @@
+import type { ComponentChildren } from 'preact'
+import { createContext } from 'preact'
+import { useContext, useLayoutEffect, useRef } from 'preact/hooks'
+import type { Facts } from './facts'
+import { base, stage_of } from './facts'
+import type { Spot } from './hop'
+import { at, hop } from './hop'
+import { root_of } from './links'
+import { Agent, Words } from './parts'
+import type { Run } from './store'
+import { doing } from './story'
+
+export type Worker = { id: number; file: string; does: string; said: string; href: string }
+type Box = { x: number; y: number; w: number; h: number }
+type Seat = { slot: number; worker: Worker }
+type Stood = { file: string; spot: Spot; body: HTMLElement }
+
+const crowd_most = 12
+const crowd_narrow = 8
+const nudges = [0, 0.5, -0.5, 1, -1]
+
+export function workers_of({ going, learning, yard }: Facts): Worker[] {
+  const href = (run: Run) => `${root_of(yard.project)}/run/${run.id}`
+  return [
+    ...going.map((run) => ({ id: run.id, file: run.file, does: stage_of(run), said: `${stage_of(run)}, ${base(run.file)}`, href: href(run) })),
+    ...learning.map((run) => ({ id: run.id, file: '', does: 'read', said: doing(run), href: href(run) })),
+  ]
+}
+
+export const Working = createContext<Worker[] | null>(null)
+
+export function Crowd() {
+  const workers = useContext(Working)
+  if (!workers) return null
+  const shown = workers.slice(0, innerWidth < 700 ? crowd_narrow : crowd_most)
+  return (
+    <div class="crowd">
+      {shown.length === 0 && <span class="one" title="Nothing is being worked on"><Agent mood="asleep" size={28} /></span>}
+      {shown.map(({ id, does, said, href }) => <a key={id} class="one" href={href} title={said} aria-label={said}><Agent does={does} seed={id} size={28} /></a>)}
+      {workers.length > shown.length && <Words kind="small" firm tone="work">{`+${workers.length - shown.length}`}</Words>}
+    </div>
+  )
+}
+
+function seated(old: Seat[], workers: Worker[]): Seat[] {
+  const kept = old.flatMap(({ slot, worker }) => workers.filter((each) => each.id === worker.id).map((each) => ({ slot, worker: each })))
+  const free = old.map(({ slot }) => slot).filter((slot) => !kept.some((each) => each.slot === slot))
+  let next = Math.max(-1, ...old.map(({ slot }) => slot)) + 1
+  const fresh = workers.filter((each) => !kept.some(({ worker }) => worker.id === each.id))
+  return [...kept, ...fresh.map((worker) => ({ slot: free.shift() ?? next++, worker }))].sort((a, b) => a.slot - b.slot)
+}
+
+const shared = (a: Box, b: Box) => Math.max(0, Math.min(a.x + a.w, b.x + b.w) - Math.max(a.x, b.x)) * Math.max(0, Math.min(a.y + a.h, b.y + b.h) - Math.max(a.y, b.y))
+
+function place(tile: Box, own: { w: number; h: number }, reach: number, taken: Box[], ground: { w: number; h: number }): Box {
+  const middle = { x: tile.x + tile.w / 2 - own.w / 2, y: tile.y + tile.h / 2 - own.h / 2 }
+  const tries = nudges.map((each) => each * reach)
+  const spots = tries.flatMap((down) => tries.map((over) => ({
+    x: Math.max(0, Math.min(ground.w - own.w, middle.x + over * own.w)), y: Math.max(0, Math.min(ground.h - own.h, middle.y + down * own.h)), w: own.w, h: own.h,
+  })))
+  const cost = (spot: Box) => taken.reduce((sum, each) => sum + shared(spot, each), 0) * 10 + Math.hypot(spot.x - middle.x, spot.y - middle.y)
+  return spots.reduce((best, spot) => (cost(spot) < cost(best) ? spot : best))
+}
+
+function leave(layer: HTMLElement, body: HTMLElement, spot: Spot): void {
+  const ghost = body.cloneNode(true) as HTMLElement
+  ghost.removeAttribute('data-slot')
+  ghost.hidden = false
+  layer.append(ghost)
+  const going = hop(ghost, spot, { x: spot.x, y: spot.y - 90 }, { high: 0, fade: 'out' })
+  if (going) going.onfinish = () => ghost.remove()
+  else ghost.remove()
+}
+
+export function Crew({ workers, small = false, children }: { workers: Worker[]; small?: boolean; children: ComponentChildren }) {
+  const ground = useRef<HTMLDivElement>(null)
+  const layer = useRef<HTMLDivElement>(null)
+  const seats = useRef<Seat[]>([])
+  const last = useRef(new Map<number, Stood>())
+  seats.current = seated(seats.current, workers.filter((each) => each.file !== ''))
+  const settle = () => {
+    const home = ground.current!.getBoundingClientRect()
+    const tiles = new Map([...ground.current!.querySelectorAll('[data-file]')].map((tile) => [tile.getAttribute('data-file')!, tile]))
+    const taken: Box[] = []
+    const now = new Map<number, Stood>()
+    for (const body of layer.current!.querySelectorAll<HTMLElement>('[data-slot]')) {
+      const slot = Number(body.dataset.slot)
+      const { file } = seats.current.find((each) => each.slot === slot)!.worker
+      const box = tiles.get(file)?.getBoundingClientRect()
+      body.hidden = !box
+      if (!box) continue
+      const spot = place({ x: box.x - home.x, y: box.y - home.y, w: box.width, h: box.height }, { w: body.offsetWidth, h: body.offsetHeight }, small ? 0.4 : 1, taken, { w: home.width, h: home.height })
+      taken.push(spot)
+      const before = last.current.get(slot)
+      body.style.transform = at(spot)
+      if (!before) hop(body, { x: spot.x, y: spot.y - 90 }, spot, { high: 0, wait: 60 * taken.length, fade: 'in' })
+      else if (before.file !== file) hop(body, before.spot, spot, { high: 70 })
+      now.set(slot, { file, spot, body })
+    }
+    for (const { spot, body } of [...last.current].filter(([slot]) => !now.has(slot)).map(([, each]) => each)) leave(layer.current!, body, spot)
+    last.current = now
+  }
+  useLayoutEffect(settle)
+  useLayoutEffect(() => {
+    const watch = new ResizeObserver(settle)
+    watch.observe(ground.current!)
+    return () => watch.disconnect()
+  }, [])
+  return (
+    <div class="crewed" ref={ground}>
+      {children}
+      <div class="crew" ref={layer}>
+        {seats.current.map(({ slot, worker }) => {
+          const inside = <><Agent size={small ? 16 : 26} does={worker.does} seed={slot} />{!small && <span class="flag"><Words kind="small" firm tone="light">{worker.does}</Words></span>}</>
+          return small ? <span key={slot} data-slot={slot} class="worker">{inside}</span> : <a key={slot} data-slot={slot} class="worker" href={worker.href} title={worker.said}>{inside}</a>
+        })}
+      </div>
+    </div>
+  )
+}
+
+export function Guide({ tab, low, busy }: { tab: string; low: boolean; busy: boolean }) {
+  const body = useRef<HTMLSpanElement>(null)
+  const last = useRef<{ tab: string; low: boolean; spot: Spot } | null>(null)
+  const settle = () => {
+    const own = body.current!
+    const link = own.parentElement!.querySelector('[aria-current="page"]')
+    if (!link) return
+    const [box, home] = [link.getBoundingClientRect(), own.parentElement!.getBoundingClientRect()]
+    const spot = { x: box.x - home.x + box.width / 2 - own.offsetWidth / 2, y: low ? -own.offsetHeight : box.bottom - home.y - own.offsetHeight - 3 }
+    own.style.transform = at(spot)
+    if (last.current && last.current.tab !== tab && last.current.low === low) hop(own, last.current.spot, spot, { high: low ? 44 : 26 })
+    last.current = { tab, low, spot }
+  }
+  useLayoutEffect(settle, [tab, low])
+  useLayoutEffect(() => {
+    const watch = new ResizeObserver(settle)
+    watch.observe(body.current!.parentElement!)
+    return () => watch.disconnect()
+  }, [tab, low])
+  return <span class="guide" ref={body} aria-hidden="true"><Agent size={low ? 20 : 15} mood={busy ? 'awake' : 'asleep'} /></span>
+}

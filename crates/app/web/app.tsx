@@ -4,6 +4,8 @@ import { useEffect, useMemo, useState } from 'preact/hooks'
 import type { Facts } from './facts'
 import { facts_of } from './facts'
 import { doing } from './focus'
+import { Guide, workers_of, Working } from './crew'
+import { watch } from './hop'
 import { enter, root_of } from './links'
 import { Empty, Mark, State, Switch, Tabs } from './parts'
 import { minute_ms, start, useClock, useYards, want } from './store'
@@ -97,6 +99,7 @@ function App() {
   const shown = (names ?? []).flatMap((name) => yards.get(name) ?? [])
   const busy = project ? (facts ? doing(facts, now) : null) : shown.some((y) => y.active.length > 0) ? { kind: 'working' as const, word: 'Working' } : null
   const tab = narrow && view === 'performance' ? 'Home' : tab_of[view] ?? 'Home'
+  const workers = useMemo(() => (project ? [facts].flatMap((each) => each ?? []) : shown.map(facts_of)).flatMap(workers_of), [facts, project, shown.map((y) => `${y.project}${y.version}`).join()])
   enter(project)
   useEffect(() => {
     document.title = project ? `${project}, Symbiote` : 'Symbiote'
@@ -105,23 +108,25 @@ function App() {
   }, [project, names])
   const tabs = known && <Tabs place={narrow ? 'bottom' : 'top'} view={tab} root={root_of(project)} />
   return (
-    <>
+    <Working.Provider value={(facts || !project) && names ? workers : null}>
       <header class="top">
         <a class="plain" href="#/" aria-label="Symbiote, all projects"><Mark word={!known || size >= 1000} /></a>
         {known && <Switch name={project} href="#/" />}
         {!narrow && tabs}
+        {!narrow && known && <Guide tab={tab} low={false} busy={workers.length > 0} />}
         <span class="state">{!here ? <State kind="open" word="Not connected" /> : busy && <State kind={busy.kind} word={busy.word} />}</span>
       </header>
       <main>
-        {!names || (known && !facts) ? <Empty title={here ? 'Opening the project' : 'Symbiote cannot be reached'} body={here ? 'Reading every run so far.' : 'Start it with symbiote app, then this page fills in by itself.'} />
+        {!names || (known && !facts) ? <Empty title={here ? 'Opening the project' : 'Symbiote cannot be reached'} body={here ? 'Reading every run so far.' : 'Start it with symbiote app, then this page fills in by itself.'} mood={here ? 'awake' : 'asleep'} />
           : !project ? <Projects yards={shown} size={size} />
           : facts ? <Body facts={facts} view={view} rest={rest} now={now} size={size} />
           : <Empty title={`${project} is not here`} body="Press the logo for every project Symbiote is attached to." />}
       </main>
-      {narrow && tabs && <footer class="tabs">{tabs}</footer>}
-    </>
+      {narrow && tabs && <footer class="tabs">{tabs}<Guide tab={tab} low busy={workers.length > 0} /></footer>}
+    </Working.Provider>
   )
 }
 
 start()
+watch()
 render(<App />, document.getElementById('app')!)

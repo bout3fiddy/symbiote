@@ -1,4 +1,5 @@
 import Words from './words'
+import Agent from './agent'
 import Steps from './steps'
 
 export default function Job({
@@ -7,17 +8,19 @@ export default function Job({
   time = '3 min',
   states = ['done', 'done', 'done', 'now', 'wait', 'wait', 'wait'],
   href = '',
+  seed = 0,
 }: {
   file?: string
   stage?: string
   time?: string
   states?: string[]
   href?: string
+  seed?: number
 }) {
   return (
     <a layer-name="Job" {...(href ? { href, 'data-press': '' } : {})} style={{ display: 'flex', flexDirection: 'column', gap: 'var(--spacing-xs)', paddingTop: 12, paddingBottom: 12, borderTop: 'var(--spacing-hair) solid var(--color-line)', color: 'inherit', textDecoration: 'none' }}>
-      <span style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline', gap: 'var(--spacing-m)' }}>
-        <Words firm cut>{file}</Words>
+      <span style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 'var(--spacing-m)' }}>
+        <span style={{ display: 'flex', alignItems: 'center', gap: 'var(--spacing-s)', minWidth: 0 }}><Agent size={18} does={stage} seed={seed} /><Words firm cut>{file}</Words></span>
         <span style={{ display: 'flex', flexShrink: 0 }}><Words kind="small" tone="quiet">{time}</Words></span>
       </span>
       <span style={{ display: 'flex', alignItems: 'center', gap: 'var(--spacing-m)' }}>

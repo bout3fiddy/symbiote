@@ -10,6 +10,14 @@
       "sent": "1064010681221525091"
     },
     {
+      "name": "Agent",
+      "about": "One of Symbiote's agents: a blue block with eyes. Grey with its eyes shut when nothing is being worked on.",
+      "file": "parts/agent.tsx",
+      "uses": [],
+      "paper": "Ca10",
+      "sent": "15294012013430243024"
+    },
+    {
       "name": "Mark",
       "about": "The Symbiote logo: a solid mushroom, with or without the name. One colour, and it never moves.",
       "file": "parts/mark.tsx",
@@ -32,19 +40,20 @@
       "about": "One of the seven stages in the band. Blue only while a file is in it.",
       "file": "parts/stage.tsx",
       "uses": [
+        "Agent",
         "Band",
         "Tally"
       ],
       "paper": "CaQ",
-      "sent": "13923283995128728870"
+      "sent": "14860459747324635464"
     },
     {
       "name": "Area",
-      "about": "One area of the code, a block for each file. The colour says what is known, and a file being worked on says its stage.",
+      "about": "One area of the code, a block for each file. The colour says what is known. Pale blue is being worked on, and the app stands an agent there.",
       "file": "parts/area.tsx",
       "uses": [],
       "paper": "Ca2",
-      "sent": "16769931622769222336"
+      "sent": "15158956199657118077"
     },
     {
       "name": "Diagram",
@@ -54,7 +63,7 @@
         "Area"
       ],
       "paper": "CaN",
-      "sent": "10525623574045520444"
+      "sent": "232111577914465674"
     },
     {
       "name": "Uses",
@@ -94,7 +103,7 @@
         "Words"
       ],
       "paper": "Ca6",
-      "sent": "3886329361620088198"
+      "sent": "49751134910082249"
     },
     {
       "name": "Key",
@@ -122,10 +131,11 @@
       "about": "The seven stages a file goes through. Blue is now, pale blue is done, grain is still to come.",
       "file": "parts/steps.tsx",
       "uses": [
+        "Agent",
         "Words"
       ],
       "paper": "Ca7",
-      "sent": "2524179003301756926"
+      "sent": "4247564844982509752"
     },
     {
       "name": "Job",
@@ -133,10 +143,11 @@
       "file": "parts/job.tsx",
       "uses": [
         "Words",
+        "Agent",
         "Steps"
       ],
       "paper": "CaK",
-      "sent": "7006847113700190860"
+      "sent": "13885783045934780575"
     },
     {
       "name": "Meter",
@@ -238,13 +249,14 @@
     },
     {
       "name": "Piles",
-      "about": "Every open bug as a square, in a pile for the step it waits for. A blue edge means it is being worked on.",
+      "about": "Every open bug as a square, in a pile for the step it waits for. A blue edge and eyes mean it is being worked on.",
       "file": "parts/piles.tsx",
       "uses": [
+        "Agent",
         "Words"
       ],
       "paper": "CaY",
-      "sent": "11450121756221161948"
+      "sent": "6257290575548387419"
     },
     {
       "name": "Code",
@@ -282,10 +294,11 @@
       "about": "Said when a list has nothing in it.",
       "file": "parts/empty.tsx",
       "uses": [
+        "Agent",
         "Words"
       ],
       "paper": "CaH",
-      "sent": "290282531243016028"
+      "sent": "8359913878789853317"
     },
     {
       "name": "Tally",
