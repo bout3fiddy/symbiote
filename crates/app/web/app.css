@@ -280,6 +280,8 @@ input::placeholder { color: var(--color-quiet); }
   .counts [layer-name='Tally'] { height: auto !important; padding-top: 0 !important; }
 }
 @media (max-width: 699px) {
+  .stacked > a { flex-wrap: wrap; row-gap: var(--spacing-s); }
+  .stacked > a > [layer-name='Name'] { flex-basis: 100% !important; }
   .shelf { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--spacing-m) 12px; }
   .half, .third, .fact { grid-column: span 12 !important; }
   .writers { grid-template-columns: minmax(0, 1fr); }

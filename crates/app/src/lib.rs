@@ -4,6 +4,7 @@ mod ends;
 mod groups;
 mod history;
 mod http;
+mod ideas;
 mod map;
 mod measure;
 mod moves;

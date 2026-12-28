@@ -13,6 +13,7 @@ import { minute_ms, start, useClock, useYards, want } from './store'
 import { Bugs, BugView } from './views/bugs'
 import { FileView } from './views/file'
 import { Home } from './views/home'
+import { IdeasView } from './views/ideas'
 import { InsideView } from './views/inside'
 import { Invariants, InvariantView } from './views/invariants'
 import { Now } from './views/now'
@@ -22,7 +23,7 @@ import { RunView } from './views/run'
 type Tab = 'Home' | 'Now' | 'Bugs'
 type Place = [project: string, view: string, rest: string, inside: string]
 
-const tab_of: Record<string, Tab> = { home: 'Home', now: 'Now', file: 'Home', invariants: 'Now', invariant: 'Now', bugs: 'Bugs', bug: 'Bugs', run: 'Now' }
+const tab_of: Record<string, Tab> = { home: 'Home', now: 'Now', file: 'Home', ideas: 'Home', invariants: 'Now', invariant: 'Now', bugs: 'Bugs', bug: 'Bugs', run: 'Now' }
 const moved = new Set(['code', 'performance'])
 
 function read(): Place {
@@ -80,6 +81,7 @@ function Body({ facts, view, rest, now, size }: { facts: Facts; view: string; re
   switch (view) {
     case 'now': return <Now facts={facts} focus={rest} size={size} />
     case 'file': return <FileView facts={facts} path={rest} now={now} key={rest} />
+    case 'ideas': return <IdeasView facts={facts} kind={rest} now={now} key={rest} />
     case 'invariants': return <Invariants facts={facts} area={rest} size={size} key={rest} />
     case 'invariant': return <InvariantView facts={facts} id={Number(rest)} now={now} size={size} key={rest} />
     case 'bugs': return <Bugs facts={facts} kind={rest} now={now} key={rest} />

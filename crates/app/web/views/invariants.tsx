@@ -32,11 +32,11 @@ export const Unread = () => <Empty title="The rules cannot be read" body="Symbio
 
 export const More = ({ count, one }: { count: number; one: string }) => (count > 0 ? <Words kind="small" tone="quiet">{`${many(count, `more ${one}`)} not shown. The open ones come first.`}</Words> : null)
 
-function List<T>({ items, first, row }: { items: T[]; first: number; row: (item: T, last: boolean) => JSX.Element }) {
+export function List<T>({ items, first, row, stacked = false }: { items: T[]; first: number; stacked?: boolean; row: (item: T, last: boolean) => JSX.Element }) {
   const [more, grow] = useState(first)
   return (
     <>
-      <div class="list">{items.slice(0, more).map((item, k) => row(item, k === Math.min(more, items.length) - 1))}</div>
+      <div class={stacked ? 'list stacked' : 'list'}>{items.slice(0, more).map((item, k) => row(item, k === Math.min(more, items.length) - 1))}</div>
       {items.length > more && <button class="more" onClick={() => grow(more + 12)}><Words kind="small" firm>{`Show more of ${items.length}`}</Words></button>}
     </>
   )
@@ -45,7 +45,7 @@ function List<T>({ items, first, row }: { items: T[]; first: number; row: (item:
 const plain_most = 100
 
 export const RuleRows = ({ rules, note, plain = false, first = 8 }: { rules: Rule[]; note: (rule: Rule) => string; plain?: boolean; first?: number }) =>
-  <List items={rules} first={first} row={(r, last) => <Row key={r.id} href={to_inside('rule', r.id)} title={plain ? short(r.words, plain_most) : r.words} note={plain ? short(note(r), plain_most) : note(r)} end={plain ? <span /> : <State kind={r.kind} word={r.said} />} last={last} />} />
+  <List stacked={!plain} items={rules} first={first} row={(r, last) => <Row key={r.id} href={to_inside('rule', r.id)} title={plain ? short(r.words, plain_most) : r.words} note={plain ? short(note(r), plain_most) : note(r)} end={plain ? <span /> : <State kind={r.kind} word={r.said} />} last={last} />} />
 
 function FileRows({ rule }: { rule: Rule }) {
   const paths = rule.files.map((f) => f.path)

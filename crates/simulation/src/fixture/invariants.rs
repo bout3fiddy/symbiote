@@ -281,6 +281,7 @@ pub(super) fn replay() -> Result<()> {
     again(&repo, &app)?;
     moved(&repo, &app)?;
     turned(&repo, &app)?;
+    thought(&repo, &app)?;
     repo.write("ALTER TABLE line RENAME TO lost", [])?;
     assert!(repo.invariants(1).is_err(), "an unread line looks empty");
     assert!(repo.line_mark().is_err());
@@ -435,6 +436,29 @@ fn turned(repo: &Repo, app: &App) -> Result<()> {
     ]}]);
     assert_eq!(past["functions"], known);
     assert!(app.ask("file?path=../ways.ts").is_err());
+    Ok(())
+}
+
+fn thought(repo: &Repo, app: &App) -> Result<()> {
+    assert_eq!(app.ask("ideas")?, Value::Null, "ideas without a file");
+    let file = repo.state_dir.join("ideas.json");
+    let keep = |told: &Value| fs::write(&file, told.to_string());
+    let idea = json!({"id":"a-1","idea":"Read less","from":"a","state":"next",
+        "since":"2026-01-02","why":null});
+    let told = json!({"updated_ms":7,"ideas":[idea]});
+    keep(&told)?;
+    assert_eq!(app.ask("ideas")?, told);
+    for (field, wrong) in [("state", json!("soon")), ("idea", json!(""))] {
+        let mut told = told.clone();
+        told["ideas"][0][field] = wrong;
+        keep(&told)?;
+        assert!(app.ask("ideas").is_err(), "took a wrong {field}");
+    }
+    keep(&json!({"updated_ms":7,"ideas":vec![&idea; 501]}))?;
+    assert!(app.ask("ideas").is_err(), "took too many ideas");
+    fs::write(&file, "{\"updated_ms\":")?;
+    assert!(app.ask("ideas").is_err(), "took half a file");
+    fs::remove_file(file)?;
     Ok(())
 }
 
