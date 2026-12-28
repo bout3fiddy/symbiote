@@ -280,16 +280,16 @@ fn found(data: &Value, basis: &Basis, from: (&Plan, &Snapshot)) -> Vec<(u64, Che
     let share = SUMMARY_CHARS_MAX / rules.len();
     let answers = rules.iter().map(|rule| {
         let own: Vec<_> = all.iter().filter(|one| one["row"] == rule.id).collect();
-        let (mut good, bad, note) = differs(&own, rule, from).unwrap_or_else(|| ways(&own, from.0));
+        let (mut good, bad, note) =
+            differs(&own, rule, from).unwrap_or_else(|| ways(&own, basis, from.0));
         let is_narrow = matches!(&rule.body, Body::Invariant(told) if told.spans.is_empty());
-        let is_wrong = matches!(good.first(), Some(Entry::Wrong(_)));
-        let is_read = is_narrow && !is_wrong && (bad.is_empty() || !good.is_empty());
-        let books = own
-            .iter()
-            .filter_map(|one| filed(one["book"].as_u64(), basis));
-        let books: BTreeSet<_> = books.filter(|_| is_read).collect();
-        if books.len() == 1 {
-            good.extend(books.into_iter().map(Entry::Book));
+        let books = good.extract_if(.., |entry| matches!(entry, Entry::Book(_)));
+        let mut books: Vec<_> = books.collect();
+        books.dedup();
+        if let [book] = &books[..]
+            && is_narrow
+        {
+            good.push(book.clone());
         }
         let row = [String::new(), format!("row {}: ", rule.id)];
         let named = |why: String| format!("{}{why}", row[usize::from(rules.len() > 1)]);
@@ -318,43 +318,43 @@ fn differs(own: &[&Value], rule: &Row, from: (&Plan, &Snapshot)) -> Option<Check
     Some((vec![Entry::Wrong(why.clone())], vec![], Some(why)))
 }
 
-fn ways(own: &[&Value], plan: &Plan) -> Checked {
+fn ways(own: &[&Value], basis: &Basis, plan: &Plan) -> Checked {
     match own {
         [] => return (vec![], vec![UNREAD.into()], None),
-        [one] => return places(one, plan),
+        [one] => return places(one, basis, plan),
         _ => {}
     }
     let (mut good, mut bad, mut notes) = (vec![], vec![], vec![]);
     let mut seen = BTreeSet::new();
     for (at, place) in (1..).zip(own.iter().take(WAYS_MAX)) {
-        let (found, wrong, how) = places(place, plan);
+        let (found, wrong, how) = places(place, basis, plan);
         bad.extend(wrong.iter().map(|why| format!("way {at}, {why}")));
         notes.extend(how);
-        for entry in found {
-            let Entry::Files(place) = &entry else {
-                continue;
-            };
-            let paths: BTreeSet<_> = place.files.iter().map(|file| file.path.clone()).collect();
-            if seen.insert(paths) {
-                good.push(entry);
-            } else {
-                bad.push(format!(
-                    "way {at} has the files of an earlier one, join them"
-                ));
-            }
+        let paths = found.iter().find_map(|entry| match entry {
+            Entry::Files(place) => Some(place.files.iter().map(|file| file.path.clone())),
+            _ => None,
+        });
+        let paths = paths.map(BTreeSet::from_iter);
+        if paths.is_none_or(|paths: BTreeSet<_>| seen.insert(paths)) {
+            good.extend(found);
+        } else {
+            bad.push(format!(
+                "way {at} has the files of an earlier one, join them"
+            ));
         }
     }
     if own.len() > WAYS_MAX {
         let count = own.len();
         bad.push(format!("{count} entries, at most {WAYS_MAX} are allowed"));
     }
-    assert_eq!(good.len(), seen.len());
-    assert!(good.len() <= WAYS_MAX);
+    assert!(good.len() >= seen.len());
+    assert!(seen.len() <= WAYS_MAX);
     let note = (!notes.is_empty()).then(|| notes.join(" "));
     (good, bad, note)
 }
 
-fn places(data: &Value, plan: &Plan) -> Checked {
+fn places(data: &Value, basis: &Basis, plan: &Plan) -> Checked {
+    let book = filed(data["book"].as_u64(), basis).map(Entry::Book);
     let is_known = |path: &str| plan.editable.contains_key(path);
     let all = list::<Place>(data, "files", PLACES_MAX).into_iter();
     let (mut files, mut bad) = sorted(all.map(|entry| entry?.checked(is_known)));
@@ -369,7 +369,11 @@ fn places(data: &Value, plan: &Plan) -> Checked {
         return (vec![], bad, None);
     }
     if files.is_empty() {
-        return (vec![], bad, Some(how));
+        let book = book.filter(|_| bad.is_empty());
+        return (Vec::from_iter(book), bad, Some(how));
     }
-    (vec![Entry::Files(Places { how, files })], bad, None)
+    let entries = [Entry::Files(Places { how, files })]
+        .into_iter()
+        .chain(book);
+    (entries.collect(), bad, None)
 }

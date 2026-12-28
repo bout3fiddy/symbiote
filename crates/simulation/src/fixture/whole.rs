@@ -12,6 +12,8 @@ const RULE: &str = "No number above the limit is ever shown, whichever way it ca
 const SECOND: &str = "A number that was taken out never comes back.";
 const JUDGED: &str = "Every number is shown twice.";
 const OLD: &str = "A typed number is never above the limit.";
+const LONE: &str = "No number is asked for twice.";
+const STRAY: &str = "A number is shown in full.";
 const QUOTED: &str = "A number is never shown as a word.";
 const NAME: &str = "Numbers keep their limit";
 const LIMIT: &str = "export const limit = 9\n";
@@ -342,7 +344,12 @@ fn filing(step: &str, _: usize, request: &Value) -> Value {
             {"words":SECOND,"harm":"low","book":999},
             {"words":QUOTED,"harm":"low","book":"7"},
             {"words":OLD,"harm":"low","book":book}]}),
-        "find" if request["invariant"] == SECOND => {
+        "find" if request["invariant"] == STRAY => {
+            let files = json!([{"path":"other.ts","why":"It shows numbers."}]);
+            json!({"places":[{"how":"It is shown.","book":null,"files":files},
+                {"how":"It is shown again.","book":book,"files":files}]})
+        }
+        "find" if request["invariant"] == SECOND || request["invariant"] == LONE => {
             json!({"how":"Nothing here.","book":book,"files":[]})
         }
         "find" => json!({"how":"It is shown.","book":book,
@@ -356,7 +363,6 @@ fn filed() -> Result<()> {
     let repo = start(dir.path())?;
     let book = repo.add_row(&drafted(RULE, Severity::High, true))?;
     let refused = repo.add_row(&drafted("No number is shown.", Severity::High, true))?;
-    repo.add_row(&drafted(OLD, Severity::High, false))?;
     let end = "UPDATE line SET state = 'done', outcome = ?2 WHERE id = ?1";
     for (rule, outcome) in [(book, "written"), (refused, "declined")] {
         assert_eq!(repo.write(end, (rule, outcome))?, 1);
@@ -367,8 +373,6 @@ fn filed() -> Result<()> {
         assert_eq!(found["books"][0]["id"], book);
         Ok((found["books"][0]["rules"].take(), found["unfiled"].take()))
     };
-    assert_eq!(count(&repo)?, (json!(0), json!(1)));
-    commit(&repo, LIST, Some(&sentence(LIST, 0)))?;
     let held = |words: &str| -> Result<Option<u64>> {
         let rules = listed(&repo, Kind::Invariant)?;
         let rule = rules.into_iter().find(|rule| rule.words == words);
@@ -377,6 +381,19 @@ fn filed() -> Result<()> {
             _ => bail!("no rule"),
         }
     };
+    assert_eq!(count(&repo)?, (json!(0), json!(0)));
+    for (words, outcome, named) in [
+        (LONE, Outcome::NoFinding, Some(book)),
+        (STRAY, Outcome::Written, None),
+    ] {
+        repo.add_row(&drafted(words, Severity::Critical, false))?;
+        let (ended, asked) = round(&repo, filing)?;
+        assert_eq!((ended, asked[0].0), (outcome, "find"), "{words}");
+        assert_eq!(held(words)?, named, "{words}");
+    }
+    repo.add_row(&drafted(OLD, Severity::High, false))?;
+    assert_eq!(count(&repo)?, (json!(1), json!(2)));
+    commit(&repo, LIST, Some(&sentence(LIST, 0)))?;
     let mut steps = vec![];
     for _ in 0..48 {
         let step = round(&repo, filing)?.1[0].0;
@@ -387,17 +404,17 @@ fn filed() -> Result<()> {
             assert_eq!(held(QUOTED)?, None, "a bad number costs the rule");
             assert_eq!(held(OLD)?, Some(book), "a rule said again gets no book");
         }
-        if count(&repo)?.1 == 0 && steps.contains(&"derive") {
+        if count(&repo)?.1 == 1 && steps.contains(&"derive") {
             break;
         }
     }
-    assert_eq!(count(&repo)?, (json!(4), json!(0)), "{steps:?}");
+    assert_eq!(count(&repo)?, (json!(5), json!(1)), "{steps:?}");
     let against = "UPDATE line SET outcome = 'disputed' WHERE id = ?1";
     assert_eq!(repo.write(against, [book])?, 1);
     let found = repo.invariants(100)?;
     assert_eq!(
         (&found["books"], &found["unfiled"]),
-        (&json!([]), &json!(4))
+        (&json!([]), &json!(6))
     );
     Ok(())
 }

@@ -43,8 +43,8 @@ const SHELF: &str = "SELECT json_object('book', id, 'words', words) FROM book
     ORDER BY id DESC LIMIT ?1";
 const FILE: &str = "UPDATE line SET body = json_set(body, '$.book', ?2)
     WHERE id = ?1 AND kind = 'invariant' AND body ->> '$.spans' IS NULL
-        AND ?2 IN (SELECT id FROM book)
-        AND coalesce(body ->> '$.book', 0) NOT IN (SELECT id FROM book)";
+        AND EXISTS (SELECT 1 FROM book WHERE book.id = ?2)
+        AND NOT EXISTS (SELECT 1 FROM book WHERE book.id = line.body ->> '$.book')";
 const PUT_OFF: &str = "UPDATE line SET misses = ?2, after_ms = ?3
     WHERE id = ?1 AND state = 'waiting'";
 const IS_BUG: &str = "SELECT kind = 'bug' FROM line WHERE id = ?1";
@@ -331,6 +331,11 @@ impl Repo {
                 request["rules"] = rules.collect::<Result<_>>()?;
             }
         }
+        assert!(basis.checks.is_empty() || step == Step::Derive);
+        assert!(basis.rows.len() <= RULES_MAX as usize);
+        if step == Step::Read {
+            return Ok(());
+        }
         let books: Vec<Value> = self.read(&shelved(SHELF), [KNOWN_MAX])?;
         let books = fitting(books, KNOWN_BYTES_MAX[0], |book| book.to_string().len());
         let is_unfiled = |row: &Row| match &row.body {
@@ -343,8 +348,6 @@ impl Repo {
         if !books.is_empty() && basis.rows.iter().any(is_unfiled) {
             basis.request["books"] = json!(books);
         }
-        assert!(basis.checks.is_empty() || step == Step::Derive);
-        assert!(basis.rows.len() <= RULES_MAX as usize);
         Ok(())
     }
 
@@ -456,7 +459,7 @@ fn write_below(
 fn shelved(sql: &str) -> String {
     assert!(BOOKS.starts_with("SELECT "));
     assert!(sql.contains(" book"));
-    format!("WITH book AS ({BOOKS}) {sql}")
+    format!("WITH book AS NOT MATERIALIZED ({BOOKS}) {sql}")
 }
 
 fn file(db: &Saving<'_>, rule: u64, book: u64) -> Result<()> {
