@@ -180,9 +180,9 @@ fn chosen(runs: &[Episode], random: &mut Stream) {
     assert_eq!(seen.len(), 3, "a family is missing");
     let (one, two) = (["oak".to_owned()], WRITERS.map(str::to_owned));
     assert_eq!(economy.next(&WRITERS, &[], &without), Some(line[0]));
-    let after = economy.line(&WRITERS, &one, 1);
+    let after = economy.line(&WRITERS, &one, 0);
     assert_eq!(economy.next(&WRITERS, &one, &[]), Some(after[0]));
-    let again = economy.line(&WRITERS, &two[3..], WRITERS.len());
+    let again = economy.line(&WRITERS, &two[3..], 0);
     assert_eq!(economy.next(&WRITERS, &two, &[]), Some(again[0]));
     assert_eq!(economy.next(&WRITERS, &one, &two), None);
     let gains = line.iter().map(|model| economy.gain(model, 0, None, None));

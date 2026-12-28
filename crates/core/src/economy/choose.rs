@@ -149,11 +149,10 @@ impl Economy {
         turns: &[String],
         without: &[String],
     ) -> Option<&'a str> {
-        let round = turns.len();
         let last = turns.last().cloned().into_iter();
         let last: Vec<_> = last.chain(without.iter().cloned()).collect();
-        let fresh = self.line(pool, &[turns, without].concat(), round);
-        let again = self.line(pool, &last, round);
+        let fresh = self.line(pool, &[turns, without].concat(), 0);
+        let again = self.line(pool, &last, 0);
         assert!(fresh.len() <= again.len());
         assert!(
             !again

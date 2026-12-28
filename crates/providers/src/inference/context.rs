@@ -150,7 +150,7 @@ fn writer(plan: &Plan, sheet: &Sheet) -> Arm<'static> {
         .and_then(|last| MODELS.iter().find(|model| *model == last));
     let next = || plan.economy.next(MODELS, turns, &[]);
     let writer = same.copied().or_else(next).expect("a writer");
-    let next = || plan.economy.level(writer, turns.len(), sheet.word);
+    let next = || plan.economy.level(writer, 0, sheet.word);
     let level = same.map_or_else(next, |_| sheet.level);
     assert!(MODELS.contains(&writer));
     assert!(same.is_none_or(|same| turns.last().is_some_and(|last| last == same)));

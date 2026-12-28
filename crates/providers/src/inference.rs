@@ -100,7 +100,7 @@ fn next(
     assert!(turns.len() <= writers.len() + meter.calls.len());
     let next = if job == Action::Repair {
         let next = plan.economy.next(MODELS, &turns, &without);
-        next.map(|next| (next, plan.economy.level(next, turns.len(), word)))
+        next.map(|next| (next, plan.economy.level(next, 0, word)))
     } else {
         let line = plan.standings.line(job, MODELS, &without);
         line.first().map(|&id| (id, effort))
