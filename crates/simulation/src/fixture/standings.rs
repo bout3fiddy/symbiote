@@ -179,6 +179,7 @@ fn finished(repo: &Repo) -> Result<()> {
     let votes = [
         (GLM, approved, 3),
         (QWEN, approved, 2),
+        (MIMO, None, 2),
         (MIMO, Some(TOLD), 0),
     ];
     landed.push(stage("review", "approved", &votes));
