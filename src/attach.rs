@@ -1,6 +1,7 @@
 use super::{Access, Attach, Ordering, STOP, connect, describe, preview, report};
 use anyhow::{Result, ensure};
 use serde_json::Value;
+use symbiote_engine::advisory::AdvisorySource;
 use symbiote_engine::{Event, Repo, Workers, storage_home};
 use symbiote_providers::budget::Pace;
 use symbiote_providers::machine::Machine;
@@ -31,6 +32,12 @@ impl Host for Live {
         assert!(!project.contains('\0'));
         assert!(project.starts_with('/'));
         factory::tidy(project)
+    }
+
+    fn advisories(&self) -> impl AdvisorySource + Send + 'static {
+        let source = factory::advisory_source();
+        assert!(!source.name().is_empty());
+        source
     }
 
     fn show(&self, event: Event) {

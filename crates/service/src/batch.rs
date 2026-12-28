@@ -182,6 +182,7 @@ impl<H: Host> Pool<'_, H> {
             repo,
             settings,
             host,
+            ..
         } = self.service;
         repo.start_work()?;
         let mut flight = Flight {
@@ -312,6 +313,7 @@ impl<H: Host> Pool<'_, H> {
             repo,
             settings,
             host,
+            ..
         } = self.service;
         assert!(settings.hunts_per_day > 0);
         act(&mut Controller {

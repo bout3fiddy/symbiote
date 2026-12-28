@@ -1,7 +1,8 @@
-use super::{ADVISORIES_MAX, AdvisoryLedger, LOCKED_PACKAGES_MAX, Review};
+use super::{ADVISORIES_MAX, AdvisoryLedger, LOCKED_PACKAGES_MAX, Locked, Review};
 use crate::{Repo, atomic, bounded};
 use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
+use symbiote_core::pace::DAY_MS;
 
 const FILE: &str = "advisories.json";
 const LEDGER_BYTES_MAX: usize = 4 * 1024 * 1024;
@@ -23,6 +24,15 @@ pub(super) struct Cached {
 }
 
 impl Cached {
+    pub fn is_current(&self, source: &str, locked: &Locked, now_ms: u64) -> bool {
+        assert!(!source.is_empty());
+        assert_eq!(locked.hash.len(), HASH_CHARS);
+        self.source == source
+            && self.ledger.lock_hash == locked.hash
+            && self.ledger.packages_scanned == locked.packages.len()
+            && now_ms.saturating_sub(self.ledger.scanned_ms) < DAY_MS
+    }
+
     pub fn reset(mut self, head: &str) -> Self {
         self.ledger.head = head.to_owned();
         self.review = None;

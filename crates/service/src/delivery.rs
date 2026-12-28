@@ -1,5 +1,6 @@
 use super::batch::TICK_SECS;
 use super::*;
+use std::sync::atomic::Ordering;
 use std::thread::JoinHandle;
 use symbiote_core::schedule::DELIVERY_STEPS_MAX;
 use symbiote_engine::acceptance::Remote;
@@ -171,6 +172,13 @@ impl<H: Host> Service<'_, H> {
     }
 
     pub(super) fn sync_remote_head(&self, access: &mut Login<H::Access>) -> Result<()> {
+        let synced = self.follow_remote_head(access);
+        self.is_synced.store(true, Ordering::Relaxed);
+        assert!(self.is_synced.load(Ordering::Relaxed));
+        synced
+    }
+
+    fn follow_remote_head(&self, access: &mut Login<H::Access>) -> Result<()> {
         if !self.repo.automatic()? {
             return self.repo.refresh();
         }

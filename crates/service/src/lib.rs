@@ -1,6 +1,8 @@
 mod batch;
 mod delivery;
+mod look;
 mod notice;
+pub use look::{LOOK_AGAIN_MS, LOOK_RETRY_MS, Look, look_out};
 pub use notice::{notify, notify_all, status};
 
 use anyhow::{Context, Result};
@@ -14,6 +16,7 @@ use std::time::{Duration, Instant};
 use symbiote_core::pace::DAY_MS;
 use symbiote_core::schedule::Backoff;
 use symbiote_engine::acceptance::SignIn;
+use symbiote_engine::advisory::AdvisorySource;
 use symbiote_engine::{Event, Held, Repo, Runtime, Workers, sweep};
 use symbiote_providers::budget::Pace;
 use symbiote_providers::idle;
@@ -45,6 +48,7 @@ pub trait Host: Sync {
     fn pace(&self) -> Result<Pace>;
     fn workers<'a>(&self, pace: &'a Pace) -> Result<impl Workers + 'a>;
     fn tidy(&self, project: &str) -> Result<()>;
+    fn advisories(&self) -> impl AdvisorySource + Send + 'static;
     fn show(&self, event: Event);
     fn report(&self, value: Value);
 }
@@ -53,6 +57,7 @@ struct Service<'a, H> {
     repo: &'a Repo,
     settings: &'a Settings,
     host: &'a H,
+    is_synced: AtomicBool,
 }
 
 struct Watch<S: SignIn> {
@@ -72,16 +77,18 @@ pub fn run<H: Host>(repo: &Repo, settings: &Settings, host: &H) -> Result<()> {
         repo,
         settings,
         host,
+        is_synced: AtomicBool::new(false),
     };
     let socket = notice::socket(&settings.home, repo);
     let signal = notice::listen(&socket)?;
     let is_over = AtomicBool::new(false);
     std::thread::scope(|scope| {
         if !settings.once {
-            scope.spawn(|| {
-                let is_over = || is_over.load(Ordering::Relaxed) || service.stopped();
-                idle::keep(H::MACHINE, (repo, settings.runtime), is_over);
-            });
+            let is_over = || is_over.load(Ordering::Relaxed) || service.stopped();
+            let is_ready =
+                || service.is_synced.load(Ordering::Relaxed) && !repo.is_paused().unwrap_or(true);
+            scope.spawn(move || idle::keep(H::MACHINE, (repo, settings.runtime), is_over));
+            scope.spawn(move || look_out(repo, || host.advisories(), is_ready, is_over));
         }
         let watched = service.watch(signal);
         is_over.store(true, Ordering::Relaxed);

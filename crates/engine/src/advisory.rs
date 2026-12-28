@@ -6,6 +6,7 @@ mod report;
 use crate::{Base, Plan, Repo, Runtime, Snapshot, now_ms};
 use anyhow::{Result, ensure};
 use cache::Cached;
+use inventory::Locked;
 pub use pages::{BATCH_MAX, Page, Query, named};
 pub use report::Report;
 use serde::{Deserialize, Serialize};
@@ -54,17 +55,13 @@ pub fn scan(
 ) -> Result<AdvisoryLedger> {
     let base = repo.base()?;
     let locked = inventory::collect_locked(repo, &base.head)?;
-    let (lock_hash, packages) = (locked.hash, locked.packages);
-    assert!(packages.len() <= LOCKED_PACKAGES_MAX);
+    assert!(locked.packages.len() <= LOCKED_PACKAGES_MAX);
     let name = source.name();
     ensure!(!name.is_empty(), "missing advisory source");
     let now_ms = now_ms()?;
     let previous = if force { None } else { cache::load(repo)? };
     let mut entry = if let Some(saved) = previous
-        && saved.source == name
-        && saved.ledger.lock_hash == lock_hash
-        && saved.ledger.packages_scanned == packages.len()
-        && now_ms.saturating_sub(saved.ledger.scanned_ms) < DAY_MS
+        && saved.is_current(name, &locked, now_ms)
     {
         if saved.ledger.head == base.head
             && (review.is_none() || saved.review == Some(Review { runtime }))
@@ -73,26 +70,10 @@ pub fn scan(
         }
         saved.reset(&base.head)
     } else {
-        let mut records = source.fetch(&packages)?;
-        records.sort_by_key(|record| std::cmp::Reverse(record.severity));
-        carry(&mut records, &locked.direct);
-        ensure!(records.len() <= ADVISORIES_MAX, "too many advisories");
-        ensure!(
-            records
-                .iter()
-                .all(|r| r.reachable.is_none() && r.reason.is_none()),
-            "unexpected review"
-        );
-        let ledger = AdvisoryLedger {
-            head: base.head.clone(),
-            lock_hash,
-            scanned_ms: now_ms,
-            packages_scanned: packages.len(),
-            items: records,
-        };
+        let records = source.fetch(&locked.packages)?;
         Cached {
             source: name.to_owned(),
-            ledger,
+            ledger: ledger(base.head.clone(), locked, records, now_ms)?,
             review: None,
         }
     };
@@ -108,6 +89,79 @@ pub fn scan(
     ensure!(repo.base()? == base, "base changed during advisory scan");
     cache::save(repo, &entry)?;
     Ok(entry.ledger)
+}
+
+pub enum Due {
+    Now(Wanted),
+    At(u64),
+}
+
+pub struct Wanted {
+    head: String,
+    locked: Locked,
+}
+
+impl Wanted {
+    pub fn packages(&self) -> &[LockedPackage] {
+        &self.locked.packages
+    }
+}
+
+pub fn due(repo: &Repo, source: &str, now_ms: u64) -> Result<Due> {
+    ensure!(!source.is_empty(), "missing advisory source");
+    let head = repo.base()?.head;
+    let locked = inventory::collect_locked(repo, &head)?;
+    assert!(locked.packages.len() <= LOCKED_PACKAGES_MAX);
+    if let Some(saved) = cache::load(repo)?
+        && saved.is_current(source, &locked, now_ms)
+    {
+        let at_ms = saved.ledger.scanned_ms.saturating_add(DAY_MS);
+        assert!(at_ms > now_ms);
+        return Ok(Due::At(at_ms));
+    }
+    Ok(Due::Now(Wanted { head, locked }))
+}
+
+pub fn record(
+    repo: &Repo,
+    source: &str,
+    wanted: Wanted,
+    records: Vec<AdvisoryRecord>,
+    now_ms: u64,
+) -> Result<()> {
+    assert!(!source.is_empty());
+    assert!(!wanted.head.is_empty());
+    let entry = Cached {
+        source: source.to_owned(),
+        ledger: ledger(wanted.head, wanted.locked, records, now_ms)?,
+        review: None,
+    };
+    cache::save(repo, &entry)
+}
+
+fn ledger(
+    head: String,
+    locked: Locked,
+    mut records: Vec<AdvisoryRecord>,
+    scanned_ms: u64,
+) -> Result<AdvisoryLedger> {
+    records.sort_by_key(|record| std::cmp::Reverse(record.severity));
+    carry(&mut records, &locked.direct);
+    ensure!(records.len() <= ADVISORIES_MAX, "too many advisories");
+    ensure!(
+        records
+            .iter()
+            .all(|r| r.reachable.is_none() && r.reason.is_none()),
+        "unexpected review"
+    );
+    assert!(!head.is_empty());
+    Ok(AdvisoryLedger {
+        head,
+        lock_hash: locked.hash,
+        scanned_ms,
+        packages_scanned: locked.packages.len(),
+        items: records,
+    })
 }
 
 fn carry(records: &mut [AdvisoryRecord], direct: &[(LockedPackage, Declared)]) {

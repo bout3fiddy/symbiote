@@ -10,6 +10,7 @@ use symbiote_core::accept::{Gate, Merge};
 use symbiote_core::request::Charge;
 use symbiote_core::schedule::DELIVERY_WAIT_SECS;
 use symbiote_engine::acceptance::{Bundle, Policy, Remote, SignIn};
+use symbiote_engine::advisory::AdvisorySource;
 use symbiote_engine::{Origin, Sheet};
 use symbiote_providers::budget::{Pace, store};
 use symbiote_providers::machine::{self, Machine};
@@ -109,6 +110,10 @@ impl Host for Stage {
 
     fn tidy(&self, project: &str) -> Result<()> {
         machine::tidy(&FOLDERS, project, None)
+    }
+
+    fn advisories(&self) -> impl AdvisorySource + Send + 'static {
+        advisory::Feed::Silent
     }
 
     fn show(&self, event: Event) {

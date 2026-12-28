@@ -7,7 +7,7 @@ use crate::sandbox::{Capacity, Local, Sandbox};
 use anyhow::Result;
 use serde_json::Value;
 use symbiote_core::advisory::AdvisoryRecord;
-use symbiote_engine::advisory::{AdvisoryLedger, Reachability, Verdict, scan};
+use symbiote_engine::advisory::{AdvisoryLedger, AdvisorySource, Reachability, Verdict, scan};
 use symbiote_engine::{Plan, Repo, Runtime, Snapshot, Workers};
 
 const LOCAL: Local = Local(MACHINE);
@@ -42,6 +42,10 @@ pub fn login() -> Result<()> {
 
 pub fn budget() -> Result<Value> {
     budget::status(&LOCAL, "boundless")
+}
+
+pub fn advisory_source() -> impl AdvisorySource + Send + 'static {
+    Osv
 }
 
 pub fn advisories(
