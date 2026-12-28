@@ -54,10 +54,10 @@ const SHELVED: &str = "SELECT json_array(book, id, words) FROM ruled
     ORDER BY row_number() OVER (PARTITION BY book ORDER BY id), book LIMIT ?1";
 const NAME_BYTES_MAX: usize = 160;
 const TITLES: &str = "SELECT json_array(id, coalesce(name, words), words) FROM book ORDER BY id";
-const FILABLE: &str = "SELECT json_array(json_object(
-            'source', coalesce(line.body ->> '$.formula.file', up.body ->> '$.source', ''),
-            'words', coalesce(line.body ->> '$.formula.definition',
-                nullif(up.body ->> '$.quote', ''), line.words)), line.harm)
+const FILABLE: &str = "SELECT json_array(
+        coalesce(line.body ->> '$.formula.file', up.body ->> '$.source', ''),
+        coalesce(nullif(line.body ->> '$.formula.definition', ''),
+            nullif(up.body ->> '$.quote', '')), line.harm)
     FROM line LEFT JOIN line AS up ON up.id = line.parent
     WHERE line.id = ?1 AND line.kind = 'invariant' AND line.body ->> '$.spans' IS NULL
         AND line.added_by NOT IN (SELECT value FROM json_each(?2))
@@ -80,6 +80,8 @@ const UNTRIED: &str = "UPDATE line SET tries = tries - 1
     WHERE id = ?1 AND state = 'taken' AND run = ?2
         AND NOT EXISTS (SELECT 1 FROM line WHERE kind = 'bug' AND body ->> '$.hunt' = ?2)";
 const _: () = assert!(KNOWN_BYTES_MAX[0] < KNOWN_BYTES_MAX[1]);
+
+type Filable = (String, Option<String>, Severity);
 
 #[derive(Deserialize)]
 struct Wider {
@@ -404,7 +406,7 @@ impl Repo {
         if step == Step::Find {
             for row in &basis.rows {
                 let asked = (row.id, json!(NO_MODELS).to_string());
-                let filable = self.read::<(Said, Severity)>(&shelved(FILABLE), asked)?;
+                let filable = self.read::<Filable>(&shelved(FILABLE), asked)?;
                 is_unfiled |= !filable.is_empty();
             }
         }
@@ -571,8 +573,8 @@ fn file(db: &Saving<'_>, row: u64, filing: &Filing, model: &str) -> Result<()> {
         return Ok(());
     }
     let asked = (row, json!(NO_MODELS).to_string());
-    let filable = rows::<(Said, Severity)>(db, &shelved(FILABLE), asked)?.pop();
-    let Some((said, harm)) = filable else {
+    let filable = rows::<Filable>(db, &shelved(FILABLE), asked)?.pop();
+    let Some((source, quote, harm)) = filable else {
         return Ok(());
     };
     if let Some(rule) = filing.example_of {
@@ -580,6 +582,10 @@ fn file(db: &Saving<'_>, row: u64, filing: &Filing, model: &str) -> Result<()> {
         assert!(filed <= 1);
         return Ok(());
     }
+    let Some(words) = quote else {
+        return Ok(());
+    };
+    let said = Said { source, words };
     let new = filing.new_book.as_ref();
     let new = new.map(|new| open_book(db, new, (harm, said.clone()), model));
     let Some(book) = new.transpose()?.or(filing.book) else {

@@ -345,6 +345,34 @@ fn narrow(words: &str, harm: Severity) -> Draft {
     }
 }
 
+fn under(repo: &Repo, row: u64, quote: &str) -> Result<()> {
+    let promise = repo.add_row(&Draft {
+        body: Body::promise("docs/old.md".into(), quote.into()),
+        ..narrow(quote, Severity::Low)
+    })?;
+    let held = "UPDATE line SET state = 'done', outcome = 'written' WHERE id = ?1";
+    assert_eq!(repo.write(held, [promise])?, 1);
+    let below = "UPDATE line SET id = ?2 + 1000, parent = ?2 WHERE id = ?1";
+    assert_eq!(repo.write(below, (row, promise))?, 1);
+    Ok(())
+}
+
+fn book_of(repo: &Repo, words: &str) -> Result<Option<u64>> {
+    let rules = listed(repo, Kind::Invariant)?;
+    let rule = rules.into_iter().find(|rule| rule.words == words);
+    match rule.context("no such rule")?.body {
+        Body::Invariant(rule) => Ok(rule.book),
+        _ => bail!("no rule"),
+    }
+}
+
+fn count(repo: &Repo, book: u64) -> Result<(Value, Value)> {
+    let mut found = repo.invariants(100)?;
+    assert_eq!(found["books"].as_array().map(Vec::len), Some(1));
+    assert_eq!(found["books"][0]["id"], book);
+    Ok((found["books"][0]["rules"].take(), found["unfiled"].take()))
+}
+
 fn filed() -> Result<()> {
     let dir = tempdir()?;
     let repo = start(dir.path())?;
@@ -354,58 +382,55 @@ fn filed() -> Result<()> {
     for (rule, outcome) in [(book, "written"), (refused, "declined")] {
         assert_eq!(repo.write(end, (rule, outcome))?, 1);
     }
-    let count = |repo: &Repo| -> Result<(Value, Value)> {
-        let mut found = repo.invariants(100)?;
-        assert_eq!(found["books"].as_array().map(Vec::len), Some(1));
-        assert_eq!(found["books"][0]["id"], book);
-        Ok((found["books"][0]["rules"].take(), found["unfiled"].take()))
-    };
-    let held = |words: &str| -> Result<Option<u64>> {
-        let rules = listed(&repo, Kind::Invariant)?;
-        let rule = rules.into_iter().find(|rule| rule.words == words);
-        match rule.context("no such rule")?.body {
-            Body::Invariant(rule) => Ok(rule.book),
-            _ => bail!("no rule"),
-        }
-    };
-    assert_eq!(count(&repo)?, (json!(0), json!(0)));
+    assert_eq!(count(&repo, book)?, (json!(0), json!(0)));
     for (words, added_by, outcome, named) in [
         (LONE, DEEPSEEK, Outcome::NoFinding, Some(book)),
         (STRAY, DEEPSEEK, Outcome::Written, None),
         (HANDED, AGENT, Outcome::NoFinding, None),
     ] {
-        repo.add_row(&Draft {
+        let row = repo.add_row(&Draft {
             added_by: added_by.into(),
             ..narrow(words, Severity::Critical)
         })?;
+        if words == LONE {
+            under(&repo, row, "No number twice")?;
+        }
         let (ended, asked) = round(&repo, filing)?;
         assert_eq!((ended, asked[0].0), (outcome, "find"), "{words}");
-        assert_eq!(held(words)?, named, "{words}");
+        assert_eq!(book_of(&repo, words)?, named, "{words}");
         let is_offered = request(&asked[0])?["books"].is_array();
         assert_eq!(is_offered, added_by != AGENT, "{words}");
     }
-    repo.add_row(&narrow(OLD, Severity::High))?;
-    assert_eq!(count(&repo)?, (json!(1), json!(2)));
+    let old = repo.add_row(&narrow(OLD, Severity::High))?;
+    under(&repo, old, "Never above the limit")?;
+    assert_eq!(count(&repo, book)?, (json!(1), json!(2)));
     commit(&repo, LIST, Some(&sentence(LIST, 0)))?;
     let mut steps = vec![];
     for _ in 0..48 {
         let step = round(&repo, filing)?.1[0].0;
         steps.push(step);
-        if step == "derive" && held(JUDGED).is_ok() && !steps[..steps.len() - 1].contains(&step) {
-            assert_eq!(held(JUDGED)?, Some(book));
-            assert_eq!(held(SECOND)?, None, "a book nobody offered");
-            assert_eq!(held(QUOTED)?, None, "a bad number costs the rule");
-            assert_eq!(held(OLD)?, Some(book), "a rule said again gets no book");
+        if step == "derive"
+            && book_of(&repo, JUDGED).is_ok()
+            && !steps[..steps.len() - 1].contains(&step)
+        {
+            assert_eq!(book_of(&repo, JUDGED)?, Some(book));
+            assert_eq!(book_of(&repo, SECOND)?, None, "a book nobody offered");
+            assert_eq!(book_of(&repo, QUOTED)?, None, "a bad number costs the rule");
+            assert_eq!(
+                book_of(&repo, OLD)?,
+                Some(book),
+                "a rule said again gets no book"
+            );
             let rules = repo.rows(Some(Kind::Invariant), None)?;
             let mut standing = rules.iter().filter(|rule| rule.words == STANDING[0].1);
             let rule = standing.next().context("no standing rule")?;
             assert!(matches!(&rule.body, Body::Invariant(rule) if rule.book.is_none()));
         }
-        if count(&repo)?.1 == 1 && steps.contains(&"derive") {
+        if count(&repo, book)?.1 == 1 && steps.contains(&"derive") {
             break;
         }
     }
-    assert_eq!(count(&repo)?, (json!(5), json!(1)), "{steps:?}");
+    assert_eq!(count(&repo, book)?, (json!(5), json!(1)), "{steps:?}");
     let against = "UPDATE line SET outcome = 'disputed' WHERE id = ?1";
     assert_eq!(repo.write(against, [book])?, 1);
     let found = repo.invariants(100)?;

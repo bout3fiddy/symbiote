@@ -17,7 +17,8 @@ pub(super) fn replay() -> Result<()> {
     one_a_batch()?;
     counted()?;
     filed()?;
-    former_book()
+    former_book()?;
+    unquoted()
 }
 
 fn invariant(repo: &Repo, words: &str, change: impl FnOnce(&mut Invariant)) -> Result<u64> {
@@ -306,22 +307,25 @@ fn promised(repo: &Repo, quote: &str) -> Result<u64> {
     })
 }
 
+fn quoted(repo: &Repo, words: &str) -> Result<u64> {
+    let promise = promised(repo, &format!("As said: {words}"))?;
+    end(repo, promise, "written")?;
+    let row = invariant(repo, words, |_| {})?;
+    let below = "UPDATE line SET parent = ?2 WHERE id = ?1";
+    assert_eq!(repo.write(below, (row, promise))?, 1);
+    Ok(row)
+}
+
 fn filed() -> Result<()> {
     let dir = tempdir()?;
     let repo = start(dir.path())?;
     let book = wide(&repo, BOOK, None)?;
     let rule = wide(&repo, RULE, Some(book))?;
-    let promise = promised(&repo, "What is shown stays")?;
-    end(&repo, promise, "written")?;
     let mut rows = vec![];
-    for words in [TYPED, SHOWN, SAVED, SENT, CHECKED] {
-        let row = invariant(&repo, words, |_| {})?;
-        if words == SHOWN {
-            let below = "UPDATE line SET parent = ?2 WHERE id = ?1";
-            assert_eq!(repo.write(below, (row, promise))?, 1);
-        }
-        rows.push(row);
+    for words in [TYPED, SHOWN, SAVED, SENT] {
+        rows.push(quoted(&repo, words)?);
     }
+    rows.push(invariant(&repo, CHECKED, |_| {})?);
     let formula = "UPDATE line SET body = json_set(body, '$.formula', json_object(
         'file', 'docs/shown.md', 'name', 'Kept', 'definition', ?2)) WHERE id = ?1";
     assert_eq!(repo.write(formula, (rows[4], DEFINITION))?, 1);
@@ -345,7 +349,10 @@ fn three_ways(repo: &Repo, (book, rule): (u64, u64), rows: &[u64]) -> Result<()>
     assert_eq!(filing, (Some(rule), None, vec![]));
     let shown = held(repo, rows[1])?;
     assert_eq!((shown.case_of, shown.book), (None, Some(book)));
-    assert_eq!(shown.spans, said("docs/shown.md", "What is shown stays"));
+    assert_eq!(
+        shown.spans,
+        said("docs/shown.md", &format!("As said: {SHOWN}"))
+    );
     let new = held(repo, rows[2])?.book.context("no new book")?;
     assert_eq!(held(repo, rows[3])?.book, Some(new), "a book twice");
     let opened = held(repo, new)?;
@@ -353,7 +360,10 @@ fn three_ways(repo: &Repo, (book, rule): (u64, u64), rows: &[u64]) -> Result<()>
         (opened.name.as_deref(), opened.book),
         (Some("Work stays done"), None)
     );
-    assert_eq!(opened.spans, said("", SAVED));
+    assert_eq!(
+        opened.spans,
+        said("docs/shown.md", &format!("As said: {SAVED}"))
+    );
     let row = &repo.above(new)?[0];
     assert_eq!((&*row.words, row.outcome), (DONE, Some(Outcome::Written)));
     assert_ne!(row.added_by, SYMBIOTE, "places would be made for it");
@@ -404,15 +414,7 @@ fn former_book() -> Result<()> {
         repo.invariants(100)?["books"].as_array().map(Vec::len),
         Some(1)
     );
-    let promise = promised(&repo, "Work is never undone")?;
-    end(&repo, promise, "written")?;
-    let mut rows = vec![];
-    for words in [SAVED, SENT] {
-        let row = invariant(&repo, words, |_| {})?;
-        let below = "UPDATE line SET parent = ?2 WHERE id = ?1";
-        assert_eq!(repo.write(below, (row, promise))?, 1);
-        rows.push(row);
-    }
+    let rows = [quoted(&repo, SAVED)?, quoted(&repo, SENT)?];
     for _ in &rows {
         round(&repo, filing)?;
     }
@@ -427,6 +429,34 @@ fn former_book() -> Result<()> {
         repo.above(former)?[0].outcome,
         None,
         "an example was opened as a book"
+    );
+    Ok(())
+}
+
+fn unquoted() -> Result<()> {
+    let dir = tempdir()?;
+    let repo = start(dir.path())?;
+    let book = wide(&repo, BOOK, None)?;
+    let rule = wide(&repo, RULE, Some(book))?;
+    let mut rows = vec![];
+    for words in [TYPED, SHOWN, SAVED] {
+        rows.push(invariant(&repo, words, |_| {})?);
+    }
+    for _ in &rows {
+        round(&repo, filing)?;
+    }
+    assert_eq!(held(&repo, rows[0])?.case_of, Some(rule));
+    for row in &rows[1..] {
+        let loose = held(&repo, *row)?;
+        assert_eq!(
+            (loose.book, loose.spans),
+            (None, vec![]),
+            "its own evidence"
+        );
+    }
+    assert_eq!(
+        repo.invariants(100)?["books"].as_array().map(Vec::len),
+        Some(1)
     );
     Ok(())
 }
