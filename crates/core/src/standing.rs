@@ -6,7 +6,7 @@ const HALF_LIFE_MS: f64 = 7.0 * 86_400_000.0;
 const PRIOR: f64 = 0.5;
 const DOUBT: f64 = 0.25;
 const LUCK: f64 = 0.5;
-const USD_PER_MINUTE: f64 = 0.01;
+const USD_PER_MINUTE: f64 = 0.004;
 
 const _: () = {
     assert!(HALF_LIFE_MS > 0.0);
