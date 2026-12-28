@@ -63,16 +63,14 @@ const FILABLE: &str = "SELECT json_array(
 const COVERED: &str = "UPDATE line SET state = 'done', outcome = 'duplicate',
         body = json_set(body, '$.covered_by', ?2)
     WHERE id = ?1 AND ?2 IN (SELECT id FROM ruled)";
-const WORDED: &str = "SELECT json_quote(id) FROM ruled WHERE lower(words) = lower(?1) LIMIT 1";
+const WORDED: &str = "SELECT json_quote(id) FROM ruled WHERE lower(words) IN (
+        lower(?2), (SELECT lower(words) FROM line WHERE id = ?1)) LIMIT 1";
 const AS_RULE: &str = "UPDATE line
     SET body = json_set(body, '$.book', ?2, '$.spans', json_array(json(?3))),
         words = ?4
     WHERE id = ?1 AND ?2 IN (SELECT id FROM book)";
 const REWORDED: &str = "UPDATE line SET words = ?2
     WHERE parent = ?1 AND kind = 'files' AND state = 'waiting'";
-const STATED: &str = "SELECT json_quote(id) FROM line WHERE kind = 'invariant'
-        AND (same = ?1 OR body ->> '$.book' IS NOT NULL AND lower(words) = lower(?2))
-        AND (state <> 'done' OR outcome <> 'stale') LIMIT 1";
 const OPENED: &str = "UPDATE line SET state = 'done', outcome = 'written'
     WHERE id = ?1 AND state = 'waiting' AND body ->> '$.book' IS NULL";
 const PUT_OFF: &str = "UPDATE line SET misses = ?2, after_ms = ?3
@@ -502,27 +500,13 @@ fn write_below(
             added_by: model.to_owned(),
             run: None,
         };
-        let id = match stated(db, &draft)? {
-            Some(id) => id,
-            None => add(db, &draft)?,
-        };
+        let id = add(db, &draft)?;
         match entry {
             Entry::Invariant(told) => file(db, id, (&told.filing, row.id), model),
             _ => Ok(()),
         }
     };
     entries.iter().try_for_each(below)
-}
-
-fn stated(db: &Saving<'_>, draft: &Draft) -> Result<Option<u64>> {
-    assert!(!draft.words.is_empty());
-    let Body::Invariant(Invariant { formula: None, .. }) = &draft.body else {
-        return Ok(None);
-    };
-    let same = json!([plain(&draft.words), WHOLE]).to_string();
-    let stated = rows::<u64>(db, STATED, (same, &draft.words))?;
-    assert!(stated.len() <= 1);
-    Ok(stated.first().copied())
 }
 
 fn cover(db: &Saving<'_>, row: u64, rule: u64) -> Result<()> {
@@ -545,23 +529,18 @@ pub(super) fn shelved(sql: &str) -> String {
 
 fn file(db: &Saving<'_>, row: u64, (filing, own): (&Filing, u64), model: &str) -> Result<()> {
     assert!(row > 0);
-    if *filing == Filing::default() {
-        return Ok(());
-    }
     let asked = (row, json!(NO_MODELS).to_string(), own);
     let filable = rows::<Filable>(db, &shelved(FILABLE), asked)?.pop();
     let Some((source, quote, harm)) = filable else {
         return Ok(());
     };
-    if let Some(rule) = filing.covered_by {
+    let worded = rows::<u64>(db, &shelved(WORDED), (row, &filing.wide))?.pop();
+    if let Some(rule) = filing.covered_by.or(worded) {
         return cover(db, row, rule);
     }
     let (Some(words), Some(wide)) = (quote, &filing.wide) else {
         return Ok(());
     };
-    if let Some(rule) = rows::<u64>(db, &shelved(WORDED), [wide])?.pop() {
-        return cover(db, row, rule);
-    }
     let said = Said { source, words };
     let new = filing.new_book.as_ref();
     let new = new.map(|new| open_book(db, new, (harm, said.clone()), model));

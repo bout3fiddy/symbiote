@@ -20,9 +20,11 @@ pub(super) fn replay() -> Result<()> {
     standing_aside()?;
     for closed in ["declined", "disputed", "stale"] {
         uncovered(closed)?;
+        not_below_a_closed_rule(closed)?;
     }
     hands_off()?;
     not_by_a_closed_rule()?;
+    beside_a_closed_rule()?;
     from_a_repair()?;
     in_turn()?;
     for closed in ["stale", "duplicate"] {
@@ -285,8 +287,12 @@ fn kept(repo: &Repo, rule: u64) -> Result<()> {
     assert_eq!(repo.above(typed)?[0].outcome, Some(Outcome::Duplicate));
     let new = &listed(repo, Kind::Invariant)?[count..];
     let told: Vec<_> = new.iter().map(|row| (&*row.words, row.outcome)).collect();
-    let second = ("Two things are kept.", Some(Outcome::Duplicate));
-    assert_eq!(told, [(WIDE_ONE, None), second], "not one rule");
+    let again = ["Two things are kept.", WIDE_SHOWN].map(|words| (words, Some(Outcome::Duplicate)));
+    assert_eq!(
+        told,
+        [&[(WIDE_ONE, None)], &again[..]].concat(),
+        "not one rule"
+    );
     Ok(())
 }
 
@@ -328,7 +334,6 @@ fn said_again() -> Result<()> {
     let repo = start(dir.path())?;
     let book = wide(&repo, BOOK, None)?;
     wide(&repo, RULE, Some(book))?;
-    let before = listed(&repo, Kind::Invariant)?.len();
     let promise = promised(&repo, "No number above the limit")?;
     for _ in 0..4 {
         if round(&repo, again)?.1[0].0 == "derive" {
@@ -336,8 +341,10 @@ fn said_again() -> Result<()> {
         }
     }
     assert_eq!(repo.above(promise)?[0].outcome, Some(Outcome::Written));
-    let after = listed(&repo, Kind::Invariant)?.len();
-    assert_eq!(after, before, "written a second time");
+    let rules = listed(&repo, Kind::Invariant)?;
+    let is_open = |rule: &&Row| rule.outcome != Some(Outcome::Duplicate);
+    assert_eq!(rules.len(), 3);
+    assert_eq!(rules.iter().filter(is_open).count(), 2, "asked again");
     Ok(())
 }
 
@@ -524,6 +531,47 @@ fn not_by_a_closed_rule() -> Result<()> {
     find_next(&repo)?;
     assert_eq!(held(&repo, row)?.book, Some(book));
     assert_ne!(repo.above(row)?[0].outcome, Some(Outcome::Duplicate));
+    Ok(())
+}
+
+fn anew(step: &str, tries: usize, request: &Value) -> Value {
+    let book = &request["books"][0]["book"];
+    match step {
+        "derive" => json!({"invariants":[
+            {"words":WIDE_SHOWN,"harm":"low","book":book,"wide":WIDE_SAVED}]}),
+        _ => filing(step, tries, request),
+    }
+}
+
+fn beside_a_closed_rule() -> Result<()> {
+    let dir = tempdir()?;
+    let repo = start(dir.path())?;
+    let book = wide(&repo, BOOK, None)?;
+    let closed = wide(&repo, WIDE_SHOWN, Some(book))?;
+    end(&repo, closed, "declined")?;
+    promised(&repo, "A number stays")?;
+    drop(tried(&repo, anew)?);
+    let rules = listed(&repo, Kind::Invariant)?;
+    let is_new = |rule: &&Row| rule.words == WIDE_SAVED && rule.id > closed;
+    assert_eq!(rules.iter().filter(is_new).count(), 1, "lost: {rules:?}");
+    Ok(())
+}
+
+fn not_below_a_closed_rule(closed: &str) -> Result<()> {
+    let dir = tempdir()?;
+    let repo = start(dir.path())?;
+    let book = wide(&repo, BOOK, None)?;
+    let rule = wide(&repo, RULE, Some(book))?;
+    place(&repo, rule, "other.ts")?;
+    let is_offered = || -> Result<bool> {
+        let offered = repo.offered(0)?;
+        Ok(offered.iter().any(|row| row.kind == Kind::Files))
+    };
+    assert!(is_offered()?);
+    end(&repo, rule, closed)?;
+    assert!(!is_offered()?, "searched below a {closed} rule");
+    end(&repo, rule, "written")?;
+    assert!(is_offered()?);
     Ok(())
 }
 

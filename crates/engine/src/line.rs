@@ -58,7 +58,8 @@ const TAKE: &str =
     "UPDATE line SET state = 'taken', run = ?2, tries = tries + 1, takes = takes + 1,
         misses = 0
     WHERE id = ?1 AND state = 'waiting' AND after_ms <= ?3 AND (kind <> 'files' OR parent NOT IN (
-        SELECT id FROM line WHERE kind = 'invariant' AND outcome = 'disputed')) RETURNING record";
+        SELECT id FROM line WHERE kind = 'invariant'
+            AND outcome IN ('disputed', 'stale', 'duplicate', 'declined'))) RETURNING record";
 const DONE: &str = "UPDATE line SET state = 'done', outcome = ?3,
         body = json_remove(body, '$.attempts.passed')
     WHERE id = ?1 AND state = 'taken' AND takes = ?2";
@@ -88,7 +89,8 @@ const DUE: &str = "SELECT id FROM line
     WHERE iif(kind = 'approval', state <> 'done' AND body ->> '$.merged_nr' IS NULL,
         state = 'waiting' AND after_ms <= ?1)
     AND (kind NOT IN ('fix', 'approval') OR run IS NOT NULL) AND (kind <> 'files' OR parent NOT IN (
-        SELECT id FROM line WHERE kind = 'invariant' AND outcome = 'disputed'))";
+        SELECT id FROM line WHERE kind = 'invariant'
+            AND outcome IN ('disputed', 'stale', 'duplicate', 'declined')))";
 const UP: &str = "up (id, asked, is_idle, is_wide, harm, parent) AS (
         SELECT id, CASE added_by WHEN 'agent' THEN 1 + (kind = 'bug')
                 WHEN 'symbiote' THEN iif(kind = 'files', NULL, 0) ELSE 0 END, added_by = 'idle',
