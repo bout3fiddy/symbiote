@@ -214,6 +214,12 @@ fn project(root: &Path, case: Case) -> Result<Repo> {
     fs::write(root.join("bun.lock"), lock)?;
     fs::write(root.join(code.path), code.source)?;
     fs::write(root.join("moved.test.ts"), test)?;
+    if variant == "mixed" {
+        fs::write(root.join("Cargo.toml"), "[package]\nname = \"mixed\"\n")?;
+        for at in 0..8 {
+            fs::write(root.join(format!("part{at}.rs")), "pub fn part() {}\n")?;
+        }
+    }
     repo.git(&["add", "-f", "-A"])?;
     repo.git(&["-c", "commit.gpgSign=false", "commit", "-qm", "project"])?;
     Ok(repo)
@@ -228,11 +234,15 @@ fn looked(repo: &Repo, holes: &[Hole]) -> Result<Vec<Row>> {
 }
 
 fn again(repo: &Repo, holes: &[Hole]) -> Result<Vec<Row>> {
+    looked_as(repo, holes, None)
+}
+
+fn looked_as(repo: &Repo, holes: &[Hole], run: Option<Runtime>) -> Result<Vec<Row>> {
     let mut source = Known(holes.to_vec());
     let check = || Ok(());
-    if let Due::Now(wanted) = due(repo, "known", now_ms()?, &check)? {
+    if let Due::Now(wanted) = due(repo, ("known", run), now_ms()?, &check)? {
         let records = source.fetch(wanted.packages())?;
-        let is_kept = record(repo, "known", (wanted, records), now_ms()?, &check)?;
+        let is_kept = record(repo, ("known", run), (wanted, records), now_ms()?, &check)?;
         assert!(is_kept, "the look was overtaken");
     }
     let mut rows = repo.rows(Some(Kind::Bug), None)?;
@@ -318,6 +328,15 @@ fn unsuitable() -> Result<()> {
         let rows = looked(&repo, &[("GHSA-zod", "4.0.0", fixed)])?;
         assert!(rows.is_empty(), "listed {} {fixed}", case.requirement);
     }
+    let dir = tempdir()?;
+    let mixed = Case {
+        variant: "mixed",
+        ..PLAIN
+    };
+    let repo = project(dir.path(), mixed)?;
+    assert!(looked(&repo, &[CURED])?.is_empty(), "filed for Bun unrun");
+    assert_eq!(looked_as(&repo, &[CURED], Some(Runtime::Bun))?.len(), 1);
+    assert!(looked(&repo, &[CURED])?.is_empty(), "left a row unrun");
     let dir = tempdir()?;
     let repo = project(dir.path(), PLAIN)?;
     let shut = r#"{"exclude":["bun.lock"]}"#;

@@ -13,7 +13,7 @@ use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Component, Path};
-use symbiote_core::advisory::{AdvisoryRecord, LockedPackage, compatible};
+use symbiote_core::advisory::{AdvisoryRecord, compatible};
 use symbiote_core::{Change, Claim, Edit, FindingKind, Severity, Update};
 use tempfile::TempDir;
 
@@ -56,7 +56,7 @@ fn candidate(ledger: &AdvisoryLedger, item: &AdvisoryRecord) -> Option<Update> {
         lockfile: declared.lockfile.clone(),
         manifest: declared.manifest.clone(),
         section: declared.section.clone(),
-        lock: ledger.lock_hash.clone(),
+        lock: String::new(),
     })
 }
 
@@ -71,7 +71,11 @@ fn is_plain(entry: &Value, name: &str, version: &str) -> bool {
 }
 
 impl Repo {
-    pub(super) fn line_up_updates(&self, ledger: &AdvisoryLedger) -> Result<()> {
+    pub(super) fn line_up_updates(
+        &self,
+        ledger: &AdvisoryLedger,
+        runtime: Option<Runtime>,
+    ) -> Result<()> {
         let mut wanted = BTreeMap::new();
         for item in &ledger.items {
             if let Some(update) = candidate(ledger, item) {
@@ -82,22 +86,29 @@ impl Repo {
         let mut drafts = vec![];
         if !wanted.is_empty() {
             let base = self.base()?;
-            let blob = format!("{}:{LOCKFILE}", base.head);
-            let lock = self.bytes(&["cat-file", "blob", &blob], vec![], FILE_BYTES_MAX)?;
-            let lock = read_bun_lock(&String::from_utf8(lock)?).context("unreadable lockfile")?;
-            let inventory = self.discover_base(base, None)?;
-            let mut choices = inventory.choices.iter();
-            let runtime = choices.find(|choice| choice.manifest == LOCKFILE);
+            let read = |path: &str| -> Result<String> {
+                let blob = format!("{}:{path}", base.head);
+                let raw = self.bytes(&["cat-file", "blob", &blob], vec![], FILE_BYTES_MAX)?;
+                Ok(String::from_utf8(raw)?)
+            };
+            let text = read(LOCKFILE)?;
+            let lock = read_bun_lock(&text).context("unreadable lockfile")?;
+            let root = digest([&*read("package.json")?, &text]);
+            let inventory = self.discover_base(base.clone(), runtime)?;
+            let run = inventory.selection();
+            let is_bun = |choice: &&crate::Choice| choice.runtime == run;
+            let mut choices = inventory.choices.iter().filter(is_bun);
+            let is_run = choices.any(|choice| choice.manifest == LOCKFILE);
             let is_wanted = |update: &Update| {
                 let entry = &lock["packages"][&update.package];
                 let is_open = [&update.manifest, &update.lockfile]
                     .iter()
                     .all(|path| inventory.guidance.permits(path));
-                is_open && is_plain(entry, &update.package, &update.from)
+                is_run && is_open && is_plain(entry, &update.package, &update.from)
             };
-            for (update, severity) in wanted.into_values().filter(|(one, _)| is_wanted(one)) {
-                let runtime = runtime.map(|choice| choice.runtime);
-                drafts.extend(runtime.map(|runtime| drafted(update, runtime, severity)));
+            for (mut update, severity) in wanted.into_values().filter(|(one, _)| is_wanted(one)) {
+                update.lock.clone_from(&root);
+                drafts.push(drafted(update, run, severity));
             }
         }
         assert!(drafts.len() <= ledger.items.len());
@@ -148,13 +159,15 @@ fn installed_command(name: &str, version: &str) -> Vec<String> {
     vec!["bun".into(), "-e".into(), script]
 }
 
-fn digest(files: &[Patch]) -> String {
+fn digest<'a>(texts: impl IntoIterator<Item = &'a str>) -> String {
     let mut hasher = Sha256::new();
-    for file in files {
-        hasher.update(&file.contents);
+    let mut count = 0;
+    for text in texts {
+        hasher.update(text);
         hasher.update(b"\0");
+        count += 1;
     }
-    assert!(!files.is_empty());
+    assert_eq!(count, 2);
     format!("{:x}", hasher.finalize())
 }
 
@@ -280,7 +293,8 @@ impl Snapshot {
             });
         }
         assert_eq!(files.len(), paths.len());
-        ensure!(digest(&files) == change.resolved, "not the files resolved");
+        let texts = files.iter().map(|file| file.contents.as_str());
+        ensure!(digest(texts) == change.resolved, "not the files resolved");
         let installed = installed_command(&update.package, &update.to);
         let install = install_command("--frozen-lockfile");
         let edit = edit.clone();
@@ -323,21 +337,15 @@ impl Resolution {
         ensure!(expected == after, ENTRY_ONLY);
         let new = [&self.manifest[..], resolved];
         let mut edits = vec![];
-        let mut files = vec![];
         for (at, path) in [&update.manifest, &update.lockfile].into_iter().enumerate() {
             edits.extend(lines_changed(path, (&self.old[at], new[at]))?);
-            files.push(Patch {
-                path: path.clone(),
-                mode: "100644".into(),
-                contents: new[at].to_owned(),
-            });
         }
-        assert_eq!(edits.len() >= 2, files.len() == 2);
+        assert!(edits.len() >= 2);
         let change = Change {
             update: update.clone(),
             integrity: release.integrity,
             published: release.published,
-            resolved: digest(&files),
+            resolved: digest(new),
         };
         let edit = Edit {
             invariant: None,
@@ -345,18 +353,5 @@ impl Resolution {
             edits,
         };
         Ok(Resolved { change, edit })
-    }
-}
-
-impl Resolved {
-    pub fn package(&self) -> LockedPackage {
-        let update = &self.change.update;
-        assert!(!update.package.is_empty());
-        assert_ne!(update.from, update.to);
-        LockedPackage {
-            ecosystem: "npm".into(),
-            name: update.package.clone(),
-            version: update.to.clone(),
-        }
     }
 }

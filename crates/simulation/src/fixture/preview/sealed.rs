@@ -155,6 +155,14 @@ fn turned_down(case: Case, says: Says, end: Outcome, due: &[&str]) -> Result<()>
     assert!(repo.approvals()?.is_empty());
     assert_eq!(repo.above(row)?[0].outcome, Some(end), "left to try again");
     assert!(looked(&repo, &[CURED])?.is_empty(), "tried twice");
+    fs::create_dir_all(repo.root.join("tool"))?;
+    fs::write(repo.root.join("tool/go.sum"), "x.test/y v1.0.0 h1:z\n")?;
+    repo.git(&["add", "-f", "tool"])?;
+    repo.git(&["-c", "commit.gpgSign=false", "commit", "-qm", "tool"])?;
+    assert!(
+        looked(&repo, &[CURED])?.is_empty(),
+        "tried for another lock"
+    );
     touch(&repo)?;
     let rows = looked(&repo, &[CURED])?;
     assert!(rows.first().is_some_and(|next| next.id != row));
@@ -210,6 +218,43 @@ fn waits(variant: &'static str) -> Result<()> {
     Ok(())
 }
 
+const LATER: Hole = ("GHSA-zod", "4.0.0", "4.6.7");
+
+fn retired() -> Result<()> {
+    let dir = tempdir()?;
+    let young = Case {
+        variant: "young",
+        ..PLAIN
+    };
+    let repo = project(dir.path(), young)?;
+    let row = listed(&repo)?;
+    worked(&repo, Says::Yes, &[CURED])?;
+    let next = looked(&repo, &[LATER])?.swap_remove(0);
+    assert!(next.id != row && next.after_ms == 0, "inherited the wait");
+    let row = listed(&repo)?;
+    worked(&repo, Says::Yes, &[CURED])?;
+    assert_eq!(repo.above(row)?[0].outcome, None);
+    assert!(looked(&repo, &[])?.is_empty(), "kept a young closed hole");
+    let row = listed(&repo)?;
+    let unsent = || -> Result<&mut MemHost> { bail!("nothing was sent") };
+    repo.refuse(row, ("not this one", false), unsent)?;
+    assert_eq!(looked(&repo, &[LATER])?.len(), 1);
+    assert!(looked(&repo, &[CURED])?.is_empty(), "kept a replaced row");
+    Ok(())
+}
+
+fn survivors() -> Result<()> {
+    let dir = tempdir()?;
+    let repo = project(dir.path(), PLAIN)?;
+    looked(&repo, &[CURED, ("GHSA-two", "4.2.0", "4.6.6")])?;
+    let run = worked(&repo, Says::Yes, &[CURED])?;
+    assert_eq!(run.outcome, Outcome::Ready);
+    let proof = repo.inspect(run.ticket.id, true)?;
+    let proof = &proof["evidence"]["candidate"]["proof"];
+    assert_eq!(proof["update"]["update"]["ids"], json!(["GHSA-zod"]));
+    Ok(())
+}
+
 fn refusal_kept() -> Result<()> {
     let dir = tempdir()?;
     let repo = project(dir.path(), PLAIN)?;
@@ -217,6 +262,10 @@ fn refusal_kept() -> Result<()> {
     let run = worked(&repo, Says::Yes, &[CURED])?;
     assert_eq!(run.outcome, Outcome::Ready);
     let fix = repo.approvals()?.swap_remove(0);
+    assert_eq!(looked(&repo, &[])?.len(), 1, "retired a waiting approval");
+    let row = looked(&repo, &[LATER])?.swap_remove(0);
+    let kept = row.bug()?.update.as_ref().context("no update")?;
+    assert_eq!(kept.to, "4.6.6", "rewrote a row awaiting approval");
     let unsent = || -> Result<&mut MemHost> { bail!("nothing was sent") };
     repo.refuse(fix.id, ("not now", false), unsent)?;
     touch(&repo)?;
@@ -238,7 +287,12 @@ fn moved(file: &str, change: fn(&str) -> String, end: &str) -> Result<()> {
         repo.git(&["show", &at]).ok()
     });
     let text = fixture_text(repo.root.join(file)).unwrap_or_default();
-    fs::write(repo.root.join(file), change(&text))?;
+    let next = change(&text);
+    if next == text {
+        let mode = std::os::unix::fs::PermissionsExt::from_mode(0o755);
+        fs::set_permissions(repo.root.join(file), mode)?;
+    }
+    fs::write(repo.root.join(file), next)?;
     repo.git(&["add", "-f", file])?;
     repo.git(&["-c", "commit.gpgSign=false", "commit", "-qm", "moved"])?;
     let main = repo.base()?.head;
@@ -284,10 +338,13 @@ pub(in super::super) fn replay() -> Result<()> {
         |lock| lock.replace("left@1.0.0", "left@1.0.1"),
         "stale",
     )?;
+    moved("bun.lock", str::to_owned, "stale")?;
     let with = |variant| Case { variant, ..PLAIN };
     let dir = tempdir()?;
     sealed(&project(dir.path(), with("big"))?)?;
     kept_rows()?;
+    retired()?;
+    survivors()?;
     refusal_kept()?;
     for variant in ["young", "unpublished", "rewrites"] {
         waits(variant)?;

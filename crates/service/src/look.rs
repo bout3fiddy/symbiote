@@ -4,7 +4,7 @@ use std::thread::JoinHandle;
 use std::time::Duration;
 use symbiote_core::advisory::AdvisoryRecord;
 use symbiote_engine::advisory::{AdvisorySource, Due, Wanted, due, record};
-use symbiote_engine::{Repo, now_ms};
+use symbiote_engine::{Repo, Runtime, now_ms};
 
 pub const LOOK_AGAIN_MS: u64 = 60 * 1000;
 pub const LOOK_RETRY_MS: u64 = 60 * 60 * 1000;
@@ -30,6 +30,7 @@ struct Pending {
 
 #[derive(Default)]
 pub struct Look {
+    pub runtime: Option<Runtime>,
     pending: Option<Pending>,
     fetching: Option<JoinHandle<()>>,
     seen: Option<(String, u64)>,
@@ -78,7 +79,7 @@ impl Look {
                 self.join()?;
                 let check = checked(clock, is_over);
                 let wanted = (pending.wanted, records?);
-                if !record(repo, pending.name, wanted, now_ms, &check)? {
+                if !record(repo, (pending.name, self.runtime), wanted, now_ms, &check)? {
                     self.seen = None;
                 }
             }
@@ -132,7 +133,7 @@ impl Look {
         }
         let mut source = source();
         let name = source.name();
-        match due(repo, name, now_ms, &checked(clock, is_over))? {
+        match due(repo, (name, self.runtime), now_ms, &checked(clock, is_over))? {
             Due::At(due_ms) => self.seen = Some((head, due_ms)),
             Due::Now(wanted) => {
                 let (sender, answer) = sync_channel(1);
@@ -170,14 +171,17 @@ fn checked<'a>(
 }
 
 pub fn look_out<S: AdvisorySource + Send + 'static>(
-    repo: &Repo,
+    (repo, runtime): (&Repo, Option<Runtime>),
     source: impl Fn() -> S,
     is_ready: impl Fn() -> bool,
     is_over: impl Fn() -> bool,
 ) {
     assert!(repo.root.is_absolute());
     assert!(repo.state_dir.is_absolute());
-    let mut look = Look::default();
+    let mut look = Look {
+        runtime,
+        ..Look::default()
+    };
     let clock = || now_ms().unwrap_or(u64::MAX);
     while !is_over() {
         if is_ready()

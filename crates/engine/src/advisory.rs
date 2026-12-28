@@ -112,7 +112,12 @@ impl Wanted {
     }
 }
 
-pub fn due(repo: &Repo, source: &str, now_ms: u64, check: &dyn Fn() -> Result<()>) -> Result<Due> {
+pub fn due(
+    repo: &Repo,
+    (source, runtime): (&str, Option<Runtime>),
+    now_ms: u64,
+    check: &dyn Fn() -> Result<()>,
+) -> Result<Due> {
     ensure!(!source.is_empty(), "missing advisory source");
     let head = repo.base()?.head;
     let locked = inventory::collect_locked(repo, &head, check)?;
@@ -122,7 +127,7 @@ pub fn due(repo: &Repo, source: &str, now_ms: u64, check: &dyn Fn() -> Result<()
     {
         let at_ms = saved.ledger.scanned_ms.saturating_add(DAY_MS);
         assert!(at_ms > now_ms);
-        repo.line_up_updates(&saved.ledger)?;
+        repo.line_up_updates(&saved.ledger, runtime)?;
         return Ok(Due::At(at_ms));
     }
     Ok(Due::Now(Wanted {
@@ -134,7 +139,7 @@ pub fn due(repo: &Repo, source: &str, now_ms: u64, check: &dyn Fn() -> Result<()
 
 pub fn record(
     repo: &Repo,
-    source: &str,
+    (source, runtime): (&str, Option<Runtime>),
     (wanted, records): (Wanted, Vec<AdvisoryRecord>),
     now_ms: u64,
     check: &dyn Fn() -> Result<()>,
@@ -153,7 +158,7 @@ pub fn record(
         review: None,
     };
     cache::save(repo, &entry)?;
-    repo.line_up_updates(&entry.ledger)?;
+    repo.line_up_updates(&entry.ledger, runtime)?;
     Ok(true)
 }
 

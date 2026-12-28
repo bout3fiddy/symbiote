@@ -655,7 +655,9 @@ fn stopped(repo: &Repo) -> Result<()> {
                 None => Feed::Silent,
             };
             let is_ready = || is_ready.load(Ordering::SeqCst);
-            look_out(repo, source, is_ready, || is_over.load(Ordering::SeqCst));
+            look_out((repo, None), source, is_ready, || {
+                is_over.load(Ordering::SeqCst)
+            });
         });
         std::thread::sleep(POLL * 50);
         assert_eq!(asked.load(Ordering::SeqCst), 0, "looked before the sync");

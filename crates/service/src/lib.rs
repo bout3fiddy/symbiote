@@ -85,7 +85,14 @@ pub fn run<H: Host>(repo: &Repo, settings: &Settings, host: &H) -> Result<()> {
             let is_over = || is_over.load(Ordering::Relaxed) || service.stopped();
             let is_ready = || !repo.is_paused().unwrap_or(true);
             scope.spawn(move || idle::keep(H::MACHINE, (repo, settings.runtime), is_over));
-            scope.spawn(move || look_out(repo, || host.advisories(), is_ready, is_over));
+            scope.spawn(move || {
+                look_out(
+                    (repo, settings.runtime),
+                    || host.advisories(),
+                    is_ready,
+                    is_over,
+                )
+            });
         }
         let watched = service.watch(signal);
         is_over.store(true, Ordering::Relaxed);

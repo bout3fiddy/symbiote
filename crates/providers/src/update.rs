@@ -21,7 +21,7 @@ pub fn resolve(
         Err(why) => return Ok(Err(format!("{why:#}"))),
     };
     let answer = machine::resolve(sandbox.machine(), resolution.path(), &resolution.config())?;
-    let resolved = match resolution.accept(&answer) {
+    let mut resolved = match resolution.accept(&answer) {
         Ok(resolved) => resolved,
         Err(why) => return Ok(Err(format!("{why:#}"))),
     };
@@ -30,23 +30,26 @@ pub fn resolve(
     if now_ms()? < old_ms {
         return Err(Young(old_ms).into());
     }
-    let new = resolved.package();
-    let old = LockedPackage {
-        version: update.from.clone(),
-        ..new.clone()
+    let held = |version: &str| LockedPackage {
+        ecosystem: "npm".into(),
+        name: update.package.clone(),
+        version: version.into(),
     };
-    let holes = source.fetch(&[old, new])?;
+    let holes = source.fetch(&[held(&update.from), held(&update.to)])?;
     if let Some(hole) = holes.iter().find(|hole| hole.version == update.to) {
         let (id, package) = (&hole.id, &hole.package);
         return Ok(Err(format!("the update brings in {id} in {package}")));
     }
-    if !holes.iter().any(|hole| update.ids.contains(&hole.id)) {
+    let ids = &mut resolved.change.update.ids;
+    ids.retain(|id| holes.iter().any(|hole| hole.id == *id));
+    if ids.is_empty() {
         let held = format!("{} {}", update.package, update.from);
         return Ok(Err(format!("no advisory names {held} any more")));
     }
-    assert_eq!(&resolved.change.update, update);
     assert!(!resolved.edit.edits.is_empty());
-    assert_eq!(resolved.package().version, update.to);
+    assert_eq!(resolved.change.update.to, update.to);
+    assert!(update.ids.len() >= resolved.change.update.ids.len());
+    assert!(!resolved.change.update.ids.is_empty());
     Ok(Ok(resolved))
 }
 
@@ -65,9 +68,9 @@ pub fn prove(
             return Ok(Reply::Installed(false));
         }
     };
-    let ids = update.ids.join(", ");
+    let ids = change.update.ids.join(", ");
     let failure = format!("{} {} is affected by {ids}", update.package, update.from);
-    assert!(!update.ids.is_empty());
+    assert!(!change.update.ids.is_empty());
     assert!(!edit.edits.is_empty());
     let proof = Proof {
         claim: claim.clone(),

@@ -216,6 +216,14 @@ impl Repo {
             Err(_) if plan.undo.is_some() => return Ok(None),
             taken => taken?,
         };
+        if let Some(change) = &candidate.proof.update {
+            let (manifest, lockfile) = (&change.update.manifest, &change.update.lockfile);
+            let (from, to) = (&trace.run.base.head, &plan.base.head);
+            let diff = ["diff", "--name-only", from, to, "--", manifest, lockfile];
+            if !self.git(&diff)?.is_empty() {
+                return Ok(None);
+            }
+        }
         let installed = candidate.proof.update.as_deref().map_or(Ok(()), |change| {
             let done = snapshot.install(&mut plan, (change, &candidate.edit));
             done.map_err(|why| format!("{why:#}"))
