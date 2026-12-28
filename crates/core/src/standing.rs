@@ -21,6 +21,8 @@ pub struct Tally {
     pub tries: [f64; 2],
     pub right: [f64; 2],
     pub open: f64,
+    #[serde(skip)]
+    pub silent: f64,
     pub given: f64,
     pub usd: f64,
     pub minutes: f64,
@@ -95,7 +97,8 @@ impl Tally {
 
     fn paid(&self) -> f64 {
         assert!(self.given >= 0.0 && self.given <= self.count());
-        self.tried() - self.given
+        assert!(self.silent >= 0.0 && self.silent <= self.open);
+        self.tried() - self.given - self.silent
     }
 
     fn add(self, other: &Self) -> Self {
@@ -105,6 +108,7 @@ impl Tally {
             tries: sum(self.tries, other.tries),
             right: sum(self.right, other.right),
             open: self.open + other.open,
+            silent: self.silent + other.silent,
             given: self.given + other.given,
             usd: self.usd + other.usd,
             minutes: self.minutes + other.minutes,
@@ -196,6 +200,13 @@ impl Standings {
         tally.right[kind] += if right { weight } else { 0.0 };
         assert!(tally.right[kind] <= tally.tries[kind]);
         assert!(tally.count() >= tally.right[kind]);
+    }
+
+    pub fn unanswered(&mut self, job: Action, model: &str, weight: f64) {
+        self.tried(job, model, Truth::Open, false, weight);
+        let tally = self.tally(job, model);
+        tally.silent += weight;
+        assert!(tally.silent <= tally.open);
     }
 
     pub fn voted(

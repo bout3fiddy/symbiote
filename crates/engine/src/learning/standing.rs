@@ -194,7 +194,7 @@ impl Trace {
                 }
                 let is_silent = |model: &&str| !heard.iter().any(|(known, _)| known == model);
                 for model in asked(stage).into_iter().filter(is_silent) {
-                    standings.tried(job, model, Truth::Open, false, weight);
+                    standings.unanswered(job, model, weight);
                 }
             }
         }
@@ -213,11 +213,8 @@ impl Trace {
             };
             let nano_usd = bill.estimated_nano_usd.unwrap_or_default();
             standings.spent(job, model, nano_usd, weight);
-            let is_answered = !matches!(
-                bill.reason.as_deref(),
-                Some("interrupted" | "provider_failure")
-            );
-            if job != Action::Hunt && is_answered {
+            let is_cut_off = bill.reason.as_deref() == Some("interrupted");
+            if job != Action::Hunt && !is_cut_off {
                 let whole_ms = bill.duration_ms.unwrap_or_default();
                 let own_ms = whole_ms.saturating_sub(bill.wait_ms.unwrap_or_default());
                 standings.took(job, model, own_ms as f64 / 60_000.0, weight);
