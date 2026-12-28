@@ -38,8 +38,7 @@ struct Named {
 #[derive(Deserialize)]
 struct Range {
     r#type: String,
-    #[serde(default)]
-    events: Vec<Value>,
+    events: Vec<Event>,
 }
 
 impl Report {
@@ -70,7 +69,10 @@ impl Report {
 impl Named {
     fn is(&self, package: &LockedPackage) -> bool {
         assert!(!package.name.is_empty());
-        let alike = |name: &str| name.to_ascii_lowercase().replace(['_', '.'], "-");
+        let alike = |name: &str| {
+            let words = name.split(['-', '_', '.']).filter(|word| !word.is_empty());
+            words.collect::<Vec<_>>().join("-").to_ascii_lowercase()
+        };
         let is_same = match package.ecosystem.as_str() {
             "PyPI" => alike(&self.name) == alike(&package.name),
             _ => self.name == package.name,
@@ -82,13 +84,10 @@ impl Named {
 
 impl Entry {
     fn affected(&self) -> Vec<Affected> {
-        let events = |range: &Range| {
-            let events = range.events.iter();
-            let read = events.filter_map(|event| Event::deserialize(event).ok());
-            Affected::Range(read.collect())
-        };
         let ranges = self.ranges.iter().filter(|range| range.r#type != "GIT");
-        let mut found: Vec<_> = ranges.map(events).collect();
+        let mut found: Vec<_> = ranges
+            .map(|range| Affected::Range(range.events.clone()))
+            .collect();
         found.push(Affected::Versions(self.versions.clone()));
         assert!(!found.is_empty());
         assert!(found.len() <= self.ranges.len() + 1);

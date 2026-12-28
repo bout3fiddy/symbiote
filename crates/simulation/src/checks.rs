@@ -342,7 +342,8 @@ fn classification() -> Result<()> {
     second[0]["versions"] = json!(["1.0", "1.4.0"]);
     let ranges = second[0]["ranges"].as_array_mut().context("no ranges")?;
     ranges.push(json!({"type":"GIT","events":[{"introduced":"0"},{"limit":"a"}]}));
-    ranges.push(json!({"type":"ECOSYSTEM","events":[{"fixed":"1.5"}]}));
+    let limited = json!([{"introduced":"1.4.1"},{"limit":"1.4.2"},{"fixed":"1.5"}]);
+    ranges.push(json!({"type":"ECOSYSTEM","events":limited}));
     let open = json!([entry(
         "some-pkg",
         json!([{"introduced":"0"},{"last_affected":"2.0"}])
@@ -378,6 +379,16 @@ fn classification() -> Result<()> {
 fn notices(package: &symbiote_core::advisory::LockedPackage) -> Result<()> {
     use symbiote_engine::advisory::Report;
     let named = json!({"ecosystem": package.ecosystem, "name": package.name});
+    for events in [
+        json!(null),
+        json!([{"introduced":0}]),
+        json!([{"fixd":"1.0"}]),
+    ] {
+        let ranges = json!([{"type":"SEMVER","events":events}]);
+        let report = json!({"id":"R-1","affected":[{"package":named,"ranges":ranges}]});
+        let report = serde_json::from_value::<Report>(report);
+        assert!(report.is_err(), "a range nobody can read taken for none");
+    }
     for (key, value, is_kept) in [
         ("withdrawn", json!("2026-01-01T00:00:00Z"), false),
         ("informational", json!("unmaintained"), false),

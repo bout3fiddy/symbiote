@@ -7,6 +7,7 @@ pub enum Event {
     Introduced(String),
     Fixed(String),
     LastAffected(String),
+    Limit(String),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -123,7 +124,7 @@ pub fn first_fixed(ecosystem: &str, affected: &[Affected], version: &str) -> Opt
     });
     let fixes = events.filter_map(|event| match event {
         Event::Fixed(at) => Some(at.clone()),
-        Event::Introduced(_) | Event::LastAffected(_) => None,
+        Event::Introduced(_) | Event::LastAffected(_) | Event::Limit(_) => None,
     });
     let found = fixes
         .filter(|at| order(at, version).is_gt())
@@ -150,8 +151,10 @@ fn holds(ecosystem: &str, affected: &Affected, version: &str) -> bool {
     };
     let reached = events.iter().filter_map(|event| {
         let (at, is_reached) = match event {
-            Event::Introduced(at) | Event::Fixed(at) => (at, order(at, version).is_le()),
             Event::LastAffected(at) => (at, order(at, version).is_lt()),
+            Event::Introduced(at) | Event::Fixed(at) | Event::Limit(at) => {
+                (at, order(at, version).is_le())
+            }
         };
         is_reached.then_some((at, event))
     });

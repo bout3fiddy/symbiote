@@ -126,7 +126,7 @@ fn record(pkg: &LockedPackage, hole: &AdvisoryInput) -> AdvisoryRecord {
         version: pkg.version.clone(),
         severity: hole.severity,
         summary: clip(&hole.summary, FIELD_CHARS_MAX),
-        fixed: fixed.map_or(UNFIXED.into(), |version| clip(&version, ID_CHARS_MAX)),
+        fixed: fixed.unwrap_or_else(|| UNFIXED.into()),
         reachable: None,
         reason: None,
     }
