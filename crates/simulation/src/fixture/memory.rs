@@ -121,6 +121,13 @@ impl Model for EpisodicModel {
             let model = q["model"].as_str().context("missing model")?;
             let turn = self.turn;
             self.turn += 1;
+            if self.phase == 0 && turn >= 8 {
+                let asked = merge_payload(&q)?;
+                let asked = asked["instructions"].as_str().context("no question")?;
+                let is_first = asked.contains("works less well with it?");
+                assert_eq!(is_first, turn == 8, "question for another seat: {turn}");
+                assert_ne!(is_first, asked.contains("ADVERSARIAL CHECKLIST"));
+            }
             let usage = json!({
                 "input_tokens":12,"input_tokens_details":{"cached_tokens":4},"output_tokens":9
             });

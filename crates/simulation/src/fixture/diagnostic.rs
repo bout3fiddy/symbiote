@@ -98,7 +98,7 @@ struct CheckRetry {
     case: Sample,
     reject_review: bool,
     is_forgotten: bool,
-    verdicts: Vec<(Value, &'static str)>,
+    verdicts: Vec<(Value, bool, &'static str)>,
 }
 impl Model for CheckRetry {
     fn complete(&mut self, input: Request<'_>) -> Result<Response> {
@@ -121,7 +121,9 @@ impl Model for CheckRetry {
                 }
             } else {
                 let earlier = VERDICTS.map(|verdict| q["messages"].to_string().contains(verdict));
-                let is_own = |verdict| self.verdicts.contains(&(q["model"].clone(), verdict));
+                let is_first = stage_text(&q).contains("works less well with it?");
+                let own = |verdict| (q["model"].clone(), is_first, verdict);
+                let is_own = |verdict| self.verdicts.contains(&own(verdict));
                 let expected = match turn {
                     6 | 9 | 10 => [true; 2],
                     _ => VERDICTS.map(|verdict| !self.is_forgotten && is_own(verdict)),
@@ -133,7 +135,7 @@ impl Model for CheckRetry {
                     1 | 2 | 11 | 12 => json!({"approve":true,"reason":"supported"}),
                     4 | 5 | 7 | 8 => {
                         let summary = VERDICTS[(turn - 1) % 3];
-                        self.verdicts.push((q["model"].clone(), summary));
+                        self.verdicts.push(own(summary));
                         json!({"approve":false,"reason":"overfit","summary":summary})
                     }
                     3 => draft(0),

@@ -5,13 +5,13 @@ use crate::catalog::MODELS;
 use anyhow::{Context, Result, ensure};
 use serde::Deserialize;
 use serde_json::{Value, json};
-use std::collections::VecDeque;
 use symbiote_core::ballot::{MAJORITY, VOTERS_MAX, Vote, verdict};
 use symbiote_core::intent::says;
 use symbiote_core::standing::{Seat, Standings};
 use symbiote_core::{Action, Reply, Step, model_family};
 use symbiote_engine::{Basis, Origin, Plan, Sheet, Snapshot};
 
+const CHANGES: &str = "review_changes";
 const QUOTE_CHARS_MIN: usize = 12;
 const UNQUOTED: &str = "An invariant is only wrong with quotes: rule, words of the invariant, and \
     source, at least 12 characters of its own source (of passage or fixed, if the request has \
@@ -53,39 +53,29 @@ pub(super) fn evaluate(
 ) -> Result<Reply> {
     let job = step.action().expect("a job for the panel");
     assert!(matches!(job, Action::Judge | Action::Review));
-    let standings = &task.plan.standings;
-    let related = sheet.exclude_models.clone();
     let is_review = job == Action::Review;
-    let seats = seats(standings, job, &related);
-    ensure!(seats >= MAJORITY, "insufficient independent panel");
-    let mut begun = begun(task)?;
-    let mut heard = if is_review { vec![] } else { related.clone() };
-    let mut pick = |seat| {
-        let known = begun.pop_front().filter(|voter| !is_kin(voter, &heard));
-        let known = known.and_then(|voter| MODELS.iter().find(|model| **model == voter).copied());
-        let voter = known.or_else(|| standings.pick(job, seat, MODELS, &heard))?;
-        assert!(!heard.iter().any(|known| known == voter));
-        heard.push(voter.to_owned());
-        let is_related = is_review && is_kin(voter, &related);
-        heard.extend(related.iter().filter(|_| is_related).cloned());
-        Some(voter)
-    };
+    let mut voters = Voters::new(task, job, sheet.exclude_models.clone())?;
+    let who = if is_review { CHANGES } else { task.who };
+    let special = Exchange { who, ..task };
+    let asked = is_review.then(|| about_changes(stage));
+    let asked = asked.as_ref().unwrap_or(stage);
     let mut ballot = Ballot {
         job,
         votes: Vec::with_capacity(VOTERS_MAX),
         summaries: Vec::with_capacity(VOTERS_MAX),
         silent: Vec::new(),
     };
-    let one = pick(ballot.seat()).expect("a voter");
-    let two = is_review.then(|| pick(Seat::Trial).expect("a second voter"));
+    let one = voters.pick(ballot.seat(), who).expect("a voter");
+    let two = is_review.then(|| voters.pick(Seat::Trial, task.who));
+    let two = two.map(|two| two.expect("a second voter"));
     assert!(two.is_none_or(|two| model_family(two) != model_family(one)));
     let (mut first, mut second) = (Sheet::default(), Sheet::default());
     let (left, right) = match two {
         Some(two) => model.run_parallel(
-            |worker| vote(worker, task, one, stage, &mut first),
+            |worker| vote(worker, special, one, asked, &mut first),
             |worker| vote(worker, task, two, stage, &mut second),
         ),
-        None => (vote(model, task, one, stage, &mut first), None),
+        None => (vote(model, special, one, asked, &mut first), None),
     };
     assert!(right.is_some() || second.meter.calls.is_empty());
     let expected = sheet.meter.calls.len() + first.meter.calls.len() + second.meter.calls.len();
@@ -97,7 +87,7 @@ pub(super) fn evaluate(
     assert_eq!(sheet.meter.calls.len(), expected);
     result.and(sibling)?;
     while verdict(job, &ballot.votes).is_none()
-        && let Some(voter) = pick(ballot.seat())
+        && let Some(voter) = voters.pick(ballot.seat(), task.who)
     {
         let mut payload = stage.clone();
         ballot.dispute(&task.plan.target, &mut payload);
@@ -115,11 +105,60 @@ pub(super) fn evaluate(
     })
 }
 
-fn seats(standings: &Standings, job: Action, related: &[String]) -> usize {
-    let [free, all] = [related, &[]].map(|out| standings.line(job, MODELS, out).len());
-    assert!(free <= all);
-    assert!(all <= MODELS.len());
-    free + usize::from(job == Action::Review && all > free)
+fn about_changes(stage: &Value) -> Value {
+    let whole = include_str!("../../prompts/review.txt");
+    let changes = include_str!("../../prompts/review_changes.txt");
+    let told = stage["instructions"].as_str().unwrap_or_default();
+    let asked = told.replacen(whole, changes, 1);
+    assert!(asked.starts_with(changes));
+    assert!(asked.len() + whole.len() == told.len() + changes.len());
+    let mut stage = stage.clone();
+    stage["instructions"] = json!(asked);
+    stage
+}
+
+struct Voters<'a> {
+    job: Action,
+    standings: &'a Standings,
+    related: Vec<String>,
+    heard: Vec<String>,
+    begun: Vec<(String, String)>,
+}
+
+impl<'a> Voters<'a> {
+    fn new(task: Exchange<'a>, job: Action, related: Vec<String>) -> Result<Self> {
+        let standings = &task.plan.standings;
+        let [free, all] = [&related[..], &[]].map(|out| standings.line(job, MODELS, out).len());
+        assert!(free <= all);
+        assert!(all <= MODELS.len());
+        let is_review = job == Action::Review;
+        let seats = free + usize::from(is_review && all > free);
+        ensure!(seats >= MAJORITY, "insufficient independent panel");
+        Ok(Self {
+            job,
+            standings,
+            heard: if is_review { vec![] } else { related.clone() },
+            related,
+            begun: begun(task)?,
+        })
+    }
+
+    fn pick(&mut self, seat: Seat, who: &str) -> Option<&'static str> {
+        let known = self.begun.iter().position(|(job, _)| job == who);
+        let known = known.map(|at| self.begun.remove(at).1);
+        let known = known.filter(|voter| !is_kin(voter, &self.heard));
+        let known = known.and_then(|voter| MODELS.iter().find(|model| **model == voter).copied());
+        let next = || self.standings.pick(self.job, seat, MODELS, &self.heard);
+        let voter = known.or_else(next)?;
+        assert!(!who.is_empty());
+        assert!(!self.heard.iter().any(|known| known == voter));
+        self.heard.push(voter.to_owned());
+        if self.job == Action::Review && is_kin(voter, &self.related) {
+            self.heard.extend(self.related.iter().cloned());
+        }
+        assert!(is_kin(voter, &self.heard));
+        Some(voter)
+    }
 }
 
 fn is_kin(voter: &str, others: &[String]) -> bool {
@@ -128,16 +167,16 @@ fn is_kin(voter: &str, others: &[String]) -> bool {
     others.iter().any(|other| model_family(other) == family)
 }
 
-fn begun(task: Exchange<'_>) -> Result<VecDeque<String>> {
+fn begun(task: Exchange<'_>) -> Result<Vec<(String, String)>> {
     let known = task.origin.map(Origin::begun).transpose()?;
     let known = known.unwrap_or_default().into_iter();
     assert!(!task.who.is_empty());
     let voters = known.filter_map(|who| {
         let (job, voter) = who.split_once(' ')?;
-        (job == task.who).then(|| voter.to_owned())
+        Some((job.to_owned(), voter.to_owned()))
     });
-    let voters: VecDeque<_> = voters.collect();
-    assert!(voters.iter().all(|voter| !voter.is_empty()));
+    let voters: Vec<_> = voters.collect();
+    assert!(voters.iter().all(|(_, voter)| !voter.is_empty()));
     Ok(voters)
 }
 
