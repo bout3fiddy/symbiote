@@ -1,4 +1,4 @@
-const paint: Record<string, string> = { bug: 'var(--color-bug)', hard: 'var(--color-iron)', checked: 'var(--color-good)', changed: 'var(--color-good-mid)', bare: 'var(--color-stone)' }
+const paint: Record<string, string> = { now: 'var(--color-work)', bug: 'var(--color-bug)', hard: 'var(--color-iron)', checked: 'var(--color-good)', changed: 'var(--color-good-mid)', bare: 'var(--color-stone)' }
 const between = 2
 
 export default function Strand({
@@ -10,7 +10,7 @@ export default function Strand({
 }: {
   lines?: number
   ground?: 'checked' | 'changed' | 'bare'
-  marks?: { id: string; from: number; to: number; tone: 'bug' | 'hard' }[]
+  marks?: { id: string; from: number; to: number; tone: 'bug' | 'hard' | 'now' }[]
   chosen?: string
   wide?: number
 }) {
@@ -20,7 +20,7 @@ export default function Strand({
   const cells = Array.from({ length: Math.ceil(lines / each) }, (_, k) => {
     const [from, to] = [k * each + 1, (k + 1) * each]
     const inside = marks.filter((mark) => mark.from <= to && mark.to >= from)
-    return inside.find((mark) => mark.tone === 'bug') ?? inside[0]
+    return inside.find((mark) => mark.tone === 'now') ?? inside.find((mark) => mark.tone === 'bug') ?? inside[0]
   })
   return (
     <div layer-name="Strand" style={{ display: 'flex', flexWrap: 'wrap', gap: between, width: wide }}>

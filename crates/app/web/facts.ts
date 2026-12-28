@@ -13,6 +13,7 @@ export const gap = 'Fix had a gap'
 export const disagree = 'Two sources disagree'
 
 export const base = (file: string) => file.slice(file.lastIndexOf('/') + 1)
+export const file_of = ({ file }: { file: string }) => (file === '.' ? 'the whole project' : base(file))
 export function known_as(path: string, among: string[]): string {
   const parts = path.split('/')
   let name = parts.pop()!

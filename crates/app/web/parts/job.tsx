@@ -9,6 +9,7 @@ export default function Job({
   states = ['done', 'done', 'done', 'now', 'wait', 'wait', 'wait'],
   href = '',
   seed = 0,
+  doing = 'Reading board_events.ts, lines 120 to 180',
 }: {
   file?: string
   stage?: string
@@ -16,6 +17,7 @@ export default function Job({
   states?: string[]
   href?: string
   seed?: number
+  doing?: string
 }) {
   return (
     <a layer-name="Job" {...(href ? { href, 'data-press': '' } : {})} style={{ display: 'flex', flexDirection: 'column', gap: 'var(--spacing-xs)', paddingTop: 12, paddingBottom: 12, borderTop: 'var(--spacing-hair) solid var(--color-line)', color: 'inherit', textDecoration: 'none' }}>
@@ -27,6 +29,7 @@ export default function Job({
         <Steps states={states} words={false} />
         <span layer-name="Stage name" style={{ display: 'flex', justifyContent: 'flex-end', width: 52, flexShrink: 0 }}><Words firm tone="work">{stage}</Words></span>
       </span>
+      {doing !== '' && <Words kind="small" tone="quiet" cut>{doing}</Words>}
     </a>
   )
 }

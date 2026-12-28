@@ -14,7 +14,7 @@ Everyone the tailnet lets through can read it too. Never use `tailscale funnel` 
 
 ## Finding the way in
 
-A project has three pages. `Home` shows how the code is doing, `Now` shows what is going on, and `Bugs` lists every bug. `Now` has two sides: the files being worked on, and the rules the project must always keep.
+A project has three pages. `Home` shows how the code is doing, `Now` shows what is going on, and `Bugs` lists every bug. `Now` starts with the rules the project must always keep and the agents working on them, and then shows the code with an agent on every file that is open.
 
 Everything else is one press deeper. Press an area, a file, a bug or a figure on `Home` and it opens in front of the page: an area shows its files and which of them have bugs, a file shows its bugs, where they are in it and what else makes it risky, and a bug shows the code, the failing test and the fix. The path at the top leads back up. Escape, the cross or a press beside it closes it, and the browser's back button works at every level.
 
@@ -78,13 +78,17 @@ Text is shown the way it was written: bold, lists and code blocks are formatted,
 
 ## The agents
 
-A blue block with eyes is one of Symbiote's agents, and there is one for each run going on now. On the map an agent stands on its file and hops to the next one when it is done. On the other pages the agents stand in the band at the top. Touch one there, or on the large map, to open its run. How it moves follows its stage: it looks from side to side while it reads, and bobs while it writes. When nothing is being worked on, one grey agent sleeps there instead.
+A blue block with eyes is one of Symbiote's agents, and there is one for each run going on now. On the map an agent stands on the file it has open right now, outlined in blue. When it opens another one it hops there, a line shows where it came from, and a flag says whether it is reading, searching, testing or writing. Both fade after a few seconds. An agent that opens a test stands on the file that test is for. On the other pages the agents stand in the band at the top. Touch one there to open its run. How it moves follows its stage: it looks from side to side while it reads, and bobs while it writes. When nothing is being worked on, one grey agent sleeps there instead.
 
 An agent looks over the edge of an opened file or bug while Symbiote is working on that file.
 
 The small agent under the tabs shows the page you are on. All of this stands still if the device asks for less motion.
 
-The number at the top of the live page counts those agents. An agent that is `preparing` is reading documents, writing down rules, running the simulator or looking for files, and is not in one of the seven stages yet. It stands in the strip above the map, under what it is doing, and so does an agent whose file the map does not draw. The agents in the strip and on the map add up to the number at the top.
+The number at the top of the live page counts those agents. An agent that is `preparing` is reading documents, writing down rules, running the simulator or looking for files, and is not in one of the seven stages yet. It stands under `Rules`, beside the rule or document it is working on. An agent whose file the map does not draw stands below the map. Together they add up to the number at the top.
+
+Touch an agent on the map or under `Rules` to look over its shoulder: the file it has open with those lines in blue, the command it runs, and where it has been. It follows the agent until you press an earlier place, and again when you ask it to.
+
+The app learns all this from the commands Symbiote saves for each run. It reads them every few seconds, only while somebody has the page open and only for runs going on now, so what you see is a few seconds late. It shows the code as it was when the run started: what an agent changes in its own copy since then is not shown.
 
 `Being worked on` is never taller than the map. When more files are going on than fit, the list scrolls and says how many are below.
 

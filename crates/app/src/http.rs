@@ -228,6 +228,7 @@ impl Desk {
                 let boot = request.value("boot").parse().unwrap_or(0);
                 return Self::yard(project, boot, since);
             }
+            "/api/moves" => return Self::moves(project),
             "/api/run" => {
                 let id: u64 = request.value("id").parse()?;
                 let mut run = project.repo.inspect(id, true)?;
@@ -250,6 +251,15 @@ impl Desk {
         let (reply, answer) = mpsc::sync_channel(1);
         project.asks.try_send(Ask::Yard { boot, since, reply })?;
         Ok(answer.recv_timeout(ANSWER_WAIT)?)
+    }
+
+    fn moves(project: &Project) -> Result<Vec<u8>> {
+        assert!(!project.key.is_empty());
+        let (reply, answer) = mpsc::sync_channel(1);
+        project.asks.try_send(Ask::Moves(reply))?;
+        let moves = answer.recv_timeout(ANSWER_WAIT)?;
+        assert!(!moves.is_empty());
+        Ok(moves)
     }
 
     fn source(repo: &Repo, path: &str, head: &str) -> Result<Value> {

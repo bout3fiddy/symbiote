@@ -3,7 +3,7 @@ import { areas_by, mood_of, risky, shown_of, solid, solid_words, worst_of } from
 import type { Facts } from '../facts'
 import { base, gap, is_lost, many, money, span, tries } from '../facts'
 import type { Point } from '../focus'
-import { Crew, Crowd, workers_of } from '../crew'
+import { Crowd, Moving, workers_of } from '../crew'
 import { doing, points_of } from '../focus'
 import { bugs_by, reading_by, rules_by, severities, severity_names, severity_of, stands_of } from '../health'
 import { to_inside, to_view } from '../links'
@@ -137,7 +137,7 @@ function Code({ facts, now, size }: { facts: Facts; now: number; size: number })
         <div class="find" onInput={(e) => seek((e.target as HTMLInputElement).value)}><Field hint={`Find one of ${many(facts.files.length, 'file')}`} /></div>
       </div>
       <div class="wide">
-        <div class="tiles" onClick={press}><Crew small={size < 1000} workers={workers}><Wide>{(wide) => <Ground facts={facts} shown={shown} worst={worst_of(shown)?.file.path ?? ''} wide={wide} tall={wide < 500 ? 420 : 480} />}</Wide></Crew></div>
+        <div class="tiles" onClick={press}><Moving facts={facts} small={size < 1000} workers={workers}><Wide>{(wide) => <Ground facts={facts} shown={shown} worst={worst_of(shown)?.file.path ?? ''} wide={wide} tall={wide < 500 ? 420 : 480} />}</Wide></Moving></div>
         <Marks />
       </div>
       <div class="side areas-care">

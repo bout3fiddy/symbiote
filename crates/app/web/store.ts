@@ -6,7 +6,7 @@ export type End = {
   bug: ['open' | 'ready' | 'fixed' | 'quiet', string] | null
 }
 export type Run = {
-  id: number; row: number | null; file: string; home: string; lens: string; started_ms: number; finished_ms: number | null
+  id: number; row: number | null; about?: number | null; file: string; home: string; lens: string; started_ms: number; finished_ms: number | null
   end: End; merged: boolean; title: string | null; severity: string | null; story: string | null; test: string | null; steps: Step[]; earlier: Step[]; hunt_usd: number; noted: boolean
 }
 export type Fn = { name: string; line: number; lines: number; branches: number }

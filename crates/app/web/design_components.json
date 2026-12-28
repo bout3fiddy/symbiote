@@ -35,11 +35,11 @@
     },
     {
       "name": "Strand",
-      "about": "One file from its first line to its last, a square for a few lines. Orange is a bug, dark is a function that is hard to test.",
+      "about": "One file from its first line to its last, a square for a few lines. Orange is a bug, dark is a function that is hard to test, blue is what an agent has open.",
       "file": "parts/strand.tsx",
       "uses": [],
       "paper": "Ca13",
-      "sent": "4755152681780572487"
+      "sent": "7930591293887431593"
     },
     {
       "name": "Mark",
@@ -61,14 +61,14 @@
     },
     {
       "name": "Bench",
-      "about": "The agents that have no place on the map yet, grouped by what they are doing. One agent for each run.",
+      "about": "The agents that prepare the work, grouped by what they are doing, each with the words it is working on. One agent for each run.",
       "file": "parts/bench.tsx",
       "uses": [
         "Agent",
         "Words"
       ],
       "paper": "Ca14",
-      "sent": "17221033012392810984"
+      "sent": "14002410848510528106"
     },
     {
       "name": "Stage",
@@ -174,7 +174,7 @@
     },
     {
       "name": "Job",
-      "about": "A file being worked on: its stage, and how long it has been there.",
+      "about": "A file being worked on: its stage, how long it has been there, and what its agent is doing now.",
       "file": "parts/job.tsx",
       "uses": [
         "Words",
@@ -182,7 +182,7 @@
         "Steps"
       ],
       "paper": "CaK",
-      "sent": "13885783045934780575"
+      "sent": "6303343164566020314"
     },
     {
       "name": "Meter",
@@ -295,13 +295,13 @@
     },
     {
       "name": "Code",
-      "about": "Lines of code in colour. Orange behind a line means trouble or taken out, green means added or right.",
+      "about": "Lines of code in colour. Orange behind a line means trouble or taken out, green means added or right, and blue is what an agent has open.",
       "file": "parts/code.tsx",
       "uses": [
         "Words"
       ],
       "paper": "CaF",
-      "sent": "4586164169553738878"
+      "sent": "8208998452715467114"
     },
     {
       "name": "Prose",

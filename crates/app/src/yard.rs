@@ -3,6 +3,7 @@ use crate::code::{self, Code};
 use crate::ends::DISPUTED;
 use crate::http::INVARIANTS_MAX;
 use crate::map::{self, Map};
+use crate::moves::Trails;
 use crate::runs::{Run, Runs};
 use anyhow::{Context, Result};
 use serde::Serialize;
@@ -66,6 +67,7 @@ pub enum Ask {
         since: u64,
         reply: mpsc::SyncSender<Vec<u8>>,
     },
+    Moves(mpsc::SyncSender<Vec<u8>>),
     Follow(mpsc::SyncSender<News>),
     Code(Option<Box<Code>>),
     Budget(Option<Value>),
@@ -122,6 +124,7 @@ pub struct Yard {
     project: String,
     branch: String,
     runs: Runs,
+    trails: Trails,
     code: Code,
     code_version: u64,
     map: Map,
@@ -167,6 +170,7 @@ impl Yard {
             project: key.to_owned(),
             branch: base.branch,
             runs: Runs::default(),
+            trails: Trails::default(),
             code: Code::default(),
             code_version: 0,
             map: Map::default(),
@@ -249,6 +253,11 @@ impl Yard {
             Ask::Yard { boot, since, reply } => {
                 let since = if boot == self.boot { since } else { 0 };
                 let _ = reply.try_send(self.sheet(since));
+            }
+            Ask::Moves(reply) => {
+                if let Ok(found) = self.trails.poll(&self.repo, &self.runs.active) {
+                    let _ = reply.try_send(serde_json::to_vec(&found).unwrap_or_default());
+                }
             }
             Ask::Follow(news) => {
                 if self.followers.len() == FOLLOWERS_MAX {

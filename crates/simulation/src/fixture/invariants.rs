@@ -1,6 +1,8 @@
 use super::app::App;
 use super::*;
 use std::collections::BTreeMap;
+use std::thread;
+use std::time::Duration;
 use symbiote_core::Severity;
 use symbiote_engine::line::{
     Body, Bug, Document, Draft, Files, Place, SYMBIOTE, done, put_back, take,
@@ -25,6 +27,8 @@ const REPORT: Case = (
 const DISPUTE: u64 = 6;
 const FIXED: u64 = 8;
 const GAP: u64 = 9;
+const BUSY: u64 = 18;
+const PATIENCE: usize = 60;
 const BOTH: &str = "a.md says “It adds.” b.md says “It shows.”";
 type Case = (
     &'static str,
@@ -274,6 +278,7 @@ pub(super) fn replay() -> Result<()> {
     marked(&repo)?;
     decided(&repo, &app)?;
     again(&repo, &app)?;
+    moved(&repo, &app)?;
     repo.write("ALTER TABLE line RENAME TO lost", [])?;
     assert!(repo.invariants(1).is_err(), "an unread line looks empty");
     assert!(repo.line_mark().is_err());
@@ -414,6 +419,48 @@ fn again(repo: &Repo, app: &App) -> Result<()> {
         assert_eq!(said["bugs"][title], word, "{title}");
     }
     Ok(())
+}
+
+fn moved(repo: &Repo, app: &App) -> Result<()> {
+    assert_eq!(app.ask("moves")?, json!([]), "nobody works yet");
+    let mut open = step("hunt", "started", "");
+    open["duration_ms"] = Value::Null;
+    keep(
+        repo,
+        &json!({"run":{"id":BUSY,"target":"sum.ts"},"stages":[open]}),
+    )?;
+    let call = |id: &str, command: &str| {
+        let given = json!({ "command": command }).to_string();
+        json!({"id":id,"name":"run","arguments":given})
+    };
+    let talk = json!({
+        "messages": [
+            {"Calls":{"calls":[call("a", "cat sum.ts")]}},
+            {"Tool":{"id":"a","content":"exit 1\nno such file"}},
+        ],
+        "reply": {"calls":[call("b", "sed -n 1,9p sum.ts")]},
+    });
+    let sql = "INSERT INTO talk (run, who, step, record) VALUES (?1, 'hunter', 'hunt', ?2)";
+    repo.write(sql, (BUSY, talk.to_string()))?;
+    let is_on = |id: &Value| *id == json!(BUSY);
+    app.sheet(|sheet| {
+        let active = sheet["active"].as_array();
+        active.is_some_and(|all| all.iter().any(is_on))
+    })?;
+    for _ in 0..PATIENCE {
+        let said = app.ask("moves")?;
+        if said == json!([]) {
+            thread::sleep(Duration::from_millis(100));
+            continue;
+        }
+        assert_eq!(said[0]["run"], BUSY);
+        assert_eq!(said[0]["total"], 2);
+        let done = json!({"nr":0,"command":"cat sum.ts","code":1,"is_done":true});
+        assert_eq!(said[0]["moves"][0], done);
+        assert_eq!(said[0]["moves"][1]["is_done"], false, "it still runs");
+        return Ok(());
+    }
+    bail!("the app never showed what the agent does")
 }
 
 fn unread(app: &App, before: &str) -> Result<()> {

@@ -14,8 +14,9 @@ import { Whole, Wide } from '../whole'
 import { BugRows } from './shared'
 
 type Found = { behaviours: Behaviour[]; rules: Rule[] }
+type Known = Found & { promises: Map<number | null, Behaviour>; more: number; more_behaviours: number }
 
-export function use_rules(facts: Facts): (Found & { more: number; more_behaviours: number }) | null | undefined {
+export function use_rules(facts: Facts): Known | null | undefined {
   const { project, boot, invariants } = facts.yard
   const [, turn] = useState(0)
   useEffect(() => {
@@ -50,8 +51,6 @@ function FileRows({ rule }: { rule: Rule }) {
   const paths = rule.files.map((f) => f.path)
   return <List items={rule.files} first={6} row={(f, last) => <Row key={f.path} href={to_file(f.path)} title={known_as(f.path, paths)} note={f.why} end={bugs_at(f.path, rule) ? <State kind="open" word={many(bugs_at(f.path, rule), 'bug')} /> : <span />} last={last} />} />
 }
-
-export const Sides = ({ value }: { value: 'Files' | 'Rules' }) => <Choice options={['Files', 'Rules']} value={value} hrefs={[to_view('now'), to_view('invariants')]} />
 
 const present = (rules: Rule[]) => kinds.filter((kind) => !['working', 'quiet'].includes(kind) || rules.some((r) => r.kind === kind))
 
@@ -147,12 +146,11 @@ export function Invariants({ facts, area: asked, size }: { facts: Facts; area: s
   )
   return (
     <>
-      <Head title={area || 'Rules'} back={area ? 'Rules' : ''} to={to_view('invariants')} note={inside.length ? `${many(inside.length, 'rule')} that must always hold${counted ? '' : `, ${Math.round((100 * seen) / inside.length)}% looked at`}` : 'What must always hold'} bugs={broken.length && !counted ? `${broken.length} broken now` : ''}>
+      <Head title={area || 'Rules'} back={area ? 'Rules' : 'Now'} to={to_view(area ? 'invariants' : 'now')} note={inside.length ? `${many(inside.length, 'rule')} that must always hold${counted ? '' : `, ${Math.round((100 * seen) / inside.length)}% looked at`}` : 'What must always hold'} bugs={broken.length && !counted ? `${broken.length} broken now` : ''}>
         {counted && <Counts rules={inside} />}
       </Head>
       <div class="grid">
         <div class="full">
-          {!area && <Sides value="Rules" />}
           {found === undefined && <div class="wait" />}
           {found === null && <Unread />}
           {none && <Empty title="No invariant yet" body="They show here once Symbiote has read what the project promises." />}

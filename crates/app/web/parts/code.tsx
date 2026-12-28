@@ -1,8 +1,8 @@
 import Words from './words'
 
 const ink: Record<string, string> = { '': 'var(--color-ink)', word: 'var(--color-code-word)', string: 'var(--color-code-string)', value: 'var(--color-code-value)', call: 'var(--color-code-call)', remark: 'var(--color-code-remark)' }
-const edge: Record<string, string> = { mark: 'var(--color-bug)', cut: 'var(--color-bug)', add: 'var(--color-good-text)', good: 'var(--color-good-text)' }
-const wash: Record<string, string> = { mark: 'var(--color-bug-soft)', cut: 'var(--color-bug-soft)', add: 'var(--color-good-soft)', good: 'var(--color-good-soft)' }
+const edge: Record<string, string> = { now: 'var(--color-work)', mark: 'var(--color-bug)', cut: 'var(--color-bug)', add: 'var(--color-good-text)', good: 'var(--color-good-text)' }
+const wash: Record<string, string> = { now: 'var(--color-work-wash)', mark: 'var(--color-bug-soft)', cut: 'var(--color-bug-soft)', add: 'var(--color-good-soft)', good: 'var(--color-good-soft)' }
 const hot: Record<string, string> = { cut: 'var(--color-bug-mid)', add: 'var(--color-good-mid)' }
 const sign: Record<string, string> = { cut: '-', add: '+' }
 

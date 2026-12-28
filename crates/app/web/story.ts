@@ -112,12 +112,12 @@ function level(rows: Line[]): Line[] {
   return rows.map((row) => (row.bits ? { ...row, bits: later(row.bits, deep) } : row))
 }
 
-export function place(text: string, cites: Cite[], path: string): Line[] {
+export function place(text: string, cites: Cite[], path: string, most = 12): Line[] {
   const lines = coloured(text, path)
   const marked = new Set<number>()
   const shown = new Set<number>()
   for (const c of cites) {
-    const end = Math.min(c.end, c.line + 12)
+    const end = Math.min(c.end, c.line + most)
     for (let n = c.line; n <= end; n += 1) marked.add(n)
     for (let n = c.line - 3; n <= end + 3; n += 1) shown.add(n)
   }

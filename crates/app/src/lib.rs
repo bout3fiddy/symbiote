@@ -6,6 +6,7 @@ mod history;
 mod http;
 mod map;
 mod measure;
+mod moves;
 mod names;
 mod runs;
 mod yard;

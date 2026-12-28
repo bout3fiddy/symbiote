@@ -33,6 +33,7 @@ pub struct Step {
 pub struct Run {
     pub id: u64,
     pub row: Option<u64>,
+    pub about: Option<u64>,
     pub file: String,
     pub home: String,
     pub lens: String,
@@ -225,6 +226,7 @@ fn summary(trace: &Value, proof: &Value, hunt_nano_usd: u64) -> Result<Run> {
     Ok(Run {
         id: head.id,
         row: trace["run"]["bug"].as_u64(),
+        about: trace["run"]["row"].as_u64(),
         home: home(&head.target, &trace["changed"], evidence),
         file: head.target,
         lens: text(&trace["lens"]).unwrap_or_default(),

@@ -15,10 +15,20 @@ a { color: inherit; cursor: pointer; }
 .guide { position: absolute; left: 0; top: 0; z-index: 1; pointer-events: none; transform-origin: 50% 100%; }
 .crewed { position: relative; width: 100%; }
 .crew { position: absolute; inset: 0; pointer-events: none; }
+.trails { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; pointer-events: none; }
+.leg { fill: none; stroke: var(--color-work); stroke-width: 2.5; stroke-dasharray: 1; opacity: 0; animation: trace 4s var(--ease-move); }
+.here { fill: none; stroke: var(--color-work); stroke-width: 2.5; animation: come 300ms 300ms backwards; }
 .worker { position: absolute; left: 0; top: 0; display: flex; flex-direction: column; align-items: center; pointer-events: auto; text-decoration: none; transform-origin: 50% 100%; }
 span.worker { pointer-events: none; }
 .worker[hidden] { display: none; }
-.flag { display: block; margin-top: 1px; padding: 0 var(--spacing-xs); background: var(--color-work); }
+.flag { position: absolute; top: 100%; padding: 0 var(--spacing-xs); background: var(--color-work); white-space: nowrap; pointer-events: none; opacity: 0; animation: tell 2.6s; }
+.worker:hover, .worker:focus-visible { z-index: 1; }
+.worker:hover .flag, .worker:focus-visible .flag { opacity: 1; animation: none; }
+.elsewhere { display: flex; flex-wrap: wrap; align-items: center; gap: 0 var(--spacing-s); padding-top: var(--spacing-s); }
+.elsewhere .one { align-items: center; }
+.title > div:first-child { flex: 1 1 300px; }
+.title > .told { flex: none; }
+a.told { min-height: var(--spacing-target); color: inherit; text-decoration: none; }
 .crowd { position: absolute; right: 0; bottom: -58px; display: flex; align-items: flex-end; }
 .one { display: flex; align-items: flex-end; justify-content: center; width: 34px; height: var(--spacing-target); animation: arrive 480ms var(--ease-move) backwards; animation-delay: calc(sibling-index() * 45ms); }
 .face { position: absolute; right: 0; bottom: -50px; pointer-events: none; }
@@ -42,7 +52,7 @@ main > [layer-name='Empty'] { margin: var(--spacing-l); }
 .grid > * { display: flex; flex-direction: column; gap: var(--spacing-m); min-width: 0; }
 .full { grid-column: span 12; }
 .half { grid-column: span 6; }
-.third { grid-column: span 4; }
+.third { grid-column: span 6; }
 .third > section { flex: 1; }
 .wide { grid-column: span 7; }
 .side { grid-column: span 5; }
@@ -62,7 +72,7 @@ main > [layer-name='Empty'] { margin: var(--spacing-l); }
 .ruled > .figures { padding-top: var(--spacing-l); }
 .counts .name { flex-direction: row; align-items: flex-end; gap: calc(var(--spacing-m) + var(--spacing-l)); }
 .counts .plain { display: flex; flex-direction: column; gap: var(--spacing-s); }
-.title { flex-direction: row !important; align-items: flex-end; justify-content: space-between; flex-wrap: wrap; }
+.title { display: flex; flex-direction: row !important; align-items: flex-end; justify-content: space-between; flex-wrap: wrap; }
 .title > div, .told > div, .part > div:first-child { display: flex; flex-direction: column; gap: var(--spacing-xs); min-width: 0; }
 .find { width: min(360px, 100%); }
 .told { display: flex; align-items: center; gap: var(--spacing-m); }
@@ -93,6 +103,9 @@ html:has(.pop[open]) { overflow: hidden; }
 .level { display: flex; flex-direction: column; gap: var(--spacing-l); padding: var(--spacing-l); overflow-y: auto; overscroll-behavior: contain; }
 .level > * { flex-shrink: 0; }
 .part { display: flex; flex-direction: column; gap: var(--spacing-m); }
+.past { cursor: pointer; }
+.follow { background: none; border: 0; padding: 0; color: inherit; cursor: pointer; text-decoration: underline; }
+.wall [data-state='working'] { animation: pulse 1.8s ease-in-out infinite; }
 .foot { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0 var(--spacing-l); padding-top: var(--spacing-s); border-top: var(--spacing-hair) solid var(--color-line); }
 .ground { position: relative; width: 100%; }
 .ground > .plot { position: absolute; display: block; }
@@ -144,7 +157,7 @@ input::placeholder { color: var(--color-quiet); }
 [layer-name='Lines'] [layer-name='Plot'] svg, [layer-name='Small line'] svg { animation: draw 700ms ease-out backwards; }
 [layer-name='Bugs'] > div { animation: fall 420ms cubic-bezier(0.5, 0, 0.8, 0.6) backwards; animation-delay: calc(min(sibling-index(), 60) * 9ms); }
 
-[layer-name='Seats'] > a { cursor: pointer; animation: arrive 480ms var(--ease-move) backwards; }
+[layer-name='Seats'] a { cursor: pointer; animation: arrive 480ms var(--ease-move) backwards; }
 [layer-name='Moving'] { animation: pulse 1.5s ease-in-out infinite; }
 @keyframes pulse { 50% { opacity: 0.35; } }
 [layer-name='Face'] { transform-origin: 50% 100%; animation: breathe 3.6s ease-in-out infinite; }
@@ -183,6 +196,8 @@ input::placeholder { color: var(--color-quiet); }
 @keyframes draw { from { clip-path: inset(-4px 100% -4px 0); } to { clip-path: inset(-4px 0 -4px 0); } }
 @keyframes fall { from { transform: translateY(-70px); opacity: 0; } 25% { opacity: 1; } 80% { transform: none; } 90% { transform: scale(1.12, 0.85); } }
 @keyframes wait { to { background-position: 100% 50%; } }
+@keyframes trace { from { stroke-dashoffset: 1; opacity: 0.7; } 14% { stroke-dashoffset: 0; opacity: 0.7; } to { stroke-dashoffset: 0; opacity: 0; } }
+@keyframes tell { from, 75% { opacity: 1; } to { opacity: 0; } }
 @keyframes come { from { opacity: 0; } }
 ::view-transition { pointer-events: none; }
 ::view-transition-old(root) { animation: none; }
@@ -196,7 +211,6 @@ input::placeholder { color: var(--color-quiet); }
 
 @media (max-width: 1199px) {
   .third { grid-column: span 6; }
-  .third:last-child { grid-column: span 12; }
 }
 @media (max-width: 999px) {
   .beside { min-height: 0; }

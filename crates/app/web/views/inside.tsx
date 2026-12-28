@@ -2,18 +2,21 @@ import type { ComponentChildren } from 'preact'
 import { useMemo, useState } from 'preact/hooks'
 import type { AreaCare, Mood, Shown } from '../care'
 import { areas_by, is_bad, mood_of, mood_words, reasons_of, risky, shown_of, solid, solid_words } from '../care'
-import { Crew, workers_of } from '../crew'
+import { Moving, workers_of } from '../crew'
 import type { Facts } from '../facts'
-import { ago, base, cost, many, money, span, stage_of, wrote, tries } from '../facts'
+import { ago, base, cost, is_early, many, money, span, stage_of, wrote, tries } from '../facts'
 import { severity_of } from '../health'
 import type { Inside } from '../links'
 import { api, to_area, to_bug, to_file, to_inside, to_invariant, to_outside, to_run } from '../links'
-import { Agent, Area, Choice, Empty, Face, Figure, Key, Meter, Prose, Row, State, Strand, Strip, Words } from '../parts'
+import { Agent, Area, Choice, Code, Empty, Face, Figure, Key, Meter, Prose, Row, State, Strand, Strip, Words } from '../parts'
+import { use_live } from '../live'
+import type { Hop, Move } from '../moves'
+import { said_of } from '../moves'
 import { Pop } from '../pop'
-import { useAnswers } from '../store'
+import { useAnswer, useAnswers } from '../store'
 import type { Told } from '../story'
-import { cites_of, proof_of } from '../story'
-import { told as prose } from '../text'
+import { cites_of, doing, place, proof_of } from '../story'
+import { short, told as prose } from '../text'
 import { Wide } from '../whole'
 import { Every, Growth } from './growth'
 import { use_rules } from './invariants'
@@ -58,7 +61,7 @@ function AreaIn({ facts, care, now }: { facts: Facts; care: AreaCare; now: numbe
     <>
       <Top mood={care.mood} title={care.name} note={care.said} />
       <Strip parts={care.parts} />
-      <div class="tiles" onClick={reach}><Crew workers={workers}><Wide>{(wide) => <Area named={false} name={care.name} bugs={0} worst={bad[0]?.file.path ?? ''} files={care.files.map(({ file, state }) => ({ id: file.path, name: base(file.path), size: Math.max(16, file.lines), state }))} wide={wide} tall={wide < 500 ? 240 : 300} />}</Wide></Crew></div>
+      <div class="tiles" onClick={reach}><Moving facts={facts} workers={workers}><Wide>{(wide) => <Area named={false} name={care.name} bugs={0} worst={bad[0]?.file.path ?? ''} files={care.files.map(({ file, state }) => ({ id: file.path, name: base(file.path), size: Math.max(16, file.lines), state }))} wide={wide} tall={wide < 500 ? 240 : 300} />}</Wide></Moving></div>
       <Marks />
       {bad.length > 0 && <Part title="What makes it red"><div class="list">{bad.slice(0, rows_most).map((each, k, all) => <Row key={each.file.path} href={to_inside('file', each.file.path)} title={base(each.file.path)} note={each.file.why} end={file_state(each)} last={k === all.length - 1} />)}</div></Part>}
       {good.length > 0 && <Part title="Holding up best"><div class="list">{good.slice(0, 3).map((each, k, all) => <Row key={each.file.path} href={to_inside('file', each.file.path)} title={base(each.file.path)} note={solid_words(each, now)} end={file_state(each)} last={k === all.length - 1} />)}</div></Part>}
@@ -116,7 +119,7 @@ function FileIn({ facts, shown, now }: { facts: Facts; shown: Shown; now: number
       </Part>
       <div class="foot">
         <Words kind="small" tone="quiet">{`${bugs.length ? `${known}. ` : ''}${file.fixed ? `${many(file.fixed, 'bug')} fixed here so far.` : ''}`}</Words>
-        {going && <Whole href={to_run(going.id)}>{`Follow the agent, ${stage_of(going).toLowerCase()} stage`}</Whole>}
+        {going && <Whole href={to_inside('run', going.id)}>{`Follow the agent, ${stage_of(going).toLowerCase()} stage`}</Whole>}
         <Whole href={to_file(file.path)}>Everything about this file</Whole>
       </div>
     </>
@@ -165,6 +168,57 @@ function RuleIn({ facts, id }: { facts: Facts; id: number }) {
   )
 }
 
+const seen_most = 60
+const command_most = 14
+
+function log_command(command: string) {
+  const lines = command.split('\n')
+  const shown = lines.slice(0, command_most).map((text) => ({ n: null, text, tone: '' }))
+  return lines.length > command_most ? [...shown, { n: null, text: '', tone: 'gap' }] : shown
+}
+
+function RunIn({ facts, id, now }: { facts: Facts; id: number; now: number }) {
+  const live = use_live(facts).get(id)
+  const [held, hold] = useState('')
+  const run = facts.yard.runs.get(id)
+  const told = use_told(run)
+  const key = ({ hop, move }: { hop: Hop; move: Move }) => `${move.nr} ${said_of(hop)}`
+  const shown = live?.past.find((each) => key(each) === held) ?? live?.past[0]
+  const hop = shown?.hop
+  const path = hop?.path || (run && run.file !== '.' ? run.file : '')
+  const source = useAnswer<{ text: string }>(told && path ? api('source', `head=${told.run.run.base.head}&path=${encodeURIComponent(path)}`) : '')
+  if (!run) return <Empty title="That agent is done" body="Symbiote no longer keeps its record." mood="asleep" />
+  const going = facts.yard.active.includes(id)
+  const lines = source?.text.split('\n').length ?? 0
+  const marks = hop && hop.to > 0 ? [{ id: 'now', from: hop.from, to: Math.min(hop.to, lines), tone: 'now' as const }] : hop?.path ? [{ id: 'now', from: 1, to: lines, tone: 'now' as const }] : []
+  const code = source && hop?.path ? place(source.text, [{ file: path, line: Math.max(1, hop.from), end: hop.to || seen_most }], path, seen_most).map((line) => (line.tone === 'mark' ? { ...line, tone: 'now' } : line)) : []
+  const command = shown ? log_command(shown.move.command) : []
+  const why = run.title ? short(run.title, 160) : ''
+  return (
+    <>
+      <div class="told">
+        <Agent size={60} does={hop ? { Reading: 'read', Searching: 'check', Testing: 'test', Writing: 'fix' }[hop.verb] : stage_of(run)} mood={going ? 'awake' : 'asleep'} seed={id} />
+        <div><Words kind="title">{!going ? 'This agent is done' : hop ? said_of(hop) : doing(run)}</Words><Words firm tone="quiet">{[is_early(run) ? doing(run) : `${stage_of(run)} stage${run.file === '.' ? '' : `, started on ${base(run.file)}`}`, `${span(now - run.started_ms)} so far`, live ? many(live.total, 'command') : ''].filter(Boolean).join(', ')}</Words>{why && <Words kind="small" tone="quiet">{why}</Words>}</div>
+      </div>
+      {!live && <Empty title={going ? 'No command yet' : 'Nothing to watch'} body={going ? 'What it opens shows here as soon as it runs its first command.' : 'Its whole story is in the run.'} mood={going ? 'awake' : 'asleep'} />}
+      {source && hop?.path && lines > 1 && <Part title={base(path)} note={hop.to > 0 ? `Blue is what it has open, ${many(Math.min(hop.to, lines) - hop.from + 1, 'line')} of ${lines.toLocaleString('en-GB')}.` : `All ${lines.toLocaleString('en-GB')} lines, no part named.`}>
+        <div><Wide>{(wide) => <Strand lines={lines} marks={marks} ground="bare" wide={wide} />}</Wide></div>
+        {code.length > 0 && <Code says={[]} lines={code} />}
+        {['repair', 'verify'].includes(run.steps.at(-1)?.action ?? '') && <Words kind="small" tone="quiet">This is the project as it was at the start. The agent may have changed its own copy since.</Words>}
+      </Part>}
+      {command.length > 0 && <Part title="The command" note={shown!.move.is_done ? (shown!.move.code ? `Ended with code ${shown!.move.code}.` : 'Ended well.') : 'Running now.'}><Code says={[]} lines={command} /></Part>}
+      {live && live.past.length > 1 && <Part title="Where it has been" note="Newest first. Press one to look at it."><div class="list" onClick={(e) => {
+        const at = (e.target as Element).closest('[data-past]')?.getAttribute('data-past')
+        if (at != null) hold(at === held ? '' : at)
+      }}>{live.past.map((each, k) => <div key={`${key(each)} ${k}`} data-past={key(each)} class="past"><Row title={said_of(each.hop)} note="" chosen={key(each) === held} end={<span />} last={k === live.past.length - 1} /></div>)}</div></Part>}
+      <div class="foot">
+        {held ? <button class="link follow" onClick={() => hold('')}><Words kind="small" firm>Follow it live again</Words></button> : <Words kind="small" tone="quiet">{going && live ? 'This follows the agent, a few seconds behind.' : ''}</Words>}
+        <Whole href={to_run(id)}>The whole run</Whole>
+      </div>
+    </>
+  )
+}
+
 const more_titles: Record<string, [string, string]> = { ...measure_titles, growth: ['How the code grows', 'Its size, and where it is hard and busy at once.'], files: ['Every file', 'The most likely to break first.'] }
 
 function MoreIn({ facts, id, now }: { facts: Facts; id: string; now: number }) {
@@ -187,21 +241,23 @@ export function InsideView({ facts, token, now }: { facts: Facts; token: string;
   const file = shown.find((each) => each.file.path === path)
   const area = kind === 'area' ? id : file?.file.area ?? ''
   const care = areas.find(({ name }) => name === area)
-  const going = facts.going.find((run) => run.file === path)
+  const going = kind === 'run' ? undefined : facts.going.find((run) => run.file === path)
   const crumbs = [
-    { name: kind === 'more' && measures.includes(id as Measure) ? 'Symbiote' : kind === 'rule' ? 'Rules' : 'The code', href: to_outside() },
+    { name: kind === 'more' && measures.includes(id as Measure) ? 'Symbiote' : kind === 'rule' ? 'Rules' : kind === 'run' ? 'Agents' : 'The code', href: to_outside() },
     ...(care ? [{ name: area, href: to_inside('area', area) }] : []),
     ...(file ? [{ name: base(path), href: to_inside('file', path) }] : []),
     ...(kind === 'bug' ? [{ name: 'Bug', href: to_inside('bug', id) }] : []),
+    ...(kind === 'run' ? [{ name: `Run ${id}`, href: to_inside('run', id) }] : []),
     ...(kind === 'rule' ? [{ name: 'Rule', href: to_inside('rule', id) }] : []),
     ...(kind === 'more' ? [{ name: more_titles[id]?.[0] ?? '', href: to_inside('more', id) }] : []),
   ]
   const none = <Empty title="That is not here" body="It may have been renamed or taken out." mood="asleep" />
   return (
-    <Pop crumbs={crumbs} level={token} name={crumbs.at(-1)!.name} above={going && <a href={to_run(going.id)} class="worker"><Agent size={44} does={stage_of(going)} /></a>}>
+    <Pop crumbs={crumbs} level={token} name={crumbs.at(-1)!.name} above={going && <a href={to_inside('run', going.id)} class="worker"><Agent size={44} does={stage_of(going)} /></a>}>
       {kind === 'area' ? (care ? <AreaIn facts={facts} care={care} now={now} /> : none)
         : kind === 'file' ? (file ? <FileIn facts={facts} shown={file} now={now} /> : none)
         : kind === 'bug' ? <BugIn facts={facts} id={Number(id)} now={now} />
+        : kind === 'run' ? <RunIn key={id} facts={facts} id={Number(id)} now={now} />
         : kind === 'rule' ? <RuleIn facts={facts} id={Number(id)} />
         : <MoreIn facts={facts} id={id} now={now} />}
     </Pop>

@@ -70,7 +70,7 @@ function area_of(rule: Invariant, facts: Facts): string {
   return [...count].reduce((a, b) => (b[1] > a[1] ? b : a), ['', 0])[0]
 }
 
-export function rules_of(line: Line, facts: Facts): { behaviours: Behaviour[]; rules: Rule[] } {
+export function rules_of(line: Line, facts: Facts): { behaviours: Behaviour[]; rules: Rule[]; promises: Map<number | null, Behaviour> } {
   const by_run = new Map(facts.bugs.flatMap((bug) => bug.runs.map((run) => [run.id, bug] as const)))
   const heads = new Map<string, Behaviour>()
   const by_id = new Map<number | null, Behaviour>([[0, reports]])
@@ -87,7 +87,7 @@ export function rules_of(line: Line, facts: Facts): { behaviours: Behaviour[]; r
     const [kind, said] = state_of({ bugs, ...rest }, flaws)
     return { ...rest, behaviour: by_id.get(rest.behaviour) ?? null, flaws, others, kind, said: rest.is_dropped && kind !== 'quiet' ? `${said}, no longer promised` : said, area: area_of({ bugs, ...rest }, facts) }
   })
-  return { behaviours: [...heads.values()], rules: rules.sort((a, b) => kinds.indexOf(a.kind) - kinds.indexOf(b.kind) || harms.indexOf(a.harm) - harms.indexOf(b.harm)) }
+  return { promises: by_id, behaviours: [...heads.values()], rules: rules.sort((a, b) => kinds.indexOf(a.kind) - kinds.indexOf(b.kind) || harms.indexOf(a.harm) - harms.indexOf(b.harm)) }
 }
 
 export const blocks_of = (rules: Rule[]) => rules.map((r) => ({ id: String(r.id), name: r.kind, size: 2 ** (harms.length - harms.indexOf(r.harm)), state: r.kind, stage: '' }))

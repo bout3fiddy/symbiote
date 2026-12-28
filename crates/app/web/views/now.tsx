@@ -1,17 +1,19 @@
 import type { ComponentChildren } from 'preact'
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks'
 import type { Facts } from '../facts'
-import { action_of, answered, base, limits, many, money, order, since, span, stage_means, stage_of, step_names, time, track } from '../facts'
-import { benches_of, Crew, workers_of } from '../crew'
+import { action_of, answered, base, file_of, limits, many, money, order, since, span, stage_means, stage_of, step_names, time, track } from '../facts'
+import { Elsewhere, Moving, workers_of } from '../crew'
 import { Head } from '../head'
 import { to_area, to_inside, to_run, to_view } from '../links'
-import { Agent, Area, Bench, Columns, Empty, Event, Face, Job, Key, Meter, Panel, Row, Stage, Strip, Uses, Words } from '../parts'
+import { Area, Columns, Empty, Event, Job, Key, Meter, Panel, Stage, Uses, Words } from '../parts'
 import { Probe } from '../probe'
 import { useClock } from '../store'
-import { doing, event } from '../story'
-import { short } from '../text'
+import { event } from '../story'
 import { files_in, Whole, Wide } from '../whole'
-import { Sides, use_rules } from './invariants'
+import { use_live } from '../live'
+import { said_of } from '../moves'
+import { use_rules } from './invariants'
+import { Promises } from './promises'
 
 function Jobs({ children }: { children: ComponentChildren }) {
   const list = useRef<HTMLDivElement>(null)
@@ -29,12 +31,18 @@ function Jobs({ children }: { children: ComponentChildren }) {
 }
 
 function Going({ facts, area }: { facts: Facts; area: string }) {
-  const learning = area ? [] : facts.learning
-  const now = useClock(facts.going.length + learning.length > 0)
+  const lives = use_live(facts)
+  const found = use_rules(facts)
+  const by_look = useMemo(() => new Map((found?.rules ?? []).flatMap((rule) => rule.looks.map((look) => [look.id, rule.words] as const))), [found])
+  const now = useClock(facts.going.length > 0)
   const place = (file: string) => order.indexOf(action_of(facts.going.find((r) => r.file === file)!))
   const shown = facts.going.filter((r) => !area || facts.by_path.get(r.file)?.area === area).sort((a, b) => place(b.file) - place(a.file) || a.id - b.id)
-  if (shown.length + learning.length === 0) return <Empty title={area ? 'No file here is being worked on' : 'No file is being worked on'} body="The next one shows here as soon as it starts." mood="asleep" />
-  return <Jobs>{shown.map((run) => <Job key={run.id} seed={run.id} href={to_run(run.id)} file={base(run.file)} stage={stage_of(run)} time={span(now - since(run))} states={track(run, true)} />)}{learning.map((run, k) => <Row key={run.id} href={to_run(run.id)} lead={<Agent size={18} does="read" seed={run.id} />} title={doing(run)} note={run.file === '.' ? '' : base(run.file)} end={<Words kind="small" tone="quiet">{span(now - since(run))}</Words>} last={k === learning.length - 1} />)}</Jobs>
+  if (shown.length === 0) return <Empty title={area ? 'No file here is being worked on' : 'No file is being worked on'} body="The next one shows here as soon as it starts." mood="asleep" />
+  return <Jobs>{shown.map((run) => {
+    const live = lives.get(run.id)
+    const rule = by_look.get(run.about ?? 0)
+    return <Job key={run.id} seed={run.id} href={to_inside('run', run.id)} file={file_of(run)} stage={stage_of(run)} time={span(now - since(run))} states={track(run, true)} doing={live ? said_of(live.now) : rule ? `Trying to break: ${rule}` : ''} />
+  })}</Jobs>
 }
 
 export function Top({ facts, area, open, wide }: { facts: Facts; area: string; open: number; wide: boolean }) {
@@ -55,26 +63,6 @@ function Linked({ facts, area }: { facts: Facts; area: string }) {
   const before = facts.uses.filter((u) => u.to === area).slice(0, 5).map((u) => item(u.from, u.count))
   const after = facts.uses.filter((u) => u.from === area).slice(0, 5).map((u) => item(u.to, u.count))
   return <Uses name={area} before={before} after={after} stacked />
-}
-
-function RulesNow({ facts }: { facts: Facts }) {
-  const found = use_rules(facts)
-  const rules = (found?.rules ?? []).filter((rule) => rule.kind !== 'quiet' && rule.behaviour?.id !== 0)
-  const of = (...kinds: string[]) => rules.filter((rule) => kinds.includes(rule.kind))
-  const broken = of('open')
-  const share = (list: unknown[]) => list.length / Math.max(1, rules.length)
-  if (found && !rules.length) return null
-  return (
-    <Panel title="Rules" note="What the project must always do. A test shows each broken one.">
-      <div class="told">
-        <Face mood={!found ? 'bare' : broken.length ? 'bad' : of('bare').length ? 'bare' : 'good'} size={44} />
-        <div><Words kind="figure">{found ? `${broken.length} broken` : '?'}</Words><Words kind="small" tone="quiet">{found ? `of ${rules.length}, ${of('working').length} being checked now` : 'Not known right now'}</Words></div>
-      </div>
-      <Strip parts={[{ tone: 'medium', share: share(broken) }, { tone: 'checked', share: share(of('checked', 'fixed')) }, { tone: 'bare', share: share(of('bare', 'working')) }]} />
-      <div class="list">{broken.slice(0, 2).map((rule, k, all) => <Row key={rule.id} href={to_inside('rule', rule.id)} title={short(rule.words, 90)} note="" end={<span />} last={k === all.length - 1} />)}</div>
-      <a class="link" href={to_view('invariants')}><Words kind="small" firm>All rules on the map</Words></a>
-    </Panel>
-  )
 }
 
 export function Now({ facts, focus, size }: { facts: Facts; focus: string; size: number }) {
@@ -110,23 +98,21 @@ export function Now({ facts, focus, size }: { facts: Facts; focus: string; size:
     <>
     <Top facts={facts} area={area} open={here} wide={size >= 1100} />
     <div class="grid">
-      {!area && <div class="full"><Sides value="Files" /></div>}
+      {!area && <Promises facts={facts} narrow={narrow} />}
+      {!area && <div class="full title ruled opens"><div><Words kind="title">The code</Words><Words kind="small" tone="quiet">Each agent stands on the file it has open, and a line shows where it came from. Press one to look over its shoulder.</Words></div></div>}
       <div class="map">
-        {!area && files.length > 0 && <><Words kind="small" tone="quiet">Preparing: these agents have no file on the map yet.</Words><Bench small={narrow} groups={benches_of(facts)} /></>}
         {files.length > 0 ? (
-          <div class="tiles" onClick={pick}><Crew workers={workers} small={narrow && !area}><Wide>{(wide) => area ? <Area named={false} name={area} bugs={0} files={files_in(facts, area)} wide={wide} tall={narrow ? 380 : 560} /> : <Whole facts={facts} wide={wide} />}</Wide></Crew></div>
+          <div class="tiles" onClick={pick}><Moving facts={facts} workers={workers} small={narrow && !area}><Wide>{(wide) => area ? <Area named={false} name={area} bugs={0} files={files_in(facts, area)} wide={wide} tall={narrow ? 380 : 560} /> : <Whole facts={facts} wide={wide} />}</Wide></Moving></div>
         ) : (
           <Empty title="Reading the code" body="The map is drawn once every file has been measured." />
         )}
+        {!area && <Elsewhere facts={facts} />}
         <div class="under"><Key />{!area && !narrow && <Words kind="small" tone="quiet">Each block is a file. An arrow points to what an area uses most.</Words>}</div>
       </div>
       <div class="beside"><div class="held">
         <Panel bare title="Being worked on" note="The bar shows how far each file has come."><Going facts={facts} area={area} /></Panel>
         {area && <Panel bare title="How it connects" note="A link is one file using another."><Linked facts={facts} area={area} /></Panel>}
       </div></div>
-      <div class="third">
-        <RulesNow facts={facts} />
-      </div>
       <div class="third">
         <Panel title="Last 24 hours" note="For each hour: files read with nothing found, new bugs, and bugs fixed.">
           <Probe count={24}>{(at) => <Columns columns={hours} at={at} height={narrow ? 150 : 200} names={[{ name: 'Nothing found', tone: 'dim' }, { name: 'New bugs', tone: 'bug' }, { name: 'Bugs fixed', tone: 'good' }]} />}</Probe>
