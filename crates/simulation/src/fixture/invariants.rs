@@ -468,6 +468,10 @@ fn moved(repo: &Repo, app: &App) -> Result<()> {
         assert_eq!(said[0]["writes"], begun);
         own.show("");
         assert_eq!(repo.writing(BUSY), "", "a finished answer stays");
+        own.show(begun);
+        repo.write("DELETE FROM stage WHERE run = ?1", [BUSY])?;
+        assert!(repo.recover_workers()?.is_empty());
+        assert_eq!(repo.writing(BUSY), "", "a killed service leaves it");
         let done = json!({"nr":0,"command":"cat sum.ts","code":1,"is_done":true});
         assert_eq!(said[0]["moves"][0], done);
         assert_eq!(said[0]["moves"][1]["is_done"], false, "it still runs");

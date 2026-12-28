@@ -1,12 +1,15 @@
 use crate::database::{self, Database, Saving, rows};
+use crate::state::folder;
 use crate::{Origin, Plan, Repo};
 use anyhow::Result;
 use serde::Serialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::fs;
+use std::io::Write;
 use std::path::Path;
 use symbiote_core::Step;
+use tempfile::NamedTempFile;
 
 const TALK_BYTES_MAX: usize = 4 * 1024 * 1024;
 const SAVED: &str = "INSERT INTO talk (run, who, step, record) VALUES (?1, ?2, ?3, ?4)
@@ -78,19 +81,19 @@ impl Origin {
         assert!(self.run > 0);
         assert!(Path::new(&self.project).is_absolute());
         let dir = Path::new(&self.project).join(WRITING);
-        let (file, draft) = (
-            dir.join(self.run.to_string()),
-            dir.join(format!("{}.new", self.run)),
-        );
         let end = said.len().min(WRITING_BYTES_MAX);
-        let shown = if said.is_empty() {
-            fs::remove_file(file)
-        } else {
-            fs::create_dir_all(&dir)
-                .and_then(|()| fs::write(&draft, &said.as_bytes()[..end]))
-                .and_then(|()| fs::rename(&draft, file))
+        let keep = || -> Result<()> {
+            let file = dir.join(self.run.to_string());
+            if said.is_empty() {
+                return Ok(fs::remove_file(file)?);
+            }
+            folder(&dir)?;
+            let mut draft = NamedTempFile::new_in(&dir)?;
+            draft.write_all(&said.as_bytes()[..end])?;
+            draft.persist(file)?;
+            Ok(())
         };
-        drop(shown);
+        drop(keep());
     }
 }
 
@@ -101,6 +104,13 @@ impl Repo {
         let said = crate::bounded(&file, WRITING_BYTES_MAX).unwrap_or_default();
         assert!(said.len() <= WRITING_BYTES_MAX);
         String::from_utf8_lossy(&said).into_owned()
+    }
+
+    pub(crate) fn forget_writing(&self) {
+        assert!(self.state_dir.is_absolute());
+        let dir = self.state_dir.join(WRITING);
+        assert!(dir != self.state_dir);
+        drop(fs::remove_dir_all(dir));
     }
 
     pub(crate) fn told_probe(&self, run: u64) -> Result<Option<String>> {

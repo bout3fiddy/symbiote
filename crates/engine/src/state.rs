@@ -110,6 +110,7 @@ impl Repo {
     }
 
     pub fn recover_workers(&self) -> Result<Vec<u64>> {
+        self.forget_writing();
         let jobs: Vec<_> = self.working()?.iter().map(|job| job.id).collect();
         let fixes = self.approvals()?;
         if jobs.len() + fixes.len() > 0 {
