@@ -49,7 +49,7 @@ const PREPARE: &str = "set -e; cat >.symbiote-run.py; python3 .symbiote-run.py
     commit -qam ready --allow-empty";
 const CHECK: &str = "set -e; git ls-files -z | xargs -0r rm -f --
     tar -xzmf -; exec python3 .symbiote-run.py";
-const RESOLVE: &str = "set -e; cat >.symbiote-resolve.py; python3 .symbiote-resolve.py";
+const RESOLVE: &str = "set -e; cat >.symbiote-resolve.py; python3 -I .symbiote-resolve.py";
 const RESOLVED_BYTES_MAX: usize = 4 * 1024 * 1024;
 const _: () = {
     assert!(RUNNER.len() == ".symbiote-run.py".len());

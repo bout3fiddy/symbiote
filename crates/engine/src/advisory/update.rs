@@ -250,6 +250,9 @@ impl Snapshot {
                 .components()
                 .all(|part| matches!(part, Component::Normal(_)));
             ensure!(is_inside, "a workspace or patch outside the project");
+            let is_known =
+                path.ends_with("package.json") || path.extension() == Some("patch".as_ref());
+            ensure!(is_known, "a patch under another ending");
             let full = path.display().to_string();
             let mut text = read(&full)?;
             if full == update.manifest {

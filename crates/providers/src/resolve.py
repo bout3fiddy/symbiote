@@ -3,7 +3,6 @@ import urllib.parse
 import urllib.request
 from pathlib import Path
 
-LOG_TAIL_BYTES = 2000
 ANSWER_BYTES_MAX = 64 * 1024 * 1024
 ANSWER_SECS = 60
 
@@ -37,14 +36,12 @@ def release():
 
 
 def install():
-    with Path(".resolve.log").open("w+b") as log:
-        code = subprocess.run(
-            config["command"], stdin=subprocess.DEVNULL, stdout=log,
-            stderr=subprocess.STDOUT, timeout=config["seconds"], check=False
-        ).returncode
-        if code != 0:
-            log.seek(max(0, log.tell() - LOG_TAIL_BYTES))
-            refuse(log.read(LOG_TAIL_BYTES).decode("utf-8", "replace"))
+    code = subprocess.run(
+        config["command"], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL, timeout=config["seconds"], check=False
+    ).returncode
+    if code != 0:
+        refuse(f"the package manager ended with {code}")
 
 
 def main():
