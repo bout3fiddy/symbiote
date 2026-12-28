@@ -14,11 +14,13 @@ impl Repo {
         assert!(most > 0);
         let found: Option<Value> = self.read(INVARIANTS, (most, PLACES_MAX as u32))?.pop();
         let none = json!({"behaviours": [], "invariants": [],
-            "behaviours_total": 0, "invariants_total": 0});
+            "behaviours_total": 0, "invariants_total": 0,
+            "books": [], "unfiled": 0});
         let found = found.unwrap_or(none);
         let count = |name: &str| found[name].as_array().map_or(0, Vec::len) as u64;
         assert!(count("invariants") <= u64::from(most));
         assert!(found["invariants_total"].as_u64() >= Some(count("invariants")));
+        assert!(found["unfiled"].as_u64() <= found["invariants_total"].as_u64());
         assert!(found["behaviours_total"].as_u64() >= Some(count("behaviours")));
         Ok(found)
     }

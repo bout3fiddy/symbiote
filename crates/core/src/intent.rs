@@ -52,6 +52,8 @@ pub struct Invariant {
     pub harm: Severity,
     #[serde(default)]
     pub spans: BTreeSet<u64>,
+    #[serde(default)]
+    pub book: Option<u64>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -74,6 +76,7 @@ pub enum Entry {
     Behaviour(Behaviour),
     Invariant(Invariant),
     Files(Places),
+    Book(u64),
     Gone(u64),
     Wrong(String),
 }
@@ -271,7 +274,7 @@ impl Invariant {
         }
         assert!(rule.formula.is_none());
         assert!(sources.len() <= rule.spans.len());
-        Ok(rule)
+        Ok(Self { book: None, ..rule })
     }
 }
 

@@ -18,6 +18,7 @@ const SHOWN: &str = "import { limit } from './helper'\n\
 pub(super) fn replay() -> Result<()> {
     spanned()?;
     in_turn()?;
+    filed()?;
     crowded()
 }
 
@@ -320,6 +321,67 @@ fn in_turn() -> Result<()> {
         [worst, all, one],
         "a rule of the whole has to wait"
     );
+    Ok(())
+}
+
+fn filing(step: &str, _: usize, request: &Value) -> Value {
+    let books = request["books"].as_array().map_or(&[][..], Vec::as_slice);
+    assert!(books.len() < 2, "a refused rule is a book");
+    let book = books.first().map(|book| &book["book"]);
+    assert!(books.iter().all(|book| book["words"] == RULE));
+    match step {
+        "read" => json!({"behaviours":[{"words":"It is shown.","quote":promises(LIST)[0]}]}),
+        "derive" if request["sentences"].is_u64() => json!({"invariants":[]}),
+        "derive" => json!({"invariants":[
+            {"words":JUDGED,"harm":"low","book":book},
+            {"words":SECOND,"harm":"low","book":999}]}),
+        "find" => json!({"how":"It is shown.","book":book,
+            "files":[{"path":"other.ts","why":"It shows numbers."}]}),
+        _ => nothing(),
+    }
+}
+
+fn filed() -> Result<()> {
+    const OLD: &str = "A typed number is never above the limit.";
+    let dir = tempdir()?;
+    let repo = start(dir.path())?;
+    let book = repo.add_row(&drafted(RULE, Severity::High, true))?;
+    let refused = repo.add_row(&drafted("No number is shown.", Severity::High, true))?;
+    repo.add_row(&drafted(OLD, Severity::High, false))?;
+    let end = "UPDATE line SET state = 'done', outcome = ?2 WHERE id = ?1";
+    for (rule, outcome) in [(book, "written"), (refused, "declined")] {
+        assert_eq!(repo.write(end, (rule, outcome))?, 1);
+    }
+    let count = |repo: &Repo| -> Result<(Value, Value)> {
+        let mut found = repo.invariants(100)?;
+        assert_eq!(found["books"].as_array().map(Vec::len), Some(1));
+        assert_eq!(found["books"][0]["id"], book);
+        Ok((found["books"][0]["rules"].take(), found["unfiled"].take()))
+    };
+    assert_eq!(count(&repo)?, (json!(0), json!(1)));
+    commit(&repo, LIST, Some(&sentence(LIST, 0)))?;
+    let held = |words: &str| -> Result<Option<u64>> {
+        let rules = listed(&repo, Kind::Invariant)?;
+        let rule = rules.into_iter().find(|rule| rule.words == words);
+        match rule.context("no such rule")?.body {
+            Body::Invariant(rule) => Ok(rule.book),
+            _ => bail!("no rule"),
+        }
+    };
+    let mut steps = vec![];
+    for _ in 0..12 {
+        let step = round(&repo, filing)?.1[0].0;
+        steps.push(step);
+        if step == "derive" && held(JUDGED).is_ok() && !steps[..steps.len() - 1].contains(&step) {
+            assert_eq!(held(JUDGED)?, Some(book));
+            assert_eq!(held(SECOND)?, None, "a book nobody offered");
+        }
+        if count(&repo)?.1 == 0 && steps.contains(&"derive") {
+            break;
+        }
+    }
+    assert_eq!(count(&repo)?, (json!(3), json!(0)), "{steps:?}");
+    assert_eq!(held(OLD)?, Some(book), "an old rule stays without a book");
     Ok(())
 }
 

@@ -39,6 +39,14 @@ const SIBLINGS: &str = "SELECT json_quote(near.body ->> '$.quote')
     WHERE line.id = ?1 AND near.id <> ?1 AND near.kind = 'behaviour'
         AND near.outcome IS NOT 'stale' AND near.body ->> '$.quote' <> ''
     ORDER BY near.id LIMIT ?2";
+const BOOKS: &str = "SELECT json_object('book', id, 'words', words) FROM line
+    WHERE kind = 'invariant' AND body ->> '$.spans' IS NOT NULL
+        AND coalesce(outcome, '') NOT IN ('stale', 'declined', 'disputed')
+    ORDER BY id DESC LIMIT ?1";
+const FILE: &str = "UPDATE line SET body = json_set(body, '$.book', ?2)
+    WHERE id = ?1 AND kind = 'invariant' AND body ->> '$.spans' IS NULL
+        AND ?2 IN (SELECT id FROM line
+            WHERE kind = 'invariant' AND body ->> '$.spans' IS NOT NULL)";
 const PUT_OFF: &str = "UPDATE line SET misses = ?2, after_ms = ?3
     WHERE id = ?1 AND state = 'waiting'";
 const IS_BUG: &str = "SELECT kind = 'bug' FROM line WHERE id = ?1";
@@ -325,6 +333,17 @@ impl Repo {
                 request["rules"] = rules.collect::<Result<_>>()?;
             }
         }
+        let is_unfiled = |row: &Row| match &row.body {
+            Body::Invariant(rule) => rule.spans.is_empty() && rule.book.is_none(),
+            _ => step == Step::Derive,
+        };
+        if basis.rows.iter().any(is_unfiled) {
+            let books = self.read::<Value>(BOOKS, [KNOWN_MAX])?;
+            let books = fitting(books, KNOWN_BYTES_MAX[0], |book| book.to_string().len());
+            if !books.is_empty() {
+                basis.request["books"] = json!(books);
+            }
+        }
         assert!(basis.checks.is_empty() || step == Step::Derive);
         assert!(basis.rows.len() <= RULES_MAX as usize);
         Ok(())
@@ -385,6 +404,7 @@ fn write_below(
     let below = |entry: &Entry| {
         let (words, body) = match entry {
             Entry::Gone(rule) => return lose(db, &[*rule]),
+            Entry::Book(book) => return file(db, row.id, *book),
             Entry::Wrong(why) => return refuse(db, row.id, (Disputed, why), false).map(drop),
             Entry::Behaviour(told) => {
                 let (source, quote) = (source.to_owned(), told.quote.clone());
@@ -400,7 +420,11 @@ fn write_below(
                 let said = |number| basis.sentences.get(number).cloned();
                 let spans: Vec<_> = told.spans.iter().filter_map(said).collect();
                 assert!(basis.sentences.is_empty() || spans.len() == told.spans.len());
-                (&told.words, Body::rule(formula, told.harm, spans))
+                let mut body = Body::rule(formula, told.harm, spans);
+                if let Body::Invariant(rule) = &mut body {
+                    rule.book = told.book;
+                }
+                (&told.words, body)
             }
             Entry::Files(place) => {
                 let file = |file: &symbiote_core::intent::Place| {
@@ -423,6 +447,14 @@ fn write_below(
         add(db, &draft).map(drop)
     };
     entries.iter().try_for_each(below)
+}
+
+fn file(db: &Saving<'_>, rule: u64, book: u64) -> Result<()> {
+    assert!(rule > 0);
+    assert_ne!(rule, book);
+    let filed = db.execute(FILE, (rule, book))?;
+    assert!(filed <= 1);
+    Ok(())
 }
 
 fn ask_on(db: &Saving<'_>, basis: &Basis) -> Result<()> {

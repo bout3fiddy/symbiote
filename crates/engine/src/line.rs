@@ -191,6 +191,8 @@ pub struct Invariant {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub spans: Vec<Said>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub book: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wrong: Option<String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub is_source_wrong: bool,
@@ -315,6 +317,7 @@ impl Body {
             formula,
             harm,
             spans,
+            book: None,
             wrong: None,
             is_source_wrong: false,
             overruled: Vec::new(),

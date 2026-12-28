@@ -70,6 +70,28 @@ behaviour AS MATERIALIZED (
     ON below.parent = up.id
   WHERE below.count > 0 OR up.kind = 'behaviour'
     AND coalesce(up.outcome, '') NOT IN ('stale', 'declined')
+),
+book AS MATERIALIZED (
+  SELECT id, words, harm, outcome FROM rule
+  WHERE body ->> '$.spans' IS NOT NULL AND NOT is_dropped
+),
+filed AS MATERIALIZED (
+  SELECT id, book, harm, id = book AS is_own FROM (
+    SELECT id, harm, iif(body ->> '$.spans' IS NOT NULL, id, body ->> '$.book') AS book
+    FROM rule WHERE NOT is_dropped
+  )
+  WHERE book IN (SELECT id FROM book)
+),
+sight AS MATERIALIZED (
+  SELECT filed.book, filed.id AS of, place.state = 'done' AS is_done
+  FROM filed JOIN place ON place.parent = filed.id
+  WHERE place.outcome IS NOT 'stale'
+),
+catch AS MATERIALIZED (
+  SELECT
+    filed.book, sum(NOT bug.is_settled) AS open, sum(bug.outcome IS 'landed') AS fixed
+  FROM filed JOIN bug ON bug.of = filed.id
+  GROUP BY filed.book
 )
 SELECT json_object(
   'behaviours_total', (SELECT count(*) FROM behaviour),
@@ -87,11 +109,34 @@ SELECT json_object(
       ORDER BY id IN (SELECT parent FROM shown) DESC, id DESC LIMIT 2 * ?1
     )
   )),
+  'books', json((
+    SELECT json_group_array(json_object(
+      'id', id,
+      'words', words,
+      'harm', harm,
+      'outcome', outcome,
+      'rules', (SELECT count(*) FROM filed WHERE book = book.id AND NOT is_own),
+      'rules_begun', (
+        SELECT count(DISTINCT sight.of) FROM sight JOIN filed ON filed.id = sight.of
+        WHERE sight.book = book.id AND is_done AND NOT is_own
+      ),
+      'places', (SELECT count(*) FROM sight WHERE book = book.id),
+      'places_done', (SELECT count(*) FROM sight WHERE book = book.id AND is_done),
+      'bugs_open', coalesce(catch.open, 0),
+      'bugs_fixed', coalesce(catch.fixed, 0)
+    ) ORDER BY id)
+    FROM book LEFT JOIN catch ON catch.book = book.id
+  )),
+  'unfiled', (
+    SELECT count(*) FROM rule
+    WHERE NOT is_dropped AND id NOT IN (SELECT id FROM filed) AND body ->> '$.harm' IS NOT NULL
+  ),
   'invariants_total', (SELECT count(*) FROM rule),
   'invariants', json((
     SELECT json_group_array(json_object(
       'id', id,
       'behaviour', parent,
+      'book', body ->> '$.book',
       'words', words,
       'harm', harm,
       'formula', body -> '$.formula',

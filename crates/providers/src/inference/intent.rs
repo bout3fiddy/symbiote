@@ -115,8 +115,8 @@ fn answers(
     let own = match step {
         Step::Read => behaviours(data, &basis.text),
         Step::Derive if !basis.sentences.is_empty() => rules(data, basis),
-        Step::Derive => invariants(data, &basis.checks),
-        _ => return found(data, &basis.rows, (plan, snapshot)),
+        Step::Derive => invariants(data, basis),
+        _ => return found(data, basis, (plan, snapshot)),
     };
     vec![(basis.rows[0].id, own)]
 }
@@ -174,9 +174,22 @@ fn behaviours(data: &Value, text: &str) -> Checked {
     (good, bad, why)
 }
 
-fn invariants(data: &Value, checks: &[String]) -> Checked {
+fn filed(named: Option<u64>, basis: &Basis) -> Option<u64> {
+    let books = basis.request["books"].as_array();
+    let mut books = books.into_iter().flatten();
+    let book = named.filter(|named| books.any(|book| book["book"] == *named));
+    assert!(book.is_none_or(|book| book > 0));
+    assert!(book.is_none() || book == named);
+    book
+}
+
+fn invariants(data: &Value, basis: &Basis) -> Checked {
+    let checks = &basis.checks[..];
     let all = list::<Invariant>(data, "invariants", INVARIANTS_MAX).into_iter();
-    let (good, mut bad) = sorted(all.map(|entry| entry?.checked(checks)));
+    let (mut good, mut bad) = sorted(all.map(|entry| entry?.checked(checks)));
+    for rule in &mut good {
+        rule.book = filed(rule.book, basis);
+    }
     if checks.is_empty() {
         let why = reason(data, good.is_empty() && bad.is_empty());
         return (good.into_iter().map(Entry::Invariant).collect(), bad, why);
@@ -250,12 +263,20 @@ fn rules(data: &Value, basis: &Basis) -> Checked {
     (entries, bad, Some(note))
 }
 
-fn found(data: &Value, rules: &[Row], from: (&Plan, &Snapshot)) -> Vec<(u64, Checked)> {
+fn found(data: &Value, basis: &Basis, from: (&Plan, &Snapshot)) -> Vec<(u64, Checked)> {
+    let rules = &basis.rows[..];
     let all = data["rules"].as_array().map_or(&[][..], Vec::as_slice);
     let share = SUMMARY_CHARS_MAX / rules.len();
     let answers = rules.iter().map(|rule| {
         let own: Vec<_> = all.iter().filter(|one| one["row"] == rule.id).collect();
-        let (good, bad, note) = differs(&own, rule, from).unwrap_or_else(|| ways(&own, from.0));
+        let (mut good, bad, note) = differs(&own, rule, from).unwrap_or_else(|| ways(&own, from.0));
+        let is_filed = !matches!(&rule.body, Body::Invariant(told)
+            if told.spans.is_empty() && told.book.is_none());
+        let book = own.iter().find_map(|one| one["book"].as_u64());
+        let book = filed(book, basis).filter(|_| !is_filed);
+        if matches!(good.first(), Some(Entry::Files(_))) {
+            good.extend(book.map(Entry::Book));
+        }
         let row = [String::new(), format!("row {}: ", rule.id)];
         let named = |why: String| format!("{}{why}", row[usize::from(rules.len() > 1)]);
         let bad = bad.into_iter().map(named).collect();
