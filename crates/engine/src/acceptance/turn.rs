@@ -36,10 +36,14 @@ fn open_approvals(db: &Connection, run: Option<u64>) -> Result<Vec<Row>> {
     Ok(open)
 }
 
-pub(super) fn in_turn(open: &[Row]) -> Vec<Open> {
+fn in_turn(open: &[Row], own: Option<u64>) -> Vec<Open> {
+    assert_ne!(own, Some(0));
+    let is_apart = |row: &Row, job: &Approval| {
+        row.state == Progress::Taken && job.proven_on.is_some() && own != Some(row.id)
+    };
     let fix = |row: &Row| {
         let job = row.approval().ok().filter(|job| job.policy.is_some())?;
-        Some(Open {
+        (!is_apart(row, job)).then(|| Open {
             id: row.id,
             place: job.phase.place(job.merged_nr),
             tries: job.tries,
@@ -54,7 +58,7 @@ pub(super) fn in_turn(open: &[Row]) -> Vec<Open> {
 }
 
 pub(super) fn is_next(open: &[Row], id: u64, now_ms: u64) -> bool {
-    let mut fixes = in_turn(open);
+    let mut fixes = in_turn(open, Some(id));
     assert!(open.iter().any(|row| row.id == id));
     assert!(now_ms > 0);
     for fix in fixes.iter_mut().filter(|fix| fix.id == id) {
@@ -194,7 +198,7 @@ impl Repo {
 
     pub fn due_delivery(&self, now_ms: u64) -> Result<Option<u64>> {
         let open = self.deliveries()?;
-        let due = due(&in_turn(&open), now_ms);
+        let due = due(&in_turn(&open, None), now_ms);
         let next = open.iter().find(|row| Some(row.id) == due);
         assert_eq!(next.is_some(), due.is_some());
         assert!(next.is_none_or(|row| row.after_ms <= now_ms));

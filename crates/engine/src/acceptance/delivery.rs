@@ -111,6 +111,28 @@ impl Repo {
         }
         let observed = self.observe(fix, remote)?;
         assert!(observed.next != Next::Rebase || !fix.job.is_merged());
+        let is_sent = matches!(fix.job.phase, Phase::Checking(_));
+        let is_due = observed.settling(&fix.job);
+        let is_open = is_due || is_sent && matches!(observed.next, Next::Rebase | Next::Reject);
+        if is_open && fix.job.proven_on.is_some() {
+            assert!(!is_due || observed.current == fix.job.base);
+            let trace = self.trace(fix.id)?.context("missing trace")?;
+            let last = trace.last_recheck(fix.job.rechecked_after);
+            let is_over = observed.gate == Gate::Passed && last == Some((Action::Prove, None));
+            let step = match self.recheck_step(&trace, &fix.job) {
+                Err(error) if !is_due && error.is::<Unfit>() => None,
+                step => step?,
+            };
+            match step.or(is_over.then_some(Check::Stop(Outcome::Stale))) {
+                Some(Check::Publish(proven)) => self.rechecked(fix, &trace, &proven)?,
+                Some(Check::Stop(outcome)) if is_due || outcome == Outcome::Rejected => {
+                    let _ = remote.delete_branch(&fix.policy, &fix.job.branch);
+                    return self.close(fix, outcome, observed.gate, None);
+                }
+                _ if is_due => return Ok(Step::Rests(Next::Wait, observed.gate)),
+                _ => {}
+            }
+        }
         if observed.next == Next::Rebase {
             if fix.job.phase.sha().is_some() {
                 fix.job.unpublish();
@@ -120,21 +142,6 @@ impl Repo {
                 let _ = remote.delete_branch(&fix.policy, &fix.job.branch);
             }
             return self.advance_rebase(fix, observed);
-        }
-        if observed.settling(&fix.job) && fix.job.proven_on.is_some() {
-            assert_eq!(observed.current, fix.job.base);
-            let trace = self.trace(fix.id)?.context("missing trace")?;
-            let last = trace.last_recheck(fix.job.rechecked_after);
-            let is_over = observed.gate == Gate::Passed && last == Some((Action::Prove, None));
-            let step = self.recheck_step(&trace, &fix.job)?;
-            match step.or(is_over.then_some(Check::Stop(Outcome::Stale))) {
-                Some(Check::Publish(proven)) => self.rechecked(fix, &trace, &proven)?,
-                Some(Check::Stop(outcome)) => {
-                    let _ = remote.delete_branch(&fix.policy, &fix.job.branch);
-                    return self.close(fix, outcome, observed.gate, None);
-                }
-                _ => return Ok(Step::Rests(Next::Wait, observed.gate)),
-            }
         }
         self.advance_delivery(fix, &main, remote, observed)
     }

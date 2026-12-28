@@ -5,6 +5,7 @@ use std::path::PathBuf;
 use symbiote_core::accept::Gate;
 
 mod alone;
+mod apart;
 mod approved;
 pub(super) mod charges;
 pub(super) mod crash;
@@ -42,7 +43,7 @@ enum Change {
     Untested,
 }
 
-pub(super) const SCENES: [Scene; 18] = [
+pub(super) const SCENES: [Scene; 19] = [
     ("cut off at every save", crash::replay),
     ("approved fixes", || approved::replay(bun())),
     ("file freed by a merge", || freed::replay(bun())),
@@ -57,6 +58,7 @@ pub(super) const SCENES: [Scene; 18] = [
     ("own test after a move", || tested::replay(bun())),
     ("refused fix", || refused(bun(), false)),
     ("refused fix after a move", || refused(bun(), true)),
+    ("fix checked apart", || apart::replay(bun())),
     ("queued fixes", || queued::replay(bun())),
     ("redone fix", || redone::replay(bun())),
     ("unlocked delivery", || unlocked::replay(bun())),

@@ -84,9 +84,9 @@ impl Probe {
     }
 
     pub fn unsteady(runs: &[Self], rt: Runtime) -> Option<String> {
-        assert!(!runs.is_empty());
+        let first = runs.first()?.observe(rt);
         let ends: Vec<_> = runs.iter().map(|run| run.observe(rt)).collect();
-        if ends.iter().all(|end| *end == ends[0]) {
+        if ends.iter().all(|end| *end == first) {
             return None;
         }
         let mut told = "This does not count as a proof: its runs on the same code ended \
@@ -101,6 +101,7 @@ impl Probe {
             };
             told += &format!("\nRun {nr}: {end}");
         }
+        assert!(runs.len() > 1);
         assert!(told.lines().count() > runs.len());
         Some(told)
     }
