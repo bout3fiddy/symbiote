@@ -1,7 +1,7 @@
 use super::*;
 use std::collections::VecDeque;
 use symbiote_core::Severity::{self, Critical, High, Low};
-use symbiote_core::line::{Kind, Rank, Waiting, due_again, has_seat, is_quiet, line_up};
+use symbiote_core::line::{Kind, Rank, Seats, Waiting, due_again, is_quiet, line_up};
 use symbiote_engine::line::{
     AGENT, Body, Bug, Document, Draft, Files, Formula, Place, Progress, Row, SYMBIOTE, done,
     put_back, take, withdraw, write,
@@ -65,9 +65,15 @@ fn waiting(id: u64, kind: Kind) -> Waiting {
     }
 }
 
+fn taken(working: &[Action]) -> Seats {
+    let seats = Seats::new(working.to_vec(), 8);
+    assert!(!working.is_empty() || seats.has(Action::Hunt));
+    seats
+}
+
 fn ids(rows: Vec<Waiting>, working: &[Action]) -> Vec<u64> {
     let count = rows.len();
-    let ids = line_up(rows, working, false);
+    let ids = line_up(rows, &taken(working), false);
     let ids: Vec<_> = ids.iter().map(|row| row.id).collect();
     assert!(ids.len() <= count);
     ids
@@ -119,7 +125,7 @@ fn in_order() {
     );
     for was_idle in [false, true] {
         let begun = vec![waiting(4, Kind::Fix), asked(5, Kind::Proof)];
-        let first = line_up(begun, &[], was_idle)[0].id;
+        let first = line_up(begun, &taken(&[]), was_idle)[0].id;
         assert_eq!(first, 5, "an asked repair waits for another");
     }
     let starts = |row: &Waiting| row.starts(Rank::Asked, true, true);
@@ -145,7 +151,7 @@ fn by_turns() {
         (false, [7, 6, 4, 3, 1, 5, 2]),
         (true, [7, 3, 1, 6, 4, 2, 5]),
     ] {
-        let rows = line_up(rows.clone(), &[], was_idle);
+        let rows = line_up(rows.clone(), &taken(&[]), was_idle);
         let ids: Vec<_> = rows.iter().map(|row| row.id).collect();
         assert_eq!(ids, order, "{was_idle:?}");
     }
@@ -160,7 +166,7 @@ fn by_turns() {
         (false, false, &[3, 1]),
         (true, false, &[1, 3]),
     ] {
-        let mut rows = line_up(rows.clone(), &[], was_idle);
+        let mut rows = line_up(rows.clone(), &taken(&[]), was_idle);
         rows.retain(|row| row.starts(Rank::Asked, true, can_hunt));
         let ids: Vec<_> = rows.iter().map(|row| row.id).collect();
         assert_eq!(ids, order, "a find takes turns with what is asked");
@@ -227,23 +233,27 @@ fn seated() {
         assert_eq!(offered(seats - 1), 1, "{kind:?} rests too early");
         assert_eq!(offered(seats), 0, "{kind:?} at {seats}");
     }
-    use Action::{Baseline, Hunt, Judge, Prove, Publish, Repair, Verify};
+    use Action::{Baseline, Hunt, Judge, Land, Prove, Publish, Repair, Verify};
     for (step, other) in [
         (Hunt, Baseline),
         (Judge, Prove),
         (Repair, Verify),
         (Repair, Publish),
     ] {
-        assert!(!has_seat(step, &[other; 4]), "{other:?} has its own seats");
-        assert!(!has_seat(other, &[step; 4]), "{other:?} has its own seats");
+        assert!(!taken(&[other; 4]).has(step), "{other:?} has its own seats");
+        assert!(!taken(&[step; 4]).has(other), "{other:?} has its own seats");
     }
     let judged = Waiting {
         step: Judge,
         ..waiting(1, Kind::Proof)
     };
-    let taken = "a judge takes a writer's seat";
-    assert_eq!(ids(vec![judged], &[Repair; 3]), [1], "{taken}");
-    assert!(has_seat(Repair, &[Judge; 2]), "{taken}");
+    assert_eq!(ids(vec![judged], &[Repair; 4]), [1], "in a writer's seat");
+    assert!(taken(&[Judge; 2]).has(Repair), "in a judge's seat");
+    for (places, hunts, lands) in [(1, 4, 1), (8, 4, 1), (9, 8, 1), (32, 16, 1)] {
+        let has = |step, busy| Seats::new(vec![step; busy], places).has(step);
+        assert!(has(Hunt, hunts - 1) && !has(Hunt, hunts), "at {places}");
+        assert!(has(Land, lands - 1) && !has(Land, lands), "at {places}");
+    }
 }
 
 fn rests() {
@@ -330,7 +340,10 @@ impl Queue {
 fn mixed() -> Result<()> {
     let dir = tempdir()?;
     let mut queue = Queue::new(dir.path())?;
-    for (kind, ..) in SEATS {
+    let pace = Pace::acquire_in(&dir.path().join(".git/home"), None)?;
+    let tables = symbiote_engine::places()?.div_ceil(8);
+    let mut sent = 0;
+    for (kind, step, seats) in SEATS {
         let body = match kind {
             Kind::Project => json!({"path":"a.md"}),
             Kind::Bug => json!({"claim":{}}),
@@ -338,27 +351,35 @@ fn mixed() -> Result<()> {
             Kind::Fix => json!({"step":{"review":{}}}),
             _ => json!({}),
         };
-        queue.add(5, kind, &body)?;
-    }
-    queue.add(5, Kind::Project, &json!({"path":"a.tla"}))?;
-    let rows = queue.0.offered(0)?;
-    let mut ready = rows.iter().filter(|row| row.kind == Kind::Bug).take(2);
-    ready.try_for_each(|row| queue.begin(row.id, None).map(drop))?;
-    let pace = Pace::acquire_in(&dir.path().join(".git/home"), None)?;
-    let (mut taken, mut sent) = (vec![], 0);
-    while let Some(first) = queue.first()? {
-        taken.push((first.kind, first.step));
-        let origin = symbiote_engine::Origin {
-            project: queue.0.project(),
-            run: queue.begin(first.id, Some(first.step))?,
-            attempt: 1,
-            step: "any".into(),
+        let seats = if step == Action::Land {
+            1
+        } else {
+            seats * tables
         };
-        sent += usize::from(pace.send("any", Some(&origin))?.is_ok());
+        queue.add(seats + 1, kind, &body)?;
+        if step == Action::Derive {
+            queue.add(1, Kind::Project, &json!({"path":"a.tla"}))?;
+        }
+        let mut runs = vec![];
+        while let Some(first) = queue.first()? {
+            assert_eq!((first.kind, first.step), (kind, step));
+            let run = queue.begin(first.id, Some(first.step))?;
+            let origin = symbiote_engine::Origin {
+                project: queue.0.project(),
+                run,
+                attempt: 1,
+                step: "any".into(),
+            };
+            sent += usize::from(pace.send("any", Some(&origin))?.is_ok());
+            runs.push(run);
+        }
+        assert_eq!(runs.len(), seats, "another number of seats for {kind:?}");
+        runs.into_iter().try_for_each(|run| queue.end(run))?;
+        queue
+            .0
+            .write("UPDATE line SET state = 'done', outcome = 'landed'", [])?;
     }
-    let seats = SEATS.map(|(kind, step, seats)| vec![(kind, step); seats]);
-    assert_eq!(taken, seats.concat(), "another number of seats");
-    assert_eq!((taken.len(), sent), (22, 8), "requests at once");
+    assert_eq!(sent, 8, "requests at once");
     Ok(())
 }
 

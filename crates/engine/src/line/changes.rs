@@ -4,7 +4,7 @@ use crate::learning::SECOND_READER;
 use crate::project::{FILES_MAX, Inventory};
 use std::cmp::Reverse;
 use std::collections::BTreeMap;
-use symbiote_core::line::{STANDING, has_seat};
+use symbiote_core::line::STANDING;
 
 const RULES: &str = "SELECT record FROM line WHERE kind = 'invariant' AND added_by = 'symbiote'";
 const NEWEST: &str = "SELECT place.record FROM place JOIN line AS rule ON rule.id = place.parent
@@ -130,7 +130,7 @@ impl Repo {
         hunters: &[&str],
     ) -> Result<Option<Waiting>> {
         let now = crate::now_ms()?;
-        if !has_seat(Action::Hunt, &self.steps()?) || !self.is_quiet(now, tried, true)? {
+        if !self.seats()?.has(Action::Hunt) || !self.is_quiet(now, tried, true)? {
             return Ok(None);
         }
         let asked = (json!(busy).to_string(), json!(hunters).to_string());

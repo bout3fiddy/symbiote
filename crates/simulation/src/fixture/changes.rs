@@ -3,7 +3,7 @@ use intent::{Answers, answers, commit, round, start, tried};
 use invariants::end;
 use std::collections::BTreeSet;
 use symbiote_core::Severity::{self, Critical, High, Low};
-use symbiote_core::line::{Kind, Rank, STANDING, Waiting, line_up};
+use symbiote_core::line::{Kind, Rank, STANDING, Seats, Waiting, line_up};
 use symbiote_engine::line::{AGENT, Body, Bug, Draft, Files, IDLE, Place, Progress, Row, SYMBIOTE};
 use symbiote_providers::catalog::MODELS;
 
@@ -51,6 +51,7 @@ fn in_turn() {
         harm: Some(harm),
     };
     let (first, again) = ((false, false), (false, true));
+    let empty = Seats::new(vec![], 8);
     let rows = [
         row(1, first, Low),
         row(2, first, High),
@@ -62,7 +63,7 @@ fn in_turn() {
         row(8, (true, true), Low),
         row(9, again, Low),
     ];
-    let ids = line_up(rows.to_vec(), &[], false)
+    let ids = line_up(rows.to_vec(), &empty, false)
         .into_iter()
         .map(|row| row.id);
     assert_eq!(ids.collect::<Vec<_>>(), [9, 6, 2, 7, 1, 8, 4, 3, 5]);
@@ -74,7 +75,9 @@ fn in_turn() {
             step: Action::Find,
             ..row(1, first, High)
         });
-        let is_open = line_up(rows, &[], false).iter().any(|row| row.kind == kind);
+        let is_open = line_up(rows, &empty, false)
+            .iter()
+            .any(|row| row.kind == kind);
         assert_eq!(is_open, look != first, "repeated looks held up find");
     }
 }

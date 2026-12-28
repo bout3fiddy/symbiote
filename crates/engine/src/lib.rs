@@ -116,7 +116,7 @@ impl std::error::Error for Unavailable {}
 
 pub fn places() -> std::io::Result<usize> {
     use symbiote_core::schedule::WORKERS_MAX;
-    const PER_CORE: usize = 3;
+    const PER_CORE: usize = 4;
     const { assert!(PER_CORE > 0, "a core without a step") };
     let count = std::thread::available_parallelism()?.get();
     let places = (count * PER_CORE).min(WORKERS_MAX);

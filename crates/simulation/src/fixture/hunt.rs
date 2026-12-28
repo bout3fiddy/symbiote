@@ -1658,12 +1658,13 @@ fn seated() -> Result<()> {
         };
         repo.add_row(&draft)
     };
-    let rows = (0..4).map(more).collect::<Result<Vec<_>>>()?;
+    let seats = 4 * symbiote_engine::places()?.div_ceil(8);
+    let rows = (0..seats).map(more).collect::<Result<Vec<_>>>()?;
     for row in &rows {
         hold(&repo, *row, Action::Hunt)?;
     }
     let now = symbiote_engine::now_ms()?;
-    assert!(repo.offered(now)?.is_empty(), "five hunts at once");
+    assert!(repo.offered(now)?.is_empty(), "a hunt without a seat");
     let bug = repo.add_row(&bug(rows[0]))?;
     let ended =
         "UPDATE stage SET record = json_set(record, '$.duration_ms', 1) WHERE run = 90 + ?1";

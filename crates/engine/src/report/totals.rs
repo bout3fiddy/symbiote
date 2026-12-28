@@ -71,7 +71,7 @@ impl<'a> Totals<'a> {
 
     pub(super) fn aggregate(runs: &'a [Trace], known: Proven, now: u64) -> std::io::Result<Self> {
         let mut totals = Self {
-            economy: known.economy(runs, now, Default::default())?,
+            economy: known.economy(runs, now, Default::default()),
             known,
             ..Self::default()
         };

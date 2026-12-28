@@ -4,7 +4,7 @@ use crate::request::OPEN_MAX;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
-pub const WORKERS_MAX: usize = 24;
+pub const WORKERS_MAX: usize = 32;
 const INTERRUPTS_MAX: usize = 3;
 const RETRY_SECS_MAX: u64 = 600;
 const RETRY_GROWTH: u64 = 2;

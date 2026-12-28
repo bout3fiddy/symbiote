@@ -165,7 +165,7 @@ impl Selection {
         let mut offered = repo.offered(now_ms()?)?;
         let is_own = rank == Rank::Own;
         let is_idle = is_own && offered.iter().all(|row| row.step != Action::Prove);
-        let is_idle = is_idle && has_seat(Action::Prove, &repo.steps()?);
+        let is_idle = is_idle && repo.seats()?.has(Action::Prove);
         if is_idle && list_failure(repo, plan)? {
             offered = repo.offered(now_ms()?)?;
         }

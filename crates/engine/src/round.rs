@@ -13,7 +13,7 @@ use selection::{Known, Selection};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::ControlFlow;
-use symbiote_core::line::{Kind, Rank, Waiting, has_seat};
+use symbiote_core::line::{Kind, Rank, Waiting};
 use symbiote_core::schedule::{CutOff, WORKERS_MAX};
 use symbiote_core::{Claim, Lens, Proof, Slice, Verdict};
 
@@ -235,7 +235,7 @@ impl Controller<'_> {
     }
 
     fn simulate(&mut self) -> Result<Option<Round>> {
-        let is_open = has_seat(Action::Simulate, &self.repo.steps()?);
+        let is_open = self.repo.seats()?.has(Action::Simulate);
         if !is_open || self.is_full()? {
             return Ok(None);
         }
@@ -261,7 +261,7 @@ impl Controller<'_> {
         }
         let can_ask = self.options.can_ask;
         let can_hunt = can_ask && self.repo.hunts_today()? < self.options.hunts_per_day;
-        let is_open = can_ask && rank == Rank::Own && has_seat(Action::Hunt, &self.repo.steps()?);
+        let is_open = can_ask && rank == Rank::Own && self.repo.seats()?.has(Action::Hunt);
         let mut offered = self.repo.offered(now_ms()?)?.into_iter();
         let is_new = offered.any(|row| row.rank <= rank && row.starts(rank, can_ask, can_hunt));
         let is_idle = is_open && self.repo.is_quiet(now_ms()?, &BTreeSet::new(), can_hunt)?;

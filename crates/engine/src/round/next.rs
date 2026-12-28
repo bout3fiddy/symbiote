@@ -112,11 +112,11 @@ impl Repo {
         let begun = self.offered(now_ms)?.into_iter();
         let begun = begun.filter(|row| matches!(row.kind, Kind::Proof | Kind::Fix));
         let begun = begun.filter(|row| is_open(row.step));
-        let working = self.steps()?;
+        let seats = self.seats()?;
         let mut due =
             Vec::from_iter(begun.filter_map(|row| Some((row.run?, row.rank.min(Rank::Proven)))));
         for (run, step, rank) in self.paused(now_ms)? {
-            if step.is_none_or(|step| is_open(step) && has_seat(step, &working)) {
+            if step.is_none_or(|step| is_open(step) && seats.has(step)) {
                 due.push((run, rank));
             }
         }

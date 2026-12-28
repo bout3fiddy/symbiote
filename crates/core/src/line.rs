@@ -20,9 +20,9 @@ pub const STANDING: [(Lens, &str); 2] = [
     ),
 ];
 const RESTS_MS: [u64; 2] = [600_000, 2_400_000];
-const SEATS: [(Action, usize); 9] = [
-    (Action::Simulate, 1),
-    (Action::Land, 1),
+const TABLE_PLACES: usize = 8;
+const ALONE: [Action; 2] = [Action::Simulate, Action::Land];
+const SEATS: [(Action, usize); 7] = [
     (Action::Review, 3),
     (Action::Repair, 4),
     (Action::Judge, 2),
@@ -43,6 +43,7 @@ const PLACES: [(Kind, usize); 8] = [
 ];
 const _: () = {
     assert!(OPEN_MAX > 10_000);
+    assert!(TABLE_PLACES > 0);
     assert!(LOOKS_MAX as usize == RESTS_MS.len() + 1);
     assert!(RESTS_MS[0] < RESTS_MS[1]);
 };
@@ -152,18 +153,41 @@ pub fn looked(end: Outcome, is_claimed: bool, is_told: bool, tries: u32) -> Opti
     Some(answer)
 }
 
-pub fn has_seat(step: Action, working: &[Action]) -> bool {
-    let seat = |step| match step {
-        Action::Plan | Action::Baseline => Action::Hunt,
-        Action::Prove => Action::Judge,
-        Action::Verify | Action::Publish => Action::Repair,
-        _ => step,
-    };
-    let seats = SEATS.iter().find(|seats| seats.0 == seat(step));
-    let busy = working.iter().filter(|work| seat(**work) == seat(step));
-    assert!(SEATS.iter().all(|seats| seat(seats.0) == seats.0));
-    assert!(seats.is_some(), "a step without a seat");
-    seats.is_some_and(|seats| busy.count() < seats.1)
+#[derive(Clone, Debug)]
+pub struct Seats {
+    working: Vec<Action>,
+    tables: usize,
+}
+
+impl Seats {
+    pub fn new(working: Vec<Action>, places: usize) -> Self {
+        assert!(places > 0);
+        let tables = places.div_ceil(TABLE_PLACES);
+        assert!(tables * TABLE_PLACES >= places);
+        Self { working, tables }
+    }
+
+    pub fn has(&self, step: Action) -> bool {
+        let seat = |step| match step {
+            Action::Plan | Action::Baseline => Action::Hunt,
+            Action::Prove => Action::Judge,
+            Action::Verify | Action::Publish => Action::Repair,
+            _ => step,
+        };
+        let seats = SEATS.iter().find(|seats| seats.0 == seat(step));
+        let count = seats.map_or(1, |seats| seats.1 * self.tables);
+        let busy = self
+            .working
+            .iter()
+            .filter(|work| seat(**work) == seat(step));
+        assert!(SEATS.iter().all(|seats| seat(seats.0) == seats.0));
+        assert_eq!(
+            seats.is_none(),
+            ALONE.contains(&step),
+            "a step without a seat"
+        );
+        busy.count() < count
+    }
 }
 
 fn has_own_places(row: &Waiting) -> bool {
@@ -189,7 +213,7 @@ pub fn is_quiet(waiting: &[Waiting]) -> bool {
     is_quiet
 }
 
-pub fn line_up(mut waiting: Vec<Waiting>, working: &[Action], was_idle: bool) -> Vec<Waiting> {
+pub fn line_up(mut waiting: Vec<Waiting>, seats: &Seats, was_idle: bool) -> Vec<Waiting> {
     let place = |row: &Waiting| PLACES.iter().position(|place| place.0 == row.kind);
     let open = PLACES.iter().map(|place| !is_resting(place.0, &waiting));
     let open: Vec<_> = open.collect();
@@ -208,7 +232,7 @@ pub fn line_up(mut waiting: Vec<Waiting>, working: &[Action], was_idle: bool) ->
     waiting.retain(|row| {
         let is_open = place(row).is_some_and(|place| open[place]);
         let is_open = is_open || row.rank < Rank::Own || has_own_places(row);
-        is_open && !row.is_behind && has_seat(row.step, working)
+        is_open && !row.is_behind && seats.has(row.step)
     });
     let is_search = |row: &Waiting| row.kind < Kind::Bug;
     let others = waiting.iter().filter(|row| !row.is_idle && is_search(row));

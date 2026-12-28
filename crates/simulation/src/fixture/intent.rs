@@ -1445,8 +1445,10 @@ fn told_first() -> Result<()> {
 fn rested() -> Result<()> {
     let dir = tempdir()?;
     let repo = start(dir.path())?;
-    for path in [GUIDE, "README.md", "a.md", "b.md", "c.md"] {
-        commit(&repo, path, Some(TEXT))?;
+    let seats = 4 * symbiote_engine::places()?.div_ceil(8);
+    commit(&repo, GUIDE, Some(TEXT))?;
+    for nr in 0..seats {
+        commit(&repo, &format!("{nr}.md"), Some(TEXT))?;
     }
     let nothing: Answers = |_, _, _| json!({"behaviours":[],"finding":null});
     assert_eq!(round(&repo, nothing)?.1[0].0, "read");
@@ -1458,7 +1460,7 @@ fn rested() -> Result<()> {
     assert_eq!(
         round(&repo, nothing)?.1[0].0,
         "hunt",
-        "five readers at once"
+        "a reader without a seat"
     );
     assert_eq!(waiting(&repo)?, 1);
     Ok(())

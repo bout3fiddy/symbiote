@@ -2,6 +2,7 @@ use crate::{knobs::Effort, pace::USD_HOUR};
 
 pub const EPISODES_MAX: usize = 4096;
 const TURNS_MAX: usize = 64;
+const PLACE_USD_HOUR: f64 = USD_HOUR / 8.0;
 
 #[derive(Clone, Debug, Default)]
 pub struct Turn {
@@ -33,10 +34,11 @@ pub struct Books {
     rounds: Vec<Mean>,
 }
 
-pub fn price(usd: f64, minutes: f64, places: usize) -> f64 {
+pub fn price(usd: f64, minutes: f64) -> f64 {
     assert!(usd >= 0.0 && minutes >= 0.0);
-    assert!(places > 0);
-    usd + minutes * USD_HOUR / (60 * places) as f64
+    let price = usd + minutes * PLACE_USD_HOUR / 60.0;
+    assert!(price >= usd);
+    price
 }
 
 impl Mean {

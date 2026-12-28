@@ -8,30 +8,24 @@ const RECENT: f64 = 64.0;
 type Given = (BTreeMap<String, [u8; 2]>, Option<u64>);
 
 impl Proven {
-    pub(crate) fn economy(
-        &self,
-        traces: &[Trace],
-        now_ms: u64,
-        (starts, seed): Given,
-    ) -> std::io::Result<Economy> {
-        let places = crate::places()?;
+    pub(crate) fn economy(&self, traces: &[Trace], now_ms: u64, (starts, seed): Given) -> Economy {
         let episodes = traces.iter().filter_map(|trace| {
             let age_ms = now_ms.saturating_sub(trace.finished_ms?);
-            trace.episode(weight(age_ms), places, self)
+            trace.episode(weight(age_ms), self)
         });
         let mut episodes: Vec<_> = episodes.collect();
         episodes.sort_by_key(|run| std::cmp::Reverse(run.id));
         for (newer, run) in episodes.iter_mut().enumerate() {
             run.recent = 0.5_f64.powf(newer as f64 / RECENT);
         }
-        assert!(places > 0);
         assert!(episodes.len() <= traces.len());
-        Ok(Economy::new(episodes, &starts, seed))
+        assert!(episodes.is_sorted_by_key(|run| std::cmp::Reverse(run.id)));
+        Economy::new(episodes, &starts, seed)
     }
 }
 
 impl Trace {
-    fn episode(&self, weight: f64, places: usize, proven: &Proven) -> Option<Episode> {
+    fn episode(&self, weight: f64, proven: &Proven) -> Option<Episode> {
         let end = self.outcome.filter(|end| *end != Outcome::Ready)?;
         if self.harness_epoch < HARNESS_EPOCH {
             return None;
@@ -72,10 +66,10 @@ impl Trace {
                 }
                 let cost = turns.last_mut().map_or(&mut before, |turn| &mut turn.cost);
                 let usd = bill.estimated_nano_usd.unwrap_or_default() as f64 / 1e9;
-                *cost += price(usd, 0.0, places);
+                *cost += price(usd, 0.0);
             }
             let cost = turns.last_mut().map_or(&mut before, |turn| &mut turn.cost);
-            *cost += price(0.0, stage.minutes(), places);
+            *cost += price(0.0, stage.minutes());
         }
         assert!(before.is_finite() && before >= 0.0);
         assert!(is_told || turns.is_empty());

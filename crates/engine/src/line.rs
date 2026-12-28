@@ -20,7 +20,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
 use symbiote_core::intent::{PLACES_MAX, plain, settled};
-use symbiote_core::line::{Kind, OPEN_MAX, Waiting, is_quiet, line_up};
+use symbiote_core::line::{Kind, OPEN_MAX, Seats, Waiting, is_quiet, line_up};
 use symbiote_core::pace::DAY_MS;
 use symbiote_core::{Action, Claim, Outcome, Severity};
 pub use told::Told;
@@ -552,7 +552,7 @@ impl Repo {
             let last = self.read::<u8>(&climbing(LAST, WAS_IDLE), [])?;
             was_idle = last.iter().any(|is_idle| *is_idle > 0);
         }
-        let offered = line_up(waiting, &self.steps()?, was_idle);
+        let offered = line_up(waiting, &self.seats()?, was_idle);
         assert!(offered.len() <= count);
         Ok(offered)
     }
@@ -579,10 +579,10 @@ impl Repo {
         Ok(hunts.into_iter().sum())
     }
 
-    pub(crate) fn steps(&self) -> Result<Vec<Action>> {
+    pub(crate) fn seats(&self) -> Result<Seats> {
         let working = self.read::<Action>("SELECT json_quote(action) FROM working", [])?;
         assert!(working.len() <= crate::state::HISTORY_MAX);
         assert!(!working.contains(&Action::Plan));
-        Ok(working)
+        Ok(Seats::new(working, crate::places()?))
     }
 }
