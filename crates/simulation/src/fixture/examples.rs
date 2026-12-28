@@ -13,7 +13,8 @@ pub(super) fn replay() -> Result<()> {
     told()?;
     in_turn(Kind::Invariant)?;
     in_turn(Kind::Files)?;
-    one_a_batch()
+    one_a_batch()?;
+    counted()
 }
 
 fn invariant(repo: &Repo, words: &str, change: impl FnOnce(&mut Invariant)) -> Result<u64> {
@@ -178,5 +179,45 @@ fn one_a_batch() -> Result<()> {
     let together = told["rules"].as_array().context("no rules")?;
     let together: Vec<_> = together.iter().map(|rule| rule["row"].as_u64()).collect();
     assert_eq!(together, [Some(rows[0]), Some(rows[2])]);
+    Ok(())
+}
+
+fn counted() -> Result<()> {
+    let dir = tempdir()?;
+    let repo = start(dir.path())?;
+    let book = wide(&repo, BOOK, None)?;
+    let rule = wide(&repo, RULE, Some(book))?;
+    let cases = [
+        example(&repo, "A typed number is never above the limit.", rule)?,
+        example(&repo, "A filed number is never above the limit.", rule)?,
+    ];
+    place(&repo, cases[0])?;
+    let found = repo.invariants(100)?;
+    let counts = &found["books"][0];
+    assert_eq!(
+        (&counts["rules"], &counts["places"]),
+        (&json!(1), &json!(1))
+    );
+    assert_eq!(found["unfiled"], 0);
+    let listed = found["invariants"].as_array().context("no invariants")?;
+    let of = |id: u64| {
+        listed
+            .iter()
+            .find(|one| one["id"] == id)
+            .context("not listed")
+    };
+    let held = |id: u64| -> Result<Value> {
+        let one = of(id)?;
+        Ok(json!([one["book"], one["case_of"], one["examples"]]))
+    };
+    assert_eq!(held(rule)?, json!([book, null, 2]));
+    assert_eq!(held(cases[1])?, json!([book, rule, 0]));
+    end(&repo, rule, "declined")?;
+    let found = repo.invariants(100)?;
+    let counts = &found["books"][0];
+    assert_eq!(
+        (&counts["rules"], &found["unfiled"]),
+        (&json!(0), &json!(2))
+    );
     Ok(())
 }
