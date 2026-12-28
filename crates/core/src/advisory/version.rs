@@ -149,12 +149,19 @@ fn holds(ecosystem: &str, affected: &Affected, version: &str) -> bool {
         Affected::Versions(all) => return all.iter().any(|at| order(at, version).is_eq()),
         Affected::Range(events) => events,
     };
+    let mut limits = events.iter().filter_map(|event| match event {
+        Event::Limit(at) => Some(at),
+        _ => None,
+    });
+    let is_limited = limits.clone().next().is_some();
+    if is_limited && !limits.any(|at| at == "*" || order(at, version).is_gt()) {
+        return false;
+    }
     let reached = events.iter().filter_map(|event| {
         let (at, is_reached) = match event {
+            Event::Introduced(at) | Event::Fixed(at) => (at, order(at, version).is_le()),
             Event::LastAffected(at) => (at, order(at, version).is_lt()),
-            Event::Introduced(at) | Event::Fixed(at) | Event::Limit(at) => {
-                (at, order(at, version).is_le())
-            }
+            Event::Limit(_) => return None,
         };
         is_reached.then_some((at, event))
     });

@@ -280,7 +280,7 @@ fn paged() -> Result<()> {
 }
 
 fn versions() {
-    use symbiote_core::advisory::order;
+    use symbiote_core::advisory::{Affected, Event, first_fixed, order};
     for (ecosystem, pair) in [
         ("Go", ["0", "0.0.0-20200101000000-abc"]),
         ("Go", ["1.21.9", "v1.22.0-rc.1"]),
@@ -302,6 +302,33 @@ fn versions() {
         assert!(order(ecosystem, pair[0], pair[1]).is_lt(), "{pair:?}");
         assert!(order(ecosystem, pair[1], pair[0]).is_gt(), "{pair:?}");
     }
+    let range = |limits: &[&str]| {
+        let mut events = vec![Event::Introduced("0".into()), Event::Fixed("1.5".into())];
+        events.push(Event::Introduced("1.6".into()));
+        events.extend(limits.iter().map(|at| Event::Limit((*at).into())));
+        [
+            Affected::Range(events),
+            Affected::Range(vec![
+                Event::Introduced("0".into()),
+                Event::Fixed("1.7".into()),
+            ]),
+        ]
+    };
+    for (limits, fixed) in [
+        (&[][..], None),
+        (&["*"][..], None),
+        (&["1.2", "1.6.5"][..], Some("1.7")),
+        (&["1.2", "2.0"][..], None),
+    ] {
+        let found = first_fixed("npm", &range(limits), "1.0");
+        assert_eq!(found.as_deref(), fixed, "{limits:?}");
+    }
+    let mut open = range(&[]);
+    open[0] = Affected::Range(vec![
+        Event::Introduced("0".into()),
+        Event::Limit("*".into()),
+    ]);
+    assert_eq!(first_fixed("npm", &open, "1.0"), None, "a star that ends");
     assert!(order("npm", "1.0.0", "v1.0.0+build").is_eq());
     assert!(order("PyPI", "1.0", "1.0.0+local").is_eq());
     assert!(order("PyPI", "1.0RC1", "1.0-c.1").is_eq());
