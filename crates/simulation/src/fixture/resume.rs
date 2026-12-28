@@ -489,14 +489,16 @@ pub(super) fn apart(repo: &Repo, run: u64) -> Result<usize> {
                 writers.insert(family(model)?);
             }
             Some("judge" | "review") => {
-                let mut free = u8::from(seat == "review");
+                let mut free: Option<String> = None;
                 for call in rows_of(&stage["meter"]["calls"]) {
                     let voter = family(&call["model"])?;
                     let is_first = seat == "judge" && judges.contains(&voter);
                     let is_writer = writers.contains(&voter) && !is_first;
                     let is_kin = finders.contains(&voter) || is_writer;
                     ensure!(
-                        !is_kin || std::mem::take(&mut free) == 1,
+                        !is_kin
+                            || seat == "review"
+                                && *free.get_or_insert_with(|| voter.clone()) == voter,
                         "run {run}, {seat}: {voter} voted {}; found by {finders:?}, \
                          written by {writers:?}",
                         call["reason"]
