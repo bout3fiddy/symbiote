@@ -34,6 +34,9 @@ const WORDS_CHARS_MAX: usize = 2000;
 const ROW_BYTES_MAX: usize = PROOF_BYTES_MAX;
 const LISTED_MAX: usize = 100;
 const ABOVE_MAX: usize = 16;
+pub(crate) const BOOKS: &str = "SELECT id, words, harm, outcome FROM line
+    WHERE kind = 'invariant' AND body ->> '$.spans' IS NOT NULL
+        AND coalesce(outcome, '') NOT IN ('stale', 'declined', 'disputed')";
 const ADD: &str = "INSERT INTO line (kind, parent, words, body, added_by, run, same)
     VALUES (?1 ->> '$.kind', ?1 ->> '$.parent', ?1 ->> '$.words',
         ?1 ->> '$.body', ?1 ->> '$.added_by', ?1 ->> '$.run', ?2)

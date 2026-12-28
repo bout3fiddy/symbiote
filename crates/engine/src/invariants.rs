@@ -1,4 +1,5 @@
 use crate::Repo;
+use crate::line::BOOKS;
 use anyhow::Result;
 use serde_json::{Value, json};
 use symbiote_core::intent::PLACES_MAX;
@@ -12,7 +13,8 @@ const MARK_ROWS_MAX: usize = 128;
 impl Repo {
     pub fn invariants(&self, most: u32) -> Result<Value> {
         assert!(most > 0);
-        let found: Option<Value> = self.read(INVARIANTS, (most, PLACES_MAX as u32))?.pop();
+        let sql = format!("WITH book AS MATERIALIZED ({BOOKS}),\n{INVARIANTS}");
+        let found: Option<Value> = self.read(&sql, (most, PLACES_MAX as u32))?.pop();
         let none = json!({"behaviours": [], "invariants": [],
             "behaviours_total": 0, "invariants_total": 0,
             "books": [], "unfiled": 0});

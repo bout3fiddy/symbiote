@@ -1,4 +1,4 @@
-WITH found AS MATERIALIZED (
+found AS MATERIALIZED (
   SELECT
     bug.id, bug.run, bug.words, bug.state, bug.outcome, files.id AS look, files.parent AS of,
     bug.parent IS NULL AS is_other,
@@ -71,27 +71,29 @@ behaviour AS MATERIALIZED (
   WHERE below.count > 0 OR up.kind = 'behaviour'
     AND coalesce(up.outcome, '') NOT IN ('stale', 'declined')
 ),
-book AS MATERIALIZED (
-  SELECT id, words, harm, outcome FROM rule
-  WHERE body ->> '$.spans' IS NOT NULL AND NOT is_dropped
-),
 filed AS MATERIALIZED (
-  SELECT id, book, harm, id = book AS is_own FROM (
-    SELECT id, harm, iif(body ->> '$.spans' IS NOT NULL, id, body ->> '$.book') AS book
-    FROM rule WHERE NOT is_dropped
-  )
-  WHERE book IN (SELECT id FROM book)
+  SELECT id, id AS book, true AS is_own FROM book
+  UNION ALL
+  SELECT id, body ->> '$.book', false FROM rule
+  WHERE NOT is_dropped AND body ->> '$.spans' IS NULL
+    AND body ->> '$.book' IN (SELECT id FROM book)
 ),
 sight AS MATERIALIZED (
-  SELECT filed.book, filed.id AS of, place.state = 'done' AS is_done
+  SELECT
+    filed.book, count(*) AS total, sum(place.state = 'done') AS done,
+    count(DISTINCT filed.id) FILTER (WHERE place.state = 'done' AND NOT is_own) AS begun
   FROM filed JOIN place ON place.parent = filed.id
   WHERE place.outcome IS NOT 'stale'
+  GROUP BY filed.book
 ),
 catch AS MATERIALIZED (
   SELECT
     filed.book, sum(NOT bug.is_settled) AS open, sum(bug.outcome IS 'landed') AS fixed
   FROM filed JOIN bug ON bug.of = filed.id
   GROUP BY filed.book
+),
+size AS MATERIALIZED (
+  SELECT book, sum(NOT is_own) AS rules FROM filed GROUP BY book
 )
 SELECT json_object(
   'behaviours_total', (SELECT count(*) FROM behaviour),
@@ -115,28 +117,27 @@ SELECT json_object(
       'words', words,
       'harm', harm,
       'outcome', outcome,
-      'rules', (SELECT count(*) FROM filed WHERE book = book.id AND NOT is_own),
-      'rules_begun', (
-        SELECT count(DISTINCT sight.of) FROM sight JOIN filed ON filed.id = sight.of
-        WHERE sight.book = book.id AND is_done AND NOT is_own
-      ),
-      'places', (SELECT count(*) FROM sight WHERE book = book.id),
-      'places_done', (SELECT count(*) FROM sight WHERE book = book.id AND is_done),
+      'rules', size.rules,
+      'rules_begun', coalesce(sight.begun, 0),
+      'places', coalesce(sight.total, 0),
+      'places_done', coalesce(sight.done, 0),
       'bugs_open', coalesce(catch.open, 0),
       'bugs_fixed', coalesce(catch.fixed, 0)
     ) ORDER BY id)
-    FROM book LEFT JOIN catch ON catch.book = book.id
+    FROM book JOIN size ON size.book = book.id
+    LEFT JOIN sight ON sight.book = book.id LEFT JOIN catch ON catch.book = book.id
   )),
   'unfiled', (
     SELECT count(*) FROM rule
-    WHERE NOT is_dropped AND id NOT IN (SELECT id FROM filed) AND body ->> '$.harm' IS NOT NULL
+    WHERE NOT is_dropped AND id NOT IN (SELECT id FROM filed)
+      AND body ->> '$.harm' IS NOT NULL AND body ->> '$.spans' IS NULL
   ),
   'invariants_total', (SELECT count(*) FROM rule),
   'invariants', json((
     SELECT json_group_array(json_object(
       'id', id,
       'behaviour', parent,
-      'book', body ->> '$.book',
+      'book', (SELECT book FROM filed WHERE id = rule.id AND NOT is_own),
       'words', words,
       'harm', harm,
       'formula', body -> '$.formula',

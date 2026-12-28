@@ -1,0 +1,3 @@
+
+request.books lists rules of the whole application, each with its number. An invariant without spans belongs to one if it says of one feature what that rule says of all: whoever breaks the invariant breaks that rule. If two fit, take the one that says more about it. If none does, there is no book: likeness of words or subject is not enough. A book changes nothing else: write down an invariant, and name its files, as if there were none.
+Add one more field to each entry of invariants or rules: "book", the bare number of its rule in request.books, as in "book":12, or "book":null.

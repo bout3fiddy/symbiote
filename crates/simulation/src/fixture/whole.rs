@@ -11,6 +11,8 @@ const LIST: &str = "docs/list.md";
 const RULE: &str = "No number above the limit is ever shown, whichever way it came in.";
 const SECOND: &str = "A number that was taken out never comes back.";
 const JUDGED: &str = "Every number is shown twice.";
+const OLD: &str = "A typed number is never above the limit.";
+const QUOTED: &str = "A number is never shown as a word.";
 const LIMIT: &str = "export const limit = 9\n";
 const SHOWN: &str = "import { limit } from './helper'\n\
     export const shown = (n: number) => Math.min(n, limit)\n";
@@ -334,7 +336,12 @@ fn filing(step: &str, _: usize, request: &Value) -> Value {
         "derive" if request["sentences"].is_u64() => json!({"invariants":[]}),
         "derive" => json!({"invariants":[
             {"words":JUDGED,"harm":"low","book":book},
-            {"words":SECOND,"harm":"low","book":999}]}),
+            {"words":SECOND,"harm":"low","book":999},
+            {"words":QUOTED,"harm":"low","book":"7"},
+            {"words":OLD,"harm":"low","book":book}]}),
+        "find" if request["invariant"] == SECOND => {
+            json!({"how":"Nothing here.","book":book,"files":[]})
+        }
         "find" => json!({"how":"It is shown.","book":book,
             "files":[{"path":"other.ts","why":"It shows numbers."}]}),
         _ => nothing(),
@@ -342,7 +349,6 @@ fn filing(step: &str, _: usize, request: &Value) -> Value {
 }
 
 fn filed() -> Result<()> {
-    const OLD: &str = "A typed number is never above the limit.";
     let dir = tempdir()?;
     let repo = start(dir.path())?;
     let book = repo.add_row(&drafted(RULE, Severity::High, true))?;
@@ -369,19 +375,27 @@ fn filed() -> Result<()> {
         }
     };
     let mut steps = vec![];
-    for _ in 0..12 {
+    for _ in 0..48 {
         let step = round(&repo, filing)?.1[0].0;
         steps.push(step);
         if step == "derive" && held(JUDGED).is_ok() && !steps[..steps.len() - 1].contains(&step) {
             assert_eq!(held(JUDGED)?, Some(book));
             assert_eq!(held(SECOND)?, None, "a book nobody offered");
+            assert_eq!(held(QUOTED)?, None, "a bad number costs the rule");
+            assert_eq!(held(OLD)?, Some(book), "a rule said again gets no book");
         }
         if count(&repo)?.1 == 0 && steps.contains(&"derive") {
             break;
         }
     }
-    assert_eq!(count(&repo)?, (json!(3), json!(0)), "{steps:?}");
-    assert_eq!(held(OLD)?, Some(book), "an old rule stays without a book");
+    assert_eq!(count(&repo)?, (json!(4), json!(0)), "{steps:?}");
+    let against = "UPDATE line SET outcome = 'disputed' WHERE id = ?1";
+    assert_eq!(repo.write(against, [book])?, 1);
+    let found = repo.invariants(100)?;
+    assert_eq!(
+        (&found["books"], &found["unfiled"]),
+        (&json!([]), &json!(4))
+    );
     Ok(())
 }
 

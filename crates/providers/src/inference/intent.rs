@@ -21,6 +21,7 @@ use symbiote_engine::{Basis, Meter, Plan, Sheet, Snapshot};
 const UNREAD: &str = "no entry in rules has this row as a number. Read what it needs and \
     give it one, or leave it out again: a guess does harm";
 const WHOLE: &str = include_str!("../../prompts/derive_whole.txt");
+const BOOKS: &str = include_str!("../../prompts/books.txt");
 
 type Checked = (Vec<Entry>, Vec<String>, Option<String>);
 
@@ -94,15 +95,17 @@ pub(super) fn write(
     Ok(Reply::Rows(kept.into_iter().collect()))
 }
 
-fn told(step: &Step, basis: &Basis) -> &'static str {
+fn told(step: &Step, basis: &Basis) -> String {
     assert!(step.is_front());
     assert!(!basis.rows.is_empty());
-    match step {
+    let books = ["", BOOKS][usize::from(basis.request["books"].is_array())];
+    let told = match step {
         Step::Read => include_str!("../../prompts/read.txt"),
         Step::Derive if !basis.sentences.is_empty() => WHOLE,
         Step::Derive => include_str!("../../prompts/derive.txt"),
         _ => include_str!("../../prompts/find.txt"),
-    }
+    };
+    format!("{told}{books}")
 }
 
 fn answers(
@@ -185,6 +188,14 @@ fn filed(named: Option<u64>, basis: &Basis) -> Option<u64> {
 
 fn invariants(data: &Value, basis: &Basis) -> Checked {
     let checks = &basis.checks[..];
+    let mut data = data.clone();
+    for rule in data["invariants"].as_array_mut().into_iter().flatten() {
+        let is_number = rule["book"].is_u64();
+        if let Some(rule) = rule.as_object_mut().filter(|_| !is_number) {
+            rule.remove("book");
+        }
+    }
+    let data = &data;
     let all = list::<Invariant>(data, "invariants", INVARIANTS_MAX).into_iter();
     let (mut good, mut bad) = sorted(all.map(|entry| entry?.checked(checks)));
     for rule in &mut good {
@@ -270,12 +281,15 @@ fn found(data: &Value, basis: &Basis, from: (&Plan, &Snapshot)) -> Vec<(u64, Che
     let answers = rules.iter().map(|rule| {
         let own: Vec<_> = all.iter().filter(|one| one["row"] == rule.id).collect();
         let (mut good, bad, note) = differs(&own, rule, from).unwrap_or_else(|| ways(&own, from.0));
-        let is_filed = !matches!(&rule.body, Body::Invariant(told)
-            if told.spans.is_empty() && told.book.is_none());
-        let book = own.iter().find_map(|one| one["book"].as_u64());
-        let book = filed(book, basis).filter(|_| !is_filed);
-        if matches!(good.first(), Some(Entry::Files(_))) {
-            good.extend(book.map(Entry::Book));
+        let is_narrow = matches!(&rule.body, Body::Invariant(told) if told.spans.is_empty());
+        let is_wrong = matches!(good.first(), Some(Entry::Wrong(_)));
+        let is_read = is_narrow && !is_wrong && (bad.is_empty() || !good.is_empty());
+        let books = own
+            .iter()
+            .filter_map(|one| filed(one["book"].as_u64(), basis));
+        let books: BTreeSet<_> = books.filter(|_| is_read).collect();
+        if books.len() == 1 {
+            good.extend(books.into_iter().map(Entry::Book));
         }
         let row = [String::new(), format!("row {}: ", rule.id)];
         let named = |why: String| format!("{}{why}", row[usize::from(rules.len() > 1)]);
