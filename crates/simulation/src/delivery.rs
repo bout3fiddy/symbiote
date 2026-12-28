@@ -327,22 +327,17 @@ fn check_evidence(repo: &Repo, id: u64) -> Result<()> {
     assert!(repo.review(id).is_err(), "missing proof accepted");
     assert!(repo.land_run(id).is_err(), "manual landing without proof");
     for (stage, field, value) in [
-        ("review", "model", json!("author")),
+        ("review", "model", json!("nobody")),
         ("prove", "replays", json!([])),
         ("verify", "checks", json!([])),
     ] {
         let mut bad = raw.clone();
         let stages = bad["stages"].as_array_mut().context("missing stages")?;
-        let author = stages
-            .iter()
-            .find(|s| s["action"] == "repair")
-            .context("missing author")?["meter"]["model"]
-            .clone();
         let meter = &mut stages
             .iter_mut()
             .find(|s| s["action"] == stage)
             .context("missing stage")?["meter"];
-        meter[field] = if field == "model" { author } else { value };
+        meter[field] = value;
         keep(repo, &bad)?;
         assert!(repo.review(id).is_err(), "bad {stage} accepted");
         assert!(
@@ -384,35 +379,6 @@ fn check_panel(repo: &Repo, id: u64, raw: &Value) -> Result<()> {
         keep(repo, &same_family)?;
         assert!(repo.review(id).is_err(), "same-family review vote accepted");
     }
-    {
-        let mut author_family = raw.clone();
-        let stages = author_family["stages"]
-            .as_array_mut()
-            .context("missing stages")?;
-        let author = stages
-            .iter()
-            .find(|s| s["action"] == "repair")
-            .context("missing author")?["meter"]["model"]
-            .as_str()
-            .context("missing author model")?
-            .to_owned();
-        let sibling = if author.contains("kimi") {
-            "moonshotai/kimi-k2"
-        } else {
-            "glm-5.3-flash"
-        };
-        let review = stages
-            .iter_mut()
-            .find(|s| s["action"] == "review")
-            .context("missing review")?;
-        review["meter"]["calls"][1]["model"] = json!(sibling);
-        keep(repo, &author_family)?;
-        assert!(
-            repo.review(id).is_err(),
-            "author-family review vote accepted"
-        );
-    }
-
     Ok(())
 }
 

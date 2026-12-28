@@ -1,7 +1,7 @@
 use super::*;
 use symbiote_providers::catalog::{ERGO, GLM, KIMI};
 
-const ASKED: [&str; 9] = [ERGO, ERGO, GLM, ERGO, KIMI, ERGO, GLM, ERGO, KIMI];
+const ASKED: [&str; 9] = [ERGO, ERGO, GLM, ERGO, KIMI, ERGO, GLM, ERGO, GLM];
 
 pub(super) fn replay() -> Result<()> {
     let case = sample(Runtime::Bun);

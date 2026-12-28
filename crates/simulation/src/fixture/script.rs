@@ -165,12 +165,15 @@ impl Script {
             0 => self.first = model.into(),
             2 => self.author = model.into(),
             call => {
-                assert!(is_free(&self.first), "{model} judged its own find");
-                assert!(
-                    call == 1 || is_free(&self.author),
-                    "{model} reviewed its own fix"
-                );
-                assert!(call != 4 || is_free(&self.voter), "{model} voted twice");
+                let is_own = |voter: &str| {
+                    let own = [&self.first, &self.author].map(|own| model_family(own));
+                    own.contains(&model_family(voter))
+                };
+                assert!(call > 1 || !is_own(model), "{model} judged its own find");
+                let is_second = call == 4;
+                let is_kin = is_second && is_own(&self.voter) && is_own(model);
+                assert!(!is_kin, "{model} is the second reviewer with a hand in it");
+                assert!(!is_second || is_free(&self.voter), "{model} voted twice");
                 self.voter = model.into();
             }
         }

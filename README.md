@@ -2,14 +2,14 @@
 
 **Autonomous bug hunting and verified repair for Git repositories.**
 
-Symbiote reads your docs, specs and code, proves every bug with a failing test, writes a minimal fix, runs the bug's test and the tests near the change, and gets two independent models to review it before your project's CI confirms the merge.
+Symbiote reads your docs, specs and code, proves every bug with a failing test, writes a minimal fix, runs the bug's test and the tests near the change, and gets two different models to review it, at least one of them with no hand in it, before your project's CI confirms the merge.
 
 ![Symbiote's pipeline: about 20¢ and 44 min of work per merged fix over the last 30 repairs (searching and failed tries included, waiting not counted), 87% pass rate, 124 merged in 24 hours](docs/images/pipeline.png)
 
 ## Why Symbiote
 
 - **Proof before repair.** No bug enters the queue until a failing test reproduces it three times in a fresh copy of your repository.
-- **Small steps, independent gates.** One model hunts, another judges, a third writes the patch, the bug's test and nearby tests run, two other models review, and your repository's CI runs the full suite before merge.
+- **Small steps, independent gates.** One model hunts, another judges, a third writes the patch, the bug's test and nearby tests run, two different models review it, at least one of them with no hand in it, and your repository's CI runs the full suite before merge.
 - **Priced by results.** Every step picks the model with the best merge odds for its price. Over the last 30 repairs on a live production codebase, tuning brought a merged fix down from $1.35 to about 20¢ (searching and failed tries included) and cut work from 92 to 44 minutes (waiting not counted).
 - **Works on real stacks.** Automatic support for Rust, TypeScript/JavaScript (Bun & Node.js), Python, Go and Zig, plus custom stacks via `.symbiote.json`.
 

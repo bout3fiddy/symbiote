@@ -18,6 +18,7 @@ pub(super) fn replay() -> Result<()> {
     prices();
     times();
     starts();
+    refusals();
     writers();
     Ok(())
 }
@@ -126,8 +127,8 @@ fn unproven(job: Action) {
     };
     let unproven = lead(&standings);
     assert!(unproven.abs() < 0.01, "work without proof: {unproven}");
-    for _ in 0..20 {
-        standings.tried(job, ERGO, Shown(true), true, 1.0);
+    for turn in 0..20 {
+        standings.tried(job, ERGO, Shown(turn % 2 == 0), true, 1.0);
     }
     let proven = lead(&standings);
     assert!(proven > 0.2, "work that held counted for little: {proven}");
@@ -250,7 +251,8 @@ fn prices() {
             standings.priced(fixes_per_usd);
             standings.line(job, &[KIMI, ERGO], &[])[0]
         });
-        assert_eq!(first, [ERGO, ERGO, ERGO, KIMI, KIMI], "{job:?}");
+        let middle = if job == Action::Review { ERGO } else { KIMI };
+        assert_eq!(first, [ERGO, ERGO, ERGO, middle, KIMI], "{job:?}");
     }
 }
 
@@ -297,6 +299,25 @@ fn starts() {
             "{job:?}: a start outlived its proof"
         );
     }
+}
+
+fn refusals() {
+    let mut standings = Standings::default();
+    for turn in 0..60 {
+        let is_faulty = turn % 3 == 0;
+        let votes = [
+            (ERGO, Some(!is_faulty)),
+            (KIMI, Some(true)),
+            (GLM, Some(!is_faulty)),
+        ];
+        let votes = &votes[..if is_faulty { 3 } else { 2 }];
+        standings.voted(Action::Review, votes, Shown(!is_faulty), 1.0);
+    }
+    let line = standings.line(Action::Review, &[KIMI, ERGO], &[]);
+    assert_eq!(line, [ERGO, KIMI], "waving everything through paid");
+    let mut rows = standings.rows();
+    let sleepy = rows.find(|row| row.1 == KIMI).expect("a reviewer").2;
+    assert_eq!((sleepy.right, sleepy.tries), ([0.0, 40.0], [20.0, 40.0]));
 }
 
 fn writers() {

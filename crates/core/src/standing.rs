@@ -119,12 +119,13 @@ impl Tally {
         cost
     }
 
-    fn shares(&self) -> [[f64; 2]; 2] {
+    fn shares(&self, job: Action) -> [[f64; 2]; 2] {
         let [stopped, passed] = self.right;
         assert!(stopped <= self.tries[0]);
         assert!(passed <= self.tries[1]);
+        let others = if job == Action::Review { 0.0 } else { passed };
         [
-            [stopped + passed, self.tries[0] + passed],
+            [stopped + others, self.tries[0] + others],
             [passed, self.tries[1]],
         ]
     }
@@ -232,9 +233,9 @@ impl Standings {
         let all = self.jobs.get(&job).into_iter().flat_map(BTreeMap::values);
         let all = all.fold(Tally::default(), Tally::add);
         let share = |[right, tries]: [f64; 2], usual: f64| (right + usual) / (tries + 1.0);
-        let usual = all.shares().map(|all| share(all, PRIOR));
+        let usual = all.shares(job).map(|all| share(all, PRIOR));
         assert!(usual.iter().all(|usual| *usual > 0.0 && *usual < 1.0));
-        let shares = own.shares().into_iter().zip(usual);
+        let shares = own.shares(job).into_iter().zip(usual);
         let (mut quality, mut spread) = (0.0, 0.0);
         for (own, usual) in shares {
             let right = share(own, usual);

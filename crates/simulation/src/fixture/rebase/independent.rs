@@ -1,17 +1,26 @@
 use super::*;
+use symbiote_core::model_family;
 use symbiote_providers::catalog::QWEN;
 
 pub(super) fn replay(case: Sample) -> Result<()> {
-    for seat in [None, Some(0), Some(1)] {
+    for kin in 0..=2 {
         let dir = tempdir()?;
         let repo = init(dir.path(), case)?;
         let id = proposal(&repo, case, Change::Overlap)?.ticket.id;
         let run = repo.inspect(id, false)?;
-        let mut stages = run["stages"].as_array().into_iter().flatten();
-        let review = stages.rfind(|stage| stage["action"] == "review");
-        let votes = &review.context("missing review")?["meter"]["calls"];
-        let finder = seat.map_or(Some(QWEN), |seat: usize| votes[seat]["model"].as_str());
-        let finder = finder.context("missing voter")?;
+        let stages = run["stages"].as_array().context("missing stages")?;
+        let last = |action: &str| {
+            let stage = stages.iter().rfind(|stage| stage["action"] == action);
+            Ok::<_, anyhow::Error>(&stage.context("missing stage")?["meter"])
+        };
+        let family = |vote: &Value| vote["model"].as_str().map(model_family).map(str::to_owned);
+        let writer = family(last("repair")?);
+        let votes = last("review")?["calls"].as_array().context("no votes")?;
+        let (own, others): (Vec<_>, Vec<_>) = votes.iter().partition(|vote| family(vote) == writer);
+        assert_eq!((own.len(), others.len()), (1, 1), "the writer has one seat");
+        let voters = [&own[0]["model"], &others[0]["model"]].map(Value::as_str);
+        let finder = [Some(QWEN), voters[0], voters[1]][kin];
+        let finder = finder.context("missing model")?;
         repo.write(
             "UPDATE line SET body = json_set(body, '$.finder', ?1) WHERE kind = 'bug'",
             [finder],
@@ -23,11 +32,15 @@ pub(super) fn replay(case: Sample) -> Result<()> {
         };
         let mut probe = RebaseProbe::new(case, Verdict::Approve)?;
         let (settled, errors) = follow(&repo, id, &mut host, &mut probe)?;
-        let end = if seat.is_some() { "stale" } else { "landed" };
-        assert_eq!((settled.as_str(), errors), (end, 0), "{finder} reviewed");
-        assert_eq!(host.merges, u32::from(seat.is_none()));
-        let is_kept_out = probe.excluded.iter().any(|model| model == finder);
-        assert_eq!(is_kept_out, seat.is_none(), "asked its finder to review");
+        let end = if kin == 2 { "stale" } else { "landed" };
+        assert_eq!(
+            (settled.as_str(), errors),
+            (end, 0),
+            "{finder} had a hand in it"
+        );
+        assert_eq!(host.merges, u32::from(kin < 2));
+        let is_told = probe.excluded.iter().any(|model| model == finder);
+        assert_eq!(is_told, kin < 2, "asked without naming its finder");
     }
     Ok(())
 }

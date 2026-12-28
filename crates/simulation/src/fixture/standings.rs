@@ -41,7 +41,7 @@ pub(super) fn replay() -> Result<()> {
     handed_in()?;
     three_times()?;
     let report = repo.report(50)?;
-    check_tallies(&report["standings"], &TALLIES)?;
+    check_quarters(&report["standings"], &TALLIES)?;
     let stood_in = &report["stages"]["review"]["models"][ERGO];
     let name = format!("instead_of_{MIMO}");
     assert_eq!(stood_in[name], 3, "hid a takeover: {stood_in}");
@@ -287,18 +287,18 @@ fn drafts() -> Result<()> {
     let each = [
         ("hunt", DEEPSEEK, [0, 0], [0, 0], 0, 5),
         ("repair", KIMI, [0, 0], [0, 0], 0, 1),
-        ("repair", QWEN, [0, 0], [0, 0], 2, 2),
-        ("repair", MIMO, [0, 1], [0, 0], 0, 1),
-        ("repair", DEEPSEEK, [0, 1], [0, 0], 0, 1),
-        ("repair", INKLING, [0, 0], [0, 0], 1, 1),
-        ("repair", ERGO, [0, 1], [1, 1], 1, 7),
-        ("repair", GLM, [0, 1], [0, 0], 0, 1),
-        ("review", KIMI, [0, 0], [2, 2], 3, 6),
-        ("review", INKLING, [0, 0], [0, 0], 3, 3),
-        ("review", QWEN, [0, 0], [0, 0], 3, 3),
-        ("review", MIMO, [0, 0], [1, 1], 0, 1),
+        ("repair", QWEN, [0, 0], [0, 0], 8, 2),
+        ("repair", MIMO, [0, 4], [0, 0], 0, 1),
+        ("repair", DEEPSEEK, [0, 4], [0, 0], 0, 1),
+        ("repair", INKLING, [0, 0], [0, 0], 4, 1),
+        ("repair", ERGO, [0, 4], [4, 4], 4, 7),
+        ("repair", GLM, [0, 4], [0, 0], 0, 1),
+        ("review", KIMI, [0, 3], [8, 8], 0, 6),
+        ("review", INKLING, [3, 3], [0, 0], 0, 3),
+        ("review", QWEN, [0, 0], [0, 0], 0, 3),
+        ("review", MIMO, [0, 0], [4, 4], 0, 1),
     ];
-    check_tallies(&repo.report(50)?["standings"], &each)
+    check_quarters(&repo.report(50)?["standings"], &each)
 }
 
 fn above() -> Result<()> {
@@ -655,48 +655,40 @@ fn placed(repo: &Repo, run: u64, key: &str, id: u64) -> Result<()> {
 }
 
 const TALLIES: [Row<'_>; 22] = [
-    ("hunt", DEEPSEEK, [0, 0], [1, 1], 1, 410),
-    ("hunt", ERGO, [0, 3], [0, 0], 0, 1012),
-    ("hunt", KIMI, [0, 0], [1, 1], 1, 15),
-    ("hunt", MIMO, [0, 0], [0, 0], 1, 6),
-    ("judge", GLM, [0, 1], [1, 1], 2, 40),
-    ("judge", INKLING, [0, 0], [1, 1], 1, 2),
-    ("judge", KIMI, [0, 0], [0, 0], 1, 1),
-    ("judge", QWEN, [0, 0], [0, 0], 1, 1),
-    ("repair", DEEPSEEK, [0, 1], [0, 0], 0, 1),
-    ("repair", ERGO, [0, 0], [1, 1], 0, 70),
-    ("repair", GLM, [0, 3], [0, 0], 1, 42),
-    ("repair", INKLING, [0, 0], [0, 0], 1, 4),
-    ("repair", KIMI, [0, 0], [0, 0], 1, 50),
-    ("repair", MIMO, [0, 1], [0, 0], 0, 1),
-    ("repair", QWEN, [0, 1], [0, 0], 0, 1),
-    ("review", DEEPSEEK, [0, 3], [0, 0], 0, 3),
-    ("review", GLM, [0, 0], [1, 1], 0, 3),
-    ("review", KIMI, [0, 2], [1, 1], 0, 12),
-    ("review", ERGO, [0, 0], [0, 0], 2, 2),
-    ("review", INKLING, [0, 1], [0, 0], 0, 1),
-    ("review", MIMO, [0, 0], [0, 0], 2, 2),
-    ("review", QWEN, [0, 0], [1, 1], 5, 31),
+    ("hunt", DEEPSEEK, [0, 0], [4, 4], 4, 410),
+    ("hunt", ERGO, [0, 12], [0, 0], 0, 1012),
+    ("hunt", KIMI, [0, 0], [4, 4], 4, 15),
+    ("hunt", MIMO, [0, 0], [0, 0], 4, 6),
+    ("judge", GLM, [0, 4], [4, 4], 8, 40),
+    ("judge", INKLING, [0, 0], [4, 4], 4, 2),
+    ("judge", KIMI, [0, 0], [0, 0], 4, 1),
+    ("judge", QWEN, [0, 0], [0, 0], 4, 1),
+    ("repair", DEEPSEEK, [0, 4], [0, 0], 0, 1),
+    ("repair", ERGO, [0, 0], [4, 4], 0, 70),
+    ("repair", GLM, [0, 12], [0, 0], 4, 42),
+    ("repair", INKLING, [0, 0], [0, 0], 4, 4),
+    ("repair", KIMI, [0, 0], [0, 0], 4, 50),
+    ("repair", MIMO, [0, 4], [0, 0], 0, 1),
+    ("repair", QWEN, [0, 4], [0, 0], 0, 1),
+    ("review", DEEPSEEK, [0, 12], [0, 0], 0, 3),
+    ("review", GLM, [0, 0], [4, 4], 0, 3),
+    ("review", KIMI, [0, 8], [4, 4], 0, 12),
+    ("review", ERGO, [2, 2], [0, 0], 0, 2),
+    ("review", INKLING, [0, 4], [0, 0], 0, 1),
+    ("review", MIMO, [0, 2], [0, 0], 0, 2),
+    ("review", QWEN, [2, 2], [4, 4], 12, 31),
 ];
 
-fn check_tallies(jobs: &Value, rows: &[Row<'_>]) -> Result<()> {
-    counted(jobs, rows, 1.0)
-}
-
 fn check_quarters(jobs: &Value, rows: &[Row<'_>]) -> Result<()> {
-    counted(jobs, rows, 4.0)
-}
-
-fn counted(jobs: &Value, rows: &[Row<'_>], parts: f64) -> Result<()> {
     for &(job, model, unsound, sound, open, usd) in rows {
         let row = &jobs[job][model];
         let of = |kind: &str| {
             let counts = [&row[kind]["right"], &row[kind]["tries"]];
-            counts.map(|count| count.as_f64().map(|count| (count * parts) as u64))
+            counts.map(|count| count.as_f64().map(|count| (count * 4.0) as u64))
         };
         assert_eq!(of("unsound"), unsound.map(Some), "{job} by {model}");
         assert_eq!(of("sound"), sound.map(Some), "{job} by {model}");
-        let left = row["open"].as_f64().map(|left| left * parts);
+        let left = row["open"].as_f64().map(|left| left * 4.0);
         assert_eq!(left, Some(f64::from(open)), "{job} by {model}");
         let spent = row["usd"].as_f64().context("no cost")?;
         let is_billed = (spent * 1000.0 - usd as f64).abs() < 1e-6;

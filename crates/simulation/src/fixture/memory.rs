@@ -20,14 +20,14 @@ pub(super) fn ucb_memory_guards_replay() -> Result<()> {
         model: EpisodicModel {
             phase: 0,
             turn: 0,
-            saw_inkling: false,
+            saw_third: false,
         },
         sandbox: Disposable::new(case)?,
     };
     let r1 = run_phase(&repo, 0, &mut team)?;
     assert!(r1.outcome == Outcome::Landed);
     assert!(r1.ticket.target == "other.ts");
-    assert!(team.model.saw_inkling, "phase 0 failed: {:?}", r1.outcome);
+    assert!(team.model.saw_third, "phase 0 failed: {:?}", r1.outcome);
     assert_eq!(team.sandbox.trips, 3, "a repeated patch was tried again");
 
     check_first(&repo)?;
@@ -79,12 +79,12 @@ fn run_phase(
 
 fn check_first(repo: &Repo) -> Result<()> {
     let report = repo.report(16)?;
-    let inkling_est = report["models"]["thinkingmachines/inkling-2-mini"]["estimated_usd"]
+    let third = report["models"]["deepseek/deepseek-v4.1-flash-1214"]["estimated_usd"]
         .as_f64()
-        .context("missing inkling cost")?;
+        .context("missing cost of the third vote")?;
     assert!(
-        (inkling_est * 1e9 - 1515.0).abs() < 1e-6,
-        "inkling pricing mismatch: {inkling_est}"
+        (third * 1e9 - 3402.0).abs() < 1e-6,
+        "third vote priced wrong: {third}"
     );
     Ok(())
 }
@@ -112,7 +112,7 @@ fn check_guards(repo: &Repo) -> Result<()> {
 struct EpisodicModel {
     phase: usize,
     turn: usize,
-    saw_inkling: bool,
+    saw_third: bool,
 }
 
 impl Model for EpisodicModel {
@@ -188,19 +188,19 @@ impl EpisodicModel {
                 ]])
             }
             8 => {
-                assert_eq!(model, "moonshotai/kimi-k3.1-pro", "wrong reviewer");
+                assert_eq!(model, "amazon/ergo", "wrong reviewer");
                 json!({"approve":true,"reason":"supported","summary":"fixes f1"})
             }
             9 => {
-                assert_eq!(model, "deepseek/deepseek-v4.1-flash-1214", "wrong reviewer");
+                assert_eq!(model, "moonshotai/kimi-k3.1-pro", "wrong reviewer");
                 json!({"approve":false,"reason":"ambiguous","summary":"check f1"})
             }
             10 => {
-                assert!(
-                    model == "thinkingmachines/inkling-2-mini",
-                    "5th family tie-breaker mismatch: {model}"
+                assert_eq!(
+                    model, "deepseek/deepseek-v4.1-flash-1214",
+                    "wrong tie-breaker"
                 );
-                self.saw_inkling = true;
+                self.saw_third = true;
                 json!({"approve":true,"reason":"supported","summary":"confirmed f1"})
             }
             _ => bail!("unexpected phase 0 turn {turn}"),

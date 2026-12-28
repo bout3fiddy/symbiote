@@ -1,4 +1,4 @@
-use super::Proven;
+use super::{Proven, proven::UNTESTED};
 use crate::{
     Meter, Trace,
     acceptance::Receipt,
@@ -150,10 +150,17 @@ impl Trace {
         for stages in [&self.stages, &self.prior_attempts] {
             for (at, stage) in stages.iter().enumerate() {
                 let job = stage.action;
+                let is_refused = (job, &*stage.result) == (Action::Review, "rejected");
+                let weight = if is_refused {
+                    weight * UNTESTED
+                } else {
+                    weight
+                };
                 let truth = match (job, &*stage.result) {
                     (_, "interrupted") => continue,
                     (Action::Repair, "no_valid_edit") => Truth::Shown(false),
                     (Action::Repair, _) => drafted(&stages[at + 1..], fate),
+                    _ if is_refused => Truth::Shown(false),
                     (Action::Judge | Action::Review, end) => fate.proves(job, end == "approved"),
                     (job, _) if job.is_front() => Truth::Open,
                     _ => continue,

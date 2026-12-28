@@ -357,6 +357,15 @@ impl Meter {
         voted.any(|family| families.contains(family))
     }
 
+    pub(crate) fn has_outsider(&self, related: &[String]) -> bool {
+        assert!(related.iter().all(|model| !model.is_empty()));
+        let approvers = self.approvers();
+        let family = symbiote_core::model_family;
+        let is_kin = |voter: &&str| related.iter().any(|model| family(model) == *voter);
+        assert!(approvers.len() <= self.calls.len());
+        approvers.is_empty() || !approvers.iter().all(is_kin)
+    }
+
     pub fn has_held(&self) -> bool {
         assert!(self.guards.len() <= crate::learning::GUARDS_MAX);
         assert!(self.guards.values().all(|label| !label.is_empty()));

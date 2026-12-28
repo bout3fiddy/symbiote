@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 use std::collections::VecDeque;
 use symbiote_core::ballot::{MAJORITY, VOTERS_MAX, Vote, verdict};
 use symbiote_core::intent::says;
-use symbiote_core::standing::Seat;
+use symbiote_core::standing::{Seat, Standings};
 use symbiote_core::{Action, Reply, Step, model_family};
 use symbiote_engine::{Basis, Origin, Plan, Sheet, Snapshot};
 
@@ -54,22 +54,22 @@ pub(super) fn evaluate(
     let job = step.action().expect("a job for the panel");
     assert!(matches!(job, Action::Judge | Action::Review));
     let standings = &task.plan.standings;
-    let mut heard = sheet.exclude_models.clone();
-    let voters = standings.line(job, MODELS, &heard);
-    ensure!(voters.len() >= VOTERS_MAX, "insufficient independent panel");
+    let related = sheet.exclude_models.clone();
+    let is_review = job == Action::Review;
+    let seats = seats(standings, job, &related);
+    ensure!(seats >= MAJORITY, "insufficient independent panel");
     let mut begun = begun(task)?;
+    let mut heard = if is_review { vec![] } else { related.clone() };
     let mut pick = |seat| {
-        let known = begun.pop_front().filter(|voter| {
-            let is_same = |other: &String| model_family(other) == model_family(voter);
-            !heard.iter().any(is_same)
-        });
+        let known = begun.pop_front().filter(|voter| !is_kin(voter, &heard));
         let known = known.and_then(|voter| MODELS.iter().find(|model| **model == voter).copied());
         let voter = known.or_else(|| standings.pick(job, seat, MODELS, &heard))?;
         assert!(!heard.iter().any(|known| known == voter));
         heard.push(voter.to_owned());
+        let is_related = is_review && is_kin(voter, &related);
+        heard.extend(related.iter().filter(|_| is_related).cloned());
         Some(voter)
     };
-    let is_review = job == Action::Review;
     let mut ballot = Ballot {
         job,
         votes: Vec::with_capacity(VOTERS_MAX),
@@ -113,6 +113,19 @@ pub(super) fn evaluate(
         Reply::WrongInvariant | Reply::SourcesDisagree if !is_ours => Reply::Judge(false),
         reply => reply,
     })
+}
+
+fn seats(standings: &Standings, job: Action, related: &[String]) -> usize {
+    let [free, all] = [related, &[]].map(|out| standings.line(job, MODELS, out).len());
+    assert!(free <= all);
+    assert!(all <= MODELS.len());
+    free + usize::from(job == Action::Review && all > free)
+}
+
+fn is_kin(voter: &str, others: &[String]) -> bool {
+    assert!(!voter.is_empty());
+    let family = model_family(voter);
+    others.iter().any(|other| model_family(other) == family)
 }
 
 fn begun(task: Exchange<'_>) -> Result<VecDeque<String>> {
@@ -211,6 +224,7 @@ fn vote(
     let task = Exchange {
         id: voter,
         who: &who,
+        without: &[],
         stand_in: &|_, _| None,
         ..task
     };

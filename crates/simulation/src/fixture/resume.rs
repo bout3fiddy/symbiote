@@ -489,12 +489,14 @@ pub(super) fn apart(repo: &Repo, run: u64) -> Result<usize> {
                 writers.insert(family(model)?);
             }
             Some("judge" | "review") => {
+                let mut free = u8::from(seat == "review");
                 for call in rows_of(&stage["meter"]["calls"]) {
                     let voter = family(&call["model"])?;
                     let is_first = seat == "judge" && judges.contains(&voter);
-                    let is_writer = writers.contains(&voter);
+                    let is_writer = writers.contains(&voter) && !is_first;
+                    let is_kin = finders.contains(&voter) || is_writer;
                     ensure!(
-                        !finders.contains(&voter) && (!is_writer || is_first),
+                        !is_kin || std::mem::take(&mut free) == 1,
                         "run {run}, {seat}: {voter} voted {}; found by {finders:?}, \
                          written by {writers:?}",
                         call["reason"]
@@ -622,9 +624,9 @@ fn spoiled_panel(case: Sample) -> Result<()> {
         (Action::Repair, Action::Judge, None, None),
         (Action::Land, Action::Judge, None, missing),
         (Action::Land, Action::Review, None, missing),
-        (Action::Land, Action::Review, Some(GLM), missing),
+        (Action::Land, Action::Review, Some(ERGO), missing),
         (Action::Land, Action::Judge, Some(KIMI), related),
-        (Action::Land, Action::Review, Some(ERGO), related),
+        (Action::Land, Action::Review, Some(KIMI), related),
         (Action::Land, Action::Review, Some(AGENT), missing),
     ] {
         let spoiled = Some((action, voter));

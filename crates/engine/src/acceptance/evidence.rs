@@ -102,25 +102,26 @@ fn verify_stages(trace: &Trace, failure: &str, finders: &[String]) -> Result<()>
     let reviewer = check(Action::Review, "approved")?;
     check(Action::Publish, "completed")?;
     ensure!(stages.next().is_none(), "extra evidence");
-    validate_review(finders, author, judge, reviewer)?;
+    let related: Vec<_> = finders.iter().chain(trace.writers()).cloned().collect();
+    validate_review((finders, &related), author, judge, reviewer)?;
     validate_checks(prove, verify, failure)
 }
 
 fn validate_review(
-    finders: &[String],
+    (finders, related): (&[String], &[String]),
     author: &str,
     judge: &crate::Meter,
     reviewer: &crate::Meter,
 ) -> Result<()> {
     assert!(!author.is_empty());
-    let related = [finders, &[author.to_owned()]].concat();
+    assert!(related.iter().any(|model| model == author));
     let is_by_hand = author != AGENT && reviewer.model.as_deref() == Some(AGENT);
-    ensure!(
-        !judge.is_approved_by(finders) && !reviewer.is_approved_by(&related),
-        "panel lacked family independence"
-    );
     let is_read = is_by_hand || reviewer.approvers().len() >= MAJORITY;
     ensure!(!judge.approvers().is_empty() && is_read, "panel incomplete");
+    ensure!(
+        !judge.is_approved_by(finders) && reviewer.has_outsider(related),
+        "panel lacked family independence"
+    );
     Ok(())
 }
 

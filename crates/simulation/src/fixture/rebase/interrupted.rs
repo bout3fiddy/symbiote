@@ -82,9 +82,13 @@ pub(in crate::fixture) fn read_by_others(repo: &Repo, case: Sample, out: &[&str]
     };
     let last = readers.last().context("nobody read the fix")?;
     assert!(families(last).len() >= 2, "one seat at the end: {last:?}");
-    let read = families(&readers.concat());
-    let own = |model: &&&str| read.contains(symbiote_core::model_family(model));
-    assert_eq!(out.iter().find(own), None, "read its own fix: {readers:?}");
+    let own = families(
+        &out.iter()
+            .map(|model| (*model).to_owned())
+            .collect::<Vec<_>>(),
+    );
+    let is_fair = |read: &Vec<String>| families(read).intersection(&own).count() <= 1;
+    assert!(readers.iter().all(is_fair), "read its own fix: {readers:?}");
     Ok(())
 }
 
