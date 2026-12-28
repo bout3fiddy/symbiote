@@ -25,8 +25,11 @@ const KNOWN: &str = "SELECT json_quote(line.words
     ORDER BY line.outcome IS NOT 'declined', ?2 IS NOT coalesce(line.body ->> '$.source',
         line.body ->> '$.formula.file', up.body ->> '$.source'), line.id DESC
     LIMIT ?3";
-const ALONG: &str = "SELECT near.record FROM line JOIN line AS near ON near.parent = line.parent
+const HEAD: &str = "SELECT json_quote(head) FROM cases WHERE example = ?1";
+const ALONG: &str = "SELECT json_array(json(near.record), head)
+    FROM line JOIN line AS near ON near.parent = line.parent
         AND near.kind = line.kind AND near.state = line.state AND near.added_by = line.added_by
+    LEFT JOIN cases ON example = near.id
     WHERE line.id = ?1 AND near.id <> ?1 AND line.kind = 'invariant'
         AND near.body ->> '$.spans' IS NULL AND iif(line.state = 'taken', near.run = line.run,
             line.tries + near.tries = 0 AND near.after_ms <= ?2)
@@ -354,9 +357,8 @@ impl Repo {
                 request["others"] = json!(others);
             }
             _ => {
-                let along = (row.id, crate::now_ms()?, RULES_MAX - 1);
-                let along = self.read::<Row>(ALONG, along)?.into_iter();
-                basis.rows.extend(along.filter(|near| near.is_said(text)));
+                let along = self.along(row.id, text)?;
+                basis.rows.extend(along);
                 let rules = basis.rows.iter().map(|rule| {
                     let alone = std::slice::from_ref(rule);
                     let mut told = told(alone);
@@ -392,6 +394,21 @@ impl Repo {
             basis.request["books"] = json!(books);
         }
         Ok(())
+    }
+
+    fn along(&self, row: u64, text: &str) -> Result<Vec<Row>> {
+        assert!(row > 0);
+        let heads = self.read::<u64>(&shelved(HEAD), [row])?;
+        let mut heads: BTreeSet<u64> = heads.into_iter().collect();
+        let along = (row, crate::now_ms()?, SIBLINGS_MAX);
+        let along = self.read::<(Row, Option<u64>)>(&shelved(ALONG), along)?;
+        let is_alone = |(near, head): &(Row, Option<u64>)| {
+            near.is_said(text) && head.is_none_or(|head| heads.insert(head))
+        };
+        let along = along.into_iter().filter(is_alone).map(|(near, _)| near);
+        let along: Vec<_> = along.take(RULES_MAX as usize - 1).collect();
+        assert!(along.len() < RULES_MAX as usize);
+        Ok(along)
     }
 
     fn known(&self, kind: Kind, source: Option<&str>, bytes_max: usize) -> Result<Vec<String>> {
@@ -500,9 +517,10 @@ fn write_below(
 }
 
 fn shelved(sql: &str) -> String {
-    assert!(BOOKS.starts_with("SELECT ") && RULED.starts_with("SELECT "));
-    assert!(sql.contains(" book"));
-    format!("WITH book AS NOT MATERIALIZED ({BOOKS}), ruled AS NOT MATERIALIZED ({RULED}) {sql}")
+    assert!(sql.starts_with("SELECT ") || sql.starts_with("UPDATE "));
+    let shelves = shelves("NOT MATERIALIZED");
+    assert!(!shelves.is_empty());
+    format!("WITH {shelves} {sql}")
 }
 
 fn file(db: &Saving<'_>, rule: u64, book: u64) -> Result<()> {

@@ -52,6 +52,7 @@ fn waiting(id: u64, kind: Kind) -> Waiting {
         run: None,
         tries: 0,
         looks: 0,
+        own: 0,
         days: 0,
         misses: 0,
         step: SEATS

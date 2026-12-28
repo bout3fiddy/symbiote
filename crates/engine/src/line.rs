@@ -44,6 +44,17 @@ pub(crate) const RULED: &str = "SELECT id, words, body ->> '$.book' AS book,
     WHERE kind = 'invariant' AND body ->> '$.spans' IS NOT NULL AND body ->> '$.case_of' IS NULL
         AND body ->> '$.book' IN (SELECT id FROM book)
         AND coalesce(outcome, '') NOT IN ('stale', 'declined', 'disputed')";
+pub(crate) const CASES: &str = "SELECT id AS example, body ->> '$.case_of' AS head FROM line
+    WHERE kind = 'invariant' AND body ->> '$.case_of' IN (SELECT id FROM ruled)";
+const SOUGHT: &str = "sought (of, done, waiting) AS MATERIALIZED (
+        SELECT parent, sum(CASE WHEN state = 'taken' THEN 1
+                WHEN state = 'done' AND outcome NOT IN ('stale', 'interrupted') THEN tries
+                ELSE 0 END), count(*) FILTER (WHERE state = 'waiting')
+        FROM line WHERE kind = 'files' GROUP BY parent
+    ), shared (head, done, waiting) AS MATERIALIZED (
+        SELECT coalesce(head, of), sum(done), sum(waiting)
+        FROM sought LEFT JOIN cases ON example = of GROUP BY 1
+    )";
 const ADD: &str = "INSERT INTO line (kind, parent, words, body, added_by, run, same)
     VALUES (?1 ->> '$.kind', ?1 ->> '$.parent', ?1 ->> '$.words',
         ?1 ->> '$.body', ?1 ->> '$.added_by', ?1 ->> '$.run', ?2)
@@ -113,7 +124,11 @@ const WAS_IDLE: &str = "SELECT json_quote(is_idle) FROM up JOIN (
 const HUNTS: &str = "SELECT json_quote(count(*)) FROM due JOIN up USING (id) JOIN line USING (id)
     WHERE up.parent IS NULL AND kind = 'files' AND asked IS NOT TRUE";
 const OFFERED: &str = "SELECT json_object('id', id, 'run', run, 'tries', tries, 'harm', up.harm,
-        'misses', misses, 'looks', coalesce(looks, 0),
+        'misses', misses,
+        'looks', CASE kind WHEN 'files' THEN coalesce(shared.done, 0)
+            WHEN 'invariant' THEN coalesce(shared.done + shared.waiting, 0) ELSE 0 END,
+        'own', CASE kind WHEN 'files' THEN coalesce(sought.done, 0)
+            WHEN 'invariant' THEN coalesce(sought.done + sought.waiting, 0) ELSE 0 END,
         'days', min(999, max(0, ?1 - added_ms) / 86400000),
         'rank', CASE asked WHEN 2 THEN 'report' WHEN 1 THEN 'asked' ELSE 'own' END,
         'is_idle', json(iif(is_idle, 'true', 'false')),
@@ -136,11 +151,12 @@ const OFFERED: &str = "SELECT json_object('id', id, 'run', run, 'tries', tries, 
             WHEN 'proof' THEN iif(body ->> '$.step.repair' IS NULL, 'judge', 'repair')
             WHEN 'fix' THEN iif(body ->> '$.step.review' IS NULL, 'verify', 'review')
             ELSE 'land' END)
-    FROM up JOIN line USING (id) LEFT JOIN (
-        SELECT parent AS looked, sum(tries) AS looks FROM line
-        WHERE kind = 'files' AND state = 'done' AND outcome NOT IN ('stale', 'interrupted')
-        GROUP BY parent
-    ) ON kind = 'files' AND looked = line.parent LEFT JOIN (
+    FROM up JOIN line USING (id)
+    LEFT JOIN sought ON sought.of = iif(kind = 'files', line.parent, line.id)
+    LEFT JOIN cases ON example = iif(kind = 'files', line.parent, line.id)
+    LEFT JOIN shared ON shared.head
+        = coalesce(cases.head, iif(kind = 'files', line.parent, line.id))
+    LEFT JOIN (
         SELECT max(id) AS last, parent AS rule, same AS was, (SELECT group_concat(path) FROM (
             SELECT value ->> '$.path' AS path FROM json_each(body, '$.files') ORDER BY path
         )) AS paths
@@ -468,8 +484,14 @@ fn reopen(db: &Saving<'_>, rows: &[u64]) -> Result<()> {
 
 pub(crate) fn climbing(due: &str, told: &str) -> String {
     assert!(due.starts_with("SELECT "));
-    assert!(told.starts_with("SELECT "));
+    assert!(told.starts_with("SELECT ") || told.starts_with(", "));
     format!("WITH RECURSIVE due (id) AS ({due}), {UP} {told}")
+}
+
+pub(crate) fn shelves(how: &str) -> String {
+    assert!(BOOKS.starts_with("SELECT ") && RULED.starts_with("SELECT "));
+    assert!(how == "MATERIALIZED" || how == "NOT MATERIALIZED");
+    format!("book AS {how} ({BOOKS}), ruled AS {how} ({RULED}), cases AS {how} ({CASES})")
 }
 
 pub(crate) fn row(db: &Connection, id: u64) -> Result<Row> {
@@ -563,7 +585,8 @@ impl Repo {
     }
 
     fn waiting(&self, now_ms: u64) -> Result<Vec<Waiting>> {
-        let waiting = self.read::<Waiting>(&climbing(DUE, OFFERED), [now_ms])?;
+        let offered = format!(", {}, {SOUGHT} {OFFERED}", shelves("MATERIALIZED"));
+        let waiting = self.read::<Waiting>(&climbing(DUE, &offered), [now_ms])?;
         assert!(waiting.len() / (Kind::Approval as usize + 1) <= OPEN_MAX as usize);
         assert!(waiting.iter().all(|row| row.id > 0));
         Ok(waiting)

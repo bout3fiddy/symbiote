@@ -1,7 +1,8 @@
 use super::intent::{Asked, request, round, start};
 use super::*;
 use symbiote_core::Severity;
-use symbiote_engine::line::{Invariant, Said};
+use symbiote_core::line::Kind;
+use symbiote_engine::line::{Files, Invariant, Place, Said};
 use symbiote_providers::catalog::DEEPSEEK;
 
 const BOOK: &str = "What a person sets is kept.";
@@ -9,7 +10,10 @@ const RULE: &str = "No number above the limit is ever shown.";
 const PROMISE: &str = "A shown number is never above the limit";
 
 pub(super) fn replay() -> Result<()> {
-    told()
+    told()?;
+    in_turn(Kind::Invariant)?;
+    in_turn(Kind::Files)?;
+    one_a_batch()
 }
 
 fn invariant(repo: &Repo, words: &str, change: impl FnOnce(&mut Invariant)) -> Result<u64> {
@@ -86,5 +90,93 @@ fn told() -> Result<()> {
         let told = asked_for(&repo, step)?;
         assert!(told["rule"].is_null(), "told of a disputed rule: {told}");
     }
+    Ok(())
+}
+
+fn place(repo: &Repo, invariant: u64) -> Result<()> {
+    let path = "other.ts".to_owned();
+    let (oid, why) = ("a".repeat(40), String::new());
+    let files = vec![Place { path, oid, why }];
+    let (how, read) = (String::new(), None);
+    repo.add_row(&Draft {
+        parent: Some(invariant),
+        words: "It is shown.".into(),
+        body: Body::Files(Files { how, files, read }),
+        added_by: DEEPSEEK.into(),
+        run: None,
+    })?;
+    Ok(())
+}
+
+fn in_turn(kind: Kind) -> Result<()> {
+    let dir = tempdir()?;
+    let repo = start(dir.path())?;
+    let book = wide(&repo, BOOK, None)?;
+    let rules = [
+        wide(&repo, RULE, Some(book))?,
+        wide(&repo, "Nothing is lost.", Some(book))?,
+    ];
+    let mut under = vec![];
+    for (rule, count) in rules.into_iter().zip([12, 2]) {
+        for nr in 0..count {
+            let row = example(&repo, &format!("Case {nr} of rule {rule} holds."), rule)?;
+            under.push((row, rule));
+            if kind == Kind::Files {
+                place(&repo, row)?;
+            }
+        }
+    }
+    let run = "INSERT INTO run (id, record, written) VALUES (1, '{}', 1)";
+    assert_eq!(repo.write(run, [])?, 1);
+    let mut turns = vec![];
+    for _ in 0..6 {
+        let mut offered = repo.offered(0)?.into_iter();
+        let next = offered.find(|row| row.kind == kind).context("no turn")?;
+        let row = repo.above(next.id)?;
+        let at = usize::from(kind == Kind::Files);
+        let invariant = row.get(at).context("no invariant")?.id;
+        let rule = under.iter().find(|(row, _)| *row == invariant);
+        turns.push(rule.context("no example")?.1);
+        if kind == Kind::Files {
+            let take = "UPDATE line SET state = 'taken', run = 1, tries = 1, takes = 1
+                WHERE id = ?1";
+            assert_eq!(repo.write(take, [next.id])?, 1);
+        } else {
+            place(&repo, invariant)?;
+            end(&repo, invariant, "written")?;
+        }
+    }
+    let [many, few] = rules;
+    assert_eq!(turns, [many, few, many, few, many, many], "{kind:?}");
+    Ok(())
+}
+
+fn one_a_batch() -> Result<()> {
+    let dir = tempdir()?;
+    let repo = start(dir.path())?;
+    let book = wide(&repo, BOOK, None)?;
+    let rules = [
+        wide(&repo, RULE, Some(book))?,
+        wide(&repo, "Nothing is lost.", Some(book))?,
+    ];
+    let promise = repo.add_row(&Draft {
+        parent: None,
+        words: "It is shown.".into(),
+        body: Body::promise("docs/shown.md".into(), String::new()),
+        added_by: DEEPSEEK.into(),
+        run: None,
+    })?;
+    end(&repo, promise, "written")?;
+    let mut rows = vec![];
+    for (nr, rule) in [rules[0], rules[0], rules[1]].into_iter().enumerate() {
+        let row = example(&repo, &format!("Case {nr} holds."), rule)?;
+        let below = "UPDATE line SET parent = ?2 WHERE id = ?1";
+        assert_eq!(repo.write(below, (row, promise))?, 1);
+        rows.push(row);
+    }
+    let told = asked_for(&repo, "find")?;
+    let together = told["rules"].as_array().context("no rules")?;
+    let together: Vec<_> = together.iter().map(|rule| rule["row"].as_u64()).collect();
+    assert_eq!(together, [Some(rows[0]), Some(rows[2])]);
     Ok(())
 }
