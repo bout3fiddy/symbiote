@@ -128,6 +128,7 @@ impl Main {
         repo: &Repo,
         fix: &Claimed,
         remote: &mut impl Remote,
+        current: &str,
     ) -> Result<bool> {
         assert!(!fix.job.is_merged());
         let (policy, base) = (&fix.policy, &fix.job.base);
@@ -135,8 +136,12 @@ impl Main {
         let newest = self.merged.first().map(Row::approval).transpose()?;
         assert!(newest.is_none_or(Approval::is_merged));
         let is_ours = newest.and_then(|last| last.phase.sha()) == Some(base);
+        let is_moved = current != base;
+        if is_moved && !is_ours {
+            return Ok(remote.checks(policy, &policy.branch, base)? != Gate::Passed);
+        }
         let gate = repo.main_checks(remote, policy, base)?;
-        if gate == Gate::Failed && newest.is_none() {
+        if gate == Gate::Failed && newest.is_none() && !is_moved {
             remote.rerun(policy, base)?;
         }
         Ok(gate == Gate::Failed || gate == Gate::Running && !is_ours)

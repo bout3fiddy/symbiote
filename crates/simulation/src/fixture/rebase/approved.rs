@@ -7,11 +7,27 @@ use symbiote_engine::now_ms;
 const SOON_MS: u64 = 6_000;
 const LATER_MS: u64 = 60_000;
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Before {
+    Passes,
+    Runs,
+    Cancelled,
+    Ours,
+}
+
 pub(super) fn replay(case: Sample) -> Result<()> {
     by_hand(case).context("a fix approved by hand")?;
     at_once(case).context("two fixes at once")?;
     for again in [false, true] {
         failed(case, again).with_context(|| format!("a fix that fails its check, {again}"))?;
+    }
+    for before in [
+        Before::Passes,
+        Before::Runs,
+        Before::Cancelled,
+        Before::Ours,
+    ] {
+        outrun(case, before).with_context(|| format!("fails while main moves, {before:?}"))?;
     }
     resting(case).context("a fix that rests")?;
     away(case).context("a fix that can't go on")?;
@@ -141,6 +157,60 @@ fn failed(case: Sample, again: bool) -> Result<()> {
     both_land(&mut run, [first, second])?;
     let flaky = run.repo.flaky()?;
     assert!(flaky.is_empty(), "what another fix mended is called flaky");
+    Ok(())
+}
+
+fn outrun(case: Sample, before: Before) -> Result<()> {
+    let dir = tempdir()?;
+    let (mut run, [first, second]) = two(dir.path(), case)?;
+    run.host.main_running = matches!(before, Before::Runs | Before::Ours);
+    while before == Before::Ours && run.host.merges == 0 {
+        run.step(second)?;
+        run.repo.git(&["reset", "-q", "--hard", &run.host.main])?;
+    }
+    fuse::light(&run.repo.store(), &crash::TABLES, Cut::AtSave)?;
+    let (mut last, mut moves) = (Value::Null, 0);
+    for _ in 0..SETTLE_STEPS_MAX {
+        last = run.step(first)?;
+        if last.get("outcome").is_some() {
+            break;
+        }
+        let Some(head) = last["pending"]["phase"]["checking"].as_str() else {
+            continue;
+        };
+        run.host.told.insert(head.to_owned(), Gate::Failed);
+        if moves == 3 {
+            continue;
+        }
+        moves += 1;
+        move_main(&mut run, "notes.txt", &format!("note {moves}"))?;
+        if before == Before::Cancelled {
+            run.host.told.insert(run.host.main.clone(), Gate::Missing);
+        }
+        if before == Before::Passes && moves == 2 {
+            fuse::refuel(&run.repo.store(), 1)?;
+            assert!(run.step(first).is_err(), "outlived its last save");
+            assert!(run.host.branch.is_some(), "lost its branch too early");
+            fuse::refuel(&run.repo.store(), SAVES_MAX)?;
+            assert!(run.repo.recover_workers()?.is_empty());
+        }
+    }
+    let (ends, checks) = match before {
+        Before::Passes => (None, (2, 2)),
+        Before::Cancelled => (None, (3, 4)),
+        Before::Runs => (Some(0), (3, 4)),
+        Before::Ours => (Some(1), (3, 5)),
+    };
+    assert_eq!((moves, run.host.published.len()), checks, "{last}");
+    if let Some(tries) = ends {
+        assert_eq!(last["pending"]["tries"], tries, "{last}");
+    } else {
+        assert_eq!(last["outcome"], "rejected");
+        assert!(run.host.branch.is_none(), "left its branch behind");
+        assert_eq!(open_bugs(&run.repo, true)?.len(), 1, "gave the bug up");
+    }
+    let flaky = run.repo.flaky()?;
+    assert!(flaky.is_empty(), "never passed and called flaky");
     Ok(())
 }
 

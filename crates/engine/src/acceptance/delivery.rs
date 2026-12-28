@@ -85,8 +85,9 @@ impl Repo {
         };
         eprintln!("{error:#}");
         assert!(!fix.job.is_merged());
+        let ended = self.close(fix, Outcome::Stale, Gate::Missing, None)?;
         let _ = remote.delete_branch(&fix.policy, &fix.job.branch);
-        self.close(fix, Outcome::Stale, Gate::Missing, None)
+        Ok(ended)
     }
 
     fn close(
@@ -126,14 +127,22 @@ impl Repo {
             match step.or(is_over.then_some(Check::Stop(Outcome::Stale))) {
                 Some(Check::Publish(proven)) => self.rechecked(fix, &trace, &proven)?,
                 Some(Check::Stop(outcome)) if is_due || outcome == Outcome::Rejected => {
+                    let ended = self.close(fix, outcome, observed.gate, None)?;
                     let _ = remote.delete_branch(&fix.policy, &fix.job.branch);
-                    return self.close(fix, outcome, observed.gate, None);
+                    return Ok(ended);
                 }
                 _ if is_due => return Ok(Step::Rests(Next::Wait, observed.gate)),
                 _ => {}
             }
         }
         if observed.next == Next::Rebase {
+            let current = &observed.current;
+            if is_sent
+                && observed.own == Gate::Failed
+                && let ended @ Step::Ended(_) = self.settle_failure(fix, &main, remote, current)?
+            {
+                return Ok(ended);
+            }
             if fix.job.phase.sha().is_some() {
                 fix.job.unpublish();
                 fix.save(self, |_| Ok(()))?;
@@ -236,8 +245,9 @@ impl Repo {
         if observed.settling(&fix.job)
             && let Some(reason) = self.refusal(fix)?
         {
+            let ended = self.close(fix, Outcome::Stale, gate, Some(&reason))?;
             let _ = remote.delete_branch(&fix.policy, &fix.job.branch);
-            return self.close(fix, Outcome::Stale, gate, Some(&reason));
+            return Ok(ended);
         }
         match next {
             Next::Publish => self.publish_candidate(fix, remote)?,
@@ -251,7 +261,7 @@ impl Repo {
             }
             Next::Monitor => fix.job.landed(main)?,
             Next::Learn => return self.settle_landing(fix, main, remote, observed),
-            Next::Reject => return self.settle_failure(fix, main, remote),
+            Next::Reject => return self.settle_failure(fix, main, remote, &observed.current),
             Next::Rebase | Next::Stale => {
                 return self.close(fix, Outcome::Stale, gate, None);
             }
@@ -401,12 +411,13 @@ impl Repo {
         fix: &mut Claimed,
         main: &Main,
         remote: &mut impl Remote,
+        current: &str,
     ) -> Result<Step> {
         assert!(matches!(fix.job.phase, Phase::Checking(_)));
         let head = fix.job.phase.sha().context("missing checked revision")?;
         let head = head.to_owned();
         assert_ne!(head, fix.job.base);
-        if main.excuses(self, fix, remote)? {
+        if main.excuses(self, fix, remote, current)? {
             return Ok(Step::Rests(Next::Wait, Gate::Failed));
         }
         let told = remote.failure(&fix.policy, &fix.job.branch, &head);
@@ -418,11 +429,11 @@ impl Repo {
             passed = job.recovered(told.tests);
         }
         if is_final {
-            let _ = remote.delete_branch(&fix.policy, &fix.job.branch);
             let why = Some(&*told.text).filter(|text| !text.is_empty());
             let receipt = fix.job.receipt(Outcome::Rejected, Gate::Failed, None)?;
-            let ended = [(fix.row.clone(), receipt)];
-            return self.end(&ended, why, passed).map(Step::Ended);
+            let told = self.end(&[(fix.row.clone(), receipt)], why, passed)?;
+            let _ = remote.delete_branch(&fix.policy, &fix.job.branch);
+            return Ok(Step::Ended(told));
         }
         let id = fix.id;
         fix.job.tries += 1;
