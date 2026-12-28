@@ -1,12 +1,13 @@
 import type { Bug, Facts, Rated } from './facts'
-import { answered, gap, tries } from './facts'
+import { action_of, ago, answered, disagree, gap, order, since, span, step_names, tries } from './facts'
 import type { Rule } from './invariants'
 import { looked } from './invariants'
-import type { Run } from './store'
+import type { BugRow, Run } from './store'
 
 export const severities = ['critical', 'high', 'medium', 'low', 'unrated'] as const
 export type Severity = (typeof severities)[number]
-export type Claim = { id: number; severity: Severity; title: string; file: string; found_ms: number; until_ms: number }
+export const severity_names: Record<Severity, string> = { critical: 'Critical', high: 'High', medium: 'Medium', low: 'Low', unrated: 'Not rated' }
+export type Claim = { id: number; severity: Severity; title: string; file: string; found_ms: number; until_ms: number; row: BugRow | undefined }
 export type Day = { name: string; from: number; to: number }
 
 const days_shown = 7
@@ -40,7 +41,7 @@ export function claims_of({ yard, runs }: Facts): Claim[] {
     const until_ms = Math.max(old?.until_ms ?? 0, row.is_over ? row.settled_ms ?? row.found_ms : Infinity)
     const is_better = !old || (!row.is_over && rank(severity_of(row.harm)) <= rank(old.severity))
     const said = is_better ? { id: row.id, severity: severity_of(row.harm), title: row.title ?? '', file: row.file ?? '' } : old
-    claims.set(first(row.id), { ...said, found_ms: Math.min(old?.found_ms ?? Infinity, row.found_ms), until_ms })
+    claims.set(first(row.id), { ...said, found_ms: Math.min(old?.found_ms ?? Infinity, row.found_ms), until_ms, row: row.is_over ? old?.row : row })
   }
   return [...claims].map(([id, claim]) => ({ ...claim, until_ms: Math.min(claim.until_ms, proved.get(id) ?? Infinity) }))
 }
@@ -63,6 +64,29 @@ export function bugs_by(facts: Facts, now: number) {
   const again = facts.bugs.filter((bug) => bug.runs.some((run) => run.end.said === gap)).length
   return { open, claims, days, oldest_ms, fixed, again }
 }
+
+export type Stand = { step: string; since_ms: number; is_now: boolean }
+export type Open = Stand & { id: number; title: string; file: string; severity: Severity; first_ms: number; run: number; is_proven: boolean }
+export const given_up = 'stopped'
+export const piles = [given_up, ...order]
+export const pile_names: Record<string, string> = { [given_up]: 'Given up', ...step_names }
+
+function stand_of({ yard }: Facts, row: BugRow | undefined, last: Run | undefined, still: string, first_ms: number): Stand {
+  const run = yard.runs.get(row?.run ?? 0) ?? last
+  if (run && yard.active.includes(run.id)) return { step: action_of(run), since_ms: since(run), is_now: true }
+  const step = run?.steps.at(-1)
+  return { step: row?.step ?? still, since_ms: Math.max(run?.finished_ms ?? 0, step ? step.started_ms + (step.ms ?? 0) : first_ms), is_now: false }
+}
+
+export function stands_of(facts: Facts, { open, claims }: Pick<ReturnType<typeof bugs_by>, 'open' | 'claims'>): Open[] {
+  const still = (bug: Bug) => (bug.kind === 'ready' ? 'publish' : bug.word === disagree ? 'judge' : given_up)
+  const proven = open.map((bug) => ({ id: bug.id, title: bug.title, file: bug.file, severity: severity_of(bug.severity), first_ms: proved_ms(bug), run: bug.runs.at(-1)!.id, is_proven: true, ...stand_of(facts, bug.row, bug.runs.at(-1), still(bug), bug.first_ms) }))
+  const rest = claims.map((claim) => ({ id: claim.id, title: claim.title, file: claim.file, severity: claim.severity, first_ms: claim.found_ms, run: claim.row?.run ?? 0, is_proven: false, ...stand_of(facts, claim.row, undefined, 'prove', claim.found_ms) }))
+  return [...proven, ...rest]
+}
+
+export const standing = ({ step, since_ms, is_now }: Stand, now: number) =>
+  is_now ? `in ${pile_names[step]} for ${span(now - since_ms)}` : step === given_up ? `given up ${ago(since_ms, now)}` : `waiting ${span(now - since_ms)} for ${pile_names[step]}`
 
 type Reading = 'checked' | 'changed' | 'bare'
 

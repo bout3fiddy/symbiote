@@ -19,12 +19,14 @@ The first page lists every project, the one with the most open bugs at the top. 
 - **Proven bugs open**: a failing test has shown the bug is real, and no fix for it has been merged.
 - **Not yet proven**: a bug that was found or handed in, with no failing test so far. It counts once, however many times it was tried.
 - **Critical, High, Medium, Low**: how serious the finder rated the bug. A bug handed in by a person or an agent is **Not rated** until a finder has read it.
+- **Open bugs by step**: every square is an open bug, piled up at the step it waits for. It has the colour of how serious the bug is, or is dotted while the bug is not yet proven. A blue edge means it is being worked on. The time says how long the one that has waited longest has been there. A proven bug goes back to `Prove` when its test has to be written again.
+- **Given up**: Symbiote has stopped trying. It starts again once the bug is reported again with `symbiote bug`.
 - **Code read since last change**: the share of lines in files that Symbiote started to read after their last edit. Earlier days use today's file sizes.
 - **Bugs fixed**: fixes that were merged, and bugs whose failing test passes by now.
 - **Rules broken**: invariants with a proven bug that is still open. Bugs handed in without a rule are left out.
 - **Fixes that came back**: bugs whose merged fix was marked wrong later.
 
-Touch a day in a chart to read its figures. Days begin at midnight on the device that shows the page. In the picture of the code, a file with an open bug has the colour of its most serious one, and a file with only unproven bugs is dotted orange.
+Touch a pile to see its bugs, and a day in a chart to read its figures. Days begin at midnight on the device that shows the page. In the picture of the code, a file with an open bug has the colour of its most serious one, and a file with only unproven bugs is dotted orange.
 
 `Waiting for you` is there only while something waits:
 

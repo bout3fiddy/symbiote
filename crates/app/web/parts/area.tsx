@@ -117,7 +117,7 @@ export default function Area({
   const inner: Box = [5, head, Math.max(1, wide - 10), Math.max(1, tall - head - 5)]
   const all = tiles(files, ...inner)
   const gap = small ? 0.7 : 1.2
-  const room = Math.floor((wide - 20 - (bugs === 0 ? 0 : 7 * String(bugs).length + (small ? 4 : 44))) / (small ? 6.4 : 8.4))
+  const room = Math.floor((wide - 20 - (bugs === 0 ? 0 : 7 * String(bugs).length + (small ? 4 : 44))) / (small ? 7.4 : 8.4))
   const corners = [[0, 0], [wide, 0], [0, tall], [wide, tall]]
   const picked = all.find((t) => t.file.id === chosen)
   const grain = (state: string) => `area-${state === 'claimed' || state === 'changed' ? state : 'bare'}-${small ? 's' : 'l'}`

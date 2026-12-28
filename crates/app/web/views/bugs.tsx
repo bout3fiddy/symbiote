@@ -2,29 +2,25 @@ import { useMemo, useState } from 'preact/hooks'
 import type { Bug, Facts } from '../facts'
 import { ago, base, cost, disagree, ending, gap, is_lost, many, money, span, spent, track, tries, useful, won } from '../facts'
 import { Head } from '../head'
-import type { Claim } from '../health'
-import { bugs_by } from '../health'
+import { bugs_by, pile_names, piles, severities, stands_of } from '../health'
 import { to_file, to_run, to_view } from '../links'
 import { Choice, Columns, Empty, Event, Figure, Panel, Prose, Row, State, Steps, Words } from '../parts'
 import { Probe } from '../probe'
 import { event, proof_of } from '../story'
 import { short, told as prose } from '../text'
 import { RuleRows, Unread, use_rules } from './invariants'
-import { BugRows, CodeOf, day_name, use_told } from './shared'
+import { BugRows, CodeOf, day_name, OpenRows, Stands, use_told } from './shared'
 
 const lists = [['open', 'Open'], ['claimed', 'Not yet proven'], ['ready', 'Fix ready'], ['fixed', 'Fixed'], ['quiet', 'Dismissed']] as const
 
-function ClaimRows({ claims, facts, now }: { claims: Claim[]; facts: Facts; now: number }) {
-  const place = (path: string) => (path ? `${base(path)}${facts.by_path.has(path) ? ` in ${facts.by_path.get(path)!.area}` : ''}` : 'No file yet')
-  return <div class="list">{claims.map((c, k) => <Row key={c.id} title={short(c.title, 140)} note={`${place(c.file)}, found ${ago(c.found_ms, now)}`} end={<State kind={c.severity} />} last={k === claims.length - 1} />)}</div>
-}
-
 export function Bugs({ facts, kind, now }: { facts: Facts; kind: string; now: number }) {
   const [more, grow] = useState(14)
-  const at = lists.find(([id]) => id === kind) ?? lists[0]
+  const at = lists.find(([id]) => id === kind) ?? (piles.includes(kind) ? ([kind, pile_names[kind]!] as const) : lists[0])
   const shown = facts.bugs.filter((b) => b.kind === at[0]).sort((a, b) => (at[0] === 'fixed' ? b.fixed_ms - a.fixed_ms : b.first_ms - a.first_ms))
-  const claims = useMemo(() => bugs_by(facts, now).claims, [facts])
-  const size = at[0] === 'claimed' ? claims.length : shown.length
+  const stands = useMemo(() => stands_of(facts, bugs_by(facts, now)), [facts])
+  const claims = stands.filter((bug) => !bug.is_proven)
+  const pile = at[0] === 'claimed' ? claims : piles.includes(at[0]) ? stands.filter((bug) => bug.step === at[0]) : null
+  const size = (pile ?? shown).length
   const real = facts.bugs.filter((b) => b.kind !== 'quiet')
   const first = Math.min(now, ...real.map((b) => b.first_ms))
   const count = Math.min(30, Math.round((new Date(now).setHours(0, 0, 0, 0) - new Date(first).setHours(0, 0, 0, 0)) / 86_400_000) + 1)
@@ -35,11 +31,12 @@ export function Bugs({ facts, kind, now }: { facts: Facts; kind: string; now: nu
     <>
     <Head title="Bugs" note="A bug is open once a failing test has shown it is real." bugs={is_lost(facts.yard) ? 'Not known right now' : many(facts.bugs.filter((b) => b.kind === 'open' || b.kind === 'ready').length, 'open bug')} />
     <div class="grid">
+      {!is_lost(facts.yard) && stands.length > 0 && <div class="full"><Stands stands={stands} now={now} chosen={at[0]}>{severities.map((each) => <State key={each} kind={each} />)}<State kind="claimed" /></Stands></div>}
       <div class="wide">
         <Panel title="" note="">
           <Choice options={lists.map(([, name]) => name)} value={at[1]} hrefs={lists.map(([id]) => to_view(`bugs/${id}`))} counts={lists.map(([id]) => (id === 'claimed' ? claims.length : facts.bugs.filter((b) => b.kind === id).length))} />
           {at[0] === 'ready' && size > 0 && !facts.yard.automatic && <Words kind="small" tone="quiet">`symbiote next` hands one out, `symbiote done` closes it.</Words>}
-          {at[0] === 'claimed' && size > 0 ? <ClaimRows claims={claims.slice(0, more)} facts={facts} now={now} /> : size ? <BugRows bugs={shown.slice(0, more)} now={now} area_of={(path) => facts.by_path.get(path)?.area ?? ''} /> : <Empty title={is_lost(facts.yard) ? 'Not known right now' : 'None here'} body="Bugs move between these lists as Symbiote works on them." />}
+          {pile && size > 0 ? <OpenRows bugs={pile.slice(0, more)} facts={facts} now={now} /> : size ? <BugRows bugs={shown.slice(0, more)} now={now} area_of={(path) => facts.by_path.get(path)?.area ?? ''} /> : <Empty title={is_lost(facts.yard) ? 'Not known right now' : 'None here'} body="Bugs move between these lists as Symbiote works on them." />}
           {size > more && <button class="more" onClick={() => grow(more + 20)}><Words kind="small" firm>{`Show more of ${size}`}</Words></button>}
         </Panel>
       </div>
@@ -63,10 +60,9 @@ function Why({ facts, bug, now }: { facts: Facts; bug: Bug; now: number }) {
   const heard = event(last, last.steps[k]!, k, told ?? null)
   const title = ends[bug.word] ?? (last.steps[k]!.action === 'publish' && heard.tone === 'good' ? 'The fix passed, but it was not merged' : heard.title)
   const written = bug.runs.flatMap(tries).filter((s) => s.action === 'repair' && s.result === 'proposed').length
-  const row = bug.runs.findLast((r) => r.row)?.row
   const next = bug.word === disagree ? ['A person has to decide', 'Tell an agent whether this is a bug. Symbiote then fixes it, or leaves it alone.']
     : is_lost(facts.yard) ? ['Not known whether Symbiote goes on', 'It cannot read its records right now.']
-    : facts.yard.rows.some((each) => each.id === row && !each.is_over) ? ['Symbiote goes on with it', 'It waits for its turn.']
+    : bug.row ? ['Symbiote goes on with it', 'It waits for its turn.']
     : ['Symbiote has stopped trying', 'It starts again once the bug is reported again with `symbiote bug`.']
   return (
     <Panel title="Why it is still open" note={written ? `Symbiote wrote ${many(written, 'fix', 'fixes')}, and ${written === 1 ? 'it did not hold' : 'none held'}.` : ''}>

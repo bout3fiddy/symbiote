@@ -44,7 +44,7 @@
       "file": "parts/area.tsx",
       "uses": [],
       "paper": "Ca2",
-      "sent": "174299966962339788"
+      "sent": "816314621343513157"
     },
     {
       "name": "Diagram",
@@ -225,6 +225,16 @@
       ],
       "paper": "CaE",
       "sent": "12763308656791781779"
+    },
+    {
+      "name": "Piles",
+      "about": "Every open bug as a square, in a pile for the step it waits for. A blue edge means it is being worked on.",
+      "file": "parts/piles.tsx",
+      "uses": [
+        "Words"
+      ],
+      "paper": "CaY",
+      "sent": "2380771483633989048"
     },
     {
       "name": "Code",

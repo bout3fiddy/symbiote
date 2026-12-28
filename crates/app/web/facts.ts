@@ -1,7 +1,7 @@
-import type { Atlas, Code, End, File, Run, Step, Yard } from './store'
+import type { Atlas, BugRow, Code, End, File, Run, Step, Yard } from './store'
 
 export type BugKind = NonNullable<End['bug']>[0]
-export type Bug = { id: number; title: string; file: string; kind: BugKind | 'bare'; word: string; story: string; severity: string; runs: Run[]; first_ms: number; last_ms: number; fixed_ms: number }
+export type Bug = { id: number; title: string; file: string; kind: BugKind | 'bare'; word: string; story: string; severity: string; runs: Run[]; first_ms: number; last_ms: number; fixed_ms: number; row?: BugRow }
 export type Rated = File & { area: string; open: number; fixed: number; checks: number; checked_ms: number; risk: number; why: string; state: string }
 
 export type Near = { path: string; uses: boolean; used: boolean; edits: number; traced: number; pull: number }
@@ -96,7 +96,7 @@ function bugs_of(runs: Run[], yard: Yard): Bug[] {
     const said = group.findLast((r) => r.story) ?? group.at(-1)!
     return {
       id: group[0]!.id, title: said.title!, file: said.home, kind, word, story: said.story ?? '', severity: said.severity ?? '', runs: group,
-      first_ms: group[0]!.started_ms, last_ms: Math.max(...group.map((r) => r.finished_ms ?? r.started_ms)), fixed_ms: kind === 'fixed' ? last?.finished_ms ?? 0 : 0,
+      first_ms: group[0]!.started_ms, last_ms: Math.max(...group.map((r) => r.finished_ms ?? r.started_ms)), fixed_ms: kind === 'fixed' ? last?.finished_ms ?? 0 : 0, row: waiting.findLast(([of]) => of === key)?.[1],
     }
   })
 }

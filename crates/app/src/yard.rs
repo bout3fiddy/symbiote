@@ -20,19 +20,34 @@ const BUDGET_BEAT: Duration = Duration::from_secs(45);
 const FOLLOWERS_MAX: usize = 48;
 const STATUS_BYTES_MAX: usize = 128 * 1024;
 const ROWS_MS: u64 = 8 * 24 * 60 * 60 * 1000;
-const ROWS: &str = "SELECT json_patch('{}', json_object('id', bug.id,
+const ROWS: &str = "WITH part AS MATERIALIZED (
+        SELECT id, parent, run, CASE kind WHEN 'files' THEN 'hunt'
+            WHEN 'approval' THEN 'publish'
+            ELSE (SELECT coalesce(key, atom) FROM json_each(body -> '$.step')) END AS step
+        FROM line WHERE kind IN ('files', 'proof', 'fix', 'approval') AND state <> 'done'
+    )
+    SELECT json_patch('{}', json_object('id', bug.id,
         'after', iif(up.kind = 'fix', up.run, NULL), 'of', above.id, 'outcome', bug.outcome,
         'is_over', json(iif(bug.state = 'done', 'true', 'false')), 'found_ms', bug.added_ms,
         'settled_ms', iif(bug.state = 'done',
             (SELECT record ->> '$.finished_ms' FROM run WHERE id = bug.run), NULL),
         'harm', bug.harm, 'file', iif(bug.state = 'done', NULL, bug.body ->> '$.target'),
-        'title', iif(bug.state = 'done', NULL, substr(bug.words, 1, 240))))
+        'title', iif(bug.state = 'done', NULL, substr(bug.words, 1, 240)),
+        'run', iif(bug.state = 'done', NULL, coalesce(part.run, bug.run)),
+        'step', iif(bug.state = 'done', NULL, coalesce(part.step,
+            (SELECT iif(coalesce(key, atom) IN ('find', 'baseline'), 'hunt', coalesce(key, atom))
+                FROM unfinished, json_each(unfinished.record -> '$.step')
+                WHERE unfinished.id = bug.run),
+            iif(bug.body ->> '$.claim' IS NULL, 'hunt', 'prove')))))
     FROM line AS bug LEFT JOIN line AS up ON up.id = bug.parent
     LEFT JOIN line AS above
         ON above.id = iif(up.kind = 'files', up.parent, up.id) AND above.kind = 'bug'
+    LEFT JOIN part ON part.id = (SELECT max(id) FROM part AS near
+        WHERE bug.state <> 'done' AND (near.parent = bug.id OR near.run = bug.run))
     WHERE bug.kind = 'bug' AND (bug.state <> 'done' OR bug.outcome = 'disputed'
         OR up.kind = 'fix' OR above.id IS NOT NULL OR bug.added_ms > ?2
-        OR bug.id IN (SELECT value FROM json_each(?1)))";
+        OR bug.id IN (SELECT value FROM json_each(?1)))
+    ORDER BY bug.id";
 const _: () = {
     assert!(BEAT.as_millis() < HEAD_BEAT.as_millis());
     assert!(HEAD_BEAT.as_secs() < BUDGET_BEAT.as_secs());
@@ -302,11 +317,12 @@ impl Yard {
         assert!(self.version > 0);
         let found = self.runs.poll(&self.repo, self.version + 1);
         self.heard("runs", found);
-        if std::mem::take(&mut self.runs.has_moved) {
+        let has_moved = std::mem::take(&mut self.runs.has_moved);
+        if has_moved {
             self.redraw();
             self.step();
         }
-        self.read_line();
+        self.read_line(has_moved);
         if !self.reading && due(self.head_at, HEAD_BEAT) {
             self.head_at = Some(Instant::now());
             self.read_code();
@@ -329,16 +345,20 @@ impl Yard {
         assert!(self.code_version <= self.version);
     }
 
-    fn read_line(&mut self) {
+    fn read_line(&mut self, has_moved: bool) {
         let line = self.repo.line_mark();
-        if line.is_ok() && self.line == line.as_ref().ok().cloned() {
+        let is_same = line.is_ok() && self.line == line.as_ref().ok().cloned();
+        if is_same && !has_moved {
             return;
         }
         let found = line.and_then(|line| Ok((line, self.lists()?)));
         self.line = None;
-        if let Some((line, lists)) = self.heard("invariants", found) {
+        if let Some((line, (disputes, rows))) = self.heard("invariants", found) {
             self.line = Some(line);
-            (self.disputes, self.rows) = lists;
+            if is_same && self.disputes == disputes && self.rows == rows {
+                return;
+            }
+            (self.disputes, self.rows) = (disputes, rows);
             self.line_version = self.version + 1;
             self.step();
         }

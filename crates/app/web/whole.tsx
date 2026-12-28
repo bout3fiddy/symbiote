@@ -30,13 +30,16 @@ export function files_in(facts: Facts, area: string) {
 
 type Spot = { name: string; x: number; y: number; w: number; h: number }
 
+const cramped = (w: number, h: number) => Math.max(84 / w, 44 / h)
+
 function split(list: { name: string; lines: number }[], x: number, y: number, w: number, h: number): Spot[] {
   if (list.length < 2) return list.map(({ name }) => ({ name, x, y, w, h }))
   const sum = (some: typeof list) => some.reduce((all, each) => all + each.lines, 0)
   const near = (k: number) => Math.abs(sum(list.slice(0, k)) - sum(list) / 2)
   const cut = list.slice(1).reduce((best, _, k) => (near(k + 1) < near(best) ? k + 1 : best), 1)
   const [one, two, share] = [list.slice(0, cut), list.slice(cut), sum(list.slice(0, cut)) / sum(list)]
-  return w > h ? [...split(one, x, y, w * share, h), ...split(two, x + w * share, y, w * (1 - share), h)] : [...split(one, x, y, w, h * share), ...split(two, x, y + h * share, w, h * (1 - share))]
+  const beside = Math.max(cramped(w * share, h), cramped(w * (1 - share), h)) < Math.max(cramped(w, h * share), cramped(w, h * (1 - share)))
+  return beside ? [...split(one, x, y, w * share, h), ...split(two, x + w * share, y, w * (1 - share), h)] : [...split(one, x, y, w, h * share), ...split(two, x, y + h * share, w, h * (1 - share))]
 }
 
 export function Ground({ facts, wide, tall, now }: { facts: Facts; wide: number; tall: number; now: number }) {

@@ -38,7 +38,9 @@ main > [layer-name='Empty'] { margin: var(--spacing-l); }
 .side { grid-column: span 5; }
 .map { grid-column: span 9; }
 .beside { grid-column: span 3; padding-left: var(--spacing-m); }
-.health { row-gap: calc(var(--spacing-l) + var(--spacing-s)); column-gap: calc(var(--spacing-m) + var(--spacing-l)); }
+.health { row-gap: var(--spacing-l); column-gap: calc(var(--spacing-m) + var(--spacing-l)); }
+.health > .side { grid-column: span 4; }
+.health > .wide { grid-column: span 8; }
 .fact { grid-column: span 4; padding-top: var(--spacing-l); border-top: var(--spacing-hair) solid var(--color-line); }
 .ruled { border-top: var(--spacing-hair) solid var(--color-line); }
 .ruled > .figures { padding-top: var(--spacing-l); }
@@ -47,6 +49,8 @@ main > [layer-name='Empty'] { margin: var(--spacing-l); }
 .ground { position: relative; width: 100%; }
 .ground > a { position: absolute; display: block; }
 .projects { gap: 0 !important; }
+.now { display: inline-flex; align-items: center; gap: var(--spacing-s); }
+.now::before { content: ''; width: 8px; height: 8px; border: 2px solid var(--color-work); }
 .under { display: flex; flex-wrap: wrap; justify-content: space-between; gap: var(--spacing-s) var(--spacing-l); padding-top: var(--spacing-xs); }
 .half > section, .wide > section { flex: 1; }
 .read { max-width: 72ch; }
@@ -84,7 +88,7 @@ input::placeholder { color: var(--color-quiet); }
   .third:last-child { grid-column: span 12; }
 }
 @media (max-width: 999px) {
-  .wide, .side, .map, .beside { grid-column: span 12; }
+  .wide, .side, .map, .beside, .health > .wide, .health > .side { grid-column: span 12; }
   .beside { padding-left: 0; }
   .counts .name { max-width: none; }
   .counts .days { position: static; margin-top: var(--spacing-m); }
@@ -93,7 +97,6 @@ input::placeholder { color: var(--color-quiet); }
 @media (max-width: 699px) {
   .half, .third, .fact { grid-column: span 12 !important; }
   .grid { gap: var(--spacing-m); }
-  .health { row-gap: var(--spacing-l); }
   .counts .days { display: grid; grid-template-columns: repeat(3, 1fr); row-gap: var(--spacing-m); }
   .top { justify-content: space-between; padding-left: var(--spacing-m); padding-right: var(--spacing-m); }
   main { padding-bottom: calc(var(--spacing-bar) + var(--spacing-l) + env(safe-area-inset-bottom)); }
