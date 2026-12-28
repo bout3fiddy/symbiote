@@ -56,7 +56,7 @@ impl Repo {
         let sql = "WITH RECURSIVE below (id) AS (
                 SELECT id FROM line WHERE kind = 'bug' AND added_by IN ('agent', 'idle')
                 UNION SELECT line.id FROM below JOIN line ON line.parent = below.id
-                WHERE line.kind IN ('files', 'bug')
+                WHERE +line.kind IN ('files', 'bug')
             ) SELECT json_quote(id) FROM below";
         let reported: BTreeSet<_> = self.read::<u64>(sql, [])?.into_iter().collect();
         for trace in traces {
