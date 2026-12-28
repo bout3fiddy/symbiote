@@ -50,12 +50,9 @@ const UNWANTED: &str = "UPDATE line SET state = 'done', outcome = 'stale'
     WHERE kind = 'bug' AND state = 'waiting' AND body ->> '$.update' IS NOT NULL
         AND NOT EXISTS (SELECT 1 FROM json_each(?1) WHERE value ->> 0 = line.same
             AND value ->> 1 = line.body ->> '$.update.from'
-            AND value ->> 2 = line.body ->> '$.update.to')
-        AND NOT EXISTS (SELECT 1 FROM line AS fix
-            WHERE fix.kind = 'approval' AND fix.state <> 'done' AND fix.run = line.run)";
+            AND value ->> 2 = line.body ->> '$.update.to')";
 const WANTED: &str = "UPDATE line SET words = ?2 ->> '$.words', body = ?2 ->> '$.body'
-    WHERE id = ?1 AND state = 'waiting'
-        AND body ->> '$.update.to' = ?2 ->> '$.body.update.to'";
+    WHERE id = ?1 AND state = 'waiting'";
 const RENEWED: &str = "UPDATE OR IGNORE line SET body = ?2 ->> '$.body', same = ?3
     WHERE id = ?1 AND state = 'waiting'";
 const GONE: &str = "UPDATE line SET state = 'done', outcome = 'stale'

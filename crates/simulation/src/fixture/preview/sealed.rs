@@ -266,6 +266,7 @@ fn refusal_kept() -> Result<()> {
     let row = looked(&repo, &[LATER])?.swap_remove(0);
     let kept = row.bug()?.update.as_ref().context("no update")?;
     assert_eq!(kept.to, "4.6.6", "rewrote a row awaiting approval");
+    assert_eq!(row.state, Progress::Taken);
     let unsent = || -> Result<&mut MemHost> { bail!("nothing was sent") };
     repo.refuse(fix.id, ("not now", false), unsent)?;
     touch(&repo)?;
