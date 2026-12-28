@@ -1,4 +1,4 @@
-use super::intent::{Asked, request, round, start};
+use super::intent::{self, Asked, listed, request, round, start};
 use super::*;
 use symbiote_core::Severity;
 use symbiote_core::line::Kind;
@@ -18,7 +18,8 @@ pub(super) fn replay() -> Result<()> {
     counted()?;
     filed()?;
     former_book()?;
-    unquoted()
+    unquoted()?;
+    said_again()
 }
 
 fn invariant(repo: &Repo, words: &str, change: impl FnOnce(&mut Invariant)) -> Result<u64> {
@@ -458,5 +459,27 @@ fn unquoted() -> Result<()> {
         repo.invariants(100)?["books"].as_array().map(Vec::len),
         Some(1)
     );
+    Ok(())
+}
+
+fn said_again() -> Result<()> {
+    let again: intent::Answers = |step, tries, request| match step {
+        "derive" => json!({"invariants":[{"words":RULE.to_uppercase(),"harm":"low"}]}),
+        _ => found(step, tries, request),
+    };
+    let dir = tempdir()?;
+    let repo = start(dir.path())?;
+    let book = wide(&repo, BOOK, None)?;
+    wide(&repo, RULE, Some(book))?;
+    let before = listed(&repo, Kind::Invariant)?.len();
+    let promise = promised(&repo, "No number above the limit")?;
+    for _ in 0..4 {
+        if round(&repo, again)?.1[0].0 == "derive" {
+            break;
+        }
+    }
+    assert_eq!(repo.above(promise)?[0].outcome, Some(Outcome::Written));
+    let after = listed(&repo, Kind::Invariant)?.len();
+    assert_eq!(after, before, "written a second time");
     Ok(())
 }

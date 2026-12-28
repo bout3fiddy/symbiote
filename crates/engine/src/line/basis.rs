@@ -70,6 +70,9 @@ const AS_RULE: &str = "UPDATE line
     SET body = json_set(json_remove(body, '$.case_of'), '$.book', ?2,
         '$.spans', json_array(json(?3)))
     WHERE id = ?1 AND ?2 IN (SELECT id FROM book)";
+const STATED: &str = "SELECT json_quote(id) FROM line
+    WHERE kind = 'invariant' AND same = ?1
+        AND (state <> 'done' OR kind NOT IN ('bug', 'files') AND outcome <> 'stale')";
 const OPENED: &str = "UPDATE line SET state = 'done', outcome = 'written'
     WHERE id = ?1 AND state = 'waiting' AND body ->> '$.book' IS NULL
         AND body ->> '$.case_of' IS NULL";
@@ -551,13 +554,27 @@ fn write_below(
             added_by: model.to_owned(),
             run: None,
         };
-        let id = add(db, &draft)?;
+        let id = match stated(db, &draft)? {
+            Some(id) => id,
+            None => add(db, &draft)?,
+        };
         match entry {
             Entry::Invariant(told) => file(db, id, &told.filing, model),
             _ => Ok(()),
         }
     };
     entries.iter().try_for_each(below)
+}
+
+fn stated(db: &Saving<'_>, draft: &Draft) -> Result<Option<u64>> {
+    assert!(!draft.words.is_empty());
+    let Body::Invariant(Invariant { formula: None, .. }) = &draft.body else {
+        return Ok(None);
+    };
+    let same = json!([plain(&draft.words), WHOLE]).to_string();
+    let stated = rows::<u64>(db, STATED, [same])?;
+    assert!(stated.len() <= 1);
+    Ok(stated.first().copied())
 }
 
 pub(super) fn shelved(sql: &str) -> String {
