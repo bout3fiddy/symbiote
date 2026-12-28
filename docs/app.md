@@ -29,6 +29,8 @@ The coloured faces on `Home` stand for parts of the code, not for agents:
 
 The bar beside a face shows the same area by lines of code: files with open bugs, then files that were read, changed since, or never read.
 
+`Rule books` on `Home` groups the rules. A book is one promise the project makes. The wide block on its cover is the promise itself and each small one is a rule that keeps it, coloured by how it stands. A bug can break the promise without breaking one of its rules, and then only the wide block is orange. More rules make a thicker book, and a darker back means more harm if the promise breaks. A look is one finished check of the code against the book's rules. A bug counts once a test proves it; until then the block it belongs to is blue. The books with the most proven bugs stand first. Press one for the promise, its rules and the files that keep them. The title is the start of the promise, shortened by a fixed rule in `crates/app/web/invariants.ts`. Rules in no book yet are counted below the shelf, and a project without books has no shelf.
+
 `Most likely to break` scores each file out of 100: up to 40 for open bugs, 30 for its hardest function and 30 for edits this month. `Holding up best` lists the files read most often with nothing open, and no change since. The rules for all of this are in `crates/app/web/care.ts`.
 
 ## Projects and home

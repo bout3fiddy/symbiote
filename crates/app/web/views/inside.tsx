@@ -6,6 +6,7 @@ import { look_of, Moving, workers_of } from '../crew'
 import type { Facts } from '../facts'
 import { ago, base, cost, is_early, many, money, span, stage_of, wrote, tries } from '../facts'
 import { severity_of } from '../health'
+import { title_of } from '../invariants'
 import type { Inside } from '../links'
 import { api, fn_token, to_area, to_bug, to_file, to_inside, to_invariant, to_outside, to_run } from '../links'
 import { Agent, Area, Choice, Code, Empty, Face, Figure, Key, Meter, Prose, Row, State, Strand, Strip, Words } from '../parts'
@@ -21,6 +22,7 @@ import { Every, Growth } from './growth'
 import { use_rules } from './invariants'
 import type { Measure } from './measures'
 import { Measured, measure_titles, measures } from './measures'
+import { BookIn } from './books'
 import { Changes } from './edits'
 import { FnIn, Tangled } from './paths'
 import { CodeOf, use_cites, use_past, use_told } from './shared'
@@ -251,16 +253,20 @@ export function InsideView({ facts, token, now }: { facts: Facts; token: string;
   const fn_name = kind === 'fn' ? id.split(':')[1] ?? '' : ''
   const path = kind === 'file' ? id : kind === 'fn' ? id.split(':').slice(2).join(':') : bug?.file ?? ''
   const file = shown.find((each) => each.file.path === path)
+  const found = use_rules(facts)
+  const held = kind === 'rule' ? found?.rules.find((rule) => rule.id === Number(id))?.book ?? Number(id) : kind === 'book' ? Number(id) : undefined
+  const book = found?.books.find((each) => each.id === held)
   const area = kind === 'area' ? id : file?.file.area ?? ''
   const care = areas.find(({ name }) => name === area)
   const going = kind === 'run' ? undefined : facts.going.find((run) => run.file === path)
   const crumbs = [
-    { name: kind === 'more' && measures.includes(id as Measure) ? 'Symbiote' : kind === 'rule' ? 'Rules' : kind === 'run' ? 'Agents' : 'The code', href: to_outside() },
+    { name: kind === 'more' && measures.includes(id as Measure) ? 'Symbiote' : ['rule', 'book'].includes(kind) ? 'Rules' : kind === 'run' ? 'Agents' : 'The code', href: to_outside() },
     ...(care ? [{ name: area, href: to_inside('area', area) }] : []),
     ...(file ? [{ name: base(path), href: to_inside('file', path) }] : []),
     ...(kind === 'bug' ? [{ name: 'Bug', href: to_inside('bug', id) }] : []),
     ...(kind === 'fn' ? [{ name: fn_name, href: to_inside('fn', id) }] : []),
     ...(kind === 'run' ? [{ name: `Run ${id}`, href: to_inside('run', id) }] : []),
+    ...(book ? [{ name: title_of(book), href: to_inside('book', book.id) }] : []),
     ...(kind === 'rule' ? [{ name: 'Rule', href: to_inside('rule', id) }] : []),
     ...(kind === 'more' ? [{ name: more_titles[id]?.[0] ?? '', href: to_inside('more', id) }] : []),
   ]
@@ -272,6 +278,7 @@ export function InsideView({ facts, token, now }: { facts: Facts; token: string;
         : kind === 'bug' ? <BugIn facts={facts} id={Number(id)} now={now} />
         : kind === 'fn' ? (file ? <FnIn key={id} facts={facts} shown={file} token={id} now={now} /> : none)
         : kind === 'run' ? <RunIn key={id} facts={facts} id={Number(id)} now={now} />
+        : kind === 'book' ? <BookIn facts={facts} id={Number(id)} />
         : kind === 'rule' ? <RuleIn facts={facts} id={Number(id)} />
         : <MoreIn facts={facts} id={id} now={now} />}
     </Pop>

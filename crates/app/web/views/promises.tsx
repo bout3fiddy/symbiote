@@ -53,7 +53,7 @@ export function Promises({ facts, narrow }: { facts: Facts; narrow: boolean }) {
         <div><Words kind="title">Rules</Words><Words kind="small" tone="quiet">What the project must always do. Agents read the documents, write rules down, then try to break them.</Words></div>
         {found && rules.length > 0 && <a class="told" href={to_view('invariants')}><Face mood={broken ? 'bad' : of('bare') ? 'bare' : 'good'} size={36} /><div><Words firm tone={broken ? 'bug' : 'ink'}>{`${broken} broken`}</Words><Words kind="small" tone="quiet">{`of ${many(rules.length, 'rule')}`}</Words></div></a>}
       </div>
-      <Writers writers={writers} rules={rules} promise={promise} most={most} />
+      <Writers writers={writers} rules={rules} books={found?.books ?? []} promise={promise} most={most} />
       <Bench small={narrow} groups={narrow && groups.some(({ seats }) => seats.length) ? groups.filter(({ seats }) => seats.length) : groups} />
       {rules.length > 0 && <>
         <div class="tiles wall" onClick={press}><Wide>{(wide) => <Area named={false} name="Rules" bugs={0} files={blocks} wide={wide} tall={narrow ? 170 : 124} />}</Wide></div>

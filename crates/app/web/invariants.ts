@@ -90,6 +90,29 @@ export function rules_of(line: Line, facts: Facts): { behaviours: Behaviour[]; r
   return { promises: by_id, behaviours: [...heads.values()], rules: rules.sort((a, b) => kinds.indexOf(a.kind) - kinds.indexOf(b.kind) || harms.indexOf(a.harm) - harms.indexOf(b.harm)) }
 }
 
+const title_most = 110
+const title_least = 28
+const stops = /[:;]|, (?:and|nor|so|but|including|whichever|rather)\b| and,| and (?:is )?never\b/g
+
+export function title_of({ words: said }: { words: string }): string {
+  const whole = said.replace(/\s+/g, ' ').trim()
+  const stop = [...whole.matchAll(stops)].map(({ index }) => index).find((at) => at >= title_least && at <= title_most)
+  if (stop !== undefined) return whole.slice(0, stop)
+  return whole.length <= title_most ? whole.replace(/\.$/, '') : `${whole.slice(0, title_most).replace(/[\s,]+\S*$/, '')}…`
+}
+
+const flaws_in = (rules: Rule[], kind: Flaw['kind']) => {
+  const own = rules.flatMap(({ flaws }) => flaws).filter((flaw) => flaw.kind === kind)
+  return new Set(own.map((flaw) => flaw.known ?? flaw.id)).size
+}
+
+export function in_book(all: Rule[], id: number): { promise: Rule | undefined; rules: Rule[]; proven: number; tested: number; fixed: number } {
+  const rules = all.filter((rule) => rule.kind !== 'quiet' && rule.book === id && rule.id !== id)
+  const promise = all.find((rule) => rule.id === id)
+  const whole = promise ? [promise, ...rules] : rules
+  return { promise, rules, proven: flaws_in(whole, 'open'), tested: flaws_in(whole, 'working'), fixed: flaws_in(whole, 'fixed') }
+}
+
 export const blocks_of = (rules: Rule[]) => rules.map((r) => ({ id: String(r.id), name: r.kind, size: 2 ** (harms.length - harms.indexOf(r.harm)), state: r.kind, stage: '' }))
 
 export const held_by = (rules: Rule[], facts: Facts): Held =>

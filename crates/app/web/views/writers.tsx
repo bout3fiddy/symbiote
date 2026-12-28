@@ -2,10 +2,11 @@ import { useEffect, useState } from 'preact/hooks'
 import { span } from '../facts'
 import { is_calm } from '../hop'
 import type { Rule } from '../invariants'
+import { title_of } from '../invariants'
 import { to_inside } from '../links'
 import { rules_in } from '../moves'
 import { Agent, State, Words } from '../parts'
-import type { Run } from '../store'
+import type { RuleBook, Run } from '../store'
 import { useClock } from '../store'
 
 const key_ms = 40
@@ -24,11 +25,12 @@ export function Typed({ text, is_last }: { text: string; is_last: boolean }) {
   return <span class={is_last ? 'typed' : ''}><Words>{is_same ? shown : text.slice(0, 1)}</Words></span>
 }
 
-export function Writers({ writers, rules, promise, most }: { writers: { run: Run; text: string }[]; rules: Rule[]; promise: (run: Run) => string; most: number }) {
+export function Writers({ writers, rules, books, promise, most }: { writers: { run: Run; text: string }[]; rules: Rule[]; books: RuleBook[]; promise: (run: Run) => string; most: number }) {
   const now = useClock(true)
   const live = writers.slice(0, most)
   const last = [...rules].sort((a, b) => b.added_ms - a.added_ms || b.id - a.id).slice(0, most - live.length)
   if (!live.length && !last.length) return null
+  const by_id = new Map(books.map((book) => [book.id, title_of(book)]))
   return (
     <div class="writers">
       {live.map(({ run, text }) => {
@@ -49,6 +51,7 @@ export function Writers({ writers, rules, promise, most }: { writers: { run: Run
           <div>
             <Words kind="small" firm tone="quiet">{`Written ${span(now - rule.added_ms)} ago`}</Words>
             <Words>{rule.words}</Words>
+            {by_id.has(rule.book ?? 0) && <Words kind="small" tone="quiet" cut>{`In the book: ${by_id.get(rule.book!)}`}</Words>}
             <State kind={rule.kind} word={rule.said} />
           </div>
         </a>

@@ -11,6 +11,7 @@ import { Agent, Band, Columns, Empty, Face, Field, Figure, Focus, Names, Panel, 
 import { Probe } from '../probe'
 import { minute_ms } from '../store'
 import { Ground, Wide } from '../whole'
+import { Shelf } from './books'
 import { use_rules } from './invariants'
 import { Marks } from './inside'
 import { Doors } from './measures'
@@ -195,6 +196,7 @@ export function Home({ facts, now, size }: { facts: Facts; now: number; size: nu
               </Panel>
             </div>
           )}
+          <Shelf facts={facts} narrow={size < 700} />
           <Ends facts={facts} now={now} />
           {stands.length > 0 && <div class="full ruled opens"><Stands stands={stands} now={now} /></div>}
           <div class="side"><OverDays days={bugs.days} /></div>

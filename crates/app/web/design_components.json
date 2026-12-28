@@ -410,6 +410,17 @@
       ],
       "paper": "CaU",
       "sent": "13895012766655163909"
+    },
+    {
+      "name": "Book",
+      "about": "One promise and the rules that keep it, as the front of a book. Its back is darker the worse a break would be, and more rules make more pages.",
+      "file": "parts/book.tsx",
+      "uses": [
+        "Words",
+        "State"
+      ],
+      "paper": "Ca16",
+      "sent": "13560701016087103290"
     }
   ]
 }

@@ -7,14 +7,14 @@ import type { Flaw, Kind, Rule } from '../invariants'
 import { blocks_of, bugs_at, held_by, is_undecided, kinds, line_of, looked, read_of, reason_of, rules_of, said_of, sources_of, take, touched, twins_of, want, words } from '../invariants'
 import { to_area, to_file, to_inside, to_invariant, to_run, to_view } from '../links'
 import { Area, Choice, Code, Empty, Field, Key, Panel, Row, State, Tally, Words } from '../parts'
-import type { Behaviour, Line, Taken } from '../store'
+import type { Behaviour, Line, RuleBook, Taken } from '../store'
 import { ask } from '../store'
 import { short } from '../text'
 import { Whole, Wide } from '../whole'
 import { BugRows } from './shared'
 
 type Found = { behaviours: Behaviour[]; rules: Rule[] }
-type Known = Found & { promises: Map<number | null, Behaviour>; more: number; more_behaviours: number }
+type Known = Found & { promises: Map<number | null, Behaviour>; more: number; more_behaviours: number; books: RuleBook[]; unfiled: number }
 
 export function use_rules(facts: Facts): Known | null | undefined {
   const { project, boot, invariants } = facts.yard
@@ -25,7 +25,7 @@ export function use_rules(facts: Facts): Known | null | undefined {
     void ask<Line>(`/api/invariants?project=${encodeURIComponent(project)}`).catch(() => null).then((line) => take(project, at, line) && turn((n) => n + 1))
   }, [project, boot, invariants])
   const line = is_lost(facts.yard) ? null : line_of(project)
-  return useMemo(() => line && { ...rules_of({ ...line, invariants: line.invariants.map((r) => (r.behaviour === 0 ? { ...r, words: short(r.words, 160) } : r)) }, facts), more: line.invariants_total - line.invariants.length, more_behaviours: line.behaviours_total - line.behaviours.length }, [line, facts])
+  return useMemo(() => line && { ...rules_of({ ...line, invariants: line.invariants.map((r) => (r.behaviour === 0 ? { ...r, words: short(r.words, 160) } : r)) }, facts), books: line.books ?? [], unfiled: line.unfiled ?? 0, more: line.invariants_total - line.invariants.length, more_behaviours: line.behaviours_total - line.behaviours.length }, [line, facts])
 }
 
 export const Unread = () => <Empty title="The rules cannot be read" body="Symbiote tries again by itself." />

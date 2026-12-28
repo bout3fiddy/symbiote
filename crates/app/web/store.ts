@@ -20,11 +20,12 @@ export type Atlas = { areas: { name: string; words: string[] }[]; of: number[]; 
 export type Taken = { run: number | null; state: 'waiting' | 'taken' | 'done'; outcome: string | null }
 export type Look = Taken & { id: number; files: number; read: number | null }
 export type Invariant = {
-  id: number; behaviour: number | null; words: string; harm: string; formula: { file: string; name: string } | null; spans: { source: string; words: string }[]; added_by: string; added_ms: number; outcome: string | null; wrong: string | null; is_dropped: boolean
+  id: number; behaviour: number | null; book?: number | null; words: string; harm: string; formula: { file: string; name: string } | null; spans: { source: string; words: string }[]; added_by: string; added_ms: number; outcome: string | null; wrong: string | null; is_dropped: boolean
   files: { path: string; why: string }[]; files_total: number; files_seen: number; files_begun: number; files_left: number; looks: Look[]; looks_total: number; bugs: (Taken & { id: number; look: number; words: string; is_settled: boolean; is_other: boolean; misread: string | null })[]; bugs_total: number
 }
 export type Behaviour = { id: number; kind: 'project' | 'behaviour'; words: string; source: string; quote: string | null; invariants: number }
-export type Line = { behaviours: Behaviour[]; behaviours_total: number; invariants: Invariant[]; invariants_total: number }
+export type RuleBook = { id: number; words: string; harm: string; rules: number; looks?: number; places_open?: number }
+export type Line = { books?: RuleBook[]; unfiled?: number; behaviours: Behaviour[]; behaviours_total: number; invariants: Invariant[]; invariants_total: number }
 export type Budget = Record<string, Record<string, unknown> | boolean | number>
 export type Yard = {
   boot: number; version: number; now_ms: number; project: string; branch: string; reading: boolean; unread: string[]; running: boolean; paused: boolean; hunts: number | null
