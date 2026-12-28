@@ -278,11 +278,11 @@ impl Invariant {
         assert!(rule.formula.is_none());
         assert!(sources.len() <= rule.spans.len());
         let name = rule.name.as_deref().unwrap_or_default();
-        let name = brief(name, NAME_CHARS_MAX).map_err(|why| format!("name {why}"))?;
-        let name = name.trim_end_matches('.').to_owned();
+        let name = name.trim().trim_end_matches('.');
+        let name = brief(name, NAME_CHARS_MAX).ok();
         Ok(Self {
             book: None,
-            name: Some(name),
+            name,
             ..rule
         })
     }

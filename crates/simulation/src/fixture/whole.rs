@@ -1,9 +1,10 @@
 use super::hunt::{found, nothing, work};
-use super::intent::{Answers, commit, ends, listed, request, round, start};
+use super::intent::{Answers, commit, ends, listed, request, round, start, tried};
 use super::*;
 use symbiote_core::Severity;
 use symbiote_core::line::Kind;
 use symbiote_engine::line::{Body, Draft, Files, Formula, Invariant, Said};
+use symbiote_providers::catalog::DEEPSEEK;
 
 const TYPED: &str = "docs/typed.md";
 const FILED: &str = "docs/filed.md";
@@ -22,8 +23,10 @@ const SHOWN: &str = "import { limit } from './helper'\n\
 
 pub(super) fn replay() -> Result<()> {
     spanned()?;
+    unnamed()?;
     in_turn()?;
     filed()?;
+    half()?;
     crowded()
 }
 
@@ -188,6 +191,30 @@ fn spanned() -> Result<()> {
     );
     hunted(&repo, rule.id)?;
     grown(&repo)
+}
+
+fn unnamed() -> Result<()> {
+    let dir = tempdir()?;
+    let repo = project(dir.path())?;
+    let answers: Answers = |step, tries, request| {
+        if !request["sentences"].is_u64() {
+            return answers(step, tries, request);
+        }
+        let of = |at| [TYPED, FILED].map(|source| number(request, &sentence(source, at)));
+        let (mut first, mut second) = (wide(RULE, of(0)), wide(SECOND, of(2)));
+        first["name"] = Value::Null;
+        second["name"] = json!("n".repeat(41));
+        json!({"invariants":[first, second]})
+    };
+    let (outcome, asked) = until_whole(&repo, answers)?;
+    assert_eq!((outcome, asked.len()), (Outcome::Written, 1));
+    let rules = listed(&repo, Kind::Invariant)?;
+    let names = rules.iter().map(|rule| match &rule.body {
+        Body::Invariant(rule) => (rule.spans.len(), rule.name.as_deref()),
+        _ => (0, None),
+    });
+    assert_eq!(names.collect::<Vec<_>>(), [(2, None), (2, None)]);
+    Ok(())
 }
 
 fn hunted(repo: &Repo, rule: u64) -> Result<()> {
@@ -358,6 +385,13 @@ fn filing(step: &str, _: usize, request: &Value) -> Value {
     }
 }
 
+fn narrow(words: &str, harm: Severity) -> Draft {
+    Draft {
+        added_by: DEEPSEEK.into(),
+        ..drafted(words, harm, false)
+    }
+}
+
 fn filed() -> Result<()> {
     let dir = tempdir()?;
     let repo = start(dir.path())?;
@@ -386,12 +420,12 @@ fn filed() -> Result<()> {
         (LONE, Outcome::NoFinding, Some(book)),
         (STRAY, Outcome::Written, None),
     ] {
-        repo.add_row(&drafted(words, Severity::Critical, false))?;
+        repo.add_row(&narrow(words, Severity::Critical))?;
         let (ended, asked) = round(&repo, filing)?;
         assert_eq!((ended, asked[0].0), (outcome, "find"), "{words}");
         assert_eq!(held(words)?, named, "{words}");
     }
-    repo.add_row(&drafted(OLD, Severity::High, false))?;
+    repo.add_row(&narrow(OLD, Severity::High))?;
     assert_eq!(count(&repo)?, (json!(1), json!(2)));
     commit(&repo, LIST, Some(&sentence(LIST, 0)))?;
     let mut steps = vec![];
@@ -416,6 +450,32 @@ fn filed() -> Result<()> {
         (&found["books"], &found["unfiled"]),
         (&json!([]), &json!(6))
     );
+    Ok(())
+}
+
+fn half() -> Result<()> {
+    let dir = tempdir()?;
+    let repo = start(dir.path())?;
+    let book = repo.add_row(&drafted(RULE, Severity::High, true))?;
+    let end = "UPDATE line SET state = 'done', outcome = 'written' WHERE id = ?1";
+    assert_eq!(repo.write(end, [book])?, 1);
+    repo.add_row(&narrow(LONE, Severity::Critical))?;
+    let answers: Answers = |step, _, request| {
+        assert_eq!((step, &request["invariant"]), ("find", &json!(LONE)));
+        let book = &request["books"][0]["book"];
+        assert!(book.is_u64(), "no book is offered");
+        json!({"places":[{"how":"Nothing here.","book":book,"files":[]},
+            {"how":"It is shown.","book":book,
+                "files":[{"path":"missing.ts","why":"It shows numbers."}]}]})
+    };
+    let (_, asked) = tried(&repo, answers)?;
+    assert!(!asked.is_empty());
+    let rules = listed(&repo, Kind::Invariant)?;
+    let [_, rule] = &rules[..] else {
+        bail!("not two rules")
+    };
+    assert_eq!(rule.outcome, None, "half an answer ends the rule");
+    assert!(matches!(&rule.body, Body::Invariant(rule) if rule.book.is_none()));
     Ok(())
 }
 

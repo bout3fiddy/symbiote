@@ -286,8 +286,10 @@ fn found(data: &Value, basis: &Basis, from: (&Plan, &Snapshot)) -> Vec<(u64, Che
         let books = good.extract_if(.., |entry| matches!(entry, Entry::Book(_)));
         let mut books: Vec<_> = books.collect();
         books.dedup();
+        let is_kept = bad.is_empty() || !good.is_empty();
         if let [book] = &books[..]
             && is_narrow
+            && is_kept
         {
             good.push(book.clone());
         }

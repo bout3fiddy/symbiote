@@ -141,6 +141,7 @@ SELECT json_object(
     SELECT count(*) FROM rule
     WHERE NOT is_dropped AND id NOT IN (SELECT id FROM filed)
       AND body ->> '$.harm' IS NOT NULL AND body ->> '$.spans' IS NULL
+      AND added_by <> 'symbiote'
   ),
   'invariants_total', (SELECT count(*) FROM rule),
   'invariants', json((
