@@ -254,20 +254,33 @@ fn twice(plan: &Plan, snap: &Snapshot) -> Result<()> {
     let stray = json!({"approve": false, "reason": "regression", "summary": "worse", "ways": []});
     let bare = json!({"approve": false, "reason": "regression", "summary": "debug prints"});
     let closed = json!([{"way": "twice", "where": "a.ts:1", "closed": true}]);
+    let mut lead = String::new();
     for (answers, end, votes) in [
-        ([yes(), yes()], Ok(()), 3),
-        ([yes(), Value::Null], Ok(()), 3),
-        ([yes(), shown()], Err(("incomplete", 1)), 3),
-        ([yes(), no("incomplete", closed)], Ok(()), 4),
-        ([yes(), no("regression", way.clone())], Ok(()), 4),
-        ([worse.clone(), shown()], Err(("regression", 2)), 3),
-        ([worse.clone(), garbled.clone()], Err(("regression", 1)), 3),
-        ([yes(), garbled], Ok(()), 3),
-        ([stray, yes()], Err(("regression", 1)), 3),
-        ([yes(), bare], Ok(()), 4),
+        ([yes(), yes(), yes()], Ok(()), 3),
+        ([yes(), yes(), yes()], Ok(()), 3),
+        ([yes(), Value::Null, yes()], Ok(()), 3),
+        ([yes(), shown(), yes()], Err(("incomplete", 1)), 3),
+        ([yes(), no("incomplete", closed.clone()), yes()], Ok(()), 4),
+        ([yes(), no("regression", way.clone()), yes()], Ok(()), 4),
+        ([worse.clone(), shown(), yes()], Err(("regression", 2)), 3),
+        (
+            [worse.clone(), garbled.clone(), yes()],
+            Err(("regression", 1)),
+            3,
+        ),
+        ([yes(), garbled, yes()], Ok(()), 3),
+        ([stray, yes(), yes()], Err(("regression", 1)), 3),
+        ([yes(), bare, yes()], Ok(()), 4),
+        ([yes(), yes(), shown()], Err(("incomplete", 1)), 3),
+        ([yes(), yes(), no("incomplete", closed.clone())], Ok(()), 4),
+        ([yes(), yes(), no("regression", way.clone())], Ok(()), 4),
     ] {
         let (asks, heard) = std::sync::mpsc::sync_channel(8);
-        let model = Twice { answers, asks };
+        let model = Twice {
+            answers,
+            asks,
+            lead: lead.clone(),
+        };
         let sandbox = Disposable::new(sample(Runtime::Bun))?;
         let mut team = Team { model, sandbox };
         let mut sheet = symbiote_engine::Sheet {
@@ -279,13 +292,16 @@ fn twice(plan: &Plan, snap: &Snapshot) -> Result<()> {
         let asked: Vec<_> = heard.iter().collect();
         assert!(reply == Reply::Review(end.is_ok()), "{end:?}: {asked:?}");
         assert_eq!(asked.len(), votes, "{end:?}: {asked:?}");
-        let own = |open| {
-            asked
-                .iter()
-                .find(|(is, _)| *is == Some(open))
-                .map(|(_, by)| by)
+        let by = |nr| {
+            let own = asked.iter().filter(move |(is, _)| *is == Some(nr));
+            Vec::from_iter(own.map(|(_, by)| by.clone()))
         };
-        assert_eq!(own(true), own(false), "two models for the first reviewer");
+        if lead.is_empty() {
+            lead = by(0).concat();
+            continue;
+        }
+        assert_eq!([by(0), by(1)], [[lead.clone()], [lead.clone()]]);
+        assert_eq!(by(2).len(), 1, "the second reviewer had another question");
         let marked = sheet.meter.calls.iter().filter(|call| {
             matches!(
                 call.reason.as_deref(),
@@ -307,8 +323,9 @@ fn twice(plan: &Plan, snap: &Snapshot) -> Result<()> {
 
 #[derive(Clone)]
 struct Twice {
-    answers: [Value; 2],
-    asks: std::sync::mpsc::SyncSender<(Option<bool>, String)>,
+    answers: [Value; 3],
+    asks: std::sync::mpsc::SyncSender<(Option<usize>, String)>,
+    lead: String,
 }
 
 impl Model for Twice {
@@ -321,11 +338,12 @@ impl Model for Twice {
                 .any(|said| json!(said).to_string().contains(words))
         };
         let is_open = has("still happen with this patch?");
-        let is_own = is_open || has("works less well with it?");
-        let nr = is_own.then_some(is_open);
+        let is_first = voter == self.lead;
+        let nr = has("works less well with it?").then_some(0);
+        let nr = nr.or(is_open.then_some(2 - usize::from(is_first)));
         self.asks.send((nr, voter))?;
         let vote = match nr {
-            Some(open) => self.answers[usize::from(open)].clone(),
+            Some(nr) => self.answers[nr].clone(),
             None => json!({"approve": true, "reason": "supported", "summary": "fine"}),
         };
         ensure!(!vote.is_null(), "Boundless HTTP 502");

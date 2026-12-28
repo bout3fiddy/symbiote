@@ -124,9 +124,13 @@ impl Model for EpisodicModel {
             if self.phase == 0 && turn >= 6 {
                 let asked = merge_payload(&q)?;
                 let asked = asked["instructions"].as_str().context("no question")?;
-                let is_first = asked.contains("works less well with it?");
-                assert_eq!(is_first, turn == 6, "question for another seat: {turn}");
-                assert_ne!(is_first, asked.contains("ADVERSARIAL CHECKLIST"));
+                let due = [
+                    "works less well with it?",
+                    "still happen with this patch?",
+                    "ADVERSARIAL CHECKLIST",
+                ];
+                let due = due.get(turn - 6).context("too many reviewers")?;
+                assert!(asked.contains(due), "question for another seat: {turn}");
             }
             let usage = json!({
                 "input_tokens":12,"input_tokens_details":{"cached_tokens":4},"output_tokens":9

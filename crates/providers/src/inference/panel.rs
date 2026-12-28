@@ -13,6 +13,7 @@ use symbiote_engine::{Basis, Origin, Plan, Sheet, Snapshot};
 
 const CHANGES: &str = "review_changes";
 const OPEN: &str = "review_open";
+const STILL: &str = "review_still";
 const QUOTE_CHARS_MIN: usize = 12;
 const UNQUOTED: &str = "An invariant is only wrong with quotes: rule, words of the invariant, and \
     source, at least 12 characters of its own source (of passage or fixed, if the request has \
@@ -71,14 +72,14 @@ pub(super) fn evaluate(
         is_final: false,
     };
     let one = voters.pick(ballot.seat(), who).expect("a voter");
-    let two = is_review.then(|| voters.pick(Seat::Trial, task.who));
+    let two = is_review.then(|| voters.pick(Seat::Trial, STILL));
     let two = two.map(|two| two.expect("a second voter"));
     assert!(two.is_none_or(|two| model_family(two) != model_family(one)));
     let (mut first, mut second) = (Sheet::default(), Sheet::default());
     let (left, right) = match two {
         Some(two) => model.run_parallel(
             |worker| closely(worker, task, one, (stage, is_twice), &mut first),
-            |worker| vote(worker, task, two, stage, &mut second),
+            |worker| again(worker, task, two, stage, &mut second),
         ),
         None => (vote(model, task, one, stage, &mut first), None),
     };
@@ -119,6 +120,23 @@ fn about(stage: &Value, question: &str) -> Value {
     let mut stage = stage.clone();
     stage["instructions"] = json!(asked);
     stage
+}
+
+fn again(
+    model: &mut impl ModelProvider,
+    task: Exchange<'_>,
+    voter: &str,
+    stage: &Value,
+    local: &mut Sheet,
+) -> Result<Option<Opinion>> {
+    assert!(!voter.is_empty());
+    assert!(local.meter.calls.is_empty());
+    let still = Exchange { who: STILL, ..task };
+    if task.plan.update.is_some() {
+        return vote(model, still, voter, stage, local);
+    }
+    let open = about(stage, include_str!("../../prompts/review_open.txt"));
+    vote(model, still, voter, &open, local)
 }
 
 fn closely(
@@ -188,7 +206,7 @@ impl Opinion {
         own.summary = clean_summary(own.summary);
         let is_shown = match (question, own.vote.reason) {
             (CHANGES, Some(Reason::Regression)) => true,
-            (OPEN, Some(Reason::Incomplete | Reason::Overfit)) => own.is_open(),
+            (OPEN | STILL, Some(Reason::Incomplete | Reason::Overfit)) => own.is_open(),
             _ => false,
         };
         own.is_final = is_shown && own.summary.is_some();

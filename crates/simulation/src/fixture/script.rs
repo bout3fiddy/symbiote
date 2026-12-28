@@ -34,8 +34,9 @@ impl Script {
         let payload = merge_payload(&request)?;
         self.check_prefix(&request, &payload, model)?;
         let instructions = payload["instructions"].as_str().unwrap_or_default();
-        if instructions.contains("still happen with this patch?") {
-            assert!(self.calls == 4 && model == self.voter, "{model} asks alone");
+        let is_open = instructions.contains("still happen with this patch?");
+        assert_eq!(is_open, self.calls == 4, "{model} got another question");
+        if is_open && model == self.voter {
             let cached = json!({"cached_tokens":4});
             let usage = json!({"input_tokens":12,"input_tokens_details":cached,"output_tokens":9});
             return Ok(metered_response(json!({"approve":true}), usage));
