@@ -43,18 +43,8 @@ pub fn check(
     snapshot: &Snapshot,
     sheet: &mut Sheet,
 ) -> Result<Reply> {
-    if let Step::Verify(fix) = step
-        && fix.proof.update.is_some()
-    {
-        let fault = installed(sandbox, plan, snapshot, sheet)?;
-        if fault.is_none() {
-            sheet.passed = plan.recipe.checks.iter().map(|one| shown(one)).collect();
-        }
-        sheet.meter.summary.clone_from(&fault);
-        assert_eq!(sheet.passed.is_empty(), fault.is_some());
-        assert!(plan.installed.is_some());
-        return Ok(Reply::Installed(fault.is_none()));
-    }
+    let is_update = matches!(step, Step::Verify(fix) if fix.proof.update.is_some());
+    let step = if is_update { &Step::Baseline } else { step };
     let is_fast = matches!(step, Step::Verify(_)) && sheet.fast;
     let mut hardening = match step {
         Step::Verify(candidate) => snapshot
@@ -85,6 +75,9 @@ pub fn check(
         Vec::new()
     };
     let guards = guard_results(plan, step, (&mut verdict, &before), sheet)?;
+    if is_update {
+        return Ok(installed(verdict, plan, sheet));
+    }
     match step {
         Step::Baseline => baseline(&verdict, &guards),
         Step::Prove(claim) => prove(plan, claim, verdict, sheet),
@@ -101,31 +94,17 @@ pub fn check(
     }
 }
 
-fn installed(
-    sandbox: &mut impl Sandbox,
-    plan: &Plan,
-    snapshot: &Snapshot,
-    sheet: &mut Sheet,
-) -> Result<Option<String>> {
-    let files = &plan.installed.as_ref().context("nothing installed")?.files;
-    let paths: Vec<_> = files.iter().map(|file| file.path.clone()).collect();
-    assert!(paths.contains(&plan.target));
-    let step = Step::Baseline;
-    let mut config = configuration(plan, snapshot, &step, &paths, None, Checks::default())?;
-    config["suite"] = true.into();
-    assert!(config["probe"].is_null());
-    let started = Instant::now();
-    let ran = run_once(sandbox, (plan, snapshot), &config);
-    let mut verdict = ran.inspect_err(|error| sheet.meter.checks.extend(died(error, started)))?;
-    sheet.meter.checks = std::mem::take(&mut verdict.timings);
-    assert!(verdict.probes.is_empty());
-    if !verdict.checks {
-        let said = verdict.check_diagnostic.unwrap_or_default();
-        return Ok(Some(format!("a check fails: {said:.2000}")));
+fn installed(verdict: ResultSet, plan: &Plan, sheet: &mut Sheet) -> Reply {
+    assert!(plan.installed.is_some());
+    assert!(plan.update.is_some());
+    let said = verdict.check_diagnostic.unwrap_or_default();
+    let fault = (!verdict.checks).then(|| format!("a check fails: {said:.2000}"));
+    if fault.is_none() {
+        sheet.passed = plan.recipe.checks.iter().map(|one| shown(one)).collect();
     }
-    let guards = guard_results(plan, &step, (&mut verdict, &[]), sheet)?;
-    let failed = guards.failed(&plan.recipe);
-    Ok(failed.map(|_| "a test of an earlier fix fails".into()))
+    assert_eq!(sheet.passed.is_empty(), fault.is_some());
+    sheet.meter.summary = fault;
+    Reply::Installed(verdict.checks)
 }
 
 fn died(error: &anyhow::Error, started: Instant) -> Option<Check> {
@@ -147,7 +126,10 @@ fn run(
     snapshot: &Snapshot,
     options: Checks,
 ) -> Result<ResultSet> {
-    let mut paths = vec![plan.target.clone()];
+    let mut paths = match &plan.installed {
+        Some(new) => new.files.iter().map(|file| file.path.clone()).collect(),
+        None => vec![plan.target.clone()],
+    };
     let mut originals = vec![];
     let probe = match step {
         Step::Baseline => None,
@@ -291,7 +273,7 @@ fn configuration(
         "existing": existing,
         "guards": guards.map(|(_, claim)| &claim.probe).collect::<Vec<_>>(),
         "recipe": recipe,
-        "suite": matches!(step, Step::Verify(_)),
+        "suite": matches!(step, Step::Verify(_)) || plan.installed.is_some(),
         "replays": REPLAYS,
         "probe": probe,
         "probe_path": snapshot.probe_path,
