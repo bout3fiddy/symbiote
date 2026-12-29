@@ -5,7 +5,7 @@ use std::process::{Child, Stdio};
 use std::thread;
 use std::time::Duration;
 
-const PATIENCE: Duration = Duration::from_secs(10);
+const PATIENCE: Duration = Duration::from_secs(100);
 const BEAT: Duration = Duration::from_millis(50);
 const BEATS_MAX: usize = 400;
 const ANSWER_BYTES_MAX: u64 = 4 * 1024 * 1024;

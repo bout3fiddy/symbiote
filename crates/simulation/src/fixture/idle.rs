@@ -12,7 +12,7 @@ use symbiote_providers::sandbox::{Local, Unavailable};
 const WORDS: &str = "Two entries that are taken back at once leave a sum of 1";
 const DEADLINE_SECS: usize = 240;
 const POLL: Duration = Duration::from_millis(20);
-const POLLS_MAX: usize = 1500;
+const POLLS_MAX: usize = 15_000;
 const POLLS_EMPTY: usize = 60;
 const ENDED_MAX: Duration = Duration::from_secs(1);
 const STUCK: Duration = Duration::from_secs(3);

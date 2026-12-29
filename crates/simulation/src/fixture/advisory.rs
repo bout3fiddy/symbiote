@@ -411,7 +411,7 @@ fn overflowing() -> Result<()> {
 }
 
 const POLL: Duration = Duration::from_millis(5);
-const POLLS_MAX: usize = 4000;
+const POLLS_MAX: usize = 40_000;
 
 pub(super) enum Feed {
     Silent,

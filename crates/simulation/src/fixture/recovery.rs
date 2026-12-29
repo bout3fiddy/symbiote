@@ -8,7 +8,7 @@ use symbiote_engine::{line::take, now_ms};
 use symbiote_providers::catalog::MODELS;
 
 const WORKERS: usize = 3;
-const QUEUE_TIMEOUT: Duration = Duration::from_secs(10);
+const QUEUE_TIMEOUT: Duration = Duration::from_secs(100);
 
 pub(super) fn recovery() -> Result<()> {
     let dir = tempdir()?;

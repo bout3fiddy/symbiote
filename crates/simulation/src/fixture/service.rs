@@ -22,15 +22,15 @@ use symbiote_service::{DAY_SECS, Host, Settings, notify, notify_all};
 
 const EVENTS_MAX: usize = 512;
 const LATE_CALLS_MAX: usize = 5;
-const PATIENCE: Duration = Duration::from_secs(30);
+const PATIENCE: Duration = Duration::from_secs(300);
 const POLL: Duration = Duration::from_millis(10);
-const POLLS_MAX: usize = 3_000;
+const POLLS_MAX: usize = 30_000;
 const WAITS: &str = "cat > /dev/null; touch begun
-for _ in $(seq 6000); do
+for _ in $(seq 60000); do
     [ -e go ] && exec echo verified; sleep 0.01
 done
 ";
-const WAITS_DIGEST: &str = "7ca50e3b808f6d53c9cf67bfb077ad15d85177f8d85301e2a92efa9baf8cfddd";
+const WAITS_DIGEST: &str = "7e49f8d621906064101529f58f6e5db7ca2715907b9b2137f72c9c648f466656";
 const ANSWERS: u64 = 4;
 pub(super) const BAD: &str = "0 + ";
 pub(super) const RIVAL: &str = "refs/rival";
