@@ -98,6 +98,11 @@ pub struct Stage {
 }
 
 impl Stage {
+    pub(crate) fn is_refusal(&self) -> bool {
+        assert!(!self.result.is_empty());
+        self.action == Action::Review && self.result == "rejected"
+    }
+
     pub(crate) fn pending(action: Action, started_ms: u64) -> Self {
         assert!(started_ms > 0);
         Self {
@@ -438,11 +443,10 @@ impl Trace {
     pub(crate) fn objections(&self) -> impl Iterator<Item = &String> {
         assert!(self.stages.len() <= STAGES_MAX);
         assert!(self.fingerprint.is_some());
-        let is_refusal = |s: &&Stage| s.action == Action::Review && s.result == "rejected";
         self.stages
             .iter()
             .filter(|s| s.action != Action::Judge && !matches!(&*s.result, "approved" | "passed"))
-            .chain(self.prior_attempts.iter().filter(is_refusal))
+            .chain(self.prior_attempts.iter().filter(|s| s.is_refusal()))
             .filter_map(|s| s.meter.summary.as_ref())
     }
 
@@ -631,23 +635,31 @@ impl Trace {
         Some(why)
     }
 
-    pub(crate) fn refused_by(&self) -> Option<Vec<String>> {
-        let mut done = self.stages.iter().rev().filter(|s| s.is_done());
-        let review = done.next()?;
-        let is_refused = review.action == Action::Review && review.result == "rejected";
-        let bills = is_refused.then(|| review.meter.bills())?;
-        assert!(!bills.is_empty());
-        assert!(self.refusals() > 0);
-        Some(bills.iter().filter_map(Meter::writer).cloned().collect())
+    pub(crate) fn refused_by(&self) -> impl Iterator<Item = &String> {
+        assert!(self.stages.len() <= STAGES_MAX);
+        let refused = self.stages.iter().filter(|s| s.is_refusal());
+        let votes = refused.flat_map(|s| s.meter.bills());
+        let votes = votes.filter(|vote| vote.reason.as_deref() == Some("rejected"));
+        votes.filter_map(Meter::writer)
+    }
+
+    pub(crate) fn is_just_refused(&self) -> bool {
+        assert!(self.stages.len() <= STAGES_MAX);
+        let last = self.stages.iter().rfind(|s| s.is_done());
+        last.is_some_and(Stage::is_refusal)
     }
 
     pub(crate) fn refusals(&self) -> usize {
         assert!(self.stages.len() <= STAGES_MAX);
-        let reviews = self.stages.iter().rev();
-        let ended = reviews.filter(|s| {
-            s.action == Action::Review && ["approved", "rejected"].contains(&s.result.as_str())
-        });
-        ended.take_while(|s| s.result == "rejected").count()
+        assert!(self.prior_attempts.len() <= STAGES_MAX);
+        let stages = self.stages.iter().chain(&self.prior_attempts).rev();
+        let is_approval = |s: &Stage| s.action == Action::Review && s.result == "approved";
+        let since = stages.take_while(|s| !is_approval(s));
+        let is_unreal = self.outcome == Some(Outcome::Refuted);
+        since
+            .filter(|s| s.is_refusal())
+            .skip(usize::from(is_unreal))
+            .count()
     }
 
     pub(crate) fn is_reproduced(&self) -> bool {

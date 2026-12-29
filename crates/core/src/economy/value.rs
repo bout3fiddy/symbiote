@@ -10,6 +10,7 @@ pub struct Turn {
     pub word: Option<Effort>,
     pub writer: String,
     pub cost: f64,
+    pub stands_in: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -20,6 +21,18 @@ pub struct Episode {
     pub is_landed: bool,
     pub spent: f64,
     pub turns: Vec<Turn>,
+}
+
+impl Episode {
+    pub(super) fn rounds(&self) -> impl Iterator<Item = (usize, usize, &Turn)> {
+        assert!(self.turns.len() <= TURNS_MAX);
+        assert!(self.turns.first().is_none_or(|first| !first.stands_in));
+        let mut refused = 0;
+        self.turns.iter().enumerate().map(move |(at, turn)| {
+            refused += usize::from(at > 0 && !turn.stands_in);
+            (at, refused, turn)
+        })
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -67,10 +80,10 @@ impl Books {
             rounds: Vec::new(),
         };
         for run in runs {
-            for round in 0..run.turns.len() {
+            for (at, round, _) in run.rounds() {
                 let rounds = books.rounds.len().max(round + 1);
                 books.rounds.resize(rounds, Mean::default());
-                let left = books.left(run, round);
+                let left = books.left(run, at);
                 books.rounds[round].add(left, run.weight);
             }
         }
@@ -85,9 +98,9 @@ impl Books {
         value
     }
 
-    pub fn left(&self, run: &Episode, round: usize) -> f64 {
-        assert!(round < run.turns.len());
-        let cost: f64 = run.turns[round..].iter().map(|turn| turn.cost).sum();
+    pub fn left(&self, run: &Episode, at: usize) -> f64 {
+        assert!(at < run.turns.len());
+        let cost: f64 = run.turns[at..].iter().map(|turn| turn.cost).sum();
         assert!(cost >= 0.0);
         f64::from(run.is_landed) - self.lambda * cost
     }

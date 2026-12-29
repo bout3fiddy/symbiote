@@ -313,8 +313,8 @@ fn known_elsewhere() -> Result<()> {
         let passes = probe(title).replace("(12, 9)).toBe(9)", "(12, 9)).toBe(12)");
         let passes = passes.replace("(6, 9)).toBe(6)", "(6, 9)).toBe(9)");
         report(&repo, title, Some("range.ts"), Some(passes))?;
-        let mut hunters = team(&[find(title)], "no edit")?;
-        assert_eq!(started_anew(&repo, &mut hunters)?, Outcome::NoRepair);
+        let mut hunters = team(&[find(title)], "incomplete")?;
+        assert_eq!(started_anew(&repo, &mut hunters)?, Outcome::Rejected);
         hears_nothing(&hunters.model)?;
         assert!(repo.write(asleep, [later])? > 0);
         assert_eq!(repo.write(given_up, [])?, 1);

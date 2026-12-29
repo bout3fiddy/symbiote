@@ -180,12 +180,12 @@ fn chosen(runs: &[Episode], random: &mut Stream) {
     assert!(line.iter().all(|model| seen.insert(model_family(model))));
     assert_eq!(seen.len(), 3, "a family is missing");
     let (one, two) = (["oak".to_owned()], WRITERS.map(str::to_owned));
-    assert_eq!(economy.next(&WRITERS, &[], &without), Some(line[0]));
+    assert_eq!(economy.next(&WRITERS, &[], &without, 0), Some(line[0]));
     let after = economy.line(&WRITERS, &one, 0);
-    assert_eq!(economy.next(&WRITERS, &one, &[]), Some(after[0]));
+    assert_eq!(economy.next(&WRITERS, &one, &[], 0), Some(after[0]));
     let again = economy.line(&WRITERS, &two[3..], 0);
-    assert_eq!(economy.next(&WRITERS, &two, &[]), Some(again[0]));
-    assert_eq!(economy.next(&WRITERS, &one, &two), None);
+    assert_eq!(economy.next(&WRITERS, &two, &[], 0), Some(again[0]));
+    assert_eq!(economy.next(&WRITERS, &one, &two, 0), None);
     let gains = line.iter().map(|model| economy.gain(model, 0, None, None));
     assert!(gains.is_sorted_by(|a, b| a >= b));
 }
@@ -325,6 +325,7 @@ fn effort(random: &mut Stream) {
                     effort,
                     word: Some(word),
                     cost: if effort == Low { 1.0 } else { 2.0 },
+                    ..Turn::default()
                 }],
             });
         }

@@ -53,7 +53,7 @@ pub(super) fn write(
     let id = id.expect("a model for each job");
     assert!(!without.iter().any(|model| model == id));
     let job = (plan, job, None, KNOBS.hunt);
-    let stand_in = |tried: &[String], meter: &Meter| next(job, (&[], &without), (tried, meter));
+    let stand_in = |tried: &[String], meter: &Meter| next(job, (&[], &without, 0), (tried, meter));
     let prefix = match step {
         Step::Find => context::prefix(plan, snapshot, step, false)?,
         Step::Derive if basis.request["action"].is_string() => evidence(plan, snapshot, basis)?,
@@ -403,7 +403,7 @@ fn review(
         id,
         who: &format!("covered {key}"),
         prefix: "{}",
-        stand_in: &|tried, meter| next(job, (&[], &without), (tried, meter)),
+        stand_in: &|tried, meter| next(job, (&[], &without, 0), (tried, meter)),
         without: &without,
         ..task
     };

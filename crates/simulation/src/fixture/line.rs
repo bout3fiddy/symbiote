@@ -1131,7 +1131,13 @@ pub(super) fn judged() -> Result<()> {
         attempt.refusals = harm.refusals() - 1;
         assert_eq!(closes(false, &[attempt], harm), None);
         attempt.refusals += 1;
-        assert_eq!(closes(false, &[attempt], harm), attempt.outcome);
+        assert_eq!(closes(true, &[attempt], harm), attempt.outcome);
+        attempt.outcome = Some(Outcome::Refuted);
+        assert_eq!(
+            closes(true, &[attempt], harm),
+            None,
+            "a report without rest"
+        );
 
         let case = sample(Runtime::Bun);
         let dir = tempdir()?;

@@ -22,7 +22,9 @@ pub struct Sheet {
     #[serde(skip)]
     pub writers: Vec<String>,
     #[serde(skip)]
-    pub may_change_hands: bool,
+    pub is_refused: bool,
+    #[serde(skip)]
+    pub kin: Option<Vec<String>>,
     #[serde(skip)]
     pub level: symbiote_core::knobs::Effort,
     #[serde(skip)]

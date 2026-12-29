@@ -41,8 +41,8 @@ pub(super) fn replay() -> Result<()> {
     last_word()?;
     handed_in()?;
     three_times()?;
-    for first in [20, 21] {
-        finished_by_another(first).with_context(|| format!("runs from {first}"))?;
+    for (first, bug) in [(20, 1001), (21, 1003)] {
+        finished_by_another(first, bug).with_context(|| format!("bug {bug}"))?;
     }
     remembered()?;
     let report = repo.report(50)?;
@@ -678,14 +678,15 @@ fn three_times() -> Result<()> {
     Ok(())
 }
 
-fn finished_by_another(first: u64) -> Result<()> {
+fn finished_by_another(first: u64, bug: u64) -> Result<()> {
     let dir = tempdir()?;
     let repo = init(dir.path(), sample(Runtime::Bun))?;
     let draft = |model| stage("repair", "proposed", &[(model, None, 1)]);
     let review = |vote| stage("review", vote, &[(QWEN, Some(vote), 1)]);
     let mut ids = first..;
     for model in MODELS.repeat(8) {
-        let single = json!([draft(model), review("approved")]);
+        let stood_in = stage("repair", "proposed", &[(QWEN, None, 1), (model, None, 1)]);
+        let single = json!([stood_in, review("approved")]);
         let refused = json!([draft(model), review("rejected")]);
         let second = [
             ("rejected", Outcome::Rejected),
@@ -702,7 +703,9 @@ fn finished_by_another(first: u64) -> Result<()> {
         }
     }
     assert!(repo.write("DELETE FROM attempt", [])? > 0);
-    repo.add_row(&resume::found(sample(Runtime::Bun), Some(KIMI))?.draft())?;
+    let id = repo.add_row(&resume::found(sample(Runtime::Bun), Some(KIMI))?.draft())?;
+    let moved = "UPDATE line SET id = ?1 WHERE id = ?2";
+    assert_eq!(repo.write(moved, [bug, id])?, 1);
     let (end, crew) = hunt::work(&repo, &[], "incomplete")?;
     assert_eq!(end, Outcome::Rejected);
     let drafts: Vec<_> = crew.asked.iter().filter(|c| c.step == "repair").collect();
@@ -711,14 +714,15 @@ fn finished_by_another(first: u64) -> Result<()> {
         .iter()
         .map(|call| call.messages.contains("take_over"));
     let told: Vec<_> = told.collect();
-    if repo.last_run()?.is_multiple_of(symbiote_core::KEPT_ONE_IN) {
+    if !symbiote_core::may_change_hands(Some(bug), 1) {
         assert_eq!(writers, [GLM; 3], "the old way is never tried");
         assert_eq!(told, [false; 3]);
         return Ok(());
     }
     assert_eq!(writers, [GLM, KIMI, KIMI], "the best finisher stood by");
     assert_eq!(told, [false, true, true]);
-    assert!(drafts[1].messages.contains("said"), "nothing handed on");
+    let said = r#"\"said\":"#;
+    assert!(!drafts[1].messages.contains(said), "the patch as a note");
     Ok(())
 }
 
@@ -738,7 +742,7 @@ fn remembered() -> Result<()> {
         let plan = repo.plan(repo.discover(None)?, Runtime::Bun)?;
         let economy = plan.economy;
         assert!(economy.books.lambda > 0.0);
-        let writer = economy.next(MODELS, &[], &[]);
+        let writer = economy.next(MODELS, &[], &[], 0);
         let effort = economy.level(KIMI, 0, None);
         let books = economy.books;
         anyhow::Ok((books.lambda, books.value(0), books.value(1), writer, effort))
@@ -893,7 +897,7 @@ fn check_seats(repo: &Repo) -> Result<()> {
             let (mut tried, mut line) = (vec![], vec![]);
             while tried.len() <= SPARES_MAX {
                 let same = writers.last().copied().filter(|_| tried.is_empty());
-                let next = same.or_else(|| plan.economy.next(MODELS, &turns, &tried));
+                let next = same.or_else(|| plan.economy.next(MODELS, &turns, &tried, 0));
                 let next = next.context("nobody is left")?;
                 if is_begun && tried.is_empty() {
                     turns.push(next.to_owned());
@@ -977,11 +981,12 @@ pub(super) fn severity() {
                     effort: if dear { Effort::High } else { Effort::Low },
                     word: None,
                     cost: usd * price,
+                    ..Turn::default()
                 }],
             }
         });
         let economy = Economy::new(runs.collect(), &Default::default(), None);
-        let model = economy.next(&[ERGO, KIMI], &[], &[]);
+        let model = economy.next(&[ERGO, KIMI], &[], &[], 0);
         let level = economy.level(KIMI, 0, None);
         assert!((economy.books.lambda - 30.0 / 3.0).abs() < 1e-9);
         (model, level)

@@ -26,8 +26,8 @@ pub(super) fn replay() -> Result<()> {
         overtaken,
         nine_times,
         last_round,
-        || spent(Severity::Medium, Progress::Done).context("a bug refused to the end"),
-        || spent(Severity::High, Progress::Waiting).context("a serious bug refused"),
+        || spent(Severity::Medium, 1).context("a bug refused to the end"),
+        || spent(Severity::High, 2).context("a serious bug refused"),
         || bug(Kind::Proof, false).context("a refused proof"),
         || bug(Kind::Bug, false).context("a refused bug"),
         || bug(Kind::Bug, true).context("a refused bug whose fix is merged"),
@@ -246,29 +246,42 @@ fn nine_times() -> Result<()> {
     Ok(())
 }
 
-fn spent(harm: Severity, state: Progress) -> Result<()> {
+fn spent(harm: Severity, runs: u32) -> Result<()> {
     let dir = tempdir()?;
     let repo = one(dir.path())?;
-    let mut crew = Crew::new(
-        &[found("upper bound", sample(Runtime::Bun).probe)],
-        "incomplete",
-    );
-    crew.severity = Some(harm);
-    let (outcome, crew) = hunt::work_as(&repo, crew)?;
-    assert_eq!(outcome, Outcome::Rejected);
-    let drafts = crew.steps().into_iter().filter(|step| *step == "repair");
-    assert_eq!(drafts.count(), usize::from(harm.rounds()));
-    let known = last(&repo, Kind::Bug)?;
-    assert_eq!((known.state, known.takes), (state, 1), "{harm:?}");
-    if state == Progress::Waiting {
-        return Ok(());
+    let case = sample(Runtime::Bun);
+    let hunt = found("upper bound", case.probe);
+    let drafts = usize::from(harm.rounds());
+    for run in 1..=runs {
+        let hunts = if run == 1 { vec![hunt.clone()] } else { vec![] };
+        let mut crew = Crew::new(&hunts, "incomplete");
+        crew.severity = Some(harm);
+        let edits = (0..drafts).map(|nr| {
+            let mut fix = case.fix();
+            let twists = ".bind(null)".repeat(run as usize * drafts + nr);
+            fix["edits"][0]["after"] = json!(format!("Math.min{twists}"));
+            fix
+        });
+        crew.fixes = edits.collect();
+        let (outcome, crew) = hunt::work_as(&repo, crew)?;
+        assert_eq!((outcome, crew.fixes.len()), (Outcome::Rejected, 0));
+        let known = last(&repo, Kind::Bug)?;
+        let state = [Progress::Waiting, Progress::Done][usize::from(run == runs)];
+        assert_eq!((known.state, known.takes), (state, run), "{harm:?}");
+        at_once(&repo)?;
     }
+    let known = last(&repo, Kind::Bug)?;
     let run = known.run.context("no run")?;
     let earlier = "UPDATE run SET record = json_set(record, '$.finished_ms',
         record ->> '$.finished_ms' - ?1) WHERE id = ?2";
     assert_eq!(repo.write(earlier, (3 * DAY_MS, run))?, 1);
-    let (_, crew) = hunt::work_as(&repo, Crew::new(&[nothing()], ""))?;
+    let (_, crew) = hunt::work_as(&repo, Crew::new(&[hunt, nothing()], ""))?;
     assert!(!crew.steps().contains(&"repair"), "back before its time");
+    assert_eq!(
+        listed(&repo, Kind::Bug)?.len(),
+        1,
+        "began anew beside its twin"
+    );
     assert_eq!(repo.write(earlier, (2 * DAY_MS, run))?, 1);
     assert_eq!(work(&repo, &[], "supported")?.0, Outcome::Ready);
     Ok(())
@@ -278,8 +291,11 @@ fn last_round() -> Result<()> {
     let dir = tempdir()?;
     let repo = one(dir.path())?;
     let mut hunts = vec![found("upper bound", sample(Runtime::Bun).probe)];
-    for _ in 0..2 {
-        assert_eq!(work(&repo, &hunts, "no edit")?.0, Outcome::NoRepair);
+    for (verdict, end) in [
+        ("incomplete", Outcome::Rejected),
+        ("no edit", Outcome::NoRepair),
+    ] {
+        assert_eq!(work(&repo, &hunts, verdict)?.0, end);
         hunts.clear();
         at_once(&repo)?;
     }

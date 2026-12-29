@@ -39,8 +39,8 @@ impl Economy {
         };
         let mut mass = 0.0;
         for run in &runs {
-            for (round, turn) in run.turns.iter().enumerate() {
-                let gain = economy.books.left(run, round) - economy.books.value(round);
+            for (at, round, turn) in run.rounds() {
+                let gain = economy.books.left(run, at) - economy.books.value(round);
                 let arm = (turn.writer.as_str(), turn.effort);
                 economy.credit(arm, (round, turn.word), gain, run.weight);
                 let price = (turn.writer.clone(), round);
@@ -148,11 +148,12 @@ impl Economy {
         pool: &[&'a str],
         turns: &[String],
         without: &[String],
+        round: usize,
     ) -> Option<&'a str> {
         let last = turns.last().cloned().into_iter();
         let last: Vec<_> = last.chain(without.iter().cloned()).collect();
-        let fresh = self.line(pool, &[turns, without].concat(), 0);
-        let again = self.line(pool, &last, 0);
+        let fresh = self.line(pool, &[turns, without].concat(), round);
+        let again = self.line(pool, &last, round);
         assert!(fresh.len() <= again.len());
         assert!(
             !again

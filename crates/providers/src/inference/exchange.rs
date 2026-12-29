@@ -58,8 +58,9 @@ const REUSED_BYTES_MAX: usize = 1280 * 1024;
 const ROOM_BYTES: usize = 384 * 1024;
 const CALL_HEADER_BYTES: usize = 128;
 const TOOL_RESERVE_BYTES: usize = 4096;
-const NOTE_BYTES_MAX: usize = 1200;
-const NOTES_MAX: usize = 12;
+const NOTE_BYTES_MAX: usize = 600;
+const NOTES_MAX: usize = 8;
+const OPENING: usize = 3;
 const TOOL_FAILURE: &str = "Nothing ran. The only tool is run, with a JSON object that has the \
     text command. Call it so, or give the final answer now.";
 const CUT_OFF: &str = "Symbiote stopped while this command ran and has started again. The command \
@@ -134,6 +135,8 @@ struct Conversation {
     wrapping: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     is_brief: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    is_handed: bool,
     warned: bool,
     forced: bool,
     late: usize,
@@ -400,9 +403,13 @@ impl Conversation {
         let is_open = is_same || chat.can_carry_on(task, desk);
         if !is_open || desk.original.is_some() && !desk.is_there()? {
             desk.original = None;
-            let mut stage = stage.clone();
-            if let Some(told) = stage.pointer_mut("/correction/take_over") {
-                told["said"] = json!(chat.said());
+            if is_same && chat.is_handed {
+                return Ok(chat.again(desk));
+            }
+            let (mut stage, said) = (stage.clone(), chat.said());
+            let told = stage.pointer_mut("/correction/take_over");
+            if let Some(told) = told.filter(|_| !said.is_empty()) {
+                told["said"] = json!(said);
             }
             return Ok(Self::open(task, &stage, desk));
         }
@@ -424,15 +431,10 @@ impl Conversation {
 
     fn said(&self) -> Vec<&str> {
         let said = self.messages.iter().rev().filter_map(|message| {
-            let (text, thought) = match message {
-                Message::Assistant(text) => (text, None),
-                Message::Calls {
-                    text, reasoning, ..
-                } => (text, reasoning.as_ref()),
-                _ => return None,
+            let Message::Calls { text, .. } = message else {
+                return None;
             };
-            let text = [Some(text), thought].into_iter().flatten();
-            text.map(|text| text.trim()).find(|text| !text.is_empty())
+            Some(text.trim()).filter(|text| !text.is_empty())
         });
         let said = said.map(|text| clipped(text, NOTE_BYTES_MAX));
         let mut said: Vec<_> = said.take(NOTES_MAX).collect();
@@ -451,6 +453,25 @@ impl Conversation {
             messages: opening(task.prefix.into(), stage, task.id),
             base: desk.base(),
             copy: desk.name.clone(),
+            is_handed: stage["correction"]["take_over"].is_object(),
+            ..Default::default()
+        }
+    }
+
+    fn again(mut self, desk: &Desk<'_>) -> Self {
+        assert!(self.is_handed);
+        assert!(self.messages.len() >= OPENING);
+        self.messages.truncate(OPENING);
+        let told = self.tried.iter().map(|_| Message::User(TAKE_OVER.into()));
+        self.messages.extend(told);
+        Self {
+            model: self.model,
+            effort: self.effort,
+            tried: self.tried,
+            messages: self.messages,
+            base: desk.base(),
+            copy: desk.name.clone(),
+            is_handed: true,
             ..Default::default()
         }
     }

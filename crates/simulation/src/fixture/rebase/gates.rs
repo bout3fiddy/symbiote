@@ -130,8 +130,12 @@ fn sent_back(case: Sample, is_moved: bool) -> Result<()> {
     let repo = one(dir.path())?;
     crate::delivery::preflight(&repo)?;
     let mut hunts = vec![found("upper bound", case.probe)];
-    for _ in 0..2 {
-        assert_eq!(work(&repo, &hunts, "no edit")?.0, Outcome::NoRepair);
+    let rounds = [
+        ("incomplete", Outcome::Rejected),
+        ("no edit", Outcome::NoRepair),
+    ];
+    for (verdict, end) in rounds.into_iter().take(if is_moved { 1 } else { 2 }) {
+        assert_eq!(work(&repo, &hunts, verdict)?.0, end);
         hunts.clear();
         at_once(&repo)?;
     }

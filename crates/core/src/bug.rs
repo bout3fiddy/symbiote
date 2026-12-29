@@ -18,8 +18,12 @@ impl Severity {
     }
 
     pub const fn refusals(self) -> usize {
-        let (rounds, quarters) = (self.rounds() as usize, self.quarters() as usize);
-        if quarters > rounds { quarters } else { rounds }
+        match self {
+            Self::Low => 2,
+            Self::Medium => 3,
+            Self::High => 8,
+            Self::Critical => 16,
+        }
     }
 
     pub fn worth(self) -> f64 {
@@ -74,6 +78,13 @@ pub struct Tried {
     pub is_sent_back: bool,
 }
 
+pub fn rests(outcome: Outcome) -> bool {
+    use Outcome::{NoRepair, Regression, Rejected};
+    let rests = matches!(outcome, NoRepair | Regression | Rejected);
+    assert!(!rests || is_real(outcome));
+    rests
+}
+
 pub fn is_miss(outcome: Outcome) -> bool {
     matches!(
         outcome,
@@ -112,7 +123,7 @@ pub fn closes(is_reported: bool, runs: &[Tried], harm: Severity) -> Option<Outco
     let extra = usize::from(runs.iter().any(|run| run.is_sent_back));
     let refusals: usize = runs.iter().map(|run| run.refusals).sum();
     let is_given_up = rounds >= usize::from(harm.rounds()) + extra
-        || refusals >= harm.refusals()
+        || rests(last) && refusals >= harm.refusals()
         || nano_usd(runs) >= harm.limit_nano_usd();
     (is_settled || is_given_up).then_some(last)
 }

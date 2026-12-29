@@ -3,6 +3,7 @@ use crate::catalog::MODELS;
 use crate::verification::{commands, probe_of};
 use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
+use symbiote_core::ballot::MAJORITY;
 use symbiote_core::economy::Arm;
 use symbiote_core::knobs::KNOBS;
 use symbiote_core::{Action, Lens, Step, clipped};
@@ -17,9 +18,9 @@ const AFTER: &str = "runs on a fix as soon as it is handed in. prior has the fix
     after that. The copy it was written in is unchanged.";
 const FINISH: &str = "Another writer made prior.replace_patch and reviewers refused it. It is \
     handed to you to finish, not to begin again. Keep what holds, and mend what each objection \
-    shows. Start anew only if its whole idea is what they refused. said is what that writer \
-    noted on the way, the newest last: use it instead of finding it out again, but check what \
-    you rely on.";
+    shows. Start anew only if its whole idea is what they refused. said, if given, is what that \
+    writer noted on the way, the newest last: use it instead of finding it out again, but \
+    check what you rely on.";
 const LEFT: &str = "If you refuse this patch, whoever writes the next one can also see what is \
     still changed in your copy when you answer. So a test of yours that fails because of what \
     you refuse the patch for may stay there. It is no reason to write a test you do not need.";
@@ -74,6 +75,11 @@ pub(super) fn prepare<'a>(
         bail!("missing hunter model");
     }
     let without = &sheet.exclude_models;
+    let without = if matches!(step, Step::Hunt) {
+        &without[..]
+    } else {
+        &[]
+    };
     let hunters = plan.standings.line(Action::Hunt, MODELS, without);
     let best = *hunters.first().context("no hunter")?;
     assert!(MODELS.contains(&best));
@@ -96,7 +102,7 @@ pub(super) fn prepare<'a>(
             json!(proof),
         ),
         Step::Repair(proof) => {
-            let arm = writer(plan, sheet);
+            let arm = writer(plan, sheet)?;
             hand_over(arm.0, sheet);
             (arm, repair.as_str(), json!(proof))
         }
@@ -158,31 +164,35 @@ fn repairing() -> String {
     told
 }
 
-fn writer(plan: &Plan, sheet: &Sheet) -> Arm<'static> {
-    let turns = &sheet.writers;
+fn writer(plan: &Plan, sheet: &Sheet) -> Result<Arm<'static>> {
+    let (turns, without) = (&sheet.writers, &sheet.exclude_models);
     let same = turns
         .last()
         .and_then(|last| MODELS.iter().find(|model| *model == last))
         .copied();
-    let finisher = same.filter(|_| sheet.may_change_hands);
-    let without = &sheet.exclude_models;
-    let finisher = finisher.map(|last| plan.economy.finisher(MODELS, last, without));
-    let next = || plan.economy.next(MODELS, turns, &[]);
-    let writer = finisher.or(same).or_else(next).expect("a writer");
-    let round = usize::from(finisher.is_some());
+    let finisher = same.zip(sheet.kin.as_ref()).and_then(|(last, kin)| {
+        let next = plan.economy.finisher(MODELS, last, without);
+        let kin = [&kin[..], &[next.to_owned()]].concat();
+        let reviewers = plan.standings.line(Action::Review, MODELS, &kin);
+        (reviewers.len() >= MAJORITY).then_some(next)
+    });
+    let round = usize::from(sheet.is_refused);
+    let next = || plan.economy.next(MODELS, turns, without, round);
+    let writer = finisher.or(same).or_else(next).context("no writer left")?;
     let level = match same {
         Some(last) if last == writer => sheet.level,
         _ => plan.economy.level(writer, round, sheet.word),
     };
     assert!(MODELS.contains(&writer));
-    assert!(sheet.may_change_hands || same.is_none_or(|last| last == writer));
-    (writer, level)
+    assert!(!without.iter().any(|model| model == writer));
+    Ok((writer, level))
 }
 
 fn hand_over(writer: &str, sheet: &mut Sheet) {
     assert!(!writer.is_empty());
+    assert!(sheet.kin.is_none() || sheet.is_refused);
     let last = sheet.writers.last().filter(|last| *last != writer);
-    let last = last.filter(|_| sheet.may_change_hands);
+    let last = last.filter(|_| sheet.is_refused);
     if let (Some(last), Some(told)) = (last, &mut sheet.correction) {
         assert!(told.is_object());
         told["take_over"] = json!({"rule": FINISH});

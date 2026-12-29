@@ -66,13 +66,14 @@ impl Trace {
                 let writer = bill.writer().filter(|_| is_told && stage.is_draft());
                 let is_same = |last: &Turn| !is_refused && Some(&last.writer) == writer;
                 if let Some(writer) = writer.filter(|_| !turns.last().is_some_and(is_same)) {
-                    is_refused = false;
+                    let stands_in = !std::mem::take(&mut is_refused) && !turns.is_empty();
                     let writer = writer.clone();
                     turns.push(Turn {
                         writer,
                         effort: bill.level(),
                         word,
                         cost: 0.0,
+                        stands_in,
                     });
                 }
                 let usd = bill.estimated_nano_usd.unwrap_or_default() as f64 / 1e9;
@@ -81,7 +82,7 @@ impl Trace {
                     turn.cost += price(usd * pressure, 0.0);
                 }
             }
-            is_refused |= stage.action == Action::Review && stage.result == "rejected";
+            is_refused |= stage.is_refusal();
             let own = price(0.0, stage.minutes());
             spent += own;
             if let Some(turn) = turns.last_mut() {

@@ -391,6 +391,19 @@ impl Controller<'_> {
     }
 }
 
+fn after_refusal(repo: &Repo, run: &Trace, sheet: &mut Sheet) -> Result<()> {
+    assert!(sheet.exclude_models.is_empty());
+    assert!(sheet.kin.is_none());
+    let (last, refusals) = (sheet.writers.last(), run.refusals());
+    let others = run.refused_by().filter(|model| Some(*model) != last);
+    sheet.exclude_models = others.cloned().collect();
+    sheet.is_refused = refusals > 0;
+    if run.is_just_refused() && symbiote_core::may_change_hands(run.run.bug, refusals) {
+        sheet.kin = Some([repo.finders(run)?, repo.writers(run)?].concat());
+    }
+    Ok(())
+}
+
 impl Round {
     pub fn twin(&self, repo: &Repo) -> Result<Self> {
         assert_eq!(self.plan.project, self.snapshot.repo.project());
@@ -590,13 +603,8 @@ impl Round {
             sheet.level = level;
         }
         sheet.writers.dedup();
-        let is_free = matches!(step, Step::Repair(_))
-            && symbiote_core::may_change_hands(run.run.id, run.refusals());
-        if let Some(reviewers) = run.refused_by().filter(|_| is_free) {
-            let last = sheet.writers.last();
-            let others = reviewers.into_iter().filter(|model| Some(model) != last);
-            sheet.exclude_models = others.collect();
-            sheet.may_change_hands = true;
+        if matches!(step, Step::Repair(_)) {
+            after_refusal(repo, &run, &mut sheet)?;
         }
         sheet.word = run.judge().and_then(|judge| judge.effort);
         let nth = (&step, run.stages.len(), &self.plan);

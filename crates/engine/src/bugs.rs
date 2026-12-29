@@ -14,7 +14,10 @@ const FINDER: &str = "SELECT above.record FROM line JOIN line AS above ON above.
     WHERE line.id = ?1 AND above.state = 'taken'
         AND (above.kind = 'bug' OR above.run = line.body ->> '$.hunt')";
 const KNOWN: &str = "SELECT count(*) > 0 FROM line WHERE kind = 'bug' AND same = ?1
-    AND (state <> 'done' OR body ->> '$.hunt' = ?2)";
+    AND (state <> 'done' OR body ->> '$.hunt' = ?2
+        OR ?3 AND outcome IN ('no_repair', 'regression', 'rejected')
+            AND body ->> '$.claim' IS NOT NULL AND body ->> '$.undo' IS NULL
+            AND id = (SELECT max(id) FROM line WHERE kind = 'bug' AND same = ?1))";
 const HUNT: &str = "SELECT json_array(json(trace.record), (
         SELECT count(*) FROM line WHERE kind = 'bug' AND body ->> '$.hunt' = trace.id))
     FROM line JOIN trace ON trace.id = body ->> '$.hunt'
@@ -166,13 +169,15 @@ pub(crate) fn list(db: &Saving<'_>, plan: &Plan, bug: Bug, parent: Option<u64>) 
         parent,
         ..bug.draft()
     };
-    let is_known: bool = db.query_row(KNOWN, (draft.same(), hunt), |row| row.get(0))?;
+    let basis = plan.basis.as_ref();
+    let report = basis.and_then(|basis| basis.request["report"].as_str());
+    let asked = (draft.same(), hunt, report.is_none());
+    let is_known: bool = db.query_row(KNOWN, asked, |row| row.get(0))?;
     if !is_known {
         line::add(db, &draft)?;
         return Ok(Reply::Listed);
     }
-    let basis = plan.basis.as_ref();
-    let Some(words) = basis.and_then(|basis| basis.request["report"].as_str()) else {
+    let Some(words) = report else {
         return Ok(Reply::KnownFinding);
     };
     if parent.is_none() {

@@ -58,9 +58,10 @@ pub fn ask(
     let origin = sheet.origin.clone();
     let files = standing(step, plan, snapshot)?;
     let (writers, without) = (sheet.writers.clone(), sheet.exclude_models.clone());
+    let round = usize::from(sheet.is_refused);
     let job = (plan, step.action().context("no job")?, sheet.word, effort);
     let stand_in =
-        |tried: &[String], meter: &Meter| next(job, (&writers, &without), (tried, meter));
+        |tried: &[String], meter: &Meter| next(job, (&writers, &without, round), (tried, meter));
     let task = Exchange {
         id,
         who: &speaker(step)?,
@@ -89,7 +90,7 @@ pub fn ask(
 
 fn next(
     (plan, job, word, effort): (&Plan, Action, Option<Effort>, Effort),
-    (writers, without): (&[String], &[String]),
+    (writers, without, round): (&[String], &[String], usize),
     (tried, meter): (&[String], &Meter),
 ) -> Option<symbiote_core::economy::Arm<'static>> {
     let without = [tried, without].concat();
@@ -98,8 +99,8 @@ fn next(
     turns.dedup();
     assert!(turns.len() <= writers.len() + meter.calls.len());
     let next = if job == Action::Repair {
-        let next = plan.economy.next(MODELS, &turns, &without);
-        next.map(|next| (next, plan.economy.level(next, 0, word)))
+        let next = plan.economy.next(MODELS, &turns, &without, round);
+        next.map(|next| (next, plan.economy.level(next, round, word)))
     } else {
         let line = plan.standings.line(job, MODELS, &without);
         line.first().map(|&id| (id, effort))
@@ -566,7 +567,7 @@ pub fn check_reachability(
     sheet: &mut Sheet,
 ) -> Result<(bool, Option<String>)> {
     let job = (plan, Action::Judge, None, KNOBS.judge);
-    let stand_in = |tried: &[String], meter: &Meter| next(job, (&[], &[]), (tried, meter));
+    let stand_in = |tried: &[String], meter: &Meter| next(job, (&[], &[], 0), (tried, meter));
     let (id, effort) = stand_in(&[], &sheet.meter).context("no judge")?;
     let prefix = json!({
         "runtime": plan.recipe.runtime,
