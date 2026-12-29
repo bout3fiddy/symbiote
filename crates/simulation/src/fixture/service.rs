@@ -809,7 +809,6 @@ fn followed(case: Sample) -> Result<()> {
         assert_eq!(seen.until("dispatch")?["id"], 1);
         assert!(repo.lease(Duration::ZERO).is_err(), "two owners");
         STOP.store(true, Ordering::Relaxed);
-        seen.wake()?;
         seen.until("stopped")?;
         assert_eq!(repo.leaving()?, BTreeSet::from([1]));
         report(&repo, "a limit is not kept", Some(path), None)?;
