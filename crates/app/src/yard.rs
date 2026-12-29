@@ -83,7 +83,7 @@ type Lists = (Vec<Value>, Vec<Value>);
 
 const CHECK: &str = "SELECT json_object('head', substr(key, 1, instr(key, ':') - 1),
         'failing', json_array_length(failures))
-    FROM baseline ORDER BY rowid DESC LIMIT 1";
+    FROM baseline WHERE instr(key, ' ') = 0 ORDER BY rowid DESC LIMIT 1";
 
 #[derive(Default, PartialEq, Serialize)]
 struct Service {

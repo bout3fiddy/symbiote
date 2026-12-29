@@ -330,7 +330,9 @@ fn shelf(case: Sample) -> Result<()> {
     fs::write(snapshot.path().join(RUNNER), "")?;
     let mut compiled = plan.clone();
     compiled.recipe.build = vec![vec!["build".into()]];
-    for (plan, most) in [(&plan, 2), (&compiled, 1)] {
+    let mut alone = plan.clone();
+    alone.recipe = plan.recipe.patient();
+    for (plan, most) in [(&plan, 2), (&compiled, 1), (&alone, 1)] {
         WANTED.store(most, Ordering::SeqCst);
         MOST.store(0, Ordering::SeqCst);
         let check = || Local(&Shelf).run(plan, snapshot.path()).map(|_| ());

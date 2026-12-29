@@ -2,11 +2,14 @@ use super::{
     FAILED_TESTS_MAX, NEIGHBORS_MAX, ResultSet, Sandbox, apply_candidate, apply_patches,
     hardening_commands, hashes, restore_files, restore_snapshot, run_once,
 };
+use crate::inference::shown;
 use anyhow::Result;
 use serde_json::json;
 use symbiote_core::Candidate;
 use symbiote_engine::{Patch, Recipe, Sheet};
 use symbiote_engine::{Plan, Snapshot};
+
+const UNNAMED: &str = "command";
 
 pub(super) struct Differential {
     pub failed: Vec<[String; 2]>,
@@ -48,7 +51,7 @@ impl Differential {
         if !newly_broken.is_empty() {
             let recipe = targeted(plan, snapshot, &newly_broken);
             let (paths, originals) = apply_candidate(snapshot, plan, candidate)?;
-            let result = run_suite(sandbox, plan, snapshot, &paths, recipe);
+            let result = run_suite(sandbox, plan, snapshot, &paths, recipe.patient());
             restore_snapshot(snapshot, plan, originals, candidate)?;
             let again = result?;
             if !again.checks {
@@ -80,44 +83,110 @@ pub fn known_failures(
     snapshot: &Snapshot,
     sheet: &mut Sheet,
 ) -> Result<Option<Vec<[String; 2]>>> {
-    if let Some(cached) = &sheet.baseline_before {
+    let known = sheet.baseline_before.as_ref();
+    if let Some(cached) = known.or(sheet.baseline_observed.as_ref()) {
         return Ok(Some(cached.clone()));
     }
     if plan.undo.is_some() {
         return Ok(None);
     }
     assert!(sheet.baseline_observed.is_none());
-    let before = match plan.before_update() {
-        Some((plain, old)) => without_update(sandbox, (plan, &plain), snapshot, old)?,
-        None => measured(sandbox, plan, snapshot, std::slice::from_ref(&plan.target))?,
-    };
+    let before = on_base(sandbox, plan, snapshot, None)?.baseline();
     assert!(before.iter().flatten().count() <= FAILED_TESTS_MAX);
     sheet.baseline_observed.clone_from(&before);
     Ok(before)
+}
+
+pub(super) fn is_shared(
+    sandbox: &mut impl Sandbox,
+    (plan, snapshot): (&Plan, &Snapshot),
+    (seen, ran): (&ResultSet, &[Vec<String>]),
+    is_fast: bool,
+    sheet: &mut Sheet,
+) -> Result<bool> {
+    assert!(seen.failed_at().is_some());
+    assert!(!seen.checks);
+    let is_there = |command: &&Vec<String>| {
+        let is_path = |arg: &&String| arg.starts_with("./") || plan.recipe.runtime.is_test(arg);
+        let mut paths = command
+            .iter()
+            .filter(is_path)
+            .filter(|arg| !arg.contains("..."));
+        paths.all(|path| snapshot.path().join(path).exists())
+    };
+    let last = ran.last().filter(is_there);
+    let Some(last) = last.filter(|_| plan.undo.is_none()) else {
+        return Ok(false);
+    };
+    let command = shown(last);
+    if !sheet.known.contains_key(&command) {
+        let checks: Vec<_> = ran.iter().filter(is_there).cloned().collect();
+        let before = on_base(sandbox, plan, snapshot, Some(checks.clone()))?;
+        sheet.known.insert(command.clone(), vec![]);
+        if let Some(at) = before.failed_at() {
+            let failed = shown(&checks[at]);
+            let named = before.suite_only_fail && at + 1 == checks.len();
+            let failures = match named {
+                true => before.failed_tests,
+                false => vec![[UNNAMED.into(), failed.clone()]],
+            };
+            sheet.known.insert(failed, failures);
+        }
+    }
+    let known = &sheet.known[&command];
+    let is_named = !seen.failed_tests.is_empty() && (is_fast || !seen.suite_only_fail);
+    let is_known = is_named && seen.failed_tests.iter().all(|test| known.contains(test));
+    let is_shared = is_known || is_unnamed(known);
+    sheet.shared = is_shared.then_some(command);
+    Ok(is_shared)
+}
+
+pub(super) fn is_unnamed(known: &[[String; 2]]) -> bool {
+    assert!(known.len() <= FAILED_TESTS_MAX);
+    known.iter().any(|[kind, _]| kind == UNNAMED)
+}
+
+fn on_base(
+    sandbox: &mut impl Sandbox,
+    plan: &Plan,
+    snapshot: &Snapshot,
+    checks: Option<Vec<Vec<String>>>,
+) -> Result<ResultSet> {
+    assert!(plan.undo.is_none());
+    match plan.before_update() {
+        Some((plain, old)) => without_update(sandbox, (plan, &plain), snapshot, (old, checks)),
+        None => {
+            let target = std::slice::from_ref(&plan.target);
+            measured(sandbox, plan, snapshot, (target, checks))
+        }
+    }
 }
 
 fn measured(
     sandbox: &mut impl Sandbox,
     plan: &Plan,
     snapshot: &Snapshot,
-    paths: &[String],
-) -> Result<Option<Vec<[String; 2]>>> {
+    (paths, checks): (&[String], Option<Vec<Vec<String>>>),
+) -> Result<ResultSet> {
     assert!(!plan.target.is_empty());
-    Ok(run_suite(sandbox, plan, snapshot, paths, plan.recipe.clone())?.baseline())
+    let mut recipe = plan.recipe.clone();
+    recipe.checks = checks.unwrap_or(recipe.checks);
+    assert!(!recipe.checks.is_empty());
+    run_suite(sandbox, plan, snapshot, paths, recipe.patient())
 }
 
 fn without_update(
     sandbox: &mut impl Sandbox,
     (plan, plain): (&Plan, &Plan),
     snapshot: &Snapshot,
-    old: Vec<Patch>,
-) -> Result<Option<Vec<[String; 2]>>> {
+    (old, checks): (Vec<Patch>, Option<Vec<Vec<String>>>),
+) -> Result<ResultSet> {
     assert!(plain.installed.is_none());
     assert!(!old.is_empty());
     assert_eq!(plain.key(), plan.key());
     let (paths, new) = apply_patches(snapshot, old)?;
     let ready = sandbox.prepare(plain, snapshot);
-    let before = ready.and_then(|()| measured(sandbox, plain, snapshot, &paths));
+    let before = ready.and_then(|()| measured(sandbox, plain, snapshot, (&paths, checks)));
     restore_files(snapshot, new)?;
     sandbox.prepare(plan, snapshot)?;
     before
@@ -133,18 +202,23 @@ fn run_suite(
     let expected = hashes(snapshot, paths)?;
     assert_eq!(recipe.runtime, plan.recipe.runtime);
     assert!(!expected.is_empty());
+    let mut plan = plan.clone();
+    plan.recipe = recipe;
     let config = json!({
         "expected": expected,
         "existing": null,
         "guards": [],
-        "recipe": recipe,
+        "recipe": plan.recipe,
         "suite": true,
         "replays": 0,
         "probe": null,
         "probe_path": snapshot.probe_path,
         "target": plan.target,
     });
-    run_once(sandbox, (plan, snapshot), &config)
+    let mut seen = run_once(sandbox, (&plan, snapshot), &config)?;
+    seen.ran = plan.recipe.checks;
+    assert!(!seen.ran.is_empty());
+    Ok(seen)
 }
 
 fn targeted(plan: &Plan, snapshot: &Snapshot, newly_broken: &[[String; 2]]) -> Recipe {

@@ -83,6 +83,8 @@ pub struct Recipe {
     pub probe_command: Vec<String>,
     pub probe_format: Option<String>,
     pub package: Option<String>,
+    #[serde(skip)]
+    pub is_alone: bool,
 }
 
 const SETUP_COMMANDS_MAX: usize = 6;
@@ -212,6 +214,7 @@ impl Config {
             probe_command: vec![],
             probe_format: self.probe_format.clone(),
             package: None,
+            is_alone: false,
         };
         let cmd = (rt.profile().prepare)(&mut recipe, &project)?;
         if let Some(value) = &self.setup {
@@ -248,6 +251,16 @@ impl Config {
 }
 
 impl Recipe {
+    pub fn patient(&self) -> Self {
+        let mut patient = self.clone();
+        patient.is_alone = true;
+        let checks = patient.checks.iter().cloned();
+        patient.checks = checks.map(|command| patient.timed(command)).collect();
+        assert_eq!(patient.checks.len(), self.checks.len());
+        assert_eq!(patient.runtime, self.runtime);
+        patient
+    }
+
     fn assert_ready(&self, runtime: Runtime) {
         assert_eq!(self.runtime, runtime);
         assert!(!self.probe_path.is_empty());
@@ -303,7 +316,7 @@ impl Recipe {
             return None;
         }
         let build = self.runtime.profile().test_command?;
-        let command = build(self, path, title);
+        let command = self.timed(build(self, path, title));
         assert!(command.len() >= 2);
         assert!(command.len() <= ARGUMENTS_MAX);
         assert!(!command[0].is_empty());

@@ -1,6 +1,8 @@
 use super::verdict::LINE_CHARS_MAX;
 use super::*;
 
+const TIME_LIMIT: &str = "--timeout";
+const TIME_LIMIT_MS: &str = "30000";
 const DETAILS_MAX: usize = 2;
 const DETAILS: [&str; 6] = [
     "Expected:",
@@ -130,6 +132,16 @@ fn prepare(recipe: &mut Recipe, project: &Project<'_>) -> Result<Vec<String>> {
 }
 
 impl Recipe {
+    pub(super) fn timed(&self, mut command: Vec<String>) -> Vec<String> {
+        assert!(!command.is_empty());
+        let is_limited = command.iter().any(|arg| arg.starts_with(TIME_LIMIT));
+        if self.is_alone && !is_limited && command.starts_with(&argv("bun test")) {
+            command.splice(2..2, [TIME_LIMIT, TIME_LIMIT_MS].map(str::to_owned));
+            assert_eq!(command[2], TIME_LIMIT);
+        }
+        command
+    }
+
     fn javascript(&mut self, package: &serde_json::Value, paths: &[&str]) {
         let has = |name| paths.contains(&name);
         let scripts = &package["scripts"];

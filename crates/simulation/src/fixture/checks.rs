@@ -319,11 +319,13 @@ pub(super) fn flake_and_lru_replay() -> Result<()> {
         metadata: r#"{"packageManager":"bun@1.3.5","scripts":{"test":"bun test"}}"#,
         ..sample(Runtime::Bun)
     };
-    flaky_round(case, false)?;
-    flaky_round(case, true)
+    flaky_round(case, [false, true], 1)?;
+    flaky_round(case, [false, false], 1)?;
+    flaky_round(case, [true, true], 1)?;
+    flaky_round(case, [true, true], 2)
 }
 
-fn flaky_round(case: Sample, delivered: bool) -> Result<()> {
+fn flaky_round(case: Sample, [delivered, is_named]: [bool; 2], flaky_call: usize) -> Result<()> {
     let dir = tempdir()?;
     let repo = init(dir.path(), case)?;
     let test = r#"import { test, expect } from "bun:test"
@@ -338,7 +340,8 @@ test("transient flake", () => expect(clampToMaximum(5, 5)).toBe(5))
         sandbox: FlakySandbox {
             inner: Disposable::new(case)?,
             suite_calls: 0,
-            flaky_call: 1 + usize::from(delivered),
+            flaky_call,
+            is_named,
         },
     };
     if delivered {
@@ -354,10 +357,18 @@ test("transient flake", () => expect(clampToMaximum(5, 5)).toBe(5))
     let calls = team.sandbox.suite_calls;
     if !delivered {
         assert_eq!(calls, 3, "flake recheck did not rescue transient failure");
-        return differential_proposal(&repo, run.ticket.id);
+        if is_named {
+            return differential_proposal(&repo, run.ticket.id);
+        }
+        let trace = repo.inspect(run.ticket.id, false)?;
+        let told = trace["stages"].to_string();
+        assert!(told.contains("failed once and passed when it ran again alone"));
+        return Ok(());
     }
-    assert_eq!(calls, 1, "a passed fix was tested again");
-    let known = repo.read::<Value>("SELECT failures FROM baseline", [])?;
+    let due = [3, 1][usize::from(flaky_call > 1)];
+    assert_eq!(calls, due, "one main and one more run for a failure alone");
+    let sql = "SELECT failures FROM baseline WHERE instr(key, ' ') = 0";
+    let known = repo.read::<Value>(sql, [])?;
     assert!(known.is_empty(), "a quick check is no baseline");
     assert_eq!(fixes(&repo, false)?, [run.ticket.id]);
     let trace = repo.inspect(run.ticket.id, false)?;
@@ -427,6 +438,7 @@ struct FlakySandbox {
     inner: Disposable,
     suite_calls: usize,
     flaky_call: usize,
+    is_named: bool,
 }
 
 impl Sandbox for FlakySandbox {
@@ -439,6 +451,10 @@ impl Sandbox for FlakySandbox {
         let is_suite = runner.contains(r#"\"suite\":true"#);
         if is_suite {
             self.suite_calls += 1;
+            assert_eq!(plan.recipe.is_alone, self.suite_calls > 1);
+            if runner.contains("./range.test.ts") {
+                assert_eq!(runner.contains("--timeout"), plan.recipe.is_alone);
+            }
             if self.suite_calls == self.flaky_call {
                 let passed = json!({
                     "code": 0,
@@ -446,12 +462,16 @@ impl Sandbox for FlakySandbox {
                 });
                 let result = json!({
                     "checks": false,
-                    "suite_only_fail": true,
+                    "suite_only_fail": self.is_named,
                     "probes": [passed, passed, passed],
                     "timings": [{"phase": "check", "index": 0, "code": 1, "duration_ms": 10}],
                     "guards": [],
                     "check_diagnostic": "(fail) transient flake",
-                    "failed_tests": [["range.test.ts", "transient flake"]],
+                    "failed_tests": if self.is_named {
+                        json!([["range.test.ts", "transient flake"]])
+                    } else {
+                        json!([])
+                    },
                 });
                 return Ok(format!("SYMBIOTE_RESULT={result}\n").into_bytes());
             }

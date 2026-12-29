@@ -4,11 +4,11 @@ use crate::git::{Base, Repo};
 use crate::journal;
 use crate::line::{self, Progress};
 use crate::round::next;
-use crate::{Plan, Trace, talk};
+use crate::{Plan, Sheet, Trace, talk};
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File, TryLockError};
 use std::io::{ErrorKind, Write};
 use std::path::Path;
@@ -18,6 +18,7 @@ use tempfile::NamedTempFile;
 
 pub(crate) const HISTORY_MAX: usize = 50;
 pub(crate) const REASON_BYTES_MAX: usize = 2400;
+const REST_MS: u64 = 60_000;
 const PAUSED: &str = "paused";
 const CONTROLLER: &str = "controller.lock";
 const HEAD: &str = "head.lock";
@@ -261,12 +262,53 @@ impl Repo {
         );
         Ok(known.pop())
     }
+
+    pub fn known_on(&self, plan: &Plan) -> Result<BTreeMap<String, Vec<[String; 2]>>> {
+        let sql = "SELECT json_array(substr(key, length(?1) + 2), json(failures)) FROM baseline
+            WHERE substr(key, 1, length(?1) + 1) = ?1 || ' '";
+        let known = self.read::<(String, Vec<[String; 2]>)>(sql, [plan.key()])?;
+        assert!(known.iter().all(|(command, _)| !command.is_empty()));
+        Ok(known.into_iter().collect())
+    }
+
+    pub(crate) fn rest(&self, now_ms: u64) -> Result<()> {
+        let main = self.base().ok().map(|base| (base.head, base.branch));
+        let (head, branch) = main.unwrap_or_default();
+        let sql = "SELECT json_quote(line.id) FROM line JOIN run ON run.id = line.run
+            WHERE line.kind = 'fix' AND line.state = 'waiting' AND line.after_ms <= ?3
+                AND line.body ->> '$.attempts.held' IS NOT NULL
+                AND (run.record ->> '$.run.base.branch' <> ?2 OR EXISTS (
+                    SELECT 1 FROM baseline WHERE json_array_length(failures) > 0
+                        AND key = ?1 || ':' || (line.body ->> '$.attempts.held')))";
+        let held = self.read::<u64>(sql, (head, branch, now_ms))?;
+        assert!(held.iter().all(|row| *row > 0));
+        if held.is_empty() {
+            return Ok(());
+        }
+        let until_ms = now_ms.saturating_add(REST_MS);
+        self.change(|db| {
+            let mut held = held.iter();
+            held.try_for_each(|row| line::hold(db, *row, until_ms))
+        })
+    }
 }
 
-pub(crate) fn observed(db: &Saving<'_>, plan: &Plan, failures: &[[String; 2]]) -> Result<()> {
+pub(crate) fn measured(db: &Saving<'_>, plan: &Plan, sheet: &mut Sheet) -> Result<()> {
+    if let Some(failures) = sheet.baseline_observed.take() {
+        observed(db, &plan.key(), &failures)?;
+    }
+    for (command, failures) in &sheet.known {
+        assert!(!command.is_empty());
+        observed(db, &format!("{} {command}", plan.key()), failures)?;
+    }
+    assert!(sheet.baseline_observed.is_none());
+    Ok(())
+}
+
+pub(crate) fn observed(db: &Saving<'_>, key: &str, failures: &[[String; 2]]) -> Result<()> {
     assert!(failures.iter().flatten().all(|part| !part.is_empty()));
     let sql = "INSERT OR REPLACE INTO baseline VALUES (?1, ?2)";
-    let saved = db.execute(sql, (plan.key(), json!(failures).to_string()))?;
+    let saved = db.execute(sql, (key, json!(failures).to_string()))?;
     assert_eq!(saved, 1);
     Ok(())
 }

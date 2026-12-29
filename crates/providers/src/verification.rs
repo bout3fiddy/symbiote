@@ -339,6 +339,14 @@ impl ResultSet {
         }
     }
 
+    fn failed_at(&self) -> Option<usize> {
+        let failed = |check: &&Check| check.phase == "check" && check.code != 0;
+        let last = self.timings.iter().rfind(failed);
+        let at = last.map(|check| check.index).filter(|_| !self.checks);
+        assert!(self.timings.len() <= TIMINGS_MAX);
+        at.filter(|at| *at < self.ran.len())
+    }
+
     fn baseline(&self) -> Option<Vec<[String; 2]>> {
         assert!(self.failed_tests.len() <= FAILED_TESTS_MAX);
         assert!(

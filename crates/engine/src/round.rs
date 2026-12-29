@@ -135,6 +135,7 @@ impl Controller<'_> {
         if (self.options.stop)() || self.repo.is_paused()? {
             return Ok(None);
         }
+        self.repo.rest(now_ms()?)?;
         let is_out = |run: &u64| held.get(run).is_some_and(Option::is_none);
         let (can_ask, is_fast) = (self.options.can_ask, self.options.is_fast);
         let mut look = self.look()?;
@@ -477,44 +478,74 @@ impl Round {
     }
 
     fn renew(&mut self, controller: &Controller<'_>) -> Result<bool> {
-        let repo = controller.repo;
-        let (Step::Verify(fix), Ok(_)) = (&self.next.step, &self.plan.kept_test) else {
-            return Ok(false);
-        };
-        let Ok(base) = repo.base() else {
-            return Ok(false);
-        };
-        let earlier = &self.plan.base;
-        if base.branch != earlier.branch || base.head == earlier.head {
+        if !matches!(self.next.step, Step::Verify(_) | Step::Repair(_)) {
             return Ok(false);
         }
-        let mut run = repo.trace(self.ticket.id)?.context("missing trace")?;
-        assert_eq!(&run.run.base, earlier);
-        run.run.base = base;
-        let moved = repo.moved(&run, &earlier.head).unwrap_or_default();
-        if moved.is_empty() {
+        let is_held = self.next.attempts.held.is_some();
+        if self.plan.update.is_some() {
+            ensure!(!is_held, "the update has to be resolved on a newer main");
             return Ok(false);
         }
-        let (claim, hunter) = (&fix.proof.claim, self.next.hunter.as_deref());
-        let Ok((plan, snapshot)) = controller.rebuild(&run, Some(claim), hunter) else {
-            return Ok(false);
+        let (run, plan, snapshot) = match self.on_main(controller) {
+            Ok(Some(moved)) => moved,
+            Err(why) if is_held => return Err(why),
+            _ => return Ok(false),
         };
-        if plan.kept_test.is_err() || snapshot.kept_tests(&plan, &fix.edit).is_err() {
-            return Ok(false);
+        let fits = match &self.next.step {
+            Step::Verify(fix) => snapshot.kept_tests(&plan, &fix.edit).map(drop),
+            _ => self
+                .next
+                .attempts
+                .prior()
+                .map_or(Ok(()), |edit| snapshot.try_patched(&plan, &edit).map(drop)),
+        };
+        match (fits, &self.next.step) {
+            (Ok(()), _) => {}
+            (Err(why), Step::Verify(fix)) if is_held => {
+                self.next.attempts.untested(fix, &why);
+                self.next.step = self.next.step.clone().untested();
+            }
+            _ => return Ok(false),
         }
-        assert!(!run.is_pending());
+        let is_kept = plan.kept_test.is_ok();
+        self.next.attempts.is_renewed |= is_kept;
+        self.next.attempts.proves_again |= !is_kept;
+        assert_ne!(run.run.base, self.ticket.base);
         (self.ticket, self.plan, self.snapshot) = (run.run, plan, snapshot);
-        self.next.attempts.is_renewed = true;
         Ok(true)
     }
 
+    fn on_main(&self, controller: &Controller<'_>) -> Result<Option<(Trace, Plan, Snapshot)>> {
+        let (repo, earlier) = (controller.repo, &self.plan.base);
+        let base = repo.base()?;
+        if base.branch != earlier.branch || base.head == earlier.head {
+            return Ok(None);
+        }
+        let mut run = repo.trace(self.ticket.id)?.context("missing trace")?;
+        assert_eq!(&run.run.base, earlier);
+        assert!(!run.is_pending());
+        run.run.base = base;
+        repo.moved(&run, &earlier.head)?;
+        let claim = self.next.step.claim();
+        let (plan, snapshot) = controller.rebuild(&run, claim, self.next.hunter.as_deref())?;
+        if let Some((claim, path)) = claim.and_then(|claim| Some((claim, claim.existing.as_ref()?)))
+        {
+            let test = bounded(&snapshot.path().join(path), PROBE_BYTES_MAX)?;
+            ensure!(test == claim.probe.as_bytes(), "main has another test");
+        }
+        Ok(Some((run, plan, snapshot)))
+    }
+
     fn renewed(&mut self, db: &Saving<'_>, trace: &mut Trace) -> Result<()> {
-        assert!(self.next.attempts.is_renewed);
-        let fix = self.row.as_mut().context("a fix without its row")?;
-        assert_eq!(fix.body.kind(), Kind::Fix);
-        fix.body = Body::Fix(json!(self.next));
-        line::write(db, fix, None)?;
-        line::unused(db, fix.id)?;
+        let row = self.row.as_mut().context("a fix without its row")?;
+        assert_eq!(Some(row.body.kind()), self.next.step.kind());
+        if row.body.kind() == Kind::Fix {
+            row.body = Body::Fix(json!(self.next));
+            line::unused(db, row.id)?;
+        } else {
+            row.body = Body::Proof(json!(self.next));
+        }
+        line::write(db, row, None)?;
         trace.run.base.clone_from(&self.ticket.base);
         let companions = self.plan.companions.iter().map(|c| c.path.clone());
         trace.companions = companions.collect();
@@ -522,21 +553,31 @@ impl Round {
     }
 
     fn begin(mut self: Box<Self>, controller: &mut Controller<'_>) -> Result<Option<Turn>> {
-        let Some(action) = self.next.step.action() else {
+        if self.next.step.action().is_none() {
             return self.finish(controller).map(Some);
-        };
-        if !controller.options.can_ask && !action.is_free() {
+        }
+        let can_ask = controller.options.can_ask;
+        let is_open = |step: &Step| step.action().filter(|step| can_ask || step.is_free());
+        if is_open(&self.next.step).is_none() {
             return Ok(None);
         }
-        let is_begun = self.enter(controller, action)?;
+        let is_moved = self.renew(controller)?;
+        let Some(action) = is_open(&self.next.step) else {
+            return Ok(None);
+        };
+        let is_begun = self.enter(controller, action, is_moved)?;
         Ok(is_begun.then_some(Turn::Step(self)))
     }
 
-    fn enter(&mut self, controller: &mut Controller<'_>, action: Action) -> Result<bool> {
+    fn enter(
+        &mut self,
+        controller: &mut Controller<'_>,
+        action: Action,
+        is_moved: bool,
+    ) -> Result<bool> {
         let (repo, id) = (controller.repo, self.ticket.id);
         assert!(id > 0);
         assert_eq!(self.next.step.action(), Some(action));
-        let is_renewed = self.renew(controller)?;
         let is_begun = repo.change(|db| {
             if repo.is_paused()? {
                 return Ok(false);
@@ -544,7 +585,7 @@ impl Round {
             self.claim(db)?;
             self.drop_row(db, Outcome::Stale)?;
             journal::update(db, id, |trace| {
-                if is_renewed {
+                if is_moved {
                     self.renewed(db, trace)?;
                 }
                 trace.begin(action)
@@ -565,7 +606,7 @@ impl Round {
     ) -> Result<Turn> {
         assert!(self.ticket.id > 0);
         assert!(self.row.is_some());
-        if (controller.options.stop)() || !self.enter(controller, Action::Publish)? {
+        if (controller.options.stop)() || !self.enter(controller, Action::Publish, false)? {
             return Ok(Turn::Step(self));
         }
         self.run(controller, workers)
@@ -589,6 +630,7 @@ impl Round {
         sheet.asks_twice = step.asks_twice(run.run.bug);
         if matches!(step, Step::Verify(_)) {
             sheet.baseline_before = repo.baseline(&self.plan)?;
+            sheet.known = repo.known_on(&self.plan)?;
         }
         sheet.fast = controller.repo.automatic()?;
         if matches!(step, Step::Repair(_) | Step::Review(_)) {
@@ -619,6 +661,10 @@ impl Round {
             (Step::Publish(candidate), _) => self.publish(repo, candidate),
             (Step::Simulate(slice), _) => self.simulate(repo, workers, (&step, slice), &mut sheet),
             _ => workers.execute(&step, &self.plan, &self.snapshot, &mut sheet),
+        });
+        let result = result.and_then(|reply| match &sheet.shared {
+            Some(command) => Err(anyhow::anyhow!("broken base: `{command}` fails there too")),
+            None => Ok(reply),
         });
         match result {
             Ok(reply) => self.record(repo, reply, sheet, given)?,
@@ -734,9 +780,7 @@ impl Round {
             _ => Outcome::Regression,
         };
         let changed = self.changed(&step, &mut reply, &mut sheet);
-        if let Some(failures) = sheet.baseline_observed.take() {
-            state::observed(db, &self.plan, &failures)?;
-        }
+        state::measured(db, &self.plan, &mut sheet)?;
         let attempts = &mut self.next.attempts;
         attempts.observe(&step, &mut reply, &mut sheet, &self.plan);
         self.adopt(db, &mut reply, &mut sheet)?;
@@ -859,7 +903,7 @@ impl Round {
         is_partial: bool,
     ) -> Result<Step> {
         if !is_partial && matches!(reply, Reply::Verify { checks: true, .. }) {
-            state::observed(db, &self.plan, &[])?;
+            state::observed(db, &self.plan.key(), &[])?;
         }
         let is_hunt = matches!(step, Step::Baseline | Step::Hunt);
         let next = step.advance(reply);
@@ -953,15 +997,26 @@ impl Round {
     }
 
     fn leave(
-        self: Box<Self>,
+        mut self: Box<Self>,
         controller: &mut Controller<'_>,
         error: &anyhow::Error,
         mut sheet: Sheet,
     ) -> Result<Record> {
         assert!(self.ticket.proposal.is_none());
-        let (id, ticket) = (self.ticket.id, self.ticket);
-        let by = BudgetStop::cut_off(error)?;
+        let (id, ticket) = (self.ticket.id, self.ticket.clone());
+        let by = match &sheet.shared {
+            Some(_) => CutOff::Paused(now_ms()?),
+            None => BudgetStop::cut_off(error)?,
+        };
         let run = controller.repo.change(|db| {
+            state::measured(db, &self.plan, &mut sheet)?;
+            if let Some(command) = sheet.shared.take() {
+                let fix = self.row.as_mut().context("a fix without its row")?;
+                self.next.attempts.held = Some(format!("{:?} {command}", self.plan.recipe.runtime));
+                fix.body = Body::Fix(json!(self.next));
+                line::write(db, fix, None)?;
+                sheet.meter.summary = Some(format!("Waits for a newer main: {error:#}"));
+            }
             let over = std::mem::take(&mut sheet.over);
             journal::update(db, id, |trace| trace.measured(sheet, Err(error)))?;
             talk::over(db, id, &over)?;

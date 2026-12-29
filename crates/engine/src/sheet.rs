@@ -1,6 +1,7 @@
 use crate::{Meter, Repo};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::collections::BTreeMap;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Origin {
@@ -45,6 +46,12 @@ pub struct Sheet {
     pub passed: Vec<String>,
     #[serde(skip)]
     pub asks_twice: bool,
+    #[serde(skip)]
+    pub proves_again: bool,
+    #[serde(skip)]
+    pub known: BTreeMap<String, Vec<[String; 2]>>,
+    #[serde(skip)]
+    pub shared: Option<String>,
 }
 
 impl Repo {

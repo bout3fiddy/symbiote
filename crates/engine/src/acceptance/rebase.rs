@@ -370,6 +370,9 @@ impl Rebase {
             _ => Sheet::default(),
         };
         sheet.fast = action == Action::Verify;
+        if sheet.fast {
+            sheet.known = repo.known_on(&self.plan)?;
+        }
         assert!(sheet.meter.is_idle());
         repo.change(|db| {
             ensure!(!repo.is_paused()?, "paused");
@@ -393,6 +396,7 @@ impl Rebase {
             job.failure = reproduced(probes).map(str::to_owned);
         }
         moved.save(repo, |db| {
+            crate::state::measured(db, &self.plan, &mut sheet)?;
             let over = std::mem::take(&mut sheet.over);
             journal::update(db, run.id, |trace| trace.rechecked(sheet, reply.as_ref()))?;
             if reply.is_ok() {

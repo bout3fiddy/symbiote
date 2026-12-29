@@ -16,7 +16,7 @@ pub(super) fn replay(case: Sample) -> Result<()> {
             .with_context(|| format!("{change:?}, {failures} failed runs"))?;
     }
     for (change, is_elsewhere, is_renewed) in [
-        (Change::Disjoint, false, false),
+        (Change::Disjoint, false, true),
         (Change::Overlap, false, true),
         (Change::Overlap, true, false),
         (Change::Conflict, false, false),

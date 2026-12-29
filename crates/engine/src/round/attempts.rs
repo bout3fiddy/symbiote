@@ -1,7 +1,7 @@
 use super::*;
 use crate::normalized_text;
 use std::collections::BTreeSet;
-use symbiote_core::{Retries, clipped};
+use symbiote_core::{Edit, Retries, clipped};
 
 const FAILURES_MAX: usize = 8;
 
@@ -21,6 +21,10 @@ pub(super) struct Attempts {
     passed: Vec<String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub(super) is_renewed: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(super) proves_again: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) held: Option<String>,
 }
 
 impl Attempts {
@@ -76,6 +80,7 @@ impl Attempts {
             correction: self.correction.take(),
             exclude_models,
             passed: std::mem::take(&mut self.passed),
+            proves_again: self.proves_again,
             ..Default::default()
         }
     }
@@ -104,6 +109,7 @@ impl Attempts {
         }
         if matches!(step, Step::Verify(_)) {
             self.passed = std::mem::take(&mut sheet.passed);
+            self.held = None;
         }
         let target = sheet.target.as_ref().unwrap_or(&plan.target);
         if let Reply::Hunt(Some(claim)) = reply
@@ -193,9 +199,15 @@ impl Attempts {
     pub(super) fn untested(&mut self, fix: &Candidate, why: &str) {
         assert!(!why.is_empty());
         assert!(self.correction.is_none());
+        self.held = None;
         let prior = json!({"replace_patch":fix.edit});
         let retry = self.retries.repairs;
         self.correction = Some(json!({"retry":retry,"patch_error":why,"prior":prior}));
+    }
+
+    pub(super) fn prior(&self) -> Option<Edit> {
+        let prior = &self.correction.as_ref()?["prior"]["replace_patch"];
+        serde_json::from_value(prior.clone()).ok()
     }
 
     pub(super) fn prepare_repair(&mut self, proof: &mut Proof) {

@@ -27,6 +27,7 @@ mod advisory;
 mod app;
 mod away;
 mod books;
+mod broken_base;
 mod changes;
 mod checkpoint;
 mod checks;
@@ -195,9 +196,10 @@ const BASICS: [Scene; 6] = [
     ("concurrent work", recovery::queue_replay),
 ];
 
-const SCENES: [Scene; 59] = [
+const SCENES: [Scene; 60] = [
     ("git objects", objects::replay),
     ("subprocess pipes", pipes::replay),
+    ("broken base", broken_base::replay),
     ("candidate checks", crate::gateway::checks::replay),
     ("known holes", advisory::holes),
     ("resolved update", preview::replay),
