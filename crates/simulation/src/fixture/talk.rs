@@ -1,4 +1,5 @@
 use super::*;
+use checkpoint::Checkpoint;
 use desk::Watched;
 use std::cell::RefCell;
 use std::collections::BTreeSet;
@@ -41,7 +42,8 @@ enum End {
 
 pub(super) fn replay() -> Result<()> {
     no_bloat()?;
-    let whole = lives(End::Never)?;
+    let mut turns = vec![];
+    let whole = lives(End::Never, None, &mut turns)?;
     let count = whole.asked.len();
     assert!(count >= REQUESTS_MIN, "{count} requests");
     assert_eq!(whole.cut_off, 0);
@@ -49,7 +51,8 @@ pub(super) fn replay() -> Result<()> {
     let replies = (1..=count).flat_map(|at| [End::BeforeReply(at), End::AfterReply(at)]);
     let ends: Vec<_> = calls.chain(replies).collect();
     abreast(&ends, |end| {
-        let ended = lives(*end).with_context(|| format!("{end:?}"))?;
+        let turn = turns.iter().rev().find(|turn| turn.before(*end));
+        let ended = lives(*end, turn, &mut vec![]).with_context(|| format!("{end:?}"))?;
         check(&whole, &ended, *end);
         Ok(())
     })?;
@@ -159,7 +162,7 @@ impl Sandbox for Quick<'_> {
     }
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct Lives {
     asked: Vec<String>,
     hunts: usize,
@@ -202,6 +205,7 @@ impl Model for Worker<'_> {
             let idle = last.iter().take_while(is_idle).count();
             let is_cut_off = last.get(idle).is_some_and(|one| one.starts_with(CUT_OFF));
             let lost = last.iter().filter(|one| one.starts_with(CUT_OFF)).count();
+            assert_eq!(idle, last.iter().filter(is_idle).count(), "{last:?}");
             assert!(idle == 0 || is_cut_off, "{last:?}");
             assert!(lost <= 1, "one of two never began: {last:?}");
             lives.cut_off += usize::from(is_cut_off);
@@ -299,16 +303,27 @@ fn crew<'a>(own: &'a Fragile, lives: &'a RefCell<Lives>, end: End) -> Crew<'a> {
 
 fn live(root: &Path, team: &mut impl Workers) -> Result<bool> {
     let repo = Repo::open(root)?;
+    repo.recover_workers()?;
+    wake(&repo)?;
+    play(&repo, team, (0, Held::new()), |_, _, _| Ok(()))
+}
+
+fn play<W: Workers>(
+    repo: &Repo,
+    team: &mut W,
+    start: (usize, Held),
+    before: impl FnMut(&W, usize, &Held) -> Result<()>,
+) -> Result<bool> {
     let mut controller = Controller {
-        repo: &repo,
+        repo,
         options: options(),
         emit: &mut |_| {},
     };
-    repo.recover_workers()?;
-    wake(&repo)?;
     let one = AssertUnwindSafe(|| -> Result<bool> {
         if repo.approvals()?.is_empty() {
-            let run = controller.round(team)?.context("no round")?;
+            let run = controller
+                .continue_round(team, start, before)?
+                .context("no round")?;
             if run.outcome != Outcome::Ready {
                 let end = "a verdict of the machine";
                 assert_eq!(run.outcome, Outcome::Interrupted, "{end}");
@@ -390,7 +405,11 @@ fn tidied(root: &Path, message: &str) -> Result<()> {
 
 fn started(root: &Path, end: End, message: &str) -> Result<Fragile> {
     tidied(root, message)?;
-    Ok(Fragile {
+    Ok(fragile(end))
+}
+
+fn fragile(end: End) -> Fragile {
+    Fragile {
         own: Watched::new(None),
         calls: AtomicUsize::new(0),
         copies: AtomicUsize::new(0),
@@ -398,19 +417,74 @@ fn started(root: &Path, end: End, message: &str) -> Result<Fragile> {
         is_in_command: AtomicBool::new(false),
         is_struck: AtomicBool::new(false),
         over: AtomicBool::new(false),
-    })
+    }
 }
 
 fn talks(own: &Fragile) -> usize {
     own.own.open[1].load(Ordering::Relaxed)
 }
 
-fn lives(end: End) -> Result<Lives> {
+struct Turn {
+    saved: Checkpoint,
+    lives: Lives,
+    open: [usize; 2],
+}
+
+impl Turn {
+    fn before(&self, end: End) -> bool {
+        match end {
+            End::AtCall(at) | End::NoStart(at) => self.lives.calls < at,
+            End::BeforeReply(at) | End::AfterReply(at) => self.lives.asked.len() < at,
+            End::Never => false,
+        }
+    }
+
+    fn save(repo: &Repo, team: &Crew<'_>, nr: usize, held: &Held) -> Result<Self> {
+        let own = team.sandbox.1;
+        let calls = own.calls.load(Ordering::Relaxed);
+        let copies = own.copies.load(Ordering::Relaxed);
+        assert!(calls > 0 && nr > 0);
+        let open = own.own.open.each_ref().map(|n| n.load(Ordering::Relaxed));
+        assert!(open[1] <= copies);
+        let lives = Lives {
+            calls,
+            copies,
+            ..team.model.lives.borrow().clone()
+        };
+        Ok(Self {
+            saved: Checkpoint::save(repo, nr, held)?,
+            lives,
+            open,
+        })
+    }
+}
+
+fn lives(end: End, turn: Option<&Turn>, turns: &mut Vec<Turn>) -> Result<Lives> {
     let dir = tempdir()?;
-    let own = started(dir.path(), end, &format!("conversation {end:?}"))?;
-    let lives = RefCell::new(Lives::default());
+    let own = fragile(end);
+    let (repo, start, lives) = if let Some(turn) = turn {
+        let (repo, start) = turn.saved.open(dir.path())?;
+        own.calls.store(turn.lives.calls, Ordering::Relaxed);
+        own.copies.store(turn.lives.copies, Ordering::Relaxed);
+        for (count, value) in own.own.open.iter().zip(turn.open) {
+            count.store(value, Ordering::Relaxed);
+        }
+        (repo, start, turn.lives.clone())
+    } else {
+        tidied(dir.path(), &format!("conversation {end:?}"))?;
+        let repo = Repo::open(dir.path())?;
+        repo.recover_workers()?;
+        wake(&repo)?;
+        (repo, (0, Held::new()), Lives::default())
+    };
+    let lives = RefCell::new(lives);
     let mut team = crew(&own, &lives, end);
-    let is_done = live(dir.path(), &mut team);
+    let is_done = play(&repo, &mut team, start, |team, nr, held| {
+        if end == End::Never && nr > 0 {
+            turns.push(Turn::save(&repo, team, nr, held)?);
+        }
+        Ok(())
+    });
     if !is_done.unwrap_or_default() {
         assert_ne!(end, End::Never);
         let tries = Repo::open(dir.path())?.read::<u64>(TRIES, [])?;

@@ -26,6 +26,7 @@ mod advisory;
 mod app;
 mod books;
 mod changes;
+mod checkpoint;
 mod checks;
 mod database;
 mod desk;
@@ -81,6 +82,12 @@ const MOMENT: Duration = Duration::from_millis(300);
 
 trait Case {
     fn round(&mut self, workers: &mut impl Workers) -> Result<Option<Record>>;
+    fn continue_round<W: Workers>(
+        &mut self,
+        workers: &mut W,
+        start: (usize, Held),
+        before: impl FnMut(&W, usize, &Held) -> Result<()>,
+    ) -> Result<Option<Record>>;
 }
 
 struct OneFind<'a, W>(&'a mut W);
@@ -118,9 +125,18 @@ fn check_need(plan: &Plan, need: f64) {
 
 impl Case for Controller<'_> {
     fn round(&mut self, workers: &mut impl Workers) -> Result<Option<Record>> {
+        self.continue_round(workers, (0, Held::new()), |_, _, _| Ok(()))
+    }
+
+    fn continue_round<W: Workers>(
+        &mut self,
+        workers: &mut W,
+        (start, mut held): (usize, Held),
+        mut before: impl FnMut(&W, usize, &Held) -> Result<()>,
+    ) -> Result<Option<Record>> {
         let workers = &mut OneFind(workers);
-        let mut held = Held::new();
-        for _ in 0..STEPS_MAX {
+        for nr in start..STEPS_MAX {
+            before(workers.0, nr, &held)?;
             let Some(task) = self.pick(&mut held, workers.models())? else {
                 return Ok(None);
             };

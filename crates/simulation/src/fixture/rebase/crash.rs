@@ -1,5 +1,6 @@
 use super::*;
-use charges::{Paid, Tally};
+use charges::{History, Paid, Tally};
+use checkpoint::Checkpoint;
 use resume::AnyStage;
 use std::collections::BTreeSet;
 use symbiote_core::request::HOLD_NANO_USD;
@@ -71,8 +72,8 @@ pub(super) fn replay() -> Result<()> {
 fn cut_off(way: Way) -> Result<()> {
     let dir = tempdir()?;
     Scene::prepare(dir.path(), way)?;
-    let play = |death| live(dir.path(), way, death);
-    let whole = play(Death::NEVER)?;
+    let mut points = vec![];
+    let whole = live(dir.path(), way, Death::NEVER, None, &mut points)?;
     assert_eq!(whole.end["merges"], u32::from(way != Way::Handed));
     assert!(whole.unpriced == 0 && whole.lost.is_empty());
     assert!(whole.tally.lost.is_empty(), "a charge no run tells of");
@@ -84,7 +85,9 @@ fn cut_off(way: Way) -> Result<()> {
     let deaths = (0..4 * SAVES_MAX).map_while(|nr| Death::nth(nr, &whole));
     let deaths: Vec<_> = deaths.collect();
     let cuts = abreast(&deaths, |death| {
-        let cut = play(*death).and_then(|cut| check(&whole, &cut).map(|()| cut));
+        let point = points.iter().rev().find(|p| p.before(*death));
+        let cut = live(dir.path(), way, *death, point, &mut vec![])
+            .and_then(|cut| check(&whole, &cut).map(|()| cut));
         let cut = cut.with_context(|| format!("{way:?} {death:?}"))?;
         Ok((cut.unpriced, (cut.cut_at, cut.done)))
     })?;
@@ -137,16 +140,83 @@ fn check(whole: &Life, cut: &Life) -> Result<()> {
     Ok(())
 }
 
-fn live(source: &Path, way: Way, death: Death) -> Result<Life> {
+struct Point {
+    saved: Checkpoint,
+    history: History,
+    work: Vec<(u64, u64)>,
+    host: MemHost,
+    is_moved: bool,
+    saves: u64,
+    charges: u64,
+    step: usize,
+}
+
+impl Point {
+    fn before(&self, death: Death) -> bool {
+        self.saves < death.saves && self.charges < death.charges
+    }
+
+    fn save(
+        team: &Mortal,
+        host: &MemHost,
+        is_moved: bool,
+        step: usize,
+        round: Option<(usize, &Held)>,
+    ) -> Result<Self> {
+        let paid = &team.team.model;
+        let repo = &team.repo;
+        assert!(!team.is_frail && host.frail.is_none());
+        assert!(host.real.is_none());
+        let empty = Held::new();
+        let (nr, held) = round.unwrap_or((0, &empty));
+        Ok(Self {
+            saved: Checkpoint::save(repo, nr, held)?,
+            history: paid.history(repo),
+            work: team.work.clone(),
+            host: host.clone(),
+            is_moved,
+            saves: SAVES_MAX - fuse::left(&repo.store())?,
+            charges: SAVES_MAX - fuse::left(&paid.books())?,
+            step,
+        })
+    }
+}
+
+fn live(
+    source: &Path,
+    way: Way,
+    death: Death,
+    point: Option<&Point>,
+    points: &mut Vec<Point>,
+) -> Result<Life> {
     let dir = tempdir()?;
-    let mut scene = Scene::new(duplicate(source, dir.path())?, way, death)?;
+    let (repo, mut round) = if let Some(point) = point {
+        let (repo, round) = point.saved.open(dir.path())?;
+        (repo, (round.0 > 0).then_some(round))
+    } else {
+        (duplicate(source, dir.path())?, None)
+    };
+    let mut scene = Scene::new(repo, way, death, point)?;
+    let recording = death.saves == SAVES_MAX && death.charges == SAVES_MAX;
+    let mut restarted = false;
     let (mut cut_at, mut unsaved, mut done) = (None, 0, vec![]);
-    for _ in 0..3 * SETTLE_STEPS_MAX {
-        let step = scene.step();
+    for nr in point.map_or(0, |p| p.step)..3 * SETTLE_STEPS_MAX {
+        if recording && nr > 0 {
+            points.push(Point::save(
+                &scene.team,
+                &scene.host,
+                scene.is_moved,
+                nr,
+                None,
+            )?);
+        }
+        let step = scene.step(round.take(), nr, recording.then_some(&mut *points));
         scene.saved_steps()?;
         let left = fuse::left(&scene.repo.store())?;
         let is_cut = step.is_err() && left == 0;
         if is_cut {
+            assert!(!recording && !restarted);
+            restarted = true;
             (cut_at, unsaved) = scene.lost_answers()?;
             done = scene.done()?;
             scene.restart()?;
@@ -158,6 +228,7 @@ fn live(source: &Path, way: Way, death: Death) -> Result<Life> {
             step?;
         }
         if scene.landed()?.is_some() {
+            assert!(recording || restarted, "missed {death:?}");
             return Ok(Life {
                 requests: bills.len(),
                 unsaved,
@@ -204,27 +275,38 @@ impl Scene {
         fuse::guard(&repo.store(), "talk")
     }
 
-    fn new(repo: Repo, way: Way, death: Death) -> Result<Self> {
-        let root = &repo.root;
+    fn new(repo: Repo, way: Way, death: Death, point: Option<&Point>) -> Result<Self> {
         let case = sample(Runtime::Python);
         let model = AnyStage(case, "supported");
-        let model = Paid::new(model, &repo, death.is_frail)?;
-        fuse::refuel(&repo.store(), death.saves)?;
-        fuse::refuel(&model.books(), death.charges)?;
+        let (model, mut host, is_moved, work) = if let Some(p) = point {
+            assert!(p.before(death));
+            let model = Paid::restore(model, &repo, death.is_frail, &p.history)?;
+            (model, p.host.clone(), p.is_moved, p.work.clone())
+        } else {
+            let model = Paid::new(model, &repo, death.is_frail)?;
+            (
+                model,
+                MemHost::at(repo.base()?.head),
+                way != Way::Moved,
+                vec![],
+            )
+        };
+        let saves = death.saves - point.map_or(0, |p| p.saves);
+        let charges = death.charges - point.map_or(0, |p| p.charges);
+        assert!(saves > 0 || charges > 0);
+        fuse::refuel(&repo.store(), saves)?;
+        fuse::refuel(&model.books(), charges)?;
+        host.frail = death.is_frail.then(|| repo.clone());
         Ok(Self {
             case,
-            host: MemHost {
-                main: repo.base()?.head,
-                frail: death.is_frail.then(|| Repo::open(root)).transpose()?,
-                ..Default::default()
-            },
+            host,
             team: Mortal {
                 team: team(case, model),
-                repo: Repo::open(root)?,
+                repo: repo.clone(),
                 is_frail: death.is_frail,
-                work: vec![],
+                work,
             },
-            is_moved: way != Way::Moved,
+            is_moved,
             repo,
         })
     }
@@ -300,12 +382,21 @@ impl Scene {
         self.repo.read(sql, [])
     }
 
-    fn step(&mut self) -> Result<()> {
-        self.work()?;
+    fn step(
+        &mut self,
+        round: Option<(usize, Held)>,
+        nr: usize,
+        points: Option<&mut Vec<Point>>,
+    ) -> Result<()> {
+        if let Some(start) = round {
+            self.round(start, nr, None)?;
+        } else {
+            self.work(nr, points)?;
+        }
         self.team.team.model.enter(&self.repo)
     }
 
-    fn work(&mut self) -> Result<()> {
+    fn work(&mut self, nr: usize, points: Option<&mut Vec<Point>>) -> Result<()> {
         if !self.is_moved && !fixes(&self.repo, false)?.is_empty() {
             let source = format!("unrelated = 1\n{}", self.case.source);
             fs::write(self.repo.root.join(self.case.path), source)?;
@@ -328,12 +419,36 @@ impl Scene {
         }
         let rested = "UPDATE line SET after_ms = 0 WHERE kind = 'files' AND after_ms > 0";
         self.repo.write(rested, [])?;
+        self.round((0, Held::new()), nr, points)
+    }
+
+    fn round(
+        &mut self,
+        start: (usize, Held),
+        nr: usize,
+        mut points: Option<&mut Vec<Point>>,
+    ) -> Result<()> {
         let mut controller = Controller {
             repo: &self.repo,
             options: options(),
             emit: &mut |_| {},
         };
-        controller.round(&mut self.team).map(|_| ())
+        controller
+            .continue_round(&mut self.team, start, |team, index, held| {
+                if index > 0
+                    && let Some(points) = &mut points
+                {
+                    points.push(Point::save(
+                        team,
+                        &self.host,
+                        self.is_moved,
+                        nr,
+                        Some((index, held)),
+                    )?);
+                }
+                Ok(())
+            })
+            .map(drop)
     }
 
     fn landed(&self) -> Result<Option<u64>> {

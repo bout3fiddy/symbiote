@@ -48,7 +48,47 @@ pub(in crate::fixture) struct Paid<M = AnyStage> {
     listed: Vec<(String, Listed)>,
 }
 
+pub(super) struct History {
+    project: String,
+    asked: BTreeMap<u64, Value>,
+    listed: Vec<(String, Listed)>,
+}
+
 impl<M> Paid<M> {
+    pub(super) fn history(&self, repo: &Repo) -> History {
+        assert_eq!(self.asked.len(), self.listed.len());
+        assert_eq!(self.home, repo.root.join(".git/home"));
+        History {
+            project: repo.project(),
+            asked: self.asked.clone(),
+            listed: self.listed.clone(),
+        }
+    }
+
+    pub(super) fn restore(
+        model: M,
+        repo: &Repo,
+        is_frail: bool,
+        history: &History,
+    ) -> Result<Self> {
+        let home = repo.root.join(".git/home");
+        let project = repo.project();
+        assert_ne!(project, history.project);
+        let sql = "UPDATE request SET project = ?1 WHERE project = ?2";
+        let changed =
+            store(&home).change(|db| Ok(db.execute(sql, (&project, &history.project))?))?;
+        assert_eq!(changed, history.asked.len());
+        Ok(Self {
+            model,
+            pace: Pace::acquire_in(&home, None)?,
+            home,
+            project: repo.store(),
+            is_frail,
+            asked: history.asked.clone(),
+            listed: history.listed.clone(),
+        })
+    }
+
     pub fn new(model: M, repo: &Repo, is_frail: bool) -> Result<Self> {
         let home = repo.root.join(".git/home");
         let pace = Pace::acquire_in(&home, None)?;

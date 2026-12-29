@@ -5,7 +5,7 @@ use symbiote_core::{Retries, clipped};
 
 const FAILURES_MAX: usize = 8;
 
-#[derive(Default, Serialize, Deserialize)]
+#[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Attempts {
     pub(super) retries: Retries,

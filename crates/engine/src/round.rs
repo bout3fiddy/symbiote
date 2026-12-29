@@ -363,6 +363,32 @@ impl Controller<'_> {
 }
 
 impl Round {
+    pub fn twin(&self, repo: &Repo) -> Result<Self> {
+        assert_eq!(self.plan.project, self.snapshot.repo.project());
+        let mut plan = self.plan.clone();
+        let mut snapshot = self.snapshot.twin(&plan)?;
+        let mut next = self.next.clone();
+        if let Some(origin) = next
+            .attempts
+            .approval
+            .as_mut()
+            .and_then(|sheet| sheet.origin.as_mut())
+        {
+            assert_eq!(origin.project, plan.project);
+            origin.project = repo.project();
+        }
+        plan.project = repo.project();
+        snapshot.repo = repo.clone();
+        assert_eq!(plan.base, self.plan.base);
+        Ok(Self {
+            ticket: self.ticket.clone(),
+            plan,
+            snapshot,
+            next,
+            row: self.row.clone(),
+        })
+    }
+
     fn reserve(&mut self, controller: &mut Controller<'_>, selection: Selection) -> Result<()> {
         let is_code = self.plan.editable.contains_key(&self.plan.target);
         assert!(is_code || selection.row.is_some() || self.plan.update.is_some());

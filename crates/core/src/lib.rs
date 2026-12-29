@@ -511,7 +511,7 @@ impl Step {
 pub const FINDS_MAX: usize = 5;
 pub const REPAIRS_MAX: u8 = Severity::Critical.rounds();
 
-#[derive(Default, Serialize, Deserialize)]
+#[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Retries {
     pub known: bool,

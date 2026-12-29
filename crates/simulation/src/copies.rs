@@ -19,7 +19,7 @@ const _: () = assert!(STARTED.len() < NOTE_BYTES_MAX);
 
 thread_local! {
     pub(crate) static FULL: Cell<bool> = const { Cell::new(false) };
-    static HANDED: RefCell<Option<Vec<FileEdit>>> = const { RefCell::new(None) };
+    pub(crate) static HANDED: RefCell<Option<Vec<FileEdit>>> = const { RefCell::new(None) };
 }
 
 pub(crate) static FOLDERS: Folders = Folders("copies");
@@ -51,7 +51,7 @@ pub(crate) fn own(folder: &Path, args: &[&str]) -> Result<()> {
 }
 
 impl Folders {
-    fn root(&self) -> PathBuf {
+    pub(crate) fn root(&self) -> PathBuf {
         assert!(!self.0.is_empty());
         std::env::temp_dir().join(format!("symbiote-{}-{}", std::process::id(), self.0))
     }

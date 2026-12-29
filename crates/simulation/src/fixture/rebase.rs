@@ -84,7 +84,7 @@ pub(super) const SCENES: [Scene; 28] = [
     ("entered charges", || entered::replay(bun())),
 ];
 
-fn duplicate(source: &Path, root: &Path) -> Result<Repo> {
+pub(super) fn duplicate(source: &Path, root: &Path) -> Result<Repo> {
     assert!(root.is_absolute());
     assert!(fs::read_dir(root)?.next().is_none());
     let destination = root.to_str().context("fixture path")?;
@@ -613,7 +613,7 @@ enum Naming {
     Nothing,
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(super) struct MemHost {
     main: String,
     real: Option<Repo>,

@@ -129,15 +129,18 @@ pub(crate) fn passing() -> String {
     format!("temp-{}-{nr}", std::process::id())
 }
 
+pub fn talk_prefix(project: &str) -> String {
+    assert!(!project.is_empty());
+    let prefix = format!("talk-{}-", digest(&json!(project)));
+    assert!(!prefix.contains('/'));
+    prefix
+}
+
 pub fn kept(own: &Origin, who: &str, files: &BTreeMap<String, String>) -> String {
     assert!(own.run > 0);
     assert!(!who.is_empty());
-    let project = digest(&json!(own.project));
-    format!(
-        "talk-{project}-{}-{}",
-        own.run,
-        digest(&json!([who, files]))
-    )
+    let prefix = talk_prefix(&own.project);
+    format!("{prefix}{}-{}", own.run, digest(&json!([who, files])))
 }
 
 fn verb(machine: &dyn Machine, args: &[&str]) -> Result<String> {
@@ -499,7 +502,7 @@ fn configured(config: &Value, runner: &str) -> Result<String> {
 
 pub fn tidy(machine: &dyn Machine, project: &str, run: Option<u64>) -> Result<()> {
     assert!(!project.is_empty());
-    let own = format!("talk-{}-", digest(&json!(project)));
+    let own = talk_prefix(project);
     forget_closed(project)?;
     let names = names(machine)?;
     let (open, runs) = (open_copies(project)?, open_runs(project)?);
