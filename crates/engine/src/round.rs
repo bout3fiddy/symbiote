@@ -119,10 +119,14 @@ impl Controller<'_> {
         }
         let is_out = |run: &u64| held.get(run).is_some_and(Option::is_none);
         let can_ask = self.options.can_ask;
-        if let Some(fix) = self.repo.take_recheck(now_ms()?, can_ask, &is_out) {
+        let mut look = self.look()?;
+        let is_held = |run: &u64| {
+            let asked = |row: &Waiting| row.kind == Kind::Approval && row.run == Some(*run);
+            is_out(run) || self.options.only_requested && !look.line.offered.iter().any(asked)
+        };
+        if let Some(fix) = self.repo.take_recheck(now_ms()?, can_ask, &is_held) {
             return Ok(Some(Turn::Recheck(Box::new(fix))));
         }
-        let mut look = self.look()?;
         let due = look.due(can_ask, &is_out);
         for rank in [Rank::Report, Rank::Asked] {
             if due.is_none_or(|(_, due)| due > rank)
@@ -132,6 +136,9 @@ impl Controller<'_> {
             }
         }
         let Some((id, _)) = due else {
+            if self.options.only_requested {
+                return Ok(None);
+            }
             let round = self.simulate(&look).unwrap_or_else(|error| {
                 eprintln!("Left the simulator out: {error:#}");
                 None
@@ -143,6 +150,10 @@ impl Controller<'_> {
             return round.map_or(Ok(None), |round| Box::new(round).begin(self));
         };
         *tried = Some(Tried::Run(id));
+        self.resume(held, id)
+    }
+
+    fn resume(&mut self, held: &mut Held, id: u64) -> Result<Option<Turn>> {
         let (next, row) = self.repo.begun(id)?;
         let known = held.remove(&id).flatten();
         assert!(known.iter().all(|round| round.ticket.id == id));
@@ -247,8 +258,8 @@ impl Controller<'_> {
         let (now_ms, options) = (now_ms()?, &self.options);
         let db = self.repo.store().moment()?;
         let look = Look {
-            line: Repo::queue(&db, now_ms)?,
-            paused: Repo::paused(&db, now_ms)?,
+            line: Repo::queue(&db, now_ms, options.only_requested)?,
+            paused: Repo::paused(&db, now_ms, options.only_requested)?,
             open_runs: Repo::open_runs(&db)?,
             can_hunt: options.can_ask && Repo::hunts(&db, now_ms)? < options.hunts_per_day,
         };
@@ -293,7 +304,7 @@ impl Controller<'_> {
         self.repo.study(&inventory)?;
         let (base, runtime) = (inventory.base.clone(), inventory.selection());
         let mut plan = self.repo.plan(inventory, runtime)?;
-        let may = (rank, can_ask, can_hunt);
+        let may = (rank, can_ask, can_hunt, self.options.only_requested);
         let mut selection = Selection::resolve(self.repo, &mut plan, hunters, may, tried)?;
         let Some(step) = selection.start.take() else {
             *look = self.look()?;

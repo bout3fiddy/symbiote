@@ -577,6 +577,8 @@ struct Attach {
         value_parser=clap::value_parser!(u32).range(1..)
     )]
     hunts_per_day: u32,
+    #[arg(long, value_name="N", help=help::USD_PER_DAY, value_parser=daily_usd)]
+    usd_per_day: Option<f64>,
     #[arg(
         long,
         conflicts_with = "auto_land",
@@ -585,6 +587,15 @@ struct Attach {
     github: bool,
     #[arg(long,help=help::AUTO_LAND)]
     auto_land: bool,
+}
+
+fn daily_usd(text: &str) -> Result<f64> {
+    let usd: f64 = text.parse()?;
+    ensure!(
+        usd.is_finite() && usd > 0.0,
+        "expected a positive dollar amount"
+    );
+    Ok(usd)
 }
 
 fn report(value: Value, json: bool) {
@@ -708,15 +719,20 @@ fn preview(repo: &Repo, runtime: Option<Runtime>, json: bool) -> Result<()> {
 fn status(path: &Path, json: bool) -> Result<()> {
     let repo = connect(path, Access::Existing)?.repo;
     let today = repo.hunts_today()?;
-    report(
-        json!({
-            "checkout":repo.root,"state_dir":repo.state_dir,"hunts_today":today,
-            "running":repo.running()?,"paused":repo.is_paused()?,"jobs":repo.working()?,
-            "unfinished":repo.unfinished()?,"bugs":repo.bug_counts()?,
-            "approvals":repo.approvals()?,
-            "controller":symbiote_service::status(&repo)?,
-            "automatic":repo.automatic()?,"recent":repo.recent()?}),
-        json,
-    );
+    let controller = symbiote_service::status(&repo)?;
+    let mut value = json!({
+        "checkout":repo.root,"state_dir":repo.state_dir,"hunts_today":today,
+        "running":repo.running()?,"paused":repo.is_paused()?,"jobs":repo.working()?,
+        "unfinished":repo.unfinished()?,"bugs":repo.bug_counts()?,
+        "approvals":repo.approvals()?, "controller":controller,
+        "automatic":repo.automatic()?,"recent":repo.recent()?});
+    if controller["usd_per_day"].is_number()
+        && let Ok(used) = symbiote_providers::budget::spent_today(&storage_home()?, &repo.project())
+    {
+        assert!(used.is_finite());
+        assert!(used >= 0.0);
+        value["usd_today"] = json!(used);
+    }
+    report(value, json);
     Ok(())
 }

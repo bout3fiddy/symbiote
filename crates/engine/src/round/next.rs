@@ -129,7 +129,11 @@ impl Repo {
         Ok(runs)
     }
 
-    pub(crate) fn paused(db: &Reader, now_ms: u64) -> Result<Vec<(u64, Option<Action>, Rank)>> {
+    pub(crate) fn paused(
+        db: &Reader,
+        now_ms: u64,
+        only_requested: bool,
+    ) -> Result<Vec<(u64, Option<Action>, Rank)>> {
         let sql = line::climbing(
             "SELECT coalesce(record ->> '$.run.bug', record ->> '$.run.row') FROM run
                 WHERE id IN (SELECT id FROM unfinished WHERE after_ms <= ?1)",
@@ -139,9 +143,9 @@ impl Repo {
                         ELSE 'own' END)
                 FROM unfinished JOIN run USING (id) LEFT JOIN up ON up.parent IS NULL
                     AND up.id = coalesce(run.record ->> '$.run.bug', run.record ->> '$.run.row')
-                WHERE after_ms <= ?1 ORDER BY run.id",
+                WHERE after_ms <= ?1 AND (NOT ?2 OR asked IN (1, 2)) ORDER BY run.id",
         );
-        let paused = db.read::<(u64, Value, Rank)>(&sql, [now_ms])?;
+        let paused = db.read::<(u64, Value, Rank)>(&sql, (now_ms, only_requested))?;
         assert!(paused.len() <= state::HISTORY_MAX);
         assert!(paused.iter().all(|(run, ..)| *run > 0));
         let step = |step| serde_json::from_value::<Step>(step).ok()?.action();

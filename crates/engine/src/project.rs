@@ -436,7 +436,7 @@ impl Repo {
         let mut out = BTreeSet::new();
         let working = self.working()?.into_iter();
         let working = working.filter(|run| is_held(run.action)).map(|run| run.id);
-        let mut paused = Self::paused(&self.store().reader()?, i64::MAX as u64)?;
+        let mut paused = Self::paused(&self.store().reader()?, i64::MAX as u64, false)?;
         paused
             .retain(|(_, step, _)| step.is_some_and(|step| step == Action::Hunt || !is_held(step)));
         let is_free = |id: &u64| paused.iter().any(|(run, ..)| run == id);

@@ -2,7 +2,7 @@ mod ledger;
 
 use crate::sandbox::{Availability, Capacity};
 use anyhow::{Result, ensure};
-pub use ledger::{Accounts, store};
+pub use ledger::{Accounts, index_days, spent_today, store};
 pub(crate) use ledger::{Books, keys};
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
@@ -101,6 +101,16 @@ impl Pace {
         assert!(!self.accounts.is_empty());
         assert!(self.accounts.values().all(Account::valid));
         &self.accounts
+    }
+
+    pub fn project_width(&self, width: usize, limit_usd: f64) -> usize {
+        assert!(width <= WORKERS_MAX);
+        let nano = |usd: f64| (usd * 1e9).round() as u64;
+        let total: u64 = self.accounts().values().map(|one| nano(one.day_usd)).sum();
+        let share = nano(limit_usd).clamp(1, total) * width as u64;
+        let places = share.div_ceil(total) as usize;
+        assert!(places <= width);
+        places
     }
 
     pub fn live_width(&self) -> Result<usize> {

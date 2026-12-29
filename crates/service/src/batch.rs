@@ -90,15 +90,6 @@ impl<H: Host> Service<'_, H> {
         let wait_ms = first_ms.map_or(DAY_MS, |at_ms| at_ms.saturating_sub(now_ms));
         Ok(wait_ms.div_ceil(1000).min(DAY_SECS))
     }
-
-    fn hunts_left(&self) -> Result<u32> {
-        let limit = self.settings.hunts_per_day;
-        let used = self.repo.hunts_today()?;
-        let left = limit.saturating_sub(used);
-        assert!(left <= limit);
-        assert_eq!(left == 0, used >= limit);
-        Ok(left)
-    }
 }
 
 impl<S: SignIn> Watch<S> {
@@ -187,6 +178,7 @@ struct Pool<'a, H> {
 struct Flight {
     delivery: bool,
     is_due: bool,
+    is_spent: bool,
     last_look: Instant,
 }
 
@@ -237,6 +229,7 @@ impl<H: Host> Pool<'_, H> {
         let mut flight = Flight {
             delivery: active,
             is_due: true,
+            is_spent: false,
             last_look: Instant::now(),
         };
         let result = self.execute(watch, &mut flight);
@@ -257,9 +250,18 @@ impl<H: Host> Pool<'_, H> {
         }
         let due_secs = self.service.due_secs(watch)?;
         assert!(due_secs <= DAY_SECS);
-        let is_spent = self.service.hunts_left()? == 0 && due_secs > 0;
-        let (reason, planned_secs) = if done.is_none() && is_spent {
-            ("daily_limit", Some(due_secs.min(REMOTE_WAKE_SECS)))
+        let hunts_done = due_secs > 0 && repo.hunts_today()? >= settings.hunts_per_day;
+        let (reason, planned_secs) = if done.is_none() && (flight.is_spent || hunts_done) {
+            let mut wait = if due_secs == 0 {
+                REMOTE_WAKE_SECS
+            } else {
+                due_secs
+            };
+            if flight.is_spent {
+                let left_ms = DAY_MS - now_ms()? % DAY_MS;
+                wait = wait.min(left_ms.div_ceil(1000));
+            }
+            ("daily_limit", Some(wait.min(REMOTE_WAKE_SECS)))
         } else {
             after_batch(done, settings.interval_secs.min(due_secs))
         };
@@ -305,7 +307,7 @@ impl<H: Host> Pool<'_, H> {
                 }
                 if flight.is_due && batch.has_room(room) {
                     watch.has_news = false;
-                    let task = self.pick(watch, hunters, &batch, width, &mut broken);
+                    let task = self.pick(watch, hunters, &batch, width, flight, &mut broken);
                     let task = broken.sift(task);
                     flight.is_due = task.is_some();
                     if let Some(task) = task {
@@ -343,12 +345,21 @@ impl<H: Host> Pool<'_, H> {
         hunters: &[&str],
         batch: &Batch,
         width: usize,
+        flight: &mut Flight,
         broken: &mut Broken,
     ) -> Result<Option<Task>> {
         assert!(batch.has_room(self.pace.room));
-        let elsewhere = self.pace.runs_elsewhere(&self.service.repo.project())?;
+        let project = self.service.repo.project();
+        let elsewhere = self.pace.runs_elsewhere(&project)?;
+        let settings = self.service.settings;
         self.control(|control| {
             control.options.can_ask = batch.has_room(width);
+            if let Some(limit) = settings.usd_per_day {
+                let used = symbiote_providers::budget::spent_today(&settings.home, &project)?;
+                flight.is_spent = used >= limit;
+                let share = self.pace.project_width(width, limit);
+                control.options.only_requested = flight.is_spent || batch.active() >= share.max(1);
+            }
             if !batch.leaves_room(width, elsewhere) {
                 control.options.hunts_per_day = 0;
             }
@@ -371,6 +382,7 @@ impl<H: Host> Pool<'_, H> {
             repo,
             options: Options {
                 can_ask: false,
+                only_requested: false,
                 hunts_per_day: settings.hunts_per_day,
                 runtime: settings.runtime,
                 stop: settings.stop,

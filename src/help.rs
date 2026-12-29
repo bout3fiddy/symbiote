@@ -51,6 +51,8 @@ pub const DRY_RUN: &str = "Preview without calling providers, using a temporary 
 pub const INTERVAL: &str = "Seconds to wait after a batch without a ready fix, default 0";
 pub const HUNTS_PER_DAY: &str =
     "Start at most this many hunts of its own per UTC day, without a limit by default";
+pub const USD_PER_DAY: &str =
+    "Pause automatic steps at this many USD per project per UTC day. Manual requests still run";
 pub const JSON: &str = "Emit machine-readable JSON with one object per event";
 pub const SEED: &str = "Choose a repeatable simulation seed";
 pub const RUNS: &str = "Set the number of simulated rounds";

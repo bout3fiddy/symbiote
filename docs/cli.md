@@ -37,6 +37,7 @@ A URL gets a clone of its own under `~/.symbiote/repos/`. Symbiote fast-forwards
 symbiote attach . --dry-run
 symbiote attach . --once --runtime rust
 symbiote attach https://github.com/owner/project.git --hunts-per-day 8
+symbiote attach . --usd-per-day 2
 ```
 
 | Option | Meaning |
@@ -45,6 +46,7 @@ symbiote attach https://github.com/owner/project.git --hunts-per-day 8
 | `--once` | Runs at most one round. A round that searches writes down what it found, and the next rounds prove and fix it. It ends without one when nothing is left to look at, or when fixes or money say wait. |
 | `--runtime NAME` | Picks which [runtime](profiles.md) to use when several fit. |
 | `--hunts-per-day N` | Starts at most this many hunts per UTC day, for example 8 hunts a day. Hunts for a bug you report do not count and never wait. When the number is reached, it still reads your documents, looks for the files behind each rule, and finishes the bugs it knows. There is no limit by default. |
+| `--usd-per-day N` | Sets a positive dollar limit for this project per UTC day. At the limit, automatic steps including reading documents, deriving rules and finding files wait. Steps in progress finish and work you request by hand can still start. There is no project spending limit by default. |
 | `--interval SECONDS` | Waits this long after a batch without a ready fix. |
 | `--auto-land` | Fast-forwards your branch to each checked fix, one round at a time. |
 
@@ -188,6 +190,12 @@ A running `attach` reads the limit again before every batch. When it sleeps beca
 A project's own records are in `.git/symbiote`. They contain code and failure details, so keep them private. Symbiote does not delete old records or `symbiote/…` branches.
 
 ## Spending
+
+Use `attach --usd-per-day 2` to give one project a daily allowance of $2 across all keys. `status` shows `usd_today` and `controller.usd_per_day`. The total counts requests started since midnight UTC, including manual work. Each open request counts as $0.25 until its deadline or settlement, whichever comes first. A later charge counts toward the day the request started. A refusal costs nothing. Restarting the service keeps the total. Leave off the option to remove the project limit.
+
+Automatic work gets the project's share of available places, rounded up. For example, $2 out of $20 with eight places gives the project one place. A step can make several requests, so its final cost can take the total over the limit. The shared limits below still apply to every request.
+
+The total can lag by one batch of concurrent steps and can undercount if the shared ledger drops older charges after 200,000 newer requests in one day, including when another service runs an older version.
 
 Set your own limits in `~/.symbiote/budget.json`. They cover model use for every project on this computer; a day starts at midnight UTC.
 

@@ -190,6 +190,12 @@ impl<W: Workers> Workers for Shift<'_, W> {
         if switches.is_costly.load(Ordering::Relaxed) {
             fill(home, 0.0)?;
         }
+        if matches!(step, Step::Read | Step::Derive | Step::Find)
+            && switches.is_fruitless.load(Ordering::Relaxed)
+        {
+            let basis = plan.basis.as_ref().context("missing request")?;
+            return Ok(Reply::Rows(vec![(basis.rows[0].id, vec![])]));
+        }
         if matches!(step, Step::Hunt) && switches.is_fruitless.swap(false, Ordering::Relaxed) {
             return Ok(Reply::Hunt(None));
         }
@@ -394,6 +400,7 @@ fn settings(home: &Path) -> Settings {
         home: home.to_owned(),
         runtime: None,
         hunts_per_day: 1,
+        usd_per_day: None,
         interval_secs: DAY_SECS,
         once: false,
         auto_land: false,
@@ -494,6 +501,117 @@ fn woken() -> Result<()> {
     notify_all(home.path())?;
     let told = sockets.map(|socket| socket.recv(&mut [0; 8]).is_ok());
     assert_eq!(told, [true, false], "woke the wrong programs");
+    Ok(())
+}
+
+pub(super) fn project_spending() -> Result<()> {
+    let dir = tempdir()?;
+    let budget = r#"{"BOUNDLESS_API_KEY":{"usd_per_day":5.6,"requests_at_once":10}}"#;
+    fs::write(dir.path().join("budget.json"), budget)?;
+    let pace = Pace::acquire_in(dir.path(), None)?;
+    assert_eq!(pace.project_width(10, 0.56), 1);
+    assert_eq!(pace.project_width(10, 0.560000001), 2);
+    for runtime in [Runtime::Python, Runtime::Go, Runtime::Rust] {
+        daily_spending(sample(runtime)).with_context(|| format!("{runtime:?}"))?;
+    }
+    Ok(())
+}
+
+fn daily_spending(case: Sample) -> Result<()> {
+    use symbiote_core::pace::{DAY_MS, HUNT_USD};
+    use symbiote_providers::budget::spent_today;
+    let (dir, home) = (tempdir()?, tempdir()?);
+    let home = home.path();
+    let repo = Arc::new(init(dir.path(), case)?);
+    let origin = Origin {
+        project: repo.project(),
+        run: 99,
+        attempt: 1,
+        step: "find".into(),
+    };
+    let pace = Pace::acquire_in(home, None)?;
+    let send = |from: &Origin| pace.send("any", Some(from))?.ok().context("held back");
+    pace.settle(&send(&origin)?, &Charge::Refused)?;
+    let _open = send(&origin)?;
+    let _other = send(&Origin {
+        project: "elsewhere".into(),
+        ..origin.clone()
+    })?;
+    for number in 1..=4 {
+        repo.add_row(&Draft {
+            parent: None,
+            words: format!("Limit {number} holds"),
+            body: Body::promise(String::new(), String::new()),
+            added_by: "model".into(),
+            run: None,
+        })?;
+    }
+    let attach = |limit, last| spending_round(&repo, home, case, limit, last);
+    let limit = Some(HUNT_USD + 1e-9);
+    attach(limit, 1)?;
+    assert_eq!(Some(spent_today(home, &repo.project())?), limit);
+    attach(limit, 1)?;
+    let wish = told::symbiote(&repo, &["add", "invariant", "A limit never increases"])?;
+    attach(limit, 2)?;
+    assert_eq!(repo.inspect(2, false)?["run"]["row"], wish["id"]);
+    Pace::acquire_in(&repo.root.join(".git/home"), None)?;
+    let other = told::symbiote(&repo, &["status"])?;
+    assert_eq!(other["controller"]["usd_per_day"], json!(limit));
+    assert!(other.get("usd_today").is_none());
+    let interrupted =
+        "UPDATE line SET outcome = 'interrupted' WHERE kind = 'behaviour' AND run = 1";
+    assert_eq!(repo.write(interrupted, [])?, 1);
+    let again = told::symbiote(&repo, &["add", "behaviour", "Limit 1 holds"])?;
+    assert_eq!(again["id"], repo.inspect(1, false)?["run"]["row"]);
+    attach(limit, 3)?;
+    assert_eq!(repo.inspect(3, false)?["run"]["row"], again["id"]);
+    attach(None, 4)?;
+    crate::pace::pass(home, DAY_MS)?;
+    attach(limit, 5)?;
+    assert_eq!(spent_today(home, &repo.project())?, 1e-9);
+    let from = Origin { run: 5, ..origin };
+    let _lost = send(&from)?;
+    let late = send(&from)?;
+    attach(limit, 5)?;
+    let expire = "UPDATE request SET closes_ms = at_ms WHERE run = 5 AND charge IS NULL";
+    assert_eq!(store(home).change(|db| Ok(db.execute(expire, [])?))?, 2);
+    assert_eq!(spent_today(home, &repo.project())?, 1e-9);
+    attach(limit, 6)?;
+    pace.settle(&late, &Charge::Answered(10_000_000))?;
+    assert_eq!(spent_today(home, &repo.project())?, 0.010000002);
+    Ok(())
+}
+
+fn spending_round(
+    repo: &Arc<Repo>,
+    home: &Path,
+    case: Sample,
+    usd_per_day: Option<f64>,
+    last: u64,
+) -> Result<()> {
+    let settings = Settings {
+        once: true,
+        stop: || false,
+        usd_per_day,
+        ..settings(home)
+    };
+    let (mut stage, heard) = Stage::new(repo, home, false);
+    stage.case = case;
+    let switches = &stage.upstream.switches;
+    switches.is_fruitless.store(true, Ordering::Relaxed);
+    let before = repo.last_run()?;
+    symbiote_service::run(repo, &settings, &stage)?;
+    assert_eq!(repo.last_run()?, last);
+    let event = if before == last {
+        "daily_limit"
+    } else {
+        "complete"
+    };
+    let mark = heard.try_iter().find(|notice| notice["event"] == event);
+    assert_eq!(
+        mark.context("wrong rest")?["usd_per_day"],
+        json!(usd_per_day)
+    );
     Ok(())
 }
 

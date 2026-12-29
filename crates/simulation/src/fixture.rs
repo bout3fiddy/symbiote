@@ -172,11 +172,12 @@ const BASICS: [Scene; 6] = [
     ("concurrent work", recovery::queue_replay),
 ];
 
-const SCENES: [Scene; 45] = [
+const SCENES: [Scene; 46] = [
     ("known holes", advisory::holes),
     ("resolved update", preview::replay),
     ("sealed update", preview::sealing),
     ("service", service::replay),
+    ("project spending", service::project_spending),
     ("interrupted bug", resume::interrupted_replay),
     ("existing assertion history", checks::existing_test_history),
     ("existing assertion", checks::failing_suite),
@@ -521,6 +522,7 @@ fn options() -> Options {
 fn hunting(hunts_per_day: u32) -> Options {
     Options {
         can_ask: true,
+        only_requested: false,
         hunts_per_day,
         runtime: None,
         stop: || false,

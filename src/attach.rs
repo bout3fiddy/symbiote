@@ -84,10 +84,13 @@ pub(super) fn run(args: Attach, json: bool) -> Result<()> {
     let lease = repo.lease(LEASE_WAIT)?;
     assert!(repo.running()?);
     assert!(args.hunts_per_day > 0);
+    assert!(args.usd_per_day.is_none_or(f64::is_finite));
+    assert!(args.usd_per_day.is_none_or(|usd| usd > 0.0));
     let settings = Settings {
         home: storage_home()?,
         runtime: args.runtime,
         hunts_per_day: args.hunts_per_day,
+        usd_per_day: args.usd_per_day,
         interval_secs: args.interval,
         once: args.once,
         auto_land: args.auto_land,

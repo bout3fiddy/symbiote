@@ -156,15 +156,16 @@ impl Selection {
         repo: &Repo,
         plan: &mut Plan,
         hunters: &[&str],
-        (rank, can_ask, can_hunt): (Rank, bool, bool),
+        (rank, can_ask, can_hunt, only_requested): (Rank, bool, bool, bool),
         tried: &mut Option<Tried>,
     ) -> Result<Self> {
         let runtime = plan.recipe.runtime;
         let busy = repo.held_files(Action::Hunt, &plan.base.head)?;
         let held = repo.held_files(Action::Prove, &plan.base.head)?;
-        let line = Repo::queue(&repo.store().moment()?, now_ms()?)?;
+        let line = Repo::queue(&repo.store().moment()?, now_ms()?, only_requested)?;
         let mut offered = line.offered;
         let is_own = rank == Rank::Own;
+        assert!(!only_requested || !is_own);
         let is_idle = is_own && offered.iter().all(|row| row.step != Action::Prove);
         let is_idle = is_idle && line.seats.has(Action::Prove);
         if is_idle && list_failure(repo, plan)? {
@@ -379,7 +380,7 @@ impl Repo {
             &repo,
             &mut plan,
             hunters,
-            (Rank::Own, true, true),
+            (Rank::Own, true, true, false),
             &mut None,
         )?;
         let row = first.bug.or(first.row).map(|id| repo.row(id)).transpose()?;

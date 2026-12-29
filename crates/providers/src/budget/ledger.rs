@@ -3,8 +3,10 @@ use anyhow::{Context, Result, ensure};
 use serde::Deserialize;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
-use symbiote_core::pace::{AT_ONCE, Account, HUNT_USD, RUN_USD, Refusal, USD_DAY_MAX};
-use symbiote_core::request::{Charge, FLYING_MAX, GROUP_MS, LISTED_MS, OPEN_MAX, Sent};
+use symbiote_core::pace::{AT_ONCE, Account, DAY_MS, HUNT_USD, RUN_USD, Refusal, USD_DAY_MAX};
+use symbiote_core::request::{
+    Charge, FLYING_MAX, GROUP_MS, HOLD_NANO_USD, LISTED_MS, OPEN_MAX, Sent,
+};
 use symbiote_engine::database::{Database, Saving, record, rows};
 use symbiote_engine::process::MODEL_KEY;
 use symbiote_engine::{Bill, BudgetStop, Origin, now_ms};
@@ -74,6 +76,27 @@ pub(crate) struct Books<'a> {
 
 pub fn store(home: &Path) -> Database {
     Database::new(home.join(FILE), SCHEMA, VERSION)
+}
+
+pub fn index_days(home: &Path) -> Result<()> {
+    let sql = "CREATE INDEX IF NOT EXISTS request_day ON request (project, at_ms)";
+    store(home).change(|db| Ok(db.execute_batch(sql)?))
+}
+
+pub fn spent_today(home: &Path, project: &str) -> Result<f64> {
+    let now = now_ms()?;
+    let start = now - now % DAY_MS;
+    assert!(!project.is_empty());
+    assert!(start.is_multiple_of(DAY_MS));
+    assert!(start <= now && now < start + DAY_MS);
+    let sql = "SELECT json_quote(coalesce(sum(coalesce(nano_usd, ?4)), 0))
+        FROM request INDEXED BY request_day
+        WHERE project = ?1 AND at_ms >= ?2 AND at_ms < ?3
+          AND (charge IS NOT NULL OR closes_ms > ?5) AND charge IS NOT '\"refused\"'";
+    let params = (project, start, start + DAY_MS, HOLD_NANO_USD, now);
+    let total = store(home).read::<u64>(sql, params)?;
+    assert!(total.len() <= 1);
+    Ok(*total.first().context("missing request ledger")? as f64 / 1e9)
 }
 
 pub(crate) fn keys(home: &Path) -> Result<Vec<String>> {

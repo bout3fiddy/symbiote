@@ -120,7 +120,7 @@ pub(super) fn served(
     repo: &Repo,
     event: &str,
     wait_secs: u64,
-    hunts_per_day: u32,
+    settings: &super::Settings,
 ) -> Result<Value> {
     assert!(!event.is_empty());
     assert!(event != "stopped" || wait_secs == 0);
@@ -131,14 +131,17 @@ pub(super) fn served(
             json!([])
         }
     };
-    let value = json!({
+    let mut value = json!({
         "event": event,
         "since_ms": now_ms()?,
         "pid": std::process::id(),
         "wait_secs": wait_secs,
-        "hunts_per_day": hunts_per_day,
+        "hunts_per_day": settings.hunts_per_day,
         "attention": attention,
     });
+    if let Some(limit) = settings.usd_per_day {
+        value["usd_per_day"] = json!(limit);
+    }
     write(repo, SERVICE, &value)?;
     Ok(value)
 }

@@ -51,7 +51,8 @@ const ADD: &str = "INSERT INTO line (kind, parent, words, body, added_by, run, s
     DO UPDATE SET
         after_ms = iif(excluded.added_by = 'agent' AND state = 'waiting', 0, after_ms),
         words = iif(excluded.added_by = 'agent' AND state <> 'done', excluded.words, words),
-        added_by = iif(excluded.added_by = 'agent' AND state <> 'done', 'agent', added_by)
+        added_by = iif(excluded.added_by = 'agent' AND
+            (state <> 'done' OR outcome = 'interrupted'), 'agent', added_by)
     RETURNING id";
 const TAKE: &str =
     "UPDATE line SET state = 'taken', run = ?2, tries = tries + 1, takes = takes + 1,
@@ -169,7 +170,7 @@ const OFFERED: &str = "SELECT json_object('id', id, 'run', run, 'tries', tries, 
                 ORDER BY path))
         AND NOT EXISTS (SELECT 1 FROM line AS bug
             WHERE bug.parent = last AND bug.outcome = 'landed')
-    WHERE up.parent IS NULL";
+    WHERE up.parent IS NULL AND (NOT ?2 OR asked IN (1, 2))";
 const ABOVE: &str = "WITH RECURSIVE up (id, kind, parent) AS (
         SELECT id, kind, parent FROM line WHERE id = ?1
         UNION ALL
@@ -612,9 +613,9 @@ impl Repo {
         Ok(found)
     }
 
-    pub(crate) fn queue(db: &Reader, now_ms: u64) -> Result<Queue> {
+    pub(crate) fn queue(db: &Reader, now_ms: u64, only_requested: bool) -> Result<Queue> {
         let sql = climbing(DUE, &format!(", {HELD} {OFFERED}"));
-        let waiting = db.read::<Waiting>(&sql, [now_ms])?;
+        let waiting = db.read::<Waiting>(&sql, (now_ms, only_requested))?;
         assert!(waiting.len() / (Kind::Approval as usize + 1) <= OPEN_MAX as usize);
         assert!(waiting.iter().all(|row| row.id > 0));
         let mut was_idle = false;
@@ -636,7 +637,7 @@ impl Repo {
     }
 
     pub fn offered(&self, now_ms: u64) -> Result<Vec<Waiting>> {
-        Ok(Self::queue(&self.store().moment()?, now_ms)?.offered)
+        Ok(Self::queue(&self.store().moment()?, now_ms, false)?.offered)
     }
 
     pub fn hunts_today(&self) -> Result<u32> {

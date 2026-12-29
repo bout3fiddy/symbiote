@@ -38,6 +38,7 @@ pub struct Settings {
     pub home: PathBuf,
     pub runtime: Option<Runtime>,
     pub hunts_per_day: u32,
+    pub usd_per_day: Option<f64>,
     pub interval_secs: u64,
     pub once: bool,
     pub auto_land: bool,
@@ -79,6 +80,10 @@ pub fn run<H: Host>(repo: &Repo, settings: &Settings, host: &H) -> Result<()> {
     assert!(settings.interval_secs <= DAY_SECS);
     assert!(!settings.auto_land || !repo.automatic()?);
     std::fs::create_dir_all(&settings.home)?;
+    if let Some(limit) = settings.usd_per_day {
+        assert!(limit.is_finite() && limit > 0.0);
+        symbiote_providers::budget::index_days(&settings.home)?;
+    }
     let service = Service {
         repo,
         settings,
@@ -174,7 +179,7 @@ impl<H: Host> Service<'_, H> {
     fn mark(&self, event: &str, delay_secs: u64) -> Result<()> {
         assert!(!event.is_empty());
         assert!(delay_secs <= DAY_SECS);
-        let value = notice::served(self.repo, event, delay_secs, self.settings.hunts_per_day)?;
+        let value = notice::served(self.repo, event, delay_secs, self.settings)?;
         self.host.report(value);
         Ok(())
     }
