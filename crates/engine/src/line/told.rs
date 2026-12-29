@@ -404,7 +404,7 @@ pub(crate) fn drop_bug(
     Ok(())
 }
 
-pub(super) fn unused(db: &Saving<'_>, above: u64) -> Result<()> {
+pub(crate) fn unused(db: &Saving<'_>, above: u64) -> Result<()> {
     assert!(above > 0);
     db.execute(UNUSED, [above])?;
     assert!(rows::<Row>(db, GIVEN, ("fix", above))?.is_empty());

@@ -63,7 +63,7 @@ A bug stays in line until its fix is merged or declined, or until its file or ru
 
 Every step of a round is saved along with the step that comes next. When a round is cut off by a crash, a restart or a failing service, it resumes at the same step under the same number without repeating or paying again for finished steps. When Symbiote is stopped, it begins nothing new and lets go of the project at once, but ends the steps it has begun: requests that are already running may take up to ten more minutes, so that no paid answer is lost. Another `symbiote attach` can start in the meantime and takes over everything else. After a restart it resumes at once; after a service failure it waits one minute and then ten.
 
-A step that is cut off three times in a row ends the round, and so does a failure before any bug is found (in which case another model looks at the file). When the default branch has advanced and a finished fix is re-checked, those checks are saved and resumed the same way.
+A step that is cut off three times in a row ends the round, and so does a failure before any bug is found (in which case another model looks at the file). When the default branch has advanced and a finished fix is re-checked, those checks are saved and resumed the same way. When it changes the files of a fix that brings its own test before that fix is checked for the first time, the checks run on the new version at once, as long as the fix still fits there.
 
 If a request's price never becomes known, that round ends for good because Symbiote cannot tell what it spent; the bug it found stays in line, and a new round continues from there without a second hunt.
 
@@ -94,7 +94,7 @@ Words alone cannot stand for files, a test or a patch: those three have to be gi
 
 A fix waits until the bug is proved. If another fix is already being checked by then, yours is next in case that one fails. If your patch fails, the next writer is told why.
 
-You cannot approve your own fix: a manually added fix is always reviewed by models, and an approval of it is refused. An approval applies to one model-written fix as it is now. If that fix fails, is rewritten or was reviewed before, the approval ends as `stale`, and models review the next one unless you approve that too. If the default branch changes the same files before the fix is merged, models review the two together. The project's tests run either way.
+You cannot approve your own fix: a manually added fix is always reviewed by models, and an approval of it is refused. An approval applies to one model-written fix as it is now. If that fix fails, is rewritten, moves to a new version of its files or was reviewed before, the approval ends as `stale`, and models review the next one unless you approve that too. If the default branch changes the same files before the fix is merged, models review the two together. The project's tests run either way.
 
 Adding the same thing again gives the same row. A row Symbiote already found jumps ahead in the queue, one it had given up on starts again, and one that has ended stays as it is. Only files and bugs that have ended get a new row.
 

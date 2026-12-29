@@ -137,22 +137,26 @@ pub(super) fn round(
     edit: Value,
     is_redone: bool,
 ) -> Result<symbiote_engine::Record> {
-    let mut team = Team {
+    let mut controller = Controller {
+        repo,
+        options: options(),
+        emit: &mut |_| {},
+    };
+    let run = controller.round(&mut team(case, edit, is_redone)?)?;
+    let run = run.context("missing round")?;
+    assert_eq!(run.ticket.undo.is_some(), is_redone, "took the wrong work");
+    Ok(run)
+}
+
+pub(super) fn team(case: Sample, edit: Value, is_redone: bool) -> Result<impl Workers> {
+    Ok(Team {
         model: Redoer {
             case,
             edit,
             is_redone,
         },
         sandbox: Disposable::new(case)?,
-    };
-    let mut controller = Controller {
-        repo,
-        options: options(),
-        emit: &mut |_| {},
-    };
-    let run = controller.round(&mut team)?.context("missing round")?;
-    assert_eq!(run.ticket.undo.is_some(), is_redone, "took the wrong work");
-    Ok(run)
+    })
 }
 
 struct Redoer {

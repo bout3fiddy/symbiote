@@ -24,8 +24,7 @@ use symbiote_core::line::{Kind, OPEN_MAX, Seats, Waiting, is_quiet, line_up};
 use symbiote_core::pace::DAY_MS;
 use symbiote_core::{Action, Claim, Outcome, Severity};
 pub use told::Told;
-use told::unused;
-pub(crate) use told::{drop_bug, hand_over};
+pub(crate) use told::{drop_bug, hand_over, unused};
 
 pub const AGENT: &str = "agent";
 pub const IDLE: &str = "idle";

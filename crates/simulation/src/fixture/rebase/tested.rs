@@ -6,10 +6,7 @@ pub(super) fn replay(case: Sample) -> Result<()> {
     beside(case).context("other work beside a re-check")?;
     outrun(case, false).context("main moved before the work began")?;
     outrun(case, true).context("a pause before the work began")?;
-    let case = Sample {
-        metadata: r#"{"packageManager":"bun@1.3.5","scripts":{"test":"bun test"}}"#,
-        ..case
-    };
+    let case = with_tests(case);
     for (change, failures, end, paid) in [
         (Change::Disjoint, 0, "landed", 0),
         (Change::Disjoint, 2, "rejected", 0),
@@ -17,6 +14,15 @@ pub(super) fn replay(case: Sample) -> Result<()> {
     ] {
         moved(case, change, failures, (end, paid))
             .with_context(|| format!("{change:?}, {failures} failed runs"))?;
+    }
+    for (change, is_elsewhere, is_renewed) in [
+        (Change::Disjoint, false, false),
+        (Change::Overlap, false, true),
+        (Change::Overlap, true, false),
+        (Change::Conflict, false, false),
+    ] {
+        overtaken(case, change, is_elsewhere, is_renewed)
+            .with_context(|| format!("{change:?} before the check, {is_elsewhere}"))?;
     }
     let head =
         "import { expect, test } from 'bun:test'\nimport { clampToMaximum } from './range'\n";
@@ -152,18 +158,210 @@ fn outrun(case: Sample, is_paused: bool) -> Result<()> {
     Ok(())
 }
 
-fn moved(case: Sample, change: Change, failures: u32, (end, paid): (&str, u32)) -> Result<()> {
+fn overtaken(case: Sample, change: Change, is_elsewhere: bool, is_renewed: bool) -> Result<()> {
     let dir = tempdir()?;
-    let repo = init(dir.path(), case)?;
+    let (repo, mut team) = written(case, dir.path())?;
+    told::approve(&repo, &json!(repo.rows(Some(Kind::Fix), None)?[0]))?;
+    if is_elsewhere {
+        repo.git(&["switch", "-qc", "elsewhere"])?;
+    }
+    let before = repo.base()?.head;
+    advance(&repo, case, change)?;
+    let main = repo.base()?.head;
+    let run = finished(&repo, &mut team)?;
+    assert_eq!(run.outcome, Outcome::Ready);
+    let base = [&before, &main][usize::from(is_renewed)];
+    assert_eq!(&run.ticket.base.head, base, "checked on the wrong version");
+    let shown = repo.inspect(run.ticket.id, true)?;
+    assert_eq!(shown["evidence"]["run"]["base"], shown["run"]["base"]);
+    let given = repo.rows(Some(Kind::Approval), None)?.pop();
+    let is_stale = given.is_some_and(|row| row.outcome == Some(Outcome::Stale));
+    assert_eq!(is_stale, is_renewed, "approved another version");
+    if !is_renewed {
+        return Ok(());
+    }
+    let mut host = MemHost {
+        main,
+        ..Default::default()
+    };
+    let mut probe = RebaseProbe::new(case, Verdict::Approve)?;
+    let settled = follow(&repo, run.ticket.id, &mut host, &mut probe)?;
+    assert_eq!(settled, ("landed".to_owned(), 0));
+    assert_eq!((host.merges, probe.dispatches), (1, 0), "checked twice");
+    Ok(())
+}
+
+fn with_tests(case: Sample) -> Sample {
+    Sample {
+        metadata: r#"{"packageManager":"bun@1.3.5","scripts":{"test":"bun test"}}"#,
+        ..case
+    }
+}
+
+pub(super) fn cut_off() -> Result<()> {
+    let dir = tempdir()?;
+    let case = with_tests(bun());
+    let (repo, team) = written(case, dir.path())?;
+    let fix = repo.rows(Some(Kind::Fix), None)?.remove(0);
+    let id = fix.run.context("no waiting round")?;
+    for attempt in 1..=3 {
+        if attempt == 3 {
+            advance(&repo, case, Change::Overlap)?;
+        }
+        let task = controller(&repo).pick(&mut Held::new(), team.models())?;
+        assert_eq!(task.context("no verification")?.run, id);
+        assert_eq!(repo.recover(&|_| false)?, [id]);
+    }
+    let run = repo.inspect(id, false)?;
+    assert_eq!(run["run"]["base"]["head"], repo.base()?.head);
+    assert_eq!(run["outcome"], "interrupted", "renewal reset the limit");
+    Ok(())
+}
+
+pub(super) fn unreadable() -> Result<()> {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+
+    let dir = tempdir()?;
+    let case = with_tests(bun());
+    let (repo, team) = written(case, dir.path())?;
+    let before = repo.base()?.head;
+    let fix = repo.rows(Some(Kind::Fix), None)?.remove(0);
+    let id = fix.run.context("no waiting round")?;
+    fs::write(dir.path().join(OsStr::from_bytes(b"other-\xff")), "extra")?;
+    repo.git(&["add", "-A"])?;
+    advance(&repo, case, Change::Disjoint)?;
+    let diff = ["diff", "--name-only", "--no-renames", "-z", &before, "HEAD"];
+    assert!(repo.git(&diff).is_err(), "expected an unreadable path");
+    let task = controller(&repo).pick(&mut Held::new(), team.models())?;
+    assert_eq!(task.context("diff error stopped verification")?.run, id);
+    assert_eq!(repo.working()?[0].action, Action::Verify);
+    assert_eq!(repo.inspect(id, false)?["run"]["base"]["head"], before);
+    Ok(())
+}
+
+pub(super) fn unkept() -> Result<()> {
+    let dir = tempdir()?;
+    let case = with_tests(bun());
+    interrupted_repair(case).context("interrupted while replacing a renewed fix")?;
+    for (limit, end) in [(2, Outcome::Ready), (1, Outcome::Interrupted)] {
+        approved(case, limit, end).with_context(|| format!("approved with a limit of {limit}"))?;
+    }
+    let (repo, mut team) = written(case, dir.path())?;
+    advance(&repo, case, Change::Overlap)?;
+    let mut controller = controller(&repo);
+    let task = controller.pick(&mut Held::new(), team.models())?;
+    let task = task.context("no work")?;
+    let mut probe = RebaseProbe::new(case, Verdict::Approve)?;
+    probe.twist = Some(Twist::Late);
+    assert!(controller.work(task, &mut probe)?.is_continue());
+    let proof = repo.rows(Some(Kind::Proof), None)?.remove(0);
+    assert_eq!(proof.state, symbiote_engine::line::Progress::Waiting);
     let policy = dir.path().join(".git/policy.json");
-    fs::write(&policy, r#"{"retain_regression":true}"#)?;
+    fs::write(&policy, r#"{"retain_regression":false}"#)?;
     repo.policy(Some(&policy))?;
+    let run = finished(&repo, &mut team)?;
+    assert_eq!(
+        run.outcome,
+        Outcome::Interrupted,
+        "proven on another version"
+    );
+    Ok(())
+}
+
+fn interrupted_repair(case: Sample) -> Result<()> {
+    let dir = tempdir()?;
+    let (repo, mut team) = written(case, dir.path())?;
+    commit(&repo, "other.test.ts", Some("export const other = 1\n"))?;
+    advance(&repo, case, Change::Overlap)?;
+    let policy = dir.path().join(".git/policy.json");
+    let before = repo.rows(Some(Kind::Proof), None)?.remove(0);
+    for action in [Action::Verify, Action::Repair] {
+        let task = controller(&repo).pick(&mut Held::new(), team.models())?;
+        let id = task.context("missing step")?.run;
+        assert_eq!(repo.working()?[0].action, action);
+        assert_eq!(repo.recover(&|_| false)?, [id]);
+        let keep = action == Action::Verify;
+        let rules = json!({"retain_regression":keep,"exclude":["range.test.ts"]});
+        fs::write(&policy, rules.to_string())?;
+        repo.policy(Some(&policy))?;
+    }
+    let saved = repo.rows(Some(Kind::Proof), None)?.remove(0);
+    assert_eq!((saved.id, saved.tries), (before.id, before.tries));
+    assert!(json!(saved)["body"]["attempts"]["correction"]["patch_error"].is_string());
+    let run = finished(&repo, &mut team)?;
+    assert_eq!(run.outcome, Outcome::Interrupted, "lost the renewed base");
+    Ok(())
+}
+
+fn approved(case: Sample, limit: u32, end: Outcome) -> Result<()> {
+    let dir = tempdir()?;
+    let (repo, mut team) = written(case, dir.path())?;
+    commit(&repo, "range.test.ts", Some("export const prior = 1\n"))?;
+    for action in [Action::Verify, Action::Review] {
+        let mut controller = controller(&repo);
+        let task = controller.pick(&mut Held::new(), team.models())?;
+        let task = task.context("missing step")?;
+        assert_eq!(repo.working()?[0].action, action);
+        controller.options.stop = || true;
+        assert!(controller.work(task, &mut team)?.is_continue());
+    }
+    let policy = dir.path().join(".git/policy.json");
+    let rules = json!({"hardening_paths":["range.test.ts"],"max_files":limit});
+    fs::write(&policy, rules.to_string())?;
+    repo.policy(Some(&policy))?;
+    let mut controller = controller(&repo);
+    let task = controller.pick(&mut Held::new(), team.models())?;
+    let done = controller.work(task.context("no restart")?, &mut team)?;
+    let run = done.break_value().context("unexpected replacement")?;
+    assert_eq!(run.ticket.base, repo.base()?);
+    assert_eq!(run.outcome, end, "lost approval or allowed another repair");
+    Ok(())
+}
+
+fn controller(repo: &Repo) -> Controller<'_> {
+    Controller {
+        repo,
+        options: options(),
+        emit: Box::leak(Box::new(|_| {})),
+    }
+}
+
+fn finished(repo: &Repo, team: &mut impl Workers) -> Result<Record> {
+    controller(repo).round(team)?.context("missing round")
+}
+
+fn written(case: Sample, root: &Path) -> Result<(Repo, impl Workers + use<>)> {
+    let repo = init(root, case)?;
+    switch_on(&repo)?;
     crate::delivery::preflight(&repo)?;
+    let mut team = redone::team(case, own_test(case), false)?;
+    for _ in 0..STEPS_MAX {
+        if !repo.rows(Some(Kind::Fix), None)?.is_empty() {
+            return Ok((repo, team));
+        }
+        let mut controller = controller(&repo);
+        let task = controller.pick(&mut Held::new(), team.models())?;
+        let task = task.context("no work")?;
+        drop(controller.work(task, &mut OneFind(&mut team))?);
+    }
+    bail!("no fix written in {STEPS_MAX} steps")
+}
+
+fn own_test(case: Sample) -> Value {
     let fix = [case.path, case.before, case.after];
     let mut edit = edits(&[fix, ["range.test.ts", "", case.probe]]);
     edit["test"] = json!("limit");
     edit["invariant"] = json!("The lower number wins.");
-    let id = redone::round(&repo, case, edit, false)?.ticket.id;
+    edit
+}
+
+fn moved(case: Sample, change: Change, failures: u32, (end, paid): (&str, u32)) -> Result<()> {
+    let dir = tempdir()?;
+    let repo = init(dir.path(), case)?;
+    switch_on(&repo)?;
+    crate::delivery::preflight(&repo)?;
+    let id = redone::round(&repo, case, own_test(case), false)?.ticket.id;
     advance(&repo, case, change)?;
     let main = repo.base()?.head;
     let mut host = MemHost {

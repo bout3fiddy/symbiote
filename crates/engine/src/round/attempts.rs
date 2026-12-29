@@ -19,6 +19,8 @@ pub(super) struct Attempts {
     approved_patch: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     passed: Vec<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(super) is_renewed: bool,
 }
 
 impl Attempts {

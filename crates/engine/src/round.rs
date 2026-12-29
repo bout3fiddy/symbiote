@@ -223,6 +223,9 @@ impl Controller<'_> {
             next.attempts.untested(fix, &why);
             next.step = next.step.untested();
         }
+        if next.attempts.is_renewed && !matches!(next.step, Step::Publish(_)) {
+            ensure!(plan.kept_test.is_ok(), "missing proof on the new base");
+        }
         Ok((plan, snapshot, next))
     }
 
@@ -385,6 +388,51 @@ impl Round {
         Ok(())
     }
 
+    fn renew(&mut self, controller: &Controller<'_>) -> Result<bool> {
+        let repo = controller.repo;
+        let (Step::Verify(fix), Ok(_)) = (&self.next.step, &self.plan.kept_test) else {
+            return Ok(false);
+        };
+        let Ok(base) = repo.base() else {
+            return Ok(false);
+        };
+        let earlier = &self.plan.base;
+        if base.branch != earlier.branch || base.head == earlier.head {
+            return Ok(false);
+        }
+        let mut run = repo.trace(self.ticket.id)?.context("missing trace")?;
+        assert_eq!(&run.run.base, earlier);
+        run.run.base = base;
+        let moved = repo.moved(&run, &earlier.head).unwrap_or_default();
+        if moved.is_empty() {
+            return Ok(false);
+        }
+        let (claim, hunter) = (&fix.proof.claim, self.next.hunter.as_deref());
+        let Ok((plan, snapshot)) = controller.rebuild(&run, Some(claim), hunter) else {
+            return Ok(false);
+        };
+        if plan.kept_test.is_err() || snapshot.kept_tests(&plan, &fix.edit).is_err() {
+            return Ok(false);
+        }
+        assert!(!run.is_pending());
+        (self.ticket, self.plan, self.snapshot) = (run.run, plan, snapshot);
+        self.next.attempts.is_renewed = true;
+        Ok(true)
+    }
+
+    fn renewed(&mut self, db: &Saving<'_>, trace: &mut Trace) -> Result<()> {
+        assert!(self.next.attempts.is_renewed);
+        let fix = self.row.as_mut().context("a fix without its row")?;
+        assert_eq!(fix.body.kind(), Kind::Fix);
+        fix.body = Body::Fix(json!(self.next));
+        line::write(db, fix, None)?;
+        line::unused(db, fix.id)?;
+        trace.run.base.clone_from(&self.ticket.base);
+        let companions = self.plan.companions.iter().map(|c| c.path.clone());
+        trace.companions = companions.collect();
+        self.evidence(db, &self.next.step)
+    }
+
     fn begin(mut self: Box<Self>, controller: &mut Controller<'_>) -> Result<Option<Turn>> {
         let Some(action) = self.next.step.action() else {
             return self.finish(controller).map(Some);
@@ -400,13 +448,19 @@ impl Round {
         let (repo, id) = (controller.repo, self.ticket.id);
         assert!(id > 0);
         assert_eq!(self.next.step.action(), Some(action));
+        let is_renewed = self.renew(controller)?;
         let is_begun = repo.change(|db| {
             if repo.is_paused()? {
                 return Ok(false);
             }
             self.claim(db)?;
             self.drop_row(db, Outcome::Stale)?;
-            journal::update(db, id, |trace| trace.begin(action))?;
+            journal::update(db, id, |trace| {
+                if is_renewed {
+                    self.renewed(db, trace)?;
+                }
+                trace.begin(action)
+            })?;
             Ok(true)
         })?;
         if is_begun {
@@ -604,6 +658,12 @@ impl Round {
         if let Some(fix) = self.row.take_if(|row| row.body.kind() > kind) {
             line::done(db, &fix, end)?;
             self.row = line::open(db, self.ticket.id)?;
+            if end == Outcome::Stale {
+                let proof = self.row.as_mut().context("missing proof")?;
+                assert_eq!(proof.body.kind(), Kind::Proof);
+                proof.body = Body::Proof(json!(self.next));
+                line::write(db, proof, None)?;
+            }
         }
         assert!(self.row.iter().all(|row| row.body.kind() <= kind));
         Ok(())
