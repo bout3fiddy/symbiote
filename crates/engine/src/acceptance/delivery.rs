@@ -486,7 +486,10 @@ impl Repo {
         }
         if is_final {
             let why = Some(&*told.text).filter(|text| !text.is_empty());
-            let receipt = fix.job.receipt(Outcome::Rejected, Gate::Failed, None)?;
+            let receipt = Receipt {
+                is_sent_back: true,
+                ..fix.job.receipt(Outcome::Rejected, Gate::Failed, None)?
+            };
             let told = self.end(&[(fix.row.clone(), receipt)], why, passed)?;
             let _ = fix.job.clear_branch(remote);
             return Ok(Step::Ended(told));

@@ -1,5 +1,9 @@
 use super::approved::two;
 use super::*;
+use crate::fixture::hunt::{at_once, found, one, work};
+use crate::fixture::intent::listed;
+use symbiote_core::accept::TRIES_MAX;
+use symbiote_engine::line::Progress;
 
 const LONG_FIX: &str = "Math                                                                  .min";
 const WIDE_RULE: &str = "import { test, expect } from 'bun:test'\n\
@@ -18,6 +22,9 @@ pub(super) fn replay(case: Sample) -> Result<()> {
             .with_context(|| format!("main {before:?}, then {own:?}, then red"))?;
     }
     mended(case)?;
+    for is_moved in [false, true] {
+        sent_back(case, is_moved).with_context(|| format!("sent back, moved {is_moved}"))?;
+    }
     for denied in [false, true] {
         for failures in [1, 2] {
             let passes = !denied && failures == 1;
@@ -104,6 +111,40 @@ fn flaky(
             last.map(|stage| &stage["meter"]["summary"]),
             Some(&json!(told))
         );
+    }
+    Ok(())
+}
+
+fn sent_back(case: Sample, is_moved: bool) -> Result<()> {
+    let dir = tempdir()?;
+    let repo = one(dir.path())?;
+    crate::delivery::preflight(&repo)?;
+    let mut hunts = vec![found("upper bound", case.probe)];
+    for _ in 0..2 {
+        assert_eq!(work(&repo, &hunts, "incomplete")?.0, Outcome::Rejected);
+        hunts.clear();
+        at_once(&repo)?;
+    }
+    for state in &[Progress::Waiting, Progress::Done][usize::from(is_moved)..] {
+        assert_eq!(work(&repo, &[], "supported")?.0, Outcome::Ready);
+        let id = repo.last_run()?;
+        let verdict = if is_moved {
+            advance(&repo, case, Change::RejectedReview)?;
+            Verdict::Reject
+        } else {
+            Verdict::Approve
+        };
+        let mut host = MemHost {
+            failures: TRIES_MAX,
+            ..MemHost::at(repo.base()?.head)
+        };
+        let mut probe = RebaseProbe::new(case, verdict)?;
+        assert_eq!(follow(&repo, id, &mut host, &mut probe)?.0, "rejected");
+        assert_eq!(repo.inspect(id, false)?["delivery"]["gate"], "failed");
+        assert_eq!(probe.verify_calls, u32::from(is_moved));
+        let bug = listed(&repo, Kind::Bug)?.pop().context("no bug")?;
+        assert_eq!(bug.state, *state, "one more round, and only one");
+        at_once(&repo)?;
     }
     Ok(())
 }

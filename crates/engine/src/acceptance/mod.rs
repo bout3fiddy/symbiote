@@ -200,6 +200,7 @@ impl Approval {
             repository: policy.repository.clone(),
             merged: merged.map(str::to_owned),
             shared: !self.group.is_empty(),
+            is_sent_back: false,
             gate,
             own,
             before: None,
@@ -329,6 +330,8 @@ pub struct Receipt {
     pub note: Option<String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub shared: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub is_sent_back: bool,
 }
 
 impl Receipt {

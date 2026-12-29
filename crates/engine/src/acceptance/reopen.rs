@@ -153,6 +153,7 @@ impl Repo {
             outcome,
             note: Some(why.to_owned()),
             shared: false,
+            is_sent_back: false,
         };
         self.end(&[(fix, receipt)], Some(why), vec![]).map(drop)
     }

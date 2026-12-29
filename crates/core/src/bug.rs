@@ -12,6 +12,7 @@ pub struct Tried {
     pub outcome: Option<Outcome>,
     pub nano_usd: u64,
     pub is_refused: bool,
+    pub is_sent_back: bool,
 }
 
 pub fn is_miss(outcome: Outcome) -> bool {
@@ -49,6 +50,7 @@ pub fn closes(is_reported: bool, runs: &[Tried]) -> Option<Outcome> {
     assert!(!runs.is_empty());
     assert!(!is_settled || !is_reported || !is_miss(last));
     let rounds = runs.iter().filter(|run| !run.is_refused).count();
-    let is_given_up = rounds >= RUNS_MAX || nano_usd(runs) >= NANO_USD_MAX;
+    let extra = usize::from(runs.iter().any(|run| run.is_sent_back));
+    let is_given_up = rounds >= RUNS_MAX + extra || nano_usd(runs) >= NANO_USD_MAX;
     (is_settled || is_given_up).then_some(last)
 }

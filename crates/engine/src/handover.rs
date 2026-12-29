@@ -175,6 +175,7 @@ impl Repo {
             before: None,
             outcome,
             shared: false,
+            is_sent_back: false,
             note,
         };
         let record = self.change(|db| {
