@@ -54,6 +54,12 @@ spare() {
     [ "$(available)" -ge $((idle_mb + reserve_mb)) ] || exit 75
 }
 
+group() {
+    service=$(sed -n 's|.*/\([^/]*\)\.service$|\1|p' "/proc/$$/cgroup" |
+        tr -c 'A-Za-z0-9\n' _ | cut -c 1-200)
+    echo "$1${service:+-$service}.slice"
+}
+
 is_base() {
     [ "$(btrfs property get -ts "$1" ro)" = ro=true ]
 }
@@ -161,9 +167,9 @@ case "$verb $#" in
         copy=$(at "$name")
         shift
         case $verb in
-            run) slice=agents.slice ;;
+            run) slice=agents ;;
             check)
-                slice=checks.slice
+                slice=checks
                 exec 7>>"$checks"
                 flock --shared 7
                 touch "$ended"
@@ -171,20 +177,20 @@ case "$verb $#" in
                     echo 1 >/sys/fs/cgroup/idle.slice/cgroup.kill
                 ;;
             idle)
-                slice=idle.slice
+                slice=idle
                 owner=$(ps -o ppid= -p "$PPID" | tr -d ' ')
                 spare
                 guard=$watch
                 ;;
         esac
         hold "$copy" --exclusive
-        [ "$verb" = idle ] || run "$slice" "$name" "$copy" "$@"
+        [ "$verb" = idle ] || run "$(group "$slice")" "$name" "$copy" "$@"
         code=0
         (
             exec 7>>"$checks"
             flock --nonblock 7 || exit 75
             rm -f "$ended"
-            run "$slice" "$name" "$copy" "$@"
+            run "$slice.slice" "$name" "$copy" "$@"
         ) || code=$?
         [ ! -e "$ended" ] || exit 75
         exit "$code"

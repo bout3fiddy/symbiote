@@ -155,7 +155,11 @@ shares() {
     copy check check-b off 60 sh -c "$busy" &
     two=$!
     sleep 5
-    result "$(told check-a Slice) $(told check-b Slice)" "agents.slice checks.slice" \
+    agents=$(told check-a Slice) checks=$(told check-b Slice)
+    service=$(sed -n 's|.*/\([^/]*\)\.service$|\1|p' /proc/self/cgroup |
+        tr -c 'A-Za-z0-9\n' _ | cut -c 1-200)
+    part=${service:+-$service}
+    result "$agents $checks" "agents$part.slice checks$part.slice" \
         "agents and checks have a share each"
     times=$(($(told check-b CPUUsageNSec) / $(told check-a CPUUsageNSec)))
     [ "$times" -ge 3 ] && times="3 or more"
