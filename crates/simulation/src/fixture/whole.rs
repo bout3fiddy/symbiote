@@ -1,10 +1,10 @@
-use super::hunt::{found, nothing, work};
+use super::hunt::{Call, found, nothing, work};
 use super::intent::{Answers, commit, ends, listed, request, round, start, tried};
 use super::*;
 use symbiote_core::Severity;
 use symbiote_core::intent::PLACES_MAX;
 use symbiote_core::line::{Kind, STANDING};
-use symbiote_engine::line::{AGENT, Body, Draft, Files, Formula, Invariant, Said};
+use symbiote_engine::line::{AGENT, Body, Draft, Files, Formula, Invariant, Place, Said};
 use symbiote_providers::catalog::DEEPSEEK;
 
 const OPENED: &str = "Somebody opens a saved list";
@@ -28,6 +28,7 @@ const SHOWN: &str = "import { limit } from './helper'\n\
 
 pub(super) fn replay() -> Result<()> {
     from_the_code()?;
+    wrong_guess()?;
     spanned()?;
     unnamed()?;
     in_turn()?;
@@ -38,8 +39,11 @@ pub(super) fn replay() -> Result<()> {
 
 fn guessed(step: &str, tries: usize, request: &Value) -> Value {
     let start = |line: &str| json!({"words":OPENED,"starts":[{"source":"other.ts","words":line}]});
+    let known = request["known"].to_string();
+    assert!(!known.contains(SECOND), "a guess is known as a promise");
     match step {
-        "read" if tries == 0 => json!({"behaviours":[start("export const invented = 1")]}),
+        "derive" if request["behaviour"].is_string() => json!({"invariants":[],"why":"None."}),
+        "read" if tries == 0 => json!({"behaviours":[start("clampToMaximum(n, 9)")]}),
         "read" => json!({"behaviours":[start(START)]}),
         "derive" => {
             assert_eq!(request["action"], OPENED);
@@ -51,6 +55,69 @@ fn guessed(step: &str, tries: usize, request: &Value) -> Value {
             "files":[{"path":"other.ts","why":"It shows it."}]}),
         _ => json!({"finding":null,"covered":"nothing"}),
     }
+}
+
+pub(super) fn opened(paths: &[&str]) -> Draft {
+    let start = |path: &&str| Said {
+        source: (*path).into(),
+        words: START.into(),
+    };
+    let mut body = Body::promise(String::new(), String::new());
+    if let Body::Behaviour(action) = &mut body {
+        action.starts = paths.iter().map(start).collect();
+    }
+    Draft {
+        parent: None,
+        words: OPENED.into(),
+        body,
+        added_by: DEEPSEEK.into(),
+        run: None,
+    }
+}
+
+fn wrong_guess() -> Result<()> {
+    let dir = tempdir()?;
+    let repo = start(dir.path())?;
+    let done = "UPDATE line SET state = 'done', outcome = 'written' WHERE id = ?1";
+    let action = repo.add_row(&opened(&["other.ts"]))?;
+    let rule = repo.add_row(&Draft {
+        parent: Some(action),
+        added_by: DEEPSEEK.into(),
+        ..drafted(SECOND, Severity::Critical, false)
+    })?;
+    for row in [action, rule] {
+        assert_eq!(repo.write(done, [row])?, 1);
+    }
+    for path in ["range.ts", "other.ts"] {
+        let oid = repo.git(&["rev-parse", &format!("HEAD:{path}")])?;
+        let (path, why) = (path.into(), "It shows it.".into());
+        let files = vec![Place {
+            path,
+            oid: oid.trim().into(),
+            why,
+        }];
+        let (how, read) = ("It shows a number.".into(), None);
+        repo.add_row(&Draft {
+            parent: Some(rule),
+            words: SECOND.into(),
+            body: Body::Files(Files { how, files, read }),
+            added_by: DEEPSEEK.into(),
+            run: None,
+        })?;
+    }
+    let hunt = found("upper bound", sample(Runtime::Bun).probe);
+    let (outcome, crew) = work(&repo, &[hunt], "wrong_invariant")?;
+    assert_eq!(outcome, Outcome::Refuted);
+    assert_eq!(crew.steps(), ["hunt", "judge", "judge"], "asked for quotes");
+    let told = |call: &Call| call.request.contains("Nobody has promised it");
+    assert!(crew.asked.iter().all(told));
+    let rules = ends(&repo, Kind::Invariant)?;
+    assert_eq!(rules, [Some(Outcome::Declined)], "hunted again");
+    let files = ends(&repo, Kind::Files)?;
+    assert_eq!(files, [Some(Outcome::Declined), Some(Outcome::Stale)]);
+    let inbox = repo.inbox(9)?["items"].to_string();
+    assert!(!inbox.contains("disputed"), "a guess asks for a word");
+    Ok(())
 }
 
 fn from_the_code() -> Result<()> {
@@ -67,19 +134,31 @@ fn from_the_code() -> Result<()> {
         fs::write(repo.root.join(format!("more/{nr}.ts")), text)?;
     }
     repo.git(&["add", "more"])?;
+    let filler = "// It is long.\n".repeat(8 * 1024);
+    let long = format!("import {{ clampToMaximum }} from './range'\n{filler}{START}\n{filler}");
+    commit(&repo, "other.ts", Some(&long))?;
     commit(&repo, "more/last.ts", Some("export const last = 1\n"))?;
     let (outcome, asked) = round(&repo, guessed)?;
     let steps: Vec<_> = asked.iter().map(|one| one.0).collect();
     assert_eq!((outcome, &steps[..]), (Outcome::Written, &["read"; 2][..]));
-    assert!(asked[1].1.to_string().contains("export const invented"));
+    assert!(asked[1].1.to_string().contains("copy a whole line"));
     let action = listed(&repo, Kind::Behaviour)?.pop().context("no action")?;
     assert!(matches!(&action.body, Body::Behaviour(told) if told.starts[0].words == START));
     let (_, asked) = round(&repo, guessed)?;
     assert_eq!((asked.len(), asked[0].0), (1, "derive"));
     let sent = merge_payload(&asked[0].1)?;
     assert_eq!(sent["companions"][0]["path"], "other.ts");
+    let part = sent["companions"][0]["source"].as_str().context("cut")?;
+    assert!(part.contains(START) && (100_000..long.len()).contains(&part.len()));
     let guess = listed(&repo, Kind::Invariant)?.pop().context("no rule")?;
     assert_eq!((&*guess.words, guess.parent), (SECOND, Some(action.id)));
+    let promise = Body::promise(String::new(), String::new());
+    repo.add_row(&Draft {
+        words: RULE.into(),
+        body: promise,
+        ..opened(&[])
+    })?;
+    assert_eq!(round(&repo, guessed)?.1[0].0, "derive");
     let known = repo.add_row(&drafted(RULE, Severity::Low, false))?;
     let offered = repo.offered(0)?;
     let guess = offered.iter().find(|row| row.id == guess.id);

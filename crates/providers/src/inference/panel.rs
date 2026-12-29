@@ -723,6 +723,11 @@ pub(super) fn quoted(
 fn with_quotes(task: Exchange<'_>, mut vote: Value) -> Result<Value, &'static str> {
     let is_other = vote["reason"] == "sources_disagree";
     if let Some(rule) = rule_of(task).filter(|_| is_other || vote["reason"] == "wrong_invariant") {
+        let basis = task.plan.basis.as_ref();
+        if basis.is_some_and(|basis| basis.request["starts"].is_array()) {
+            vote["reason"] = json!("wrong_invariant");
+            return Ok(vote);
+        }
         let why = vote["summary"].as_str().unwrap_or_default();
         let from = (task.plan, task.snapshot);
         let why = quoted(from, (rule, &vote["quotes"]), (is_other, why))?;

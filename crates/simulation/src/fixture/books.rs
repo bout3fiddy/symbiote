@@ -691,14 +691,14 @@ pub(super) fn actions() -> Result<()> {
     repo.mark(&[save, more], None, None, Some(SAVE))?;
     let promise = promised(&repo, PROMISE)?;
     let wait = "UPDATE line SET after_ms = ?2 WHERE id = ?1";
-    assert_eq!(
-        repo.write(wait, (promise, symbiote_engine::now_ms()? + 600_000))?,
-        1
-    );
+    let soon = symbiote_engine::now_ms()? + 600_000;
+    assert_eq!(repo.write(wait, (promise, soon))?, 1);
     assert_eq!(round(&repo, action)?.1[0].0, "hunt");
     assert!(listed(&repo, Kind::Project)?.is_empty(), "still reading");
     let later = symbiote_engine::now_ms()? + symbiote_core::pace::DAY_MS;
     assert_eq!(repo.write(wait, (promise, later))?, 1);
+    let guess = repo.add_row(&super::whole::opened(&["other.ts"]))?;
+    assert_eq!(repo.write(wait, (guess, soon))?, 1);
     let moved = wide(&repo, BARE, Some(display))?;
     let (_, asked) = round(&repo, action)?;
     assert_eq!((asked.len(), asked[0].0), (1, "derive"));

@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use symbiote_core::intent::{
     BEHAVIOURS_MAX, Behaviour, Entry, Filing, HOW_CHARS_MAX, Hint, INVARIANTS_MAX, Invariant,
-    NewBook, PLACES_MAX, Place, Places, Reason, Said, Skipped, WAYS_MAX, plain, says, squeezed,
+    NewBook, PLACES_MAX, Place, Places, Reason, Said, Skipped, WAYS_MAX, squeezed,
 };
 use symbiote_core::knobs::KNOBS;
 use symbiote_core::standing::Seat;
@@ -24,6 +24,7 @@ const ACTION_RULES_MAX: usize = 4;
 const EVENT_CHARS_MAX: usize = 600;
 const GAP_CHARS_MAX: usize = 300;
 const ACTION_FILES_BYTES_MAX: usize = 224 * 1024;
+const CUT: &str = "[left out]\n";
 const COVERED: &str = include_str!("../../prompts/derive_covered.txt");
 const ACTION: &str = include_str!("../../prompts/derive_action.txt");
 const ACTIONS: &str = include_str!("../../prompts/read_actions.txt");
@@ -138,7 +139,9 @@ fn collect(
 fn evidence(plan: &Plan, snapshot: &Snapshot, basis: &Basis) -> Result<String> {
     let mut used = 0;
     let mut companions = vec![];
-    for path in &basis.action_paths {
+    let starts = basis.request["starts"].as_array();
+    let starts = || starts.into_iter().flatten();
+    for (at, path) in basis.action_paths.iter().enumerate() {
         if used == ACTION_FILES_BYTES_MAX {
             break;
         }
@@ -146,10 +149,17 @@ fn evidence(plan: &Plan, snapshot: &Snapshot, basis: &Basis) -> Result<String> {
             continue;
         }
         let source = context::read_source(snapshot, path)?;
-        if used + source.len() <= ACTION_FILES_BYTES_MAX {
-            used += source.len();
-            companions.push(json!({"path":path,"size":source.len(),"source":source}));
-        }
+        let left = ACTION_FILES_BYTES_MAX - used;
+        let own = starts().filter(|said| said["source"] == **path);
+        let own: Vec<_> = own.filter_map(|said| said["words"].as_str()).collect();
+        let share = left / (basis.action_paths.len() - at);
+        let part = match &own[..] {
+            _ if source.len() <= [share, left][usize::from(own.is_empty())] => source.clone(),
+            [] => continue,
+            own => around(&source, own, share),
+        };
+        used += part.len();
+        companions.push(json!({"path":path,"size":source.len(),"source":part}));
     }
     assert!(companions.len() <= plan.editable.len());
     assert!(used <= ACTION_FILES_BYTES_MAX);
@@ -182,7 +192,7 @@ fn answers(
         Step::Read if has_code(step, basis) => {
             let mut seen = BTreeSet::new();
             let mut is_line = |said: &Said| {
-                let line = (said.source.clone(), plain(&said.words));
+                let line = (said.source.clone(), squeezed(&said.words));
                 is_line(said, (plan, snapshot)) && seen.insert(line)
             };
             behaviours(data, |action| action.started(&mut is_line))
@@ -254,6 +264,43 @@ fn has_code(step: &Step, basis: &Basis) -> bool {
     }
 }
 
+fn line_of(text: &str, words: &str) -> Option<usize> {
+    let words = squeezed(words);
+    let is_code = words.contains(char::is_alphabetic);
+    let at = text
+        .lines()
+        .position(|line| is_code && squeezed(line) == words);
+    assert!(at.is_none() || is_code);
+    assert!(at.is_none_or(|at| at < text.len()));
+    at
+}
+
+fn around(source: &str, starts: &[&str], bytes_max: usize) -> String {
+    assert!(!starts.is_empty());
+    let lines: Vec<_> = source.split_inclusive('\n').collect();
+    let share = (bytes_max / starts.len()).saturating_sub(CUT.len());
+    let mut kept = BTreeSet::new();
+    for at in starts.iter().filter_map(|words| line_of(source, words)) {
+        let near = (0..lines.len()).flat_map(|far| [at.checked_sub(far), Some(at + far)]);
+        let mut used = 0;
+        for line in near.flatten().filter(|line| *line < lines.len()) {
+            used += lines[line].len() * usize::from(!kept.contains(&line));
+            if used > share {
+                break;
+            }
+            kept.insert(line);
+        }
+    }
+    let mut part = String::new();
+    for line in &kept {
+        let is_cut = *line > 0 && !kept.contains(&(line - 1));
+        part += ["", CUT][usize::from(is_cut)];
+        part += lines[*line];
+    }
+    assert!(part.len() <= bytes_max);
+    part
+}
+
 fn is_line(said: &Said, (plan, snapshot): (&Plan, &Snapshot)) -> bool {
     let path = &said.source;
     if !plan.editable.contains_key(path) || plan.recipe.runtime.is_test(path) {
@@ -261,7 +308,7 @@ fn is_line(said: &Said, (plan, snapshot): (&Plan, &Snapshot)) -> bool {
     }
     assert!(!path.is_empty());
     assert!(!path.starts_with('/'));
-    context::read_source(snapshot, path).is_ok_and(|text| says(&text, &said.words))
+    context::read_source(snapshot, path).is_ok_and(|text| line_of(&text, &said.words).is_some())
 }
 
 fn behaviours(

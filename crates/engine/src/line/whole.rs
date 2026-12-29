@@ -47,7 +47,7 @@ const PATHS: &str = "SELECT json_quote(value ->> '$.path')
     GROUP BY value ->> '$.path' ORDER BY count(*) DESC, value ->> '$.path' LIMIT ?2";
 const READING: &str = "SELECT EXISTS (SELECT 1 FROM line
     WHERE kind IN ('project', 'behaviour') AND state <> 'done' AND body ->> '$.action' IS NULL
-        AND after_ms <= ?1)";
+        AND body ->> '$.starts' IS NULL AND after_ms <= ?1)";
 const RETIRED: &str = "UPDATE line SET state = 'done', outcome = 'stale'
     WHERE kind = 'project' AND state = 'waiting' AND body ->> '$.action' IS NOT NULL
         AND body ->> '$.action' NOT IN (SELECT action FROM book WHERE action IS NOT NULL)";
@@ -87,9 +87,12 @@ impl Repo {
         if actions > 0 {
             return self.change(|db| ask_actions(db, head));
         }
+        if books > 0 {
+            return Ok(());
+        }
         let known = self.read::<Known>(&format!("{SAID}{KNOWN}"), [WHOLE])?;
         assert!(known.len() <= 1);
-        let is_due = books == 0 && known.first().is_some_and(is_due);
+        let is_due = known.first().is_some_and(is_due);
         let is_large = || inventory.versions().len() > PLACES_MAX;
         let path = if is_due {
             WHOLE
@@ -129,8 +132,8 @@ impl Repo {
 
     fn list(&self, plan: &Plan, row: &Row) -> Result<Option<Basis>> {
         assert!(is_whole(row));
-        let (_, actions) = self.read::<(u32, u32)>(&shelved(BOOKED), [])?[0];
-        if actions > 0 {
+        let (books, _) = self.read::<(u32, u32)>(&shelved(BOOKED), [])?[0];
+        if books > 0 {
             return Ok(None);
         }
         let known = self.known(Kind::Behaviour, None, KNOWN_BYTES_MAX[0])?;

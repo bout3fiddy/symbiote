@@ -215,7 +215,11 @@ pub(crate) fn decline(db: &Saving<'_>, row: &Row, why: Option<&String>) -> Resul
         return Ok(());
     }
     let why = why.map_or("Two judges held it against the project.", String::as_str);
-    refuse(db, rule.id, (Outcome::Disputed, why), false).map(drop)
+    let up = rule.parent.map(|up| super::row(db, up)).transpose()?;
+    let is_guess =
+        up.is_some_and(|up| matches!(up.body, Body::Behaviour(told) if !told.starts.is_empty()));
+    let end = [Outcome::Disputed, Outcome::Declined][usize::from(is_guess)];
+    refuse(db, rule.id, (end, why), false).map(drop)
 }
 
 pub(crate) fn refuse(

@@ -30,7 +30,8 @@ const KNOWN: &str = "SELECT json_quote(line.words
         || iif(line.outcome = 'declined', ' (declined'
             || coalesce(': ' || (line.body ->> '$.wrong'), ' by a person') || ')', ''))
     FROM line LEFT JOIN line AS up ON up.id = line.parent
-    WHERE line.kind = ?1 AND line.added_by <> 'symbiote' AND line.body ->> '$.starts' IS NULL
+    WHERE line.kind = ?1 AND line.added_by <> 'symbiote'
+        AND coalesce(line.body ->> '$.starts', up.body ->> '$.starts') IS NULL
         AND coalesce(line.outcome, '') NOT IN ('stale', 'duplicate')
         AND (line.body ->> '$.spans' IS NULL
             OR line.outcome = 'declined' AND line.body ->> '$.book' IS NOT NULL)

@@ -289,12 +289,14 @@ impl Behaviour {
                 "starts has {count} entries, 1 to {STARTS_MAX} are allowed"
             ));
         }
-        let mut is_code = |said: &Said| said.words.contains(char::is_alphabetic) && is_line(said);
+        let mut is_code =
+            |said: &Said| brief(&said.words, SENTENCE_CHARS_MAX).is_ok() && is_line(said);
         if let Some(said) = self.starts.iter().find(|said| !is_code(said)) {
             let (source, line) = (&said.source, &said.words);
             return Err(format!(
-                "starts has {line:.80} in {source:.80}: copy a line of a source file that is \
-                    no test, and give it to one action only"
+                "starts has {line:.80} in {source:.80}: copy a whole line of at most \
+                    {SENTENCE_CHARS_MAX} characters from a \
+                    source file that is no test, and give it to one action only"
             ));
         }
         assert!(!words.is_empty());
