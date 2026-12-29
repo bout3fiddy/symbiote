@@ -218,7 +218,7 @@ impl Repo {
         hunters: &[&str],
     ) -> Result<Option<Waiting>> {
         let now = crate::now_ms()?;
-        let line = Self::queue(&self.store().moment()?, now, false)?;
+        let line = Self::queue(&self.store().moment()?, now, (false, true))?;
         if !line.seats.has(Action::Hunt) || !line.is_quiet(tried, true) {
             return Ok(None);
         }

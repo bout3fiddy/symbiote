@@ -1,6 +1,7 @@
 use symbiote_core::Outcome;
 use symbiote_core::schedule::{
     Backoff, Batch, Completion, CutOff, Hunts, Places, Unfinished, WORKERS_MAX, after_batch,
+    is_fast_open,
 };
 
 pub(super) fn replay() {
@@ -84,6 +85,12 @@ fn places(width: usize, elsewhere: usize) -> Places {
 }
 
 fn hunting_share() {
+    let open = (0..40).filter(|starts| is_fast_open(*starts)).count();
+    assert_eq!(
+        (open, is_fast_open(0)),
+        (30, true),
+        "the fast track never rests"
+    );
     for (width, share, elsewhere, kept) in [
         (0, 0, 0, 0),
         (1, 1, 0, 0),
@@ -91,8 +98,8 @@ fn hunting_share() {
         (3, 3, 0, 1),
         (8, 8, 0, 3),
         (32, 32, 0, 12),
-        (32, 32, 20, 4),
-        (32, 32, 40, 0),
+        (32, 32, 20, 12),
+        (32, 32, 40, 12),
         (32, 8, 0, 3),
     ] {
         let mut batch = Batch::default();
@@ -100,7 +107,7 @@ fn hunting_share() {
             share,
             ..places(width, elsewhere)
         };
-        while batch.has_room(width.saturating_sub(elsewhere)) {
+        while batch.has_room(width) {
             let is_hunt = batch.hunts(now) == Hunts::Lead;
             now.hunting += usize::from(is_hunt);
             batch.start();

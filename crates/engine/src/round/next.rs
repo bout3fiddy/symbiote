@@ -142,7 +142,7 @@ impl Repo {
     pub(crate) fn paused(
         db: &Reader,
         now_ms: u64,
-        only_requested: bool,
+        (only_requested, is_fast): (bool, bool),
     ) -> Result<Vec<(u64, Option<Action>, Rank)>> {
         let sql = line::climbing(
             "SELECT coalesce(record ->> '$.run.bug', record ->> '$.run.row') FROM run
@@ -152,7 +152,7 @@ impl Repo {
                         WHEN asked = 1 OR run.record ->> '$.run.bug' IS NOT NULL THEN 'asked'
                         ELSE 'own' END, iif(run.record ->> '$.run.bug' IS NULL, NULL, up.harm),
                     run.record ->> '$.started_ms',
-                    iif(run.record ->> '$.run.bug' IS NULL, 0, coalesce(is_update, 0)))
+                    iif(run.record ->> '$.run.bug' IS NULL, 0, coalesce(is_urgent, 0)))
                 FROM unfinished JOIN run USING (id) LEFT JOIN up ON up.parent IS NULL
                     AND up.id = coalesce(run.record ->> '$.run.bug', run.record ->> '$.run.row')
                 WHERE after_ms <= ?1 AND (NOT ?2 OR asked IN (1, 2)) ORDER BY run.id",
@@ -166,13 +166,10 @@ impl Repo {
         assert!(paused.iter().all(|(run, ..)| *run > 0));
         let step = |step| serde_json::from_value::<Step>(step).ok()?.action();
         let paused = paused.into_iter();
-        let paused = paused.map(|(run, next, rank, harm, _, is_update)| {
-            let is_urgent = harm == Some(Severity::Critical) || is_update > 0;
-            (
-                run,
-                step(next),
-                [rank, Rank::Urgent][usize::from(is_urgent)],
-            )
+        let paused = paused.filter(|(.., is_urgent)| is_fast || *is_urgent == 0);
+        let paused = paused.map(|(run, next, rank, .., is_urgent)| {
+            let rank = [rank, Rank::Urgent][usize::from(is_urgent > 0)];
+            (run, step(next), rank)
         });
         Ok(Vec::from_iter(paused))
     }

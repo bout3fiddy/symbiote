@@ -87,7 +87,7 @@ impl Controller<'_> {
         assert!(held.keys().all(|run| *run > 0));
         for _ in 0..MISSES_MAX {
             let mut tried = None;
-            let error = match self.choose(held, hunters, &mut tried) {
+            let error = match self.next(held, hunters, &mut tried) {
                 Err(error) => error,
                 chosen => return chosen,
             };
@@ -108,6 +108,24 @@ impl Controller<'_> {
         anyhow::bail!("{MISSES_MAX} rows in a row can't be taken")
     }
 
+    fn next(
+        &mut self,
+        held: &mut Held,
+        hunters: &[&str],
+        tried: &mut Option<Tried>,
+    ) -> Result<Option<Turn>> {
+        assert!(tried.is_none());
+        if !self.options.is_fast {
+            let ordinary = self.choose(held, hunters, tried)?;
+            if ordinary.is_some() {
+                return Ok(ordinary);
+            }
+            (*tried, self.options.is_fast) = (None, true);
+        }
+        assert!(self.options.is_fast);
+        self.choose(held, hunters, tried)
+    }
+
     fn choose(
         &mut self,
         held: &mut Held,
@@ -118,20 +136,20 @@ impl Controller<'_> {
             return Ok(None);
         }
         let is_out = |run: &u64| held.get(run).is_some_and(Option::is_none);
-        let can_ask = self.options.can_ask;
+        let (can_ask, is_fast) = (self.options.can_ask, self.options.is_fast);
         let mut look = self.look()?;
         let is_held = |run: &u64| {
             let asked = |row: &Waiting| row.kind == Kind::Approval && row.run == Some(*run);
             is_out(run) || self.options.only_requested && !look.line.offered.iter().any(asked)
         };
-        if let Some(fix) = self.repo.take_recheck(now_ms()?, can_ask, &is_held) {
+        if is_fast && let Some(fix) = self.repo.take_recheck(now_ms()?, can_ask, &is_held) {
             return Ok(Some(Turn::Recheck(Box::new(fix))));
         }
         let begun = look.due((can_ask, false), &is_out);
         let hunts_lead = self.options.hunts == Hunts::Lead && begun.is_some();
         let due = begun.and_then(|_| look.due((can_ask, hunts_lead), &is_out));
         for rank in [Rank::Urgent, Rank::Report, Rank::Asked, Rank::Own] {
-            if (hunts_lead || rank != Rank::Own)
+            if (hunts_lead || !is_fast || rank != Rank::Own)
                 && due.is_none_or(|(_, due)| due > rank)
                 && let Some(round) = self.start(&mut look, hunters, rank, tried)?
             {
@@ -139,7 +157,7 @@ impl Controller<'_> {
             }
         }
         let Some((id, _)) = due.or(begun) else {
-            if self.options.only_requested {
+            if self.options.only_requested || !is_fast {
                 return Ok(None);
             }
             let round = self.simulate(&look).unwrap_or_else(|error| {
@@ -268,10 +286,11 @@ impl Controller<'_> {
 
     fn look(&self) -> Result<Look> {
         let (now_ms, options) = (now_ms()?, &self.options);
+        let which = (options.only_requested, options.is_fast);
         let db = self.repo.store().moment()?;
         let look = Look {
-            line: Repo::queue(&db, now_ms, options.only_requested)?,
-            paused: Repo::paused(&db, now_ms, options.only_requested)?,
+            line: Repo::queue(&db, now_ms, which)?,
+            paused: Repo::paused(&db, now_ms, which)?,
             open_runs: Repo::open_runs(&db)?,
             can_hunt: options.can_ask
                 && options.hunts != Hunts::Wait
@@ -306,14 +325,15 @@ impl Controller<'_> {
     ) -> Result<Option<Round>> {
         let (line, can_ask, can_hunt) = (&look.line, self.options.can_ask, look.can_hunt);
         assert!(can_ask || !can_hunt);
-        let is_open = can_ask && rank == Rank::Quiet && line.seats.has(Action::Hunt);
+        let is_turn = rank == Rank::Quiet || rank == Rank::Own && self.options.is_fast;
+        let is_open = can_ask && is_turn && line.seats.has(Action::Hunt);
         let mut offered = line.offered.iter();
         let is_new = offered.any(|row| {
             let is_due = row.rank <= rank || rank == Rank::Urgent;
             is_due && row.starts(rank, can_ask, can_hunt)
         });
         let is_idle = is_open && line.is_quiet(&BTreeSet::new(), can_hunt);
-        assert!(rank == Rank::Quiet || !is_idle);
+        assert!(rank >= Rank::Own || !is_idle);
         if !is_new && !is_idle || look.is_full() {
             return Ok(None);
         }
@@ -321,7 +341,8 @@ impl Controller<'_> {
         self.repo.study(&inventory)?;
         let (base, runtime) = (inventory.base.clone(), inventory.selection());
         let mut plan = self.repo.plan_current(inventory, runtime)?;
-        let may = (rank, can_ask, can_hunt, self.options.only_requested);
+        let which = (self.options.only_requested, self.options.is_fast);
+        let may = (rank, can_ask, can_hunt, which);
         let mut selection = Selection::resolve(self.repo, &mut plan, hunters, may, tried)?;
         let Some(step) = selection.start.take() else {
             *look = self.look()?;

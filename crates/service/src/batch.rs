@@ -6,7 +6,7 @@ use std::thread::Scope;
 use symbiote_core::Outcome;
 use symbiote_core::schedule::{
     Batch, Completion, DELIVERY_WAIT_SECS, Hunts, Places, REMOTE_WAKE_SECS, WORKERS_MAX,
-    after_batch, delay, sync_due,
+    after_batch, delay, is_fast_open, sync_due,
 };
 use symbiote_engine::{Controller, Options, Record, Round, Task, now_ms};
 use symbiote_providers::machine::{has_room, make_room};
@@ -404,11 +404,14 @@ impl<H: Host> Pool<'_, H> {
                 control.options.only_requested = flight.is_spent || is_over;
             }
             control.options.hunts = batch.hunts(places);
+            control.options.is_fast = is_fast_open(watch.starts);
             if broken.0.is_some() {
                 watch.recover(control.repo)?;
                 broken.0 = None;
             }
-            control.pick(&mut watch.held, hunters)
+            let task = control.pick(&mut watch.held, hunters)?;
+            watch.starts += u64::from(task.is_some());
+            Ok(task)
         })
     }
 
@@ -424,6 +427,7 @@ impl<H: Host> Pool<'_, H> {
             options: Options {
                 can_ask: false,
                 only_requested: false,
+                is_fast: true,
                 hunts: Hunts::Follow,
                 hunts_per_day: settings.hunts_per_day,
                 runtime: settings.runtime,

@@ -61,7 +61,7 @@ Every source file gets one look for broken behavior and one for security gaps. W
 
 Symbiote works through the queue in this order:
 
-1. Project rules that have not been checked yet or whose files changed, ordered by impact, then by recent changes, then by wait time. Every rule gets its first look before any gets a second, and a long list for one rule does not keep others from getting theirs.
+1. Project rules that have not been checked yet, then those whose files changed or that have places left, ordered by impact, then by recent changes, then by wait time. Every rule gets its first look before any gets a second, and a long list for one rule does not keep others from getting theirs.
 2. Changed files for the two general looks.
 3. Files that have not had the two general looks yet, along with the second look at a rule whose bug was just fixed.
 4. Another pass by other models when nothing else is left, starting where files were left unread or a look was cut off.

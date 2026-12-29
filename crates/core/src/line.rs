@@ -94,7 +94,7 @@ pub struct Waiting {
     pub security: bool,
     pub is_changed: bool,
     pub is_again: bool,
-    pub is_update: bool,
+    pub is_urgent: bool,
     pub harm: Option<Severity>,
 }
 
@@ -107,12 +107,12 @@ impl Waiting {
     fn is_first(&self) -> bool {
         assert!(self.kind == Kind::Files || self.looks == 0);
         assert!(self.kind == Kind::Files || !self.is_changed);
-        !self.is_again && (self.looks == 0 || self.is_changed)
+        !self.is_again && self.looks == 0
     }
 
     pub fn is_urgent(&self) -> bool {
         let is_open = matches!(self.kind, Kind::Bug | Kind::Proof | Kind::Fix);
-        is_open && (self.is_critical() || self.is_update)
+        is_open && self.is_urgent
     }
 
     pub fn turn(&self) -> Rank {
@@ -240,6 +240,23 @@ impl Seats {
             .any(|place| place.0 == kind && count >= place.1.saturating_mul(self.tables))
     }
 
+    fn order(&self, row: &Waiting, has_untouched: bool) -> (usize, usize) {
+        let place = PLACES.iter().position(|place| place.0 == row.kind);
+        let place = place.expect("a kind without a place");
+        if row.kind >= Kind::Bug {
+            return (0, place);
+        }
+        let share = self.share(row.step);
+        let is_later = row.kind == Kind::Files && row.takes_turn() && !row.is_first();
+        if !has_untouched || !is_later {
+            return (share, place);
+        }
+        assert!(place < PLACES.len());
+        let order = (share.max(self.share(Action::Find)), PLACES.len());
+        assert!(order > (share, place));
+        order
+    }
+
     fn share(&self, step: Action) -> usize {
         let seat = |step| match step {
             Action::Plan | Action::Baseline => Action::Hunt,
@@ -312,6 +329,8 @@ pub fn line_up(
         !row.is_behind && (row.is_urgent() || is_open && seats.has(row.step))
     });
     let is_search = |row: &Waiting| row.kind < Kind::Bug;
+    let is_untouched = |row: &Waiting| row.kind == Kind::Invariant && row.takes_turn();
+    let has_untouched = waiting.iter().any(is_untouched);
     let others = waiting.iter().filter(|row| !row.is_idle && is_search(row));
     let first = others
         .map(|row| row.rank)
@@ -325,12 +344,8 @@ pub fn line_up(
     let is_late = |row: &Waiting| row.rank > Rank::Report && row.is_idle == was_idle;
     let turn = |row: &Waiting| {
         let first = (row.turn(), is_search(row), row.rank);
-        let share = if is_search(row) {
-            seats.share(row.step)
-        } else {
-            0
-        };
-        (first, is_late(row), row.is_again, share, place(row))
+        let order = seats.order(row, has_untouched);
+        (first, is_late(row), row.is_again, order)
     };
     waiting.sort_by_cached_key(|row| {
         let harm = (row.harm.is_some(), Reverse(row.harm));

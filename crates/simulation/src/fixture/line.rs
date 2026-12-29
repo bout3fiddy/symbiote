@@ -27,6 +27,8 @@ pub(super) fn replay() -> Result<()> {
     alternating()?;
     seated();
     broad()?;
+    retried()?;
+    rated()?;
     mixed()?;
     piled_up()?;
     held_up()?;
@@ -68,7 +70,7 @@ fn waiting(id: u64, kind: Kind) -> Waiting {
         security: false,
         is_changed: false,
         is_again: false,
-        is_update: false,
+        is_urgent: false,
         harm: None,
     }
 }
@@ -116,9 +118,9 @@ fn in_order() {
         bug(7, 1, Rank::Report, None),
         bug(8, 0, Rank::Report, None),
     ];
-    assert_eq!(ids(bugs, &[]), [6, 8, 7, 4, 5, 2, 1, 3]);
+    assert_eq!(ids(bugs, &[]), [8, 7, 6, 4, 5, 2, 1, 3]);
     let update = Waiting {
-        is_update: true,
+        is_urgent: true,
         ..waiting(9, Kind::Proof)
     };
     let rows = vec![waiting(1, Kind::Fix), bug(2, 0, Rank::Report, None), update];
@@ -343,7 +345,7 @@ pub(super) fn critical() -> Result<()> {
     let under = "UPDATE line SET parent = CASE WHEN id = 12 THEN 4
         WHEN id % 2 = 0 OR id = 13 THEN 2 ELSE 3 END WHERE kind = 'files'";
     assert_eq!(queue.0.write(under, [])?, 8);
-    for id in [12, 4, 15, 10, 2, 6, 9, 8, 13, 1, 11, 3, 14, 16, 5, 7] {
+    for id in [12, 4, 10, 2, 9, 6, 13, 8, 15, 1, 11, 3, 14, 5, 16, 7] {
         let kind = if id > 8 { Files } else { Invariant };
         if id == 15 {
             let ask = "UPDATE line SET added_by = 'agent' WHERE id = 15";
@@ -393,15 +395,67 @@ fn broad() -> Result<()> {
         WHERE id IN (5, 6)";
     assert_eq!(queue.0.write(done, [])?, 2);
     assert!(is_sought()?, "one rule's long list holds up the others");
-    let mut rules = vec![];
-    for _ in 0..5 {
-        let mut offered = queue.0.offered(0)?.into_iter();
-        let next = offered.find(|row| row.kind == Files);
-        let next = next.context("no search")?.id;
-        rules.push(queue.0.above(next)?[0].parent.context("no rule")?);
-        queue.begin(next, None)?;
+    let mut taken = vec![];
+    for _ in 0..9 {
+        let next = queue.first()?.context("nothing waits")?;
+        let rule = "SELECT json_quote(coalesce(parent, id)) FROM line WHERE id = ?1";
+        let rule = queue.0.read::<u64>(rule, [next.id])?[0];
+        taken.push((next.kind, rule));
+        queue.begin(next.id, None)?;
     }
-    assert_eq!(rules, [4, 3, 2, 1, 1], "a second search before a first");
+    let first = [4, 3, 2].map(|rule| (Files, rule));
+    let sought = [1, 4, 3, 2].map(|rule| (Invariant, rule));
+    let order = [&first[..], &sought, &[(Files, 1); 2]].concat();
+    assert_eq!(taken, order, "a second search before every first");
+    Ok(())
+}
+
+fn retried() -> Result<()> {
+    for (state, outcome, next) in [
+        ("taken", None, 5),
+        ("waiting", Some("no_finding"), 5),
+        ("waiting", Some("interrupted"), 4),
+    ] {
+        let dir = tempdir()?;
+        let mut queue = Queue::new(dir.path())?;
+        queue.add(2, Kind::Invariant, &json!({}))?;
+        queue.add(3, Kind::Files, &json!({}))?;
+        let under = "UPDATE line SET parent = 1 + (id = 5) WHERE kind = 'files'";
+        assert_eq!(queue.0.write(under, [])?, 3);
+        let run = queue.begin(3, None)?;
+        let ended = "UPDATE run SET record = json_set(record, '$.outcome', ?2) WHERE id = ?1";
+        assert_eq!(queue.0.write(ended, (run, outcome))?, 1);
+        let back = "UPDATE line SET state = ?1, tries = 1, takes = 1 WHERE id = 3";
+        assert_eq!(queue.0.write(back, [state])?, 1);
+        let rows = queue.0.offered(0)?;
+        let first = rows.iter().find(|row| row.kind == Kind::Files);
+        assert_eq!(first.map(|row| row.id), Some(next), "{state} {outcome:?}");
+    }
+    Ok(())
+}
+
+fn rated() -> Result<()> {
+    let dir = tempdir()?;
+    let queue = Queue::new(dir.path())?;
+    queue.add(1, Kind::Invariant, &json!({"harm":"critical"}))?;
+    for body in [
+        json!({"claim":{}}),
+        json!({"claim":{"severity":"critical"}}),
+        json!({"claim":{},"update":{}}),
+        json!({"claim":{"severity":"high"}}),
+    ] {
+        queue.add(1, Kind::Bug, &body)?;
+    }
+    queue.add(4, Kind::Proof, &json!({}))?;
+    let under = "UPDATE line SET parent = iif(kind = 'bug', 1, id - 4) WHERE id > 1";
+    assert_eq!(queue.0.write(under, [])?, 8);
+    let mut rows = queue.0.offered(0)?;
+    rows.retain(|row| row.id > 1);
+    rows.sort_by_key(|row| row.id);
+    let urgent: Vec<_> = rows.iter().map(|row| (row.id, row.is_urgent())).collect();
+    let rated = [2, 3, 4, 5, 6, 7, 8, 9].map(|id| (id, matches!(id, 3 | 4 | 7 | 8)));
+    assert_eq!(urgent, rated, "a rule's rating opened the fast track");
+    assert_eq!(rows[0].harm, Some(Critical), "lost the rule's rating");
     Ok(())
 }
 
@@ -411,7 +465,7 @@ fn seated() {
         assert_eq!(offered(seats - 1), 1, "{kind:?} rests too early");
         assert_eq!(offered(seats), 0, "{kind:?} at {seats}");
         let critical = Waiting {
-            harm: Some(Critical),
+            is_urgent: true,
             ..waiting(1, kind)
         };
         let is_urgent = matches!(kind, Kind::Bug | Kind::Proof | Kind::Fix);
@@ -967,7 +1021,7 @@ pub(super) fn severity() -> Result<()> {
     use symbiote_core::pace::HOUR_MS;
     for kind in [Kind::Bug, Kind::Proof, Kind::Fix, Kind::Approval] {
         let fresh = Waiting {
-            harm: Some(High),
+            harm: Some(Critical),
             added_ms: HOUR_MS,
             ..waiting(2, kind)
         };

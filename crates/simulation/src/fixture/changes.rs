@@ -52,7 +52,7 @@ fn in_turn() {
         security: false,
         is_changed,
         is_again,
-        is_update: false,
+        is_urgent: false,
         harm: Some(harm),
     };
     let (first, again) = ((false, false), (false, true));
@@ -100,7 +100,7 @@ fn in_turn() {
     });
     let ids = line_up(looked.to_vec(), &empty, false, false);
     let ids = ids.iter().map(|row| row.id).collect::<Vec<_>>();
-    assert_eq!(ids, [6, 4, 1, 2, 5, 3], "one rule keeps the others waiting");
+    assert_eq!(ids, [4, 6, 1, 5, 3, 2], "one rule keeps the others waiting");
 }
 
 fn next(repo: &Repo, answers: Answers) -> Result<(&'static str, Value)> {
@@ -317,7 +317,7 @@ fn looked_at(repo: &Repo) -> Result<()> {
         assert_eq!(both.files[0].why, "range.ts decides");
         let offered = repo.offered(u64::MAX >> 1)?;
         let order: Vec<_> = offered.iter().map(|row| (row.id, row.is_again)).collect();
-        let next = [(first.id, false), (second.id, false), (fresh, false)];
+        let next = [(fresh, false), (first.id, false), (second.id, false)];
         assert_eq!(order[..3], next);
         assert!(order[3..].iter().all(|(_, is_again)| *is_again));
     }
@@ -415,8 +415,8 @@ fn changed_first() -> Result<()> {
     let own = |(words, path): (&str, &str)| (path.to_owned(), words.to_owned());
     let mut due = [
         ("It is new.", OTHER),
-        ("It is broken.", RANGE),
         ("It is shown.", OTHER),
+        ("It is broken.", RANGE),
         ("It is small.", RANGE),
     ]
     .map(own)

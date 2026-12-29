@@ -1552,10 +1552,13 @@ fn out_until_back() -> Result<()> {
 
 fn led() -> Result<()> {
     use symbiote_core::Severity::{Critical, High};
-    for (harm, hunts, is_hunt) in [
-        (High, Hunts::Follow, false),
-        (High, Hunts::Lead, true),
-        (Critical, Hunts::Lead, false),
+    for (harm, hunts, (is_fast, is_new), is_hunt) in [
+        (High, Hunts::Follow, (true, false), false),
+        (High, Hunts::Lead, (true, false), true),
+        (High, Hunts::Lead, (true, true), true),
+        (Critical, Hunts::Lead, (true, false), false),
+        (Critical, Hunts::Lead, (false, false), true),
+        (Critical, Hunts::Follow, (false, false), true),
     ] {
         let case = sample(Runtime::Bun);
         let dir = tempdir()?;
@@ -1572,6 +1575,7 @@ fn led() -> Result<()> {
             options: options(),
             emit: &mut |_| {},
         };
+        let is_general = |rule: &Row| rule.added_by == symbiote_engine::line::SYMBIOTE;
         let mut held = Held::new();
         let task = controller.pick(&mut held, team.models())?;
         let task = task.context("no proof")?;
@@ -1581,7 +1585,14 @@ fn led() -> Result<()> {
             bail!("the proof was lost")
         };
         held.insert(proven, Some(round));
-        controller.options.hunts = hunts;
+        assert!(listed(&repo, Kind::Invariant)?.iter().all(is_general));
+        if is_new {
+            let over = "UPDATE line SET state = 'done', outcome = 'no_finding'
+                WHERE kind = 'files' AND state = 'waiting'";
+            assert!(repo.write(over, [])? > 0);
+            commit(&repo, "new.ts", Some("export const fresh = 1\n"))?;
+        }
+        (controller.options.hunts, controller.options.is_fast) = (hunts, is_fast);
         let next = controller.pick(&mut held, team.models())?;
         let next = next.context("nothing waits")?;
         let action = repo.working()?[0].action;

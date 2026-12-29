@@ -95,11 +95,12 @@ const DUE: &str = "SELECT id FROM line
     AND (kind NOT IN ('fix', 'approval') OR run IS NOT NULL) AND (kind <> 'files' OR parent NOT IN (
         SELECT id FROM line WHERE kind = 'invariant'
             AND outcome IN ('disputed', 'stale', 'duplicate', 'declined')))";
-const UP: &str = "up (id, asked, is_idle, is_wide, security, is_update, harm, parent) AS (
+const UP: &str = "up (id, asked, is_idle, is_wide, security, is_urgent, harm, parent) AS (
         SELECT id, CASE added_by WHEN 'agent' THEN 1 + (kind = 'bug')
                 WHEN 'symbiote' THEN iif(kind = 'files', NULL, 0) ELSE 0 END, added_by = 'idle',
             body ->> '$.spans' IS NOT NULL, body ->> '$.security' IS 1,
-            body ->> '$.update' IS NOT NULL, harm, parent
+            CASE WHEN kind = 'bug' THEN body ->> '$.update' IS NOT NULL OR harm IS 'critical'
+                WHEN kind NOT IN ('proof', 'fix', 'approval') THEN 0 END, harm, parent
         FROM line
         WHERE id IN (SELECT id FROM due)
         UNION ALL
@@ -108,7 +109,8 @@ const UP: &str = "up (id, asked, is_idle, is_wide, security, is_update, harm, pa
             is_idle OR added_by = 'idle' AND line.outcome IS NOT 'landed',
             is_wide OR line.body ->> '$.spans' IS NOT NULL,
             security OR line.body ->> '$.security' IS 1,
-            is_update OR line.body ->> '$.update' IS NOT NULL,
+            coalesce(is_urgent, iif(line.kind = 'bug',
+                line.body ->> '$.update' IS NOT NULL OR line.harm IS 'critical', NULL)),
             coalesce(up.harm, line.harm), line.parent
         FROM up JOIN line ON line.id = up.parent
     )";
@@ -142,7 +144,7 @@ const OFFERED: &str = "SELECT json_object('id', id, 'run', run, 'tries', tries, 
         'is_idle', json(iif(is_idle, 'true', 'false')),
         'is_wide', json(iif(is_wide, 'true', 'false')),
         'security', json(iif(security, 'true', 'false')),
-        'is_update', json(iif(is_update, 'true', 'false')),
+        'is_urgent', json(iif(is_urgent, 'true', 'false')),
         'is_changed', json(iif(was IS NULL, 'false', 'true')),
         'is_again', json(iif(kind = 'files' AND added_by = 'symbiote' AND (was IS NULL
             OR line.parent IN (SELECT id FROM line WHERE kind = 'invariant'
@@ -166,8 +168,10 @@ const OFFERED: &str = "SELECT json_object('id', id, 'run', run, 'tries', tries, 
             WHEN 'fix' THEN iif(body ->> '$.step.review' IS NULL, 'verify', 'review')
             ELSE 'land' END)
     FROM up JOIN line USING (id) LEFT JOIN (
-        SELECT parent AS looked, sum(iif(state = 'taken', 1, tries)) AS looks FROM line
-        WHERE kind = 'files' AND (state = 'taken'
+        SELECT parent AS looked, sum(iif(state = 'done', tries, (state = 'taken') + (
+            SELECT count(*) FROM run WHERE record ->> '$.run.row' = line.id
+                AND record ->> '$.outcome' NOT IN ('stale', 'interrupted')))) AS looks FROM line
+        WHERE kind = 'files' AND (state = 'taken' OR state = 'waiting' AND tries > 0
             OR state = 'done' AND outcome NOT IN ('stale', 'interrupted'))
         GROUP BY parent
     ) ON kind = 'files' AND looked = line.parent LEFT JOIN (
@@ -713,9 +717,14 @@ impl Repo {
         Ok(found)
     }
 
-    pub(crate) fn queue(db: &Reader, now_ms: u64, only_requested: bool) -> Result<Queue> {
+    pub(crate) fn queue(
+        db: &Reader,
+        now_ms: u64,
+        (only_requested, is_fast): (bool, bool),
+    ) -> Result<Queue> {
         let sql = climbing(DUE, &format!(", {HELD} {OFFERED}"));
-        let waiting = db.read::<Waiting>(&sql, (now_ms, only_requested))?;
+        let mut waiting = db.read::<Waiting>(&sql, (now_ms, only_requested))?;
+        waiting.retain(|row| is_fast || !row.is_urgent());
         assert!(waiting.len() / (Kind::Approval as usize + 1) <= OPEN_MAX as usize);
         assert!(waiting.iter().all(|row| row.id > 0));
         let mut was_idle = false;
@@ -743,7 +752,7 @@ impl Repo {
     }
 
     pub fn offered(&self, now_ms: u64) -> Result<Vec<Waiting>> {
-        Ok(Self::queue(&self.store().moment()?, now_ms, false)?.offered)
+        Ok(Self::queue(&self.store().moment()?, now_ms, (false, true))?.offered)
     }
 
     pub fn hunts_today(&self) -> Result<u32> {
