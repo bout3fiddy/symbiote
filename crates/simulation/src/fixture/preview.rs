@@ -431,19 +431,21 @@ fn unsuitable() -> Result<()> {
         requirement,
         ..PLAIN
     };
-    for (case, fixed) in [
+    let lives = [
         (PLAIN, "5.0.0"),
         (PLAIN, "4.6.6-rc.1"),
         (PLAIN, UNFIXED),
         (named("zod", "^4.0.0"), "5.0.0"),
         (named("z", "npm:zod@4.3.6"), "4.6.6"),
         (with("mirrored"), "4.6.6"),
-    ] {
+    ];
+    abreast(&lives, |&(case, fixed)| {
         let dir = tempdir()?;
         let repo = project(dir.path(), case)?;
         let rows = looked(&repo, &[("GHSA-zod", "4.0.0", fixed)])?;
         assert!(rows.is_empty(), "listed {} {fixed}", case.requirement);
-    }
+        Ok(())
+    })?;
     let dir = tempdir()?;
     let repo = project(dir.path(), PLAIN)?;
     fs::create_dir_all(repo.root.join("tool"))?;

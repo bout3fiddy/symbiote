@@ -2,12 +2,10 @@ use super::*;
 use charges::{Paid, Tally};
 use resume::AnyStage;
 use std::collections::BTreeSet;
-use std::sync::atomic::{AtomicU64, Ordering};
 use symbiote_core::request::HOLD_NANO_USD;
 use symbiote_engine::{Origin, Sheet};
 
 pub(in crate::fixture) const TABLES: [&str; 3] = ["run", "line", "next"];
-const THREADS: usize = 8;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum Way {
@@ -28,8 +26,6 @@ enum Answer {
     InTheAir,
     Unsaved,
 }
-
-type Seen = (Option<(Action, Answer)>, Vec<Value>);
 
 struct Life {
     requests: usize,
@@ -69,45 +65,41 @@ impl Death {
 }
 
 pub(super) fn replay() -> Result<()> {
-    for way in [Way::Moved, Way::Plain, Way::Handed] {
-        let whole = live(way, Death::NEVER)?;
-        assert_eq!(whole.end["merges"], u32::from(way != Way::Handed));
-        assert!(whole.unpriced == 0 && whole.lost.is_empty());
-        assert!(whole.tally.lost.is_empty(), "a charge no run tells of");
-        let [all] = &whole.tally.runs[..] else {
-            bail!("not one run");
-        };
-        assert!(whole.saves < SAVES_MAX && whole.charges < SAVES_MAX);
-        assert!(whole.saves > 0 && whole.charges > 0);
-        let next = AtomicU64::new(0);
-        let cut = || -> Result<(usize, Vec<Seen>)> {
-            let (mut unpriced, mut seen) = (0, vec![]);
-            while let Some(death) = Death::nth(next.fetch_add(1, Ordering::Relaxed), &whole) {
-                let cut = live(way, death).and_then(|cut| check(&whole, &cut).map(|()| cut));
-                let cut = cut.with_context(|| format!("{way:?} {death:?}"))?;
-                unpriced += cut.unpriced;
-                seen.push((cut.cut_at, cut.done));
-            }
-            Ok((unpriced, seen))
-        };
-        let (unpriced, seen): (Vec<_>, Vec<_>) = std::thread::scope(|scope| {
-            let cuts: Vec<_> = (0..THREADS).map(|_| scope.spawn(cut)).collect();
-            let cuts = cuts.into_iter().map(|cut| cut.join());
-            let cuts = cuts.map(|cut| cut.expect("a cut ended the scenario"));
-            cuts.collect::<Result<_>>()
-        })?;
-        let (seen, done): (Vec<_>, Vec<_>) = seen.into_iter().flatten().unzip();
-        saved_alone(&all.stages, &done);
-        let steps = [Action::Hunt, Action::Judge, Action::Repair, Action::Review];
-        let cuts = steps.iter().flat_map(|step| {
-            let answers = [Answer::InTheAir, Answer::Unsaved];
-            answers.map(|answer| (*step, answer))
-        });
-        let seen: BTreeSet<_> = seen.into_iter().flatten().collect();
-        assert!(seen.into_iter().eq(cuts), "a paid step was never cut");
-        let unpriced: usize = unpriced.iter().sum();
-        assert_eq!(unpriced, all.questions().count(), "one lost answer each");
-    }
+    abreast(&[Way::Moved, Way::Plain, Way::Handed], |way| cut_off(*way)).map(drop)
+}
+
+fn cut_off(way: Way) -> Result<()> {
+    let dir = tempdir()?;
+    Scene::prepare(dir.path(), way)?;
+    let play = |death| live(dir.path(), way, death);
+    let whole = play(Death::NEVER)?;
+    assert_eq!(whole.end["merges"], u32::from(way != Way::Handed));
+    assert!(whole.unpriced == 0 && whole.lost.is_empty());
+    assert!(whole.tally.lost.is_empty(), "a charge no run tells of");
+    let [all] = &whole.tally.runs[..] else {
+        bail!("not one run");
+    };
+    assert!(whole.saves < SAVES_MAX && whole.charges < SAVES_MAX);
+    assert!(whole.saves > 0 && whole.charges > 0);
+    let deaths = (0..4 * SAVES_MAX).map_while(|nr| Death::nth(nr, &whole));
+    let deaths: Vec<_> = deaths.collect();
+    let cuts = abreast(&deaths, |death| {
+        let cut = play(*death).and_then(|cut| check(&whole, &cut).map(|()| cut));
+        let cut = cut.with_context(|| format!("{way:?} {death:?}"))?;
+        Ok((cut.unpriced, (cut.cut_at, cut.done)))
+    })?;
+    let (unpriced, seen): (Vec<_>, Vec<_>) = cuts.into_iter().unzip();
+    let (seen, done): (Vec<_>, Vec<_>) = seen.into_iter().unzip();
+    saved_alone(&all.stages, &done);
+    let steps = [Action::Hunt, Action::Judge, Action::Repair, Action::Review];
+    let cuts = steps.iter().flat_map(|step| {
+        let answers = [Answer::InTheAir, Answer::Unsaved];
+        answers.map(|answer| (*step, answer))
+    });
+    let seen: BTreeSet<_> = seen.into_iter().flatten().collect();
+    assert!(seen.into_iter().eq(cuts), "a paid step was never cut");
+    let unpriced: usize = unpriced.iter().sum();
+    assert_eq!(unpriced, all.questions().count(), "one lost answer each");
     Ok(())
 }
 
@@ -145,9 +137,9 @@ fn check(whole: &Life, cut: &Life) -> Result<()> {
     Ok(())
 }
 
-fn live(way: Way, death: Death) -> Result<Life> {
+fn live(source: &Path, way: Way, death: Death) -> Result<Life> {
     let dir = tempdir()?;
-    let mut scene = Scene::new(dir.path(), way, death)?;
+    let mut scene = Scene::new(duplicate(source, dir.path())?, way, death)?;
     let (mut cut_at, mut unsaved, mut done) = (None, 0, vec![]);
     for _ in 0..3 * SETTLE_STEPS_MAX {
         let step = scene.step();
@@ -198,7 +190,7 @@ struct Scene {
 }
 
 impl Scene {
-    fn new(root: &Path, way: Way, death: Death) -> Result<Self> {
+    fn prepare(root: &Path, way: Way) -> Result<()> {
         let case = sample(Runtime::Python);
         let repo = init(root, case)?;
         if way != Way::Handed {
@@ -209,7 +201,12 @@ impl Scene {
             WHERE id = (SELECT max(id) FROM line WHERE kind = 'files')";
         assert_eq!(repo.write(one, [])?, 1);
         fuse::light(&repo.store(), &TABLES, Cut::AtSave)?;
-        fuse::guard(&repo.store(), "talk")?;
+        fuse::guard(&repo.store(), "talk")
+    }
+
+    fn new(repo: Repo, way: Way, death: Death) -> Result<Self> {
+        let root = &repo.root;
+        let case = sample(Runtime::Python);
         let model = AnyStage(case, "supported");
         let model = Paid::new(model, &repo, death.is_frail)?;
         fuse::refuel(&repo.store(), death.saves)?;

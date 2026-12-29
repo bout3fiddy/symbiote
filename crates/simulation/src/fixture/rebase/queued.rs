@@ -27,7 +27,7 @@ impl Burst {
 }
 
 pub(super) fn replay(case: Sample) -> Result<()> {
-    for main in [
+    let ways = [
         Main::Passes,
         Main::PassesLate,
         Main::Fails,
@@ -37,10 +37,11 @@ pub(super) fn replay(case: Sample) -> Result<()> {
         Main::RedTwice,
         Main::RedThrice,
         Main::RedRuns,
-    ] {
-        burst(case, main).with_context(|| format!("second fix while main {main:?}"))?;
-    }
-    Ok(())
+    ];
+    abreast(&ways, |main| {
+        burst(case, *main).with_context(|| format!("second fix while main {main:?}"))
+    })
+    .map(drop)
 }
 
 fn burst(case: Sample, main: Main) -> Result<()> {

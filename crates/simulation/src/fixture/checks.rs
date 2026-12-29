@@ -100,14 +100,15 @@ pub(super) fn odd_tests() -> Result<()> {
     assert.equal(1, 2)
 })"#;
     let killed = r#"require("bun:test").afterAll(() => process.kill(process.pid, "SIGTERM"))"#;
-    for (extra, title, is_proof) in [
+    let lives = [
         ("", "upper bound", true),
         (killed, "upper bound", false),
         (twice, "upper bound", false),
         (thrown, "upper bound", true),
         (thrown, "thrown", false),
         (late, "upper bound", false),
-    ] {
+    ];
+    abreast(&lives, |&(extra, title, is_proof)| {
         let dir = tempdir()?;
         let case = sample(Runtime::Bun);
         let repo = init(dir.path(), case)?;
@@ -135,8 +136,9 @@ pub(super) fn odd_tests() -> Result<()> {
             assert_eq!(is_failure, is_proof, "{title} beside {extra}: {one:?}");
             assert_ne!(one, Observation::Pass, "{title} beside {extra}");
         }
-    }
-    Ok(())
+        Ok(())
+    })
+    .map(drop)
 }
 
 pub(super) fn failing_suite() -> Result<()> {

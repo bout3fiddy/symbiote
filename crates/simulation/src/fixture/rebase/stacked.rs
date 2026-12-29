@@ -30,7 +30,7 @@ struct Run {
 }
 
 pub(super) fn replay() -> Result<()> {
-    for server in [
+    let servers = [
         Server::Takes,
         Server::Moves,
         Server::Protects,
@@ -39,10 +39,11 @@ pub(super) fn replay() -> Result<()> {
         Server::Breaks(0),
         Server::Breaks(1),
         Server::Breaks(2),
-    ] {
-        lands(server).with_context(|| format!("a real server, {server:?}"))?;
-    }
-    Ok(())
+    ];
+    abreast(&servers, |&server| {
+        lands(server).with_context(|| format!("a real server, {server:?}"))
+    })
+    .map(drop)
 }
 
 pub(in crate::fixture) fn queue(root: &Path, bad: Option<usize>) -> Result<(Connection, Vec<u64>)> {

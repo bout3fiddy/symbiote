@@ -3,7 +3,8 @@ use symbiote_core::model_family;
 use symbiote_providers::catalog::QWEN;
 
 pub(super) fn replay(case: Sample) -> Result<()> {
-    for kin in 0..=2 {
+    let lives = Vec::from_iter(0..=2);
+    abreast(&lives, |&kin| {
         let dir = tempdir()?;
         let repo = init(dir.path(), case)?;
         let id = proposal(&repo, case, Change::Overlap)?.ticket.id;
@@ -41,6 +42,7 @@ pub(super) fn replay(case: Sample) -> Result<()> {
         assert_eq!(host.merges, u32::from(kin < 2));
         let is_told = probe.excluded.iter().any(|model| model == finder);
         assert_eq!(is_told, kin < 2, "asked without naming its finder");
-    }
-    Ok(())
+        Ok(())
+    })
+    .map(drop)
 }

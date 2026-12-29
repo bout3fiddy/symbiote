@@ -12,15 +12,21 @@ enum Event {
 }
 
 pub(super) fn replay(case: Sample) -> Result<()> {
-    for event in [Event::Pass, Event::MainMoves, Event::Fails] {
-        waiting(case, event, 0).with_context(|| format!("one fix a push, {event:?}"))?;
-    }
-    for event in [Event::Gone, Event::Refused, Event::Forged] {
-        for index in 0..2 {
-            waiting(case, event, index).with_context(|| format!("{event:?} at {index}"))?;
-        }
-    }
-    Ok(())
+    let ways = [
+        (Event::Pass, 0),
+        (Event::MainMoves, 0),
+        (Event::Fails, 0),
+        (Event::Gone, 0),
+        (Event::Gone, 1),
+        (Event::Refused, 0),
+        (Event::Refused, 1),
+        (Event::Forged, 0),
+        (Event::Forged, 1),
+    ];
+    abreast(&ways, |&(event, index)| {
+        waiting(case, event, index).with_context(|| format!("one fix a push, {event:?} at {index}"))
+    })
+    .map(drop)
 }
 
 fn waiting(case: Sample, event: Event, index: usize) -> Result<()> {

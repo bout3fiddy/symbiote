@@ -20,7 +20,7 @@ enum Event {
 
 pub(super) fn replay(case: Sample) -> Result<()> {
     let landed = "landed";
-    for (event, outcomes) in [
+    let lives = [
         (Event::Kept, &[landed; 2][..]),
         (Event::BothRefused, &["rejected"; 2]),
         (Event::Muted, &[landed; 2]),
@@ -29,10 +29,11 @@ pub(super) fn replay(case: Sample) -> Result<()> {
         (Event::CutRewound, &["stale"; 2]),
         (Event::Unchecked, &[landed; 3]),
         (Event::Returned, &[landed; 2]),
-    ] {
-        take_apart(case, event, outcomes).with_context(|| format!("{event:?}"))?;
-    }
-    Ok(())
+    ];
+    abreast(&lives, |&(event, outcomes)| {
+        take_apart(case, event, outcomes).with_context(|| format!("{event:?}"))
+    })
+    .map(drop)
 }
 
 fn take_apart(case: Sample, event: Event, outcomes: &[&str]) -> Result<()> {

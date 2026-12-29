@@ -31,12 +31,13 @@ pub(super) fn reply(twist: &mut Option<Twist>, reply: Reply, meter: &mut Meter) 
 }
 
 pub(super) fn replay(case: Sample) -> Result<()> {
-    for (twist, end, errors, verified) in [
+    let lives = [
         (Twist::Late, "landed", 1, 2),
         (Twist::Dirty, "landed", 0, 2),
         (Twist::Reworded, "landed", 0, 1),
         (Twist::Past, "stale", 0, 0),
-    ] {
+    ];
+    abreast(&lives, |&(twist, end, errors, verified)| {
         let dir = tempdir()?;
         let repo = init(dir.path(), case)?;
         let id = proposal(&repo, case, Change::Overlap)?.ticket.id;
@@ -73,6 +74,7 @@ pub(super) fn replay(case: Sample) -> Result<()> {
             reopened::check_reopened(&repo, id)?;
             assert!(host.branch.is_none(), "left a branch behind");
         }
-    }
-    Ok(())
+        Ok(())
+    })
+    .map(drop)
 }

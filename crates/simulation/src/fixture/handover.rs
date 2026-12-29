@@ -9,7 +9,8 @@ const TYPED: &str =
 const UNTYPED: &str = r#"{"packageManager":"bun@1.3.5","scripts":{"test":"bun test"}}"#;
 
 pub(super) fn replay() -> Result<()> {
-    for (is_merged, checks, metadata) in [(true, 2, TYPED), (false, 1, UNTYPED)] {
+    let lives = [(true, 2, TYPED), (false, 1, UNTYPED)];
+    abreast(&lives, |&(is_merged, checks, metadata)| {
         let case = Sample {
             metadata,
             ..sample(Runtime::Bun)
@@ -67,7 +68,8 @@ pub(super) fn replay() -> Result<()> {
         settle(&repo, id, now, commit.filter(|_| is_merged))?;
         assert!(repo.approvals()?.is_empty());
         assert!(repo.done(id, now, commit, None).is_err(), "answered twice");
-    }
+        Ok(())
+    })?;
     local()
 }
 

@@ -19,22 +19,23 @@ const FLAWLESS: &str = "--- a/range.ts\n+++ b/range.ts\n@@ -1 +1 @@\n\
     Math.max(0, Math.min(n, limit))\n";
 
 pub(super) fn replay() -> Result<()> {
-    for kind in [Kind::Approval, Kind::Fix] {
-        fix(kind).with_context(|| format!("a refused {kind:?}"))?;
-    }
-    read_again()?;
-    overtaken()?;
-    nine_times()?;
-    last_round()?;
-    for (kind, is_merged) in [(Kind::Proof, false), (Kind::Bug, false), (Kind::Bug, true)] {
-        bug(kind, is_merged).with_context(|| format!("a refused {kind:?}, {is_merged}"))?;
-    }
-    merged()?;
-    untried()?;
-    searched()?;
-    most_often()?;
-    as_told()?;
-    promised()
+    parts(&[
+        || fix(Kind::Approval).context("a refused approval"),
+        || fix(Kind::Fix).context("a refused fix"),
+        read_again,
+        overtaken,
+        nine_times,
+        last_round,
+        || bug(Kind::Proof, false).context("a refused proof"),
+        || bug(Kind::Bug, false).context("a refused bug"),
+        || bug(Kind::Bug, true).context("a refused bug whose fix is merged"),
+        merged,
+        untried,
+        searched,
+        most_often,
+        as_told,
+        promised,
+    ])
 }
 
 fn as_told() -> Result<()> {

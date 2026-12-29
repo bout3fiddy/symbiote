@@ -24,20 +24,26 @@ test('a number above its limit stays', () => {
 ";
 
 pub(super) fn replay() -> Result<()> {
-    rewritten()?;
-    refused()?;
-    by_hand()?;
-    another_find()?;
-    another_test()?;
-    said_in_words()?;
-    found_elsewhere()?;
-    same_test()?;
-    said_again()?;
-    outlived()?;
-    another_rule()?;
-    own_report()?;
-    outside()?;
-    fixed_already()?;
+    parts(&[
+        rewritten,
+        refused,
+        by_hand,
+        another_find,
+        another_test,
+        said_in_words,
+        found_elsewhere,
+        same_test,
+        said_again,
+        outlived,
+        another_rule,
+        own_report,
+        outside,
+        fixed_already,
+        paid_once,
+    ])
+}
+
+fn paid_once() -> Result<()> {
     let steps = one_bug("")?;
     for reached in ["judge", "ready"] {
         assert_eq!(one_bug(reached)?, steps, "paid twice: {reached}");

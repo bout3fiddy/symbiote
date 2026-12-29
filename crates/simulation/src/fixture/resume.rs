@@ -1,12 +1,12 @@
 use super::*;
+use std::cell::Cell;
 use std::collections::BTreeSet;
-use std::sync::atomic::{AtomicBool, Ordering};
 use symbiote_core::line::{Kind, STANDING};
 use symbiote_core::{Feedback, Severity};
 use symbiote_engine::line::{AGENT, Progress};
 use symbiote_providers::catalog::{DEEPSEEK, ERGO, GLM, KIMI, MODELS};
 
-static STOP: AtomicBool = AtomicBool::new(false);
+thread_local!(static STOP: Cell<bool> = const { Cell::new(false) });
 const STEPS: [Action; 7] = [
     Action::Hunt,
     Action::Prove,
@@ -37,21 +37,45 @@ enum Past {
 }
 
 pub(super) fn interrupted_replay() -> Result<()> {
-    let case = sample(Runtime::Bun);
-    for at in 1..STEPS.len() - 1 {
+    let all = [
+        carried_on_at_each_step,
+        judged_after_all,
+        cut_off_at_each_step,
+        paused,
+        paused_at_once,
+        let_go,
+        missed,
+        held_file,
+        outgrown_probe,
+        costly_bug,
+        found_twice,
+        spoiled_panel,
+    ];
+    abreast(&all, |part| part(sample(Runtime::Bun))).map(drop)
+}
+
+fn carried_on_at_each_step(case: Sample) -> Result<()> {
+    let steps: Vec<_> = (1..STEPS.len() - 1).collect();
+    abreast(&steps, |at| {
         for end in [End::Error, End::Restart, End::Stop] {
-            carried_on(case, at, end)?;
+            carried_on(case, *at, end)?;
         }
-    }
+        Ok(())
+    })
+    .map(drop)
+}
+
+fn judged_after_all(case: Sample) -> Result<()> {
     use Action::{Judge, Prove, Repair, Review};
     use Outcome::{Refuted, Unproven};
-    for (at, is_fixed, verdict, outcome, last) in [
+    let ways = [
         (Prove, false, "supported", Outcome::Ready, Action::Publish),
         (Judge, true, "", Unproven, Prove),
         (Judge, false, "invalid_probe", Unproven, Judge),
         (Repair, false, "invalid_probe", Unproven, Review),
         (Repair, false, "wrong_behavior", Refuted, Review),
-    ] {
+    ];
+    abreast(&ways, |&(at, is_fixed, verdict, outcome, last)| {
         let dir = tempdir()?;
         let repo = init(dir.path(), case)?;
         repo.add_row(&found(case, None)?.draft())?;
@@ -66,17 +90,9 @@ pub(super) fn interrupted_replay() -> Result<()> {
         let told = plan.advice.refuted_claims.first();
         let why = told.and_then(|claim| claim.reason.as_deref());
         assert_eq!(why, (outcome == Refuted).then_some(verdict));
-    }
-    cut_off_at_each_step(case)?;
-    paused(case)?;
-    paused_at_once(case)?;
-    let_go(case)?;
-    missed(case)?;
-    held_file(case)?;
-    outgrown_probe(case)?;
-    costly_bug(case)?;
-    found_twice(case)?;
-    spoiled_panel(case)
+        Ok(())
+    })
+    .map(drop)
 }
 
 fn carried_on(case: Sample, at: usize, end: End) -> Result<()> {
@@ -362,18 +378,22 @@ fn tries_on(repo: &Repo, target: &str) -> Result<Option<u64>> {
 }
 
 fn found_twice(case: Sample) -> Result<()> {
-    for (first, past) in [
+    let ways = [
         (GLM, Past::Plain),
         (KIMI, Past::Approved(0)),
         (KIMI, Past::Approved(1)),
         (GLM, Past::FoundAgain),
         (GLM, Past::OtherTest),
-    ] {
-        for cut in [None, Some(Action::Judge), Some(Action::Review)] {
-            twice(case, (first, past), cut).with_context(|| format!("{past:?}, cut at {cut:?}"))?;
-        }
-    }
-    Ok(())
+    ];
+    let cuts = [None, Some(Action::Judge), Some(Action::Review)];
+    let cuts: Vec<_> = cuts
+        .iter()
+        .flat_map(|cut| ways.map(|way| (way, *cut)))
+        .collect();
+    abreast(&cuts, |&(way, cut)| {
+        twice(case, way, cut).with_context(|| format!("{:?}, cut at {cut:?}", way.1))
+    })
+    .map(drop)
 }
 
 fn twice(case: Sample, (first, past): (&str, Past), cut: Option<Action>) -> Result<()> {
@@ -536,11 +556,12 @@ fn costly_bug(case: Sample) -> Result<()> {
         (meter["input_tokens"], meter["output_tokens"]) = (json!(1), json!(1));
         meter["estimated_nano_usd"] = json!(nano_usd);
     };
-    for (spent, first, repairs, end) in [
+    let lives = [
         (0, Action::Prove, 3, Outcome::NoRepair),
         (limit - 1, Action::Prove, 3, Outcome::NoRepair),
         (limit, Action::Hunt, 3, Outcome::NoRepair),
-    ] {
+    ];
+    abreast(&lives, |&(spent, first, repairs, end)| {
         let dir = tempdir()?;
         let repo = init(dir.path(), case)?;
         repo.add_row(&found(case, None)?.draft())?;
@@ -575,8 +596,9 @@ fn costly_bug(case: Sample) -> Result<()> {
         let steps = told(&repo.inspect(run.ticket.id, false)?["stages"]).to_string();
         let tries = steps.matches(r#"["repair","#).count();
         assert_eq!(tries, repairs, "{spent} spent: {steps}");
-    }
-    Ok(())
+        Ok(())
+    })
+    .map(drop)
 }
 
 fn outgrown_probe(case: Sample) -> Result<()> {
@@ -591,10 +613,11 @@ test("limit", () => expect(clampToMaximum(12, 9)).toBe(9))
 test("control", () => expect(clampToMaximum(0, 0)).toBe(0))"#,
         ..wrong
     };
-    for (next, verdict, expected) in [
+    let lives = [
         (wrong, "supported", (Outcome::NoRepair, Action::Repair)),
         (case, "wrong_behavior", (Outcome::Refuted, Action::Judge)),
-    ] {
+    ];
+    abreast(&lives, |&(next, verdict, expected)| {
         let dir = tempdir()?;
         let repo = init(dir.path(), first)?;
         repo.add_row(&found(first, None)?.draft())?;
@@ -627,14 +650,15 @@ test("control", () => expect(clampToMaximum(0, 0)).toBe(0))"#,
         if expected.0 == Outcome::NoRepair {
             assert_eq!(finish(&repo, case, "")?.0, Outcome::Ready);
         }
-    }
-    Ok(())
+        Ok(())
+    })
+    .map(drop)
 }
 
 fn spoiled_panel(case: Sample) -> Result<()> {
     let missing = Some("panel incomplete");
     let related = Some("panel lacked family independence");
-    for (at, action, voter, expected) in [
+    let lives = [
         (Action::Repair, Action::Judge, None, None),
         (Action::Land, Action::Judge, None, missing),
         (Action::Land, Action::Review, None, missing),
@@ -642,7 +666,8 @@ fn spoiled_panel(case: Sample) -> Result<()> {
         (Action::Land, Action::Judge, Some(KIMI), related),
         (Action::Land, Action::Review, Some(KIMI), related),
         (Action::Land, Action::Review, Some(AGENT), missing),
-    ] {
+    ];
+    abreast(&lives, |&(at, action, voter, expected)| {
         let spoiled = Some((action, voter));
         let dir = tempdir()?;
         let repo = init(dir.path(), case)?;
@@ -655,8 +680,9 @@ fn spoiled_panel(case: Sample) -> Result<()> {
             assert!(run.is_some_and(|run| run.outcome == Outcome::Ready));
         }
         assert_eq!(refusal(&repo)?.as_deref(), expected, "{spoiled:?}");
-    }
-    Ok(())
+        Ok(())
+    })
+    .map(drop)
 }
 
 fn stopped(
@@ -666,12 +692,12 @@ fn stopped(
     end: End,
     spoiled: Option<Spoiled>,
 ) -> Result<Option<symbiote_engine::Record>> {
-    STOP.store(false, Ordering::Relaxed);
+    STOP.set(false);
     crate::delivery::preflight(repo)?;
     Controller {
         repo,
         options: Options {
-            stop: || STOP.load(Ordering::Relaxed),
+            stop: || STOP.get(),
             ..options()
         },
         emit: &mut |_| {},
@@ -754,7 +780,7 @@ impl Workers for Interrupt<'_> {
         sheet: &mut symbiote_engine::Sheet,
     ) -> Result<Reply> {
         let is_cut = step.action() == Some(self.at);
-        STOP.store(is_cut && self.end == End::Stop, Ordering::Relaxed);
+        STOP.set(is_cut && self.end == End::Stop);
         if !is_cut || self.end == End::Stop {
             let reply = self.inner.execute(step, plan, snapshot, sheet);
             let spoiled = self.spoiled.filter(|(of, _)| step.action() == Some(*of));

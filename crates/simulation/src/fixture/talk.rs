@@ -21,7 +21,6 @@ const STARTS: [&str; 3] = [
 ];
 const REVIEW: &str = "RAW PROPOSED";
 const REQUESTS_MIN: usize = 21;
-const THREADS: usize = 8;
 const TALK_BYTES: usize = 1024 * 1024;
 const SAVES: usize = 40;
 const TRIES: &str = "SELECT json(cut_offs) FROM next
@@ -41,6 +40,7 @@ enum End {
 }
 
 pub(super) fn replay() -> Result<()> {
+    no_bloat()?;
     let whole = lives(End::Never)?;
     let count = whole.asked.len();
     assert!(count >= REQUESTS_MIN, "{count} requests");
@@ -48,22 +48,13 @@ pub(super) fn replay() -> Result<()> {
     let calls = (1..=whole.calls).flat_map(|at| [End::AtCall(at), End::NoStart(at)]);
     let replies = (1..=count).flat_map(|at| [End::BeforeReply(at), End::AfterReply(at)]);
     let ends: Vec<_> = calls.chain(replies).collect();
-    let next = AtomicUsize::new(0);
-    let work = || -> Result<()> {
-        while let Some(end) = ends.get(next.fetch_add(1, Ordering::Relaxed)) {
-            let ended = lives(*end).with_context(|| format!("{end:?}"))?;
-            check(&whole, &ended, *end);
-        }
+    abreast(&ends, |end| {
+        let ended = lives(*end).with_context(|| format!("{end:?}"))?;
+        check(&whole, &ended, *end);
         Ok(())
-    };
-    std::thread::scope(|scope| {
-        let workers: Vec<_> = (0..THREADS).map(|_| scope.spawn(work)).collect();
-        let mut done = workers.into_iter().map(|one| one.join());
-        done.try_for_each(|one| one.expect("a life ended the scenario"))
     })?;
     another_base(&whole.asked)?;
-    another_name(&whole)?;
-    no_bloat()
+    another_name(&whole)
 }
 
 fn check(whole: &Lives, ended: &Lives, end: End) {
@@ -357,7 +348,7 @@ pub fn restart(root: &Path) -> Result<()> {
     let is_first = !mark.exists();
     if is_first {
         fs::create_dir_all(&project)?;
-        tidied(&project)?;
+        tidied(&project, "fixture")?;
     }
     let repo = Repo::open(&project)?;
     let list = || -> Result<String> {
@@ -388,8 +379,8 @@ pub fn restart(root: &Path) -> Result<()> {
     Ok(())
 }
 
-fn tidied(root: &Path) -> Result<()> {
-    let repo = init(root, sample(Runtime::Python))?;
+fn tidied(root: &Path, message: &str) -> Result<()> {
+    let repo = init_named(root, sample(Runtime::Python), message)?;
     let policy = root.join(".git/policy.json");
     let command = format!("echo '{TIDY}' >>clamp.py");
     let after = json!({"after":{"repair":["bash","-c",command]}});
@@ -397,8 +388,8 @@ fn tidied(root: &Path) -> Result<()> {
     repo.policy(Some(&policy)).map(drop)
 }
 
-fn started(root: &Path, end: End) -> Result<Fragile> {
-    tidied(root)?;
+fn started(root: &Path, end: End, message: &str) -> Result<Fragile> {
+    tidied(root, message)?;
     Ok(Fragile {
         own: Watched::new(None),
         calls: AtomicUsize::new(0),
@@ -416,7 +407,7 @@ fn talks(own: &Fragile) -> usize {
 
 fn lives(end: End) -> Result<Lives> {
     let dir = tempdir()?;
-    let own = started(dir.path(), end)?;
+    let own = started(dir.path(), end, &format!("conversation {end:?}"))?;
     let lives = RefCell::new(Lives::default());
     let mut team = crew(&own, &lives, end);
     let is_done = live(dir.path(), &mut team);
@@ -440,6 +431,9 @@ fn lives(end: End) -> Result<Lives> {
     let fixed = fixture_text(dir.path().join("clamp.py"))?;
     assert_eq!(fixed.matches(TIDY).count(), 1, "{end:?}: {fixed}");
     let calls = own.calls.load(Ordering::Relaxed);
+    if let End::AtCall(at) | End::NoStart(at) = end {
+        assert!(calls >= at, "missed {end:?} after {calls} calls");
+    }
     let team = crew(&own, &lives, End::Never);
     own.over.store(true, Ordering::Relaxed);
     team.tidy(&repo.project(), repo.last_run()?)?;
@@ -461,7 +455,7 @@ fn another_base(whole: &[String]) -> Result<()> {
     assert!(!whole[..review].iter().any(is_old));
     assert!(whole[review..].iter().any(is_old), "nothing to carry on");
     let dir = tempdir()?;
-    let own = started(dir.path(), End::Never)?;
+    let own = started(dir.path(), End::Never, "another base")?;
     let lives = RefCell::new(Lives::default());
     let end = End::BeforeReply(review + 1);
     assert!(!live(dir.path(), &mut crew(&own, &lives, end))?);
@@ -482,7 +476,7 @@ fn another_name(whole: &Lives) -> Result<()> {
     let writer = whole.asked.iter().position(is_writer);
     let end = End::BeforeReply(writer.context("no writer")? + 3);
     let dir = tempdir()?;
-    let own = started(dir.path(), end)?;
+    let own = started(dir.path(), end, "another name")?;
     let lives = RefCell::new(Lives::default());
     assert!(!live(dir.path(), &mut crew(&own, &lives, end))?);
     let repo = Repo::open(dir.path())?;
@@ -524,7 +518,7 @@ fn another_name(whole: &Lives) -> Result<()> {
 
 fn no_bloat() -> Result<()> {
     let dir = tempdir()?;
-    let own = started(dir.path(), End::Never)?;
+    let own = started(dir.path(), End::Never, "conversation storage")?;
     let lives = RefCell::new(Lives::default());
     assert!(!live(
         dir.path(),

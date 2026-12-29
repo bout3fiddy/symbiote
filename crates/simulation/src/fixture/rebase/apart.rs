@@ -37,11 +37,12 @@ impl Workers for Overtaken<'_> {
 }
 
 pub(super) fn replay(case: Sample) -> Result<()> {
-    for (verdict, is_red, end) in [
+    let lives = [
         (Verdict::Approve, false, "landed"),
         (Verdict::Reject, false, "rejected"),
         (Verdict::Reject, true, "rejected"),
-    ] {
+    ];
+    abreast(&lives, |&(verdict, is_red, end)| {
         let dir = tempdir()?;
         let repo = init(dir.path(), case)?;
         let other = another(case, "other");
@@ -76,6 +77,7 @@ pub(super) fn replay(case: Sample) -> Result<()> {
         assert_eq!(told["outcome"], end, "lost what the re-check said");
         assert_eq!(team.next.1.merges, u32::from(!is_red));
         assert_eq!(own.merges, u32::from(end == "landed"));
-    }
-    Ok(())
+        Ok(())
+    })
+    .map(drop)
 }

@@ -34,44 +34,46 @@ pub(super) const PASSING: &str = "import { test, expect } from 'bun:test'\n\
     test('upper bound', () => { expect(1).toBe(1) })\n";
 
 pub(super) fn replay() -> Result<()> {
-    walked()?;
-    hunted_out()?;
-    turned_down()?;
-    wrong_sentence()?;
-    wrong_promise()?;
-    wrong_words()?;
-    own_words()?;
-    well_known()?;
-    vetoed()?;
-    disputed()?;
-    last_word()?;
-    handed_in()?;
-    never_judged()?;
-    known_already()?;
-    passed_by()?;
-    three_others()?;
-    in_two_places()?;
-    unread_place()?;
-    asked_whose()?;
-    fixed_later()?;
-    withdrawn()?;
-    refused_test()?;
-    untyped_test()?;
-    withdrawn_at_last()?;
-    paused()?;
-    broken_off()?;
-    gone()?;
-    renewed()?;
-    cut_at_each_save()?;
-    not_to_be_resumed()?;
-    learnt()?;
-    out_until_back()?;
-    unsaid()?;
-    unreadable()?;
-    stuck()?;
-    out_of_reach()?;
-    another_time()?;
-    seated()
+    parts(&[
+        walked,
+        hunted_out,
+        turned_down,
+        wrong_sentence,
+        wrong_promise,
+        wrong_words,
+        own_words,
+        well_known,
+        vetoed,
+        disputed,
+        last_word,
+        handed_in,
+        never_judged,
+        known_already,
+        passed_by,
+        three_others,
+        in_two_places,
+        unread_place,
+        asked_whose,
+        fixed_later,
+        withdrawn,
+        refused_test,
+        untyped_test,
+        withdrawn_at_last,
+        paused,
+        broken_off,
+        gone,
+        renewed,
+        cut_at_each_save,
+        not_to_be_resumed,
+        learnt,
+        out_until_back,
+        unsaid,
+        unreadable,
+        stuck,
+        out_of_reach,
+        another_time,
+        seated,
+    ])
 }
 
 pub(super) struct Call {
@@ -698,7 +700,7 @@ fn given_up(repo: &Repo, author: &str) -> Result<()> {
 
 fn wrong_words() -> Result<()> {
     use Outcome::{Declined, Refuted, Stale, Written};
-    for verdict in [
+    let lives = [
         "wrong probe",
         "wrong rule",
         "wrong source",
@@ -707,7 +709,8 @@ fn wrong_words() -> Result<()> {
         "wrong path",
         "wrong other",
         "wrong own",
-    ] {
+    ];
+    abreast(&lives, |&verdict| {
         let dir = tempdir()?;
         let repo = one(dir.path())?;
         told_otherwise(&repo)?;
@@ -733,7 +736,8 @@ fn wrong_words() -> Result<()> {
         );
         let read = ends(&repo, Kind::Project)?;
         assert!(read.iter().all(Option::is_some), "{verdict}: read again");
-    }
+        Ok(())
+    })?;
     let dir = tempdir()?;
     let repo = start(dir.path())?;
     commit(&repo, "formal/UpperLimit.cfg", Some(CHECKED_BY))?;
@@ -885,12 +889,13 @@ fn disputed() -> Result<()> {
 
 fn last_word() -> Result<()> {
     let why = "The guide is right.";
-    for (is_first, is_source_wrong, derived) in [
+    let lives = [
         (true, false, [4, 0, 0]),
         (false, false, [4, 0, 0]),
         (true, true, [0, 4, 0]),
         (false, true, [0, 4, 0]),
-    ] {
+    ];
+    abreast(&lives, |&(is_first, is_source_wrong, derived)| {
         let dir = tempdir()?;
         let repo = one(dir.path())?;
         told_otherwise(&repo)?;
@@ -924,14 +929,15 @@ fn last_word() -> Result<()> {
         let step = ["derive", "hunt"][usize::from(is_source_wrong)];
         assert_eq!(asked.step, step, "{is_first} {is_source_wrong}");
         assert_eq!(asked.messages.contains(why), !is_source_wrong);
-    }
-    Ok(())
+        Ok(())
+    })
+    .map(drop)
 }
 
 fn handed_in() -> Result<()> {
     const WORDS: &str = "It has to hold for everybody.";
     use Outcome::{Landed, Ready, Refuted, Written};
-    for (reason, end, after, ended) in [
+    let lives = [
         (
             "sources_disagree",
             Refuted,
@@ -939,7 +945,8 @@ fn handed_in() -> Result<()> {
             [0, 1, 0],
         ),
         ("supported", Ready, [Some(Landed), Some(Written)], [0, 4, 0]),
-    ] {
+    ];
+    abreast(&lives, |&(reason, end, after, ended)| {
         let dir = tempdir()?;
         let (repo, bug) = dispute(dir.path())?;
         let told = overruled::say(&repo, WORDS, None, &[])?;
@@ -957,8 +964,9 @@ fn handed_in() -> Result<()> {
         let after = [after[0], after[1], Some(Written)];
         assert_eq!(three(&repo, bug)?, after);
         assert_eq!(quarters(&repo, "derive")?, ended, "{end:?}");
-    }
-    Ok(())
+        Ok(())
+    })
+    .map(drop)
 }
 
 fn never_judged() -> Result<()> {
@@ -1088,7 +1096,8 @@ fn in_two_places() -> Result<()> {
     let hunt = found("upper bound", sample(Runtime::Bun).probe);
     let plain = [(false, ""), (true, ""), (false, "stuck")];
     let gone = [(false, "gone"), (true, "gone"), (true, "lost")];
-    for (is_first, other) in plain.into_iter().chain(gone) {
+    let lives = [plain, gone].concat();
+    abreast(&lives, |&(is_first, other)| {
         let dir = tempdir()?;
         let repo = start(dir.path())?;
         let told = report(&repo, "12 is shown and the limit is 9", None, None)?;
@@ -1147,17 +1156,20 @@ fn in_two_places() -> Result<()> {
         let is_fixed = is_first || !is_sought;
         let end = [Outcome::NoFinding, Outcome::Landed][usize::from(is_fixed)];
         assert_eq!(report.context("no report")?.outcome, Some(end));
-    }
-    Ok(())
+        Ok(())
+    })
+    .map(drop)
 }
 
 fn asked_whose() -> Result<()> {
-    for (flag, is_asked_again) in [
+    let lives = [
         (json!(true), false),
         (json!(false), false),
         (Value::Null, true),
         (json!("yes"), true),
-    ] {
+    ];
+    abreast(&lives, |(flag, is_asked_again)| {
+        let is_asked_again = *is_asked_again;
         let dir = tempdir()?;
         let repo = one(dir.path())?;
         let claim = found("upper bound", sample(Runtime::Bun).probe);
@@ -1175,7 +1187,7 @@ fn asked_whose() -> Result<()> {
             (crew.asked[1].step == "hunt", is_told),
             (is_asked_again, is_asked_again)
         );
-        let is_own = flag != false;
+        let is_own = *flag != false;
         let row = files(&repo)?;
         let parent = listed(&repo, Kind::Bug)?[0].parent;
         assert_eq!(parent, is_own.then_some(row.id), "{flag}");
@@ -1185,8 +1197,9 @@ fn asked_whose() -> Result<()> {
         let bug = &map["invariants"][0]["bugs"][0];
         assert_eq!(bug["words"], "upper bound");
         assert_eq!(bug["is_other"], !is_own, "{bug}");
-    }
-    Ok(())
+        Ok(())
+    })
+    .map(drop)
 }
 
 fn fixed_later() -> Result<()> {
@@ -1245,7 +1258,8 @@ fn withdrawn() -> Result<()> {
 fn refused_test() -> Result<()> {
     let probe = sample(Runtime::Bun).probe;
     let refused = Outcome::Unproven;
-    for (second, outcome) in [("", refused), (SECOND_TEST, Outcome::Ready)] {
+    let lives = [("", refused), (SECOND_TEST, Outcome::Ready)];
+    abreast(&lives, |&(second, outcome)| {
         let dir = tempdir()?;
         let repo = one(dir.path())?;
         let second = format!("{probe}\n{second};\n");
@@ -1267,8 +1281,9 @@ fn refused_test() -> Result<()> {
         assert!(judges.all(|judge| judge.model != first.model));
         let last = crew.asked.iter().rfind(|call| call.step == "judge");
         assert!(last.is_some_and(|judge| !writers.contains(&family(judge))));
-    }
-    Ok(())
+        Ok(())
+    })
+    .map(drop)
 }
 
 fn untyped_test() -> Result<()> {
@@ -1279,19 +1294,21 @@ fn untyped_test() -> Result<()> {
         found("upper bound", &untyped),
         found("upper bound", &untyped),
     ];
-    for (hunts, outcome) in [(mended, Outcome::Ready), (stuck, Outcome::Unproven)] {
+    let lives = [(mended, Outcome::Ready), (stuck, Outcome::Unproven)];
+    abreast(&lives, |(hunts, outcome)| {
         let dir = tempdir()?;
         let repo = one(dir.path())?;
         commit(&repo, "package.json", Some(TYPED))?;
-        let (end, crew) = work(&repo, &hunts, "supported")?;
-        assert_eq!(end, outcome);
+        let (end, crew) = work(&repo, hunts, "supported")?;
+        assert_eq!(end, *outcome);
         let tests = crew.asked.iter().filter(|call| call.step == "hunt");
         let told: Vec<_> = tests.map(|call| call.messages.contains(REFUSED)).collect();
         assert_eq!(told, [false, true], "nobody named the type check");
         let judges = crew.asked.iter().filter(|call| call.step == "judge");
-        assert_eq!(judges.count() > 0, outcome == Outcome::Ready);
-    }
-    Ok(())
+        assert_eq!(judges.count() > 0, *outcome == Outcome::Ready);
+        Ok(())
+    })
+    .map(drop)
 }
 
 fn is_answered(repo: &Repo, bugs: usize) -> Result<bool> {
@@ -1427,7 +1444,8 @@ fn renewed() -> Result<()> {
 fn cut_at_each_save() -> Result<()> {
     let probe = sample(Runtime::Bun).probe;
     let hunt = [found("upper bound", probe)];
-    for saves in 0..CUTS {
+    let lives = Vec::from_iter(0..CUTS);
+    abreast(&lives, |&saves| {
         let dir = tempdir()?;
         let repo = one(dir.path())?;
         cut_off(&repo, saves)?;
@@ -1444,8 +1462,9 @@ fn cut_at_each_save() -> Result<()> {
         };
         assert_eq!((bug.parent, bug.bug()?.hunt), (Some(row.id), row.run));
         assert!(repo.unfinished()?.is_empty() && repo.working()?.is_empty());
-    }
-    Ok(())
+        Ok(())
+    })
+    .map(drop)
 }
 
 fn not_to_be_resumed() -> Result<()> {
@@ -1551,7 +1570,8 @@ fn unreadable() -> Result<()> {
 }
 
 fn stuck() -> Result<()> {
-    for cut_offs in [&[1][..], &[1, 2, 1]] {
+    let lives = [&[1][..], &[1, 2, 1]];
+    abreast(&lives, |&cut_offs| {
         let dir = tempdir()?;
         let repo = one(dir.path())?;
         repo.write(STUCK, [])?;
@@ -1573,8 +1593,9 @@ fn stuck() -> Result<()> {
         repo.write("DROP TRIGGER stuck", [])?;
         assert_eq!(work(&repo, &[], "supported")?.0, Outcome::Ready);
         assert_eq!(listed(&repo, Kind::Bug)?.len(), 1, "lost a bug");
-    }
-    Ok(())
+        Ok(())
+    })
+    .map(drop)
 }
 
 fn out_of_reach() -> Result<()> {
@@ -1679,7 +1700,8 @@ fn seated() -> Result<()> {
 }
 
 fn learnt() -> Result<()> {
-    for is_standing in [false, true] {
+    let lives = [false, true];
+    abreast(&lives, |&is_standing| {
         let dir = tempdir()?;
         let repo = one(dir.path())?;
         let mut hunt = found("another promise", sample(Runtime::Bun).probe);
@@ -1730,6 +1752,7 @@ fn learnt() -> Result<()> {
                 repo.write(over, [])?;
             }
         }
-    }
-    Ok(())
+        Ok(())
+    })
+    .map(drop)
 }

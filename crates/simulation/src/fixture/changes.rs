@@ -588,11 +588,12 @@ fn unread_first() -> Result<()> {
 }
 
 fn older_search() -> Result<()> {
-    for (way, version) in [
+    let lives = [
         ("waits", None),
         ("is tried again", Some(3)),
         ("is copied", Some(2)),
-    ] {
+    ];
+    abreast(&lives, |&(way, version)| {
         let dir = tempdir()?;
         let repo = start(dir.path())?;
         for _ in 0..2 {
@@ -652,8 +653,9 @@ fn older_search() -> Result<()> {
         assert_eq!(hunted(&repo)?.0.0, own, "{way}");
         let end = repo.above(over)?[0].outcome;
         assert_eq!(end, Some(Outcome::Written), "paid again for what is over");
-    }
-    Ok(())
+        Ok(())
+    })
+    .map(drop)
 }
 
 fn gone(repo: &Repo) -> Result<()> {

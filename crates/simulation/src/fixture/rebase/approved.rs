@@ -16,23 +16,22 @@ enum Before {
 }
 
 pub(super) fn replay(case: Sample) -> Result<()> {
-    by_hand(case).context("a fix approved by hand")?;
-    at_once(case).context("two fixes at once")?;
-    for again in [false, true] {
-        failed(case, again).with_context(|| format!("a fix that fails its check, {again}"))?;
-    }
-    for before in [
-        Before::Passes,
-        Before::Runs,
-        Before::Cancelled,
-        Before::Ours,
-    ] {
-        outrun(case, before).with_context(|| format!("fails while main moves, {before:?}"))?;
-    }
-    resting(case).context("a fix that rests")?;
-    away(case).context("a fix that can't go on")?;
-    paused(case).context("a fix that waits for the end of a pause")?;
-    red_main(case).context("fixes on a red main")
+    let all = [
+        |case| by_hand(case).context("a fix approved by hand"),
+        |case| at_once(case).context("two fixes at once"),
+        |case| failed(case, false).context("a fix that fails its check"),
+        |case| failed(case, true).context("a fix that fails its check again"),
+        |case| outrun(case, Before::Passes).context("fails while main moves"),
+        |case| outrun(case, Before::Runs).context("fails while main runs"),
+        |case| outrun(case, Before::Cancelled).context("fails while main is cancelled"),
+        |case| outrun(case, Before::Ours).context("fails while main moves with its own fix"),
+        |case| resting(case).context("a fix that rests"),
+        |case| away(case).context("a fix that can't go on"),
+        |case| paused(case).context("a fix that waits for the end of a pause"),
+        |case| red_main(case).context("fixes on a red main"),
+    ];
+    let all: [fn(Sample) -> Result<()>; 12] = all;
+    abreast(&all, |part| part(case)).map(drop)
 }
 
 pub(super) fn two(root: &Path, case: Sample) -> Result<(Burst, [u64; 2])> {

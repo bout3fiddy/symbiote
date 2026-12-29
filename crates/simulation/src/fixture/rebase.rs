@@ -83,6 +83,14 @@ pub(super) const SCENES: [Scene; 27] = [
     ("entered charges", || entered::replay(bun())),
 ];
 
+fn duplicate(source: &Path, root: &Path) -> Result<Repo> {
+    assert!(root.is_absolute());
+    assert!(fs::read_dir(root)?.next().is_none());
+    let destination = root.to_str().context("fixture path")?;
+    copies::own(source, &["cp", "-R", ".", destination])?;
+    Repo::open(root)
+}
+
 fn bun() -> Sample {
     sample(Runtime::Bun)
 }
@@ -101,15 +109,14 @@ const MOVES: [Change; 10] = [
 ];
 
 fn moved_base(case: Sample) -> Result<()> {
-    for mode in MOVES {
+    abreast(&MOVES, |&mode| {
         let dir = tempdir()?;
         let repo = init(dir.path(), case)?;
         let id = proposal(&repo, case, mode)?.ticket.id;
         let original = repo.inspect(id, false)?;
         advance(&repo, case, mode)?;
         if mode == Change::RedMain {
-            reopened::red_main(&repo, id, case)?;
-            continue;
+            return reopened::red_main(&repo, id, case);
         }
         let moved_head = repo.base()?.head;
         let mut host = MemHost {
@@ -122,8 +129,7 @@ fn moved_base(case: Sample) -> Result<()> {
         if is_moot || mode.rule().is_some() {
             assert!(first["outcome"] == "stale");
             assert!(host.merges == 0, "{mode:?} should close stale: {first}");
-            reopened::check_reopened(&repo, id)?;
-            continue;
+            return reopened::check_reopened(&repo, id);
         }
         assert_eq!(first["pending"]["base"], moved_head, "{mode:?}: {first}");
         assert_eq!(first["pending"]["phase"], "preparing");
@@ -146,7 +152,7 @@ fn moved_base(case: Sample) -> Result<()> {
             check_history(&repo, id, mode, &original, rebaser.inner.model.reviews)?;
         }
         if refused {
-            continue;
+            return Ok(());
         }
         for _ in 0..SETTLE_STEPS_MAX {
             if settled.get("outcome").is_some() {
@@ -167,8 +173,9 @@ fn moved_base(case: Sample) -> Result<()> {
             host.deletes >= 1,
             "{mode:?} rebase failed to land or clean temp branch: {settled}"
         );
-    }
-    Ok(())
+        Ok(())
+    })
+    .map(drop)
 }
 
 fn check_refused(
@@ -365,6 +372,7 @@ fn advance(repo: &Repo, case: Sample, mode: Change) -> Result<()> {
     Ok(())
 }
 
+#[derive(Clone, Copy)]
 enum Verdict {
     Approve,
     Reject,
@@ -583,6 +591,7 @@ pub(super) struct MemHost {
     failures: u32,
     naming: Naming,
     lost_writes: u32,
+    lost_write_seen: bool,
     late: Option<(String, String)>,
     staged: Vec<String>,
     denied: bool,
@@ -603,6 +612,7 @@ impl MemHost {
     }
 
     fn lose(&mut self, turn: u32) -> Result<()> {
+        self.lost_write_seen |= self.lost_writes == turn;
         ensure!(self.lost_writes != turn, "GitHub transport failed");
         self.frail.as_ref().map_or(Ok(()), crash::lives)
     }

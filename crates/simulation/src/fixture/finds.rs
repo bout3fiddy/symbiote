@@ -16,29 +16,31 @@ const PASSED: &str = "UPDATE line SET state = 'done', outcome = 'no_finding'
 type Hunters = Team<Crew<'static>, Disposable>;
 
 pub(super) fn replay() -> Result<()> {
-    three_finds(false)?;
-    three_finds(true)?;
-    from_its_copy()?;
-    known_elsewhere()?;
-    other_promises()?;
-    cut_at_each_save()?;
-    out_of_turns()?;
-    out_of_money()?;
-    never_tired()?;
-    for is_early in [false, true] {
-        wrong_rule("wrong_invariant", Outcome::Declined, is_early)?;
-        wrong_rule("sources_disagree", Outcome::Disputed, is_early)?;
-    }
-    for (hunts, is_out) in [(1, false), (1, true), (2, false)] {
-        gone_stale(hunts, is_out)?;
-    }
-    all_stale()?;
-    asked_by_a_person()?;
-    asked_about_another()?;
-    proven_first()?;
-    reported_beside_paused()?;
-    side_by_side()?;
-    refused_untried()
+    parts(&[
+        || three_finds(false),
+        || three_finds(true),
+        from_its_copy,
+        known_elsewhere,
+        other_promises,
+        cut_at_each_save,
+        out_of_turns,
+        out_of_money,
+        never_tired,
+        || wrong_rule("wrong_invariant", Outcome::Declined, false),
+        || wrong_rule("wrong_invariant", Outcome::Declined, true),
+        || wrong_rule("sources_disagree", Outcome::Disputed, false),
+        || wrong_rule("sources_disagree", Outcome::Disputed, true),
+        || gone_stale(1, false),
+        || gone_stale(1, true),
+        || gone_stale(2, false),
+        all_stale,
+        asked_by_a_person,
+        asked_about_another,
+        proven_first,
+        reported_beside_paused,
+        side_by_side,
+        refused_untried,
+    ])
 }
 
 pub(super) fn team(hunts: &[Value], verdict: &'static str) -> Result<Hunters> {
@@ -368,10 +370,11 @@ fn other_promises() -> Result<()> {
 
 fn cut_at_each_save() -> Result<()> {
     let hunts = [find("first way"), find("second way"), nothing()];
-    for (saves, saved) in [0, 0, 0, 1, 1, 2, 2, 2].into_iter().enumerate() {
+    let lives = Vec::from_iter((0..).zip([0, 0, 0, 1, 1, 2, 2, 2]));
+    abreast(&lives, |&(saves, saved)| {
         let dir = tempdir()?;
         let repo = one(dir.path())?;
-        cut_off(&repo, saves as u64)?;
+        cut_off(&repo, saves)?;
         let mut hunters = team(&hunts, "")?;
         let first = hunted(&repo, &mut hunters);
         assert!(first.is_err(), "not cut off after {saves}");
@@ -401,8 +404,9 @@ fn cut_at_each_save() -> Result<()> {
             assert_ne!(next.model.asked[0].model, bug.added_by, "after {saves}");
         }
         assert!(repo.unfinished()?.is_empty() && repo.working()?.is_empty());
-    }
-    Ok(())
+        Ok(())
+    })
+    .map(drop)
 }
 
 fn out_of_turns() -> Result<()> {

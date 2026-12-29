@@ -41,7 +41,7 @@ fn said(text: &str) -> Ran {
     }
 }
 
-fn own(folder: &Path, args: &[&str]) -> Result<()> {
+pub(crate) fn own(folder: &Path, args: &[&str]) -> Result<()> {
     assert!(folder.is_absolute());
     let mut command = Command::new(args[0]);
     let command = command.args(&args[1..]).current_dir(folder);

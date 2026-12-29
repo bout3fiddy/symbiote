@@ -12,38 +12,48 @@ const WIDE_RULE: &str = "import { test, expect } from 'bun:test'\n\
     test('short lines', () => expect(lines.filter((l) => l.length > 100)).toEqual([]))\n";
 
 pub(super) fn replay(case: Sample) -> Result<()> {
-    for (before, own) in [
+    let all = [
+        beside_red,
+        mended,
+        |case| flakes(case, false),
+        |case| flakes(case, true),
+        |case| sent_back(case, false).context("sent back, moved false"),
+        |case| sent_back(case, true).context("sent back, moved true"),
+    ];
+    abreast(&all, |part| part(case)).map(drop)
+}
+
+fn beside_red(case: Sample) -> Result<()> {
+    let ways = [
         (Gate::Failed, Gate::Failed),
         (Gate::Passed, Gate::Failed),
         (Gate::Passed, Gate::Missing),
         (Gate::Missing, Gate::Failed),
-    ] {
+    ];
+    abreast(&ways, |&(before, own)| {
         beside_main(case, before, own)
-            .with_context(|| format!("main {before:?}, then {own:?}, then red"))?;
-    }
-    mended(case)?;
-    for is_moved in [false, true] {
-        sent_back(case, is_moved).with_context(|| format!("sent back, moved {is_moved}"))?;
-    }
-    for denied in [false, true] {
-        for failures in [1, 2] {
-            let passes = !denied && failures == 1;
-            flaky(case, true, denied, failures, (Naming::Same, false, passes))?;
-        }
-        for (naming, known, failures, passes) in [
-            (Naming::Same, false, 1, true),
-            (Naming::Same, false, 2, false),
-            (Naming::Same, true, 4, true),
-            (Naming::Same, true, 5, false),
-            (Naming::Each, false, 4, true),
-            (Naming::Each, false, 5, false),
-            (Naming::Nothing, false, 2, true),
-            (Naming::Nothing, false, 3, false),
-        ] {
-            flaky(case, false, denied, failures, (naming, known, passes))?;
-        }
-    }
-    Ok(())
+            .with_context(|| format!("main {before:?}, then {own:?}, then red"))
+    })
+    .map(drop)
+}
+
+fn flakes(case: Sample, denied: bool) -> Result<()> {
+    let ways = [
+        (true, Naming::Same, false, 1, !denied),
+        (true, Naming::Same, false, 2, false),
+        (false, Naming::Same, false, 1, true),
+        (false, Naming::Same, false, 2, false),
+        (false, Naming::Same, true, 4, true),
+        (false, Naming::Same, true, 5, false),
+        (false, Naming::Each, false, 4, true),
+        (false, Naming::Each, false, 5, false),
+        (false, Naming::Nothing, false, 2, true),
+        (false, Naming::Nothing, false, 3, false),
+    ];
+    abreast(&ways, |&(is_first, naming, known, failures, passes)| {
+        flaky(case, is_first, denied, failures, (naming, known, passes))
+    })
+    .map(drop)
 }
 
 fn flaky(

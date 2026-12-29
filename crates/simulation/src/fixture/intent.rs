@@ -28,31 +28,33 @@ pub(super) type Answers = fn(&str, usize, &Value) -> Value;
 pub(super) type Asked = Vec<(&'static str, Value)>;
 
 pub(super) fn replay() -> Result<()> {
-    walked()?;
-    in_reach()?;
-    in_parts()?;
-    renewed()?;
-    in_turn()?;
-    late()?;
-    unchecked()?;
-    helped()?;
-    meanwhile()?;
-    declined()?;
-    read_twice()?;
-    asked_on()?;
-    moved()?;
-    unreadable()?;
-    mended()?;
-    counted()?;
-    many()?;
-    namesakes()?;
-    empty()?;
     strict();
-    put_off()?;
-    paused()?;
-    cut_at_each_save()?;
-    told_first()?;
-    rested()
+    parts(&[
+        walked,
+        in_reach,
+        in_parts,
+        renewed,
+        in_turn,
+        late,
+        unchecked,
+        helped,
+        meanwhile,
+        declined,
+        read_twice,
+        asked_on,
+        moved,
+        unreadable,
+        mended,
+        counted,
+        many,
+        namesakes,
+        empty,
+        put_off,
+        paused,
+        cut_at_each_save,
+        told_first,
+        rested,
+    ])
 }
 
 type Changes<'a> = &'a [(&'a str, Option<&'a str>)];
@@ -710,10 +712,11 @@ fn helped() -> Result<()> {
 }
 
 fn meanwhile() -> Result<()> {
-    for (text, outcome, lost) in [
+    let lives = [
         ("Rewritten while somebody read it.", Outcome::NoFinding, 1),
         (&format!("{TEXT}\nMore.\n"), Outcome::Written, 0),
-    ] {
+    ];
+    abreast(&lives, |&(text, outcome, lost)| {
         let dir = tempdir()?;
         let repo = start(dir.path())?;
         commit(&repo, GUIDE, Some(TEXT))?;
@@ -722,7 +725,8 @@ fn meanwhile() -> Result<()> {
         assert_eq!(listed(&repo, Kind::Behaviour)?.len(), 1 - lost);
         let note = format!("{GUIDE} changed meanwhile, {lost} of 1 left out.");
         assert_eq!(repo.inspect(1, false)?["covered"], note);
-    }
+        Ok(())
+    })?;
     let dir = tempdir()?;
     let repo = start(dir.path())?;
     commit(&repo, GUIDE, Some(TEXT))?;
@@ -1335,7 +1339,7 @@ pub(super) fn killed(repo: &Repo) -> Result<()> {
 }
 
 fn cut_at_each_save() -> Result<()> {
-    for (saves, asked, written) in [
+    let lives = [
         (0, 0, 0),
         (1, 0, 0),
         (2, 0, 0),
@@ -1344,7 +1348,8 @@ fn cut_at_each_save() -> Result<()> {
         (5, 1, 0),
         (6, 1, 1),
         (7, 1, 1),
-    ] {
+    ];
+    abreast(&lives, |&(saves, asked, written)| {
         let dir = tempdir()?;
         let repo = project(dir.path())?;
         assert!(repo.rows(None, None)?.is_empty());
@@ -1376,8 +1381,9 @@ fn cut_at_each_save() -> Result<()> {
         assert_eq!(ends, [(0, None), (0, None), (1, Some(Outcome::Written))]);
         assert_eq!(repo.inspect(1, false)?["outcome"], "written");
         assert!(repo.unfinished()?.is_empty() && repo.working()?.is_empty());
-    }
-    Ok(())
+        Ok(())
+    })
+    .map(drop)
 }
 
 fn told_first() -> Result<()> {

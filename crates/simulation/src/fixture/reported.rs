@@ -17,29 +17,30 @@ const DECLINED: usize = 100;
 const WRONG: &str = "gone.ts";
 
 pub(super) fn replay() -> Result<()> {
-    unread()?;
-    named()?;
-    said_again()?;
-    for is_moving in [false, true] {
-        searched(is_moving).with_context(|| format!("main moves: {is_moving}"))?;
-    }
-    missed()?;
-    unplaced()?;
-    answered()?;
-    known()?;
-    by_command()?;
-    once_only()?;
-    moved()?;
-    outlived()?;
-    given_up()?;
-    tested()?;
-    found_before(false)?;
-    found_before(true)?;
-    red_main()?;
-    crowded()?;
-    mixed()?;
-    passed_over()?;
-    outside_rows()
+    parts(&[
+        unread,
+        named,
+        said_again,
+        || searched(false).context("while main rests"),
+        || searched(true).context("while main moves"),
+        missed,
+        unplaced,
+        answered,
+        known,
+        by_command,
+        once_only,
+        moved,
+        outlived,
+        given_up,
+        tested,
+        || found_before(false),
+        || found_before(true),
+        red_main,
+        crowded,
+        mixed,
+        passed_over,
+        outside_rows,
+    ])
 }
 
 fn start(root: &Path, case: Sample) -> Result<Repo> {
@@ -179,14 +180,15 @@ fn said_again() -> Result<()> {
     let words = (WORDS, Some("other.ts"), None);
     let both = (WORDS, Some(case.path), test);
     let other = ("It says too much", Some(case.path), test);
-    for told in [
+    let lives = [
         [words, both, other],
         [both, words, other],
         [both, other, words],
         [other, both, words],
         [words, other, both],
         [other, words, both],
-    ] {
+    ];
+    abreast(&lives, |&told| {
         let dir = tempdir()?;
         let repo = start(dir.path(), case)?;
         let mut said = vec![];
@@ -206,8 +208,9 @@ fn said_again() -> Result<()> {
         assert!(wrong.is_err(), "a second test for one bug");
         let (end, actions, _) = round(&repo, Reporter::new(&repo, case))?;
         assert_eq!((end, actions[0]), (Outcome::Ready, Action::Prove));
-    }
-    Ok(())
+        Ok(())
+    })
+    .map(drop)
 }
 
 fn branch_of(bug: &Value) -> Result<String> {
@@ -356,7 +359,8 @@ fn mixed() -> Result<()> {
 
 fn answered() -> Result<()> {
     let case = sample(Runtime::Bun);
-    for verdict in ["wrong_behavior", "wrong_invariant"] {
+    let lives = ["wrong_behavior", "wrong_invariant"];
+    abreast(&lives, |&verdict| {
         let dir = tempdir()?;
         let repo = start(dir.path(), case)?;
         report(&repo, WORDS, None, None)?;
@@ -378,8 +382,9 @@ fn answered() -> Result<()> {
         assert_eq!(bug["runs"].as_array().map(Vec::len), Some(7));
         let left = repo.offered(now_ms()?)?;
         assert!(left.iter().all(|row| row.rank == Rank::Own));
-    }
-    Ok(())
+        Ok(())
+    })
+    .map(drop)
 }
 
 fn known() -> Result<()> {
@@ -433,11 +438,12 @@ fn alone(repo: &Repo, model: Reporter<'_>) -> Result<(Outcome, Vec<Action>, Vec<
 
 fn once_only() -> Result<()> {
     let case = sample(Runtime::Bun);
-    for (place, verdict, runs) in [
+    let lives = [
         (None, "supported", 1),
         (Some(case.path), "none", 2),
         (Some(case.path), "wrong_behavior", 3),
-    ] {
+    ];
+    abreast(&lives, |&(place, verdict, runs)| {
         let dir = tempdir()?;
         let repo = by_itself(dir.path(), case)?;
         let model = || Reporter {
@@ -454,13 +460,15 @@ fn once_only() -> Result<()> {
         let ends = "SELECT json_quote(outcome) FROM line WHERE added_by = 'idle'";
         assert_eq!(repo.read::<Value>(ends, [])?, [json!(end)], "{verdict}");
         assert_eq!(repo.last_run()?, runs, "{verdict}: more than one look");
-    }
-    Ok(())
+        Ok(())
+    })
+    .map(drop)
 }
 
 fn by_command() -> Result<()> {
     let case = sample(Runtime::Bun);
-    for is_known in [false, true] {
+    let lives = [false, true];
+    abreast(&lives, |&is_known| {
         let dir = tempdir()?;
         let repo = by_itself(dir.path(), case)?;
         let lead = repo.add_row(&found(case, Some(DEEPSEEK))?.draft())?;
@@ -488,13 +496,15 @@ fn by_command() -> Result<()> {
         let told = repo.read::<String>(told, [lead])?;
         let is_kept = told.iter().all(|who| who == DEEPSEEK);
         assert!(is_kept || !is_known, "{told:?}");
-    }
-    Ok(())
+        Ok(())
+    })
+    .map(drop)
 }
 
 fn moved() -> Result<()> {
     let case = sample(Runtime::Bun);
-    for finds in [true, false] {
+    let lives = [true, false];
+    abreast(&lives, |&finds| {
         let dir = tempdir()?;
         let repo = start(dir.path(), case)?;
         report(&repo, WORDS, None, None)?;
@@ -513,13 +523,15 @@ fn moved() -> Result<()> {
         }
         let end = ["no_finding", "ready"][usize::from(finds)];
         assert_eq!(reports(&repo, None)?[0]["state"], end, "the file is gone");
-    }
-    Ok(())
+        Ok(())
+    })
+    .map(drop)
 }
 
 fn outlived() -> Result<()> {
     let case = sample(Runtime::Bun);
-    for step in ["locate", "hunt"] {
+    let lives = ["locate", "hunt"];
+    abreast(&lives, |&step| {
         let dir = tempdir()?;
         let repo = start(dir.path(), case)?;
         let told = report(&repo, WORDS, None, None)?;
@@ -534,8 +546,9 @@ fn outlived() -> Result<()> {
         assert_eq!(reports(&repo, None)?[0]["state"], "waiting", "{step}: lost");
         let (end, ..) = search(&repo, || Reporter::new(&repo, case))?;
         assert_eq!(end, Outcome::Ready, "{step}");
-    }
-    Ok(())
+        Ok(())
+    })
+    .map(drop)
 }
 
 fn given_up() -> Result<()> {
@@ -715,8 +728,12 @@ fn crowded() -> Result<()> {
     });
     assert_eq!(repo.bug_counts()?["open"], 1 + CROWD + REPORTERS / 4);
     let (mut seen, mut before) = (0, None);
-    while let Some(last) = reports(&repo, before)?.last() {
-        seen += reports(&repo, before)?.len();
+    for _ in 0..=CROWD {
+        let page = reports(&repo, before)?;
+        let Some(last) = page.last() else {
+            break;
+        };
+        seen += page.len();
         before = last["id"].as_u64();
         assert!(seen <= CROWD, "a page came twice");
     }

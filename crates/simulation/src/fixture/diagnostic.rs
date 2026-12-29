@@ -5,7 +5,8 @@ const LIMITED: &str = "Math.min.bind(null, 99)";
 const VERDICTS: [&str; 2] = ["special-cased inputs", "missing general fix"];
 
 pub(super) fn diagnostic_replay() -> Result<()> {
-    for (reject_review, is_forgotten) in [(false, false), (true, false), (true, true)] {
+    let lives = [(false, false), (true, false), (true, true)];
+    abreast(&lives, |&(reject_review, is_forgotten)| {
         let case = Sample {
             metadata: r#"{"packageManager":"bun@1.3.5","scripts":{"test":"bun test"}}"#,
             ..sample(Runtime::Bun)
@@ -68,8 +69,9 @@ test("preserves equal five", () => {
         if is_forgotten {
             handoff(&repo, case)?;
         }
-    }
-    Ok(())
+        Ok(())
+    })
+    .map(drop)
 }
 
 fn handoff(repo: &Repo, case: Sample) -> Result<()> {

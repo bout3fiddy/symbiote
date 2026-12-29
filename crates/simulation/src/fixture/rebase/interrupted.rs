@@ -16,21 +16,20 @@ const DAMAGES: [&str; 4] = [
 ];
 
 pub(super) fn replay(case: Sample) -> Result<()> {
-    lost(case)?;
-    killed(case)?;
-    cut_by_machine(case, "machine_out_of_memory", true)?;
-    cut_by_machine(case, "check_timed_out", true)?;
-    cut_by_machine(case, "check_not_started", false)?;
-    restarted(case)?;
-    moved_again(case)?;
-    skipped(case)?;
-    crowded(case, "review", "stale")?;
-    crowded(case, "prove", "landed")?;
-    std::thread::scope(|scope| {
-        let reads = DAMAGES.map(|how| scope.spawn(move || unread(case, how)));
-        let mut reads = reads.into_iter().map(|read| read.join());
-        reads.try_for_each(|read| read.expect("a scene stopped"))
-    })
+    let all: [fn(Sample) -> Result<()>; 11] = [
+        lost,
+        killed,
+        |case| cut_by_machine(case, "machine_out_of_memory", true),
+        |case| cut_by_machine(case, "check_timed_out", true),
+        |case| cut_by_machine(case, "check_not_started", false),
+        restarted,
+        moved_again,
+        skipped,
+        |case| crowded(case, "review", "stale"),
+        |case| crowded(case, "prove", "landed"),
+        |case| abreast(&DAMAGES, |how| unread(case, how)).map(drop),
+    ];
+    abreast(&all, |part| part(case)).map(drop)
 }
 
 fn cut_short(root: &Path, case: Sample) -> Result<(Repo, u64, MemHost, RebaseProbe)> {

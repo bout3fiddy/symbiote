@@ -16,6 +16,7 @@ use symbiote_engine::{
 use symbiote_providers::{Model, Request, Response, Sandbox, Team};
 use tempfile::tempdir;
 
+use crate::abreast::{abreast, parts};
 use crate::copies::{self, ASIDE, FOLDERS};
 use crate::samples::{Sample, edits, sample, whole};
 use symbiote_engine::{Access, Held, Runtime, connect};
@@ -140,8 +141,6 @@ impl Case for Controller<'_> {
 }
 
 const FIXTURE_BYTES_MAX: usize = 4 * 1024 * 1024;
-const SCENE_THREADS_MIN: usize = 4;
-const SCENE_THREADS_MAX: usize = 32;
 pub const PARTS_MAX: usize = 16;
 const LONG: [&str; 16] = [
     "shared check behind",
@@ -377,12 +376,16 @@ fn empty_repo(root: &Path) -> Result<Repo> {
 }
 
 pub(super) fn init(root: &Path, case: Sample) -> Result<Repo> {
+    init_named(root, case, "fixture")
+}
+
+fn init_named(root: &Path, case: Sample, message: &str) -> Result<Repo> {
     let repo = empty_repo(root)?;
     fs::create_dir_all(root.join(case.path).parent().context("source")?)?;
     fs::write(root.join(case.manifest), case.metadata)?;
     fs::write(root.join(case.path), case.source)?;
     repo.git(&["add", "-f", "--", case.path, case.manifest])?;
-    repo.git(&["-c", "commit.gpgSign=false", "commit", "-qm", "fixture"])?;
+    repo.git(&["-c", "commit.gpgSign=false", "commit", "-qm", message])?;
     Ok(repo)
 }
 
@@ -422,29 +425,15 @@ impl Choice {
 }
 
 fn side_by_side(scenes: &[Scene]) -> Result<()> {
-    let threads = 2 * std::thread::available_parallelism()?.get();
-    let next = AtomicUsize::new(0);
-    let work = || {
-        let mut failed = vec![];
-        while let Some((name, scene)) = scenes.get(next.fetch_add(1, Ordering::Relaxed)) {
-            let began = Instant::now();
-            let ended = std::panic::catch_unwind(scene);
-            let ended = ended.unwrap_or_else(|_| Err(anyhow!("panicked")));
-            let word = ["failed", "passed"][usize::from(ended.is_ok())];
-            eprintln!("{name}: {word} in {} s", began.elapsed().as_secs());
-            failed.extend(ended.err().map(|why| format!("{name}: {why:#}")));
-        }
-        failed
+    let play = |(name, scene): &Scene| {
+        let began = Instant::now();
+        let ended = std::panic::catch_unwind(scene);
+        let ended = ended.unwrap_or_else(|_| Err(anyhow!("panicked")));
+        let word = ["failed", "passed"][usize::from(ended.is_ok())];
+        eprintln!("{name}: {word} in {} s", began.elapsed().as_secs());
+        ended.context(*name)
     };
-    let failed: Vec<String> = std::thread::scope(|scope| {
-        let threads = 0..threads.clamp(SCENE_THREADS_MIN, SCENE_THREADS_MAX);
-        let threads: Vec<_> = threads.map(|_| scope.spawn(work)).collect();
-        let failed = threads.into_iter().map(|thread| thread.join());
-        failed.flat_map(|one| one.expect("scenes catch")).collect()
-    });
-    assert!(next.into_inner() >= scenes.len());
-    ensure!(failed.is_empty(), "{}", failed.join("\n"));
-    Ok(())
+    abreast(scenes, play).map(drop)
 }
 
 pub fn replay(choice: &Choice) -> Result<Option<Replay>> {
@@ -454,8 +443,8 @@ pub fn replay(choice: &Choice) -> Result<Option<Replay>> {
     ensure!(is_own || !scenes.is_empty(), "no such scene");
     let (whole, played) = std::thread::scope(|scope| {
         let round = scope.spawn(|| is_own.then(|| whole_round(choice.runtime)).transpose());
-        let played = side_by_side(&scenes);
-        (round.join(), played)
+        let played = scope.spawn(|| side_by_side(&scenes));
+        (round.join(), played.join().expect("scenes catch"))
     });
     let is_base = |name: &String| name.starts_with("base-");
     let is_used = FOLDERS.names().is_ok_and(|names| names.iter().any(is_base));

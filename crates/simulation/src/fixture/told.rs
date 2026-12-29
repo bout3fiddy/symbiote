@@ -14,36 +14,49 @@ const OUTPUT_BYTES_MAX: usize = 256 * 1024;
 const NAME: &str = "a number stays below its limit";
 
 pub(super) fn replay() -> Result<()> {
-    patches()?;
-    carried().context("a fix on a newer main")?;
-    refused()?;
-    for (kind, step, end) in [
+    parts(&[
+        patches,
+        || carried().context("a fix on a newer main"),
+        refused,
+        each_kind,
+        each_patch,
+        || searched(false),
+        || searched(true).context("while a model hunts"),
+        || joined(false),
+        || joined(true).context("while a model hunts"),
+        unused,
+        not_its_own,
+        cut_off,
+        || read_by_hand(false),
+        || read_by_hand(true).context("a fix by hand after an approved one"),
+        kept_test,
+    ])
+}
+
+fn each_kind() -> Result<()> {
+    let kinds = [
         ("project", "read", "written"),
         ("behaviour", "derive", "written"),
         ("invariant", "find", "written"),
         ("files", "hunt", "no_finding"),
-    ] {
-        walked(kind, step, end).with_context(|| format!("add {kind}"))?;
-    }
+    ];
+    let walk =
+        |&(kind, step, end): &_| walked(kind, step, end).with_context(|| format!("add {kind}"));
+    abreast(&kinds, walk).map(drop)
+}
+
+fn each_patch() -> Result<()> {
     let by_models = &["repair", "review"][..];
-    for (after, is_moving, asked, end) in [
+    let patches = [
         ("Math.min", false, &["review"][..], "ready"),
         ("Math.floor", false, by_models, "regression"),
         ("Math.min", true, by_models, "stale"),
-    ] {
+    ];
+    let hand_in = |&(after, is_moving, asked, end): &_| {
         by_hand(after, is_moving, asked, end)
-            .with_context(|| format!("{after}, main moves: {is_moving}"))?;
-    }
-    searched(false)?;
-    searched(true).context("while a model hunts")?;
-    joined(false)?;
-    joined(true).context("while a model hunts")?;
-    unused()?;
-    not_its_own()?;
-    cut_off()?;
-    read_by_hand(false)?;
-    read_by_hand(true).context("a fix by hand after an approved one")?;
-    kept_test()
+            .with_context(|| format!("{after}, main moves: {is_moving}"))
+    };
+    abreast(&patches, hand_in).map(drop)
 }
 
 pub(super) fn symbiote(repo: &Repo, words: &[&str]) -> Result<Value> {

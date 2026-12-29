@@ -43,7 +43,14 @@ pub(super) struct Pair {
 }
 
 pub(super) fn replay(case: Sample) -> Result<()> {
-    for event in [
+    let all: [fn(Sample) -> Result<()>; 5] = [two_in_one, several_in_one, untested, lost, |case| {
+        every_save(case, false)
+    }];
+    abreast(&all, |part| part(case)).map(drop)
+}
+
+fn two_in_one(case: Sample) -> Result<()> {
+    let events = [
         Event::Passes,
         Event::RedCheck,
         Event::RedMain,
@@ -55,10 +62,15 @@ pub(super) fn replay(case: Sample) -> Result<()> {
         Event::PartMerged,
         Event::NewPolicy,
         Event::Verifier,
-    ] {
-        meets(case, event).with_context(|| format!("two fixes in one check, {event:?}"))?;
-    }
-    for event in [
+    ];
+    abreast(&events, |&event| {
+        meets(case, event).with_context(|| format!("two fixes in one check, {event:?}"))
+    })
+    .map(drop)
+}
+
+fn several_in_one(case: Sample) -> Result<()> {
+    let events = [
         Event::Passes,
         Event::Behind,
         Event::Touched,
@@ -75,23 +87,47 @@ pub(super) fn replay(case: Sample) -> Result<()> {
         Event::RedMoved,
         Event::RedUnsure,
         Event::Unmade,
-    ] {
-        several(case, event).with_context(|| format!("several fixes in one check, {event:?}"))?;
-    }
-    untested(case)?;
-    for turn in 1..=WRITES {
-        cut(case, false, SAVES_MAX, turn).with_context(|| format!("lost write {turn}"))?;
-    }
-    every_save(case, false)
+    ];
+    abreast(&events, |&event| {
+        several(case, event).with_context(|| format!("several fixes in one check, {event:?}"))
+    })
+    .map(drop)
+}
+
+fn lost(case: Sample) -> Result<()> {
+    let turns: Vec<_> = (1..=WRITES).collect();
+    abreast(&turns, |&turn| {
+        let dir = tempdir()?;
+        cut(pair(dir.path(), case)?, false, SAVES_MAX, turn)
+            .with_context(|| format!("lost write {turn}"))
+    })
+    .map(drop)
 }
 
 pub(super) fn every_save(case: Sample, is_behind: bool) -> Result<()> {
-    let mut saves = 0;
-    while cut(case, is_behind, saves, 0).with_context(|| format!("{is_behind} {saves}"))? {
-        saves += 1;
-    }
-    assert!(saves > 0);
-    Ok(())
+    let dir = tempdir()?;
+    let (source, case, ids) = prepare_queue(dir.path(), &[another(case, "other"), case])?;
+    let play = |saves| {
+        let dir = tempdir()?;
+        let run = burst(duplicate(&source.root, dir.path())?, case)?;
+        let ids = ids.clone();
+        cut(Pair { run, ids }, is_behind, saves, 0)
+    };
+    let (is_cut, left) = play(SAVES_MAX)?;
+    let saves = SAVES_MAX - left;
+    assert!(!is_cut);
+    assert!((1..SAVES_MAX).contains(&saves));
+    let cuts: Vec<_> = (0..=saves).collect();
+    abreast(&cuts, |&nr| {
+        let (is_cut, left) = play(nr).with_context(|| format!("behind {is_behind}, save {nr}"))?;
+        ensure!(nr < saves || left == 0, "last save never reached");
+        ensure!(
+            is_cut == (nr < saves),
+            "unexpected cut at {nr} of {saves}, {is_behind}"
+        );
+        Ok(())
+    })
+    .map(drop)
 }
 
 pub(super) fn pair(root: &Path, case: Sample) -> Result<Pair> {
@@ -371,6 +407,11 @@ fn several(case: Sample, event: Event) -> Result<()> {
 }
 
 pub(super) fn queue(root: &Path, samples: &[Sample]) -> Result<(Burst, Vec<u64>)> {
+    let (repo, case, ids) = prepare_queue(root, samples)?;
+    Ok((burst(repo, case)?, ids))
+}
+
+fn prepare_queue(root: &Path, samples: &[Sample]) -> Result<(Repo, Sample, Vec<u64>)> {
     let (last, more) = samples.split_last().context("no fix")?;
     let case = Sample {
         metadata: r#"{"packageManager":"bun@1.3.5","scripts":{"test":"bun test"}}"#,
@@ -381,16 +422,19 @@ pub(super) fn queue(root: &Path, samples: &[Sample]) -> Result<(Burst, Vec<u64>)
     switch_on(&repo)?;
     let ids = samples.iter().map(|sample| tested(&repo, *sample));
     let ids = ids.collect::<Result<Vec<u64>>>()?;
-    let run = Burst {
+    Ok((repo, case, ids))
+}
+
+fn burst(repo: Repo, case: Sample) -> Result<Burst> {
+    Ok(Burst {
         host: MemHost {
             main: repo.base()?.head,
-            real: Some(Repo::open(root)?),
+            real: Some(Repo::open(&repo.root)?),
             ..Default::default()
         },
         probe: RebaseProbe::new(case, Verdict::Approve)?,
         repo,
-    };
-    Ok((run, ids))
+    })
 }
 
 fn many(root: &Path, case: Sample, event: Event) -> Result<(Burst, Vec<u64>)> {
@@ -532,9 +576,7 @@ fn landed(run: &Burst, event: Event, ids: &[u64], links: &[String]) -> Result<()
     Ok(())
 }
 
-fn cut(case: Sample, is_behind: bool, saves: u64, lost: u32) -> Result<bool> {
-    let dir = tempdir()?;
-    let mut pair = pair(dir.path(), case)?;
+fn cut(mut pair: Pair, is_behind: bool, saves: u64, lost: u32) -> Result<(bool, u64)> {
     if is_behind {
         move_main(&mut pair.run, "notes.md", "someone else\n")?;
     }
@@ -547,8 +589,13 @@ fn cut(case: Sample, is_behind: bool, saves: u64, lost: u32) -> Result<bool> {
         let Some(id) = pair.run.repo.due_delivery(u64::MAX, &|_| false)? else {
             break;
         };
-        if pair.step(id).is_err() {
-            is_cut |= fuse::left(&pair.run.repo.store())? == 0;
+        if let Err(why) = pair.step(id) {
+            is_cut = fuse::left(&pair.run.repo.store())? == 0;
+            let failed = why.to_string() == "GitHub transport failed";
+            ensure!(
+                is_cut || pair.run.host.lost_writes > 0 && failed,
+                "broke off: {why:#}"
+            );
             fuse::refuel(&pair.run.repo.store(), SAVES_MAX)?;
             pair.run.host.lost_writes = 0;
             pair.run.repo = Repo::open(&pair.run.repo.root)?;
@@ -560,10 +607,14 @@ fn cut(case: Sample, is_behind: bool, saves: u64, lost: u32) -> Result<bool> {
     for nr in [0, 1] {
         ensure!(pair.delivery(nr)?["outcome"] == "landed", "lost a fix");
     }
+    ensure!(
+        pair.run.host.lost_write_seen == (lost != 0),
+        "missed lost write {lost}"
+    );
     ensure!(pair.run.host.merges <= 2, "merged twice");
     ensure!(
         lost == 4 || pair.run.host.branch.is_none(),
         "left a branch behind"
     );
-    Ok(is_cut)
+    Ok((is_cut, fuse::left(&pair.run.repo.store())?))
 }
