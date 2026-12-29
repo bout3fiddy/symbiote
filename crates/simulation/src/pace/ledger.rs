@@ -10,9 +10,9 @@ use symbiote_core::pace::DAY_MS;
 use symbiote_core::request::{
     CALL_MS_MAX, Charge, GROUP_MS, HOLD_NANO_USD as HOLD, LISTED_MS, Listed, OPEN_MAX, Sent,
 };
-use symbiote_engine::Origin;
 use symbiote_engine::database::{Database, rows};
 use symbiote_engine::process::MODEL_KEY;
+use symbiote_engine::{Origin, now_ms};
 use symbiote_providers::budget::{Pace, store};
 use tempfile::tempdir;
 
@@ -215,19 +215,31 @@ fn overlapping() -> Result<()> {
     Ok(())
 }
 
+fn sent_apart(pace: &Pace, home: &Path, gaps_ms: &[u64]) -> Result<Vec<Sent>> {
+    let runs = 1..=gaps_ms.len() as u64;
+    for run in runs.clone() {
+        let sent = pace.send("any", Some(&origin("a", run)))?;
+        pace.ended(&sent.ok().context("held back")?)?;
+    }
+    let sql = "UPDATE request SET closes_ms = closes_ms - at_ms + ?2,
+        next_ms = next_ms - at_ms + ?2, ended_ms = ?2, at_ms = ?2 WHERE run = ?1";
+    let mut at_ms = now_ms()? - MINUTE_MS - gaps_ms.iter().sum::<u64>();
+    for (run, gap_ms) in runs.zip(gaps_ms) {
+        let moved = store(home).change(|db| Ok(db.execute(sql, [run, at_ms])?))?;
+        assert_eq!(moved, 1, "one request each");
+        at_ms += gap_ms;
+    }
+    let lost = pace.due()?;
+    assert_eq!(lost.len(), gaps_ms.len());
+    Ok(lost)
+}
+
 fn failed_together() -> Result<()> {
     for gaps_ms in [&[1_000, 2_000, 0][..], &[1_200; 8]] {
         let dir = tempdir()?;
         let pace = Pace::acquire_in(dir.path(), None)?;
-        for (run, gap_ms) in (1..).zip(gaps_ms) {
-            let sent = pace.send("any", Some(&origin("a", run)))?;
-            pace.ended(&sent.ok().context("held back")?)?;
-            pass(dir.path(), *gap_ms)?;
-        }
-        pass(dir.path(), MINUTE_MS)?;
-        let lost = pace.due()?;
+        let lost = sent_apart(&pace, dir.path(), gaps_ms)?;
         let open = lost.len() as u32;
-        assert_eq!(lost.len(), gaps_ms.len());
         let failed = |sent: &Sent| row(&sent.id.to_string(), sent, 0);
         let rows: Vec<_> = lost.iter().map(failed).collect();
         let mut unlike = rows.clone();
@@ -257,12 +269,7 @@ fn failed_together() -> Result<()> {
 fn beyond_reach() -> Result<()> {
     let dir = tempdir()?;
     let pace = Pace::acquire_in(dir.path(), None)?;
-    for (run, gap_ms) in (1..).zip([4_000, 4_500, 4_500, 4_500, MINUTE_MS]) {
-        let sent = pace.send("any", Some(&origin("a", run)))?;
-        pace.ended(&sent.ok().context("held back")?)?;
-        pass(dir.path(), gap_ms)?;
-    }
-    let lost = pace.due()?;
+    let lost = sent_apart(&pace, dir.path(), &[4_000, 4_500, 4_500, 4_500, 0])?;
     let failed = |sent: &Sent| row(&sent.id.to_string(), sent, 0);
     let rows: Vec<_> = lost[1..].iter().map(failed).collect();
     assert_eq!(rows.len(), 4);
