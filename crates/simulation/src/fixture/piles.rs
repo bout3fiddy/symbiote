@@ -392,7 +392,7 @@ fn picky(refuses: &[&'static str], refusals: usize) -> Hands {
 }
 
 fn rejections(repo: &Repo) -> Result<Vec<(String, u64)>> {
-    let sql = "SELECT json_array(run.record ->> '$.title', count(stage.run)) FROM run
+    let sql = "SELECT json_array(coalesce(run.record ->> '$.title', ''), count(stage.run)) FROM run
         LEFT JOIN stage ON stage.run = run.id AND stage.record ->> '$.result' = 'rejected'
         GROUP BY run.id ORDER BY run.id";
     let told = repo.read::<(String, u64)>(sql, [])?;
@@ -424,7 +424,7 @@ fn red_without() -> Result<()> {
         ..picky(&["one"], usize::MAX)
     };
     drive(&repo, &mut hands)?;
-    let due = [round_of(3), vec![(Verify, 2)], round_of(2), round_of(1)].concat();
+    let due = [round_of(3), vec![(Verify, 2)], round_of(1), round_of(2)].concat();
     assert_eq!(work_seen(&hands), due);
     all_landed(&repo)
 }

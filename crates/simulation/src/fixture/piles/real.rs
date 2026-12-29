@@ -188,6 +188,9 @@ impl Model for Voice {
                 let usage = json!({"input_tokens":10,"output_tokens":5});
                 return Ok(metered_response(self.draft(&titles(evidence)?), usage));
             }
+            if told.contains("Write what must hold at every moment") {
+                return Ok(response(json!({"invariants":[],"why":"Nothing new."})));
+            }
             assert!(told.contains("RAW PROPOSED"), "another question: {told}");
             let is_open = told.contains("still happen with this patch?");
             assert!(

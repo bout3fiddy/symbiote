@@ -40,7 +40,7 @@ pub(super) fn replay(case: Sample) -> Result<()> {
     };
     let mut probe = RebaseProbe::new(first, Verdict::Approve)?;
     for _ in 0..SETTLE_STEPS_MAX {
-        let next = again(repo, second)?;
+        let next = again(repo, second, 1)?;
         assert!(next.is_none(), "worked on a file whose fix isn't on main");
         if host.merges > 0 {
             break;
@@ -62,7 +62,9 @@ pub(super) fn replay(case: Sample) -> Result<()> {
     let plan = repo.plan(plan, Runtime::Bun)?;
     let known = &plan.advice.open_findings;
     assert_eq!(*known, [words], "a merged fix still counts as open");
-    let next = again(repo, second)?.context("waited for main's checks")?;
+    let ended = again(repo, second, 2)?.context("kept a proof from before the fix")?;
+    assert_eq!(ended.outcome, Outcome::Stale);
+    let next = again(repo, second, 2)?.context("waited for main's checks")?;
     assert_eq!(next.outcome, Outcome::Ready);
     assert_eq!(
         next.ticket.base.head, new,
@@ -72,9 +74,9 @@ pub(super) fn replay(case: Sample) -> Result<()> {
     turns_red(repo, (id, next.ticket.id), &mut host, &mut probe)
 }
 
-fn again(repo: &Repo, case: Sample) -> Result<Option<Record>> {
+fn again(repo: &Repo, case: Sample, calls: usize) -> Result<Option<Record>> {
     let mut team = script(case)?;
-    team.model.calls = 1;
+    team.model.calls = calls;
     let mut ctl = Controller {
         repo,
         options: options(),

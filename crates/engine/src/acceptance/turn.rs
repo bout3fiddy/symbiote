@@ -210,6 +210,23 @@ impl Repo {
         Ok(rows.into_iter().filter_map(|row| row.run).collect())
     }
 
+    pub(crate) fn unseen_files(&self) -> Result<BTreeSet<String>> {
+        let mut rows = self.approvals()?;
+        rows.retain(|row| row.merged_nr().is_some());
+        let mut files = BTreeSet::new();
+        if rows.is_empty() {
+            return Ok(files);
+        }
+        let seen = self.merged_runs(&self.base()?.head)?;
+        let runs = rows.iter().filter_map(|row| row.run);
+        for run in runs.filter(|run| !seen.contains(run)) {
+            files.extend(self.trace(run)?.context("missing trace")?.changed);
+        }
+        assert!(files.iter().all(|path| !path.is_empty()));
+        assert!(seen.len() < rows.len() || files.is_empty());
+        Ok(files)
+    }
+
     pub fn deliveries(&self) -> Result<Vec<Row>> {
         let mut open = self.approvals()?;
         open.retain(Row::is_delivered);

@@ -303,7 +303,7 @@ impl Controller<'_> {
         let (only_requested, is_fast) = (options.only_requested, options.is_fast);
         let which = (only_requested, is_fast, options.waits);
         let db = self.repo.store().moment()?;
-        let look = Look {
+        let mut look = Look {
             line: Repo::queue(&db, now_ms, which)?,
             paused: Repo::paused(&db, now_ms, (only_requested, is_fast))?,
             open_runs: Repo::open_runs(&db)?,
@@ -311,6 +311,15 @@ impl Controller<'_> {
                 && options.hunts != Hunts::Wait
                 && Repo::hunts(&db, now_ms)? < options.hunts_per_day,
         };
+        let unseen = self.repo.unseen_files()?;
+        let is_unseen = |run| {
+            let run = self.repo.trace(run).ok().flatten();
+            run.is_some_and(|run| unseen.contains(&run.run.target))
+        };
+        let is_old = |row: &Waiting| row.step == Action::Repair && row.run.is_some_and(is_unseen);
+        look.line
+            .offered
+            .retain(|row| unseen.is_empty() || !is_old(row));
         assert!(options.can_ask || !look.can_hunt);
         assert!(look.paused.len() <= look.open_runs);
         Ok(look)
@@ -849,7 +858,9 @@ impl Round {
             }
         }
         let cut = Cut::of(self, (&mut step, &mut reply), &mut sheet);
+        let is_parted = matches!(reply, Reply::Parted { fits: false, .. });
         let refused = match step {
+            _ if is_parted => Outcome::Stale,
             Step::Judge(_) => Outcome::Unproven,
             Step::Review(_) => Outcome::Rejected,
             _ => Outcome::Regression,
@@ -868,7 +879,6 @@ impl Round {
         if let (Some(Step::Repair(proof)), Some(over)) = (&mut revise, over) {
             proof.rest.retain(|one| !over.contains(&one.run));
         }
-        let is_parted = matches!(reply, Reply::Parted { fits: false, .. });
         let is_cut = cut.is_some();
         self.next.step = match revise {
             Some(next) if !self.is_overspent(db, &next)? => next,
