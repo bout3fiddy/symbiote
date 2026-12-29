@@ -2,7 +2,7 @@ use super::exchange::Exchange;
 use super::panel::quoted;
 use super::{SUMMARY_CHARS_MAX, clean_summary, context, next, speaker};
 use crate::catalog::MODELS;
-use crate::machine::Machine;
+use crate::machine::{Machine, digest};
 use crate::model::ModelProvider;
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, de::DeserializeOwned};
@@ -96,6 +96,7 @@ fn collect(
     assert!(step.is_front());
     let stage = json!({"instructions": told(step, basis), "request": basis.request});
     let is_action = basis.request["catalogue"].is_array();
+    let mut writer = None;
     let mut kept = BTreeMap::new();
     let mut is_told = false;
     let mut check = |data: &Value, sheet: &mut Sheet| {
@@ -103,6 +104,9 @@ fn collect(
         for (row, (good, bad, note)) in answers(data, basis, (step, task.plan, task.snapshot)) {
             if bad.is_empty() || !good.is_empty() {
                 kept.insert(row, good);
+                if is_action {
+                    writer.clone_from(&sheet.meter.model);
+                }
             }
             wrong.extend(bad);
             notes.extend(note);
@@ -116,12 +120,16 @@ fn collect(
         ensure!(!failed, "invalid action answer: {}", wrong.join("\n"));
         Ok(is_done.then_some(()).ok_or_else(|| wrong.join("\n")))
     };
-    for draft in task.refused()? {
+    for (author, draft) in task.refused()? {
+        sheet.meter.model = Some(author);
         let _ = check(&draft, sheet)?;
     }
     let done = task.checked(model, &stage, sheet, |data, sheet, _| check(&data, sheet))?;
     let why = done.err().filter(|_| kept.is_empty());
     ensure!(why.is_none(), "invalid row: {}", why.unwrap_or_default());
+    if writer.is_some() {
+        sheet.meter.model = writer;
+    }
     assert!(kept.len() <= basis.rows.len());
     Ok(kept)
 }
@@ -379,14 +387,6 @@ fn review(
     let id = standings.pick(Action::Derive, Seat::Known, MODELS, &without);
     let id = id.context("no independent reader")?;
     assert_ne!(id, writer.as_str());
-    let task = Exchange {
-        id,
-        who: &format!("covered {id}"),
-        prefix: "{}",
-        stand_in: &|tried, meter| next(job, (&[], &without), (tried, meter)),
-        without: &without,
-        ..task
-    };
     let new: Vec<_> = entries
         .iter()
         .map(|entry| {
@@ -398,6 +398,15 @@ fn review(
         })
         .collect();
     let stage = json!({"instructions":COVERED, "request":{"catalogue":books,"new":new}});
+    let key = digest(&json!([stage, without]));
+    let task = Exchange {
+        id,
+        who: &format!("covered {key}"),
+        prefix: "{}",
+        stand_in: &|tried, meter| next(job, (&[], &without), (tried, meter)),
+        without: &without,
+        ..task
+    };
     let mut local = Sheet::default();
     let mut is_told = !task.refused()?.is_empty();
     let answer = task.checked(model, &stage, &mut local, |data, _, _| {

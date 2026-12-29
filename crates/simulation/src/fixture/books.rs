@@ -661,6 +661,8 @@ const REPEATED: &str = "The stored number remains available.";
 const HINTS: &str = "unproven_hints_from_another_model";
 
 pub(super) fn actions() -> Result<()> {
+    resumed_review()?;
+    partial_answer()?;
     retired()?;
     failed_review()?;
     let dir = tempdir()?;
@@ -744,6 +746,13 @@ fn reviewed(repo: &Repo) -> Result<Row> {
     assert_ne!(*writer, asked[3].1["model"]);
     assert_ne!(asked[2].1["model"], asked[3].1["model"]);
     assert_eq!(asked[3].1["model"], asked[4].1["model"]);
+    let plan = repo.plan(repo.discover(None)?, Runtime::Bun)?;
+    let mut scores = plan.standings.rows().filter(|row| row.0 == Action::Derive);
+    let reader = scores
+        .find(|row| asked[4].1["model"] == row.1)
+        .context("no reviewer")?;
+    assert_eq!(reader.2.silent, 0.0);
+    assert!(reader.2.open > 0.0);
     let sql = "SELECT record -> '$.meter.calls' FROM stage WHERE record ->> '$.action' = 'derive'
         ORDER BY run DESC, nr DESC LIMIT 1";
     let calls = repo
@@ -849,6 +858,78 @@ fn failed_review() -> Result<()> {
     Ok(())
 }
 
+fn resumed_review() -> Result<()> {
+    let dir = tempdir()?;
+    let repo = start(dir.path())?;
+    let book = wide(&repo, BOOK, None)?;
+    let near = wide(&repo, TYPED, Some(book))?;
+    wide(&repo, SAVED, Some(book))?;
+    repo.mark(&[book], None, None, Some(SAVE))?;
+    let cut = "CREATE TRIGGER cut BEFORE UPDATE ON line
+        WHEN old.kind = 'project' AND new.state = 'done'
+        BEGIN SELECT raise(ABORT, 'cut after review'); END";
+    repo.write(cut, [])?;
+    let (result, asked) = tried(&repo, |step, _, request| match step {
+        "derive" => json!({"invariants":[proposed(request)["invariants"][0]]}),
+        "covered" => json!({"answers":[{"at":0,"covered_by":[number(request,SAVED)]}]}),
+        _ => panic!("unexpected {step}"),
+    })?;
+    assert!(format!("{:#}", result.expect_err("saved")).contains("cut after review"));
+    assert_eq!(asked.len(), 2);
+    repo.write("DROP TRIGGER cut", [])?;
+    assert_eq!(repo.recover_workers()?.len(), 1);
+    end(&repo, near, "declined")?;
+    wake(&repo)?;
+    let (outcome, asked) = round(&repo, |step, _, request| match step {
+        "derive" => json!({"invariants":[{"words":REPEATED,"event":EVENT,"leaves_open":GAP,
+            "nearest":number(request,SAVED),"harm":"high"}]}),
+        "covered" => json!({"answers":[{"at":0,"open":GAP}]}),
+        _ => panic!("unexpected {step}"),
+    })?;
+    assert_eq!((outcome, asked.len()), (Outcome::Written, 2));
+    assert_eq!(request(&asked[1])?["new"][0]["words"], REPEATED);
+    let rows = listed(&repo, Kind::Invariant)?;
+    let row = rows.last().context("missing replacement")?;
+    assert_eq!((&*row.words, row.state), (REPEATED, Progress::Waiting));
+    Ok(())
+}
+
+fn partial_answer() -> Result<()> {
+    let dir = tempdir()?;
+    let repo = start(dir.path())?;
+    let book = wide(&repo, BOOK, None)?;
+    let fill = "INSERT INTO line (kind, words, body, same, added_by, state, outcome)
+        SELECT kind, value || key, body, json_array(key), added_by, state, outcome
+        FROM line, json_each(?2) WHERE line.id = ?1";
+    let titles = json!(vec!["title ".repeat(30); 1000]);
+    assert_eq!(repo.write(fill, (book, titles.to_string()))?, 1000);
+    wide(&repo, TYPED, Some(wide(&repo, DONE, None)?))?;
+    repo.mark(&[book], None, None, Some(SAVE))?;
+    let (outcome, asked) = round(&repo, |step, tries, request| match step {
+        "derive" if tries == 0 => json!({"invariants":[proposed(request)["invariants"][0],{}]}),
+        "derive" if tries == 1 => json!("offline"),
+        "derive" => json!({"invariants":[{}]}),
+        "covered" => json!("paused"),
+        _ => panic!("unexpected {step}"),
+    })?;
+    assert_eq!((outcome, asked.len()), (Outcome::Interrupted, 4));
+    let writer = &asked[0].1["model"];
+    assert_ne!(*writer, asked[2].1["model"]);
+    assert_ne!(*writer, asked[3].1["model"]);
+    wake(&repo)?;
+    let (outcome, resumed) = round(&repo, |step, _, _| {
+        assert_eq!(step, "covered");
+        json!({"answers":[{"at":0,"open":GAP}]})
+    })?;
+    assert_eq!((outcome, resumed.len()), (Outcome::Written, 1));
+    assert_eq!(resumed[0].1["model"], asked[3].1["model"]);
+    let rows = listed(&repo, Kind::Invariant)?;
+    let row = rows.last().context("missing partial answer")?;
+    assert_eq!(row.words, ONCE);
+    assert_eq!(*writer, row.added_by);
+    Ok(())
+}
+
 fn retired() -> Result<()> {
     let dir = tempdir()?;
     let repo = start(dir.path())?;
@@ -887,11 +968,7 @@ fn retired() -> Result<()> {
         answer
     })?;
     corrected(&asked[1])?;
-    assert_eq!(
-        listed(&repo, Kind::Invariant)?,
-        before,
-        "an older rule changed"
-    );
+    repeated(&repo, &before)?;
     assert_eq!((outcome, asked.len()), (Outcome::NoFinding, 3));
     let questions = listed(&repo, Kind::Project)?;
     let [done, waiting, sent] = questions.as_slice() else {
@@ -912,6 +989,23 @@ fn retired() -> Result<()> {
     assert_eq!(round(&repo, action)?.1[0].0, "hunt");
     assert_eq!(repo.above(sent.id)?[0].outcome, Some(Outcome::Stale));
     assert_eq!(repo.above(done.id)?[0], *done);
+    Ok(())
+}
+
+fn repeated(repo: &Repo, before: &[Row]) -> Result<()> {
+    let rows = listed(repo, Kind::Invariant)?;
+    assert_eq!(&rows[..before.len()], before, "an older rule changed");
+    let repeats = &rows[before.len()..];
+    assert_eq!(repeats.len(), 2);
+    for (row, event) in repeats.iter().zip([EVENT, SAVED]) {
+        let covered = held(repo, row.id)?;
+        assert_eq!(row.outcome, Some(Outcome::Duplicate));
+        assert_eq!(covered.hint.context("lost event")?.event, event);
+        assert_eq!(
+            covered.covered_by,
+            before.iter().find(|r| r.words == row.words).map(|r| r.id)
+        );
+    }
     Ok(())
 }
 

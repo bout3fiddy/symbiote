@@ -412,24 +412,33 @@ impl Repo {
     ) -> Result<Vec<Value>> {
         let titles = (count_max, action);
         let books = self.read::<(u64, String, u8)>(&shelved(CATALOGUE), titles)?;
-        let books = books.into_iter().map(|(book, name, own)| {
-            let name = clipped(&name, NAME_BYTES_MAX);
-            let mut title = json!({"book": book, "name": name, "rules": {}});
-            if own == 1 {
-                title["own"] = json!(true);
-            }
-            title
-        });
+        let mut books: Vec<_> = books
+            .into_iter()
+            .map(|(book, name, own)| {
+                let name = clipped(&name, NAME_BYTES_MAX);
+                let mut title = json!({"book": book, "name": name, "rules": {}});
+                if own == 1 {
+                    title["own"] = json!(true);
+                }
+                title
+            })
+            .collect();
         let bytes = |book: &Value| book.to_string().len() + 1;
-        let titles_max = if action.is_some() && bytes_max == KNOWN_BYTES_MAX[1] {
+        let rules =
+            self.read::<(u64, u64, String)>(&shelved(SHELVED), (count_max, source, action))?;
+        let titles_max = if action.is_some() {
             bytes_max / 2
         } else {
             bytes_max - 1
         };
-        let mut books = fitting(books.collect(), titles_max, bytes);
+        if action.is_some() && books.iter().map(bytes).sum::<usize>() > titles_max {
+            let active: BTreeSet<_> = rules.iter().map(|row| row.0).collect();
+            if let Some((_, rest)) = books.split_first_mut() {
+                rest.sort_by_key(|book| !active.contains(&book["book"].as_u64().expect("book")));
+            }
+        }
+        let mut books = fitting(books, titles_max, bytes);
         let mut used = json!(books).to_string().len();
-        let rules =
-            self.read::<(u64, u64, String)>(&shelved(SHELVED), (count_max, source, action))?;
         for (book, rule, words) in rules {
             let rule = rule.to_string();
             let Some(of) = books.iter_mut().find(|one| one["book"] == book) else {
@@ -479,7 +488,7 @@ pub(crate) fn write_down(
             continue;
         };
         if matches!(&row.body, Body::Project(doc) if doc.action.is_some()) {
-            keep_new_rules(db, entries)?;
+            keep_new_rules(db, entries, row.id, model)?;
         }
         write_below(db, (row, basis, plan), entries, model)?;
     }
@@ -489,7 +498,12 @@ pub(crate) fn write_down(
     }
 }
 
-fn keep_new_rules(db: &Saving<'_>, entries: &mut Vec<Entry>) -> Result<()> {
+fn keep_new_rules(
+    db: &Saving<'_>,
+    entries: &mut Vec<Entry>,
+    parent: u64,
+    model: &str,
+) -> Result<()> {
     const EXISTS: &str = "SELECT EXISTS (SELECT 1 FROM line
         WHERE kind = 'invariant' AND outcome IS NOT 'stale'
             AND (same = json_array(?1, NULL) OR words = ?2 COLLATE NOCASE))";
@@ -501,7 +515,26 @@ fn keep_new_rules(db: &Saving<'_>, entries: &mut Vec<Entry>) -> Result<()> {
         };
         let key = plain(&rule.words);
         let known: bool = db.query_row(EXISTS, (&key, &rule.words), |row| row.get(0))?;
-        if !known && seen.insert(key) {
+        if known && let Some(hint) = &rule.hint {
+            let same = json!([parent, key, hint]).to_string();
+            let Some(id) = rows::<u64>(db, &shelved(WORDED), (None::<u64>, &rule.words))?.pop()
+            else {
+                continue;
+            };
+            let mut body = Body::rule(None, rule.harm, vec![]);
+            if let Body::Invariant(saved) = &mut body {
+                saved.hint = Some(hint.clone());
+                saved.security = rule.security;
+            }
+            let draft = Draft {
+                parent: Some(parent),
+                words: rule.words.clone(),
+                body,
+                added_by: model.into(),
+                run: None,
+            };
+            cover(db, add_as(db, &draft, Some(&same))?, id)?;
+        } else if !known && seen.insert(key) {
             entries.push(entry);
         }
     }

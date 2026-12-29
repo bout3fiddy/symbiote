@@ -176,17 +176,23 @@ pub(super) fn is_spent(origin: &Origin, who: &str) -> Result<bool> {
 }
 
 impl<'a> Exchange<'a> {
-    pub(super) fn refused(&self) -> Result<Vec<Value>> {
+    pub(super) fn refused(&self) -> Result<Vec<(String, Value)>> {
         let known = self.origin.map(|own| own.talk(self.who)).transpose()?;
         let Some((true, talk)) = known.flatten() else {
             return Ok(vec![]);
         };
         let messages = talk["messages"].as_array().context("no messages")?;
+        let tried = talk["tried"].as_array().context("missing speakers")?;
+        let mut speaker = 0;
         let drafts = messages.windows(2).filter_map(|two| {
             let told = two[1]["User"].as_str()?;
+            speaker += usize::from(told == TAKE_OVER);
+            if !told.starts_with(CORRECT) {
+                return None;
+            }
             let draft = two[0]["Assistant"].as_str()?;
-            told.starts_with(CORRECT)
-                .then(|| serde_json::from_str(draft).ok())?
+            let writer = tried.get(speaker).unwrap_or(&talk["model"]).as_str()?;
+            Some((writer.to_owned(), serde_json::from_str(draft).ok()?))
         });
         let drafts: Vec<_> = drafts.collect();
         assert!(!self.who.is_empty());
