@@ -631,6 +631,15 @@ impl Trace {
         Some(why)
     }
 
+    pub(crate) fn refusals(&self) -> usize {
+        assert!(self.stages.len() <= STAGES_MAX);
+        let reviews = self.stages.iter().rev();
+        let ended = reviews.filter(|s| {
+            s.action == Action::Review && ["approved", "rejected"].contains(&s.result.as_str())
+        });
+        ended.take_while(|s| s.result == "rejected").count()
+    }
+
     pub(crate) fn is_reproduced(&self) -> bool {
         assert!(self.stages.len() <= STAGES_MAX);
         let mut stages = self.stages.iter();

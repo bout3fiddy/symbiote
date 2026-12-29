@@ -1062,6 +1062,7 @@ pub(super) fn judged() -> Result<()> {
         let mut attempt = Tried {
             outcome: Some(Outcome::NoRepair),
             nano_usd: limit - 1,
+            refusals: 0,
             is_refused: false,
             is_sent_back: false,
         };
@@ -1072,6 +1073,11 @@ pub(super) fn judged() -> Result<()> {
         let tries = vec![attempt; usize::from(harm.rounds())];
         assert_eq!(closes(false, &tries[1..], harm), None);
         assert_eq!(closes(false, &tries, harm), attempt.outcome);
+        attempt.outcome = Some(Outcome::Rejected);
+        attempt.refusals = harm.refusals() - 1;
+        assert_eq!(closes(false, &[attempt], harm), None);
+        attempt.refusals += 1;
+        assert_eq!(closes(false, &[attempt], harm), attempt.outcome);
 
         let case = sample(Runtime::Bun);
         let dir = tempdir()?;

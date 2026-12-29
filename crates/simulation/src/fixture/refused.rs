@@ -2,8 +2,8 @@ use super::hunt::{Call, Crew, at_once, drafted, files, found, nothing, one, work
 use super::intent::{GUIDE, TEXT, commit, listed, quarters, start};
 use super::told::symbiote;
 use super::*;
-use symbiote_core::bug::NANO_USD_MAX;
 use symbiote_core::pace::DAY_MS;
+use symbiote_core::{Severity, bug::NANO_USD_MAX};
 use symbiote_engine::line::{AGENT, Progress, Told};
 use symbiote_providers::catalog::ERGO;
 
@@ -26,6 +26,8 @@ pub(super) fn replay() -> Result<()> {
         overtaken,
         nine_times,
         last_round,
+        || spent(Severity::Medium, Progress::Done).context("a bug refused to the end"),
+        || spent(Severity::High, Progress::Waiting).context("a serious bug refused"),
         || bug(Kind::Proof, false).context("a refused proof"),
         || bug(Kind::Bug, false).context("a refused bug"),
         || bug(Kind::Bug, true).context("a refused bug whose fix is merged"),
@@ -244,12 +246,40 @@ fn nine_times() -> Result<()> {
     Ok(())
 }
 
+fn spent(harm: Severity, state: Progress) -> Result<()> {
+    let dir = tempdir()?;
+    let repo = one(dir.path())?;
+    let mut crew = Crew::new(
+        &[found("upper bound", sample(Runtime::Bun).probe)],
+        "incomplete",
+    );
+    crew.severity = Some(harm);
+    let (outcome, crew) = hunt::work_as(&repo, crew)?;
+    assert_eq!(outcome, Outcome::Rejected);
+    let drafts = crew.steps().into_iter().filter(|step| *step == "repair");
+    assert_eq!(drafts.count(), usize::from(harm.rounds()));
+    let known = last(&repo, Kind::Bug)?;
+    assert_eq!((known.state, known.takes), (state, 1), "{harm:?}");
+    if state == Progress::Waiting {
+        return Ok(());
+    }
+    let run = known.run.context("no run")?;
+    let earlier = "UPDATE run SET record = json_set(record, '$.finished_ms',
+        record ->> '$.finished_ms' - ?1) WHERE id = ?2";
+    assert_eq!(repo.write(earlier, (3 * DAY_MS, run))?, 1);
+    let (_, crew) = hunt::work_as(&repo, Crew::new(&[nothing()], ""))?;
+    assert!(!crew.steps().contains(&"repair"), "back before its time");
+    assert_eq!(repo.write(earlier, (2 * DAY_MS, run))?, 1);
+    assert_eq!(work(&repo, &[], "supported")?.0, Outcome::Ready);
+    Ok(())
+}
+
 fn last_round() -> Result<()> {
     let dir = tempdir()?;
     let repo = one(dir.path())?;
     let mut hunts = vec![found("upper bound", sample(Runtime::Bun).probe)];
     for _ in 0..2 {
-        assert_eq!(work(&repo, &hunts, "incomplete")?.0, Outcome::Rejected);
+        assert_eq!(work(&repo, &hunts, "no edit")?.0, Outcome::NoRepair);
         hunts.clear();
         at_once(&repo)?;
     }

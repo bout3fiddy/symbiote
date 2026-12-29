@@ -77,6 +77,7 @@ pub(crate) fn tried(db: &Connection, bug: u64, runs: &[Trace]) -> Result<Vec<Tri
     let tried = runs.iter().map(|run| Tried {
         outcome: run.verdict(),
         nano_usd: run.nano_usd(),
+        refusals: run.refusals(),
         is_refused: run.refusal().is_some(),
         is_sent_back: run.delivery.as_ref().is_some_and(|end| end.is_sent_back),
     });

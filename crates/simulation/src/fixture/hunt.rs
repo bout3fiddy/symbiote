@@ -1223,7 +1223,7 @@ fn fixed_later() -> Result<()> {
     let dir = tempdir()?;
     let repo = one(dir.path())?;
     let hunt = found("upper bound", sample(Runtime::Bun).probe);
-    let (outcome, _) = work(&repo, &[hunt], "incomplete")?;
+    let (outcome, _) = work(&repo, &[hunt], "no edit")?;
     assert!(symbiote_core::bug::is_real(outcome), "{outcome:?}");
     assert_eq!(
         files(&repo)?.state,
@@ -1685,7 +1685,7 @@ fn out_of_reach() -> Result<()> {
     let dir = tempdir()?;
     let repo = one(dir.path())?;
     let hunts = [found("upper bound", sample(Runtime::Bun).probe)];
-    work(&repo, &hunts, "incomplete")?;
+    work(&repo, &hunts, "no edit")?;
     let row = files(&repo)?;
     let moved = "UPDATE line SET body = json_set(body, '$.runtime', 'node') WHERE kind = 'bug'";
     assert_eq!((row.state, repo.write(moved, [])?), (Progress::Taken, 1));

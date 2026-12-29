@@ -17,6 +17,11 @@ impl Severity {
         }
     }
 
+    pub const fn refusals(self) -> usize {
+        let (rounds, quarters) = (self.rounds() as usize, self.quarters() as usize);
+        if quarters > rounds { quarters } else { rounds }
+    }
+
     pub fn worth(self) -> f64 {
         let worth = self.quarters() as f64 / 4.0;
         assert!(worth.is_finite() && worth > 0.0);
@@ -48,6 +53,9 @@ const _: () = {
     assert!(Severity::Low.rounds() > 0);
     assert!(Severity::Medium.rounds() == 3);
     assert!(Severity::Critical.rounds() == 5);
+    assert!(Severity::Medium.refusals() == Severity::Medium.rounds() as usize);
+    assert!(Severity::High.refusals() == 2 * Severity::High.rounds() as usize);
+    assert!(Severity::Critical.refusals() > Severity::High.refusals());
     assert!(Severity::Critical.limit_nano_usd() <= i64::MAX as u64);
     assert!(Severity::Low.limit_nano_usd() < NANO_USD_MAX);
     assert!(Severity::Medium.limit_nano_usd() == NANO_USD_MAX);
@@ -61,6 +69,7 @@ const _: () = {
 pub struct Tried {
     pub outcome: Option<Outcome>,
     pub nano_usd: u64,
+    pub refusals: usize,
     pub is_refused: bool,
     pub is_sent_back: bool,
 }
@@ -101,7 +110,9 @@ pub fn closes(is_reported: bool, runs: &[Tried], harm: Severity) -> Option<Outco
     assert!(!is_settled || !is_reported || !is_miss(last));
     let rounds = runs.iter().filter(|run| !run.is_refused).count();
     let extra = usize::from(runs.iter().any(|run| run.is_sent_back));
-    let is_given_up =
-        rounds >= usize::from(harm.rounds()) + extra || nano_usd(runs) >= harm.limit_nano_usd();
+    let refusals: usize = runs.iter().map(|run| run.refusals).sum();
+    let is_given_up = rounds >= usize::from(harm.rounds()) + extra
+        || refusals >= harm.refusals()
+        || nano_usd(runs) >= harm.limit_nano_usd();
     (is_settled || is_given_up).then_some(last)
 }

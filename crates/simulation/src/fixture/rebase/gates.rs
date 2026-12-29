@@ -131,7 +131,7 @@ fn sent_back(case: Sample, is_moved: bool) -> Result<()> {
     crate::delivery::preflight(&repo)?;
     let mut hunts = vec![found("upper bound", case.probe)];
     for _ in 0..2 {
-        assert_eq!(work(&repo, &hunts, "incomplete")?.0, Outcome::Rejected);
+        assert_eq!(work(&repo, &hunts, "no edit")?.0, Outcome::NoRepair);
         hunts.clear();
         at_once(&repo)?;
     }
