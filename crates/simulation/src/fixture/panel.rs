@@ -490,6 +490,7 @@ struct Leaning {
     reason: &'static str,
     says: [(&'static str, Vec<(usize, Value)>); 2],
     odd: (usize, Value),
+    down: Option<&'static str>,
     cut_off: Option<usize>,
     asked: Vec<(String, Value)>,
 }
@@ -505,6 +506,7 @@ impl Model for Leaning {
             if Some(nr) == self.cut_off {
                 return Err(BudgetStop("inference limit").into());
             }
+            ensure!(self.down != Some(&*voter), "Boundless HTTP 502");
             let usage = json!({"input_tokens":10,"output_tokens":5});
             let yes = json!({"approve": true, "reason": "supported", "summary": "x"});
             if request.to_string().contains("Compare the whole patch") {
@@ -588,6 +590,7 @@ fn together(plan: &mut Plan, snap: &Snapshot) -> Result<()> {
             reason,
             says: [(GLM, says[0].clone()), ("spare", says[1].clone())],
             odd: odd.clone(),
+            down: None,
             cut_off: None,
             asked: vec![],
         };
@@ -666,7 +669,13 @@ fn crowded(plan: &mut Plan, snap: &Snapshot) -> Result<()> {
 
 fn still_leaving(repo: &Repo, plan: &mut Plan, snap: &Snapshot) -> Result<()> {
     let review = listed_as(plan, snap, 2)?;
-    for (run, strict, other) in [(7, GLM, ERGO), (8, ERGO, GLM)] {
+    let ways = [
+        (7, GLM, ERGO, None),
+        (8, ERGO, GLM, None),
+        (21, ERGO, GLM, Some("")),
+        (22, ERGO, GLM, Some("{\"bugs\": [")),
+    ];
+    for (run, strict, other, reply) in ways {
         let is_ordered = strict == GLM;
         plan.standings = Default::default();
         if is_ordered {
@@ -681,6 +690,7 @@ fn still_leaving(repo: &Repo, plan: &mut Plan, snap: &Snapshot) -> Result<()> {
             reason: "incomplete",
             says: [(strict, vec![(0, json!([]))]), ("spare", vec![])],
             odd: (0, Value::Null),
+            down: None,
             cut_off: Some(3),
             asked: vec![],
         };
@@ -694,6 +704,13 @@ fn still_leaving(repo: &Repo, plan: &mut Plan, snap: &Snapshot) -> Result<()> {
             let gone = "DELETE FROM talk WHERE rowid =
                 (SELECT max(rowid) FROM talk WHERE run = ?1)";
             assert_eq!(repo.write(gone, [run])?, 1);
+        }
+        if let Some(text) = reply {
+            let reply = json!({"text": text, "reasoning": null, "calls": [], "finish": "Stop",
+                "usage": {"stalled": false}});
+            let half = "UPDATE talk SET record = json_set(record, '$.reply', json(?2))
+                WHERE rowid = (SELECT max(rowid) FROM talk WHERE run = ?1)";
+            assert_eq!(repo.write(half, (run, reply.to_string()))?, 1);
         }
         team.model.cut_off = None;
         let reply = team.execute(&review, plan, snap, &mut sheet())?;
