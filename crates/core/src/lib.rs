@@ -67,10 +67,11 @@ pub enum FindingKind {
     Security,
 }
 
-#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
 #[serde(rename_all = "snake_case")]
 pub enum Severity {
     Low,
+    #[default]
     Medium,
     High,
     Critical,
@@ -340,6 +341,22 @@ impl Step {
             Self::Simulate(_) | Self::Read | Self::Derive | Self::Find => None,
             Self::Baseline | Self::Hunt | Self::Stop(_) => None,
         }
+    }
+
+    pub fn severity(&self) -> Severity {
+        assert!(self.kind().is_some());
+        let claim = self.claim().expect("a repair step has a claim");
+        claim.severity.unwrap_or_default()
+    }
+
+    pub fn asks_twice(&self, bug: Option<u64>) -> bool {
+        const {
+            assert!((Severity::Medium as u8) < Severity::High as u8);
+            assert!((Severity::High as u8) < Severity::Critical as u8);
+        }
+        assert_ne!(bug, Some(0));
+        matches!(self, Self::Review(_))
+            && (self.severity() >= Severity::High || bug.is_some_and(|id| id % 2 == 0))
     }
 
     pub fn kind(&self) -> Option<line::Kind> {

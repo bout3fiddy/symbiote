@@ -9,7 +9,7 @@ use symbiote_core::accept::Gate;
 use symbiote_core::standing::{Fate, Standings, Truth};
 use symbiote_core::{Action, Feedback, Outcome};
 
-fn vote(call: &Meter) -> Option<(&str, Option<bool>)> {
+fn vote(job: Action, call: &Meter) -> Option<(&str, Option<bool>)> {
     assert!(call.calls.is_empty());
     let model = call.model.as_deref()?;
     let vote = match call.reason.as_deref()? {
@@ -19,7 +19,8 @@ fn vote(call: &Meter) -> Option<(&str, Option<bool>)> {
         _ => return None,
     };
     assert!(!model.is_empty());
-    call.input_tokens.map(|_| (model, vote))
+    let resumed = job == Action::Review && vote.is_some() && call.started_ms.is_some();
+    (resumed || call.input_tokens.is_some()).then_some((model, vote))
 }
 
 fn heard(stage: &Stage) -> Vec<(&str, Option<bool>)> {
@@ -27,7 +28,11 @@ fn heard(stage: &Stage) -> Vec<(&str, Option<bool>)> {
     assert_ne!(stage.action, Action::Hunt);
     let heard = match stage.action {
         _ if stage.result == "error" => vec![],
-        Action::Judge | Action::Review => meter.calls.iter().filter_map(vote).collect(),
+        Action::Judge | Action::Review => meter
+            .calls
+            .iter()
+            .filter_map(|call| vote(stage.action, call))
+            .collect(),
         _ => meter.model.iter().map(|m| (&**m, Some(true))).collect(),
     };
     assert!(heard.len() <= meter.bills().len());
@@ -176,8 +181,10 @@ impl Trace {
                 } else {
                     weight
                 };
+                let paused = stage.meter.reason.as_deref() == Some("provider_budget_paused");
                 let truth = match (job, &*stage.result) {
                     (_, "interrupted") => continue,
+                    (Action::Review, "error") if paused => continue,
                     (Action::Repair, "no_valid_edit") => Truth::Shown(false),
                     (Action::Repair, _) => drafted(&stages[at + 1..], fate),
                     _ if is_vetoed => Truth::Open,

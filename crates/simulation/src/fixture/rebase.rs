@@ -295,7 +295,9 @@ fn proposal(repo: &Repo, case: Sample, mode: Change) -> Result<symbiote_engine::
             model: CatalogShiftModel { case, calls: 0 },
             sandbox: Disposable::new(case)?,
         };
-        ctl.round(&mut team)?.context("missing candidate")?
+        let run = ctl.round(&mut team)?.context("missing candidate")?;
+        assert_eq!(team.model.calls, 8, "expected four review conversations");
+        run
     } else {
         ctl.round(&mut script(case)?)?
             .context("missing candidate")?
@@ -803,7 +805,7 @@ impl Model for CatalogShiftModel {
                         }
                     })
                 }
-                1 | 2 | 4 | 5 => json!({"approve":true,"reason":"supported"}),
+                1 | 2 | 4..=7 => json!({"approve":true,"reason":"supported"}),
                 3 => self.case.fix(),
                 _ => bail!("unexpected call {call}"),
             };

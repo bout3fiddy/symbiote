@@ -63,7 +63,7 @@ impl Script {
                     "finding":{
                         "title": "clampToMaximum returns the larger input",
                         "kind": "security",
-                        "severity": "high",
+                        "severity": "medium",
                         "claim": "exceeds upper bound",
                         "evidence": format!("range line 1, {}:1", self.case.path),
                         "fix": FIX,

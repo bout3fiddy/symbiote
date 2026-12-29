@@ -309,22 +309,38 @@ fn vetoed() -> Result<()> {
     let repo = init(dir.path(), sample(Runtime::Bun))?;
     let (approved, rejected) = (Some("approved"), Some("rejected"));
     let draft = |model| stage("repair", "proposed", &[(model, None, 1)]);
-    let review = |end, vote| stage("review", end, &[(GLM, vote, 1), (QWEN, approved, 1)]);
-    let stages = json!([
-        draft(MIMO),
-        review("rejected", rejected),
-        draft(KIMI),
-        review("approved", approved),
-    ]);
+    let veto = stage(
+        "review",
+        "rejected",
+        &[(GLM, rejected, 1), (QWEN, approved, 1)],
+    );
+    let paid = [(GLM, None, 1), (GLM, approved, 2), (QWEN, None, 3)];
+    let mut paused = stage("review", "error", &paid);
+    paused["meter"]["reason"] = json!("provider_budget_paused");
+    let told = Some(TOLD);
+    let votes = [
+        (GLM, told, 0),
+        (GLM, told, 0),
+        (QWEN, None, 4),
+        (QWEN, told, 0),
+    ];
+    let mut resumed = stage("review", "approved", &votes);
+    let calls = &mut resumed["meter"]["calls"];
+    calls[0]["reason"] = Value::Null;
+    for at in [0, 1, 3] {
+        calls[at]["started_ms"] = json!(2);
+        calls[at]["duration_ms"] = json!(0);
+    }
+    let stages = json!([draft(MIMO), veto, draft(KIMI), paused, resumed]);
     record(&repo, 1, 0, Outcome::Landed, stages)?;
     let each = [
         ("hunt", DEEPSEEK, [0, 0], [0, 0], 0, 5),
         ("repair", GLM, [0, 4], [0, 0], 0, 1),
         ("repair", MIMO, [0, 0], [0, 0], 4, 1),
         ("repair", KIMI, [0, 0], [4, 4], 0, 1),
-        ("review", GLM, [0, 0], [4, 4], 4, 2),
+        ("review", GLM, [0, 0], [4, 4], 4, 4),
         ("review", KIMI, [0, 0], [4, 4], 0, 2),
-        ("review", QWEN, [0, 0], [4, 4], 4, 2),
+        ("review", QWEN, [0, 0], [4, 4], 4, 8),
     ];
     check_quarters(&repo.report(50)?["standings"], &each)
         .context("credit for a refusal nobody confirmed")

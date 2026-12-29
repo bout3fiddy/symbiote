@@ -191,11 +191,11 @@ impl<H: Host> Service<'_, H> {
             let is_led = !watch.leaving.is_empty();
             let left = by.saturating_duration_since(Instant::now());
             let most = Duration::from_secs(if is_led { TICK_SECS } else { DAY_SECS });
-            if left.is_zero() {
+            if left.is_zero() || self.stopped() {
                 break;
             }
             watch.signal.set_read_timeout(Some(left.min(most)))?;
-            if watch.receive()? || !is_led || self.repo.leaving()? != watch.leaving {
+            if watch.receive()? || is_led && self.repo.leaving()? != watch.leaving {
                 break;
             }
         }

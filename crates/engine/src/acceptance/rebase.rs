@@ -333,11 +333,12 @@ impl Claimed {
 }
 
 impl Rebase {
-    fn review_sheet(&self, trace: &Trace, writers: &[String]) -> Sheet {
+    fn review_sheet(&self, trace: &Trace, writers: &[String], step: &Step) -> Sheet {
         assert!(trace.run.proposal.is_some());
         assert!(!writers.is_empty());
         Sheet {
             exclude_models: [&self.finders, writers].concat(),
+            asks_twice: step.asks_twice(trace.run.bug),
             ..Default::default()
         }
     }
@@ -358,7 +359,7 @@ impl Rebase {
         assert!(moved.job.proven_on.is_some());
         assert_eq!(moved.job.left.id, run.id);
         let mut sheet = match action {
-            Action::Review => self.review_sheet(trace, &repo.writers(trace)?),
+            Action::Review => self.review_sheet(trace, &repo.writers(trace)?, &step),
             _ => Sheet::default(),
         };
         sheet.fast = action == Action::Verify;

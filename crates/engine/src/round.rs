@@ -518,7 +518,7 @@ impl Round {
         }
         let attempts = &mut self.next.attempts;
         let mut sheet = attempts.sheet(&step, finders);
-        sheet.asks_twice &= run.run.bug.is_some_and(|bug| bug % 2 == 0);
+        sheet.asks_twice = step.asks_twice(run.run.bug);
         if matches!(step, Step::Verify(_)) {
             sheet.baseline_before = repo.baseline(&self.plan)?;
         }

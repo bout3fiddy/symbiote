@@ -13,6 +13,7 @@ use symbiote_engine::{Basis, Origin, Plan, Sheet, Snapshot};
 
 const CHANGES: &str = "review_changes";
 const OPEN: &str = "review_open";
+const REGRESSION: &str = "review_regression";
 const STILL: &str = "review_still";
 const LAST: &str = "review_last";
 const QUOTE_CHARS_MIN: usize = 12;
@@ -70,7 +71,6 @@ pub(super) fn evaluate(
     let is_review = job == Action::Review;
     let mut voters = Voters::new(task, job, sheet.exclude_models.clone())?;
     let [who, next] = [[task.who; 2], [CHANGES, LAST]][usize::from(is_review)];
-    let is_twice = is_review && sheet.asks_twice;
     let mut ballot = Ballot {
         job,
         votes: Vec::with_capacity(VOTERS_MAX),
@@ -85,10 +85,18 @@ pub(super) fn evaluate(
     assert!(two.is_none_or(|two| model_family(two) != model_family(one)));
     let (mut first, mut second) = (Sheet::default(), Sheet::default());
     let (left, right) = match two {
-        Some(two) => model.run_parallel(
-            |worker| closely(worker, task, one, (stage, is_twice), &mut first),
-            |worker| again(worker, task, two, stage, &mut second),
-        ),
+        Some(two) => {
+            let prompts = task.plan.update.is_none().then(|| questions(stage));
+            let pair = prompts.as_ref().map_or([stage; 2], |pair| pair.each_ref());
+            let both = step.asks_twice(None);
+            let prompts = (pair, both);
+            let lead = (one, CHANGES, both || sheet.asks_twice);
+            let trial = (two, STILL, both);
+            model.run_parallel(
+                |worker| closely(worker, task, lead, prompts, &mut first),
+                |worker| closely(worker, task, trial, prompts, &mut second),
+            )
+        }
         None => (vote(model, task, one, stage, &mut first), None),
     };
     assert!(right.is_some() || second.meter.calls.is_empty());
@@ -120,64 +128,55 @@ pub(super) fn evaluate(
     })
 }
 
-fn about(stage: &Value, question: &str) -> Value {
+fn questions(stage: &Value) -> [Value; 2] {
     let whole = include_str!("../../prompts/review.txt");
     let told = stage["instructions"].as_str().unwrap_or_default();
-    let asked = told.replacen(whole, question, 1);
-    assert!(asked.starts_with(question));
-    assert!(asked.len() + whole.len() == told.len() + question.len());
-    let mut stage = stage.clone();
-    stage["instructions"] = json!(asked);
-    stage
-}
-
-fn again(
-    model: &mut impl ModelProvider,
-    task: Exchange<'_>,
-    voter: &str,
-    stage: &Value,
-    local: &mut Sheet,
-) -> Result<Option<Opinion>> {
-    assert!(!voter.is_empty());
-    assert!(local.meter.calls.is_empty());
-    let still = Exchange { who: STILL, ..task };
-    if task.plan.update.is_some() {
-        return vote(model, still, voter, stage, local);
-    }
-    let open = about(stage, include_str!("../../prompts/review_open.txt"));
-    vote(model, still, voter, &open, local)
+    let changes = include_str!("../../prompts/review_changes.txt");
+    let open = include_str!("../../prompts/review_open.txt");
+    [changes, open].map(|question| {
+        let asked = told.replacen(whole, question, 1);
+        assert!(asked.starts_with(question));
+        assert!(asked.len() + whole.len() == told.len() + question.len());
+        let mut stage = stage.clone();
+        stage["instructions"] = json!(asked);
+        stage
+    })
 }
 
 fn closely(
     model: &mut impl ModelProvider,
     task: Exchange<'_>,
-    voter: &str,
-    (stage, is_twice): (&Value, bool),
+    (voter, who, is_twice): (&str, &str, bool),
+    ([changes, open], both): ([&Value; 2], bool),
     local: &mut Sheet,
 ) -> Result<Option<Opinion>> {
-    assert!(!voter.is_empty());
+    assert!(matches!(who, CHANGES | STILL));
     assert!(local.meter.calls.is_empty());
-    let worse = Exchange {
-        who: CHANGES,
-        ..task
+    if !is_twice || task.plan.update.is_some() {
+        let prompt = if who == CHANGES { changes } else { open };
+        return vote(model, Exchange { who, ..task }, voter, prompt, local);
+    }
+    let [worse, still] = if who == CHANGES {
+        [CHANGES, OPEN]
+    } else {
+        [REGRESSION, STILL]
     };
-    if task.plan.update.is_some() {
-        return vote(model, worse, voter, stage, local);
-    }
-    let changes = about(stage, include_str!("../../prompts/review_changes.txt"));
-    let open = about(stage, include_str!("../../prompts/review_open.txt"));
-    let still = Exchange { who: OPEN, ..task };
-    if !is_twice {
-        return vote(model, worse, voter, &changes, local);
-    }
+    let worse = Exchange { who: worse, ..task };
+    let still = Exchange { who: still, ..task };
+    assert_ne!(worse.who, still.who);
     let (mut first, mut second) = (Sheet::default(), Sheet::default());
     let (left, right) = model.run_parallel(
-        |worker| vote(worker, worse, voter, &changes, &mut first),
-        |worker| vote(worker, still, voter, &open, &mut second),
+        |worker| vote(worker, worse, voter, changes, &mut first),
+        |worker| vote(worker, still, voter, open, &mut second),
     );
     let right = right.unwrap_or(Ok(None));
+    if both {
+        label(&mut first, CHANGES, &left);
+        label(&mut second, OPEN, &right);
+    }
     let is_led = match (&left, &right) {
         (Ok(Some(left)), Ok(Some(right))) => right.weight() > left.weight(),
+        (Ok(None), Ok(Some(right))) => !right.vote.approve,
         _ => false,
     };
     let [mut aside, leading] = if is_led {
@@ -206,6 +205,27 @@ fn closely(
     Ok(said)
 }
 
+fn label(sheet: &mut Sheet, question: &str, answer: &Result<Option<Opinion>>) {
+    assert!(matches!(question, CHANGES | OPEN));
+    let calls = &mut sheet.meter.calls;
+    let count = calls.len();
+    for (at, call) in calls.iter_mut().enumerate() {
+        assert!(call.calls.is_empty());
+        if call.request.is_none() && call.input_tokens.is_none() {
+            continue;
+        }
+        let detail = match answer {
+            Ok(Some(own)) if at + 1 == count => Some(own.answer()),
+            _ if call.reason.as_deref() == Some("invalid_vote") => call.reason.clone(),
+            _ => call.summary.take(),
+        };
+        call.summary = Some(match detail {
+            Some(detail) => format!("{question} {detail}"),
+            None => question.to_owned(),
+        });
+    }
+}
+
 impl Opinion {
     fn read(said: Value, question: &str) -> Option<Self> {
         assert!(!question.is_empty());
@@ -216,7 +236,7 @@ impl Opinion {
         own.summary = clean_summary(own.summary);
         let is_shown = match (question, own.vote.reason) {
             (CHANGES, Some(Reason::Regression)) => true,
-            (OPEN | STILL, Some(Reason::Incomplete | Reason::Overfit)) => own.is_open(),
+            (OPEN, Some(Reason::Incomplete | Reason::Overfit)) => own.is_open(),
             _ => false,
         };
         own.is_final = is_shown && own.summary.is_some();
@@ -245,6 +265,14 @@ impl Opinion {
         let worse = differences.into_iter().flatten();
         let worse = worse.filter(|route| route["worse"] == true);
         json!(open.chain(worse).collect::<Vec<_>>()).to_string()
+    }
+
+    fn answer(&self) -> String {
+        assert!(self.vote.is_valid());
+        assert!(!self.is_final || self.summary.is_some());
+        let word = ["rejected", "approved"][usize::from(self.vote.approve)];
+        let reason = json!(self.vote.reason);
+        format!("{word} {}", reason.as_str().unwrap_or("unspecified"))
     }
 
     fn weight(&self) -> (bool, bool) {
@@ -322,7 +350,11 @@ fn begun(task: Exchange<'_>) -> Result<Vec<(String, String)>> {
     assert!(!task.who.is_empty());
     let voters = known.filter_map(|who| {
         let (job, voter) = who.split_once(' ')?;
-        let job = if job == OPEN { CHANGES } else { job };
+        let job = match job {
+            OPEN => CHANGES,
+            REGRESSION => STILL,
+            job => job,
+        };
         Some((job.to_owned(), voter.to_owned()))
     });
     let voters: Vec<_> = voters.collect();
@@ -409,8 +441,12 @@ fn vote(
 ) -> Result<Option<Opinion>> {
     assert!(!voter.is_empty());
     assert!(local.meter.calls.is_empty());
-    let question = task.who;
-    let who = format!("{question} {voter}");
+    let who = format!("{} {voter}", task.who);
+    let question = match task.who {
+        REGRESSION => CHANGES,
+        STILL => OPEN,
+        other => other,
+    };
     let task = Exchange {
         id: voter,
         who: &who,

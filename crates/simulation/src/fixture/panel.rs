@@ -1,4 +1,5 @@
 use super::*;
+use symbiote_core::Severity;
 use symbiote_core::standing::Truth;
 use symbiote_engine::BudgetStop;
 use symbiote_providers::catalog::{DEEPSEEK, ERGO, GLM, KIMI, MODELS};
@@ -27,7 +28,8 @@ pub(super) fn efficiency_pool_and_panel_replay() -> Result<()> {
     panel_repair(&plan, &snap)?;
     twice(&plan, &snap)?;
     seats(&mut plan, &snap)?;
-    resumed(&repo, &mut plan, &snap)
+    resumed(&repo, &mut plan, &snap, false)?;
+    resumed(&repo, &mut plan, &snap, true)
 }
 
 fn install_panel_project(root: &Path) -> Result<()> {
@@ -111,6 +113,7 @@ fn panel_repair(plan: &Plan, snap: &Snapshot) -> Result<()> {
     let vreply = team.execute(&review, plan, snap, &mut vsheet)?;
     assert!(vreply == Reply::Review(true));
     assert_eq!(par_count.load(std::sync::atomic::Ordering::SeqCst), 1);
+    assert!(vsheet.meter.calls.iter().all(|call| call.summary.is_none()));
     let calls = vsheet.meter.calls.iter();
     let asked = calls.filter_map(|call| call.model.as_deref());
     assert!(asked.eq([ERGO, GLM, KIMI]), "the wrong reviewers");
@@ -127,11 +130,86 @@ fn panel_repair(plan: &Plan, snap: &Snapshot) -> Result<()> {
     let repair = team.execute(&Step::Repair(proof), plan, snap, &mut rsheet)?;
     assert!(matches!(repair, Reply::Repair(_)));
     assert!(glm_repair.load(std::sync::atomic::Ordering::SeqCst) == 1);
-    assert!(
-        rsheet.meter.model.as_deref() == Some("amazon/ergo"),
-        "wrong first writer: {:?}",
-        rsheet.meter.model
-    );
+    assert_eq!(rsheet.meter.model.as_deref(), Some(ERGO));
+    serious(&mut team, plan, snap, review)
+}
+
+fn serious(
+    team: &mut Team<ParallelPanelModel, Disposable>,
+    plan: &Plan,
+    snap: &Snapshot,
+    mut review: Step,
+) -> Result<()> {
+    let Step::Review(fix) = &mut review else {
+        unreachable!()
+    };
+    fix.proof.claim.severity = Some(Severity::High);
+    for reason in ["regression", "incomplete"] {
+        team.model.faults = Faults::Refuse(reason);
+        team.model.parallel_used.store(0, Ordering::SeqCst);
+        let mut sheet = Sheet::default();
+        let reply = team.execute(&review, plan, snap, &mut sheet)?;
+        assert!(reply == Reply::Review(false));
+        assert_eq!(team.model.parallel_used.load(Ordering::SeqCst), 3);
+        assert_eq!(sheet.meter.reason.as_deref(), Some(reason));
+        let meter: symbiote_engine::Meter = serde_json::from_value(json!(sheet.meter))?;
+        let calls = &meter.calls;
+        assert_eq!(calls.len(), 4);
+        let votes = calls.iter().filter_map(|call| call.reason.as_deref());
+        assert!(
+            votes.eq(["approved", "rejected"]),
+            "the standings count each answer"
+        );
+        for (pair, model) in calls.chunks_exact(2).zip([ERGO, GLM]) {
+            for call in pair {
+                assert_eq!(call.model.as_deref(), Some(model));
+                assert!(call.duration_ms.is_some());
+                assert!(call.estimated_nano_usd.is_some_and(|cost| cost > 0));
+            }
+            let summaries = pair.iter().filter_map(|call| call.summary.as_deref());
+            let mut summaries = Vec::from_iter(summaries);
+            summaries.sort_unstable();
+            let expected = match (model, reason) {
+                (GLM, "regression") => [
+                    "review_changes rejected regression",
+                    "review_open approved supported",
+                ],
+                (GLM, _) => [
+                    "review_changes approved supported",
+                    "review_open rejected incomplete",
+                ],
+                _ => [
+                    "review_changes approved supported",
+                    "review_open approved supported",
+                ],
+            };
+            assert_eq!(summaries, expected);
+        }
+    }
+    partial(plan, snap, &review)
+}
+
+fn partial(plan: &Plan, snap: &Snapshot, review: &Step) -> Result<()> {
+    for silent in [2, 3] {
+        let model = Seated {
+            silent: Some(silent),
+            cut_off: None,
+            refuses: None,
+            asked: vec![],
+        };
+        let sandbox = Disposable::new(sample(Runtime::Bun))?;
+        let mut team = Team { model, sandbox };
+        let mut sheet = Sheet::default();
+        assert!(team.execute(review, plan, snap, &mut sheet)? == Reply::Review(true));
+        let calls = &sheet.meter.calls;
+        assert_eq!(calls.len(), if silent == 2 { 5 } else { 4 });
+        if silent == 2 {
+            assert_eq!(calls[4].instead_of.as_deref(), Some(GLM));
+            let family = symbiote_core::model_family;
+            let spare = family(calls[4].model.as_deref().context("missing stand-in")?);
+            assert!(![ERGO, GLM].map(family).contains(&spare));
+        }
+    }
     Ok(())
 }
 
@@ -237,22 +315,26 @@ fn seated(
     Ok(())
 }
 
-fn resumed(repo: &Repo, plan: &mut Plan, snap: &Snapshot) -> Result<()> {
+fn resumed(repo: &Repo, plan: &mut Plan, snap: &Snapshot, serious: bool) -> Result<()> {
     let job = symbiote_core::Action::Review;
     let proof = symbiote_core::Proof {
-        claim: symbiote_core::Claim::default(),
+        claim: symbiote_core::Claim {
+            severity: serious.then_some(Severity::Critical),
+            ..Default::default()
+        },
         failure: "x".into(),
         judge_reasons: vec![],
         update: None,
     };
     let edit = fixed(snap)?;
     let review = Step::Review(symbiote_core::Candidate { proof, edit });
-    let run = "INSERT INTO run (id, record, written) VALUES (1, '{}', 1)";
-    assert_eq!(repo.write(run, [])?, 1);
+    let run = 1 + u64::from(serious);
+    let insert = "INSERT INTO run (id, record, written) VALUES (?1, '{}', ?1)";
+    assert_eq!(repo.write(insert, [run])?, 1);
     let sheet = || symbiote_engine::Sheet {
         origin: Some(symbiote_engine::Origin {
             project: repo.project(),
-            run: 1,
+            run,
             attempt: 1,
             step: "any".into(),
         }),
@@ -260,8 +342,8 @@ fn resumed(repo: &Repo, plan: &mut Plan, snap: &Snapshot) -> Result<()> {
     };
     let mut team = Team {
         model: Seated {
-            silent: Some(0),
-            cut_off: Some(2),
+            silent: (!serious).then_some(0),
+            cut_off: Some(if serious { 3 } else { 2 }),
             refuses: None,
             asked: vec![],
         },
@@ -275,15 +357,31 @@ fn resumed(repo: &Repo, plan: &mut Plan, snap: &Snapshot) -> Result<()> {
         let over = "DELETE FROM talk WHERE who = ?1";
         assert_eq!(repo.write(over, [who])?, 1);
     }
-    let kept = team.model.asked[1].clone();
+    if serious {
+        assert_eq!(first.meter.calls.len(), 4);
+        let gone = "DELETE FROM talk WHERE run = ?1 AND who LIKE 'review_still %'";
+        assert_eq!(repo.write(gone, [run])?, 1);
+        plan.standings = Default::default();
+    }
+    let kept = team.model.asked[1 + usize::from(serious)].clone();
     plan.standings.starts(job, &kept, [200, 200]);
     assert_eq!(plan.standings.line(job, MODELS, &[])[0], kept);
     (team.model.silent, team.model.cut_off) = (None, None);
-    let reply = team.execute(&review, plan, snap, &mut sheet())?;
+    let mut resumed = sheet();
+    let reply = team.execute(&review, plan, snap, &mut resumed)?;
     assert!(reply == Reply::Review(true));
-    let asked = &team.model.asked[3..];
+    let calls = &resumed.meter.calls;
+    if serious {
+        assert_eq!(calls.len(), 4);
+        let labels = calls.iter().filter_map(|call| call.summary.as_deref());
+        assert!(labels.eq(["review_open approved supported"]));
+        for call in calls {
+            assert_eq!(call.summary.is_some(), call.input_tokens.is_some());
+        }
+    }
+    let asked = &team.model.asked[3 + usize::from(serious)..];
     assert_eq!(asked.len(), 1, "paid again for {kept}: {asked:?}");
-    assert_ne!(asked[0], kept);
+    assert_eq!(asked[0] == kept, serious);
     Ok(())
 }
 
@@ -314,6 +412,8 @@ fn cases() -> Vec<Case> {
             Err(("regression", 1)),
             3,
         ),
+        ([garbled.clone(), shown(), yes()], Err(("incomplete", 1)), 3),
+        ([garbled.clone(), yes(), yes()], Ok(()), 4),
         ([yes(), garbled, yes()], Ok(()), 3),
         ([stray, yes(), yes()], Err(("regression", 1)), 3),
         ([yes(), bare, yes()], Ok(()), 4),
@@ -349,6 +449,7 @@ fn twice(plan: &Plan, snap: &Snapshot) -> Result<()> {
         let reply = team.execute(&review, plan, snap, &mut sheet)?;
         drop(team);
         let asked: Vec<_> = heard.iter().collect();
+        assert!(sheet.meter.calls.iter().all(|call| call.summary.is_none()));
         assert!(reply == Reply::Review(end.is_ok()), "{end:?}: {asked:?}");
         assert_eq!(asked.len(), votes, "{end:?}: {asked:?}");
         let by = |nr| {
@@ -409,7 +510,8 @@ impl Model for Twice {
             None => json!({"approve": true, "reason": "supported", "summary": "fine"}),
         };
         ensure!(!vote.is_null(), "Boundless HTTP 502");
-        model::scripted(input, |_| Ok(metered_response(vote, json!({}))))
+        let usage = json!({"input_tokens":10,"output_tokens":5});
+        model::scripted(input, |_| Ok(metered_response(vote, usage)))
     }
 }
 
@@ -432,7 +534,8 @@ impl Model for Seated {
         let refusal = self.refuses.filter(|(at, _)| *at == nr);
         let reason = refusal.map_or("supported", |(_, reason)| reason);
         let vote = json!({"approve": refusal.is_none(), "reason": reason, "summary": "x"});
-        model::scripted(input, |_| Ok(metered_response(vote, json!({}))))
+        let usage = json!({"input_tokens":10,"output_tokens":5});
+        model::scripted(input, |_| Ok(metered_response(vote, usage)))
     }
 }
 
@@ -490,6 +593,7 @@ fn interrupted_panel(
 #[derive(Clone, Copy, PartialEq)]
 enum Faults {
     None,
+    Refuse(&'static str),
     Garbled,
     First,
     Both,
@@ -516,6 +620,15 @@ impl Model for ParallelPanelModel {
             let stage_val: Value = serde_json::from_str(stage_txt).unwrap_or(Value::Null);
             let instr = stage_val["instructions"].as_str().unwrap_or("");
             let usage = json!({"input_tokens": 100, "output_tokens": 20});
+            if let Faults::Refuse(reason) = self.faults {
+                let changes = instr.contains("works less well with it?");
+                assert_ne!(changes, instr.contains("still happen with this patch?"));
+                let refuses = model == GLM && changes == (reason == "regression");
+                let reason = if refuses { reason } else { "supported" };
+                let ways = json!([{"way":"retry","where":"a.ts:1","closed":false}]);
+                let vote = json!({"approve":!refuses,"reason":reason,"summary":reason,"ways":ways});
+                return Ok(metered_response(vote, usage));
+            }
             if instr.contains("Fix ONLY the single proven") {
                 if model == "amazon/ergo" {
                     self.repair_model

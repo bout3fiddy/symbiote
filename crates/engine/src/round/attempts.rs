@@ -75,7 +75,6 @@ impl Attempts {
         Sheet {
             correction: self.correction.take(),
             exclude_models,
-            asks_twice: self.retries.repairs < REPAIRS_MAX - 1,
             passed: std::mem::take(&mut self.passed),
             ..Default::default()
         }

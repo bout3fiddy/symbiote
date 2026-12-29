@@ -167,8 +167,6 @@ pub(super) fn simulator_seeds_replay() -> Result<()> {
 }
 
 fn land_repair(repo: &Repo, case: Sample) -> Result<()> {
-    let mut team = script(case)?;
-    team.model.calls = 1;
     let mut actions = Vec::new();
     let run = Controller {
         repo,
@@ -182,10 +180,15 @@ fn land_repair(repo: &Repo, case: Sample) -> Result<()> {
             }
         },
     }
-    .round(&mut team)?;
+    .round(&mut team(Disposable::new(case)?))?;
     let landed = land(repo, run)?;
     assert!(landed.outcome == Outcome::Landed);
     assert_eq!(actions[0], Action::Prove);
+    let trace = repo.inspect(landed.ticket.id, false)?;
+    let stages = trace["stages"].as_array().context("missing stages")?;
+    let review = stages.iter().find(|s| s["action"] == "review");
+    let calls = &review.context("missing review")?["meter"]["calls"];
+    assert_eq!(calls.as_array().map(Vec::len), Some(4));
     assert!(
         open_bugs(repo, false)?.is_empty(),
         "simulator claim did not land cleanly: {:?} {:?}",
