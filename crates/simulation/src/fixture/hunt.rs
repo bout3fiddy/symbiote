@@ -13,6 +13,7 @@ use symbiote_providers::boundless::{decode, encode};
 use symbiote_providers::catalog::{GLM, GLM_FLASH, MIMO, MODELS};
 
 const CUTS: u64 = 9;
+const STARTS_MAX: usize = 32;
 const FIRST: &str = "A shown number is never above its limit.";
 const SECOND: &str = "Two limits at once keep the lower one.";
 const MISREAD: &str = "The definition speaks of the owner.";
@@ -68,6 +69,7 @@ pub(super) fn replay() -> Result<()> {
         learnt,
         out_until_back,
         led,
+        undocumented,
         unsaid,
         unreadable,
         stuck,
@@ -1628,6 +1630,56 @@ fn led() -> Result<()> {
         let is_last = last.is_some_and(|last| last.run == proven);
         assert_eq!(is_last, is_hunt, "a place stays empty without a hunt");
     }
+    Ok(())
+}
+
+fn undocumented() -> Result<()> {
+    use Action::{Derive, Find, Hunt, Judge, Prove, Repair, Review, Verify};
+    let dir = tempdir()?;
+    let repo = start(dir.path())?;
+    let mut hunts = vec![found("upper bound", sample(Runtime::Bun).probe)];
+    hunts.resize(STARTS_MAX, nothing());
+    let mut team = Team {
+        sandbox: Disposable::new(sample(Runtime::Bun))?,
+        model: Crew::new(&hunts, "supported"),
+    };
+    let mut controller = Controller {
+        repo: &repo,
+        options: options(),
+        emit: &mut |_| {},
+    };
+    let (mut held, mut steps) = (Held::new(), vec![]);
+    while !steps.contains(&Find) || steps.last() != Some(&Hunt) {
+        assert!(steps.len() < STARTS_MAX, "never got there: {steps:?}");
+        let (hunts, is_fast) = turn_at(0, steps.len() as u64);
+        (controller.options.hunts, controller.options.is_fast) = (hunts, is_fast);
+        let task = controller.pick(&mut held, team.models())?;
+        let task = task.with_context(|| format!("stands still after {steps:?}"))?;
+        let run = task.run;
+        steps.push(repo.working()?[0].action);
+        match controller.work(task, &mut OneFind(&mut team))? {
+            ControlFlow::Continue(round) => drop(held.insert(run, Some(round))),
+            ControlFlow::Break(ended) => {
+                held.remove(&run);
+                if ended.outcome == Outcome::Ready {
+                    assert_eq!(repo.land_run(run)?.outcome, Outcome::Landed);
+                }
+            }
+        }
+    }
+    let order = [Hunt, Prove, Judge, Repair, Verify, Review, Derive, Find];
+    let order = order.map(|step| steps.iter().position(|one| *one == step));
+    assert!(order.iter().all(Option::is_some), "left out: {steps:?}");
+    assert!(order.is_sorted(), "out of order: {steps:?}");
+    assert!(listed(&repo, Kind::Project)?.is_empty(), "a document");
+    assert_eq!(ends(&repo, Kind::Bug)?, [Some(Outcome::Landed)]);
+    let run = repo.inspect(repo.last_run()?, false)?;
+    let rows = repo.above(run["run"]["row"].as_u64().context("no row")?)?;
+    let Body::Invariant(rule) = &rows[1].body else {
+        bail!("searched without a rule")
+    };
+    assert_ne!(rows[1].added_by, symbiote_engine::line::SYMBIOTE);
+    assert!(rule.book.is_none() && rule.action.is_none());
     Ok(())
 }
 
