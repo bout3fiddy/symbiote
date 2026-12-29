@@ -255,30 +255,46 @@ impl Standings {
         own
     }
 
-    pub fn is_stricter(&self, job: Action, one: &str, two: &str) -> bool {
-        assert_ne!(one, two);
-        let caught = |model| {
-            let [[right, tries], _] = self.own(job, model).shares(job);
-            assert!(right <= tries);
-            (right + PRIOR) / (tries + 1.0)
+    fn chances(&self, job: Action, model: &str) -> [[f64; 2]; 2] {
+        let own = self.own(job, model);
+        let all = self.jobs.get(&job).into_iter().flat_map(BTreeMap::values);
+        let all = all.fold(Tally::default(), Tally::add);
+        let share = |[right, tries]: [f64; 2], usual: f64| (right + usual) / (tries + 1.0);
+        let [stopped, passed] = all.shares(job).map(|all| share(all, PRIOR));
+        assert!(
+            [stopped, passed]
+                .iter()
+                .all(|usual| *usual > 0.0 && *usual < 1.0)
+        );
+        let chance = |own: [f64; 2], usual: f64| {
+            let right = share(own, usual);
+            assert!(right > 0.0 && right <= 1.0);
+            [right, right * (1.0 - right) / (own[1] + 2.0)]
         };
-        caught(one) > caught(two)
+        let own = own.shares(job);
+        [chance(own[0], stopped), chance(own[1], passed)]
+    }
+
+    pub fn stricter<'a>(&self, job: Action, one: &'a str, two: &'a str) -> Option<&'a str> {
+        assert_ne!(one, two);
+        let [known, drawn] = [0.0, LUCK].map(|luck| {
+            let [one, two] = [one, two].map(|model| {
+                let [[right, spread], _] = self.chances(job, model);
+                right + luck * self.luck(job, model) * spread.sqrt()
+            });
+            one.total_cmp(&two)
+        });
+        let first = if known.is_gt() { one } else { two };
+        assert!(!first.is_empty());
+        (known == drawn && known.is_ne()).then_some(first)
     }
 
     fn worth(&self, job: Action, model: &str) -> [f64; 3] {
         let own = self.own(job, model);
         let all = self.jobs.get(&job).into_iter().flat_map(BTreeMap::values);
         let all = all.fold(Tally::default(), Tally::add);
-        let share = |[right, tries]: [f64; 2], usual: f64| (right + usual) / (tries + 1.0);
-        let usual = all.shares(job).map(|all| share(all, PRIOR));
-        assert!(usual.iter().all(|usual| *usual > 0.0 && *usual < 1.0));
-        let shares = own.shares(job).into_iter().zip(usual);
-        let (mut quality, mut spread) = (0.0, 0.0);
-        for (own, usual) in shares {
-            let right = share(own, usual);
-            quality += right;
-            spread += right * (1.0 - right) / (own[1] + 2.0);
-        }
+        let [[stopped, doubtful], [passed, unsure]] = self.chances(job, model);
+        let (quality, spread) = (stopped + passed, doubtful + unsure);
         let usual_usd = all.cost(self.need) / (all.paid() + 1.0);
         let usd = (own.cost(self.need) + usual_usd) / (own.paid() + 1.0);
         let is_vote = matches!(job, Action::Judge | Action::Review);

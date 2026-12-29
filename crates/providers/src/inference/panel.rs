@@ -94,7 +94,16 @@ pub(super) fn evaluate(
         let both = is_new && step.asks_twice(None);
         let lead = (one, CHANGES, both || sheet.asks_twice);
         let seats = [lead, (two, STILL, both)];
-        let ask = if both { in_turn } else { at_once };
+        let first = both.then(|| task.plan.standings.stricter(job, one, two));
+        let seats = match first.flatten() {
+            Some(first) if first == two => [seats[1], seats[0]],
+            _ => seats,
+        };
+        let ask = if first.flatten().is_some() {
+            in_turn
+        } else {
+            at_once
+        };
         ask(model, task, seats, (pair, both), (&mut ballot, sheet))?;
     } else {
         let mut local = Sheet::default();
@@ -147,16 +156,12 @@ fn at_once(
 fn in_turn(
     model: &mut impl ModelProvider,
     task: Exchange<'_>,
-    mut seats: [Seated<'_>; 2],
+    seats: [Seated<'_>; 2],
     prompts: ([&Value; 2], bool),
     (ballot, sheet): (&mut Ballot, &mut Sheet),
 ) -> Result<()> {
     assert!(ballot.votes.is_empty());
     assert!(seats.iter().all(|(_, _, is_twice)| *is_twice));
-    let [lead, trial] = seats.map(|(voter, _, _)| voter);
-    if task.plan.standings.is_stricter(ballot.job, trial, lead) {
-        seats.reverse();
-    }
     for seat in seats {
         if ballot.verdict().is_some() {
             break;

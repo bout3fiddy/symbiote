@@ -152,7 +152,7 @@ fn serious(
         let mut sheet = Sheet::default();
         let reply = team.execute(&review, plan, snap, &mut sheet)?;
         assert!(reply == Reply::Review(false));
-        assert_eq!(team.model.parallel_used.load(Ordering::SeqCst), 2);
+        assert_eq!(team.model.parallel_used.load(Ordering::SeqCst), 3);
         assert_eq!(sheet.meter.reason.as_deref(), Some(reason));
         let meter: symbiote_engine::Meter = serde_json::from_value(json!(sheet.meter))?;
         let calls = &meter.calls;
@@ -363,7 +363,33 @@ fn stricter(plan: &mut Plan, snap: &Snapshot) -> Result<()> {
             assert_eq!(asked[0] == ERGO, is_lead, "{asked:?}");
         }
     }
+    doubted(plan)?;
     plan.standings = known;
+    Ok(())
+}
+
+fn doubted(plan: &mut Plan) -> Result<()> {
+    let job = symbiote_core::Action::Review;
+    let standings = &mut plan.standings;
+    *standings = Default::default();
+    assert_eq!(standings.stricter(job, ERGO, GLM), None);
+    for nr in 0..400 {
+        standings.tried(job, ERGO, Truth::Shown(false), nr % 10 > 0, 1.0);
+        standings.tried(job, GLM, Truth::Shown(false), nr % 10 > 4, 1.0);
+    }
+    let mut at_once = [0; 2];
+    for _ in 0..200 {
+        standings.voted(job, &[(GLM, Some(false))], Truth::Open, 1.0);
+        let pairs = [(GLM, ERGO), (KIMI, ERGO)];
+        for (count, (one, two)) in at_once.iter_mut().zip(pairs) {
+            let first = standings.stricter(job, one, two);
+            assert_eq!(first, standings.stricter(job, two, one));
+            *count += usize::from(first.is_none());
+            assert_ne!(first, Some(one), "rose without a proof");
+        }
+    }
+    assert_eq!(at_once[0], 0, "a known pair is compared again");
+    assert!((1..200).contains(&at_once[1]), "{at_once:?}");
     Ok(())
 }
 

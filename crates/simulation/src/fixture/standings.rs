@@ -331,14 +331,24 @@ fn vetoed() -> Result<()> {
         calls[at]["started_ms"] = json!(2);
         calls[at]["duration_ms"] = json!(0);
     }
-    let stages = json!([draft(MIMO), veto, draft(KIMI), paused, resumed]);
+    let alone = stage("review", "rejected", &[(GLM, rejected, 1)]);
+    let stages = json!([
+        draft(MIMO),
+        veto,
+        draft(INKLING),
+        alone,
+        draft(KIMI),
+        paused,
+        resumed
+    ]);
     record(&repo, 1, 0, Outcome::Landed, stages)?;
     let each = [
         ("hunt", DEEPSEEK, [0, 0], [0, 0], 0, 5),
         ("repair", GLM, [0, 4], [0, 0], 0, 1),
         ("repair", MIMO, [0, 0], [0, 0], 4, 1),
+        ("repair", INKLING, [0, 4], [0, 0], 0, 1),
         ("repair", KIMI, [0, 0], [4, 4], 0, 1),
-        ("review", GLM, [0, 0], [4, 4], 4, 4),
+        ("review", GLM, [0, 0], [4, 4], 8, 5),
         ("review", KIMI, [0, 0], [4, 4], 0, 2),
         ("review", QWEN, [0, 0], [4, 4], 4, 8),
     ];

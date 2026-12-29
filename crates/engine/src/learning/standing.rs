@@ -94,7 +94,9 @@ fn drafted(later: &[Stage], fate: Fate) -> Truth {
         (Action::Verify, "checks_failed" | "probe_failed") => Some(Truth::Shown(false)),
         (Action::Review, "error" | "interrupted") => None,
         (Action::Review, "approved") => Some(held),
-        (Action::Review, _) if stage.is_vetoed() => Some(Truth::Open),
+        (Action::Review, _) if stage.is_vetoed() && stage.votes("approved") > 0 => {
+            Some(Truth::Open)
+        }
         (Action::Review, _) if held == Truth::Shown(true) => Some(Truth::Shown(false)),
         _ => None,
     });
@@ -102,11 +104,17 @@ fn drafted(later: &[Stage], fate: Fate) -> Truth {
 }
 
 impl Stage {
-    fn is_vetoed(&self) -> bool {
+    fn votes(&self, word: &str) -> usize {
+        assert!(matches!(word, "approved" | "rejected"));
         let calls = self.meter.calls.iter();
-        let refusals = calls.filter(|call| call.reason.as_deref() == Some("rejected"));
+        let votes = calls.filter(|call| call.reason.as_deref() == Some(word));
+        votes.count()
+    }
+
+    fn is_vetoed(&self) -> bool {
         assert!(!self.result.is_empty());
-        (self.action, &*self.result, refusals.count()) == (Action::Review, "rejected", 1)
+        let is_refused = (self.action, &*self.result) == (Action::Review, "rejected");
+        is_refused && self.votes("rejected") == 1
     }
 }
 
