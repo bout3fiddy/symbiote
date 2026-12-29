@@ -10,6 +10,7 @@ use symbiote_engine::{Patch, Recipe, Sheet};
 use symbiote_engine::{Plan, Snapshot};
 
 const UNNAMED: &str = "command";
+const LOOKS_MAX: usize = 3;
 
 pub(super) struct Differential {
     pub failed: Vec<[String; 2]>,
@@ -121,29 +122,51 @@ pub(super) fn is_shared(
         return Ok(false);
     };
     let command = shown(last);
-    if !sheet.known.contains_key(&command) {
-        let checks: Vec<_> = ran.iter().filter(is_there).cloned().collect();
-        let mut before = on_base(sandbox, plan, snapshot, Some(checks.clone()))?;
-        if before.failed_at().is_some() {
-            before = on_base(sandbox, plan, snapshot, Some(checks.clone()))?;
-        }
-        sheet.known.insert(command.clone(), vec![]);
-        if let Some(at) = before.failed_at() {
-            let failed = shown(&checks[at]);
-            let named = before.suite_only_fail && at + 1 == checks.len();
-            let failures = match named {
-                true => before.failed_tests,
-                false => vec![[UNNAMED.into(), failed.clone()]],
-            };
-            sheet.known.insert(failed, failures);
-        }
+    let checks: Vec<_> = ran.iter().filter(is_there).cloned().collect();
+    let is_red = |check: &Vec<String>| {
+        let known = sheet.known.get(&shown(check));
+        known.is_some_and(|known| !known.is_empty())
+    };
+    if !sheet.known.contains_key(&command) && !checks.iter().any(is_red) {
+        let known = measured_twice(sandbox, (plan, snapshot), &checks)?;
+        sheet.known.extend(known);
     }
-    let known = &sheet.known[&command];
+    let known = sheet.known.get(&command).map_or(&[][..], Vec::as_slice);
     let is_named = !seen.failed_tests.is_empty() && (is_fast || !seen.suite_only_fail);
     let is_known = is_named && seen.failed_tests.iter().all(|test| known.contains(test));
     let is_shared = is_known || is_unnamed(known);
     sheet.shared = is_shared.then_some(command);
     Ok(is_shared)
+}
+
+fn measured_twice(
+    sandbox: &mut impl Sandbox,
+    (plan, snapshot): (&Plan, &Snapshot),
+    checks: &[Vec<String>],
+) -> Result<Option<(String, Vec<[String; 2]>)>> {
+    assert!(!checks.is_empty());
+    let mut seen: Vec<[String; 2]> = vec![];
+    for _ in 0..LOOKS_MAX {
+        let before = on_base(sandbox, plan, snapshot, Some(checks.to_vec()))?;
+        let Some(at) = before.failed_at() else {
+            return Ok(before
+                .checks
+                .then(|| (shown(&checks[checks.len() - 1]), vec![])));
+        };
+        let failed = shown(&checks[at]);
+        let failures = match before.suite_only_fail && at + 1 == checks.len() {
+            true => before.failed_tests,
+            false => vec![[UNNAMED.into(), failed.clone()]],
+        };
+        let is_seen = |failure: &[String; 2]| seen.contains(failure);
+        let (twice, once): (Vec<_>, Vec<_>) = failures.into_iter().partition(is_seen);
+        if !twice.is_empty() {
+            return Ok(Some((failed, twice)));
+        }
+        seen.extend(once);
+    }
+    assert!(seen.len() <= LOOKS_MAX * FAILED_TESTS_MAX);
+    Ok(None)
 }
 
 pub(super) fn is_unnamed(known: &[[String; 2]]) -> bool {

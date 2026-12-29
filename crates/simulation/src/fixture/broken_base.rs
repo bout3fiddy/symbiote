@@ -20,14 +20,27 @@ pub(super) fn replay() -> Result<()> {
         "if grep -qF '{}' {}; then exit 3; fi",
         case.after, case.path
     );
-    judged(case, &is_patched, None, [3, 2]).context("a draft that breaks a check")?;
+    judged(case, &[&is_patched], None, [3, 2]).context("a draft that breaks a check")?;
     let shared = Some("sh -c 'exit 3'");
-    judged(case, "exit 3", shared, [3, 1]).context("a check that fails on main")?;
+    judged(case, &["exit 3"], shared, [3, 1]).context("a check that fails on main")?;
     let dir = tempdir()?;
     let seen = dir.path().join("seen");
     let seen = seen.to_str().context("odd path")?;
     let once = format!("{is_patched}; test -e '{seen}' || {{ touch '{seen}'; exit 3; }}");
-    judged(case, &once, None, [4, 2]).context("a check that failed on main once")?;
+    judged(case, &[&once], None, [4, 2]).context("a check that failed on main once")?;
+    let is_plain = is_patched.replace("exit 3", "exit 0");
+    let red = format!("{is_plain}; exit 3");
+    judged(case, &[&red, &is_patched], None, [4, 2]).context("a check main never reached")?;
+    let [one, two] = ["one", "two"].map(|name| {
+        let seen = dir.path().join(name);
+        format!(
+            "test -e '{0}' || {{ touch '{0}'; exit 3; }}",
+            seen.display()
+        )
+    });
+    let checks = [format!("{is_plain}; {one}"), format!("{is_patched}; {two}")];
+    let checks = checks.each_ref().map(String::as_str);
+    judged(case, &checks, None, [5, 2]).context("two checks that failed on main once")?;
     let case = Sample {
         metadata: LINTED,
         ..case
@@ -45,14 +58,17 @@ pub(super) fn replay() -> Result<()> {
 
 fn judged(
     case: Sample,
-    check: &str,
+    checks: &[&str],
     shared: Option<&str>,
     [first, later]: [usize; 2],
 ) -> Result<()> {
     let dir = tempdir()?;
     let repo = init(dir.path(), case)?;
     let mut plan = repo.plan(repo.discover(Some(case.runtime))?, case.runtime)?;
-    plan.recipe.checks = vec![["sh", "-c", check].map(str::to_owned).into()];
+    plan.recipe.checks = checks
+        .iter()
+        .map(|check| ["sh", "-c", check].map(str::to_owned).into())
+        .collect();
     let snapshot = repo.snapshot(&plan)?;
     let proof = Proof {
         claim: Claim {
@@ -67,7 +83,8 @@ fn judged(
     let edit = whole(snapshot.path(), case.fix())?;
     let step = Step::Verify(Candidate { proof, edit });
     let (mut sandbox, mut known) = (Disposable::new(case)?, Default::default());
-    for (is_fast, trips) in [(false, first), (false, later), (true, later)] {
+    let ways = [(false, first), (false, later), (true, later)];
+    for (is_fast, trips) in ways.into_iter().take(4 - checks.len()) {
         let mut sheet = Sheet {
             fast: is_fast,
             known,
