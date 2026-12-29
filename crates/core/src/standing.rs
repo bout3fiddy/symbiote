@@ -255,6 +255,16 @@ impl Standings {
         own
     }
 
+    pub fn is_stricter(&self, job: Action, one: &str, two: &str) -> bool {
+        assert_ne!(one, two);
+        let caught = |model| {
+            let [[right, tries], _] = self.own(job, model).shares(job);
+            assert!(right <= tries);
+            (right + PRIOR) / (tries + 1.0)
+        };
+        caught(one) > caught(two)
+    }
+
     fn worth(&self, job: Action, model: &str) -> [f64; 3] {
         let own = self.own(job, model);
         let all = self.jobs.get(&job).into_iter().flat_map(BTreeMap::values);

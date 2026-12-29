@@ -28,7 +28,9 @@ pub(super) fn efficiency_pool_and_panel_replay() -> Result<()> {
     panel_repair(&plan, &snap)?;
     twice(&plan, &snap)?;
     seats(&mut plan, &snap)?;
+    stricter(&mut plan, &snap)?;
     resumed(&repo, &mut plan, &snap, false)?;
+    plan.standings = Default::default();
     resumed(&repo, &mut plan, &snap, true)
 }
 
@@ -150,7 +152,7 @@ fn serious(
         let mut sheet = Sheet::default();
         let reply = team.execute(&review, plan, snap, &mut sheet)?;
         assert!(reply == Reply::Review(false));
-        assert_eq!(team.model.parallel_used.load(Ordering::SeqCst), 3);
+        assert_eq!(team.model.parallel_used.load(Ordering::SeqCst), 2);
         assert_eq!(sheet.meter.reason.as_deref(), Some(reason));
         let meter: symbiote_engine::Meter = serde_json::from_value(json!(sheet.meter))?;
         let calls = &meter.calls;
@@ -316,6 +318,55 @@ fn seated(
     Ok(())
 }
 
+fn stricter(plan: &mut Plan, snap: &Snapshot) -> Result<()> {
+    let job = symbiote_core::Action::Review;
+    let claim = symbiote_core::Claim {
+        severity: Some(Severity::High),
+        ..Default::default()
+    };
+    let proof = symbiote_core::Proof {
+        claim,
+        failure: "x".into(),
+        judge_reasons: vec![],
+        update: None,
+    };
+    let edit = fixed(snap)?;
+    let review = Step::Review(symbiote_core::Candidate { proof, edit });
+    let known = std::mem::take(&mut plan.standings);
+    for is_lead in [false, true] {
+        plan.standings = Default::default();
+        for model in MODELS {
+            let is_best = *model == ERGO;
+            for nr in 0..40 {
+                let caught = is_best == is_lead || nr % 2 == 0;
+                let standings = &mut plan.standings;
+                standings.tried(job, model, Truth::Shown(true), is_best, 1.0);
+                standings.tried(job, model, Truth::Shown(false), caught, 1.0);
+            }
+        }
+        assert_eq!(plan.standings.line(job, MODELS, &[])[0], ERGO);
+        for (refuses, count) in [(None, 4), (Some((0, "regression")), 2)] {
+            let model = Seated {
+                silent: None,
+                cut_off: None,
+                refuses,
+                asked: vec![],
+            };
+            let sandbox = Disposable::new(sample(Runtime::Bun))?;
+            let mut team = Team { model, sandbox };
+            let mut sheet = Sheet::default();
+            let reply = team.execute(&review, plan, snap, &mut sheet)?;
+            assert!(reply == Reply::Review(refuses.is_none()));
+            let asked = &team.model.asked;
+            assert_eq!(asked.len(), count, "{asked:?}");
+            assert_eq!(asked[0], asked[1], "{asked:?}");
+            assert_eq!(asked[0] == ERGO, is_lead, "{asked:?}");
+        }
+    }
+    plan.standings = known;
+    Ok(())
+}
+
 fn resumed(repo: &Repo, plan: &mut Plan, snap: &Snapshot, serious: bool) -> Result<()> {
     let job = symbiote_core::Action::Review;
     let proof = symbiote_core::Proof {
@@ -362,7 +413,6 @@ fn resumed(repo: &Repo, plan: &mut Plan, snap: &Snapshot, serious: bool) -> Resu
         assert_eq!(first.meter.calls.len(), 4);
         let gone = "DELETE FROM talk WHERE run = ?1 AND who LIKE 'review_still %'";
         assert_eq!(repo.write(gone, [run])?, 1);
-        plan.standings = Default::default();
     }
     let kept = team.model.asked[1 + usize::from(serious)].clone();
     plan.standings.starts(job, &kept, [200, 200]);

@@ -87,31 +87,20 @@ pub(super) fn evaluate(
     let two = is_review.then(|| voters.pick(Seat::Trial, STILL));
     let two = two.map(|two| two.expect("a second voter"));
     assert!(two.is_none_or(|two| model_family(two) != model_family(one)));
-    let (mut first, mut second) = (Sheet::default(), Sheet::default());
-    let (left, right) = match two {
-        Some(two) => {
-            let prompts = task.plan.update.is_none().then(|| questions(stage));
-            let pair = prompts.as_ref().map_or([stage; 2], |pair| pair.each_ref());
-            let both = step.asks_twice(None);
-            let prompts = (pair, both);
-            let lead = (one, CHANGES, both || sheet.asks_twice);
-            let trial = (two, STILL, both);
-            model.run_parallel(
-                |worker| closely(worker, task, lead, prompts, &mut first),
-                |worker| closely(worker, task, trial, prompts, &mut second),
-            )
-        }
-        None => (vote(model, task, one, stage, &mut first), None),
-    };
-    assert!(right.is_some() || second.meter.calls.is_empty());
-    let expected = sheet.meter.calls.len() + first.meter.calls.len() + second.meter.calls.len();
-    let result = ballot.record(one, left, first, sheet);
-    let sibling = match two.zip(right) {
-        Some((two, right)) => ballot.record(two, right, second, sheet),
-        None => Ok(()),
-    };
-    assert_eq!(sheet.meter.calls.len(), expected);
-    result.and(sibling)?;
+    if let Some(two) = two {
+        let is_new = task.plan.update.is_none();
+        let prompts = is_new.then(|| questions(stage));
+        let pair = prompts.as_ref().map_or([stage; 2], |pair| pair.each_ref());
+        let both = is_new && step.asks_twice(None);
+        let lead = (one, CHANGES, both || sheet.asks_twice);
+        let seats = [lead, (two, STILL, both)];
+        let ask = if both { in_turn } else { at_once };
+        ask(model, task, seats, (pair, both), (&mut ballot, sheet))?;
+    } else {
+        let mut local = Sheet::default();
+        let said = vote(model, task, one, stage, &mut local);
+        ballot.record(one, said, local, sheet)?;
+    }
     while ballot.verdict().is_none()
         && let Some(voter) = voters.pick(ballot.seat(), next)
     {
@@ -132,6 +121,53 @@ pub(super) fn evaluate(
     })
 }
 
+type Seated<'a> = (&'a str, &'a str, bool);
+
+fn at_once(
+    model: &mut impl ModelProvider,
+    task: Exchange<'_>,
+    [lead, trial]: [Seated<'_>; 2],
+    prompts: ([&Value; 2], bool),
+    (ballot, sheet): (&mut Ballot, &mut Sheet),
+) -> Result<()> {
+    assert_ne!(lead.0, trial.0);
+    let (mut first, mut second) = (Sheet::default(), Sheet::default());
+    let (left, right) = model.run_parallel(
+        |worker| closely(worker, task, lead, prompts, &mut first),
+        |worker| closely(worker, task, trial, prompts, &mut second),
+    );
+    assert!(right.is_some() || second.meter.calls.is_empty());
+    let expected = sheet.meter.calls.len() + first.meter.calls.len() + second.meter.calls.len();
+    let result = ballot.record(lead.0, left, first, sheet);
+    let sibling = right.map_or(Ok(()), |right| ballot.record(trial.0, right, second, sheet));
+    assert_eq!(sheet.meter.calls.len(), expected);
+    result.and(sibling)
+}
+
+fn in_turn(
+    model: &mut impl ModelProvider,
+    task: Exchange<'_>,
+    mut seats: [Seated<'_>; 2],
+    prompts: ([&Value; 2], bool),
+    (ballot, sheet): (&mut Ballot, &mut Sheet),
+) -> Result<()> {
+    assert!(ballot.votes.is_empty());
+    assert!(seats.iter().all(|(_, _, is_twice)| *is_twice));
+    let [lead, trial] = seats.map(|(voter, _, _)| voter);
+    if task.plan.standings.is_stricter(ballot.job, trial, lead) {
+        seats.reverse();
+    }
+    for seat in seats {
+        if ballot.verdict().is_some() {
+            break;
+        }
+        let mut local = Sheet::default();
+        let said = closely(model, task, seat, prompts, &mut local);
+        ballot.record(seat.0, said, local, sheet)?;
+    }
+    Ok(())
+}
+
 fn questions(stage: &Value) -> [Value; 2] {
     let whole = include_str!("../../prompts/review.txt");
     let told = stage["instructions"].as_str().unwrap_or_default();
@@ -150,7 +186,7 @@ fn questions(stage: &Value) -> [Value; 2] {
 fn closely(
     model: &mut impl ModelProvider,
     task: Exchange<'_>,
-    (voter, who, is_twice): (&str, &str, bool),
+    (voter, who, is_twice): Seated<'_>,
     ([changes, open], both): ([&Value; 2], bool),
     local: &mut Sheet,
 ) -> Result<Option<Opinion>> {
