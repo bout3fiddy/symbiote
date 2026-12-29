@@ -9,6 +9,10 @@ use symbiote_core::{
     reproduced,
 };
 
+const LISTED: &str = "SELECT value -> '$.target' FROM run, json_each(
+        coalesce(proof -> '$.candidate.proof.rest', proof -> '$.proof.rest'))
+    WHERE run.id = ?1";
+
 pub struct Recheck {
     fix: Claimed,
     ticket: Ticket,
@@ -201,7 +205,8 @@ impl Repo {
         let base = &trace.run.base.head;
         assert!(sha(earlier));
         let diff = self.git(&["diff", "--name-only", "--no-renames", "-z", earlier, base])?;
-        let own = trace.changed.iter().chain(&trace.companions);
+        let listed = self.read::<String>(LISTED, [trace.run.id])?;
+        let own = trace.changed.iter().chain(&trace.companions).chain(&listed);
         let own: BTreeSet<_> = own.chain([&trace.run.target]).collect();
         let moved = diff.split_terminator('\0').map(str::to_owned);
         let moved: BTreeSet<_> = moved.filter(|path| own.contains(path)).collect();

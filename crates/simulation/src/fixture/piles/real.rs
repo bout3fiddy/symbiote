@@ -35,6 +35,7 @@ pub(super) fn replay() -> Result<()> {
     let dir = tempdir()?;
     let repo = project(dir.path(), FAR, &[])?;
     commit(&repo, "other.ts", Some(&late(None)))?;
+    apart(&repo).context("main moved the file of a listed bug")?;
     tell(&repo, FAR, &ordinary())?;
     prove(&repo, &mut team(vec![])?, TITLES.len())?;
     type Play = (Vec<(usize, Quirk)>, Option<&'static str>, &'static [usize]);
@@ -204,19 +205,65 @@ impl<W: Workers> Workers for Watch<W> {
     }
 }
 
-fn moved(source: &Repo, gone: Option<&str>) -> Result<()> {
+fn apart(source: &Repo) -> Result<()> {
     let dir = tempdir()?;
     let repo = duplicate(&source.root, dir.path())?;
-    crate::delivery::preflight(&repo)?;
+    let place = json!({"path": "range.ts", "oid": "0", "why": "It counts."});
+    for (kind, parent, body) in [
+        (
+            "invariant",
+            "NULL",
+            json!({"formula": null, "harm": "medium"}),
+        ),
+        (
+            "files",
+            "(SELECT max(id) FROM line)",
+            json!({"how": "Read it.", "files": [place]}),
+        ),
+    ] {
+        let sql = format!(
+            "INSERT INTO line (kind, parent, words, body, same, added_by, state, outcome)
+                VALUES (?1, {parent}, 'Each number is ten.', ?2, ?1, 'agent', 'done', 'written')"
+        );
+        assert_eq!(repo.write(&sql, (kind, body.to_string()))?, 1);
+    }
+    tell(&repo, FAR, &ordinary()[..2])?;
+    let sql = "UPDATE line SET parent = (SELECT id FROM line WHERE kind = 'files'),
+            body = json_set(body, '$.target', iif(words = 'two', 'other.ts', 'range.ts'))
+        WHERE kind = 'bug'";
+    assert_eq!(repo.write(sql, [])?, 2);
+    prove(&repo, &mut team(vec![])?, 2)?;
+    let (run, team) = ready(&repo, 2)?;
+    commit(
+        &repo,
+        "other.ts",
+        Some(&(late(None) + "export const more = 1\n")),
+    )?;
+    let mut watch = Watch(team, vec![]);
+    let settled = rebase::settle(&repo, run, &mut watch)?;
+    assert_eq!(settled, ("landed".to_owned(), 1));
+    assert_eq!(watch.1.len(), 1, "passed over the file of a listed bug");
+    Ok(())
+}
+
+fn ready(repo: &Repo, bugs: usize) -> Result<(u64, Team<Voice, Disposable>)> {
+    crate::delivery::preflight(repo)?;
     let mut team = team(vec![])?;
     let mut controller = Controller {
-        repo: &repo,
+        repo,
         options: hunting(0),
         emit: &mut |_| {},
     };
     let run = controller.round(&mut team)?.context("no draft")?;
     assert_eq!(run.outcome, Outcome::Ready);
-    assert_eq!(team.model.drafted, [3]);
+    assert_eq!(team.model.drafted, [bugs]);
+    Ok((run.ticket.id, team))
+}
+
+fn moved(source: &Repo, gone: Option<&str>) -> Result<()> {
+    let dir = tempdir()?;
+    let repo = duplicate(&source.root, dir.path())?;
+    let (run, team) = ready(&repo, 3)?;
     let (path, text) = match gone {
         None => ("range.ts", FAR.to_owned()),
         gone => ("other.ts", late(gone)),
@@ -227,7 +274,7 @@ fn moved(source: &Repo, gone: Option<&str>) -> Result<()> {
         WHERE kind = 'bug' AND words = 'two'";
     assert_eq!(repo.write(finder, [QWEN])?, 1);
     let mut watch = Watch(team, vec![]);
-    let (end, merges) = rebase::settle(&repo, run.ticket.id, &mut watch)?;
+    let (end, merges) = rebase::settle(&repo, run, &mut watch)?;
     assert_eq!((&*end, merges), due);
     assert_eq!(watch.1, vec![true; merges as usize], "a finder may approve");
     let landed = |bug: &Row| bug.outcome == Some(Outcome::Landed);
