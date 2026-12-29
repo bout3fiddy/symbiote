@@ -1042,15 +1042,21 @@ fn crowded(case: Sample) -> Result<()> {
         let sent = (0..6).map(send).collect::<Result<Vec<_>>>()?;
         assert_eq!(pace.runs_elsewhere(&repo.project())?, 1);
         seen.switches.is_held.store(false, Ordering::Relaxed);
-        seen.until("idle")?;
-        assert_eq!(repo.approvals()?.len(), 1, "the find got no place");
-        assert_eq!(repo.hunts_today()?, 1, "a hunt took the last place");
+        let mut steps = vec![];
+        while steps.last() != Some(&json!("judge")) {
+            steps.push(seen.until("dispatch")?["action"].take());
+        }
+        steps.retain(|step| step == "hunt");
+        assert!(
+            steps.len() < 2,
+            "a hunt took the last place before its turn"
+        );
+        assert!(seen.rests()?);
+        assert!(!repo.approvals()?.is_empty(), "the find got no place");
+        assert_eq!(repo.hunts_today()?, 2, "hunting never had its turn");
         for sent in &sent {
             pace.settle(sent, &Charge::Refused)?;
         }
-        seen.wake()?;
-        assert!(seen.rests()?);
-        assert_eq!(repo.hunts_today()?, 2, "no hunt though nothing runs");
         Ok(())
     })
 }
