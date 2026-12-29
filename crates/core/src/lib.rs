@@ -284,7 +284,8 @@ pub enum Action {
     Land,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
 pub enum Stage {
     Find,
     Fix,
@@ -300,6 +301,23 @@ impl Action {
             Self::Simulate | Self::Read | Self::Derive | Self::Find
         )
     }
+
+    pub const ALL: [Self; 14] = [
+        Self::Plan,
+        Self::Simulate,
+        Self::Read,
+        Self::Derive,
+        Self::Find,
+        Self::Baseline,
+        Self::Hunt,
+        Self::Prove,
+        Self::Judge,
+        Self::Repair,
+        Self::Verify,
+        Self::Review,
+        Self::Publish,
+        Self::Land,
+    ];
 
     pub fn stage(self) -> Stage {
         use Action::{Baseline, Derive, Find, Hunt, Judge, Land, Plan, Prove, Publish, Read};

@@ -184,6 +184,7 @@ fn cut_offs() {
 
 pub(super) fn piles() {
     let row = |run, target: &str, rule, harm| Collected {
+        bug: run,
         run,
         scope: "one".into(),
         target: target.into(),

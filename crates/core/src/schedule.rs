@@ -100,6 +100,13 @@ pub fn ordinary_turn(starts: u64) -> Option<Stage> {
     stage
 }
 
+pub fn kept_for_finding(share: usize) -> usize {
+    let kept = share * HUNT_EIGHTHS / 8;
+    assert!(share <= WORKERS_MAX);
+    assert!(kept < share.max(1));
+    kept
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Hunts {
     Wait,
@@ -169,8 +176,7 @@ impl Batch {
         assert!(width <= WORKERS_MAX);
         assert!(places.share <= width);
         assert!(elsewhere <= OPEN_MAX);
-        let kept = places.share * HUNT_EIGHTHS / 8;
-        assert!(kept < places.share.max(1));
+        let kept = kept_for_finding(places.share);
         let busy = self.active + elsewhere;
         let is_own_turn = places.turn == Some(Stage::Find) && places.hunting == 0;
         let is_short = places.hunting < kept || is_own_turn;

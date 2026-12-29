@@ -4,7 +4,7 @@ use super::intent::{commit, cut_off, listed, revive};
 use super::rebase::duplicate;
 use super::*;
 use crate::fuse::{self, SAVES_MAX};
-use symbiote_core::pile::{Left, Part, Why};
+use symbiote_core::pile::{Left, Part, Tie, Why};
 use symbiote_core::{Edit, FileEdit, Observation, REPLAYS, Severity, model_family};
 use symbiote_engine::line::{Files, Place};
 use symbiote_engine::{Check, Meter};
@@ -811,8 +811,24 @@ fn kin() -> Result<()> {
             assert_eq!(repo.write(sql, (files, path, title))?, 1);
         }
         prove(&repo, &mut Hands::default(), 2)?;
+        let shown = repo.piles()?;
         let found = first(&repo)?;
         assert_eq!(found, (Repair, due), "a rule by {rule_by}, {second}");
+        let bugs = shown.piles.iter().map(|pile| (pile.tie, pile.bugs.len()));
+        let tie = match (due, second) {
+            (1, _) => Tie::Alone,
+            (_, "range.ts") => Tie::File,
+            _ => Tie::Rule,
+        };
+        assert_eq!(bugs.collect::<Vec<_>>(), vec![(tie, due); 3 - due]);
+        for pile in shown.piles {
+            assert_eq!(pile.rule.is_some(), rule_by != SYMBIOTE);
+            let since = pile.bugs.iter().map(|bug| bug.since_ms).min();
+            let least = since.context("an empty pile")? + pile.bugs[0].harm.wait_ms();
+            assert_eq!((pile.why, pile.leaves_ms), (Why::Early, least));
+        }
+        assert_eq!(shown.stages[&Repair], symbiote_core::Stage::Fix);
+        assert!(shown.kept_for_finding < symbiote_engine::places()?);
     }
     Ok(())
 }

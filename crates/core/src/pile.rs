@@ -41,8 +41,9 @@ pub struct Part {
     pub invariant: Option<String>,
 }
 
-#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 pub struct Collected {
+    pub bug: u64,
     pub run: u64,
     pub scope: String,
     pub target: String,
@@ -70,16 +71,99 @@ pub struct Left {
     pub waited: Vec<(u64, u64)>,
 }
 
+#[derive(Clone, Copy, Debug, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum Tie {
+    Alone,
+    File,
+    Rule,
+}
+
+#[derive(Clone, Debug, Serialize, PartialEq, Eq)]
+pub struct Pile {
+    pub tie: Tie,
+    pub rule: Option<u64>,
+    pub why: Why,
+    pub leaves_ms: u64,
+    pub bugs: Vec<Collected>,
+}
+
+impl Collected {
+    fn leaves_ms(&self) -> u64 {
+        assert!(self.run > 0);
+        assert!(!self.target.is_empty());
+        self.since_ms.saturating_add(self.harm.wait_ms())
+    }
+
+    fn folder(&self) -> Option<&str> {
+        let folder = self.target.rsplit_once('/').map(|(folder, _)| folder);
+        assert!(!self.target.is_empty());
+        assert!(folder.is_none_or(|folder| folder.len() < self.target.len()));
+        folder
+    }
+}
+
+impl Pile {
+    fn of(bugs: Vec<Collected>, now_ms: u64) -> Self {
+        assert!(!bugs.is_empty() && bugs.len() <= LISTED_MAX);
+        let runs: Vec<_> = bugs.iter().map(|bug| bug.run).collect();
+        let why = Left::of(&bugs, &runs, now_ms).why;
+        let due = bugs.iter().map(Collected::leaves_ms).min();
+        let tie = match &bugs[1..] {
+            [] => Tie::Alone,
+            rest if rest.iter().all(|bug| bug.target == bugs[0].target) => Tie::File,
+            _ => Tie::Rule,
+        };
+        assert!(tie != Tie::Rule || bugs[0].rule.is_some());
+        Self {
+            tie,
+            rule: bugs[0].rule,
+            why,
+            leaves_ms: due.filter(|_| why == Why::Early).unwrap_or(now_ms),
+            bugs,
+        }
+    }
+
+    pub fn all(mut rows: Vec<Collected>, now_ms: u64) -> Vec<Self> {
+        let mut firsts: Vec<_> = rows
+            .iter()
+            .map(|row| {
+                let why = Left::of(&rows, &pile(&rows, row.run), now_ms).why;
+                (why == Why::Early, row.leaves_ms(), row.run)
+            })
+            .collect();
+        firsts.sort_unstable();
+        let count = rows.len();
+        let mut piles = vec![];
+        for (.., first) in firsts {
+            if !rows.iter().any(|row| row.run == first) {
+                continue;
+            }
+            let own = pile(&rows, first).into_iter().filter_map(|run| {
+                let at = rows.iter().position(|row| row.run == run)?;
+                Some(rows.remove(at))
+            });
+            let own = own.collect();
+            piles.push(Self::of(own, now_ms));
+        }
+        assert!(rows.is_empty());
+        assert_eq!(
+            piles.iter().map(|pile| pile.bugs.len()).sum::<usize>(),
+            count
+        );
+        piles
+    }
+}
+
 pub fn pile(rows: &[Collected], first: u64) -> Vec<u64> {
     assert!(first > 0);
     let own = rows.iter().find(|row| row.run == first);
     let Some(own) = own.filter(|own| !own.is_urgent) else {
         return vec![first];
     };
-    let folder = |row: &Collected| row.target.rfind('/').map(|at| row.target[..at].to_owned());
     let is_near = |row: &Collected| row.target == own.target;
     let is_kin = |row: &Collected| row.rule.is_some() && row.rule == own.rule;
-    let is_beside = |row: &Collected| is_near(row) || is_kin(row) && folder(row) == folder(own);
+    let is_beside = |row: &Collected| is_near(row) || is_kin(row) && row.folder() == own.folder();
     let others = rows
         .iter()
         .filter(|row| row.run != first && !row.is_urgent && row.scope == own.scope)
@@ -97,7 +181,7 @@ impl Left {
         let own: Vec<_> = rows.iter().filter(|row| runs.contains(&row.run)).collect();
         assert!(!own.is_empty() && own.len() <= LISTED_MAX);
         assert_eq!(own.len(), runs.len());
-        let is_due = |row: &&Collected| now_ms >= row.since_ms.saturating_add(row.harm.wait_ms());
+        let is_due = |row: &&Collected| now_ms >= row.leaves_ms();
         let why = match () {
             () if own.iter().any(|row| row.is_urgent) => Why::Urgent,
             () if own.len() == LISTED_MAX => Why::Full,

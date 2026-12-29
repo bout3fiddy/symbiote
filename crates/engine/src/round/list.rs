@@ -1,9 +1,11 @@
 use super::*;
 use database::{Reader, rows};
-use symbiote_core::Candidate;
-use symbiote_core::pile::{Collected, LISTED_MAX, Left, Listed, Why, pile};
+use std::collections::BTreeMap;
+use symbiote_core::pile::{Collected, LISTED_MAX, Left, Listed, Pile, Why, pile};
+use symbiote_core::schedule::kept_for_finding;
+use symbiote_core::{Candidate, Stage};
 
-const READY: &str = "WITH HELD SELECT json_object('run', own.run,
+const READY: &str = "WITH HELD SELECT json_object('run', own.run, 'bug', bug.id,
         'scope', concat_ws(' ', run.record ->> '$.runtime', run.record ->> '$.run.base.branch'),
         'target', run.record ->> '$.run.target', 'harm', coalesce(bug.harm, 'medium'),
         'rule', (SELECT rule.id FROM line AS rule
@@ -26,6 +28,27 @@ const LANDED: &str = "SELECT proof -> '$.candidate' FROM run
 const APART: &str = "One of the bugs that this patch repairs is out of the list, and its part \
     can't be taken out by itself. Take out all that only serves that bug, and keep the rest as it \
     is.";
+
+#[derive(Clone, Debug, Serialize)]
+pub struct Piles {
+    pub piles: Vec<Pile>,
+    pub stages: BTreeMap<Action, Stage>,
+    pub kept_for_finding: usize,
+}
+
+impl Repo {
+    pub fn piles(&self) -> Result<Piles> {
+        let ready = self.read::<Collected>(&line::holding(READY), [])?;
+        let stages = Action::ALL.map(|action| (action, action.stage()));
+        assert!(ready.iter().all(|row| row.bug > 0));
+        assert!(stages.is_sorted_by_key(|(action, _)| action));
+        Ok(Piles {
+            piles: Pile::all(ready, now_ms()?),
+            stages: stages.into(),
+            kept_for_finding: kept_for_finding(crate::places()?),
+        })
+    }
+}
 
 pub(super) struct Cut {
     whole: Step,
