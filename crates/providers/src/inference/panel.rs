@@ -426,7 +426,7 @@ fn record(
     for (nr, (ballot, own)) in ballots.iter_mut().zip(said).enumerate() {
         let is_final = own.as_ref().is_some_and(|own| own.is_final);
         if is_due(nr) || is_final && !ballot.is_refused() {
-            let meter = Some(&mut sheet.meter).filter(|_| nr == 0);
+            let meter = (nr == 0).then_some(&mut sheet.meter);
             ballot.count(voter, own, meter);
         } else if let Some(own) = own {
             leaning.push((nr, own));

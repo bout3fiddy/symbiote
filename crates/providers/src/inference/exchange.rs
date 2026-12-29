@@ -236,7 +236,7 @@ impl<'a> Exchange<'a> {
         };
         let call = resumed(self.id, chat.effort)?;
         assert!(call.input_tokens.is_none());
-        Ok(Some((said, call)).filter(|_| chat.model == self.id))
+        Ok((chat.model == self.id).then_some((said, call)))
     }
 
     pub(super) fn run(
