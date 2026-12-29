@@ -120,9 +120,10 @@ impl Hands {
                 after: join(|edit| &edit.after),
             }];
         }
+        let test = |nr: usize| self.is_tangled.then(|| titles[nr].clone());
         let parts = (0..titles.len()).map(|nr| Part {
             pieces: vec![nr.min(edits.len() - 1)],
-            test: None,
+            test: test(nr),
         });
         let parts: Vec<_> = parts.collect();
         let is_list = titles.len() > 1;
@@ -132,7 +133,7 @@ impl Hands {
         sheet.meter.output_tokens = Some(OUTPUT_TOKENS);
         Ok(Reply::Repair(Some(Edit {
             invariant: None,
-            test: None,
+            test: test(0),
             edits,
             parts: if is_list { parts } else { vec![] },
         })))
@@ -333,6 +334,9 @@ fn all_landed(repo: &Repo) -> Result<()> {
         assert!(run["run"]["proposal"]["commit"].is_string());
         let own = &run["evidence"]["candidate"]["proof"]["claim"]["title"];
         assert_eq!(own, &json!(bug.words), "another bug's proof");
+        let test = &run["evidence"]["candidate"]["edit"]["test"];
+        let is_own = test.is_null() || *test == json!(bug.words);
+        assert!(is_own, "another bug's test");
     }
     let source = fixture_text(repo.root.join("range.ts"))?;
     for bug in &bugs {
@@ -381,10 +385,14 @@ fn costs(repo: &Repo) -> Result<Vec<u64>> {
 }
 
 fn together() -> Result<()> {
-    for count in 1..=TITLES.len() {
+    let ways = (1..=TITLES.len()).flat_map(|count| [(count, false), (count, true)]);
+    for (count, is_tangled) in ways {
         let dir = tempdir()?;
         let repo = proven(dir.path(), &ordinary()[..count])?;
-        let mut hands = Hands::default();
+        let mut hands = Hands {
+            is_tangled,
+            ..Hands::default()
+        };
         drive(&repo, &mut hands)?;
         assert_eq!(work_seen(&hands), round_of(count));
         all_landed(&repo)?;

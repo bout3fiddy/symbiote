@@ -286,8 +286,10 @@ impl Candidate {
         let others: Vec<_> = (0..=self.proof.rest.len()).filter(|at| *at != nr).collect();
         assert_eq!(others.len(), self.proof.rest.len());
         let own = self.part(&others).filter(|_| !others.is_empty());
+        let test = self.edit.parts.get(nr).map(|part| &part.test);
         let whole = || Edit {
             parts: vec![],
+            test: test.unwrap_or(&self.edit.test).clone(),
             ..self.edit.clone()
         };
         let edit = own.map_or_else(whole, |own| own.edit);
