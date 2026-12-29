@@ -63,6 +63,9 @@ pub(super) fn replay() -> Result<()> {
         (vec![], Some("one"), &[3]),
         (vec![], Some("two"), &[3]),
     ];
+    abreast(&[None, Some("one"), Some("two")], |gone| {
+        moved(&repo, *gone).with_context(|| format!("main mended {gone:?}"))
+    })?;
     let plays: Vec<_> = plays.into_iter().enumerate().collect();
     abreast(&plays, |(nr, (quirks, gone, drafted))| {
         let play = play(&repo, quirks, *gone, drafted);
@@ -153,6 +156,33 @@ fn play(
     let is_own = |(title, _): &(String, u64)| TITLES.contains(&&**title);
     let told = rejections(&repo)?.into_iter().filter(is_own);
     assert_eq!(told.collect::<Vec<_>>(), due, "refusals of another bug");
+    Ok(())
+}
+
+fn moved(source: &Repo, gone: Option<&str>) -> Result<()> {
+    let dir = tempdir()?;
+    let repo = duplicate(&source.root, dir.path())?;
+    crate::delivery::preflight(&repo)?;
+    let mut team = team(vec![])?;
+    let mut controller = Controller {
+        repo: &repo,
+        options: hunting(0),
+        emit: &mut |_| {},
+    };
+    let run = controller.round(&mut team)?.context("no draft")?;
+    assert_eq!(run.outcome, Outcome::Ready);
+    assert_eq!(team.model.drafted, [3]);
+    let text = late(gone) + "export const more = 1\n";
+    commit(&repo, "other.ts", Some(&text))?;
+    let due = [("landed", 1), ("stale", 0)][usize::from(gone.is_some())];
+    let (end, merges) = rebase::settle(&repo, run.ticket.id, &mut team)?;
+    assert_eq!((&*end, merges), due);
+    let landed = |bug: &Row| bug.outcome == Some(Outcome::Landed);
+    let landed = listed(&repo, Kind::Bug)?
+        .iter()
+        .filter(|bug| landed(bug))
+        .count();
+    assert_eq!(landed, 3 * merges as usize, "closed without a proof");
     Ok(())
 }
 

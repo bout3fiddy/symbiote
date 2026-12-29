@@ -194,8 +194,7 @@ impl Repo {
     pub(super) fn is_tested(&self, trace: &Trace) -> Result<bool> {
         assert!(!trace.changed.is_empty());
         assert!(trace.run.proposal.is_some());
-        let test = self.sealed(trace)?.0.edit.test;
-        Ok(test.is_some_and(|test| !test.is_empty()))
+        Ok(self.sealed(trace)?.0.edit.is_tested())
     }
 
     pub(crate) fn moved(&self, trace: &Trace, earlier: &str) -> Result<BTreeSet<String>> {
@@ -370,6 +369,7 @@ impl Rebase {
             _ => Sheet::default(),
         };
         sheet.fast = action == Action::Verify;
+        sheet.proves_again = sheet.fast && !step.rest().is_empty();
         if sheet.fast {
             sheet.known = repo.known_on(&self.plan)?;
         }

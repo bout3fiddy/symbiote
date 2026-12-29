@@ -541,11 +541,22 @@ fn deliver_at(
     repo.accept_with(id, at_ms, || Ok(Some(host)))
 }
 
+pub(super) fn settle(repo: &Repo, id: u64, workers: &mut impl Workers) -> Result<(String, u32)> {
+    let mut host = MemHost {
+        main: repo.base()?.head,
+        ..Default::default()
+    };
+    let (end, errors) = follow(repo, id, &mut host, workers)?;
+    assert_eq!(errors, 0);
+    assert!(host.merges <= 1);
+    Ok((end, host.merges))
+}
+
 fn follow(
     repo: &Repo,
     id: u64,
     host: &mut MemHost,
-    probe: &mut RebaseProbe,
+    probe: &mut impl Workers,
 ) -> Result<(String, u32)> {
     let (mut errors, mut last) = (0, None);
     for _ in 0..SETTLE_STEPS_MAX {

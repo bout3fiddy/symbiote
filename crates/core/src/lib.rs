@@ -529,15 +529,10 @@ impl Step {
     ) -> Self {
         use Action::{Prove, Review, Verify};
         assert!(is_touched || !is_test_touched);
-        let has_test = known
-            .edit
-            .test
-            .as_ref()
-            .is_some_and(|test| !test.is_empty());
+        let is_listed = !known.proof.rest.is_empty();
+        let is_due = !known.edit.is_tested() || is_test_touched || is_listed && is_touched;
         let next = match done {
-            None if known.proof.update.is_none() && (!has_test || is_test_touched) => {
-                Self::Prove(known.proof.claim)
-            }
+            None if known.proof.update.is_none() && is_due => Self::Prove(known.proof.claim),
             Some((Prove, true)) => Self::Verify(known),
             None | Some((Verify, true)) if is_touched => Self::Review(known),
             None | Some((Verify | Review, true)) => Self::Publish(known),

@@ -51,17 +51,30 @@ fn rechecks() {
     };
     let lost = Step::Stop(Outcome::Stale);
     let tests = [None, Some(""), Some("limit test")];
-    let ways = tests
-        .into_iter()
-        .flat_map(|test| [(false, false), (true, false), (true, true)].map(|moved| (moved, test)));
-    for ((is_touched, is_test_touched), test) in ways {
+    let lists = [None, Some(None), Some(Some("own test"))];
+    let ways = tests.into_iter().flat_map(|test| {
+        let moves = [(false, false), (true, false), (true, true)];
+        moves.map(|moved| lists.map(|list| (moved, test, list)))
+    });
+    for ((is_touched, is_test_touched), test, list) in ways.flatten() {
+        let test = test.map(str::to_owned);
+        let part = |test: Option<String>| Part {
+            pieces: vec![0],
+            test,
+        };
+        let parts = list.map(|own| vec![part(test.clone()), part(own.map(str::to_owned))]);
         let edit = Edit {
             invariant: None,
-            test: test.map(str::to_owned),
+            test: test.clone(),
             edits: vec![],
-            parts: vec![],
+            parts: parts.unwrap_or_default(),
         };
-        let proof = proof.clone();
+        let mut proof = proof.clone();
+        proof.rest.extend(list.map(|_| Listed {
+            run: 2,
+            target: "range.ts".into(),
+            proof: proof.clone(),
+        }));
         let fix = Candidate {
             proof,
             edit,
@@ -71,8 +84,9 @@ fn rechecks() {
             true => Step::Review(fix.clone()),
             false => Step::Publish(fix.clone()),
         };
-        let first = match test {
-            Some("limit test") if !is_test_touched => checked.clone(),
+        let is_kept = list.is_none_or(|own| own.is_some() && !is_touched);
+        let first = match test.as_deref() {
+            Some("limit test") if !is_test_touched && is_kept => checked.clone(),
             _ => Step::Prove(claim.clone()),
         };
         for (done, next) in [
@@ -86,7 +100,10 @@ fn rechecks() {
         ] {
             let moved = (is_touched, is_test_touched);
             let told = Step::after_recheck(fix.clone(), done, moved);
-            assert_eq!(told, next, "{done:?}, touched: {moved:?}, {test:?}");
+            assert_eq!(
+                told, next,
+                "{done:?}, touched: {moved:?}, {test:?}, {list:?}"
+            );
         }
     }
 }

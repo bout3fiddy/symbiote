@@ -158,6 +158,13 @@ impl Edit {
         self.parts.len() == bugs && is_whole && self.parts.iter().all(has_piece)
     }
 
+    pub fn is_tested(&self) -> bool {
+        let tests = self.tests();
+        assert!(!tests.is_empty());
+        assert_eq!(tests.len(), self.bugs());
+        tests.iter().all(|test| !test.is_empty())
+    }
+
     pub fn tests(&self) -> Vec<&str> {
         let name = |test: &Option<String>| test.is_some();
         let own = self.parts.iter().map(|part| &part.test);
