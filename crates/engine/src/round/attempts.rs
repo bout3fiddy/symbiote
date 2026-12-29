@@ -123,7 +123,7 @@ impl Attempts {
         }
         if matches!(step, Step::Verify(_)) {
             self.passed = std::mem::take(&mut sheet.passed);
-            self.held = None;
+            (self.held, self.proves_again) = (None, sheet.proves_again);
         }
         let target = sheet.target.as_ref().unwrap_or(&plan.target);
         if let Reply::Hunt(Some(claim)) = reply

@@ -358,6 +358,17 @@ fn test_fault(
     if !sheet.proves_again || plan.kept_test.is_ok() && fault.is_none() {
         return Ok(fault);
     }
+    Ok(lost_proof(sandbox, (plan, snapshot), candidate, sheet)?.or(fault))
+}
+
+fn lost_proof(
+    sandbox: &mut impl Sandbox,
+    (plan, snapshot): (&Plan, &Snapshot),
+    candidate: &Candidate,
+    sheet: &mut Sheet,
+) -> Result<Option<String>> {
+    assert!(sheet.proves_again);
+    assert!(sheet.shared.is_none());
     let claim = &candidate.proof.claim;
     assert!(!claim.probe.is_empty());
     assert!(!sheet.is_gone);
@@ -367,7 +378,8 @@ fn test_fault(
     let seen = seen.observations(claim, plan)?;
     let failure = reproduced(&seen);
     if failure == Some(&candidate.proof.failure) {
-        return Ok(fault);
+        sheet.proves_again = false;
+        return Ok(None);
     }
     sheet.is_gone = failure.is_some() || seen.iter().all(|one| *one == Observation::Pass);
     let how = ["no longer fails", "fails in another way"][usize::from(failure.is_some())];
@@ -563,6 +575,9 @@ impl Verification<'_> {
             let why = plan.kept_test.as_ref().err().filter(|_| checks);
             let why = why.map(|why| format!("No test of its own: {why}."));
             sheet.meter.summary = sheet.meter.summary.take().or(why);
+        } else if sheet.proves_again && sheet.shared.is_none() {
+            let lost = lost_proof(sandbox, (plan, snapshot), candidate, sheet)?;
+            failures.diagnostic = lost.filter(|_| sheet.is_gone).or(failures.diagnostic);
         }
         assert!(!checks || failed_guard.is_none());
         assert!(!sheet.meter.differential_pass || passed && failures.suite_only);

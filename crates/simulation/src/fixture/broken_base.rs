@@ -8,7 +8,8 @@ use symbiote_providers::check_sandbox;
 const HELD: u64 = 50;
 const MARK: &str = "check_spec.py";
 const LINTED: &str = r#"{"packageManager":"bun@1.3.5","scripts":{
-    "typecheck":"if grep -q broken check_spec.py; then exit 3; fi","test":"true"}}"#;
+"typecheck":"if grep -q broken check_spec.py||grep -qf check_spec.py range.ts; then exit 3; fi",
+"test":"true"}}"#;
 const ADDED: &str = "const Math = { min: globalThis.Math.min,
     max: (n: number, limit: number) => n + limit }\n";
 const TURNED: &str = "const Math = { max: globalThis.Math.min, min: globalThis.Math.min }\n";
@@ -34,6 +35,7 @@ pub(super) fn replay() -> Result<()> {
     waits(case)?;
     crowded(case).context("more held repairs than open runs")?;
     gone(case, TURNED, "mended\n")?;
+    gone(case, TURNED, "Math.min.n\n").context("a draft that breaks a check over a fixed bug")?;
     let kept = gone(case, ADDED, "mended\n").context("a bug that fails in another way")?;
     let (last, steps) = resume::next_round(&kept.1, case, "supported")?;
     assert_eq!(last.outcome, Outcome::Ready);
