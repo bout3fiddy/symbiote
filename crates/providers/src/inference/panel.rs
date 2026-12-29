@@ -197,6 +197,9 @@ fn settle(
         let gone = ballot.silent.pop();
         let mut left = seats.iter_mut().flatten();
         let empty = left.find(|(voter, _, is_twice)| *is_twice && gone.as_deref() == Some(*voter));
+        assert!(empty.is_none() || gone.is_some());
+        let is_whole = voters.saved(LAST).is_some();
+        let empty = empty.filter(|seat| !is_whole || voters.saved(seat.1).is_some());
         let who = empty.as_ref().map_or(task.who, |seat| seat.1);
         let Some(voter) = voters.pick(ballot.seat(), who) else {
             break;
@@ -387,12 +390,9 @@ struct Voters<'a> {
 impl<'a> Voters<'a> {
     fn new(task: Exchange<'a>, job: Action, related: Vec<String>) -> Result<Self> {
         let standings = &task.plan.standings;
-        let [free, all] = [&related[..], &[]].map(|out| standings.line(job, MODELS, out).len());
-        assert!(free <= all);
-        assert!(all <= MODELS.len());
+        let has_panel = standings.has_panel(job, MODELS, &related);
+        ensure!(has_panel, "insufficient independent panel");
         let is_review = job == Action::Review;
-        let seats = free + usize::from(is_review && all > free);
-        ensure!(seats >= MAJORITY, "insufficient independent panel");
         Ok(Self {
             job,
             standings,
@@ -402,10 +402,16 @@ impl<'a> Voters<'a> {
         })
     }
 
+    fn saved(&self, who: &str) -> Option<usize> {
+        assert!(!who.is_empty());
+        assert!(self.begun.iter().all(|(job, _)| !job.is_empty()));
+        let is_left = |voter: &str| !is_kin(voter, &self.heard);
+        let mut begun = self.begun.iter();
+        begun.position(|(job, voter)| job == who && is_left(voter))
+    }
+
     fn pick(&mut self, seat: Seat, who: &str) -> Option<&'static str> {
-        let known = self.begun.iter().position(|(job, _)| job == who);
-        let known = known.map(|at| self.begun.remove(at).1);
-        let known = known.filter(|voter| !is_kin(voter, &self.heard));
+        let known = self.saved(who).map(|at| self.begun.remove(at).1);
         let known = known.and_then(|voter| MODELS.iter().find(|model| **model == voter).copied());
         let next = || {
             let pick = |out: &[String]| self.standings.pick(self.job, seat, MODELS, out);

@@ -34,6 +34,7 @@ pub(super) fn efficiency_pool_and_panel_replay() -> Result<()> {
     for cut_off in 1..=3 {
         ordered(&repo, &mut plan, &snap, cut_off)?;
     }
+    kept_words(&repo, &mut plan, &snap)?;
     plan.standings = known;
     resumed(&repo, &mut plan, &snap)
 }
@@ -522,6 +523,78 @@ fn ordered(repo: &Repo, plan: &mut Plan, snap: &Snapshot, cut_off: usize) -> Res
     for call in calls {
         assert_eq!(call.summary.is_some(), call.input_tokens.is_some());
     }
+    Ok(())
+}
+
+struct Said {
+    refuses: Vec<&'static str>,
+    garbles: Option<&'static str>,
+    is_strict: bool,
+    asked: Vec<String>,
+}
+
+impl Model for Said {
+    fn complete(&mut self, input: Request<'_>) -> Result<Response> {
+        let voter = input.profile.id;
+        self.asked.push(voter.to_owned());
+        let is_spare = self.is_strict && ![ERGO, GLM].contains(&voter);
+        let vote = if self.garbles == Some(voter) {
+            json!({"approve": false, "reason": "unsure", "summary": "x"})
+        } else if is_spare || self.refuses.contains(&voter) {
+            let reason = ["ambiguous", "regression"][usize::from(is_spare)];
+            json!({"approve": false, "reason": reason, "summary": "x"})
+        } else {
+            json!({"approve": true, "reason": "supported", "summary": "x"})
+        };
+        let usage = json!({"input_tokens":10,"output_tokens":5});
+        model::scripted(input, |_| Ok(metered_response(vote, usage)))
+    }
+}
+
+fn kept_words(repo: &Repo, plan: &mut Plan, snap: &Snapshot) -> Result<()> {
+    plan.standings = Default::default();
+    let [plain, serious] = [None, Some(Severity::Critical)].map(|harm| proposal(snap, harm));
+    let (plain, serious) = (plain?, serious?);
+    let ask = |origin: &symbiote_engine::Origin, step: &Step, said| -> Result<_> {
+        let sandbox = Disposable::new(sample(Runtime::Bun))?;
+        let model: Said = said;
+        let mut team = Team { model, sandbox };
+        let mut sheet = Sheet {
+            origin: Some(origin.clone()),
+            ..Default::default()
+        };
+        let reply = team.execute(step, plan, snap, &mut sheet)?;
+        Ok((reply, team.model.asked))
+    };
+    let said = |garbles, refuses, is_strict| Said {
+        refuses,
+        garbles,
+        is_strict,
+        asked: vec![],
+    };
+    let vetoed = begun(repo, 5)?;
+    let (reply, asked) = ask(&vetoed, &serious, said(Some(ERGO), vec![], true))?;
+    assert!(reply == Reply::Review(false));
+    assert_eq!(asked.len(), 6);
+    let (reply, asked) = ask(&vetoed, &serious, said(None, vec![], false))?;
+    assert!(reply == Reply::Review(false), "lost the saved veto");
+    assert!(asked.is_empty(), "paid again: {asked:?}");
+
+    let older = begun(repo, 6)?;
+    let (reply, asked) = ask(&older, &plain, said(Some(ERGO), vec![], false))?;
+    assert!(reply == Reply::Review(true));
+    let spare = asked.last().context("no stand-in")?.clone();
+    assert_eq!(asked.len(), 3);
+    assert!(![ERGO, GLM].contains(&&*spare));
+    let (reply, asked) = ask(&older, &serious, said(Some(ERGO), vec![], false))?;
+    assert!(reply == Reply::Review(true));
+    assert_eq!(asked, [ERGO, GLM], "paid the saved stand-in again");
+
+    let gone = "DELETE FROM talk WHERE run = ?1 AND who LIKE 'review_changes %'";
+    assert_eq!(repo.write(gone, [6])?, 1);
+    let (reply, asked) = ask(&older, &plain, said(None, vec![ERGO], false))?;
+    assert!(reply == Reply::Review(true));
+    assert_eq!(asked, [ERGO, &*spare], "an old answer served a new dispute");
     Ok(())
 }
 

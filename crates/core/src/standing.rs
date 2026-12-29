@@ -1,4 +1,4 @@
-use crate::{Action, bug::NANO_USD_MAX, model_family};
+use crate::{Action, ballot::MAJORITY, bug::NANO_USD_MAX, model_family};
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -390,6 +390,15 @@ impl Standings {
             line.push(best);
         }
         line
+    }
+
+    pub fn has_panel(&self, job: Action, pool: &[&str], related: &[String]) -> bool {
+        assert!(matches!(job, Action::Judge | Action::Review));
+        assert!(related.iter().all(|model| !model.is_empty()));
+        let [free, all] = [related, &[]].map(|out| self.line(job, pool, out).len());
+        assert!(free <= all);
+        assert!(all <= pool.len());
+        free + usize::from(job == Action::Review && all > free) >= MAJORITY
     }
 
     pub fn rows(&self) -> impl Iterator<Item = (Action, &str, Tally, f64)> {

@@ -3,7 +3,6 @@ use crate::catalog::MODELS;
 use crate::verification::{commands, probe_of};
 use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
-use symbiote_core::ballot::MAJORITY;
 use symbiote_core::economy::Arm;
 use symbiote_core::knobs::KNOBS;
 use symbiote_core::{Action, Lens, Step, clipped};
@@ -173,8 +172,8 @@ fn writer(plan: &Plan, sheet: &Sheet) -> Result<Arm<'static>> {
     let finisher = same.zip(sheet.kin.as_ref()).and_then(|(last, kin)| {
         let next = plan.economy.finisher(MODELS, last, without);
         let kin = [&kin[..], &[next.to_owned()]].concat();
-        let reviewers = plan.standings.line(Action::Review, MODELS, &kin);
-        (reviewers.len() >= MAJORITY).then_some(next)
+        let is_open = plan.standings.has_panel(Action::Review, MODELS, &kin);
+        is_open.then_some(next)
     });
     let round = usize::from(sheet.is_refused);
     let next = || plan.economy.next(MODELS, turns, without, round);

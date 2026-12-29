@@ -400,7 +400,11 @@ impl Conversation {
         };
         let own = Some(&chat).filter(|chat| chat.copy == desk.name);
         desk.original = own.and_then(|chat| chat.original.clone());
-        let is_open = is_same || chat.can_carry_on(task, desk);
+        let is_open = if is_same {
+            chat.dispute() == stage["dispute"]
+        } else {
+            chat.can_carry_on(task, desk)
+        };
         if !is_open || desk.original.is_some() && !desk.is_there()? {
             desk.original = None;
             if is_same && chat.is_handed {
@@ -419,6 +423,21 @@ impl Conversation {
         assert_eq!(chat.copy, desk.name);
         chat.go_on();
         Ok(chat)
+    }
+
+    fn dispute(&self) -> Value {
+        assert!(!self.messages.is_empty());
+        assert!(!self.model.is_empty());
+        let mut told = self.messages.iter().rev().filter_map(|message| {
+            let Message::User(told) = message else {
+                return None;
+            };
+            let told = told.strip_prefix(REVISED).unwrap_or(told);
+            let told = serde_json::from_str::<Value>(told).ok()?;
+            told.is_object().then_some(told)
+        });
+        told.next()
+            .map_or(Value::Null, |told| told["dispute"].clone())
     }
 
     fn can_carry_on(&self, task: &Exchange<'_>, desk: &Desk<'_>) -> bool {
