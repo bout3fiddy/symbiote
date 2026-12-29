@@ -230,12 +230,17 @@ static MOST: AtomicUsize = AtomicUsize::new(0);
 static WANTED: AtomicUsize = AtomicUsize::new(1);
 
 thread_local! {
+    static DISK: tempfile::TempDir = tempdir().expect("shelf directory");
     static NAMES: RefCell<Vec<String>> = const { RefCell::new(vec![]) };
     static FREE_GB: Cell<u64> = const { Cell::new(99) };
     static FAILS: Cell<(&str, i32)> = const { Cell::new(("", 0)) };
 }
 
 impl Machine for Shelf {
+    fn cleaning_lock(&self) -> Result<fs::File> {
+        DISK.with(|disk| Ok(fs::File::create(disk.path().join("cleaning.lock"))?))
+    }
+
     fn call(
         &self,
         args: &[&str],
@@ -320,7 +325,14 @@ fn shelf(case: Sample) -> Result<()> {
     let mut names = prepared("one", &old, 99)?;
     assert_eq!(names[1..], old, "took a base with enough room");
     names.rotate_left(1);
+    let cleaning = Shelf.cleaning_lock()?;
+    cleaning.lock()?;
+    assert!(Shelf.cleaning_lock()?.try_lock().is_err());
     let other = || -> Result<()> {
+        Shelf
+            .cleaning_lock()?
+            .try_lock()
+            .context("another disk blocks eviction")?;
         let left = prepared("two", &names, 1)?;
         assert_eq!(left[1..], [&names[..6], &names[9..]].concat());
         let again = prepared("two", &left, 1)?;
@@ -344,6 +356,7 @@ fn shelf(case: Sample) -> Result<()> {
         })?;
         assert_eq!(MOST.load(Ordering::SeqCst), most, "checks at once");
     }
+    drop(cleaning);
     let check = || Local(&Shelf).run(&plan, snapshot.path()).map(|_| ());
     let turn = Path::new(&repo.project()).join("check.lock");
     assert!(turn.is_file(), "all projects wait for one check");
@@ -430,7 +443,7 @@ fn caches() -> Result<()> {
         old.into(),
         "temp-in-use".into(),
     ]);
-    assert!(made_room()?);
+    assert!(make_room(&Shelf)?);
     assert_eq!(NAMES.take(), [new, old, "temp-in-use"]);
     for name in [new, old] {
         let root = FOLDERS.project(name);
@@ -450,16 +463,6 @@ fn caches() -> Result<()> {
     Ok(())
 }
 
-fn made_room() -> Result<bool> {
-    for _ in 0..50 {
-        if make_room(&Shelf)? {
-            return Ok(true);
-        }
-        std::thread::sleep(Duration::from_millis(20));
-    }
-    Ok(false)
-}
-
 pub(super) fn evict(name: &str) -> Result<()> {
     const NEW: &str = "talk-newest";
     assert!(FOLDERS.project(name).exists());
@@ -475,7 +478,7 @@ pub(super) fn evict(name: &str) -> Result<()> {
         NAMES.with_borrow_mut(Vec::pop).as_deref(),
         Some("temp-in-use")
     );
-    assert!(made_room()?);
+    assert!(make_room(&Shelf)?);
     assert_eq!(NAMES.take(), [NEW]);
     assert!(!FOLDERS.project(name).exists());
     FOLDERS.call(&["drop", NEW], vec![], [0, 0], 60)?;

@@ -44,8 +44,7 @@ fn said(text: &str) -> Ran {
 
 pub(crate) fn own(folder: &Path, args: &[&str]) -> Result<()> {
     assert!(folder.is_absolute());
-    let mut command = process::tool(args[0]);
-    let command = command.args(&args[1..]).current_dir(folder);
+    let command = process::tool(args[0], |cmd| cmd.args(&args[1..]).current_dir(folder));
     process::run(command, vec![], NOTE_BYTES_MAX, OWN_SECS).map(drop)
 }
 
@@ -108,12 +107,17 @@ impl Folders {
             )?;
         }
         let path = std::env::var_os("PATH").context("PATH missing")?;
-        let mut shell = process::tool(command[0]);
-        ensure!(Path::new(shell.get_program()).is_absolute(), "no program");
-        let shell = shell.args(&command[1..]).current_dir(&folder).env_clear();
         let home = folder.parent().context("no home")?;
-        let shell = shell.env("PATH", path).env("HOME", home);
-        process::ended(shell.env("GIT_CONFIG_NOSYSTEM", "1"), input, kept, secs)
+        let shell = process::tool(command[0], |shell| {
+            shell
+                .args(&command[1..])
+                .current_dir(&folder)
+                .env_clear()
+                .env("PATH", &path)
+                .env("HOME", home)
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+        });
+        process::ended(shell, input, kept, secs)
     }
 }
 

@@ -7,6 +7,7 @@ use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::OnceLock;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -17,27 +18,97 @@ pub const TIMED_OUT: i32 = 124;
 pub const KILLED: i32 = 137;
 const _: () = assert!(TIMED_OUT < KILLED);
 
-pub fn tool(name: &str) -> Command {
-    const TOOLS: [&str; 4] = ["git", "tar", "cp", "bash"];
-    static PATHS: [OnceLock<PathBuf>; TOOLS.len()] = [const { OnceLock::new() }; TOOLS.len()];
-    let Some(index) = TOOLS.iter().position(|tool| *tool == name) else {
-        return Command::new(name);
-    };
-    let path = PATHS[index].get_or_init(|| {
+const TOOLS: [&str; 4] = ["git", "tar", "cp", "bash"];
+
+fn locate(index: usize, refresh: bool) -> Result<&'static Path> {
+    static PATHS: [OnceLock<Vec<PathBuf>>; TOOLS.len()] = [const { OnceLock::new() }; TOOLS.len()];
+    static FOUND: [AtomicUsize; TOOLS.len()] =
+        [const { AtomicUsize::new(usize::MAX) }; TOOLS.len()];
+    let name = TOOLS[index];
+    let paths = PATHS[index].get_or_init(|| {
         let path = std::env::var_os("PATH").unwrap_or_default();
         let dirs = std::env::split_paths(&path).filter(|dir| dir.is_absolute());
-        let executable = |path: &PathBuf| {
-            path.is_file() && rustix::fs::access(path, rustix::fs::Access::EXEC_OK).is_ok()
-        };
-        dirs.map(|dir| dir.join(name))
-            .find(executable)
-            .unwrap_or_else(|| name.into())
+        dirs.map(|dir| dir.join(name)).collect()
     });
-    assert!(path.is_absolute() || path == Path::new(name));
-    let mut command = Command::new(path);
-    command.arg0(name);
-    assert_eq!(command.get_program(), path);
-    command
+    let found = &FOUND[index];
+    if !refresh && let Some(path) = paths.get(found.load(Ordering::Relaxed)) {
+        return Ok(path);
+    }
+    let executable = |path: &PathBuf| {
+        path.is_file() && rustix::fs::access(path, rustix::fs::Access::EXEC_OK).is_ok()
+    };
+    let position = paths.iter().position(executable);
+    found.store(position.unwrap_or(usize::MAX), Ordering::Relaxed);
+    let path = &paths[position.with_context(|| format!("no {name} in PATH"))?];
+    assert!(path.is_absolute());
+    assert_eq!(path.file_name(), Some(OsStr::new(name)));
+    Ok(path)
+}
+
+fn start(cmd: &mut Command) -> std::io::Result<Child> {
+    let child = guarded(cmd)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()?;
+    assert!(child.stdin.is_some());
+    assert!(child.stdout.is_some());
+    assert!(child.stderr.is_none());
+    Ok(child)
+}
+
+pub trait Launch {
+    fn program(&self) -> &OsStr;
+    fn spawn_once(self) -> Result<Child>;
+}
+
+impl Launch for &mut Command {
+    fn program(&self) -> &OsStr {
+        self.get_program()
+    }
+
+    fn spawn_once(self) -> Result<Child> {
+        Ok(start(self)?)
+    }
+}
+
+struct Tool<'a, F> {
+    name: &'a str,
+    configure: F,
+}
+
+pub fn tool(name: &str, configure: impl Fn(&mut Command) -> &mut Command) -> impl Launch {
+    Tool { name, configure }
+}
+
+impl<F: Fn(&mut Command) -> &mut Command> Launch for Tool<'_, F> {
+    fn program(&self) -> &OsStr {
+        self.name.as_ref()
+    }
+
+    fn spawn_once(self) -> Result<Child> {
+        let name = self.name;
+        let launch = |path: &Path| {
+            assert!(path.is_absolute());
+            let mut cmd = Command::new(path);
+            let cmd = (self.configure)(cmd.arg0(name));
+            assert_eq!(cmd.get_program(), path);
+            start(cmd)
+        };
+        let Some(index) = TOOLS.iter().position(|tool| *tool == name) else {
+            ensure!(Path::new(name).is_absolute(), "no program for {name}");
+            return Ok(launch(Path::new(name))?);
+        };
+        let path = locate(index, false)?;
+        match launch(path) {
+            Err(error) if error.kind() == ErrorKind::NotFound && !path.try_exists()? => {
+                let next = locate(index, true)?;
+                assert_eq!(next.file_name(), path.file_name());
+                Ok(launch(next)?)
+            }
+            result => Ok(result?),
+        }
+    }
 }
 
 pub fn guarded(cmd: &mut Command) -> &mut Command {
@@ -180,8 +251,8 @@ fn exchange(
     Ok(ran)
 }
 
-pub fn run(cmd: &mut Command, input: Vec<u8>, limit: usize, seconds: u64) -> Result<Vec<u8>> {
-    let program = cmd.get_program().to_string_lossy().into_owned();
+pub fn run(cmd: impl Launch, input: Vec<u8>, limit: usize, seconds: u64) -> Result<Vec<u8>> {
+    let program = cmd.program().to_string_lossy().into_owned();
     let ran = ended(cmd, input, [limit, 0], seconds)?;
     let failed = || format!("{program} failed");
     let is_fit = || -> Result<()> {
@@ -195,16 +266,13 @@ pub fn run(cmd: &mut Command, input: Vec<u8>, limit: usize, seconds: u64) -> Res
     Ok(ran.head)
 }
 
-pub fn ended(cmd: &mut Command, input: Vec<u8>, kept: [usize; 2], seconds: u64) -> Result<Ran> {
-    let program = cmd.get_program().to_string_lossy().into_owned();
+pub fn ended(cmd: impl Launch, input: Vec<u8>, kept: [usize; 2], seconds: u64) -> Result<Ran> {
+    let program = cmd.program().to_string_lossy().into_owned();
     let deadline = Instant::now()
         .checked_add(Duration::from_secs(seconds))
         .context("subprocess deadline overflow")?;
-    let mut child = guarded(cmd)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
+    let mut child = cmd
+        .spawn_once()
         .with_context(|| format!("cannot start {program}"))?;
     let result = (|| -> Result<Ran> {
         let mut ran = exchange(&mut child, &input, kept, deadline)?;

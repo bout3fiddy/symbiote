@@ -95,8 +95,8 @@ fn clone_into(source: &str, root: &Path, dest: &Path) -> Result<()> {
     assert!(checkout.starts_with(root));
     assert_ne!(checkout, dest);
     run(
-        command(root)
-            .args([
+        command(root, |git| {
+            git.args([
                 "clone",
                 "--quiet",
                 "--single-branch",
@@ -106,7 +106,8 @@ fn clone_into(source: &str, root: &Path, dest: &Path) -> Result<()> {
                 "--",
                 source,
             ])
-            .arg(&checkout),
+            .arg(&checkout)
+        }),
         vec![],
         OUTPUT_BYTES,
         CLONE_SECS,

@@ -37,5 +37,10 @@ pub(super) fn replay() -> Result<()> {
     other.git(&["fetch", "-q", dir.path().to_str().context("path")?, "main"])?;
     assert_eq!(other.git(&fixed)?, earlier);
     assert_eq!(other.bytes(&file, vec![], original.len())?, original);
+    fs::remove_dir_all(elsewhere.path().join(".git"))?;
+    let fresh = empty_repo(elsewhere.path())?;
+    assert!(fresh.git(&fixed).is_err());
+    assert!(other.git(&fixed).is_err());
+    assert!(other.bytes(&file, vec![], original.len()).is_err());
     Ok(())
 }

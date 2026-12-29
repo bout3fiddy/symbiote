@@ -71,8 +71,8 @@ impl Planning<'_> {
 
     fn git(&self, args: &[&str]) -> String {
         assert!(!args.is_empty());
-        let mut command = crate::git::command(&self.repo.root);
-        let bytes = crate::process::run(command.args(args), vec![], TIES_BYTES_MAX, TIES_SECS);
+        let command = crate::git::command(&self.repo.root, |git| git.args(args));
+        let bytes = crate::process::run(command, vec![], TIES_BYTES_MAX, TIES_SECS);
         let bytes = bytes.unwrap_or_default();
         assert!(bytes.len() <= TIES_BYTES_MAX);
         String::from_utf8_lossy(&bytes).into_owned()

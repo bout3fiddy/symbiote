@@ -196,10 +196,11 @@ const BASICS: [Scene; 6] = [
     ("concurrent work", recovery::queue_replay),
 ];
 
-const SCENES: [Scene; 60] = [
+const SCENES: [Scene; 61] = [
     ("git objects", objects::replay),
     ("subprocess pipes", pipes::replay),
     ("broken base", broken_base::replay),
+    ("removed program", pipes::replaced),
     ("candidate checks", crate::gateway::checks::replay),
     ("known holes", advisory::holes),
     ("resolved update", preview::replay),
@@ -400,12 +401,13 @@ impl Workers for Cut {
 
 fn empty_repo(root: &Path) -> Result<Repo> {
     process::run(
-        process::tool("git")
-            .current_dir(root)
-            .args(["init", "-q", "--template=", "-b", "main"])
-            .env_remove("GIT_DIR")
-            .env_remove("GIT_WORK_TREE")
-            .env_remove("GIT_INDEX_FILE"),
+        process::tool("git", |git| {
+            git.current_dir(root)
+                .args(["init", "-q", "--template=", "-b", "main"])
+                .env_remove("GIT_DIR")
+                .env_remove("GIT_WORK_TREE")
+                .env_remove("GIT_INDEX_FILE")
+        }),
         vec![],
         1024,
         10,

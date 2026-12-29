@@ -43,3 +43,28 @@ pub(super) fn replay() -> Result<()> {
     })
     .map(drop)
 }
+
+pub(super) fn replaced() -> Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempdir()?;
+    let repo = init(dir.path(), sample(Runtime::Bun))?;
+    let bin = tempdir()?;
+    let first = bin.path().join("git");
+    fs::write(&first, "#!/bin/sh\nrm \"$0\" || exit 1\nexec git \"$@\"\n")?;
+    fs::set_permissions(&first, fs::Permissions::from_mode(0o755))?;
+    let path = std::env::var_os("PATH").context("missing PATH")?;
+    let dirs = std::iter::once(bin.path().to_owned()).chain(std::env::split_paths(&path));
+    let mut child = Command::new(std::env::current_exe()?);
+    child
+        .arg("coverage")
+        .arg(&repo.root)
+        .args(["--runtime", "bun", "--json"])
+        .env("SYMBIOTE_HOME", bin.path())
+        .env("PATH", std::env::join_paths(dirs)?);
+    let output = process::run(&mut child, vec![], FIXTURE_BYTES_MAX, 60)?;
+    assert!(!first.try_exists()?, "the first git never ran");
+    let report: Value = serde_json::from_slice(&output)?;
+    assert_eq!(report["base"]["head"], repo.base()?.head);
+    assert_eq!(report["provider_calls"], 0);
+    Ok(())
+}

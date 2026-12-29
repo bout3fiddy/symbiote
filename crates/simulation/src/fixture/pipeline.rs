@@ -4,7 +4,7 @@ pub(super) fn pipelining_and_recovery_replay() -> Result<()> {
     let dir = tempdir()?;
     let run_git = |args: &[&str]| -> Result<()> {
         process::run(
-            process::tool("git").args(args).current_dir(dir.path()),
+            process::tool("git", |git| git.args(args).current_dir(dir.path())),
             vec![],
             4096,
             30,

@@ -1,5 +1,5 @@
 mod objects;
-use crate::process::{is_gone, run};
+use crate::process::{Launch, is_gone, run, tool};
 use crate::remote::storage_home;
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
@@ -13,8 +13,11 @@ const TEXT_BYTES_MAX: usize = 2 * 1024 * 1024;
 const SCRATCH: &str = "symbiote-";
 const ENTRIES_MAX: usize = 64 * 1024;
 
-pub fn command(dir: &Path) -> Command {
-    let mut command = crate::process::tool("git");
+pub fn command(dir: &Path, configure: impl Fn(&mut Command) -> &mut Command) -> impl Launch {
+    tool("git", move |cmd| configure(settings(dir, cmd)))
+}
+
+fn settings<'a>(dir: &Path, command: &'a mut Command) -> &'a mut Command {
     command
         .current_dir(dir)
         .env_remove("GIT_DIR")
@@ -107,7 +110,7 @@ pub fn sweep(home: &Path) -> Result<()> {
     Ok(())
 }
 
-pub(crate) fn text(cmd: &mut Command, input: Vec<u8>) -> Result<String> {
+pub(crate) fn text(cmd: impl Launch, input: Vec<u8>) -> Result<String> {
     let bytes = run(cmd, input, TEXT_BYTES_MAX, GIT_TIMEOUT_SECS)?;
     assert!(bytes.len() <= TEXT_BYTES_MAX);
     string(bytes)
@@ -142,13 +145,13 @@ impl Repo {
             "--show-toplevel",
             "--absolute-git-dir",
         ];
-        let reply =
-            text(command(path).args(keys), vec![]).context("expected a Git working tree")?;
+        let reply = text(command(path, |git| git.args(keys)), vec![])
+            .context("expected a Git working tree")?;
         let (format, paths) = reply.split_once('\n').context("missing Git paths")?;
         let (root, git_dir) = match paths.split_once('\n') {
             Some((root, dir)) if !dir.contains('\n') => (PathBuf::from(root), PathBuf::from(dir)),
             _ => {
-                let read = |key| text(command(path).args(["rev-parse", key]), vec![]);
+                let read = |key| text(command(path, |git| git.args(["rev-parse", key])), vec![]);
                 (PathBuf::from(read(keys[2])?), PathBuf::from(read(keys[3])?))
             }
         };
@@ -157,7 +160,7 @@ impl Repo {
         let state_dir = git_dir.join("symbiote");
         assert_eq!(state_dir.parent(), Some(git_dir.as_path()));
         Ok(Self {
-            objects: objects::Objects::new(format),
+            objects: objects::Objects::new(format, &root),
             root,
             state_dir,
             upstream: None,
@@ -176,7 +179,7 @@ impl Repo {
         let empty = input.is_empty();
         let load = || {
             run(
-                command(&self.root).args(args),
+                command(&self.root, |git| git.args(args)),
                 input,
                 limit,
                 GIT_TIMEOUT_SECS,
@@ -245,17 +248,19 @@ impl Repo {
                 args.first(),
                 Some(&"read-tree" | &"update-index" | &"write-tree")
             ));
-            let mut cmd = command(&self.root);
-            cmd.env("GIT_INDEX_FILE", &index).args(args);
-            assert!(cmd.get_envs().any(|(name, path)| {
-                name == "GIT_INDEX_FILE" && path == Some(index.as_os_str())
-            }));
-            text(&mut cmd, vec![])
+            let git = command(&self.root, |cmd| {
+                cmd.env("GIT_INDEX_FILE", &index).args(args);
+                assert!(cmd.get_envs().any(|(name, path)| {
+                    name == "GIT_INDEX_FILE" && path == Some(index.as_os_str())
+                }));
+                cmd
+            });
+            text(git, vec![])
         };
         stage(&["read-tree", onto])?;
         for change in changes {
             let blob = text(
-                command(&self.root).args(["hash-object", "-w", "--stdin"]),
+                command(&self.root, |git| git.args(["hash-object", "-w", "--stdin"])),
                 change.contents.clone().into_bytes(),
             )?;
             stage(&[
@@ -287,20 +292,21 @@ impl Repo {
         assert!(tree.bytes().all(|byte| byte.is_ascii_hexdigit()));
         let made = format!("@{} +0000", made_ms / 1000);
         let commit = text(
-            command(&self.root)
-                .env("GIT_AUTHOR_NAME", "Symbiote")
-                .env("GIT_COMMITTER_NAME", "Symbiote")
-                .env("GIT_AUTHOR_EMAIL", "symbiote@localhost")
-                .env("GIT_COMMITTER_EMAIL", "symbiote@localhost")
-                .envs([("GIT_AUTHOR_DATE", &made), ("GIT_COMMITTER_DATE", &made)])
-                .args([
-                    "-c",
-                    "commit.gpgSign=false",
-                    "commit-tree",
-                    tree,
-                    "-p",
-                    &base.head,
-                ]),
+            command(&self.root, |git| {
+                git.env("GIT_AUTHOR_NAME", "Symbiote")
+                    .env("GIT_COMMITTER_NAME", "Symbiote")
+                    .env("GIT_AUTHOR_EMAIL", "symbiote@localhost")
+                    .env("GIT_COMMITTER_EMAIL", "symbiote@localhost")
+                    .envs([("GIT_AUTHOR_DATE", &made), ("GIT_COMMITTER_DATE", &made)])
+                    .args([
+                        "-c",
+                        "commit.gpgSign=false",
+                        "commit-tree",
+                        tree,
+                        "-p",
+                        &base.head,
+                    ])
+            }),
             format!("repair({id}): {path}\n").into_bytes(),
         )?;
         ensure!(

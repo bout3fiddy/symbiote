@@ -314,8 +314,9 @@ pub(crate) fn revert(repo: &Repo, root: &Path, sha: &str, sources: &[&str]) -> b
         .ok()
         .filter(|patch| !patch.is_empty())
         .is_some_and(|patch| {
-            let mut git = git_command(root);
-            let apply = git.args(["apply", "--reverse", "--whitespace=nowarn", "-"]);
+            let apply = git_command(root, |git| {
+                git.args(["apply", "--reverse", "--whitespace=nowarn", "-"])
+            });
             process::run(apply, patch, APPLY_OUTPUT_BYTES_MAX, APPLY_TIMEOUT_SECS).is_ok()
         })
 }

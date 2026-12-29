@@ -156,11 +156,12 @@ impl Availability {
 pub fn archive(root: &Path) -> Result<Vec<u8>> {
     ensure!(root.is_dir(), "missing snapshot directory");
     let archive = process::run(
-        process::tool("tar")
-            .env("COPYFILE_DISABLE", "1")
-            .args(["--numeric-owner", "-czf", "-", "-C"])
-            .arg(root)
-            .arg("."),
+        process::tool("tar", |tar| {
+            tar.env("COPYFILE_DISABLE", "1")
+                .args(["--numeric-owner", "-czf", "-", "-C"])
+                .arg(root)
+                .arg(".")
+        }),
         vec![],
         ARCHIVE_BYTES_MAX,
         ARCHIVE_TIMEOUT_SECS,

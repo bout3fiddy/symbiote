@@ -83,9 +83,11 @@ impl Snapshot {
         only_text(patch)?;
         let patched = self.twin(plan)?;
         let apply = |how: &[&str]| {
-            let mut git = git_command(patched.path());
-            let git = git.env("GIT_CEILING_DIRECTORIES", patched.path().join(".."));
-            let git = git.args(["apply", "--whitespace=nowarn"]).args(how);
+            let git = git_command(patched.path(), |git| {
+                git.env("GIT_CEILING_DIRECTORIES", patched.path().join(".."))
+                    .args(["apply", "--whitespace=nowarn"])
+                    .args(how)
+            });
             let said = text(git, patch.as_bytes().to_vec());
             said.context("the patch does not fit, git apply --check tells why")
         };
@@ -288,17 +290,13 @@ pub(crate) fn lines_changed(path: &str, (old, new): (&str, &str)) -> Result<Vec<
     let dir = scratch()?;
     fs::write(dir.path().join("old"), old)?;
     fs::write(dir.path().join("new"), new)?;
-    let mut git = process::tool("git");
-    let git = git.args(
-        "diff --no-index --text --no-ext-diff --no-color -U0 --inter-hunk-context=0 old new"
-            .split(' '),
-    );
-    let ran = process::ended(
-        git.current_dir(dir.path()),
-        vec![],
-        [2 * EDIT_BYTES_MAX, 0],
-        DIFF_SECS,
-    )?;
+    let git = process::tool("git", |git| {
+        git.current_dir(dir.path()).args(
+            "diff --no-index --text --no-ext-diff --no-color -U0 --inter-hunk-context=0 old new"
+                .split(' '),
+        )
+    });
+    let ran = process::ended(git, vec![], [2 * EDIT_BYTES_MAX, 0], DIFF_SECS)?;
     ensure!(ran.code == 1, "cannot compare {path}");
     let edits = changes(path, (old, new), &String::from_utf8_lossy(&ran.head));
     let fits = |edit: &FileEdit| edit.before.len().max(edit.after.len()) <= EDIT_BYTES_MAX;

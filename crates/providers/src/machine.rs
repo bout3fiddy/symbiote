@@ -90,6 +90,14 @@ static NEXT: AtomicU64 = AtomicU64::new(0);
 thread_local!(static NEEDED: Cell<Option<File>> = const { Cell::new(None) });
 
 pub trait Machine: Sync {
+    fn cleaning_lock(&self) -> Result<File> {
+        let home = locks()?;
+        assert!(home.is_absolute());
+        let path = home.join("cleaning.lock");
+        assert_eq!(path.parent(), Some(home.as_path()));
+        Ok(File::create(path)?)
+    }
+
     fn call(&self, args: &[&str], input: Vec<u8>, kept: [usize; 2], secs: u64) -> Result<Ran>;
 }
 
@@ -329,7 +337,7 @@ pub fn make_room(machine: &dyn Machine) -> Result<bool> {
     if has_room(machine)? {
         return Ok(true);
     }
-    let turn = File::create(locks()?.join("cleaning.lock"))?;
+    let turn = machine.cleaning_lock()?;
     if turn.try_lock().is_err() {
         turn.lock()?;
         return has_room(machine);
