@@ -141,7 +141,7 @@ impl Update {
     pub fn paths(&self) -> Vec<&String> {
         assert_ne!(self.manifest, self.lockfile);
         assert!(!self.manifest.is_empty());
-        let manifest = Some(&self.manifest).filter(|_| !self.section.is_empty());
+        let manifest = (!self.section.is_empty()).then_some(&self.manifest);
         [&self.lockfile].into_iter().chain(manifest).collect()
     }
 }
