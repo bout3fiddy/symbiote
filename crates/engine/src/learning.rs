@@ -687,12 +687,11 @@ impl Repo {
 }
 
 impl crate::Snapshot {
-    pub fn guarded(&self, plan: &crate::Plan, changes: &[crate::Patch]) -> Result<crate::Plan> {
+    pub fn guarded(&self, plan: &crate::Plan, paths: &BTreeSet<&str>) -> Result<crate::Plan> {
         let mut plan = plan.clone();
         let folder = Path::new(&plan.target).parent();
         let is_beside = |path: &&str| **path != plan.target && Path::new(path).parent() == folder;
-        let paths = changes.iter().map(|change| &*change.path);
-        let beside: Vec<_> = paths.filter(is_beside).collect();
+        let beside: Vec<_> = paths.iter().copied().filter(is_beside).collect();
         if beside.is_empty() || plan.undo.is_some() {
             return Ok(plan);
         }
@@ -703,9 +702,12 @@ impl crate::Snapshot {
         };
         let history = self.repo.history(&policy, 0.0, Some(&plan.base))?;
         let runtime = plan.recipe.runtime;
-        let more = self.repo.guards(&history, &beside, runtime, &plan.base)?;
-        plan.guards.extend(more);
-        plan.guards.truncate(GUARDS_MAX);
+        let mut files = vec![std::mem::take(&mut plan.guards)];
+        for path in beside {
+            files.push(self.repo.guards(&history, &[path], runtime, &plan.base)?);
+        }
+        let turns = (0..GUARDS_MAX).flat_map(|nr| files.iter().filter_map(move |own| own.get(nr)));
+        plan.guards = turns.take(GUARDS_MAX).cloned().collect();
         assert!(plan.guards.iter().all(|(run, _)| *run > 0));
         Ok(plan)
     }

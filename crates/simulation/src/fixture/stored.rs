@@ -1,4 +1,5 @@
 use super::*;
+use symbiote_core::pile::Listed;
 use symbiote_core::{Candidate, Claim, Lens, Proof, REPLAYS};
 use symbiote_engine::Sheet;
 use symbiote_providers::check_sandbox;
@@ -182,6 +183,32 @@ fn beside(source: &Repo, case: Sample) -> Result<()> {
         assert_eq!(reply.repair_failed(), is_back, "{answer:?}");
         assert_eq!(sheet.meter.guards.len(), 1);
     }
+    let mut list = alone.clone();
+    if let Step::Verify(fix) = &mut list {
+        let proof = fix.proof.clone();
+        fix.proof.rest.push(Listed {
+            run: 1,
+            target: case.path.into(),
+            proof,
+        });
+    }
+    let landed = look(at, &list, (&[PASSED], &[PASSED]))?.1.meter.guards;
+    let mut full = plan.clone();
+    let Step::Verify(fix) = &alone else {
+        bail!("another step")
+    };
+    full.guards = (1000..1024)
+        .map(|run| (run, fix.proof.claim.clone()))
+        .collect();
+    let answers = [PASSED; 24];
+    let guards = look((&full, &snapshot), &list, (&answers, &answers))?
+        .1
+        .meter
+        .guards;
+    assert!(
+        landed.keys().all(|run| guards.contains_key(run)),
+        "pushed out"
+    );
     Ok(())
 }
 

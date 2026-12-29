@@ -287,12 +287,12 @@ fn prove(repo: &Repo, workers: &mut impl Workers, count: usize) -> Result<()> {
     };
     let sql = "SELECT json_quote(run) FROM line WHERE kind = 'proof' AND state = 'waiting'
         AND body -> '$.step.repair' IS NOT NULL ORDER BY run";
+    let drafts = "SELECT json_quote(count(*)) FROM stage WHERE record ->> '$.action' = 'repair'";
+    let before = repo.read::<u64>(drafts, [])?;
     for _ in 0..STEPS_MAX {
         let ready = repo.read::<u64>(sql, [])?;
         if ready.len() == count {
-            let drafts = "SELECT json_quote(count(*)) FROM stage
-                WHERE record ->> '$.action' = 'repair'";
-            assert_eq!(repo.read::<u64>(drafts, [])?, [0], "drafted on the way");
+            assert_eq!(repo.read::<u64>(drafts, [])?, before, "drafted on the way");
             return Ok(());
         }
         held.extend(ready.into_iter().map(|run| (run, None)));

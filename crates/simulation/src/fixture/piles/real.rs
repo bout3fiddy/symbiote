@@ -10,6 +10,7 @@ const FAR: &str = "import { late } from \"./other\"\n\
     export const m = 0\nexport const n = 0\nexport const o = 0\nexport const p = 0\n\
     export const three = 3\n";
 const DUE: usize = 10;
+const MENDED: &str = "export const three = 9 + 1";
 const ROUNDS_MAX: usize = 3;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -20,9 +21,10 @@ enum Quirk {
     Worse(Option<&'static str>),
     Open(&'static str),
     Cut,
+    Breaks,
 }
 
-use Quirk::{Cut, Misnumbered, Open, Unfixed, Worse, Wrong};
+use Quirk::{Breaks, Cut, Misnumbered, Open, Unfixed, Worse, Wrong};
 
 #[derive(Default)]
 struct Voice {
@@ -36,6 +38,7 @@ pub(super) fn replay() -> Result<()> {
     let repo = project(dir.path(), FAR, &[])?;
     commit(&repo, "other.ts", Some(&late(None)))?;
     apart(&repo).context("main moved the file of a listed bug")?;
+    earlier(&repo).context("an earlier repair in the file of a listed bug")?;
     tell(&repo, FAR, &ordinary())?;
     prove(&repo, &mut team(vec![])?, TITLES.len())?;
     type Play = (Vec<(usize, Quirk)>, Option<&'static str>, &'static [usize]);
@@ -205,9 +208,7 @@ impl<W: Workers> Workers for Watch<W> {
     }
 }
 
-fn apart(source: &Repo) -> Result<()> {
-    let dir = tempdir()?;
-    let repo = duplicate(&source.root, dir.path())?;
+fn under_rule(repo: &Repo) -> Result<()> {
     let place = json!({"path": "range.ts", "oid": "0", "why": "It counts."});
     for (kind, parent, body) in [
         (
@@ -227,13 +228,27 @@ fn apart(source: &Repo) -> Result<()> {
         );
         assert_eq!(repo.write(&sql, (kind, body.to_string()))?, 1);
     }
-    tell(&repo, FAR, &ordinary()[..2])?;
-    let sql = "UPDATE line SET parent = (SELECT id FROM line WHERE kind = 'files'),
-            body = json_set(body, '$.target', iif(words = 'two', 'other.ts', 'range.ts'))
-        WHERE kind = 'bug'";
-    assert_eq!(repo.write(sql, [])?, 2);
+    Ok(())
+}
+
+fn tell_apart(repo: &Repo, bugs: &[(&str, Severity)]) -> Result<()> {
+    tell(repo, FAR, bugs)?;
+    let sql = "UPDATE line SET parent = (SELECT id FROM line WHERE words = 'Each number is ten.'
+                AND kind = 'files'),
+            body = json_set(body, '$.target', iif(words = 'one', 'range.ts', 'other.ts'))
+        WHERE kind = 'bug' AND state = 'waiting'";
+    assert_eq!(repo.write(sql, [])?, bugs.len());
+    Ok(())
+}
+
+fn apart(source: &Repo) -> Result<()> {
+    let dir = tempdir()?;
+    let repo = duplicate(&source.root, dir.path())?;
+    under_rule(&repo)?;
+    tell_apart(&repo, &ordinary()[..2])?;
     prove(&repo, &mut team(vec![])?, 2)?;
-    let (run, team) = ready(&repo, 2)?;
+    crate::delivery::preflight(&repo)?;
+    let (run, team) = ready(&repo, vec![], &[2])?;
     commit(
         &repo,
         "other.ts",
@@ -246,9 +261,29 @@ fn apart(source: &Repo) -> Result<()> {
     Ok(())
 }
 
-fn ready(repo: &Repo, bugs: usize) -> Result<(u64, Team<Voice, Disposable>)> {
-    crate::delivery::preflight(repo)?;
-    let mut team = team(vec![])?;
+fn earlier(source: &Repo) -> Result<()> {
+    let dir = tempdir()?;
+    let repo = duplicate(&source.root, dir.path())?;
+    under_rule(&repo)?;
+    tell_apart(&repo, &ordinary()[2..])?;
+    ready(&repo, vec![], &[1])?;
+    repo.land_latest()?.context("nothing landed")?;
+    let source = || fixture_text(repo.root.join("range.ts"));
+    assert!(source()?.contains(MENDED));
+    tell_apart(&repo, &ordinary()[..2])?;
+    prove(&repo, &mut team(vec![])?, 2)?;
+    ready(&repo, vec![(1, Breaks)], &[2, 2])?;
+    repo.land_latest()?.context("nothing landed")?;
+    assert!(source()?.contains(MENDED), "an earlier bug is back");
+    Ok(())
+}
+
+fn ready(
+    repo: &Repo,
+    quirks: Vec<(usize, Quirk)>,
+    drafted: &[usize],
+) -> Result<(u64, Team<Voice, Disposable>)> {
+    let mut team = team(quirks)?;
     let mut controller = Controller {
         repo,
         options: hunting(0),
@@ -256,14 +291,15 @@ fn ready(repo: &Repo, bugs: usize) -> Result<(u64, Team<Voice, Disposable>)> {
     };
     let run = controller.round(&mut team)?.context("no draft")?;
     assert_eq!(run.outcome, Outcome::Ready);
-    assert_eq!(team.model.drafted, [bugs]);
+    assert_eq!(team.model.drafted, drafted);
     Ok((run.ticket.id, team))
 }
 
 fn moved(source: &Repo, gone: Option<&str>) -> Result<()> {
     let dir = tempdir()?;
     let repo = duplicate(&source.root, dir.path())?;
-    let (run, team) = ready(&repo, 3)?;
+    crate::delivery::preflight(&repo)?;
+    let (run, team) = ready(&repo, vec![], &[3])?;
     let (path, text) = match gone {
         None => ("range.ts", FAR.to_owned()),
         gone => ("other.ts", late(gone)),
@@ -373,6 +409,11 @@ impl Voice {
             let new = format!("export const {title} = {due} + {nr}");
             bugs.push(json!({"bug":bug,"pieces":[all.len()],"invariant":rule(title)}));
             all.push(json!({"path":"range.ts","before":old,"after":new}));
+        }
+        if self.takes(|quirk| quirk == Breaks).is_some() {
+            bugs[0]["pieces"] = json!([0, all.len()]);
+            let back = "export const three = 3";
+            all.push(json!({"path":"range.ts","before":MENDED,"after":back}));
         }
         if is_short {
             bugs.pop();
