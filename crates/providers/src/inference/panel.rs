@@ -5,6 +5,7 @@ use crate::catalog::MODELS;
 use anyhow::{Context, Result, ensure};
 use serde::Deserialize;
 use serde_json::{Value, json};
+use std::collections::BTreeSet;
 use symbiote_core::ballot::{MAJORITY, Reason, VOTERS_MAX, Vote, verdict};
 use symbiote_core::intent::says;
 use symbiote_core::pile::LISTED_MAX;
@@ -103,12 +104,18 @@ pub(super) fn evaluate(
             leaving(task, one, stage)?,
             leaving(task, seats[1].0, stage)?,
         ];
+        let mut others = BTreeSet::new();
+        for (_, voter) in voters.begun.iter().filter(|(job, _)| job != LAST) {
+            if seats.iter().all(|seat| seat.0 != voter) {
+                others.extend(leaving(task, voter, stage)?);
+            }
+        }
         let first = both.then(|| begins(&task.plan.standings, seats, (underway, &known)));
         ask(
             model,
             task,
             seats,
-            (first.flatten(), prompts, known),
+            (first.flatten(), prompts, known, others),
             (&mut ballots, sheet),
         )?;
     } else {
@@ -137,6 +144,7 @@ pub(super) fn evaluate(
 type Seated<'a> = (&'a str, &'a str, bool);
 type Said = Vec<Option<Opinion>>;
 type Prompts<'a> = ([&'a Value; 2], bool);
+type Asked<'a> = (Option<usize>, Prompts<'a>, [Vec<usize>; 2], BTreeSet<usize>);
 
 fn runs(stage: &Value) -> impl Iterator<Item = &Value> {
     assert!(stage.is_object());
@@ -181,15 +189,21 @@ fn ask(
     model: &mut impl ModelProvider,
     task: Exchange<'_>,
     seats: [Seated<'_>; 2],
-    (first, prompts, mut known): (Option<usize>, Prompts<'_>, [Vec<usize>; 2]),
+    (first, prompts, mut known, others): Asked<'_>,
     (ballots, sheet): (&mut [Ballot], &mut Sheet),
 ) -> Result<()> {
     assert!(ballots.iter().all(|ballot| ballot.votes.is_empty()));
     let mut heard = Vec::with_capacity(seats.len());
+    let told = |known: &[usize]| {
+        let gone = &others | &known.iter().copied().collect();
+        prompts
+            .0
+            .map(|stage| without(stage, &Vec::from_iter(gone.iter().copied())))
+    };
     if let Some(first) = first {
         for at in [first, 1 - first] {
             let mut local = Sheet::default();
-            let told = prompts.0.map(|stage| without(stage, &known[1 - at]));
+            let told = told(&known[1 - at]);
             let told = (told.each_ref(), prompts.1);
             let said = closely(model, task, seats[at], told, &mut local);
             if let Ok(said) = &said {
@@ -204,7 +218,7 @@ fn ask(
         }
     } else {
         let (mut left, mut right) = (Sheet::default(), Sheet::default());
-        let told = [1, 0].map(|other: usize| prompts.0.map(|stage| without(stage, &known[other])));
+        let told = [1, 0].map(|other: usize| told(&known[other]));
         let [first, second] = told.each_ref().map(|pair| (pair.each_ref(), prompts.1));
         let (one, two) = model.run_parallel(
             |worker| closely(worker, task, seats[0], first, &mut left),

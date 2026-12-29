@@ -33,6 +33,7 @@ pub(super) fn efficiency_pool_and_panel_replay() -> Result<()> {
     disputed(&mut plan, &snap)?;
     together(&mut plan, &snap)?;
     still_leaving(&repo, &mut plan, &snap)?;
+    substituted(&repo, &mut plan, &snap)?;
     crowded(&mut plan, &snap)?;
     for cut_off in 1..=3 {
         ordered(&repo, &mut plan, &snap, cut_off)?;
@@ -726,6 +727,37 @@ fn still_leaving(repo: &Repo, plan: &mut Plan, snap: &Snapshot) -> Result<()> {
             "{strict} forgotten"
         );
     }
+    Ok(())
+}
+
+fn substituted(repo: &Repo, plan: &mut Plan, snap: &Snapshot) -> Result<()> {
+    plan.standings = Default::default();
+    let review = listed_as(plan, snap, 2)?;
+    let origin = begun(repo, 23)?;
+    let model = Leaning {
+        reason: "incomplete",
+        says: [("spare", vec![(0, json!([]))]), (GLM, vec![])],
+        odd: (0, Value::Null),
+        down: Some(GLM),
+        cut_off: None,
+        asked: vec![],
+    };
+    let sandbox = Disposable::new(sample(Runtime::Bun))?;
+    let mut team = Team { model, sandbox };
+    for down in [Some(GLM), None] {
+        team.model.down = down;
+        team.model.asked.clear();
+        let mut sheet = Sheet {
+            origin: Some(origin.clone()),
+            ..Default::default()
+        };
+        let reply = team.execute(&review, plan, snap, &mut sheet)?;
+        assert!(matches!(reply, Reply::Parted { refused, .. } if refused == [0]));
+    }
+    let asked = &team.model.asked;
+    assert!(!asked.is_empty());
+    let is_told = |(voter, gone): &(String, Value)| voter == GLM && *gone == json!([0]);
+    assert!(asked.iter().all(is_told), "a saved veto untold: {asked:?}");
     Ok(())
 }
 
