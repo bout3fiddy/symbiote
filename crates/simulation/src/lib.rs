@@ -13,7 +13,7 @@ mod standing;
 mod transitions;
 mod verification;
 use anyhow::{Result, bail};
-pub use fixture::{replay, restart};
+pub use fixture::{Choice, PARTS_MAX, replay, restart};
 use serde::Serialize;
 use symbiote_core::{Claim, Edit, Observation, Outcome, REPLAYS, Reply, Step};
 

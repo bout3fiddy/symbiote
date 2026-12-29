@@ -59,6 +59,8 @@ pub const FIXTURE: &str =
     "Run an offline disposable replay using the selected runtime, Git, and Python 3";
 pub const RUNTIME: &str = "Select a verification runtime for ambiguous projects";
 pub const FIXTURE_RUNTIME: &str = "Select the fixture runtime (default python)";
+pub const PART: &str = "Play one part of the scenes, such as 2/3, to spread them over machines";
+pub const ONLY: &str = "Play only the scenes whose names hold this text";
 pub const RESTART: &str =
     "Play a round in this folder that a restart of the machine cuts off, for vm/restart.sh";
 pub const REPORT: &str = "Measure repair outcomes and timing";

@@ -1,6 +1,6 @@
 use crate::machine::{self, Copy, Limits, Machine};
-use anyhow::{Context, Result};
-use serde_json::{Value, json};
+use anyhow::{Context, Result, ensure};
+use serde_json::Value;
 use std::collections::BTreeMap;
 use std::time::Instant;
 use symbiote_core::{Edit, FileEdit};
@@ -16,12 +16,9 @@ const OWN_SECS: u64 = 120;
 const LOOK_SECS: u64 = 10;
 const LOOK_BYTES_MAX: usize = 64 * 1024;
 const COMMAND: &str = "cat >\"$HOME/.command\"; exec bash \"$HOME/.command\" </dev/null";
-const WRITE: &str = "set -e
-python3 -c 'import json, pathlib, sys
-for path, text in json.load(sys.stdin).items():
-    path = pathlib.Path(path)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_bytes(text.encode())'";
+const WRITE: &str = "set -e; while IFS= read -r path; do IFS= read -r bytes
+    case \"$path\" in */*) command -p mkdir -p -- \"${path%/*}\" ;; esac
+    command -p head -c \"$bytes\" >\"$path\"; done";
 const COMMIT: &str = "git -c core.hooksPath=/dev/null add -A
 git -c core.hooksPath=/dev/null -c user.name=symbiote -c user.email=symbiote@localhost \\
     commit -qm symbiote --allow-empty
@@ -66,6 +63,17 @@ fn own(kept: usize) -> Limits {
     }
 }
 
+fn parcel(files: &BTreeMap<String, String>) -> Result<Vec<u8>> {
+    assert!(files.keys().all(|path| !path.is_empty()));
+    let mut parcel = String::new();
+    for (path, text) in files {
+        ensure!(!path.contains('\n'), "a path with a line break");
+        parcel += &format!("{path}\n{}\n{text}", text.len());
+    }
+    assert_eq!(parcel.is_empty(), files.is_empty());
+    Ok(parcel.into_bytes())
+}
+
 impl<'a> Desk<'a> {
     fn copy(&self) -> Copy<'a> {
         assert!(!self.name.is_empty());
@@ -98,15 +106,15 @@ impl<'a> Desk<'a> {
         machine::prepare(self.machine, plan, snapshot)?;
         self.close()?;
         let copy = Copy::of(self.machine, plan, self.name.clone())?;
-        let place = |files: Value| {
+        let place = |files: &BTreeMap<String, String>| {
             let script = format!("{WRITE}\n{COMMIT}");
-            copy.must(&script, files.to_string().into_bytes(), own(HEAD_BYTES))
+            copy.must(&script, parcel(files)?, own(HEAD_BYTES))
         };
         let probe = self.files.get(&snapshot.probe_path);
         if let Some(probe) = probe.filter(|_| self.files.len() > 1) {
-            place(json!({ snapshot.probe_path.as_str(): probe }))?;
+            place(&[(snapshot.probe_path.clone(), probe.clone())].into())?;
         }
-        let commit = String::from_utf8(place(json!(self.files))?)?;
+        let commit = String::from_utf8(place(self.files)?)?;
         let commit = commit.trim().to_owned();
         assert!(commit.len() >= 40);
         assert!(commit.bytes().all(|byte| byte.is_ascii_hexdigit()));
@@ -115,8 +123,7 @@ impl<'a> Desk<'a> {
         {
             draft.retain(|file| edit.edits.iter().any(|own| own.path == file.path));
             let draft = draft.into_iter().map(|file| (file.path, file.contents));
-            let draft = json!(draft.collect::<BTreeMap<_, _>>());
-            copy.must(WRITE, draft.to_string().into_bytes(), own(HEAD_BYTES))?;
+            copy.must(WRITE, parcel(&draft.collect())?, own(HEAD_BYTES))?;
         }
         self.original = Some(commit);
         Ok(copy)

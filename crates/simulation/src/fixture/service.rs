@@ -2,7 +2,6 @@ use super::intent::controller;
 use super::*;
 use crate::pace::{Offer, fill};
 use std::collections::BTreeSet;
-use std::fs::File;
 use std::os::unix::net::UnixDatagram;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -14,7 +13,7 @@ use symbiote_core::request::Charge;
 use symbiote_core::schedule::DELIVERY_WAIT_SECS;
 use symbiote_engine::acceptance::{Bundle, Policy, Remote, SignIn};
 use symbiote_engine::advisory::AdvisorySource;
-use symbiote_engine::{LEASE_WAIT, Origin, Sheet};
+use symbiote_engine::{LEASE_WAIT, Lease, Origin, Sheet};
 use symbiote_providers::budget::{Pace, store};
 use symbiote_providers::machine::{self, Machine};
 use symbiote_providers::sandbox::Unavailable;
@@ -66,7 +65,7 @@ struct Stage {
     case: Sample,
     upstream: Upstream,
     told: SyncSender<Value>,
-    lease: Option<File>,
+    lease: Option<Lease>,
 }
 
 impl Stage {
@@ -119,6 +118,7 @@ impl Host for Stage {
     }
 
     fn tidy(&self, project: &str) -> Result<()> {
+        machine::tidy(&ASIDE, project, None)?;
         machine::tidy(&FOLDERS, project, None)
     }
 
@@ -137,7 +137,7 @@ impl Host for Stage {
     }
 
     fn leave(&self) -> Result<()> {
-        Ok(self.lease.iter().try_for_each(File::unlock)?)
+        self.lease.iter().try_for_each(Lease::end)
     }
 }
 
@@ -548,7 +548,7 @@ fn beside(case: Sample) -> Result<()> {
 }
 
 fn left(home: &Path) -> Result<[PathBuf; 3]> {
-    let copy = FOLDERS.project("temp-4294967295-0");
+    let copy = ASIDE.project("temp-4294967295-0");
     let folders = ["temp", "repos"].map(|folder| home.join(folder));
     let [scratch, clone] = folders.map(|folder| folder.join("symbiote-4294967295-x"));
     let left = [copy, scratch, clone];

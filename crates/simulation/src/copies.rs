@@ -21,17 +21,14 @@ thread_local! {
     static HANDED: RefCell<Option<Vec<FileEdit>>> = const { RefCell::new(None) };
 }
 
-pub(crate) static FOLDERS: Folders = Folders;
+pub(crate) static FOLDERS: Folders = Folders("copies");
+pub(crate) static ASIDE: Folders = Folders("aside");
 
-pub(crate) struct Folders;
+pub(crate) struct Folders(&'static str);
 
 pub(crate) fn hand_in(answer: &Value) {
     let edits = serde_json::from_value::<Vec<FileEdit>>(answer["edits"].clone());
     HANDED.set(edits.ok());
-}
-
-fn root() -> PathBuf {
-    std::env::temp_dir().join(format!("symbiote-{}-copies", std::process::id()))
 }
 
 fn said(text: &str) -> Ran {
@@ -52,8 +49,13 @@ fn own(folder: &Path, args: &[&str]) -> Result<()> {
 }
 
 impl Folders {
+    fn root(&self) -> PathBuf {
+        assert!(!self.0.is_empty());
+        std::env::temp_dir().join(format!("symbiote-{}-{}", std::process::id(), self.0))
+    }
+
     pub(crate) fn names(&self) -> Result<Vec<String>> {
-        let entries = fs::read_dir(root())?.take(COPIES_MAX);
+        let entries = fs::read_dir(self.root())?.take(COPIES_MAX);
         let names = entries.map(|entry| Ok(entry?.file_name().to_string_lossy().into_owned()));
         let names = names.collect::<Result<Vec<_>>>()?;
         ensure!(names.len() < COPIES_MAX, "too many copies");
@@ -63,29 +65,31 @@ impl Folders {
     pub(crate) fn project(&self, name: &str) -> PathBuf {
         assert!(!name.is_empty());
         assert!(!name.contains('/'));
-        root().join(name).join("home/project")
+        self.root().join(name).join("home/project")
     }
 
     pub(crate) fn clear(&self) -> Result<()> {
-        let names = self.names()?;
-        assert!(names.iter().any(|name| name.starts_with("base-")));
-        fs::remove_dir_all(root()).map_err(Into::into)
+        if self.root().try_exists()? {
+            fs::remove_dir_all(self.root())?;
+        }
+        assert!(!self.root().exists());
+        Ok(())
     }
 
     fn change(&self, args: &[&str]) -> Result<()> {
         let name = args[args.len() - 1];
-        let (folder, passing) = (root().join(name), format!(".{name}"));
+        let (folder, passing) = (self.root().join(name), format!(".{name}"));
         ensure!(folder.exists() == (args[0] == "drop"), "{args:?}");
         match args {
             ["new", _] => fs::create_dir_all(self.project(name)).map_err(Into::into),
-            ["publish", old, _] => fs::rename(root().join(old), folder).map_err(Into::into),
+            ["publish", old, _] => fs::rename(self.root().join(old), folder).map_err(Into::into),
             ["from", base, _] => {
-                own(&root(), &["cp", "-R", base, &passing])?;
-                fs::rename(root().join(passing), folder).map_err(Into::into)
+                own(&self.root(), &["cp", "-R", base, &passing])?;
+                fs::rename(self.root().join(passing), folder).map_err(Into::into)
             }
             ["drop", _] => {
-                fs::rename(folder, root().join(&passing))?;
-                fs::remove_dir_all(root().join(passing)).map_err(Into::into)
+                fs::rename(folder, self.root().join(&passing))?;
+                fs::remove_dir_all(self.root().join(passing)).map_err(Into::into)
             }
             _ => bail!("unknown {args:?}"),
         }
@@ -103,7 +107,9 @@ impl Folders {
             )?;
         }
         let path = std::env::var_os("PATH").context("PATH missing")?;
-        let mut shell = Command::new(command[0]);
+        let mut places = std::env::split_paths(&path).map(|place| place.join(command[0]));
+        let program = places.find(|place| place.is_absolute() && place.is_file());
+        let mut shell = Command::new(program.context("no program")?);
         let shell = shell.args(&command[1..]).current_dir(&folder).env_clear();
         let home = folder.parent().context("no home")?;
         let shell = shell.env("PATH", path).env("HOME", home);
@@ -144,7 +150,7 @@ impl Machine for Folders {
     fn call(&self, args: &[&str], input: Vec<u8>, kept: [usize; 2], secs: u64) -> Result<Ran> {
         assert!(!args.is_empty());
         assert!(secs > 0);
-        fs::create_dir_all(root())?;
+        fs::create_dir_all(self.root())?;
         match args {
             ["run", _, "on", ..] => Ok(said(STARTED)),
             [

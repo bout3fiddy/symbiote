@@ -221,9 +221,10 @@ For a Bun project the service also turns a hole into a bug of its own when a lat
 ```sh
 symbiote simulate --seed 42 --runs 1000
 symbiote simulate --fixture --runtime go
+symbiote simulate --fixture --runtime bun --part 2/3
 ```
 
-`simulate` replays made-up rounds with faults and never calls a service. `--fixture` plays full rounds instead, in a throwaway repository with scripted models. To test a cut-off, it lets the database refuse everything from one save on, opens the records again in the same process and plays on, once for every save. No process is killed. `--fixture` needs Git, Python 3 and, with `--runtime`, that runtime's own tools.
+`simulate` replays made-up rounds with faults and never calls a service. `--fixture` plays full rounds instead, in a throwaway repository with scripted models. To test a cut-off, it lets the database refuse everything from one save on, opens the records again in the same process and plays on, once for every save. No process is killed. The scenes play side by side, each one tells how long it took, and one that fails does not end the others. `--part` plays one share of them, so that several machines can split the work, and `--only` those whose names hold a text. `--fixture` needs Git, Python 3 and, with `--runtime`, that runtime's own tools.
 
 ## Delivery to GitHub
 

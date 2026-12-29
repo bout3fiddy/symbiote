@@ -3,7 +3,7 @@ mod connect;
 mod help;
 mod replay;
 
-use anyhow::Result;
+use anyhow::{Context, Result, ensure};
 use clap::{Args, Parser, Subcommand};
 use serde_json::{Value, json};
 use std::io::{ErrorKind, Write};
@@ -18,7 +18,7 @@ use symbiote_engine::{
 };
 use symbiote_providers::{catalog::MODELS, factory, github::Github};
 use symbiote_service::{DAY_SECS, notify};
-use symbiote_simulation::{replay, simulate};
+use symbiote_simulation::{Choice, PARTS_MAX, replay, simulate};
 
 static STOP: AtomicBool = AtomicBool::new(false);
 const RUNS_MAX: i64 = 1_000_000;
@@ -85,11 +85,10 @@ fn main() -> Result<()> {
         Cmd::Simulate {
             seed,
             runs,
-            fixture,
-            runtime,
+            scenes,
             restart: None,
         } => {
-            simulation(seed, runs, fixture, runtime, json)?;
+            simulation(seed, runs, scenes, json)?;
         }
         Cmd::Simulate {
             restart: Some(folder),
@@ -248,18 +247,24 @@ fn review(run: &Run, apply: bool, json: bool) -> Result<()> {
     Ok(())
 }
 
-fn simulation(
-    seed: u64,
-    runs: u32,
-    fixture: bool,
-    runtime: Option<Runtime>,
-    json: bool,
-) -> Result<()> {
-    assert!(runtime.is_none() || fixture);
-    let value = if fixture {
-        let selected = runtime.unwrap_or(symbiote_simulation::DEFAULT_FIXTURE);
-        let played = json!(replay(selected)?);
-        assert_eq!(played["runtime"], json!(selected));
+fn simulation(seed: u64, runs: u32, scenes: Scenes, json: bool) -> Result<()> {
+    assert!(scenes.runtime.is_none() || scenes.fixture);
+    let value = if scenes.fixture {
+        let runtime = scenes.runtime;
+        let runtime = runtime.unwrap_or(symbiote_simulation::DEFAULT_FIXTURE);
+        let (part, only) = (scenes.part, scenes.only);
+        assert!(part[0] <= part[1]);
+        let choice = Choice {
+            runtime,
+            part,
+            only,
+        };
+        let Some(played) = replay(&choice)? else {
+            report(json!({"runtime":runtime,"part":part}), json);
+            return Ok(());
+        };
+        let played = json!(played);
+        assert_eq!(played["runtime"], json!(runtime));
         assert_eq!(played["interrupted"], true);
         assert_eq!(played["stale_blocked"], true);
         assert_eq!(played["landed"], true);
@@ -297,6 +302,27 @@ struct Cli {
     json: bool,
     #[command(subcommand)]
     cmd: Cmd,
+}
+
+#[derive(Args)]
+struct Scenes {
+    #[arg(long,help=help::FIXTURE)]
+    fixture: bool,
+    #[arg(long,requires="fixture",help=help::FIXTURE_RUNTIME)]
+    runtime: Option<Runtime>,
+    #[arg(long,requires="fixture",value_parser=part,default_value="1/1",help=help::PART)]
+    part: [usize; 2],
+    #[arg(long,requires="fixture",default_value="",help=help::ONLY)]
+    only: String,
+}
+
+fn part(text: &str) -> Result<[usize; 2]> {
+    let (part, parts) = text.split_once('/').context("write it as 1/3")?;
+    let (part, parts) = (part.parse()?, parts.parse()?);
+    ensure!((1..=PARTS_MAX).contains(&parts), "1 to {PARTS_MAX} parts");
+    ensure!((1..=parts).contains(&part), "no part {part} of {parts}");
+    assert!(part <= parts);
+    Ok([part, parts])
 }
 
 #[derive(Subcommand)]
@@ -436,10 +462,8 @@ enum Cmd {
         help=help::RUNS
     )]
         runs: u32,
-        #[arg(long,help=help::FIXTURE)]
-        fixture: bool,
-        #[arg(long,requires="fixture",help=help::FIXTURE_RUNTIME)]
-        runtime: Option<Runtime>,
+        #[command(flatten)]
+        scenes: Scenes,
         #[arg(long,conflicts_with="fixture",help=help::RESTART)]
         restart: Option<PathBuf>,
     },

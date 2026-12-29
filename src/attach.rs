@@ -1,9 +1,8 @@
 use super::{Access, Attach, Ordering, STOP, connect, describe, preview, report};
 use anyhow::{Result, ensure};
 use serde_json::Value;
-use std::fs::File;
 use symbiote_engine::advisory::AdvisorySource;
-use symbiote_engine::{Event, LEASE_WAIT, Repo, Workers, storage_home};
+use symbiote_engine::{Event, LEASE_WAIT, Lease, Repo, Workers, storage_home};
 use symbiote_providers::budget::Pace;
 use symbiote_providers::machine::Machine;
 use symbiote_providers::{factory, github};
@@ -12,7 +11,7 @@ use symbiote_service::{Host, Settings, notify};
 struct Live {
     json: bool,
     is_once: bool,
-    lease: File,
+    lease: Lease,
 }
 
 impl Host for Live {
@@ -54,7 +53,7 @@ impl Host for Live {
 
     fn leave(&self) -> Result<()> {
         assert!(stopped() || self.is_once);
-        Ok(self.lease.unlock()?)
+        self.lease.end()
     }
 }
 

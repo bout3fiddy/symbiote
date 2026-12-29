@@ -6,7 +6,7 @@ use std::ops::ControlFlow;
 use std::path::Path;
 use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use symbiote_core::line::Kind;
 use symbiote_core::{Action, Outcome, Reply, Step};
 use symbiote_engine::line::{Body, Document, Draft, Row, SYMBIOTE, Told};
@@ -16,7 +16,7 @@ use symbiote_engine::{
 use symbiote_providers::{Model, Request, Response, Sandbox, Team};
 use tempfile::tempdir;
 
-use crate::copies::{self, FOLDERS};
+use crate::copies::{self, ASIDE, FOLDERS};
 use crate::samples::{Sample, edits, sample, whole};
 use symbiote_engine::{Access, Held, Runtime, connect};
 use symbiote_providers::machine::Machine;
@@ -128,9 +128,36 @@ impl Case for Controller<'_> {
 }
 
 const FIXTURE_BYTES_MAX: usize = 4 * 1024 * 1024;
-const SCENE_THREADS: usize = 4;
+const SCENE_THREADS_MIN: usize = 4;
+const SCENE_THREADS_MAX: usize = 32;
+pub const PARTS_MAX: usize = 16;
+const LONG: [&str; 14] = [
+    "killed in conversation",
+    "cut off at every save",
+    "several finds",
+    "reported bug",
+    "from files to a fix",
+    "overruled tests",
+    "service",
+    "approved fixes",
+    "interrupted bug",
+    "queued fixes",
+    "hardening",
+    "gates",
+    "fix alone",
+    "rows by hand",
+];
 
 type Scene = (&'static str, fn() -> Result<()>);
+
+const BASICS: [Scene; 6] = [
+    ("runtime profiles", crate::verification::replay),
+    ("capacity ledger", crate::pace::replay_capacity),
+    ("advisory cache", advisory::replay),
+    ("database", database::replay),
+    ("recovery", recovery::recovery),
+    ("concurrent work", recovery::queue_replay),
+];
 
 const SCENES: [Scene; 45] = [
     ("known holes", advisory::holes),
@@ -357,34 +384,86 @@ pub struct Replay {
     landed: bool,
 }
 
-fn side_by_side(scenes: &[Scene]) -> Result<()> {
-    assert!(scenes.len() > SCENE_THREADS);
-    let next = AtomicUsize::new(0);
-    let work = || -> Result<()> {
-        while let Some((name, scene)) = scenes.get(next.fetch_add(1, Ordering::Relaxed)) {
-            scene().with_context(|| format!("{name} fixture"))?;
-        }
-        Ok(())
-    };
-    std::thread::scope(|scope| {
-        let threads = [(); SCENE_THREADS].map(|()| scope.spawn(work));
-        for thread in threads {
-            thread.join().map_err(|_| anyhow!("a scene panicked"))??;
-        }
-        Ok(())
-    })
+#[derive(Clone, Debug)]
+pub struct Choice {
+    pub runtime: Runtime,
+    pub part: [usize; 2],
+    pub only: String,
 }
 
-pub fn replay(runtime: Runtime) -> Result<Replay> {
-    crate::verification::replay().context("runtime profiles")?;
-    crate::pace::replay_capacity().context("capacity ledger")?;
-    advisory::replay().context("advisory cache fixture")?;
-    database::replay().context("database fixture")?;
-    recovery::recovery()?;
-    recovery::queue_replay().context("concurrent fixture")?;
-    if runtime == Runtime::Bun {
-        side_by_side(&[&rebase::SCENES[..], &SCENES].concat())?;
+impl Choice {
+    fn scenes(&self) -> Vec<Scene> {
+        let [part, parts] = self.part;
+        assert!((1..=PARTS_MAX).contains(&parts));
+        assert!((1..=parts).contains(&part));
+        let is_whole = self.runtime == Runtime::Bun;
+        let further = [&rebase::SCENES[..], &SCENES].concat();
+        let further = further.into_iter().filter(|_| is_whole);
+        let mut scenes: Vec<Scene> = BASICS.into_iter().chain(further).collect();
+        let place = |name: &str| LONG.iter().position(|long| *long == name);
+        scenes.sort_by_key(|(name, _)| place(name).unwrap_or(LONG.len()));
+        let own = scenes.into_iter().skip(part - 1).step_by(parts);
+        own.filter(|(name, _)| name.contains(&self.only)).collect()
     }
+}
+
+fn side_by_side(scenes: &[Scene]) -> Result<()> {
+    let threads = 2 * std::thread::available_parallelism()?.get();
+    let next = AtomicUsize::new(0);
+    let work = || {
+        let mut failed = vec![];
+        while let Some((name, scene)) = scenes.get(next.fetch_add(1, Ordering::Relaxed)) {
+            let began = Instant::now();
+            let ended = std::panic::catch_unwind(scene);
+            let ended = ended.unwrap_or_else(|_| Err(anyhow!("panicked")));
+            let word = ["failed", "passed"][usize::from(ended.is_ok())];
+            eprintln!("{name}: {word} in {} s", began.elapsed().as_secs());
+            failed.extend(ended.err().map(|why| format!("{name}: {why:#}")));
+        }
+        failed
+    };
+    let failed: Vec<String> = std::thread::scope(|scope| {
+        let threads = 0..threads.clamp(SCENE_THREADS_MIN, SCENE_THREADS_MAX);
+        let threads: Vec<_> = threads.map(|_| scope.spawn(work)).collect();
+        let failed = threads.into_iter().map(|thread| thread.join());
+        failed.flat_map(|one| one.expect("scenes catch")).collect()
+    });
+    assert!(next.into_inner() >= scenes.len());
+    ensure!(failed.is_empty(), "{}", failed.join("\n"));
+    Ok(())
+}
+
+pub fn replay(choice: &Choice) -> Result<Option<Replay>> {
+    let scenes = choice.scenes();
+    let is_own = choice.part[0] == 1 && choice.only.is_empty();
+    assert!(!is_own || scenes.len() >= BASICS.len() / choice.part[1]);
+    ensure!(is_own || !scenes.is_empty(), "no such scene");
+    let (whole, played) = std::thread::scope(|scope| {
+        let round = scope.spawn(|| is_own.then(|| whole_round(choice.runtime)).transpose());
+        let played = side_by_side(&scenes);
+        (round.join(), played)
+    });
+    let is_base = |name: &String| name.starts_with("base-");
+    let is_used = FOLDERS.names().is_ok_and(|names| names.iter().any(is_base));
+    let whole = whole.unwrap_or_else(|_| Err(anyhow!("panicked")));
+    let (mut found, mut failed) = (None, vec![]);
+    match whole.context("whole round") {
+        Ok(whole) => found = whole,
+        Err(why) => failed.push(format!("{why:#}")),
+    }
+    let ended = [played, FOLDERS.clear(), ASIDE.clear()];
+    failed.extend(
+        ended
+            .into_iter()
+            .filter_map(|end| Some(format!("{:#}", end.err()?))),
+    );
+    ensure!(failed.is_empty(), "{}", failed.join("\n"));
+    assert_eq!(found.is_some(), is_own);
+    assert!(!is_own || is_used);
+    Ok(found)
+}
+
+fn whole_round(runtime: Runtime) -> Result<Replay> {
     hardening::kept_elsewhere(runtime).context("kept test fixture")?;
     let case = sample(runtime);
 
@@ -396,7 +475,7 @@ pub fn replay(runtime: Runtime) -> Result<Replay> {
     let github = crate::delivery::replay(&repo, repo.last_run()?)?;
     first_run::check_handoff(case)?;
     first_run::confirm_landing(&repo, case)?;
-    let replay = Replay {
+    Ok(Replay {
         github,
         runtime,
         actions,
@@ -405,9 +484,7 @@ pub fn replay(runtime: Runtime) -> Result<Replay> {
         remote_refresh: remote::remote_scenario()?,
         learning: learning::learning_scenario()?,
         landed: true,
-    };
-    FOLDERS.clear()?;
-    Ok(replay)
+    })
 }
 
 fn check_runtime(runtime: Runtime) -> Result<()> {

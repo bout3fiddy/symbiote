@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::collections::BTreeSet;
 use std::fs::{self, File, TryLockError};
-use std::io::Write;
+use std::io::{ErrorKind, Write};
 use std::path::Path;
 use std::time::{Duration, Instant};
 use symbiote_core::{Outcome, schedule::CutOff};
@@ -19,6 +19,7 @@ use tempfile::NamedTempFile;
 pub(crate) const HISTORY_MAX: usize = 50;
 pub(crate) const REASON_BYTES_MAX: usize = 2400;
 const PAUSED: &str = "paused";
+const CONTROLLER: &str = "controller.lock";
 const LEAVING: &str = "leaving-";
 const LEASE_POLL: Duration = Duration::from_millis(50);
 pub const LEASE_WAIT: Duration = Duration::from_secs(300);
@@ -87,49 +88,65 @@ pub(crate) fn folder(dir: &Path) -> Result<()> {
     Ok(())
 }
 
-impl Repo {
-    pub fn running(&self) -> Result<bool> {
-        assert!(self.state_dir.is_absolute());
-        let path = self.state_dir.join("controller.lock");
-        if !path.try_exists()? {
-            return Ok(false);
-        }
-        let file = File::options().write(true).open(path)?;
+pub struct Lease(File);
+
+impl Lease {
+    fn of(file: File) -> Result<Option<Self>> {
+        ensure!(file.metadata()?.is_file(), "invalid lock file");
         match file.try_lock() {
-            Ok(()) => Ok(false),
-            Err(TryLockError::WouldBlock) => Ok(true),
-            Err(err) => Err(err.into()),
+            Ok(()) => Ok(Some(Self(file))),
+            Err(TryLockError::WouldBlock) => Ok(None),
+            Err(TryLockError::Error(error)) => Err(error.into()),
         }
     }
 
-    pub fn lease(&self, wait: Duration) -> Result<File> {
+    pub fn end(&self) -> Result<()> {
+        assert!(self.0.metadata()?.is_file());
+        Ok(self.0.unlock()?)
+    }
+}
+
+impl Drop for Lease {
+    fn drop(&mut self) {
+        let _ = self.0.unlock();
+    }
+}
+
+impl Repo {
+    pub fn running(&self) -> Result<bool> {
+        assert!(self.state_dir.is_absolute());
+        assert!(!CONTROLLER.starts_with(LEAVING));
+        let path = self.state_dir.join(CONTROLLER);
+        match File::options().write(true).open(path) {
+            Err(error) if error.kind() == ErrorKind::NotFound => Ok(false),
+            file => Ok(Lease::of(file?)?.is_none()),
+        }
+    }
+
+    pub fn lease(&self, wait: Duration) -> Result<Lease> {
         assert!(wait <= LEASE_WAIT);
         assert!(!LEASE_POLL.is_zero());
         let by = Instant::now() + wait;
-        for _ in 0..=wait.as_millis() / LEASE_POLL.as_millis() {
-            if let Some(file) = self.lock("controller.lock")? {
+        for _ in 0..=wait.as_millis() / LEASE_POLL.as_millis() + 1 {
+            if let Some(file) = self.lock(CONTROLLER)? {
                 return Ok(file);
             }
-            if Instant::now() >= by {
+            let left = by.saturating_duration_since(Instant::now());
+            if left.is_zero() {
                 break;
             }
-            std::thread::sleep(LEASE_POLL);
+            std::thread::sleep(LEASE_POLL.min(left));
         }
         anyhow::bail!("a controller is running")
     }
 
-    fn lock(&self, name: &str) -> Result<Option<File>> {
+    fn lock(&self, name: &str) -> Result<Option<Lease>> {
         assert!(self.state_dir.is_absolute());
         assert!(!name.contains('/'));
         folder(&self.state_dir)?;
         let mut file = File::options();
         let file = file.write(true).truncate(false).create(true);
-        let file = file.open(self.state_dir.join(name))?;
-        match file.try_lock() {
-            Ok(()) => Ok(Some(file)),
-            Err(TryLockError::WouldBlock) => Ok(None),
-            Err(TryLockError::Error(error)) => Err(error.into()),
-        }
+        Lease::of(file.open(self.state_dir.join(name))?)
     }
 
     pub fn recover_workers(&self) -> Result<Vec<u64>> {
@@ -166,11 +183,11 @@ impl Repo {
         })
     }
 
-    pub fn leave(&self, run: u64) -> Result<File> {
+    pub fn leave(&self, run: u64) -> Result<Lease> {
         assert!(run > 0);
         let word = self.lock(&format!("{LEAVING}{run}"))?;
         let word = word.context("left twice")?;
-        assert!(word.metadata()?.is_file());
+        assert!(word.0.metadata()?.is_file());
         Ok(word)
     }
 
@@ -184,6 +201,7 @@ impl Repo {
                 continue;
             };
             let run = run.parse()?;
+            assert!(entry.path().starts_with(&self.state_dir));
             if self.lock(&name)?.is_none() {
                 runs.insert(run);
             } else {

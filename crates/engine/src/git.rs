@@ -164,12 +164,14 @@ impl Repo {
     }
 
     pub fn base(&self) -> Result<Base> {
-        let branch = self
-            .git(&["symbolic-ref", "--short", "HEAD"])
-            .context("switch to a local branch")?;
-        let head = self
-            .git(&["rev-parse", "--verify", "HEAD^{commit}"])
-            .context("commit the project first")?;
+        let args = ["rev-parse", "HEAD^{commit}", "--abbrev-ref=loose", "HEAD"];
+        let told = self.git(&args).context("commit the project first")?;
+        let told = told.split_once('\n').context("unreadable commit")?;
+        let (head, branch) = (told.0.to_owned(), told.1.to_owned());
+        ensure!(branch != "HEAD", "switch to a local branch");
+        assert!(!head.contains(char::is_whitespace));
+        assert!(!branch.is_empty());
+        assert!(matches!(head.len(), 40 | 64));
         Ok(Base { branch, head })
     }
 

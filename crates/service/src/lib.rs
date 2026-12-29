@@ -11,7 +11,6 @@ use delivery::Login;
 use notice::WORK;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs::File;
 use std::os::unix::net::UnixDatagram;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -20,7 +19,7 @@ use symbiote_core::pace::DAY_MS;
 use symbiote_core::schedule::Backoff;
 use symbiote_engine::acceptance::SignIn;
 use symbiote_engine::advisory::AdvisorySource;
-use symbiote_engine::{Event, Held, Repo, Runtime, Workers, sweep};
+use symbiote_engine::{Event, Held, Lease, Repo, Runtime, Workers, sweep};
 use symbiote_providers::budget::Pace;
 use symbiote_providers::idle;
 use symbiote_providers::machine::Machine;
@@ -70,7 +69,7 @@ struct Watch<S: SignIn> {
     last_sync: Option<Instant>,
     held: Held,
     leaving: BTreeSet<u64>,
-    words: Option<BTreeMap<u64, File>>,
+    words: Option<BTreeMap<u64, Lease>>,
 }
 
 pub fn run<H: Host>(repo: &Repo, settings: &Settings, host: &H) -> Result<()> {
