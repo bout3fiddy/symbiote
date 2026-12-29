@@ -281,7 +281,9 @@ pub(crate) fn prepare(machine: &dyn Machine, plan: &Plan, snapshot: &Snapshot) -
         return Ok(());
     }
     let draft = Copy::known(machine, passing());
-    let config = json!({"recipe": plan.recipe, "prepare": true});
+    let update = plan.installed.as_ref();
+    let update = update.map(|new| json!({"before": new.before, "folders": new.folders}));
+    let config = json!({"recipe": plan.recipe, "prepare": update});
     let limits = Limits {
         kept: [NOTE_BYTES_MAX, 0],
         secs: PREPARE_SECS,

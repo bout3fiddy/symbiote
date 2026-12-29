@@ -1,3 +1,4 @@
+import re
 import subprocess
 import urllib.parse
 import urllib.request
@@ -12,8 +13,7 @@ def refuse(why):
     raise SystemExit(1)
 
 
-def release():
-    name, version = config["package"], config["version"]
+def release(name, version):
     url = config["registry"] + "/" + urllib.parse.quote(name, safe="@")
     asked = urllib.request.Request(url, headers={"Accept": "application/json"})
     with urllib.request.urlopen(asked, timeout=ANSWER_SECS) as answer:
@@ -35,6 +35,17 @@ def release():
     return found
 
 
+def force():
+    manifest = Path(config["manifest"])
+    due = manifest.read_bytes()
+    told = json.loads(due)
+    told.setdefault("overrides", {})[config["package"]] = config["version"]
+    manifest.write_text(json.dumps(told))
+    install()
+    manifest.write_bytes(due)
+    install()
+
+
 def install():
     code = subprocess.run(
         config["command"], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
@@ -46,10 +57,17 @@ def install():
 
 def main():
     Path(__file__).unlink()
-    found = release()
-    install()
-    print(json.dumps(found))
-    print(Path(config["lockfile"]).read_text(), end="")
+    lockfile = Path(config["lockfile"])
+    own = (config["package"], config["version"])
+    held = set(lockfile.read_text().splitlines())
+    found = {own: release(*own)}
+    force()
+    entry = re.compile(r'\s*"[^"]+": \["([^"]+)@([^"@]+)", ')
+    moved = {entry.match(line) for line in lockfile.read_text().splitlines() if line not in held}
+    moved = {told.groups() for told in moved if told} - {own}
+    found |= {one: release(*one) for one in sorted(moved)[:config["moved_max"]]}
+    print(json.dumps({"@".join(one): told for one, told in found.items()}))
+    print(lockfile.read_text(), end="")
 
 
 main()

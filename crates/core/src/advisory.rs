@@ -106,24 +106,16 @@ pub fn classify(pkg: &LockedPackage, entries: Vec<AdvisoryInput>) -> Vec<Advisor
     }
     assert!(holes.len() <= given);
     assert_eq!(holes.is_empty(), given == 0);
-    let cure = cure(pkg, &holes);
-    let records = holes.iter().map(|hole| record(pkg, hole, cure.clone()));
-    records.collect()
-}
-
-fn cure(pkg: &LockedPackage, holes: &[AdvisoryInput]) -> Option<String> {
-    let says = |affected: &Affected| match affected {
-        Affected::Range(events) => !events.is_empty(),
-        Affected::Versions(versions) => !versions.is_empty(),
+    let fixed = |hole: &AdvisoryInput| first_fixed(&pkg.ecosystem, &hole.affected, &pkg.version);
+    let is_near = |hole: &&AdvisoryInput| {
+        fixed(hole).is_some_and(|at| compatible(&pkg.ecosystem, &pkg.version, &at))
     };
-    if !holes.iter().all(|hole| hole.affected.iter().any(says)) {
-        return None;
-    }
-    let affected = holes.iter().flat_map(|hole| hole.affected.iter().cloned());
-    let affected: Vec<_> = affected.collect();
-    assert!(affected.len() >= holes.len());
-    assert!(!pkg.version.is_empty());
-    first_fixed(&pkg.ecosystem, &affected, &pkg.version)
+    let near = holes.iter().filter(is_near);
+    let affected: Vec<_> = near.flat_map(|hole| hole.affected.clone()).collect();
+    let cure = first_fixed(&pkg.ecosystem, &affected, &pkg.version);
+    let cured = |hole: &AdvisoryInput| cure.clone().filter(|_| is_near(&hole));
+    let records = holes.iter().map(|hole| record(pkg, hole, cured(hole)));
+    records.collect()
 }
 
 fn joined(mut hole: AdvisoryInput, other: AdvisoryInput) -> AdvisoryInput {

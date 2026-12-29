@@ -5,6 +5,7 @@ use crate::learning::SECOND_READER;
 use crate::project::{FILES_MAX, Inventory};
 use std::cmp::Reverse;
 use std::collections::BTreeMap;
+use symbiote_core::Update;
 use symbiote_core::line::STANDING;
 
 const RULES: &str = "SELECT record FROM line WHERE kind = 'invariant' AND added_by = 'symbiote'";
@@ -39,19 +40,32 @@ const RESTED: &str = "UPDATE OR IGNORE line
             WHERE id = line.run AND record ->> '$.feedback' IS NOT 'false-positive'
                 AND record ->> '$.finished_ms' + (?2 << min(takes, 16) - 1) <= ?1)";
 const RESTING: &str = "SELECT json_quote(count(*)) FROM line LEFT JOIN run ON run.id = line.run
-    WHERE line.kind = 'bug' AND line.same = ?1 AND line.state = 'done'
-        AND line.body ->> '$.update.from' = ?2 ->> '$.from'
-        AND line.body ->> '$.update.to' = ?2 ->> '$.to'
-        AND (line.outcome IN ('landed', 'declined', 'refuted')
-            OR run.record ->> '$.feedback' IS NOT NULL
+    WHERE line.kind = 'bug' AND line.state = 'done'
+        AND line.body ->> '$.update.package' = ?1 ->> '$.package'
+        AND line.body ->> '$.update.to' = ?1 ->> '$.to'
+        AND (line.outcome = 'declined'
+            OR run.record ->> '$.feedback' <> 'useful'
             OR run.record ->> '$.delivery.note' IS NOT NULL
-            OR line.outcome NOT IN ('stale', 'interrupted')
-                AND line.body ->> '$.update.lock' = ?2 ->> '$.lock')";
+            OR line.outcome = 'landed' AND line.body ->> '$.update.from' = ?1 ->> '$.from'
+            OR line.outcome NOT IN ('stale', 'interrupted', 'landed')
+                AND line.body ->> '$.update.lock' = ?1 ->> '$.lock'
+                AND run.record ->> '$.finished_ms' + (?3 << min(16, (
+                    SELECT count(*) FROM line AS earlier WHERE earlier.id < line.id
+                        AND earlier.body ->> '$.update.package' = ?1 ->> '$.package'
+                        AND earlier.outcome NOT IN ('stale', 'interrupted')
+                        AND earlier.body ->> '$.update.to' = ?1 ->> '$.to'
+                        AND earlier.body ->> '$.update.lock' = ?1 ->> '$.lock'
+                ))) > ?2)";
+const KEYED: &str = "UPDATE OR IGNORE line SET same = json_array(body ->> '$.update.package')
+    WHERE kind = 'bug' AND state = ?1 AND body ->> '$.update' IS NOT NULL
+        AND same <> json_array(body ->> '$.update.package')";
 const UNWANTED: &str = "UPDATE line SET state = 'done', outcome = 'stale'
     WHERE kind = 'bug' AND state = 'waiting' AND body ->> '$.update' IS NOT NULL
         AND NOT EXISTS (SELECT 1 FROM json_each(?1) WHERE value ->> 0 = line.same
             AND value ->> 1 = line.body ->> '$.update.from'
-            AND value ->> 2 = line.body ->> '$.update.to')";
+            AND value ->> 2 = line.body ->> '$.update.to'
+            AND value ->> 3 = line.body ->> '$.update.manifest'
+            AND value ->> 4 = line.body ->> '$.update.section')";
 const WANTED: &str = "UPDATE line SET words = ?2 ->> '$.words', body = ?2 ->> '$.body'
     WHERE id = ?1 AND state = 'waiting'";
 const UNCOVERED: &str = "UPDATE line SET state = 'waiting', outcome = NULL, tries = 0,
@@ -81,6 +95,14 @@ struct Due {
     looks: Vec<(Option<u64>, Draft)>,
 }
 
+fn is_resting(db: &Connection, update: &Update) -> Result<bool> {
+    let asked = (json!(update).to_string(), crate::now_ms()?, DAY_MS);
+    let count: String = db.query_row(RESTING, asked, |row| row.get(0))?;
+    assert!(!update.package.is_empty());
+    assert!(count.bytes().all(|byte| byte.is_ascii_digit()));
+    Ok(count != "0")
+}
+
 impl Repo {
     pub(crate) fn list_updates(
         &self,
@@ -89,7 +111,10 @@ impl Repo {
     ) -> Result<()> {
         self.change(|db| {
             check()?;
-            let (mut keys, mut open) = (vec![], vec![]);
+            for state in ["taken", "waiting"] {
+                assert!(db.execute(KEYED, [state])? <= OPEN_MAX as usize);
+            }
+            let (mut keys, mut open) = (vec![], BTreeMap::new());
             for draft in drafts {
                 let Body::Bug(Bug {
                     update: Some(update),
@@ -99,17 +124,17 @@ impl Repo {
                     bail!("an update is a bug");
                 };
                 let key = draft.same();
-                let asked = (&key, json!(update).to_string());
-                if db.query_row(RESTING, asked, |row| row.get::<_, String>(0))? == "0" {
-                    keys.push(json!([key, update.from, update.to]));
-                    open.push(draft);
+                if !open.contains_key(&key) && !is_resting(db, update)? {
+                    let at = (&update.manifest, &update.section);
+                    keys.push(json!([key, update.from, update.to, at.0, at.1]));
+                    open.insert(key, draft);
                 }
             }
             assert_eq!(keys.len(), open.len());
             assert!(open.len() <= drafts.len());
             let gone = db.execute(UNWANTED, [json!(keys).to_string()])?;
             assert!(gone <= OPEN_MAX as usize);
-            for draft in open {
+            for draft in open.into_values() {
                 let id = add(db, draft)?;
                 let record = database::record(draft, ROW_BYTES_MAX)?;
                 assert!(db.execute(WANTED, (id, record))? <= 1);

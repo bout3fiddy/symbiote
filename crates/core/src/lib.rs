@@ -136,6 +136,15 @@ pub struct Update {
     pub lock: String,
 }
 
+impl Update {
+    pub fn paths(&self) -> Vec<&String> {
+        assert_ne!(self.manifest, self.lockfile);
+        assert!(!self.manifest.is_empty());
+        let manifest = Some(&self.manifest).filter(|_| !self.section.is_empty());
+        [&self.lockfile].into_iter().chain(manifest).collect()
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct Change {

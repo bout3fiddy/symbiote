@@ -532,13 +532,28 @@ impl Trace {
             return false;
         };
         assert_eq!(stage.action, Action::Verify);
-        let is_update = self.stages.iter().any(|s| s.result == "resolved");
-        let replays = [symbiote_core::REPLAYS, 0][usize::from(is_update)];
+        let replays = [symbiote_core::REPLAYS, 0][usize::from(self.is_update())];
         stage.result == "passed"
             && stage.duration_ms.is_some()
             && stage.meter.replays.len() == replays
             && stage.meter.replays.iter().all(|r| r == "pass")
             && stage.meter.clean_suite()
+    }
+
+    fn is_update(&self) -> bool {
+        let mut resolved = self.stages.iter().filter(|s| s.result == "resolved");
+        assert!(self.stages.len() <= STAGES_MAX);
+        assert!(resolved.clone().all(|s| s.action == Action::Prove));
+        resolved.next().is_some()
+    }
+
+    pub(crate) fn can_be_sent(&self) -> bool {
+        let verify = self.final_verification();
+        assert!(verify.is_none_or(|s| s.action == Action::Verify));
+        let is_compared = verify.is_some_and(|s| s.result == "passed" && s.meter.differential_pass);
+        let is_clean = self.clean_suite();
+        assert!(!is_clean || !is_compared);
+        is_clean || is_compared && self.is_update()
     }
 
     pub(crate) fn is_invariant_wrong(&self) -> bool {

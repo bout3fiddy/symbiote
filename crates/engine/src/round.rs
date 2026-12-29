@@ -801,7 +801,7 @@ impl Round {
         assert_eq!(outcome == Outcome::Ready, self.ticket.proposal.is_some());
         let run = repo.trace(id)?.context("missing trace")?;
         let (is_ready, policy) = (outcome == Outcome::Ready, repo.delivery_policy()?);
-        let is_approved = is_ready && (policy.is_none() || run.clean_suite());
+        let is_approved = is_ready && (policy.is_none() || run.can_be_sent());
         let run = repo.change(|db| {
             if is_approved {
                 repo.approve(db, &self.ticket, policy)?;

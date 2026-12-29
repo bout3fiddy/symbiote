@@ -18,7 +18,7 @@ pub(crate) use verify::commands;
 
 const RESULT: &str = "SYMBIOTE_RESULT=";
 const CHECK_DIAGNOSTIC_BYTES_MAX: usize = 16 * 1024;
-const FAILED_TESTS_MAX: usize = 32;
+const FAILED_TESTS_MAX: usize = 128;
 const FAILED_TEST_FIELD_BYTES_MAX: usize = 256;
 const TIMINGS_MAX: usize = 48;
 const TIMING_SLOTS_MAX: usize = 32;
@@ -142,7 +142,7 @@ fn apply_patches(
     for patched in &changes {
         let full = snapshot.path().join(&patched.path);
         let before = if full.try_exists()? {
-            Some(String::from_utf8(bounded(&full, SOURCE_BYTES_MAX)?)?)
+            Some(String::from_utf8(bounded(&full, EXPECTED_BYTES_MAX)?)?)
         } else {
             None
         };

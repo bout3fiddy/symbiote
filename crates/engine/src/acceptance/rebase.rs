@@ -220,7 +220,10 @@ impl Repo {
             let (manifest, lockfile) = (&change.update.manifest, &change.update.lockfile);
             let (from, to) = (&trace.run.base.head, &plan.base.head);
             let diff = ["diff", "--name-only", from, to, "--", manifest, lockfile];
-            if !self.git(&diff)?.is_empty() {
+            if !self
+                .git(&[&["--literal-pathspecs"], &diff[..]].concat())?
+                .is_empty()
+            {
                 return Ok(None);
             }
         }

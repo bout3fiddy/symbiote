@@ -276,7 +276,8 @@ impl Selection {
             return leave_to(repo, next, own);
         }
         if let Some(update) = &row.bug()?.update {
-            if !held.contains(&update.manifest) {
+            let paths = [&update.manifest, &update.lockfile];
+            if !paths.into_iter().any(|path| held.contains(path)) {
                 plan.for_update(update);
                 self.bug = Some(id);
                 self.start = row.bug()?.claim.clone().map(Step::Prove);

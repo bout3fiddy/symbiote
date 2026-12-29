@@ -159,7 +159,7 @@ fn observed(runtime: Runtime, output: &str, code: u8) -> Result<String> {
 
 pub(super) fn replay() -> Result<()> {
     let ended = format!("{RUST}\nerror: 4 targets failed:\n    `-p a --lib`");
-    let many = "not ok 1 - works\n".repeat(32) + "# fail 32";
+    let many = "not ok 1 - works\n".repeat(128) + "# fail 128";
     let (crashed, _) = BUN.rsplit_once('\n').context("closing line")?;
     let (_, alone) = BUN.split_once("[0.35ms]").context("failed test")?;
     for (runtime, output, names) in [

@@ -72,7 +72,7 @@ impl Repo {
         assert_eq!(fix.id, trace.run.id);
         let is_known = fix.job.matches_run(&trace.run);
         let settled = matches!(fix.job.phase, Phase::Monitoring(_) | Phase::Merging(_));
-        if !(settled || trace.clean_suite() && is_known) {
+        if !(settled || trace.can_be_sent() && is_known) {
             return self.close(fix, Outcome::Stale, Gate::Missing, None);
         }
         ensure!(is_known, "pending identity mismatch");

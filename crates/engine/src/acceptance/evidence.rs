@@ -95,7 +95,7 @@ fn verify_update(trace: &Trace) -> Result<()> {
         "panel incomplete"
     );
     ensure!(
-        verify.meter.replays.is_empty() && verify.meter.clean_suite(),
+        verify.meter.replays.is_empty() && suite_held(&verify.meter),
         "project checks incomplete"
     );
     Ok(())
@@ -111,13 +111,12 @@ pub(crate) fn update_scope(
         return Ok(None);
     }
     let update = symbiote_core::Update::deserialize(&proof["update"])?;
-    let due = [&update.manifest, &update.lockfile];
-    assert_ne!(due[0], due[1]);
-    assert!(!update.manifest.is_empty());
-    let is_both = due
-        .iter()
-        .all(|path| guidance.permits(path) && changed.contains(path));
-    Ok(Some(is_both && changed.len() == due.len()))
+    let due = update.paths();
+    assert!((1..=2).contains(&due.len()));
+    assert!(due.contains(&&update.lockfile));
+    let is_all = due.iter().all(|path| changed.contains(path));
+    let is_all = is_all && guidance.takes_update(&update);
+    Ok(Some(is_all && changed.len() == due.len()))
 }
 
 fn verify_stages(trace: &Trace, failure: &str, finders: &[String]) -> Result<()> {
@@ -196,6 +195,11 @@ fn validate_checks(prove: &crate::Meter, verify: &crate::Meter, failure: &str) -
             && verify.replays.iter().all(|r| r == "pass"),
         "reproduction mismatch"
     );
+    ensure!(suite_held(verify), "project checks incomplete");
+    Ok(())
+}
+
+fn suite_held(verify: &crate::Meter) -> bool {
     let suite_index = verify
         .checks
         .iter()
@@ -209,11 +213,8 @@ fn validate_checks(prove: &crate::Meter, verify: &crate::Meter, failure: &str) -
     } else {
         verify.checks.iter().all(|c| c.code == 0)
     };
-    ensure!(
-        suite_index.is_some() && checks_ok && verify.has_held(),
-        "project checks incomplete"
-    );
-    Ok(())
+    assert!(!verify.checks.is_empty() || suite_index.is_none());
+    suite_index.is_some() && checks_ok && verify.has_held()
 }
 
 pub struct Bundle {
@@ -244,7 +245,7 @@ impl Repo {
         self.validate_proposal(&trace.run)?;
         let tests = self.overruled_for(&trace.run)?;
         self.validate_scope(&trace, inventory, (runtime, &tests), &info)?;
-        let clean_suite = trace.clean_suite();
+        let can_be_sent = trace.can_be_sent();
         let ticket = trace.run;
         let base = &ticket.base.head;
         let commit = &ticket.proposal.as_ref().context("missing proposal")?.commit;
@@ -273,7 +274,7 @@ impl Repo {
             base_tree: self.git(&["rev-parse", &format!("{base}^{{tree}}")])?,
             ticket,
             files,
-            allowed: clean_suite
+            allowed: can_be_sent
                 && !inventory.guidance.proposals_only
                 && trace
                     .stages

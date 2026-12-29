@@ -48,7 +48,7 @@ const _: () = {
     assert!(HARDENING_ADDED_BYTES_MAX <= EDIT_BYTES_MAX);
 };
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 struct File {
     path: String,
     oid: String,
@@ -74,6 +74,7 @@ pub struct Basis {
 
 const SHOWN: &str = "a test the project already had shows the bug";
 
+#[derive(Clone)]
 pub struct Plan {
     pub(crate) blocked: std::collections::BTreeMap<String, u64>,
     pub advice: Advice,
@@ -116,13 +117,16 @@ pub struct Companion {
     pub path: String,
     pub source: String,
 }
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct Installed {
     pub edit: Edit,
     pub files: Vec<Patch>,
+    pub(crate) recipe: Recipe,
+    pub before: Vec<Patch>,
+    pub folders: Vec<String>,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize)]
 pub struct Patch {
     pub path: String,
     pub mode: String,
@@ -223,16 +227,28 @@ impl Plan {
         installed: Vec<String>,
         new: Installed,
     ) -> Result<()> {
-        self.recipe.setup = vec![install];
+        let is_bounded = [&install, &installed]
+            .iter()
+            .all(|args| crate::profile::valid_arglist(args));
+        ensure!(is_bounded, "an install command is too long");
+        self.recipe.setup.push(install);
         self.recipe.checks.insert(0, installed);
         self.recipe.probe_checks.clear();
-        let mut own = self.recipe.setup.iter().chain(&self.recipe.checks[..1]);
-        let is_bounded = own.all(|args| crate::profile::valid_arglist(args));
-        ensure!(is_bounded, "an install command is too long");
         assert!(self.installed.is_none());
         assert!(!new.files.is_empty());
+        assert_eq!(new.files.len(), new.before.len());
         self.installed = Some(new);
         Ok(())
+    }
+
+    pub fn before_update(&self) -> Option<(Self, Vec<Patch>)> {
+        let installed = self.installed.as_ref()?;
+        let mut plain = self.clone();
+        plain.installed = None;
+        plain.recipe = installed.recipe.clone();
+        assert!(!installed.before.is_empty());
+        assert_ne!(plain.recipe.setup, self.recipe.setup);
+        Some((plain, installed.before.clone()))
     }
 
     pub(crate) fn for_update(&mut self, update: &symbiote_core::Update) {

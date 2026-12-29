@@ -17,7 +17,7 @@ DIAGNOSTIC_HEAD_BYTES = 4 * 1024
 DIAGNOSTIC_SIGNALS_BYTES = 4 * 1024
 DIAGNOSTIC_TAIL_BYTES = 7 * 1024
 SCAN_BYTES_MAX = 4 * 1024 * 1024
-FAILED_TESTS_MAX = 32
+FAILED_TESTS_MAX = 128
 PROBE_FAULTS_MAX = 12
 FAILED_FIELD_BYTES_MAX = 256
 SETUP_SECS = 240
@@ -332,6 +332,10 @@ def prepend(directory):
     os.environ["PATH"] = str(directory) + os.pathsep + os.environ["PATH"]
 
 
+COMMIT = ["git", "-c", "core.hooksPath=/dev/null", "-c", "user.name=symbiote",
+          "-c", "user.email=symbiote@localhost", "commit", "-qa"]
+
+
 def prepare():
     if RECIPE["runtime"] == "python" and RECIPE["setup"]:
         venv = Path.home() / "venv"
@@ -340,7 +344,25 @@ def prepare():
         elif not command(["python3", "-m", "venv", str(venv)], SETUP_SECS):
             raise RuntimeError("venv")
         prepend(venv / "bin")
-    if not group("setup", RECIPE["setup"], SETUP_SECS):
+    update = config["prepare"]
+    if update is None:
+        return set_up(RECIPE["setup"])
+    new = {Path(file["path"]): Path(file["path"]).read_bytes() for file in update["before"]}
+    for file in update["before"]:
+        Path(file["path"]).write_bytes(file["contents"].encode())
+    if not command([*COMMIT, "--amend", "-m", "project"], SETUP_SECS):
+        raise RuntimeError("git commit")
+    set_up(RECIPE["setup"][:-1])
+    installed = [str(Path(folder, "node_modules")) for folder in update["folders"]]
+    if not command(["rm", "-rf", "--", *installed], SETUP_SECS):
+        raise RuntimeError("rm")
+    for path, contents in new.items():
+        path.write_bytes(contents)
+    set_up(RECIPE["setup"][-1:])
+
+
+def set_up(commands):
+    if not group("setup", commands, SETUP_SECS):
         raise SystemExit(CHECK_DIAGNOSTIC[0] if CHECK_DIAGNOSTIC else "setup failed")
 
 

@@ -43,8 +43,11 @@ pub fn check(
     snapshot: &Snapshot,
     sheet: &mut Sheet,
 ) -> Result<Reply> {
-    let is_update = matches!(step, Step::Verify(fix) if fix.proof.update.is_some());
-    let step = if is_update { &Step::Baseline } else { step };
+    let update = match step {
+        Step::Verify(fix) if fix.proof.update.is_some() => Some(fix),
+        _ => None,
+    };
+    let step = update.map_or(step, |_| &Step::Baseline);
     let is_fast = matches!(step, Step::Verify(_)) && sheet.fast;
     let mut hardening = match step {
         Step::Verify(candidate) => snapshot
@@ -75,8 +78,8 @@ pub fn check(
         Vec::new()
     };
     let guards = guard_results(plan, step, (&mut verdict, &before), sheet)?;
-    if is_update {
-        return Ok(installed(verdict, plan, sheet));
+    if let Some(fix) = update {
+        return installed(sandbox, verdict, (plan, snapshot), fix, sheet);
     }
     match step {
         Step::Baseline => baseline(&verdict, &guards),
@@ -94,23 +97,31 @@ pub fn check(
     }
 }
 
-fn installed(verdict: ResultSet, plan: &Plan, sheet: &mut Sheet) -> Reply {
+fn installed(
+    sandbox: &mut impl Sandbox,
+    verdict: ResultSet,
+    (plan, snapshot): (&Plan, &Snapshot),
+    fix: &Candidate,
+    sheet: &mut Sheet,
+) -> Result<Reply> {
     assert!(plan.installed.is_some());
     assert!(plan.update.is_some());
-    let mut said: Vec<_> = verdict
-        .failed_tests
-        .iter()
-        .map(|at| at.join(": "))
-        .collect();
-    said.extend(verdict.check_diagnostic);
+    let checks = verdict.checks;
+    let mut failures = Differential::from_verdict(verdict, checks);
+    let is_compared =
+        !checks && failures.suite_only && failures.confirm(sandbox, plan, snapshot, fix, sheet)?;
+    sheet.meter.differential_pass = is_compared;
+    let is_held = checks || is_compared;
+    let mut said: Vec<_> = failures.failed.iter().map(|at| at.join(": ")).collect();
+    said.extend(failures.diagnostic);
     let said = said.join("\n");
-    let fault = (!verdict.checks).then(|| format!("a check fails: {said:.2000}"));
-    if fault.is_none() {
+    let fault = (!is_held).then(|| format!("a check fails: {said:.2000}"));
+    if checks {
         sheet.passed = plan.recipe.checks.iter().map(|one| shown(one)).collect();
     }
-    assert_eq!(sheet.passed.is_empty(), fault.is_some());
+    assert_eq!(sheet.passed.is_empty(), !checks);
     sheet.meter.summary = fault;
-    Reply::Installed(verdict.checks)
+    Ok(Reply::Installed(is_held))
 }
 
 fn died(error: &anyhow::Error, started: Instant) -> Option<Check> {

@@ -28,7 +28,7 @@ pub(super) struct Mean {
     pub(super) weight: f64,
 }
 
-#[derive(Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Books {
     pub lambda: f64,
     rounds: Vec<Mean>,

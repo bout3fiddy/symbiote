@@ -1,14 +1,12 @@
 use crate::machine;
 use crate::sandbox::Sandbox;
 use anyhow::{Context, Result};
-use symbiote_core::advisory::LockedPackage;
+use symbiote_core::advisory::{AdvisoryRecord, LockedPackage};
 use symbiote_core::{Candidate, Claim, Proof, Reply, Update};
-use symbiote_engine::advisory::{AdvisorySource, Resolved};
+use symbiote_engine::advisory::{AdvisorySource, RELEASE_AGE_SECS, Resolved};
 use symbiote_engine::{Base, Plan, Snapshot, Young, now_ms};
 use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
-
-const RELEASE_AGE_SECS: i64 = 72 * 60 * 60;
 
 pub fn resolve(
     sandbox: &mut impl Sandbox,
@@ -16,35 +14,64 @@ pub fn resolve(
     (base, update): (&Base, &Update),
     source: &mut impl AdvisorySource,
 ) -> Result<Result<Resolved, String>> {
-    let resolution = match snapshot.resolution(base, update) {
-        Ok(resolution) => resolution,
-        Err(why) => return Ok(Err(format!("{why:#}"))),
-    };
-    let answer = machine::resolve(sandbox.machine(), resolution.path(), &resolution.config());
-    let answer = answer.inspect_err(|why| eprintln!("An update did not resolve: {why:#}"))?;
-    let mut resolved = match resolution.accept(&answer) {
-        Ok(resolved) => resolved,
-        Err(why) => return Ok(Err(format!("{why:#}"))),
-    };
+    let mut ways = vec![update.clone()];
+    if update.section.is_empty() {
+        let section = "overrides".into();
+        ways.push(Update {
+            section,
+            ..update.clone()
+        });
+    }
+    assert!(ways.len() <= 2);
+    assert!(!update.package.is_empty());
+    for way in &ways {
+        let resolution = match snapshot.resolution(base, way) {
+            Ok(resolution) => resolution,
+            Err(why) => return Ok(Err(format!("{why:#}"))),
+        };
+        let answer = machine::resolve(sandbox.machine(), resolution.path(), &resolution.config());
+        let answer = answer.inspect_err(|why| eprintln!("An update did not resolve: {why:#}"))?;
+        match resolution.accept(&answer) {
+            Ok(Some(resolved)) => return judged(resolved, update, source),
+            Ok(None) => {}
+            Err(why) => return Ok(Err(format!("{why:#}"))),
+        }
+    }
+    let held = format!("{} {}", update.package, update.from);
+    Ok(Err(format!("{held} is still needed")))
+}
+
+fn judged(
+    mut resolved: Resolved,
+    update: &Update,
+    source: &mut impl AdvisorySource,
+) -> Result<Result<Resolved, String>> {
     let published = OffsetDateTime::parse(&resolved.change.published, &Rfc3339)?;
-    let old_ms = (published.unix_timestamp() + RELEASE_AGE_SECS).max(0) as u64 * 1000;
+    let old_ms = published.unix_timestamp().max(0) as u64 + RELEASE_AGE_SECS;
+    let old_ms = old_ms * 1000;
     if now_ms()? < old_ms {
         return Err(Young(old_ms).into());
     }
-    let held = |version: &str| LockedPackage {
-        ecosystem: "npm".into(),
-        name: update.package.clone(),
-        version: version.into(),
+    let (gone, come) = (&resolved.gone, &resolved.come);
+    let holes = source.fetch(&[&gone[..], &come[..]].concat())?;
+    let is_in = |all: &[LockedPackage], hole: &AdvisoryRecord| {
+        let mut all = all.iter();
+        all.any(|one| one.name == hole.package && one.version == hole.version)
     };
-    let holes = source.fetch(&[held(&update.from), held(&update.to)])?;
-    if let Some(hole) = holes.iter().find(|hole| hole.version == update.to) {
+    let (new, old): (Vec<_>, Vec<_>) = holes.iter().partition(|hole| is_in(come, hole));
+    let has = |held: &[&AdvisoryRecord], package: &str, id: &str| {
+        let mut held = held.iter();
+        held.any(|hole| hole.package == package && hole.id == id)
+    };
+    if let Some(hole) = new.iter().find(|hole| !has(&old, &hole.package, &hole.id)) {
         let (id, package) = (&hole.id, &hole.package);
         return Ok(Err(format!("the update brings in {id} in {package}")));
     }
+    let package = &update.package;
     let ids = &mut resolved.change.update.ids;
-    ids.retain(|id| holes.iter().any(|hole| hole.id == *id));
+    ids.retain(|id| has(&old, package, id) && !has(&new, package, id));
     if ids.is_empty() {
-        let held = format!("{} {}", update.package, update.from);
+        let held = format!("{package} {}", update.from);
         return Ok(Err(format!("no advisory names {held} any more")));
     }
     assert!(!resolved.edit.edits.is_empty());
@@ -62,7 +89,7 @@ pub fn prove(
 ) -> Result<Reply> {
     let update = plan.update.as_ref().context("no update")?;
     let asked = (&plan.base, update);
-    let Resolved { change, edit } = match resolve(sandbox, snapshot, asked, source)? {
+    let Resolved { change, edit, .. } = match resolve(sandbox, snapshot, asked, source)? {
         Ok(resolved) => resolved,
         Err(why) => {
             eprintln!("{} cannot be updated: {why}", update.package);

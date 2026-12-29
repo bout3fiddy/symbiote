@@ -205,6 +205,16 @@ impl Guidance {
         !self.exclude.iter().any(|e| matches(path, e))
     }
 
+    pub(crate) fn takes_update(&self, update: &symbiote_core::Update) -> bool {
+        let paths = update.paths();
+        let is_outer = |path: &str| !path.contains('/');
+        assert!(!paths.is_empty());
+        assert!(paths.len() <= 2);
+        paths
+            .into_iter()
+            .all(|path| self.selected(path) || is_outer(path) && self.permits(path))
+    }
+
     pub(crate) fn area_weight(&self, path: &str) -> u8 {
         assert!(!path.is_empty());
         let areas = self.areas.iter().filter(|area| matches(path, &area.path));

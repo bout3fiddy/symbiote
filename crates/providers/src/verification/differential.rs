@@ -87,11 +87,40 @@ pub fn known_failures(
         return Ok(None);
     }
     assert!(sheet.baseline_observed.is_none());
-    let paths = std::slice::from_ref(&plan.target);
-    let before = run_suite(sandbox, plan, snapshot, paths, plan.recipe.clone())?.baseline();
+    let before = match plan.before_update() {
+        Some((plain, old)) => without_update(sandbox, (plan, &plain), snapshot, old)?,
+        None => measured(sandbox, plan, snapshot, std::slice::from_ref(&plan.target))?,
+    };
     assert!(before.iter().flatten().count() <= FAILED_TESTS_MAX);
     sheet.baseline_observed.clone_from(&before);
     Ok(before)
+}
+
+fn measured(
+    sandbox: &mut impl Sandbox,
+    plan: &Plan,
+    snapshot: &Snapshot,
+    paths: &[String],
+) -> Result<Option<Vec<[String; 2]>>> {
+    assert!(!plan.target.is_empty());
+    Ok(run_suite(sandbox, plan, snapshot, paths, plan.recipe.clone())?.baseline())
+}
+
+fn without_update(
+    sandbox: &mut impl Sandbox,
+    (plan, plain): (&Plan, &Plan),
+    snapshot: &Snapshot,
+    old: Vec<Patch>,
+) -> Result<Option<Vec<[String; 2]>>> {
+    assert!(plain.installed.is_none());
+    assert!(!old.is_empty());
+    assert_eq!(plain.key(), plan.key());
+    let (paths, new) = apply_patches(snapshot, old)?;
+    let ready = sandbox.prepare(plain, snapshot);
+    let before = ready.and_then(|()| measured(sandbox, plain, snapshot, &paths));
+    restore_files(snapshot, new)?;
+    sandbox.prepare(plan, snapshot)?;
+    before
 }
 
 fn run_suite(

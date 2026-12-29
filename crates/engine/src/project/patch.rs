@@ -1,8 +1,13 @@
 use super::*;
-use crate::keeps_tests;
+use crate::git::scratch;
+use crate::{keeps_tests, process};
 use std::collections::{BTreeMap, BTreeSet};
+use std::fs;
 use std::ops::Range;
+use std::process::Command;
 use symbiote_core::Claim;
+
+const DIFF_SECS: u64 = 60;
 
 const PLAIN: &str = "new file mode 100644";
 const SKIPS: [&str; 9] = [
@@ -279,16 +284,24 @@ fn changes(path: &str, (source, patched): (&str, &str), patch: &str) -> Vec<File
 }
 
 pub(crate) fn lines_changed(path: &str, (old, new): (&str, &str)) -> Result<Vec<FileEdit>> {
-    let lines = |text: &str| text.split_inclusive('\n').count();
-    ensure!(lines(old) == lines(new), "{path} gained or lost lines");
+    assert!(!path.is_empty());
     ensure!(old != new, "{path} did not change");
-    let pairs = old.split_inclusive('\n').zip(new.split_inclusive('\n'));
-    let hunks = pairs.enumerate().filter(|(_, (old, new))| old != new);
-    let hunks: String = hunks
-        .map(|(at, _)| format!("@@ -{0} +{0} @@\n", at + 1))
-        .collect();
-    assert!(!hunks.is_empty());
-    let edits = changes(path, (old, new), &hunks);
+    let dir = scratch()?;
+    fs::write(dir.path().join("old"), old)?;
+    fs::write(dir.path().join("new"), new)?;
+    let mut git = Command::new("git");
+    let git = git.args(
+        "diff --no-index --text --no-ext-diff --no-color -U0 --inter-hunk-context=0 old new"
+            .split(' '),
+    );
+    let ran = process::ended(
+        git.current_dir(dir.path()),
+        vec![],
+        [2 * EDIT_BYTES_MAX, 0],
+        DIFF_SECS,
+    )?;
+    ensure!(ran.code == 1, "cannot compare {path}");
+    let edits = changes(path, (old, new), &String::from_utf8_lossy(&ran.head));
     let fits = |edit: &FileEdit| edit.before.len().max(edit.after.len()) <= EDIT_BYTES_MAX;
     ensure!(edits.iter().all(fits), "{path} cannot be changed in place");
     assert!(!edits.is_empty());

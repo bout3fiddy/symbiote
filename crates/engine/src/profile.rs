@@ -58,7 +58,7 @@ pub struct Choice {
     pub sources: usize,
 }
 
-#[derive(Default, Deserialize)]
+#[derive(Clone, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Config {
     pub guidance: Option<crate::Guidance>,

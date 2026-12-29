@@ -555,7 +555,7 @@ pub(super) struct MemHost {
     passed: Option<String>,
     parent: String,
     tree: String,
-    red: bool,
+    pub(super) red: bool,
     told: BTreeMap<String, Gate>,
     main_running: bool,
     branch_running: bool,

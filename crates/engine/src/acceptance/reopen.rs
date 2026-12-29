@@ -4,6 +4,12 @@ use crate::line::{AGENT, Bug};
 use crate::state::{REASON_BYTES_MAX, Undo};
 use symbiote_core::{Feedback, clipped};
 
+const OTHERS: &str = "SELECT json_quote(other.id) FROM line JOIN line AS other
+    ON other.kind = 'bug' AND other.state <> 'done' AND other.id <> line.id
+        AND other.body ->> '$.update.package' = line.body ->> '$.update.package'
+        AND other.body ->> '$.update.to' = line.body ->> '$.update.to'
+    WHERE line.id = ?1";
+
 impl Repo {
     pub fn refuse<R: Remote>(
         &self,
@@ -30,6 +36,12 @@ impl Repo {
                 let end = (Outcome::Declined, why);
                 self.change(|db| line::refuse(db, id, end, is_source_wrong).map(drop))?;
             }
+        }
+        let mut above = self.above(id)?.into_iter();
+        if let Some(bug) = above.find(|row| matches!(row.body, Body::Bug(_)))
+            && let Some(other) = self.read::<u64>(OTHERS, [bug.id])?.pop()
+        {
+            bail!("it is refused, but row {other} would do the same, so refuse that one too")
         }
         self.row(id)
     }
@@ -61,10 +73,14 @@ impl Repo {
                 journal::refuse(db, run, Feedback::FalsePositive, why)?;
                 bugs::settle(db, bug.id, run)?;
             }
-            match line::row(db, bug.id)?.state {
-                Progress::Done => Ok(()),
+            let now = line::row(db, bug.id)?;
+            let is_kept = now.outcome == Some(Outcome::Landed) || now.bug()?.update.is_none();
+            match now.state {
+                Progress::Done if is_kept => Ok(()),
                 Progress::Waiting => bugs::withdraw(db, bug.id, Outcome::Declined),
-                Progress::Taken => line::drop_bug(db, bug.id, None, Outcome::Declined),
+                Progress::Done | Progress::Taken => {
+                    line::drop_bug(db, bug.id, None, Outcome::Declined)
+                }
             }
         })
     }

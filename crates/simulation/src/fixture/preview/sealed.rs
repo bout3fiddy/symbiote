@@ -2,6 +2,7 @@ use super::*;
 use crate::fixture::Case as _;
 use crate::fixture::rebase::{MemHost, SETTLE_STEPS_MAX, deliver};
 use symbiote_core::Severity;
+use symbiote_core::pace::DAY_MS;
 use symbiote_engine::BudgetStop;
 use symbiote_engine::line::Progress;
 use symbiote_providers::Updating;
@@ -18,6 +19,7 @@ enum Says {
 struct Reviewer {
     says: Says,
     asked: usize,
+    told_passed: bool,
 }
 
 impl Model for Reviewer {
@@ -30,6 +32,7 @@ impl Model for Reviewer {
             assert!(text.contains(told), "a reviewer was not told {told}");
         }
         assert!(!text.contains("RAW PROPOSED"), "asked about a model's fix");
+        self.told_passed |= text.contains(r#"\"passed\":["#);
         if self.says == Says::Cut {
             return Err(BudgetStop("paused").into());
         }
@@ -37,10 +40,11 @@ impl Model for Reviewer {
         let ran = messages.iter().filter(|one| one["role"] == "tool");
         let ran: String = ran.filter_map(|one| one["content"].as_str()).collect();
         if ran.is_empty() {
-            let look = json!({"command": "cat node_modules/zod/package.json"});
+            let look = json!({"command": "cat node_modules/zod/package.json package.json"});
             return decode(input.profile, response(look));
         }
         assert!(ran.contains("4.6.6"), "not the installed copy: {ran}");
+        assert!(!ran.contains("4.3.6"), "shown the old files: {ran}");
         let approve = self.says == Says::Yes;
         let reason = ["regression", "supported"][usize::from(approve)];
         let vote = json!({"approve": approve, "reason": reason, "summary": "a.ts:1"});
@@ -58,10 +62,16 @@ fn listed(repo: &Repo) -> Result<u64> {
 }
 
 fn worked(repo: &Repo, says: Says, holes: &[Hole]) -> Result<symbiote_engine::Record> {
-    let mut team = team(says, holes);
+    ran(repo, &mut team(says, holes))
+}
+
+fn ran(
+    repo: &Repo,
+    team: &mut Updating<Reviewer, Local, Known>,
+) -> Result<symbiote_engine::Record> {
     let mut ignored = |_| {};
     let mut controller = intent::controller(repo, &mut ignored);
-    let run = controller.round(&mut team)?.context("no round")?;
+    let run = controller.round(team)?.context("no round")?;
     assert_eq!(run.ticket.target, "package.json");
     Ok(run)
 }
@@ -156,6 +166,7 @@ fn turned_down(case: Case, says: Says, end: Outcome, due: &[&str]) -> Result<()>
     assert_eq!(stages(&repo, run.ticket.id)?, due, "handed to a writer");
     assert!(repo.approvals()?.is_empty());
     assert_eq!(repo.above(row)?[0].outcome, Some(end), "left to try again");
+    keyed_before(&repo)?;
     assert!(looked(&repo, &[CURED])?.is_empty(), "tried twice");
     fs::create_dir_all(repo.root.join("tool"))?;
     fs::write(repo.root.join("tool/go.sum"), "x.test/y v1.0.0 h1:z\n")?;
@@ -165,9 +176,35 @@ fn turned_down(case: Case, says: Says, end: Outcome, due: &[&str]) -> Result<()>
         looked(&repo, &[CURED])?.is_empty(),
         "tried for another lock"
     );
+    age(&repo, run.ticket.id, DAY_MS)?;
+    assert!(listed(&repo)? > row, "rests for ever");
+    let again = worked(&repo, says, &[CURED])?;
+    assert_eq!(again.outcome, end);
+    age(&repo, again.ticket.id, DAY_MS)?;
+    assert!(looked(&repo, &[CURED])?.is_empty(), "rested no longer");
     touch(&repo)?;
-    let rows = looked(&repo, &[CURED])?;
-    assert!(rows.first().is_some_and(|next| next.id != row));
+    listed(&repo)?;
+    repo.git(&["revert", "--no-edit", "HEAD"])?;
+    assert!(looked(&repo, &[CURED])?.is_empty(), "tried at once");
+    ranged(&repo)?;
+    let next = listed(&repo)?;
+    let unsent = || -> Result<&mut MemHost> { bail!("nothing was sent") };
+    let error = repo.refuse(row, ("not this one", false), unsent).err();
+    let error = error.context("hid the attempt that goes on")?;
+    assert!(
+        format!("{error:#}").contains(&format!("row {next}")),
+        "{error:#}"
+    );
+    assert!(looked(&repo, &[CURED])?.is_empty(), "asked again");
+    repo.refuse(row, ("not this one", false), unsent)?;
+    Ok(())
+}
+
+fn age(repo: &Repo, run: u64, by_ms: u64) -> Result<()> {
+    let earlier = "UPDATE run SET record = json_set(record, '$.finished_ms',
+        record ->> '$.finished_ms' - ?1) WHERE id = ?2";
+    assert!(by_ms > 0);
+    assert_eq!(repo.write(earlier, (by_ms, run))?, 1);
     Ok(())
 }
 
@@ -180,6 +217,25 @@ fn touch(repo: &Repo) -> Result<()> {
     Ok(())
 }
 
+fn ranged(repo: &Repo) -> Result<()> {
+    for file in ["package.json", "bun.lock"] {
+        let text = fixture_text(repo.root.join(file))?;
+        let ranged = text.replace(r#""zod":"4.3.6""#, r#""zod":"^4.0.0""#);
+        assert_ne!(ranged, text);
+        fs::write(repo.root.join(file), ranged)?;
+    }
+    repo.git(&["-c", "commit.gpgSign=false", "commit", "-qam", "ranged"])?;
+    Ok(())
+}
+
+fn keyed_before(repo: &Repo) -> Result<()> {
+    let older = "UPDATE line SET same = json_array(body ->> '$.update.manifest',
+        body ->> '$.update.section', body ->> '$.update.package')
+        WHERE body ->> '$.update' IS NOT NULL";
+    assert!(repo.write(older, [])? > 0);
+    Ok(())
+}
+
 fn kept_rows() -> Result<()> {
     let dir = tempdir()?;
     let repo = project(dir.path(), PLAIN)?;
@@ -187,6 +243,7 @@ fn kept_rows() -> Result<()> {
     let row = looked(&repo, &two)?.swap_remove(0);
     let update = row.bug()?.update.clone().context("no update")?;
     assert_eq!(update.ids.len(), 2);
+    keyed_before(&repo)?;
     touch(&repo)?;
     let renewed = looked(&repo, &[CURED])?.swap_remove(0);
     let next = renewed.bug()?.update.clone().context("no update")?;
@@ -200,6 +257,11 @@ fn kept_rows() -> Result<()> {
     assert_eq!(cut.outcome, Outcome::Interrupted);
     let held = repo.above(row)?.swap_remove(0);
     assert_eq!(held.state, Progress::Taken);
+    keyed_before(&repo)?;
+    let beside = "INSERT INTO line (kind, words, body, added_by, same) SELECT kind, words,
+        json_set(body, '$.update.manifest', 'a/package.json'), added_by, 'a' FROM line
+        WHERE id = ?1";
+    assert_eq!(repo.write(beside, [row])?, 1);
     let lock = fixture_text(repo.root.join("bun.lock"))?;
     fs::write(repo.root.join("bun.lock"), lock.replace("1.0.1", "1.0.2"))?;
     repo.git(&["-c", "commit.gpgSign=false", "commit", "-qam", "moved"])?;
@@ -237,7 +299,11 @@ fn retired() -> Result<()> {
     worked(&repo, Says::Yes, &[CURED])?;
     assert_eq!(repo.above(row)?[0].outcome, None);
     assert!(looked(&repo, &[])?.is_empty(), "kept a young closed hole");
+    let moved = listed(&repo)?;
+    ranged(&repo)?;
     let row = listed(&repo)?;
+    assert_ne!(row, moved, "rewrote where a waiting row is declared");
+    assert!(looked(&repo, &[])?.is_empty());
     let unsent = || -> Result<&mut MemHost> { bail!("nothing was sent") };
     repo.refuse(row, ("not this one", false), unsent)?;
     assert_eq!(looked(&repo, &[LATER])?.len(), 1);
@@ -257,6 +323,63 @@ fn survivors() -> Result<()> {
     Ok(())
 }
 
+fn partly() -> Result<()> {
+    for other in [
+        ("GHSA-open", "4.0.0", UNFIXED),
+        ("GHSA-far", "4.0.0", "5.0.0"),
+    ] {
+        let dir = tempdir()?;
+        let repo = project(dir.path(), PLAIN)?;
+        let holes = [other, CURED];
+        let row = looked(&repo, &holes)?.swap_remove(0);
+        let update = row.bug()?.update.clone().context("no update")?;
+        assert_eq!(
+            (update.ids, &*update.to),
+            (vec!["GHSA-zod".into()], "4.6.6")
+        );
+        let run = worked(&repo, Says::Yes, &holes)?;
+        assert_eq!(run.outcome, Outcome::Ready, "{other:?}");
+    }
+    Ok(())
+}
+
+fn elsewhere(case: Case, due: &str) -> Result<()> {
+    let dir = tempdir()?;
+    let repo = project(dir.path(), case)?;
+    crate::delivery::preflight(&repo)?;
+    let row = looked(&repo, &[CURED])?.pop().context("not listed")?;
+    let mut team = team(Says::Yes, &[CURED]);
+    let mut ignored = |_| {};
+    let run = intent::controller(&repo, &mut ignored).round(&mut team)?;
+    let run = run.context("no round")?;
+    assert_eq!(run.outcome, Outcome::Ready, "{} {due}", case.variant);
+    let main = repo.base()?.head;
+    let mut host = MemHost::at(main.clone());
+    let told = sent(&repo, run.ticket.id, &mut host)?;
+    assert_eq!(told["outcome"], "landed", "{told}");
+    let changed = repo.git(&["diff", "--name-only", &main, &host.merged[0]])?;
+    assert_eq!(changed, due);
+    let lock = repo.git(&["show", &format!("{}:bun.lock", host.merged[0])])?;
+    assert!(!lock.contains("zod@4.3.6"), "{} is still held", row.id);
+    Ok(())
+}
+
+fn twice() -> Result<()> {
+    let dir = tempdir()?;
+    let twice = Case {
+        variant: "twice",
+        ..PLAIN
+    };
+    let repo = project(dir.path(), twice)?;
+    let row = looked(&repo, &[CURED])?.swap_remove(0);
+    let first = row.bug()?.update.as_ref().context("no update")?;
+    assert_eq!(first.from, "4.3.6", "the declared version comes first");
+    let unsent = || -> Result<&mut MemHost> { bail!("nothing was sent") };
+    repo.refuse(row.id, ("not this one", false), unsent)?;
+    assert!(looked(&repo, &[CURED])?.is_empty(), "asked for its sibling");
+    Ok(())
+}
+
 fn refusal_kept() -> Result<()> {
     let dir = tempdir()?;
     let repo = project(dir.path(), PLAIN)?;
@@ -264,6 +387,7 @@ fn refusal_kept() -> Result<()> {
     let run = worked(&repo, Says::Yes, &[CURED])?;
     assert_eq!(run.outcome, Outcome::Ready);
     let fix = repo.approvals()?.swap_remove(0);
+    ranged(&repo)?;
     assert_eq!(looked(&repo, &[])?.len(), 1, "retired a waiting approval");
     let row = looked(&repo, &[LATER])?.swap_remove(0);
     let kept = row.bug()?.update.as_ref().context("no update")?;
@@ -271,8 +395,15 @@ fn refusal_kept() -> Result<()> {
     assert_eq!(row.state, Progress::Taken);
     let unsent = || -> Result<&mut MemHost> { bail!("nothing was sent") };
     repo.refuse(fix.id, ("not now", false), unsent)?;
+    keyed_before(&repo)?;
     touch(&repo)?;
     assert!(looked(&repo, &[CURED])?.is_empty(), "asked again");
+    let other = fixture_text(repo.root.join("bun.lock"))?.replace("zod@4.3.6", "zod@4.3.5");
+    fs::write(repo.root.join("bun.lock"), other)?;
+    repo.git(&["-c", "commit.gpgSign=false", "commit", "-qam", "other"])?;
+    assert!(looked(&repo, &[CURED])?.is_empty(), "asked for a sibling");
+    age(&repo, run.ticket.id, 99 * DAY_MS)?;
+    assert!(looked(&repo, &[CURED])?.is_empty(), "a refusal expired");
     Ok(())
 }
 
@@ -300,16 +431,8 @@ fn moved(file: &str, change: fn(&str) -> String, end: &str) -> Result<()> {
     repo.git(&["-c", "commit.gpgSign=false", "commit", "-qm", "moved"])?;
     let main = repo.base()?.head;
     let mut host = MemHost::at(main.clone());
-    let mut team = team(Says::Yes, &[]);
-    let mut told = Value::Null;
-    for _ in 0..SETTLE_STEPS_MAX {
-        if told["outcome"].is_string() {
-            break;
-        }
-        told = deliver(&repo, run.ticket.id, &mut host, &mut team)?;
-    }
+    let told = sent(&repo, run.ticket.id, &mut host)?;
     assert_eq!(told["outcome"], end, "{file}: {told}");
-    assert_eq!(team.team.model.asked, 0, "asked about it again");
     let is_again = !looked(&repo, &[CURED])?.is_empty();
     assert_eq!(is_again, end == "stale", "{file}");
     let Some(merged) = host.merged.first() else {
@@ -324,14 +447,77 @@ fn moved(file: &str, change: fn(&str) -> String, end: &str) -> Result<()> {
     Ok(())
 }
 
+fn sent(repo: &Repo, id: u64, host: &mut MemHost) -> Result<Value> {
+    let mut team = team(Says::Yes, &[]);
+    let mut told = Value::Null;
+    for _ in 0..SETTLE_STEPS_MAX {
+        if told["outcome"].is_string() || told["gate"] == "failed" {
+            break;
+        }
+        told = deliver(repo, id, host, &mut team)?;
+    }
+    assert_eq!(team.team.model.asked, 0, "asked about it again");
+    Ok(told)
+}
+
 fn team(says: Says, holes: &[Hole]) -> Updating<Reviewer, Local, Known> {
     Updating {
         team: Team {
-            model: Reviewer { says, asked: 0 },
+            model: Reviewer {
+                says,
+                asked: 0,
+                told_passed: false,
+            },
             sandbox: Local(&REGISTRY),
         },
         source: Known(holes.to_vec()),
     }
+}
+
+fn everywhere() -> Result<()> {
+    let ranged = Case {
+        requirement: "^4.0.0",
+        tested: "^4.0.0",
+        ..PLAIN
+    };
+    let (alone, both) = ("bun.lock", "bun.lock\npackage.json");
+    elsewhere(ranged, alone)?;
+    let forced = Case {
+        variant: "forced",
+        ..ranged
+    };
+    elsewhere(forced, both)?;
+    let indirect = Case {
+        variant: "indirect",
+        tested: "none",
+        ..PLAIN
+    };
+    elsewhere(indirect, alone)?;
+    for variant in ["held", "held-empty", "held-other"] {
+        elsewhere(
+            Case {
+                variant,
+                ..indirect
+            },
+            both,
+        )?;
+    }
+    let along = Case {
+        variant: "along",
+        ..PLAIN
+    };
+    elsewhere(along, both)?;
+    let nested = Case {
+        folder: "packages/a",
+        ..PLAIN
+    };
+    let inside = "bun.lock\npackages/a/package.json";
+    elsewhere(nested, inside)?;
+    let doubled = Case {
+        variant: "doubled",
+        ..nested
+    };
+    elsewhere(doubled, inside)
 }
 
 pub(in super::super) fn replay() -> Result<()> {
@@ -349,6 +535,9 @@ pub(in super::super) fn replay() -> Result<()> {
     retired()?;
     survivors()?;
     refusal_kept()?;
+    partly()?;
+    twice()?;
+    everywhere()?;
     for variant in ["young", "unpublished", "rewrites"] {
         waits(variant)?;
     }
@@ -365,14 +554,115 @@ pub(in super::super) fn replay() -> Result<()> {
     let due = ["resolved", "passed", "rejected"];
     turned_down(PLAIN, Says::No, Outcome::Rejected, &due)?;
     set_up(with("own-setup"))?;
-    installed_anew()
+    installed_anew()?;
+    compared()
+}
+
+const BROKEN: &str = "import { appendFileSync } from 'node:fs'
+import { expect, test } from 'bun:test'
+test('broken here', () => {
+  appendFileSync('SEEN', '.')
+  expect(1).toBe(2)
+})
+";
+const MANY: &str = "import { expect, test } from 'bun:test'
+for (let at = 0; at < 60; at++) test('broken ' + at, () => expect(1).toBe(2))
+";
+const BUSY: &str = "import { existsSync, writeFileSync } from 'node:fs'
+import { expect, test } from 'bun:test'
+test('busy', async () => {
+  const held = await Bun.file('node_modules/zod/package.json').json()
+  const first = held.version === '4.6.6' && !existsSync('SEEN-busy')
+  if (first) writeFileSync('SEEN-busy', '')
+  expect(first).toBe(false)
+})
+";
+const HELD: &str = "import { expect, test } from 'bun:test'
+test('held', async () => {
+  const held = await Bun.file('node_modules/zod/package.json').json()
+  expect(held.version).toBe('4.3.6')
+})
+";
+const TYPES: &str = "const held = await Bun.file('node_modules/zod/package.json').json()
+process.exit(held.version === '4.3.6' ? 0 : 1)
+";
+const TYPED: &str = r#"{"checks":[["bun","types.ts"],["bun","test"]]}"#;
+
+const OLD: &str = "import { expect, test } from 'bun:test'
+test('set up', async () => {
+  expect(await Bun.file('old').text()).toContain('4.3.6')
+  expect(await Bun.file('node_modules/old').exists()).toBe(false)
+})
+";
+
+fn added(files: &[(&str, &str)], end: Outcome) -> Result<()> {
+    let dir = tempdir()?;
+    let crowded = Case {
+        variant: "crowded",
+        ..PLAIN
+    };
+    let repo = project(dir.path(), crowded)?;
+    crate::delivery::preflight(&repo)?;
+    let seen = dir.path().join(".git/seen");
+    let seen = seen.to_str().context("odd path")?;
+    for (path, text) in files {
+        fs::write(repo.root.join(path), text.replace("SEEN", seen))?;
+    }
+    repo.git(&["add", "-f", "-A"])?;
+    repo.git(&["-c", "commit.gpgSign=false", "commit", "-qm", "added"])?;
+    listed(&repo)?;
+    let mut team = team(Says::Yes, &[CURED]);
+    let run = ran(&repo, &mut team)?;
+    assert_eq!(run.outcome, end, "{files:?}");
+    let asked = team.team.model.asked;
+    assert_eq!(asked > 0, end == Outcome::Ready, "{files:?}");
+    assert!(!team.team.model.told_passed, "a comparison called passed");
+    let id = run.ticket.id;
+    let trace = repo.inspect(id, false)?;
+    let stages = trace["stages"].as_array().context("no stages")?;
+    let verify = stages.iter().find(|stage| stage["action"] == "verify");
+    let meter = &verify.context("unverified")?["meter"];
+    let is_compared = meter["differential_pass"] == true;
+    assert_eq!(is_compared, end == Outcome::Ready, "{files:?}");
+    let plan = repo.plan(repo.discover(None)?, Runtime::Bun)?;
+    let known = repo.baseline(&plan)?;
+    if files.iter().any(|(path, _)| *path == "env.test.ts") {
+        let old = [["env.test.ts", "broken here"], ["moved.test.ts", "moved"]];
+        let old = old.map(|test| test.map(str::to_owned));
+        assert_eq!(known, Some(old.to_vec()), "not the project before");
+        assert_eq!(fixture_text(seen)?, "..", "the whole suite ran");
+    }
+    if end == Outcome::Ready {
+        assert!(repo.land_run(id).is_err(), "landed on a comparison");
+        let is_red = files.len() > 1;
+        let mut host = MemHost::at(repo.base()?.head);
+        host.red = is_red;
+        let told = sent(&repo, id, &mut host)?;
+        let is_landed = told["outcome"] == "landed" && host.merged.len() == 1;
+        let is_held = told["gate"] == "failed" && host.merged.is_empty();
+        assert!([is_landed, is_held][usize::from(is_red)], "{told}");
+    }
+    Ok(())
+}
+
+fn compared() -> Result<()> {
+    added(&[("env.test.ts", BROKEN)], Outcome::Ready)?;
+    added(&[("many.test.ts", MANY)], Outcome::Ready)?;
+    let crowded = [("env.test.ts", BROKEN), ("busy.test.ts", BUSY)];
+    added(&crowded, Outcome::Ready)?;
+    added(&[("held.test.ts", HELD)], Outcome::Regression)?;
+    let typed = [("types.ts", TYPES), (".symbiote.json", TYPED)];
+    added(&typed, Outcome::Regression)
 }
 
 fn set_up(case: Case) -> Result<()> {
     let dir = tempdir()?;
     let repo = project(dir.path(), case)?;
-    let own = r#"{"setup":[["bun","install","--production"]]}"#;
+    let own = "git diff --quiet && mkdir node_modules && grep 4.3.6 package.json | tee old \
+        >node_modules/old";
+    let own = json!({"setup": [["sh", "-c", own]]}).to_string();
     fs::write(repo.root.join(".symbiote.json"), own)?;
+    fs::write(repo.root.join("old.test.ts"), OLD)?;
     repo.git(&["add", "-f", "-A"])?;
     repo.git(&["-c", "commit.gpgSign=false", "commit", "-qm", "setup"])?;
     listed(&repo)?;

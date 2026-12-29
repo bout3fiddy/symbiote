@@ -10,7 +10,7 @@ const PRICED: f64 = 2.0;
 pub type Arm<'a> = (&'a str, Effort);
 type Key = (String, usize, Option<Effort>, Option<Effort>);
 
-#[derive(Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Economy {
     pub books: Books,
     writers: BTreeMap<Key, Mean>,

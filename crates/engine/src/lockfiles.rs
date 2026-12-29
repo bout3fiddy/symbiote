@@ -12,6 +12,8 @@ const SECTIONS: [&str; 4] = [
     "peerDependencies",
 ];
 
+pub(crate) const OVERRIDES: &str = "overrides";
+
 fn push_package(
     out: &mut Vec<LockedPackage>,
     seen: &mut BTreeSet<(String, String, String)>,
@@ -104,12 +106,17 @@ pub(crate) fn bun_direct(
         return found;
     }
     let owner = owner.filter(|_| !folder.is_empty());
-    for section in SECTIONS {
+    let forced = folder.is_empty().then_some((OVERRIDES, lock));
+    for (section, held) in SECTIONS
+        .map(|one| (one, workspace))
+        .into_iter()
+        .chain(forced)
+    {
         for (name, requirement) in manifest[section].as_object().into_iter().flatten() {
             let Some(requirement) = requirement.as_str() else {
                 continue;
             };
-            if workspace[section][name].as_str() != Some(requirement) {
+            if held[section][name].as_str() != Some(requirement) {
                 continue;
             }
             let own = owner.and_then(|owner| lock["packages"].get(format!("{owner}/{name}")));

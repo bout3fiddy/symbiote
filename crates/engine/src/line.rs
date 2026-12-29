@@ -135,8 +135,9 @@ const OFFERED: &str = "SELECT json_object('id', id, 'run', run, 'tries', tries, 
             WHEN 'behaviour' THEN EXISTS (SELECT 1 FROM line AS near WHERE near.kind = 'behaviour'
                 AND near.parent = line.parent AND near.state = 'taken')
             WHEN 'bug' THEN body ->> '$.claim' IS NOT NULL
-                AND coalesce(body ->> '$.target', body ->> '$.update.manifest')
-                    IN (SELECT path FROM held) END, 'true', 'false')),
+                AND EXISTS (SELECT 1 FROM held WHERE path IN (body ->> '$.target',
+                    body ->> '$.update.manifest', body ->> '$.update.lockfile'))
+                END, 'true', 'false')),
         'kind', iif(kind = 'bug' AND body ->> '$.claim' IS NULL, 'invariant', kind),
         'step', CASE kind
             WHEN 'project' THEN iif(body ->> '$.path' = '.' OR body ->> '$.path' GLOB '*.tla',
@@ -414,7 +415,7 @@ impl Draft {
             Body::Bug(Bug {
                 update: Some(update),
                 ..
-            }) => json!([update.manifest, update.section, update.package]),
+            }) => json!([update.package]),
             Body::Bug(bug) => {
                 let claim = bug.claim.as_ref();
                 let title = claim.filter(|claim| claim.existing.is_some());

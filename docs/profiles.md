@@ -23,7 +23,7 @@ A project can have up to 25,000 files totaling 128 MB, with individual source fi
 
 A new test has to fail three times with the same message on the original code. On the fixed code it has to pass three times, and then your checks run.
 
-If a check fails on the fixed code, Symbiote also runs it on the original code. A failure only blocks the fix if the fix introduced it and it fails again on a second try. That requires identifying individual failures by name, which Symbiote supports for the last check of a built-in runtime when there are fewer than 32 failures in the output of:
+If a check fails on the fixed code, Symbiote also runs it on the original code. A failure only blocks the fix if the fix introduced it and it fails again on a second try. That requires identifying individual failures by name, which Symbiote supports for the last check of a built-in runtime when there are fewer than 128 failures in the output of:
 
 - `bun test`, `node --test`, Vitest, Jest and Mocha
 - `pytest`, `go test`, `zig test` and `zig build test`

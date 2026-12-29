@@ -277,7 +277,9 @@ pub(super) fn holes() -> Result<()> {
     let old = item(&found, "GHSA-old")?;
     assert_eq!(old["direct"][0]["manifest"], "packages/b/package.json");
     assert_eq!(old["fixed"], "3.1.0");
-    assert_eq!(old["cure"], Value::Null, "cured a hole that has no fix");
+    assert_eq!(old["cure"], "3.1.0", "left open for another's sake");
+    let open = item(&found, "GHSA-open")?;
+    assert_eq!(open["cure"], Value::Null, "cured a hole that has no fix");
     assert_eq!(item(&found, "GHSA-deep")?["direct"], Value::Null);
     let left = item(&found, "GHSA-left")?;
     assert_eq!(left["direct"][0]["section"], "devDependencies");

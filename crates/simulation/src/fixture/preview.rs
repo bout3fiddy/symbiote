@@ -19,6 +19,9 @@ struct Registry;
 impl Machine for Registry {
     fn call(&self, args: &[&str], input: Vec<u8>, kept: [usize; 2], secs: u64) -> Result<Ran> {
         let ["run", name, "on", .., command] = args else {
+            if let ["publish", draft, _] = args {
+                make_room(draft)?;
+            }
             return FOLDERS.call(args, input, kept, secs);
         };
         let folder = FOLDERS.project(name);
@@ -30,23 +33,33 @@ impl Machine for Registry {
             let has_workspace = folder.join("packages/b/package.json").is_file();
             assert_eq!(has_workspace, variant == "beside");
             let has_patch = folder.join("patches/left@1.0.0.patch").is_file();
-            assert_eq!(has_patch, variant == "beside", "resolved without its patch");
+            let is_patched = variant == "beside" || variant == "patched";
+            assert_eq!(has_patch, is_patched, "resolved without its patch");
             let asked = String::from_utf8(input)?;
             assert!(asked.contains(NPM), "not asked of the default registry");
-            return Ok(resolved(&variant, &lock));
+            return Ok(resolved(&variant, [&manifest, &lock]));
         }
         let script = String::from_utf8(input)?;
-        assert_eq!(script.matches("--frozen-lockfile").count(), 1);
-        assert!(
-            !script.contains("--production"),
-            "ran the project's own setup"
-        );
+        let is_own = variant == "own-setup";
+        let is_update = script.contains(r#"\"prepare\":{"#);
+        let due = usize::from(!is_own) + usize::from(is_update);
+        assert_eq!(script.matches("--frozen-lockfile").count(), due);
+        if is_own {
+            let mut here = args.to_vec();
+            here[2] = "off";
+            let install = r#"\"sh\",\"-c\",\"grep -q 4.6.6 package.json && test -f old\""#;
+            let script = script.replace(r#"\"bun\",\"install\""#, install);
+            let ran = FOLDERS.call(&here, script.into_bytes(), kept, secs)?;
+            assert_eq!(ran.code, 0, "{}", String::from_utf8_lossy(&ran.head));
+        }
         let lock: Value = serde_json::from_str(&lock)?;
         for (key, entry) in lock["packages"].as_object().context("no packages")? {
             let spec = entry[0].as_str().context("no spec")?;
             if let Some(version) = spec.strip_prefix("zod@") {
                 let version = if variant == "stale" { "4.3.6" } else { version };
-                let into = folder.join("node_modules").join(key);
+                let into = folder
+                    .join("node_modules")
+                    .join(key.replace('/', "/node_modules/"));
                 fs::create_dir_all(&into)?;
                 let name = if variant == "impostor" {
                     "other"
@@ -61,6 +74,24 @@ impl Machine for Registry {
     }
 }
 
+fn make_room(draft: &str) -> Result<()> {
+    let named = |copy: &str| fixture_text(FOLDERS.project(copy).join("package.json"));
+    let own = named(draft)?;
+    if own.contains(r#""name":"crowded""#) {
+        let names = FOLDERS.names()?;
+        for base in names.iter().filter(|name| name.starts_with("base-")) {
+            if named(base).is_ok_and(|text| text.contains(r#""name":"crowded""#)) {
+                let project = FOLDERS.project(base);
+                fs::remove_dir_all(project.ancestors().nth(2).context("no base")?)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+const OPENING: &str = r#""overrides":{"#;
+const PACKAGES: &str = r#""packages""#;
+
 fn said(code: i32, text: String) -> Ran {
     let head = format!("{STARTED}{text}").into_bytes();
     assert!(head.starts_with(STARTED.as_bytes()));
@@ -73,7 +104,7 @@ fn said(code: i32, text: String) -> Ran {
     }
 }
 
-fn resolved(variant: &Value, lock: &str) -> Ran {
+fn resolved(variant: &Value, [manifest, lock]: [&str; 2]) -> Ran {
     let held = match variant.as_str() {
         Some("foreign") => "https://elsewhere",
         _ => NPM,
@@ -89,9 +120,22 @@ fn resolved(variant: &Value, lock: &str) -> Ran {
         .replace("sha512-old", "sha512-new");
     assert_ne!(moved, lock);
     assert!(!variant.is_null());
+    let forced = format!(r#""overrides":{{"zod":"4.6.6"}},{PACKAGES}"#);
     let text = match variant.as_str() {
         Some("unpublished") => return said(1, "no version matching 4.6.6".into()),
         Some("unmoved") => lock.into(),
+        Some("apart") => lock.into(),
+        Some(held) if held.starts_with("held") && !manifest.contains(r#""zod": "4.6.6""#) => {
+            lock.into()
+        }
+        Some("held-other") => moved.replacen(OPENING, &format!("{OPENING}\"zod\":\"4.6.6\","), 1),
+        Some("doubled") => lock
+            .replace(r#""a/zod": ["zod@4.3.6", "", {}, "sha512-old"],"#, "")
+            .replace(r#""zod":"4.3.6""#, r#""zod":"4.6.6""#),
+        Some("held" | "held-empty") => moved.replacen(PACKAGES, &forced, 1),
+        Some("along") => moved
+            .replace("left@1.0.0", "left@1.1.0")
+            .replace("sha512-left", "sha512-moved"),
         Some("churn") => moved.replace("left@1.0.0", "left@1.1.0"),
         Some("integrity") => moved.replace("sha512-left", "sha512-swapped"),
         Some("swapped") => moved.replace("sha512-new", "sha512-other"),
@@ -100,9 +144,13 @@ fn resolved(variant: &Value, lock: &str) -> Ran {
         Some("grown") => moved.replace(r#"{}, "sha512-new""#, r#"{"bin":"z"}, "sha512-new""#),
         _ => moved,
     };
-    let release = json!({"integrity": "sha512-new", "tarball": tarball,
-        "published": published});
-    said(0, format!("{release}\n{text}"))
+    let release =
+        |integrity| json!({"integrity": integrity, "tarball": tarball, "published": published});
+    let mut releases = json!({"zod@4.6.6": release("sha512-new")});
+    if variant == "along" {
+        releases["left@1.1.0"] = release("sha512-moved");
+    }
+    said(0, format!("{releases}\n{text}"))
 }
 
 type Hole = (&'static str, &'static str, &'static str);
@@ -120,13 +168,19 @@ impl AdvisorySource for Known {
             let mut entries = vec![];
             for (id, from, fixed) in &self.0 {
                 let named = json!({"ecosystem": "npm", "name": "zod"});
-                let events = json!([{"introduced": from}, {"fixed": fixed}]);
+                let is_open = *fixed == UNFIXED;
+                let end = json!({"fixed": fixed});
+                let events = Vec::from_iter(
+                    [json!({"introduced": from})]
+                        .into_iter()
+                        .chain((!is_open).then_some(end)),
+                );
                 let ranges = json!([{"type": "SEMVER", "events": events}]);
                 let report = json!({"id": id, "affected": [{"package": named,
                     "ranges": ranges}]});
                 let report: Report = serde_json::from_value(report)?;
                 let is_hit = order("npm", &package.version, from).is_ge()
-                    && order("npm", &package.version, fixed).is_lt();
+                    && (is_open || order("npm", &package.version, fixed).is_lt());
                 entries.extend(report.about(package).filter(|_| is_hit));
             }
             records.extend(classify(package, entries));
@@ -137,6 +191,7 @@ impl AdvisorySource for Known {
     }
 }
 
+const UNFIXED: &str = "never";
 const CURED: Hole = ("GHSA-zod", "4.0.0", "4.6.6");
 
 #[derive(Clone, Copy)]
@@ -168,6 +223,78 @@ fn beside(root: &Path) -> Result<()> {
     Ok(())
 }
 
+fn mixed(root: &Path) -> Result<()> {
+    fs::write(root.join("Cargo.toml"), "[package]\nname = \"mixed\"\n")?;
+    for at in 0..8 {
+        fs::write(root.join(format!("part{at}.rs")), "pub fn part() {}\n")?;
+    }
+    Ok(())
+}
+
+fn beyond(variant: &str) -> (&str, String) {
+    let forced = r#","overrides":{"zod":"4.3.6"}"#;
+    let other = r#","overrides":{"left":"1.0.0"}"#;
+    assert!(!variant.is_empty());
+    assert!(forced.contains("zod"));
+    match variant {
+        "beside" => ("", PATCHED.into()),
+        "patched" => ("", PATCHED.replace("left@1.0.0\":", "zod@4.3.6\":")),
+        "forced" => (forced, format!("{},", &forced[1..])),
+        "held-empty" => (r#","overrides":{}"#, String::new()),
+        "held-other" => (other, format!("{},", &other[1..])),
+        _ => ("", String::new()),
+    }
+}
+
+fn moved(case: Case) -> String {
+    let at = [case.folder, "."][usize::from(case.folder.is_empty())];
+    let spoil = match case.variant {
+        "rewrites" => "await Bun.write('bun.lock', 'spoiled')\n  ",
+        _ => "",
+    };
+    let Case { name, tested, .. } = case;
+    assert!(!name.is_empty());
+    assert!(!tested.is_empty());
+    format!(
+        "import {{ expect, test }} from 'bun:test'\ntest('moved', async () => {{\n  \
+        {spoil}const all = (await Bun.file('{at}/package.json').json()).dependencies\n  \
+        expect(all['{name}'] ?? 'none').toBe('{tested}')\n}})\n"
+    )
+}
+
+fn packages(variant: &str, name: &str) -> String {
+    assert!(!name.is_empty());
+    let source = match variant {
+        "mirrored" => "http://mirror.local/zod-4.3.6.tgz",
+        _ => "",
+    };
+    let is_forced = matches!(variant, "forced" | "doubled") || variant.starts_with("held");
+    let (other, sum) = match variant {
+        "strange" => ("4.6.6", "held"),
+        _ if is_forced => ("4.6.6", "new"),
+        _ => ("3.1.0", "held"),
+    };
+    let packages = format!(
+        "\n\"{name}\": [\"zod@4.3.6\", \"{source}\", {{}}, \"sha512-old\"],\n\
+        \"left\": [\"left@1.0.0\", \"\", {{}}, \"sha512-left\"],\n\
+        \"b/zod\": [\"zod@{other}\", \"\", {{}}, \"sha512-{sum}\"]\n"
+    );
+    let packages = match variant {
+        "twice" => packages.replace("zod@3.1.0", "zod@4.2.0"),
+        "doubled" => packages
+            .replace("\"zod\":", "\"a/zod\":")
+            .replace("\"b/zod\":", "\"zod\":"),
+        _ => packages,
+    };
+    let is_big = matches!(variant, "big" | "crowded");
+    let count = if is_big { 16_000 } else { 0 };
+    let padding = (0..count).map(|at| {
+        let filler = "f".repeat(64);
+        format!(",\"p{at}\": [\"p{at}@1.0.0\", \"\", {{}}, \"sha512-{filler}\"]\n")
+    });
+    packages + &String::from_iter(padding)
+}
+
 fn project(root: &Path, case: Case) -> Result<Repo> {
     let repo = empty_repo(root)?;
     let code = sample(Runtime::Bun);
@@ -176,17 +303,24 @@ fn project(root: &Path, case: Case) -> Result<Repo> {
         folder,
         name,
         requirement,
-        tested,
+        ..
     } = case;
-    let declared = format!(r#""dependencies":{{"{name}":"{requirement}"}}"#);
+    let declared = match variant {
+        "indirect" | "held" | "held-empty" | "held-other" | "apart" => {
+            r#""dependencies":{"left":"^1.0.0"}"#.into()
+        }
+        _ => format!(r#""dependencies":{{"{name}":"{requirement}"}}"#),
+    };
+    let (forced, extra) = beyond(variant);
     let is_nested = !folder.is_empty();
     let own = if is_nested { "" } else { &declared };
     let comma = if is_nested { "" } else { "," };
-    let manifest = format!(r#"{{"name":"{variant}"{comma}{own}}}"#);
+    let manifest = format!(r#"{{"name":"{variant}"{comma}{own}{forced}}}"#);
     let mut workspaces = format!(r#""":{{"name":"{variant}"{comma}{own}}}"#);
-    let at = if is_nested { folder } else { "." };
-    if variant == "beside" {
+    if matches!(variant, "beside" | "patched") {
         beside(root)?;
+    }
+    if variant == "beside" {
         workspaces += r#","packages/b":{"name":"b"}"#;
     }
     if is_nested {
@@ -195,44 +329,17 @@ fn project(root: &Path, case: Case) -> Result<Repo> {
         fs::write(root.join(folder).join("package.json"), manifest)?;
         workspaces += &format!(r#","{folder}":{{"name":"a",{declared}}}"#);
     }
-    let source = match variant {
-        "mirrored" => "http://mirror.local/zod-4.3.6.tgz",
-        _ => "",
-    };
-    let packages = format!(
-        "\n\"{name}\": [\"zod@4.3.6\", \"{source}\", {{}}, \"sha512-old\"],\n\
-        \"left\": [\"left@1.0.0\", \"\", {{}}, \"sha512-left\"],\n\
-        \"b/zod\": [\"zod@4.6.6\", \"\", {{}}, \"sha512-held\"]\n"
-    );
-    let patched = if variant == "beside" { PATCHED } else { "" };
-    let count = if variant == "big" { 16_000 } else { 0 };
-    let padding = (0..count).map(|at| {
-        let filler = "f".repeat(64);
-        format!(",\"p{at}\": [\"p{at}@1.0.0\", \"\", {{}}, \"sha512-{filler}\"]\n")
-    });
-    let packages = packages + &String::from_iter(padding);
+    let packages = packages(variant, name);
     let lock = format!(
         r#"{{"lockfileVersion":1,"trustedDependencies":["left"],"workspaces":{{{workspaces}}},
-        {patched}"packages":{{{packages}}}}}"#
-    );
-    let spoil = match variant {
-        "rewrites" => "await Bun.write('bun.lock', 'spoiled')\n  ",
-        _ => "",
-    };
-    let test = format!(
-        "import {{ expect, test }} from 'bun:test'\ntest('moved', async () => {{\n  \
-        {spoil}const all = (await Bun.file('{at}/package.json').json()).dependencies\n  \
-        expect(all['{name}']).toBe('{tested}')\n}})\n"
+        {extra}"packages":{{{packages}}}}}"#
     );
     fs::write(root.join("package.json"), manifest)?;
     fs::write(root.join("bun.lock"), lock)?;
     fs::write(root.join(code.path), code.source)?;
-    fs::write(root.join("moved.test.ts"), test)?;
+    fs::write(root.join("moved.test.ts"), moved(case))?;
     if variant == "mixed" {
-        fs::write(root.join("Cargo.toml"), "[package]\nname = \"mixed\"\n")?;
-        for at in 0..8 {
-            fs::write(root.join(format!("part{at}.rs")), "pub fn part() {}\n")?;
-        }
+        mixed(root)?;
     }
     repo.git(&["add", "-f", "-A"])?;
     repo.git(&["-c", "commit.gpgSign=false", "commit", "-qm", "project"])?;
@@ -293,17 +400,21 @@ pub(super) fn replay() -> Result<()> {
     let dir = tempdir()?;
     let done = tried(&project(dir.path(), with("beside"))?, &[CURED])?;
     assert_eq!(done.change.update.to, "4.6.6");
-    let beyond = "beyond this package's own entry";
+    let dir = tempdir()?;
+    tried(&project(dir.path(), with("grown"))?, &[CURED])?;
+    let (beyond, foreign) = ("beyond its packages", "not the published release");
     for (variant, why) in [
         ("unpublished", "no version matching"),
-        ("unmoved", beyond),
-        ("churn", beyond),
-        ("integrity", beyond),
+        ("unmoved", "zod 4.3.6 is still needed"),
+        ("apart", "force another major version"),
+        ("patched", "a patched package would move"),
+        ("churn", foreign),
+        ("integrity", foreign),
         ("dropped", beyond),
-        ("longer", beyond),
-        ("grown", beyond),
-        ("swapped", beyond),
-        ("foreign", "not the published release"),
+        ("longer", foreign),
+        ("swapped", foreign),
+        ("strange", foreign),
+        ("foreign", foreign),
     ] {
         refused(with(variant), &[CURED], why)?;
     }
@@ -314,10 +425,7 @@ pub(super) fn replay() -> Result<()> {
 }
 
 fn unsuitable() -> Result<()> {
-    let nested = Case {
-        folder: "packages/a",
-        ..PLAIN
-    };
+    let with = |variant| Case { variant, ..PLAIN };
     let named = |name, requirement| Case {
         name,
         requirement,
@@ -326,16 +434,10 @@ fn unsuitable() -> Result<()> {
     for (case, fixed) in [
         (PLAIN, "5.0.0"),
         (PLAIN, "4.6.6-rc.1"),
-        (named("zod", "^4.0.0"), "4.6.6"),
+        (PLAIN, UNFIXED),
+        (named("zod", "^4.0.0"), "5.0.0"),
         (named("z", "npm:zod@4.3.6"), "4.6.6"),
-        (nested, "4.6.6"),
-        (
-            Case {
-                variant: "mirrored",
-                ..PLAIN
-            },
-            "4.6.6",
-        ),
+        (with("mirrored"), "4.6.6"),
     ] {
         let dir = tempdir()?;
         let repo = project(dir.path(), case)?;
@@ -343,11 +445,16 @@ fn unsuitable() -> Result<()> {
         assert!(rows.is_empty(), "listed {} {fixed}", case.requirement);
     }
     let dir = tempdir()?;
-    let mixed = Case {
-        variant: "mixed",
-        ..PLAIN
-    };
-    let repo = project(dir.path(), mixed)?;
+    let repo = project(dir.path(), PLAIN)?;
+    fs::create_dir_all(repo.root.join("tool"))?;
+    repo.git(&["mv", "bun.lock", "package.json", "tool"])?;
+    repo.git(&["-c", "commit.gpgSign=false", "commit", "-qm", "moved"])?;
+    assert!(
+        looked(&repo, &[CURED])?.is_empty(),
+        "listed beside no lockfile"
+    );
+    let dir = tempdir()?;
+    let repo = project(dir.path(), with("mixed"))?;
     assert!(looked(&repo, &[CURED])?.is_empty(), "filed for Bun unrun");
     assert_eq!(looked_as(&repo, &[CURED], Some(Runtime::Bun))?.len(), 1);
     assert!(looked(&repo, &[CURED])?.is_empty(), "left a row unrun");

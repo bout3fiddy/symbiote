@@ -214,7 +214,9 @@ symbiote advisories . --json
 
 `advisories` sends the names and versions of up to 2,048 packages to [OSV](https://osv.dev/) and lists the security holes known there. It reads `Cargo.lock`, `package-lock.json`, `bun.lock`, `uv.lock` and `go.sum` and skips every other lockfile. With `--check-reachability` a paid model also judges whether your code can reach them. That judgement is kept while only code changes, at most until the next daily look replaces the report.
 
-For a Bun project the service also turns a hole into a bug of its own when a later version cures it: an exact version declared once in the root `package.json`, resolved from the default registry. That update is resolved, checked and reviewed like any fix, and no model writes it. A release is taken once it is 72 hours old. One that was refused, turned down or taken back is not tried again.
+For a Bun project the service also turns a hole into a bug of its own when a later version cures it, in the root `bun.lock` and from the default registry. An exact version is changed where it is declared, in a `package.json` or under `overrides`. Any other package, also one that only another package needs, is changed in the lockfile alone, or by a new entry under `overrides` when another package insists on the old version. Other packages may move along, at most 32, each to a published release that brings no known hole of its own. Not done are the step to a new major version, a package you patched and an exact version declared more than once.
+
+That update is resolved, checked and reviewed like any fix, and no model writes it. A release is taken once it is 72 hours old, and a package has one update open at a time. When checks of the project fail, the same checks run without the update, and only a test that fails with it alone counts against it. An update that fails or is rejected in review is tried again after a day, then after two, four and so on, and at once when the manifest or the lockfile has changed. One that you refused, or that was taken back, is not tried again.
 
 ## simulate
 
