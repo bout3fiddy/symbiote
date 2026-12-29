@@ -504,6 +504,9 @@ pub struct Retries {
 
 impl Retries {
     pub fn correction(&mut self, step: &Step, reply: &Reply) -> Option<Step> {
+        if self.repairs >= REPAIRS_MAX {
+            return None;
+        }
         let proof = match (step, reply) {
             (Step::Prove(claim), Reply::Prove(values))
                 if claim.existing.is_none()

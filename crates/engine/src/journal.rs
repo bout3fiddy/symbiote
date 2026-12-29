@@ -12,7 +12,7 @@ use symbiote_core::{Action, Claim, Feedback, Observation, Outcome, Reply, Verdic
 
 pub const STALE: &str = "stale";
 pub(crate) const STAGES_MAX: usize = 32;
-pub(crate) const TRACE_BYTES_MAX: usize = 1024 * 1024;
+pub(crate) const TRACE_BYTES_MAX: usize = 3 * 1024 * 1024;
 pub(crate) const PROOF_BYTES_MAX: usize = 4 * 1024 * 1024;
 pub const WINDOW_MAX: u64 = 4096;
 const BATCH_MAX: u64 = 64;
@@ -29,6 +29,8 @@ const _: () = {
 pub struct Meter {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub effort: Option<Effort>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub severity: Option<symbiote_core::Severity>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub assigned: Option<Effort>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

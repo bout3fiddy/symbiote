@@ -156,6 +156,80 @@ fn saved_step(repo: &Repo) -> Result<Value> {
     saved.pop().context("nothing to go on with")
 }
 
+pub(super) fn saved_limits() -> Result<()> {
+    let case = sample(Runtime::Bun);
+    let dir = tempdir()?;
+    let repo = init(dir.path(), case)?;
+    let other = Sample {
+        path: "other.ts",
+        ..case
+    };
+    intent::commit(&repo, other.path, Some(other.source))?;
+    let mut bug = found(other, None)?;
+    let claim = bug.claim.as_mut().context("missing claim")?;
+    claim.probe = case.probe.replace("./range", "./other");
+    claim.severity = Some(Severity::Low);
+    let id = repo.add_row(&bug.draft())?;
+    stopped(&repo, other, Action::Judge, End::Stop, None)?;
+    let later = symbiote_engine::now_ms()? + DAY_MS;
+    let wait = "UPDATE line SET after_ms = ?1 WHERE kind = 'proof'";
+    assert_eq!(repo.write(wait, [later])?, 1);
+    repo.add_row(&found(case, None)?.draft())?;
+    stopped(&repo, case, Action::Review, End::Stop, None)?;
+    assert_eq!(repo.unfinished()?.len(), 2);
+
+    let rate = "UPDATE line SET body = json_set(body, '$.harm', 'critical') WHERE id = ?1";
+    assert_eq!(repo.write(rate, [id])?, 1);
+    let more = "UPDATE line SET body = json_set(body, '$.attempts.retries.repairs', 4,
+        '$.attempts.approved_proof.claim.severity', 'critical',
+        '$.step.repair.claim.severity', 'critical') WHERE run = 1 AND kind = 'proof'";
+    assert_eq!(repo.write(more, [])?, 1);
+    let mut run = repo.inspect(1, true)?;
+    run["evidence"]["proof"]["claim"]["severity"] = json!("critical");
+    let judge = &mut run["stages"][1]["meter"];
+    judge["severity"] = json!("critical");
+    judge["calls"][0]["severity"] = json!("critical");
+    let draft = standings::stage("repair", "no_valid_edit", &[(ERGO, None, 1); 1800]);
+    let stages = run["stages"].as_array_mut().context("missing stages")?;
+    stages.extend(vec![draft; 4]);
+    keep(&repo, &run)?;
+    let (ready, actions) = next_round(&repo, case, "")?;
+    assert_eq!((ready.ticket.id, ready.outcome), (2, Outcome::Ready));
+    assert_eq!(actions, [Action::Publish]);
+    let saved = repo.inspect(1, false)?;
+    assert!(saved.to_string().len() > 1024 * 1024);
+    wake(&repo)?;
+    let (ended, actions) = next_round(&repo, other, "")?;
+    assert_eq!((ended.ticket.id, ended.outcome), (1, Outcome::NoRepair));
+    assert!(actions.is_empty(), "paid for another draft");
+    assert_eq!(json!(repo.above(id)?[0].bug()?)["harm"], "critical");
+    assert!(repo.inspect(1, false)?["stages"] == saved["stages"]);
+    assert!(repo.unfinished()?.is_empty());
+    assert_eq!(repo.approvals()?.len(), 1);
+    rejected_draft(case)
+}
+
+fn rejected_draft(case: Sample) -> Result<()> {
+    let dir = tempdir()?;
+    let repo = init(dir.path(), case)?;
+    repo.add_row(&found(case, None)?.draft())?;
+    let cut = "CREATE TRIGGER cut BEFORE INSERT ON line WHEN new.kind = 'fix'
+        BEGIN SELECT raise(ABORT, 'cut after the answer'); END";
+    repo.write(cut, [])?;
+    assert!(next_round(&repo, case, "supported").is_err());
+    repo.write("DROP TRIGGER cut", [])?;
+    assert_eq!(repo.recover_workers()?.len(), 1);
+    let more = "UPDATE line SET body = json_set(body, '$.attempts.retries.repairs', 4),
+        after_ms = 0 WHERE kind = 'proof'";
+    assert_eq!(repo.write(more, [])?, 1);
+    let (run, actions) = next_round(&repo, case, "regression")?;
+    assert_eq!(actions, [Action::Repair, Action::Verify, Action::Review]);
+    assert_eq!(run.outcome, Outcome::Rejected);
+    let saved = repo.inspect(run.ticket.id, false)?;
+    assert!(saved["stages"][2]["meter"]["calls"][0]["input_tokens"].is_null());
+    Ok(())
+}
+
 fn cut_off_at_each_step(case: Sample) -> Result<()> {
     let dir = tempdir()?;
     let repo = init(dir.path(), case)?;

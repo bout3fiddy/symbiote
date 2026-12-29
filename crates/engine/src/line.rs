@@ -266,6 +266,8 @@ pub struct Bug {
     pub target: Option<String>,
     pub runtime: Option<Runtime>,
     pub claim: Option<Claim>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub harm: Option<Severity>,
     pub finder: Option<String>,
     pub hunt: Option<u64>,
     pub undo: Option<Undo>,

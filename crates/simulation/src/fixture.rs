@@ -172,13 +172,14 @@ const BASICS: [Scene; 6] = [
     ("concurrent work", recovery::queue_replay),
 ];
 
-const SCENES: [Scene; 46] = [
+const SCENES: [Scene; 47] = [
     ("known holes", advisory::holes),
     ("resolved update", preview::replay),
     ("sealed update", preview::sealing),
     ("service", service::replay),
     ("project spending", service::project_spending),
     ("interrupted bug", resume::interrupted_replay),
+    ("saved repair limits", resume::saved_limits),
     ("existing assertion history", checks::existing_test_history),
     ("existing assertion", checks::failing_suite),
     ("odd existing tests", checks::odd_tests),

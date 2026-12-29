@@ -110,6 +110,7 @@ pub(crate) fn settle(db: &Saving<'_>, bug: u64, run: u64) -> Result<()> {
             _ if !is_taken => Ok(()),
             Body::Bug(bug) if is_missed => {
                 bug.claim = None;
+                bug.harm = None;
                 line::write(db, &row, Some(0))
             }
             _ => line::put_back(db, &row, 0),

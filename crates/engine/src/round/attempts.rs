@@ -8,7 +8,7 @@ const FAILURES_MAX: usize = 8;
 #[derive(Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Attempts {
-    retries: Retries,
+    pub(super) retries: Retries,
     correction: Option<Value>,
     pub(super) failures: Vec<String>,
     author: Option<String>,
@@ -75,7 +75,7 @@ impl Attempts {
         Sheet {
             correction: self.correction.take(),
             exclude_models,
-            asks_twice: self.retries.repairs + 1 < REPAIRS_MAX,
+            asks_twice: self.retries.repairs < REPAIRS_MAX - 1,
             passed: std::mem::take(&mut self.passed),
             ..Default::default()
         }
@@ -124,7 +124,6 @@ impl Attempts {
         {
             let inserted = self.failed_edit_hashes.insert(h);
             assert!(inserted);
-            assert!(self.retries.repairs <= REPAIRS_MAX);
         }
         let detail = |c: &Value| {
             let told = ["patch_error", "check_diagnostic", "probe"].map(|key| c.get(key).cloned());

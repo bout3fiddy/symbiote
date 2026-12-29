@@ -237,6 +237,15 @@ impl Controller<'_> {
         if next.attempts.is_renewed && !matches!(next.step, Step::Publish(_)) {
             ensure!(plan.kept_test.is_ok(), "missing proof on the new base");
         }
+        if matches!(next.step, Step::Repair(_))
+            && next.attempts.retries.repairs >= symbiote_core::REPAIRS_MAX
+        {
+            let nth = (&next.step, run.stages.len() + 1, &plan);
+            let origin = Origin::new(self.repo, (run.run.id, run.latest()), nth);
+            if origin.begun()?.is_empty() {
+                next.step = Step::Stop(Outcome::NoRepair);
+            }
+        }
         Ok((plan, snapshot, next))
     }
 
