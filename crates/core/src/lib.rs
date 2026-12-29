@@ -272,6 +272,12 @@ pub enum Action {
     Land,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Stage {
+    Find,
+    Fix,
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub struct WrongPhase;
 
@@ -283,11 +289,16 @@ impl Action {
         )
     }
 
-    pub fn is_hunting(self) -> bool {
-        use Action::{Baseline, Derive, Find, Hunt, Plan, Prove, Read};
-        let is_hunting = matches!(self, Plan | Read | Derive | Find | Baseline | Hunt | Prove);
-        assert!(!is_hunting || self < Self::Judge);
-        is_hunting
+    pub fn stage(self) -> Stage {
+        use Action::{Baseline, Derive, Find, Hunt, Judge, Land, Plan, Prove, Publish, Read};
+        use Action::{Repair, Review, Simulate, Verify};
+        let stage = match self {
+            Plan | Simulate | Read | Derive | Find | Baseline | Hunt | Prove | Judge => Stage::Find,
+            Repair | Verify | Review | Publish | Land => Stage::Fix,
+        };
+        assert_eq!(stage == Stage::Fix, self > Judge);
+        assert!(stage == Stage::Find || !self.is_front());
+        stage
     }
 
     pub fn is_free(self) -> bool {

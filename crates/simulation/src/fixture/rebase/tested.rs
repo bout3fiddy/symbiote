@@ -4,6 +4,7 @@ use crate::fixture::intent::commit;
 
 pub(super) fn replay(case: Sample) -> Result<()> {
     beside(case).context("other work beside a re-check")?;
+    in_turn(case).context("an ordinary turn beside a re-check")?;
     outrun(case, false).context("main moved before the work began")?;
     outrun(case, true).context("a pause before the work began")?;
     let case = with_tests(case);
@@ -76,9 +77,8 @@ fn replayed(repo: &Repo, case: Sample) -> Result<usize> {
     Ok(plan.guards.len())
 }
 
-fn beside(case: Sample) -> Result<()> {
-    let dir = tempdir()?;
-    let repo = init(dir.path(), case)?;
+fn unproven(root: &Path, case: Sample) -> Result<(Repo, u64, RebaseProbe)> {
+    let repo = init(root, case)?;
     let other = queued::another(case, "other");
     queued::fill(&repo, &[other])?;
     let id = queued::propose(&repo, other)?;
@@ -94,6 +94,32 @@ fn beside(case: Sample) -> Result<()> {
     for _ in 0..2 {
         deliver(&repo, id, &mut host, &mut probe)?;
     }
+    Ok((repo, id, probe))
+}
+
+fn in_turn(case: Sample) -> Result<()> {
+    let dir = tempdir()?;
+    let (repo, id, probe) = unproven(dir.path(), case)?;
+    repo.add_row(&resume::found(case, None)?.draft())?;
+    let mut controller = Controller {
+        repo: &repo,
+        options: options(),
+        emit: &mut |_| {},
+    };
+    let mut held = Held::new();
+    controller.options.is_fast = false;
+    let other = controller.pick(&mut held, probe.models())?;
+    let other = other.context("nothing takes the ordinary turn")?;
+    assert_ne!(other.run, id, "a re-check took the ordinary turn");
+    controller.options.is_fast = true;
+    let next = controller.pick(&mut held, probe.models())?;
+    assert_eq!(next.map(|next| next.run), Some(id), "lost a re-check");
+    Ok(())
+}
+
+fn beside(case: Sample) -> Result<()> {
+    let dir = tempdir()?;
+    let (repo, id, mut probe) = unproven(dir.path(), case)?;
     let mut controller = Controller {
         repo: &repo,
         options: options(),

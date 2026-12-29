@@ -1,6 +1,6 @@
-use crate::Outcome;
 use crate::pace::DAY_MS;
 use crate::request::OPEN_MAX;
+use crate::{Outcome, Stage};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
@@ -91,10 +91,13 @@ impl Unfinished {
     }
 }
 
-pub fn is_fast_open(starts: u64) -> bool {
-    let turn = starts % (FAST_STARTS + 1);
+pub fn ordinary_turn(starts: u64) -> Option<Stage> {
+    let (round, turn) = (starts / (FAST_STARTS + 1), starts % (FAST_STARTS + 1));
+    let stage = [Stage::Find, Stage::Fix][usize::from(!round.is_multiple_of(2))];
+    let stage = (turn == FAST_STARTS).then_some(stage);
     assert!(turn <= FAST_STARTS);
-    turn < FAST_STARTS
+    assert!(starts >= FAST_STARTS || stage.is_none());
+    stage
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -110,6 +113,7 @@ pub struct Places {
     pub share: usize,
     pub elsewhere: usize,
     pub hunting: usize,
+    pub turn: Option<Stage>,
 }
 
 #[derive(Default)]
@@ -168,15 +172,22 @@ impl Batch {
         let kept = places.share * HUNT_EIGHTHS / 8;
         assert!(kept < places.share.max(1));
         let busy = self.active + elsewhere;
-        if self.is_single {
+        let is_short = places.hunting < kept;
+        if self.is_single || is_short && places.turn == Some(Stage::Fix) {
             Hunts::Follow
-        } else if places.hunting < kept {
+        } else if is_short {
             Hunts::Lead
         } else if busy == 0 || busy + 1 < width {
             Hunts::Follow
         } else {
             Hunts::Wait
         }
+    }
+
+    pub fn is_over_share(&self, places: Places) -> bool {
+        assert!(self.active <= WORKERS_MAX);
+        assert!(places.share <= places.width);
+        self.active >= places.share.max(1)
     }
 
     pub fn start(&mut self) {

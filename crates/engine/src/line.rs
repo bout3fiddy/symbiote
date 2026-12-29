@@ -20,7 +20,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
 use symbiote_core::intent::{Hint, PLACES_MAX, plain, settled};
-use symbiote_core::line::{Kind, OPEN_MAX, Seats, Waiting, is_quiet, line_up};
+use symbiote_core::line::{Kind, OPEN_MAX, Rank, Seats, Waiting, is_quiet, line_up};
 use symbiote_core::pace::DAY_MS;
 use symbiote_core::{Action, Claim, Outcome, Severity};
 pub use told::Told;
@@ -743,6 +743,7 @@ impl Repo {
             was_critical = last.first() == Some(&1);
         }
         let offered = line_up(waiting.clone(), &seats, was_idle, was_critical);
+        assert!(is_fast || offered.iter().all(|row| row.turn() != Rank::Urgent));
         assert!(offered.len() <= waiting.len());
         Ok(Queue {
             waiting,

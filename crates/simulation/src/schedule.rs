@@ -1,8 +1,8 @@
-use symbiote_core::Outcome;
 use symbiote_core::schedule::{
     Backoff, Batch, Completion, CutOff, Hunts, Places, Unfinished, WORKERS_MAX, after_batch,
-    is_fast_open,
+    ordinary_turn,
 };
+use symbiote_core::{Action, Outcome, Stage};
 
 pub(super) fn replay() {
     delivery();
@@ -81,16 +81,19 @@ fn places(width: usize, elsewhere: usize) -> Places {
         share: width,
         elsewhere,
         hunting: 0,
+        turn: None,
     }
 }
 
 fn hunting_share() {
-    let open = (0..40).filter(|starts| is_fast_open(*starts)).count();
-    assert_eq!(
-        (open, is_fast_open(0)),
-        (30, true),
-        "the fast track never rests"
-    );
+    let stages = [Action::Hunt, Action::Prove, Action::Judge, Action::Repair].map(Action::stage);
+    let border = [Stage::Find, Stage::Find, Stage::Find, Stage::Fix];
+    assert_eq!(stages, border, "judging waits with the repairs");
+    let turns = [3, 7, 11, 15].map(ordinary_turn);
+    let both = [Some(Stage::Find), Some(Stage::Fix)];
+    assert_eq!(turns.as_slice(), both.repeat(2), "one kind gets every turn");
+    let open = (0..40).filter(|starts| ordinary_turn(*starts).is_none());
+    assert_eq!(open.count(), 30, "the fast track never rests");
     for (width, share, elsewhere, kept) in [
         (0, 0, 0, 0),
         (1, 1, 0, 0),
@@ -107,17 +110,21 @@ fn hunting_share() {
             share,
             ..places(width, elsewhere)
         };
+        assert!(!batch.is_over_share(now), "over before the first step");
         while batch.has_room(width) {
             let is_hunt = batch.hunts(now) == Hunts::Lead;
             now.hunting += usize::from(is_hunt);
             batch.start();
         }
         let told = format!("{share} of {width}, {elsewhere} elsewhere");
+        assert_eq!(batch.is_over_share(now), width > 0, "{told}");
         assert_eq!(now.hunting, kept, "{told}");
         assert_ne!(batch.hunts(now), Hunts::Lead, "{told}");
         if kept > 0 {
             now.hunting -= 1;
             assert_eq!(batch.hunts(now), Hunts::Lead, "lost a place: {told}");
+            now.turn = Some(Stage::Fix);
+            assert_eq!(batch.hunts(now), Hunts::Follow, "fixes never lead: {told}");
         }
     }
 }

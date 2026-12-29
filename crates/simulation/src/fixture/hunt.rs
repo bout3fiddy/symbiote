@@ -6,6 +6,7 @@ use super::*;
 use crate::fuse::{self, SAVES_MAX};
 use resume::AnyStage;
 use symbiote_core::line::{Kind, LOOKS_MAX, due_again};
+use symbiote_core::schedule::{Batch, Places, ordinary_turn};
 use symbiote_engine::BudgetStop;
 use symbiote_engine::line::{AGENT, Body, Bug, Draft, Progress, Row, take};
 use symbiote_providers::boundless::{decode, encode};
@@ -1550,15 +1551,30 @@ fn out_until_back() -> Result<()> {
     Ok(())
 }
 
+fn turn_at(hunting: usize, starts: u64) -> (Hunts, bool) {
+    let places = Places {
+        width: 8,
+        share: 8,
+        elsewhere: 0,
+        hunting,
+        turn: ordinary_turn(starts),
+    };
+    (Batch::default().hunts(places), places.turn.is_none())
+}
+
 fn led() -> Result<()> {
+    use Action::{Judge, Prove, Repair};
     use symbiote_core::Severity::{Critical, High};
-    for (harm, hunts, (is_fast, is_new), is_hunt) in [
-        (High, Hunts::Follow, (true, false), false),
-        (High, Hunts::Lead, (true, false), true),
-        (High, Hunts::Lead, (true, true), true),
-        (Critical, Hunts::Lead, (true, false), false),
-        (Critical, Hunts::Lead, (false, false), true),
-        (Critical, Hunts::Follow, (false, false), true),
+    for (harm, waits, (hunting, starts), is_new, is_hunt) in [
+        (High, Judge, (0, 0), false, false),
+        (High, Repair, (3, 0), false, false),
+        (High, Repair, (0, 0), false, true),
+        (High, Repair, (0, 0), true, true),
+        (High, Repair, (0, 3), false, true),
+        (High, Repair, (0, 7), false, false),
+        (Critical, Repair, (0, 0), false, false),
+        (Critical, Repair, (0, 3), false, true),
+        (Critical, Repair, (3, 7), false, true),
     ] {
         let case = sample(Runtime::Bun);
         let dir = tempdir()?;
@@ -1577,14 +1593,18 @@ fn led() -> Result<()> {
         };
         let is_general = |rule: &Row| rule.added_by == symbiote_engine::line::SYMBIOTE;
         let mut held = Held::new();
-        let task = controller.pick(&mut held, team.models())?;
-        let task = task.context("no proof")?;
-        let proven = task.run;
-        assert_eq!(repo.working()?[0].action, Action::Prove);
-        let ControlFlow::Continue(round) = controller.work(task, &mut team)? else {
-            bail!("the proof was lost")
-        };
-        held.insert(proven, Some(round));
+        for step in [Prove, Judge].into_iter().filter(|step| *step < waits) {
+            let task = controller.pick(&mut held, team.models())?;
+            let task = task.context("no work")?;
+            let run = task.run;
+            assert_eq!(repo.working()?[0].action, step);
+            let ControlFlow::Continue(round) = controller.work(task, &mut team)? else {
+                bail!("the proof was lost")
+            };
+            held.insert(run, Some(round));
+        }
+        let proven = *held.keys().next().context("no proof")?;
+        assert_eq!(held.len(), 1);
         assert!(listed(&repo, Kind::Invariant)?.iter().all(is_general));
         if is_new {
             let over = "UPDATE line SET state = 'done', outcome = 'no_finding'
@@ -1592,12 +1612,17 @@ fn led() -> Result<()> {
             assert!(repo.write(over, [])? > 0);
             commit(&repo, "new.ts", Some("export const fresh = 1\n"))?;
         }
+        let (hunts, is_fast) = turn_at(hunting, starts);
         (controller.options.hunts, controller.options.is_fast) = (hunts, is_fast);
         let next = controller.pick(&mut held, team.models())?;
         let next = next.context("nothing waits")?;
         let action = repo.working()?[0].action;
         assert_eq!(next.run != proven, is_hunt, "{harm:?} at {hunts:?}");
-        assert_eq!(action.is_hunting(), is_hunt, "{action:?} at {hunts:?}");
+        assert_eq!(action == waits, !is_hunt, "{action:?} at {hunts:?}");
+        assert!(
+            !is_hunt || action.stage() == symbiote_core::Stage::Find,
+            "{action:?}"
+        );
         controller.options.hunts_per_day = 0;
         let last = controller.pick(&mut held, team.models())?;
         let is_last = last.is_some_and(|last| last.run == proven);

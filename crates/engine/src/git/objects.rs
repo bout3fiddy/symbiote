@@ -56,6 +56,8 @@ impl Objects {
     }
 
     fn fixed(&self, args: &[&str]) -> bool {
+        assert!(!args.is_empty());
+        assert!(matches!(self.width, 0 | 40 | 64));
         let id = match args {
             ["ls-tree", "-rlz", id] => *id,
             ["--literal-pathspecs", "ls-tree", "-z", id, "--", _] => *id,

@@ -266,12 +266,14 @@ impl Repo {
     pub fn known_on(&self, plan: &Plan) -> Result<BTreeMap<String, Vec<[String; 2]>>> {
         let sql = "SELECT json_array(substr(key, length(?1) + 2), json(failures)) FROM baseline
             WHERE substr(key, 1, length(?1) + 1) = ?1 || ' '";
+        assert!(!plan.base.head.is_empty());
         let known = self.read::<(String, Vec<[String; 2]>)>(sql, [plan.key()])?;
         assert!(known.iter().all(|(command, _)| !command.is_empty()));
         Ok(known.into_iter().collect())
     }
 
     pub(crate) fn rest(&self, now_ms: u64) -> Result<()> {
+        assert!(now_ms > 0);
         let main = self.base().ok().map(|base| (base.head, base.branch));
         let (head, branch) = main.unwrap_or_default();
         let sql = "SELECT json_quote(line.id) FROM line JOIN run ON run.id = line.run
@@ -286,6 +288,7 @@ impl Repo {
             return Ok(());
         }
         let until_ms = now_ms.saturating_add(REST_MS);
+        assert!(until_ms > now_ms);
         self.change(|db| {
             let mut held = held.iter();
             held.try_for_each(|row| line::hold(db, *row, until_ms))

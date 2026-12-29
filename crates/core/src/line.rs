@@ -76,6 +76,15 @@ pub enum Rank {
     Quiet,
 }
 
+impl Rank {
+    pub fn with_urgent(self, is_urgent: bool) -> Self {
+        let rank = if is_urgent { Self::Urgent } else { self };
+        assert!(rank <= self);
+        assert!(!is_urgent || rank == Self::Urgent);
+        rank
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
 pub struct Waiting {
     pub id: u64,
@@ -111,6 +120,7 @@ impl Waiting {
     }
 
     pub fn is_urgent(&self) -> bool {
+        assert!(self.id > 0);
         let is_open = matches!(self.kind, Kind::Bug | Kind::Proof | Kind::Fix);
         is_open && self.is_urgent
     }
@@ -118,7 +128,7 @@ impl Waiting {
     pub fn turn(&self) -> Rank {
         let is_found = self.kind >= Kind::Bug;
         let turn = [self.rank, self.rank.min(Rank::Asked)][usize::from(is_found)];
-        let turn = [turn, Rank::Urgent][usize::from(self.is_urgent())];
+        let turn = turn.with_urgent(self.is_urgent());
         assert!(turn <= self.rank);
         assert!(is_found || turn == self.rank);
         turn

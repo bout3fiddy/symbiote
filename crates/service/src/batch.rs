@@ -3,11 +3,11 @@ use super::*;
 use std::ops::ControlFlow;
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::thread::Scope;
-use symbiote_core::Outcome;
 use symbiote_core::schedule::{
     Batch, Completion, DELIVERY_WAIT_SECS, Hunts, Places, REMOTE_WAKE_SECS, WORKERS_MAX,
-    after_batch, delay, is_fast_open, sync_due,
+    after_batch, delay, ordinary_turn, sync_due,
 };
+use symbiote_core::{Outcome, Stage};
 use symbiote_engine::{Controller, Options, Record, Round, Task, now_ms};
 use symbiote_providers::machine::{has_room, make_room};
 
@@ -391,7 +391,10 @@ impl<H: Host> Pool<'_, H> {
             width,
             share: width,
             elsewhere: self.pace.runs_elsewhere(&project)?,
-            hunting: working.filter(|job| job.action.is_hunting()).count(),
+            hunting: working
+                .filter(|job| job.action.stage() == Stage::Find)
+                .count(),
+            turn: ordinary_turn(watch.starts),
         };
         let settings = self.service.settings;
         self.control(|control| {
@@ -400,11 +403,11 @@ impl<H: Host> Pool<'_, H> {
                 let used = symbiote_providers::budget::spent_today(&settings.home, &project)?;
                 flight.is_spent = used >= limit;
                 places.share = self.pace.project_width(width, limit);
-                let is_over = batch.active() >= places.share.max(1);
+                let is_over = batch.is_over_share(places);
                 control.options.only_requested = flight.is_spent || is_over;
             }
             control.options.hunts = batch.hunts(places);
-            control.options.is_fast = is_fast_open(watch.starts);
+            control.options.is_fast = places.turn.is_none();
             if broken.0.is_some() {
                 watch.recover(control.repo)?;
                 broken.0 = None;

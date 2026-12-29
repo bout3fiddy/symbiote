@@ -149,6 +149,8 @@ impl Controller<'_> {
         let begun = look.due((can_ask, false), &is_out);
         let hunts_lead = self.options.hunts == Hunts::Lead && begun.is_some();
         let due = begun.and_then(|_| look.due((can_ask, hunts_lead), &is_out));
+        assert!(due.is_none_or(|(run, _)| !is_out(&run)));
+        assert!(is_fast || begun.is_none_or(|(_, rank)| rank != Rank::Urgent));
         for rank in [Rank::Urgent, Rank::Report, Rank::Asked, Rank::Own] {
             if (hunts_lead || !is_fast || rank != Rank::Own)
                 && due.is_none_or(|(_, due)| due > rank)

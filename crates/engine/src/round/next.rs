@@ -1,10 +1,10 @@
 use super::*;
 use database::{Reader, rows};
 use line::{Body, Row};
-use symbiote_core::Severity;
 use symbiote_core::line::{Kind, Rank};
 use symbiote_core::schedule::CutOff;
 pub use symbiote_core::schedule::Unfinished;
+use symbiote_core::{Severity, Stage};
 
 const NEXT_BYTES_MAX: usize = journal::PROOF_BYTES_MAX;
 const _: () = {
@@ -98,7 +98,9 @@ impl Look {
     ) -> Option<(u64, Rank)> {
         let is_open = |step: Action| can_ask || step.is_free();
         let is_turn = |step: Option<Action>, rank| {
-            !hunts_only || rank == Rank::Urgent || step.is_some_and(Action::is_hunting)
+            !hunts_only
+                || rank == Rank::Urgent
+                || step.is_some_and(|step| step.stage() == Stage::Find)
         };
         let begun = self.line.offered.iter();
         let begun = begun.filter(|row| matches!(row.kind, Kind::Proof | Kind::Fix));
@@ -168,10 +170,11 @@ impl Repo {
         let paused = paused.into_iter();
         let paused = paused.filter(|(.., is_urgent)| is_fast || *is_urgent == 0);
         let paused = paused.map(|(run, next, rank, .., is_urgent)| {
-            let rank = [rank, Rank::Urgent][usize::from(is_urgent > 0)];
-            (run, step(next), rank)
+            (run, step(next), rank.with_urgent(is_urgent > 0))
         });
-        Ok(Vec::from_iter(paused))
+        let paused = Vec::from_iter(paused);
+        assert!(is_fast || paused.iter().all(|(.., rank)| *rank != Rank::Urgent));
+        Ok(paused)
     }
 
     pub(super) fn begun(&self, run: u64) -> Result<(Value, Option<Row>)> {

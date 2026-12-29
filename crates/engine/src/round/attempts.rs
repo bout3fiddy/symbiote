@@ -206,6 +206,7 @@ impl Attempts {
     }
 
     pub(super) fn prior(&self) -> Option<Edit> {
+        assert!(self.correction.as_ref().is_none_or(Value::is_object));
         let prior = &self.correction.as_ref()?["prior"]["replace_patch"];
         serde_json::from_value(prior.clone()).ok()
     }
