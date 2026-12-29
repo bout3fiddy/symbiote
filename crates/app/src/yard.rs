@@ -382,6 +382,11 @@ impl Yard {
     }
 
     fn lists(&self) -> Result<Lists> {
+        let found = self.repo.invariants(INVARIANTS_MAX)?;
+        let rules = found["invariants"].as_array().context("no invariants")?;
+        let is_disputed = |rule: &&Value| rule["outcome"] == "disputed";
+        let disputes: Vec<_> = rules.iter().filter(is_disputed).cloned().collect();
+        assert!(disputes.len() <= rules.len());
         let runs = self.runs.kept.values().map(|(_, run)| run);
         let is_disputed = |run: &&Run| run.end.bug.is_some_and(|(_, word)| word == DISPUTED);
         let disputed: Vec<_> = runs.filter(is_disputed).filter_map(|run| run.row).collect();
@@ -389,11 +394,6 @@ impl Yard {
         let disputed_ids = json!(disputed).to_string();
         let rows = self.repo.read(ROWS, (disputed_ids, since, DAY_MS))?;
         assert!(disputed.len() <= self.runs.kept.len());
-        let found = self.repo.invariants(INVARIANTS_MAX)?;
-        let rules = found["invariants"].as_array().context("no invariants")?;
-        let is_disputed = |rule: &&Value| rule["outcome"] == "disputed";
-        let disputes: Vec<_> = rules.iter().filter(is_disputed).cloned().collect();
-        assert!(disputes.len() <= rules.len());
         Ok((disputes, rows))
     }
 
