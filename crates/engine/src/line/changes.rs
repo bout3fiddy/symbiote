@@ -82,8 +82,13 @@ struct Due {
 }
 
 impl Repo {
-    pub(crate) fn list_updates(&self, drafts: &[Draft]) -> Result<()> {
+    pub(crate) fn list_updates(
+        &self,
+        drafts: &[Draft],
+        check: &dyn Fn() -> Result<()>,
+    ) -> Result<()> {
         self.change(|db| {
+            check()?;
             let (mut keys, mut open) = (vec![], vec![]);
             for draft in drafts {
                 let Body::Bug(Bug {

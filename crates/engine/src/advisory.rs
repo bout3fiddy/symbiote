@@ -127,7 +127,7 @@ pub fn due(
     {
         let at_ms = saved.ledger.scanned_ms.saturating_add(DAY_MS);
         assert!(at_ms > now_ms);
-        repo.line_up_updates(&saved.ledger, runtime)?;
+        repo.line_up_updates(&saved.ledger, runtime, check)?;
         return Ok(Due::At(at_ms));
     }
     Ok(Due::Now(Wanted {
@@ -158,7 +158,7 @@ pub fn record(
         review: None,
     };
     cache::save(repo, &entry)?;
-    repo.line_up_updates(&entry.ledger, runtime)?;
+    repo.line_up_updates(&entry.ledger, runtime, check)?;
     Ok(true)
 }
 

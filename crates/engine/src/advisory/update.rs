@@ -75,6 +75,7 @@ impl Repo {
         &self,
         ledger: &AdvisoryLedger,
         runtime: Option<Runtime>,
+        check: &dyn Fn() -> Result<()>,
     ) -> Result<()> {
         let mut wanted = BTreeMap::new();
         for item in &ledger.items {
@@ -112,7 +113,7 @@ impl Repo {
             }
         }
         assert!(drafts.len() <= ledger.items.len());
-        self.list_updates(&drafts)
+        self.list_updates(&drafts, check)
     }
 }
 

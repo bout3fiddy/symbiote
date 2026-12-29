@@ -6,6 +6,7 @@ pub use look::{FETCH_MS_MAX, INVENTORY_MS_MAX, LOOK_AGAIN_MS, LOOK_RETRY_MS, Loo
 pub use notice::{notify, notify_all, status};
 
 use anyhow::{Context, Result};
+use batch::TICK_SECS;
 use delivery::Login;
 use notice::WORK;
 use serde_json::{Value, json};
@@ -139,9 +140,7 @@ impl<H: Host> Service<'_, H> {
                 break;
             }
             if delay_secs > 0 {
-                let wait = Some(Duration::from_secs(delay_secs));
-                watch.signal.set_read_timeout(wait)?;
-                watch.receive()?;
+                self.sleep(&mut watch, delay_secs)?;
             }
         }
         self.leave(&mut watch)
@@ -155,9 +154,7 @@ impl<H: Host> Service<'_, H> {
         if let Some(words) = &mut watch.words {
             let count = words.len();
             words.retain(|run, _| own.contains(run));
-            if words.len() < count {
-                let _ = notify(&self.settings.home, self.repo);
-            }
+            assert!(words.len() <= count);
             return Ok(());
         }
         let words = own.into_iter().map(|run| Ok((run, self.repo.leave(run)?)));
@@ -179,27 +176,46 @@ impl<H: Host> Service<'_, H> {
         Ok(())
     }
 
+    fn sleep(&self, watch: &mut Watch<H::Access>, delay_secs: u64) -> Result<()> {
+        assert!((1..=DAY_SECS).contains(&delay_secs));
+        let by = Instant::now() + Duration::from_secs(delay_secs);
+        for _ in 0..delay_secs {
+            let is_led = !watch.leaving.is_empty();
+            let left = by.saturating_duration_since(Instant::now());
+            let most = Duration::from_secs(if is_led { TICK_SECS } else { DAY_SECS });
+            if left.is_zero() {
+                break;
+            }
+            watch.signal.set_read_timeout(Some(left.min(most)))?;
+            if watch.receive()? || !is_led || self.repo.leaving()? != watch.leaving {
+                break;
+            }
+        }
+        Ok(())
+    }
+
     fn follow(&self, watch: &mut Watch<H::Access>) -> Result<()> {
         if watch.leaving.is_empty() {
             return Ok(());
         }
         let left = self.repo.leaving()?;
         assert!(left.is_subset(&watch.leaving));
+        assert!(watch.words.is_none());
         if left == watch.leaving {
             return Ok(());
         }
-        let is_left = |run: &u64| !watch.leaving.contains(run) || left.contains(run);
-        watch.held.retain(|run, _| is_left(run));
-        watch.leaving = left;
-        assert!(watch.leaving.is_subset(&watch.out()));
-        self.close_lost(watch)
-    }
-
-    fn close_lost(&self, watch: &Watch<H::Access>) -> Result<()> {
-        assert!(watch.words.is_none());
+        let mut out = watch.out();
+        out.retain(|run| !watch.leaving.contains(run) || left.contains(run));
         let pace = Pace::acquire_in(&self.settings.home, None)?;
-        pace.cut_off(&self.repo.project(), &watch.out())?;
-        watch.recover(self.repo)
+        pace.cut_off(&self.repo.project(), &out)?;
+        let lost = self.repo.recover(&|run| out.contains(run))?;
+        assert!(lost.iter().all(|run| !out.contains(run)));
+        watch
+            .held
+            .retain(|run, round| round.is_some() || out.contains(run));
+        watch.leaving = left;
+        assert_eq!(watch.out(), out);
+        Ok(())
     }
 
     fn recover(&self, watch: &mut Watch<H::Access>) -> Result<()> {

@@ -28,7 +28,6 @@ impl<H: Host> Service<'_, H> {
         self.recover(watch)?;
         let is_open = !self.repo.deliveries()?.is_empty();
         let active = self.poll_delivery(watch, true)?;
-        assert!(is_open || !active, "a delivery out of nothing");
         let is_checked = !self.repo.is_recheck_due(now_ms()?);
         if is_open && (is_once && is_checked || self.stopped()) {
             return Ok(("delivery", Some(0)));

@@ -1,3 +1,4 @@
+use super::intent::controller;
 use super::*;
 use crate::pace::{Offer, fill};
 use std::collections::BTreeSet;
@@ -37,6 +38,7 @@ pub(super) fn replay() -> Result<()> {
     muddled(case).context("a round that breaks off")?;
     broken_beside(case).context("a round that breaks off beside a long hunt")?;
     followed(case).context("a loop that begins while another ends")?;
+    abandoned(case).context("a loop that dies while it ends")?;
     handed_in(case).context("a bug handed in during a long hunt")?;
     crowded(case).context("a jar with two places left")?;
     out_of_money(case).context("steps without an allowance")?;
@@ -660,6 +662,27 @@ fn followed(case: Sample) -> Result<()> {
         let hunts = stages.iter().filter(|stage| stage["action"] == "hunt");
         let ends: Vec<_> = hunts.map(|stage| &stage["result"]).collect();
         assert_eq!(ends, ["found"], "began a step of the last loop anew");
+        Ok(())
+    })
+}
+
+fn abandoned(case: Sample) -> Result<()> {
+    let dir = tempdir()?;
+    let repo = Arc::new(init(dir.path(), case)?);
+    let team = Team {
+        model: resume::AnyStage(case, "supported"),
+        sandbox: Checks(case),
+    };
+    let task = controller(&repo, &mut |_| {}).pick(&mut Held::new(), team.models())?;
+    let run = task.context("no work")?.run;
+    let word = repo.leave(run)?;
+    attached(&repo, false, 1, |seen| {
+        assert!(seen.rests()?);
+        assert_eq!(repo.working()?.first().map(|job| job.id), Some(run));
+        assert!(repo.recover_workers()?.is_empty(), "took a step at work");
+        drop(word);
+        assert_eq!(seen.until("dispatch")?["id"], run, "left it behind");
+        seen.until("ready")?;
         Ok(())
     })
 }
