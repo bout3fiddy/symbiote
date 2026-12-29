@@ -172,7 +172,8 @@ const BASICS: [Scene; 6] = [
     ("concurrent work", recovery::queue_replay),
 ];
 
-const SCENES: [Scene; 47] = [
+const SCENES: [Scene; 48] = [
+    ("candidate checks", crate::gateway::checks::replay),
     ("known holes", advisory::holes),
     ("resolved update", preview::replay),
     ("sealed update", preview::sealing),

@@ -218,9 +218,8 @@ fn mended(case: Sample) -> Result<()> {
 fn taken_over(case: Sample) -> Result<()> {
     let dir = tempdir()?;
     let twice = Sample {
-        source: "export const clampToMaximum = (n: number, limit: number) =>\n    \
-            Math.max(n, limit)\n",
-        after: "Math.min(n, limit) ||\n    Math.max",
+        before: "Math.max(n, limit)",
+        after: "Math.max(n, limit)\n    - Math.abs(n - limit)",
         ..case
     };
     let repo = init(dir.path(), twice)?;
@@ -232,15 +231,21 @@ fn taken_over(case: Sample) -> Result<()> {
         ..Default::default()
     };
     let mut probe = RebaseProbe::new(twice, Verdict::Approve)?;
-    let mut tried = Value::Null;
-    while tried["rerun"] != true {
-        tried = deliver(&repo, id, &mut host, &mut probe)?;
-        assert!(host.published.len() < 2, "never refused: {tried}");
-    }
+    deliver(&repo, id, &mut host, &mut probe)?;
+    let tried = deliver(&repo, id, &mut host, &mut probe)?;
+    assert_eq!(tried["rerun"], true, "never refused: {tried}");
     repo.git(&["merge", "-q", "--ff-only", &host.candidate])?;
     host.main.clone_from(&host.candidate);
+    host.failures = 0;
+    let moved = deliver(&repo, id, &mut host, &mut probe)?;
+    assert_eq!(moved["pending"]["base"], host.main, "{moved}");
+    assert!(moved["pending"]["refused"].is_null());
+    let old = "UPDATE line SET body = json_set(body, '$.refused', body ->> '$.base')
+        WHERE kind = 'approval' AND run = ?1";
+    assert_eq!(repo.write(old, [id])?, 1);
     let (outcome, errors) = follow(&repo, id, &mut host, &mut probe)?;
-    assert_eq!((&*outcome, errors), ("landed", 0));
+    assert_eq!(host.published.len(), 2, "never retried on the new base");
+    assert_eq!((&*outcome, errors, host.merges), ("stale", 0, 0));
     Ok(())
 }
 

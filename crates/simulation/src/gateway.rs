@@ -1,4 +1,4 @@
-mod checks;
+pub(super) mod checks;
 mod dropped;
 mod paused;
 

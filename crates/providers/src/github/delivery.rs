@@ -155,7 +155,7 @@ pub fn symptoms(log: &str) -> [Vec<String>; 2] {
     }
     told.truncate(SYMPTOMS_MAX);
     tests.truncate(SYMPTOMS_MAX);
-    assert!(told.len() <= lines.len());
+    assert!(told.len() <= SYMPTOMS_MAX);
     [told.into_iter().cloned().collect(), tests]
 }
 

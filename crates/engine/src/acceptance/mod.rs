@@ -224,7 +224,8 @@ impl Approval {
 
     fn clear_branch(&self, remote: &mut impl Remote) -> Result<bool> {
         let policy = self.policy.as_ref().context("missing policy")?;
-        let own = self.phase.sha().or(self.refused.as_deref());
+        let refused = self.refused.as_deref().filter(|head| *head != self.base);
+        let own = self.phase.sha().or(refused);
         assert!(self.branch.starts_with("symbiote/"));
         assert_ne!(own, Some(&*self.base));
         let open = remote.branch(policy, &self.branch)?;

@@ -12,7 +12,11 @@ const BRANCH: &str = "symbiote/1-0123456789ab";
 const ELSEWHERE: &str = "https://logs.example/21";
 const ASKED_MAX: usize = 32;
 
-pub(super) fn replay() -> Result<()> {
+pub(crate) fn replay() -> Result<()> {
+    let failures = "--- FAIL: foo\n(fail) foo";
+    let [lines, tests] = symbiote_providers::github::symptoms(failures);
+    assert_eq!(tests.join("\n"), failures);
+    assert!(tests.iter().all(|test| lines.contains(test)));
     let (mut host, asked) = host(|_| (302, Value::Null));
     let told = host.failure(&policy()?, BRANCH, HEAD);
     assert!(told.is_err(), "read a log that moved on");
