@@ -692,7 +692,14 @@ fn looks(
     let plan = repo.plan_for_target(choices, case.runtime, case.path, lens, None)?;
     let snapshot = repo.snapshot(&plan)?;
     let fixed = case.source.replace(case.before, case.after);
-    let write = format!("cat >{} <<'END'\n{fixed}END\necho x >new.txt", case.path);
+    assert_eq!(fixed.len(), case.source.len());
+    let path = case.path;
+    let write = format!(
+        "set -e; git config core.trustctime false; touch -t 200001010000 {path}
+git -c core.hooksPath=/dev/null add -- {path}; touch -r {path} .git/index
+cat >{path} <<'END'\n{fixed}END
+touch -r .git/index {path}; echo x >new.txt"
+    );
     let done = json!({"invariant":"The limit holds."});
     let says = vec![
         json!([write, "ls"]),
