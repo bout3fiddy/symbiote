@@ -92,6 +92,8 @@ struct Service {
     hunts: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     usd_per_day: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    places: Option<u64>,
     automatic: bool,
     check: Option<Value>,
 }
@@ -402,12 +404,13 @@ impl Yard {
     fn service(&self) -> Result<Service> {
         assert!(self.repo.state_dir.is_absolute());
         assert!(self.version > 0);
-        let (hunts, usd_per_day) = self.limits().unwrap_or_default();
+        let (hunts, usd_per_day, places) = self.limits().unwrap_or_default();
         Ok(Service {
             running: self.repo.running()?,
             paused: self.repo.is_paused()?,
             hunts,
             usd_per_day,
+            places,
             automatic: self.repo.automatic()?,
             check: self.check()?,
         })
@@ -420,14 +423,15 @@ impl Yard {
         Ok(found.pop())
     }
 
-    fn limits(&self) -> Result<(Option<u64>, Option<f64>)> {
+    fn limits(&self) -> Result<(Option<u64>, Option<f64>, Option<u64>)> {
         let status = bounded(&self.repo.state_dir.join("service.json"), STATUS_BYTES_MAX)?;
         let status: Value = serde_json::from_slice(&status)?;
         let limit = status["hunts_per_day"].as_u64();
         assert!(limit != Some(0));
         let used = self.repo.hunts_today()?;
         let hunts = limit.filter(|limit| u64::from(used) >= *limit);
-        Ok((hunts, status["usd_per_day"].as_f64()))
+        let (usd_per_day, places) = (status["usd_per_day"].as_f64(), status["places"].as_u64());
+        Ok((hunts, usd_per_day, places))
     }
 
     fn read_code(&mut self) {

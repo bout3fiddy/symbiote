@@ -608,10 +608,9 @@ fn spending_round(
         "complete"
     };
     let mark = heard.try_iter().find(|notice| notice["event"] == event);
-    assert_eq!(
-        mark.context("wrong rest")?["usd_per_day"],
-        json!(usd_per_day)
-    );
+    let mark = mark.context("wrong rest")?;
+    assert_eq!(mark["usd_per_day"], json!(usd_per_day));
+    assert_eq!(mark["places"], json!(symbiote_engine::places()?));
     Ok(())
 }
 

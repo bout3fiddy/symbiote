@@ -137,6 +137,7 @@ pub(super) fn served(
         "pid": std::process::id(),
         "wait_secs": wait_secs,
         "hunts_per_day": settings.hunts_per_day,
+        "places": symbiote_engine::places()?,
         "attention": attention,
     });
     if let Some(limit) = settings.usd_per_day {
