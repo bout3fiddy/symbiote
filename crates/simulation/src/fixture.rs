@@ -413,8 +413,8 @@ pub struct Replay {
     actions: Vec<Action>,
     interrupted: bool,
     stale_blocked: bool,
-    remote_refresh: bool,
-    learning: Value,
+    remote_refresh: Option<bool>,
+    learning: Option<Value>,
     github: Value,
     landed: bool,
 }
@@ -455,13 +455,25 @@ fn side_by_side(scenes: &[Scene]) -> Result<()> {
 }
 
 pub fn replay(choice: &Choice) -> Result<Option<Replay>> {
+    copies::PROPOSALS.clear()?;
     let scenes = choice.scenes();
-    let is_own = choice.part[0] == 1 && choice.only.is_empty();
-    assert!(!is_own || scenes.len() >= BASICS.len() / choice.part[1]);
+    let complete = choice.only.is_empty();
+    let is_own = choice.part[0] == 1 && "runtime round".contains(&choice.only);
+    assert!(!is_own || !complete || scenes.len() >= BASICS.len() / choice.part[1]);
     ensure!(is_own || !scenes.is_empty(), "no such scene");
     let (whole, played) = std::thread::scope(|scope| {
-        let round = scope.spawn(|| is_own.then(|| whole_round(choice.runtime)).transpose());
-        let played = scope.spawn(|| side_by_side(&scenes));
+        let round = scope.spawn(|| {
+            is_own
+                .then(|| whole_round(choice.runtime, complete))
+                .transpose()
+        });
+        let played = scope.spawn(|| {
+            if scenes.is_empty() {
+                Ok(())
+            } else {
+                side_by_side(&scenes)
+            }
+        });
         (round.join(), played.join().expect("scenes catch"))
     });
     let is_base = |name: &String| name.starts_with("base-");
@@ -472,7 +484,12 @@ pub fn replay(choice: &Choice) -> Result<Option<Replay>> {
         Ok(whole) => found = whole,
         Err(why) => failed.push(format!("{why:#}")),
     }
-    let ended = [played, FOLDERS.clear(), ASIDE.clear()];
+    let ended = [
+        played,
+        FOLDERS.clear(),
+        ASIDE.clear(),
+        copies::PROPOSALS.clear(),
+    ];
     failed.extend(
         ended
             .into_iter()
@@ -484,7 +501,7 @@ pub fn replay(choice: &Choice) -> Result<Option<Replay>> {
     Ok(found)
 }
 
-fn whole_round(runtime: Runtime) -> Result<Replay> {
+fn whole_round(runtime: Runtime, complete: bool) -> Result<Replay> {
     hardening::kept_elsewhere(runtime).context("kept test fixture")?;
     let case = sample(runtime);
 
@@ -502,8 +519,8 @@ fn whole_round(runtime: Runtime) -> Result<Replay> {
         actions,
         interrupted: true,
         stale_blocked: true,
-        remote_refresh: remote::remote_scenario()?,
-        learning: learning::learning_scenario()?,
+        remote_refresh: complete.then(remote::remote_scenario).transpose()?,
+        learning: complete.then(learning::learning_scenario).transpose()?,
         landed: true,
     })
 }

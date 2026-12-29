@@ -246,6 +246,8 @@ symbiote simulate --fixture --runtime bun --part 2/3
 
 `simulate` replays made-up rounds with faults and never calls a service. `--fixture` plays full rounds instead, in a throwaway repository with scripted models. To test a cut-off, it lets the database refuse everything from one save on, opens the records again in the same process and plays on, once for every save. No process is killed. The scenes play side by side, each one tells how long it took, and one that fails does not end the others. `--part` plays one share of them, so that several machines can split the work, and `--only` those whose names hold a text. `--fixture` needs Git, Python 3 and, with `--runtime`, that runtime's own tools.
 
+`./tiger` selects `--only "runtime round"` for Python. The full Bun invocation runs its own round and all shared scenes, including the remote and learning checks that use fixed Python projects.
+
 ## Delivery to GitHub
 
 Symbiote can push a checked fix to a branch, wait for the required checks and fast-forward the default branch. This needs a GitHub App that is installed on the repository. The app built into Symbiote belongs to its maintainer, so please use the queue with `next` and `done` instead.

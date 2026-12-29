@@ -92,6 +92,45 @@ fn duplicate(source: &Path, root: &Path) -> Result<Repo> {
     Repo::open(root)
 }
 
+fn prepared(
+    root: &Path,
+    name: &str,
+    build: impl FnOnce(&Path) -> Result<Vec<u64>>,
+) -> Result<(Repo, Vec<u64>)> {
+    let place = copies::PROPOSALS.project(name);
+    fs::create_dir_all(&place)?;
+    let turn = fs::File::create(place.join("lock"))?;
+    turn.lock()?;
+    let source = place.join("ready");
+    if !source.try_exists()? {
+        let draft = tempfile::tempdir_in(&place)?;
+        let ids = build(draft.path())?;
+        assert!(!ids.is_empty());
+        assert_eq!(fixes(&Repo::open(draft.path())?, false)?, ids);
+        fs::rename(draft.path(), &source)?;
+    }
+    drop(turn);
+    let repo = duplicate(&source, root)?;
+    let ids = fixes(&repo, false)?;
+    assert_ne!(repo.root, source);
+    Ok((repo, ids))
+}
+
+fn proposed(root: &Path, case: Sample, mode: Change) -> Result<(Repo, u64)> {
+    assert_eq!(case, bun());
+    let name = match mode {
+        Change::Disjoint => "counted",
+        Change::CatalogShift => "catalog",
+        _ => "ordinary",
+    };
+    let (repo, ids) = prepared(root, name, |dir| {
+        let repo = init(dir, case)?;
+        Ok(vec![proposal(&repo, case, mode)?.ticket.id])
+    })?;
+    assert_eq!(ids.len(), 1);
+    Ok((repo, ids[0]))
+}
+
 fn bun() -> Sample {
     sample(Runtime::Bun)
 }
@@ -112,8 +151,7 @@ const MOVES: [Change; 10] = [
 fn moved_base(case: Sample) -> Result<()> {
     abreast(&MOVES, |&mode| {
         let dir = tempdir()?;
-        let repo = init(dir.path(), case)?;
-        let id = proposal(&repo, case, mode)?.ticket.id;
+        let (repo, id) = proposed(dir.path(), case, mode)?;
         let original = repo.inspect(id, false)?;
         advance(&repo, case, mode)?;
         if mode == Change::RedMain {
@@ -198,8 +236,7 @@ fn check_refused(
 
 fn refused(case: Sample, moved: bool) -> Result<()> {
     let dir = tempdir()?;
-    let repo = init(dir.path(), case)?;
-    let id = proposal(&repo, case, Change::Disjoint)?.ticket.id;
+    let (repo, id) = proposed(dir.path(), case, Change::Disjoint)?;
     if moved {
         advance(&repo, case, Change::Disjoint)?;
     }

@@ -417,11 +417,20 @@ fn prepare_queue(root: &Path, samples: &[Sample]) -> Result<(Repo, Sample, Vec<u
         metadata: r#"{"packageManager":"bun@1.3.5","scripts":{"test":"bun test"}}"#,
         ..*last
     };
-    let repo = init(root, case)?;
-    fill(&repo, more)?;
-    switch_on(&repo)?;
-    let ids = samples.iter().map(|sample| tested(&repo, *sample));
-    let ids = ids.collect::<Result<Vec<u64>>>()?;
+    let others = ["other", "third", "fourth"].map(|name| another(bun(), name));
+    assert_eq!(*last, bun());
+    assert_eq!(more, &others[..more.len()]);
+    let name = format!("tested-{}", samples.len());
+    let (repo, ids) = prepared(root, &name, |dir| {
+        let repo = init(dir, case)?;
+        fill(&repo, more)?;
+        switch_on(&repo)?;
+        samples
+            .iter()
+            .map(|sample| tested(&repo, *sample))
+            .collect()
+    })?;
+    assert_eq!(ids.len(), samples.len());
     Ok((repo, case, ids))
 }
 

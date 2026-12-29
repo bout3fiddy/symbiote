@@ -23,6 +23,7 @@ thread_local! {
 }
 
 pub(crate) static FOLDERS: Folders = Folders("copies");
+pub(crate) static PROPOSALS: Folders = Folders("proposals");
 pub(crate) static ASIDE: Folders = Folders("aside");
 
 pub(crate) struct Folders(&'static str);

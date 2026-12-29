@@ -1,4 +1,4 @@
-use super::queued::{Burst, another, entangle, fill, propose};
+use super::queued::{Burst, another, pending};
 use super::*;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -31,14 +31,9 @@ pub(super) fn replay(case: Sample) -> Result<()> {
 
 fn waiting(case: Sample, event: Event, index: usize) -> Result<()> {
     let dir = tempdir()?;
-    let repo = init(dir.path(), case)?;
+    let (repo, ids) = pending::<3>(dir.path(), case)?;
     let samples = [another(case, "other"), another(case, "third"), case];
-    fill(&repo, &samples[..2])?;
-    let mut fixes = vec![];
-    for sample in samples {
-        fixes.push((propose(&repo, sample)?, sample));
-    }
-    entangle(&repo)?;
+    let mut fixes: Vec<_> = ids.into_iter().zip(samples).collect();
     let mut run = Burst {
         host: MemHost {
             main: repo.base()?.head,

@@ -339,6 +339,24 @@ pub(super) fn another(case: Sample, name: &str) -> Sample {
     }
 }
 
+pub(super) fn pending<const N: usize>(root: &Path, case: Sample) -> Result<(Repo, [u64; N])> {
+    assert_eq!(case, bun());
+    assert!(matches!(N, 2 | 3));
+    let (repo, ids) = prepared(root, &format!("plain-{N}"), |dir| {
+        let repo = init(dir, case)?;
+        let more = [another(case, "other"), another(case, "third")];
+        let more = &more[..N - 1];
+        fill(&repo, more)?;
+        let samples = more.iter().copied().chain([case]);
+        let ids = samples
+            .map(|sample| propose(&repo, sample))
+            .collect::<Result<_>>()?;
+        entangle(&repo)?;
+        Ok(ids)
+    })?;
+    Ok((repo, ids.try_into().expect("one approval per fix")))
+}
+
 pub(super) fn fill(repo: &Repo, more: &[Sample]) -> Result<()> {
     for case in more {
         fs::write(repo.root.join(case.path), case.source)?;

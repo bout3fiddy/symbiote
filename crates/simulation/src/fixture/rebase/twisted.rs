@@ -39,8 +39,7 @@ pub(super) fn replay(case: Sample) -> Result<()> {
     ];
     abreast(&lives, |&(twist, end, errors, verified)| {
         let dir = tempdir()?;
-        let repo = init(dir.path(), case)?;
-        let id = proposal(&repo, case, Change::Overlap)?.ticket.id;
+        let (repo, id) = proposed(dir.path(), case, Change::Overlap)?;
         advance(&repo, case, Change::Overlap)?;
         let mut host = MemHost {
             main: repo.base()?.head,

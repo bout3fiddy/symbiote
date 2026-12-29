@@ -6,8 +6,7 @@ pub(super) fn replay(case: Sample) -> Result<()> {
     let lives = Vec::from_iter(0..=2);
     abreast(&lives, |&kin| {
         let dir = tempdir()?;
-        let repo = init(dir.path(), case)?;
-        let id = proposal(&repo, case, Change::Overlap)?.ticket.id;
+        let (repo, id) = proposed(dir.path(), case, Change::Overlap)?;
         let run = repo.inspect(id, false)?;
         let stages = run["stages"].as_array().context("missing stages")?;
         let last = |action: &str| {

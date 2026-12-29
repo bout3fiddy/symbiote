@@ -1,4 +1,4 @@
-use super::queued::{another, entangle, fill, propose};
+use super::queued::pending;
 use super::*;
 
 const TAKE_OFF: usize = 3;
@@ -67,14 +67,7 @@ fn is_checked(told: &Value) -> bool {
 }
 
 fn field(root: &Path, case: Sample) -> Result<Field> {
-    let repo = init(root, case)?;
-    let samples = [another(case, "other"), another(case, "third"), case];
-    fill(&repo, &samples[..2])?;
-    let mut ids = [0; 3];
-    for (id, sample) in ids.iter_mut().zip(samples) {
-        *id = propose(&repo, sample)?;
-    }
-    entangle(&repo)?;
+    let (repo, ids) = pending::<3>(root, case)?;
     let main = repo.base()?.head;
     let host = |_| MemHost {
         main: main.clone(),

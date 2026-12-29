@@ -22,8 +22,7 @@ pub(super) fn replay(case: Sample) -> Result<()> {
 
 fn merged_once(case: Sample, stop: Stop, is_moved: bool) -> Result<()> {
     let dir = tempdir()?;
-    let repo = init(dir.path(), case)?;
-    let id = proposal(&repo, case, Change::Disjoint)?.ticket.id;
+    let (repo, id) = proposed(dir.path(), case, Change::Disjoint)?;
     let base = repo.base()?.head;
     let is_unanswered = matches!(stop, Stop::Unanswered | Stop::Unseen);
     let mut host = MemHost {

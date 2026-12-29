@@ -65,8 +65,7 @@ fn flaky(
     (naming, known, passes): (Naming, bool, bool),
 ) -> Result<()> {
     let dir = tempdir()?;
-    let repo = init(dir.path(), case)?;
-    let id = proposal(&repo, case, Change::Overlap)?.ticket.id;
+    let (repo, id) = proposed(dir.path(), case, Change::Overlap)?;
     let mut host = MemHost {
         main: repo.base()?.head,
         naming,

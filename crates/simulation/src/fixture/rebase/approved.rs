@@ -1,5 +1,5 @@
 use super::alone::move_main;
-use super::queued::{Burst, another, entangle, fill, propose};
+use super::queued::{Burst, pending};
 use super::*;
 use symbiote_core::accept::Phase;
 use symbiote_engine::now_ms;
@@ -35,11 +35,7 @@ pub(super) fn replay(case: Sample) -> Result<()> {
 }
 
 pub(super) fn two(root: &Path, case: Sample) -> Result<(Burst, [u64; 2])> {
-    let repo = init(root, case)?;
-    fill(&repo, &[another(case, "other")])?;
-    let first = propose(&repo, another(case, "other"))?;
-    let second = propose(&repo, case)?;
-    entangle(&repo)?;
+    let (repo, [first, second]) = pending(root, case)?;
     let run = Burst {
         host: MemHost {
             main: repo.base()?.head,

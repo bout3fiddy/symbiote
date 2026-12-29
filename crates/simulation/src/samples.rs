@@ -4,7 +4,7 @@ use std::path::Path;
 use symbiote_core::Edit;
 use symbiote_engine::{Runtime, SOURCE_BYTES_MAX, bounded};
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Sample {
     pub runtime: Runtime,
     pub manifest: &'static str,

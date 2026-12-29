@@ -33,8 +33,7 @@ pub(super) fn replay(case: Sample) -> Result<()> {
 }
 
 fn cut_short(root: &Path, case: Sample) -> Result<(Repo, u64, MemHost, RebaseProbe)> {
-    let repo = init(root, case)?;
-    let id = proposal(&repo, case, Change::Overlap)?.ticket.id;
+    let (repo, id) = proposed(root, case, Change::Overlap)?;
     let (host, probe) = cut_in_review(&repo, case, id)?;
     Ok((repo, id, host, probe))
 }
@@ -126,8 +125,7 @@ fn moved_again(case: Sample) -> Result<()> {
 
 fn skipped(case: Sample) -> Result<()> {
     let dir = tempdir()?;
-    let repo = init(dir.path(), case)?;
-    let id = proposal(&repo, case, Change::Disjoint)?.ticket.id;
+    let (repo, id) = proposed(dir.path(), case, Change::Disjoint)?;
     advance(&repo, case, Change::Disjoint)?;
     let mut host = MemHost {
         main: repo.base()?.head,
@@ -167,8 +165,7 @@ fn unread(case: Sample, damage: &str) -> Result<()> {
 
 fn crowded(case: Sample, stage: &str, end: &str) -> Result<()> {
     let dir = tempdir()?;
-    let repo = init(dir.path(), case)?;
-    let id = proposal(&repo, case, Change::Disjoint)?.ticket.id;
+    let (repo, id) = proposed(dir.path(), case, Change::Disjoint)?;
     let sql = "INSERT INTO attempt (run, nr, record) SELECT run, ?1, record FROM stage
         WHERE record ->> '$.action' = ?2";
     for nr in 0..ATTEMPTS {
@@ -192,8 +189,7 @@ fn crowded(case: Sample, stage: &str, end: &str) -> Result<()> {
 
 fn killed(case: Sample) -> Result<()> {
     let dir = tempdir()?;
-    let repo = init(dir.path(), case)?;
-    let id = proposal(&repo, case, Change::Disjoint)?.ticket.id;
+    let (repo, id) = proposed(dir.path(), case, Change::Disjoint)?;
     advance(&repo, case, Change::Disjoint)?;
     let mut host = MemHost {
         main: repo.base()?.head,
@@ -223,8 +219,7 @@ fn killed(case: Sample) -> Result<()> {
 
 fn cut_by_machine(case: Sample, why: &'static str, is_counted: bool) -> Result<()> {
     let dir = tempdir()?;
-    let repo = init(dir.path(), case)?;
-    let id = proposal(&repo, case, Change::Disjoint)?.ticket.id;
+    let (repo, id) = proposed(dir.path(), case, Change::Disjoint)?;
     advance(&repo, case, Change::Disjoint)?;
     let mut host = MemHost {
         main: repo.base()?.head,
@@ -264,8 +259,7 @@ fn cut_by_machine(case: Sample, why: &'static str, is_counted: bool) -> Result<(
 
 fn lost(case: Sample) -> Result<()> {
     let dir = tempdir()?;
-    let repo = init(dir.path(), case)?;
-    let id = proposal(&repo, case, Change::Overlap)?.ticket.id;
+    let (repo, id) = proposed(dir.path(), case, Change::Overlap)?;
     let original = repo.inspect(id, false)?;
     let initial_cost = cost(&repo)?;
     advance(&repo, case, Change::Overlap)?;
