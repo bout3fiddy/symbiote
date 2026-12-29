@@ -120,10 +120,12 @@ pub fn closes(is_reported: bool, runs: &[Tried], harm: Severity) -> Option<Outco
     assert!(!runs.is_empty());
     assert!(!is_settled || !is_reported || !is_miss(last));
     let rounds = runs.iter().filter(|run| !run.is_refused).count();
+    assert!(rounds <= runs.len());
     let extra = usize::from(runs.iter().any(|run| run.is_sent_back));
     let refusals: usize = runs.iter().map(|run| run.refusals).sum();
+    let is_sent_back = runs.last().is_some_and(|run| run.is_sent_back);
     let is_given_up = rounds >= usize::from(harm.rounds()) + extra
-        || rests(last) && refusals >= harm.refusals()
+        || rests(last) && !is_sent_back && refusals >= harm.refusals()
         || nano_usd(runs) >= harm.limit_nano_usd();
     (is_settled || is_given_up).then_some(last)
 }

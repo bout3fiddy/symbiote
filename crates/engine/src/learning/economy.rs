@@ -91,6 +91,8 @@ impl Trace {
         }
         assert!(spent.is_finite() && spent >= 0.0);
         assert!(is_told || turns.is_empty());
+        assert!(turns.first().is_none_or(|first| !first.stands_in));
+        assert!(turns.iter().all(|turn| !turn.writer.is_empty()));
         assert!(!is_landed || is_ours);
         assert!(turns.iter().all(|turn| turn.cost.is_finite()));
         Some(Episode {

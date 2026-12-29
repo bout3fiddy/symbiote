@@ -23,7 +23,7 @@ pub struct Sheet {
     #[serde(skip)]
     pub writers: Vec<String>,
     #[serde(skip)]
-    pub is_refused: bool,
+    pub refusals: usize,
     #[serde(skip)]
     pub kin: Option<Vec<String>>,
     #[serde(skip)]

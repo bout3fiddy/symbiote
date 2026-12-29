@@ -175,7 +175,7 @@ fn writer(plan: &Plan, sheet: &Sheet) -> Result<Arm<'static>> {
         let is_open = plan.standings.has_panel(Action::Review, MODELS, &kin);
         is_open.then_some(next)
     });
-    let round = usize::from(sheet.is_refused);
+    let round = sheet.refusals;
     let next = || plan.economy.next(MODELS, turns, without, round);
     let writer = finisher.or(same).or_else(next).context("no writer left")?;
     let level = match same {
@@ -189,9 +189,9 @@ fn writer(plan: &Plan, sheet: &Sheet) -> Result<Arm<'static>> {
 
 fn hand_over(writer: &str, sheet: &mut Sheet) {
     assert!(!writer.is_empty());
-    assert!(sheet.kin.is_none() || sheet.is_refused);
+    assert!(sheet.kin.is_none() || sheet.refusals == 1);
     let last = sheet.writers.last().filter(|last| *last != writer);
-    let last = last.filter(|_| sheet.is_refused);
+    let last = last.filter(|_| sheet.refusals > 0);
     if let (Some(last), Some(told)) = (last, &mut sheet.correction) {
         assert!(told.is_object());
         told["take_over"] = json!({"rule": FINISH});

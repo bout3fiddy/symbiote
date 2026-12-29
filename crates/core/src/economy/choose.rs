@@ -169,7 +169,9 @@ impl Economy {
         let own = own.expect("a writer from the pool");
         let others = pool.iter().copied().filter(|model| *model != last);
         let pool: Vec<_> = std::iter::once(own).chain(others).collect();
-        self.line(&pool, without, 1).first().copied().unwrap_or(own)
+        let next = self.line(&pool, without, 1).first().copied().unwrap_or(own);
+        assert!(!without.iter().any(|model| model == next));
+        next
     }
 
     pub fn line<'a>(&self, pool: &[&'a str], without: &[String], round: usize) -> Vec<&'a str> {

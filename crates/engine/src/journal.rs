@@ -657,10 +657,10 @@ impl Trace {
         let is_approval = |s: &Stage| s.action == Action::Review && s.result == "approved";
         let since = stages.take_while(|s| !is_approval(s));
         let is_unreal = self.outcome == Some(Outcome::Refuted);
-        since
-            .filter(|s| s.is_refusal())
-            .skip(usize::from(is_unreal))
-            .count()
+        let refused = since.filter(|s| s.is_refusal());
+        let count = refused.skip(usize::from(is_unreal)).count();
+        assert!(count <= self.stages.len() + self.prior_attempts.len());
+        count
     }
 
     pub(crate) fn is_reproduced(&self) -> bool {

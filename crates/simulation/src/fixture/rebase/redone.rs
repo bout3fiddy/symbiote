@@ -63,6 +63,20 @@ fn tested(case: Sample, is_known: bool) -> Result<()> {
     both["test"] = json!("limit");
     let refused = round(&repo, case, both, true)?;
     assert_eq!(refused.outcome, Outcome::NoRepair, "changed the fix");
+    for (sql, value) in [
+        (
+            "UPDATE line SET state = 'done', outcome = 'no_repair'
+            WHERE kind = 'bug' AND body ->> '$.undo' IS NOT NULL AND run = ?1 AND ?2 > 0",
+            1,
+        ),
+        (
+            "UPDATE run SET record = json_set(record, '$.finished_ms',
+            record ->> '$.finished_ms' - ?2) WHERE id = ?1",
+            5 * symbiote_core::pace::DAY_MS,
+        ),
+    ] {
+        assert_eq!(repo.write(sql, (refused.ticket.id, value))?, 1);
+    }
     let run = round(&repo, case, test_only(case), true)?;
     let test = run.ticket.id;
     land(&repo, Some(run))?;

@@ -1103,6 +1103,28 @@ fn reused(repo: &Repo, id: u64) -> Result<()> {
     Ok(())
 }
 
+fn after_the_limit(mut spent: symbiote_core::bug::Tried, harm: Severity) {
+    use symbiote_core::bug::{Tried, closes};
+    assert_eq!(spent.refusals, harm.refusals());
+    spent.outcome = Some(Outcome::Rejected);
+    let next = |outcome, is_sent_back| Tried {
+        outcome: Some(outcome),
+        refusals: 0,
+        is_sent_back,
+        ..spent
+    };
+    let back = next(Outcome::Rejected, true);
+    assert_eq!(closes(false, &[spent, back], harm), None, "no extra round");
+    let refused = next(Outcome::Rejected, false);
+    let end = closes(false, &[spent, back, refused], harm);
+    assert_eq!(end, refused.outcome, "more than one extra round");
+    for outcome in [Outcome::Stale, Outcome::Interrupted] {
+        let runs = [spent, next(outcome, false)];
+        let end = closes(false, &runs[..], harm);
+        assert_eq!(end.is_none(), harm > Severity::Low, "{harm:?} {outcome:?}");
+    }
+}
+
 pub(super) fn judged() -> Result<()> {
     use symbiote_core::bug::{Tried, closes};
     let grades = [
@@ -1138,6 +1160,7 @@ pub(super) fn judged() -> Result<()> {
             None,
             "a report without rest"
         );
+        after_the_limit(attempt, harm);
 
         let case = sample(Runtime::Bun);
         let dir = tempdir()?;

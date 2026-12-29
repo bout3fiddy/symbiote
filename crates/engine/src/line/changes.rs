@@ -32,8 +32,7 @@ const RESTED: &str = "UPDATE OR IGNORE line
     SET state = 'waiting', outcome = NULL, tries = 0, after_ms = 0
     WHERE kind = 'bug' AND state = 'done'
         AND outcome IN ('no_repair', 'regression', 'rejected')
-        AND body ->> '$.claim' IS NOT NULL AND body ->> '$.undo' IS NULL
-        AND body ->> '$.update' IS NULL
+        AND body ->> '$.claim' IS NOT NULL AND body ->> '$.update' IS NULL
         AND NOT EXISTS (SELECT 1 FROM line AS later
             WHERE later.kind = 'bug' AND later.same = line.same AND later.id > line.id)
         AND EXISTS (SELECT 1 FROM run
@@ -145,6 +144,7 @@ impl Repo {
 
     pub(super) fn look_again(&self, inventory: &Inventory) -> Result<()> {
         let now = crate::now_ms()?;
+        assert!(now > DAY_MS);
         self.change(|db| {
             whole::retire_actions(db)?;
             db.execute(&shelved(UNCOVERED), [])?;

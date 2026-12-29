@@ -16,7 +16,7 @@ const FINDER: &str = "SELECT above.record FROM line JOIN line AS above ON above.
 const KNOWN: &str = "SELECT count(*) > 0 FROM line WHERE kind = 'bug' AND same = ?1
     AND (state <> 'done' OR body ->> '$.hunt' = ?2
         OR ?3 AND outcome IN ('no_repair', 'regression', 'rejected')
-            AND body ->> '$.claim' IS NOT NULL AND body ->> '$.undo' IS NULL
+            AND body ->> '$.claim' IS NOT NULL
             AND id = (SELECT max(id) FROM line WHERE kind = 'bug' AND same = ?1))";
 const HUNT: &str = "SELECT json_array(json(trace.record), (
         SELECT count(*) FROM line WHERE kind = 'bug' AND body ->> '$.hunt' = trace.id))
@@ -85,6 +85,7 @@ pub(crate) fn tried(db: &Connection, bug: u64, runs: &[Trace]) -> Result<Vec<Tri
         is_sent_back: run.delivery.as_ref().is_some_and(|end| end.is_sent_back),
     });
     let mut tried = Vec::from_iter(tried);
+    assert_eq!(tried.len(), runs.len());
     if let Some(first) = tried.first_mut() {
         first.nano_usd = first.nano_usd.saturating_add(hunt_share(db, bug)?);
     }
@@ -95,6 +96,7 @@ pub(crate) fn settle(db: &Saving<'_>, bug: u64, run: u64) -> Result<()> {
     assert!(bug > 0);
     assert!(run > 0);
     let mut row = line::row(db, bug)?;
+    assert_eq!(row.id, bug);
     let is_taken = row.state == Progress::Taken;
     if row.state == Progress::Done || is_taken && row.run != Some(run) {
         return Ok(());
@@ -171,6 +173,7 @@ pub(crate) fn list(db: &Saving<'_>, plan: &Plan, bug: Bug, parent: Option<u64>) 
     };
     let basis = plan.basis.as_ref();
     let report = basis.and_then(|basis| basis.request["report"].as_str());
+    assert!(report.is_none_or(|words| !words.is_empty()));
     let asked = (draft.same(), hunt, report.is_none());
     let is_known: bool = db.query_row(KNOWN, asked, |row| row.get(0))?;
     if !is_known {

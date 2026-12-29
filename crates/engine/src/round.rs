@@ -398,10 +398,13 @@ fn after_refusal(repo: &Repo, run: &Trace, sheet: &mut Sheet) -> Result<()> {
     let (last, refusals) = (sheet.writers.last(), run.refusals());
     let others = run.refused_by().filter(|model| Some(*model) != last);
     sheet.exclude_models = others.cloned().collect();
-    sheet.is_refused = refusals > 0;
+    sheet.refusals = refusals;
     if run.is_just_refused() && symbiote_core::may_change_hands(run.run.bug, refusals) {
         sheet.kin = Some([repo.finders(run)?, repo.writers(run)?].concat());
     }
+    let is_out = |model| sheet.exclude_models.contains(model);
+    assert!(!sheet.writers.last().is_some_and(is_out));
+    assert!(sheet.kin.is_none() || refusals == 1);
     Ok(())
 }
 

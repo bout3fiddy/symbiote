@@ -58,7 +58,7 @@ pub fn ask(
     let origin = sheet.origin.clone();
     let files = standing(step, plan, snapshot)?;
     let (writers, without) = (sheet.writers.clone(), sheet.exclude_models.clone());
-    let round = usize::from(sheet.is_refused);
+    let round = sheet.refusals;
     let job = (plan, step.action().context("no job")?, sheet.word, effort);
     let stand_in =
         |tried: &[String], meter: &Meter| next(job, (&writers, &without, round), (tried, meter));
