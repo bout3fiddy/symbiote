@@ -1,6 +1,6 @@
 import type { Facts } from './facts'
 import { action_of, order, tries } from './facts'
-import type { BugRow, Run } from './store'
+import type { BugRow, Run, Yard } from './store'
 
 export type Wait = { row: BugRow; action: string; from_ms: number; until_ms: number; title: string; file: string }
 type Stay = { run: Run; action: string; from_ms: number; until_ms: number }
@@ -68,17 +68,23 @@ export function stops_at({ waits, stays }: Pick<Log, 'waits' | 'stays'>, at: num
   return stops.map((action) => ({ action, waiting: waiting.filter((each) => each.action === action), working: working.filter((each) => each.action === action).map(({ run }) => run) }))
 }
 
-export type Box = { id: number; file: string; waits: Wait[] }
+export type Box = { id: number; file: string; waits: Wait[]; rule?: number | undefined; leaves_ms?: number | undefined }
 export const box_most = 3
 
-export function boxes_of(waits: Wait[]): Box[] {
+const box_of = (file: string, waits: Wait[]): Box => ({ id: Math.min(...waits.map(({ row }) => row.id)), file, waits })
+
+export function boxes_of(waits: Wait[], known: Yard['piles']): Box[] {
+  const by_id = new Map(waits.map((wait) => [wait.row.id, wait]))
+  const boxes = (known?.piles ?? []).flatMap(({ tie, rule, leaves_ms, bugs }): Box[] => {
+    const own = bugs.flatMap((id) => by_id.get(id) ?? [])
+    for (const { row } of own) by_id.delete(row.id)
+    return own.length ? [{ ...box_of(own[0]!.file, own), rule: tie === 'rule' ? rule ?? undefined : undefined, leaves_ms: leaves_ms ?? undefined }] : []
+  })
   const files = new Map<string, Wait[]>()
-  const boxes: Box[] = []
-  const pack = (file: string, own: Wait[]) => boxes.push({ id: own[0]!.row.id, file, waits: own })
-  for (const wait of waits) {
-    if (wait.row.harm === 'critical') pack(wait.file, [wait])
+  for (const wait of by_id.values()) {
+    if (wait.row.harm === 'critical') boxes.push(box_of(wait.file, [wait]))
     else files.set(wait.file, [...(files.get(wait.file) ?? []), wait])
   }
-  for (const [file, own] of files) for (let k = 0; k < own.length; k += box_most) pack(file, own.slice(k, k + box_most))
+  for (const [file, own] of files) for (let k = 0; k < own.length; k += box_most) boxes.push(box_of(file, own.slice(k, k + box_most)))
   return boxes.sort((a, b) => b.waits.length - a.waits.length || a.waits[0]!.from_ms - b.waits[0]!.from_ms)
 }

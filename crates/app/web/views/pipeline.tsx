@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'preact/hooks'
 import type { Facts } from '../facts'
 import { ago, base, file_of, many, since, span, stage_means, stages, step_names, time } from '../facts'
 import { severity_of } from '../health'
+import { title_of } from '../invariants'
 import { to_inside } from '../links'
 import { Agent, Lines, Row, State, Words } from '../parts'
 import type { Box, Stop } from '../queue'
@@ -10,6 +11,7 @@ import type { Seats as Seated } from '../crowd'
 import { Crowd, rows_of, seat, step_y, use_spots } from '../crowd'
 import type { Run } from '../store'
 import { minute_ms } from '../store'
+import { use_rules } from './invariants'
 
 const hour_ms = 60 * minute_ms
 const moments = 96
@@ -130,10 +132,10 @@ function Platform({ name, working, cells, stuck, now }: { name: string; working:
   )
 }
 
-function Pile({ boxes, slots, count, by, plays, open, press, high }: { boxes: Box[]; slots: Seated; count: number; by: number; plays: boolean; open: boolean; press: () => void; high: number }) {
+function Pile({ boxes, names, now, slots, count, by, plays, open, press, high }: { boxes: Box[]; names: Map<number, string>; now: number; slots: Seated; count: number; by: number; plays: boolean; open: boolean; press: () => void; high: number }) {
   const by_id = new Map(boxes.map((box) => [box.id, box]))
   const more = boxes.length - slots.filter((id) => id !== null).length
-  const says = `Pile: ${many(count, 'proven bug')} waiting for up to two others in the same file. ${turned(by)} than an hour ago`
+  const says = `Pile: ${many(count, 'proven bug')} waiting for up to two others in the same file or with the same rule. ${turned(by)} than an hour ago`
   return (
     <section class="pile">
       <button class="sign" onClick={press} aria-expanded={open} aria-label={says} title={says}>
@@ -144,7 +146,11 @@ function Pile({ boxes, slots, count, by, plays, open, press, high }: { boxes: Bo
         <div class="queue" style={{ height: pitch - 5 }} />
         {Array.from({ length: high }, (_, k) => {
           const box = by_id.get(slots[k] ?? -1)
-          return <a key={k} class="box" data-full={box?.waits.length === box_most ? '' : undefined} data-empty={box ? undefined : ''} {...(box?.file ? { href: to_inside('file', box.file) } : {})} title={box ? `${many(box.waits.length, 'bug')} in ${base(box.file)}` : ''}><span class="slots"><i /><i /><i /></span><Words kind="small" cut>{box ? base(box.file) : ''}</Words></a>
+          const rule = box?.rule
+          const left = box?.leaves_ms ? box.leaves_ms - now : 0
+          const name = !box ? '' : rule ? names.get(rule) ?? 'Same rule' : base(box.file)
+          const href = !box ? '' : rule ? to_inside('rule', rule) : box.file ? to_inside('file', box.file) : ''
+          return <a key={k} class="box" data-full={box?.waits.length === box_most ? '' : undefined} data-empty={box ? undefined : ''} {...(href ? { href } : {})} title={box ? `${many(box.waits.length, 'bug')}, ${rule ? `one rule: ${name}` : name}${left > 0 ? `, leaves within ${span(left)}` : ''}` : ''}><span class="slots"><i /><i /><i /></span><Words kind="small" cut>{name}</Words>{left > 0 && <span class="left"><Words kind="small" tone="quiet">{span(left)}</Words></span>}</a>
         })}
       </div>
       <span class="more-of"><Words kind="small" firm tone="quiet">{more > 0 ? `+${more}` : ''}</Words></span>
@@ -173,6 +179,7 @@ export function Pipeline({ facts, now, narrow }: { facts: Facts; now: number; na
     return { from, stops: stops_at(log, from) }
   }), [log])
   use_play(plays, moment, move, play)
+  useEffect(() => { if (plays && narrow) turn('') }, [plays])
   const beat = is_past ? Math.floor(moment * beats) / beats : moments
   const at = held.current - (moments - beat) * moment_ms
   const stops = useMemo(() => stops_at(log, at), [log, at])
@@ -181,7 +188,9 @@ export function Pipeline({ facts, now, narrow }: { facts: Facts; now: number; na
   const deep = most.map((count, k) => queue_top + step_y * Math.max(1, rows_of(count, spots[k] ? spots[k]!.right - spots[k]!.left : 160)) + 6)
   const deepest = Math.max(...deep)
   const piled = stops.findIndex(({ action }) => action === pile)
-  const boxes = useMemo(() => boxes_of(stops[piled]!.waiting), [stops])
+  const found = use_rules(facts)
+  const names = useMemo(() => new Map(found?.rules.map((rule) => [rule.id, title_of(rule)])), [found])
+  const boxes = useMemo(() => boxes_of(stops[piled]!.waiting, is_past ? null : facts.yard.piles), [stops, is_past])
   const high = narrow ? boxes_narrow : boxes_wide
   const slots = use_slots(boxes, high)
   const seats = slots.flatMap((id) => {
@@ -197,9 +206,9 @@ export function Pipeline({ facts, now, narrow }: { facts: Facts; now: number; na
   const metro = useMemo(() => stages.map(({ name: stage, steps }) => {
     const busy = stops.filter(({ action }) => steps.includes(action)).reduce((sum, { working }) => sum + working.length, 0)
     return [
-      stage === 'Fix' && <Pile key={pile} boxes={boxes} slots={slots} count={stops[piled]!.waiting.length} by={by_hour(piled)} plays={plays} open={open === pile} press={() => turn(open === pile ? '' : pile)} high={high} />,
+      stage === 'Fix' && <Pile key={pile} boxes={boxes} names={names} now={at} slots={slots} count={stops[piled]!.waiting.length} by={by_hour(piled)} plays={plays} open={open === pile} press={() => turn(open === pile ? '' : pile)} high={high} />,
       <section key={stage} class="stage" data-stage={stage}>
-        <div class="stage-name"><Words firm tone="light">{stage}</Words><span title={many(busy, 'agent at work', 'agents at work')}><Agent size={16} mood={busy ? 'awake' : 'asleep'} /><Words firm tone="light">{String(busy)}</Words></span></div>
+        <div class="stage-name"><Words firm tone="light">{stage}</Words><span title={`${many(busy, 'agent at work', 'agents at work')}${stage === 'Find' && facts.yard.piles ? `, ${many(facts.yard.piles.kept_for_finding, 'place')} kept for it` : ''}`}><Agent size={16} mood={busy ? 'awake' : 'asleep'} /><Words firm tone="light">{String(busy)}</Words></span></div>
         <ol class="metro" style={{ '--steps': steps.length }}>
           {steps.map((step) => {
         const k = stops.findIndex(({ action }) => action === step)
@@ -224,7 +233,7 @@ export function Pipeline({ facts, now, narrow }: { facts: Facts; now: number; na
         </ol>
       </section>,
     ]
-  }), [stops, before, landed, open, plays, narrow, deep.join(), slots.join()])
+  }), [stops, before, landed, open, plays, narrow, deep.join(), slots.join(), boxes, names])
   return (
     <div class="full pipeline">
       <div class="title">

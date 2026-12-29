@@ -14,6 +14,7 @@ use std::sync::{Arc, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 use symbiote_core::pace::DAY_MS;
+use symbiote_core::pile::{Pile, Why};
 use symbiote_engine::{Repo, bounded, now_ms};
 
 const BEAT: Duration = Duration::from_millis(700);
@@ -82,7 +83,7 @@ pub struct News {
     pub version: u64,
 }
 
-type Lists = (Vec<Value>, Vec<Value>);
+type Lists = (Vec<Value>, Vec<Value>, Value);
 
 const CHECK: &str = "SELECT json_object('head', substr(key, 1, instr(key, ':') - 1),
         'failing', json_array_length(failures))
@@ -120,6 +121,7 @@ struct Sheet<'a> {
     invariants: u64,
     disputes: &'a [Value],
     rows: Option<&'a [Value]>,
+    piles: &'a Value,
 }
 
 pub struct Yard {
@@ -141,6 +143,7 @@ pub struct Yard {
     line_version: u64,
     disputes: Vec<Value>,
     rows: Vec<Value>,
+    piles: Value,
     budget: Value,
     followers: Vec<mpsc::SyncSender<News>>,
     reading: bool,
@@ -187,6 +190,7 @@ impl Yard {
             line_version: 0,
             disputes: vec![],
             rows: vec![],
+            piles: Value::Null,
             budget: Value::Null,
             followers: vec![],
             reading: false,
@@ -331,6 +335,7 @@ impl Yard {
             invariants: self.line_version,
             disputes: &self.disputes,
             rows: (self.line_version > since).then_some(&*self.rows),
+            piles: &self.piles,
         };
         assert!(sheet.runs.len() <= self.runs.kept.len());
         serde_json::to_vec(&sheet).unwrap_or_default()
@@ -376,12 +381,13 @@ impl Yard {
         }
         let found = line.and_then(|line| Ok((line, self.lists()?)));
         self.line = None;
-        if let Some((line, (disputes, rows))) = self.heard("invariants", found) {
+        if let Some((line, (disputes, rows, piles))) = self.heard("invariants", found) {
             self.line = Some(line);
-            if is_same && self.disputes == disputes && self.rows == rows {
+            let is_kept = self.disputes == disputes && self.rows == rows && self.piles == piles;
+            if is_same && is_kept {
                 return;
             }
-            (self.disputes, self.rows) = (disputes, rows);
+            (self.disputes, self.rows, self.piles) = (disputes, rows, piles);
             self.line_version = self.version + 1;
             self.step();
         }
@@ -401,7 +407,20 @@ impl Yard {
         let disputed_ids = json!(disputed).to_string();
         let rows = self.repo.read(ROWS, (disputed_ids, since, DAY_MS))?;
         assert!(disputed.len() <= self.runs.kept.len());
-        Ok((disputes, rows))
+        Ok((disputes, rows, self.piles()?))
+    }
+
+    fn piles(&self) -> Result<Value> {
+        let found = self.repo.piles()?;
+        let pile = |pile: &Pile| {
+            let leaves_ms = Some(pile.leaves_ms).filter(|_| pile.why == Why::Early);
+            let bugs: Vec<_> = pile.bugs.iter().map(|bug| bug.bug).collect();
+            assert!(!bugs.is_empty());
+            json!({"tie": pile.tie, "rule": pile.rule, "leaves_ms": leaves_ms, "bugs": bugs})
+        };
+        let piles: Vec<_> = found.piles.iter().map(pile).collect();
+        assert_eq!(piles.len(), found.piles.len());
+        Ok(json!({"kept_for_finding": found.kept_for_finding, "piles": piles}))
     }
 
     fn service(&self) -> Result<Service> {

@@ -178,6 +178,7 @@ li[data-state='checked'] > .node, li[data-state='fixed'] > .node { border-color:
 .slots > i + i { border-left: var(--spacing-hair) solid var(--color-line); }
 .box[data-full] > .slots { border-color: var(--color-ink); }
 .box[data-empty] > .slots { border-color: var(--color-line); }
+.box > .left { flex-shrink: 0; margin-left: auto; white-space: nowrap; }
 .pile > .more-of { min-height: 20px; }
 .carries { position: absolute; left: 0; top: 31px; display: flex; gap: 2px; }
 .carries > i { width: 7px; height: 4px; background: var(--color-bug); }
@@ -406,6 +407,7 @@ input::placeholder { color: var(--color-quiet); }
 @media (max-width: 1199px) {
   .heaps { columns: 2; }
   .tracks { grid-template-columns: minmax(0, 3fr) 176px minmax(0, 4fr); }
+  .box > .left { display: none; }
   .platform { column-gap: 3px; }
   .stage .count { grid-template-columns: auto auto; justify-content: center; }
   .stage .count > :first-child { grid-column: 1; }
