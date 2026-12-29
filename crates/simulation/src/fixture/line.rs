@@ -26,6 +26,7 @@ pub(super) fn replay() -> Result<()> {
     shared();
     alternating()?;
     seated();
+    broad()?;
     mixed()?;
     piled_up()?;
     held_up()?;
@@ -79,7 +80,7 @@ fn taken(working: &[Action]) -> Seats {
 
 fn ids(rows: Vec<Waiting>, working: &[Action]) -> Vec<u64> {
     let count = rows.len();
-    let ids = line_up(rows, &taken(working), false, &[]);
+    let ids = line_up(rows, &taken(working), false, false);
     let ids: Vec<_> = ids.iter().map(|row| row.id).collect();
     assert!(ids.len() <= count);
     ids
@@ -131,7 +132,7 @@ fn in_order() {
     );
     for was_idle in [false, true] {
         let begun = vec![waiting(4, Kind::Fix), asked(5, Kind::Proof)];
-        let first = line_up(begun, &taken(&[]), was_idle, &[])[0].id;
+        let first = line_up(begun, &taken(&[]), was_idle, false)[0].id;
         assert_eq!(first, 5, "an asked repair waits for another");
     }
     let starts = |row: &Waiting| row.starts(Rank::Asked, true, true);
@@ -146,7 +147,7 @@ fn shared() {
     let rows: Vec<_> = rows.collect();
     let mut working = vec![];
     for _ in 0..32 {
-        let next = line_up(rows.clone(), &Seats::new(working.clone(), 32), false, &[]);
+        let next = line_up(rows.clone(), &Seats::new(working.clone(), 32), false, false);
         working.push(next[0].step);
     }
     let count = |step| working.iter().filter(|other| **other == step).count();
@@ -179,7 +180,7 @@ fn by_turns() {
         (false, [7, 6, 4, 3, 1, 5, 2]),
         (true, [7, 3, 1, 6, 4, 2, 5]),
     ] {
-        let rows = line_up(rows.clone(), &taken(&[]), was_idle, &[]);
+        let rows = line_up(rows.clone(), &taken(&[]), was_idle, false);
         let ids: Vec<_> = rows.iter().map(|row| row.id).collect();
         assert_eq!(ids, order, "{was_idle:?}");
     }
@@ -194,7 +195,7 @@ fn by_turns() {
         (false, false, &[3, 1]),
         (true, false, &[1, 3]),
     ] {
-        let mut rows = line_up(rows.clone(), &taken(&[]), was_idle, &[]);
+        let mut rows = line_up(rows.clone(), &taken(&[]), was_idle, false);
         rows.retain(|row| row.starts(Rank::Asked, true, can_hunt));
         let ids: Vec<_> = rows.iter().map(|row| row.id).collect();
         assert_eq!(ids, order, "a find takes turns with what is asked");
@@ -335,7 +336,7 @@ pub(super) fn critical() -> Result<()> {
     let under = "UPDATE line SET parent = CASE WHEN id = 12 THEN 4
         WHEN id % 2 = 0 OR id = 13 THEN 2 ELSE 3 END WHERE kind = 'files'";
     assert_eq!(queue.0.write(under, [])?, 8);
-    for id in [12, 4, 15, 9, 1, 2, 10, 3, 11, 13, 14, 16, 6, 5, 8, 7] {
+    for id in [12, 4, 15, 10, 2, 6, 9, 8, 13, 1, 11, 3, 14, 16, 5, 7] {
         let kind = if id > 8 { Files } else { Invariant };
         if id == 15 {
             let ask = "UPDATE line SET added_by = 'agent' WHERE id = 15";
@@ -360,6 +361,40 @@ pub(super) fn critical() -> Result<()> {
         }
     }
     assert!(queue.first()?.is_none());
+    Ok(())
+}
+
+fn broad() -> Result<()> {
+    use Kind::{Files, Invariant};
+    let dir = tempdir()?;
+    let mut queue = Queue::new(dir.path())?;
+    let long = 12 * tables()?;
+    queue.add(4, Invariant, &json!({}))?;
+    queue.add(long + 6, Files, &json!({}))?;
+    for (rule, harm) in [(1, Critical), (2, Low), (3, High), (4, Critical)] {
+        queue.0.mark(&[rule], Some(harm), None, None)?;
+    }
+    let sql = "UPDATE line SET parent = max(1, id - (SELECT max(id) FROM line) + 4),
+        after_ms = iif(id > 6, 0, 9) WHERE kind = 'files'";
+    assert_eq!(queue.0.write(sql, [])?, long + 6);
+    let is_sought = || -> Result<bool> {
+        let rows = queue.0.offered(0)?;
+        Ok(rows.iter().any(|row| row.kind == Invariant))
+    };
+    assert!(!is_sought()?, "more searches of new rules than anyone does");
+    let done = "UPDATE line SET state = 'done', outcome = 'no_finding', tries = 1, takes = 1
+        WHERE id IN (5, 6)";
+    assert_eq!(queue.0.write(done, [])?, 2);
+    assert!(is_sought()?, "one rule's long list holds up the others");
+    let mut rules = vec![];
+    for _ in 0..5 {
+        let mut offered = queue.0.offered(0)?.into_iter();
+        let next = offered.find(|row| row.kind == Files);
+        let next = next.context("no search")?.id;
+        rules.push(queue.0.above(next)?[0].parent.context("no rule")?);
+        queue.begin(next, None)?;
+    }
+    assert_eq!(rules, [4, 3, 2, 1, 1], "a second search before a first");
     Ok(())
 }
 
@@ -411,7 +446,7 @@ fn rests() {
                 };
                 let rows = (3..).take(count).map(|id| waiting(id, next));
                 let rows = rows.chain([waiting(1, kind), told]).collect();
-                let rows = line_up(rows, &Seats::new(vec![], places), false, &[]);
+                let rows = line_up(rows, &Seats::new(vec![], places), false, false);
                 let is_open = rows.iter().any(|row| row.id == 1);
                 assert_eq!(!is_open, is_resting, "{kind:?} at {count} of {places}");
                 let finds = [0, count][usize::from(next == Bug)];

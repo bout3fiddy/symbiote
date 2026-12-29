@@ -61,14 +61,14 @@ Every source file gets one look for broken behavior and one for security gaps. W
 
 Symbiote works through the queue in this order:
 
-1. Project rules that have not been checked yet or whose files changed, ordered by impact, then by recent changes, then by wait time.
+1. Project rules that have not been checked yet or whose files changed, ordered by impact, then by recent changes, then by wait time. Every rule gets its first look before any gets a second, and a long list for one rule does not keep others from getting theirs.
 2. Changed files for the two general looks.
 3. Files that have not had the two general looks yet, along with the second look at a rule whose bug was just fixed.
 4. Another pass by other models when nothing else is left, starting where files were left unread or a look was cut off.
 
 What you asked for goes before all of these the first time. Another look at it waits its turn like any other.
 
-When finding files and when hunting in them, Symbiote takes separate turns between [critical rules](cli.md#mark) and the rest, starting with critical rules. A search you asked for takes neither turn, and when only one side has work it keeps going. A fresh look still comes before an unchanged repeat. Among rules with the same share of looks and the same harm, security comes first.
+First looks go to [critical rules](cli.md#mark), then to high ones, then to the rest. After that, Symbiote takes turns between critical rules and the rest when hunting. A search you asked for takes neither turn, and when only one side has work it keeps going. A fresh look still comes before an unchanged repeat. Among rules with the same share of looks and the same harm, security comes first.
 
 Once every model has looked, Symbiote rests and spends nothing.
 

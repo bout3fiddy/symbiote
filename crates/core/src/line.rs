@@ -96,6 +96,17 @@ pub struct Waiting {
 }
 
 impl Waiting {
+    pub fn is_critical(&self) -> bool {
+        assert!(self.id > 0);
+        self.harm == Some(Severity::Critical)
+    }
+
+    fn is_first(&self) -> bool {
+        assert!(self.kind == Kind::Files || self.looks == 0);
+        assert!(self.kind == Kind::Files || !self.is_changed);
+        !self.is_again && (self.looks == 0 || self.is_changed)
+    }
+
     fn turn(&self) -> Rank {
         let is_found = self.kind >= Kind::Bug;
         let turn = [self.rank, self.rank.min(Rank::Asked)][usize::from(is_found)];
@@ -209,7 +220,8 @@ impl Seats {
         let next = kind as usize + 1;
         let is_behind = |row: &Waiting| row.is_behind && row.kind == Kind::Bug;
         let is_again = |row: &Waiting| row.is_again || row.is_changed;
-        let is_extra = |row: &Waiting| is_again(row) || is_behind(row) || has_own_places(row);
+        let is_later = |row: &Waiting| row.looks > 0 || is_again(row);
+        let is_extra = |row: &Waiting| is_later(row) || is_behind(row) || has_own_places(row);
         let is_next = |row: &&Waiting| row.kind as usize == next && !is_extra(row);
         let count = waiting.iter().filter(is_next).count();
         assert!(PLACES.iter().any(|place| place.0 == kind));
@@ -254,16 +266,13 @@ pub fn is_quiet(waiting: &[Waiting], seats: &Seats) -> bool {
     is_quiet
 }
 
-pub fn line_up(
-    mut waiting: Vec<Waiting>,
-    seats: &Seats,
-    was_idle: bool,
-    last_critical: &[Kind],
-) -> Vec<Waiting> {
-    let place = |row: &Waiting| PLACES.iter().position(|place| place.0 == row.kind);
-    let open = PLACES.iter().map(|place| !seats.rests(place.0, &waiting));
-    let open: Vec<_> = open.collect();
-    assert!(waiting.iter().all(|row| place(row).is_some()));
+fn check_marks(waiting: &[Waiting]) {
+    assert!(waiting.iter().all(|row| row.id > 0));
+    assert!(
+        waiting
+            .iter()
+            .all(|row| row.looks == 0 || row.kind == Kind::Files)
+    );
     let is_kind = |is_so: bool, row: &Waiting, kind| !is_so || row.kind == kind;
     assert!(
         waiting
@@ -275,6 +284,19 @@ pub fn line_up(
             .iter()
             .all(|row| row.kind == Kind::Bug || is_kind(row.is_behind, row, Kind::Behaviour))
     );
+}
+
+pub fn line_up(
+    mut waiting: Vec<Waiting>,
+    seats: &Seats,
+    was_idle: bool,
+    was_critical: bool,
+) -> Vec<Waiting> {
+    let place = |row: &Waiting| PLACES.iter().position(|place| place.0 == row.kind);
+    let open = PLACES.iter().map(|place| !seats.rests(place.0, &waiting));
+    let open: Vec<_> = open.collect();
+    assert!(waiting.iter().all(|row| place(row).is_some()));
+    check_marks(&waiting);
     waiting.retain(|row| {
         let is_open = place(row).is_some_and(|place| open[place]);
         let is_open = is_open || row.rank < Rank::Own || has_own_places(row);
@@ -302,14 +324,15 @@ pub fn line_up(
         (first, is_late(row), row.is_again, share, place(row))
     };
     waiting.sort_by_cached_key(|row| {
-        let critical = row.harm == Some(Severity::Critical);
         let harm = (row.harm.is_some(), Reverse(row.harm));
         let is_known = row.is_again && !row.is_changed;
+        let is_later = row.takes_turn() && !row.is_first();
         let due = (!is_search(row)).then(|| priority_ms(row.harm, row.added_ms));
         let order = (
             due,
             is_known,
-            row.takes_turn() && critical == last_critical.contains(&row.kind),
+            is_later,
+            row.takes_turn() && row.is_critical() == (is_later && was_critical),
             (row.looks / LOOKS_A_TURN).saturating_sub(row.days),
             (harm, row.takes_turn() && !row.security),
             row.tries > 0,

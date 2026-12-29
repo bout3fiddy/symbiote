@@ -118,7 +118,7 @@ const WAS_IDLE: &str = "SELECT json_quote(is_idle) FROM up JOIN (
         FROM (SELECT id, record FROM run ORDER BY id DESC LIMIT 64) GROUP BY 2) USING (id)
     WHERE up.parent IS NULL AND asked IS NOT 2
     ORDER BY last DESC LIMIT 1";
-const SEARCHES: &str = "SELECT id FROM line WHERE kind = ?1 AND run IS NOT NULL
+const SEARCHES: &str = "SELECT id FROM line WHERE kind = 'files' AND run IS NOT NULL
     AND added_by NOT IN ('agent', 'idle') ORDER BY run DESC LIMIT 64";
 const LAST_SEARCH: &str = "SELECT json_quote(up.harm IS 'critical') FROM up JOIN line USING (id)
     JOIN run ON run.id = line.run AND run.record ->> '$.run.row' = line.id
@@ -724,20 +724,13 @@ impl Repo {
         assert!(working.len() <= crate::state::HISTORY_MAX);
         assert!(!working.contains(&Action::Plan));
         let seats = Seats::new(working, crate::places()?);
-        let mut last_critical = Vec::new();
-        for kind in [Kind::Files, Kind::Invariant] {
-            let own = |row: &Waiting| {
-                row.kind == kind && row.takes_turn() && row.harm == Some(Severity::Critical)
-            };
-            if waiting.iter().any(own) {
-                let sql = climbing(SEARCHES, LAST_SEARCH);
-                let last = db.read::<u8>(&sql, [json!(kind).as_str()])?;
-                if last.first() == Some(&1) {
-                    last_critical.push(kind);
-                }
-            }
+        let mut was_critical = false;
+        let own = |row: &Waiting| row.kind == Kind::Files && row.takes_turn();
+        if waiting.iter().any(|row| own(row) && row.is_critical()) {
+            let last = db.read::<u8>(&climbing(SEARCHES, LAST_SEARCH), [])?;
+            was_critical = last.first() == Some(&1);
         }
-        let offered = line_up(waiting.clone(), &seats, was_idle, &last_critical);
+        let offered = line_up(waiting.clone(), &seats, was_idle, was_critical);
         assert!(offered.len() <= waiting.len());
         Ok(Queue {
             waiting,

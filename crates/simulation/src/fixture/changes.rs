@@ -67,7 +67,7 @@ fn in_turn() {
         row(8, (true, true), Low),
         row(9, again, Low),
     ];
-    let ids = line_up(rows.to_vec(), &empty, false, &[])
+    let ids = line_up(rows.to_vec(), &empty, false, false)
         .into_iter()
         .map(|row| row.id);
     assert_eq!(ids.collect::<Vec<_>>(), [9, 6, 2, 7, 1, 8, 4, 3, 5]);
@@ -79,7 +79,7 @@ fn in_turn() {
             step: Action::Find,
             ..row(1, first, High)
         });
-        let is_open = line_up(rows, &empty, false, &[])
+        let is_open = line_up(rows, &empty, false, false)
             .iter()
             .any(|row| row.kind == kind);
         assert_eq!(is_open, look != first, "repeated looks held up find");
@@ -97,9 +97,9 @@ fn in_turn() {
         days,
         ..row(id, (looks > 3, false), harm)
     });
-    let ids = line_up(looked.to_vec(), &empty, false, &[]);
+    let ids = line_up(looked.to_vec(), &empty, false, false);
     let ids = ids.iter().map(|row| row.id).collect::<Vec<_>>();
-    assert_eq!(ids, [6, 1, 5, 4, 3, 2], "one rule keeps the others waiting");
+    assert_eq!(ids, [6, 4, 1, 2, 5, 3], "one rule keeps the others waiting");
 }
 
 fn next(repo: &Repo, answers: Answers) -> Result<(&'static str, Value)> {
