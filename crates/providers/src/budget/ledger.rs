@@ -1,7 +1,7 @@
 use crate::settings;
 use anyhow::{Context, Result, ensure};
 use serde::Deserialize;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use symbiote_core::pace::{Account, RUN_USD, USD_DAY_MAX};
 use symbiote_core::request::{Charge, FLYING_MAX, GROUP_MS, LISTED_MS, OPEN_MAX, Sent};
@@ -295,11 +295,15 @@ impl<'a> Books<'a> {
         Ok(runs.len())
     }
 
-    pub(super) fn cut_off(&self, project: &str) -> Result<usize> {
+    pub(super) fn cut_off(&self, project: &str, others: &BTreeSet<u64>) -> Result<usize> {
         assert!(!project.is_empty());
         let sql = "UPDATE request SET next_ms = ?2 + ?3
-            WHERE project = ?1 AND charge IS NULL AND next_ms IS NULL";
-        let cut = self.db.execute(sql, (project, self.now, LISTED_MS))?;
+            WHERE project = ?1 AND charge IS NULL AND next_ms IS NULL
+              AND run NOT IN (SELECT value FROM json_each(?4))";
+        let others = serde_json::to_string(others)?;
+        let cut = self
+            .db
+            .execute(sql, (project, self.now, LISTED_MS, others))?;
         assert!(cut <= OPEN_MAX);
         Ok(cut)
     }

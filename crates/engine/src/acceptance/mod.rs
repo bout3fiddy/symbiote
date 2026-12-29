@@ -436,7 +436,12 @@ impl Repo {
     }
 
     pub fn start_work(&self) -> Result<()> {
-        ensure!(self.working()?.is_empty(), "outstanding work");
+        let others = self.leaving()?;
+        let mut working = self.working()?.into_iter();
+        ensure!(
+            working.all(|job| others.contains(&job.id)),
+            "outstanding work"
+        );
         let policy = self.delivery_policy()?;
         ensure!(policy.is_none() || self.clean()?, "clean checkout required");
         let is_open = |fix: &Row| fix.merged_nr().is_none();

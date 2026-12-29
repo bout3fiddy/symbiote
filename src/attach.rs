@@ -1,8 +1,9 @@
 use super::{Access, Attach, Ordering, STOP, connect, describe, preview, report};
 use anyhow::{Result, ensure};
 use serde_json::Value;
+use std::fs::File;
 use symbiote_engine::advisory::AdvisorySource;
-use symbiote_engine::{Event, Repo, Workers, storage_home};
+use symbiote_engine::{Event, LEASE_WAIT, Repo, Workers, storage_home};
 use symbiote_providers::budget::Pace;
 use symbiote_providers::machine::Machine;
 use symbiote_providers::{factory, github};
@@ -10,6 +11,8 @@ use symbiote_service::{Host, Settings, notify};
 
 struct Live {
     json: bool,
+    is_once: bool,
+    lease: File,
 }
 
 impl Host for Live {
@@ -45,7 +48,13 @@ impl Host for Live {
     }
 
     fn report(&self, value: Value) {
+        assert!(value.is_object());
         report(value, self.json);
+    }
+
+    fn leave(&self) -> Result<()> {
+        assert!(stopped() || self.is_once);
+        Ok(self.lease.unlock()?)
     }
 }
 
@@ -73,7 +82,7 @@ pub(super) fn run(args: Attach, json: bool) -> Result<()> {
         !(automatic && args.auto_land),
         "configured GitHub delivery conflicts with local landing"
     );
-    let _lease = repo.lease()?;
+    let lease = repo.lease(LEASE_WAIT)?;
     assert!(repo.running()?);
     assert!(args.hunts_per_day > 0);
     let settings = Settings {
@@ -86,7 +95,12 @@ pub(super) fn run(args: Attach, json: bool) -> Result<()> {
         stop: stopped,
     };
     wake_on_stop(&settings, repo)?;
-    symbiote_service::run(repo, &settings, &Live { json })
+    let live = Live {
+        json,
+        is_once: settings.once,
+        lease,
+    };
+    symbiote_service::run(repo, &settings, &live)
 }
 
 fn wake_on_stop(settings: &Settings, repo: &Repo) -> Result<()> {

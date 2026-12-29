@@ -25,8 +25,7 @@ type Message = (u64, std::thread::Result<Result<Done>>);
 impl<H: Host> Service<'_, H> {
     pub(super) fn batch(&self, watch: &mut Watch<H::Access>) -> Result<Next> {
         let is_once = self.settings.once;
-        self.recover()?;
-        assert!(self.repo.working()?.is_empty());
+        self.recover(watch)?;
         let is_open = !self.repo.deliveries()?.is_empty();
         let active = self.poll_delivery(watch, true)?;
         assert!(is_open || !active, "a delivery out of nothing");
@@ -78,9 +77,10 @@ impl<H: Host> Service<'_, H> {
         self.sync_remote_head(&mut watch.access)
     }
 
-    fn due_secs(&self) -> Result<u64> {
+    fn due_secs(&self, watch: &Watch<H::Access>) -> Result<u64> {
         let now_ms = now_ms()?;
-        if !self.repo.working()?.is_empty() || self.repo.is_recheck_due(now_ms) {
+        let mut working = self.repo.working()?.into_iter();
+        if working.any(|job| !watch.is_out(&job.id)) || self.repo.is_recheck_due(now_ms) {
             return Ok(0);
         }
         let unfinished = self.repo.unfinished()?;
@@ -106,6 +106,13 @@ impl<S: SignIn> Watch<S> {
         assert!(*run > 0);
         assert!(!self.held.contains_key(&0));
         self.held.get(run).is_some_and(Option::is_none)
+    }
+
+    pub(super) fn out(&self) -> BTreeSet<u64> {
+        let out = self.held.iter().filter(|(_, round)| round.is_none());
+        let out: BTreeSet<u64> = out.map(|(run, _)| *run).collect();
+        assert!(out.iter().all(|run| self.is_out(run)));
+        out
     }
 
     pub(super) fn recover(&self, repo: &Repo) -> Result<()> {
@@ -189,6 +196,7 @@ impl Flight {
         let service = pool.service;
         assert!(!service.settings.once || batch.active() <= 1);
         watch.drain_signals()?;
+        service.follow(watch)?;
         self.delivery = service.poll_delivery(watch, false)?;
         service.sync(watch, self.delivery)?;
         if batch.draining() {
@@ -222,7 +230,7 @@ impl<H: Host> Pool<'_, H> {
         };
         let result = self.execute(watch, &mut flight);
         self.pace.finish()?;
-        if settings.auto_land {
+        if settings.auto_land && !self.service.stopped() {
             match repo.land_latest() {
                 Ok(Some(run)) => {
                     assert_eq!(run.outcome, Outcome::Landed);
@@ -236,7 +244,7 @@ impl<H: Host> Pool<'_, H> {
         if done.is_none() && self.pace.wait_ms > 0 {
             return self.service.rest(self.pace, self.since, flight.delivery);
         }
-        let due_secs = self.service.due_secs()?;
+        let due_secs = self.service.due_secs(watch)?;
         assert!(due_secs <= DAY_SECS);
         let is_spent = self.service.hunts_left()? == 0 && due_secs > 0;
         let (reason, planned_secs) = if done.is_none() && is_spent {
@@ -277,6 +285,11 @@ impl<H: Host> Pool<'_, H> {
                 });
             };
             loop {
+                let is_over = self.service.stopped();
+                if is_over {
+                    batch.drain();
+                    self.service.leave(watch)?;
+                }
                 if flight.is_due && batch.has_room(room) {
                     let task = self.pick(watch, hunters, &batch, width, &mut broken);
                     let task = task.unwrap_or_else(|error| {
@@ -297,8 +310,8 @@ impl<H: Host> Pool<'_, H> {
                 let message = receiver.recv_timeout(Duration::from_secs(wait_secs));
                 flight.is_due |= message.is_ok();
                 watch.receive_result(message, &mut batch, &mut broken)?;
-                if self.service.stopped() {
-                    batch.drain();
+                if is_over {
+                    continue;
                 }
                 width = flight.tick(self, watch, &batch).unwrap_or_else(|error| {
                     broken.note(error);
@@ -306,7 +319,7 @@ impl<H: Host> Pool<'_, H> {
                 });
             }
         })?;
-        assert!(watch.held.values().all(Option::is_some));
+        assert_eq!(watch.out(), watch.leaving);
         assert_eq!(batch.active(), 0);
         match (batch.completion(), broken.0) {
             (None | Some(Completion::Interrupted), Some(error)) => Err(error),

@@ -8,15 +8,20 @@ use crate::{Plan, Trace, talk};
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
+use std::collections::BTreeSet;
 use std::fs::{self, File, TryLockError};
 use std::io::Write;
 use std::path::Path;
+use std::time::{Duration, Instant};
 use symbiote_core::{Outcome, schedule::CutOff};
 use tempfile::NamedTempFile;
 
 pub(crate) const HISTORY_MAX: usize = 50;
 pub(crate) const REASON_BYTES_MAX: usize = 2400;
 const PAUSED: &str = "paused";
+const LEAVING: &str = "leaving-";
+const LEASE_POLL: Duration = Duration::from_millis(50);
+pub const LEASE_WAIT: Duration = Duration::from_secs(300);
 const AT_WORK: &str = "SELECT json_quote(id) FROM working
     UNION SELECT json_quote(run) FROM attempt WHERE record ->> '$.duration_ms' IS NULL";
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -97,44 +102,96 @@ impl Repo {
         }
     }
 
-    pub fn lease(&self) -> Result<File> {
+    pub fn lease(&self, wait: Duration) -> Result<File> {
+        assert!(wait <= LEASE_WAIT);
+        assert!(!LEASE_POLL.is_zero());
+        let by = Instant::now() + wait;
+        for _ in 0..=wait.as_millis() / LEASE_POLL.as_millis() {
+            if let Some(file) = self.lock("controller.lock")? {
+                return Ok(file);
+            }
+            if Instant::now() >= by {
+                break;
+            }
+            std::thread::sleep(LEASE_POLL);
+        }
+        anyhow::bail!("a controller is running")
+    }
+
+    fn lock(&self, name: &str) -> Result<Option<File>> {
         assert!(self.state_dir.is_absolute());
+        assert!(!name.contains('/'));
         folder(&self.state_dir)?;
-        let file = File::options()
-            .write(true)
-            .truncate(false)
-            .create(true)
-            .open(self.state_dir.join("controller.lock"))?;
-        file.try_lock().context("a controller is running")?;
-        Ok(file)
+        let mut file = File::options();
+        let file = file.write(true).truncate(false).create(true);
+        let file = file.open(self.state_dir.join(name))?;
+        match file.try_lock() {
+            Ok(()) => Ok(Some(file)),
+            Err(TryLockError::WouldBlock) => Ok(None),
+            Err(TryLockError::Error(error)) => Err(error.into()),
+        }
     }
 
     pub fn recover_workers(&self) -> Result<Vec<u64>> {
-        self.forget_writing();
-        let jobs = self.recover(&|_| false)?;
-        assert!(self.working()?.is_empty());
+        let others = self.leaving()?;
+        if others.is_empty() {
+            self.forget_writing();
+        }
+        let jobs = self.recover(&|run| others.contains(run))?;
+        assert!(self.working()?.iter().all(|job| others.contains(&job.id)));
         let left = self.approvals()?;
-        assert!(left.iter().all(|fix| fix.state == Progress::Waiting));
+        let is_out = |fix: &line::Row| fix.run.is_some_and(|run| others.contains(&run));
+        assert!(
+            left.iter()
+                .all(|fix| fix.state == Progress::Waiting || is_out(fix))
+        );
         Ok(jobs)
     }
 
     pub fn recover(&self, is_out: &impl Fn(&u64) -> bool) -> Result<Vec<u64>> {
-        let mut jobs: Vec<_> = self.working()?.iter().map(|job| job.id).collect();
-        let mut fixes = self.approvals()?;
-        jobs.retain(|run| !is_out(run));
-        fixes.retain(|fix| !fix.run.as_ref().is_some_and(is_out));
-        if jobs.len() + fixes.len() > 0 {
-            self.change(|db| {
-                for id in &jobs {
-                    leave(db, *id, CutOff::Killed)?;
-                }
-                let mut fixes = fixes.into_iter();
-                fixes.try_for_each(|fix| self.take_back(db, fix))
-            })?;
+        self.change(|db| {
+            let mut jobs: Vec<_> = self.working()?.iter().map(|job| job.id).collect();
+            let mut fixes = self.approvals()?;
+            jobs.retain(|run| !is_out(run));
+            fixes.retain(|fix| !fix.run.as_ref().is_some_and(is_out));
+            for id in &jobs {
+                leave(db, *id, CutOff::Killed)?;
+            }
+            for fix in fixes {
+                self.take_back(db, fix)?;
+            }
+            assert!(jobs.iter().all(|run| !is_out(run)));
+            assert!(jobs.is_sorted_by(|one, next| one < next));
+            Ok(jobs)
+        })
+    }
+
+    pub fn leave(&self, run: u64) -> Result<File> {
+        assert!(run > 0);
+        let word = self.lock(&format!("{LEAVING}{run}"))?;
+        let word = word.context("left twice")?;
+        assert!(word.metadata()?.is_file());
+        Ok(word)
+    }
+
+    pub fn leaving(&self) -> Result<BTreeSet<u64>> {
+        let mut runs = BTreeSet::new();
+        folder(&self.state_dir)?;
+        for entry in fs::read_dir(&self.state_dir)? {
+            let entry = entry?;
+            let name = entry.file_name().to_string_lossy().into_owned();
+            let Some(run) = name.strip_prefix(LEAVING) else {
+                continue;
+            };
+            let run = run.parse()?;
+            if self.lock(&name)?.is_none() {
+                runs.insert(run);
+            } else {
+                fs::remove_file(entry.path())?;
+            }
         }
-        assert!(jobs.iter().all(|run| !is_out(run)));
-        assert!(jobs.is_sorted_by(|one, next| one < next));
-        Ok(jobs)
+        assert!(runs.iter().all(|run| *run > 0));
+        Ok(runs)
     }
 
     pub fn pause(&self, is_paused: bool) -> Result<Vec<u64>> {

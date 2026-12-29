@@ -1,5 +1,7 @@
 use super::*;
 use crate::pace::{Offer, fill};
+use std::collections::BTreeSet;
+use std::fs::File;
 use std::os::unix::net::UnixDatagram;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -11,7 +13,7 @@ use symbiote_core::request::Charge;
 use symbiote_core::schedule::DELIVERY_WAIT_SECS;
 use symbiote_engine::acceptance::{Bundle, Policy, Remote, SignIn};
 use symbiote_engine::advisory::AdvisorySource;
-use symbiote_engine::{Origin, Sheet};
+use symbiote_engine::{LEASE_WAIT, Origin, Sheet};
 use symbiote_providers::budget::{Pace, store};
 use symbiote_providers::machine::{self, Machine};
 use symbiote_providers::sandbox::Unavailable;
@@ -23,6 +25,7 @@ const PATIENCE: Duration = Duration::from_secs(30);
 const POLL: Duration = Duration::from_millis(10);
 const POLLS_MAX: usize = 3_000;
 static STOP: AtomicBool = AtomicBool::new(false);
+static NEXT_STOP: AtomicBool = AtomicBool::new(false);
 static ROOM: idle::Room = idle::Room::new();
 
 pub(super) fn replay() -> Result<()> {
@@ -33,6 +36,7 @@ pub(super) fn replay() -> Result<()> {
     beside(case).context("the idle command beside the loop")?;
     muddled(case).context("a round that breaks off")?;
     broken_beside(case).context("a round that breaks off beside a long hunt")?;
+    followed(case).context("a loop that begins while another ends")?;
     handed_in(case).context("a bug handed in during a long hunt")?;
     crowded(case).context("a jar with two places left")?;
     out_of_money(case).context("steps without an allowance")?;
@@ -60,11 +64,11 @@ struct Stage {
     case: Sample,
     upstream: Upstream,
     told: SyncSender<Value>,
+    lease: Option<File>,
 }
 
 impl Stage {
     fn new(repo: &Arc<Repo>, home: &Path, is_down: bool) -> (Self, Receiver<Value>) {
-        STOP.store(false, Ordering::Relaxed);
         let (told, heard) = sync_channel(EVENTS_MAX);
         let switches = Arc::new(Switches::default());
         switches.is_down.store(is_down, Ordering::Relaxed);
@@ -77,6 +81,7 @@ impl Stage {
             case: sample(Runtime::Python),
             upstream,
             told,
+            lease: None,
         };
         (stage, heard)
     }
@@ -127,6 +132,10 @@ impl Host for Stage {
         let sent = self.told.try_send(value);
         let is_full = matches!(sent, Err(TrySendError::Full(_)));
         assert!(!is_full, "the loop talks without end");
+    }
+
+    fn leave(&self) -> Result<()> {
+        Ok(self.lease.iter().try_for_each(File::unlock)?)
     }
 }
 
@@ -263,6 +272,7 @@ struct Loop<'a> {
     home: &'a Path,
     switches: &'a Switches,
     heard: Receiver<Value>,
+    stop: &'static AtomicBool,
 }
 
 impl Loop<'_> {
@@ -319,7 +329,7 @@ impl Loop<'_> {
 
 impl Drop for Loop<'_> {
     fn drop(&mut self) {
-        STOP.store(true, Ordering::Relaxed);
+        self.stop.store(true, Ordering::Relaxed);
         let _ = notify_all(self.home);
     }
 }
@@ -347,7 +357,8 @@ fn attached(
         hunts_per_day,
         ..settings(home.path())
     };
-    let (stage, heard) = Stage::new(repo, home.path(), is_down);
+    let (mut stage, heard) = Stage::new(repo, home.path(), is_down);
+    STOP.store(false, Ordering::Relaxed);
     let asker = Origin {
         project: repo.project(),
         run: u64::MAX >> 1,
@@ -368,21 +379,15 @@ fn attached(
         pace.settle(&paid, &Charge::Answered(1))?;
         assert_eq!(untold(home.path())?, [paid.id]);
     }
-    let _lease = repo.lease()?;
+    stage.lease = Some(repo.lease(Duration::ZERO)?);
     let seen = Loop {
         repo,
         home: home.path(),
         switches: &stage.upstream.switches,
         heard,
+        stop: &STOP,
     };
-    std::thread::scope(|scope| {
-        let service = scope.spawn(|| symbiote_service::run(repo, &settings, &stage));
-        let acted = act(&seen);
-        drop(seen);
-        let ended = service.join();
-        ended.map_err(|_| anyhow::anyhow!("the loop panicked"))??;
-        acted
-    })?;
+    serve(&stage, &settings, seen, act)?;
     assert_eq!(symbiote_service::status(repo)?["event"], "stopped");
     let sql = "SELECT json_quote(id) FROM request WHERE charge IS NULL AND next_ms IS NULL";
     let running: Vec<u64> = store(home.path()).read(sql, ())?;
@@ -394,6 +399,23 @@ fn attached(
     assert!(left.is_empty(), "no record tells of a charge: {left:?}");
     assert_eq!(sockets(home.path())?.next(), None, "left its socket behind");
     Ok(())
+}
+
+fn serve(
+    stage: &Stage,
+    settings: &Settings,
+    seen: Loop<'_>,
+    act: impl FnOnce(&Loop<'_>) -> Result<()>,
+) -> Result<()> {
+    let repo = seen.repo;
+    std::thread::scope(|scope| {
+        let service = scope.spawn(|| symbiote_service::run(repo, settings, stage));
+        let acted = act(&seen);
+        drop(seen);
+        let ended = service.join();
+        ended.map_err(|_| anyhow::anyhow!("the loop panicked"))??;
+        acted
+    })
 }
 
 fn untold(home: &Path) -> Result<Vec<u64>> {
@@ -430,6 +452,7 @@ fn single(case: Sample) -> Result<()> {
     };
     let base = repo.base()?.head;
     let (stage, heard) = Stage::new(&repo, home.path(), true);
+    STOP.store(false, Ordering::Relaxed);
     let refused = symbiote_service::run(&repo, &settings, &stage);
     let refused = refused.expect_err("worked without a sandbox");
     assert!(refused.is::<Unavailable>(), "{refused:#}");
@@ -586,6 +609,57 @@ fn broken_beside(case: Sample) -> Result<()> {
         seen.switches.is_held.store(false, Ordering::Relaxed);
         seen.until("ready")?;
         assert_eq!(repo.last_run()?, 3, "began a broken step anew");
+        Ok(())
+    })
+}
+
+fn followed(case: Sample) -> Result<()> {
+    let dir = tempdir()?;
+    let repo = Arc::new(init(dir.path(), case)?);
+    add(&repo, "other.py", case.source)?;
+    attached(&repo, true, 1, |seen| {
+        seen.until("sandbox_unavailable")?;
+        seen.switches.is_held.store(true, Ordering::Relaxed);
+        seen.switches.is_down.store(false, Ordering::Relaxed);
+        seen.wake()?;
+        let is_first = seen.until("reserved")?["path"] == case.path;
+        let path = [case.path, "other.py"][usize::from(is_first)];
+        assert_eq!(seen.until("dispatch")?["id"], 1);
+        assert!(repo.lease(Duration::ZERO).is_err(), "two owners");
+        STOP.store(true, Ordering::Relaxed);
+        seen.wake()?;
+        seen.until("stopped")?;
+        assert_eq!(repo.leaving()?, BTreeSet::from([1]));
+        let (mut stage, heard) = Stage::new(&repo, seen.home, false);
+        stage.lease = Some(repo.lease(LEASE_WAIT)?);
+        NEXT_STOP.store(false, Ordering::Relaxed);
+        let settings = Settings {
+            stop: || NEXT_STOP.load(Ordering::Relaxed),
+            ..settings(seen.home)
+        };
+        report(&repo, "a limit is not kept", Some(path), None)?;
+        let next = Loop {
+            repo: &repo,
+            home: seen.home,
+            switches: &stage.upstream.switches,
+            heard,
+            stop: &NEXT_STOP,
+        };
+        serve(&stage, &settings, next, |next| {
+            assert_eq!(next.until("dispatch")?["id"], 2, "waited for the last step");
+            assert_eq!(next.until("finished")?["run"]["id"], 2);
+            assert_eq!(repo.working()?.first().map(|run| run.id), Some(1));
+            assert_eq!(repo.leaving()?, BTreeSet::from([1]));
+            seen.switches.is_held.store(false, Ordering::Relaxed);
+            next.until("ready")?;
+            assert!(repo.leaving()?.is_empty());
+            Ok(())
+        })?;
+        let stages = repo.inspect(1, false)?["stages"].take();
+        let stages = stages.as_array().context("missing stages")?;
+        let hunts = stages.iter().filter(|stage| stage["action"] == "hunt");
+        let ends: Vec<_> = hunts.map(|stage| &stage["result"]).collect();
+        assert_eq!(ends, ["found"], "began a step of the last loop anew");
         Ok(())
     })
 }

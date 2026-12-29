@@ -9,6 +9,7 @@ use serde_json::{Value, json};
 use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 use symbiote_core::{Action, Outcome, line::Kind};
 use symbiote_engine::{
     Access, Event, Plan, Repo, Runtime, SOURCE_BYTES_MAX, attached, bounded, connect,
@@ -224,7 +225,7 @@ fn refuse(refusal: &Refusal, json: bool) -> Result<()> {
 fn land(run: &Run, json: bool) -> Result<()> {
     assert!(run.id > 0);
     let repo = run.repo()?;
-    let _lease = repo.lease()?;
+    let _lease = repo.lease(Duration::ZERO)?;
     repo.recover_workers()?;
     let record = repo.land_run(run.id)?;
     assert_eq!(record.ticket.id, run.id);
@@ -237,7 +238,7 @@ fn review(run: &Run, apply: bool, json: bool) -> Result<()> {
     let connection = connect(&run.project.path, Access::Existing)?;
     let repo = &connection.repo;
     let response = if apply {
-        let _lease = repo.lease()?;
+        let _lease = repo.lease(Duration::ZERO)?;
         repo.recover_workers()?;
         repo.accept(run.id, Github::open)?
     } else {

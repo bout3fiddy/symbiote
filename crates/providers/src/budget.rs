@@ -5,6 +5,7 @@ use anyhow::{Result, ensure};
 pub use ledger::{Accounts, store};
 pub(crate) use ledger::{Books, keys};
 use serde_json::{Value, json};
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use symbiote_core::pace::{Account, Daily, RUN_USD, RateHints, Refusal, USD_DAY};
 use symbiote_core::request::{Charge, Listed, OPEN_MAX, Sent};
@@ -176,8 +177,8 @@ impl Pace {
         self.change(|books| books.runs_elsewhere(project))
     }
 
-    pub fn cut_off(&self, project: &str) -> Result<usize> {
-        self.change(|books| books.cut_off(project))
+    pub fn cut_off(&self, project: &str, others: &BTreeSet<u64>) -> Result<usize> {
+        self.change(|books| books.cut_off(project, others))
     }
 
     pub fn enter(&self, repo: &Repo) -> Result<()> {

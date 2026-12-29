@@ -2,6 +2,7 @@ use super::*;
 use crate::pace::{booked, pass};
 use resume::AnyStage;
 use std::collections::BTreeMap;
+use std::collections::BTreeSet;
 use symbiote_core::request::{CALL_MS_MAX, Charge, HOLD_NANO_USD, Listed};
 use symbiote_engine::database::Database;
 use symbiote_engine::{BudgetStop, now_ms};
@@ -116,7 +117,7 @@ impl<M> Paid<M> {
 
     pub fn recover(&mut self, repo: &Repo) -> Result<()> {
         self.pace = Pace::acquire_in(&self.home, None)?;
-        self.pace.cut_off(&repo.project())?;
+        self.pace.cut_off(&repo.project(), &BTreeSet::new())?;
         pass(&self.home, CALL_MS_MAX)?;
         for (_, row) in &mut self.listed {
             row.start_ms -= CALL_MS_MAX;

@@ -135,7 +135,7 @@ fn never_listed() -> Result<()> {
 fn stays_stopped(home: &Path, own: &Origin, unknown: u64) -> Result<()> {
     let stops = || -> Result<()> {
         let pace = Pace::acquire_in(home, None)?;
-        pace.cut_off(&own.project)?;
+        pace.cut_off(&own.project, &BTreeSet::new())?;
         let error = pace.send("any", Some(own)).err();
         let error = error.context("went on without a price")?;
         assert_eq!(error.downcast_ref(), Some(&BudgetStop::UNPRICED));
@@ -143,6 +143,19 @@ fn stays_stopped(home: &Path, own: &Origin, unknown: u64) -> Result<()> {
     };
     let books = store(home);
     let pace = Pace::acquire_in(home, None)?;
+    let elsewhere = Origin {
+        run: own.run + 9,
+        ..own.clone()
+    };
+    let flying = pace
+        .send("any", Some(&elsewhere))?
+        .ok()
+        .context("held back")?;
+    for (run, cut) in [(elsewhere.run, 0), (elsewhere.run + 1, 1)] {
+        let others = BTreeSet::from([run]);
+        assert_eq!(pace.cut_off(&own.project, &others)?, cut, "{run}");
+    }
+    pace.settle(&flying, &Charge::Refused)?;
     let pay = |from: &Origin| -> Result<u64> {
         let sent = pace.send("any", Some(from))?.ok().context("held back")?;
         pace.settle(&sent, &Charge::Answered(PRICE))?;
@@ -300,7 +313,7 @@ fn cut_short() -> Result<()> {
     let (own, other) = (origin("a", 7), origin("b", 7));
     let send = |from| pace.send("any", Some(from))?.ok().context("held back");
     let (cut, _running) = (send(&own)?, send(&other)?);
-    assert_eq!(pace.cut_off("a")?, 1);
+    assert_eq!(pace.cut_off("a", &BTreeSet::new())?, 1);
     let held = pace.send("any", Some(&own))?;
     assert!(held.is_err(), "forgot what it sent");
     assert!(pace.due()?.is_empty(), "looks before its row can show");
@@ -312,7 +325,7 @@ fn cut_short() -> Result<()> {
     assert_eq!(new, None, "took what may be a running request's charge");
     pass(dir.path(), MINUTE_MS)?;
     let paid = [back(paid, MINUTE_MS)];
-    assert_eq!(pace.cut_off("b")?, 1);
+    assert_eq!(pace.cut_off("b", &BTreeSet::new())?, 1);
     assert_eq!(pace.claim(&cut, Some(&paid))?, None, "guessed whose it is");
     let runs_on = "UPDATE request SET next_ms = NULL WHERE project = 'b'";
     store(dir.path()).change(|db| Ok(db.execute(runs_on, ())?))?;
@@ -477,7 +490,7 @@ fn interrupted() -> Result<()> {
         |pace, _, sent| pace.ended(sent),
         |pace, _, sent| pace.claim(sent, Some(&[row("own", sent, 3)])).map(|_| ()),
         |pace, _, sent| pace.claim(sent, None).map(|_| ()),
-        |pace, _, _| pace.cut_off("a").map(|_| ()),
+        |pace, _, _| pace.cut_off("a", &BTreeSet::new()).map(|_| ()),
     ];
     for (nr, work) in works.into_iter().enumerate() {
         let dir = tempdir()?;

@@ -9,6 +9,8 @@ use anyhow::{Context, Result};
 use delivery::Login;
 use notice::WORK;
 use serde_json::{Value, json};
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs::File;
 use std::os::unix::net::UnixDatagram;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -51,6 +53,7 @@ pub trait Host: Sync {
     fn advisories(&self) -> impl AdvisorySource + Send + 'static;
     fn show(&self, event: Event);
     fn report(&self, value: Value);
+    fn leave(&self) -> Result<()>;
 }
 
 struct Service<'a, H> {
@@ -65,6 +68,8 @@ struct Watch<S: SignIn> {
     is_woken: bool,
     last_sync: Option<Instant>,
     held: Held,
+    leaving: BTreeSet<u64>,
+    words: Option<BTreeMap<u64, File>>,
 }
 
 pub fn run<H: Host>(repo: &Repo, settings: &Settings, host: &H) -> Result<()> {
@@ -77,8 +82,7 @@ pub fn run<H: Host>(repo: &Repo, settings: &Settings, host: &H) -> Result<()> {
         settings,
         host,
     };
-    let socket = notice::socket(&settings.home, repo);
-    let signal = notice::listen(&socket)?;
+    let signal = notice::listen(&notice::socket(&settings.home, repo))?;
     let is_over = AtomicBool::new(false);
     std::thread::scope(|scope| {
         if !settings.once {
@@ -97,9 +101,7 @@ pub fn run<H: Host>(repo: &Repo, settings: &Settings, host: &H) -> Result<()> {
         let watched = service.watch(signal);
         is_over.store(true, Ordering::Relaxed);
         watched
-    })?;
-    std::fs::remove_file(socket)?;
-    service.mark("stopped", 0)
+    })
 }
 
 impl<H: Host> Service<'_, H> {
@@ -110,7 +112,11 @@ impl<H: Host> Service<'_, H> {
             is_woken: true,
             last_sync: None,
             held: Held::new(),
+            leaving: self.repo.leaving()?,
+            words: None,
         };
+        let others = watch.leaving.iter().map(|run| (*run, None));
+        watch.held.extend(others);
         let mut backoff = Backoff::default();
         while !self.stopped() {
             watch.drain_signals()?;
@@ -125,8 +131,11 @@ impl<H: Host> Service<'_, H> {
             let delay_secs = backoff.delay(planned_secs).min(DAY_SECS);
             assert!(delay_secs <= DAY_SECS);
             assert!(delay_secs > 0 || planned_secs.is_some());
+            if self.stopped() {
+                break;
+            }
             self.mark(reason, delay_secs)?;
-            if self.settings.once || self.stopped() {
+            if self.settings.once {
                 break;
             }
             if delay_secs > 0 {
@@ -135,7 +144,27 @@ impl<H: Host> Service<'_, H> {
                 watch.receive()?;
             }
         }
-        Ok(())
+        self.leave(&mut watch)
+    }
+
+    fn leave(&self, watch: &mut Watch<H::Access>) -> Result<()> {
+        assert!(self.stopped() || self.settings.once);
+        let mut own = watch.out();
+        own.retain(|run| !watch.leaving.contains(run));
+        assert!(own.len() <= symbiote_core::schedule::WORKERS_MAX);
+        if let Some(words) = &mut watch.words {
+            let count = words.len();
+            words.retain(|run, _| own.contains(run));
+            if words.len() < count {
+                let _ = notify(&self.settings.home, self.repo);
+            }
+            return Ok(());
+        }
+        let words = own.into_iter().map(|run| Ok((run, self.repo.leave(run)?)));
+        watch.words = Some(words.collect::<Result<_>>()?);
+        std::fs::remove_file(notice::socket(&self.settings.home, self.repo))?;
+        self.mark("stopped", 0)?;
+        self.host.leave()
     }
 
     fn stopped(&self) -> bool {
@@ -150,15 +179,44 @@ impl<H: Host> Service<'_, H> {
         Ok(())
     }
 
-    fn recover(&self) -> Result<()> {
+    fn follow(&self, watch: &mut Watch<H::Access>) -> Result<()> {
+        if watch.leaving.is_empty() {
+            return Ok(());
+        }
+        let left = self.repo.leaving()?;
+        assert!(left.is_subset(&watch.leaving));
+        if left == watch.leaving {
+            return Ok(());
+        }
+        let is_left = |run: &u64| !watch.leaving.contains(run) || left.contains(run);
+        watch.held.retain(|run, _| is_left(run));
+        watch.leaving = left;
+        assert!(watch.leaving.is_subset(&watch.out()));
+        self.close_lost(watch)
+    }
+
+    fn close_lost(&self, watch: &Watch<H::Access>) -> Result<()> {
+        assert!(watch.words.is_none());
         let pace = Pace::acquire_in(&self.settings.home, None)?;
-        pace.cut_off(&self.repo.project())?;
+        pace.cut_off(&self.repo.project(), &watch.out())?;
+        watch.recover(self.repo)
+    }
+
+    fn recover(&self, watch: &mut Watch<H::Access>) -> Result<()> {
+        self.follow(watch)?;
+        assert_eq!(watch.out(), watch.leaving);
+        assert!(watch.words.is_none());
+        let pace = Pace::acquire_in(&self.settings.home, None)?;
+        pace.cut_off(&self.repo.project(), &watch.leaving)?;
         let closed = self.repo.recover_workers()?;
         pace.enter(self.repo)?;
         assert!(closed.iter().all(|id| *id > 0));
         if !closed.is_empty() {
             let event = json!({"event":"interrupted_workers_closed","ids":closed});
             self.host.report(event);
+        }
+        if !watch.leaving.is_empty() {
+            return Ok(());
         }
         let swept = sweep(&self.settings.home);
         if let Err(error) = swept.and(self.host.tidy(&self.repo.project())) {
