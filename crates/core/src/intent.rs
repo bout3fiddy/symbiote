@@ -5,6 +5,8 @@ use std::collections::{BTreeMap, BTreeSet};
 pub const BEHAVIOURS_MAX: usize = 12;
 pub const INVARIANTS_MAX: usize = 24;
 pub const PLACES_MAX: usize = 12;
+pub const STARTS_MAX: usize = 8;
+pub const ACTION_CHARS_MAX: usize = 60;
 pub const WAYS_MAX: usize = 8;
 const SPANS_MAX: usize = 12;
 pub const SENTENCE_CHARS_MAX: usize = 300;
@@ -16,6 +18,8 @@ pub const HOW_CHARS_MAX: usize = 2000;
 const _: () = {
     assert!(BEHAVIOURS_MAX <= INVARIANTS_MAX);
     assert!(PLACES_MAX > 0);
+    assert!(STARTS_MAX <= PLACES_MAX);
+    assert!(ACTION_CHARS_MAX < SENTENCE_CHARS_MAX);
     assert!(WAYS_MAX <= INVARIANTS_MAX);
     assert!(SPANS_MAX > 1);
     assert!(SENTENCE_CHARS_MAX < HOW_CHARS_MAX);
@@ -42,7 +46,17 @@ const SETTINGS: [&str; 14] = [
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Behaviour {
     pub words: String,
+    #[serde(default)]
     pub quote: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub starts: Vec<Said>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Said {
+    pub source: String,
+    pub words: String,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -258,7 +272,39 @@ impl Behaviour {
         }
         assert!(words.chars().count() <= SENTENCE_CHARS_MAX);
         assert!(quote.chars().count() <= SENTENCE_CHARS_MAX);
-        Ok(Self { words, quote })
+        let starts = vec![];
+        Ok(Self {
+            words,
+            quote,
+            starts,
+        })
+    }
+
+    pub fn started(self, mut is_line: impl FnMut(&Said) -> bool) -> Result<Self, String> {
+        let words = sentence(&self.words).and_then(|words| brief(&words, ACTION_CHARS_MAX));
+        let words = words.map_err(|why| format!("words {why}"))?;
+        let count = self.starts.len();
+        if !(1..=STARTS_MAX).contains(&count) {
+            return Err(format!(
+                "starts has {count} entries, 1 to {STARTS_MAX} are allowed"
+            ));
+        }
+        let mut is_code = |said: &Said| said.words.contains(char::is_alphabetic) && is_line(said);
+        if let Some(said) = self.starts.iter().find(|said| !is_code(said)) {
+            let (source, line) = (&said.source, &said.words);
+            return Err(format!(
+                "starts has {line:.80} in {source:.80}: copy a line of a source file that is \
+                    no test, and give it to one action only"
+            ));
+        }
+        assert!(!words.is_empty());
+        assert!(words.chars().count() <= ACTION_CHARS_MAX);
+        let quote = String::new();
+        Ok(Self {
+            words,
+            quote,
+            ..self
+        })
     }
 }
 

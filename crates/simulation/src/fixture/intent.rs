@@ -1208,7 +1208,13 @@ fn empty() -> Result<()> {
 fn strict() {
     let quoted = |text: &str, quote: &str| {
         let (words, quote) = ("It holds.".into(), quote.into());
-        intent::Behaviour { words, quote }.checked(text).is_ok()
+        let starts = vec![];
+        let promise = intent::Behaviour {
+            words,
+            quote,
+            starts,
+        };
+        promise.checked(text).is_ok()
     };
     let text = "The balance is always > 0,\n    whatever   is paid.";
     for (quote, is_there) in [

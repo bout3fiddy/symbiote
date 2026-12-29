@@ -66,6 +66,8 @@ Symbiote works through the queue in this order:
 3. Files that have not had the two general looks yet, along with the second look at a rule whose bug was just fixed.
 4. Another pass by other models when nothing else is left, starting where files were left unread or a look was cut off.
 
+In a project with more than 12 source files where you have named no [actions](cli.md#mark), Symbiote reads the code once your documents are read and lists up to 12 things people do there, with the lines where each begins. A model then looks for what must never go wrong in each, which gives at most four rules an action. Nobody promised these rules, so their searches wait in 3, behind every rule that comes from you, your documents or a fix. If your documents, tests or comments clearly want what the code does, the guess loses.
+
 As long as both 2 and 3 have something waiting, they take turns, so in a project that changes all the time no file stays unread for ever.
 
 What you asked for goes before all of these the first time. Another look at it waits its turn like any other.

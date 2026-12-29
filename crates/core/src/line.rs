@@ -309,11 +309,16 @@ fn check_marks(waiting: &[Waiting]) {
             .iter()
             .all(|row| row.looks == 0 || row.kind == Kind::Files)
     );
+    assert!(
+        waiting
+            .iter()
+            .all(|row| !row.is_again || row.kind <= Kind::Files)
+    );
     let is_kind = |is_so: bool, row: &Waiting, kind| !is_so || row.kind == kind;
     assert!(
         waiting
             .iter()
-            .all(|row| is_kind(row.is_again || row.is_changed, row, Kind::Files))
+            .all(|row| is_kind(row.is_changed, row, Kind::Files))
     );
     let may_wait = [Kind::Bug, Kind::Proof, Kind::Behaviour];
     assert!(
@@ -343,7 +348,10 @@ pub fn line_up(mut waiting: Vec<Waiting>, seats: &Seats, last: Last) -> Vec<Wait
     });
     let is_search = |row: &Waiting| row.kind < Kind::Bug;
     let is_untouched = |row: &Waiting| row.kind == Kind::Invariant && row.takes_turn();
-    let has_untouched = waiting.iter().any(is_untouched);
+    let has_untouched = [false, true].map(|is_again| {
+        let mut alike = waiting.iter().filter(|row| row.is_again == is_again);
+        alike.any(is_untouched)
+    });
     let others = waiting.iter().filter(|row| !row.is_idle && is_search(row));
     let first = others
         .map(|row| row.rank)
@@ -357,7 +365,7 @@ pub fn line_up(mut waiting: Vec<Waiting>, seats: &Seats, last: Last) -> Vec<Wait
     let is_late = |row: &Waiting| row.rank > Rank::Report && row.is_idle == last.is_idle;
     let turn = |row: &Waiting| {
         let first = (row.turn(), is_search(row), row.rank);
-        let order = seats.order(row, has_untouched);
+        let order = seats.order(row, has_untouched[usize::from(row.is_again)]);
         (first, is_late(row), row.is_again, order)
     };
     waiting.sort_by_cached_key(|row| {

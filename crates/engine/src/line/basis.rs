@@ -2,7 +2,7 @@ use super::documents::{READ_AGAIN, RESTING, lose, parts, unruled};
 use super::looks::{conclude, ending, fixes, refusals, refuse, tries};
 use super::rule::resting;
 use super::told::SEARCHED;
-use super::whole::WHOLE;
+use super::whole::{ACTIONS, WHOLE, is_whole};
 use super::*;
 use crate::project::{Basis, CONFIGURATION, SPEC, Source};
 use crate::{Plan, Ticket, bugs};
@@ -30,7 +30,7 @@ const KNOWN: &str = "SELECT json_quote(line.words
         || iif(line.outcome = 'declined', ' (declined'
             || coalesce(': ' || (line.body ->> '$.wrong'), ' by a person') || ')', ''))
     FROM line LEFT JOIN line AS up ON up.id = line.parent
-    WHERE line.kind = ?1 AND line.added_by <> 'symbiote'
+    WHERE line.kind = ?1 AND line.added_by <> 'symbiote' AND line.body ->> '$.starts' IS NULL
         AND coalesce(line.outcome, '') NOT IN ('stale', 'duplicate')
         AND (line.body ->> '$.spans' IS NULL
             OR line.outcome = 'declined' AND line.body ->> '$.book' IS NOT NULL)
@@ -121,7 +121,7 @@ impl Row {
             }
         };
         match &self.body {
-            Body::Project(document) if document.path == WHOLE => {
+            Body::Project(document) if [WHOLE, ACTIONS].contains(&&*document.path) => {
                 tell("action", json!(document.action));
             }
             Body::Project(document) => tell("source", json!(document.path)),
@@ -129,6 +129,8 @@ impl Row {
                 tell("behaviour", json!(self.words));
                 let quote = Some(&behaviour.quote).filter(|quote| !quote.is_empty());
                 tell("quote", json!(quote));
+                let starts = Some(&behaviour.starts).filter(|starts| !starts.is_empty());
+                tell("starts", json!(starts));
                 let source = Some(&behaviour.source).filter(|source| !source.is_empty());
                 tell("source", json!(source));
             }
@@ -272,7 +274,7 @@ impl Repo {
             });
             return Ok(true);
         };
-        if matches!(&row.body, Body::Project(document) if document.path == WHOLE) {
+        if is_whole(row) {
             let Some(basis) = self.whole(plan, row)? else {
                 return Ok(false);
             };
@@ -461,7 +463,12 @@ impl Repo {
         Ok(books)
     }
 
-    fn known(&self, kind: Kind, source: Option<&str>, bytes_max: usize) -> Result<Vec<String>> {
+    pub(super) fn known(
+        &self,
+        kind: Kind,
+        source: Option<&str>,
+        bytes_max: usize,
+    ) -> Result<Vec<String>> {
         assert!(bytes_max <= KNOWN_BYTES_MAX[1]);
         let kind = json!(kind);
         let known = self.read::<String>(KNOWN, (kind.as_str(), source, KNOWN_MAX))?;
@@ -548,10 +555,7 @@ fn write_below(
         let (words, body) = match entry {
             Entry::Filed(filing) => return file(db, row.id, (filing, row.id), model),
             Entry::Wrong(why) => return refuse(db, row.id, (Disputed, why), false).map(drop),
-            Entry::Behaviour(told) => {
-                let (source, quote) = (source.to_owned(), told.quote.clone());
-                (&told.words, Body::promise(source, quote))
-            }
+            Entry::Behaviour(told) => (&told.words, Body::behaviour(source, told)),
             Entry::Invariant(told) => {
                 let name = told.formula.clone().filter(|_| source.ends_with(SPEC));
                 let formula = name.map(|name| Formula {
@@ -594,7 +598,7 @@ fn write_below(
             _ => Ok(()),
         }
     };
-    if matches!(&row.body, Body::Project(doc) if doc.action.is_some()) {
+    if basis.request["catalogue"].is_array() {
         return keep_new_rules(db, row, entries, below);
     }
     let is_empty = entries.iter().all(|entry| matches!(entry, Entry::Filed(_)));

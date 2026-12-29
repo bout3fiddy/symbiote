@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use symbiote_core::intent::{
     BEHAVIOURS_MAX, Behaviour, Entry, Filing, HOW_CHARS_MAX, Hint, INVARIANTS_MAX, Invariant,
-    NewBook, PLACES_MAX, Place, Places, Reason, Skipped, WAYS_MAX, squeezed,
+    NewBook, PLACES_MAX, Place, Places, Reason, Said, Skipped, WAYS_MAX, plain, says, squeezed,
 };
 use symbiote_core::knobs::KNOBS;
 use symbiote_core::standing::Seat;
@@ -26,6 +26,7 @@ const GAP_CHARS_MAX: usize = 300;
 const ACTION_FILES_BYTES_MAX: usize = 224 * 1024;
 const COVERED: &str = include_str!("../../prompts/derive_covered.txt");
 const ACTION: &str = include_str!("../../prompts/derive_action.txt");
+const ACTIONS: &str = include_str!("../../prompts/read_actions.txt");
 const WHOLE: &str = include_str!("../../prompts/derive_whole.txt");
 const BOOKS: &str = include_str!("../../prompts/books.txt");
 const _: () = {
@@ -55,7 +56,7 @@ pub(super) fn write(
     let job = (plan, job, None, KNOBS.hunt);
     let stand_in = |tried: &[String], meter: &Meter| next(job, (&[], &without, 0), (tried, meter));
     let prefix = match step {
-        Step::Find => context::prefix(plan, snapshot, step, false)?,
+        _ if has_code(step, basis) => context::prefix(plan, snapshot, &Step::Find, false)?,
         Step::Derive if basis.request["action"].is_string() => evidence(plan, snapshot, basis)?,
         _ => passage(basis),
     };
@@ -79,7 +80,7 @@ pub(super) fn write(
     if let Some(books) = basis.request["catalogue"].as_array() {
         assert_eq!(*step, Step::Derive);
         let rules = kept.get_mut(&basis.rows[0].id).expect("checked action");
-        if !rules.is_empty() {
+        if !rules.is_empty() && has_rules(books) {
             review(model, task, sheet, books, rules)?;
         }
     }
@@ -160,6 +161,7 @@ fn told(step: &Step, basis: &Basis) -> String {
     assert!(!basis.rows.is_empty());
     let books = ["", BOOKS][usize::from(basis.request["books"].is_array())];
     let told = match step {
+        Step::Read if has_code(step, basis) => ACTIONS,
         Step::Read => include_str!("../../prompts/read.txt"),
         Step::Derive if basis.request["action"].is_string() => ACTION,
         Step::Derive if !basis.sentences.is_empty() => WHOLE,
@@ -177,7 +179,15 @@ fn answers(
     assert!(step.is_front());
     assert!(!basis.rows.is_empty());
     let own = match step {
-        Step::Read => behaviours(data, &basis.text),
+        Step::Read if has_code(step, basis) => {
+            let mut seen = BTreeSet::new();
+            let mut is_line = |said: &Said| {
+                let line = (said.source.clone(), plain(&said.words));
+                is_line(said, (plan, snapshot)) && seen.insert(line)
+            };
+            behaviours(data, |action| action.started(&mut is_line))
+        }
+        Step::Read => behaviours(data, |promise| promise.checked(&basis.text)),
         Step::Derive if basis.request["action"].is_string() => {
             missing(data, &basis.request["catalogue"])
         }
@@ -235,10 +245,32 @@ fn reason(data: &Value, is_empty: bool) -> Option<String> {
     why.map(str::to_owned)
 }
 
-fn behaviours(data: &Value, text: &str) -> Checked {
+fn has_code(step: &Step, basis: &Basis) -> bool {
+    assert!(step.is_front());
+    assert!(!basis.rows.is_empty());
+    match step {
+        Step::Read => basis.source.is_none(),
+        _ => matches!(step, Step::Find),
+    }
+}
+
+fn is_line(said: &Said, (plan, snapshot): (&Plan, &Snapshot)) -> bool {
+    let path = &said.source;
+    if !plan.editable.contains_key(path) || plan.recipe.runtime.is_test(path) {
+        return false;
+    }
+    assert!(!path.is_empty());
+    assert!(!path.starts_with('/'));
+    context::read_source(snapshot, path).is_ok_and(|text| says(&text, &said.words))
+}
+
+fn behaviours(
+    data: &Value,
+    mut check: impl FnMut(Behaviour) -> Result<Behaviour, String>,
+) -> Checked {
     let key = ["behaviours", "behaviors"][usize::from(data["behaviors"].is_array())];
     let all = list::<Behaviour>(data, key, BEHAVIOURS_MAX).into_iter();
-    let (good, bad) = sorted(all.map(|entry| entry?.checked(text).map(Entry::Behaviour)));
+    let (good, bad) = sorted(all.map(|entry| check(entry?).map(Entry::Behaviour)));
     assert!(good.len() <= BEHAVIOURS_MAX);
     assert!(good.iter().all(|one| matches!(one, Entry::Behaviour(_))));
     let why = reason(data, good.is_empty() && bad.is_empty());
@@ -248,6 +280,14 @@ fn behaviours(data: &Value, text: &str) -> Checked {
 fn is_rule(books: &[Value], number: u64) -> bool {
     let named = number.to_string();
     books.iter().any(|book| book["rules"][&named].is_string())
+}
+
+fn has_rules(books: &[Value]) -> bool {
+    assert!(books.iter().all(|book| book["rules"].is_object()));
+    let mut rules = books.iter().filter_map(|book| book["rules"].as_object());
+    let has_rules = rules.any(|rules| !rules.is_empty());
+    assert!(!has_rules || !books.is_empty());
+    has_rules
 }
 
 fn filed(named: Filing, basis: &Basis) -> Option<Filing> {
@@ -320,7 +360,8 @@ fn invariants(data: &Value, basis: &Basis) -> Checked {
 
 #[derive(Deserialize)]
 struct Missing {
-    nearest: u64,
+    #[serde(default)]
+    nearest: Option<u64>,
     #[serde(flatten)]
     hint: Hint,
     #[serde(flatten)]
@@ -341,8 +382,8 @@ fn missing(data: &Value, catalogue: &Value) -> Checked {
                 return Err(format!("{key} needs 1 to {limit} characters"));
             }
         }
-        if !is_rule(books, nearest) {
-            return Err(format!("nearest {nearest} is no rule in request.catalogue"));
+        if has_rules(books) && !nearest.is_some_and(|nearest| is_rule(books, nearest)) {
+            return Err("nearest is no rule in request.catalogue".into());
         }
         let rule = entry.rule.checked(&[])?;
         if rule.harm < Severity::High {

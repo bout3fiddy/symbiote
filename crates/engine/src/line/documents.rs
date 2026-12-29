@@ -1,4 +1,4 @@
-use super::whole::{WHOLE, WORDS};
+use super::whole::{ACTIONS, LISTED, WHOLE, WORDS};
 use super::*;
 use crate::project::{CONFIGURATION, Inventory, SPEC};
 use crate::{Plan, Sheet};
@@ -27,7 +27,8 @@ const LOST: &str = "WITH RECURSIVE below (id) AS (
         OR state = 'done' AND kind IN ('behaviour', 'invariant') AND outcome <> 'declined'
     )";
 const VERSIONS: &str = "SELECT DISTINCT json_array(body ->> '$.path', body ->> '$.oid') FROM line
-    WHERE kind = 'project' AND coalesce(outcome, '') <> 'stale' AND body ->> '$.path' <> ?1";
+    WHERE kind = 'project' AND coalesce(outcome, '') <> 'stale'
+        AND body ->> '$.path' NOT IN (?1, ?2)";
 const RENAMED: &str = "UPDATE OR IGNORE line
     SET body = json_replace(body, '$.path', ?2, '$.source', ?2, '$.formula.file', ?2),
         words = iif(kind = 'project', ?2 || substr(words, length(?1) + 1), words),
@@ -104,7 +105,7 @@ impl Repo {
         assert!(changed.is_sorted_by_key(|(path, ..)| !path.ends_with(SPEC)));
         assert!(changed.iter().all(|(path, ..)| !path.is_empty()));
         if changed.is_empty() {
-            return self.step_back(&inventory.base.head);
+            return self.step_back(inventory);
         }
         let again = self.said_elsewhere(&changed, &documents)?;
         self.change(|db| {
@@ -117,7 +118,8 @@ impl Repo {
     }
 
     fn versions(&self) -> Result<BTreeSet<(String, String)>> {
-        let known: BTreeSet<(String, String)> = self.read(VERSIONS, [WHOLE])?.into_iter().collect();
+        let known: BTreeSet<(String, String)> =
+            self.read(VERSIONS, [WHOLE, ACTIONS])?.into_iter().collect();
         assert!(known.iter().all(|(path, _)| !path.is_empty()));
         assert!(known.iter().all(|(_, version)| !version.is_empty()));
         Ok(known)
@@ -274,6 +276,7 @@ pub(super) fn renew(
     for part in 0..parts.len() {
         let words = match parts.len() {
             1 if path == WHOLE => WORDS.to_owned(),
+            1 if path == ACTIONS => LISTED.to_owned(),
             1 => path.to_owned(),
             _ => format!("{path}, part {}", part + 1),
         };

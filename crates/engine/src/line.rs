@@ -20,7 +20,8 @@ use rusqlite::{Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
-use symbiote_core::intent::{Hint, PLACES_MAX, plain, settled};
+pub use symbiote_core::intent::Said;
+use symbiote_core::intent::{self, ACTION_CHARS_MAX, Hint, PLACES_MAX, plain, settled};
 use symbiote_core::line::{Kind, Last, OPEN_MAX, Rank, Seats, Waiting, is_quiet, line_up};
 use symbiote_core::pace::DAY_MS;
 use symbiote_core::{Action, Claim, Outcome, Severity};
@@ -36,7 +37,6 @@ const ROW_BYTES_MAX: usize = PROOF_BYTES_MAX;
 const LISTED_MAX: usize = 100;
 const ABOVE_MAX: usize = 16;
 const MARK_ROWS_MAX: usize = 256;
-const ACTION_CHARS_MAX: usize = 60;
 pub(crate) const BOOKS: &str =
     "SELECT id, words, harm, outcome, body ->> '$.name' AS name, body ->> '$.action' AS action
     FROM line
@@ -96,10 +96,12 @@ const DUE: &str = "SELECT id FROM line
     AND (kind NOT IN ('fix', 'approval') OR run IS NOT NULL) AND (kind <> 'files' OR parent NOT IN (
         SELECT id FROM line WHERE kind = 'invariant'
             AND outcome IN ('disputed', 'stale', 'duplicate', 'declined')))";
-const UP: &str = "up (id, asked, is_idle, is_wide, security, is_urgent, harm, parent) AS (
+const UP: &str =
+    "up (id, asked, is_idle, is_wide, is_guess, security, is_urgent, harm, parent) AS (
         SELECT id, CASE added_by WHEN 'agent' THEN 1 + (kind = 'bug')
                 WHEN 'symbiote' THEN iif(kind = 'files', NULL, 0) ELSE 0 END, added_by = 'idle',
-            body ->> '$.spans' IS NOT NULL, body ->> '$.security' IS 1,
+            body ->> '$.spans' IS NOT NULL, body ->> '$.starts' IS NOT NULL,
+            body ->> '$.security' IS 1,
             CASE WHEN kind = 'bug' THEN body ->> '$.update' IS NOT NULL OR harm IS 'critical'
                 WHEN kind NOT IN ('proof', 'fix', 'approval') THEN 0 END, harm, parent
         FROM line
@@ -109,6 +111,7 @@ const UP: &str = "up (id, asked, is_idle, is_wide, security, is_urgent, harm, pa
                 max(asked, iif(added_by = 'agent', 1 + (line.kind = 'bug'), 0))),
             is_idle OR added_by = 'idle' AND line.outcome IS NOT 'landed',
             is_wide OR line.body ->> '$.spans' IS NOT NULL,
+            is_guess OR line.body ->> '$.starts' IS NOT NULL,
             security OR line.body ->> '$.security' IS 1,
             coalesce(is_urgent, iif(line.kind = 'bug',
                 line.body ->> '$.update' IS NOT NULL OR line.harm IS 'critical', NULL)),
@@ -129,14 +132,16 @@ const LAST_SEARCH: &str = "SELECT json_quote(up.harm IS 'critical') FROM up JOIN
     JOIN run ON run.id = line.run AND run.record ->> '$.run.row' = line.id
     WHERE up.parent IS NULL AND NOT is_idle AND asked IS NOT TRUE
     ORDER BY line.run DESC LIMIT 1";
-const LAST_CHANGED: &str = "SELECT json_quote(EXISTS (SELECT 1 FROM line AS earlier
+const LAST_CHANGED: &str = "SELECT json_quote(is_own AND EXISTS (SELECT 1 FROM line AS earlier
         WHERE earlier.parent = latest.parent AND earlier.id < latest.id AND earlier.kind = 'files'
             AND earlier.state = 'done' AND earlier.outcome <> 'stale'
             AND earlier.body ->> '$.files[0].path' = latest.path))
-    FROM (SELECT line.id, line.parent, line.body ->> '$.files[0].path' AS path
+    FROM (SELECT line.id, line.parent, line.body ->> '$.files[0].path' AS path,
+            line.added_by = 'symbiote' AND rule.added_by = 'symbiote' AS is_own
         FROM line JOIN line AS rule ON rule.id = line.parent AND rule.kind = 'invariant'
-        WHERE line.kind = 'files' AND line.run IS NOT NULL AND line.added_by = 'symbiote'
-            AND rule.added_by = 'symbiote'
+            LEFT JOIN line AS up ON up.id = rule.parent
+        WHERE line.kind = 'files' AND line.run IS NOT NULL
+            AND (is_own OR up.body ->> '$.starts' IS NOT NULL)
         ORDER BY line.run DESC LIMIT 1) AS latest";
 const HUNTS: &str = "SELECT json_quote(count(*)) FROM due JOIN up USING (id) JOIN line USING (id)
     WHERE up.parent IS NULL AND kind = 'files' AND asked IS NOT TRUE";
@@ -177,7 +182,8 @@ const OFFERED: &str = "SELECT json_object('id', id, 'run', run, 'tries', tries, 
         'security', json(iif(security, 'true', 'false')),
         'is_urgent', json(iif(is_urgent, 'true', 'false')),
         'is_changed', json(iif(was IS NULL, 'false', 'true')),
-        'is_again', json(iif(kind = 'files' AND added_by = 'symbiote' AND (was IS NULL
+        'is_again', json(iif(is_guess AND kind IN ('behaviour', 'invariant', 'files')
+            OR kind = 'files' AND added_by = 'symbiote' AND (was IS NULL
             OR line.parent IN (SELECT id FROM line WHERE kind = 'invariant'
                 AND added_by = 'symbiote')), 'true', 'false')),
         'is_behind', json(iif(CASE kind
@@ -247,6 +253,8 @@ pub struct Document {
 pub struct Behaviour {
     pub source: String,
     pub quote: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub starts: Vec<Said>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wrong: Option<String>,
 }
@@ -257,13 +265,6 @@ pub struct Formula {
     pub file: String,
     pub name: String,
     pub definition: String,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Said {
-    pub source: String,
-    pub words: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -428,6 +429,18 @@ impl Body {
         Self::Behaviour(Behaviour {
             source,
             quote,
+            starts: Vec::new(),
+            wrong: None,
+        })
+    }
+
+    fn behaviour(source: &str, told: &intent::Behaviour) -> Self {
+        assert!(!told.words.is_empty());
+        assert_ne!(told.quote.is_empty(), told.starts.is_empty());
+        Self::Behaviour(Behaviour {
+            source: source.to_owned(),
+            quote: told.quote.clone(),
+            starts: told.starts.clone(),
             wrong: None,
         })
     }
