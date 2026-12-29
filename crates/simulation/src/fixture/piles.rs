@@ -127,6 +127,7 @@ impl Hands {
         let parts = (0..titles.len()).map(|nr| Part {
             pieces: vec![nr.min(edits.len() - 1)],
             test: test(nr),
+            invariant: None,
         });
         let parts: Vec<_> = parts.collect();
         let is_list = titles.len() > 1;

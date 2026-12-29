@@ -528,6 +528,7 @@ fn listed_two(plan: &Plan, snap: &Snapshot) -> Result<Step> {
     let part = symbiote_core::pile::Part {
         pieces: vec![0],
         test: None,
+        invariant: None,
     };
     fix.edit.parts = vec![part; 2];
     fix.proof.rest = vec![symbiote_core::pile::Listed {

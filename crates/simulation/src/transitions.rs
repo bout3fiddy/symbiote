@@ -61,6 +61,7 @@ fn rechecks() {
         let part = |test: Option<String>| Part {
             pieces: vec![0],
             test,
+            invariant: None,
         };
         let parts = list.map(|own| vec![part(test.clone()), part(own.map(str::to_owned))]);
         let edit = Edit {
@@ -340,6 +341,8 @@ fn rate_limits() {
     }
 }
 
+const RULES: [&str; 3] = ["rule 0", "rule 1", "rule 2"];
+
 fn list(pieces: [&[usize]; 3]) -> Candidate {
     let proof = |nr: usize| Proof {
         claim: symbiote_core::Claim {
@@ -364,6 +367,7 @@ fn list(pieces: [&[usize]; 3]) -> Candidate {
     let parts = pieces.iter().enumerate().map(|(nr, pieces)| Part {
         pieces: pieces.to_vec(),
         test: Some(format!("test {nr}")),
+        invariant: Some(format!("rule {nr}")),
     });
     Candidate {
         proof: Proof {
@@ -371,7 +375,7 @@ fn list(pieces: [&[usize]; 3]) -> Candidate {
             ..proof(0)
         },
         edit: Edit {
-            invariant: None,
+            invariant: Some("rule 0".into()),
             test: Some("test 0".into()),
             edits: edits.into(),
             parts: parts.collect(),
@@ -383,6 +387,8 @@ fn list(pieces: [&[usize]; 3]) -> Candidate {
 fn lists() {
     let whole = list([&[0, 3], &[1, 3], &[2, 3]]);
     assert!(whole.edit.is_split(3) && !whole.edit.is_split(2));
+    let own = |nr: usize| whole.of(nr).edit.invariant;
+    assert_eq!([0, 1, 2].map(own), RULES.map(|rule| Some(rule.into())));
     let part = |refused: &[usize], fits| {
         let refused = refused.to_vec();
         let reply = Reply::Parted { refused, fits };
@@ -402,6 +408,7 @@ fn lists() {
     let words: Vec<_> = left.edit.edits.iter().map(|edit| &*edit.before).collect();
     assert_eq!(words, ["two", "three", "shared"]);
     assert_eq!(left.edit.tests(), ["test 1", "test 2"]);
+    assert_eq!(left.edit.invariant.as_deref(), Some(RULES[1]));
     assert_eq!(left.edit.parts[0].pieces, [0, 2]);
     let pass = || Reply::Verify {
         checks: true,
@@ -415,6 +422,7 @@ fn lists() {
         assert!(own.proof.rest.is_empty() && own.edit.parts.is_empty());
         assert_eq!(own.proof.claim.title, format!("bug {nr}"));
         assert_eq!(own.edit.edits.len(), [1, 2, 1][nr]);
+        assert_eq!(own.edit.invariant.as_deref(), Some(RULES[nr]));
     }
     let mut shared = list([&[0, 3], &[1, 3], &[2, 3]]).edit;
     let blocks = ["import x", "test 0 a", "test 1 b", "test 2 c", "old end"];

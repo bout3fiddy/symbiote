@@ -74,6 +74,24 @@ pub(super) fn replay() -> Result<()> {
     .map(drop)
 }
 
+fn rule(title: &str) -> String {
+    assert!(!title.is_empty());
+    assert!(!title.contains(' '));
+    format!("The number {title} is always ten.")
+}
+
+fn each_learnt(repo: &Repo) -> Result<()> {
+    let rules = listed(repo, Kind::Behaviour)?;
+    let bugs = listed(repo, Kind::Bug)?;
+    assert_eq!(bugs.len(), TITLES.len());
+    for bug in &bugs {
+        let own = rules.iter().filter(|row| row.parent == Some(bug.id));
+        let own: Vec<_> = own.map(|row| &*row.words).collect();
+        assert_eq!(own, [rule(&bug.words)], "the rule of another bug");
+    }
+    Ok(())
+}
+
 fn late(gone: Option<&str>) -> String {
     let own = |title, due| if gone == Some(title) { due } else { 0 };
     let text = format!(
@@ -146,6 +164,7 @@ fn play(
         return left_alone(&repo, gone);
     }
     all_landed(&repo)?;
+    each_learnt(&repo)?;
     let refused = |own: &'static str| {
         let is_own = |quirk: &Quirk| {
             matches!(quirk, Worse(None)) || [Worse(Some(own)), Open(own)].contains(quirk)
@@ -271,14 +290,15 @@ impl Voice {
                 .find(|line| line.contains(&format!(" {title} =")));
             let old = old.expect("no such line");
             let new = format!("export const {title} = {due} + {nr}");
-            bugs.push(json!({"bug":bug,"pieces":[all.len()]}));
+            bugs.push(json!({"bug":bug,"pieces":[all.len()],"invariant":rule(title)}));
             all.push(json!({"path":"range.ts","before":old,"after":new}));
         }
         if is_short {
             bugs.pop();
         }
         assert!(!all.is_empty());
-        json!({"edits":all,"invariant":"Each number is ten.","bugs":bugs})
+        let told: Vec<_> = titles.iter().map(|title| rule(title)).collect();
+        json!({"edits":all,"invariant":told.join(" "),"bugs":bugs})
     }
 
     fn vote(&mut self, titles: &[String], is_open: bool) -> Result<Value> {

@@ -359,6 +359,7 @@ struct Mended {
     #[serde(default)]
     pieces: Vec<usize>,
     test: Option<String>,
+    invariant: Option<String>,
     unfixed: Option<String>,
 }
 
@@ -387,12 +388,18 @@ fn split(edit: &mut Edit, data: &Value, bugs: usize) -> Result<Left, String> {
         bug,
         pieces,
         test,
+        invariant,
         unfixed,
     } in mended
     {
+        let invariant = clean_summary(invariant);
         match clean_summary(unfixed) {
             Some(why) => left.push((bug, why)),
-            None => edit.parts.push(Part { pieces, test }),
+            None => edit.parts.push(Part {
+                pieces,
+                test,
+                invariant,
+            }),
         }
     }
     if edit.parts.is_empty() {
@@ -404,10 +411,7 @@ fn split(edit: &mut Edit, data: &Value, bugs: usize) -> Result<Left, String> {
         ));
     }
     assert_eq!(edit.parts.len() + left.len(), bugs);
-    edit.test.clone_from(&edit.parts[0].test);
-    if edit.parts.len() == 1 {
-        edit.parts.clear();
-    }
+    edit.lead();
     assert!(left.len() < bugs);
     Ok(left)
 }

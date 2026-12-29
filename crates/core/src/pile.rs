@@ -37,6 +37,8 @@ pub struct Part {
     pub pieces: Vec<usize>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub test: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub invariant: Option<String>,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
@@ -175,6 +177,17 @@ impl Edit {
         bugs
     }
 
+    pub fn lead(&mut self) {
+        assert!((1..=LISTED_MAX).contains(&self.parts.len()));
+        let first = &self.parts[0];
+        self.test.clone_from(&first.test);
+        self.invariant.clone_from(&first.invariant);
+        if self.parts.len() == 1 {
+            self.parts.clear();
+        }
+        assert!(self.parts.len() != 1);
+    }
+
     pub fn is_split(&self, bugs: usize) -> bool {
         assert!((1..=LISTED_MAX).contains(&bugs));
         let pieces = self.parts.iter().flat_map(|part| &part.pieces);
@@ -271,10 +284,7 @@ impl Edit {
         let mut left = self.clone();
         left.parts = kept.iter().map(|nr| self.parts[*nr].clone()).collect();
         gone.iter().rev().for_each(|at| left.drop_piece(*at));
-        left.test.clone_from(&left.parts[0].test);
-        if left.parts.len() == 1 {
-            left.parts.clear();
-        }
+        left.lead();
         assert_eq!(left.edits.len() + gone.len(), self.edits.len());
         assert!(!left.edits.is_empty());
         Some(left)
@@ -320,11 +330,13 @@ impl Candidate {
         let others: Vec<_> = (0..=self.proof.rest.len()).filter(|at| *at != nr).collect();
         assert_eq!(others.len(), self.proof.rest.len());
         let own = self.part(&others).filter(|_| !others.is_empty());
-        let test = self.edit.parts.get(nr).map(|part| &part.test);
-        let whole = || Edit {
-            parts: vec![],
-            test: test.unwrap_or(&self.edit.test).clone(),
-            ..self.edit.clone()
+        let whole = || {
+            let mut edit = self.edit.clone();
+            edit.parts = edit.parts.into_iter().skip(nr).take(1).collect();
+            if !edit.parts.is_empty() {
+                edit.lead();
+            }
+            edit
         };
         let edit = own.map_or_else(whole, |own| own.edit);
         assert!(edit.parts.is_empty());
