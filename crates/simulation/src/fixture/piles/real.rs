@@ -328,10 +328,11 @@ impl Voice {
             });
         }
         let way = json!({"way":"a second limit","where":"range.ts:1","closed":false});
-        let no = json!({"ways":[way],"approve":false,"reason":"incomplete","summary":WHY});
+        let mut no = json!({"ways":[way],"approve":false,"reason":"incomplete","summary":WHY});
         if titles.len() == 1 {
             return Ok([yes, no][out.len()].clone());
         }
+        no["with"] = json!([]);
         let each = (0..titles.len()).map(|nr| {
             let mut own = [&yes, &no][usize::from(out.contains(&nr))].clone();
             own["nr"] = json!(nr);
