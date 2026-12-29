@@ -31,6 +31,8 @@ pub struct Tally {
     pub minutes: f64,
     #[serde(skip)]
     pub results: u64,
+    #[serde(skip)]
+    shown: u64,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -124,6 +126,7 @@ impl Tally {
             usd: self.usd + other.usd,
             minutes: self.minutes + other.minutes,
             results: self.results + other.results,
+            shown: self.shown + other.shown,
         }
     }
 
@@ -144,6 +147,25 @@ impl Tally {
             [passed, self.tries[1]],
         ]
     }
+}
+
+fn mix(seed: u64, next: u64) -> u64 {
+    (seed ^ next).wrapping_mul(0x0100_0000_01b3)
+}
+
+fn luck(seed: u64, model: &str) -> f64 {
+    const DRAWS: u64 = 12;
+    assert!(!model.is_empty());
+    let seed = model.bytes().map(u64::from).fold(seed, mix);
+    let draws = (1..=DRAWS).map(|nr| {
+        let mut bits = seed.wrapping_add(nr.wrapping_mul(0x9e37_79b9_7f4a_7c15));
+        bits = (bits ^ (bits >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        bits = (bits ^ (bits >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        (bits ^ (bits >> 31)) as f64 / u64::MAX as f64
+    });
+    let luck = draws.sum::<f64>() - DRAWS as f64 / 2.0;
+    assert!(luck.abs() <= DRAWS as f64 / 2.0);
+    luck
 }
 
 impl Standings {
@@ -212,6 +234,7 @@ impl Standings {
             tally.open += weight;
             return;
         }
+        tally.shown += 1;
         tally.tries[kind] += weight;
         tally.right[kind] += if right { weight } else { 0.0 };
         assert!(tally.right[kind] <= tally.tries[kind]);
@@ -255,10 +278,16 @@ impl Standings {
         own
     }
 
-    fn chances(&self, job: Action, model: &str) -> [[f64; 2]; 2] {
-        let own = self.own(job, model);
+    fn all(&self, job: Action) -> Tally {
         let all = self.jobs.get(&job).into_iter().flat_map(BTreeMap::values);
         let all = all.fold(Tally::default(), Tally::add);
+        assert!(all.shown <= all.results);
+        assert!(all.count() <= all.tried());
+        all
+    }
+
+    fn chances(&self, job: Action, model: &str, all: &Tally) -> [[f64; 2]; 2] {
+        assert!(all.results >= self.own(job, model).results);
         let share = |[right, tries]: [f64; 2], usual: f64| (right + usual) / (tries + 1.0);
         let [stopped, passed] = all.shares(job).map(|all| share(all, PRIOR));
         assert!(
@@ -271,19 +300,21 @@ impl Standings {
             assert!(right > 0.0 && right <= 1.0);
             [right, right * (1.0 - right) / (own[1] + 2.0)]
         };
-        let own = own.shares(job);
+        let own = self.own(job, model).shares(job);
         [chance(own[0], stopped), chance(own[1], passed)]
     }
 
     pub fn stricter<'a>(&self, job: Action, one: &'a str, two: &'a str) -> Option<&'a str> {
         assert_ne!(one, two);
-        let [known, drawn] = [0.0, LUCK].map(|luck| {
-            let [one, two] = [one, two].map(|model| {
-                let [[right, spread], _] = self.chances(job, model);
-                right + luck * self.luck(job, model) * spread.sqrt()
-            });
-            one.total_cmp(&two)
+        assert!(!one.is_empty() && !two.is_empty());
+        let all = self.all(job);
+        let seed = self.seed(job, |tally| tally.shown);
+        let [left, right] = [one, two].map(|model| {
+            let [[caught, spread], _] = self.chances(job, model, &all);
+            [caught, caught + LUCK * luck(seed, model) * spread.sqrt()]
         });
+        assert!(left.iter().chain(&right).all(|chance| chance.is_finite()));
+        let [known, drawn] = [0, 1].map(|at| left[at].total_cmp(&right[at]));
         let first = if known.is_gt() { one } else { two };
         assert!(!first.is_empty());
         (known == drawn && known.is_ne()).then_some(first)
@@ -291,9 +322,8 @@ impl Standings {
 
     fn worth(&self, job: Action, model: &str) -> [f64; 3] {
         let own = self.own(job, model);
-        let all = self.jobs.get(&job).into_iter().flat_map(BTreeMap::values);
-        let all = all.fold(Tally::default(), Tally::add);
-        let [[stopped, doubtful], [passed, unsure]] = self.chances(job, model);
+        let all = self.all(job);
+        let [[stopped, doubtful], [passed, unsure]] = self.chances(job, model, &all);
         let (quality, spread) = (stopped + passed, doubtful + unsure);
         let usual_usd = all.cost(self.need) / (all.paid() + 1.0);
         let usd = (own.cost(self.need) + usual_usd) / (own.paid() + 1.0);
@@ -305,22 +335,10 @@ impl Standings {
         [quality - price, doubt, spread.sqrt()]
     }
 
-    fn luck(&self, job: Action, model: &str) -> f64 {
-        const DRAWS: u64 = 12;
+    fn seed(&self, job: Action, count: impl Fn(&Tally) -> u64) -> u64 {
         let all = self.jobs.get(&job).into_iter().flat_map(BTreeMap::values);
-        let mix = |seed: u64, next: u64| (seed ^ next).wrapping_mul(0x0100_0000_01b3);
-        let now = all.map(|tally| tally.results);
-        let seed = now.fold(job as u64 + 1, |seed, now| mix(seed ^ (seed >> 32), now));
-        let seed = model.bytes().map(u64::from).fold(seed, mix);
-        let draws = (1..=DRAWS).map(|nr| {
-            let mut bits = seed.wrapping_add(nr.wrapping_mul(0x9e37_79b9_7f4a_7c15));
-            bits = (bits ^ (bits >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
-            bits = (bits ^ (bits >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
-            (bits ^ (bits >> 31)) as f64 / u64::MAX as f64
-        });
-        let luck = draws.sum::<f64>() - DRAWS as f64 / 2.0;
-        assert!(luck.abs() <= DRAWS as f64 / 2.0);
-        luck
+        all.map(count)
+            .fold(job as u64 + 1, |seed, now| mix(seed ^ (seed >> 32), now))
     }
 
     pub fn pick<'a>(
@@ -348,12 +366,13 @@ impl Standings {
         if seat == Seat::Trial && !pool.iter().any(|model| self.own(job, model).count() > 0.0) {
             return left.min_by(|a, b| tried(a).total_cmp(&tried(b)));
         }
+        let seed = self.seed(job, |tally| tally.results);
         let score = |model: &str| {
             let [worth, doubt, spread] = self.worth(job, model);
             assert!(worth.is_finite());
             match seat {
                 Seat::Known => worth - doubt,
-                Seat::Trial | Seat::Alone => worth + LUCK * self.luck(job, model) * spread,
+                Seat::Trial | Seat::Alone => worth + LUCK * luck(seed, model) * spread,
             }
         };
         let scored = left.map(|model| (model, score(model)));

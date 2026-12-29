@@ -28,10 +28,14 @@ pub(super) fn efficiency_pool_and_panel_replay() -> Result<()> {
     panel_repair(&plan, &snap)?;
     twice(&plan, &snap)?;
     seats(&mut plan, &snap)?;
+    let known = plan.standings.clone();
     stricter(&mut plan, &snap)?;
-    resumed(&repo, &mut plan, &snap, false)?;
-    plan.standings = Default::default();
-    resumed(&repo, &mut plan, &snap, true)
+    disputed(&mut plan, &snap)?;
+    for cut_off in 1..=3 {
+        ordered(&repo, &mut plan, &snap, cut_off)?;
+    }
+    plan.standings = known;
+    resumed(&repo, &mut plan, &snap)
 }
 
 fn install_panel_project(root: &Path) -> Result<()> {
@@ -192,7 +196,7 @@ fn serious(
 }
 
 fn partial(plan: &Plan, snap: &Snapshot, review: &Step) -> Result<()> {
-    for silent in [2, 3] {
+    for silent in 0..4 {
         let model = Seated {
             silent: Some(silent),
             cut_off: None,
@@ -204,13 +208,21 @@ fn partial(plan: &Plan, snap: &Snapshot, review: &Step) -> Result<()> {
         let mut sheet = Sheet::default();
         assert!(team.execute(review, plan, snap, &mut sheet)? == Reply::Review(true));
         let calls = &sheet.meter.calls;
-        assert_eq!(calls.len(), if silent == 2 { 5 } else { 4 });
-        if silent == 2 {
-            assert_eq!(calls[4].instead_of.as_deref(), Some(GLM));
-            let family = symbiote_core::model_family;
-            let spare = family(calls[4].model.as_deref().context("missing stand-in")?);
-            assert!(![ERGO, GLM].map(family).contains(&spare));
-        }
+        assert_eq!(calls.len(), 6, "approved with an answer missing");
+        let gone = [ERGO, GLM][silent / 2];
+        assert_eq!(calls[4].instead_of.as_deref(), Some(gone));
+        let family = symbiote_core::model_family;
+        let spare = calls[4].model.as_deref().context("missing stand-in")?;
+        assert!(![ERGO, GLM].map(family).contains(&family(spare)));
+        assert_eq!(calls[5].model.as_deref(), Some(spare));
+        let told = calls[4..].iter().filter_map(|call| call.summary.as_deref());
+        let mut told = Vec::from_iter(told);
+        told.sort_unstable();
+        let both = [
+            "review_changes approved supported",
+            "review_open approved supported",
+        ];
+        assert_eq!(told, both, "the stand-in heard one question");
     }
     Ok(())
 }
@@ -320,19 +332,7 @@ fn seated(
 
 fn stricter(plan: &mut Plan, snap: &Snapshot) -> Result<()> {
     let job = symbiote_core::Action::Review;
-    let claim = symbiote_core::Claim {
-        severity: Some(Severity::High),
-        ..Default::default()
-    };
-    let proof = symbiote_core::Proof {
-        claim,
-        failure: "x".into(),
-        judge_reasons: vec![],
-        update: None,
-    };
-    let edit = fixed(snap)?;
-    let review = Step::Review(symbiote_core::Candidate { proof, edit });
-    let known = std::mem::take(&mut plan.standings);
+    let review = proposal(snap, Some(Severity::High))?;
     for is_lead in [false, true] {
         plan.standings = Default::default();
         for model in MODELS {
@@ -363,9 +363,7 @@ fn stricter(plan: &mut Plan, snap: &Snapshot) -> Result<()> {
             assert_eq!(asked[0] == ERGO, is_lead, "{asked:?}");
         }
     }
-    doubted(plan)?;
-    plan.standings = known;
-    Ok(())
+    doubted(plan)
 }
 
 fn doubted(plan: &mut Plan) -> Result<()> {
@@ -379,10 +377,14 @@ fn doubted(plan: &mut Plan) -> Result<()> {
     }
     let mut at_once = [0; 2];
     for _ in 0..200 {
-        standings.voted(job, &[(GLM, Some(false))], Truth::Open, 1.0);
+        standings.tried(job, DEEPSEEK, Truth::Shown(true), true, 1.0);
         let pairs = [(GLM, ERGO), (KIMI, ERGO)];
         for (count, (one, two)) in at_once.iter_mut().zip(pairs) {
             let first = standings.stricter(job, one, two);
+            for lone in [one, two] {
+                standings.voted(job, &[(lone, Some(false))], Truth::Open, 1.0);
+                assert_eq!(first, standings.stricter(job, one, two), "drew again");
+            }
             assert_eq!(first, standings.stricter(job, two, one));
             *count += usize::from(first.is_none());
             assert_ne!(first, Some(one), "rose without a proof");
@@ -393,11 +395,30 @@ fn doubted(plan: &mut Plan) -> Result<()> {
     Ok(())
 }
 
-fn resumed(repo: &Repo, plan: &mut Plan, snap: &Snapshot, serious: bool) -> Result<()> {
+fn ranked(plan: &mut Plan, [lead, strict]: [&str; 2]) {
     let job = symbiote_core::Action::Review;
+    assert_ne!(lead, strict);
+    plan.standings = Default::default();
+    for model in MODELS {
+        for nr in 0..40 {
+            let caught = match *model {
+                own if own == strict => true,
+                own if own == lead => nr % 2 == 0,
+                own => own == KIMI && nr % 10 == 0,
+            };
+            let standings = &mut plan.standings;
+            standings.tried(job, model, Truth::Shown(true), *model == lead, 1.0);
+            standings.tried(job, model, Truth::Shown(false), caught, 1.0);
+        }
+    }
+    assert_eq!(plan.standings.line(job, MODELS, &[])[0], lead);
+    assert_eq!(plan.standings.stricter(job, lead, strict), Some(strict));
+}
+
+fn proposal(snap: &Snapshot, severity: Option<Severity>) -> Result<Step> {
     let proof = symbiote_core::Proof {
         claim: symbiote_core::Claim {
-            severity: serious.then_some(Severity::Critical),
+            severity,
             ..Default::default()
         },
         failure: "x".into(),
@@ -405,28 +426,121 @@ fn resumed(repo: &Repo, plan: &mut Plan, snap: &Snapshot, serious: bool) -> Resu
         update: None,
     };
     let edit = fixed(snap)?;
-    let review = Step::Review(symbiote_core::Candidate { proof, edit });
-    let run = 1 + u64::from(serious);
+    Ok(Step::Review(symbiote_core::Candidate { proof, edit }))
+}
+
+#[derive(Default)]
+struct Disputed {
+    asked: Vec<String>,
+    told: Vec<Value>,
+}
+
+impl Model for Disputed {
+    fn complete(&mut self, input: Request<'_>) -> Result<Response> {
+        let voter = input.profile.id.to_owned();
+        model::scripted(input, |request| {
+            let stage = request["messages"][2]["content"].as_str();
+            let stage: Value = serde_json::from_str(stage.context("no stage")?)?;
+            self.asked.push(voter.clone());
+            self.told.extend(stage.get("dispute").cloned());
+            let is_yes = voter != GLM;
+            let reason = ["ambiguous", "supported"][usize::from(is_yes)];
+            let vote = json!({"approve": is_yes, "reason": reason, "summary": voter});
+            let usage = json!({"input_tokens":10,"output_tokens":5});
+            Ok(metered_response(vote, usage))
+        })
+    }
+}
+
+fn disputed(plan: &mut Plan, snap: &Snapshot) -> Result<()> {
+    let review = proposal(snap, Some(Severity::High))?;
+    let mut told = vec![];
+    for (is_ordered, first) in [(false, ERGO), (true, GLM)] {
+        plan.standings = Default::default();
+        if is_ordered {
+            ranked(plan, [ERGO, GLM]);
+        }
+        let model = Disputed::default();
+        let sandbox = Disposable::new(sample(Runtime::Bun))?;
+        let mut team = Team { model, sandbox };
+        let mut sheet = Sheet::default();
+        assert!(team.execute(&review, plan, snap, &mut sheet)? == Reply::Review(true));
+        assert_eq!(team.model.asked[0], first);
+        assert_eq!(team.model.told.len(), 1);
+        told.append(&mut team.model.told);
+    }
+    assert_eq!(told[0], told[1], "the arbiter saw the positions reversed");
+    Ok(())
+}
+
+fn begun(repo: &Repo, run: u64) -> Result<symbiote_engine::Origin> {
     let insert = "INSERT INTO run (id, record, written) VALUES (?1, '{}', ?1)";
     assert_eq!(repo.write(insert, [run])?, 1);
-    let sheet = || symbiote_engine::Sheet {
-        origin: Some(symbiote_engine::Origin {
-            project: repo.project(),
-            run,
-            attempt: 1,
-            step: "any".into(),
-        }),
+    Ok(symbiote_engine::Origin {
+        project: repo.project(),
+        run,
+        attempt: 1,
+        step: "any".into(),
+    })
+}
+
+fn ordered(repo: &Repo, plan: &mut Plan, snap: &Snapshot, cut_off: usize) -> Result<()> {
+    let review = proposal(snap, Some(Severity::Critical))?;
+    let run = 1 + cut_off as u64;
+    let origin = begun(repo, run)?;
+    let sheet = || Sheet {
+        origin: Some(origin.clone()),
         ..Default::default()
     };
-    let mut team = Team {
-        model: Seated {
-            silent: (!serious).then_some(0),
-            cut_off: Some(if serious { 3 } else { 2 }),
-            refuses: None,
-            asked: vec![],
-        },
-        sandbox: Disposable::new(sample(Runtime::Bun))?,
+    let model = Seated {
+        silent: None,
+        cut_off: Some(cut_off),
+        refuses: None,
+        asked: vec![],
     };
+    let sandbox = Disposable::new(sample(Runtime::Bun))?;
+    let mut team = Team { model, sandbox };
+    ranked(plan, [ERGO, GLM]);
+    let mut first = sheet();
+    let fault = team.execute(&review, plan, snap, &mut first);
+    let fault = fault.expect_err("went on without money");
+    assert!(fault.is::<BudgetStop>());
+    assert_eq!(first.meter.calls.len(), cut_off + 1);
+    let order = [GLM, GLM, ERGO, ERGO];
+    assert_eq!(team.model.asked, order[..=cut_off]);
+    let gone = "DELETE FROM talk WHERE rowid = (SELECT max(rowid) FROM talk WHERE run = ?1)";
+    assert_eq!(repo.write(gone, [run])?, 1);
+    ranked(plan, [GLM, ERGO]);
+    team.model.cut_off = None;
+    let mut resumed = sheet();
+    let reply = team.execute(&review, plan, snap, &mut resumed)?;
+    assert!(reply == Reply::Review(true));
+    let asked = &team.model.asked[cut_off + 1..];
+    assert_eq!(asked, &order[cut_off..], "paid again or turned the order");
+    let calls = &resumed.meter.calls;
+    assert_eq!(calls.len(), order.len());
+    for call in calls {
+        assert_eq!(call.summary.is_some(), call.input_tokens.is_some());
+    }
+    Ok(())
+}
+
+fn resumed(repo: &Repo, plan: &mut Plan, snap: &Snapshot) -> Result<()> {
+    let job = symbiote_core::Action::Review;
+    let review = proposal(snap, None)?;
+    let origin = begun(repo, 1)?;
+    let sheet = || Sheet {
+        origin: Some(origin.clone()),
+        ..Default::default()
+    };
+    let model = Seated {
+        silent: Some(0),
+        cut_off: Some(2),
+        refuses: None,
+        asked: vec![],
+    };
+    let sandbox = Disposable::new(sample(Runtime::Bun))?;
+    let mut team = Team { model, sandbox };
     let mut first = sheet();
     let fault = team.execute(&review, plan, snap, &mut first);
     let fault = fault.expect_err("went on without money");
@@ -435,30 +549,15 @@ fn resumed(repo: &Repo, plan: &mut Plan, snap: &Snapshot, serious: bool) -> Resu
         let over = "DELETE FROM talk WHERE who = ?1";
         assert_eq!(repo.write(over, [who])?, 1);
     }
-    if serious {
-        assert_eq!(first.meter.calls.len(), 4);
-        let gone = "DELETE FROM talk WHERE run = ?1 AND who LIKE 'review_still %'";
-        assert_eq!(repo.write(gone, [run])?, 1);
-    }
-    let kept = team.model.asked[1 + usize::from(serious)].clone();
+    let kept = team.model.asked[1].clone();
     plan.standings.starts(job, &kept, [200, 200]);
     assert_eq!(plan.standings.line(job, MODELS, &[])[0], kept);
     (team.model.silent, team.model.cut_off) = (None, None);
-    let mut resumed = sheet();
-    let reply = team.execute(&review, plan, snap, &mut resumed)?;
+    let reply = team.execute(&review, plan, snap, &mut sheet())?;
     assert!(reply == Reply::Review(true));
-    let calls = &resumed.meter.calls;
-    if serious {
-        assert_eq!(calls.len(), 4);
-        let labels = calls.iter().filter_map(|call| call.summary.as_deref());
-        assert!(labels.eq(["review_open approved supported"]));
-        for call in calls {
-            assert_eq!(call.summary.is_some(), call.input_tokens.is_some());
-        }
-    }
-    let asked = &team.model.asked[3 + usize::from(serious)..];
+    let asked = &team.model.asked[3..];
     assert_eq!(asked.len(), 1, "paid again for {kept}: {asked:?}");
-    assert_eq!(asked[0] == kept, serious);
+    assert_ne!(asked[0], kept);
     Ok(())
 }
 
@@ -480,7 +579,7 @@ fn cases() -> Vec<Case> {
     vec![
         ([yes(), yes(), yes()], Ok(()), 3),
         ([yes(), yes(), yes()], Ok(()), 3),
-        ([yes(), Value::Null, yes()], Ok(()), 3),
+        ([yes(), Value::Null, yes()], Ok(()), 5),
         ([yes(), shown(), yes()], Err(("incomplete", 1)), 3),
         ([yes(), no("incomplete", closed.clone()), yes()], Ok(()), 4),
         ([yes(), no("regression", way.clone()), yes()], Ok(()), 4),
@@ -491,8 +590,8 @@ fn cases() -> Vec<Case> {
             3,
         ),
         ([garbled.clone(), shown(), yes()], Err(("incomplete", 1)), 3),
-        ([garbled.clone(), yes(), yes()], Ok(()), 4),
-        ([yes(), garbled, yes()], Ok(()), 3),
+        ([garbled.clone(), yes(), yes()], Ok(()), 5),
+        ([yes(), garbled, yes()], Ok(()), 5),
         ([stray, yes(), yes()], Err(("regression", 1)), 3),
         ([yes(), bare, yes()], Ok(()), 4),
         ([yes(), yes(), shown()], Err(("incomplete", 1)), 3),
@@ -502,14 +601,7 @@ fn cases() -> Vec<Case> {
 }
 
 fn twice(plan: &Plan, snap: &Snapshot) -> Result<()> {
-    let proof = symbiote_core::Proof {
-        claim: symbiote_core::Claim::default(),
-        failure: "x".into(),
-        judge_reasons: vec![],
-        update: None,
-    };
-    let edit = fixed(snap)?;
-    let review = Step::Review(symbiote_core::Candidate { proof, edit });
+    let review = proposal(snap, None)?;
     let mut lead = String::new();
     for (answers, end, votes) in cases() {
         let (asks, heard) = std::sync::mpsc::sync_channel(8);
@@ -540,14 +632,23 @@ fn twice(plan: &Plan, snap: &Snapshot) -> Result<()> {
             continue;
         }
         assert_eq!([by(0), by(1)], [[lead.clone()], [lead.clone()]]);
-        assert_eq!(by(2).len(), 1, "the second reviewer had another question");
+        assert_eq!(
+            by(2).len(),
+            1 + votes / 5,
+            "the second reviewer had another question"
+        );
         let marked = sheet.meter.calls.iter().filter(|call| {
             matches!(
                 call.reason.as_deref(),
                 Some("approved" | "rejected" | "invalid_vote")
             )
         });
-        assert_eq!(marked.count(), votes - 1, "one reviewer voted twice");
+        let mut marked = Vec::from_iter(marked.map(|call| call.model.as_deref()));
+        let count = marked.len();
+        assert!((2..votes).contains(&count));
+        marked.sort_unstable();
+        marked.dedup();
+        assert_eq!(marked.len(), count, "one reviewer voted twice");
         if let Err((reason, told)) = end {
             assert_eq!(sheet.meter.reason.as_deref(), Some(reason));
             let correction = sheet.correction.context("no word for the writer")?;
@@ -581,7 +682,8 @@ impl Model for Twice {
         };
         let is_open = has("still happen with this patch?");
         let is_first = voter == self.lead;
-        let nr = has("works less well with it?").then_some(0);
+        let is_lead = is_first || self.lead.is_empty();
+        let nr = (is_lead && has("works less well with it?")).then_some(0);
         let nr = nr.or(is_open.then_some(2 - usize::from(is_first)));
         self.asks.send((nr, voter))?;
         let vote = match nr {

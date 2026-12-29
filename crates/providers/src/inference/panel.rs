@@ -83,46 +83,40 @@ pub(super) fn evaluate(
         evidence: Vec::new(),
         is_final: false,
     };
+    let underway = [CHANGES, STILL].map(|seat| voters.begun.iter().any(|(job, _)| job == seat));
     let one = voters.pick(ballot.seat(), who).expect("a voter");
     let two = is_review.then(|| voters.pick(Seat::Trial, STILL));
     let two = two.map(|two| two.expect("a second voter"));
     assert!(two.is_none_or(|two| model_family(two) != model_family(one)));
-    if let Some(two) = two {
-        let is_new = task.plan.update.is_none();
-        let prompts = is_new.then(|| questions(stage));
-        let pair = prompts.as_ref().map_or([stage; 2], |pair| pair.each_ref());
-        let both = is_new && step.asks_twice(None);
-        let lead = (one, CHANGES, both || sheet.asks_twice);
-        let seats = [lead, (two, STILL, both)];
-        let first = both.then(|| task.plan.standings.stricter(job, one, two));
-        let seats = match first.flatten() {
-            Some(first) if first == two => [seats[1], seats[0]],
-            _ => seats,
-        };
-        let ask = if first.flatten().is_some() {
-            in_turn
-        } else {
-            at_once
-        };
-        ask(model, task, seats, (pair, both), (&mut ballot, sheet))?;
+    let is_new = is_review && task.plan.update.is_none();
+    let asked = is_new.then(|| questions(stage));
+    let pair = asked.as_ref().map_or([stage; 2], |pair| pair.each_ref());
+    let both = is_new && step.asks_twice(None);
+    let prompts = (pair, both);
+    let is_twice = is_new && (both || sheet.asks_twice);
+    let seats = two.map(|two| [(one, CHANGES, is_twice), (two, STILL, both)]);
+    if let Some(seats) = seats {
+        let first = both.then(|| begins(&task.plan.standings, seats, underway));
+        ask(
+            model,
+            task,
+            seats,
+            (first.flatten(), prompts),
+            (&mut ballot, sheet),
+        )?;
     } else {
         let mut local = Sheet::default();
         let said = vote(model, task, one, stage, &mut local);
         ballot.record(one, said, local, sheet)?;
     }
-    while ballot.verdict().is_none()
-        && let Some(voter) = voters.pick(ballot.seat(), next)
-    {
-        let mut payload = stage.clone();
-        ballot.dispute(&task.plan.target, &mut payload);
-        let mut local = Sheet::default();
-        let task = Exchange { who: next, ..task };
-        let vote = vote(model, task, voter, &payload, &mut local);
-        if let Some(call) = local.meter.calls.first_mut() {
-            call.instead_of = ballot.silent.pop();
-        }
-        ballot.record(voter, vote, local, sheet)?;
-    }
+    let task = Exchange { who: next, ..task };
+    settle(
+        model,
+        (task, &mut voters),
+        seats,
+        (stage, prompts),
+        (&mut ballot, sheet),
+    )?;
     let is_ours = rule_of(task).is_some();
     Ok(match ballot.conclude(sheet)? {
         Reply::WrongInvariant | Reply::SourcesDisagree if !is_ours => Reply::Judge(false),
@@ -132,43 +126,94 @@ pub(super) fn evaluate(
 
 type Seated<'a> = (&'a str, &'a str, bool);
 
-fn at_once(
-    model: &mut impl ModelProvider,
-    task: Exchange<'_>,
+fn begins(
+    standings: &Standings,
     [lead, trial]: [Seated<'_>; 2],
-    prompts: ([&Value; 2], bool),
-    (ballot, sheet): (&mut Ballot, &mut Sheet),
-) -> Result<()> {
+    underway: [bool; 2],
+) -> Option<usize> {
     assert_ne!(lead.0, trial.0);
-    let (mut first, mut second) = (Sheet::default(), Sheet::default());
-    let (left, right) = model.run_parallel(
-        |worker| closely(worker, task, lead, prompts, &mut first),
-        |worker| closely(worker, task, trial, prompts, &mut second),
-    );
-    assert!(right.is_some() || second.meter.calls.is_empty());
-    let expected = sheet.meter.calls.len() + first.meter.calls.len() + second.meter.calls.len();
-    let result = ballot.record(lead.0, left, first, sheet);
-    let sibling = right.map_or(Ok(()), |right| ballot.record(trial.0, right, second, sheet));
-    assert_eq!(sheet.meter.calls.len(), expected);
-    result.and(sibling)
+    assert!(lead.2 && trial.2);
+    match underway {
+        [true, true] => None,
+        [true, false] => Some(0),
+        [false, true] => Some(1),
+        [false, false] => standings
+            .stricter(Action::Review, lead.0, trial.0)
+            .map(|first| usize::from(first == trial.0)),
+    }
 }
 
-fn in_turn(
+fn ask(
     model: &mut impl ModelProvider,
     task: Exchange<'_>,
     seats: [Seated<'_>; 2],
-    prompts: ([&Value; 2], bool),
+    (first, prompts): (Option<usize>, ([&Value; 2], bool)),
     (ballot, sheet): (&mut Ballot, &mut Sheet),
 ) -> Result<()> {
     assert!(ballot.votes.is_empty());
-    assert!(seats.iter().all(|(_, _, is_twice)| *is_twice));
-    for seat in seats {
-        if ballot.verdict().is_some() {
-            break;
+    let mut heard = Vec::with_capacity(seats.len());
+    if let Some(first) = first {
+        for at in [first, 1 - first] {
+            let mut local = Sheet::default();
+            let said = closely(model, task, seats[at], prompts, &mut local);
+            let is_over = match &said {
+                Ok(own) => own.as_ref().is_some_and(|own| own.is_final),
+                Err(_) => true,
+            };
+            heard.push((at, said, local));
+            if is_over {
+                break;
+            }
         }
+    } else {
+        let (mut left, mut right) = (Sheet::default(), Sheet::default());
+        let (one, two) = model.run_parallel(
+            |worker| closely(worker, task, seats[0], prompts, &mut left),
+            |worker| closely(worker, task, seats[1], prompts, &mut right),
+        );
+        assert!(two.is_some() || right.meter.calls.is_empty());
+        heard.push((0, one, left));
+        heard.extend(two.map(|two| (1, two, right)));
+    }
+    heard.sort_by_key(|(at, ..)| *at);
+    assert!(!heard.is_empty() && heard.len() <= seats.len());
+    let mut result = Ok(());
+    for (at, said, local) in heard {
+        result = result.and(ballot.record(seats[at].0, said, local, sheet));
+    }
+    result
+}
+
+fn settle(
+    model: &mut impl ModelProvider,
+    (task, voters): (Exchange<'_>, &mut Voters<'_>),
+    mut seats: Option<[Seated<'_>; 2]>,
+    (stage, prompts): (&Value, ([&Value; 2], bool)),
+    (ballot, sheet): (&mut Ballot, &mut Sheet),
+) -> Result<()> {
+    assert_eq!(seats.is_some(), ballot.job == Action::Review);
+    assert!(ballot.votes.len() + ballot.silent.len() <= VOTERS_MAX);
+    while ballot.verdict().is_none() {
+        let gone = ballot.silent.pop();
+        let mut left = seats.iter_mut().flatten();
+        let empty = left.find(|(voter, _, is_twice)| *is_twice && gone.as_deref() == Some(*voter));
+        let who = empty.as_ref().map_or(task.who, |seat| seat.1);
+        let Some(voter) = voters.pick(ballot.seat(), who) else {
+            break;
+        };
         let mut local = Sheet::default();
-        let said = closely(model, task, seat, prompts, &mut local);
-        ballot.record(seat.0, said, local, sheet)?;
+        let said = if let Some(seat) = empty {
+            seat.0 = voter;
+            closely(model, task, *seat, prompts, &mut local)
+        } else {
+            let mut payload = stage.clone();
+            ballot.dispute(&task.plan.target, &mut payload);
+            vote(model, Exchange { who, ..task }, voter, &payload, &mut local)
+        };
+        if let Some(call) = local.meter.calls.first_mut() {
+            call.instead_of = gone;
+        }
+        ballot.record(voter, said, local, sheet)?;
     }
     Ok(())
 }
@@ -222,6 +267,7 @@ fn closely(
     let is_led = match (&left, &right) {
         (Ok(Some(left)), Ok(Some(right))) => right.weight() > left.weight(),
         (Ok(None), Ok(Some(right))) => !right.vote.approve,
+        (Ok(Some(left)), Ok(None)) => left.vote.approve,
         _ => false,
     };
     let [mut aside, leading] = if is_led {
@@ -238,7 +284,11 @@ fn closely(
     }
     let (left, right) = (left?, right?);
     let (mut said, other) = if is_led { (right, left) } else { (left, right) };
-    assert!(!is_led || said.as_ref().is_some_and(|said| !said.vote.approve));
+    if said.is_none() && other.is_some() {
+        let halves = [worse.who, still.who].map(|who| format!("{who} {voter}"));
+        local.over.extend(halves);
+    }
+    assert!(!is_led || said.as_ref().is_none_or(|said| !said.vote.approve));
     if let (Some(said), Some(other)) = (&mut said, other)
         && !other.vote.approve
     {
