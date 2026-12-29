@@ -5,6 +5,7 @@ use symbiote_core::{Candidate, Claim, Proof};
 use symbiote_engine::Sheet;
 use symbiote_providers::check_sandbox;
 
+const HELD: u64 = 50;
 const MARK: &str = "check_spec.py";
 const LINTED: &str = r#"{"packageManager":"bun@1.3.5","scripts":{
     "typecheck":"if grep -q broken check_spec.py; then exit 3; fi","test":"true"}}"#;
@@ -29,6 +30,7 @@ pub(super) fn replay() -> Result<()> {
         ..case
     };
     waits(case)?;
+    crowded(case).context("more held repairs than open runs")?;
     gone(case)
 }
 
@@ -111,6 +113,42 @@ fn waits(case: Sample) -> Result<()> {
     assert_eq!(last.ticket.base, repo.base()?, "stayed on a broken main");
     assert_eq!(team.model.calls, 5, "wrote the repair again");
     assert_eq!(team.sandbox.trips, trips + 5, "took the old proof on trust");
+    Ok(())
+}
+
+fn crowded(case: Sample) -> Result<()> {
+    let dir = tempdir()?;
+    let repo = init(dir.path(), case)?;
+    intent::commit(&repo, MARK, Some("broken\n"))?;
+    let mut team = script::script(case)?;
+    let first = round(&repo, &mut team, true)?.context("missing round")?;
+    let id = first.ticket.id;
+    for nr in 1..=HELD {
+        let run = "INSERT INTO run (id, record, proof, written)
+            SELECT id + ?2, json_set(record, '$.run.id', id + ?2), proof,
+                (SELECT max(written) + 1 FROM run)
+            FROM run WHERE id = ?1";
+        let fix = "INSERT INTO line (kind, parent, words, body, same, added_by, after_ms, run)
+            SELECT kind, parent, words, body, same || ?2, added_by, after_ms, run + ?2
+            FROM line WHERE kind = 'fix' AND run = ?1";
+        for copy in [run, fix] {
+            assert_eq!(repo.write(copy, (id, nr))?, 1);
+        }
+    }
+    let mut controller = Controller {
+        repo: &repo,
+        options: options(),
+        emit: &mut |_| {},
+    };
+    let mut held = Held::new();
+    let new = controller.pick(&mut held, team.models())?;
+    let new = new.context("held repairs stop all new work")?;
+    assert!(new.run > id + HELD, "took a repair that waits for main");
+    intent::commit(&repo, MARK, Some("mended\n"))?;
+    let sql = "UPDATE line SET after_ms = 0 WHERE kind = 'fix'";
+    assert_eq!(repo.write(sql, [])? as u64, HELD + 1);
+    let woken = controller.pick(&mut held, team.models())?;
+    assert_eq!(woken.map(|task| task.run), Some(id), "lost a held repair");
     Ok(())
 }
 

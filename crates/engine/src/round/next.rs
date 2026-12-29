@@ -114,16 +114,15 @@ impl Look {
                 due.push((*run, *rank));
             }
         }
-        assert!(due.len() <= state::HISTORY_MAX);
+        assert!(due.len() <= self.line.offered.len() + self.paused.len());
         due.retain(|(run, _)| !is_out(run));
         assert!(due.iter().all(|(run, _)| *run > 0));
         due.into_iter().min_by_key(|(_, rank)| *rank)
     }
 
     pub(super) fn is_full(&self) -> bool {
-        assert!(self.open_runs <= state::HISTORY_MAX);
         assert!(self.open_runs >= self.paused.len());
-        self.open_runs == state::HISTORY_MAX
+        self.open_runs >= state::HISTORY_MAX
     }
 }
 
@@ -197,7 +196,8 @@ impl Repo {
     pub(super) fn open_runs(db: &Reader) -> Result<usize> {
         let sql = "SELECT id FROM working UNION SELECT id FROM unfinished
             UNION SELECT run FROM line
-                WHERE state = 'waiting' AND kind IN ('proof', 'fix') AND run IS NOT NULL";
+                WHERE state = 'waiting' AND kind IN ('proof', 'fix') AND run IS NOT NULL
+                    AND body ->> '$.attempts.held' IS NULL";
         let runs = db.read::<u64>(&format!("SELECT json_quote(id) FROM ({sql})"), [])?;
         assert!(runs.iter().all(|run| *run > 0));
         Ok(runs.len())
