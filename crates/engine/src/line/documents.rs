@@ -9,6 +9,7 @@ use symbiote_core::{Reply, clipped};
 const PART_BYTES_MAX: usize = 8 * 1024;
 const REPLACED: &str = "UPDATE line SET state = 'done', outcome = 'stale'
     WHERE kind = 'project' AND body ->> '$.path' = ?1 AND body ->> '$.oid' <> ?2
+        AND body ->> '$.action' IS NULL
         AND outcome IS NOT 'stale'
         AND (state = 'waiting' OR state = 'done' AND NOT EXISTS (
             SELECT 1 FROM line WHERE state = 'taken' AND kind IN ('behaviour', 'invariant')))";
@@ -280,6 +281,8 @@ pub(super) fn renew(
             path: path.to_owned(),
             oid: version.to_owned(),
             part: u32::try_from(part)?,
+            action: None,
+            seen: None,
         };
         let draft = Draft {
             parent: None,

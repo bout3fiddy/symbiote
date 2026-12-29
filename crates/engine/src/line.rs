@@ -199,6 +199,10 @@ pub struct Document {
     pub path: String,
     pub oid: String,
     pub part: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub action: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seen: Option<u32>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -440,6 +444,9 @@ impl Draft {
     pub(crate) fn same(&self) -> String {
         let words = plain(&self.words);
         let same = match &self.body {
+            Body::Project(document) if document.action.is_some() => {
+                json!([document.path, document.action])
+            }
             Body::Project(document) => json!([document.path, document.oid, document.part]),
             Body::Behaviour(_) => json!([words]),
             Body::Invariant(rule) if !rule.spans.is_empty() => json!([words, whole::WHOLE]),
@@ -676,6 +683,9 @@ impl Repo {
             let sql = "UPDATE line SET body = json_patch(body, ?2)
                 WHERE id IN (SELECT value FROM json_each(?1))";
             assert_eq!(db.execute(sql, (wanted, patch.to_string()))?, ids.len());
+            if action.is_some() {
+                whole::retire_actions(db)?;
+            }
             Ok(json!({"rows":ids,"changes":patch}))
         })
     }

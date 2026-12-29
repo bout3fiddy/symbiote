@@ -14,12 +14,14 @@ use symbiote_core::intent::{
 };
 use symbiote_core::knobs::KNOBS;
 use symbiote_core::standing::Seat;
-use symbiote_core::{Reply, Step};
+use symbiote_core::{Reply, Severity, Step};
 use symbiote_engine::line::{Body, Row};
 use symbiote_engine::{Basis, Meter, Plan, Sheet, Snapshot};
 
 const UNREAD: &str = "no entry in rules has this row as a number. Read what it needs and \
     give it one, or leave it out again: a guess does harm";
+const ACTION_RULES_MAX: usize = 4;
+const ACTION: &str = include_str!("../../prompts/derive_action.txt");
 const WHOLE: &str = include_str!("../../prompts/derive_whole.txt");
 const BOOKS: &str = include_str!("../../prompts/books.txt");
 
@@ -101,6 +103,7 @@ fn told(step: &Step, basis: &Basis) -> String {
     let books = ["", BOOKS][usize::from(basis.request["books"].is_array())];
     let told = match step {
         Step::Read => include_str!("../../prompts/read.txt"),
+        Step::Derive if basis.request["action"].is_string() => ACTION,
         Step::Derive if !basis.sentences.is_empty() => WHOLE,
         Step::Derive => include_str!("../../prompts/derive.txt"),
         _ => include_str!("../../prompts/find.txt"),
@@ -117,6 +120,7 @@ fn answers(
     assert!(!basis.rows.is_empty());
     let own = match step {
         Step::Read => behaviours(data, &basis.text),
+        Step::Derive if basis.request["action"].is_string() => missing(data),
         Step::Derive if !basis.sentences.is_empty() => rules(data, basis),
         Step::Derive => invariants(data, basis),
         _ => return found(data, basis, (plan, snapshot)),
@@ -251,6 +255,35 @@ fn invariants(data: &Value, basis: &Basis) -> Checked {
         bad,
         Some(note),
     )
+}
+
+fn missing(data: &Value) -> Checked {
+    let all = list::<Invariant>(data, "invariants", ACTION_RULES_MAX).into_iter();
+    let (good, mut bad) = sorted(all.map(|entry| {
+        let rule = entry?.checked(&[])?;
+        if rule.harm < Severity::High {
+            return Err("give only critical or high rules".into());
+        }
+        Ok(Entry::Invariant(Invariant {
+            spans: BTreeSet::new(),
+            filing: Filing::default(),
+            name: None,
+            ..rule
+        }))
+    }));
+    assert!(good.len() <= ACTION_RULES_MAX);
+    let why = data["why"]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    if good.is_empty() && bad.is_empty() && why.is_none() {
+        bad.push("say why there are no missing rules".into());
+    }
+    let note = why
+        .filter(|_| good.is_empty() && bad.is_empty())
+        .map(str::to_owned);
+    assert!(note.is_none() || good.is_empty());
+    (good, bad, note)
 }
 
 fn rules(data: &Value, basis: &Basis) -> Checked {

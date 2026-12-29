@@ -146,6 +146,7 @@ impl Repo {
     pub(super) fn look_again(&self, inventory: &Inventory) -> Result<()> {
         let now = crate::now_ms()?;
         self.change(|db| {
+            whole::retire_actions(db)?;
             db.execute(&shelved(UNCOVERED), [])?;
             Ok(db.execute(RESTED, (now, DAY_MS))?)
         })?;

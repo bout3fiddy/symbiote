@@ -172,7 +172,7 @@ const BASICS: [Scene; 6] = [
     ("concurrent work", recovery::queue_replay),
 ];
 
-const SCENES: [Scene; 53] = [
+const SCENES: [Scene; 54] = [
     ("candidate checks", crate::gateway::checks::replay),
     ("known holes", advisory::holes),
     ("resolved update", preview::replay),
@@ -220,6 +220,7 @@ const SCENES: [Scene; 53] = [
     ("several finds", finds::replay),
     ("rules of the whole application", whole::replay),
     ("rules in books", books::replay),
+    ("missing rules by action", books::actions),
     ("changed files", changes::replay),
     ("reported bug", reported::replay),
     ("rows by hand", told::replay),
@@ -320,7 +321,13 @@ fn set_aside(repo: &Repo) -> Result<()> {
         repo.add_row(&Draft {
             parent: None,
             words: path.clone(),
-            body: Body::Project(Document { path, oid, part: 0 }),
+            body: Body::Project(Document {
+                path,
+                oid,
+                part: 0,
+                action: None,
+                seen: None,
+            }),
             added_by: SYMBIOTE.into(),
             run: None,
         })?;

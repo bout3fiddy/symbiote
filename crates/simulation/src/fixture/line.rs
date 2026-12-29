@@ -661,6 +661,8 @@ fn document(part: u32) -> Draft {
         path: "README.md".into(),
         oid: "a".repeat(40),
         part,
+        action: None,
+        seen: None,
     };
     draft(None, "README.md, as it stands", Body::Project(document))
 }

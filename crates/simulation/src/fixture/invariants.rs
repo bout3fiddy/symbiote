@@ -540,6 +540,8 @@ fn grown(repo: &Repo) -> Result<()> {
         path: "formal/TouchWake.tla".into(),
         oid: "a".repeat(40),
         part: 0,
+        action: None,
+        seen: None,
     };
     let spec = add(repo, None, "formal/TouchWake.tla", Body::Project(spec))?;
     let promise = |words: &str| {

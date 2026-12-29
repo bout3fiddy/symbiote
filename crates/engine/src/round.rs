@@ -816,8 +816,8 @@ impl Round {
     }
 
     fn adopt(&mut self, db: &Saving<'_>, reply: &mut Reply, sheet: &mut Sheet) -> Result<()> {
-        if let Reply::Rows(answers) = &*reply {
-            assert!(!reply.has_rows() || sheet.meter.model.is_some());
+        assert!(!reply.has_rows() || sheet.meter.model.is_some());
+        if let Reply::Rows(answers) = reply {
             let model = sheet.meter.model.as_deref().unwrap_or(line::SYMBIOTE);
             return line::write_down(db, (&self.ticket, &self.plan), answers, model);
         }

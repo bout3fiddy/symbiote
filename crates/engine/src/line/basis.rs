@@ -43,17 +43,20 @@ const SIBLINGS: &str = "SELECT json_quote(near.body ->> '$.quote')
         AND near.outcome IS NOT 'stale' AND near.body ->> '$.quote' <> ''
     ORDER BY near.id LIMIT ?2";
 const SHELVED: &str = "SELECT json_array(book, id, words) FROM (
-        SELECT book, id, words, NOT EXISTS (SELECT 1 FROM json_each(spans)
-            WHERE value ->> '$.source' = ?2) AS elsewhere FROM ruled
+        SELECT book, id, words, CASE WHEN ?3 IS NULL THEN NOT EXISTS (
+            SELECT 1 FROM json_each(spans) WHERE value ->> '$.source' = ?2)
+            ELSE book NOT IN (SELECT id FROM book WHERE action = ?3) END AS elsewhere FROM ruled
     ) ORDER BY elsewhere, row_number() OVER (PARTITION BY book, elsewhere ORDER BY id), book
     LIMIT ?1";
 const NAME_BYTES_MAX: usize = 160;
+const CATALOGUE: &str = "SELECT json_array(id, coalesce(name, words), coalesce(action = ?2, 0))
+    FROM book ORDER BY coalesce(action = ?2, 0) DESC, id LIMIT ?1";
 const TITLES: &str = "SELECT json_array(id, coalesce(name, words), words) FROM book
     ORDER BY id LIMIT ?1";
 const FILABLE: &str = "SELECT json_array(
         coalesce(line.body ->> '$.formula.file', up.body ->> '$.source', ''),
         coalesce(nullif(line.body ->> '$.formula.definition', ''),
-            nullif(up.body ->> '$.quote', ''), bug.words), line.harm)
+            nullif(up.body ->> '$.quote', ''), bug.words, up.body ->> '$.action'), line.harm)
     FROM line LEFT JOIN line AS up ON up.id = line.parent
         LEFT JOIN line AS bug ON bug.id = up.parent AND bug.kind = 'bug'
     WHERE line.id = ?1 AND line.kind = 'invariant' AND line.body ->> '$.spans' IS NULL
@@ -108,7 +111,9 @@ impl Row {
             }
         };
         match &self.body {
-            Body::Project(document) if document.path == WHOLE => {}
+            Body::Project(document) if document.path == WHOLE => {
+                tell("action", json!(document.action));
+            }
             Body::Project(document) => tell("source", json!(document.path)),
             Body::Behaviour(behaviour) => {
                 tell("behaviour", json!(self.words));
@@ -375,22 +380,38 @@ impl Repo {
             }
         }
         if is_unfiled {
-            basis.request["books"] = json!(self.catalogue(basis.source.as_deref())?);
+            let action = request["action"].as_str();
+            request["books"] = json!(self.catalogue(source, action)?);
         }
         Ok(())
     }
 
-    fn catalogue(&self, source: Option<&str>) -> Result<Vec<Value>> {
+    pub(super) fn catalogue(
+        &self,
+        source: Option<&str>,
+        action: Option<&str>,
+    ) -> Result<Vec<Value>> {
         let bytes_max = KNOWN_BYTES_MAX[1];
-        let books = self.read::<(u64, String, String)>(&shelved(TITLES), [KNOWN_MAX])?;
-        let books = books.into_iter().map(|(book, name, _)| {
+        let titles = (KNOWN_MAX, action);
+        let books = self.read::<(u64, String, u8)>(&shelved(CATALOGUE), titles)?;
+        let books = books.into_iter().map(|(book, name, own)| {
             let name = clipped(&name, NAME_BYTES_MAX);
-            json!({"book": book, "name": name, "rules": {}})
+            let mut title = json!({"book": book, "name": name, "rules": {}});
+            if own == 1 {
+                title["own"] = json!(true);
+            }
+            title
         });
         let bytes = |book: &Value| book.to_string().len() + 1;
-        let mut books = fitting(books.collect(), bytes_max - 1, bytes);
+        let titles_max = if action.is_some() {
+            bytes_max / 2
+        } else {
+            bytes_max - 1
+        };
+        let mut books = fitting(books.collect(), titles_max, bytes);
         let mut used = json!(books).to_string().len();
-        let rules = self.read::<(u64, u64, String)>(&shelved(SHELVED), (KNOWN_MAX, source))?;
+        let rules =
+            self.read::<(u64, u64, String)>(&shelved(SHELVED), (KNOWN_MAX, source, action))?;
         for (book, rule, words) in rules {
             let rule = rule.to_string();
             let more = rule.len() + json!(words).to_string().len() + 4;
@@ -422,7 +443,7 @@ impl Repo {
 pub(crate) fn write_down(
     db: &Saving<'_>,
     (ticket, plan): (&Ticket, &Plan),
-    answers: &[(u64, Vec<Entry>)],
+    answers: &mut [(u64, Vec<Entry>)],
     model: &str,
 ) -> Result<()> {
     assert!(answers.len() <= RULES_MAX as usize);
@@ -431,15 +452,39 @@ pub(crate) fn write_down(
     let held = rows::<Row>(db, HELD, [ticket.id])?;
     ensure!(!held.is_empty(), "another run has the row");
     for row in &held {
-        match answers.iter().find(|(id, _)| *id == row.id) {
-            Some((_, entries)) => write_below(db, (row, basis, plan), entries, model)?,
-            None => put_back(db, row, 0)?,
+        let Some((_, entries)) = answers.iter_mut().find(|(id, _)| *id == row.id) else {
+            put_back(db, row, 0)?;
+            continue;
+        };
+        if matches!(&row.body, Body::Project(doc) if doc.action.is_some()) {
+            keep_new_rules(db, entries)?;
         }
+        write_below(db, (row, basis, plan), entries, model)?;
     }
     match held[0].body {
         Body::Project(_) => ask_on(db, basis),
         _ => Ok(()),
     }
+}
+
+fn keep_new_rules(db: &Saving<'_>, entries: &mut Vec<Entry>) -> Result<()> {
+    const EXISTS: &str = "SELECT EXISTS (SELECT 1 FROM line
+        WHERE kind = 'invariant' AND outcome IS NOT 'stale'
+            AND (same = json_array(?1, NULL) OR words = ?2 COLLATE NOCASE))";
+    assert!(entries.len() <= INVARIANTS_MAX);
+    let mut seen = BTreeSet::new();
+    for entry in std::mem::take(entries) {
+        let Entry::Invariant(rule) = &entry else {
+            bail!("expected a rule for the action")
+        };
+        let key = plain(&rule.words);
+        let known: bool = db.query_row(EXISTS, (&key, &rule.words), |row| row.get(0))?;
+        if !known && seen.insert(key) {
+            entries.push(entry);
+        }
+    }
+    assert_eq!(entries.len(), seen.len());
+    Ok(())
 }
 
 fn write_below(

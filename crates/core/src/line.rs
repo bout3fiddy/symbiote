@@ -152,8 +152,14 @@ pub struct Known {
 pub fn is_due(known: &Known) -> bool {
     assert!(known.sources <= known.sentences);
     assert!(known.fresh <= known.sentences);
-    let is_new = known.fresh.saturating_mul(FRESH_SHARE) >= known.sentences;
-    known.open == 0 && known.sources > 1 && is_new
+    known.open == 0 && known.sources > 1 && enough_new(known.sentences, known.fresh)
+}
+
+pub fn enough_new(sentences: u32, fresh: u32) -> bool {
+    assert!(fresh <= sentences);
+    let needed = sentences.div_ceil(FRESH_SHARE).max(1);
+    assert!(needed <= sentences.max(1));
+    fresh >= needed
 }
 
 pub fn is_refused(end: Outcome, is_claimed: bool) -> bool {
