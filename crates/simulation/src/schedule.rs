@@ -15,7 +15,7 @@ pub(super) fn replay() {
     let hunts = |width, elsewhere| batch.hunts(places(width, elsewhere));
     assert_eq!(hunts(1, 0), Hunts::Follow, "a hunt waits for nobody");
     assert_eq!(hunts(2, 1), Hunts::Wait, "a hunt took the last place");
-    assert_eq!(hunts(3, 1), Hunts::Follow);
+    assert_eq!(hunts(3, 1), Hunts::Lead, "one of three places hunts");
     for pending in 1..=WORKERS_MAX {
         assert!(batch.has_room(pending));
         batch.start();
