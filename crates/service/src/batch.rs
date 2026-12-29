@@ -1,6 +1,8 @@
+use super::delivery::Courier;
 use super::*;
 use std::ops::ControlFlow;
 use std::sync::mpsc::{self, RecvTimeoutError};
+use std::thread::Scope;
 use symbiote_core::Outcome;
 use symbiote_core::schedule::{
     Batch, Completion, DELIVERY_WAIT_SECS, REMOTE_WAKE_SECS, WORKERS_MAX, after_batch, delay,
@@ -126,13 +128,13 @@ impl<S: SignIn> Watch<S> {
         batch: &mut Batch,
         broken: &mut Broken,
     ) -> Result<()> {
-        let active = batch.active();
-        assert!(active > 0);
         let (run, done) = match message {
             Ok(message) => message,
             Err(RecvTimeoutError::Disconnected) => anyhow::bail!("worker disconnected"),
             Err(RecvTimeoutError::Timeout) => return Ok(()),
         };
+        let active = batch.active();
+        assert!(active > 0);
         let handed_out = self.held.remove(&run);
         assert!(matches!(handed_out, Some(None)));
         let outcome = match done {
@@ -142,7 +144,7 @@ impl<S: SignIn> Watch<S> {
                 None
             }
             Ok(Err(error)) => {
-                broken.note(error);
+                broken.sift(Err::<(), _>(error));
                 Some(Outcome::Interrupted)
             }
             Err(panic) => std::panic::resume_unwind(panic),
@@ -157,7 +159,11 @@ impl<S: SignIn> Watch<S> {
 struct Broken(Option<anyhow::Error>);
 
 impl Broken {
-    fn note(&mut self, error: anyhow::Error) {
+    fn sift<T: Default>(&mut self, done: Result<T>) -> T {
+        let error = match done {
+            Ok(done) => return done,
+            Err(error) => error,
+        };
         let told = format!("{error:#}");
         assert!(!told.is_empty());
         if self
@@ -168,6 +174,7 @@ impl Broken {
             eprintln!("A step broke off: {told}");
         }
         assert!(self.0.is_some());
+        T::default()
     }
 }
 
@@ -184,9 +191,10 @@ struct Flight {
 }
 
 impl Flight {
-    fn tick<H: Host>(
+    fn tick<'scope, H: Host>(
         &mut self,
-        pool: &Pool<'_, H>,
+        pool: &'scope Pool<'_, H>,
+        (scope, courier): (&'scope Scope<'scope, '_>, &mut Courier<'scope>),
         watch: &mut Watch<H::Access>,
         batch: &Batch,
     ) -> Result<usize> {
@@ -194,7 +202,15 @@ impl Flight {
         assert!(!service.settings.once || batch.active() <= 1);
         watch.drain_signals()?;
         service.follow(watch)?;
-        self.delivery = service.poll_delivery(watch, false)?;
+        self.is_due |= watch.has_news;
+        if courier.is_none() && batch.active() == 0 {
+            self.delivery = service.poll_delivery(watch, false)?;
+        } else {
+            if courier.is_none() {
+                *courier = service.send(scope, watch)?;
+            }
+            self.delivery = courier.is_some() || !service.repo.deliveries()?.is_empty();
+        }
         service.sync(watch, self.delivery)?;
         if batch.draining() {
             return Ok(0);
@@ -279,25 +295,25 @@ impl<H: Host> Pool<'_, H> {
                     }
                 });
             };
+            let mut courier = None;
             loop {
-                let is_over = self.service.stopped();
-                if is_over {
+                if self.service.stopped() {
                     batch.drain();
-                    self.service.leave(watch)?;
+                    if courier.is_none() {
+                        self.service.leave(watch)?;
+                    }
                 }
                 if flight.is_due && batch.has_room(room) {
+                    watch.has_news = false;
                     let task = self.pick(watch, hunters, &batch, width, &mut broken);
-                    let task = task.unwrap_or_else(|error| {
-                        broken.note(error);
-                        None
-                    });
+                    let task = broken.sift(task);
                     flight.is_due = task.is_some();
                     if let Some(task) = task {
                         batch.start();
                         spawn(task);
                     }
                 }
-                if batch.active() == 0 {
+                if batch.active() == 0 && courier.is_none() {
                     return Ok(());
                 }
                 let is_next = flight.is_due && batch.has_room(room);
@@ -305,13 +321,12 @@ impl<H: Host> Pool<'_, H> {
                 let message = receiver.recv_timeout(Duration::from_secs(wait_secs));
                 flight.is_due |= message.is_ok();
                 watch.receive_result(message, &mut batch, &mut broken)?;
-                if is_over {
+                flight.is_due |= broken.sift(self.service.collect(watch, &mut courier));
+                if self.service.stopped() {
                     continue;
                 }
-                width = flight.tick(self, watch, &batch).unwrap_or_else(|error| {
-                    broken.note(error);
-                    0
-                });
+                let way = (scope, &mut courier);
+                width = broken.sift(flight.tick(self, way, watch, &batch));
             }
         })?;
         assert_eq!(watch.out(), watch.leaving);

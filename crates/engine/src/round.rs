@@ -65,6 +65,7 @@ impl Controller<'_> {
         for run in kept.iter().rev().skip(HELD_MAX) {
             held.remove(run);
         }
+        let _still = self.repo.hold_head()?;
         let Some(turn) = self.turn(held, hunters)? else {
             return Ok(None);
         };

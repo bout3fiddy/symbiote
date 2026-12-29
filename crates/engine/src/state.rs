@@ -20,6 +20,7 @@ pub(crate) const HISTORY_MAX: usize = 50;
 pub(crate) const REASON_BYTES_MAX: usize = 2400;
 const PAUSED: &str = "paused";
 const CONTROLLER: &str = "controller.lock";
+const HEAD: &str = "head.lock";
 const LEAVING: &str = "leaving-";
 const LEASE_POLL: Duration = Duration::from_millis(50);
 pub const LEASE_WAIT: Duration = Duration::from_secs(300);
@@ -124,12 +125,25 @@ impl Repo {
     }
 
     pub fn lease(&self, wait: Duration) -> Result<Lease> {
+        let lease = self.wait_for(CONTROLLER, wait)?;
+        assert!(lease.is_none() || self.running()?);
+        lease.context("a controller is running")
+    }
+
+    pub(crate) fn hold_head(&self) -> Result<Lease> {
+        assert!(self.root.is_absolute());
+        let lease = self.wait_for(HEAD, LEASE_WAIT)?;
+        lease.context("somebody else holds the checkout")
+    }
+
+    fn wait_for(&self, name: &str, wait: Duration) -> Result<Option<Lease>> {
+        assert!(!name.is_empty());
         assert!(wait <= LEASE_WAIT);
         assert!(!LEASE_POLL.is_zero());
         let by = Instant::now() + wait;
         for _ in 0..=wait.as_millis() / LEASE_POLL.as_millis() + 1 {
-            if let Some(file) = self.lock(CONTROLLER)? {
-                return Ok(file);
+            if let Some(file) = self.lock(name)? {
+                return Ok(Some(file));
             }
             let left = by.saturating_duration_since(Instant::now());
             if left.is_zero() {
@@ -137,7 +151,7 @@ impl Repo {
             }
             std::thread::sleep(LEASE_POLL.min(left));
         }
-        anyhow::bail!("a controller is running")
+        Ok(None)
     }
 
     fn lock(&self, name: &str) -> Result<Option<Lease>> {

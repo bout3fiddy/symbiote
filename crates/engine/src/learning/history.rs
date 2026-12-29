@@ -111,8 +111,7 @@ impl History {
         assert_eq!(trace.run.base.branch, base.branch);
         assert_eq!(trace.outcome, Some(outcome));
         if trace.run.base == *base
-            && (trace.feedback == Some(Feedback::FalsePositive)
-                || matches!(outcome, Outcome::Ready | Outcome::Declined))
+            && trace.is_settled()
             && let Some(key) = &trace.fingerprint
         {
             let most_recent = self.blocked.entry(key.clone()).or_insert(trace.run.id);

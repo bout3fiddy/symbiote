@@ -1,6 +1,6 @@
 use super::batch::TICK_SECS;
 use super::*;
-use std::thread::JoinHandle;
+use std::thread::{JoinHandle, Scope, ScopedJoinHandle};
 use symbiote_core::schedule::DELIVERY_STEPS_MAX;
 use symbiote_engine::acceptance::Remote;
 use symbiote_engine::now_ms;
@@ -16,6 +16,8 @@ const _: () = {
     assert!(LOGIN_DONE.len() == WORK.len());
     assert!(LOGIN_DONE[0] != WORK[0]);
 };
+
+pub(super) type Courier<'scope> = Option<(u64, ScopedJoinHandle<'scope, Result<Value>>)>;
 
 #[derive(Default)]
 pub(super) enum Login<S: SignIn> {
@@ -102,64 +104,118 @@ impl<H: Host> Service<'_, H> {
         watch: &mut Watch<H::Access>,
         is_alone: bool,
     ) -> Result<bool> {
-        if std::mem::take(&mut watch.is_woken) {
-            self.repo.wake_deliveries()?;
-        }
         for nr in 0..DELIVERY_STEPS_MAX {
-            let now_ms = now_ms()?;
-            let due = self.repo.due_delivery(now_ms, &|run| watch.is_out(run))?;
-            let Some(id) = due else {
+            let Some(due) = self.next_delivery(watch)? else {
                 break;
             };
-            assert!(now_ms > 0);
             assert!(nr == 0 || !self.settings.once);
-            match self.attempt((id, now_ms), &mut watch.access, is_alone) {
-                Ok(answer) => self.host.report(answer),
-                Err(error) => {
-                    if !watch.access.is_refused() {
-                        watch.access.renew();
+            let answer = self.attempt(due, || {
+                let client = watch.access.open(self).and_then(|client| {
+                    if client.is_some() && is_alone {
+                        self.mark("delivery", 0)?;
                     }
-                    assert!(!matches!(watch.access, Login::In(..)));
-                    eprintln!("Could not deliver run {id}: {error:#}");
-                    watch.recover(self.repo)?;
-                    let is_github = format!("{error:#}").contains("GitHub");
-                    self.mark(
-                        ["review_attention", "github_attention"][usize::from(is_github)],
-                        0,
-                    )?;
-                    if self.settings.once {
-                        return Err(error);
-                    }
-                    break;
-                }
-            }
+                    Ok(client)
+                });
+                (client, watch.access.is_refused())
+            });
+            self.delivered(watch, due.0, answer)?;
             let is_in = matches!(watch.access, Login::In(..));
-            if self.settings.once || self.stopped() || !is_in {
+            if !is_in || self.settings.once || self.stopped() {
                 break;
             }
         }
         Ok(!self.repo.deliveries()?.is_empty())
     }
 
+    fn next_delivery(&self, watch: &mut Watch<H::Access>) -> Result<Option<(u64, u64)>> {
+        if std::mem::take(&mut watch.is_woken) {
+            self.repo.wake_deliveries()?;
+        }
+        let now_ms = now_ms()?;
+        assert!(now_ms > 0);
+        let due = self.repo.due_delivery(now_ms, &|run| watch.is_out(run))?;
+        assert!(due.is_none_or(|id| !watch.is_out(&id)));
+        Ok(due.map(|id| (id, now_ms)))
+    }
+
+    pub(super) fn send<'scope>(
+        &'scope self,
+        scope: &'scope Scope<'scope, '_>,
+        watch: &mut Watch<H::Access>,
+    ) -> Result<Courier<'scope>> {
+        let Some((id, now_ms)) = self.next_delivery(watch)? else {
+            return Ok(None);
+        };
+        assert!(id > 0);
+        let client = watch.access.open(self);
+        let open = (client, watch.access.is_refused());
+        let before = watch.held.insert(id, None);
+        assert!(before.is_none(), "run {id} is handed out twice");
+        let job = scope.spawn(move || self.attempt((id, now_ms), || open));
+        Ok(Some((id, job)))
+    }
+
+    pub(super) fn collect(
+        &self,
+        watch: &mut Watch<H::Access>,
+        courier: &mut Courier<'_>,
+    ) -> Result<bool> {
+        let Some((id, job)) = courier.take_if(|(_, job)| job.is_finished()) else {
+            return Ok(false);
+        };
+        let answer = job
+            .join()
+            .unwrap_or_else(|panic| std::panic::resume_unwind(panic));
+        let out = watch.held.remove(&id);
+        assert!(matches!(out, Some(None)));
+        assert!(courier.is_none());
+        self.delivered(watch, id, answer)?;
+        Ok(true)
+    }
+
+    fn delivered(
+        &self,
+        watch: &mut Watch<H::Access>,
+        id: u64,
+        answer: Result<Value>,
+    ) -> Result<()> {
+        assert!(!watch.is_out(&id));
+        let error = match answer {
+            Ok(answer) => {
+                self.host.report(answer);
+                return Ok(());
+            }
+            Err(error) => error,
+        };
+        if !watch.access.is_refused() {
+            watch.access.renew();
+        }
+        assert!(!matches!(watch.access, Login::In(..)));
+        eprintln!("Could not deliver run {id}: {error:#}");
+        watch.recover(self.repo)?;
+        let is_github = format!("{error:#}").contains("GitHub");
+        let event = ["review_attention", "github_attention"][usize::from(is_github)];
+        self.mark(event, 0)?;
+        if self.settings.once {
+            return Err(error);
+        }
+        Ok(())
+    }
+
     fn attempt(
         &self,
         (id, now_ms): (u64, u64),
-        access: &mut Login<H::Access>,
-        is_alone: bool,
+        open: impl FnOnce() -> (Result<Option<<H::Access as SignIn>::Remote>>, bool),
     ) -> Result<Value> {
         assert!(id > 0);
-        let mut is_out = false;
-        let open = || {
-            let client = access.open(self)?;
-            is_out = client.is_none();
-            if !is_out && is_alone {
-                self.mark("delivery", 0)?;
-            }
-            Ok(client)
-        };
-        let mut result = self.repo.accept_with(id, now_ms, open);
+        let (mut is_out, mut is_refused) = (false, false);
+        let mut result = self.repo.accept_with(id, now_ms, || {
+            let (client, refused) = open();
+            (is_out, is_refused) = (matches!(client, Ok(None)), refused);
+            client
+        });
         let event = match &result {
-            _ if access.is_refused() => "github_attention",
+            _ if is_refused => "github_attention",
             Ok(_) if is_out => "github_login_pending",
             Ok(_) => "delivery",
             Err(_) => "review_attention",

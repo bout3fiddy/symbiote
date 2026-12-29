@@ -492,12 +492,7 @@ fn counted_preflight(repo: &Repo) -> Result<()> {
         printf \"verified\\n\"\n";
     const DIGEST: &str = "ddf91217883493fed0645256e22d1302aa652d0817bf27494a1be619f8f90584";
     crate::delivery::preflight(repo)?;
-    fs::write(repo.state_dir.join("verify"), SCRIPT)?;
-    let policy = repo.state_dir.join("github.json");
-    let mut config: Value = serde_json::from_slice(&fixture_bytes(&policy)?)?;
-    config["verifier_sha256"] = json!(DIGEST);
-    fs::write(policy, serde_json::to_vec(&config)?)?;
-    repo.start_work()
+    crate::delivery::check_with(repo, [SCRIPT, DIGEST])
 }
 
 fn verifier_calls(repo: &Repo) -> Result<usize> {

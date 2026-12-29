@@ -66,6 +66,7 @@ struct Watch<S: SignIn> {
     signal: UnixDatagram,
     access: Login<S>,
     is_woken: bool,
+    has_news: bool,
     last_sync: Option<Instant>,
     held: Held,
     leaving: BTreeSet<u64>,
@@ -110,6 +111,7 @@ impl<H: Host> Service<'_, H> {
             signal,
             access: Login::default(),
             is_woken: true,
+            has_news: false,
             last_sync: None,
             held: Held::new(),
             leaving: self.repo.leaving()?,
@@ -120,6 +122,7 @@ impl<H: Host> Service<'_, H> {
         let mut backoff = Backoff::default();
         while !self.stopped() {
             watch.drain_signals()?;
+            watch.has_news = false;
             let (reason, planned_secs) = match self.batch(&mut watch) {
                 Ok(next) => next,
                 Err(error) if self.settings.once => return Err(error),
@@ -138,7 +141,7 @@ impl<H: Host> Service<'_, H> {
             if self.settings.once {
                 break;
             }
-            if delay_secs > 0 {
+            if delay_secs > 0 && !watch.has_news {
                 self.sleep(&mut watch, delay_secs)?;
             }
         }
@@ -212,7 +215,7 @@ impl<H: Host> Service<'_, H> {
         watch
             .held
             .retain(|run, round| round.is_some() || out.contains(run));
-        watch.leaving = left;
+        (watch.leaving, watch.has_news) = (left, true);
         assert_eq!(watch.out(), out);
         Ok(())
     }
@@ -272,7 +275,7 @@ impl<S: SignIn> Watch<S> {
                     self.access.renew();
                     self.last_sync = None;
                 }
-                self.is_woken = true;
+                (self.is_woken, self.has_news) = (true, true);
                 Ok(true)
             }
             Err(error) if matches!(error.kind(), WouldBlock | TimedOut | Interrupted) => Ok(false),

@@ -603,6 +603,12 @@ impl Trace {
         }
     }
 
+    pub(crate) fn is_settled(&self) -> bool {
+        assert_eq!(self.outcome.is_some(), self.finished_ms.is_some());
+        self.feedback == Some(Feedback::FalsePositive)
+            || matches!(self.outcome, Some(Outcome::Ready | Outcome::Declined))
+    }
+
     pub(crate) fn refusal(&self) -> Option<&String> {
         let end = self.delivery.as_ref();
         let why = end.filter(|end| end.merged.is_none())?.note.as_ref()?;

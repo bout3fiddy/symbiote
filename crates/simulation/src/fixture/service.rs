@@ -13,7 +13,7 @@ use symbiote_core::request::Charge;
 use symbiote_core::schedule::DELIVERY_WAIT_SECS;
 use symbiote_engine::acceptance::{Bundle, Policy, Remote, SignIn};
 use symbiote_engine::advisory::AdvisorySource;
-use symbiote_engine::{LEASE_WAIT, Lease, Origin, Sheet};
+use symbiote_engine::{Connection, LEASE_WAIT, Lease, Origin, Sheet};
 use symbiote_providers::budget::{Pace, store};
 use symbiote_providers::machine::{self, Machine};
 use symbiote_providers::sandbox::Unavailable;
@@ -24,6 +24,12 @@ const LATE_CALLS_MAX: usize = 5;
 const PATIENCE: Duration = Duration::from_secs(30);
 const POLL: Duration = Duration::from_millis(10);
 const POLLS_MAX: usize = 3_000;
+const WAITS: &str = "cat > /dev/null; touch begun
+for _ in $(seq 6000); do
+    [ -e go ] && exec echo verified; sleep 0.01
+done
+";
+const WAITS_DIGEST: &str = "7ca50e3b808f6d53c9cf67bfb077ad15d85177f8d85301e2a92efa9baf8cfddd";
 static STOP: AtomicBool = AtomicBool::new(false);
 static NEXT_STOP: AtomicBool = AtomicBool::new(false);
 static ROOM: idle::Room = idle::Room::new();
@@ -42,6 +48,7 @@ pub(super) fn replay() -> Result<()> {
     crowded(case).context("a jar with two places left")?;
     out_of_money(case).context("steps without an allowance")?;
     restarted(case).context("a look while a delivery waits")?;
+    checked_beside(case).context("a long check of a delivery beside other work")?;
     delivered(case).context("rounds with a code host")
 }
 
@@ -812,15 +819,65 @@ fn signs_in(seen: &Loop<'_>) -> Result<()> {
     Ok(())
 }
 
-fn restarted(case: Sample) -> Result<()> {
-    let dir = tempdir()?;
-    let origin = init(dir.path(), case)?;
+fn connected(origin: &Repo) -> Result<Connection> {
+    origin.git(&["config", "receive.denyCurrentBranch", "ignore"])?;
     let url = format!("file://{}", origin.root.display());
     let connected = connect(Path::new(&url), Access::Preview)?;
-    let repo = Arc::new(connected.repo);
-    crate::delivery::preflight(&repo)?;
+    let repo = &connected.repo;
+    crate::delivery::preflight(repo)?;
     repo.git(&["config", "user.name", "Host"])?;
     repo.git(&["config", "user.email", "host@localhost"])?;
+    Ok(connected)
+}
+
+fn checked_beside(case: Sample) -> Result<()> {
+    let dir = tempdir()?;
+    let origin = init(dir.path(), case)?;
+    add(&origin, "other.py", case.source)?;
+    let connected = connected(&origin)?;
+    let repo = Arc::new(connected.repo.clone());
+    let (begun, go) = (repo.state_dir.join("begun"), repo.state_dir.join("go"));
+    crate::delivery::check_with(&repo, [WAITS, WAITS_DIGEST])?;
+    attached(&repo, true, 1, |seen| {
+        seen.until("sandbox_unavailable")?;
+        seen.switches.is_held.store(true, Ordering::Relaxed);
+        seen.switches.revision.store(1, Ordering::Relaxed);
+        seen.switches.is_reachable.store(true, Ordering::Relaxed);
+        seen.switches.is_down.store(false, Ordering::Relaxed);
+        seen.wake()?;
+        let is_first = seen.until("reserved")?["path"] == case.path;
+        let path = [case.path, "other.py"][usize::from(is_first)];
+        let probe = Some(case.probe.to_owned());
+        report(&repo, "a limit is not kept", Some(path), probe)?;
+        idle::until("the check of the project", || begun.exists())?;
+        let fix = repo.last_run()?;
+        assert_eq!(fixes(&repo, false)?, [fix], "checks another run");
+        seen.switches.is_held.store(false, Ordering::Relaxed);
+        idle::until("the other work", || {
+            fixes(&repo, false).is_ok_and(|left| left.len() == 2)
+        })?;
+        std::thread::sleep(Duration::from_secs(1));
+        let last = repo.last_run()?;
+        report(&repo, "another limit", None, None)?;
+        while seen.until("dispatch")?["id"].as_u64() <= Some(last) {}
+        assert!(
+            fixes(&repo, false)?.contains(&fix),
+            "went on without the check"
+        );
+        fs::write(&go, "")?;
+        idle::until("the merge", || {
+            fixes(&repo, false).is_ok_and(|left| !left.contains(&fix))
+        })?;
+        let fixed = origin.git(&["show", &format!("main:{path}")])?;
+        assert!(fixed.contains(case.after), "gave the fix up");
+        Ok(())
+    })
+}
+
+fn restarted(case: Sample) -> Result<()> {
+    let dir = tempdir()?;
+    let connected = connected(&init(dir.path(), case)?)?;
+    let repo = Arc::new(connected.repo.clone());
     attached(&repo, false, 1, |seen| {
         seen.until("ready")?;
         Ok(())
@@ -840,13 +897,8 @@ fn restarted(case: Sample) -> Result<()> {
 fn delivered(case: Sample) -> Result<()> {
     let dir = tempdir()?;
     let origin = init(dir.path(), case)?;
-    origin.git(&["config", "receive.denyCurrentBranch", "ignore"])?;
-    let url = format!("file://{}", origin.root.display());
-    let connected = connect(Path::new(&url), Access::Preview)?;
-    let repo = Arc::new(connected.repo);
-    crate::delivery::preflight(&repo)?;
-    repo.git(&["config", "user.name", "Host"])?;
-    repo.git(&["config", "user.email", "host@localhost"])?;
+    let connected = connected(&origin)?;
+    let repo = Arc::new(connected.repo.clone());
     attached(&repo, false, 1, |seen| {
         signs_in(seen)?;
         assert!(!seen.rests()?, "forgot a finished fix");

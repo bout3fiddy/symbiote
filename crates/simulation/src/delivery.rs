@@ -285,6 +285,17 @@ pub fn preflight(repo: &Repo) -> Result<()> {
     Ok(())
 }
 
+pub(super) fn check_with(repo: &Repo, [script, digest]: [&str; 2]) -> Result<()> {
+    let path = repo.state_dir.join("github.json");
+    let mut policy: Value = serde_json::from_slice(&fixture_bytes(&path)?)?;
+    assert!(policy.is_object());
+    assert_eq!(digest.len(), 64);
+    policy["verifier_sha256"] = json!(digest);
+    fs::write(&path, serde_json::to_vec(&policy)?)?;
+    fs::write(repo.state_dir.join("verify"), script)?;
+    repo.start_work()
+}
+
 pub(super) fn reject_unclean(repo: &Repo, id: u64) -> Result<()> {
     let mut opened = false;
     let mut remote = host(repo.base()?.head, String::new());

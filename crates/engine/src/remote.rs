@@ -211,6 +211,7 @@ impl Repo {
         .context("could not refresh the remote branch")?;
         let tip = self.git(&["rev-parse", &target])?;
         if base.head != tip {
+            let _still = self.hold_head()?;
             self.git(&["merge", "--ff-only", "--no-autostash", "--no-edit", &tip])
                 .context("managed branch diverged, reconcile locally before continuing")?;
         }

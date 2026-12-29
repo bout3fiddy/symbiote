@@ -288,10 +288,17 @@ impl Selection {
         let runs = bugs::runs_on(&repo.store().open()?, id)?;
         let seen = self.seen(repo, row.bug()?, &runs)?;
         let seen = seen.context("no claim")?;
-        if held.contains(&seen.0) {
+        let (target, claim) = &seen;
+        let existing = claim.existing.as_deref();
+        let key = journal::claim_fingerprint(target, &claim.probe, existing, &claim.title);
+        assert!(!key.is_empty());
+        let blocker = plan.blocked.get(&key).map(|run| repo.trace(*run));
+        let blocker = blocker.transpose()?.flatten();
+        let is_outdated = blocker.is_some_and(|run| !run.is_settled());
+        if is_outdated || held.contains(target) {
             return Ok(());
         }
-        self.prove(repo, plan, (&row, &runs), seen, hunters)?;
+        self.prove(repo, plan, (&row, &runs, &key), seen, hunters)?;
         assert!(self.bug.is_none_or(|bug| bug == id));
         assert_eq!(self.bug.is_some(), self.start.is_some());
         if self.bug.is_none() {
@@ -317,7 +324,7 @@ impl Selection {
         &mut self,
         repo: &Repo,
         plan: &mut Plan,
-        (row, runs): (&Row, &[Trace]),
+        (row, runs, key): (&Row, &[Trace], &str),
         (target, claim): (String, Claim),
         hunters: &[&str],
     ) -> Result<()> {
@@ -325,9 +332,7 @@ impl Selection {
         assert!(self.start.is_none());
         assert!(row.outcome.is_none());
         let runtime = plan.recipe.runtime;
-        let existing = claim.existing.as_deref();
-        let key = journal::claim_fingerprint(&target, &claim.probe, existing, &claim.title);
-        if plan.blocked.contains_key(&key) || !plan.editable.contains_key(&target) {
+        if plan.blocked.contains_key(key) || !plan.editable.contains_key(&target) {
             return Ok(());
         }
         let lens = runs.last().and_then(|run| run.lens);
@@ -338,7 +343,8 @@ impl Selection {
         focused.take_back(bug.undo.clone());
         repo.rest_on(&mut focused, &repo.above(row.id)?)?;
         assert_eq!(focused.target, target);
-        self.known = Known::new(repo, bug, &key)?;
+        assert_eq!(focused.base, plan.base);
+        self.known = Known::new(repo, bug, key)?;
         self.bug = Some(row.id);
         self.start = Some(Step::Prove(claim));
         *plan = focused;
