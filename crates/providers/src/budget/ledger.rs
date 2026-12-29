@@ -3,7 +3,7 @@ use anyhow::{Context, Result, ensure};
 use serde::Deserialize;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
-use symbiote_core::pace::{Account, RUN_USD, USD_DAY_MAX};
+use symbiote_core::pace::{AT_ONCE, Account, RUN_USD, USD_DAY_MAX};
 use symbiote_core::request::{Charge, FLYING_MAX, GROUP_MS, LISTED_MS, OPEN_MAX, Sent};
 use symbiote_engine::database::{Database, Saving, record, rows};
 use symbiote_engine::process::MODEL_KEY;
@@ -14,7 +14,6 @@ const SCHEMA: &str = include_str!("ledger.sql");
 const VERSION: u32 = 3;
 const LIMIT: &str = "budget.json";
 const DAY_USD: f64 = 5.0;
-const AT_ONCE: usize = 8;
 const KEYS_MAX: usize = 8;
 const RECORD_BYTES_MAX: usize = 4096;
 const REQUESTS_MAX: u64 = 200_000;
@@ -35,7 +34,6 @@ ORDER BY run, id LIMIT ?2";
 const _: () = {
     assert!(DAY_USD >= RUN_USD);
     assert!(DAY_USD <= USD_DAY_MAX);
-    assert!(AT_ONCE <= FLYING_MAX);
     assert!(KEYS_MAX > 0);
     assert!(REQUESTS_MAX > OPEN_MAX as u64);
     assert!(BLOCKED_MS < LISTED_MS);
@@ -57,6 +55,14 @@ type Limits = BTreeMap<String, Limit>;
 struct Limit {
     usd_per_day: Option<f64>,
     requests_at_once: Option<usize>,
+}
+
+impl Limit {
+    fn at_once(self) -> usize {
+        let most = self.requests_at_once.unwrap_or(AT_ONCE);
+        assert!((1..=FLYING_MAX).contains(&most));
+        most
+    }
 }
 
 pub(crate) struct Books<'a> {
@@ -160,11 +166,12 @@ impl<'a> Books<'a> {
         let mut accounts = Accounts::new();
         for (key, limit) in &limits {
             let mut account = saved(db, key)?.unwrap_or_else(|| Account::new(now));
-            account.limit(limit.usd_per_day.unwrap_or(DAY_USD));
+            account.limit(limit.usd_per_day.unwrap_or(DAY_USD), limit.at_once());
             ensure!(account.valid(), "invalid budget state");
             account.advance(now);
             assert!(account.valid());
             assert!(account.resting || account.jar.left_usd >= RUN_USD);
+            assert_eq!(account.flights as usize, limit.at_once());
             accounts.insert(key.clone(), account);
         }
         Ok(Self {
@@ -176,6 +183,7 @@ impl<'a> Books<'a> {
     }
 
     fn save(&self, key: &str, account: &Account) -> Result<()> {
+        assert!(!key.is_empty());
         ensure!(account.valid(), "invalid budget state");
         assert!(account.width() <= account.flights as usize);
         let record = record(account, RECORD_BYTES_MAX)?;
@@ -204,7 +212,7 @@ impl<'a> Books<'a> {
             account.is_some_and(|own| !own.resting && own.call_wait_ms(self.now) == 0)
         });
         let ways = self.accounts.iter().map(|(key, account)| {
-            let at_once = self.limits[key].requests_at_once.unwrap_or(AT_ONCE);
+            let at_once = self.limits[key].at_once();
             let sent = count(&flying, key) as usize;
             let full_ms = if sent < at_once { 0 } else { BLOCKED_MS };
             let wait_ms = account.call_wait_ms(self.now).max(full_ms);
@@ -366,7 +374,7 @@ impl<'a> Books<'a> {
         }
         let mut account = saved(self.db, key)?;
         if let Some(account) = &mut account {
-            account.limit((account.jar.cap_usd * 24.0).min(USD_DAY_MAX));
+            account.limit((account.jar.cap_usd * 24.0).min(USD_DAY_MAX), AT_ONCE);
             assert!(account.valid());
         }
         Ok(account)

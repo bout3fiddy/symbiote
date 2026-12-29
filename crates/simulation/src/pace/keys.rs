@@ -15,6 +15,7 @@ const BOTH: &str = r#"{"BOUNDLESS_API_KEY":{"usd_per_day":72,"requests_at_once":
 
 pub(super) fn replay() -> Result<()> {
     fill_evenly()?;
+    keep_places()?;
     stay_on()?;
     pass_on()?;
     reopened()?;
@@ -65,6 +66,24 @@ fn fill_evenly() -> Result<()> {
     let now = Pace::acquire_in(dir.path(), None)?;
     let spent = [MODEL_KEY, OTHER].map(|key| now.accounts()[key].today.estimated_usd);
     assert_eq!(spent, [0.01, 0.02], "one key pays for the other");
+    Ok(())
+}
+
+fn keep_places() -> Result<()> {
+    let dir = tempdir()?;
+    let pace = both(dir.path())?;
+    let widths = || -> Result<[u32; 2]> {
+        let now = Pace::acquire_in(dir.path(), None)?;
+        Ok([MODEL_KEY, OTHER].map(|key| now.accounts()[key].flights))
+    };
+    assert_eq!(widths()?, [2, 6], "other places than the plans allow");
+    let sent = (1..=8).map(|run| send(&pace, run));
+    for sent in sent.collect::<Result<Vec<_>>>()? {
+        pace.refused(&sent, Refusal::Concurrency, 60)?;
+        assert_eq!(widths()?, [2, 6], "a refusal closed places");
+    }
+    let held = pace.send("any", Some(&origin("a", 9)))?.err();
+    assert!(held.is_some_and(|ms| ms <= 60_000), "asked again at once");
     Ok(())
 }
 

@@ -7,15 +7,14 @@ use symbiote_core::schedule::{
     sync_due,
 };
 use symbiote_engine::{Controller, Options, Record, Round, Task, now_ms};
-use symbiote_providers::budget::Accounts;
 
 pub(super) const TICK_SECS: u64 = 1;
-const RAMP_SECS: u64 = 15;
+const LOOK_SECS: u64 = 15;
 
 const _: () = {
     assert!(TICK_SECS > 0);
     assert!(TICK_SECS <= DELIVERY_WAIT_SECS);
-    assert!(DELIVERY_WAIT_SECS <= RAMP_SECS);
+    assert!(DELIVERY_WAIT_SECS <= LOOK_SECS);
 };
 
 type Next = (&'static str, Option<u64>);
@@ -181,8 +180,7 @@ struct Pool<'a, H> {
 struct Flight {
     delivery: bool,
     is_due: bool,
-    ramp_baseline: Accounts,
-    last_ramp: Instant,
+    last_look: Instant,
 }
 
 impl Flight {
@@ -201,10 +199,9 @@ impl Flight {
         if batch.draining() {
             return Ok(0);
         }
-        let ramp = self.last_ramp.elapsed() >= Duration::from_secs(RAMP_SECS);
-        let width = pool.pace.live_width(&mut self.ramp_baseline, ramp)?;
-        if ramp {
-            self.last_ramp = Instant::now();
+        let width = pool.pace.live_width()?;
+        if self.last_look.elapsed() >= Duration::from_secs(LOOK_SECS) {
+            self.last_look = Instant::now();
             self.is_due = true;
         }
         assert!(width <= pool.pace.room);
@@ -224,8 +221,7 @@ impl<H: Host> Pool<'_, H> {
         let mut flight = Flight {
             delivery: active,
             is_due: true,
-            ramp_baseline: self.pace.accounts().clone(),
-            last_ramp: Instant::now(),
+            last_look: Instant::now(),
         };
         let result = self.execute(watch, &mut flight);
         self.pace.finish()?;

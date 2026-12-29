@@ -103,24 +103,11 @@ impl Pace {
         &self.accounts
     }
 
-    pub fn live_width(&self, baseline: &mut Accounts, allow_ramp: bool) -> Result<usize> {
-        self.change(|books| {
-            for (key, account) in &mut books.accounts {
-                let known = baseline.entry(key.clone()).or_insert(*account);
-                if account.today.concurrency_refusals != known.today.concurrency_refusals
-                    || (allow_ramp && account.ramp_progress(*known, books.now))
-                {
-                    *known = *account;
-                }
-                assert_eq!(
-                    known.today.concurrency_refusals,
-                    account.today.concurrency_refusals
-                );
-            }
-            let width = self.bounded_width(&books.accounts);
-            assert!(self.sandbox.is_some() || width == 0);
-            Ok(width)
-        })
+    pub fn live_width(&self) -> Result<usize> {
+        let width = self.change(|books| Ok(self.bounded_width(&books.accounts)))?;
+        assert!(self.sandbox.is_some() || width == 0);
+        assert!(width <= self.room);
+        Ok(width)
     }
 
     pub fn need(&self) -> Result<f64> {
@@ -253,7 +240,6 @@ impl Pace {
                     continue;
                 };
                 let (now, spent) = (books.now, account.today.metered_calls);
-                account.ramp(*before, now);
                 if let Some((old, new)) = periods {
                     account.settle_capacity(old, new, before.jar.at_ms, now);
                 }

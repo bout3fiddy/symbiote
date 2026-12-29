@@ -6,7 +6,7 @@ pub(crate) use capacity::{Offer, fill, replay as replay_capacity, substitute_san
 pub(crate) use ledger::{booked, pass};
 
 use anyhow::Result;
-use symbiote_core::pace::{Account, DAY_MS, HOUR_MS, Jar, Month, Refusal, USD_DAY};
+use symbiote_core::pace::{AT_ONCE, Account, DAY_MS, HOUR_MS, Jar, Month, Refusal, USD_DAY};
 use symbiote_core::request::{CALL_MS_MAX, Charge, Sent};
 use symbiote_providers::boundless::{parse_ratelimit, refusal};
 
@@ -23,7 +23,8 @@ pub fn replay() -> Result<()> {
     pace_month()?;
     ledger::kept_apart()?;
     keys::replay()?;
-    ramp()
+    slow_down();
+    Ok(())
 }
 
 fn replenish() -> Result<()> {
@@ -88,8 +89,10 @@ fn classify_refusal() -> Result<()> {
         assert_eq!(read, expected, "misread {text:?} after {seconds} s");
     }
     let mut account = Account::new(0);
+    let width = account.width();
     account.refused(Refusal::Concurrency, 1, 0);
     assert!(account.hunt_wait_ms(0) == 1000);
+    assert_eq!(account.ready(1000), width, "a refusal closed places");
     assert!(close(account.jar.left_usd, 3.0), "burst lost funds");
     account.refused(Refusal::Allowance, 12, 1000);
     assert!(close(account.jar.left_usd, -0.01));
@@ -100,26 +103,16 @@ fn classify_refusal() -> Result<()> {
 
 fn settle_parallel() -> Result<()> {
     let mut concurrent = Account::new(0);
-    let initial = concurrent;
     let mut requests = vec![];
-    for _ in 0..initial.width() {
+    for _ in 0..5 {
         requests.push(concurrent.send("a", "any", 0));
     }
     assert!(close(concurrent.today.reserved_usd(), 1.25), "sent unheld");
     for sent in requests.into_iter().rev() {
         concurrent.settle(&sent, &Charge::Answered(125_000_000), 0);
     }
-    concurrent.ramp(initial, 0);
     assert!(concurrent.today.unconfirmed_calls == 0);
-    assert!(concurrent.flights == 6);
     assert!(close(concurrent.jar.left_usd, 2.375), "double charge");
-    concurrent.refused(Refusal::Concurrency, 1, 1);
-    assert!(concurrent.width() == 3, "burst did not reduce parallelism");
-    concurrent.refused(Refusal::Concurrency, 1, 2);
-    assert!(
-        concurrent.flights == 3,
-        "cooldown failed to debounce concurrent 429"
-    );
     let mut spent = Account::new(0);
     spent.debit(Some(3.0), 0);
     assert_eq!(spent.width(), 0, "unfunded run started");
@@ -164,7 +157,7 @@ fn keep_limit() {
     let mut account = Account::new(DAY_MS);
     account.day_usd = 5.0;
     for (spent, runs, call) in [
-        (0.0, 5, true),
+        (0.0, 6, true),
         (3.9, 2, true),
         (4.5, 1, true),
         (4.6, 0, true),
@@ -179,17 +172,17 @@ fn keep_limit() {
         assert_eq!(account.hunt_wait_ms(DAY_MS), wait, "after ${spent}");
     }
     account.advance(DAY_MS * 2);
-    assert_eq!(account.width(), 5, "limit outlived its day");
+    assert_eq!(account.width(), 6, "limit outlived its day");
     for (day_usd, hour_usd) in [(5.0, 3.0), (72.0, 3.0), (180.0, 7.5), (240.0, 10.0)] {
         let mut account = Account::new(0);
-        account.limit(day_usd);
+        account.limit(day_usd, AT_ONCE);
         assert!(account.valid(), "refused ${day_usd} a day");
         account.debit(Some(3.0), 0);
         account.advance(HOUR_MS);
         assert!(close(account.jar.left_usd, hour_usd), "${day_usd} a day");
         account.jar.cap_usd = hour_usd * 4.0 + 1.0;
         assert!(!account.valid(), "holds more than four hours");
-        account.limit(5.0);
+        account.limit(5.0, AT_ONCE);
         assert!(account.valid(), "kept a cap the limit no longer allows");
     }
     account.day_usd = 240.5;
@@ -222,12 +215,8 @@ fn pace_month() -> Result<()> {
     Ok(())
 }
 
-fn ramp() -> Result<()> {
-    let hints = parse_ratelimit(
-        Some("\"requests\";q=20;w=60, \"concurrency\";q=3"),
-        Some("\"requests\";r=1;t=12, \"concurrency\";r=0;t=4"),
-    );
-    assert!(hints.concurrency_cap == Some(3));
+fn slow_down() {
+    let hints = parse_ratelimit(Some("\"requests\";r=1;t=12, \"concurrency\";r=0;t=4"));
     assert!(hints.min_remaining == Some(0));
     assert!(hints.reset_secs == Some(12));
     assert!(
@@ -236,27 +225,11 @@ fn ramp() -> Result<()> {
     );
     let mut capped = Account::new(0);
     capped.observe_limits(hints, 0);
-    assert!(capped.flights == 3);
     assert!(capped.call_wait_ms(0) == 12_000);
     assert!(
         close(capped.jar.left_usd, 3.0),
         "ratelimit observation failed"
     );
-    let mut live = Account::new(0);
-    let mut base = live;
-    for _ in 0..5 {
-        live.debit(Some(0.05), 0);
-    }
-    assert!(live.ramp_progress(base, 0));
-    assert!(live.flights == 6, "first live ramp failed");
-    base = live;
-    for _ in 0..6 {
-        live.debit(Some(0.05), 1000);
-    }
-    assert!(live.ramp_progress(base, 1000));
-    assert!(live.flights == 7, "second live ramp failed");
-
-    Ok(())
 }
 #[derive(Debug, Default, serde::Serialize)]
 pub struct MonthReport {

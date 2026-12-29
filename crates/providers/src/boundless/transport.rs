@@ -209,15 +209,11 @@ impl<'a> Boundless<'a> {
             .and_then(|v| v.to_str().ok())
             .and_then(|s| s.trim().parse::<u64>().ok())
             .unwrap_or_default();
-        let policy_hdr = response
-            .headers()
-            .get("ratelimit-policy")
-            .and_then(|v| v.to_str().ok());
         let limit_hdr = response
             .headers()
             .get("ratelimit")
             .and_then(|v| v.to_str().ok());
-        let hints = parse_ratelimit(policy_hdr, limit_hdr);
+        let hints = parse_ratelimit(limit_hdr);
         let limited = hints.window_exhausted || limit_hdr.is_some_and(|s| !s.trim().is_empty());
         let message = rejection_message(response);
         let (kind, least) = if response.status().as_u16() == 429 {
@@ -227,7 +223,6 @@ impl<'a> Boundless<'a> {
         };
         let wait = seconds.max(hints.reset_secs.unwrap_or_default()).max(least);
         assert!(wait >= seconds);
-        self.pace.observe_limits(sent, hints)?;
         let free_ms = self.pace.refused(sent, kind, wait)?;
         Ok(free_ms.div_ceil(1000).max(1))
     }
@@ -389,9 +384,9 @@ impl<'a> Boundless<'a> {
 
     fn observe_limits(&self, response: &HttpReply, sent: &Sent) -> Result<()> {
         assert!(response.status().is_success());
-        let header = |name: &str| response.headers().get(name).and_then(|v| v.to_str().ok());
-        let hints = parse_ratelimit(header("ratelimit-policy"), header("ratelimit"));
-        if hints.concurrency_cap.is_some() || hints.min_remaining.is_some() {
+        let limit = response.headers().get("ratelimit");
+        let hints = parse_ratelimit(limit.and_then(|v| v.to_str().ok()));
+        if hints.min_remaining.is_some() {
             self.pace.observe_limits(sent, hints)?;
         }
         Ok(())

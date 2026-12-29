@@ -1,4 +1,4 @@
-use crate::request::{CALL_MS_MAX, Charge, HOLD_NANO_USD, OPEN_MAX, Sent};
+use crate::request::{CALL_MS_MAX, Charge, FLYING_MAX, HOLD_NANO_USD, OPEN_MAX, Sent};
 use serde::{Deserialize, Serialize};
 
 pub const HOUR_MS: u64 = 3_600_000;
@@ -8,6 +8,7 @@ pub const USD_DAY: f64 = USD_HOUR * 24.0;
 pub const USD_DAY_MAX: f64 = 240.0;
 pub const HUNT_USD: f64 = 0.25;
 pub const RUN_USD: f64 = 0.5;
+pub const AT_ONCE: usize = 8;
 const CAP_HOURS: f64 = 4.0;
 const FALLBACK_MS: u64 = 58 * 60_000;
 const OVER_PACE: f64 = 1.25;
@@ -28,17 +29,15 @@ const _: () = {
     assert!(FALLBACK_MS < HOUR_MS);
     assert!(OVER_PACE > 1.0);
     assert!(RETRY_SECS_MAX * 1000 <= DAY_MS);
-    assert!(FLIGHTS_START > 0);
-    assert!(FLIGHTS_START <= FLIGHTS_MAX);
-    assert!(COOLDOWN_MS <= HOUR_MS);
+    assert!(AT_ONCE > 0);
+    assert!(AT_ONCE <= FLYING_MAX);
     assert!(OPEN_MAX as f64 * HUNT_USD <= USD_DAY);
-    assert!(OPEN_MAX > FLIGHTS_MAX as usize);
+    assert!(OPEN_MAX > FLYING_MAX);
     assert!(CALL_MS_MAX < HOUR_MS);
 };
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct RateHints {
-    pub concurrency_cap: Option<u32>,
     pub min_remaining: Option<u32>,
     pub reset_secs: Option<u64>,
     pub window_exhausted: bool,
@@ -218,17 +217,15 @@ pub struct Account {
     pub day_usd: f64,
 }
 
-const FLIGHTS_START: u32 = 5;
-const FLIGHTS_MAX: u32 = 32;
-const COOLDOWN_MS: u64 = 60_000;
 pub fn full_day() -> f64 {
     USD_DAY
 }
 
 impl Account {
-    pub fn limit(&mut self, day_usd: f64) {
+    pub fn limit(&mut self, day_usd: f64, at_once: usize) {
         assert!((RUN_USD..=USD_DAY_MAX).contains(&day_usd));
-        self.day_usd = day_usd;
+        assert!((1..=FLYING_MAX).contains(&at_once));
+        (self.day_usd, self.flights) = (day_usd, at_once as u32);
         self.jar.widen(USD_HOUR.max(day_usd / 24.0));
         assert!(self.jar.hour_usd >= USD_HOUR);
     }
@@ -294,36 +291,9 @@ impl Account {
         }
     }
 
-    pub fn ramp(&mut self, before: Self, now: u64) {
-        let _ = self.ramp_progress(before, now);
-    }
-
-    pub fn ramp_progress(&mut self, before: Self, now: u64) -> bool {
-        if now >= self.cooldown_ms
-            && self.today.concurrency_refusals == before.today.concurrency_refusals
-            && self
-                .today
-                .metered_calls
-                .saturating_sub(before.today.metered_calls)
-                >= self.flights
-            && self.flights < FLIGHTS_MAX
-        {
-            self.flights += 1;
-            assert!(self.flights <= FLIGHTS_MAX);
-            assert!(now >= self.cooldown_ms);
-            assert!(self.today.metered_calls >= self.flights - 1);
-            return true;
-        }
-        false
-    }
-
     pub fn observe_limits(&mut self, hints: RateHints, now: u64) {
         self.advance(now);
-        let old_width = self.flights;
         let old_retry = self.retry_ms;
-        if let Some(cap) = hints.concurrency_cap {
-            self.flights = self.flights.min(cap.clamp(1, FLIGHTS_MAX));
-        }
         if hints.min_remaining.is_some_and(|r| r <= 1)
             && let Some(t) = hints.reset_secs
             && t > 0
@@ -332,12 +302,11 @@ impl Account {
             self.retry_ms = self.retry_ms.max(self.jar.at_ms.saturating_add(wait));
         }
         assert!(self.retry_ms >= old_retry);
-        assert!(self.flights <= old_width);
     }
 
     pub fn new(now: u64) -> Self {
         let account = Self {
-            flights: FLIGHTS_START,
+            flights: AT_ONCE as u32,
             cooldown_ms: 0,
             jar: Jar::new(now, USD_HOUR),
             today: Daily::default(),
@@ -354,7 +323,7 @@ impl Account {
     }
 
     pub fn valid(&self) -> bool {
-        (1..=FLIGHTS_MAX).contains(&self.flights)
+        (1..=FLYING_MAX as u32).contains(&self.flights)
             && (USD_HOUR..=USD_DAY_MAX / 24.0).contains(&self.jar.hour_usd)
             && (self.jar.hour_usd..=self.jar.hour_usd * CAP_HOURS).contains(&self.jar.cap_usd)
             && (-MAX_DEBIT_USD..=self.jar.cap_usd).contains(&self.jar.left_usd)
@@ -433,23 +402,17 @@ impl Account {
     pub fn refused(&mut self, kind: Refusal, seconds: u64, now: u64) {
         let seconds = seconds.min(RETRY_SECS_MAX);
         self.advance(now);
-        let width = self.flights;
         self.last_refusal = Some(kind);
         self.today.refusals = self.today.refusals.saturating_add(1);
         if kind == Refusal::Concurrency {
             self.today.concurrency_refusals = self.today.concurrency_refusals.saturating_add(1);
-            if now >= self.cooldown_ms {
-                self.flights = (self.flights / 2).max(1);
-                self.cooldown_ms = now.saturating_add(COOLDOWN_MS);
-            }
         }
         if kind == Refusal::Allowance {
             self.jar.refused(seconds, now);
         }
         let retry_ms = self.jar.at_ms.saturating_add(seconds.max(1) * 1000);
         self.retry_ms = self.retry_ms.max(retry_ms);
-        assert!(self.flights <= width);
-        assert!(self.flights > 0);
+        assert!(self.today.refusals >= self.today.concurrency_refusals);
         assert!(self.retry_ms >= now);
         self.advance(now);
     }

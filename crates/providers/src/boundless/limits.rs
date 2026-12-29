@@ -12,26 +12,8 @@ fn header_param(item: &str, key: &str) -> Option<u64> {
     None
 }
 
-pub fn parse_ratelimit(policy: Option<&str>, limit: Option<&str>) -> RateHints {
+pub fn parse_ratelimit(limit: Option<&str>) -> RateHints {
     let mut hints = RateHints::default();
-    if let Some(p) = policy {
-        for item in p.split(',') {
-            let name = item
-                .split(';')
-                .next()
-                .unwrap_or("")
-                .trim()
-                .trim_matches('"')
-                .to_ascii_lowercase();
-            if name == "concurrency"
-                && let Some(q) = header_param(item, "q")
-                && let Ok(cap) = u32::try_from(q)
-                && cap > 0
-            {
-                hints.concurrency_cap = Some(cap);
-            }
-        }
-    }
     if let Some(l) = limit {
         for item in l.split(',') {
             let name = item

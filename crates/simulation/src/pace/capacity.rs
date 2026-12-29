@@ -114,12 +114,11 @@ fn independent_capacity() -> Result<()> {
     let other = Pace::acquire_in(dir.path(), Some(Box::new(Offer::Free)))?;
     assert_eq!(other.width(), 2, "one project blocks another");
     assert!(other.need()? < -0.9, "saves with all of it left");
-    let mut baseline = pace.accounts().clone();
-    assert_eq!(pace.live_width(&mut baseline, true)?, 2);
+    assert_eq!(pace.live_width()?, 2);
     let sent = other.send("any", None)?.ok().context("held back")?;
     other.settle(&sent, &Charge::Answered(2_400_000_000))?;
     for project in [&pace, &other] {
-        let width = project.live_width(&mut baseline, true)?;
+        let width = project.live_width()?;
         assert_eq!(width, 1, "ignores what another project spent");
         project.finish()?;
     }
@@ -135,11 +134,11 @@ fn independent_capacity() -> Result<()> {
     let poor = Pace::acquire_in(dir.path(), Some(Box::new(Offer::Free)))?;
     assert!(poor.wait_ms > 0);
     assert_eq!((poor.width(), poor.room), (0, 2));
-    assert_eq!(poor.live_width(&mut baseline, true)?, 0);
+    assert_eq!(poor.live_width()?, 0);
     assert!(poor.need()? > 0.9, "spends freely with nothing left");
     fill(dir.path(), 1.0)?;
     assert!((0.0..0.9).contains(&poor.need()?));
-    let width = poor.live_width(&mut baseline, true)?;
+    let width = poor.live_width()?;
     assert_eq!(width, 2, "waits on though the allowance is back");
     inference.finish()?;
     Ok(())
