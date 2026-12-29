@@ -9,12 +9,14 @@ import { Empty, Field, Row, State, Tally, Words } from '../parts'
 import type { Behaviour, RuleBook } from '../store'
 import { List, More, Unread, use_rules } from './invariants'
 
-type Entry = { id: string; name: string; said: string; harm: string; group: string; rules: Rule[]; bugs: number; doing: string }
+type Entry = { id: string; name: string; said: string; harm: string; group: string; promise?: Rule | undefined; rules: Rule[]; bugs: number; doing: string }
 
 const wide_from = 1000
 const hits_first = 12
 const rules_first = 12
 const bugs_most = 3
+const apart = 'Not in a book'
+const is_untold = ({ kind, said }: Rule) => kind === 'bare' && said === words.bare
 const letters = new Intl.Collator('en-GB')
 const to_entry = (id: string) => to_view(`rules/${id}`)
 
@@ -22,7 +24,7 @@ function entries_of(rules: Rule[], books: RuleBook[], behaviours: Behaviour[]): 
   const filed = new Set(books.map(({ id }) => id))
   const shelved = books.map((book): Entry => {
     const { promise, rules: own, proven, doing } = in_book(rules, book.id)
-    return { id: String(book.id), name: name_of(book), said: book.words, harm: book.harm, group: proven ? 'Broken' : 'Holding or not checked yet', rules: promise?.kind === 'open' ? [promise, ...own] : own, bugs: proven, doing }
+    return { id: String(book.id), name: name_of(book), said: book.words, harm: book.harm, group: proven ? 'Broken' : 'Holding or not checked yet', promise, rules: promise?.kind === 'open' ? [promise, ...own] : own, bugs: proven, doing }
   })
   const loose = rules.filter((rule) => !filed.has(rule.id) && !filed.has(rule.book ?? 0))
   const rest = loose.filter((rule) => rule.kind !== 'quiet' && rule.behaviour?.id !== 0 && !is_undecided(rule))
@@ -37,7 +39,7 @@ function entries_of(rules: Rule[], books: RuleBook[], behaviours: Behaviour[]): 
     { id: 'loose', name: 'In no book yet', said: 'Rules that no book has taken in so far.', rules: rest.filter((rule) => !known.has(rule)) },
     { id: 'reports', name: 'Reports without a rule', said: 'Bugs somebody reported. Symbiote looks for each in the files it may be in.', rules: loose.filter((rule) => rule.kind !== 'quiet' && rule.behaviour?.id === 0) },
     { id: 'closed', name: 'Closed rules', said: 'Symbiote no longer checks these.', rules: rules.filter(({ kind }) => kind === 'quiet') },
-  ].filter(({ rules: own }) => own.length).map((each): Entry => ({ ...each, harm: '', group: 'Not in a book', bugs: each.rules.filter(({ kind }) => kind === 'open').length, doing: '' }))
+  ].filter(({ rules: own }) => own.length).map((each): Entry => ({ ...each, harm: '', group: apart, bugs: each.rules.filter(({ kind }) => kind === 'open').length, doing: '' }))
   const by_name = (a: Entry, b: Entry) => letters.compare(a.name, b.name)
   const all = [...shelved, ...kept]
   return [...all.filter(({ bugs }) => bugs).sort((a, b) => b.bugs - a.bugs || by_name(a, b)), ...all.filter(({ bugs }) => !bugs).sort(by_name), ...more]
@@ -64,7 +66,7 @@ function note_of(rule: Rule): string {
 }
 
 const RuleList = ({ rules, first, note }: { rules: Rule[]; first: number; note: (rule: Rule) => string }) =>
-  <List stacked items={rules} first={first} row={(rule, last) => <Row key={rule.id} href={to_inside('rule', rule.id)} title={rule.words} note={note(rule)} end={rule.kind === 'bare' && rule.said === words.bare ? <span /> : <State kind={rule.kind} word={rule.said} />} last={last} />} />
+  <List stacked items={rules} first={first} row={(rule, last) => <Row key={rule.id} href={to_inside('rule', rule.id)} title={rule.words} note={note(rule)} end={is_untold(rule) ? <span /> : <State kind={rule.kind} word={rule.said} />} last={last} />} />
 
 function Index({ entries, chosen, counts }: { entries: Entry[]; chosen: string; counts: Map<string, number> | null }) {
   const groups = [...new Set(entries.map(({ group }) => group))]
@@ -84,18 +86,49 @@ function Index({ entries, chosen, counts }: { entries: Entry[]; chosen: string; 
   )
 }
 
+function Bugs({ rule }: { rule: Rule }) {
+  const open = rule.flaws.filter(({ kind }) => kind === 'open')
+  if (!open.length) return null
+  return (
+    <ul>
+      {open.slice(0, bugs_most).map(({ id, words: said, known }) => <li key={id} data-state="open"><a class="leaf" data-press="" href={known ? to_inside('bug', known.id) : to_inside('rule', rule.id)}><Words kind="small" tone="bug">{said}</Words></a></li>)}
+      {open.length > bugs_most && <li data-state="open"><a class="leaf" data-press="" href={to_inside('rule', rule.id)}><Words kind="small" firm tone="bug">{many(open.length - bugs_most, 'more bug')}</Words></a></li>}
+    </ul>
+  )
+}
+
+function Tree({ said, promise, rules }: { said: string; promise: Rule | undefined; rules: Rule[] }) {
+  const is_broken = promise?.kind === 'open'
+  return (
+    <div class="tree">
+      <a class="root" data-state={is_broken ? 'open' : 'bare'} {...(promise ? { href: to_inside('rule', promise.id), 'data-press': '' } : {})}><Words firm>{said}</Words></a>
+      {is_broken && <Bugs rule={promise} />}
+      <ul>
+        {rules.map((rule) => (
+          <li key={rule.id} data-state={rule.kind}>
+            <a class="node" data-press="" href={to_inside('rule', rule.id)}><Words>{rule.words}</Words>{!is_untold(rule) && <State kind={rule.kind} word={rule.said} />}</a>
+            <Bugs rule={rule} />
+          </li>
+        ))}
+      </ul>
+    </div>
+  )
+}
+
 function Book({ entry, narrow, before, after }: { entry: Entry; narrow: boolean; before: Entry | undefined; after: Entry | undefined }) {
-  const { id, name, said, harm, rules, bugs } = entry
-  const bare = rules.filter((rule) => rule.kind === 'bare' && rule.said === words.bare).length
+  const { id, name, said, harm, group, promise, bugs } = entry
+  const rules = entry.rules.filter((rule) => rule !== promise)
+  const bare = rules.filter(is_untold).length
   const facts = [many(rules.length, 'rule'), bare === rules.length ? 'not checked yet' : bare ? `${bare} not checked yet` : '', harm ? `${harm} if it breaks` : ''].filter(Boolean).join(', ')
+  const is_tree = group !== apart
   return (
     <article class="book">
-      {!narrow && <div class="part"><div><Words kind="title">{name}</Words><Words>{said}</Words></div></div>}
+      {!narrow && <div class="part"><div><Words kind="title">{name}</Words>{!is_tree && <Words>{said}</Words>}</div></div>}
       <div class="under">
         <span class="told"><Words kind="small" tone="quiet">{facts}</Words>{bugs > 0 && <State kind="open" word={many(bugs, 'open bug')} />}</span>
         {harm && <a class="link" href={to_inside('book', id)}><Words kind="small" firm>Files and figures</Words></a>}
       </div>
-      <RuleList key={id} rules={rules} first={rules_first} note={note_of} />
+      {is_tree ? <Tree key={id} said={said} promise={promise} rules={rules} /> : <RuleList key={id} rules={rules} first={rules_first} note={note_of} />}
       <div class="turn">
         {before ? <a class="plain" data-press="" href={to_entry(before.id)}><Words kind="small" tone="quiet">Previous</Words><Words kind="small" firm>{before.name}</Words></a> : <span />}
         {after ? <a class="plain" data-press="" href={to_entry(after.id)}><Words kind="small" tone="quiet">Next</Words><Words kind="small" firm>{after.name}</Words></a> : <span />}
@@ -142,7 +175,7 @@ export function Rules({ facts, asked, size }: { facts: Facts; asked: string; siz
     seek((e.target as HTMLInputElement).value)
     if (asked) location.replace(to_view('rules'))
   }
-  if (narrow && entry) return <><Head title={entry.name} back="Rules" to={to_view('rules')} note={entry.said} crowd={false} /><div class="grid"><div class="full"><Book entry={entry} narrow before={before} after={after} /></div></div></>
+  if (narrow && entry) return <><Head title={entry.name} back="Rules" to={to_view('rules')} note={entry.group === apart ? entry.said : ''} crowd={false} /><div class="grid"><div class="full"><Book entry={entry} narrow before={before} after={after} /></div></div></>
   const results = hits && <article class="book"><RuleList key={wanted.join(' ')} rules={[...new Set(hits.flatMap(({ own }) => own))].sort((a, b) => kinds.indexOf(a.kind) - kinds.indexOf(b.kind))} first={hits_first} note={(rule) => hits.find(({ own }) => own.includes(rule))!.entry.name} /></article>
   const none = hits?.length === 0 && <Empty title="No rule says that" body="Try another word, or part of a file name." />
   return (
