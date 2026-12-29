@@ -8,6 +8,7 @@ use std::fs::File;
 use std::path::Path;
 use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
 use symbiote_engine::process::{self, KILLED, Ran, TIMED_OUT, is_gone};
 use symbiote_engine::{
     Origin, Plan, RUNNER, Snapshot, forget_closed, open_copies, open_runs, storage_home,
@@ -20,6 +21,9 @@ const BUSY: i32 = 75;
 const VERB_SECS: u64 = 120;
 const PREPARE_SECS: u64 = 1500;
 const CHECK_SECS: u64 = 3000;
+const PLACES: usize = 2;
+const TURN_POLL: Duration = Duration::from_millis(100);
+const TURN_POLLS_MAX: u64 = 2 * CHECK_SECS * 10;
 const SPARE_BYTES: u64 = 512 * 1024 * 1024;
 const ROOM_BYTES: u64 = 8 * 1024 * 1024 * 1024;
 const NAME_CHARS: usize = 12;
@@ -523,6 +527,28 @@ pub fn tidy(machine: &dyn Machine, project: &str, run: Option<u64>) -> Result<()
     Ok(())
 }
 
+fn turn(plan: &Plan) -> Result<(File, usize)> {
+    assert!(!plan.project.is_empty());
+    std::fs::create_dir_all(&plan.project)?;
+    let lock = |name: &str| File::create(Path::new(&plan.project).join(name));
+    let line = lock("check.lock")?;
+    line.lock()?;
+    if !plan.recipe.build.is_empty() {
+        return Ok((line, PLACES));
+    }
+    for _ in 0..TURN_POLLS_MAX {
+        for place in 0..PLACES {
+            let turn = lock(&format!("check-{place}.lock"))?;
+            if turn.try_lock().is_ok() {
+                assert!(place < PLACES);
+                return Ok((turn, place));
+            }
+        }
+        std::thread::sleep(TURN_POLL);
+    }
+    Err(Unavailable::BUSY.into())
+}
+
 pub(crate) fn check(machine: &dyn Machine, plan: &Plan, root: &Path) -> Result<Vec<u8>> {
     assert!(root.join(RUNNER).is_file());
     let limits = Limits {
@@ -532,11 +558,9 @@ pub(crate) fn check(machine: &dyn Machine, plan: &Plan, root: &Path) -> Result<V
     };
     let files = archive(root)?;
     assert!(!files.is_empty());
-    std::fs::create_dir_all(&plan.project)?;
-    let turn = File::create(Path::new(&plan.project).join("check.lock"))?;
-    turn.lock()?;
+    let (_turn, place) = turn(plan)?;
     let name = format!(
-        "temp-{}-{}",
+        "temp-{}-{}-{place}",
         std::process::id(),
         digest(&json!(plan.project))
     );

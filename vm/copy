@@ -209,7 +209,7 @@ case "$verb $#" in
     "end 1")
         end "$1"
         ;;
-    "list 0") ls -1t /srv/copies ;;
+    "list 0") ls -1t /srv/copies || [ $? -eq 1 ] ;;
     "free 0") df --output=avail -B1 /srv/copies | tail -n 1 ;;
     *) usage ;;
 esac

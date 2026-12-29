@@ -224,6 +224,8 @@ struct Shelf;
 const TAKEN: i32 = 75;
 
 static CHECKS: AtomicUsize = AtomicUsize::new(0);
+static MOST: AtomicUsize = AtomicUsize::new(0);
+static WANTED: AtomicUsize = AtomicUsize::new(1);
 
 thread_local! {
     static NAMES: RefCell<Vec<String>> = const { RefCell::new(vec![]) };
@@ -267,13 +269,14 @@ impl Machine for Shelf {
             ["free"] => said = format!("{}000000000\n", FREE_GB.get()),
             ["run", ..] => said += "symbiote:started\n",
             ["check", ..] => {
-                assert_eq!(
-                    CHECKS.fetch_add(1, Ordering::SeqCst),
-                    0,
-                    "two checks at once"
-                );
-                std::thread::sleep(Duration::from_millis(200));
-                assert_eq!(CHECKS.fetch_sub(1, Ordering::SeqCst), 1);
+                let running = CHECKS.fetch_add(1, Ordering::SeqCst) + 1;
+                MOST.fetch_max(running, Ordering::SeqCst);
+                let is_met = |_| {
+                    std::thread::sleep(Duration::from_millis(200));
+                    MOST.load(Ordering::SeqCst) >= WANTED.load(Ordering::SeqCst)
+                };
+                assert!((0..300).any(is_met), "a place stays empty");
+                assert!(CHECKS.fetch_sub(1, Ordering::SeqCst) > 0);
                 said += "symbiote:started\n";
             }
             ["publish", _, base] => names.insert(0, (*base).into()),
@@ -323,14 +326,27 @@ fn shelf(case: Sample) -> Result<()> {
         Ok(())
     };
     fs::write(snapshot.path().join(RUNNER), "")?;
+    let mut compiled = plan.clone();
+    compiled.recipe.build = vec![vec!["build".into()]];
+    for (plan, most) in [(&plan, 2), (&compiled, 1)] {
+        WANTED.store(most, Ordering::SeqCst);
+        MOST.store(0, Ordering::SeqCst);
+        let check = || Local(&Shelf).run(plan, snapshot.path()).map(|_| ());
+        std::thread::scope(|all| {
+            let checks = [(); 3].map(|_| all.spawn(check));
+            let others = checks.into_iter().chain([all.spawn(other)]);
+            let mut ended = others.map(|one| one.join());
+            ended.try_for_each(|one| one.expect("a worker beside others"))
+        })?;
+        assert_eq!(MOST.load(Ordering::SeqCst), most, "checks at once");
+    }
     let check = || Local(&Shelf).run(&plan, snapshot.path()).map(|_| ());
-    std::thread::scope(|all| {
-        let others = [all.spawn(other), all.spawn(check), all.spawn(check)];
-        let mut ended = others.into_iter().map(|one| one.join());
-        ended.try_for_each(|one| one.expect("a worker beside others"))
-    })?;
     let turn = Path::new(&repo.project()).join("check.lock");
     assert!(turn.is_file(), "all projects wait for one check");
+    let other = fs::File::create(turn.with_file_name("check-0.lock"))?;
+    other.lock()?;
+    check().context("one check waits for another")?;
+    drop(other);
     FAILS.set(("drop", TAKEN));
     for _ in 0..2 {
         assert!(check().is_err(), "left a copy behind in silence");
