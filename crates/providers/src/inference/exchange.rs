@@ -220,6 +220,25 @@ impl<'a> Exchange<'a> {
         }
     }
 
+    pub(super) fn answered(&self) -> Result<Option<(Value, Meter)>> {
+        assert!(!self.who.is_empty());
+        let known = self.origin.map(|own| own.talk(self.who)).transpose()?;
+        let Some((true, chat)) = known.flatten() else {
+            return Ok(None);
+        };
+        let Ok(chat) = serde_json::from_value::<Conversation>(chat) else {
+            return Ok(None);
+        };
+        let reply = chat.reply.filter(|reply| reply.calls.is_empty());
+        let said = reply.and_then(|reply| extract_json(&(chat.partial + &reply.text)));
+        let Some(said) = chat.answer.or(said) else {
+            return Ok(None);
+        };
+        let call = resumed(self.id, chat.effort)?;
+        assert!(call.input_tokens.is_none());
+        Ok(Some((said, call)).filter(|_| chat.model == self.id))
+    }
+
     pub(super) fn run(
         self,
         model: &mut impl ModelProvider,
@@ -404,7 +423,9 @@ impl Conversation {
         let own = Some(&chat).filter(|chat| chat.copy == desk.name);
         desk.original = own.and_then(|chat| chat.original.clone());
         let is_open = if is_same {
-            chat.dispute() == stage["dispute"]
+            let is_paid = chat.answer.is_some() || chat.reply.is_some();
+            chat.told("dispute") == stage["dispute"]
+                && (is_paid || chat.told("leaving") == stage["leaving"])
         } else {
             chat.can_carry_on(task, stage, desk)
         };
@@ -428,7 +449,7 @@ impl Conversation {
         Ok(chat)
     }
 
-    fn dispute(&self) -> Value {
+    fn told(&self, key: &str) -> Value {
         assert!(!self.messages.is_empty());
         assert!(!self.model.is_empty());
         let mut told = self.messages.iter().rev().filter_map(|message| {
@@ -439,8 +460,7 @@ impl Conversation {
             let told = serde_json::from_str::<Value>(told).ok()?;
             told.is_object().then_some(told)
         });
-        told.next()
-            .map_or(Value::Null, |told| told["dispute"].clone())
+        told.next().map_or(Value::Null, |told| told[key].clone())
     }
 
     fn bugs(&self) -> Value {

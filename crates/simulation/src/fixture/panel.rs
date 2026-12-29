@@ -32,6 +32,7 @@ pub(super) fn efficiency_pool_and_panel_replay() -> Result<()> {
     stricter(&mut plan, &snap)?;
     disputed(&mut plan, &snap)?;
     together(&mut plan, &snap)?;
+    still_leaving(&repo, &mut plan, &snap)?;
     for cut_off in 1..=3 {
         ordered(&repo, &mut plan, &snap, cut_off)?;
     }
@@ -486,30 +487,41 @@ fn disputed(plan: &mut Plan, snap: &Snapshot) -> Result<()> {
 
 struct Leaning {
     reason: &'static str,
-    with: [Value; 2],
-    is_vague: bool,
+    says: [(&'static str, Vec<(usize, Value)>); 2],
+    odd: (usize, Value),
+    cut_off: Option<usize>,
     asked: Vec<(String, Value)>,
 }
 
 impl Model for Leaning {
     fn complete(&mut self, input: Request<'_>) -> Result<Response> {
         let voter = input.profile.id.to_owned();
+        let nr = self.asked.len();
         model::scripted(input, |request| {
             let stage = request["messages"][2]["content"].as_str();
             let stage: Value = serde_json::from_str(stage.context("no stage")?)?;
             self.asked.push((voter.clone(), stage["leaving"].clone()));
+            if Some(nr) == self.cut_off {
+                return Err(BudgetStop("inference limit").into());
+            }
             let usage = json!({"input_tokens":10,"output_tokens":5});
             let yes = json!({"approve": true, "reason": "supported", "summary": "x"});
             if request.to_string().contains("Compare the whole patch") {
                 return Ok(metered_response(yes, usage));
             }
-            let mut bugs = [yes.clone(), yes];
-            if voter != ERGO {
+            let rest = stage["evidence"]["proof"]["rest"].as_array();
+            let mut bugs = vec![yes; 1 + rest.map_or(0, Vec::len)];
+            let is_own = |(who, _): &&(&str, _)| match *who {
+                "spare" => ![ERGO, GLM].contains(&&*voter),
+                who => who == voter,
+            };
+            let says = self.says.iter().find(is_own);
+            for (nr, with) in says.into_iter().flat_map(|(_, says)| says) {
                 let ways = json!([{"way": "x", "where": "a.ts:1", "closed": false}]);
-                let with = &self.with[usize::from(voter != GLM)];
-                let is_vague = std::mem::take(&mut self.is_vague);
-                let with = if is_vague { json!([7]) } else { with.clone() };
-                bugs[0] = json!({"approve": false, "reason": self.reason, "summary": "x",
+                let is_odd = self.odd.0 > 0;
+                self.odd.0 -= usize::from(is_odd);
+                let with = if is_odd { &self.odd.1 } else { with };
+                bugs[*nr] = json!({"approve": false, "reason": self.reason, "summary": "x",
                     "ways": ways, "with": with});
             }
             for (nr, own) in bugs.iter_mut().enumerate() {
@@ -520,7 +532,7 @@ impl Model for Leaning {
     }
 }
 
-fn listed_two(plan: &Plan, snap: &Snapshot) -> Result<Step> {
+fn listed_as(plan: &Plan, snap: &Snapshot, count: usize) -> Result<Step> {
     let mut review = proposal(snap, Some(Severity::High))?;
     let Step::Review(fix) = &mut review else {
         unreachable!()
@@ -530,72 +542,123 @@ fn listed_two(plan: &Plan, snap: &Snapshot) -> Result<Step> {
         test: None,
         invariant: None,
     };
-    fix.edit.parts = vec![part; 2];
-    fix.proof.rest = vec![symbiote_core::pile::Listed {
-        run: 7,
+    fix.edit.parts = vec![part; count];
+    let first = fix.proof.clone();
+    let rest = (1..count as u64).map(|nr| symbiote_core::pile::Listed {
+        run: 6 + nr,
         target: plan.target.clone(),
-        proof: fix.proof.clone(),
-    }];
-    assert_eq!(fix.edit.bugs(), 2);
-    assert!(fix.edit.is_split(2));
+        proof: first.clone(),
+    });
+    fix.proof.rest = rest.collect();
+    assert_eq!(fix.edit.bugs(), count);
+    assert!(fix.edit.is_split(count));
     Ok(review)
 }
 
 fn together(plan: &mut Plan, snap: &Snapshot) -> Result<()> {
-    let review = listed_two(plan, snap)?;
     ranked(plan, [ERGO, GLM]);
     let (none, one) = (json!([]), json!([1]));
-    for (reason, with, is_vague, voters, is_all) in [
-        ("incomplete", [&one, &none], false, vec![GLM; 2], true),
-        ("incomplete", [&one, &none], true, vec![GLM; 3], true),
+    let (fair, vague) = ((0, Value::Null), (1, json!([7])));
+    let (bare, mute) = ((1, Value::Null), (9, Value::Null));
+    let (shown, unsure) = ("incomplete", "ambiguous");
+    let (lone, lean) = (vec![(0, none.clone())], vec![(0, one.clone())]);
+    let two = vec![(0, one.clone()), (2, one)];
+    let nobody = Vec::new;
+    let all = [GLM, GLM, ERGO, ERGO];
+    for (bugs, reason, says, odd, voters, refused) in [
+        (2, shown, [&lean, &nobody()], &fair, &all[..2], vec![0, 1]),
+        (2, shown, [&lean, &nobody()], &vague, &[GLM; 3], vec![0, 1]),
+        (2, shown, [&lone, &nobody()], &fair, &all[..], vec![0]),
         (
-            "incomplete",
-            [&none, &none],
-            false,
-            vec![GLM, GLM, ERGO, ERGO],
-            false,
+            2,
+            shown,
+            [&lone, &nobody()],
+            &bare,
+            &[GLM, GLM, GLM, ERGO, ERGO],
+            vec![0],
         ),
-        (
-            "ambiguous",
-            [&none, &one],
-            false,
-            vec![GLM, GLM, ERGO, ERGO],
-            true,
-        ),
-        (
-            "ambiguous",
-            [&none, &none],
-            false,
-            vec![GLM, GLM, ERGO, ERGO],
-            false,
-        ),
+        (2, shown, [&lone, &nobody()], &mute, &[GLM; 8], vec![0, 1]),
+        (2, unsure, [&lone, &lean], &fair, &all[..], vec![0, 1]),
+        (2, unsure, [&lone, &lone], &fair, &all[..], vec![0]),
+        (3, unsure, [&lone, &two], &fair, &all[..], vec![0, 1]),
     ] {
+        let review = listed_as(plan, snap, bugs)?;
         let model = Leaning {
             reason,
-            with: with.map(Clone::clone),
-            is_vague,
+            says: [(GLM, says[0].clone()), ("spare", says[1].clone())],
+            odd: odd.clone(),
+            cut_off: None,
             asked: vec![],
         };
         let sandbox = Disposable::new(sample(Runtime::Bun))?;
         let mut team = Team { model, sandbox };
         let mut sheet = Sheet::default();
         let reply = team.execute(&review, plan, snap, &mut sheet)?;
+        let told: std::collections::BTreeSet<_> = sheet.refused.iter().map(|own| own.0).collect();
+        let case = format!("{bugs} {reason} {says:?} {odd:?}: {:?}", team.model.asked);
+        assert!(told.into_iter().eq(refused.iter().copied()), "{case}");
+        let fits = false;
+        let expected = match refused.len() == bugs {
+            true => Reply::Review(false),
+            false => Reply::Parted { refused, fits },
+        };
+        assert!(reply == expected, "{case}");
+        let asked = &team.model.asked;
+        let is_shown = reason == shown;
+        assert_eq!(asked.len(), voters.len() + usize::from(!is_shown), "{case}");
+        for (nr, (voter, leaving)) in asked.iter().enumerate() {
+            assert!(voters.get(nr).is_none_or(|known| known == voter), "{case}");
+            let is_told = is_shown && *voter == ERGO;
+            assert_eq!(*leaving == json!([0]), is_told, "{case}");
+        }
+    }
+    Ok(())
+}
+
+fn still_leaving(repo: &Repo, plan: &mut Plan, snap: &Snapshot) -> Result<()> {
+    let review = listed_as(plan, snap, 2)?;
+    for (run, strict, other) in [(7, GLM, ERGO), (8, ERGO, GLM)] {
+        let is_ordered = strict == GLM;
+        plan.standings = Default::default();
+        if is_ordered {
+            ranked(plan, [ERGO, GLM]);
+        }
+        let origin = begun(repo, run)?;
+        let sheet = || Sheet {
+            origin: Some(origin.clone()),
+            ..Default::default()
+        };
+        let model = Leaning {
+            reason: "incomplete",
+            says: [(strict, vec![(0, json!([]))]), ("spare", vec![])],
+            odd: (0, Value::Null),
+            cut_off: Some(3),
+            asked: vec![],
+        };
+        let sandbox = Disposable::new(sample(Runtime::Bun))?;
+        let mut team = Team { model, sandbox };
+        let fault = team.execute(&review, plan, snap, &mut sheet());
+        let fault = fault.expect_err("went on without money");
+        assert!(fault.is::<BudgetStop>());
+        assert_eq!(team.model.asked[3].0, other);
+        if is_ordered {
+            let gone = "DELETE FROM talk WHERE rowid =
+                (SELECT max(rowid) FROM talk WHERE run = ?1)";
+            assert_eq!(repo.write(gone, [run])?, 1);
+        }
+        team.model.cut_off = None;
+        let reply = team.execute(&review, plan, snap, &mut sheet())?;
         let left = Reply::Parted {
             refused: vec![0],
             fits: false,
         };
-        let expected = if is_all { Reply::Review(false) } else { left };
-        assert!(reply == expected, "{reason} {with:?}");
-        let leaves = sheet.refused.iter().any(|(nr, ..)| *nr == 1);
-        assert_eq!(leaves, is_all);
-        let asked = &team.model.asked;
-        let is_shown = reason == "incomplete";
-        assert_eq!(asked.len(), voters.len() + usize::from(!is_shown));
-        for (nr, (voter, leaving)) in asked.iter().enumerate() {
-            assert!(voters.get(nr).is_none_or(|known| known == voter));
-            let is_told = is_shown && *voter == ERGO;
-            assert_eq!(*leaving == json!([0]), is_told, "{voter}: {leaving}");
-        }
+        assert!(reply == left);
+        let asked = &team.model.asked[4..];
+        assert_eq!(
+            asked,
+            [(other.to_owned(), json!([0]))],
+            "{strict} forgotten"
+        );
     }
     Ok(())
 }
@@ -655,6 +718,7 @@ fn ordered(repo: &Repo, plan: &mut Plan, snap: &Snapshot, cut_off: usize) -> Res
 struct Said {
     refuses: Vec<&'static str>,
     garbles: Option<&'static str>,
+    is_hung: bool,
     is_strict: bool,
     asked: Vec<String>,
 }
@@ -663,6 +727,10 @@ impl Model for Said {
     fn complete(&mut self, input: Request<'_>) -> Result<Response> {
         let voter = input.profile.id;
         self.asked.push(voter.to_owned());
+        ensure!(
+            !self.is_hung || self.garbles != Some(voter),
+            "Boundless HTTP 502"
+        );
         let is_spare = self.is_strict && ![ERGO, GLM].contains(&voter);
         let vote = if self.garbles == Some(voter) {
             json!({"approve": false, "reason": "unsure", "summary": "x"})
@@ -695,6 +763,7 @@ fn kept_words(repo: &Repo, plan: &mut Plan, snap: &Snapshot) -> Result<()> {
     let said = |garbles, refuses, is_strict| Said {
         refuses,
         garbles,
+        is_hung: false,
         is_strict,
         asked: vec![],
     };
@@ -705,6 +774,19 @@ fn kept_words(repo: &Repo, plan: &mut Plan, snap: &Snapshot) -> Result<()> {
     let (reply, asked) = ask(&vetoed, &serious, said(None, vec![], false))?;
     assert!(reply == Reply::Review(false), "lost the saved veto");
     assert!(asked.is_empty(), "paid again: {asked:?}");
+
+    let late = begun(repo, 9)?;
+    let mut hung = said(Some(ERGO), vec![], true);
+    hung.is_hung = true;
+    let (reply, asked) = ask(&late, &serious, hung)?;
+    assert!(reply == Reply::Review(false));
+    assert_eq!(asked.len(), 6);
+    let (reply, asked) = ask(&late, &serious, said(None, vec![], false))?;
+    assert!(
+        reply == Reply::Review(false),
+        "never read the stand-in's veto"
+    );
+    assert_eq!(asked, [ERGO, ERGO], "paid for more than the lost answers");
 
     let older = begun(repo, 6)?;
     let (reply, asked) = ask(&older, &plain, said(Some(ERGO), vec![], false))?;
