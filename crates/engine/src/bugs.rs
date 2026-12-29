@@ -24,7 +24,7 @@ const SEARCHERS: &str = "SELECT json_quote(added_by) FROM line WHERE id = ?1 AND
         SELECT stage.record ->> '$.meter.model' AS model FROM run JOIN stage ON stage.run = run.id
         WHERE run.record ->> '$.run.row' = ?1 AND stage.record ->> '$.action' = 'find'
             AND stage.record ->> '$.result' <> 'written' AND model IS NOT NULL
-        ORDER BY run.id DESC LIMIT ?2
+        ORDER BY run.id DESC, stage.rowid LIMIT ?2
     )";
 const RELATED: &str = "SELECT record FROM trace WHERE id IN (
     SELECT id FROM run WHERE id = ?1 OR record ->> '$.fingerprint' = ?2

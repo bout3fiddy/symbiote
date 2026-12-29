@@ -16,7 +16,7 @@ const TALK_BYTES_MAX: usize = 4 * 1024 * 1024;
 const SAVED: &str = "INSERT INTO talk (run, who, step, record) VALUES (?1, ?2, ?3, ?4)
     ON CONFLICT (run, who) DO UPDATE SET step = excluded.step, record = excluded.record";
 const ENDED: &str = "DELETE FROM talk
-    WHERE run IN (SELECT id FROM run WHERE record ->> '$.outcome' IS NOT NULL)
+    WHERE run NOT IN (SELECT id FROM run WHERE record ->> '$.outcome' IS NULL)
         AND run NOT IN (SELECT run FROM line
             WHERE kind = 'approval' AND state <> 'done' AND run IS NOT NULL)";
 const WRITING: &str = "writing";
@@ -181,7 +181,8 @@ impl Repo {
 pub fn open_runs(project: &str) -> Result<Vec<u64>> {
     assert!(!project.is_empty());
     let sql = "SELECT json(id) FROM run WHERE record ->> '$.outcome' IS NULL
-        OR id IN (SELECT run FROM line WHERE kind = 'approval' AND state <> 'done')";
+        UNION SELECT json(run) FROM line
+        WHERE kind = 'approval' AND state <> 'done' AND run IS NOT NULL";
     let open = database::store(Path::new(project)).read::<u64>(sql, [])?;
     assert!(open.iter().all(|run| *run > 0));
     Ok(open)

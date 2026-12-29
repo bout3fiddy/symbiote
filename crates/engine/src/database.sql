@@ -20,6 +20,9 @@ CREATE TABLE run (
 
 CREATE INDEX run_bug ON run (record ->> '$.run.bug');
 CREATE INDEX run_started ON run (record ->> '$.started_ms');
+CREATE INDEX run_row ON run (record ->> '$.run.row');
+CREATE INDEX run_fingerprint ON run (record ->> '$.fingerprint');
+CREATE INDEX run_open ON run (id) WHERE record ->> '$.outcome' IS NULL;
 
 CREATE TABLE line (
   id INTEGER PRIMARY KEY CHECK (id > 0),

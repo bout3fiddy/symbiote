@@ -12,12 +12,13 @@ const LOOKS: &str = "WITH RECURSIVE below (id) AS (
             AND parent = (SELECT parent FROM line WHERE id = ?1 AND kind = 'files')
         UNION SELECT line.id FROM below JOIN line ON line.parent = below.id
         WHERE +line.kind IN ('files', 'bug')
+    ), own (run) AS MATERIALIZED (
+        SELECT id FROM run WHERE record ->> '$.run.row' IN (SELECT id FROM below)
+        UNION ALL SELECT id FROM run WHERE record ->> '$.run.bug' IN (SELECT id FROM below)
+        UNION ALL SELECT run FROM line WHERE id = ?1 AND kind IN ('proof', 'fix', 'approval')
     )
     SELECT record FROM trace WHERE id IN (
-        SELECT id FROM run WHERE record ->> '$.run.row' IN (SELECT id FROM below)
-            OR record ->> '$.run.bug' IN (SELECT id FROM below)
-            OR id = (SELECT run FROM line WHERE id = ?1 AND kind IN ('proof', 'fix', 'approval'))
-        ORDER BY id DESC LIMIT 32
+        SELECT DISTINCT run FROM own ORDER BY run DESC LIMIT 32
     ) ORDER BY id";
 const SEARCHERS: &str = "SELECT DISTINCT json_quote(model) FROM looked
     WHERE same = (SELECT same FROM line WHERE id = ?1)";
