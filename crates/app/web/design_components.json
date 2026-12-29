@@ -28,6 +28,14 @@
       "sent": "12322433537108426873"
     },
     {
+      "name": "Passenger",
+      "about": "A bug that waits for the next stage of the pipeline: a small block with eyes and feet, coloured by how serious it is. Its eyes are nearly shut once it has waited long.",
+      "file": "parts/passenger.tsx",
+      "uses": [],
+      "paper": "Ca17",
+      "sent": "1828535026529457358"
+    },
+    {
       "name": "Face",
       "about": "How a part of the code is doing: orange and cross with bugs, pale and wary, grey and shut when little is known, green and glad. Never an agent.",
       "file": "parts/face.tsx",
