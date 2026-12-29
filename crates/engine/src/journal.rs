@@ -122,11 +122,23 @@ impl Stage {
         !matches!(&*self.result, "error" | "interrupted" | "pending")
     }
 
-    fn measure(&mut self, label: &str, meter: Meter) -> Result<()> {
+    fn measure(&mut self, label: &str, mut meter: Meter) -> Result<()> {
         assert!(self.meter.is_idle());
         assert!(meter.calls.iter().all(|call| call.calls.is_empty()));
         ensure!(self.duration_ms.is_none(), "this stage has ended");
         self.finish(label, now()?.saturating_sub(self.started_ms));
+        let mut left = TRACE_BYTES_MAX / (2 * STAGES_MAX) / 4;
+        let mut seen = BTreeSet::new();
+        for call in &mut meter.calls {
+            call.reads.retain(|path| {
+                let bytes = path.len() + 3;
+                if bytes > left || !seen.insert(path.clone()) {
+                    return false;
+                }
+                left -= bytes;
+                true
+            });
+        }
         self.meter = meter;
         assert!(self.duration_ms.is_some());
         Ok(())

@@ -48,6 +48,7 @@ pub(super) fn interrupted_replay() -> Result<()> {
         held_file,
         outgrown_probe,
         costly_bug,
+        many_reads,
         found_twice,
         spoiled_panel,
     ];
@@ -617,6 +618,51 @@ fn refusal(repo: &Repo) -> Result<Option<String>> {
     );
     let refusal = repo.review(repo.last_run()?).err();
     Ok(refusal.map(|error| error.root_cause().to_string()))
+}
+
+struct ManyReads;
+
+impl Workers for ManyReads {
+    fn execute(&mut self, step: &Step, _: &Plan, _: &Snapshot, sheet: &mut Sheet) -> Result<Reply> {
+        assert!(matches!(step, Step::Repair(_)));
+        sheet.meter.model = Some(ERGO.into());
+        for nr in 0..120 {
+            let paths = (0..90).map(|id| format!("src/{}/{id:0100}", nr / 2));
+            sheet.meter.calls.push(symbiote_engine::Meter {
+                model: Some(ERGO.into()),
+                input_tokens: Some(100),
+                output_tokens: Some(10),
+                estimated_nano_usd: Some(1000),
+                reads: paths.collect(),
+                ..Default::default()
+            });
+        }
+        Ok(Reply::Repair(None))
+    }
+}
+
+fn many_reads(case: Sample) -> Result<()> {
+    let dir = tempdir()?;
+    let repo = init(dir.path(), case)?;
+    repo.add_row(&found(case, None)?.draft())?;
+    stopped(&repo, case, Action::Repair, End::Error, None)?;
+    wake(&repo)?;
+    let result = intent::controller(&repo, &mut |_| {}).round(&mut ManyReads)?;
+    assert_eq!(result.context("no round")?.outcome, Outcome::NoRepair);
+    let run = repo.inspect(1, false)?;
+    assert!(run.to_string().len() < 1024 * 1024);
+    let drafts = rows_of(&run["stages"]).filter(|s| s["action"] == "repair");
+    let mut paid = 0;
+    for draft in drafts {
+        let calls: Vec<_> = rows_of(&draft["meter"]["calls"]).collect();
+        let reads: Vec<_> = calls.iter().flat_map(|c| rows_of(&c["reads"])).collect();
+        let once: BTreeSet<_> = reads.iter().map(|path| path.to_string()).collect();
+        assert!(reads.len() > 90, "lost the files it read");
+        assert_eq!(once.len(), reads.len(), "listed a file twice");
+        paid += calls.len();
+    }
+    assert_eq!(paid, 120 * 3);
+    Ok(())
 }
 
 fn costly_bug(case: Sample) -> Result<()> {
