@@ -618,13 +618,14 @@ impl Repo {
     pub(crate) fn guards(
         &self,
         history: &History,
-        target: &str,
+        targets: &[&str],
         runtime: crate::Runtime,
         base: &crate::Base,
     ) -> Result<Vec<(u64, symbiote_core::Claim)>> {
         let mut guards = vec![];
         let mut seen = BTreeSet::new();
-        let is_near = |t: &&crate::Trace| t.run.target == target && t.runtime == Some(runtime);
+        let is_near =
+            |t: &&crate::Trace| targets.contains(&&*t.run.target) && t.runtime == Some(runtime);
         for t in history.landed.iter().filter(is_near) {
             assert_eq!(t.outcome, Some(symbiote_core::Outcome::Landed));
             ensure!(
@@ -661,7 +662,7 @@ impl Repo {
             let claim: symbiote_core::Claim =
                 serde_json::from_value(fix["proof"]["claim"].clone())?;
             let fingerprint = crate::journal::claim_fingerprint(
-                target,
+                &t.run.target,
                 &claim.probe,
                 claim.existing.as_deref(),
                 &claim.title,
@@ -682,6 +683,31 @@ impl Repo {
         assert!(guards.iter().all(|(_, claim)| claim.existing.is_none()));
         assert!(guards.iter().all(|(run, _)| !history.is_silent(*run)));
         Ok(guards)
+    }
+}
+
+impl crate::Snapshot {
+    pub fn guarded(&self, plan: &crate::Plan, changes: &[crate::Patch]) -> Result<crate::Plan> {
+        let mut plan = plan.clone();
+        let folder = Path::new(&plan.target).parent();
+        let is_beside = |path: &&str| **path != plan.target && Path::new(path).parent() == folder;
+        let paths = changes.iter().map(|change| &*change.path);
+        let beside: Vec<_> = paths.filter(is_beside).collect();
+        if beside.is_empty() || plan.undo.is_some() {
+            return Ok(plan);
+        }
+        assert!(plan.guards.len() <= GUARDS_MAX);
+        let policy = Guidance {
+            learning: plan.advice.learning,
+            ..Guidance::default()
+        };
+        let history = self.repo.history(&policy, 0.0, Some(&plan.base))?;
+        let runtime = plan.recipe.runtime;
+        let more = self.repo.guards(&history, &beside, runtime, &plan.base)?;
+        plan.guards.extend(more);
+        plan.guards.truncate(GUARDS_MAX);
+        assert!(plan.guards.iter().all(|(run, _)| *run > 0));
+        Ok(plan)
     }
 }
 

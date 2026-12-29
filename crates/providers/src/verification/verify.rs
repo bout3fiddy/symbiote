@@ -55,6 +55,7 @@ pub fn check(
             .context("invalid edit")?,
         _ => Vec::new(),
     };
+    let plan = &snapshot.guarded(plan, &hardening)?;
     hardening.retain(|Patch { path, .. }| {
         plan.hardening.contains_key(path) && !plan.closed.contains(path)
     });

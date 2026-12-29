@@ -23,6 +23,7 @@ pub(super) fn replay() -> Result<()> {
     assert_eq!(landed.outcome, Outcome::Landed);
     let plan = repo.plan(repo.discover(None)?, case.runtime)?;
     assert_eq!(plan.guards.len(), 1, "the test of an older run is lost");
+    beside(&repo, case)?;
     let ranked = plan.standings.rows().next();
     assert!(ranked.is_none(), "an older run is ranked: {ranked:?}");
     came_back(&repo, case, team.model.first)?;
@@ -139,6 +140,48 @@ fn outlived(at: Checkout<'_>, fix: &Step) -> Result<()> {
     }
     let halved = look(at, fix, (&[BROKEN; 2], &[BROKEN]));
     assert!(halved.is_err(), "a test before the fix is missing");
+    Ok(())
+}
+
+fn beside(source: &Repo, case: Sample) -> Result<()> {
+    let dir = tempdir()?;
+    let repo = rebase::duplicate(&source.root, dir.path())?;
+    intent::commit(&repo, "limit.py", Some(case.source))?;
+    let policy = repo.root.join(".git/policy.json");
+    fs::write(&policy, r#"{"max_files":2}"#)?;
+    repo.policy(Some(&policy))?;
+    let found = repo.discover(None)?;
+    let plan = repo.plan_for_target(found, case.runtime, "limit.py", None, None)?;
+    assert!(plan.guards.is_empty(), "a test of another file");
+    let snapshot = repo.snapshot(&plan)?;
+    let own = ["limit.py", case.before, case.after];
+    let other = [case.path, case.after, case.before];
+    let fix = |changes: &[[&str; 3]]| {
+        let proof = Proof {
+            claim: Claim {
+                title: "second".into(),
+                probe: case.probe.into(),
+                ..Claim::default()
+            },
+            failure: "12 != 9".into(),
+            judge_reasons: vec![],
+            update: None,
+            rest: vec![],
+        };
+        Ok::<_, anyhow::Error>(Step::Verify(Candidate {
+            proof,
+            edit: whole(snapshot.path(), edits(changes))?,
+            is_read: false,
+        }))
+    };
+    let (alone, both) = (fix(&[own])?, fix(&[own, other])?);
+    let at = (&plan, &snapshot);
+    assert!(look(at, &alone, (&[PASSED], &[PASSED])).is_err());
+    for (answer, is_back) in [(PASSED, false), (BROKEN, true)] {
+        let (reply, sheet) = look(at, &both, (&[answer], &[PASSED]))?;
+        assert_eq!(reply.repair_failed(), is_back, "{answer:?}");
+        assert_eq!(sheet.meter.guards.len(), 1);
+    }
     Ok(())
 }
 

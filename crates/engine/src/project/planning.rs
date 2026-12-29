@@ -197,7 +197,7 @@ impl Planning<'_> {
         let companions = self.companions(primary, targets, &mut advice);
         let paths: Vec<_> = files.iter().map(|f| f.path.as_str()).collect();
         let recipe = config.recipe(runtime, primary, &self.inventory.package, &paths)?;
-        let guards = self.repo.guards(&self.history, primary, runtime, base)?;
+        let guards = self.repo.guards(&self.history, &[primary], runtime, base)?;
         let focus = Focus {
             primary,
             lens,
