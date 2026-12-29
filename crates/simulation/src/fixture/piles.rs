@@ -14,6 +14,7 @@ const SOURCE: &str = "export const one = 1\nexport const two = 2\nexport const t
 const TITLES: [&str; 3] = ["one", "two", "three"];
 const WHY: &str = "It still happens with a second limit.";
 const DRAFT_NANO_USD: u64 = 90;
+const DRAFT_MS: u64 = 12;
 const OUTPUT_TOKENS: u32 = 5;
 
 use Action::{Prove, Repair, Review, Verify};
@@ -105,6 +106,7 @@ fn votes() -> Meter {
 impl Hands {
     fn draft(&mut self, titles: &[String], source: &str, sheet: &mut Sheet) -> Result<Reply> {
         self.drafts += 1;
+        std::thread::sleep(std::time::Duration::from_millis(DRAFT_MS));
         let is_noted = titles.len() == 1 && self.refuses.contains(&&*titles[0]);
         if is_noted && self.refusals > 0 && self.seen.len() > 1 {
             let told = sheet.correction.as_ref().context("lost the objection")?;
@@ -235,7 +237,11 @@ impl Workers for Hands {
                     probes: [const { Observation::Pass }; REPLAYS],
                 }
             }
-            Step::Review(_) => self.review(&titles, sheet),
+            Step::Review(_) => {
+                let reply = self.review(&titles, sheet);
+                sheet.meter.rule_id = Some("upper_limit".into());
+                reply
+            }
             _ => bail!("another step: {action:?}"),
         })
     }
@@ -418,6 +424,14 @@ fn together() -> Result<()> {
         paid(&repo, &hands)?;
         let each = DRAFT_NANO_USD / count as u64;
         assert_eq!(costs(&repo)?, vec![each; count]);
+        let drafts = "SELECT json_quote(record ->> '$.duration_ms') FROM stage
+            WHERE record ->> '$.action' = 'repair'";
+        let times = repo.read::<u64>(drafts, [])?;
+        let is_fair = times.iter().all(|ms| *ms >= DRAFT_MS / count as u64);
+        assert!(is_fair && times.len() == count, "not shared: {times:?}");
+        let rules = "SELECT json_quote(count(*)) FROM stage
+            WHERE record ->> '$.meter.rule_id' IS NOT NULL";
+        assert_eq!(repo.read::<u64>(rules, [])?, [1], "a rule of another bug");
     }
     Ok(())
 }

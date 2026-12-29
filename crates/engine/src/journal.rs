@@ -684,6 +684,7 @@ impl Trace {
         assert!((1..count).contains(&own));
         for (stage, nr) in stages.iter().zip(1..) {
             let mut meter = stage.meter.clone();
+            meter.rule_id = None;
             for bill in meter.bills_mut() {
                 let part = bill
                     .estimated_nano_usd
@@ -701,7 +702,7 @@ impl Trace {
             self.stages.push(Stage {
                 action: stage.action,
                 started_ms: stage.started_ms,
-                duration_ms: Some(0),
+                duration_ms: stage.duration_ms.map(|ms| ms / count as u64 * own as u64),
                 result: label.to_owned(),
                 meter,
             });
@@ -712,12 +713,14 @@ impl Trace {
         assert!(shares < count);
         assert!(last <= self.stages.len());
         let from = self.stages.len() - last;
-        for bill in self.stages[from..]
-            .iter_mut()
-            .flat_map(|s| s.meter.bills_mut())
-        {
-            let own = |cost: u64| cost - cost / count as u64 * shares as u64;
-            bill.estimated_nano_usd = bill.estimated_nano_usd.map(own);
+        let own = |all: u64| all - all / count as u64 * shares as u64;
+        for stage in &mut self.stages[from..] {
+            if stage.action != Action::Publish {
+                stage.duration_ms = stage.duration_ms.map(own);
+            }
+            for bill in stage.meter.bills_mut() {
+                bill.estimated_nano_usd = bill.estimated_nano_usd.map(own);
+            }
         }
     }
 
