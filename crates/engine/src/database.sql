@@ -57,6 +57,7 @@ CREATE TABLE line (
 ) STRICT;
 
 CREATE INDEX line_state ON line (kind, state);
+CREATE INDEX line_mark ON line (kind, state, outcome, tries, run) WHERE tries >= 0;
 CREATE INDEX line_parent ON line (parent);
 CREATE UNIQUE INDEX line_same ON line (kind, same)
 WHERE state <> 'done' OR kind NOT IN ('bug', 'files') AND outcome <> 'stale';

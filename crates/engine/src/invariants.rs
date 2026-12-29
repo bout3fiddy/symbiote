@@ -7,7 +7,10 @@ use symbiote_core::intent::PLACES_MAX;
 const INVARIANTS: &str = include_str!("invariants.sql");
 const MARK: &str =
     "SELECT json_array(kind, state, count(*), max(id), sum(tries), max(run), outcome)
-    FROM line GROUP BY kind, state, outcome";
+    FROM line WHERE tries >= 0 AND kind <> 'approval' GROUP BY kind, state, outcome
+    UNION ALL SELECT json_array(kind, NULL, count(*), max(id), NULL, json_group_array(
+        json_array(id, run) ORDER BY id) FILTER (WHERE outcome IS NULL), outcome)
+    FROM line WHERE tries >= 0 AND kind = 'approval' GROUP BY outcome";
 const MARK_ROWS_MAX: usize = 128;
 
 impl Repo {
