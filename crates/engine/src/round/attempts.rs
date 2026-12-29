@@ -264,7 +264,7 @@ impl Attempts {
             proof.judge_reasons.clone_from(&approved.judge_reasons);
         }
         if !self.failures.is_empty() {
-            assert!(self.retries.known);
+            assert!(self.retries.known || self.retries.repairs > 0);
             assert!(self.correction.is_none());
             let approved = self.approved_patch.take();
             let prior = approved.map(|diff| json!({"approved_patch":diff}));

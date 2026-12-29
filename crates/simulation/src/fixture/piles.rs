@@ -26,6 +26,7 @@ struct Hands {
     refusals: usize,
     is_tangled: bool,
     is_red: bool,
+    fails_first: bool,
     is_split: bool,
     is_hard: bool,
     proves_again: bool,
@@ -210,7 +211,11 @@ impl Workers for Hands {
             Step::Repair(_) => self.draft(&titles, &snapshot.source, sheet)?,
             Step::Verify(fix) => {
                 self.proves_again |= sheet.proves_again;
-                let is_red = fix.is_read && std::mem::take(&mut self.is_red);
+                let is_red = std::mem::take(&mut self.fails_first)
+                    || fix.is_read && std::mem::take(&mut self.is_red);
+                if is_red {
+                    sheet.correction = Some(json!({"check_diagnostic": WHY}));
+                }
                 sheet.meter.checks = vec![Check {
                     phase: "check".into(),
                     index: 0,
@@ -516,15 +521,21 @@ fn older_companion() -> Result<()> {
 
 fn inseparable() -> Result<()> {
     let refused = [("one", "two"), ("two", "one")];
-    for (out, kept) in refused {
+    let ways = refused
+        .into_iter()
+        .flat_map(|own| [(own, false), (own, true)]);
+    for ((out, kept), fails_first) in ways {
         let dir = tempdir()?;
         let repo = proven(dir.path(), &ordinary()[..2])?;
         let mut hands = Hands {
             is_tangled: true,
+            fails_first,
             ..picky(&[out], usize::MAX)
         };
         drive(&repo, &mut hands)?;
-        let due = [round_of(2), round_of(1), round_of(1)].concat();
+        let failed = [(Repair, 2), (Verify, 2)];
+        let failed = failed.into_iter().filter(|_| fails_first).collect();
+        let due = [failed, round_of(2), round_of(1), round_of(1)].concat();
         assert_eq!(work_seen(&hands), due);
         all_landed(&repo)?;
         let told = rejections(&repo)?;
