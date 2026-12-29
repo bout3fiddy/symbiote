@@ -67,6 +67,10 @@ impl Watched {
 }
 
 impl Machine for Watched {
+    fn talk_lock(&self, name: &str) -> Result<fs::File> {
+        hardening::Shelf.talk_lock(name)
+    }
+
     fn call(
         &self,
         args: &[&str],
@@ -605,6 +609,10 @@ struct Shown<'a> {
 }
 
 impl Machine for Shown<'_> {
+    fn talk_lock(&self, name: &str) -> Result<fs::File> {
+        hardening::Shelf.talk_lock(name)
+    }
+
     fn call(
         &self,
         args: &[&str],

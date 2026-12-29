@@ -11,7 +11,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 use symbiote_engine::process::{self, KILLED, Ran, TIMED_OUT, is_gone};
 use symbiote_engine::{
-    Origin, Plan, RUNNER, Snapshot, forget_closed, open_copies, open_runs, storage_home,
+    Lease, Origin, Plan, RUNNER, Snapshot, forget_closed, open_copies, open_runs, storage_home,
 };
 
 const TOOL: &str = "/usr/local/sbin/copy";
@@ -87,9 +87,15 @@ const _: () = {
 
 static NEXT: AtomicU64 = AtomicU64::new(0);
 
-thread_local!(static NEEDED: Cell<Option<File>> = const { Cell::new(None) });
+thread_local!(static NEEDED: Cell<Option<Lease>> = const { Cell::new(None) });
 
 pub trait Machine: Sync {
+    fn talk_lock(&self, name: &str) -> Result<File> {
+        assert!(name.starts_with("talk-"));
+        assert!(!name.contains('/'));
+        lock_of(name)
+    }
+
     fn cleaning_lock(&self) -> Result<File> {
         let home = locks()?;
         assert!(home.is_absolute());
@@ -203,7 +209,7 @@ impl<'a> Copy<'a> {
         let (copy, base) = (Self::known(machine, name), base(plan));
         assert_ne!(copy.name, base);
         assert!(!copy.name.starts_with("base-"));
-        let _held = hold(&base)?;
+        let _held = hold(machine, &base)?;
         ensure!(has_room(machine)?, Unavailable::FULL);
         if plan.recipe.build.is_empty()
             || verb(machine, &["from", &warm(&base), &copy.name]).is_err()
@@ -320,13 +326,14 @@ fn enter(name: &str) -> Result<File> {
     Ok(gate)
 }
 
-pub(crate) fn hold(name: &str) -> Result<File> {
+pub(crate) fn hold(machine: &dyn Machine, name: &str) -> Result<Lease> {
     assert!(name.starts_with("base-") || name.starts_with("talk-"));
     assert!(name.len() >= LOCK_CHARS);
-    let _gate = name.starts_with("talk-").then(|| enter(name)).transpose()?;
-    let lock = lock_of(name)?;
-    lock.lock_shared()?;
-    Ok(lock)
+    if name.starts_with("talk-") {
+        let _gate = enter(name)?;
+        return Lease::shared(machine.talk_lock(name)?);
+    }
+    Lease::shared(lock_of(name)?)
 }
 
 pub fn has_room(machine: &dyn Machine) -> Result<bool> {
@@ -338,10 +345,10 @@ pub fn make_room(machine: &dyn Machine) -> Result<bool> {
         return Ok(true);
     }
     let turn = machine.cleaning_lock()?;
-    if turn.try_lock().is_err() {
+    let Some(_turn) = Lease::of(turn.try_clone()?)? else {
         turn.lock()?;
         return has_room(machine);
-    }
+    };
     let names = names(machine)?;
     assert!(names.len() <= NAMES_BYTES_MAX);
     let oldest = names.iter().rev();
@@ -349,12 +356,17 @@ pub fn make_room(machine: &dyn Machine) -> Result<bool> {
     let resting = oldest.filter(|name| name.starts_with("talk-"));
     let mut in_use = false;
     for name in bases.chain(resting) {
-        let lock = lock_of(name)?;
-        if lock.try_lock().is_err() {
-            in_use |= name.starts_with("talk-");
+        let base = name.starts_with("base-");
+        let lock = if base {
+            lock_of(name)?
+        } else {
+            machine.talk_lock(name)?
+        };
+        let Some(_held) = Lease::of(lock)? else {
+            in_use |= !base;
             continue;
-        }
-        if name.starts_with("base-") {
+        };
+        if base {
             if let Err(error) = verb(machine, &["drop", name]) {
                 eprintln!("Left {name}: {error:#}");
             }
@@ -385,7 +397,7 @@ fn discard(machine: &dyn Machine) -> Result<bool> {
     assert!(names.len() <= NAMES_BYTES_MAX);
     for name in &names {
         if name.starts_with("temp-")
-            || name.starts_with("talk-") && lock_of(name)?.try_lock().is_err()
+            || name.starts_with("talk-") && Lease::of(machine.talk_lock(name)?)?.is_none()
         {
             return Ok(false);
         }
@@ -448,7 +460,7 @@ fn warm(base: &str) -> String {
 
 fn set_up(machine: &dyn Machine, plan: &Plan, snapshot: &Snapshot) -> Result<()> {
     let base = base(plan);
-    NEEDED.set(Some(hold(&base)?));
+    NEEDED.set(Some(hold(machine, &base)?));
     ensure!(make_room(machine)?, Unavailable::FULL);
     if names(machine)?.contains(&base) {
         return Ok(());

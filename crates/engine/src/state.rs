@@ -93,7 +93,13 @@ pub(crate) fn folder(dir: &Path) -> Result<()> {
 pub struct Lease(File);
 
 impl Lease {
-    fn of(file: File) -> Result<Option<Self>> {
+    pub fn shared(file: File) -> Result<Self> {
+        ensure!(file.metadata()?.is_file(), "invalid lock file");
+        file.lock_shared()?;
+        Ok(Self(file))
+    }
+
+    pub fn of(file: File) -> Result<Option<Self>> {
         ensure!(file.metadata()?.is_file(), "invalid lock file");
         match file.try_lock() {
             Ok(()) => Ok(Some(Self(file))),

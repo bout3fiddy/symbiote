@@ -241,7 +241,10 @@ impl<'a> Exchange<'a> {
     ) -> Result<Result<T, E>> {
         assert!(!self.id.is_empty());
         let mut desk = self.desk();
-        let _held = self.origin.map(|_| hold(&desk.name)).transpose()?;
+        let _held = self
+            .origin
+            .map(|_| hold(self.machine, &desk.name))
+            .transpose()?;
         let answer = self.talk(model, stage, sheet, &mut desk, check);
         let is_kept = match &answer {
             Ok(done) => done.is_ok(),

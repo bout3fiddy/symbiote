@@ -221,9 +221,10 @@ fn kept_replay() -> Result<()> {
     Ok(())
 }
 
-struct Shelf;
+pub(super) struct Shelf;
 
 const TAKEN: i32 = 75;
+const NEWEST: &str = "talk-newest";
 
 static CHECKS: AtomicUsize = AtomicUsize::new(0);
 static MOST: AtomicUsize = AtomicUsize::new(0);
@@ -231,6 +232,7 @@ static WANTED: AtomicUsize = AtomicUsize::new(1);
 
 thread_local! {
     static DISK: tempfile::TempDir = tempdir().expect("shelf directory");
+    static INHERITED: RefCell<Option<fs::File>> = const { RefCell::new(None) };
     static NAMES: RefCell<Vec<String>> = const { RefCell::new(vec![]) };
     static FREE_GB: Cell<u64> = const { Cell::new(99) };
     static FAILS: Cell<(&str, i32)> = const { Cell::new(("", 0)) };
@@ -239,6 +241,16 @@ thread_local! {
 impl Machine for Shelf {
     fn cleaning_lock(&self) -> Result<fs::File> {
         DISK.with(|disk| Ok(fs::File::create(disk.path().join("cleaning.lock"))?))
+    }
+
+    fn talk_lock(&self, name: &str) -> Result<fs::File> {
+        assert!(name.starts_with("talk-"));
+        assert!(!name.contains('/'));
+        let lock = DISK.with(|disk| fs::File::create(disk.path().join(name)))?;
+        if name == NEWEST && INHERITED.with_borrow(Option::is_none) {
+            INHERITED.set(Some(lock.try_clone()?));
+        }
+        Ok(lock)
     }
 
     fn call(
@@ -464,11 +476,10 @@ fn caches() -> Result<()> {
 }
 
 pub(super) fn evict(name: &str) -> Result<()> {
-    const NEW: &str = "talk-newest";
     assert!(FOLDERS.project(name).exists());
-    fs::create_dir_all(FOLDERS.project(NEW))?;
+    fs::create_dir_all(FOLDERS.project(NEWEST))?;
     FREE_GB.set(3);
-    NAMES.set(vec![NEW.into(), name.into(), "temp-in-use".into()]);
+    NAMES.set(vec![NEWEST.into(), name.into(), "temp-in-use".into()]);
     assert!(
         !make_room(&Shelf)?,
         "discarded while another copy was in use"
@@ -479,9 +490,10 @@ pub(super) fn evict(name: &str) -> Result<()> {
         Some("temp-in-use")
     );
     assert!(make_room(&Shelf)?);
-    assert_eq!(NAMES.take(), [NEW]);
+    assert!(INHERITED.take().is_some());
+    assert_eq!(NAMES.take(), [NEWEST]);
     assert!(!FOLDERS.project(name).exists());
-    FOLDERS.call(&["drop", NEW], vec![], [0, 0], 60)?;
+    FOLDERS.call(&["drop", NEWEST], vec![], [0, 0], 60)?;
     Ok(())
 }
 
