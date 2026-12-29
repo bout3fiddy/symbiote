@@ -174,7 +174,7 @@ pub(crate) fn list(db: &Saving<'_>, plan: &Plan, bug: Bug, parent: Option<u64>) 
     let basis = plan.basis.as_ref();
     let report = basis.and_then(|basis| basis.request["report"].as_str());
     assert!(report.is_none_or(|words| !words.is_empty()));
-    let asked = (draft.same(), hunt, report.is_none());
+    let asked = (draft.same(), hunt, hunt.is_some() && report.is_none());
     let is_known: bool = db.query_row(KNOWN, asked, |row| row.get(0))?;
     if !is_known {
         line::add(db, &draft)?;

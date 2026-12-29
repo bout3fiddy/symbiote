@@ -49,6 +49,8 @@ pub struct Sheet {
     #[serde(skip)]
     pub proves_again: bool,
     #[serde(skip)]
+    pub is_gone: bool,
+    #[serde(skip)]
     pub known: BTreeMap<String, Vec<[String; 2]>>,
     #[serde(skip)]
     pub shared: Option<String>,

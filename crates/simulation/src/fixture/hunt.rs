@@ -1660,7 +1660,6 @@ fn unsaid() -> Result<()> {
     assert_eq!(rule.outcome, Some(Outcome::Stale));
     at_once(&repo)?;
     assert_eq!(work(&repo, &[], "supported")?.0, Outcome::Ready);
-    repo.git(&["reset", "--hard", "-q", "HEAD~1"])?;
     let run = listed(&repo, Kind::Bug)?[0].run.context("no fix")?;
     assert_eq!(repo.land_run(run)?.outcome, Outcome::Landed);
     assert_eq!(ends(&repo, Kind::Bug)?, [Some(Outcome::Landed)]);

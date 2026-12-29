@@ -151,6 +151,10 @@ impl Attempts {
     }
 
     pub(super) fn retry(&mut self, step: &Step, reply: &Reply, sheet: &Sheet) -> Option<Step> {
+        if sheet.is_gone {
+            assert!(reply.repair_failed());
+            return Some(Step::Stop(Outcome::Stale));
+        }
         let revise = self.retries.correction(step, reply)?;
         assert!(self.correction.is_none());
         let is_test = matches!(step, Step::Prove(_) | Step::Judge(_));

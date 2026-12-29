@@ -8,6 +8,7 @@ use symbiote_providers::check_sandbox;
 const MARK: &str = "check_spec.py";
 const LINTED: &str = r#"{"packageManager":"bun@1.3.5","scripts":{
     "typecheck":"if grep -q broken check_spec.py; then exit 3; fi","test":"true"}}"#;
+const TURNED: &str = "const Math = { max: globalThis.Math.min, min: globalThis.Math.min }\n";
 
 pub(super) fn replay() -> Result<()> {
     let case = sample(Runtime::Bun);
@@ -15,15 +16,28 @@ pub(super) fn replay() -> Result<()> {
         "if grep -qF '{}' {}; then exit 3; fi",
         case.after, case.path
     );
-    judged(case, &is_patched, None).context("a draft that breaks a check")?;
-    judged(case, "exit 3", Some("sh -c 'exit 3'")).context("a check that fails on main")?;
-    waits(Sample {
+    judged(case, &is_patched, None, [3, 2]).context("a draft that breaks a check")?;
+    let shared = Some("sh -c 'exit 3'");
+    judged(case, "exit 3", shared, [3, 1]).context("a check that fails on main")?;
+    let dir = tempdir()?;
+    let seen = dir.path().join("seen");
+    let seen = seen.to_str().context("odd path")?;
+    let once = format!("{is_patched}; test -e '{seen}' || {{ touch '{seen}'; exit 3; }}");
+    judged(case, &once, None, [4, 2]).context("a check that failed on main once")?;
+    let case = Sample {
         metadata: LINTED,
         ..case
-    })
+    };
+    waits(case)?;
+    gone(case)
 }
 
-fn judged(case: Sample, check: &str, shared: Option<&str>) -> Result<()> {
+fn judged(
+    case: Sample,
+    check: &str,
+    shared: Option<&str>,
+    [first, later]: [usize; 2],
+) -> Result<()> {
     let dir = tempdir()?;
     let repo = init(dir.path(), case)?;
     let mut plan = repo.plan(repo.discover(Some(case.runtime))?, case.runtime)?;
@@ -42,8 +56,7 @@ fn judged(case: Sample, check: &str, shared: Option<&str>) -> Result<()> {
     let edit = whole(snapshot.path(), case.fix())?;
     let step = Step::Verify(Candidate { proof, edit });
     let (mut sandbox, mut known) = (Disposable::new(case)?, Default::default());
-    let once = if shared.is_some() { 1 } else { 2 };
-    for (is_fast, trips) in [(false, once + 1), (false, once), (true, once)] {
+    for (is_fast, trips) in [(false, first), (false, later), (true, later)] {
         let mut sheet = Sheet {
             fast: is_fast,
             known,
@@ -83,12 +96,12 @@ fn waits(case: Sample) -> Result<()> {
         (id, Outcome::Interrupted)
     );
     assert_eq!(second.ticket.base, repo.base()?);
-    assert_eq!(team.sandbox.trips, trips + 2, "one draft and one main");
+    assert_eq!(team.sandbox.trips, trips + 3, "one draft and main twice");
     due(&repo)?;
     assert!(round(&repo, &mut team, false)?.is_none());
     assert_eq!(
         team.sandbox.trips,
-        trips + 2,
+        trips + 3,
         "paid again for a broken main"
     );
     intent::commit(&repo, MARK, Some("mended\n"))?;
@@ -97,7 +110,29 @@ fn waits(case: Sample) -> Result<()> {
     assert_eq!((last.ticket.id, last.outcome), (id, Outcome::Ready));
     assert_eq!(last.ticket.base, repo.base()?, "stayed on a broken main");
     assert_eq!(team.model.calls, 5, "wrote the repair again");
-    assert_eq!(team.sandbox.trips, trips + 4, "took the old proof on trust");
+    assert_eq!(team.sandbox.trips, trips + 5, "took the old proof on trust");
+    Ok(())
+}
+
+fn gone(case: Sample) -> Result<()> {
+    let dir = tempdir()?;
+    let repo = init(dir.path(), case)?;
+    intent::commit(&repo, MARK, Some("broken\n"))?;
+    let mut team = script::script(case)?;
+    let first = round(&repo, &mut team, true)?.context("missing round")?;
+    assert_eq!(first.outcome, Outcome::Interrupted);
+    let fixed = format!("{TURNED}{}", case.source);
+    intent::commit(&repo, case.path, Some(&fixed))?;
+    intent::commit(&repo, MARK, Some("mended\n"))?;
+    due(&repo)?;
+    let last = round(&repo, &mut team, true)?.context("lost the repair")?;
+    assert_eq!(
+        (last.ticket.id, last.outcome),
+        (first.ticket.id, Outcome::Stale)
+    );
+    assert_eq!(team.model.calls, 3, "asked for a fix of a fixed bug");
+    let fix = repo.rows(Some(Kind::Fix), None)?.remove(0);
+    assert_eq!(fix.outcome, Some(Outcome::Stale));
     Ok(())
 }
 

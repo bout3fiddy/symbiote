@@ -106,13 +106,15 @@ pub(super) fn is_shared(
 ) -> Result<bool> {
     assert!(seen.failed_at().is_some());
     assert!(!seen.checks);
+    let plain = plan.before_update();
     let is_there = |command: &&Vec<String>| {
         let is_path = |arg: &&String| arg.starts_with("./") || plan.recipe.runtime.is_test(arg);
         let mut paths = command
             .iter()
             .filter(is_path)
             .filter(|arg| !arg.contains("..."));
-        paths.all(|path| snapshot.path().join(path).exists())
+        let is_old = |(plain, _): &(Plan, _)| plain.recipe.checks.contains(*command);
+        plain.as_ref().is_none_or(is_old) && paths.all(|path| snapshot.path().join(path).exists())
     };
     let last = ran.last().filter(is_there);
     let Some(last) = last.filter(|_| plan.undo.is_none()) else {
@@ -121,7 +123,10 @@ pub(super) fn is_shared(
     let command = shown(last);
     if !sheet.known.contains_key(&command) {
         let checks: Vec<_> = ran.iter().filter(is_there).cloned().collect();
-        let before = on_base(sandbox, plan, snapshot, Some(checks.clone()))?;
+        let mut before = on_base(sandbox, plan, snapshot, Some(checks.clone()))?;
+        if before.failed_at().is_some() {
+            before = on_base(sandbox, plan, snapshot, Some(checks.clone()))?;
+        }
         sheet.known.insert(command.clone(), vec![]);
         if let Some(at) = before.failed_at() {
             let failed = shown(&checks[at]);

@@ -555,7 +555,22 @@ pub(in super::super) fn replay() -> Result<()> {
     turned_down(PLAIN, Says::No, Outcome::Rejected, &due)?;
     set_up(with("own-setup"))?;
     installed_anew()?;
+    broken_before()?;
     compared()
+}
+
+fn broken_before() -> Result<()> {
+    let dir = tempdir()?;
+    let repo = project(dir.path(), PLAIN)?;
+    fs::write(repo.root.join(".symbiote.json"), TYPED)?;
+    fs::write(repo.root.join("types.ts"), "process.exit(1)\n")?;
+    repo.git(&["add", "-f", "-A"])?;
+    repo.git(&["-c", "commit.gpgSign=false", "commit", "-qm", "types"])?;
+    let row = listed(&repo)?;
+    let run = worked(&repo, Says::Yes, &[CURED])?;
+    assert_eq!(run.outcome, Outcome::Interrupted, "blamed the update");
+    assert_eq!(repo.above(row)?[0].outcome, None);
+    Ok(())
 }
 
 const BROKEN: &str = "import { appendFileSync } from 'node:fs'

@@ -348,34 +348,36 @@ fn configuration(
     Ok(config)
 }
 
-fn proof_fault(
+fn test_fault(
     sandbox: &mut impl Sandbox,
     (plan, snapshot): (&Plan, &Snapshot),
-    claim: &Claim,
+    candidate: &Candidate,
+    sheet: &mut Sheet,
 ) -> Result<Option<String>> {
-    assert!(plan.kept_test.is_err());
+    let fault = kept_test_fault(sandbox, (plan, snapshot), candidate)?;
+    if !sheet.proves_again || plan.kept_test.is_ok() && fault.is_none() {
+        return Ok(fault);
+    }
+    let claim = &candidate.proof.claim;
     assert!(!claim.probe.is_empty());
+    assert!(!sheet.is_gone);
     let step = Step::Prove(claim.clone());
     let mut seen = run(sandbox, &step, plan, snapshot, Checks::default())?;
     ensure!(seen.checks, "sandbox preparation failed");
     let seen = seen.observations(claim, plan)?;
-    let is_proven = reproduced(&seen).is_some();
+    if reproduced(&seen).is_some() {
+        return Ok(fault);
+    }
+    sheet.is_gone = seen.iter().all(|one| *one == Observation::Pass);
     let why = "on the newest version of the project the test no longer fails without the fix";
-    Ok((!is_proven).then(|| why.into()))
+    Ok(Some(why.into()))
 }
 
 fn kept_test_fault(
     sandbox: &mut impl Sandbox,
     (plan, snapshot): (&Plan, &Snapshot),
     candidate: &Candidate,
-    sheet: &Sheet,
 ) -> Result<Option<String>> {
-    if sheet.proves_again
-        && plan.kept_test.is_err()
-        && let Some(fault) = proof_fault(sandbox, (plan, snapshot), &candidate.proof.claim)?
-    {
-        return Ok(Some(fault));
-    }
     let tests = match snapshot.kept_tests(plan, &candidate.edit) {
         Ok(tests) if tests.is_empty() => return Ok(None),
         Ok(tests) => tests,
@@ -548,7 +550,7 @@ impl Verification<'_> {
             sheet.meter.differential_pass = checks;
         }
         if checks && passed {
-            let fault = kept_test_fault(sandbox, (plan, snapshot), candidate, sheet)?;
+            let fault = test_fault(sandbox, (plan, snapshot), candidate, sheet)?;
             let is_idle = plan.kept_test.is_err()
                 && !hardening.is_empty()
                 && !check_hardening(sandbox, plan, snapshot, hardening)?;

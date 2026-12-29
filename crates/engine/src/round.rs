@@ -514,7 +514,7 @@ impl Round {
         }
         let is_kept = plan.kept_test.is_ok();
         self.next.attempts.is_renewed |= is_kept;
-        self.next.attempts.proves_again |= !is_kept;
+        self.next.attempts.proves_again = true;
         assert_ne!(run.run.base, self.ticket.base);
         (self.ticket, self.plan, self.snapshot) = (run.run, plan, snapshot);
         Ok(true)
