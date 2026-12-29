@@ -46,6 +46,7 @@ pub(super) fn replay() -> Result<()> {
         ..case
     };
     waits(case)?;
+    answered(case).context("a repair cut off after its answer")?;
     crowded(case).context("more held repairs than open runs")?;
     gone(case, TURNED, "mended\n")?;
     gone(case, TURNED, "Math.min.n\n").context("a draft that breaks a check over a fixed bug")?;
@@ -139,6 +140,44 @@ fn waits(case: Sample) -> Result<()> {
     assert_eq!(last.ticket.base, repo.base()?, "stayed on a broken main");
     assert_eq!(team.model.calls, 5, "wrote the repair again");
     assert_eq!(team.sandbox.trips, trips + 5, "took the old proof on trust");
+    Ok(())
+}
+
+struct Dropped<'a, W>(&'a mut W);
+
+impl<W: Workers> Workers for Dropped<'_, W> {
+    fn models(&self) -> &'static [&'static str] {
+        self.0.models()
+    }
+
+    fn execute(
+        &mut self,
+        step: &Step,
+        plan: &Plan,
+        snapshot: &Snapshot,
+        sheet: &mut Sheet,
+    ) -> Result<Reply> {
+        let reply = self.0.execute(step, plan, snapshot, sheet)?;
+        ensure!(!matches!(step, Step::Repair(_)), "interrupted");
+        Ok(reply)
+    }
+}
+
+fn answered(case: Sample) -> Result<()> {
+    let dir = tempdir()?;
+    let repo = init(dir.path(), case)?;
+    let mut team = script::script(case)?;
+    let first = round(&repo, &mut Dropped(&mut team), true)?.context("missing round")?;
+    assert_eq!(first.outcome, Outcome::Interrupted);
+    assert_eq!(team.model.calls, 3, "no answer to keep");
+    intent::commit(&repo, "notes.md", Some("Something else.\n"))?;
+    let sql = "UPDATE line SET after_ms = 0 WHERE kind = 'proof' AND state = 'waiting'";
+    assert_eq!(repo.write(sql, [])?, 1, "no waiting repair");
+    let last = round(&repo, &mut team, true)?.context("lost the repair")?;
+    let id = first.ticket.id;
+    assert_eq!((last.ticket.id, last.outcome), (id, Outcome::Ready));
+    assert_eq!(last.ticket.base, repo.base()?, "checked on an old main");
+    assert_eq!(team.model.calls, 5, "paid twice for one draft");
     Ok(())
 }
 

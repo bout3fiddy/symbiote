@@ -263,14 +263,19 @@ impl Controller<'_> {
         }
         if matches!(next.step, Step::Repair(_))
             && next.attempts.retries.repairs >= next.step.severity().rounds()
+            && !self.has_begun(run, &next.step, &plan)?
         {
-            let nth = (&next.step, run.stages.len() + 1, &plan);
-            let origin = Origin::new(self.repo, (run.run.id, run.latest()), nth);
-            if origin.begun()?.is_empty() {
-                next.step = Step::Stop(Outcome::NoRepair);
-            }
+            next.step = Step::Stop(Outcome::NoRepair);
         }
         Ok((plan, snapshot, next))
+    }
+
+    fn has_begun(&self, run: &Trace, step: &Step, plan: &Plan) -> Result<bool> {
+        assert!(!run.is_pending());
+        assert_eq!(run.run.base, plan.base);
+        let nth = (step, run.stages.len() + 1, plan);
+        let origin = Origin::new(self.repo, (run.run.id, run.latest()), nth);
+        Ok(!origin.begun()?.is_empty())
     }
 
     fn rebuild(
@@ -529,6 +534,10 @@ impl Round {
         let mut run = repo.trace(self.ticket.id)?.context("missing trace")?;
         assert_eq!(&run.run.base, earlier);
         assert!(!run.is_pending());
+        let step = &self.next.step;
+        if matches!(step, Step::Repair(_)) && controller.has_begun(&run, step, &self.plan)? {
+            return Ok(None);
+        }
         run.run.base = base;
         repo.moved(&run, &earlier.head)?;
         let claim = self.next.step.claim();
