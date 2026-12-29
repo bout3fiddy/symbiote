@@ -946,6 +946,8 @@ impl Trace {
 pub(crate) struct Evidence {
     pub(crate) claim: Claim,
     #[serde(default)]
+    pub(crate) failure: Option<String>,
+    #[serde(default)]
     pub(crate) judge_reasons: Vec<String>,
 }
 

@@ -16,6 +16,8 @@ pub(super) struct Attempts {
     failed_edit_hashes: BTreeSet<String>,
     last_edit_hash: Option<String>,
     pub(super) approval: Option<Sheet>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    approved_failure: Option<String>,
     approved_patch: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     passed: Vec<String>,
@@ -33,9 +35,21 @@ impl Attempts {
         assert_eq!(self.retries.repairs, 0);
         self.retries.known = true;
         self.approval = known.approval;
+        self.approved_failure = known.failure;
         self.approved_patch = known.patch.filter(|diff| !diff.is_empty());
         for failure in &known.failures {
             self.remember(failure);
+        }
+    }
+
+    pub(super) fn judge_anew(&mut self, step: &Step) {
+        let Step::Judge(proof) = step else {
+            return;
+        };
+        assert!(!proof.failure.is_empty());
+        let earlier = self.approved_failure.take();
+        if earlier.is_some_and(|earlier| earlier != proof.failure) {
+            self.approval = None;
         }
     }
 

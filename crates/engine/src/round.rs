@@ -798,6 +798,7 @@ impl Round {
             Some(next) if !self.is_overspent(db, &next)? => next,
             _ => self.advance(db, step, reply, is_partial)?,
         };
+        self.next.attempts.judge_anew(&self.next.step);
         talk::keep(db, self.ticket.id, &self.next.step)?;
         self.hand_on(db, refused)?;
         let is_judged = matches!(self.next.step, Step::Judge(_));

@@ -25,6 +25,7 @@ pub(super) struct Selection {
 pub(super) struct Known {
     pub(super) failures: Vec<String>,
     pub(super) approval: Option<Sheet>,
+    pub(super) failure: Option<String>,
     pub(super) patch: Option<String>,
     pub(super) refused: Vec<Edit>,
 }
@@ -40,7 +41,8 @@ impl Known {
         finders.extend(bug.finder.clone());
         assert!(finders.iter().all(|model| !model.is_empty()));
         let mut failures = Vec::new();
-        let (mut approval, mut patch, mut refused) = (None, None, Vec::new());
+        let (mut approval, mut failure) = (None, None);
+        let (mut patch, mut refused) = (None, Vec::new());
         for run in &runs {
             failures.extend(run.objections().cloned());
             let last = run.stages.last().and_then(|s| s.meter.summary.as_ref());
@@ -52,6 +54,7 @@ impl Known {
             let judged = run.approval();
             if let Some(meter) = judged.filter(|vote| !vote.is_approved_by(&finders)) {
                 let proof = repo.evidence(run.run.id)?;
+                failure = proof.as_ref().and_then(|seen| seen.failure.clone());
                 approval = Some(Sheet {
                     meter,
                     judge_summaries: proof.map_or_else(Vec::new, |seen| seen.judge_reasons),
@@ -78,6 +81,7 @@ impl Known {
         Ok(Some(Self {
             failures,
             approval,
+            failure,
             patch,
             refused,
         }))

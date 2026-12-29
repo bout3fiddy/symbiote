@@ -365,12 +365,15 @@ fn test_fault(
     let mut seen = run(sandbox, &step, plan, snapshot, Checks::default())?;
     ensure!(seen.checks, "sandbox preparation failed");
     let seen = seen.observations(claim, plan)?;
-    if reproduced(&seen).is_some() {
+    let failure = reproduced(&seen);
+    if failure == Some(&candidate.proof.failure) {
         return Ok(fault);
     }
-    sheet.is_gone = seen.iter().all(|one| *one == Observation::Pass);
-    let why = "on the newest version of the project the test no longer fails without the fix";
-    Ok(Some(why.into()))
+    sheet.is_gone = failure.is_some() || seen.iter().all(|one| *one == Observation::Pass);
+    let how = ["no longer fails", "fails in another way"][usize::from(failure.is_some())];
+    Ok(Some(format!(
+        "on the newest version of the project the test {how} without the fix"
+    )))
 }
 
 fn kept_test_fault(

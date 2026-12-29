@@ -9,6 +9,8 @@ const HELD: u64 = 50;
 const MARK: &str = "check_spec.py";
 const LINTED: &str = r#"{"packageManager":"bun@1.3.5","scripts":{
     "typecheck":"if grep -q broken check_spec.py; then exit 3; fi","test":"true"}}"#;
+const ADDED: &str = "const Math = { min: globalThis.Math.min,
+    max: (n: number, limit: number) => n + limit }\n";
 const TURNED: &str = "const Math = { max: globalThis.Math.min, min: globalThis.Math.min }\n";
 
 pub(super) fn replay() -> Result<()> {
@@ -31,7 +33,12 @@ pub(super) fn replay() -> Result<()> {
     };
     waits(case)?;
     crowded(case).context("more held repairs than open runs")?;
-    gone(case)
+    gone(case, TURNED, "mended\n")?;
+    let kept = gone(case, ADDED, "mended\n").context("a bug that fails in another way")?;
+    let (last, steps) = resume::next_round(&kept.1, case, "supported")?;
+    assert_eq!(last.outcome, Outcome::Ready);
+    assert!(steps.contains(&Action::Judge), "kept the old judgement");
+    Ok(())
 }
 
 fn judged(
@@ -152,16 +159,16 @@ fn crowded(case: Sample) -> Result<()> {
     Ok(())
 }
 
-fn gone(case: Sample) -> Result<()> {
+fn gone(case: Sample, above: &str, mark: &str) -> Result<(tempfile::TempDir, Repo)> {
     let dir = tempdir()?;
     let repo = init(dir.path(), case)?;
     intent::commit(&repo, MARK, Some("broken\n"))?;
     let mut team = script::script(case)?;
     let first = round(&repo, &mut team, true)?.context("missing round")?;
     assert_eq!(first.outcome, Outcome::Interrupted);
-    let fixed = format!("{TURNED}{}", case.source);
+    let fixed = format!("{above}{}", case.source);
     intent::commit(&repo, case.path, Some(&fixed))?;
-    intent::commit(&repo, MARK, Some("mended\n"))?;
+    intent::commit(&repo, MARK, Some(mark))?;
     due(&repo)?;
     let last = round(&repo, &mut team, true)?.context("lost the repair")?;
     assert_eq!(
@@ -171,7 +178,7 @@ fn gone(case: Sample) -> Result<()> {
     assert_eq!(team.model.calls, 3, "asked for a fix of a fixed bug");
     let fix = repo.rows(Some(Kind::Fix), None)?.remove(0);
     assert_eq!(fix.outcome, Some(Outcome::Stale));
-    Ok(())
+    Ok((dir, repo))
 }
 
 fn round(
