@@ -85,7 +85,7 @@ fn delivery_retry() {
 }
 
 fn cut_offs() {
-    use CutOff::{Failed, Killed, Paused, Stopped, Unpriced};
+    use CutOff::{Failed, Killed, Paused, Stopped, Unfit};
     let now = 5_000;
     let once = |left: Unfinished, by: &CutOff| left.cut_off(*by);
     for (cuts, cut_offs, after_ms) in [
@@ -99,8 +99,8 @@ fn cut_offs() {
         (&[Stopped; 9], 0, 0),
         (&[Failed(1), Paused(now), Stopped], 1, 0),
         (&[Failed(1), Failed(1), Paused(now)], 2, now + 600_000),
-        (&[Unpriced], 3, 0),
-        (&[Killed, Unpriced], 3, 0),
+        (&[Unfit], 3, 0),
+        (&[Killed, Unfit], 3, 0),
     ] {
         let first = Unfinished {
             id: 7,

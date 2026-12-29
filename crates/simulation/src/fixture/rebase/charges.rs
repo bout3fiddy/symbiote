@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use symbiote_core::request::{CALL_MS_MAX, Charge, HOLD_NANO_USD, Listed};
 use symbiote_engine::database::Database;
-use symbiote_engine::{BudgetStop, now_ms};
+use symbiote_engine::now_ms;
 use symbiote_providers::budget::{Pace, store};
 use symbiote_providers::model::{Message, Usage};
 
@@ -35,53 +35,6 @@ impl Told {
         let steps = self.stages.iter().chain(&self.late);
         let calls = steps.flat_map(|step| step[2].as_array().into_iter().flatten());
         calls.map(|call| &call[0])
-    }
-
-    pub fn stopped(&self, at: Action) -> Result<(Vec<Self>, u64)> {
-        let nr = place(&self.stages, &json!(at))?;
-        let (mut own, mut next) = (self.clone(), self.clone());
-        own.late.clear();
-        own.stages.truncate(nr + 1);
-        refuse(&mut own.stages[nr..]);
-        if nr > place(&self.stages, &json!(Action::Judge))? {
-            next.stages[2][2][0][0] = Value::Null;
-        }
-        if nr > 0 {
-            next.stages.remove(0);
-        }
-        Ok((vec![own, next], 1 + u64::from(nr > 0)))
-    }
-
-    pub fn stopped_late(&self, at: Action, patch: &Value) -> Result<(Vec<Self>, u64)> {
-        let mut own = self.clone();
-        for step in &mut own.late {
-            let nr = place(&own.stages, &step[0])?;
-            std::mem::swap(step, &mut own.stages[nr]);
-        }
-        let mut next = own.clone();
-        let nr = place(&own.late, &json!(at))?;
-        refuse(&mut own.late[nr..]);
-        if own.late.iter().all(|step| step[1] != "error") {
-            return Ok((vec![own], 1));
-        }
-        let failure = "The earlier patch has not been confirmed on this revision.";
-        next.stages[3][2][0][0]["correction"] =
-            json!({"earlier_failures":[failure],"prior":{"approved_patch":patch}});
-        next.stages[2][2][0][0] = Value::Null;
-        next.stages.remove(0);
-        next.late.clear();
-        Ok((vec![own, next], 2))
-    }
-}
-
-fn place(steps: &[Value], action: &Value) -> Result<usize> {
-    let place = steps.iter().position(|step| step[0] == *action);
-    place.with_context(|| format!("no step {action}"))
-}
-
-fn refuse(steps: &mut [Value]) {
-    for step in steps.iter_mut().filter(|step| step[2] != json!([])) {
-        *step = json!([step[0], "error", [[null, "no_known_price"]]]);
     }
 }
 
@@ -141,14 +94,9 @@ impl<M> Paid<M> {
         self.book(|pace| pace.enter(repo))
     }
 
-    pub fn stopped(&self) -> Result<Vec<u64>> {
-        let sql = "SELECT json_array(run, (SELECT count(*) FROM request later
-              WHERE later.run = request.run AND later.id > request.id))
-            FROM request WHERE charge = '\"unknown\"'";
-        let unknown: Vec<(u64, u64)> = self.books().read(sql, ())?;
-        let is_last = unknown.iter().all(|(_, later)| *later == 0);
-        assert!(is_last, "a run went on without a price: {unknown:?}");
-        Ok(unknown.into_iter().map(|(run, _)| run).collect())
+    pub fn unpriced(&self) -> Result<usize> {
+        let sql = "SELECT json_quote(id) FROM request WHERE charge = '\"unknown\"'";
+        Ok(self.books().read::<u64>(sql, ())?.len())
     }
 
     fn row(&self, id: u64) -> Option<&Listed> {
@@ -159,8 +107,7 @@ impl<M> Paid<M> {
     fn book<T>(&self, work: impl FnOnce(&Pace) -> Result<T>) -> Result<T> {
         self.lives()?;
         let done = work(&self.pace);
-        let is_stop = |error: &anyhow::Error| error.downcast_ref() == Some(&BudgetStop::UNPRICED);
-        if done.as_ref().is_err_and(|error| !is_stop(error)) {
+        if done.is_err() {
             fuse::refuel(&self.project, 0)?;
         }
         let done = done?;
@@ -211,17 +158,11 @@ impl<M> Paid<M> {
                 for (_, call) in calls(stage) {
                     let nr = self.paid(id, (stage, call), &rows)?;
                     paid.extend(nr);
-                    let is_heard = nr.is_none() && call["reason"] != "no_known_price";
                     let question = match nr {
                         Some(nr) => self.asked.get(&nr),
-                        None if is_heard => self.heard(id, (stage, call), &rows),
-                        None => None,
+                        None => self.heard(id, (stage, call), &rows),
                     };
-                    let is_last = stage["result"] != "error";
-                    if is_heard && !is_last {
-                        continue;
-                    }
-                    tally.reused += usize::from(is_heard && question.is_some());
+                    tally.reused += usize::from(nr.is_none() && question.is_some());
                     asked.push(json!([question, call["reason"]]));
                 }
                 if stage["result"] == "interrupted" {
@@ -230,10 +171,7 @@ impl<M> Paid<M> {
                         .extend(asked.iter_mut().map(|call| call[0].take()));
                     return Ok(None);
                 }
-                if stage["result"] == "error" {
-                    let why = &stage["meter"]["reason"];
-                    ensure!(why == "no_known_price", "stopped for {why}: {stage}");
-                }
+                ensure!(stage["result"] != "error", "stopped: {stage}");
                 Ok(Some(json!([stage["action"], stage["result"], asked])))
             };
             let late = list("prior_attempts").map(|stage| told(&stage));

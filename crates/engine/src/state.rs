@@ -258,11 +258,11 @@ pub(crate) fn observed(db: &Saving<'_>, plan: &Plan, failures: &[[String; 2]]) -
 }
 
 pub(crate) fn leave(db: &Saving<'_>, id: u64, by: CutOff) -> Result<Record> {
+    assert!(id > 0);
     let run = journal::trace(db, id)?.context("missing trace")?;
     let ticket = run.run;
     assert!(run.outcome.is_none());
     let goes_on = next::cut_off(db, id, by)?;
-    assert!(!goes_on || by != CutOff::Unpriced);
     if !goes_on || run.prior_attempts.len() >= journal::STAGES_MAX {
         return finish(db, ticket, Outcome::Interrupted);
     }

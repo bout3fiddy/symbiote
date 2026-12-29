@@ -1,6 +1,6 @@
 use super::*;
 use symbiote_core::request::{CALL_MS_MAX, Charge, HOLD_NANO_USD, Sent};
-use symbiote_engine::{BudgetStop, Origin};
+use symbiote_engine::Origin;
 use symbiote_providers::budget::{Pace, store};
 
 const PRICE: u64 = 7;
@@ -116,12 +116,11 @@ fn once(case: Sample) -> Result<()> {
     crate::pace::pass(&till.home, CALL_MS_MAX)?;
     let charge = till.pace.claim(&lost, Some(&[]))?;
     assert_eq!(charge, Some(Charge::Unknown));
-    for _ in 0..2 {
-        let stop = till.send(review).err();
-        let stop = stop.context("went on without a price")?;
-        assert_eq!(stop.downcast_ref(), Some(&BudgetStop::UNPRICED));
-        assert_eq!(till.told()?, (paid + HOLD_NANO_USD, vec![nowhere]));
-    }
+    paid += HOLD_NANO_USD;
+    assert_eq!(till.told()?, (paid, vec![nowhere]));
+    till.pay(review, Charge::Answered(PRICE))?;
+    paid += PRICE;
+    assert_eq!(till.told()?, (paid, vec![nowhere]), "stopped for a price");
     assert_eq!(till.settle(case)?, "landed", "a late charge broke the seal");
     Ok(())
 }

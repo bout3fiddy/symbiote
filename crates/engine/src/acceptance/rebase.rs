@@ -264,7 +264,7 @@ impl Recheck {
         if let Err(error) = &done {
             let (left, now_ms) = (&mut fix.job.left, crate::now_ms()?);
             if error.is::<Unfit>() {
-                *left = left.cut_off(CutOff::Unpriced);
+                *left = left.cut_off(CutOff::Unfit);
                 assert!(left.is_given_up());
             }
             left.after_ms = left.after_ms.max(now_ms + rest_ms(None));

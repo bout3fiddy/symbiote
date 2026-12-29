@@ -228,10 +228,6 @@ impl<'a> Books<'a> {
     ) -> Result<Result<Sent, u64>> {
         let project = origin.map(|origin| origin.project.as_str());
         let run = origin.map(|origin| origin.run);
-        let sql = "SELECT json_quote(id) FROM request
-            WHERE charge = '\"unknown\"' AND project = ?1 AND run = ?2 LIMIT 1";
-        let unpriced: Vec<u64> = rows(self.db, sql, (project, run))?;
-        ensure!(unpriced.is_empty(), BudgetStop::UNPRICED);
         let sql = "SELECT json(next_ms) FROM request
             WHERE charge IS NULL AND next_ms IS NOT NULL AND project IS ?1 AND run IS ?2";
         let unknown: Vec<u64> = rows(self.db, sql, (project, run))?;
@@ -271,7 +267,7 @@ impl<'a> Books<'a> {
         assert!(sent.id > 0);
         assert_eq!(sent.at_ms, self.now);
         let sql = "DELETE FROM request
-            WHERE id <= ?1 AND charge <> '\"unknown\"' AND (entered OR run IS NULL)";
+            WHERE id <= ?1 AND charge IS NOT NULL AND (entered OR run IS NULL)";
         self.db
             .execute(sql, [sent.id.saturating_sub(REQUESTS_MAX)])?;
         Ok(Ok(sent))

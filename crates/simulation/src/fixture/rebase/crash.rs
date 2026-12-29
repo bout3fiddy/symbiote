@@ -1,10 +1,10 @@
 use super::*;
-use charges::{Paid, Tally, Told};
+use charges::{Paid, Tally};
 use resume::AnyStage;
 use std::collections::BTreeSet;
 use std::sync::atomic::{AtomicU64, Ordering};
 use symbiote_core::request::HOLD_NANO_USD;
-use symbiote_engine::{BudgetStop, Origin, Sheet};
+use symbiote_engine::{Origin, Sheet};
 
 pub(in crate::fixture) const TABLES: [&str; 3] = ["run", "line", "next"];
 const THREADS: usize = 8;
@@ -42,7 +42,7 @@ struct Life {
     charges: u64,
     tally: Tally,
     lost: Vec<Action>,
-    stopped: Vec<u64>,
+    unpriced: usize,
 }
 
 impl Death {
@@ -72,7 +72,7 @@ pub(super) fn replay() -> Result<()> {
     for way in [Way::Moved, Way::Plain, Way::Handed] {
         let whole = live(way, Death::NEVER)?;
         assert_eq!(whole.end["merges"], u32::from(way != Way::Handed));
-        assert!(whole.stopped.is_empty() && whole.lost.is_empty());
+        assert!(whole.unpriced == 0 && whole.lost.is_empty());
         assert!(whole.tally.lost.is_empty(), "a charge no run tells of");
         let [all] = &whole.tally.runs[..] else {
             bail!("not one run");
@@ -80,19 +80,17 @@ pub(super) fn replay() -> Result<()> {
         assert!(whole.saves < SAVES_MAX && whole.charges < SAVES_MAX);
         assert!(whole.saves > 0 && whole.charges > 0);
         let next = AtomicU64::new(0);
-        let cut = || -> Result<(u64, Vec<Seen>)> {
-            let (mut stops, mut seen) = (0, vec![]);
+        let cut = || -> Result<(usize, Vec<Seen>)> {
+            let (mut unpriced, mut seen) = (0, vec![]);
             while let Some(death) = Death::nth(next.fetch_add(1, Ordering::Relaxed), &whole) {
-                let is_stopped = live(way, death).and_then(|cut| {
-                    seen.push((cut.cut_at, cut.done.clone()));
-                    check(&whole, &cut)
-                });
-                let is_stopped = is_stopped.with_context(|| format!("{way:?} {death:?}"))?;
-                stops += u64::from(is_stopped);
+                let cut = live(way, death).and_then(|cut| check(&whole, &cut).map(|()| cut));
+                let cut = cut.with_context(|| format!("{way:?} {death:?}"))?;
+                unpriced += cut.unpriced;
+                seen.push((cut.cut_at, cut.done));
             }
-            Ok((stops, seen))
+            Ok((unpriced, seen))
         };
-        let (stops, seen): (Vec<_>, Vec<_>) = std::thread::scope(|scope| {
+        let (unpriced, seen): (Vec<_>, Vec<_>) = std::thread::scope(|scope| {
             let cuts: Vec<_> = (0..THREADS).map(|_| scope.spawn(cut)).collect();
             let cuts = cuts.into_iter().map(|cut| cut.join());
             let cuts = cuts.map(|cut| cut.expect("a cut ended the scenario"));
@@ -107,9 +105,8 @@ pub(super) fn replay() -> Result<()> {
         });
         let seen: BTreeSet<_> = seen.into_iter().flatten().collect();
         assert!(seen.into_iter().eq(cuts), "a paid step was never cut");
-        let requests = all.questions().count();
-        let stops: u64 = stops.iter().sum();
-        assert_eq!(stops, requests as u64, "one stop each");
+        let unpriced: usize = unpriced.iter().sum();
+        assert_eq!(unpriced, all.questions().count(), "one lost answer each");
     }
     Ok(())
 }
@@ -123,44 +120,29 @@ fn saved_alone(steps: &[Value], done: &[Vec<Value>]) {
     }
 }
 
-fn check(whole: &Life, cut: &Life) -> Result<bool> {
+fn check(whole: &Life, cut: &Life) -> Result<()> {
     let [all] = &whole.tally.runs[..] else {
         bail!("not one run");
     };
     ensure!(cut.lost.len() <= 1, "one death cost {:?}", cut.lost);
     let known: Vec<_> = all.questions().collect();
-    let (asked, unpriced): (Vec<_>, Vec<_>) =
+    let (asked, unheard): (Vec<_>, Vec<_>) =
         cut.tally.lost.iter().partition(|text| !text.is_null());
     ensure!(asked.iter().all(|text| known.contains(text)), "asked anew");
-    ensure!(unpriced.len() == cut.stopped.len(), "lost {unpriced:?}");
-    let mut end = whole.end.clone();
-    let (runs, tries) = match (&cut.stopped[..], &cut.lost[..]) {
-        ([], _) => (vec![all.clone()], 1),
-        ([_], [at]) if cut.tally.runs[0].stages.len() < all.stages.len() => all.stopped(*at)?,
-        ([_], [at]) => {
-            let (runs, tries) = all.stopped_late(*at, &whole.end["patch"])?;
-            if tries == 2 {
-                let (tree, fix) = (&whole.end["published"][0][1], &whole.end["approved"][0]);
-                let above = &fix[3];
-                end["published"] = json!([[false, tree], [true, tree]]);
-                end["approved"] = json!([[false, "done", "stale", above], fix]);
-            }
-            (runs, tries)
-        }
-        other => bail!("stopped at {other:?}"),
-    };
-    ensure!(cut.tally.runs == runs, "{:?}, not {runs:?}", cut.tally.runs);
-    ensure!(cut.end == end, "ended as {}, not {end}", cut.end);
-    ensure!(cut.bugs == json!([[tries, "landed"]]), "{}", cut.bugs);
-    let asked = runs.iter().flat_map(Told::questions);
-    let asked = asked.filter(|text| !text.is_null()).count();
-    ensure!(!cut.stopped.is_empty() || asked == whole.requests);
-    let paid = [cut.requests + cut.tally.reused, asked + cut.unsaved];
+    ensure!(unheard.len() == cut.unpriced, "lost {unheard:?}");
+    let runs = &cut.tally.runs;
+    ensure!(*runs == whole.tally.runs, "{runs:?}, not {all:?}");
+    ensure!(cut.end == whole.end, "{}, not {}", cut.end, whole.end);
+    ensure!(cut.bugs == json!([[1, "landed"]]), "{}", cut.bugs);
+    let paid = [
+        cut.requests + cut.tally.reused,
+        whole.requests + cut.unsaved,
+    ];
     ensure!(
         paid[0] == paid[1],
         "a saved answer was asked for again: {paid:?}"
     );
-    Ok(!cut.stopped.is_empty())
+    Ok(())
 }
 
 fn live(way: Way, death: Death) -> Result<Life> {
@@ -180,12 +162,8 @@ fn live(way: Way, death: Death) -> Result<Life> {
         let [bills, told] = scene.bills()?;
         ensure!(bills == told, "paid {bills:?}, told of {told:?}");
         let paid = &scene.team.team.model;
-        match step {
-            Err(_) if is_cut => {}
-            Err(error) if error.downcast_ref() == Some(&BudgetStop::UNPRICED) => {
-                assert_eq!(paid.stopped()?.len(), 1, "stopped for no reason");
-            }
-            step => step?,
+        if !is_cut {
+            step?;
         }
         if scene.landed()?.is_some() {
             return Ok(Life {
@@ -196,7 +174,7 @@ fn live(way: Way, death: Death) -> Result<Life> {
                 saves: SAVES_MAX - left,
                 charges: SAVES_MAX - fuse::left(&paid.books())?,
                 tally: paid.tally(&scene.repo)?,
-                stopped: paid.stopped()?,
+                unpriced: paid.unpriced()?,
                 end: scene.end()?,
                 bugs: scene.bugs()?,
                 lost: scene.lost()?,

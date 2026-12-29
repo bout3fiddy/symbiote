@@ -204,7 +204,7 @@ With several keys, a request goes to the one with the largest share free, and a 
 
 Symbiote counts with the prices in its code and sends no more requests once the limit is reached. Requests already under way can go slightly over it. A key starts with $3 and gets $3 more each hour, or a 24th of a daily limit above $72, so a small limit can be used up within the first hours. `symbiote budget` shows what is left today.
 
-Every request gets its own row in `~/.symbiote/ledger.db`, with its round and its price. When a reply gets lost, its money stays reserved and that round sends nothing new until the provider's own list shows what the request cost. If the list has no clear answer after 16 minutes, the full $0.25 reserved for it counts as spent and that round ends.
+Every request gets its own row in `~/.symbiote/ledger.db`, with its round and its price. When a reply gets lost, its money stays reserved and that round sends nothing new until the provider's own list shows what the request cost. If the list has no clear answer after 16 minutes, the full $0.25 reserved for it counts as spent and the round goes on.
 
 ## advisories
 

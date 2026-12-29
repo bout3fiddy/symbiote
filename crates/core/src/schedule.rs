@@ -34,13 +34,13 @@ pub enum CutOff {
     Failed(u64),
     Paused(u64),
     Stopped,
-    Unpriced,
+    Unfit,
 }
 
 impl Unfinished {
     pub fn cut_off(self, by: CutOff) -> Self {
         let cut_offs = match by {
-            CutOff::Unpriced => CUT_OFFS_MAX,
+            CutOff::Unfit => CUT_OFFS_MAX,
             CutOff::Paused(_) | CutOff::Stopped => self.cut_offs,
             _ => self.cut_offs.saturating_add(1).min(CUT_OFFS_MAX),
         };
@@ -48,7 +48,7 @@ impl Unfinished {
         let wait_ms = 1000 * CUT_OFF_SECS.get(wait).unwrap_or(&0);
         let after_ms = match by {
             CutOff::Failed(now) | CutOff::Paused(now) => now.saturating_add(wait_ms),
-            CutOff::Killed | CutOff::Stopped | CutOff::Unpriced => 0,
+            CutOff::Killed | CutOff::Stopped | CutOff::Unfit => 0,
         };
         let left = Self {
             cut_offs,

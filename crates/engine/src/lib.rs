@@ -74,17 +74,13 @@ pub struct BudgetStop(pub &'static str);
 impl BudgetStop {
     pub const CANCELLED: Self = Self("cancelled");
     pub const LOST: Self = Self("a lost reply without a known charge");
-    pub const UNPRICED: Self = Self("an earlier request has no known price");
 
     pub(crate) fn is_pause(error: &anyhow::Error) -> bool {
         let stop = error.downcast_ref::<Self>();
-        stop.is_some_and(|stop| ![Self::LOST, Self::UNPRICED].contains(stop))
+        stop.is_some_and(|stop| *stop != Self::LOST)
     }
 
     pub(crate) fn cut_off(error: &anyhow::Error) -> Result<CutOff> {
-        if error.downcast_ref() == Some(&Self::UNPRICED) {
-            return Ok(CutOff::Unpriced);
-        }
         if error.downcast_ref() == Some(&Self::CANCELLED) {
             return Ok(CutOff::Stopped);
         }
