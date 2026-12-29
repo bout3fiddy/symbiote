@@ -41,6 +41,7 @@ pub(super) fn replay() -> Result<()> {
     last_word()?;
     handed_in()?;
     three_times()?;
+    remembered()?;
     let report = repo.report(50)?;
     check_quarters(&report["standings"], &TALLIES)?;
     let stood_in = &report["stages"]["review"]["models"][ERGO];
@@ -645,6 +646,29 @@ fn three_times() -> Result<()> {
         writers.iter().all(|writer| *writer == Some(GLM)),
         "{writers:?}"
     );
+    Ok(())
+}
+
+fn remembered() -> Result<()> {
+    let dir = tempdir()?;
+    let repo = init(dir.path(), sample(Runtime::Bun))?;
+    let fix = json!([
+        stage("repair", "proposed", &[(KIMI, None, 1)]),
+        stage("review", "approved", &[(QWEN, Some("approved"), 1)]),
+    ]);
+    record(&repo, 1, 0, Outcome::Landed, fix)?;
+    record(&repo, 2, 0, Outcome::Written, Value::Null)?;
+    let newer = "WITH RECURSIVE newer (id) AS (
+            SELECT max(id) + 1 FROM run UNION ALL SELECT id + 1 FROM newer WHERE id < ?1
+        ) INSERT INTO run
+        SELECT newer.id, json_set(record, '$.run.id', newer.id), NULL, 9 + newer.id
+        FROM newer JOIN run ON run.id = 2";
+    for (last, is_known) in [(4096, true), (4097, false)] {
+        assert!(repo.write(newer, [last])? > 0);
+        let plan = repo.plan(repo.discover(None)?, Runtime::Bun)?;
+        let mut writers = plan.economy.arms().map(|((model, _), ..)| model);
+        assert_eq!(writers.any(|model| model == KIMI), is_known, "after {last}");
+    }
     Ok(())
 }
 

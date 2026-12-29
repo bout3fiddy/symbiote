@@ -29,7 +29,7 @@ pub(super) fn replay() -> Result<()> {
     let refused = repo.read::<Value>(swollen, []);
     let refused = refused.err().context("decoded an oversized row")?;
     assert!(format!("{refused:#}").contains("row exceeds"));
-    let endless = "WITH RECURSIVE nr(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM nr WHERE n < 40)
+    let endless = "WITH RECURSIVE nr(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM nr WHERE n < 80)
         SELECT json_quote(hex(zeroblob(4000000))) FROM nr";
     let refused = repo.read::<serde::de::IgnoredAny>(endless, []);
     let refused = refused.err().context("read without end")?;

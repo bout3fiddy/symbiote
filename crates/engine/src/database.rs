@@ -11,7 +11,7 @@ const SCHEMA: &str = include_str!("database.sql");
 const SCHEMA_VERSION: u32 = 16;
 const WAIT: Duration = Duration::from_secs(10);
 const ROW_BYTES_MAX: usize = 8 * 1024 * 1024;
-const READ_BYTES_MAX: usize = crate::journal::WINDOW_MAX as usize * 64 * 1024;
+const READ_BYTES_MAX: usize = crate::journal::WINDOW_MAX as usize * 128 * 1024;
 const _: () = {
     assert!(SCHEMA_VERSION > 0);
     assert!(READ_BYTES_MAX > ROW_BYTES_MAX);

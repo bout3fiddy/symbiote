@@ -18,7 +18,6 @@ const FIXES_MAX: usize = 512;
 const PATHS_MAX: usize = 64;
 const PATH_BYTES_MAX: usize = 512;
 const ANCESTORS_MAX: usize = 100_000;
-pub(crate) const TRAINING_RUNS: u64 = 2048;
 const SILENCES_MAX: usize = 2;
 pub(crate) const FILES_PER_REPAIR: usize = PATHS_MAX;
 const RULE_BYTES_MAX: usize = 320;

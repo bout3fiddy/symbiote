@@ -20,7 +20,7 @@ const _: () = {
     assert!(STAGES_MAX > 7 + 3 * symbiote_core::REPAIRS_MAX as usize);
     assert!(PROOF_BYTES_MAX > crate::PROBE_BYTES_MAX);
     assert!(TRACE_BYTES_MAX < PROOF_BYTES_MAX);
-    assert!(WINDOW_MAX <= usize::MAX as u64);
+    assert!(WINDOW_MAX as usize <= symbiote_core::economy::EPISODES_MAX);
     assert!(BATCH_MAX < WINDOW_MAX);
 };
 

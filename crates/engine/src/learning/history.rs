@@ -1,5 +1,5 @@
 use super::*;
-use crate::{Base, Trace};
+use crate::{Base, Trace, journal::WINDOW_MAX};
 use serde_json::json;
 use symbiote_core::standing::weight;
 use symbiote_core::{Action, Feedback, Outcome};
@@ -43,7 +43,7 @@ impl Repo {
         }
         let (base, now_ms) = (self.base()?, crate::now_ms()?);
         let merged = self.merged_runs(&base.head)?;
-        let mut traces = self.traces(TRAINING_RUNS)?;
+        let mut traces = self.traces(WINDOW_MAX)?;
         let trace_count = traces.len();
         history.proven = self.proven(&traces)?;
         traces.retain(|trace| trace.run.base.branch == base.branch);
@@ -81,7 +81,7 @@ impl Repo {
         }
         let weigh = |added_ms| weight(now_ms.saturating_sub(added_ms));
         history.proven.rate(&mut history.standings, weigh);
-        assert!(trace_count as u64 <= TRAINING_RUNS);
+        assert!(trace_count as u64 <= WINDOW_MAX);
         assert!(history.landed.len() + history.refuted.len() <= trace_count);
         assert!(history.covered.len() <= 2 * trace_count);
         assert!(history.refusals.len() <= trace_count);
