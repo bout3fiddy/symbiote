@@ -4,8 +4,9 @@ use super::intent::{commit, cut_off, listed, revive};
 use super::rebase::duplicate;
 use super::*;
 use crate::fuse::{self, SAVES_MAX};
-use symbiote_core::pile::Part;
+use symbiote_core::pile::{Left, Part, Why};
 use symbiote_core::{Edit, FileEdit, Observation, REPLAYS, Severity, model_family};
+use symbiote_engine::line::{Files, Place};
 use symbiote_engine::{Check, Meter};
 use symbiote_providers::catalog::MODELS;
 
@@ -50,6 +51,8 @@ pub(super) fn replay() -> Result<()> {
         gone_before,
         cut_at_each_save,
         clock,
+        places_taken,
+        kin,
         clock_after_restart,
         real::replay,
     ])
@@ -247,7 +250,10 @@ fn tell(repo: &Repo, source: &str, bugs: &[(&str, Severity)]) -> Result<()> {
             claim: Some(serde_json::from_value(claim)?),
             ..Bug::default()
         };
-        repo.add_row(&bug.draft())?;
+        repo.add_row(&Draft {
+            added_by: MODELS[0].into(),
+            ..bug.draft()
+        })?;
     }
     Ok(())
 }
@@ -436,6 +442,14 @@ fn one_refused(title: &'static str) -> Result<()> {
     let part = DRAFT_NANO_USD / 3;
     let alone = |own| part + u64::from(own == title) * DRAFT_NANO_USD;
     assert_eq!(costs(&repo)?, TITLES.map(alone), "unequal parts");
+    let left = left(&repo)?;
+    assert_eq!((left.len(), left[0].why), (1, Why::Full), "{title}");
+    let runs: Vec<_> = left[0].waited.iter().map(|(run, _)| *run).collect();
+    let all: Vec<_> = listed(&repo, Kind::Bug)?
+        .iter()
+        .filter_map(|bug| bug.run)
+        .collect();
+    assert_eq!(runs, all, "who left with {title}");
     let commits = repo.git(&["rev-list", "--count", "HEAD"])?;
     assert_eq!(commits, "3", "not two in one change");
     Ok(())
@@ -646,18 +660,26 @@ fn age(repo: &Repo, minutes: u64) -> Result<()> {
     Ok(())
 }
 
+fn left(repo: &Repo) -> Result<Vec<Left>> {
+    let sql = "SELECT record -> '$.left' FROM run WHERE record -> '$.left' IS NOT NULL ORDER BY id";
+    let left = repo.read::<Left>(sql, [])?;
+    assert!(left.iter().all(|left| !left.waited.is_empty()));
+    assert!(left.iter().all(|left| left.waited.len() <= TITLES.len()));
+    Ok(left)
+}
+
 fn clock() -> Result<()> {
     use Severity::{Critical, High, Low, Medium};
     for (harm, count, minutes, has_more, due) in [
-        (Medium, 2, 50, true, (Prove, 1)),
-        (Medium, 2, 61, true, (Repair, 2)),
-        (Low, 1, 50, true, (Prove, 1)),
-        (High, 2, 20, true, (Prove, 1)),
-        (High, 1, 31, true, (Repair, 1)),
-        (Medium, 3, 1, true, (Repair, 3)),
-        (Medium, 2, 1, false, (Repair, 2)),
-        (Medium, 1, 1, false, (Repair, 1)),
-        (Critical, 2, 1, true, (Repair, 1)),
+        (Medium, 2, 50, true, None),
+        (Medium, 2, 61, true, Some((2, Why::Due))),
+        (Low, 1, 50, true, None),
+        (High, 2, 20, true, None),
+        (High, 1, 31, true, Some((1, Why::Due))),
+        (Medium, 3, 1, true, Some((3, Why::Full))),
+        (Medium, 2, 1, false, Some((2, Why::Early))),
+        (Medium, 1, 1, false, Some((1, Why::Early))),
+        (Critical, 2, 1, true, Some((1, Why::Urgent))),
     ] {
         let dir = tempdir()?;
         let bugs = TITLES.map(|title| (title, harm));
@@ -666,8 +688,98 @@ fn clock() -> Result<()> {
         if has_more {
             tell(&repo, SOURCE, &[("const", Medium)])?;
         }
+        let action = due.map_or((Prove, 1), |(count, _)| (Repair, count));
+        assert_eq!(
+            first(&repo)?,
+            action,
+            "{count} {harm:?} after {minutes} minutes"
+        );
+        let left = left(&repo)?.pop();
+        assert_eq!(left.as_ref().map(|left| (left.waited.len(), left.why)), due);
+        let mut waited = left.iter().flat_map(|left| &left.waited);
+        assert!(waited.all(|(_, ms)| *ms >= minutes * 60_000));
+    }
+    for count in 1..TITLES.len() {
+        let dir = tempdir()?;
+        let repo = proven(dir.path(), &ordinary()[..count])?;
+        let asked = "UPDATE line SET added_by = 'agent' WHERE kind = 'bug' AND words = 'one'";
+        assert_eq!(repo.write(asked, [])?, 1);
+        tell(&repo, SOURCE, &[("const", Medium)])?;
+        assert_eq!(first(&repo)?, (Repair, count), "a reported bug waited");
+        assert_eq!(left(&repo)?[0].why, Why::Asked);
+    }
+    Ok(())
+}
+
+fn search(repo: &Repo, rule_by: &str, path: &str) -> Result<u64> {
+    let rule = Draft {
+        parent: None,
+        words: "A number stays below its limit.".into(),
+        body: Body::rule(None, Severity::Medium, vec![]),
+        added_by: rule_by.into(),
+        run: None,
+    };
+    let rule = repo.add_row(&rule)?;
+    let done = "UPDATE line SET state = 'done', outcome = 'written' WHERE id = ?1";
+    assert_eq!(repo.write(done, [rule])?, 1);
+    let place = Place {
+        path: path.into(),
+        oid: repo.git(&["rev-parse", &format!("HEAD:{path}")])?,
+        why: "It holds numbers.".into(),
+    };
+    let files = Files {
+        how: "It reads them.".into(),
+        files: vec![place],
+        read: None,
+    };
+    repo.add_row(&Draft {
+        parent: Some(rule),
+        words: "A number stays below its limit.".into(),
+        body: Body::Files(files),
+        added_by: MODELS[0].into(),
+        run: None,
+    })
+}
+
+fn places_taken() -> Result<()> {
+    for (hunts_per_day, due) in [(9, Action::Hunt), (0, Repair)] {
+        let dir = tempdir()?;
+        let repo = proven(dir.path(), &ordinary()[..1])?;
+        let mut controller = Controller {
+            repo: &repo,
+            options: Options {
+                waits: true,
+                hunts: Hunts::Wait,
+                ..hunting(hunts_per_day)
+            },
+            emit: &mut |_| {},
+        };
+        let task = controller.pick(&mut Held::new(), MODELS)?;
+        assert!(task.is_some(), "an empty place");
+        assert_eq!(repo.working()?[0].action, due, "of {hunts_per_day} hunts");
+    }
+    Ok(())
+}
+
+fn kin() -> Result<()> {
+    for (rule_by, second, due) in [
+        (MODELS[0], "other.ts", 2),
+        (SYMBIOTE, "other.ts", 1),
+        (SYMBIOTE, "range.ts", 2),
+    ] {
+        let dir = tempdir()?;
+        let repo = project(dir.path(), SOURCE, &[])?;
+        commit(&repo, "other.ts", Some(SOURCE))?;
+        for (title, path) in [("one", "range.ts"), ("two", second)] {
+            let files = search(&repo, rule_by, path)?;
+            tell(&repo, SOURCE, &[(title, Severity::Medium)])?;
+            let sql = "UPDATE line SET parent = ?1, body = json_set(body, '$.target', ?2)
+                WHERE kind = 'bug' AND words = ?3";
+            assert_eq!(repo.write(sql, (files, path, title))?, 1);
+        }
+        prove(&repo, &mut Hands::default(), 2)?;
         let found = first(&repo)?;
-        assert_eq!(found, due, "{count} {harm:?} after {minutes} minutes");
+        assert_eq!(found, (Repair, due), "a rule by {rule_by}, {second}");
     }
     Ok(())
 }

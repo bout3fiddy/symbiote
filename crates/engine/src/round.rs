@@ -21,7 +21,7 @@ use symbiote_core::{Claim, Lens, Proof, Slice, Verdict};
 
 const HELD_MAX: usize = 2 * WORKERS_MAX;
 const MISSES_MAX: usize = 3;
-const PASSES_MAX: usize = 3;
+const PASSES_MAX: usize = 4;
 
 pub type Held = BTreeMap<u64, Option<Box<Round>>>;
 
@@ -124,8 +124,13 @@ impl Controller<'_> {
             if chosen.is_some() || options.is_fast && !options.waits {
                 return Ok(chosen);
             }
+            *tried = None;
+            if options.is_fast && options.hunts == Hunts::Wait {
+                options.hunts = Hunts::Follow;
+                continue;
+            }
             options.waits &= !options.is_fast;
-            (*tried, options.is_fast) = (None, true);
+            options.is_fast = true;
         }
         anyhow::bail!("the last pass left something out")
     }
@@ -668,11 +673,12 @@ impl Round {
             if repo.is_paused()? {
                 return Ok(false);
             }
-            self.gather(db, repo)?;
+            let left = self.gather(db, repo)?;
             self.claim(db)?;
             self.drop_row(db, Outcome::Stale)?;
             let is_list = !self.next.step.rest().is_empty();
             journal::update(db, id, |trace| {
+                trace.left = left.or(trace.left.take());
                 if is_moved || action == Action::Repair && is_list {
                     self.renewed(db, trace)?;
                 }

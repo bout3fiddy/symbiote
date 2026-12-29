@@ -1,16 +1,21 @@
 use super::*;
 use database::{Reader, rows};
 use symbiote_core::Candidate;
-use symbiote_core::pile::{Collected, LISTED_MAX, Listed, leaves_ms, pile};
+use symbiote_core::pile::{Collected, LISTED_MAX, Left, Listed, Why, pile};
 
 const READY: &str = "WITH HELD SELECT json_object('run', own.run,
         'scope', concat_ws(' ', run.record ->> '$.runtime', run.record ->> '$.run.base.branch'),
         'target', run.record ->> '$.run.target', 'harm', coalesce(bug.harm, 'medium'),
-        'rule', (SELECT parent FROM line AS files WHERE files.id = bug.parent AND kind = 'files'),
+        'rule', (SELECT rule.id FROM line AS rule
+            WHERE rule.id = files.parent AND rule.added_by <> 'symbiote'),
         'since_ms', (SELECT min(added_ms) FROM line WHERE parent = bug.id AND kind = 'proof'),
-        'is_urgent', json(iif(bug.harm IS 'critical', 'true', 'false')))
+        'is_urgent', json(iif(bug.harm IS 'critical', 'true', 'false')),
+        'is_asked', json(iif(EXISTS (SELECT 1 FROM line AS near WHERE near.added_by = 'agent'
+            AND near.kind IN ('bug', 'files') AND near.id IN (bug.id, files.id, files.parent)),
+            'true', 'false')))
     FROM (SELECT run, body FROM line WHERE COLLECTED AND NOT (BEHIND)) AS own
     JOIN run ON run.id = own.run JOIN line AS bug ON bug.id = run.record ->> '$.run.bug'
+    LEFT JOIN line AS files ON files.id = bug.parent AND files.kind = 'files'
     WHERE coalesce(json_array_length(own.body, '$.attempts.failures'), 0) = 0
         AND own.body ->> '$.step.repair.claim.existing' IS NULL
         AND bug.body ->> '$.update' IS NULL AND bug.body ->> '$.undo' IS NULL
@@ -40,7 +45,7 @@ fn own_stages(run: &Trace) -> Result<&[journal::Stage]> {
 
 pub(crate) fn resting(db: &Reader, now_ms: u64) -> Result<BTreeSet<u64>> {
     let ready = db.read::<Collected>(&line::holding(READY), [])?;
-    let rests = |run: &u64| now_ms < leaves_ms(&ready, *run);
+    let rests = |run: &u64| Left::of(&ready, &pile(&ready, *run), now_ms).why == Why::Early;
     let resting: BTreeSet<_> = ready.iter().map(|row| row.run).filter(rests).collect();
     assert!(now_ms > 0);
     assert!(resting.len() <= ready.len());
@@ -260,18 +265,18 @@ impl Round {
         Ok(moved.contains(&self.ticket.target))
     }
 
-    pub(super) fn gather(&mut self, db: &Saving<'_>, repo: &Repo) -> Result<()> {
+    pub(super) fn gather(&mut self, db: &Saving<'_>, repo: &Repo) -> Result<Option<Left>> {
         let (id, base) = (self.ticket.id, &self.ticket.base);
         let Step::Repair(proof) = &self.next.step else {
-            return Ok(());
+            return Ok(None);
         };
         if !proof.rest.is_empty() || !proof.is_plain() {
-            return Ok(());
+            return Ok(None);
         }
         let mut ready = rows::<Collected>(db, &line::holding(READY), [])?;
         ready.retain(|row| self.plan.editable.contains_key(&row.target));
         if !ready.iter().any(|row| row.run == id) {
-            return Ok(());
+            return Ok(None);
         }
         let (mut rest, mut is_older) = (vec![], false);
         for run in pile(&ready, id) {
@@ -293,11 +298,15 @@ impl Round {
         assert!(rest.len() < LISTED_MAX);
         assert!(!is_older || !rest.is_empty());
         assert!(rest.iter().all(|one| one.run != id));
+        let runs: Vec<_> = [id]
+            .into_iter()
+            .chain(rest.iter().map(|one| one.run))
+            .collect();
         if let Step::Repair(proof) = &mut self.next.step {
             proof.rest = rest;
         }
         self.next.attempts.proves_again |= is_older;
-        Ok(())
+        Ok(Some(Left::of(&ready, &runs, now_ms()?)))
     }
 
     pub(super) fn part(&self, db: &Saving<'_>, cut: &Cut) -> Result<()> {

@@ -196,6 +196,8 @@ pub struct Trace {
     pub delivery: Option<crate::acceptance::Receipt>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub flaky: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub left: Option<symbiote_core::pile::Left>,
 }
 
 pub fn now() -> Result<u64> {
@@ -832,6 +834,7 @@ impl Trace {
             seal: None,
             delivery: None,
             flaky: vec![],
+            left: None,
         })
     }
 

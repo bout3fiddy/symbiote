@@ -48,6 +48,24 @@ pub struct Collected {
     pub harm: Severity,
     pub since_ms: u64,
     pub is_urgent: bool,
+    pub is_asked: bool,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum Why {
+    Urgent,
+    Full,
+    Asked,
+    Due,
+    Early,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct Left {
+    pub why: Why,
+    pub waited: Vec<(u64, u64)>,
 }
 
 pub fn pile(rows: &[Collected], first: u64) -> Vec<u64> {
@@ -72,17 +90,26 @@ pub fn pile(rows: &[Collected], first: u64) -> Vec<u64> {
     runs
 }
 
-pub fn leaves_ms(rows: &[Collected], first: u64) -> u64 {
-    let runs = pile(rows, first);
-    let own = rows.iter().filter(|row| runs.contains(&row.run));
-    let due = own.map(|row| match row.is_urgent {
-        true => 0,
-        false => row.since_ms.saturating_add(row.harm.wait_ms()),
-    });
-    let due = due.min().unwrap_or(0);
-    assert!(runs.contains(&first));
-    assert!(runs.len() <= LISTED_MAX);
-    if runs.len() == LISTED_MAX { 0 } else { due }
+impl Left {
+    pub fn of(rows: &[Collected], runs: &[u64], now_ms: u64) -> Self {
+        let own: Vec<_> = rows.iter().filter(|row| runs.contains(&row.run)).collect();
+        assert!(!own.is_empty() && own.len() <= LISTED_MAX);
+        assert_eq!(own.len(), runs.len());
+        let is_due = |row: &&Collected| now_ms >= row.since_ms.saturating_add(row.harm.wait_ms());
+        let why = match () {
+            () if own.iter().any(|row| row.is_urgent) => Why::Urgent,
+            () if own.len() == LISTED_MAX => Why::Full,
+            () if own.iter().any(|row| row.is_asked) => Why::Asked,
+            () if own.iter().any(is_due) => Why::Due,
+            () => Why::Early,
+        };
+        let waited = own.iter();
+        let waited = waited.map(|row| (row.run, now_ms.saturating_sub(row.since_ms)));
+        Self {
+            why,
+            waited: waited.collect(),
+        }
+    }
 }
 
 fn blocks(edit: &FileEdit, tests: &[&String]) -> Option<Vec<FileEdit>> {

@@ -1,4 +1,4 @@
-use symbiote_core::pile::{Collected, LISTED_MAX, leaves_ms, pile};
+use symbiote_core::pile::{Collected, LISTED_MAX, Left, Why, pile};
 use symbiote_core::schedule::{
     Backoff, Batch, Completion, CutOff, Hunts, Places, Unfinished, WORKERS_MAX, after_batch,
     ordinary_turn,
@@ -191,6 +191,7 @@ pub(super) fn piles() {
         harm,
         since_ms: run,
         is_urgent: harm == Severity::Critical,
+        is_asked: false,
     };
     let rows = [
         row(1, "a/one.ts", Some(7), Severity::Low),
@@ -220,9 +221,22 @@ pub(super) fn piles() {
     apart[1].scope = "two".into();
     assert_eq!(pile(&apart, 1), [1, 3, 4], "piled across branches");
     let minutes = |count: u64| count * 60_000;
-    for (first, due) in [(1, 0), (4, 0), (6, 0), (7, 7 + minutes(60))] {
-        assert_eq!(leaves_ms(&rows, first), due, "the wait of {first}");
+    for (first, now_ms, due) in [
+        (1, 9, Why::Full),
+        (4, 9, Why::Full),
+        (6, 9, Why::Urgent),
+        (7, 6 + minutes(60), Why::Early),
+        (7, 7 + minutes(60), Why::Due),
+    ] {
+        let found = Left::of(&rows, &pile(&rows, first), now_ms);
+        assert_eq!(found.why, due, "{first} at {now_ms}");
     }
-    let two = [rows[3].clone(), rows[8].clone()];
-    assert_eq!(leaves_ms(&two, 9), 4 + minutes(30), "two bugs, two waits");
+    let mut two = [rows[3].clone(), rows[8].clone()];
+    for (now_ms, due) in [(minutes(30), Why::Early), (4 + minutes(30), Why::Due)] {
+        let found = Left::of(&two, &[9, 4], now_ms);
+        assert_eq!(found.why, due, "two bugs, two waits");
+        assert_eq!(found.waited, [(4, now_ms - 4), (9, now_ms - 9)]);
+    }
+    two[1].is_asked = true;
+    assert_eq!(Left::of(&two, &[9, 4], 9).why, Why::Asked);
 }
