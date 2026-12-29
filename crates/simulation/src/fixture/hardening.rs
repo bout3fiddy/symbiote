@@ -302,6 +302,8 @@ fn shelf(case: Sample) -> Result<()> {
         let mut ended = others.into_iter().map(|one| one.join());
         ended.try_for_each(|one| one.expect("a worker beside others"))
     })?;
+    let turn = Path::new(&repo.project()).join("check.lock");
+    assert!(turn.is_file(), "all projects wait for one check");
     FAILS.set(("drop", TAKEN));
     for _ in 0..2 {
         assert!(check().is_err(), "left a copy behind in silence");

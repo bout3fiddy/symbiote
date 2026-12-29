@@ -169,14 +169,13 @@ impl Repo {
 impl Planning<'_> {
     fn finish(self, targets: &[&File], request: Request<'_>) -> Result<Plan> {
         let Request { lens, pool, .. } = request;
-        let runtime = self.runtime;
+        let (runtime, standings) = (self.runtime, &self.history.standings);
         let (base, guidance) = (&self.inventory.base, &self.inventory.guidance);
         let (files, config) = (&self.inventory.files, &self.inventory.config);
         let is_asked = |file: &&&File| request.target.is_none_or(|path| file.path == path);
         let target = targets.iter().find(is_asked);
         let target = target.context("target not eligible at revision")?;
         let primary = &target.path;
-        let standings = &self.history.standings;
         let hunter = match request.model {
             None if !pool.is_empty() => standings.pick(Action::Hunt, Seat::Trial, pool, &[]),
             known => known,
@@ -201,6 +200,7 @@ impl Planning<'_> {
         let hardening = self.hardening(&editable, own.as_ref())?;
         assert!(editable.contains_key(primary) && companions.len() < guidance.max_files);
         Ok(Plan {
+            project: self.repo.project(),
             change_diff: excerpt(self.repo, &base.head, primary),
             area_focus: guidance.area_focus(primary),
             kept_test: self.kept_test(own, &hardening, &recipe),

@@ -76,6 +76,7 @@ const SHOWN: &str = "a test the project already had shows the bug";
 
 #[derive(Clone)]
 pub struct Plan {
+    pub project: String,
     pub(crate) blocked: std::collections::BTreeMap<String, u64>,
     pub advice: Advice,
     pub proposals_only: bool,

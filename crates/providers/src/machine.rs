@@ -393,9 +393,14 @@ pub(crate) fn check(machine: &dyn Machine, plan: &Plan, root: &Path) -> Result<V
     };
     let files = archive(root)?;
     assert!(!files.is_empty());
-    let turn = File::create(storage_home()?.join("check.lock"))?;
+    std::fs::create_dir_all(&plan.project)?;
+    let turn = File::create(Path::new(&plan.project).join("check.lock"))?;
     turn.lock()?;
-    let name = format!("temp-{}-check", std::process::id());
+    let name = format!(
+        "temp-{}-{}",
+        std::process::id(),
+        digest(&json!(plan.project))
+    );
     if names(machine)?.contains(&name) {
         Copy::known(machine, name.clone()).drop()?;
     }
