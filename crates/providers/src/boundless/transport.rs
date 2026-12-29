@@ -525,6 +525,16 @@ impl ModelProvider for Boundless<'_> {
         self.failure_usage.take()
     }
 
+    fn need(&self) -> f64 {
+        let need = self.pace.need().unwrap_or_else(|why| {
+            eprintln!("Could not read what is left: {why:#}");
+            0.0
+        });
+        assert!(need >= -1.0);
+        assert!(need <= 1.0);
+        need
+    }
+
     fn pause(&mut self, secs: u64) -> Result<()> {
         self.sleep_secs(secs)
     }

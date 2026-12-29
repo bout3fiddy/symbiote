@@ -7,6 +7,8 @@ const PRIOR: f64 = 0.5;
 const DOUBT: f64 = 0.25;
 const LUCK: f64 = 0.5;
 const USD_PER_MINUTE: f64 = 0.004;
+const NEED: f64 = 4.0;
+const VOTES: f64 = 2.0;
 
 const _: () = {
     assert!(HALF_LIFE_MS > 0.0);
@@ -14,6 +16,7 @@ const _: () = {
     assert!(DOUBT > 0.0 && DOUBT < PRIOR);
     assert!(LUCK > 0.0 && LUCK <= 1.0);
     assert!(USD_PER_MINUTE > 0.0);
+    assert!(NEED > 1.0);
 };
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize)]
@@ -55,6 +58,14 @@ pub enum Seat {
 pub struct Standings {
     jobs: BTreeMap<Action, BTreeMap<String, Tally>>,
     fixes_per_usd: f64,
+    need: f64,
+}
+
+pub fn pressure(need: f64) -> f64 {
+    assert!((-1.0..=1.0).contains(&need));
+    let pressure = NEED.powf(need);
+    assert!(pressure > 0.0);
+    pressure
 }
 
 pub fn weight(age_ms: u64) -> f64 {
@@ -116,9 +127,9 @@ impl Tally {
         }
     }
 
-    fn cost(&self) -> f64 {
+    fn cost(&self, need: f64) -> f64 {
         assert!(self.usd >= 0.0 && self.minutes >= 0.0);
-        let cost = self.usd + self.minutes * USD_PER_MINUTE;
+        let cost = self.usd * pressure(need) + self.minutes * USD_PER_MINUTE;
         assert!(cost.is_finite());
         cost
     }
@@ -146,6 +157,11 @@ impl Standings {
         assert!(fixes_per_usd.is_finite());
         assert!(fixes_per_usd >= 0.0);
         self.fixes_per_usd = fixes_per_usd;
+    }
+
+    pub fn pressed(&mut self, need: f64) {
+        assert!(pressure(need) <= NEED);
+        self.need = need;
     }
 
     fn price(&self, usd: f64) -> f64 {
@@ -253,9 +269,10 @@ impl Standings {
             quality += right;
             spread += right * (1.0 - right) / (own[1] + 2.0);
         }
-        let usual_usd = all.cost() / (all.paid() + 1.0);
-        let usd = (own.cost() + usual_usd) / (own.paid() + 1.0);
-        let price = self.price(usd);
+        let usual_usd = all.cost(self.need) / (all.paid() + 1.0);
+        let usd = (own.cost(self.need) + usual_usd) / (own.paid() + 1.0);
+        let is_vote = matches!(job, Action::Judge | Action::Review);
+        let price = self.price(usd) * if is_vote { VOTES } else { 1.0 };
         let doubt = DOUBT * ((all.count() + 2.0).ln() / (own.count() + 1.0)).sqrt();
         assert!(price.is_finite() && price >= 0.0);
         assert!(doubt > 0.0 && spread > 0.0);

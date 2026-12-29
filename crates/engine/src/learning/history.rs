@@ -11,19 +11,22 @@ const OPEN: &str = "SELECT json_array(body ->> '$.target', body ->> '$.claim.tit
     ) ORDER BY id DESC";
 
 impl Repo {
-    pub(crate) fn rank(&self, plan: &mut crate::Plan) -> Result<()> {
+    pub(crate) fn rank(&self, plan: &mut crate::Plan, need: f64) -> Result<()> {
         let policy = Guidance {
             learning: plan.advice.learning,
             starts: self.guidance(None)?.starts,
             ..Guidance::default()
         };
-        let history = self.history(&policy)?;
+        let history = self.history(&policy, need)?;
         (plan.standings, plan.economy) = (history.standings, history.economy);
+        assert!(need >= -1.0);
+        assert!(need <= 1.0);
+        plan.standings.pressed(need);
         assert!(policy.learning || plan.standings.rows().next().is_none());
         Ok(())
     }
 
-    pub(crate) fn history(&self, policy: &Guidance) -> Result<History> {
+    pub(crate) fn history(&self, policy: &Guidance, need: f64) -> Result<History> {
         let mut history = History::default();
         if !policy.learning {
             return Ok(history);
@@ -48,10 +51,9 @@ impl Repo {
         let seed = traces
             .iter()
             .map(|trace| trace.run.id + trace.stages.len() as u64);
-        let given = (starts.unwrap_or_default(), Some(seed.sum()));
+        let given = (starts.unwrap_or_default(), Some(seed.sum()), need);
         history.economy = history.proven.economy(&traces, now_ms, given);
-        let sure = history.proven.economy(&traces, now_ms, Default::default());
-        history.standings.priced(sure.books.lambda);
+        history.standings.priced(history.economy.books.lambda);
         history.open = self.read(OPEN, [json!(merged).to_string()])?;
         let sql = "WITH RECURSIVE below (id) AS (
                 SELECT id FROM line WHERE kind = 'bug' AND added_by IN ('agent', 'idle')

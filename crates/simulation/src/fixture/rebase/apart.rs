@@ -9,6 +9,10 @@ struct Overtaken<'a> {
 }
 
 impl Workers for Overtaken<'_> {
+    fn need(&self) -> f64 {
+        self.probe.need()
+    }
+
     fn execute(
         &mut self,
         step: &Step,

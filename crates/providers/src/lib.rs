@@ -41,6 +41,12 @@ impl<M: ModelProvider, S: Sandbox, A: AdvisorySource> Workers for Updating<M, S,
     fn models(&self) -> &'static [&'static str] {
         self.team.models()
     }
+    fn need(&self) -> f64 {
+        let need = self.team.need();
+        assert!(need >= -1.0);
+        assert!(need <= 1.0);
+        need
+    }
     fn execute(
         &mut self,
         step: &Step,
@@ -69,6 +75,12 @@ impl<M: ModelProvider, S: Sandbox, A: AdvisorySource> Workers for Updating<M, S,
 impl<M: ModelProvider, S: Sandbox> Workers for Team<M, S> {
     fn models(&self) -> &'static [&'static str] {
         catalog::MODELS
+    }
+    fn need(&self) -> f64 {
+        let need = self.model.need();
+        assert!(need >= -1.0);
+        assert!(need <= 1.0);
+        need
     }
     fn execute(
         &mut self,

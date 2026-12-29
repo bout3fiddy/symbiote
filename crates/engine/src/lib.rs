@@ -147,6 +147,9 @@ pub trait Workers {
         snapshot: &Snapshot,
         sheet: &mut Sheet,
     ) -> Result<Reply>;
+    fn need(&self) -> f64 {
+        0.0
+    }
     fn tidy(&self, project: &str, run: u64) -> Result<()> {
         assert!(!project.is_empty() && run > 0);
         Ok(())

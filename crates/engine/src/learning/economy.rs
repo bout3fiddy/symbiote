@@ -2,16 +2,26 @@ use super::Proven;
 use crate::{Trace, journal::Stage, line::AGENT};
 use std::collections::BTreeMap;
 use symbiote_core::economy::{Economy, Episode, Turn, price};
-use symbiote_core::{Action, HARNESS_EPOCH, Outcome, knobs::Effort, standing::weight};
+use symbiote_core::{
+    Action, HARNESS_EPOCH, Outcome,
+    knobs::Effort,
+    standing::{pressure, weight},
+};
 
 const RECENT: f64 = 64.0;
-type Given = (BTreeMap<String, [u8; 2]>, Option<u64>);
+type Given = (BTreeMap<String, [u8; 2]>, Option<u64>, f64);
 
 impl Proven {
-    pub(crate) fn economy(&self, traces: &[Trace], now_ms: u64, (starts, seed): Given) -> Economy {
+    pub(crate) fn economy(
+        &self,
+        traces: &[Trace],
+        now_ms: u64,
+        (starts, seed, need): Given,
+    ) -> Economy {
+        let pressure = pressure(need);
         let episodes = traces.iter().filter_map(|trace| {
             let age_ms = now_ms.saturating_sub(trace.finished_ms?);
-            trace.episode(weight(age_ms), self)
+            trace.episode((weight(age_ms), pressure), self)
         });
         let mut episodes: Vec<_> = episodes.collect();
         episodes.sort_by_key(|run| std::cmp::Reverse(run.id));
@@ -25,7 +35,7 @@ impl Proven {
 }
 
 impl Trace {
-    fn episode(&self, weight: f64, proven: &Proven) -> Option<Episode> {
+    fn episode(&self, (weight, pressure): (f64, f64), proven: &Proven) -> Option<Episode> {
         let end = self.outcome.filter(|end| *end != Outcome::Ready)?;
         if self.harness_epoch < HARNESS_EPOCH {
             return None;
@@ -46,7 +56,7 @@ impl Trace {
             Outcome::NoRepair | Outcome::Regression | Outcome::Rejected
         );
         let is_told = is_ours && !fate.is_false && (is_landed || is_lost || fate.is_broken);
-        let (mut before, mut turns) = (0.0, Vec::<Turn>::new());
+        let (mut spent, mut turns) = (0.0, Vec::<Turn>::new());
         let mut word = None;
         for stage in stages {
             if stage.action == Action::Judge && stage.result == "approved" {
@@ -64,14 +74,19 @@ impl Trace {
                         cost: 0.0,
                     });
                 }
-                let cost = turns.last_mut().map_or(&mut before, |turn| &mut turn.cost);
                 let usd = bill.estimated_nano_usd.unwrap_or_default() as f64 / 1e9;
-                *cost += price(usd, 0.0);
+                spent += price(usd, 0.0);
+                if let Some(turn) = turns.last_mut() {
+                    turn.cost += price(usd * pressure, 0.0);
+                }
             }
-            let cost = turns.last_mut().map_or(&mut before, |turn| &mut turn.cost);
-            *cost += price(0.0, stage.minutes());
+            let own = price(0.0, stage.minutes());
+            spent += own;
+            if let Some(turn) = turns.last_mut() {
+                turn.cost += own;
+            }
         }
-        assert!(before.is_finite() && before >= 0.0);
+        assert!(spent.is_finite() && spent >= 0.0);
         assert!(is_told || turns.is_empty());
         assert!(!is_landed || is_ours);
         assert!(turns.iter().all(|turn| turn.cost.is_finite()));
@@ -80,7 +95,7 @@ impl Trace {
             weight,
             recent: 1.0,
             is_landed,
-            before,
+            spent,
             turns,
         })
     }

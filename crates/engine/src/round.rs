@@ -435,7 +435,7 @@ impl Round {
             repo.remind(&run, &mut sheet)?;
         }
         if matches!(step, Step::Judge(_) | Step::Repair(_) | Step::Review(_)) {
-            repo.rank(&mut self.plan)?;
+            repo.rank(&mut self.plan, workers.need())?;
         }
         assert!(sheet.writers.is_empty());
         for (writer, level) in run.stages.iter().flat_map(journal::Stage::writers) {

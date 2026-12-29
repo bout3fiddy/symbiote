@@ -87,6 +87,9 @@ impl<W: Workers> Workers for OneFind<'_, W> {
     fn models(&self) -> &'static [&'static str] {
         self.0.models()
     }
+    fn need(&self) -> f64 {
+        self.0.need()
+    }
     fn execute(
         &mut self,
         step: &Step,
@@ -94,12 +97,21 @@ impl<W: Workers> Workers for OneFind<'_, W> {
         snapshot: &Snapshot,
         sheet: &mut Sheet,
     ) -> Result<Reply> {
+        if matches!(step, Step::Judge(_) | Step::Repair(_) | Step::Review(_)) {
+            check_need(plan, self.0.need());
+        }
         let reply = self.0.execute(step, plan, snapshot, sheet)?;
         if *step == Step::Hunt {
             sheet.over.push("hunt".into());
         }
         Ok(reply)
     }
+}
+
+fn check_need(plan: &Plan, need: f64) {
+    let mut pressed = plan.standings.clone();
+    pressed.pressed(need);
+    assert_eq!(plan.standings, pressed, "ranked without what is left");
 }
 
 impl Case for Controller<'_> {

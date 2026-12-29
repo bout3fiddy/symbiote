@@ -129,7 +129,7 @@ impl Repo {
         );
         let planning = Planning {
             repo: self,
-            history: self.history(&inventory.guidance)?,
+            history: self.history(&inventory.guidance, 0.0)?,
             inventory: &inventory,
             runtime,
         };

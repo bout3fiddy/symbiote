@@ -54,7 +54,7 @@ pub(super) fn replay(seed: u64) {
 fn play(table: &Table, policy: usize, runs: &mut Vec<Episode>) -> [u64; 2] {
     assert!(policy < POLICIES);
     let (mut alive, mut fixed, mut spent) = (PATHS, 0, PATHS * table.before);
-    let mut turns = Vec::new();
+    let (mut turns, mut paid) = (Vec::new(), table.before);
     for (round, choices) in table.rounds.iter().enumerate() {
         let writer = (policy >> round) & 1;
         let Choice { cost, land, retry } = choices[writer];
@@ -64,6 +64,7 @@ fn play(table: &Table, policy: usize, runs: &mut Vec<Episode>) -> [u64; 2] {
             ..Turn::default()
         });
         spent += alive * cost;
+        paid += cost;
         alive /= 4;
         fixed += alive * land;
         for (is_landed, ways) in [(true, land), (false, 4 - land - retry)] {
@@ -72,7 +73,7 @@ fn play(table: &Table, policy: usize, runs: &mut Vec<Episode>) -> [u64; 2] {
                 weight: (alive * ways) as f64 / PATHS as f64,
                 recent: (alive * ways) as f64 / PATHS as f64,
                 is_landed,
-                before: table.before as f64,
+                spent: paid as f64,
                 turns: turns.clone(),
             }));
         }
@@ -166,7 +167,7 @@ fn chosen(runs: &[Episode], random: &mut Stream) {
     assert_eq!(book(again), economy, "evidence counted twice");
     let mut dearer = runs.to_vec();
     for run in &mut dearer {
-        run.before *= 8.0;
+        run.spent *= 8.0;
         run.turns.iter_mut().for_each(|turn| turn.cost *= 8.0);
     }
     let dearer = book(dearer);
@@ -199,7 +200,7 @@ fn newcomers() {
         weight: 1.0,
         recent: 1.0,
         is_landed,
-        before: 1.0,
+        spent: 2.0,
         turns: vec![Turn {
             writer: writer.to_owned(),
             cost: 1.0,
@@ -237,7 +238,7 @@ fn rescued() {
         weight: 1.0,
         recent: 1.0,
         is_landed,
-        before: 0.0,
+        spent: turns.iter().map(|turn| turn.1).sum(),
         turns: turns.map(turn).into(),
     });
     let runs: Vec<_> = runs.collect();
@@ -265,7 +266,7 @@ fn dear() {
         weight: 1.0,
         recent: 1.0,
         is_landed: id % 4 > 0,
-        before: 0.0,
+        spent: if id < 3 { 8.0 } else { 1.0 },
         turns: match id {
             1 | 2 => vec![turn(("ash", 8.0))],
             _ => vec![turn(("oak", 1.0))],
@@ -282,6 +283,16 @@ fn dear() {
     assert_eq!(firsts(&runs), 0, "luck forgave a price no fix is worth");
     runs[0].recent = 0.5;
     assert!(firsts(&runs) > 0, "an old price shut a writer out");
+    let lambda = Books::new(&runs).lambda;
+    runs.iter_mut().for_each(|run| run.turns[0].cost *= 4.0);
+    assert_eq!(
+        Books::new(&runs).lambda,
+        lambda,
+        "what is left changed the past"
+    );
+    assert_eq!(firsts(&runs), 0, "a dear writer with little left");
+    runs.iter_mut().for_each(|run| run.turns[0].cost /= 16.0);
+    assert!(firsts(&runs) > 0, "saved what was to be used");
 }
 
 fn effort(random: &mut Stream) {
@@ -307,7 +318,7 @@ fn effort(random: &mut Stream) {
                 id,
                 weight: 1.0,
                 recent: 1.0,
-                before: 1.0,
+                spent: if effort == Low { 2.0 } else { 3.0 },
                 is_landed: need(word) == Low || effort == High,
                 turns: vec![Turn {
                     writer: "oak".into(),
@@ -319,7 +330,7 @@ fn effort(random: &mut Stream) {
         }
         let book = Economy::new(runs.clone(), &BTreeMap::new(), None);
         for run in &mut runs {
-            run.before *= 8.0;
+            run.spent *= 8.0;
             run.turns[0].cost *= 8.0;
         }
         let scaled = Economy::new(runs, &BTreeMap::new(), None);

@@ -304,7 +304,10 @@ impl Claimed {
         let rebase = repo.prepare_rebase(&trace)?;
         ensure!(repo.base()?.head == self.job.base, "main moved again");
         let same = rebase.filter(|rebase| rebase.tree == self.job.tree);
-        let same = same.context(Unfit(self.id))?;
+        let mut same = same.context(Unfit(self.id))?;
+        if matches!(step, Step::Review(_)) {
+            same.plan.standings.pressed(workers.need());
+        }
         same.attempt(repo, self, (&trace, step), workers)
     }
 }

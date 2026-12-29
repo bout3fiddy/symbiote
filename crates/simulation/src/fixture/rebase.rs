@@ -411,6 +411,9 @@ impl RebaseProbe {
 }
 
 impl Workers for RebaseProbe {
+    fn need(&self) -> f64 {
+        self.inner.need()
+    }
     fn execute(
         &mut self,
         step: &Step,
@@ -428,6 +431,8 @@ impl Workers for RebaseProbe {
             self.verify_calls += 1;
         }
         if matches!(step, Step::Review(_)) {
+            assert_eq!(self.need(), script::NEED, "lost on its way");
+            check_need(plan, script::NEED);
             self.excluded.clone_from(&sheet.exclude_models);
         }
         let reply = self.inner.execute(step, plan, snapshot, sheet)?;
@@ -507,6 +512,10 @@ struct ReviewCounter {
 }
 
 impl Model for ReviewCounter {
+    fn need(&self) -> f64 {
+        script::NEED
+    }
+
     fn complete(&mut self, input: Request<'_>) -> Result<Response> {
         model::scripted(input, |_q| {
             self.reviews += 1;

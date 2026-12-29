@@ -113,6 +113,7 @@ fn independent_capacity() -> Result<()> {
     assert_eq!((pace.width(), pace.room), (2, 2));
     let other = Pace::acquire_in(dir.path(), Some(Box::new(Offer::Free)))?;
     assert_eq!(other.width(), 2, "one project blocks another");
+    assert!(other.need()? < -0.9, "saves with all of it left");
     let mut baseline = pace.accounts().clone();
     assert_eq!(pace.live_width(&mut baseline, true)?, 2);
     let sent = other.send("any", None)?.ok().context("held back")?;
@@ -122,6 +123,11 @@ fn independent_capacity() -> Result<()> {
         assert_eq!(width, 1, "ignores what another project spent");
         project.finish()?;
     }
+    let day = "UPDATE account SET record = json_set(record, '$.today.estimated_usd', ?1)";
+    let used = |usd: f64| store(dir.path()).change(|db| Ok(db.execute(day, [usd])?));
+    assert_eq!(used(other.accounts()[MODEL_KEY].day_usd)?, 1);
+    assert!(other.need()? > 0.9, "counts a day that is used up");
+    assert_eq!(used(2.4)?, 1);
     let inference = Pace::acquire_in(dir.path(), None)?;
     assert_eq!(inference.wait_ms, 0);
     assert_eq!((inference.width(), inference.room), (0, 0));
@@ -130,7 +136,9 @@ fn independent_capacity() -> Result<()> {
     assert!(poor.wait_ms > 0);
     assert_eq!((poor.width(), poor.room), (0, 2));
     assert_eq!(poor.live_width(&mut baseline, true)?, 0);
+    assert!(poor.need()? > 0.9, "spends freely with nothing left");
     fill(dir.path(), 1.0)?;
+    assert!((0.0..0.9).contains(&poor.need()?));
     let width = poor.live_width(&mut baseline, true)?;
     assert_eq!(width, 2, "waits on though the allowance is back");
     inference.finish()?;

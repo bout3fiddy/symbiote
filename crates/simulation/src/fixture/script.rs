@@ -22,7 +22,13 @@ pub(super) struct Script {
     prefix_user: [String; 2],
 }
 
+pub(super) const NEED: f64 = 0.01;
+
 impl Model for Script {
+    fn need(&self) -> f64 {
+        NEED
+    }
+
     fn complete(&mut self, input: Request<'_>) -> Result<Response> {
         model::scripted(input, |request| self.answer(request))
     }

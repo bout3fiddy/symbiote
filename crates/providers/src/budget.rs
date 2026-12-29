@@ -123,6 +123,22 @@ impl Pace {
         })
     }
 
+    pub fn need(&self) -> Result<f64> {
+        self.change(|books| {
+            let accounts = books.accounts.values();
+            let (left, cap) = accounts.fold((0.0, 0.0), |(left, cap), account| {
+                let own = account.jar.left_usd.min(account.day_left_usd());
+                (left + own.max(0.0), cap + account.jar.cap_usd)
+            });
+            assert!(cap > 0.0);
+            assert!(left >= 0.0);
+            assert!(left <= cap);
+            let need = 1.0 - 2.0 * left / cap;
+            assert!(need.abs() <= 1.0);
+            Ok(need)
+        })
+    }
+
     pub(crate) fn change<T>(&self, work: impl FnOnce(&mut Books<'_>) -> Result<T>) -> Result<T> {
         ledger::change(&self.home, work)
     }

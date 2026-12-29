@@ -27,6 +27,10 @@ pub trait ModelProvider {
         None
     }
 
+    fn need(&self) -> f64 {
+        0.0
+    }
+
     fn pause(&mut self, _: u64) -> Result<()> {
         Ok(())
     }

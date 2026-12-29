@@ -15,6 +15,10 @@ struct Open<'a> {
 }
 
 impl Workers for Open<'_> {
+    fn need(&self) -> f64 {
+        self.inner.need()
+    }
+
     fn execute(
         &mut self,
         step: &Step,
@@ -107,6 +111,10 @@ struct Overtaken<'a> {
 }
 
 impl Workers for Overtaken<'_> {
+    fn need(&self) -> f64 {
+        self.probes[0].need()
+    }
+
     fn execute(
         &mut self,
         step: &Step,
