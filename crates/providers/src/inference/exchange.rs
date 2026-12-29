@@ -547,6 +547,9 @@ impl Conversation {
             if stage["passed"].is_array() {
                 told["passed"] = stage["passed"].clone();
             }
+            if stage["leaving"].is_array() {
+                told["leaving"] = stage["leaving"].clone();
+            }
             format!("{REVISED}\n{told}")
         } else if is_more {
             assert!(stage["evidence"].is_null());

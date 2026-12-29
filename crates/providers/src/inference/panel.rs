@@ -28,7 +28,7 @@ const UNQUOTED: &str = "An invariant is only wrong with quotes: rule, words of t
 
 const UNCLEAR: &str = "Your verdict on the listed bugs is not clear. Answer again in the form \
     that was asked for: every number exactly once, no number that is not there, and no bug \
-    named in an approval.";
+    named in an approval, neither in \"bugs\" nor in \"with\".";
 
 struct Ballot {
     job: Action,
@@ -66,6 +66,8 @@ struct Opinion {
     evidence: Vec<String>,
     #[serde(skip)]
     is_final: bool,
+    #[serde(skip)]
+    leans_on: Option<usize>,
 }
 
 pub(super) fn evaluate(
@@ -175,15 +177,17 @@ fn ask(
     assert!(ballots.iter().all(|ballot| ballot.votes.is_empty()));
     let mut heard = Vec::with_capacity(seats.len());
     if let Some(first) = first {
+        let mut gone = vec![];
         for at in [first, 1 - first] {
             let mut local = Sheet::default();
-            let said = closely(model, task, seats[at], prompts, &mut local);
-            let is_over = match &said {
-                Ok(said) => said
-                    .iter()
-                    .all(|own| own.as_ref().is_some_and(|own| own.is_final)),
-                Err(_) => true,
-            };
+            let told = prompts.0.map(|stage| without(stage, &gone));
+            let told = (told.each_ref(), prompts.1);
+            let said = closely(model, task, seats[at], told, &mut local);
+            if let Ok(said) = &said {
+                let is_gone = |own: &Option<Opinion>| own.as_ref().is_some_and(|own| own.is_final);
+                gone = (0..said.len()).filter(|nr| is_gone(&said[*nr])).collect();
+            }
+            let is_over = said.is_err() || gone.len() == ballots.len();
             heard.push((at, said, local));
             if is_over {
                 break;
@@ -247,11 +251,15 @@ fn settle(
             break;
         };
         let mut local = Sheet::default();
+        let is_leaving = |nr: &usize| ballots[*nr].is_refused();
+        let leaving: Vec<_> = (0..ballots.len()).filter(is_leaving).collect();
         let said = if let Some(seat) = empty {
             seat.0 = voter;
-            closely(model, task, *seat, prompts, &mut local)
+            let told = prompts.0.map(|stage| without(stage, &leaving));
+            let told = (told.each_ref(), prompts.1);
+            closely(model, task, *seat, told, &mut local)
         } else {
-            let payload = disputed(ballots, &task.plan.target, stage);
+            let payload = without(&disputed(ballots, &task.plan.target, stage), &leaving);
             vote(model, Exchange { who, ..task }, voter, &payload, &mut local)
         };
         if let Some(call) = local.meter.calls.first_mut() {
@@ -280,6 +288,16 @@ fn listed(mut stage: Value, question: &str) -> Value {
         .replace("{last}", &(count - 1).to_string());
     assert!(!rules.contains("{count}") && !rules.contains("{last}"));
     stage["instructions"] = json!(format!("{told}\n\n{rules}"));
+    stage
+}
+
+fn without(stage: &Value, gone: &[usize]) -> Value {
+    assert!(stage["leaving"].is_null());
+    assert!(gone.len() < count(stage));
+    let mut stage = stage.clone();
+    if !gone.is_empty() {
+        stage["leaving"] = json!(gone);
+    }
     stage
 }
 
@@ -329,11 +347,21 @@ fn record(
         }
         sheet.meter.model.get_or_insert_with(|| voter.into());
     }
+    let mut leaning = vec![];
     for (nr, (ballot, own)) in ballots.iter_mut().zip(said).enumerate() {
         let is_final = own.as_ref().is_some_and(|own| own.is_final);
         if is_due(nr) || is_final {
             let meter = Some(&mut sheet.meter).filter(|_| nr == 0);
             ballot.count(voter, own, meter);
+        } else if let Some(own) = own {
+            leaning.extend(own.leans_on.map(|on| (nr, on, own)));
+        }
+    }
+    for (nr, on, mut own) in leaning {
+        assert!(nr != on && !own.vote.approve);
+        if ballots[on].is_refused() {
+            own.is_final = true;
+            ballots[nr].count(voter, Some(own), None);
         }
     }
     Ok(())
@@ -538,7 +566,33 @@ impl Opinion {
             bugs.len() == count
         };
         let said = is_clear.then(|| (0..count).map(of).collect::<Option<Vec<_>>>());
-        said.flatten()
+        let said = said.flatten()?;
+        if question == CHANGES {
+            return Some(said);
+        }
+        Self::together(said, bugs, question)
+    }
+
+    fn together(said: Vec<Self>, bugs: &[Value], question: &str) -> Option<Vec<Self>> {
+        assert!(matches!(question, OPEN | LAST));
+        assert_eq!(said.len(), bugs.len());
+        let mut said: Vec<_> = said.into_iter().map(Some).collect();
+        for refusal in bugs.iter().filter(|own| !own["with"].is_null()) {
+            let on = (0..said.len()).find(|nr| refusal["nr"] == *nr)?;
+            let with = refusal["with"].as_array()?;
+            if !with.is_empty() && refusal["approve"] != false {
+                return None;
+            }
+            for nr in with {
+                let nr = (0..said.len()).find(|known| *nr == *known)?;
+                if nr != on {
+                    let reason = Self::read(refusal.clone(), question);
+                    said[nr] = joined((said[nr].take(), reason));
+                    said[nr].as_mut()?.leans_on = Some(on);
+                }
+            }
+        }
+        said.into_iter().collect()
     }
 
     fn is_open(&self) -> bool {
@@ -866,6 +920,13 @@ impl Ballot {
             return Some(Reply::Review(false));
         }
         verdict(self.job, &self.votes)
+    }
+
+    fn is_refused(&self) -> bool {
+        assert!(self.votes.len() == self.voters.len());
+        assert!(!self.is_final || !self.votes.is_empty());
+        let verdict = self.verdict();
+        verdict.is_some_and(|reply| !matches!(reply, Reply::Judge(true) | Reply::Review(true)))
     }
 
     fn seat(&self) -> Seat {

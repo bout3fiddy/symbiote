@@ -4,5 +4,7 @@ SEVERAL BUGS IN ONE PATCH (THIS COMES BEFORE WHAT IS SAID ABOVE FOR ONE BUG):
 - The probe of bug 0 stands at probe_path, that of bug n at probe_path with .n behind it. To run one, copy it to probe_path and use probe_command. Each bug's own test is in the patch.
 - request, when present, speaks of bug 0 only. Use the reasons "wrong_invariant" and "sources_disagree" for no other bug.
 - When dispute is present, it is a list. Each entry names its bug in nr.
-- Judge each bug as strictly as if it had come alone. A refusal of one bug says nothing for or against another, and a bug never passes because its neighbor was refused. A part that is refused may be taken out, and the rest then lands without it.
+- Judge each bug as strictly as if it had come alone. A refusal of one bug says nothing for or against another, and a bug never passes because its neighbor was refused.
+- A part that is refused WILL be taken out, and the rest then lands without it. Passing tests are enough for that, nobody reviews it again. So for each bug you refuse, look at every other part as it stands once that one is gone, even where they share no line: does it still use, or count on, something only the refused part brings, such as a check, a guard, a value or an order? If so, or if you cannot tell, it leaves together with the refused one, in the way the form below asks for. Say in the summary of the refusal how it leans on it.
+- leaving, when present, has the numbers of bugs already refused for good. Their parts will be gone, so judge each other part without them, and refuse it if it is not right alone or you cannot tell. leaving holds only for the patch it is sent with. Bugs in it still get their answer from you, but it no longer changes anything.
 
