@@ -859,7 +859,7 @@ fn failed_review() -> Result<()> {
     }
     assert_eq!(listed(&repo, Kind::Invariant)?, before);
     assert_eq!(listed(&repo, Kind::Project)?[0].state, Progress::Waiting);
-    Ok(())
+    answered(&repo, writer)
 }
 
 fn resumed_review() -> Result<()> {
@@ -936,14 +936,19 @@ fn partial_answer() -> Result<()> {
     let row = rows.last().context("missing partial answer")?;
     assert_eq!(row.words, ONCE);
     assert_eq!(*writer, row.added_by);
-    let plan = repo.plan(repo.discover(None)?, Runtime::Bun)?;
-    let own = |row: &(Action, &str, _, _)| row.0 == Action::Derive && *writer == row.1;
-    let score = plan.standings.rows().find(own).context("missing writer")?;
-    assert_eq!(score.2.silent, 0.0);
+    answered(&repo, writer)?;
     let found = find_next(&repo)?;
     assert_eq!(found["row"], row.id);
     assert_eq!(found[HINTS][0]["event"], SAVED);
     assert_eq!(found[HINTS][1]["event"], EVENT);
+    Ok(())
+}
+
+fn answered(repo: &Repo, writer: &Value) -> Result<()> {
+    let plan = repo.plan(repo.discover(None)?, Runtime::Bun)?;
+    let own = |row: &(Action, &str, _, _)| row.0 == Action::Derive && *writer == row.1;
+    let score = plan.standings.rows().find(own).context("missing writer")?;
+    assert_eq!(score.2.silent, 0.0);
     Ok(())
 }
 
@@ -956,6 +961,7 @@ fn retired() -> Result<()> {
     let other = wide(&repo, WIDE_SENT, None)?;
     wide(&repo, RULE, Some(display))?;
     let typed = wide(&repo, TYPED, Some(save))?;
+    end(&repo, wide(&repo, BARE, Some(save))?, "declined")?;
     let old = invariant(&repo, BARE, |_| {})?;
     let wait = "UPDATE line SET after_ms = ?2 WHERE id = ?1 AND state = 'waiting'";
     let later = symbiote_engine::now_ms()? + symbiote_core::pace::DAY_MS;
@@ -1028,7 +1034,7 @@ fn repeated(repo: &Repo, before: &[Row]) -> Result<()> {
         let events: Vec<_> = hints.iter().map(|(_, hint)| hint.event.as_str()).collect();
         match row.words.as_str() {
             TYPED => assert_eq!(events, [SAVED, EVENT]),
-            RULE | BARE => assert_eq!(events, [EVENT]),
+            RULE | BARE if row.outcome != Some(Outcome::Declined) => assert_eq!(events, [EVENT]),
             _ => assert!(events.is_empty()),
         }
     }

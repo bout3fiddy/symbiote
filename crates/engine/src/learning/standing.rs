@@ -202,9 +202,12 @@ impl Trace {
                 }
                 let is_silent = |model: &&str| !heard.iter().any(|(known, _)| known == model);
                 let last = stage.meter.bills().last().expect("at least one bill");
-                let reviewed = job == Action::Derive && stage.result != "error";
+                let reviewed = job == Action::Derive && last.model != *model;
                 for model in asked(stage).into_iter().filter(is_silent) {
-                    if reviewed && last.model.as_deref() == Some(model) {
+                    if reviewed && stage.meter.model.as_deref() == Some(model) {
+                        continue;
+                    }
+                    if reviewed && stage.result != "error" && last.model.as_deref() == Some(model) {
                         standings.tried(job, model, Truth::Open, false, weight);
                     } else {
                         standings.unanswered(job, model, weight);

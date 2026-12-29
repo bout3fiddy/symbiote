@@ -509,8 +509,8 @@ fn keep_new_rules(
     const KNOWN: &str = "SELECT json_array(id, (SELECT max(id) FROM line), json(body))
         FROM line WHERE kind = 'invariant' AND outcome IS NOT 'stale'
             AND (same = json_array(?1, NULL) OR words = ?2 COLLATE NOCASE)
-        ORDER BY words = ?2 COLLATE NOCASE DESC, outcome IS 'duplicate',
-            body ->> '$.book' IS NULL, id LIMIT 1";
+        ORDER BY words = ?2 COLLATE NOCASE DESC, coalesce(outcome, '') IN ('declined', 'disputed'),
+            outcome IS 'duplicate', body ->> '$.book' IS NULL, id LIMIT 1";
     assert!(entries.len() <= INVARIANTS_MAX);
     for entry in std::mem::take(entries) {
         let Entry::Invariant(rule) = &entry else {
