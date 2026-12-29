@@ -205,6 +205,7 @@ fn crowded(case: Sample) -> Result<()> {
             assert_eq!(repo.write(copy, (id, nr))?, 1);
         }
     }
+    intent::commit(&repo, "other.ts", Some("export const other = 1\n"))?;
     let mut controller = Controller {
         repo: &repo,
         options: options(),
