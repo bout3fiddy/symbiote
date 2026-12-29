@@ -30,7 +30,7 @@ export default function Lines({
   const tall = height || (small ? 28 : 180)
   const count = Math.max(1, labels.length - 1)
   const top = Math.max(1, ...series.flatMap((s) => s.values.map((v) => v ?? 0)))
-  const shown = at >= 0 && at < labels.length ? at : labels.length - 1
+  const shown = at >= 0 && at <= labels.length - 1 ? Math.round(at) : labels.length - 1
   const place = (v: number, k: number) => `${((k / count) * 100).toFixed(2)} ${(100 - (v / top) * 94).toFixed(2)}`
   const path = (values: (number | null)[]) =>
     values.map((v, k) => (v === null ? '' : `${k === 0 || values[k - 1] === null || values[k - 1] === undefined ? 'M' : 'L'}${place(v, k)}`)).join('')
@@ -45,7 +45,7 @@ export default function Lines({
             <path d={path(s.values)} style={{ vectorEffect: 'non-scaling-stroke', fill: 'none', stroke: paint[s.tone], strokeWidth: 2, strokeLinejoin: 'round' }} />
           </g>
         ))}
-        {at >= 0 && <path d={`M${(shown / count) * 100} 0V100`} style={{ vectorEffect: 'non-scaling-stroke', stroke: 'var(--color-ink)', strokeWidth: 1 }} />}
+        {at >= 0 && <path d={`M${((Math.min(at, count) / count) * 100).toFixed(3)} 0V100`} style={{ vectorEffect: 'non-scaling-stroke', stroke: 'var(--color-ink)', strokeWidth: 1 }} />}
       </svg>
     </div>
   )
