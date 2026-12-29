@@ -556,7 +556,7 @@ impl Round {
             ensure!(!is_held, "the update has to be resolved on a newer main");
             return Ok(false);
         }
-        let (run, plan, snapshot) = match self.on_main(controller) {
+        let (mut run, plan, snapshot) = match self.on_main(controller) {
             Ok(Some(moved)) => moved,
             Err(why) if is_held => return Err(why),
             _ => return Ok(false),
@@ -576,6 +576,14 @@ impl Round {
                 self.next.step = self.next.step.clone().untested();
             }
             _ => return Ok(false),
+        }
+        if let Step::Verify(fix) = &mut self.next.step {
+            let changed = run.changed.clone();
+            let rest = fix.proof.rest.iter().map(|one| one.target.clone());
+            run.changed.extend(rest);
+            let moved = controller.repo.moved(&run, &self.plan.base.head)?;
+            run.changed = changed;
+            fix.is_read &= moved.is_empty();
         }
         let is_kept = plan.kept_test.is_ok();
         self.next.attempts.is_renewed |= is_kept;
@@ -870,14 +878,13 @@ impl Round {
         let attempts = &mut self.next.attempts;
         attempts.observe(&step, &mut reply, &mut sheet, &self.plan);
         self.adopt(db, &mut reply, &mut sheet)?;
-        let mut revise = self.next.attempts.retry(&step, &reply, &sheet);
+        let revise = self.next.attempts.retry(&step, &reply, &sheet);
         let is_partial = sheet.meter.differential_pass || sheet.fast;
         let over = std::mem::take(&mut sheet.over);
         self.note(db, (&step, &reply), sheet, changed)?;
         talk::over(db, self.ticket.id, &over)?;
-        let over = cut.as_ref().map(|cut| self.part(db, cut)).transpose()?;
-        if let (Some(Step::Repair(proof)), Some(over)) = (&mut revise, over) {
-            proof.rest.retain(|one| !over.contains(&one.run));
+        if let Some(cut) = &cut {
+            self.part(db, cut)?;
         }
         let is_cut = cut.is_some();
         self.next.step = match revise {

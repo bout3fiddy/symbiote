@@ -203,36 +203,26 @@ pub(super) fn piles() {
         row(8, "c/two.ts", None, Severity::Low),
         row(9, "a/three.ts", Some(7), Severity::Medium),
     ];
-    for (first, files_max, due) in [
-        (1, 1, vec![1, 3, 2]),
-        (3, 3, vec![3, 2, 1]),
-        (4, 1, vec![4]),
-        (4, 2, vec![4, 9]),
-        (4, 3, vec![4, 9, 1]),
-        (5, 3, vec![5]),
-        (6, 3, vec![6]),
-        (7, 3, vec![7]),
-        (10, 3, vec![10]),
+    for (first, due) in [
+        (1, vec![1, 3, 2]),
+        (3, vec![3, 2, 1]),
+        (4, vec![4, 9, 1]),
+        (5, vec![5]),
+        (6, vec![6]),
+        (7, vec![7]),
+        (10, vec![10]),
     ] {
-        let found = pile(&rows, first, files_max);
-        assert_eq!(found, due, "{first} with {files_max} files");
+        let found = pile(&rows, first);
+        assert_eq!(found, due, "the list of {first}");
         assert!(found.len() <= LISTED_MAX);
     }
     let mut apart = rows.to_vec();
     apart[1].scope = "two".into();
-    assert_eq!(pile(&apart, 1, 1), [1, 3], "piled across branches");
+    assert_eq!(pile(&apart, 1), [1, 3, 4], "piled across branches");
     let minutes = |count: u64| count * 60_000;
-    for (first, files_max, due) in [
-        (1, 1, 0),
-        (4, 1, 4 + minutes(30)),
-        (4, 2, 4 + minutes(30)),
-        (4, 3, 0),
-        (6, 3, 0),
-        (7, 3, 7 + minutes(60)),
-        (9, 1, 9 + minutes(60)),
-        (9, 2, 4 + minutes(30)),
-    ] {
-        let found = leaves_ms(&rows, first, files_max);
-        assert_eq!(found, due, "{first} with {files_max} files");
+    for (first, due) in [(1, 0), (4, 0), (6, 0), (7, 7 + minutes(60))] {
+        assert_eq!(leaves_ms(&rows, first), due, "the wait of {first}");
     }
+    let two = [rows[3].clone(), rows[8].clone()];
+    assert_eq!(leaves_ms(&two, 9), 4 + minutes(30), "two bugs, two waits");
 }

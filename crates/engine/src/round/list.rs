@@ -30,7 +30,7 @@ pub(super) struct Cut {
 }
 
 fn own_stages(run: &Trace) -> Result<&[journal::Stage]> {
-    let made = run.stages.iter().rposition(|s| s.action == Action::Repair);
+    let made = run.stages.iter().position(|s| s.action == Action::Repair);
     let made = &run.stages[made.context("a list without a draft")?..];
     let end = made.iter().position(|s| s.action == Action::Publish);
     assert!(!made.is_empty());
@@ -40,7 +40,7 @@ fn own_stages(run: &Trace) -> Result<&[journal::Stage]> {
 
 pub(crate) fn resting(db: &Reader, now_ms: u64) -> Result<BTreeSet<u64>> {
     let ready = db.read::<Collected>(&line::holding(READY), [])?;
-    let rests = |run: &u64| now_ms < leaves_ms(&ready, *run, LISTED_MAX);
+    let rests = |run: &u64| now_ms < leaves_ms(&ready, *run);
     let resting: BTreeSet<_> = ready.iter().map(|row| row.run).filter(rests).collect();
     assert!(now_ms > 0);
     assert!(resting.len() <= ready.len());
@@ -92,12 +92,26 @@ impl Cut {
             }
             _ => (*reply).clone(),
         };
+        let mut told = std::mem::take(&mut sheet.refused);
+        if told.is_empty() {
+            let summary = sheet
+                .correction
+                .as_ref()
+                .map(|told| &told["review_summary"]);
+            let all = summary.and_then(Value::as_array).into_iter().flatten();
+            let all: Vec<_> = all.filter_map(Value::as_str).collect();
+            let each = refused
+                .iter()
+                .flat_map(|nr| all.iter().map(|why| (*nr, String::new(), (*why).into())));
+            told.extend(each);
+        }
         let cut = Self {
             whole: step.clone(),
-            told: std::mem::take(&mut sheet.refused),
+            told,
             refused,
             kept,
         };
+        assert!(cut.told.iter().all(|(nr, ..)| *nr < bugs));
         cut.answer((step, reply), sheet);
         Some(cut)
     }
@@ -110,17 +124,7 @@ impl Cut {
             return;
         }
         self.blame(0, &mut sheet.meter);
-        let is_all = self.refused.len() > self.whole.rest().len();
         match &self.whole {
-            Step::Review(_) if is_all => {
-                if !self.told.is_empty() {
-                    let told = self.told.iter();
-                    let told = told.map(|(nr, _, why)| format!("bug {nr}: {why}"));
-                    let told: Vec<_> = told.collect();
-                    sheet.correction.get_or_insert_default()["review_summary"] = json!(told);
-                }
-                return;
-            }
             Step::Review(_) => {
                 sheet.correction.get_or_insert_default()["review_summary"] = json!(self.why(0));
                 *reply = Reply::Review(false);
@@ -269,8 +273,8 @@ impl Round {
         if !ready.iter().any(|row| row.run == id) {
             return Ok(());
         }
-        let mut rest = vec![];
-        for run in pile(&ready, id, self.plan.max_files) {
+        let (mut rest, mut is_older) = (vec![], false);
+        for run in pile(&ready, id) {
             let Some((mut trace, _, next)) = waiting(db, run)?.filter(|_| run != id) else {
                 continue;
             };
@@ -283,31 +287,38 @@ impl Round {
             if let (true, Step::Repair(proof)) = (is_same || is_kept(), next.step) {
                 let target = trace.run.target.clone();
                 rest.push(Listed { run, target, proof });
+                is_older |= !is_same;
             }
         }
         assert!(rest.len() < LISTED_MAX);
+        assert!(!is_older || !rest.is_empty());
         assert!(rest.iter().all(|one| one.run != id));
         if let Step::Repair(proof) = &mut self.next.step {
             proof.rest = rest;
         }
+        self.next.attempts.proves_again |= is_older;
         Ok(())
     }
 
-    pub(super) fn part(&self, db: &Saving<'_>, cut: &Cut) -> Result<Vec<u64>> {
+    pub(super) fn part(&self, db: &Saving<'_>, cut: &Cut) -> Result<()> {
         let host = journal::trace(db, self.ticket.id)?.context("missing trace")?;
         let stages = own_stages(&host)?;
         let count = cut.whole.rest().len() + 1;
-        let (mut over, mut shares) = (vec![], 0);
+        let mut shares = 0;
         for (one, nr) in cut.whole.rest().iter().zip(1..) {
             let is_refused = cut.refused.contains(&nr);
             let due = is_refused || cut.leads(nr);
             let Some((mut run, row, mut next)) = waiting(db, one.run)?.filter(|_| due) else {
                 continue;
             };
-            run.share(stages, Some(cut.label(nr)), count, |meter| {
+            let own = match is_refused {
+                true => 1,
+                false => count - cut.refused.len(),
+            };
+            run.share(stages, Some(cut.label(nr)), (own, count), |meter| {
                 cut.blame(nr, meter);
             });
-            shares += 1;
+            shares += own;
             next.attempts.proves_again |= run.run.base != host.run.base;
             run.run.base.clone_from(&host.run.base);
             if is_refused && matches!(cut.whole, Step::Verify(_)) {
@@ -317,8 +328,6 @@ impl Round {
             }
             if is_refused {
                 cut.give_back(nr, &mut next.attempts);
-                let rounds = next.step.severity().rounds();
-                over.extend((next.attempts.retries.repairs >= rounds).then_some(one.run));
             } else {
                 self.lead(cut, (&mut run, &host), &mut next)?;
             }
@@ -330,13 +339,11 @@ impl Round {
             evidence(db, &run.run, &next.step)?;
         }
         assert!(shares < count);
-        assert!(over.len() <= shares);
         let own = stages.len();
         journal::update(db, self.ticket.id, |run| {
             run.shared(own, shares, count);
             Ok(())
-        })?;
-        Ok(over)
+        })
     }
 
     fn lead(&self, cut: &Cut, (run, host): (&mut Trace, &Trace), next: &mut Next) -> Result<()> {
@@ -351,8 +358,15 @@ impl Round {
         }
         let step = cut.left().advance(cut.kept.clone());
         next.step = step.map_err(|_| anyhow::anyhow!("a list without a next step"))?;
-        next.attempts
-            .takes_over(own_stages(host)?[0].meter.model.as_ref());
+        let draft = own_stages(host)?
+            .iter()
+            .rfind(|s| s.action == Action::Repair);
+        let author = draft
+            .context("a list without a draft")?
+            .meter
+            .model
+            .as_ref();
+        next.attempts.takes_over(author);
         if cut.is_parted() {
             cut.part(&mut next.attempts);
         }
@@ -374,7 +388,7 @@ pub(crate) fn land(db: &Saving<'_>, id: u64) -> Result<()> {
         let Some((mut run, ..)) = waiting(db, one.run)? else {
             continue;
         };
-        run.share(stages, None, rest.len() + 1, |_| ());
+        run.share(stages, None, (1, rest.len() + 1), |_| ());
         run.run.base.clone_from(&host.run.base);
         run.run.proposal.clone_from(&host.run.proposal);
         run.changed.clone_from(&host.changed);

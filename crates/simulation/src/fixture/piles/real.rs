@@ -38,7 +38,7 @@ pub(super) fn replay() -> Result<()> {
     tell(&repo, FAR, &ordinary())?;
     prove(&repo, &mut team(vec![])?, TITLES.len())?;
     type Play = (Vec<(usize, Quirk)>, Option<&'static str>, &'static [usize]);
-    let plays: [Play; 6] = [
+    let plays: [Play; 7] = [
         (
             vec![(1, Misnumbered), (2, Wrong("three")), (3, Cut)],
             None,
@@ -55,14 +55,11 @@ pub(super) fn replay() -> Result<()> {
             &[3, 1, 1],
         ),
         (
-            vec![
-                (1, Worse(None)),
-                (2, Worse(Some("two"))),
-                (2, Open("three")),
-            ],
+            vec![(1, Worse(Some("two"))), (1, Open("three"))],
             None,
-            &[3, 3, 1, 1],
+            &[3, 1, 1],
         ),
+        (vec![(1, Worse(None))], None, &[3, 1, 1, 1]),
         (vec![], Some("one"), &[3]),
         (vec![], Some("two"), &[3]),
     ];

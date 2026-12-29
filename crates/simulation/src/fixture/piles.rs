@@ -26,6 +26,8 @@ struct Hands {
     is_tangled: bool,
     is_red: bool,
     is_split: bool,
+    is_hard: bool,
+    proves_again: bool,
     seen: Seen,
     drafts: usize,
     judged: usize,
@@ -37,6 +39,9 @@ pub(super) fn replay() -> Result<()> {
         || one_refused("one"),
         || one_refused("two"),
         || one_refused("three"),
+        || moved_after_refusal("range.ts"),
+        || moved_after_refusal("other.ts"),
+        older_companion,
         red_without,
         inseparable,
         all_refused,
@@ -139,7 +144,7 @@ impl Hands {
         let is_out = |title: &String| self.refuses.contains(&&**title);
         let refused = titles.iter().enumerate().filter(|(_, title)| is_out(title));
         let refused: Vec<_> = refused.map(|(nr, _)| nr).collect();
-        if refused.is_empty() || self.refusals == 0 || titles.len() == 1 {
+        if refused.is_empty() || self.refusals == 0 || titles.len() == 1 && !self.is_hard {
             return Reply::Review(true);
         }
         self.refusals -= 1;
@@ -199,6 +204,7 @@ impl Workers for Hands {
             }
             Step::Repair(_) => self.draft(&titles, &snapshot.source, sheet)?,
             Step::Verify(fix) => {
+                self.proves_again |= sheet.proves_again;
                 let is_red = fix.is_read && std::mem::take(&mut self.is_red);
                 sheet.meter.checks = vec![Check {
                     phase: "check".into(),
@@ -269,6 +275,7 @@ fn prove(repo: &Repo, workers: &mut impl Workers, count: usize) -> Result<()> {
             assert_eq!(repo.read::<u64>(drafts, [])?, [0], "drafted on the way");
             return Ok(());
         }
+        held.extend(ready.into_iter().map(|run| (run, None)));
         let task = controller.pick(&mut held, MODELS)?;
         let task = task.context("a bug on the same file was not proven")?;
         let run = task.run;
@@ -364,6 +371,15 @@ fn paid(repo: &Repo, hands: &Hands) -> Result<()> {
     Ok(())
 }
 
+fn costs(repo: &Repo) -> Result<Vec<u64>> {
+    let sql = "SELECT json_quote(sum(record ->> '$.meter.estimated_nano_usd')) FROM stage
+        GROUP BY run ORDER BY run";
+    let costs = repo.read::<u64>(sql, [])?;
+    assert!(!costs.is_empty());
+    assert!(costs.iter().all(|cost| *cost > 0));
+    Ok(costs)
+}
+
 fn together() -> Result<()> {
     for count in 1..=TITLES.len() {
         let dir = tempdir()?;
@@ -373,10 +389,8 @@ fn together() -> Result<()> {
         assert_eq!(work_seen(&hands), round_of(count));
         all_landed(&repo)?;
         paid(&repo, &hands)?;
-        let own = "SELECT json_quote(sum(record ->> '$.meter.estimated_nano_usd')) FROM stage
-            GROUP BY run";
         let each = DRAFT_NANO_USD / count as u64;
-        assert_eq!(repo.read::<u64>(own, [])?, vec![each; count]);
+        assert_eq!(costs(&repo)?, vec![each; count]);
     }
     Ok(())
 }
@@ -411,6 +425,9 @@ fn one_refused(title: &'static str) -> Result<()> {
     paid(&repo, &hands)?;
     let refused = TITLES.map(|own| (own.to_owned(), u64::from(own == title)));
     assert_eq!(rejections(&repo)?, refused);
+    let part = DRAFT_NANO_USD / 3;
+    let alone = |own| part + u64::from(own == title) * DRAFT_NANO_USD;
+    assert_eq!(costs(&repo)?, TITLES.map(alone), "unequal parts");
     let commits = repo.git(&["rev-list", "--count", "HEAD"])?;
     assert_eq!(commits, "3", "not two in one change");
     Ok(())
@@ -426,7 +443,52 @@ fn red_without() -> Result<()> {
     drive(&repo, &mut hands)?;
     let due = [round_of(3), vec![(Verify, 2)], round_of(1), round_of(2)].concat();
     assert_eq!(work_seen(&hands), due);
+    let part = DRAFT_NANO_USD / 3;
+    let pair = part + DRAFT_NANO_USD / 2;
+    assert_eq!(costs(&repo)?, [part + DRAFT_NANO_USD, pair, pair]);
     all_landed(&repo)
+}
+
+fn moved_after_refusal(path: &str) -> Result<()> {
+    let dir = tempdir()?;
+    let repo = project(dir.path(), SOURCE, &[])?;
+    commit(&repo, "other.ts", Some("export const other = 1\n"))?;
+    tell(&repo, SOURCE, &ordinary())?;
+    prove(&repo, &mut Hands::default(), TITLES.len())?;
+    let mut hands = picky(&["one"], 1);
+    let mut moves = Some(match path {
+        "range.ts" => format!("{SOURCE}export const four = 4\n"),
+        _ => "export const other = 2\n".to_owned(),
+    });
+    drive_with(&repo, &mut hands, |hands| {
+        let is_refused = hands.seen.last() == Some(&(Review, 3));
+        let moved = moves.take_if(|_| is_refused);
+        moved.map_or(Ok(()), |text| commit(&repo, path, Some(&text)))
+    })?;
+    assert!(moves.is_none(), "main never moved");
+    let left = [(Verify, 2), (Review, 2)];
+    let left = &left[..1 + usize::from(path == "range.ts")];
+    let due = [round_of(3), left.to_vec(), round_of(1)].concat();
+    assert_eq!(work_seen(&hands), due, "{path} moved after the review");
+    all_landed(&repo)
+}
+
+fn older_companion() -> Result<()> {
+    for is_older in [true, false] {
+        let dir = tempdir()?;
+        let repo = proven(dir.path(), &[("two", Severity::Medium)])?;
+        if is_older {
+            commit(&repo, "other.ts", Some("export const other = 1\n"))?;
+        }
+        tell(&repo, SOURCE, &[("one", Severity::High)])?;
+        prove(&repo, &mut Hands::default(), 2)?;
+        let mut hands = Hands::default();
+        drive(&repo, &mut hands)?;
+        assert_eq!(work_seen(&hands), round_of(2));
+        assert_eq!(hands.proves_again, is_older, "credited on an old proof");
+        all_landed(&repo)?;
+    }
+    Ok(())
 }
 
 fn inseparable() -> Result<()> {
@@ -458,7 +520,8 @@ fn all_refused() -> Result<()> {
             ..picky(&TITLES, 1)
         };
         drive(&repo, &mut hands)?;
-        assert_eq!(work_seen(&hands), [round_of(2), round_of(2)].concat());
+        let due = [round_of(2), round_of(1), round_of(1)].concat();
+        assert_eq!(work_seen(&hands), due, "piled twice");
         all_landed(&repo)?;
         paid(&repo, &hands)?;
         let each = ["one", "two"].map(|title| (title.to_owned(), 1));
@@ -480,9 +543,12 @@ fn spent() -> Result<()> {
     let dir = tempdir()?;
     let bugs = [("one", Severity::Low), ("two", Severity::Low)];
     let repo = proven(dir.path(), &bugs)?;
-    let mut hands = picky(&TITLES, usize::MAX);
+    let mut hands = Hands {
+        is_hard: true,
+        ..picky(&TITLES, usize::MAX)
+    };
     drive(&repo, &mut hands)?;
-    let due = [round_of(2), round_of(2)].concat();
+    let due = [round_of(2), round_of(1), round_of(1)].concat();
     assert_eq!(work_seen(&hands), due, "one bug got more tries");
     for bug in listed(&repo, Kind::Bug)? {
         let end = bug.outcome.context("still open")?;

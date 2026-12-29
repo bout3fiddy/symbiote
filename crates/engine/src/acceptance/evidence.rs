@@ -144,12 +144,17 @@ fn verify_stages(trace: &Trace, failure: &str, finders: &[String]) -> Result<()>
     let proof = last(Action::Prove)?;
     let judge = last(Action::Judge)?;
     let edit = last(Action::Repair)?;
-    let is_cut = edit + 5 == stages.len();
+    let read = last(Action::Review)?;
+    let is_cut = read + 3 == stages.len();
     ensure!(
-        proof + 1 == judge && judge < edit && (is_cut || edit + 4 == stages.len()),
+        proof + 1 == judge && judge < edit && edit + 1 < read,
         "incomplete verification sequence"
     );
-    let mut stages = stages[proof..=judge].iter().chain(&stages[edit..]).copied();
+    let is_step = |s: &&journal::Stage| matches!(s.action, Action::Verify | Action::Review);
+    let is_whole = stages[edit + 1..read].iter().all(is_step);
+    ensure!(is_whole, "another step between draft and review");
+    let kept = stages[proof..=judge].iter().chain([&stages[edit]]);
+    let mut stages = kept.chain(&stages[read - 1..]).copied();
     let mut check = |action, label: &str| {
         stages
             .next()

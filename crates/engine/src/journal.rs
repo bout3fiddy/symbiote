@@ -675,15 +675,17 @@ impl Trace {
         &mut self,
         stages: &[Stage],
         label: Option<&str>,
-        count: usize,
+        (own, count): (usize, usize),
         mark: impl Fn(&mut Meter),
     ) {
         assert!(self.outcome.is_none() && !self.is_pending());
-        assert!(count > 1);
+        assert!((1..count).contains(&own));
         for (stage, nr) in stages.iter().zip(1..) {
             let mut meter = stage.meter.clone();
             for bill in meter.bills_mut() {
-                let part = bill.estimated_nano_usd.map(|cost| cost / count as u64);
+                let part = bill
+                    .estimated_nano_usd
+                    .map(|cost| cost / count as u64 * own as u64);
                 (bill.estimated_nano_usd, bill.reported_usd) = (part, None);
                 (bill.input_tokens, bill.output_tokens) = (None, None);
                 (bill.cached_tokens, bill.reasoning_tokens) = (None, None);

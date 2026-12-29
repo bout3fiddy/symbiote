@@ -50,8 +50,8 @@ pub struct Collected {
     pub is_urgent: bool,
 }
 
-pub fn pile(rows: &[Collected], first: u64, files_max: usize) -> Vec<u64> {
-    assert!(files_max > 0);
+pub fn pile(rows: &[Collected], first: u64) -> Vec<u64> {
+    assert!(first > 0);
     let own = rows.iter().find(|row| row.run == first);
     let Some(own) = own.filter(|own| !own.is_urgent) else {
         return vec![first];
@@ -66,19 +66,14 @@ pub fn pile(rows: &[Collected], first: u64, files_max: usize) -> Vec<u64> {
         .filter(|row| is_beside(row));
     let mut others: Vec<_> = others.collect();
     others.sort_by_key(|row| (!is_near(row), Reverse(row.harm), row.since_ms, row.run));
-    let mut files = BTreeSet::from([&own.target]);
-    others.retain(|row| {
-        let is_fit = files.contains(&row.target) || files.len() < files_max;
-        is_fit && (files.insert(&row.target) || files.contains(&row.target))
-    });
     let runs = [first].into_iter().chain(others.iter().map(|row| row.run));
     let runs: Vec<_> = runs.take(LISTED_MAX).collect();
     assert!(!runs.is_empty() && runs.len() <= LISTED_MAX);
     runs
 }
 
-pub fn leaves_ms(rows: &[Collected], first: u64, files_max: usize) -> u64 {
-    let runs = pile(rows, first, files_max);
+pub fn leaves_ms(rows: &[Collected], first: u64) -> u64 {
+    let runs = pile(rows, first);
     let own = rows.iter().filter(|row| runs.contains(&row.run));
     let due = own.map(|row| match row.is_urgent {
         true => 0,
