@@ -268,6 +268,7 @@ impl Guidance {
 }
 
 pub(crate) const GUARDS_MAX: usize = 24;
+pub(crate) const GUARDS_ALL_MAX: usize = 2 * GUARDS_MAX;
 const EPISODIC_MAX: usize = 12;
 const COVERED_NOTES_MAX: usize = 6;
 const OPEN_FINDINGS_MAX: usize = 24;
@@ -687,11 +688,16 @@ impl Repo {
 }
 
 impl crate::Snapshot {
-    pub fn guarded(&self, plan: &crate::Plan, paths: &BTreeSet<&str>) -> Result<crate::Plan> {
+    pub fn guarded(&self, plan: &crate::Plan, paths: &[&str]) -> Result<crate::Plan> {
         let mut plan = plan.clone();
         let folder = Path::new(&plan.target).parent();
-        let is_beside = |path: &&str| **path != plan.target && Path::new(path).parent() == folder;
-        let beside: Vec<_> = paths.iter().copied().filter(is_beside).collect();
+        let mut beside = vec![];
+        for path in paths {
+            let is_near = *path != plan.target && Path::new(path).parent() == folder;
+            if is_near && !beside.contains(path) {
+                beside.push(*path);
+            }
+        }
         if beside.is_empty() || plan.undo.is_some() {
             return Ok(plan);
         }
@@ -702,12 +708,12 @@ impl crate::Snapshot {
         };
         let history = self.repo.history(&policy, 0.0, Some(&plan.base))?;
         let runtime = plan.recipe.runtime;
-        let mut files = vec![std::mem::take(&mut plan.guards)];
+        let mut files = vec![];
         for path in beside {
             files.push(self.repo.guards(&history, &[path], runtime, &plan.base)?);
         }
         let turns = (0..GUARDS_MAX).flat_map(|nr| files.iter().filter_map(move |own| own.get(nr)));
-        plan.guards = turns.take(GUARDS_MAX).cloned().collect();
+        plan.guards.extend(turns.take(GUARDS_MAX).cloned());
         assert!(plan.guards.iter().all(|(run, _)| *run > 0));
         Ok(plan)
     }

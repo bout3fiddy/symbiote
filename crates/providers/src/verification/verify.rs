@@ -56,8 +56,8 @@ pub fn check(
         _ => Vec::new(),
     };
     let targets = step.rest().iter().map(|one| &*one.target);
-    let paths = hardening.iter().map(|patch| &*patch.path).chain(targets);
-    let plan = &snapshot.guarded(plan, &paths.collect())?;
+    let paths = targets.chain(hardening.iter().map(|patch| &*patch.path));
+    let plan = &snapshot.guarded(plan, &Vec::from_iter(paths))?;
     hardening.retain(|Patch { path, .. }| {
         plan.hardening.contains_key(path) && !plan.closed.contains(path)
     });

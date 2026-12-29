@@ -396,7 +396,7 @@ impl Meter {
     }
 
     pub fn has_held(&self) -> bool {
-        assert!(self.guards.len() <= crate::learning::GUARDS_MAX);
+        assert!(self.guards.len() <= crate::learning::GUARDS_ALL_MAX);
         assert!(self.guards.values().all(|label| !label.is_empty()));
         let mut labels = self.guards.values();
         labels.all(|label| ["pass", STALE].contains(&label.as_str()))
@@ -798,7 +798,7 @@ impl Trace {
                         .all(|m| m.calls.is_empty() && m.valid_usage())
                     && s.meter.checks.len() <= 48
                     && s.meter.replays.len() <= symbiote_core::REPLAYS
-                    && s.meter.guards.len() <= crate::learning::GUARDS_MAX
+                    && s.meter.guards.len() <= crate::learning::GUARDS_ALL_MAX
                     && s.meter.valid_usage()
                     && s.result.len() <= 64
                     && s.meter.summary.as_ref().is_none_or(|v| v.len() <= 4800),

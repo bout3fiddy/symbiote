@@ -200,15 +200,14 @@ fn beside(source: &Repo, case: Sample) -> Result<()> {
     full.guards = (1000..1024)
         .map(|run| (run, fix.proof.claim.clone()))
         .collect();
-    let answers = [PASSED; 24];
+    let answers = [PASSED; 25];
     let guards = look((&full, &snapshot), &list, (&answers, &answers))?
         .1
         .meter
         .guards;
-    assert!(
-        landed.keys().all(|run| guards.contains_key(run)),
-        "pushed out"
-    );
+    assert_eq!(guards.len(), 25, "its own tests gave way");
+    let is_there = landed.keys().all(|run| guards.contains_key(run));
+    assert!(is_there, "pushed out");
     Ok(())
 }
 
