@@ -53,6 +53,7 @@ while IFS= read -r -d '' file; do
     [ -n "$git" ] || rm -rf --one-file-system -- "$dir"
 done"#;
 const UNPACK: &str = "set -e; tar -xzmf -; git init -q -b main
+    mkdir -p .git/info
     git -c core.hooksPath=/dev/null add -Af .
     git -c core.hooksPath=/dev/null -c user.name=symbiote -c user.email=symbiote@localhost \\
     commit -qm project";
@@ -63,7 +64,8 @@ const PREPARE: &str = "set -e; cat >.symbiote-run.py; python3 .symbiote-run.py
 const BUILD: &str = "set -e; cat >.symbiote-run.py; python3 -I .symbiote-run.py
     git diff --quiet HEAD --
     git ls-files -o --exclude-standard --directory | sed 's|^|/|' >>.git/info/exclude";
-const CHECK: &str = "set -e; new=$PWD/.git/new; mkdir \"$new\"; tar -xzf - -C \"$new\"
+const CHECK: &str = "set -e; umask 022
+    new=$PWD/.git/new; mkdir \"$new\"; tar -xzf - -C \"$new\"
     none=$(git hash-object -wt tree /dev/null)
     raw() { GIT_ATTR_SOURCE=$none git -c core.autocrlf=false \"$@\"; }
     laid() { GIT_INDEX_FILE=$new.index raw \"$@\"; }
