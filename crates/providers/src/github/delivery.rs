@@ -187,6 +187,15 @@ impl Github {
         Access::default().open()
     }
 
+    pub fn over(agent: ureq::Agent, token: &str) -> Self {
+        assert!(token.starts_with("ghu_"));
+        assert!(token.bytes().all(|b| b.is_ascii_graphic()));
+        Self {
+            api: Api(agent),
+            token: token.to_owned(),
+        }
+    }
+
     fn get(&self, policy: &Policy, path: &str) -> Result<Value> {
         assert!(self.token.starts_with("ghu_"));
         assert!(!path.starts_with('/'));
@@ -201,6 +210,7 @@ impl Github {
 
     fn log(&self, policy: &Policy, job: u64) -> Result<String> {
         assert!(job > 0);
+        assert!(self.token.starts_with("ghu_"));
         let link = self
             .api
             .0
@@ -211,7 +221,7 @@ impl Github {
         let link = link.to_str()?;
         ensure!(link.starts_with("https://"), "invalid job log address");
         let mut log = self.api.0.get(link).call()?;
-        assert!(log.status().is_success());
+        ensure!(log.status().is_success(), "unexpected job log answer");
         let body = log.body_mut().with_config();
         Ok(body
             .limit(super::wire::RESPONSE_BYTES_MAX)

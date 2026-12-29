@@ -1,3 +1,4 @@
+mod checks;
 mod dropped;
 mod paused;
 
@@ -14,6 +15,7 @@ pub(super) fn replay() -> Result<()> {
     dropped::replay()?;
     paused::replay()?;
     suites();
+    checks::replay()?;
     parser_sweep()
 }
 

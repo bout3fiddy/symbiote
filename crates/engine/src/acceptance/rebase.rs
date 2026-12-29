@@ -419,6 +419,7 @@ impl Rebase {
         let earlier = std::mem::replace(&mut job.base, base.head.clone());
         let earlier = job.proven_on.take().or(Some(earlier));
         job.proven_on = earlier.filter(|on| *on != job.base);
+        job.refused.take_if(|head| *head == job.base);
         job.rechecked_after = trace.latest();
         job.failure = None;
         job.left = job.left.tried(None, false);

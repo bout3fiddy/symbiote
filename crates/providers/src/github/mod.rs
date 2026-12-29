@@ -311,15 +311,6 @@ impl SignIn for Access {
     }
 }
 
-fn authorized(api: wire::Api, token: &str) -> Github {
-    assert!(token.starts_with("ghu_"));
-    assert!(token.bytes().all(|b| b.is_ascii_graphic()));
-    Github {
-        api,
-        token: token.to_owned(),
-    }
-}
-
 fn session(
     mode: Mode,
     prompt: impl FnOnce(&str, &str),
@@ -352,7 +343,7 @@ fn session(
             assert!(mode != Mode::Reauthorize);
             assert!(window.reusable(at, revision));
             let identity = api.identity(token)?;
-            let client = authorized(api, token);
+            let client = Github::over(api.0, token);
             return Ok(Some((identity, client, window)));
         }
         Action::Refresh(refresh) => {
@@ -384,6 +375,6 @@ fn session(
     if !matches!(action, Action::Refresh(_)) {
         save(&vault, &session)?;
     }
-    let client = authorized(api, token);
+    let client = Github::over(api.0, token);
     Ok(Some((identity, client, window)))
 }

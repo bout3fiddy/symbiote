@@ -15,6 +15,7 @@ pub(super) fn replay(case: Sample) -> Result<()> {
     let all = [
         beside_red,
         mended,
+        |case| taken_over(case).context("a refused commit put on main by hand"),
         |case| flakes(case, false),
         |case| flakes(case, true),
         |case| sent_back(case, false).context("sent back, moved false"),
@@ -211,6 +212,35 @@ fn mended(case: Sample) -> Result<()> {
         team.model.turn, 4,
         "mended without the test that refused it"
     );
+    Ok(())
+}
+
+fn taken_over(case: Sample) -> Result<()> {
+    let dir = tempdir()?;
+    let twice = Sample {
+        source: "export const clampToMaximum = (n: number, limit: number) =>\n    \
+            Math.max(n, limit)\n",
+        after: "Math.min(n, limit) ||\n    Math.max",
+        ..case
+    };
+    let repo = init(dir.path(), twice)?;
+    let id = proposal(&repo, twice, Change::Overlap)?.ticket.id;
+    let mut host = MemHost {
+        main: repo.base()?.head,
+        real: Some(repo.clone()),
+        failures: 1,
+        ..Default::default()
+    };
+    let mut probe = RebaseProbe::new(twice, Verdict::Approve)?;
+    let mut tried = Value::Null;
+    while tried["rerun"] != true {
+        tried = deliver(&repo, id, &mut host, &mut probe)?;
+        assert!(host.published.len() < 2, "never refused: {tried}");
+    }
+    repo.git(&["merge", "-q", "--ff-only", &host.candidate])?;
+    host.main.clone_from(&host.candidate);
+    let (outcome, errors) = follow(&repo, id, &mut host, &mut probe)?;
+    assert_eq!((&*outcome, errors), ("landed", 0));
     Ok(())
 }
 
