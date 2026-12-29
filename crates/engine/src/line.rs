@@ -205,7 +205,7 @@ const OFFERED: &str = "SELECT json_object('id', id, 'run', run, 'tries', tries, 
             ELSE 'land' END)
     FROM up JOIN line USING (id) LEFT JOIN (
         SELECT parent AS looked, sum(iif(state = 'done', tries, (state = 'taken') + (
-            SELECT count(*) FROM run WHERE record ->> '$.run.row' = line.id
+            SELECT count(*) FROM run WHERE record ->> '$.run.row' = +line.id
                 AND record ->> '$.outcome' NOT IN ('stale', 'interrupted')))) AS looks FROM line
         WHERE kind = 'files' AND (state = 'taken' OR state = 'waiting' AND tries > 0
             OR state = 'done' AND outcome NOT IN ('stale', 'interrupted'))
