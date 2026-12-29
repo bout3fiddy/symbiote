@@ -7,7 +7,7 @@ pub(crate) use ledger::{booked, pass};
 
 use anyhow::Result;
 use symbiote_core::pace::{AT_ONCE, Account, DAY_MS, HOUR_MS, Jar, Month, Refusal, USD_DAY};
-use symbiote_core::request::{CALL_MS_MAX, Charge, Sent};
+use symbiote_core::request::{CALL_MS_MAX, Charge, FLYING_MAX, Sent};
 use symbiote_providers::boundless::{parse_ratelimit, refusal};
 
 fn close(a: f64, b: f64) -> bool {
@@ -24,14 +24,16 @@ pub fn replay() -> Result<()> {
     ledger::kept_apart()?;
     keys::replay()?;
     slow_down();
+    fill_places();
     Ok(())
 }
 
 fn replenish() -> Result<()> {
     let mut account = Account::new(0);
-    account.debit(Some(2.5), 0);
+    account.debit(2.5, 0);
     assert!(account.hunt_wait_ms(0) == 0, "funded hunt blocked");
-    account.debit(Some(0.25), 0);
+    assert_eq!(account.width(), 5, "a place needs more than a step costs");
+    account.debit(0.25, 0);
     let mut restored: Account = serde_json::from_slice(&serde_json::to_vec(&account)?)?;
     let wake = 5 * 60_000;
     restored.advance(wake - 1);
@@ -108,13 +110,13 @@ fn settle_parallel() -> Result<()> {
         requests.push(concurrent.send("a", "any", 0));
     }
     assert!(close(concurrent.today.reserved_usd(), 1.25), "sent unheld");
-    for sent in requests.into_iter().rev() {
-        concurrent.settle(&sent, &Charge::Answered(125_000_000), 0);
+    for _ in requests {
+        concurrent.settle(&Charge::Answered(125_000_000), 0);
     }
     assert!(concurrent.today.unconfirmed_calls == 0);
     assert!(close(concurrent.jar.left_usd, 2.375), "double charge");
     let mut spent = Account::new(0);
-    spent.debit(Some(3.0), 0);
+    spent.debit(3.0, 0);
     assert_eq!(spent.width(), 0, "unfunded run started");
     assert_eq!(spent.call_wait_ms(0), 0, "started run was stopped");
 
@@ -144,7 +146,7 @@ fn reserve_overnight() -> Result<()> {
         let late = sent.reconcile(list, &[], over_ms);
         assert_eq!(late, Some(Charge::Unknown), "held it for ever");
     }
-    held.settle(&sent, &Charge::Unknown, DAY_MS * 2);
+    held.settle(&Charge::Unknown, DAY_MS * 2);
     assert_eq!(held.today.unconfirmed_calls, 0);
     assert!(close(held.today.estimated_usd, 0.25), "gave the hold back");
     held.jar.cap_usd = 13.0;
@@ -157,7 +159,7 @@ fn keep_limit() {
     let mut account = Account::new(DAY_MS);
     account.day_usd = 5.0;
     for (spent, runs, call) in [
-        (0.0, 6, true),
+        (0.0, AT_ONCE, true),
         (3.9, 2, true),
         (4.5, 1, true),
         (4.6, 0, true),
@@ -172,12 +174,12 @@ fn keep_limit() {
         assert_eq!(account.hunt_wait_ms(DAY_MS), wait, "after ${spent}");
     }
     account.advance(DAY_MS * 2);
-    assert_eq!(account.width(), 6, "limit outlived its day");
+    assert_eq!(account.width(), AT_ONCE, "limit outlived its day");
     for (day_usd, hour_usd) in [(5.0, 3.0), (72.0, 3.0), (180.0, 7.5), (240.0, 10.0)] {
         let mut account = Account::new(0);
         account.limit(day_usd, AT_ONCE);
         assert!(account.valid(), "refused ${day_usd} a day");
-        account.debit(Some(3.0), 0);
+        account.debit(3.0, 0);
         account.advance(HOUR_MS);
         assert!(close(account.jar.left_usd, hour_usd), "${day_usd} a day");
         account.jar.cap_usd = hour_usd * 4.0 + 1.0;
@@ -213,6 +215,34 @@ fn pace_month() -> Result<()> {
     assert!(month.nap_ms(mid, 1) == Some(mid), "spent exhausted plan");
 
     Ok(())
+}
+
+fn fill_places() {
+    for (usd_per_hour, full_after) in [(5.0, Some(30)), (20.0, None)] {
+        let mut account = Account::new(0);
+        account.limit(240.0, FLYING_MAX);
+        account.debit(3.0, 0);
+        let charge = Charge::Answered((usd_per_hour / 60.0 / FLYING_MAX as f64 * 1e9) as u64);
+        let (mut running, mut full_at) = (Vec::<u64>::new(), None);
+        for minute in 1..=6 * 60 {
+            let now = minute * HOUR_MS / 60;
+            running.iter().for_each(|_| account.settle(&charge, now));
+            running.retain(|end| *end > minute);
+            account.advance(now);
+            running.resize(running.len().max(account.width()), minute + 4);
+            for _ in &running {
+                account.send("a", "any", now);
+            }
+            let is_full = running.len() == FLYING_MAX;
+            full_at = full_at.or(is_full.then_some(minute));
+            assert!(is_full || full_at.is_none(), "lost places again");
+            assert!(minute < 10 || running.len() > 4, "rests again");
+            assert!(account.jar.left_usd > -1.0, "spends what it does not have");
+        }
+        let told = format!("${usd_per_hour} an hour: all places after {full_at:?} minutes");
+        assert_eq!(full_at.is_some(), full_after.is_some(), "{told}");
+        assert!(full_at <= full_after, "{told}");
+    }
 }
 
 fn slow_down() {
@@ -263,10 +293,10 @@ pub fn simulate_month(seed: u64) -> Result<MonthReport> {
             break;
         }
         account.advance(now);
-        for sent in open.extract_if(.., |sent: &mut Sent| now >= sent.closes_ms) {
+        for _ in open.extract_if(.., |sent: &mut Sent| now >= sent.closes_ms) {
             let is_listed = stream.next().is_multiple_of(2);
             let charge = [Charge::Unknown, Charge::Answered(200_000_000)];
-            account.settle(&sent, &charge[usize::from(is_listed)], now);
+            account.settle(&charge[usize::from(is_listed)], now);
         }
         assert_eq!(account.today.unconfirmed_calls as usize, open.len());
         let wait = account.hunt_wait_ms(now);
@@ -322,7 +352,7 @@ fn transaction(
         }
         _ => {
             let usd = (1 + stream.next() % 250) as f64 / 1000.0;
-            account.debit(Some(usd), now);
+            account.debit(usd, now);
             usd
         }
     }

@@ -3,7 +3,7 @@ use anyhow::{Context, Result, ensure};
 use serde::Deserialize;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
-use symbiote_core::pace::{AT_ONCE, Account, RUN_USD, USD_DAY_MAX};
+use symbiote_core::pace::{AT_ONCE, Account, HUNT_USD, RUN_USD, Refusal, USD_DAY_MAX};
 use symbiote_core::request::{Charge, FLYING_MAX, GROUP_MS, LISTED_MS, OPEN_MAX, Sent};
 use symbiote_engine::database::{Database, Saving, record, rows};
 use symbiote_engine::process::MODEL_KEY;
@@ -157,7 +157,21 @@ fn saved(db: &Saving<'_>, key: &str) -> Result<Option<Account>> {
     let mut saved: Vec<Account> = rows(db, sql, [key]).context("invalid budget")?;
     assert!(!key.is_empty());
     assert!(saved.len() <= 1);
+    for account in &mut saved {
+        let left_usd = account.jar.left_usd + held_usd(db, key, account)?;
+        account.jar.left_usd = left_usd.min(account.jar.cap_usd);
+    }
     Ok(saved.pop())
+}
+
+fn held_usd(db: &Saving<'_>, key: &str, account: &Account) -> Result<f64> {
+    let sql = "SELECT json_quote(count(*)) FROM request INDEXED BY request_open
+        WHERE charge IS NULL AND key = ?1 AND (?2 OR refusals = ?3)";
+    let is_whole = account.last_refusal != Some(Refusal::Allowance);
+    let held: Vec<u32> = rows(db, sql, (key, is_whole, account.today.refusals))?;
+    assert_eq!(held.len(), 1);
+    assert!(held[0] <= account.today.unconfirmed_calls);
+    Ok(f64::from(held[0]) * HUNT_USD)
 }
 
 impl<'a> Books<'a> {
@@ -186,7 +200,9 @@ impl<'a> Books<'a> {
         assert!(!key.is_empty());
         ensure!(account.valid(), "invalid budget state");
         assert!(account.width() <= account.flights as usize);
-        let record = record(account, RECORD_BYTES_MAX)?;
+        let mut kept = *account;
+        kept.jar.left_usd -= held_usd(self.db, key, account)?;
+        let record = record(&kept, RECORD_BYTES_MAX)?;
         let sql = "INSERT INTO account VALUES (?1, ?2)
             ON CONFLICT (key) DO UPDATE SET record = excluded.record";
         assert_eq!(self.db.execute(sql, (key, record))?, 1);
@@ -393,7 +409,7 @@ impl<'a> Books<'a> {
             return Ok(());
         }
         if let Some(account) = retired.as_mut().or(self.accounts.get_mut(&sent.key)) {
-            account.settle(sent, charge, self.now);
+            account.settle(charge, self.now);
             assert!(account.valid());
         }
         retired.map_or(Ok(()), |account| self.save(&sent.key, &account))

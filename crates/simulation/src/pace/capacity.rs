@@ -115,15 +115,16 @@ fn independent_capacity() -> Result<()> {
     assert_eq!(other.width(), 2, "one project blocks another");
     assert!(other.need()? < -0.9, "saves with all of it left");
     assert_eq!(pace.live_width()?, 2);
+    let day = "UPDATE account SET record = json_set(record, '$.today.estimated_usd', ?1)";
+    let used = |usd: f64| store(dir.path()).change(|db| Ok(db.execute(day, [usd])?));
     let sent = other.send("any", None)?.ok().context("held back")?;
+    assert_eq!(used(1.8)?, 1);
     other.settle(&sent, &Charge::Answered(2_400_000_000))?;
     for project in [&pace, &other] {
         let width = project.live_width()?;
         assert_eq!(width, 1, "ignores what another project spent");
         project.finish()?;
     }
-    let day = "UPDATE account SET record = json_set(record, '$.today.estimated_usd', ?1)";
-    let used = |usd: f64| store(dir.path()).change(|db| Ok(db.execute(day, [usd])?));
     assert_eq!(used(other.accounts()[MODEL_KEY].day_usd)?, 1);
     assert!(other.need()? > 0.9, "counts a day that is used up");
     assert_eq!(used(2.4)?, 1);

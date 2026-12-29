@@ -3,7 +3,7 @@ use super::ledger::{origin, pass};
 use anyhow::{Context, Result};
 use std::fs;
 use std::path::Path;
-use symbiote_core::pace::{HOUR_MS, Refusal};
+use symbiote_core::pace::{Account, HOUR_MS, Refusal};
 use symbiote_core::request::{Charge, Sent};
 use symbiote_engine::process::MODEL_KEY;
 use symbiote_providers::budget::{Pace, store};
@@ -20,6 +20,7 @@ pub(super) fn replay() -> Result<()> {
     pass_on()?;
     reopened()?;
     run_dry()?;
+    read_alike()?;
     taken_out()
 }
 
@@ -169,6 +170,40 @@ fn run_dry() -> Result<()> {
         let next = send(&now, run)?;
         assert_ne!(next.key, own.key, "spent more than its day allows");
     }
+    Ok(())
+}
+
+fn read_alike() -> Result<()> {
+    let dir = tempdir()?;
+    let pace = Pace::acquire_in(dir.path(), None)?;
+    let kept = || -> Result<Account> {
+        let kept: Vec<Account> = store(dir.path()).read("SELECT record FROM account", ())?;
+        kept.into_iter().next().context("no record")
+    };
+    let known = || -> Result<f64> {
+        let now = Pace::acquire_in(dir.path(), None)?;
+        Ok(now.accounts()[MODEL_KEY].jar.left_usd)
+    };
+    let (early, refused) = (send(&pace, 1)?, send(&pace, 2)?);
+    assert!(close(kept()?.jar.left_usd, 2.5), "the record forgot a hold");
+    assert!(close(known()?, 3.0), "counted a hold as spent");
+    pace.refused(&refused, Refusal::Allowance, 60)?;
+    let forgiven = -0.05..0.0;
+    assert!(forgiven.contains(&kept()?.jar.left_usd), "held twice");
+    assert!(forgiven.contains(&known()?), "gave a forgiven hold back");
+    let mut other = kept()?;
+    other.debit(0.05, other.jar.at_ms + 120_000);
+    assert_eq!(other.jar.cap_usd, 3.0, "learned a cap from a hold");
+    let sql = "UPDATE account SET record = json_set(record, '$.retry_ms', 0)";
+    assert_eq!(store(dir.path()).change(|db| Ok(db.execute(sql, ())?))?, 1);
+    let late = send(&pace, 3)?;
+    assert!((-0.3..-0.25).contains(&kept()?.jar.left_usd), "a new hold");
+    assert!(forgiven.contains(&known()?));
+    pace.refused(&late, Refusal::Concurrency, 1)?;
+    assert!((-0.3..-0.25).contains(&kept()?.jar.left_usd), "an old hold");
+    assert!(forgiven.contains(&known()?));
+    pace.settle(&early, &Charge::Refused)?;
+    assert!(forgiven.contains(&kept()?.jar.left_usd), "a hold is left");
     Ok(())
 }
 

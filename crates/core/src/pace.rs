@@ -8,6 +8,7 @@ pub const USD_DAY: f64 = USD_HOUR * 24.0;
 pub const USD_DAY_MAX: f64 = 240.0;
 pub const HUNT_USD: f64 = 0.25;
 pub const RUN_USD: f64 = 0.5;
+pub const STEP_USD: f64 = 0.1;
 pub const AT_ONCE: usize = 8;
 const CAP_HOURS: f64 = 4.0;
 const FALLBACK_MS: u64 = 58 * 60_000;
@@ -20,6 +21,8 @@ const MAX_DEBIT_USD: f64 = 2_000.0;
 const _: () = {
     assert!(HUNT_USD * 1e9 == HOLD_NANO_USD as f64);
     assert!(HUNT_USD <= RUN_USD);
+    assert!(STEP_USD > 0.0);
+    assert!(STEP_USD <= RUN_USD);
     assert!(RUN_USD <= USD_HOUR);
     assert!(CAP_HOURS >= 1.0);
     assert!(CAP_HOURS <= 24.0);
@@ -231,11 +234,14 @@ impl Account {
     }
 
     pub fn width(&self) -> usize {
-        let width = (1..=self.flights)
-            .take_while(|runs| self.can_spend(f64::from(*runs) * RUN_USD))
-            .count();
+        let can_run = |runs: &u32| {
+            let runs = f64::from(*runs);
+            self.jar.left_usd >= RUN_USD.max(runs * STEP_USD)
+                && self.day_left_usd() >= runs * RUN_USD
+        };
+        let width = (1..=self.flights).take_while(can_run).count();
         assert!(width <= self.flights as usize);
-        assert!(width as f64 * RUN_USD <= self.jar.left_usd.max(0.0));
+        assert!(width as f64 * STEP_USD <= self.jar.left_usd.max(0.0));
         assert!(width as f64 * RUN_USD <= self.day_left_usd().max(0.0));
         width
     }
@@ -261,8 +267,9 @@ impl Account {
 
     pub fn send(&mut self, key: &str, model: &str, now: u64) -> Sent {
         assert!(!key.is_empty() && !model.is_empty());
-        self.debit(None, now);
-        assert!(self.today.unconfirmed_calls > 0);
+        self.advance(now);
+        self.today.unconfirmed_calls += 1;
+        self.advance(now);
         Sent {
             id: 0,
             key: key.to_owned(),
@@ -276,18 +283,13 @@ impl Account {
         }
     }
 
-    pub fn settle(&mut self, sent: &Sent, charge: &Charge, now: u64) {
+    pub fn settle(&mut self, charge: &Charge, now: u64) {
         self.advance(now);
         assert!(self.today.unconfirmed_calls > 0);
         self.today.unconfirmed_calls -= 1;
-        let is_reset = self.last_refusal == Some(Refusal::Allowance);
-        if !is_reset || self.today.refusals == sent.refusals {
-            self.jar.left_usd = (self.jar.left_usd + HUNT_USD).min(self.jar.cap_usd);
-        }
-        assert!(self.jar.left_usd <= self.jar.cap_usd);
         self.advance(now);
         if *charge != Charge::Refused {
-            self.debit(Some(charge.booked_nano_usd() as f64 / 1e9), now);
+            self.debit(charge.booked_nano_usd() as f64 / 1e9, now);
         }
     }
 
@@ -375,27 +377,14 @@ impl Account {
         delay
     }
 
-    pub fn debit(&mut self, estimate: Option<f64>, now: u64) {
-        assert!(estimate.is_none_or(|usd| usd.is_finite() && usd >= 0.0));
+    pub fn debit(&mut self, usd: f64, now: u64) {
+        assert!(usd.is_finite() && usd >= 0.0);
         let sent = self.jar.left_usd;
         self.advance(now);
-        let reserved = self.today.unconfirmed_calls;
-        let metered = self.today.metered_calls;
-        if let Some(usd) = estimate {
-            self.today.estimated_usd += usd;
-            self.today.metered_calls = self.today.metered_calls.saturating_add(1);
-        } else {
-            self.today.unconfirmed_calls += 1;
-        }
-        assert_eq!(self.today.unconfirmed_calls > reserved, estimate.is_none());
-        if estimate.is_none() {
-            assert_eq!(self.today.metered_calls, metered);
-        }
-        self.jar.spend(
-            estimate.unwrap_or(HUNT_USD),
-            now,
-            if estimate.is_some() { sent } else { 0.0 },
-        );
+        self.today.estimated_usd += usd;
+        self.today.metered_calls = self.today.metered_calls.saturating_add(1);
+        self.jar.spend(usd, now, sent);
+        assert!(self.jar.left_usd <= self.jar.cap_usd);
         self.advance(now);
     }
 
