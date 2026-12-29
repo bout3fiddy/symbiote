@@ -57,7 +57,7 @@ const UNFINISHED: &str = "WITH HELD SELECT
         SELECT id, cut_offs, after_ms FROM unfinished
         UNION ALL SELECT run, tries, after_ms FROM line
         WHERE state = 'waiting' AND kind IN ('proof', 'fix') AND run IS NOT NULL
-            AND NOT (after_ms / 1000 < unixepoch() AND (COLLECTED OR BEHIND))
+            AND NOT (after_ms / 1000 < unixepoch() AND BEHIND)
     ) GROUP BY id ORDER BY id";
 
 pub(crate) fn cut_off(db: &Saving<'_>, run: u64, by: CutOff) -> Result<bool> {

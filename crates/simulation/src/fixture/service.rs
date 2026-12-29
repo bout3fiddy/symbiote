@@ -407,6 +407,7 @@ impl Loop<'_> {
         let mut steps = vec![];
         for _ in 0..EVENTS_MAX {
             let told = self.heard.recv_timeout(PATIENCE)?;
+            assert_ne!(told["event"], "daily_limit", "rested for hunts beside work");
             if told["event"] == "dispatch" {
                 steps.push(told["action"].clone());
             } else if told["event"] == "provider_budget" {
@@ -1070,6 +1071,7 @@ fn out_of_money(case: Sample) -> Result<()> {
         seen.switches.is_down.store(false, Ordering::Relaxed);
         seen.wake()?;
         assert_eq!(seen.steps()?, ["hunt", "prove"]);
+        assert_eq!(repo.hunts_today()?, 1, "another hunt could start");
         for steps in [
             &["judge"][..],
             &["repair", "verify"],
