@@ -4,7 +4,7 @@ import type { BugRow, Run } from './store'
 
 export type Wait = { row: BugRow; action: string; from_ms: number; until_ms: number; title: string; file: string }
 type Stay = { run: Run; action: string; from_ms: number; until_ms: number }
-export type Log = { waits: Wait[]; stays: Stay[] }
+export type Log = { waits: Wait[]; stays: Stay[]; landed: number[] }
 export type Stop = { action: string; waiting: Wait[]; working: Run[] }
 
 const place = (action: string) => (order.includes(action) ? action : 'hunt')
@@ -39,10 +39,13 @@ export function log_of(facts: Facts, now: number): Log {
   const by_row = new Map<number, Stay[]>()
   for (const stay of stays) if (stay.run.row !== null) by_row.set(stay.run.row, [...(by_row.get(stay.run.row) ?? []), stay])
   const waits = facts.yard.rows.flatMap((row) => waits_of(row, (by_row.get(row.id) ?? []).sort((a, b) => a.from_ms - b.from_ms), live.has(row.run ?? 0), now))
-  return { waits, stays }
+  const landed = facts.yard.rows.filter(({ outcome }) => outcome === 'landed').map(({ settled_ms }) => settled_ms ?? 0)
+  return { waits, stays, landed }
 }
 
-export function stops_at({ waits, stays }: Log, at: number): Stop[] {
+export const landed_in = ({ landed }: Log, from: number, to: number) => landed.filter((ms) => ms > from && ms <= to).length
+
+export function stops_at({ waits, stays }: Pick<Log, 'waits' | 'stays'>, at: number): Stop[] {
   const [waiting, working] = [waits.filter(covers(at)).sort((a, b) => a.from_ms - b.from_ms), stays.filter(covers(at)).sort((a, b) => b.from_ms - a.from_ms)]
   return order.map((action) => ({ action, waiting: waiting.filter((each) => each.action === action), working: working.filter((each) => each.action === action).map(({ run }) => run) }))
 }

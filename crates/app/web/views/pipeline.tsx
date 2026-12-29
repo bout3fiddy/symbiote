@@ -1,11 +1,11 @@
 import { useEffect, useMemo, useRef, useState } from 'preact/hooks'
 import type { Facts } from '../facts'
-import { ago, base, file_of, many, since, span, stage_means, step_names, time, tries } from '../facts'
+import { ago, base, file_of, many, since, span, stage_means, step_names, time } from '../facts'
 import { severity_of } from '../health'
 import { to_inside } from '../links'
 import { Agent, Lines, Row, State, Words } from '../parts'
 import type { Stop } from '../queue'
-import { log_of, stops_at } from '../queue'
+import { landed_in, log_of, stops_at } from '../queue'
 import type { Seats as Seated } from '../crowd'
 import { Crowd, rows_of, seat, step_y, use_spots } from '../crowd'
 import type { Run } from '../store'
@@ -20,17 +20,6 @@ const queue_top = 14
 const crew_wide = 6
 const crew_narrow = 3
 const rows_most = 6
-
-function usual_of(facts: Facts, now: number): number {
-  const from = now - hour_ms
-  const live = new Set(facts.yard.active)
-  const busy = facts.every.reduce((sum, run) => sum + tries(run).reduce((own, step) => {
-    if (step.ms === null && !live.has(run.id)) return own
-    const end = step.ms === null ? now : step.started_ms + step.ms
-    return own + Math.max(0, Math.min(end, now) - Math.max(step.started_ms, from))
-  }, 0), 0)
-  return Math.round(busy / hour_ms)
-}
 
 function Seats({ taken, places }: { taken: number; places: number }) {
   return <span class="seats" role="img" aria-label={`${taken} of ${places} places in use`}>{Array.from({ length: places }, (_, k) => <i key={k} data-on={k < taken ? '' : undefined} />)}</span>
@@ -83,7 +72,7 @@ function Past({ day, at, turn, plays, play }: { day: Moment[]; at: number; turn:
       <Press icon={plays ? 'pause' : 'play'} says={plays ? 'Pause' : at < moments ? 'Play on' : 'Play the last 24 hours'} press={start} />
       <Press icon="now" says="Back to now" off={at >= moments} press={() => move(moments)} />
       <div class="scrub">
-        <Lines height={56} at={at < moments ? at : -1} labels={labels} unit="The last 24 hours" series={series} />
+        <Lines height={56} at={at < moments ? at : -1} labels={labels} unit="" series={series} />
         <input type="range" min={0} max={moments} step="any" value={at} aria-label="Time shown in the pipeline" aria-valuetext={at < moments ? labels[Math.round(at)] : 'Now'} onInput={(e) => move(Number(e.currentTarget.value))} />
       </div>
     </div>
@@ -107,10 +96,16 @@ function use_play(plays: boolean, at: number, turn: (at: number) => void, play: 
   }, [plays])
 }
 
-function Change({ by }: { by: number }) {
-  if (!by) return <Words kind="small" tone="quiet">Same as an hour ago</Words>
-  return <Words kind="small" tone={by > 0 ? 'bug' : 'good'}>{`${Math.abs(by)} ${by > 0 ? 'more' : 'fewer'} in an hour`}</Words>
+function Change({ by, more_is_good = false }: { by: number; more_is_good?: boolean }) {
+  if (!by) return null
+  return <span class="change" data-good={by > 0 === more_is_good ? '' : undefined}><svg width="10" height="10" viewBox="0 0 10 10"><path d={by > 0 ? 'M5 1L10 9H0Z' : 'M5 9L0 1H10Z'} fill="currentColor" /></svg><Words kind="small" firm tone={by > 0 === more_is_good ? 'good' : 'bug'}>{String(Math.abs(by))}</Words></span>
 }
+
+function Landed({ count }: { count: number }) {
+  return <span class="landed"><svg width="12" height="12" viewBox="0 0 12 12"><path d="M1 6.5L4.5 10L11 2.5" fill="none" stroke="currentColor" stroke-width="2.5" /></svg><Words kind="small" firm tone="good">{String(count)}</Words></span>
+}
+
+const turned = (by: number) => (by ? `${Math.abs(by)} ${by > 0 ? 'more' : 'fewer'}` : 'the same')
 
 function Platform({ name, working, cells, stuck, now }: { name: string; working: Run[]; cells: number; stuck: boolean; now: number }) {
   const seats = useRef<Seated>([])
@@ -127,7 +122,7 @@ function Platform({ name, working, cells, stuck, now }: { name: string; working:
         return last ? <a key={k} data-off={run ? undefined : ''} tabIndex={run ? 0 : -1} aria-hidden={!run} href={to_inside('run', last.id)} title={now ? `${file_of(last)}, ${span(now - since(last))}` : file_of(last)} aria-label={`${name}: ${file_of(last)}`}><Agent size={28} does={name} wears={name} seed={k * 7 + 1} /></a> : <span key={k} />
       })}
       <span class="more-of"><Words kind="small" firm tone="work">{more > 0 ? `+${more}` : ''}</Words></span>
-      {stuck && <span class="nobody"><Words kind="small" firm tone="bug">Nobody on it</Words></span>}
+      {stuck && <span class="nobody" role="img" aria-label="Nobody on it" title="Nobody on it" />}
     </div>
   )
 }
@@ -142,7 +137,6 @@ export function Pipeline({ facts, now, narrow }: { facts: Facts; now: number; na
   const held = useRef(now)
   if (!is_past) held.current = now
   const log = useMemo(() => log_of(facts, now), [facts])
-  const usual = useMemo(() => usual_of(facts, now), [facts])
   const day = useMemo(() => Array.from({ length: moments + 1 }, (_, k) => {
     const from = held.current - (moments - k) * moment_ms
     return { from, stops: stops_at(log, from) }
@@ -155,6 +149,7 @@ export function Pipeline({ facts, now, narrow }: { facts: Facts; now: number; na
   const most = useMemo(() => stops.map((_, k) => Math.max(...day.map((each) => each.stops[k]!.waiting.length))), [day])
   const deep = most.map((count, k) => queue_top + step_y * Math.max(1, rows_of(count, spots[k] ? spots[k]!.right - spots[k]!.left : 160)) + 6)
   const deepest = Math.max(...deep)
+  const landed = useMemo(() => ({ now: landed_in(log, at - hour_ms, at), before: landed_in(log, at - 2 * hour_ms, at - hour_ms) }), [log, at])
   const taken = is_past ? stops.reduce((sum, { working }) => sum + working.length, 0) : facts.yard.active.length
   const places = facts.yard.places ?? 0
   const chosen = stops.find(({ action }) => action === open)
@@ -163,31 +158,31 @@ export function Pipeline({ facts, now, narrow }: { facts: Facts; now: number; na
     <ol class="metro" ref={line}>
       {stops.map(({ action, waiting, working }, k) => {
         const name = step_names[action]!
+        const is_last = action === 'publish'
+        const by = is_last ? landed.now - landed.before : waiting.length - before[k]!.waiting.length
+        const says = `${name}, ${stage_means[action]!.toLowerCase()}: ${waiting.length} waiting, ${working.length} at work. ${is_last ? `${landed.now} merged in the last hour, ${turned(by)} than the hour before` : `${turned(by)} waiting than an hour ago`}`
         const press = () => turn(open === action ? '' : action)
         return (
           <li key={action} data-on={working.length ? '' : undefined}>
-            <button class="sign" onClick={press} tabIndex={-1}>
+            <button class="sign" onClick={press} tabIndex={-1} title={says}>
               <Words firm>{name}</Words>
-              {!narrow && <Words kind="small" tone="quiet">{stage_means[action]!}</Words>}
-              <Words kind="small" firm>{`${waiting.length} waiting`}</Words>
-              <span class="change" data-off={plays ? '' : undefined}><Change by={waiting.length - before[k]!.waiting.length} /></span>
+              <span class="count"><Words kind="figure">{String(waiting.length)}</Words><span class="turns-by" data-off={plays ? '' : undefined}>{is_last && <Landed count={landed.now} />}<Change by={by} more_is_good={is_last} /></span></span>
             </button>
             <div class="queue" style={{ height: narrow ? deep[k] : deepest }} />
-            <button class="stop" onClick={press} aria-expanded={open === action} aria-label={`${name}: ${waiting.length} waiting, ${working.length} at work`}><i /></button>
+            <button class="stop" onClick={press} aria-expanded={open === action} aria-label={says}><i /></button>
             <Platform name={name} working={working} cells={narrow ? crew_narrow : crew_wide} stuck={!plays && waiting.length > 0 && !working.length} now={is_past ? 0 : now} />
           </li>
         )
       })}
     </ol>
-  ), [stops, before, open, plays, narrow, deep.join()])
+  ), [stops, before, landed, open, plays, narrow, deep.join()])
   return (
     <div class="full pipeline">
       <div class="title">
-        <div><Words kind="title">{is_past ? `The pipeline at ${time(at)}` : 'The pipeline'}</Words><Words kind="small" tone="quiet">The crowd at each station is bugs waiting for that stage, darker when more serious. Those that waited over six hours nod off. The blue agents pick them up. Press a station to see both.</Words></div>
-        <div class="load">
-          {places > 0 && <Seats taken={Math.min(taken, places)} places={places} />}
-          <Words kind="small" firm tone="work">{places ? `${taken} of ${places} places in use` : many(taken, 'agent at work', 'agents at work')}</Words>
-          <span class="change" data-off={is_past ? '' : undefined}><Words kind="small" tone="quiet">{`${usual} on average over the last hour`}</Words></span>
+        <Words kind="title">Pipeline</Words>
+        <div class="load" role="img" aria-label={places ? `${taken} of ${places} places in use` : many(taken, 'agent at work', 'agents at work')} title={places ? 'Places in use' : 'Agents at work'}>
+          {places > 0 ? <Seats taken={Math.min(taken, places)} places={places} /> : <Agent size={20} />}
+          <Words firm tone="work">{places ? `${taken}/${places}` : String(taken)}</Words>
         </div>
       </div>
       <div class="tracks">{metro}{crowd}</div>
