@@ -37,6 +37,7 @@ pub fn simulate(seed: u64, runs: u32) -> Result<Report> {
     economy::replay(seed);
     transitions::replay();
     schedule::replay();
+    schedule::piles();
     pace::replay()?;
     device::replay()?;
     delivery::sweep()?;
@@ -134,6 +135,7 @@ fn trace(fault: Fault, index: usize) -> Result<Outcome> {
         invariant: None,
         test: None,
         edits: vec![],
+        parts: vec![],
     };
     let assertion = || Observation::Assertion("limit".into());
     let mut before = std::array::from_fn(|_| assertion());

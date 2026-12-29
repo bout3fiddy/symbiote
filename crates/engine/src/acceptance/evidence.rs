@@ -135,8 +135,9 @@ fn verify_stages(trace: &Trace, failure: &str, finders: &[String]) -> Result<()>
     let proof = last(Action::Prove)?;
     let judge = last(Action::Judge)?;
     let edit = last(Action::Repair)?;
+    let is_cut = edit + 5 == stages.len();
     ensure!(
-        proof + 1 == judge && judge < edit && edit + 4 == stages.len(),
+        proof + 1 == judge && judge < edit && (is_cut || edit + 4 == stages.len()),
         "incomplete verification sequence"
     );
     let mut stages = stages[proof..=judge].iter().chain(&stages[edit..]);
@@ -154,8 +155,11 @@ fn verify_stages(trace: &Trace, failure: &str, finders: &[String]) -> Result<()>
         .as_deref()
         .filter(|m| !m.is_empty())
         .context("missing author")?;
-    let verify = check(Action::Verify, "passed")?;
+    let mut verify = check(Action::Verify, "passed")?;
     let reviewer = check(Action::Review, "approved")?;
+    if is_cut {
+        verify = check(Action::Verify, "passed")?;
+    }
     check(Action::Publish, "completed")?;
     ensure!(stages.next().is_none(), "extra evidence");
     let related: Vec<_> = finders.iter().chain(trace.writers()).cloned().collect();

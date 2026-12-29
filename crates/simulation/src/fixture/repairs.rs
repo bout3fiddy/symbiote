@@ -26,6 +26,7 @@ fn crowded() -> Result<()> {
         failure: "12 != 9".into(),
         judge_reasons: vec![],
         update: None,
+        rest: vec![],
     });
     for (bytes, asked) in [(1, 2), (CROWD_BYTES, 1)] {
         let mut team = Team {

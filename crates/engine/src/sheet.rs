@@ -54,6 +54,8 @@ pub struct Sheet {
     pub known: BTreeMap<String, Vec<[String; 2]>>,
     #[serde(skip)]
     pub shared: Option<String>,
+    #[serde(skip)]
+    pub refused: Vec<(usize, String, String)>,
 }
 
 impl Repo {

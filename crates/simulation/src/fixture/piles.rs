@@ -1,0 +1,499 @@
+use super::intent::{commit, cut_off, listed, revive};
+use super::rebase::duplicate;
+use super::*;
+use crate::fuse::{self, SAVES_MAX};
+use symbiote_core::pile::Part;
+use symbiote_core::{Edit, FileEdit, Observation, REPLAYS, Severity, model_family};
+use symbiote_engine::{Check, Meter};
+use symbiote_providers::catalog::MODELS;
+
+const SOURCE: &str = "export const one = 1\nexport const two = 2\nexport const three = 3\n";
+const TITLES: [&str; 3] = ["one", "two", "three"];
+const WHY: &str = "It still happens with a second limit.";
+const DRAFT_NANO_USD: u64 = 90;
+const OUTPUT_TOKENS: u32 = 5;
+
+use Action::{Prove, Repair, Review, Verify};
+
+type Seen = Vec<(Action, usize)>;
+
+#[derive(Default)]
+struct Hands {
+    refuses: Vec<&'static str>,
+    refusals: usize,
+    is_tangled: bool,
+    is_red: bool,
+    seen: Seen,
+    drafts: usize,
+    judged: usize,
+}
+
+pub(super) fn replay() -> Result<()> {
+    parts(&[
+        together,
+        || one_refused("one"),
+        || one_refused("two"),
+        || one_refused("three"),
+        red_without,
+        inseparable,
+        all_refused,
+        spent,
+        critical_alone,
+        gone_before,
+        cut_at_each_save,
+    ])
+}
+
+fn told(step: &Step) -> Vec<String> {
+    let rest = step.rest().iter().map(|one| &one.proof.claim);
+    let all = step.claim().into_iter().chain(rest);
+    let all: Vec<_> = all.map(|claim| claim.title.clone()).collect();
+    assert!(!all.is_empty());
+    all
+}
+
+fn line(source: &str, title: &str) -> Result<String> {
+    let start = format!("export const {title} = ");
+    let own = source.lines().find(|line| line.starts_with(&start));
+    let own = own.context("no such line")?;
+    assert!(own.len() > start.len());
+    Ok(format!("{own}\n"))
+}
+
+fn voters() -> [&'static str; 2] {
+    let family = |model: &str| model_family(model).to_owned();
+    let is_other = |model: &&&str| family(model) != family(MODELS[0]);
+    let first = MODELS.iter().find(is_other).expect("a second family");
+    let is_third = |model: &&&str| is_other(model) && family(model) != family(first);
+    let second = MODELS.iter().find(is_third).expect("a third family");
+    assert_ne!(first, second);
+    [first, second]
+}
+
+fn votes() -> Meter {
+    let calls = voters().map(|model| Meter {
+        model: Some(model.into()),
+        reason: Some("approved".into()),
+        ..Meter::default()
+    });
+    assert_eq!(calls.len(), 2);
+    Meter {
+        model: calls[0].model.clone(),
+        reason: Some("supported".into()),
+        calls: calls.into(),
+        ..Meter::default()
+    }
+}
+
+impl Hands {
+    fn draft(&mut self, titles: &[String], source: &str, sheet: &mut Sheet) -> Result<Reply> {
+        self.drafts += 1;
+        let is_noted = titles.len() == 1 && self.refuses.contains(&&*titles[0]);
+        if is_noted && self.refusals > 0 && self.seen.len() > 1 {
+            let told = sheet.correction.as_ref().context("lost the objection")?;
+            assert_eq!(told["review_summary"], json!([WHY]));
+        }
+        let edit = |title: &String| {
+            Ok::<_, anyhow::Error>(FileEdit {
+                path: "range.ts".into(),
+                before: line(source, title)?,
+                after: format!("export const {title} = {}0\n", self.drafts),
+            })
+        };
+        let mut edits = titles.iter().map(edit).collect::<Result<Vec<_>>>()?;
+        if self.is_tangled && titles.len() > 1 {
+            let join = |part: fn(&FileEdit) -> &str| edits.iter().map(part).collect::<String>();
+            edits = vec![FileEdit {
+                path: "range.ts".into(),
+                before: join(|edit| &edit.before),
+                after: join(|edit| &edit.after),
+            }];
+        }
+        let parts = (0..titles.len()).map(|nr| Part {
+            pieces: vec![nr.min(edits.len() - 1)],
+            test: None,
+        });
+        let parts: Vec<_> = parts.collect();
+        let is_list = titles.len() > 1;
+        sheet.meter.model = Some(MODELS[0].into());
+        sheet.meter.estimated_nano_usd = Some(DRAFT_NANO_USD);
+        sheet.meter.input_tokens = Some(OUTPUT_TOKENS);
+        sheet.meter.output_tokens = Some(OUTPUT_TOKENS);
+        Ok(Reply::Repair(Some(Edit {
+            invariant: None,
+            test: None,
+            edits,
+            parts: if is_list { parts } else { vec![] },
+        })))
+    }
+
+    fn review(&mut self, titles: &[String], sheet: &mut Sheet) -> Reply {
+        sheet.meter = votes();
+        assert!(!sheet.exclude_models.is_empty(), "the writer may review");
+        let is_out = |title: &String| self.refuses.contains(&&**title);
+        let refused = titles.iter().enumerate().filter(|(_, title)| is_out(title));
+        let refused: Vec<_> = refused.map(|(nr, _)| nr).collect();
+        if refused.is_empty() || self.refusals == 0 || titles.len() == 1 {
+            return Reply::Review(true);
+        }
+        self.refusals -= 1;
+        if refused.len() == titles.len() {
+            sheet.correction = Some(json!({"review_summary":[WHY]}));
+            sheet.meter.summary = Some(WHY.into());
+            for call in &mut sheet.meter.calls {
+                call.reason = Some("rejected".into());
+            }
+            return Reply::Review(false);
+        }
+        let by = voters()[1].to_owned();
+        let why = refused.iter().map(|nr| (*nr, by.clone(), WHY.to_owned()));
+        sheet.refused = why.collect();
+        Reply::Parted {
+            refused,
+            fits: false,
+        }
+    }
+}
+
+impl Workers for Hands {
+    fn models(&self) -> &'static [&'static str] {
+        MODELS
+    }
+
+    fn execute(
+        &mut self,
+        step: &Step,
+        _: &Plan,
+        snapshot: &Snapshot,
+        sheet: &mut Sheet,
+    ) -> Result<Reply> {
+        let titles = match step {
+            Step::Publish(_) => bail!("published by hand"),
+            step => told(step),
+        };
+        let action = step.action().context("no step")?;
+        self.seen.push((action, titles.len()));
+        let wrong = SOURCE.lines().map(|line| format!("{line}\n"));
+        let is_wrong = wrong.into_iter().any(|line| {
+            line.contains(&format!(" {} ", titles[0])) && snapshot.source.contains(&line)
+        });
+        Ok(match step {
+            Step::Prove(_) if !is_wrong => Reply::Prove([const { Observation::Pass }; REPLAYS]),
+            Step::Prove(claim) => Reply::Prove(std::array::from_fn(|_| {
+                Observation::Assertion(claim.title.clone())
+            })),
+            Step::Judge(_) => {
+                self.judged += 1;
+                sheet.meter = votes();
+                Reply::Judge(true)
+            }
+            Step::Repair(_) => self.draft(&titles, &snapshot.source, sheet)?,
+            Step::Verify(fix) => {
+                let is_red = fix.is_read && std::mem::take(&mut self.is_red);
+                sheet.meter.checks = vec![Check {
+                    phase: "check".into(),
+                    index: 0,
+                    code: i32::from(is_red),
+                    duration_ms: 1,
+                    test: None,
+                }];
+                Reply::Verify {
+                    checks: !is_red,
+                    probes: [const { Observation::Pass }; REPLAYS],
+                }
+            }
+            Step::Review(_) => self.review(&titles, sheet),
+            _ => bail!("another step: {action:?}"),
+        })
+    }
+}
+
+fn project(root: &Path, bugs: &[(&str, Severity)]) -> Result<Repo> {
+    let case = Sample {
+        source: SOURCE,
+        ..sample(Runtime::Bun)
+    };
+    let repo = init(root, case)?;
+    for (title, harm) in bugs {
+        let claim = json!({"title":title,"probe":format!("test {title}"),"severity":harm});
+        let bug = Bug {
+            target: Some(case.path.into()),
+            runtime: Some(Runtime::Bun),
+            claim: Some(serde_json::from_value(claim)?),
+            ..Bug::default()
+        };
+        repo.add_row(&bug.draft())?;
+    }
+    assert_eq!(listed(&repo, Kind::Bug)?.len(), bugs.len());
+    Ok(repo)
+}
+
+fn proven(root: &Path, bugs: &[(&str, Severity)]) -> Result<Repo> {
+    let repo = project(root, bugs)?;
+    let (mut hands, mut held) = (Hands::default(), Held::new());
+    let mut controller = Controller {
+        repo: &repo,
+        options: hunting(0),
+        emit: &mut |_| {},
+    };
+    let sql = "SELECT json_quote(run) FROM line WHERE kind = 'proof' AND state = 'waiting'
+        AND body -> '$.step.repair' IS NOT NULL ORDER BY run";
+    for _ in 0..STEPS_MAX {
+        let ready = repo.read::<u64>(sql, [])?;
+        if ready.len() == bugs.len() {
+            assert!(hands.seen.iter().all(|(action, _)| *action != Repair));
+            return Ok(repo);
+        }
+        let task = controller.pick(&mut held, MODELS)?;
+        let task = task.context("a bug on the same file was not proven")?;
+        let run = task.run;
+        let ControlFlow::Continue(round) = controller.work(task, &mut hands)? else {
+            bail!("ended before its repair")
+        };
+        if !repo.read::<u64>(sql, [])?.contains(&run) {
+            held.insert(run, Some(round));
+        }
+    }
+    bail!("never proven")
+}
+
+fn drive(repo: &Repo, hands: &mut Hands) -> Result<()> {
+    let mut held = Held::new();
+    let mut controller = Controller {
+        repo,
+        options: hunting(0),
+        emit: &mut |_| {},
+    };
+    for _ in 0..STEPS_MAX {
+        let Some(task) = controller.pick(&mut held, MODELS)? else {
+            if repo.land_latest()?.is_none() {
+                return Ok(());
+            }
+            continue;
+        };
+        let run = task.run;
+        match controller.work(task, hands)? {
+            ControlFlow::Continue(round) => drop(held.insert(run, Some(round))),
+            ControlFlow::Break(_) => drop(held.remove(&run)),
+        }
+    }
+    bail!("never at an end")
+}
+
+fn all_landed(repo: &Repo) -> Result<()> {
+    let bugs = listed(repo, Kind::Bug)?;
+    assert!(!bugs.is_empty());
+    for bug in &bugs {
+        assert_eq!(bug.outcome, Some(Outcome::Landed), "{}", bug.words);
+        let run = repo.inspect(bug.run.context("no run")?, true)?;
+        assert_eq!(run["outcome"], "landed");
+        assert!(run["run"]["proposal"]["commit"].is_string());
+        let own = &run["evidence"]["candidate"]["proof"]["claim"]["title"];
+        assert_eq!(own, &json!(bug.words), "another bug's proof");
+    }
+    let source = fixture_text(repo.root.join("range.ts"))?;
+    for bug in &bugs {
+        let old = line(SOURCE, &bug.words)?;
+        assert!(!source.contains(&old), "{} was left out", bug.words);
+    }
+    assert!(repo.unfinished()?.is_empty() && repo.working()?.is_empty());
+    Ok(())
+}
+
+fn work_seen(hands: &Hands) -> Seen {
+    let is_work = |(action, _): &&(Action, usize)| matches!(action, Repair | Verify | Review);
+    let seen: Seen = hands.seen.iter().filter(is_work).copied().collect();
+    assert!(seen.len() <= hands.seen.len());
+    seen
+}
+
+fn round_of(bugs: usize) -> Seen {
+    assert!(bugs > 0);
+    let seen = vec![(Repair, bugs), (Verify, bugs), (Review, bugs)];
+    assert!(seen.iter().all(|(_, count)| *count == bugs));
+    seen
+}
+
+fn ordinary() -> [(&'static str, Severity); 3] {
+    let all = TITLES.map(|title| (title, Severity::Medium));
+    assert!(all.iter().all(|(title, _)| SOURCE.contains(title)));
+    all
+}
+
+fn paid(repo: &Repo, hands: &Hands) -> Result<()> {
+    let sql = "SELECT json_quote(sum(record ->> '$.meter.estimated_nano_usd')) FROM stage";
+    let all = repo.read::<u64>(sql, [])?;
+    assert!(hands.drafts > 0);
+    assert_eq!(all, [hands.drafts as u64 * DRAFT_NANO_USD], "paid twice");
+    Ok(())
+}
+
+fn together() -> Result<()> {
+    for count in 1..=TITLES.len() {
+        let dir = tempdir()?;
+        let repo = proven(dir.path(), &ordinary()[..count])?;
+        let mut hands = Hands::default();
+        drive(&repo, &mut hands)?;
+        assert_eq!(work_seen(&hands), round_of(count));
+        all_landed(&repo)?;
+        paid(&repo, &hands)?;
+        let own = "SELECT json_quote(sum(record ->> '$.meter.estimated_nano_usd')) FROM stage
+            GROUP BY run";
+        let each = DRAFT_NANO_USD / count as u64;
+        assert_eq!(repo.read::<u64>(own, [])?, vec![each; count]);
+    }
+    Ok(())
+}
+
+fn picky(refuses: &[&'static str], refusals: usize) -> Hands {
+    assert!(!refuses.is_empty());
+    assert!(refusals > 0);
+    Hands {
+        refuses: refuses.to_vec(),
+        refusals,
+        ..Hands::default()
+    }
+}
+
+fn rejections(repo: &Repo) -> Result<Vec<(String, u64)>> {
+    let sql = "SELECT json_array(run.record ->> '$.title', count(stage.run)) FROM run
+        LEFT JOIN stage ON stage.run = run.id AND stage.record ->> '$.result' = 'rejected'
+        GROUP BY run.id ORDER BY run.id";
+    let told = repo.read::<(String, u64)>(sql, [])?;
+    assert!(!told.is_empty());
+    Ok(told)
+}
+
+fn one_refused(title: &'static str) -> Result<()> {
+    let dir = tempdir()?;
+    let repo = proven(dir.path(), &ordinary())?;
+    let mut hands = picky(&[title], usize::MAX);
+    drive(&repo, &mut hands)?;
+    let due = [round_of(3), vec![(Verify, 2)], round_of(1)].concat();
+    assert_eq!(work_seen(&hands), due, "{title}");
+    all_landed(&repo)?;
+    paid(&repo, &hands)?;
+    let refused = TITLES.map(|own| (own.to_owned(), u64::from(own == title)));
+    assert_eq!(rejections(&repo)?, refused);
+    let commits = repo.git(&["rev-list", "--count", "HEAD"])?;
+    assert_eq!(commits, "3", "not two in one change");
+    Ok(())
+}
+
+fn red_without() -> Result<()> {
+    let dir = tempdir()?;
+    let repo = proven(dir.path(), &ordinary())?;
+    let mut hands = Hands {
+        is_red: true,
+        ..picky(&["one"], usize::MAX)
+    };
+    drive(&repo, &mut hands)?;
+    let due = [round_of(3), vec![(Verify, 2)], round_of(2), round_of(1)].concat();
+    assert_eq!(work_seen(&hands), due);
+    all_landed(&repo)
+}
+
+fn inseparable() -> Result<()> {
+    let refused = [("one", "two"), ("two", "one")];
+    for (out, kept) in refused {
+        let dir = tempdir()?;
+        let repo = proven(dir.path(), &ordinary()[..2])?;
+        let mut hands = Hands {
+            is_tangled: true,
+            ..picky(&[out], usize::MAX)
+        };
+        drive(&repo, &mut hands)?;
+        let due = [round_of(2), round_of(1), round_of(1)].concat();
+        assert_eq!(work_seen(&hands), due);
+        all_landed(&repo)?;
+        let told = rejections(&repo)?;
+        assert!(told.contains(&(kept.into(), 0)), "blamed {kept} as well");
+        assert!(told.contains(&(out.into(), 1)));
+    }
+    Ok(())
+}
+
+fn all_refused() -> Result<()> {
+    let dir = tempdir()?;
+    let repo = proven(dir.path(), &ordinary()[..2])?;
+    let mut hands = picky(&TITLES, 1);
+    drive(&repo, &mut hands)?;
+    assert_eq!(work_seen(&hands), [round_of(2), round_of(2)].concat());
+    all_landed(&repo)?;
+    paid(&repo, &hands)?;
+    let each = ["one", "two"].map(|title| (title.to_owned(), 1));
+    assert_eq!(rejections(&repo)?, each, "a refusal of all counts for each");
+    Ok(())
+}
+
+fn spent() -> Result<()> {
+    let dir = tempdir()?;
+    let bugs = [("one", Severity::Low), ("two", Severity::Low)];
+    let repo = proven(dir.path(), &bugs)?;
+    let mut hands = picky(&TITLES, usize::MAX);
+    drive(&repo, &mut hands)?;
+    let due = [round_of(2), round_of(2)].concat();
+    assert_eq!(work_seen(&hands), due, "one bug got more tries");
+    for bug in listed(&repo, Kind::Bug)? {
+        let end = bug.outcome.context("still open")?;
+        let is_over = matches!(end, Outcome::Rejected | Outcome::NoRepair);
+        assert!(is_over, "{}: {end:?}", bug.words);
+    }
+    Ok(())
+}
+
+fn critical_alone() -> Result<()> {
+    let dir = tempdir()?;
+    let bugs = [("one", Severity::Medium), ("two", Severity::Critical)];
+    let repo = proven(dir.path(), &bugs)?;
+    let mut hands = Hands::default();
+    drive(&repo, &mut hands)?;
+    assert_eq!(work_seen(&hands), [round_of(1), round_of(1)].concat());
+    assert_eq!(hands.judged, 0, "judged again after main moved");
+    let proofs = hands.seen.iter().filter(|(action, _)| *action == Prove);
+    assert_eq!(proofs.count(), 1, "wrote on an old proof");
+    let ends = "SELECT json_array(record ->> '$.title', record ->> '$.outcome') FROM run
+        ORDER BY written DESC LIMIT 1";
+    let ends = repo.read::<(String, String)>(ends, [])?;
+    assert_eq!(ends, [("one".into(), "landed".into())], "critical waited");
+    all_landed(&repo)
+}
+
+fn gone_before() -> Result<()> {
+    let dir = tempdir()?;
+    let repo = proven(dir.path(), &ordinary()[..2])?;
+    let fixed = SOURCE.replace("one = 1", "one = 7");
+    commit(&repo, "range.ts", Some(&fixed))?;
+    let mut hands = Hands::default();
+    drive(&repo, &mut hands)?;
+    assert_eq!(work_seen(&hands), round_of(1), "wrote for a gone bug");
+    let bugs = listed(&repo, Kind::Bug)?;
+    assert_eq!(bugs[1].outcome, Some(Outcome::Landed));
+    assert!(bugs[0].outcome.is_none_or(|end| end != Outcome::Landed));
+    Ok(())
+}
+
+fn cut_at_each_save() -> Result<()> {
+    let source = tempdir()?;
+    let repo = proven(source.path(), &ordinary())?;
+    let play = |saves| -> Result<u64> {
+        let dir = tempdir()?;
+        let repo = duplicate(&repo.root, dir.path())?;
+        cut_off(&repo, saves)?;
+        let mut hands = picky(&["one"], usize::MAX);
+        let first = drive(&repo, &mut hands);
+        assert_eq!(first.is_err(), saves < SAVES_MAX, "cut after {saves}");
+        let left = fuse::left(&repo.store())?;
+        if first.is_err() {
+            revive(&repo)?;
+            wake(&repo)?;
+            drive(&repo, &mut hands).with_context(|| format!("after {saves}"))?;
+        }
+        all_landed(&repo).with_context(|| format!("cut after {saves}"))?;
+        Ok(SAVES_MAX - left)
+    };
+    let saves = play(SAVES_MAX)?;
+    assert!((1..SAVES_MAX).contains(&saves));
+    let cuts: Vec<_> = (0..saves).collect();
+    abreast(&cuts, |&nr| play(nr)).map(drop)
+}

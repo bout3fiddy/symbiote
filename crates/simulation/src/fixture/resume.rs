@@ -384,9 +384,6 @@ fn held_file(case: Sample) -> Result<()> {
     fs::write(dir.path().join("second.ts"), case.source)?;
     repo.git(&["add", "second.ts"])?;
     repo.git(&["-c", "commit.gpgSign=false", "commit", "-qm", "second"])?;
-    let words = "the upper limit is not kept";
-    let test = format!("{}\n// reported", case.probe);
-    report(&repo, words, Some(case.path), Some(test))?;
     let run = stopped(&repo, case, Action::Hunt, End::Error, None)?;
     let run = run.context("missing run")?;
     assert_eq!((run.ticket.id, run.ticket.bug), (2, None));

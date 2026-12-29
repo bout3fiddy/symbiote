@@ -440,7 +440,12 @@ impl Repo {
         paused
             .retain(|(_, step, _)| step.is_some_and(|step| step == Action::Hunt || !is_held(step)));
         let is_free = |id: &u64| paused.iter().any(|(run, ..)| run == id);
-        let cut_off = self.unfinished()?.into_iter().map(|run| run.id);
+        let sql = "SELECT json_quote(id) FROM unfinished UNION SELECT json_quote(run) FROM line
+            WHERE state = 'waiting' AND kind IN ('proof', 'fix') AND run IS NOT NULL
+                AND NOT COLLECTED";
+        let cut_off = self
+            .read::<u64>(&crate::line::holding(sql), [])?
+            .into_iter();
         let cut_off = cut_off.filter(|id| !is_free(id));
         let approved = self.approvals()?.into_iter().filter_map(|row| row.run);
         let merged = self.merged_runs(head)?;

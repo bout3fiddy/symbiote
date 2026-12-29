@@ -105,6 +105,12 @@ pub fn prove(
         failure,
         judge_reasons: vec![],
         update: Some(Box::new(change)),
+        rest: vec![],
     };
-    Ok(Reply::Updated(Box::new(Candidate { proof, edit })))
+    let is_read = false;
+    Ok(Reply::Updated(Box::new(Candidate {
+        proof,
+        edit,
+        is_read,
+    })))
 }

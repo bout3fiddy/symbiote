@@ -1,8 +1,9 @@
+use symbiote_core::pile::{Collected, LISTED_MAX, pile};
 use symbiote_core::schedule::{
     Backoff, Batch, Completion, CutOff, Hunts, Places, Unfinished, WORKERS_MAX, after_batch,
     ordinary_turn,
 };
-use symbiote_core::{Action, Outcome, Stage};
+use symbiote_core::{Action, Outcome, Severity, Stage};
 
 pub(super) fn replay() {
     delivery();
@@ -178,5 +179,42 @@ fn cut_offs() {
         assert_eq!(left.tried(Some(Killed), true), left, "an idle try counts");
         assert_eq!(left.tried(None, false), first);
         assert_eq!(first.tried(Some(cuts[0]), false), once(first, &cuts[0]));
+    }
+}
+
+pub(super) fn piles() {
+    let row = |run, target: &str, rule, harm| Collected {
+        run,
+        target: target.into(),
+        rule,
+        harm,
+        since_ms: run,
+        is_urgent: harm == Severity::Critical,
+    };
+    let rows = [
+        row(1, "a/one.ts", Some(7), Severity::Low),
+        row(2, "a/one.ts", None, Severity::Medium),
+        row(3, "a/one.ts", Some(8), Severity::High),
+        row(4, "a/two.ts", Some(7), Severity::High),
+        row(5, "b/two.ts", Some(7), Severity::High),
+        row(6, "a/one.ts", Some(7), Severity::Critical),
+        row(7, "c/one.ts", None, Severity::Low),
+        row(8, "c/two.ts", None, Severity::Low),
+        row(9, "a/three.ts", Some(7), Severity::Medium),
+    ];
+    for (first, files_max, due) in [
+        (1, 1, vec![1, 3, 2]),
+        (3, 3, vec![3, 2, 1]),
+        (4, 1, vec![4]),
+        (4, 2, vec![4, 9]),
+        (4, 3, vec![4, 9, 1]),
+        (5, 3, vec![5]),
+        (6, 3, vec![6]),
+        (7, 3, vec![7]),
+        (10, 3, vec![10]),
+    ] {
+        let found = pile(&rows, first, files_max);
+        assert_eq!(found, due, "{first} with {files_max} files");
+        assert!(found.len() <= LISTED_MAX);
     }
 }

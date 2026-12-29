@@ -880,6 +880,7 @@ fn check_seats(repo: &Repo) -> Result<()> {
         failure: "x".into(),
         judge_reasons: vec![],
         update: None,
+        rest: vec![],
     };
     let (judge, repair) = (Step::Judge(proof.clone()), Step::Repair(proof));
     let everyone = [INKLING, GLM, KIMI, QWEN, ERGO, DEEPSEEK, MIMO];

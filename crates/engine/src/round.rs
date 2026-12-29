@@ -1,4 +1,5 @@
 mod attempts;
+pub(crate) mod list;
 pub(crate) mod next;
 mod selection;
 
@@ -7,6 +8,7 @@ use acceptance::Recheck;
 use attempts::Attempts;
 use database::Saving;
 use line::{Body, Bug, Draft, Progress, Row, SYMBIOTE};
+use list::Cut;
 use next::Next;
 pub use next::{Unfinished, Working};
 use selection::{Known, Selection};
@@ -415,6 +417,49 @@ fn after_refusal(repo: &Repo, run: &Trace, sheet: &mut Sheet) -> Result<()> {
     Ok(())
 }
 
+fn hand(
+    db: &Saving<'_>,
+    run: &Ticket,
+    (next, kind): (&Next, Kind),
+    above: Option<Row>,
+) -> Result<u64> {
+    let body = match kind {
+        Kind::Proof => Body::Proof(json!(next)),
+        _ => Body::Fix(json!(next)),
+    };
+    assert_eq!(body.kind(), kind);
+    assert!(above.iter().all(|row| row.run == Some(run.id)));
+    if let Some(row) = above.as_ref().filter(|row| row.body.kind() == kind) {
+        let row = Row {
+            body,
+            ..row.clone()
+        };
+        line::write(db, &row, Some(0))?;
+        return Ok(row.id);
+    }
+    let claim = next.step.claim().context("a step without a claim")?;
+    let draft = Draft {
+        parent: above.map(|row| row.id).or(run.bug),
+        words: claim.title.clone(),
+        body,
+        added_by: next.attempts.writer(kind),
+        run: Some(run.id),
+    };
+    line::add(db, &draft)
+}
+
+fn evidence(db: &Saving<'_>, run: &Ticket, step: &Step) -> Result<()> {
+    let proof = match step {
+        Step::Prove(claim) => json!({"run": run, "claim": claim}),
+        Step::Judge(proof) | Step::Repair(proof) => json!({"run": run, "proof": proof}),
+        Step::Verify(candidate) => json!({"run": run, "candidate": candidate}),
+        _ => return Ok(()),
+    };
+    assert!(run.id > 0);
+    assert!(run.proposal.is_none());
+    journal::prove(db, run.id, &proof)
+}
+
 impl Round {
     pub fn twin(&self, repo: &Repo) -> Result<Self> {
         assert_eq!(self.plan.project, self.snapshot.repo.project());
@@ -575,6 +620,10 @@ impl Round {
         if is_open(&self.next.step).is_none() {
             return Ok(None);
         }
+        if self.is_outdated(controller.repo)? {
+            self.next.step = Step::Stop(Outcome::Stale);
+            return self.finish(controller).map(Some);
+        }
         let is_moved = self.renew(controller)?;
         let Some(action) = is_open(&self.next.step) else {
             return Ok(None);
@@ -596,10 +645,12 @@ impl Round {
             if repo.is_paused()? {
                 return Ok(false);
             }
+            self.gather(db, repo)?;
             self.claim(db)?;
             self.drop_row(db, Outcome::Stale)?;
+            let is_list = !self.next.step.rest().is_empty();
             journal::update(db, id, |trace| {
-                if is_moved {
+                if is_moved || action == Action::Repair && is_list {
                     self.renewed(db, trace)?;
                 }
                 trace.begin(action)
@@ -636,6 +687,9 @@ impl Round {
         assert!(run.is_pending());
         let (step, mut finders) = (self.next.step.clone(), repo.finders(&run)?);
         assert!(!matches!(step, Step::Stop(_)));
+        for one in step.rest() {
+            finders.extend(repo.finders(&repo.trace(one.run)?.context("missing trace")?)?);
+        }
         if matches!(step, Step::Judge(_) | Step::Review(_)) {
             finders.extend(repo.writers(&run)?);
         }
@@ -788,6 +842,7 @@ impl Round {
                 line::write(db, &row, None)?;
             }
         }
+        let cut = Cut::of(self, (&mut step, &mut reply), &mut sheet);
         let refused = match step {
             Step::Judge(_) => Outcome::Unproven,
             Step::Review(_) => Outcome::Rejected,
@@ -798,16 +853,27 @@ impl Round {
         let attempts = &mut self.next.attempts;
         attempts.observe(&step, &mut reply, &mut sheet, &self.plan);
         self.adopt(db, &mut reply, &mut sheet)?;
-        let revise = self.next.attempts.retry(&step, &reply, &sheet);
+        let mut revise = self.next.attempts.retry(&step, &reply, &sheet);
         let is_partial = sheet.meter.differential_pass || sheet.fast;
         let over = std::mem::take(&mut sheet.over);
         self.note(db, (&step, &reply), sheet, changed)?;
         talk::over(db, self.ticket.id, &over)?;
+        let over = cut.as_ref().map(|cut| self.part(db, cut)).transpose()?;
+        if let (Some(Step::Repair(proof)), Some(over)) = (&mut revise, over) {
+            proof.rest.retain(|one| !over.contains(&one.run));
+        }
+        let is_parted = matches!(reply, Reply::Parted { fits: false, .. });
         self.next.step = match revise {
             Some(next) if !self.is_overspent(db, &next)? => next,
             _ => self.advance(db, step, reply, is_partial)?,
         };
         self.next.attempts.judge_anew(&self.next.step);
+        if let Some(cut) = cut {
+            if is_parted {
+                cut.part(&mut self.next.attempts);
+            }
+            evidence(db, &self.ticket, &self.next.step)?;
+        }
         talk::keep(db, self.ticket.id, &self.next.step)?;
         self.hand_on(db, refused)?;
         let is_judged = matches!(self.next.step, Step::Judge(_));
@@ -843,33 +909,8 @@ impl Round {
         let Some(kind) = self.next.step.kind().or(kind) else {
             return self.next.save(db, self.ticket.id);
         };
-        let next = json!(self.next);
-        let body = match kind {
-            Kind::Proof => Body::Proof(next),
-            _ => Body::Fix(next),
-        };
-        assert_eq!(body.kind(), kind);
         db.execute("DELETE FROM next WHERE run = ?1", [self.ticket.id])?;
-        let id = match above {
-            Some(mut row) if row.body.kind() == kind => {
-                row.body = body;
-                line::write(db, &row, Some(0))?;
-                row.id
-            }
-            above => {
-                let claim = self.next.step.claim().context("a step without a claim")?;
-                line::add(
-                    db,
-                    &Draft {
-                        parent: above.map(|row| row.id).or(self.ticket.bug),
-                        words: claim.title.clone(),
-                        body,
-                        added_by: self.next.attempts.writer(kind),
-                        run: Some(self.ticket.id),
-                    },
-                )?
-            }
-        };
+        let id = hand(db, &self.ticket, (&self.next, kind), above)?;
         self.row = Some(line::row(db, id)?);
         assert!(self.row.iter().all(|row| row.run == Some(self.ticket.id)));
         assert!(self.row.iter().all(|row| row.state == Progress::Waiting));
@@ -988,27 +1029,27 @@ impl Round {
         if !matches!(next, Step::Repair(_)) {
             return Ok(false);
         }
-        let bug = self.ticket.bug.context("repair without a bug")?;
-        let runs = bugs::tried(db, bug, &bugs::runs_on(db, bug)?)?;
-        assert!(runs.last().is_some_and(|run| run.outcome.is_none()));
-        assert!(runs.iter().rev().skip(1).all(|run| run.outcome.is_some()));
-        let tries = line::row(db, bug)?.tries as usize;
-        assert!(tries > 0);
-        let since_rest = &runs[runs.len().saturating_sub(tries)..];
-        Ok(nano_usd(since_rest) >= next.severity().limit_nano_usd())
+        let own = next.claim().map(|claim| (self.ticket.id, claim));
+        let rest = next.rest().iter().map(|one| (one.run, &one.proof.claim));
+        let (mut spent, mut limit) = (0, 0);
+        for (run, claim) in own.into_iter().chain(rest) {
+            let run = journal::trace(db, run)?.context("missing trace")?;
+            let bug = run.run.bug.context("repair without a bug")?;
+            let runs = bugs::tried(db, bug, &bugs::runs_on(db, bug)?)?;
+            assert!(runs.iter().rev().skip(1).all(|run| run.outcome.is_some()));
+            let tries = line::row(db, bug)?.tries as usize;
+            let since_rest = &runs[runs.len().saturating_sub(tries.max(1))..];
+            spent += nano_usd(since_rest);
+            limit += claim.severity.unwrap_or_default().limit_nano_usd();
+        }
+        assert!(limit > 0);
+        Ok(spent >= limit)
     }
 
     fn evidence(&self, db: &Saving<'_>, step: &Step) -> Result<()> {
-        let run = &self.ticket;
-        let proof = match step {
-            Step::Prove(claim) => json!({"run": run, "claim": claim}),
-            Step::Judge(proof) | Step::Repair(proof) => json!({"run": run, "proof": proof}),
-            Step::Verify(candidate) => json!({"run": run, "candidate": candidate}),
-            _ => return Ok(()),
-        };
-        assert!(run.proposal.is_none());
-        assert_eq!(run.target, self.plan.target);
-        journal::prove(db, run.id, &proof)
+        assert_eq!(self.ticket.target, self.plan.target);
+        assert_eq!(self.ticket.base, self.plan.base);
+        evidence(db, &self.ticket, step)
     }
 
     fn leave(

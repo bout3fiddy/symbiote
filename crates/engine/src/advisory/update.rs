@@ -486,6 +486,7 @@ impl Resolution {
             invariant: None,
             test: None,
             edits,
+            parts: vec![],
         };
         Ok(Some(Resolved {
             change,

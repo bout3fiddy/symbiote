@@ -179,8 +179,13 @@ fn fast_verify(
         failure: "expected 9".into(),
         judge_reasons: Vec::new(),
         update: None,
+        rest: vec![],
     };
-    let step = Step::Verify(Candidate { proof, edit });
+    let step = Step::Verify(Candidate {
+        proof,
+        edit,
+        is_read: false,
+    });
     let mut sheet = Sheet {
         fast: true,
         ..Default::default()

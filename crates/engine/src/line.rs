@@ -139,12 +139,33 @@ const LAST_CHANGED: &str = "SELECT json_quote(EXISTS (SELECT 1 FROM line AS earl
         ORDER BY line.run DESC LIMIT 1) AS latest";
 const HUNTS: &str = "SELECT json_quote(count(*)) FROM due JOIN up USING (id) JOIN line USING (id)
     WHERE up.parent IS NULL AND kind = 'files' AND asked IS NOT TRUE";
-const HELD: &str = "approved (record) AS MATERIALIZED (
-        SELECT run.record FROM line JOIN run ON run.id = line.run
-        WHERE kind = 'approval' AND state <> 'done' AND body ->> '$.merged_nr' IS NULL
-    ), held (path) AS MATERIALIZED (
-        SELECT record ->> '$.run.target' FROM approved UNION
-        SELECT value FROM approved, json_each(record, '$.changed')
+const COLLECTED: &str = "(kind = 'proof' AND state = 'waiting'
+    AND body -> '$.step.repair' IS NOT NULL AND NOT DRAFTED)";
+const DRAFTED: &str = "(EXISTS (SELECT 1 FROM stage
+        WHERE stage.run = line.run AND stage.record ->> '$.action' = 'repair')
+    OR EXISTS (SELECT 1 FROM attempt
+        WHERE attempt.run = line.run AND attempt.record ->> '$.action' = 'repair'))";
+const BEHIND: &str = "kind = 'proof' AND body -> '$.step.repair' IS NOT NULL
+    AND (run IN (SELECT own FROM carried) OR EXISTS (SELECT 1 FROM held
+        WHERE lead <> run AND path = (SELECT record ->> '$.run.target' FROM run AS own
+            WHERE own.id = line.run) AND (at < line.id OR NOT DRAFTED)))";
+const HELD: &str = "open (lead, at, is_merged) AS MATERIALIZED (
+        SELECT run, iif(kind = 'proof' AND state = 'waiting', id, 0),
+            body ->> '$.merged_nr' IS NOT NULL
+        FROM line WHERE kind IN ('proof', 'fix', 'approval') AND state IN ('waiting', 'taken')
+            AND run IS NOT NULL AND (kind <> 'proof'
+                OR body -> '$.step.repair' IS NOT NULL AND (state = 'taken' OR DRAFTED))
+    ), carried (own, path, is_merged) AS MATERIALIZED (
+        SELECT value ->> '$.run', value ->> '$.target', is_merged
+        FROM open JOIN run ON run.id = lead, json_each(
+            coalesce(proof -> '$.candidate.proof.rest', proof -> '$.proof.rest'))
+    ), held (path, lead, at) AS MATERIALIZED (
+        SELECT record ->> '$.run.target', lead, at FROM open JOIN run ON run.id = lead
+        WHERE NOT is_merged AND lead NOT IN (SELECT own FROM carried)
+        UNION SELECT value, lead, at
+        FROM open JOIN run ON run.id = lead, json_each(record, '$.changed')
+        WHERE NOT is_merged AND lead NOT IN (SELECT own FROM carried)
+        UNION SELECT path, own, 0 FROM carried WHERE NOT is_merged
     )";
 const OFFERED: &str = "SELECT json_object('id', id, 'run', run, 'tries', tries, 'harm', up.harm,
         'misses', misses, 'looks', coalesce(looks, 0), 'added_ms', added_ms,
@@ -161,10 +182,9 @@ const OFFERED: &str = "SELECT json_object('id', id, 'run', run, 'tries', tries, 
         'is_behind', json(iif(CASE kind
             WHEN 'behaviour' THEN EXISTS (SELECT 1 FROM line AS near WHERE near.kind = 'behaviour'
                 AND near.parent = line.parent AND near.state = 'taken')
-            WHEN 'bug' THEN body ->> '$.claim' IS NOT NULL
-                AND EXISTS (SELECT 1 FROM held WHERE path IN (body ->> '$.target',
-                    body ->> '$.update.manifest', body ->> '$.update.lockfile'))
-                END, 'true', 'false')),
+            WHEN 'bug' THEN EXISTS (SELECT 1 FROM held WHERE path IN (
+                body ->> '$.update.manifest', body ->> '$.update.lockfile'))
+            WHEN 'proof' THEN BEHIND END, 'true', 'false')),
         'kind', iif(kind = 'bug' AND body ->> '$.claim' IS NULL, 'invariant', kind),
         'step', CASE kind
             WHEN 'project' THEN iif(body ->> '$.path' = '.' OR body ->> '$.path' GLOB '*.tla',
@@ -563,6 +583,14 @@ pub(crate) fn climbing(due: &str, told: &str) -> String {
     format!("WITH RECURSIVE due (id) AS ({due}), {UP} {told}")
 }
 
+pub(crate) fn holding(sql: &str) -> String {
+    let told = sql.replace("BEHIND", BEHIND).replace("HELD", HELD);
+    let told = told.replace("COLLECTED", COLLECTED);
+    assert!(!DRAFTED.contains("DRAFTED"));
+    assert!(told.contains("DRAFTED"));
+    told.replace("DRAFTED", DRAFTED)
+}
+
 pub(crate) fn shelves(how: &str) -> String {
     assert!(BOOKS.starts_with("SELECT ") && RULED.starts_with("SELECT "));
     assert!(how == "MATERIALIZED" || how == "NOT MATERIALIZED");
@@ -731,7 +759,7 @@ impl Repo {
         now_ms: u64,
         (only_requested, is_fast): (bool, bool),
     ) -> Result<Queue> {
-        let sql = climbing(DUE, &format!(", {HELD} {OFFERED}"));
+        let sql = climbing(DUE, &holding(&format!(", HELD {OFFERED}")));
         let mut waiting = db.read::<Waiting>(&sql, (now_ms, only_requested))?;
         waiting.retain(|row| is_fast || !row.is_urgent());
         assert!(waiting.len() / (Kind::Approval as usize + 1) <= OPEN_MAX as usize);

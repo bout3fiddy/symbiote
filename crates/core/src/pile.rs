@@ -1,0 +1,265 @@
+use crate::{Candidate, Edit, FileEdit, Proof, Severity, Step};
+use serde::{Deserialize, Serialize};
+use std::cmp::Reverse;
+use std::collections::BTreeSet;
+
+pub const LISTED_MAX: usize = 3;
+const _: () = assert!(LISTED_MAX > 1);
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct Listed {
+    pub run: u64,
+    pub target: String,
+    pub proof: Proof,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct Part {
+    pub pieces: Vec<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub test: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+pub struct Collected {
+    pub run: u64,
+    pub target: String,
+    pub rule: Option<u64>,
+    pub harm: Severity,
+    pub since_ms: u64,
+    pub is_urgent: bool,
+}
+
+pub fn pile(rows: &[Collected], first: u64, files_max: usize) -> Vec<u64> {
+    assert!(files_max > 0);
+    let own = rows.iter().find(|row| row.run == first);
+    let Some(own) = own.filter(|own| !own.is_urgent) else {
+        return vec![first];
+    };
+    let folder = |row: &Collected| row.target.rfind('/').map(|at| row.target[..at].to_owned());
+    let is_near = |row: &Collected| row.target == own.target;
+    let is_kin = |row: &Collected| row.rule.is_some() && row.rule == own.rule;
+    let is_beside = |row: &Collected| is_near(row) || is_kin(row) && folder(row) == folder(own);
+    let others = rows
+        .iter()
+        .filter(|row| row.run != first && !row.is_urgent && is_beside(row));
+    let mut others: Vec<_> = others.collect();
+    others.sort_by_key(|row| (!is_near(row), Reverse(row.harm), row.since_ms, row.run));
+    let mut files = BTreeSet::from([&own.target]);
+    others.retain(|row| {
+        let is_fit = files.contains(&row.target) || files.len() < files_max;
+        is_fit && (files.insert(&row.target) || files.contains(&row.target))
+    });
+    let runs = [first].into_iter().chain(others.iter().map(|row| row.run));
+    let runs: Vec<_> = runs.take(LISTED_MAX).collect();
+    assert!(!runs.is_empty() && runs.len() <= LISTED_MAX);
+    runs
+}
+
+fn blocks(edit: &FileEdit, tests: &[&String]) -> Option<Vec<FileEdit>> {
+    let body = edit.after.strip_suffix(&*edit.before)?;
+    let start = |test: &&String| {
+        let at = body.find(test.as_str())?;
+        Some(body[..at].rfind("\n\n").map_or(0, |at| at + 2))
+    };
+    let starts: Vec<_> = tests.iter().map(start).collect::<Option<_>>()?;
+    if starts.is_empty() || !starts.is_sorted_by(|one, next| one < next) {
+        return None;
+    }
+    let ends = starts[1..].iter().copied().chain([body.len()]);
+    let spans = [(0, starts[0])]
+        .into_iter()
+        .chain(starts.iter().copied().zip(ends));
+    let edits = spans.map(|(from, to)| FileEdit {
+        path: edit.path.clone(),
+        before: edit.before.clone(),
+        after: format!("{}{}", &body[from..to], edit.before),
+    });
+    let edits: Vec<_> = edits.collect();
+    assert_eq!(edits.len(), tests.len() + 1);
+    Some(edits)
+}
+
+impl Proof {
+    pub fn is_plain(&self) -> bool {
+        assert!(!self.failure.is_empty());
+        assert!(self.rest.len() < LISTED_MAX);
+        self.update.is_none() && self.claim.existing.is_none()
+    }
+
+    pub fn alone(&self) -> Self {
+        assert!(!self.failure.is_empty());
+        let own = Self {
+            rest: vec![],
+            ..self.clone()
+        };
+        assert_eq!(own.claim, self.claim);
+        own
+    }
+
+    pub fn without(&self, refused: &[usize]) -> Option<Self> {
+        assert!(refused.iter().all(|nr| *nr <= self.rest.len()));
+        let is_kept = |nr: usize| !refused.contains(&nr);
+        let rest = self.rest.iter().zip(1..).filter(|(_, nr)| is_kept(*nr));
+        let mut rest = rest.map(|(one, _)| one.clone());
+        let mut left = match is_kept(0) {
+            true => self.alone(),
+            false => rest.next()?.proof,
+        };
+        assert!(left.rest.is_empty());
+        left.rest = rest.collect();
+        Some(left)
+    }
+}
+
+impl Edit {
+    pub fn is_split(&self, bugs: usize) -> bool {
+        assert!((1..=LISTED_MAX).contains(&bugs));
+        let pieces = self.parts.iter().flat_map(|part| &part.pieces);
+        let pieces: BTreeSet<_> = pieces.copied().collect();
+        let is_whole = pieces.into_iter().eq(0..self.edits.len());
+        let has_piece = |part: &Part| !part.pieces.is_empty();
+        assert!(!is_whole || !self.edits.is_empty());
+        self.parts.len() == bugs && is_whole && self.parts.iter().all(has_piece)
+    }
+
+    pub fn tests(&self) -> Vec<&str> {
+        let name = |test: &Option<String>| test.is_some();
+        let own = self.parts.iter().map(|part| &part.test);
+        let tests: Vec<_> = match self.parts.is_empty() {
+            true => vec![&self.test],
+            false => own.collect(),
+        };
+        assert!(!tests.is_empty());
+        assert!(tests[0] == &self.test || !name(&self.test));
+        let tests = tests.into_iter();
+        tests.map(|test| test.as_deref().unwrap_or("")).collect()
+    }
+
+    pub fn by_test(mut self) -> Self {
+        let count = self.edits.len();
+        for at in (0..count).rev() {
+            let sharing = self.parts.iter().filter(|part| part.pieces.contains(&at));
+            let mut tests: Vec<_> = sharing.filter_map(|part| part.test.clone()).collect();
+            let place = |test: &String| self.edits[at].after.find(test.as_str());
+            tests.sort_by_key(place);
+            let shared =
+                (tests.len() > 1).then(|| blocks(&self.edits[at], &Vec::from_iter(&tests)));
+            let Some(new) = shared.flatten() else {
+                continue;
+            };
+            let more = new.len() - 1;
+            self.edits.splice(at..=at, new);
+            for part in &mut self.parts {
+                let own = tests
+                    .iter()
+                    .position(|test| part.test.as_ref() == Some(test));
+                for piece in &mut part.pieces {
+                    *piece = match (*piece).cmp(&at) {
+                        std::cmp::Ordering::Less => *piece,
+                        std::cmp::Ordering::Equal => at + own.map_or(0, |own| own + 1),
+                        std::cmp::Ordering::Greater => *piece + more,
+                    };
+                }
+            }
+        }
+        let is_blank = |edit: &FileEdit| edit.after.trim() == edit.before.trim();
+        assert!(self.edits.len() >= count);
+        for at in (0..self.edits.len()).rev() {
+            let is_used = |part: &Part| part.pieces.contains(&at);
+            if is_blank(&self.edits[at]) && !self.parts.iter().any(is_used) {
+                self.drop_piece(at);
+            }
+        }
+        assert!(!self.edits.is_empty());
+        self
+    }
+
+    fn drop_piece(&mut self, at: usize) {
+        assert!(at < self.edits.len());
+        self.edits.remove(at);
+        for part in &mut self.parts {
+            part.pieces.retain(|piece| *piece != at);
+            for piece in part.pieces.iter_mut().filter(|piece| **piece > at) {
+                *piece -= 1;
+            }
+        }
+        let mut pieces = self.parts.iter().flat_map(|part| &part.pieces);
+        assert!(pieces.all(|piece| *piece < self.edits.len()));
+    }
+
+    fn without(&self, refused: &[usize]) -> Option<Self> {
+        let (gone, kept): (Vec<_>, Vec<_>) =
+            (0..self.parts.len()).partition(|nr| refused.contains(nr));
+        let pieces = |nrs: &[usize]| -> BTreeSet<usize> {
+            let parts = nrs.iter().map(|nr| &self.parts[*nr]);
+            parts.flat_map(|part| &part.pieces).copied().collect()
+        };
+        let (gone, own) = (pieces(&gone), pieces(&kept));
+        if own.is_empty() || !own.is_disjoint(&gone) {
+            return None;
+        }
+        let mut left = self.clone();
+        left.parts = kept.iter().map(|nr| self.parts[*nr].clone()).collect();
+        gone.iter().rev().for_each(|at| left.drop_piece(*at));
+        left.test.clone_from(&left.parts[0].test);
+        if left.parts.len() == 1 {
+            left.parts.clear();
+        }
+        assert_eq!(left.edits.len() + gone.len(), self.edits.len());
+        assert!(!left.edits.is_empty());
+        Some(left)
+    }
+}
+
+impl Candidate {
+    pub(crate) fn after_checks(self, has_passed: bool) -> Step {
+        assert!(!self.proof.failure.is_empty());
+        assert!(self.proof.is_plain() || !self.is_read);
+        match has_passed {
+            true if self.is_read => Step::Publish(self),
+            true => Step::Review(self),
+            false => Step::Stop(crate::Outcome::Regression),
+        }
+    }
+
+    pub fn part(&self, refused: &[usize]) -> Option<Self> {
+        assert!(!refused.is_empty());
+        let proof = self.proof.without(refused)?;
+        assert!(proof.rest.len() < self.proof.rest.len());
+        Some(Self {
+            proof,
+            edit: self.edit.without(refused)?,
+            is_read: true,
+        })
+    }
+
+    pub(crate) fn without(&self, refused: &[usize], fits: bool) -> Step {
+        assert!(!self.proof.rest.is_empty());
+        let part = self.part(refused).filter(|_| fits);
+        let proof = self.proof.without(refused).map(Step::Repair);
+        assert!(part.is_none() || proof.is_some());
+        let next = part.map(Step::Verify).or(proof);
+        next.unwrap_or(Step::Stop(crate::Outcome::Rejected))
+    }
+
+    pub fn of(&self, nr: usize) -> Self {
+        let others: Vec<_> = (0..=self.proof.rest.len()).filter(|at| *at != nr).collect();
+        assert_eq!(others.len(), self.proof.rest.len());
+        let own = self.part(&others).filter(|_| !others.is_empty());
+        let whole = || Edit {
+            parts: vec![],
+            ..self.edit.clone()
+        };
+        let edit = own.map_or_else(whole, |own| own.edit);
+        assert!(edit.parts.is_empty());
+        let proof = self.proof.without(&others);
+        Self {
+            proof: proof.expect("a bug of this list"),
+            edit,
+            is_read: false,
+        }
+    }
+}

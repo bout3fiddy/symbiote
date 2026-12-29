@@ -51,12 +51,13 @@ pub struct Working {
 }
 
 const LEFT: &str = "json_object('id', run, 'cut_offs', cut_offs, 'after_ms', after_ms)";
-const UNFINISHED: &str = "SELECT
+const UNFINISHED: &str = "WITH HELD SELECT
         json_object('id', id, 'cut_offs', max(cut_offs), 'after_ms', max(after_ms))
     FROM (
         SELECT id, cut_offs, after_ms FROM unfinished
         UNION ALL SELECT run, tries, after_ms FROM line
         WHERE state = 'waiting' AND kind IN ('proof', 'fix') AND run IS NOT NULL
+            AND NOT (after_ms / 1000 < unixepoch() AND (COLLECTED OR BEHIND))
     ) GROUP BY id ORDER BY id";
 
 pub(crate) fn cut_off(db: &Saving<'_>, run: u64, by: CutOff) -> Result<bool> {
@@ -198,13 +199,17 @@ impl Repo {
             UNION SELECT run FROM line
                 WHERE state = 'waiting' AND kind IN ('proof', 'fix') AND run IS NOT NULL
                     AND body ->> '$.attempts.held' IS NULL";
-        let runs = db.read::<u64>(&format!("SELECT json_quote(id) FROM ({sql})"), [])?;
+        let sql = line::holding(&format!(
+            "SELECT json_quote(id) FROM ({sql} AND NOT COLLECTED)"
+        ));
+        let runs = db.read::<u64>(&sql, [])?;
         assert!(runs.iter().all(|run| *run > 0));
         Ok(runs.len())
     }
 
     pub fn unfinished(&self) -> Result<Vec<Unfinished>> {
-        let runs = self.read::<Unfinished>(UNFINISHED, [])?;
+        let sql = line::holding(UNFINISHED);
+        let runs = self.read::<Unfinished>(&sql, [])?;
         assert!(runs.iter().all(|run| run.id > 0));
         assert!(runs.windows(2).all(|two| two[0].id < two[1].id));
         Ok(runs)

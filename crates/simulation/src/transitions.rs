@@ -1,11 +1,12 @@
 use super::{Observation, REPLAYS, Reply, Step, sample_claim};
 use symbiote_core::{
-    Action, Candidate, Edit, Outcome, Proof,
+    Action, Candidate, Edit, FileEdit, Outcome, Proof,
     accept::may_rerun,
     ballot::{Reason, Vote, verdict},
     bug::is_real,
     clean_suite,
     dispatch::{Attempts, CORRECTIONS_MAX, Corrections, Decision, Fault, Flow},
+    pile::{Listed, Part},
     reproduced,
 };
 
@@ -13,6 +14,7 @@ pub(super) fn replay() {
     start();
     reproduction();
     repair();
+    lists();
     suites();
     votes();
     disputes();
@@ -45,6 +47,7 @@ fn rechecks() {
         failure: "limit".into(),
         judge_reasons: vec![],
         update: None,
+        rest: vec![],
     };
     let lost = Step::Stop(Outcome::Stale);
     let tests = [None, Some(""), Some("limit test")];
@@ -56,9 +59,14 @@ fn rechecks() {
             invariant: None,
             test: test.map(str::to_owned),
             edits: vec![],
+            parts: vec![],
         };
         let proof = proof.clone();
-        let fix = Candidate { proof, edit };
+        let fix = Candidate {
+            proof,
+            edit,
+            is_read: false,
+        };
         let checked = match is_touched {
             true => Step::Review(fix.clone()),
             false => Step::Publish(fix.clone()),
@@ -313,4 +321,90 @@ fn rate_limits() {
         assert_eq!(delays.iter().sum::<u64>(), waited_secs, "{why}");
         assert_eq!(attempts.decide(Fault::RateLimited(0)), Decision::HandOver);
     }
+}
+
+fn list(pieces: [&[usize]; 3]) -> Candidate {
+    let proof = |nr: usize| Proof {
+        claim: symbiote_core::Claim {
+            title: format!("bug {nr}"),
+            ..sample_claim()
+        },
+        failure: "limit".into(),
+        judge_reasons: vec![],
+        update: None,
+        rest: vec![],
+    };
+    let rest = [1, 2].map(|nr| Listed {
+        run: nr as u64 + 1,
+        target: "one.ts".into(),
+        proof: proof(nr),
+    });
+    let edits = ["one", "two", "three", "shared"].map(|word| FileEdit {
+        path: "one.ts".into(),
+        before: word.into(),
+        after: format!("new {word}"),
+    });
+    let parts = pieces.iter().enumerate().map(|(nr, pieces)| Part {
+        pieces: pieces.to_vec(),
+        test: Some(format!("test {nr}")),
+    });
+    Candidate {
+        proof: Proof {
+            rest: rest.into(),
+            ..proof(0)
+        },
+        edit: Edit {
+            invariant: None,
+            test: Some("test 0".into()),
+            edits: edits.into(),
+            parts: parts.collect(),
+        },
+        is_read: false,
+    }
+}
+
+fn lists() {
+    let whole = list([&[0, 3], &[1, 3], &[2, 3]]);
+    assert!(whole.edit.is_split(3) && !whole.edit.is_split(2));
+    let part = |refused: &[usize], fits| {
+        let refused = refused.to_vec();
+        let reply = Reply::Parted { refused, fits };
+        Step::Review(whole.clone()).advance(reply)
+    };
+    assert!(matches!(part(&[1], true), Ok(Step::Repair(proof)) if proof.rest.len() == 1));
+    assert_eq!(part(&[0, 1, 2], true), Ok(Step::Stop(Outcome::Rejected)));
+    let whole = list([&[0], &[1, 3], &[2]]);
+    let left = Step::Review(whole.clone()).advance(Reply::Parted {
+        refused: vec![0],
+        fits: true,
+    });
+    let Ok(Step::Verify(left)) = left else {
+        panic!("not checked again without the refused part")
+    };
+    assert_eq!(left.proof.claim.title, "bug 1", "the first bug is special");
+    let words: Vec<_> = left.edit.edits.iter().map(|edit| &*edit.before).collect();
+    assert_eq!(words, ["two", "three", "shared"]);
+    assert_eq!(left.edit.tests(), ["test 1", "test 2"]);
+    assert_eq!(left.edit.parts[0].pieces, [0, 2]);
+    let pass = || Reply::Verify {
+        checks: true,
+        probes: std::array::from_fn(|_| Observation::Pass),
+    };
+    let (read, new) = (Step::Verify(left.clone()), Step::Verify(whole.clone()));
+    assert_eq!(read.advance(pass()), Ok(Step::Publish(left)));
+    assert_eq!(new.advance(pass()), Ok(Step::Review(whole.clone())));
+    for nr in 0..3 {
+        let own = whole.of(nr);
+        assert!(own.proof.rest.is_empty() && own.edit.parts.is_empty());
+        assert_eq!(own.proof.claim.title, format!("bug {nr}"));
+        assert_eq!(own.edit.edits.len(), [1, 2, 1][nr]);
+    }
+    let mut shared = list([&[0, 3], &[1, 3], &[2, 3]]).edit;
+    let blocks = ["import x", "test 0 a", "test 1 b", "test 2 c", "old end"];
+    shared.edits[3].before = "old end".into();
+    shared.edits[3].after = blocks.join("\n\n");
+    let split = shared.by_test();
+    let own: Vec<_> = split.parts.iter().map(|part| &*part.pieces).collect();
+    assert_eq!(own, [[0, 4], [1, 5], [2, 6]], "{:?}", split.edits);
+    assert_eq!(split.edits[4].after, "test 0 a\n\nold end");
 }

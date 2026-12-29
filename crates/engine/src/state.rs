@@ -3,7 +3,7 @@ use crate::database::{Saving, rows};
 use crate::git::{Base, Repo};
 use crate::journal;
 use crate::line::{self, Progress};
-use crate::round::next;
+use crate::round::{list, next};
 use crate::{Plan, Sheet, Trace, talk};
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
@@ -331,6 +331,15 @@ pub(crate) fn leave(db: &Saving<'_>, id: u64, by: CutOff) -> Result<Record> {
 }
 
 pub(crate) fn finish(db: &Saving<'_>, ticket: Ticket, outcome: Outcome) -> Result<Record> {
+    if outcome == Outcome::Landed {
+        list::land(db, ticket.id)?;
+    }
+    let record = end(db, ticket, outcome)?;
+    assert_eq!(record.outcome, outcome);
+    Ok(record)
+}
+
+pub(crate) fn end(db: &Saving<'_>, ticket: Ticket, outcome: Outcome) -> Result<Record> {
     assert!(ticket.id > 0);
     journal::update(db, ticket.id, |trace| trace.complete(outcome))?;
     if !matches!(outcome, Outcome::Interrupted | Outcome::Stale) {

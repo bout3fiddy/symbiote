@@ -338,6 +338,14 @@ impl Meter {
         bills
     }
 
+    fn bills_mut(&mut self) -> &mut [Self] {
+        assert!(self.calls.iter().all(|call| call.calls.is_empty()));
+        match self.calls.is_empty() {
+            true => std::slice::from_mut(self),
+            false => &mut self.calls,
+        }
+    }
+
     pub(crate) fn nano_usd(&self) -> u64 {
         let billed = self
             .bills()
@@ -663,6 +671,62 @@ impl Trace {
         count
     }
 
+    pub(crate) fn share(
+        &mut self,
+        stages: &[Stage],
+        label: &str,
+        count: usize,
+        mark: impl Fn(&mut Meter),
+    ) {
+        assert!(self.outcome.is_none() && !self.is_pending());
+        assert!(count > 1);
+        for stage in stages {
+            let mut meter = stage.meter.clone();
+            for bill in meter.bills_mut() {
+                let part = bill.estimated_nano_usd.map(|cost| cost / count as u64);
+                (bill.estimated_nano_usd, bill.reported_usd) = (part, None);
+                (bill.input_tokens, bill.output_tokens) = (None, None);
+                (bill.cached_tokens, bill.reasoning_tokens) = (None, None);
+                (bill.request, bill.duration_ms) = (None, None);
+            }
+            let is_review = stage.action == Action::Review;
+            if is_review {
+                mark(&mut meter);
+            }
+            self.stages.push(Stage {
+                action: stage.action,
+                started_ms: stage.started_ms,
+                duration_ms: Some(0),
+                result: [&*stage.result, label][usize::from(is_review)].to_owned(),
+                meter,
+            });
+        }
+    }
+
+    pub(crate) fn shared(&mut self, last: usize, shares: usize, count: usize) {
+        assert!(shares < count);
+        assert!(last <= self.stages.len());
+        let from = self.stages.len() - last;
+        for bill in self.stages[from..]
+            .iter_mut()
+            .flat_map(|s| s.meter.bills_mut())
+        {
+            let own = |cost: u64| cost - cost / count as u64 * shares as u64;
+            bill.estimated_nano_usd = bill.estimated_nano_usd.map(own);
+        }
+    }
+
+    pub(crate) fn has_draft(&self) -> bool {
+        assert!(self.prior_attempts.len() <= STAGES_MAX);
+        let mut stages = self.stages.iter().chain(&self.prior_attempts);
+        stages.any(|stage| stage.action == Action::Repair)
+    }
+
+    pub(crate) fn is_overtaken(&self) -> bool {
+        assert!(self.outcome.is_some() || self.delivery.is_none());
+        self.outcome == Some(Outcome::Stale) && self.run.proposal.is_none() && !self.has_draft()
+    }
+
     pub(crate) fn is_reproduced(&self) -> bool {
         assert!(self.stages.len() <= STAGES_MAX);
         let mut stages = self.stages.iter();
@@ -904,6 +968,7 @@ impl Trace {
             Reply::WrongInvariant => "wrong_invariant",
             Reply::SourcesDisagree => "sources_disagree",
             Reply::Judge(true) | Reply::Review(true) => "approved",
+            Reply::Parted { fits, .. } => ["parted", "approved"][usize::from(*fits)],
             Reply::Judge(false) | Reply::Review(false) => "rejected",
             Reply::Updated(fix) => {
                 self.edited_paths(&fix.edit);

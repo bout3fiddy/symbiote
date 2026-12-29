@@ -143,22 +143,23 @@ impl Snapshot {
         let Ok(own) = &plan.kept_test else {
             return Ok(tests);
         };
-        let title = edit.test.clone().unwrap_or_default();
-        let is_kept = |file: &Patch| {
-            plan.recipe.test_command(&file.path, Some(&title)).is_some()
-                && file.contents.matches(&title).count() == 1
-        };
-        let is_short = title.chars().count() <= TEST_NAME_CHARS_MAX;
-        let test = files.iter().find(|file| is_kept(file));
-        let Some(test) = test.filter(|_| is_short) else {
-            return Err(format!(
-                "no fix without its test: add one and name it in \"test\", exactly as in the \
-                 code, with at most {TEST_NAME_CHARS_MAX} characters and once in its file. It \
-                 belongs in the test file that covers this code, or in {own} if none does"
-            ));
-        };
-        assert!(plan.hardening.contains_key(&test.path));
-        tests.push(claim(&title, test));
+        for title in edit.tests() {
+            let is_kept = |file: &&Patch| {
+                plan.recipe.test_command(&file.path, Some(title)).is_some()
+                    && file.contents.matches(title).count() == 1
+            };
+            let is_short = title.chars().count() <= TEST_NAME_CHARS_MAX;
+            let Some(test) = files.iter().find(is_kept).filter(|_| is_short) else {
+                return Err(format!(
+                    "no fix without its test: add one and name it in \"test\", exactly as in \
+                     the code, with at most {TEST_NAME_CHARS_MAX} characters and once in its \
+                     file. It belongs in the test file that covers this code, or in {own} if \
+                     none does"
+                ));
+            };
+            assert!(plan.hardening.contains_key(&test.path));
+            tests.push(claim(title, test));
+        }
         tests.dedup();
         Ok(tests)
     }

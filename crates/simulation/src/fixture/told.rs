@@ -561,6 +561,7 @@ fn patches() -> Result<()> {
             invariant,
             test,
             edits,
+            parts: vec![],
         };
         let files = snapshot.try_patched(&plan, &edit);
         let files = files.map_err(anyhow::Error::msg)?;
@@ -648,6 +649,7 @@ fn carried() -> Result<()> {
         invariant: None,
         test: None,
         edits,
+        parts: vec![],
     };
     let moved = code.replace("// line 20\n", "// their line\n");
     for (moved, is_fit) in [

@@ -266,7 +266,11 @@ fn reviewed(place: (&Plan, &Snapshot), case: Sample) -> Result<()> {
     let yes = json!({"approve":true,"reason":"supported","summary":"ok"});
     let look = json!([format!("{names} HEAD"), format!("{names} HEAD~1")]);
     let judge = Step::Judge(proof.clone());
-    let step = Step::Review(Candidate { proof, edit });
+    let step = Step::Review(Candidate {
+        proof,
+        edit,
+        is_read: false,
+    });
     let says = [look, yes.clone(), yes.clone()];
     let (reply, heard, _) = talk(&step, place, &says, Watched::new(None));
     assert_eq!(reply?, Reply::Review(true));
@@ -312,6 +316,7 @@ fn proven(case: Sample) -> Step {
         failure: "Expected: 9\nReceived: 12".into(),
         judge_reasons: vec![],
         update: None,
+        rest: vec![],
     })
 }
 

@@ -223,6 +223,28 @@ impl Attempts {
         self.correction = Some(json!({"retry":retry,"patch_error":why,"prior":prior}));
     }
 
+    pub(super) fn part(&mut self, whole: &Candidate, why: &str) {
+        assert!(!whole.proof.rest.is_empty());
+        self.correction = None;
+        self.untested(whole, why);
+        assert!(self.correction.is_some());
+    }
+
+    pub(super) fn refused(&mut self, fix: &Candidate, why: Vec<&String>) {
+        assert!(fix.proof.rest.is_empty());
+        self.retries.repairs = (self.retries.repairs + 1).min(symbiote_core::REPAIRS_MAX);
+        for why in &why {
+            self.remember(why);
+        }
+        self.correction = Some(json!({
+            "retry": self.retries.repairs,
+            "earlier_failures": self.failures,
+            "prior": {"replace_patch": fix.edit},
+            "review_summary": why,
+        }));
+        assert!(self.prior().is_some());
+    }
+
     pub(super) fn prior(&self) -> Option<Edit> {
         assert!(self.correction.as_ref().is_none_or(Value::is_object));
         let prior = &self.correction.as_ref()?["prior"]["replace_patch"];

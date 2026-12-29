@@ -237,7 +237,7 @@ impl Seats {
 
     fn rests(&self, kind: Kind, waiting: &[Waiting]) -> bool {
         let next = kind as usize + 1;
-        let is_behind = |row: &Waiting| row.is_behind && row.kind == Kind::Bug;
+        let is_behind = |row: &Waiting| row.is_behind && row.kind >= Kind::Bug;
         let is_again = |row: &Waiting| row.is_again || row.is_changed;
         let is_later = |row: &Waiting| row.looks > 0 || is_again(row);
         let is_extra = |row: &Waiting| is_later(row) || is_behind(row) || has_own_places(row);
@@ -315,10 +315,11 @@ fn check_marks(waiting: &[Waiting]) {
             .iter()
             .all(|row| is_kind(row.is_again || row.is_changed, row, Kind::Files))
     );
+    let may_wait = [Kind::Bug, Kind::Proof, Kind::Behaviour];
     assert!(
         waiting
             .iter()
-            .all(|row| row.kind == Kind::Bug || is_kind(row.is_behind, row, Kind::Behaviour))
+            .all(|row| !row.is_behind || may_wait.contains(&row.kind))
     );
 }
 

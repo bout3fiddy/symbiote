@@ -50,8 +50,10 @@ fn verdicts(repo: &Repo, case: Sample) -> Result<()> {
             failure: "12 != 9".into(),
             judge_reasons: vec![],
             update: None,
+            rest: vec![],
         },
         edit: whole(snapshot.path(), case.fix())?,
+        is_read: false,
     });
     for (answers, back, blamed) in [
         ([PASSED, PASSED], None, None),

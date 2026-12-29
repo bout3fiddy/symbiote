@@ -99,6 +99,7 @@ fn panel_repair(plan: &Plan, snap: &Snapshot) -> Result<()> {
         failure: "t: Expected: 2 | Received: 1".into(),
         judge_reasons: vec![],
         update: None,
+        rest: vec![],
     };
     let mut jsheet = symbiote_engine::Sheet::default();
     let jreply = team.execute(&Step::Judge(proof.clone()), plan, snap, &mut jsheet)?;
@@ -115,6 +116,7 @@ fn panel_repair(plan: &Plan, snap: &Snapshot) -> Result<()> {
     let review = Step::Review(symbiote_core::Candidate {
         proof: proof.clone(),
         edit: fixed(snap)?,
+        is_read: false,
     });
     let mut vsheet = symbiote_engine::Sheet::default();
     let vreply = team.execute(&review, plan, snap, &mut vsheet)?;
@@ -235,6 +237,7 @@ fn seats(plan: &mut Plan, snap: &Snapshot) -> Result<()> {
         failure: "x".into(),
         judge_reasons: vec![],
         update: None,
+        rest: vec![],
     };
     for (turn, job) in (0..40).flat_map(|turn| [(turn, Judge), (turn, Review)]) {
         for (model, caught) in [(ERGO, 10), (DEEPSEEK, 9), (GLM, 8)] {
@@ -247,6 +250,7 @@ fn seats(plan: &mut Plan, snap: &Snapshot) -> Result<()> {
     let review = Step::Review(symbiote_core::Candidate {
         proof,
         edit: fixed(snap)?,
+        is_read: false,
     });
     use symbiote_core::standing::Seat::{Known, Trial};
     let (unsure, worse) = ("ambiguous", "regression");
@@ -425,9 +429,14 @@ fn proposal(snap: &Snapshot, severity: Option<Severity>) -> Result<Step> {
         failure: "x".into(),
         judge_reasons: vec![],
         update: None,
+        rest: vec![],
     };
     let edit = fixed(snap)?;
-    Ok(Step::Review(symbiote_core::Candidate { proof, edit }))
+    Ok(Step::Review(symbiote_core::Candidate {
+        proof,
+        edit,
+        is_read: false,
+    }))
 }
 
 #[derive(Default)]

@@ -308,6 +308,7 @@ fn proposal(data: &Value, desk: &mut Desk<'_>) -> Result<Result<Edit, String>> {
         edits,
         test: text("test"),
         invariant: clean_summary(text("invariant")),
+        parts: vec![],
     };
     let (plan, snapshot) = desk.place;
     Ok(snapshot.fitting(plan, edit))

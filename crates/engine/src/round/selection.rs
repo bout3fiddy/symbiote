@@ -47,7 +47,9 @@ impl Known {
             failures.extend(run.objections().cloned());
             let last = run.stages.last().and_then(|s| s.meter.summary.as_ref());
             failures.extend(match run.outcome {
-                Some(Outcome::Stale) if last.is_none() => Some(STALE.to_owned()),
+                Some(Outcome::Stale) if last.is_none() && run.run.proposal.is_some() => {
+                    Some(STALE.to_owned())
+                }
                 Some(Outcome::Rejected) if last.is_none() => Some(REFUSED.to_owned()),
                 _ => None,
             });
@@ -201,7 +203,7 @@ impl Selection {
         assert_eq!(selected.start.is_some(), is_placed);
         assert!(selected.start.is_some() || selected.known.is_none());
         if let Some(Step::Prove(claim)) = &selected.start {
-            assert!(!held.contains(&plan.target));
+            assert!(plan.update.is_none() || !held.contains(&plan.target));
             assert!(plan.editable.contains_key(&plan.target) || plan.update.is_some());
             plan.keep_to(claim);
         }
@@ -300,8 +302,7 @@ impl Selection {
         assert!(!key.is_empty());
         let blocker = plan.blocked.get(&key).map(|run| repo.trace(*run));
         let blocker = blocker.transpose()?.flatten();
-        let is_outdated = blocker.is_some_and(|run| !run.is_settled());
-        if is_outdated || held.contains(target) {
+        if blocker.is_some_and(|run| !run.is_settled()) {
             return Ok(());
         }
         self.prove(repo, plan, (&row, &runs, &key), seen, hunters)?;

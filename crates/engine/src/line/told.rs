@@ -435,6 +435,9 @@ impl Snapshot {
         assert!((1..=plan.files_max()).contains(&patches.len()));
         self.kept_tests(plan, &edit)?;
         edit.test = edit.test.filter(|_| plan.kept_test.is_ok());
+        for part in edit.parts.iter_mut().filter(|_| plan.kept_test.is_err()) {
+            part.test = None;
+        }
         assert!(edit.test.is_some() || plan.kept_test.is_err());
         Ok(edit)
     }
@@ -622,6 +625,7 @@ impl Repo {
             invariant: None,
             test: told.test.clone(),
             edits: snapshot.edits(&plan, told.patch.as_deref().unwrap_or_default())?,
+            parts: vec![],
         };
         assert!(!edit.edits.is_empty());
         let fits = snapshot.fitting(&plan, edit);

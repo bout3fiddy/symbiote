@@ -10,6 +10,7 @@ pub mod knobs;
 mod learning;
 pub mod line;
 pub mod pace;
+pub mod pile;
 mod policy;
 pub mod request;
 pub mod schedule;
@@ -17,6 +18,7 @@ pub mod standing;
 pub use learning::*;
 pub use policy::*;
 
+use pile::{LISTED_MAX, Listed, Part};
 use serde::{Deserialize, Serialize};
 
 pub const REPLAYS: usize = 3;
@@ -104,6 +106,8 @@ pub struct Edit {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub test: Option<String>,
     pub edits: Vec<FileEdit>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub parts: Vec<Part>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -122,6 +126,8 @@ pub struct Proof {
     pub judge_reasons: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub update: Option<Box<Change>>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub rest: Vec<Listed>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -159,6 +165,8 @@ pub struct Change {
 pub struct Candidate {
     pub proof: Proof,
     pub edit: Edit,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub is_read: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -244,6 +252,10 @@ pub enum Reply {
         probes: [Observation; REPLAYS],
     },
     Review(bool),
+    Parted {
+        refused: Vec<usize>,
+        fits: bool,
+    },
     Updated(Box<Candidate>),
     Installed(bool),
     Publish {
@@ -364,7 +376,21 @@ impl Step {
     pub fn severity(&self) -> Severity {
         assert!(self.kind().is_some());
         let claim = self.claim().expect("a repair step has a claim");
-        claim.severity.unwrap_or_default()
+        let rest = self.rest().iter().map(|one| &one.proof.claim);
+        let all = rest.chain([claim]);
+        let all = all.map(|claim| claim.severity.unwrap_or_default());
+        all.max().unwrap_or_default()
+    }
+
+    pub fn rest(&self) -> &[Listed] {
+        let proof = match self {
+            Self::Judge(proof) | Self::Repair(proof) => proof,
+            Self::Verify(fix) | Self::Review(fix) | Self::Publish(fix) => &fix.proof,
+            _ => return &[],
+        };
+        assert!(proof.rest.len() < LISTED_MAX);
+        assert!(proof.rest.is_empty() || proof.is_plain());
+        &proof.rest
     }
 
     pub fn asks_twice(&self, bug: Option<u64>) -> bool {
@@ -432,6 +458,7 @@ impl Step {
                     failure: failure.to_owned(),
                     judge_reasons: vec![],
                     update: None,
+                    rest: vec![],
                 }),
                 None => Stop(Unproven),
             },
@@ -439,7 +466,11 @@ impl Step {
             (Judge(_) | Review(_), Reply::Judge(false) | Reply::WrongInvariant) => Stop(Refuted),
             (Judge(_) | Review(_), Reply::SourcesDisagree) => Stop(Disputed),
             (Judge(_) | Review(_), Reply::InvalidProbe) => Stop(Unproven),
-            (Repair(proof), Reply::Repair(Some(edit))) => Verify(Candidate { proof, edit }),
+            (Repair(proof), Reply::Repair(Some(edit))) => Verify(Candidate {
+                proof,
+                edit,
+                is_read: false,
+            }),
             (Repair(_), Reply::Repair(None)) => Stop(NoRepair),
             (Prove(_), Reply::Installed(false)) => Stop(NoRepair),
             (Prove(claim), Reply::Updated(fix))
@@ -452,24 +483,20 @@ impl Step {
             (Verify(candidate), Reply::Verify { checks, probes })
                 if candidate.proof.update.is_none() =>
             {
-                if verified(checks, &probes) {
-                    Review(candidate)
-                } else {
-                    Stop(Regression)
-                }
+                candidate.after_checks(verified(checks, &probes))
             }
             (Review(candidate), Reply::Review(true)) => Publish(candidate),
+            (Review(whole), Reply::Parted { refused, fits }) => whole.without(&refused, fits),
             (Review(_), Reply::Review(false)) => Stop(Rejected),
             (Publish(_), Reply::Publish { .. }) => Stop(Ready),
             _ => return Err(WrongPhase),
         };
         assert_ne!(previous, next.action());
-        assert!(matches!(next, Stop(_)) || next.kind() >= kind);
-        assert!(!next.is_front());
-        assert!(!matches!(next, Baseline));
-        assert!(previous.is_some());
-        if matches!(next, Publish(_)) {
-            assert_eq!(previous, Some(Action::Review));
+        let is_parted = previous == Some(Action::Review) && matches!(next, Repair(_));
+        assert!(is_parted || matches!(next, Stop(_)) || next.kind() >= kind);
+        assert!(previous.is_some() && !next.is_front() && next != Baseline);
+        if let Publish(fix) = &next {
+            assert!(fix.is_read || previous == Some(Action::Review));
         }
         if matches!(next, Review(_)) {
             assert_eq!(previous, Some(Action::Verify));
@@ -580,7 +607,7 @@ impl Retries {
         ));
         self.repairs += 1;
         assert!(self.repairs <= REPAIRS_MAX);
-        let limit = step.severity().rounds();
+        let limit = proof.claim.severity.unwrap_or_default().rounds();
         assert!(limit > 0);
         (self.repairs < limit).then(|| Step::Repair(proof.clone()))
     }

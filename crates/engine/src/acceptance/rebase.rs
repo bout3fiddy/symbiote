@@ -471,8 +471,10 @@ fn record(
 }
 
 fn settled(reply: Reply, meter: &Meter) -> Result<Reply> {
-    let Reply::Verify { checks, probes } = reply else {
-        return Ok(reply);
+    let (checks, probes) = match reply {
+        Reply::Verify { checks, probes } => (checks, probes),
+        Reply::Parted { .. } => return Ok(Reply::Review(false)),
+        reply => return Ok(reply),
     };
     let is_late = meter.checks.iter().any(|check| check.code == 124);
     let is_clean = meter.clean_suite();

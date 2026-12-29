@@ -54,6 +54,7 @@ mod near;
 mod objects;
 mod overruled;
 mod panel;
+mod piles;
 mod pipeline;
 mod pipes;
 mod prepared;
@@ -196,7 +197,7 @@ const BASICS: [Scene; 6] = [
     ("concurrent work", recovery::queue_replay),
 ];
 
-const SCENES: [Scene; 61] = [
+const SCENES: [Scene; 62] = [
     ("git objects", objects::replay),
     ("subprocess pipes", pipes::replay),
     ("broken base", broken_base::replay),
@@ -227,6 +228,7 @@ const SCENES: [Scene; 61] = [
     ("rollover", rollover::replay),
     ("mend turns", rollover::mend_turns_and_patch_error_replay),
     ("handoff", handoff::episodic_handoff_and_diff_replay),
+    ("piles", piles::replay),
     ("pipelining", pipeline::pipelining_and_recovery_replay),
     ("neighbours", near::neighbours),
     ("panel", panel::efficiency_pool_and_panel_replay),
