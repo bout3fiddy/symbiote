@@ -1,5 +1,5 @@
 use super::*;
-use symbiote_providers::sandbox::Unavailable;
+use symbiote_providers::{catalog::QWEN, sandbox::Unavailable};
 
 const FAR: &str = "import { late } from \"./other\"\n\
     export const one = 1 + late.one\n\
@@ -178,6 +178,32 @@ fn play(
     Ok(())
 }
 
+struct Watch<W>(W, Vec<bool>);
+
+impl<W: Workers> Workers for Watch<W> {
+    fn models(&self) -> &'static [&'static str] {
+        self.0.models()
+    }
+
+    fn need(&self) -> f64 {
+        self.0.need()
+    }
+
+    fn execute(
+        &mut self,
+        step: &Step,
+        plan: &Plan,
+        snapshot: &Snapshot,
+        sheet: &mut Sheet,
+    ) -> Result<Reply> {
+        if matches!(step, Step::Review(_)) {
+            let is_out = |model: &String| model == QWEN;
+            self.1.push(sheet.exclude_models.iter().any(is_out));
+        }
+        self.0.execute(step, plan, snapshot, sheet)
+    }
+}
+
 fn moved(source: &Repo, gone: Option<&str>) -> Result<()> {
     let dir = tempdir()?;
     let repo = duplicate(&source.root, dir.path())?;
@@ -191,11 +217,19 @@ fn moved(source: &Repo, gone: Option<&str>) -> Result<()> {
     let run = controller.round(&mut team)?.context("no draft")?;
     assert_eq!(run.outcome, Outcome::Ready);
     assert_eq!(team.model.drafted, [3]);
-    let text = late(gone) + "export const more = 1\n";
-    commit(&repo, "other.ts", Some(&text))?;
+    let (path, text) = match gone {
+        None => ("range.ts", FAR.to_owned()),
+        gone => ("other.ts", late(gone)),
+    };
+    commit(&repo, path, Some(&(text + "export const more = 1\n")))?;
     let due = [("landed", 1), ("stale", 0)][usize::from(gone.is_some())];
-    let (end, merges) = rebase::settle(&repo, run.ticket.id, &mut team)?;
+    let finder = "UPDATE line SET body = json_set(body, '$.finder', ?1)
+        WHERE kind = 'bug' AND words = 'two'";
+    assert_eq!(repo.write(finder, [QWEN])?, 1);
+    let mut watch = Watch(team, vec![]);
+    let (end, merges) = rebase::settle(&repo, run.ticket.id, &mut watch)?;
     assert_eq!((&*end, merges), due);
+    assert_eq!(watch.1, vec![true; merges as usize], "a finder may approve");
     let landed = |bug: &Row| bug.outcome == Some(Outcome::Landed);
     let landed = listed(&repo, Kind::Bug)?
         .iter()

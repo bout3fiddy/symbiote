@@ -212,9 +212,12 @@ impl Repo {
 
     fn sealed(&self, trace: &Trace) -> Result<(Candidate, Vec<String>)> {
         let info = self.inspect(trace.run.id, true)?;
-        let (known, finders) = (&info["evidence"]["candidate"], self.finders(trace)?);
+        let (known, mut finders) = (&info["evidence"]["candidate"], self.finders(trace)?);
         validate(trace, known, &finders).context(Unfit(trace.run.id))?;
-        let fix = serde_json::from_value(known.clone()).context("missing candidate")?;
+        let fix: Candidate = serde_json::from_value(known.clone()).context("missing candidate")?;
+        for one in &fix.proof.rest {
+            finders.extend(self.finders(&self.trace(one.run)?.context("missing trace")?)?);
+        }
         assert_eq!(trace.outcome, Some(Outcome::Ready));
         assert!(finders.iter().all(|model| !model.is_empty()));
         Ok((fix, finders))
