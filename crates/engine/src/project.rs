@@ -443,9 +443,9 @@ impl Repo {
         let is_free = |id: &u64| paused.iter().any(|(run, ..)| run == id);
         let sql = "SELECT json_quote(id) FROM unfinished UNION SELECT json_quote(run) FROM line
             WHERE state = 'waiting' AND kind IN ('proof', 'fix') AND run IS NOT NULL
-                AND NOT COLLECTED";
+                AND NOT COLLECTED AND (?1 OR body ->> '$.attempts.held' IS NULL)";
         let cut_off = self
-            .read::<u64>(&crate::line::holding(sql), [])?
+            .read::<u64>(&crate::line::holding(sql), [step == Action::Hunt])?
             .into_iter();
         let cut_off = cut_off.filter(|id| !is_free(id));
         let approved = self.approvals()?.into_iter().filter_map(|row| row.run);

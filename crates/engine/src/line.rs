@@ -155,23 +155,25 @@ const BEHIND: &str = "kind = 'proof' AND body -> '$.step.repair' IS NOT NULL
     AND (run IN (SELECT own FROM carried) OR EXISTS (SELECT 1 FROM held
         WHERE lead <> run AND path = (SELECT record ->> '$.run.target' FROM run AS own
             WHERE own.id = line.run) AND (at < line.id OR NOT DRAFTED)))";
-const HELD: &str = "open (lead, at, is_merged) AS MATERIALIZED (
+const HELD: &str = "open (lead, at, is_free) AS MATERIALIZED (
         SELECT run, iif(kind = 'proof' AND state = 'waiting', id, 0),
             body ->> '$.merged_nr' IS NOT NULL
+                OR run IN (SELECT run FROM line WHERE kind = 'fix' AND state = 'waiting'
+                    AND run IS NOT NULL AND body ->> '$.attempts.held' IS NOT NULL)
         FROM line WHERE kind IN ('proof', 'fix', 'approval') AND state IN ('waiting', 'taken')
             AND run IS NOT NULL AND (kind <> 'proof'
                 OR body -> '$.step.repair' IS NOT NULL AND (state = 'taken' OR DRAFTED))
-    ), carried (own, path, lead, at, is_merged) AS MATERIALIZED (
-        SELECT value ->> '$.run', value ->> '$.target', lead, at, is_merged
+    ), carried (own, path, lead, at, is_free) AS MATERIALIZED (
+        SELECT value ->> '$.run', value ->> '$.target', lead, at, is_free
         FROM open JOIN run ON run.id = lead, json_each(
             coalesce(proof -> '$.candidate.proof.rest', proof -> '$.proof.rest'))
     ), held (path, lead, at) AS MATERIALIZED (
         SELECT record ->> '$.run.target', lead, at FROM open JOIN run ON run.id = lead
-        WHERE NOT is_merged AND lead NOT IN (SELECT own FROM carried)
+        WHERE NOT is_free AND lead NOT IN (SELECT own FROM carried)
         UNION SELECT value, lead, at
         FROM open JOIN run ON run.id = lead, json_each(record, '$.changed')
-        WHERE NOT is_merged AND lead NOT IN (SELECT own FROM carried)
-        UNION SELECT path, lead, at FROM carried WHERE NOT is_merged
+        WHERE NOT is_free AND lead NOT IN (SELECT own FROM carried)
+        UNION SELECT path, lead, at FROM carried WHERE NOT is_free
     )";
 const OFFERED: &str = "SELECT json_object('id', id, 'run', run, 'tries', tries, 'harm', up.harm,
         'misses', misses, 'looks', coalesce(looks, 0), 'added_ms', added_ms,

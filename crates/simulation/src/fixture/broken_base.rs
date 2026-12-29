@@ -47,6 +47,7 @@ pub(super) fn replay() -> Result<()> {
     };
     waits(case)?;
     answered(case).context("a repair cut off after its answer")?;
+    beside(case).context("another repair of the same file")?;
     crowded(case).context("more held repairs than open runs")?;
     gone(case, TURNED, "mended\n")?;
     gone(case, TURNED, "Math.min.n\n").context("a draft that breaks a check over a fixed bug")?;
@@ -183,6 +184,29 @@ fn answered(case: Sample) -> Result<()> {
     assert_eq!((last.ticket.id, last.outcome), (id, Outcome::Ready));
     assert_eq!(last.ticket.base, repo.base()?, "checked on an old main");
     assert_eq!(team.model.calls, 5, "paid twice for one draft");
+    Ok(())
+}
+
+fn beside(case: Sample) -> Result<()> {
+    let dir = tempdir()?;
+    let repo = init(dir.path(), case)?;
+    intent::commit(&repo, MARK, Some("broken\n"))?;
+    let mut team = script::script(case)?;
+    let first = round(&repo, &mut team, true)?.context("missing round")?;
+    let other = Sample {
+        probe: Box::leak(format!("{}\nconst again = 1\n", case.probe).into_boxed_str()),
+        ..case
+    };
+    let mut bug = resume::found(other, None)?;
+    let claim = bug.claim.as_mut().context("no claim")?;
+    claim.severity = Some(symbiote_core::Severity::Critical);
+    repo.add_row(&bug.draft())?;
+    let mut team = script::script(other)?;
+    team.model.calls = 1;
+    let next = round(&repo, &mut team, true)?;
+    let next = next.context("held back by a waiting repair")?;
+    assert_ne!(next.ticket.id, first.ticket.id);
+    assert_eq!(team.model.calls, 3, "no draft of its own");
     Ok(())
 }
 
