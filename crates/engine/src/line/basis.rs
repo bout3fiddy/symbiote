@@ -14,12 +14,14 @@ use symbiote_core::{Lens, Outcome::Disputed, Step, clipped};
 pub(super) const KNOWN_BYTES_MAX: [usize; 2] = [24 * 1024, 48 * 1024];
 pub(super) const KNOWN_MAX: u32 = 1024;
 const RULES_MAX: u32 = 4;
-const HINTS_MAX: u32 = 3;
+const HINTS_MAX: usize = 3;
 const HINTS_KEY: &str = "unproven_hints_from_another_model";
 const HINTS: &str = "SELECT (SELECT json_group_array(json(hint)) FROM (
-        SELECT body ->> '$.hint' AS hint FROM line WHERE kind = 'invariant' AND hint IS NOT NULL
+        SELECT value ->> 1 AS hint FROM line, json_each(coalesce(body -> '$.hints',
+            json_array(json_array(line.id, body -> '$.hint'))))
+        WHERE kind = 'invariant' AND hint IS NOT NULL
             AND (line.id = wanted.value OR body ->> '$.covered_by' = wanted.value)
-        ORDER BY line.id DESC LIMIT ?2
+        ORDER BY value ->> 0 DESC, line.id, key LIMIT ?2
     )) FROM json_each(?1) AS wanted ORDER BY wanted.key";
 const SIBLINGS_MAX: u32 = 64;
 const KNOWN: &str = "SELECT json_quote(line.words
@@ -133,8 +135,10 @@ impl Row {
             Body::Invariant(invariant) => {
                 tell("invariant", json!(self.words));
                 tell("harm", json!(invariant.harm));
-                if has_files && let Some(hint) = &invariant.hint {
-                    tell(HINTS_KEY, json!([hint]));
+                if has_files && (invariant.hint.is_some() || !invariant.hints.is_empty()) {
+                    let hints = invariant.hints.iter().map(|(_, hint)| hint);
+                    let all = hints.chain(&invariant.hint).map(|hint| json!(hint));
+                    tell(HINTS_KEY, all.collect());
                 }
                 let spans = Some(&invariant.spans).filter(|spans| !spans.is_empty());
                 tell("spans", json!(spans));
@@ -487,9 +491,7 @@ pub(crate) fn write_down(
             put_back(db, row, 0)?;
             continue;
         };
-        if matches!(&row.body, Body::Project(doc) if doc.action.is_some()) {
-            keep_new_rules(db, entries, row.id, model)?;
-        }
+        assert!(entries.len() <= 2 * INVARIANTS_MAX);
         write_below(db, (row, basis, plan), entries, model)?;
     }
     match held[0].body {
@@ -500,64 +502,48 @@ pub(crate) fn write_down(
 
 fn keep_new_rules(
     db: &Saving<'_>,
+    row: &Row,
     entries: &mut Vec<Entry>,
-    parent: u64,
-    model: &str,
+    below: impl Fn(&Entry) -> Result<()>,
 ) -> Result<()> {
-    const EXISTS: &str = "SELECT EXISTS (SELECT 1 FROM line
-        WHERE kind = 'invariant' AND outcome IS NOT 'stale'
-            AND (same = json_array(?1, NULL) OR words = ?2 COLLATE NOCASE))";
+    const KNOWN: &str = "SELECT json_array(id, (SELECT max(id) FROM line), json(body))
+        FROM line WHERE kind = 'invariant' AND outcome IS NOT 'stale'
+            AND (same = json_array(?1, NULL) OR words = ?2 COLLATE NOCASE)
+        ORDER BY words = ?2 COLLATE NOCASE DESC, outcome IS 'duplicate',
+            body ->> '$.book' IS NULL, id LIMIT 1";
     assert!(entries.len() <= INVARIANTS_MAX);
-    let mut seen = BTreeSet::new();
     for entry in std::mem::take(entries) {
         let Entry::Invariant(rule) = &entry else {
             bail!("expected a rule for the action")
         };
-        let key = plain(&rule.words);
-        let known: bool = db.query_row(EXISTS, (&key, &rule.words), |row| row.get(0))?;
-        if known && let Some(hint) = &rule.hint {
-            let same = json!([parent, key, hint]).to_string();
-            let Some(id) = rows::<u64>(db, &shelved(WORDED), (None::<u64>, &rule.words))?.pop()
-            else {
-                continue;
-            };
-            let mut body = Body::rule(None, rule.harm, vec![]);
-            if let Body::Invariant(saved) = &mut body {
-                saved.hint = Some(hint.clone());
-                saved.security = rule.security;
-            }
-            let draft = Draft {
-                parent: Some(parent),
-                words: rule.words.clone(),
-                body,
-                added_by: model.into(),
-                run: None,
-            };
-            cover(db, add_as(db, &draft, Some(&same))?, id)?;
-        } else if !known && seen.insert(key) {
+        let key = (plain(&rule.words), &rule.words);
+        let mut found = rows::<(u64, u64, Invariant)>(db, KNOWN, key)?;
+        let Some((id, last, mut known)) = found.pop() else {
+            below(&entry)?;
             entries.push(entry);
-        }
+            continue;
+        };
+        assert!(id <= last);
+        let hint = rule.hint.as_ref().context("missing action hint")?;
+        known.hints.extend(known.hint.take().map(|old| (id, old)));
+        known.hints.insert(0, (last, hint.clone()));
+        known.hints.truncate(HINTS_MAX);
+        let body = database::record(&known, ROW_BYTES_MAX)?;
+        let saved = db.execute("UPDATE line SET body = ?2 WHERE id = ?1", (id, body))?;
+        assert_eq!(saved, 1);
     }
-    assert_eq!(entries.len(), seen.len());
-    Ok(())
+    let outcome = [Outcome::Written, Outcome::NoFinding][usize::from(entries.is_empty())];
+    conclude(db, row, outcome)
 }
 
 fn write_below(
     db: &Saving<'_>,
     (row, basis, plan): (&Row, &Basis, &Plan),
-    entries: &[Entry],
+    entries: &mut Vec<Entry>,
     model: &str,
 ) -> Result<()> {
     assert!(!model.is_empty());
-    assert!(entries.len() <= 2 * INVARIANTS_MAX);
     let source = basis.source.as_deref().unwrap_or_default();
-    let is_empty = entries.iter().all(|entry| matches!(entry, Entry::Filed(_)));
-    let outcome = [Outcome::Written, Outcome::NoFinding][usize::from(is_empty)];
-    match row.body {
-        Body::Bug(_) if outcome == Outcome::Written => {}
-        Body::Bug(_) if tries(db, row)?[0] < LOOKS_MAX => put_back(db, row, 0)?,
-        _ => conclude(db, row, outcome)?,
-    }
     let below = |entry: &Entry| {
         let (words, body) = match entry {
             Entry::Filed(filing) => return file(db, row.id, (filing, row.id), model),
@@ -608,6 +594,16 @@ fn write_below(
             _ => Ok(()),
         }
     };
+    if matches!(&row.body, Body::Project(doc) if doc.action.is_some()) {
+        return keep_new_rules(db, row, entries, below);
+    }
+    let is_empty = entries.iter().all(|entry| matches!(entry, Entry::Filed(_)));
+    let outcome = [Outcome::Written, Outcome::NoFinding][usize::from(is_empty)];
+    match row.body {
+        Body::Bug(_) if outcome == Outcome::Written => {}
+        Body::Bug(_) if tries(db, row)?[0] < LOOKS_MAX => put_back(db, row, 0)?,
+        _ => conclude(db, row, outcome)?,
+    }
     entries.iter().try_for_each(below)
 }
 

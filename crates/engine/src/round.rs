@@ -925,7 +925,8 @@ impl Round {
                 line::hold(db, bug, until_ms)?;
                 return Ok(ended);
             }
-            if ticket.bug.is_some() || matches!(by, CutOff::Paused(_) | CutOff::Stopped) {
+            let wrote = !over.is_empty() && talk::has(db, id, "derive")?;
+            if wrote || ticket.bug.is_some() || matches!(by, CutOff::Paused(_) | CutOff::Stopped) {
                 return state::leave(db, id, by);
             }
             state::finish(db, ticket, Outcome::Interrupted)

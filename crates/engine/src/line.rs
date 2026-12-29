@@ -237,6 +237,8 @@ pub struct Invariant {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hint: Option<Hint>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub hints: Vec<(u64, Hint)>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub spans: Vec<Said>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub book: Option<u64>,
@@ -398,6 +400,7 @@ impl Body {
             formula,
             harm,
             hint: None,
+            hints: Vec::new(),
             spans,
             book: None,
             covered_by: None,

@@ -184,7 +184,7 @@ impl Trace {
                 let paused = stage.meter.reason.as_deref() == Some("provider_budget_paused");
                 let truth = match (job, &*stage.result) {
                     (_, "interrupted") => continue,
-                    (Action::Review, "error") if paused => continue,
+                    (Action::Review | Action::Derive, "error") if paused => continue,
                     (Action::Repair, "no_valid_edit") => Truth::Shown(false),
                     (Action::Repair, _) => drafted(&stages[at + 1..], fate),
                     _ if is_vetoed => Truth::Open,
