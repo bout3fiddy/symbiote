@@ -1,5 +1,5 @@
 use crate::inference::shown;
-use crate::machine::{Copy, Limits, Machine, passing};
+use crate::machine::{Copy, Limits, Machine, base, names, passing};
 use crate::sandbox::Unavailable;
 use anyhow::{Result, anyhow};
 use std::sync::Arc;
@@ -95,6 +95,9 @@ pub fn start(
             copy.drop()?;
             ran.map(Some)
         };
+        if !names(machine)?.contains(&base(&plan)) {
+            return Err(Unavailable::BUSY.into());
+        }
         let Some(one) = ran(&first)? else {
             return Ok(Answer::Passed);
         };

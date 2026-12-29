@@ -459,7 +459,13 @@ fn moved(seat: &Seat<'_>) -> Result<()> {
     seat.once(2)?;
     another(repo, "more")?;
     assert_eq!(seat.status()?, None, "told of an old commit");
-    assert!(seat.once(0).is_err(), "another commit's copy");
+    let mut idle = seat.start()?.context("nothing to run")?;
+    let early = (0..POLLS_MAX).find_map(|_| {
+        std::thread::sleep(POLL);
+        idle.hear(repo).err()
+    });
+    let early = early.context("ran before its copy was prepared")?;
+    assert_eq!(early.downcast_ref(), Some(&Unavailable::BUSY), "{early:#}");
     prepare(repo)?;
     seat.once(2)?;
     assert!(seat.status()?.is_some(), "never tried the new commit");
