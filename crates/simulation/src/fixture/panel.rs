@@ -619,7 +619,7 @@ fn resumed(repo: &Repo, plan: &mut Plan, snap: &Snapshot) -> Result<()> {
     let fault = fault.expect_err("went on without money");
     assert!(fault.is::<BudgetStop>());
     for who in &first.over {
-        let over = "DELETE FROM talk WHERE who = ?1";
+        let over = "DELETE FROM talk WHERE run = 1 AND who = ?1";
         assert_eq!(repo.write(over, [who])?, 1);
     }
     let kept = team.model.asked[1].clone();
