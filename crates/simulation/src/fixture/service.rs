@@ -1,4 +1,5 @@
 use super::intent::controller;
+use super::rebase::stacked;
 use super::*;
 use crate::pace::{Offer, fill};
 use std::collections::BTreeSet;
@@ -11,7 +12,7 @@ use std::time::{Duration, Instant};
 use symbiote_core::accept::{Gate, Merge};
 use symbiote_core::request::Charge;
 use symbiote_core::schedule::DELIVERY_WAIT_SECS;
-use symbiote_engine::acceptance::{Bundle, Policy, Remote, SignIn};
+use symbiote_engine::acceptance::{Bundle, Paused, Policy, Remote, SignIn};
 use symbiote_engine::advisory::AdvisorySource;
 use symbiote_engine::{Connection, LEASE_WAIT, Lease, Origin, Sheet};
 use symbiote_providers::budget::{Pace, store};
@@ -30,6 +31,9 @@ for _ in $(seq 6000); do
 done
 ";
 const WAITS_DIGEST: &str = "7ca50e3b808f6d53c9cf67bfb077ad15d85177f8d85301e2a92efa9baf8cfddd";
+const ANSWERS: u64 = 4;
+pub(super) const BAD: &str = "0 + ";
+pub(super) const RIVAL: &str = "refs/rival";
 static STOP: AtomicBool = AtomicBool::new(false);
 static NEXT_STOP: AtomicBool = AtomicBool::new(false);
 static ROOM: idle::Room = idle::Room::new();
@@ -44,6 +48,9 @@ pub(super) fn replay() -> Result<()> {
     broken_beside(case).context("a round that breaks off beside a long hunt")?;
     followed(case).context("a loop that begins while another ends")?;
     abandoned(case).context("a loop that dies while it ends")?;
+    for answer in 1..=ANSWERS {
+        passed_on(answer).with_context(|| format!("a shared push handed over at {answer}"))?;
+    }
     handed_in(case).context("a bug handed in during a long hunt")?;
     panicked(case).context("a loop whose worker panics")?;
     crowded(case).context("a jar with two places left")?;
@@ -57,6 +64,7 @@ pub(super) fn replay() -> Result<()> {
 struct Switches {
     is_down: AtomicBool,
     is_lost: AtomicBool,
+    is_quiet: AtomicBool,
     is_spent: AtomicBool,
     is_reachable: AtomicBool,
     logins: AtomicU64,
@@ -67,6 +75,8 @@ struct Switches {
     is_asked_on: AtomicBool,
     is_costly: AtomicBool,
     is_broken: AtomicBool,
+    answers: AtomicU64,
+    ends_after: AtomicU64,
 }
 
 struct Stage {
@@ -223,12 +233,28 @@ impl SignIn for Door {
 }
 
 #[derive(Clone)]
-struct Upstream {
+pub(super) struct Upstream {
     repo: Arc<Repo>,
     switches: Arc<Switches>,
 }
 
 impl Upstream {
+    pub(super) fn new(repo: &Repo) -> Self {
+        Self {
+            repo: Arc::new(repo.clone()),
+            switches: Arc::default(),
+        }
+    }
+
+    fn answered(&self) -> Result<()> {
+        let nr = self.switches.answers.fetch_add(1, Ordering::Relaxed) + 1;
+        if nr == self.switches.ends_after.load(Ordering::Relaxed) {
+            STOP.store(true, Ordering::Relaxed);
+            bail!("GitHub transport failed");
+        }
+        Ok(())
+    }
+
     fn tip(&self, branch: &str) -> Result<Option<String>> {
         let name = format!("refs/heads/{branch}");
         let found = self.repo.git(&["ls-remote", "origin", &name])?;
@@ -236,7 +262,7 @@ impl Upstream {
     }
 
     fn push(&self, head: &str, branch: &str) -> Result<()> {
-        let refs = format!("{head}:refs/heads/{branch}");
+        let refs = format!("+{head}:refs/heads/{branch}");
         self.repo.git(&["push", "-q", "origin", &refs])?;
         Ok(())
     }
@@ -248,21 +274,28 @@ impl Remote for Upstream {
             self.switches.is_reachable.store(false, Ordering::Relaxed);
             bail!("GitHub transport failed");
         }
+        ensure!(!self.switches.is_quiet.load(Ordering::Relaxed), Paused);
         self.tip(&policy.branch)?.context("missing main")
     }
-    fn stage(&mut self, _: &Policy, bundle: &Bundle) -> Result<String> {
-        let parent = &bundle.ticket.base.head;
-        let commit = ["commit-tree", &bundle.tree, "-p", parent, "-m", "fix"];
+    fn stage(&mut self, _: &Policy, bundle: &Bundle, parent: &str) -> Result<String> {
+        let nr = symbiote_engine::now_ms()?.to_string();
+        let commit = ["commit-tree", &bundle.tree, "-p", parent, "-m", &nr];
         self.repo.git(&commit)
     }
     fn publish(&mut self, _: &Policy, branch: &str, head: &str) -> Result<()> {
-        self.push(head, branch)
+        self.push(head, branch)?;
+        self.answered()
     }
     fn branch(&mut self, _: &Policy, branch: &str) -> Result<Option<String>> {
         self.tip(branch)
     }
-    fn checks(&mut self, _: &Policy, _: &str, _: &str) -> Result<Gate> {
-        Ok(Gate::Passed)
+    fn checks(&mut self, _: &Policy, branch: &str, head: &str) -> Result<Gate> {
+        self.answered()?;
+        if self.tip(branch)?.as_deref() != Some(head) {
+            return Ok(Gate::Missing);
+        }
+        let is_bad = self.repo.git(&["grep", "-q", BAD, head]).is_ok();
+        Ok(if is_bad { Gate::Failed } else { Gate::Passed })
     }
     fn verify(&mut self, _: &Policy, head: &str, tree: &str, base: &str) -> Result<()> {
         let made = [format!("{head}^{{tree}}"), format!("{head}^")];
@@ -274,7 +307,14 @@ impl Remote for Upstream {
         Ok(self.repo.git(&["merge-base", head, tip])? == head)
     }
     fn merge(&mut self, policy: &Policy, head: &str) -> Result<Merge> {
-        self.push(head, &policy.branch)?;
+        if let Ok(rival) = self.repo.git(&["rev-parse", "-q", "--verify", RIVAL]) {
+            self.push(&rival, &policy.branch)?;
+            self.repo.git(&["update-ref", "-d", RIVAL])?;
+        }
+        if self.push(head, &policy.branch).is_err() {
+            return Ok(Merge::Refused);
+        }
+        self.answered()?;
         Ok(Merge::Confirmed)
     }
     fn delete_branch(&mut self, _: &Policy, branch: &str) -> Result<()> {
@@ -645,22 +685,8 @@ fn followed(case: Sample) -> Result<()> {
         seen.wake()?;
         seen.until("stopped")?;
         assert_eq!(repo.leaving()?, BTreeSet::from([1]));
-        let (mut stage, heard) = Stage::new(&repo, seen.home, false);
-        stage.lease = Some(repo.lease(LEASE_WAIT)?);
-        NEXT_STOP.store(false, Ordering::Relaxed);
-        let settings = Settings {
-            stop: || NEXT_STOP.load(Ordering::Relaxed),
-            ..settings(seen.home)
-        };
         report(&repo, "a limit is not kept", Some(path), None)?;
-        let next = Loop {
-            repo: &repo,
-            home: seen.home,
-            switches: &stage.upstream.switches,
-            heard,
-            stop: &NEXT_STOP,
-        };
-        serve(&stage, &settings, next, |next| {
+        succeed(&repo, seen, |next| {
             assert_eq!(next.until("dispatch")?["id"], 2, "waited for the last step");
             assert_eq!(next.until("finished")?["run"]["id"], 2);
             assert_eq!(repo.working()?.first().map(|run| run.id), Some(1));
@@ -677,6 +703,79 @@ fn followed(case: Sample) -> Result<()> {
         assert_eq!(ends, ["found"], "began a step of the last loop anew");
         Ok(())
     })
+}
+
+fn succeed(
+    repo: &Arc<Repo>,
+    last: &Loop<'_>,
+    act: impl FnOnce(&Loop<'_>) -> Result<()>,
+) -> Result<()> {
+    let (mut stage, heard) = Stage::new(repo, last.home, false);
+    stage.lease = Some(repo.lease(LEASE_WAIT)?);
+    NEXT_STOP.store(false, Ordering::Relaxed);
+    let settings = Settings {
+        stop: || NEXT_STOP.load(Ordering::Relaxed),
+        ..settings(last.home)
+    };
+    let next = Loop {
+        repo,
+        home: last.home,
+        switches: &stage.upstream.switches,
+        heard,
+        stop: &NEXT_STOP,
+    };
+    serve(&stage, &settings, next, act)
+}
+
+fn passed_on(answer: u64) -> Result<()> {
+    let dir = tempdir()?;
+    let (connected, ids) = stacked::queue(dir.path(), None)?;
+    let repo = Arc::new(connected.repo);
+    let origin = Repo::open(&dir.path().join("work"))?;
+    add(&origin, "zone.ts", "export const zone = 1\n")?;
+    origin.git(&["push", "-q", "../bare", "main"])?;
+    repo.refresh()?;
+    let sign_in = |on: &Loop<'_>| {
+        on.switches.is_reachable.store(true, Ordering::Relaxed);
+        on.switches.revision.store(1, Ordering::Relaxed);
+    };
+    attached(&repo, true, repo.hunts_today()? + 1, |seen| {
+        seen.until("sandbox_unavailable")?;
+        seen.switches.is_held.store(true, Ordering::Relaxed);
+        seen.switches.is_fruitless.store(true, Ordering::Relaxed);
+        seen.switches.is_down.store(false, Ordering::Relaxed);
+        seen.switches.ends_after.store(answer, Ordering::Relaxed);
+        seen.wake()?;
+        let at_work = BTreeSet::from([seen.until("dispatch")?["id"].as_u64().context("no run")?]);
+        sign_in(seen);
+        idle::until("the end", || {
+            STOP.load(Ordering::Relaxed) || seen.nudge().is_err()
+        })?;
+        seen.until("stopped")?;
+        assert_eq!(repo.leaving()?, at_work);
+        let phase =
+            "SELECT body -> '$.phase' FROM line WHERE json_array_length(body, '$.group') = 3";
+        let phase = repo
+            .read::<Value>(phase, [])?
+            .pop()
+            .context("nothing in hand")?;
+        let expected = ["publishing", "checking", "merging", "monitoring"][answer as usize - 1];
+        assert!(phase[expected].is_string(), "{phase} instead of {expected}");
+        succeed(&repo, seen, |next| {
+            sign_in(next);
+            idle::until("the landings", || {
+                next.nudge().is_ok() && repo.deliveries().is_ok_and(|open| open.is_empty())
+            })?;
+            assert_eq!(repo.leaving()?, at_work, "waited for the last step");
+            seen.switches.is_held.store(false, Ordering::Relaxed);
+            idle::until("the last step", || {
+                repo.leaving().is_ok_and(|runs| runs.is_empty())
+            })
+        })
+    })?;
+    let pushed = stacked::pushed(dir.path())?;
+    assert_eq!(pushed.len(), 4, "pushed twice or not at all: {pushed:?}");
+    stacked::check_landed(&repo, &ids)
 }
 
 fn abandoned(case: Sample) -> Result<()> {
@@ -825,8 +924,21 @@ fn signs_in(seen: &Loop<'_>) -> Result<()> {
     Ok(())
 }
 
+fn keeps_quiet(seen: &Loop<'_>) -> Result<()> {
+    let logins = seen.logins();
+    seen.switches.is_quiet.store(true, Ordering::Relaxed);
+    for _ in 0..2 {
+        seen.nudge()?;
+        seen.until("github_attention")?;
+    }
+    assert_eq!(seen.logins(), logins, "signed in again in a pause");
+    seen.switches.is_quiet.store(false, Ordering::Relaxed);
+    Ok(())
+}
+
 fn connected(origin: &Repo) -> Result<Connection> {
     origin.git(&["config", "receive.denyCurrentBranch", "ignore"])?;
+    origin.git(&["config", "receive.denyNonFastForwards", "true"])?;
     let url = format!("file://{}", origin.root.display());
     let connected = connect(Path::new(&url), Access::Preview)?;
     let repo = &connected.repo;
@@ -927,10 +1039,13 @@ fn delivered(case: Sample) -> Result<()> {
         assert!(!seen.rests()?, "forgot a finished fix");
         add(&origin, "other.py", case.source)?;
         seen.switches.is_reachable.store(true, Ordering::Relaxed);
-        for _ in 0..rebase::SETTLE_STEPS_MAX {
+        for nr in 0..rebase::SETTLE_STEPS_MAX {
             seen.wake()?;
             if seen.rests()? {
                 break;
+            }
+            if nr == 0 {
+                keeps_quiet(seen)?;
             }
         }
         let run = repo.inspect(repo.last_run()?, false)?;
@@ -953,6 +1068,6 @@ fn delivered(case: Sample) -> Result<()> {
         seen.switches.is_reachable.store(true, Ordering::Relaxed);
         assert!(seen.rests()?, "slept through a login");
         assert_eq!(seen.logins(), logins, "dropped a pending login");
-        Ok(())
+        keeps_quiet(seen)
     })
 }

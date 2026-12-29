@@ -1,0 +1,569 @@
+use super::alone::move_main;
+use super::approved::two;
+use super::queued::{Burst, another, fill};
+use super::*;
+use crate::fixture::hardening::switch_on;
+use crate::fuse::{self, Cut, SAVES_MAX};
+
+const TURNS_MAX: usize = 8 * SETTLE_STEPS_MAX;
+const WRITES: u32 = 5;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Event {
+    Passes,
+    RedCheck,
+    RedMain,
+    Overlaps,
+    RiderRefused,
+    LeadRefused,
+    RefusedLate,
+    Pushed,
+    PartMerged,
+    NewPolicy,
+    Verifier,
+    Behind,
+    Touched,
+    PartRed,
+    FirstRed,
+    Lost,
+    Crowded,
+    UpdateLead,
+    UpdateRider,
+    TriedLead,
+    TriedRider,
+    LostWhole,
+    RedMoved,
+    RedUnsure,
+    Unmade,
+}
+
+pub(super) struct Pair {
+    pub(super) run: Burst,
+    pub(super) ids: Vec<u64>,
+}
+
+pub(super) fn replay(case: Sample) -> Result<()> {
+    for event in [
+        Event::Passes,
+        Event::RedCheck,
+        Event::RedMain,
+        Event::Overlaps,
+        Event::RiderRefused,
+        Event::LeadRefused,
+        Event::RefusedLate,
+        Event::Pushed,
+        Event::PartMerged,
+        Event::NewPolicy,
+        Event::Verifier,
+    ] {
+        meets(case, event).with_context(|| format!("two fixes in one check, {event:?}"))?;
+    }
+    for event in [
+        Event::Passes,
+        Event::Behind,
+        Event::Touched,
+        Event::RedCheck,
+        Event::PartRed,
+        Event::FirstRed,
+        Event::Lost,
+        Event::Crowded,
+        Event::UpdateLead,
+        Event::UpdateRider,
+        Event::TriedLead,
+        Event::TriedRider,
+        Event::LostWhole,
+        Event::RedMoved,
+        Event::RedUnsure,
+        Event::Unmade,
+    ] {
+        several(case, event).with_context(|| format!("several fixes in one check, {event:?}"))?;
+    }
+    untested(case)?;
+    for turn in 1..=WRITES {
+        cut(case, false, SAVES_MAX, turn).with_context(|| format!("lost write {turn}"))?;
+    }
+    every_save(case, false)
+}
+
+pub(super) fn every_save(case: Sample, is_behind: bool) -> Result<()> {
+    let mut saves = 0;
+    while cut(case, is_behind, saves, 0).with_context(|| format!("{is_behind} {saves}"))? {
+        saves += 1;
+    }
+    assert!(saves > 0);
+    Ok(())
+}
+
+pub(super) fn pair(root: &Path, case: Sample) -> Result<Pair> {
+    let (run, ids) = queue(root, &[another(case, "other"), case])?;
+    Ok(Pair { run, ids })
+}
+
+impl Pair {
+    pub(super) fn step(&mut self, id: u64) -> Result<Value> {
+        let told = self.run.step(id);
+        let main = &self.run.host.main;
+        self.run.repo.git(&["reset", "-q", "--hard", main])?;
+        told
+    }
+
+    pub(super) fn settle(&mut self) -> Result<()> {
+        for _ in 0..TURNS_MAX {
+            let Some(id) = self.run.repo.due_delivery(u64::MAX, &|_| false)? else {
+                ensure!(self.run.repo.approvals()?.is_empty(), "left a fix behind");
+                return Ok(());
+            };
+            self.step(id)?;
+        }
+        bail!("never settled")
+    }
+
+    pub(super) fn push(&mut self) -> Result<String> {
+        let told = self.step(self.ids[0])?;
+        let head = told["pending"]["phase"]["checking"].as_str();
+        Ok(head.context("not pushed")?.to_owned())
+    }
+
+    pub(super) fn delivery(&self, nr: usize) -> Result<Value> {
+        Ok(self.run.repo.inspect(self.ids[nr], false)?["delivery"].clone())
+    }
+
+    fn touched(&self, nr: usize) -> Result<String> {
+        let receipt = self.delivery(nr)?;
+        let merged = receipt["merged"].as_str().context("not merged")?;
+        let range = format!("{merged}^..{merged}");
+        self.run.repo.git(&["diff", "--name-only", &range])
+    }
+
+    pub(super) fn blamed(&self) -> Result<u64> {
+        let sql = "SELECT json_quote(coalesce(max((body ->> '$.tries')
+            + json_array_length(body, '$.failed')), 0)) FROM line WHERE kind = 'approval'";
+        let blamed = self.run.repo.read::<u64>(sql, [])?.pop();
+        blamed.context("no approval")
+    }
+
+    fn row(&self, nr: usize) -> Result<u64> {
+        let open = self.run.repo.approvals()?;
+        let row = open.iter().find(|row| row.run == Some(self.ids[nr]));
+        Ok(row.context("not open")?.id)
+    }
+
+    pub(super) fn refuse(&mut self, nr: usize) -> Result<()> {
+        let row = self.row(nr)?;
+        let host = &mut self.run.host;
+        let open = || match nr {
+            0 => Ok(host),
+            _ => bail!("signed in for a rider"),
+        };
+        self.run.repo.refuse(row, ("not this", false), open)?;
+        Ok(())
+    }
+}
+
+fn strike(pair: &mut Pair, event: Event, tip: &str) -> Result<()> {
+    let rider = pair.run.repo.git(&["rev-parse", &format!("{tip}^")])?;
+    let verifier = pair.run.repo.state_dir.join("reject-verify");
+    match event {
+        Event::Passes | Event::Overlaps | Event::Verifier => {}
+        Event::RedCheck => {
+            pair.run.host.told.insert(tip.to_owned(), Gate::Failed);
+        }
+        Event::RedMain => pair.run.host.denied = true,
+        Event::RiderRefused => pair.refuse(1)?,
+        Event::LeadRefused => pair.refuse(0)?,
+        Event::Pushed => move_main(&mut pair.run, "notes.md", "someone else\n")?,
+        Event::PartMerged => {
+            pair.run.host.merged.push(rider.clone());
+            pair.run.host.main = rider;
+            let main = &pair.run.host.main;
+            pair.run.repo.git(&["reset", "-q", "--hard", main])?;
+        }
+        Event::NewPolicy => {
+            let file = pair.run.repo.state_dir.join("github.json");
+            let mut policy: Value = serde_json::from_slice(&fixture_bytes(&file)?)?;
+            policy["app_id"] = json!(policy["app_id"].as_u64().context("no app")? + 1);
+            fs::write(file, serde_json::to_vec(&policy)?)?;
+        }
+        _ => bail!("only for several fixes"),
+    }
+    if verifier.exists() {
+        fs::remove_file(verifier)?;
+    }
+    Ok(())
+}
+
+fn meets(case: Sample, event: Event) -> Result<()> {
+    let dir = tempdir()?;
+    let mut pair = pair(dir.path(), case)?;
+    if event == Event::Overlaps {
+        let shared = "UPDATE run SET record =
+            json_set(record, '$.companions', json_array('other.ts')) WHERE id = ?1";
+        assert_eq!(pair.run.repo.write(shared, [pair.ids[1]])?, 1);
+    }
+    let tip = pair.push()?;
+    let rider = pair.run.repo.git(&["rev-parse", &format!("{tip}^")])?;
+    let is_shared = rider != pair.run.repo.base()?.head;
+    assert_eq!(is_shared, event != Event::Overlaps);
+    if is_shared {
+        assert_eq!(
+            pair.run.repo.due_delivery(u64::MAX, &|_| false)?,
+            Some(pair.ids[0])
+        );
+        let alone = pair.step(pair.ids[1]);
+        assert!(alone.is_err(), "a rider went its own way");
+    }
+    if event == Event::Verifier {
+        fs::write(pair.run.repo.state_dir.join("reject-verify"), "1")?;
+        pair.step(pair.ids[0])?;
+        assert_eq!(pair.blamed()?, 0, "blamed for what another may have done");
+        assert_eq!(pair.run.repo.approvals()?.len(), 2);
+    }
+    if event == Event::RefusedLate {
+        return overtaken(pair);
+    }
+    strike(&mut pair, event, &tip)?;
+    if event == Event::RedCheck {
+        assert_eq!(pair.step(pair.ids[0])?["rerun"], true);
+        assert_eq!(pair.blamed()?, 0, "blamed for a shared check");
+        assert!(pair.run.host.branch.is_none(), "left its branch behind");
+    }
+    if event == Event::RedMain {
+        pair.step(pair.ids[0])?;
+        pair.run.host.told.insert(tip.clone(), Gate::Failed);
+    }
+    pair.settle()?;
+    ended(&pair, event, (&tip, &rider))
+}
+
+fn overtaken(mut pair: Pair) -> Result<()> {
+    let row = pair.row(1)?;
+    let merging = "UPDATE line SET body = json_set(body, '$.phase',
+            json_object('merging', body ->> '$.phase.checking'))
+        WHERE kind = 'approval' AND body ->> '$.group' IS NOT NULL";
+    assert_eq!(pair.run.repo.write(merging, [])?, 1);
+    let host = &mut pair.run.host;
+    let late = pair.run.repo.refuse(row, ("not this", false), || Ok(host));
+    let why = late.err().context("refused what is being merged")?;
+    assert!(why.to_string().contains("being merged"), "{why:#}");
+    assert_eq!(pair.run.repo.approvals()?.len(), 2, "lost one of them");
+    Ok(())
+}
+
+fn ended(pair: &Pair, event: Event, (tip, rider): (&str, &str)) -> Result<()> {
+    let receipts = [pair.delivery(0)?, pair.delivery(1)?];
+    let refused = match event {
+        Event::LeadRefused => Some(0),
+        Event::RiderRefused => Some(1),
+        _ => None,
+    };
+    for (nr, receipt) in receipts.iter().enumerate() {
+        let outcome = if refused == Some(nr) {
+            "rejected"
+        } else {
+            "landed"
+        };
+        assert_eq!(receipt["outcome"], outcome, "{receipt}");
+    }
+    let pushes = pair.run.host.published.len();
+    let expected = match event {
+        Event::Passes | Event::RedMain => (1, 1),
+        Event::RedCheck => (3, 2),
+        Event::Overlaps => (2, 2),
+        Event::RiderRefused | Event::LeadRefused => (2, 1),
+        _ => (pushes, pair.run.host.merges),
+    };
+    assert!(event != Event::PartMerged || pair.run.host.merges == 1);
+    assert_eq!((pushes, pair.run.host.merges), expected);
+    if matches!(event, Event::Passes | Event::RedMain) {
+        assert_eq!(receipts[0]["merged"], tip);
+        assert_eq!(receipts[1]["merged"], rider);
+        assert_eq!(pair.touched(0)?, "other.test.ts\nother.ts");
+        assert_eq!(pair.touched(1)?, "range.test.ts\nrange.ts");
+    }
+    if event == Event::PartMerged {
+        assert_eq!(receipts[1]["merged"], rider, "a landed fix called stale");
+    }
+    let kept = "SELECT id FROM line WHERE kind = 'approval' AND body ->> '$.group' IS NOT NULL";
+    let kept = pair.run.repo.read::<u64>(kept, [])?;
+    assert!(kept.is_empty(), "the older program can't read this");
+    assert!(pair.run.host.branch.is_none(), "left a branch behind");
+    let came_back = &pair.run.repo.report(200)?["north_star"]["came_back"];
+    assert_eq!(*came_back, 0, "one of them blamed without proof");
+    if event == Event::RedMain {
+        for receipt in receipts {
+            assert_eq!([&receipt["gate"], &receipt["own"]], ["failed", "failed"]);
+            assert_eq!(receipt["shared"], true);
+        }
+        assert!(pair.run.repo.good_merges()?.is_empty());
+    }
+    Ok(())
+}
+
+pub(super) fn tested(repo: &Repo, case: Sample) -> Result<u64> {
+    let path = case.path.replace(".ts", ".test.ts");
+    let fix = [case.path, case.before, case.after];
+    let mut edit = edits(&[fix, [&path, "", case.probe]]);
+    let name = case.probe.split("test(").nth(1).context("no test")?;
+    let name = name.split(['\'', '"']).nth(1).context("no name")?;
+    edit["test"] = json!(name);
+    edit["invariant"] = json!(format!("The lower number wins in {}.", case.path));
+    let run = redone::round(repo, case, edit, false)?;
+    assert_eq!(run.outcome, Outcome::Ready);
+    Ok(run.ticket.id)
+}
+
+fn untested(case: Sample) -> Result<()> {
+    let dir = tempdir()?;
+    let (mut run, [lead, _]) = two(dir.path(), case)?;
+    let apart = "UPDATE run SET record = json_set(record, '$.companions', json_array())";
+    assert!(run.repo.write(apart, [])? > 1);
+    let told = run.step(lead)?;
+    assert!(told["pending"]["phase"]["checking"].is_string());
+    assert!(told["pending"]["group"].is_null(), "shared without a test");
+    Ok(())
+}
+
+fn several(case: Sample, event: Event) -> Result<()> {
+    let dir = tempdir()?;
+    let (mut run, ids) = many(dir.path(), case, event)?;
+    let mut links = vec![];
+    for _ in 0..TURNS_MAX {
+        let Some(id) = run.repo.due_delivery(u64::MAX, &|_| false)? else {
+            break;
+        };
+        let pushed = run.host.published.len();
+        let stepped = run.step(id);
+        run.repo.git(&["reset", "-q", "--hard", &run.host.main])?;
+        if run.host.published.len() > pushed {
+            let sql = "SELECT json_quote(id) FROM line
+                WHERE run = ?1 AND body ->> '$.refused' IS NOT NULL";
+            let marked = run.repo.read::<u64>(sql, [id])?;
+            assert!(marked.is_empty(), "stays alone for good");
+        }
+        if links.is_empty() && (stepped.is_err() || run.host.published.len() == 1) {
+            links = stack_of(&run, ids[0])?;
+            interfere(&mut run, event, &links)?;
+            let settled = match event {
+                Event::Crowded => Some(3),
+                Event::UpdateRider | Event::TriedRider => Some(2),
+                Event::UpdateLead | Event::TriedLead => Some(0),
+                _ => None,
+            };
+            if let Some(count) = settled {
+                assert_eq!(links.len(), count, "{event:?}");
+                return Ok(());
+            }
+        } else {
+            stepped?;
+        }
+        if matches!(event, Event::RedMoved | Event::RedUnsure) {
+            let sql = "SELECT json_quote(id) FROM line WHERE kind = 'approval'
+                AND body ->> '$.phase' = 'preparing' AND body ->> '$.refused' IS NULL
+                AND id NOT IN (SELECT value ->> '$.row' FROM line, json_each(body, '$.group'))";
+            let free = run.repo.read::<u64>(sql, [])?;
+            assert!(
+                links.is_empty() || free.is_empty(),
+                "shares before its check"
+            );
+        }
+    }
+    landed(&run, event, &ids, &links)
+}
+
+pub(super) fn queue(root: &Path, samples: &[Sample]) -> Result<(Burst, Vec<u64>)> {
+    let (last, more) = samples.split_last().context("no fix")?;
+    let case = Sample {
+        metadata: r#"{"packageManager":"bun@1.3.5","scripts":{"test":"bun test"}}"#,
+        ..*last
+    };
+    let repo = init(root, case)?;
+    fill(&repo, more)?;
+    switch_on(&repo)?;
+    let ids = samples.iter().map(|sample| tested(&repo, *sample));
+    let ids = ids.collect::<Result<Vec<u64>>>()?;
+    let run = Burst {
+        host: MemHost {
+            main: repo.base()?.head,
+            real: Some(Repo::open(root)?),
+            ..Default::default()
+        },
+        probe: RebaseProbe::new(case, Verdict::Approve)?,
+        repo,
+    };
+    Ok((run, ids))
+}
+
+fn many(root: &Path, case: Sample, event: Event) -> Result<(Burst, Vec<u64>)> {
+    let mut samples = vec![another(case, "other"), another(case, "third"), case];
+    if event == Event::RedCheck {
+        samples.insert(2, another(case, "fourth"));
+    }
+    let (mut run, ids) = queue(root, &samples)?;
+    if matches!(event, Event::Behind | Event::Touched) {
+        let (path, text) = match event {
+            Event::Touched => (
+                case.path,
+                format!("export const unrelated = 1\n{}", case.source),
+            ),
+            _ => ("notes.md", "someone else\n".into()),
+        };
+        move_main(&mut run, path, &text)?;
+    }
+    prepare(&mut run, event, &ids)?;
+    Ok((run, ids))
+}
+
+fn prepare(run: &mut Burst, event: Event, ids: &[u64]) -> Result<()> {
+    let rider = ids[1];
+    if matches!(event, Event::UpdateLead | Event::UpdateRider) {
+        let update = json!({"ids": [], "package": "zod", "from": "1.0.0", "to": "1.0.1",
+            "lockfile": "bun.lock", "manifest": "package.json", "section": "", "lock": ""});
+        let filed = "UPDATE line
+            SET body = json_set(body, '$.update', json(json_set(?2,
+                '$.manifest', run.record ->> '$.run.target')))
+            FROM run WHERE run.id = ?1 AND line.id = run.record ->> '$.run.bug'";
+        let of = ids[usize::from(event == Event::UpdateRider)];
+        let filed = run.repo.write(filed, (of, update.to_string()))?;
+        assert_eq!(filed, 1, "no bug row");
+    }
+    if matches!(event, Event::Lost | Event::LostWhole | Event::Unmade) {
+        run.host.lost_writes = 2;
+    }
+    if matches!(event, Event::TriedLead | Event::TriedRider) {
+        let tried = "UPDATE line SET body = json_set(body, '$.tries', 1)
+            WHERE kind = 'approval' AND run = ?1";
+        let of = ids[usize::from(event == Event::TriedRider)];
+        assert_eq!(run.repo.write(tried, [of])?, 1);
+    }
+    if event == Event::Crowded {
+        let later = "UPDATE line SET id = id + 1000 WHERE kind = 'approval' AND run >= ?1";
+        assert_eq!(run.repo.write(later, [rider])?, 2);
+        let runs = "WITH RECURSIVE nr(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM nr WHERE n < 8)
+            INSERT INTO run (id, record, proof, written)
+            SELECT 100 + n, json_set(record, '$.run.id', 100 + n), proof, 100 + n
+            FROM nr, run WHERE id = ?1";
+        assert_eq!(run.repo.write(runs, [rider])?, 8);
+        let refused = "INSERT INTO line (id, kind, same, words, added_by, run, body)
+            SELECT 400 + run.id, kind, run.id, words, added_by, run.id,
+                json_set(body, '$.left.id', run.id, '$.refused', format('%040x', run.id),
+                    '$.branch', format('symbiote/%d-%.12s', run.id, body ->> '$.commit'))
+            FROM line, run WHERE kind = 'approval' AND line.run = ?1 AND run.id > 100";
+        assert_eq!(run.repo.write(refused, [rider])?, 8);
+    }
+    Ok(())
+}
+
+fn stack_of(run: &Burst, lead: u64) -> Result<Vec<String>> {
+    let sql = "SELECT json_quote(value ->> '$.sha') FROM line, json_each(line.body, '$.group')
+        WHERE kind = 'approval' AND run = ?1 ORDER BY key";
+    run.repo.read::<String>(sql, [lead])
+}
+
+fn interfere(run: &mut Burst, event: Event, links: &[String]) -> Result<()> {
+    let at = match event {
+        Event::PartRed => Some(&links[1]),
+        Event::FirstRed | Event::Lost => Some(&links[0]),
+        Event::LostWhole => links.last(),
+        _ => None,
+    };
+    if event == Event::RedUnsure {
+        run.host.told.insert(run.host.main.clone(), Gate::Missing);
+    }
+    if matches!(event, Event::RedMoved | Event::RedUnsure) {
+        move_main(run, "notes.md", "someone else\n")?;
+    }
+    let is_red = [
+        Event::RedCheck,
+        Event::PartRed,
+        Event::FirstRed,
+        Event::RedMoved,
+        Event::RedUnsure,
+    ];
+    if is_red.contains(&event) {
+        let tip = links.last().context("no group")?.clone();
+        run.host.told.insert(tip, Gate::Failed);
+    }
+    if let Some(at) = at {
+        run.host.main.clone_from(at);
+        run.repo.git(&["reset", "-q", "--hard", at])?;
+    }
+    if matches!(event, Event::Lost | Event::LostWhole | Event::Unmade) {
+        run.host.lost_writes = 0;
+        waited(&run.repo)?;
+    }
+    Ok(())
+}
+
+fn landed(run: &Burst, event: Event, ids: &[u64], links: &[String]) -> Result<()> {
+    assert!(run.repo.approvals()?.is_empty(), "left a fix behind");
+    let mut receipts = vec![];
+    for id in ids {
+        let trace = run.repo.inspect(*id, false)?;
+        assert_eq!(
+            trace["outcome"], "landed",
+            "{event:?} {id} of {ids:?}: {}",
+            trace["delivery"]
+        );
+        receipts.push(trace["delivery"].clone());
+    }
+    let merges = match event {
+        Event::Touched | Event::FirstRed => 2,
+        Event::RedCheck => 4,
+        Event::LostWhole => 0,
+        Event::RedMoved | Event::RedUnsure | Event::Unmade => 3,
+        _ => 1,
+    };
+    assert_eq!(run.host.merges, merges, "{:?}", run.host.published);
+    if event == Event::PartRed {
+        for (receipt, sha) in receipts[1..].iter().zip(links) {
+            assert_eq!(receipt["merged"], **sha, "a landed fix called stale");
+            assert_eq!(receipt["shared"], true, "blamed alone for what two brought");
+        }
+    }
+    if matches!(event, Event::FirstRed | Event::Lost) {
+        assert_eq!(
+            receipts[1]["merged"], *links[0],
+            "a landed fix called stale"
+        );
+    }
+    if event == Event::LostWhole {
+        assert_eq!(receipts[0]["merged"], links[2], "a landed lead forgotten");
+    }
+    Ok(())
+}
+
+fn cut(case: Sample, is_behind: bool, saves: u64, lost: u32) -> Result<bool> {
+    let dir = tempdir()?;
+    let mut pair = pair(dir.path(), case)?;
+    if is_behind {
+        move_main(&mut pair.run, "notes.md", "someone else\n")?;
+    }
+    pair.run.host.lost_writes = lost;
+    pair.run.host.frail = Some(Repo::open(&pair.run.repo.root)?);
+    fuse::light(&pair.run.repo.store(), &crash::TABLES, Cut::AtSave)?;
+    fuse::refuel(&pair.run.repo.store(), saves)?;
+    let mut is_cut = false;
+    for _ in 0..TURNS_MAX {
+        let Some(id) = pair.run.repo.due_delivery(u64::MAX, &|_| false)? else {
+            break;
+        };
+        if pair.step(id).is_err() {
+            is_cut |= fuse::left(&pair.run.repo.store())? == 0;
+            fuse::refuel(&pair.run.repo.store(), SAVES_MAX)?;
+            pair.run.host.lost_writes = 0;
+            pair.run.repo = Repo::open(&pair.run.repo.root)?;
+            assert!(pair.run.repo.recover_workers()?.is_empty());
+            waited(&pair.run.repo)?;
+        }
+    }
+    ensure!(pair.run.repo.approvals()?.is_empty(), "left a fix behind");
+    for nr in [0, 1] {
+        ensure!(pair.delivery(nr)?["outcome"] == "landed", "lost a fix");
+    }
+    ensure!(pair.run.host.merges <= 2, "merged twice");
+    ensure!(
+        lost == 4 || pair.run.host.branch.is_none(),
+        "left a branch behind"
+    );
+    Ok(is_cut)
+}

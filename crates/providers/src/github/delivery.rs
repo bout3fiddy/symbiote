@@ -1,6 +1,6 @@
 use super::{
     Access,
-    wire::{Api, read},
+    wire::{Api, failed as lost, read},
 };
 use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
@@ -251,10 +251,10 @@ impl Remote for Github {
         Ok(revision(field(&branch["commit"], "sha")?)?.into())
     }
 
-    fn stage(&mut self, p: &Policy, bundle: &Bundle) -> Result<String> {
+    fn stage(&mut self, p: &Policy, bundle: &Bundle, parent: &str) -> Result<String> {
         revision(&bundle.tree)?;
         revision(&bundle.base_tree)?;
-        revision(&bundle.ticket.base.head)?;
+        revision(parent)?;
         let changes: Vec<_> = bundle
             .files
             .iter()
@@ -280,14 +280,14 @@ impl Remote for Github {
         let actor = json!({"name":"Symbiote","email":"symbiote@localhost"});
         let body = json!({
             "message":format!("Verified repair {}",bundle.ticket.id),
-            "tree":bundle.tree, "parents":[bundle.ticket.base.head],
+            "tree":bundle.tree, "parents":[parent],
             "author":actor, "committer":actor
         });
         assert_eq!(body["author"], body["committer"]);
         assert_eq!(body["tree"], tree["sha"]);
-        assert_eq!(body["parents"], json!([bundle.ticket.base.head]));
+        assert_eq!(body["parents"], json!([parent]));
         let commit = self.post(p, "git/commits", body)?;
-        matches_commit(&commit, &bundle.tree, &bundle.ticket.base.head)?;
+        matches_commit(&commit, &bundle.tree, parent)?;
         Ok(revision(field(&commit, "sha")?)?.into())
     }
 
@@ -515,10 +515,7 @@ impl Remote for Github {
         if matches!(result, Err(ureq::Error::StatusCode(404 | 422))) {
             return Ok(());
         }
-        let response = result.map_err(|error| match error {
-            ureq::Error::StatusCode(code) => anyhow::anyhow!("GitHub HTTP {code}"),
-            _ => anyhow::anyhow!("GitHub transport failed"),
-        })?;
+        let response = result.map_err(lost)?;
         ensure!(
             response.status().is_success() || matches!(response.status().as_u16(), 404 | 422),
             "unexpected GitHub delete response"

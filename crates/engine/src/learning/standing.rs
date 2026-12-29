@@ -107,8 +107,9 @@ impl Stage {
 
 impl Trace {
     pub(crate) fn fate(&self, proven: &Proven) -> Fate {
-        let is_landed = self.outcome == Some(Outcome::Landed);
-        let is_real = is_landed || self.run.bug.is_some_and(|bug| proven.bugs.contains(&bug));
+        let has_landed = self.outcome == Some(Outcome::Landed);
+        let is_real = has_landed || self.run.bug.is_some_and(|bug| proven.bugs.contains(&bug));
+        let is_landed = has_landed && !self.delivery.as_ref().is_some_and(Receipt::is_suspect);
         let is_red = |receipt: &Receipt| {
             let is_shown = receipt.gate == Gate::Failed || receipt.note.is_some();
             let is_refused = receipt.outcome == Outcome::Rejected && is_shown;

@@ -1,4 +1,5 @@
 mod dropped;
+mod paused;
 
 use anyhow::{Context, Result};
 use serde_json::{Value, json};
@@ -11,6 +12,7 @@ pub(super) fn replay() -> Result<()> {
     request_policy();
     context_policy()?;
     dropped::replay()?;
+    paused::replay()?;
     suites();
     parser_sweep()
 }

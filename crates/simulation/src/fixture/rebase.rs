@@ -4,7 +4,6 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 use symbiote_core::accept::Gate;
 
-mod abreast;
 mod alone;
 mod apart;
 mod approved;
@@ -15,11 +14,15 @@ mod freed;
 mod gates;
 mod independent;
 pub(super) mod interrupted;
+mod lost;
 mod once;
 mod patient;
 mod queued;
 mod redone;
 mod reopened;
+mod shared;
+mod split;
+pub(super) mod stacked;
 mod tested;
 mod twisted;
 mod unlocked;
@@ -27,6 +30,9 @@ mod unlocked;
 pub(super) const SETTLE_STEPS_MAX: usize = 16;
 const RECHECKS_MAX: usize = 3;
 const MERGE_ANSWER: u32 = 5;
+const LOG: u32 = 6;
+const SILENCE: u32 = 7;
+const OUTAGE: u32 = 8;
 const ANY_TIME: u64 = u64::MAX >> 1;
 const REFUSAL: &str = "unit:\n(fail) short lines\nat /ci/work/other.test.ts:4:1";
 
@@ -44,7 +50,7 @@ enum Change {
     Untested,
 }
 
-pub(super) const SCENES: [Scene; 20] = [
+pub(super) const SCENES: [Scene; 24] = [
     ("cut off at every save", crash::replay),
     ("approved fixes", || approved::replay(bun())),
     ("file freed by a merge", || freed::replay(bun())),
@@ -60,8 +66,12 @@ pub(super) const SCENES: [Scene; 20] = [
     ("refused fix", || refused(bun(), false)),
     ("refused fix after a move", || refused(bun(), true)),
     ("fix checked apart", || apart::replay(bun())),
-    ("fixes abreast", || abreast::replay(bun())),
+    ("lost check", || lost::replay(bun())),
     ("queued fixes", || queued::replay(bun())),
+    ("shared check", || shared::replay(bun())),
+    ("shared check behind", || shared::every_save(bun(), true)),
+    ("shared check on a real server", stacked::replay),
+    ("shared check taken apart", || split::replay(bun())),
     ("redone fix", || redone::replay(bun())),
     ("unlocked delivery", || unlocked::replay(bun())),
     ("entered charges", || entered::replay(bun())),
@@ -446,13 +456,23 @@ pub(super) fn deliver(
     host: &mut MemHost,
     workers: &mut impl Workers,
 ) -> Result<Value> {
+    deliver_at(repo, id, host, workers, ANY_TIME)
+}
+
+fn deliver_at(
+    repo: &Repo,
+    id: u64,
+    host: &mut MemHost,
+    workers: &mut impl Workers,
+    at_ms: u64,
+) -> Result<Value> {
     for _ in 0..RECHECKS_MAX {
-        let Some(fix) = repo.take_recheck(ANY_TIME, true, &|_| false) else {
+        let Some(fix) = repo.take_recheck(at_ms, true, &|_| false) else {
             break;
         };
         fix.run(repo, workers)??;
     }
-    repo.accept_with(id, ANY_TIME, || Ok(Some(host)))
+    repo.accept_with(id, at_ms, || Ok(Some(host)))
 }
 
 fn follow(
@@ -549,7 +569,7 @@ pub(super) struct MemHost {
     candidate: String,
     passed: Option<String>,
     parent: String,
-    tree: String,
+    chain: BTreeMap<String, (String, String)>,
     pub(super) red: bool,
     told: BTreeMap<String, Gate>,
     main_running: bool,
@@ -564,6 +584,7 @@ pub(super) struct MemHost {
     reruns: u32,
     merges: u32,
     deletes: u32,
+    kept: u32,
     frail: Option<Repo>,
 }
 
@@ -583,15 +604,17 @@ impl MemHost {
 
 impl symbiote_engine::acceptance::Remote for &mut MemHost {
     fn current(&mut self, _: &symbiote_engine::acceptance::Policy) -> Result<String> {
+        self.lose(SILENCE)?;
         Ok(self.main.clone())
     }
     fn stage(
         &mut self,
         _: &symbiote_engine::acceptance::Policy,
         bundle: &symbiote_engine::acceptance::Bundle,
+        parent: &str,
     ) -> Result<String> {
-        let parent = &bundle.ticket.base.head;
-        ensure!(*parent == self.main, "built on another fix");
+        let is_stacked = self.chain.contains_key(parent);
+        ensure!(parent == self.main || is_stacked, "built on another fix");
         let proposal = bundle.ticket.proposal.as_ref();
         let sha = &proposal.context("missing proposal")?.commit;
         let count = self.staged.len();
@@ -604,8 +627,9 @@ impl symbiote_engine::acceptance::Remote for &mut MemHost {
             sha.clone()
         };
         self.staged.push(sha.clone());
-        self.parent.clone_from(parent);
-        self.tree.clone_from(&bundle.tree);
+        parent.clone_into(&mut self.parent);
+        let link = (bundle.tree.clone(), parent.to_owned());
+        self.chain.insert(self.candidate.clone(), link);
         Ok(self.candidate.clone())
     }
     fn publish(
@@ -667,7 +691,8 @@ impl symbiote_engine::acceptance::Remote for &mut MemHost {
         tree: &str,
         base: &str,
     ) -> Result<()> {
-        ensure!(self.candidate == head && self.tree == tree && self.parent == base);
+        let link = (tree.to_owned(), base.to_owned());
+        ensure!(self.chain.get(head) == Some(&link), "no such commit");
         Ok(())
     }
     fn contains(
@@ -690,11 +715,15 @@ impl symbiote_engine::acceptance::Remote for &mut MemHost {
     ) -> Result<symbiote_core::accept::Merge> {
         self.lose(1)?;
         assert_eq!(self.passed.as_deref(), Some(head), "pushed unchecked");
-        let pushed = [&*self.candidate, &self.parent];
-        assert_eq!(pushed, [head, &self.main], "pushed another commit");
+        assert_eq!(self.candidate, head, "pushed another commit");
+        let mut at = head;
+        while at != self.main {
+            let link = self.chain.get(at);
+            self.merged.push(at.to_owned());
+            at = &link.expect("pushed past main").1;
+        }
         self.merges += 1;
         self.main = head.to_owned();
-        self.merged.push(head.to_owned());
         self.lose(MERGE_ANSWER)?;
         Ok(symbiote_core::accept::Merge::Confirmed)
     }
@@ -713,6 +742,8 @@ impl symbiote_engine::acceptance::Remote for &mut MemHost {
     ) -> Result<symbiote_engine::acceptance::Refusal> {
         let open = Some((name.to_owned(), head.to_owned()));
         assert_eq!(self.branch, open, "asked about another fix");
+        self.lost_writes += u32::from(self.lost_writes == LOG);
+        self.lose(SILENCE)?;
         Ok(symbiote_engine::acceptance::Refusal {
             tests: match self.naming {
                 Naming::Same => vec!["short lines".into()],
@@ -724,9 +755,12 @@ impl symbiote_engine::acceptance::Remote for &mut MemHost {
     }
     fn delete_branch(&mut self, _: &symbiote_engine::acceptance::Policy, name: &str) -> Result<()> {
         self.lose(4)?;
-        self.branch.take_if(|(open, _)| open == name);
+        let is_kept = self.kept > 0;
+        self.kept -= u32::from(is_kept);
+        self.branch.take_if(|(open, _)| !is_kept && open == name);
         self.deletes += 1;
-        Ok(())
+        let dies = self.real.as_ref().filter(|_| self.lost_writes == OUTAGE);
+        dies.map_or(Ok(()), |repo| fuse::refuel(&repo.store(), 0))
     }
 }
 

@@ -61,7 +61,7 @@ const TAKE: &str =
         SELECT id FROM line WHERE kind = 'invariant'
             AND outcome IN ('disputed', 'stale', 'duplicate', 'declined'))) RETURNING record";
 const DONE: &str = "UPDATE line SET state = 'done', outcome = ?3,
-        body = json_remove(body, '$.attempts.passed')
+        body = json_remove(body, '$.attempts.passed', '$.group')
     WHERE id = ?1 AND state = 'taken' AND takes = ?2";
 const PUT_BACK: &str = "UPDATE line SET state = 'waiting', after_ms = ?3, tries = ?4
     WHERE id = ?1 AND state = 'taken' AND takes = ?2";
@@ -83,7 +83,7 @@ const CLOSE: &str = "UPDATE line SET state = 'done', outcome = ?2,
         body = json_remove(body, '$.attempts.passed')
     WHERE run = ?1 AND kind IN ('proof', 'fix') AND state IN ('waiting', 'taken')";
 const WITHDRAW: &str = "UPDATE line SET state = 'done', outcome = ?2,
-        body = json_remove(body, '$.attempts.passed')
+        body = json_remove(body, '$.attempts.passed', '$.group')
     WHERE id = ?1 AND state = 'waiting'";
 const DUE: &str = "SELECT id FROM line
     WHERE kind IN ('project', 'behaviour', 'invariant', 'files', 'bug', 'proof', 'fix', 'approval')

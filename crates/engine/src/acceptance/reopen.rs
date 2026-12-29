@@ -121,7 +121,11 @@ impl Repo {
     ) -> Result<()> {
         assert!(matches!(outcome, Outcome::Rejected | Outcome::Declined));
         let is_sent = |fix: &Row| fix.approval().map(|job| job.phase.sha().is_some());
-        let remote = is_sent(&fix)?.then(open).transpose()?;
+        let remote = match (is_sent(&fix)?, &fix.approval()?.refused) {
+            (true, _) => Some(open()?),
+            (false, Some(_)) => open().ok(),
+            _ => None,
+        };
         let fix = self.row(fix.id)?;
         let is_same = fix.outcome.is_none() && (remote.is_some() || !is_sent(&fix)?);
         let job = fix.approval()?.clone();
@@ -130,8 +134,11 @@ impl Repo {
             "it is being merged, try again soon"
         );
         assert!(job.phase.sha().is_none() || job.policy.is_some());
-        if let (Some(mut remote), Some(policy)) = (remote, &job.policy) {
-            remote.delete_branch(policy, &job.branch)?;
+        if let Some(mut remote) = remote {
+            let cleared = job.clear_branch(&mut remote);
+            if job.phase.sha().is_some() {
+                cleared?;
+            }
         }
         let repository = self.root.display().to_string();
         let receipt = Receipt {
@@ -145,6 +152,7 @@ impl Repo {
             before: None,
             outcome,
             note: Some(why.to_owned()),
+            shared: false,
         };
         self.end(&[(fix, receipt)], Some(why), vec![]).map(drop)
     }

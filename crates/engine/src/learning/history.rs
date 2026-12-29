@@ -125,9 +125,11 @@ impl History {
         let signal = self.signals.entry(trace.run.target.clone()).or_default();
         let broke_main = crate::acceptance::Receipt::broke_main;
         let post_merge_failed = trace.delivery.as_ref().is_some_and(broke_main);
+        let suspect = crate::acceptance::Receipt::is_suspect;
+        let is_suspect = trace.delivery.as_ref().is_some_and(suspect);
         if post_merge_failed && trace.feedback.is_none() {
             signal.record(trace.run.base == *base, Outcome::Rejected, None);
-        } else {
+        } else if !is_suspect || trace.feedback.is_some() {
             signal.record(trace.run.base == *base, outcome, trace.feedback);
         }
         self.listen(&trace);

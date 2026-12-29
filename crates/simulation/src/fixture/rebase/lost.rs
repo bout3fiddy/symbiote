@@ -1,7 +1,8 @@
-use super::queued::{another, fill, propose};
+use super::queued::{another, entangle, fill, propose};
 use super::*;
 
 const TAKE_OFF: usize = 3;
+const SOON_MS: u64 = 10_000;
 
 struct Field {
     repo: Repo,
@@ -12,12 +13,12 @@ struct Field {
 
 impl Field {
     fn step(&mut self, nr: usize) -> Result<Value> {
-        let told = deliver(
-            &self.repo,
-            self.ids[nr],
-            &mut self.hosts[nr],
-            &mut self.probe,
-        )?;
+        let at_ms = match nr {
+            0 => ANY_TIME,
+            _ => symbiote_engine::now_ms()? + SOON_MS,
+        };
+        let (id, host) = (self.ids[nr], &mut self.hosts[nr]);
+        let told = deliver_at(&self.repo, id, host, &mut self.probe, at_ms)?;
         let main = self.hosts[nr].main.clone();
         if self.repo.base()?.head != main {
             self.repo.git(&["reset", "--hard", &main])?;
@@ -57,9 +58,6 @@ impl Field {
 }
 
 pub(super) fn replay(case: Sample) -> Result<()> {
-    for is_red in [false, true] {
-        abreast(case, is_red).with_context(|| format!("two checks at once, red: {is_red}"))?;
-    }
     unclear(case).context("behind a re-check that says nothing")?;
     unstarted(case).context("a check that never started")
 }
@@ -76,6 +74,7 @@ fn field(root: &Path, case: Sample) -> Result<Field> {
     for (id, sample) in ids.iter_mut().zip(samples) {
         *id = propose(&repo, sample)?;
     }
+    entangle(&repo)?;
     let main = repo.base()?.head;
     let host = |_| MemHost {
         main: main.clone(),
@@ -104,6 +103,7 @@ fn unclear(case: Sample) -> Result<()> {
     }
     assert_eq!(field.probe.verify_calls, 1);
     field.lose(&told)?;
+    field.step(0)?;
     field.probe.twist = None;
     field.until(1, |_, host| host.merges == 1)?;
     assert_eq!(field.hosts[0].merges, 0, "landed without an answer");
@@ -119,46 +119,5 @@ fn unstarted(case: Sample) -> Result<()> {
     let told = field.until(0, |_, host| host.merges == 1)?;
     assert_eq!(field.hosts[0].published.len(), 2);
     assert_eq!(told["pending"]["tries"], 0, "blamed for a lost check");
-    Ok(())
-}
-
-fn abreast(case: Sample, is_red: bool) -> Result<()> {
-    let dir = tempdir()?;
-    let mut field = field(dir.path(), case)?;
-    let main = field.hosts[0].main.clone();
-    for host in &mut field.hosts {
-        host.branch_running = true;
-    }
-    for _ in 0..TAKE_OFF {
-        for nr in [0, 1] {
-            field.step(nr)?;
-        }
-    }
-    for nr in [0, 1] {
-        assert!(is_checked(&field.step(nr)?), "one waits for the other");
-        assert_eq!(field.hosts[nr].parent, main);
-    }
-    assert!(field.step(2).is_err(), "three checks at once");
-    assert!(field.hosts[2].branch.is_none());
-    if is_red {
-        (field.hosts[1].branch_running, field.hosts[1].red) = (false, true);
-        field.hosts[1].told.insert(main, Gate::Passed);
-        let told = field.until(1, |told, _| told["outcome"].is_string())?;
-        assert_eq!(told["outcome"], "rejected");
-        field.until(2, |told, _| is_checked(told))?;
-    }
-    let other = 1 + usize::from(is_red);
-    field.hosts[0].branch_running = false;
-    field.until(0, |_, host| host.merges == 1)?;
-    let landed = field.hosts[0].main.clone();
-    field.hosts[other].branch_running = false;
-    let told = field.until(other, |_, host| host.published.len() == 2)?;
-    assert_eq!(
-        field.hosts[other].merges, 0,
-        "merged on a check of old main"
-    );
-    assert_eq!(told["pending"]["base"], landed);
-    field.until(other, |_, host| host.merges == 1)?;
-    assert_eq!(field.hosts[other].parent, landed, "lost the first fix");
     Ok(())
 }

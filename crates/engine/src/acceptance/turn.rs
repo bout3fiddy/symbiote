@@ -1,3 +1,4 @@
+use super::shared::rewrite;
 use super::*;
 use std::cmp::Reverse;
 use std::collections::BTreeSet;
@@ -25,7 +26,7 @@ pub(super) struct Main {
     pub(super) merged: Vec<Row>,
 }
 
-fn open_approvals(db: &Connection, run: Option<u64>) -> Result<Vec<Row>> {
+pub(super) fn open_approvals(db: &Connection, run: Option<u64>) -> Result<Vec<Row>> {
     assert_ne!(run, Some(0));
     let open = rows::<Row>(db, APPROVALS, [run])?;
     for row in &open {
@@ -38,12 +39,13 @@ fn open_approvals(db: &Connection, run: Option<u64>) -> Result<Vec<Row>> {
 
 fn in_turn(open: &[Row], own: Option<u64>) -> Vec<Open> {
     assert_ne!(own, Some(0));
+    let held = carried(open);
     let is_apart = |row: &Row, job: &Approval| {
         row.state == Progress::Taken && job.proven_on.is_some() && own != Some(row.id)
     };
     let fix = |row: &Row| {
         let job = row.approval().ok().filter(|job| job.policy.is_some())?;
-        Some(Open {
+        (!held.contains(&row.id)).then(|| Open {
             id: row.id,
             place: job.phase.place(job.merged_nr),
             tries: job.tries,
@@ -167,9 +169,14 @@ impl Claimed {
         also: impl FnOnce(&Saving<'_>) -> Result<()>,
     ) -> Result<()> {
         let row = self.changed();
-        assert_eq!(row.state, Progress::Taken);
+        assert_ne!(row.state, Progress::Done);
         repo.change(|db| {
-            line::write(db, &row, None)?;
+            if row.state == Progress::Taken {
+                line::write(db, &row, None)?;
+            } else {
+                ensure!(line::row(db, row.id)? == self.row, "a rider went on");
+                rewrite(db, row.id, &self.job)?;
+            }
             also(db)
         })?;
         self.row = row;
@@ -190,7 +197,13 @@ impl Repo {
     pub(crate) fn merged_runs(&self, head: &str) -> Result<BTreeSet<u64>> {
         let mut rows = self.approvals()?;
         let count = rows.len();
-        rows.retain(|row| row.merged().is_some_and(|commit| self.has(commit, head)));
+        let is_in = |row: &&Row| row.merged().is_some_and(|commit| self.has(commit, head));
+        let mut merged = BTreeSet::new();
+        for row in rows.iter().filter(is_in) {
+            merged.insert(row.id);
+            merged.extend(row.approval()?.riders().iter().map(|rider| rider.row));
+        }
+        rows.retain(|row| merged.contains(&row.id));
         assert!(rows.iter().all(Row::is_delivered));
         assert!(rows.len() <= count);
         Ok(rows.into_iter().filter_map(|row| row.run).collect())
@@ -299,9 +312,25 @@ impl Repo {
         let (row, receipt) = ended.first().context("nothing ended")?;
         let id = row.run.context("missing run")?;
         assert!(told.is_none() || ended.len() == 1);
-        assert!(ended[1..].iter().all(|(_, old)| old.merged.is_some()));
+        assert!(ended.len() <= OPEN_MAX as usize);
         assert!(ended.iter().all(|(row, _)| row.outcome.is_none()));
         self.change(|db| {
+            let mut others = open_approvals(db, None)?;
+            others.retain(|row| ended.iter().all(|(old, _)| old.id != row.id));
+            for lead in &others {
+                let mut job = lead.approval()?.clone();
+                let has_ended = |held: &Member| ended.iter().any(|(row, _)| row.id == held.row);
+                if job.riders().iter().any(has_ended) {
+                    ensure!(
+                        lead.state == Progress::Waiting,
+                        "it is being checked with others"
+                    );
+                    let is_sent = matches!(job.phase, Phase::Merging(_) | Phase::Monitoring(_));
+                    ensure!(!is_sent, "it is being merged, try again soon");
+                    job.unpublish();
+                    rewrite(db, lead.id, &job)?;
+                }
+            }
             for (row, receipt) in ended.iter().rev() {
                 ensure!(line::row(db, row.id)? == *row, "the delivery went on");
                 let run = row.run.context("missing run")?;

@@ -37,13 +37,14 @@ impl Repo {
         assert_ne!(fix.job.base, current);
         assert!(!fix.job.is_merged());
         self.follow_main(current)?;
+        let trace = self.trace(fix.id)?.context("missing trace")?;
+        ensure!(fix.job.matches_run(&trace.run), "stale queue identity");
+        let rebase = self.prepare_rebase(&trace)?;
         ensure!(
             self.base()?.head == current,
             "the default branch moved again"
         );
-        let trace = self.trace(fix.id)?.context("missing trace")?;
-        ensure!(fix.job.matches_run(&trace.run), "stale queue identity");
-        let Some(rebase) = self.prepare_rebase(&trace)? else {
+        let Some(rebase) = rebase else {
             return Ok(false);
         };
         rebase.publish(self, fix, &trace)?;
@@ -124,7 +125,7 @@ impl Repo {
 
     pub(super) fn recheck_step(&self, trace: &Trace, job: &Approval) -> Result<Option<Step>> {
         assert!(job.matches_run(&trace.run));
-        assert!(matches!(job.phase, Phase::Checking(_)));
+        assert!(!job.is_merged());
         let earlier = job.proven_on.as_deref().context("nothing to prove again")?;
         assert_ne!(earlier, job.base);
         let (mut fix, _) = self.sealed(trace)?;
@@ -174,6 +175,22 @@ impl Repo {
                 Ok(())
             })
         })
+    }
+
+    pub(super) fn keeps_proof(&self, mut trace: Trace, job: &Approval, base: &str) -> Result<bool> {
+        assert!(sha(base));
+        assert_ne!(job.base, base);
+        let earlier = job.proven_on.as_deref().unwrap_or(&job.base);
+        let is_tested = self.is_tested(&trace)?;
+        trace.run.base.head = base.into();
+        Ok(is_tested && self.moved(&trace, earlier)?.is_empty())
+    }
+
+    pub(super) fn is_tested(&self, trace: &Trace) -> Result<bool> {
+        assert!(!trace.changed.is_empty());
+        assert!(trace.run.proposal.is_some());
+        let test = self.sealed(trace)?.0.edit.test;
+        Ok(test.is_some_and(|test| !test.is_empty()))
     }
 
     pub(crate) fn moved(&self, trace: &Trace, earlier: &str) -> Result<BTreeSet<String>> {
@@ -402,7 +419,7 @@ impl Rebase {
         let earlier = job.proven_on.take().or(Some(earlier));
         job.proven_on = earlier.filter(|on| *on != job.base);
         job.rechecked_after = trace.latest();
-        (job.failure, job.refused) = (None, None);
+        job.failure = None;
         job.left = job.left.tried(None, false);
         assert!(job.rechecked_after > 0);
         (job.commit, job.branch) = (commit, branch);

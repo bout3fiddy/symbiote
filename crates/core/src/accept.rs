@@ -43,12 +43,12 @@ pub enum Merge {
 const ATTEMPTS_MAX: u64 = 4;
 const LOOK_MS: u64 = 5_000;
 const LINE_LOOK_MS: u64 = 30_000;
-const FLIGHTS_MAX: usize = 2;
-const PUSHED_MAX: usize = 4;
+const PUSHED_MAX: usize = 3;
 const START_MS_MAX: u64 = 600_000;
 const CHECK_MS_MAX: u64 = START_MS_MAX;
 pub const LEASE_MS: u64 = 2 * HOUR_MS;
 pub const TRIES_MAX: u32 = 5;
+pub const GROUP_MAX: usize = 3;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Place {
@@ -74,7 +74,7 @@ pub fn turns(open: &[Open], now_ms: u64) -> impl Iterator<Item = &Open> {
         Place::Merged(nr) => Some(nr),
         _ => None,
     };
-    const { assert!(FLIGHTS_MAX < PUSHED_MAX) };
+    const { assert!(PUSHED_MAX > 1) };
     assert!(open.is_sorted_by(|one, next| one.id < next.id));
     let is_away = |fix: &Open| fix.is_taken || fix.place == Place::InFlight;
     let is_checked = |fix: &Open| now_ms.saturating_sub(fix.sent_ms) > CHECK_MS_MAX;
@@ -86,9 +86,10 @@ pub fn turns(open: &[Open], now_ms: u64) -> impl Iterator<Item = &Open> {
     let merged = ours.clone().filter(move |fix| merged_nr(fix).is_some());
     let ahead = ours.filter(move |fix| merged_nr(fix).is_none());
     let is_near = move |fix: &Open| fix.after_ms <= now_ms.saturating_add(LOOK_MS);
-    let is_flying = move |fix: &Open| fix.place == Place::InFlight && is_near(fix);
-    let flights = ahead.clone().filter(|fix| fix.is_taken || is_flying(fix));
-    let has_room = flights.count() < FLIGHTS_MAX && pushed < PUSHED_MAX;
+    let is_flying =
+        move |fix: &Open| fix.place == Place::InFlight && is_near(fix) && !is_checked(fix);
+    let has_room = !ahead.clone().any(|fix| fix.is_taken || is_flying(fix));
+    let has_room = has_room && pushed < PUSHED_MAX;
     let ahead = ahead.filter(move |fix| has_room || is_away(fix));
     merged.max_by_key(merged_nr).into_iter().chain(ahead)
 }
@@ -187,10 +188,10 @@ impl Phase {
             }
             Rebase => {
                 assert_ne!(base, current);
-                assert!(matches!(self, Self::Preparing | Self::Checking(_)));
+                assert!(!matches!(self, Self::Merging(_) | Self::Monitoring(_)));
             }
             Monitor => {
-                assert!(matches!(self, Self::Merging(_) | Self::Checking(_)));
+                assert!(!matches!(self, Self::Preparing | Self::Monitoring(_)));
                 assert!(ancestor || self.sha() == Some(current));
             }
             Learn => {
@@ -216,20 +217,26 @@ impl Phase {
         ancestor: bool,
     ) -> Next {
         use Next::*;
-        if let Self::Monitoring(_) = self {
+        if let Self::Monitoring(sha) = self {
             return match gate {
-                Gate::Passed | Gate::Failed => Learn,
+                Gate::Passed => Learn,
+                _ if current != sha && !ancestor => Stale,
+                Gate::Failed => Learn,
                 _ => Wait,
             };
         }
-        if let Self::Merging(sha) | Self::Checking(sha) = self
+        if let Self::Publishing(sha) | Self::Merging(sha) | Self::Checking(sha) = self
             && (current == sha || ancestor)
         {
             return Monitor;
         }
         if let Self::Publishing(sha) | Self::Merging(sha) = self {
-            let arrived = matches!(self, Self::Publishing(_)) && Some(sha.as_str()) == branch;
-            return if arrived { Check } else { Retry };
+            return match self {
+                Self::Merging(_) => Retry,
+                _ if Some(sha.as_str()) == branch => Check,
+                _ if current != base => Rebase,
+                _ => Retry,
+            };
         }
         if current != base {
             return Rebase;

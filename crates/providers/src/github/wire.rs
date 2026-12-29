@@ -2,8 +2,14 @@ use super::{CLIENT_ID, RECONNECT, failure, now};
 use anyhow::{Result, anyhow, bail, ensure};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 use symbiote_core::device::{Failure, Grant, Waiting};
+use symbiote_core::pace::HOUR_MS;
+use symbiote_engine::{acceptance::Paused, now_ms};
+use ureq::http::{Request, Response};
+use ureq::middleware::{Middleware, MiddlewareNext};
+use ureq::{Body, SendBody};
 
 const START: &str = "https://github.com/login/device/code";
 const VERIFY: &str = "https://github.com/login/device";
@@ -14,11 +20,14 @@ pub(super) const RESPONSE_BYTES_MAX: u64 = 2 * 1024 * 1024;
 const DEVICE_BYTES_MAX: usize = 512;
 const CODE_BYTES: usize = 9;
 const ATTEMPTS_MAX: usize = 900;
+const QUIET_MS: u64 = 60_000;
+const QUIET_HINTS: [&str; 3] = ["retry-after", "x-ratelimit-remaining", "x-ratelimit-reset"];
 const _: () = {
     assert!(CODE_BYTES == 2 * 4 + 1);
     assert!(CODE_BYTES < DEVICE_BYTES_MAX);
     assert!(DEVICE_BYTES_MAX < super::VAULT_BYTES_MAX);
     assert!(super::VAULT_BYTES_MAX as u64 <= RESPONSE_BYTES_MAX);
+    assert!(QUIET_MS < HOUR_MS);
 };
 
 #[derive(Deserialize)]
@@ -65,14 +74,78 @@ pub struct Identity {
 #[derive(Clone)]
 pub(super) struct Api(pub(super) ureq::Agent);
 
-pub(super) fn read<T: DeserializeOwned>(
-    response: Result<ureq::http::Response<ureq::Body>, ureq::Error>,
-) -> Result<T> {
-    let mut response = response.map_err(|error| match error {
+struct Quiet(AtomicU64);
+
+fn quiet_until(status: u16, hints: [Option<u64>; 3], told: &str, at_ms: u64) -> Option<u64> {
+    assert!(status >= 400);
+    let until_ms = match hints {
+        _ if !matches!(status, 403 | 429) => return None,
+        [Some(secs), ..] => at_ms.saturating_add(secs.saturating_mul(1_000)),
+        [_, Some(0), Some(reset_secs)] => reset_secs.saturating_mul(1_000),
+        _ if status == 429 || told.contains("rate limit") => at_ms + QUIET_MS,
+        _ => return None,
+    };
+    let until_ms = until_ms.clamp(at_ms, at_ms + HOUR_MS);
+    assert!(until_ms >= at_ms);
+    Some(until_ms)
+}
+
+impl Middleware for Quiet {
+    fn handle(
+        &self,
+        request: Request<SendBody<'_>>,
+        next: MiddlewareNext<'_>,
+    ) -> Result<Response<Body>, ureq::Error> {
+        let asked = || ureq::Error::Other(Paused.into());
+        let now = || now_ms().map_err(|error| ureq::Error::Other(error.into()));
+        if now()? < self.0.load(Ordering::Relaxed) {
+            return Err(asked());
+        }
+        let mut reply = next.handle(request)?;
+        let status = reply.status().as_u16();
+        if status < 400 {
+            return Ok(reply);
+        }
+        let body = reply.body_mut().with_config().limit(RESPONSE_BYTES_MAX);
+        let told = body.read_to_string().unwrap_or_default();
+        let hint = |name| reply.headers().get(name)?.to_str().ok()?.parse().ok();
+        let Some(until_ms) = quiet_until(status, QUIET_HINTS.map(hint), &told, now()?) else {
+            return Err(ureq::Error::StatusCode(status));
+        };
+        assert!(until_ms > 0);
+        self.0.fetch_max(until_ms, Ordering::Relaxed);
+        Err(asked())
+    }
+}
+
+pub fn agent() -> ureq::Agent {
+    let config = ureq::Agent::config_builder()
+        .timeout_global(Some(Duration::from_secs(TIMEOUT_SECS)))
+        .max_redirects(0)
+        .http_status_as_error(false)
+        .middleware(Quiet(AtomicU64::new(0)))
+        .user_agent("Symbiote CLI")
+        .build();
+    assert_eq!(config.max_redirects(), 0);
+    assert!(!config.http_status_as_error());
+    assert!(config.timeouts().global.is_some());
+    ureq::Agent::new_with_config(config)
+}
+
+pub(super) fn failed(error: ureq::Error) -> anyhow::Error {
+    assert!(!matches!(error, ureq::Error::StatusCode(..400)));
+    match error {
         ureq::Error::StatusCode(401) => anyhow!("GitHub authorization revoked, {RECONNECT}"),
         ureq::Error::StatusCode(code) => anyhow!("GitHub HTTP {code}"),
+        ureq::Error::Other(_) => Paused.into(),
         _ => anyhow!("GitHub transport failed"),
-    })?;
+    }
+}
+
+pub(super) fn read<T: DeserializeOwned>(
+    response: Result<Response<Body>, ureq::Error>,
+) -> Result<T> {
+    let mut response = response.map_err(failed)?;
     ensure!(response.status().is_success(), "unexpected GitHub response");
     response
         .body_mut()
@@ -88,12 +161,7 @@ impl Api {
         assert!(VERIFY.starts_with("https://github.com/login/"));
         assert!(EXCHANGE.starts_with("https://github.com/login/"));
         assert_ne!(START, EXCHANGE);
-        let config = ureq::Agent::config_builder()
-            .timeout_global(Some(Duration::from_secs(TIMEOUT_SECS)))
-            .max_redirects(0)
-            .user_agent("Symbiote CLI")
-            .build();
-        Self(ureq::Agent::new_with_config(config))
+        Self(agent())
     }
 
     fn post<T: DeserializeOwned>(&self, url: &str, form: &[(&str, &str)]) -> Result<Reply<T>> {

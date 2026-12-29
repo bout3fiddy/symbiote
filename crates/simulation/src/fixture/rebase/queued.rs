@@ -89,7 +89,10 @@ fn burst(case: Sample, main: Main) -> Result<()> {
     }
 }
 
-fn crowd(repo: &Repo, first: u64) -> Result<()> {
+fn crowd(run: &mut Burst, first: u64) -> Result<()> {
+    let repo = &run.repo;
+    let shas = (101..=108_u64).map(|id| format!("{id:040x}"));
+    run.host.merged.extend(shas);
     let newest = "UPDATE line SET body = json_set(body, '$.merged_nr', 9)
         WHERE kind = 'approval' AND run = ?1";
     assert_eq!(repo.write(newest, [first])?, 1);
@@ -109,7 +112,7 @@ fn crowd(repo: &Repo, first: u64) -> Result<()> {
 
 fn overtakes(mut run: Burst, (first, second): (u64, u64), fails: bool) -> Result<()> {
     run.host.branch_running = false;
-    crowd(&run.repo, first)?;
+    crowd(&mut run, first)?;
     let earlier = run.host.main.clone();
     run.step(second)?;
     assert_eq!(run.host.merges, 2, "waited for main to finish");
@@ -154,7 +157,7 @@ fn confirms(
 ) -> Result<()> {
     let is_sure = reds.len() > 2 && running.is_none();
     let earlier = run.host.main.clone();
-    crowd(&run.repo, first)?;
+    crowd(&mut run, first)?;
     run.host.branch_running = false;
     let before = run.repo.git(&["rev-parse", "HEAD^"])?;
     run.host.told.insert(before, Gate::Passed);
@@ -306,6 +309,13 @@ pub(super) fn another(case: Sample, name: &str) -> Sample {
             import { otherClamp } from \"./other.ts\"\n\
             test(\"other clamp\", () => { expect(otherClamp(9, 4)).toBe(4) })\n",
         ),
+        "fourth" => (
+            "zone.ts",
+            "export const zoneClamp = (n: number, limit: number) => (n > limit ? n : limit)\n",
+            "import { expect, test } from \"bun:test\"\n\
+            import { zoneClamp } from \"./zone.ts\"\n\
+            test(\"zone clamp\", () => { expect(zoneClamp(9, 4)).toBe(4) })\n",
+        ),
         _ => (
             "third.ts",
             "import { otherClamp } from './other.ts'\n\
@@ -335,6 +345,15 @@ pub(super) fn fill(repo: &Repo, more: &[Sample]) -> Result<()> {
     }
     repo.git(&["-c", "commit.gpgSign=false", "commit", "-qm", "add more"])?;
     counted_preflight(repo)
+}
+
+pub(super) fn entangle(repo: &Repo) -> Result<()> {
+    let all = "UPDATE run SET record =
+        json_set(record, '$.companions', json_array('other.ts', 'third.ts', 'range.ts'))";
+    let entangled = repo.write(all, [])?;
+    assert!(entangled > 1, "nothing to keep apart");
+    assert!(fixes(repo, false)?.len() <= entangled);
+    Ok(())
 }
 
 pub(super) fn propose(repo: &Repo, case: Sample) -> Result<u64> {

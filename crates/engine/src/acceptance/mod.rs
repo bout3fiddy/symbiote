@@ -2,10 +2,12 @@ mod delivery;
 mod evidence;
 mod rebase;
 mod reopen;
+mod shared;
 mod turn;
 pub use evidence::Bundle;
 pub(crate) use evidence::{seal, update_scope, validate};
 pub use rebase::Recheck;
+use shared::{Member, SCAN_MAX, carried};
 pub(crate) use turn::approval;
 use turn::{Claimed, Main, Step};
 
@@ -124,6 +126,8 @@ pub struct Approval {
     merged_nr: Option<u32>,
     #[serde(default)]
     sent_ms: u64,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    group: Vec<Member>,
     pub phase: Phase,
 }
 
@@ -139,6 +143,17 @@ pub struct Refusal {
     pub tests: Vec<String>,
     pub text: String,
 }
+
+#[derive(Debug)]
+pub struct Paused;
+
+impl std::fmt::Display for Paused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "GitHub asked for a pause")
+    }
+}
+
+impl std::error::Error for Paused {}
 
 #[derive(Debug)]
 struct Unfit(u64);
@@ -184,6 +199,7 @@ impl Approval {
         Ok(Receipt {
             repository: policy.repository.clone(),
             merged: merged.map(str::to_owned),
+            shared: !self.group.is_empty(),
             gate,
             own,
             before: None,
@@ -201,7 +217,23 @@ impl Approval {
             self.refused = Some(head.clone());
         }
         assert_ne!(self.refused.as_ref(), Some(&self.base));
+        self.group.clear();
         self.phase = Phase::Preparing;
+    }
+
+    fn clear_branch(&self, remote: &mut impl Remote) -> Result<bool> {
+        let policy = self.policy.as_ref().context("missing policy")?;
+        let own = self.phase.sha().or(self.refused.as_deref());
+        assert!(self.branch.starts_with("symbiote/"));
+        assert_ne!(own, Some(&*self.base));
+        let open = remote.branch(policy, &self.branch)?;
+        let is_own = open.is_some() && open.as_deref() == own;
+        if is_own {
+            remote.delete_branch(policy, &self.branch)?;
+            let left = remote.branch(policy, &self.branch)?;
+            ensure!(left.is_none(), "GitHub kept the branch of a fix");
+        }
+        Ok(is_own || open.is_none())
     }
 
     fn prepare(repo: &Repo, run: &Ticket, policy: Option<Policy>) -> Result<Self> {
@@ -228,12 +260,24 @@ impl Approval {
             failed_on: None,
             merged_nr: None,
             sent_ms: 0,
+            group: vec![],
             phase: Phase::Preparing,
         };
         approval.validate(run.id)?;
         assert!(approval.matches_run(run));
         assert!(approval.phase.sha().is_none());
         Ok(approval)
+    }
+
+    fn holds_group(&self) -> bool {
+        assert!(sha(&self.commit));
+        let is_whole = |member: &Member| member.row > 0 && sha(&member.sha) && sha(&member.tree);
+        let is_tip = |lead: &Member| self.phase.sha() == Some(&lead.sha);
+        assert!(self.group.len() <= OPEN_MAX as usize);
+        self.group.len() != 1
+            && self.group.len() <= SCAN_MAX
+            && self.group.iter().all(is_whole)
+            && self.group.last().is_none_or(is_tip)
     }
 
     fn recovered(&mut self, failed: Vec<String>) -> Vec<String> {
@@ -263,7 +307,8 @@ impl Approval {
                 && (self.tries > 0 || self.failed.is_empty())
                 && self.merged_nr.is_some() == matches!(self.phase, Phase::Monitoring(_))
                 && head.is_none_or(|head| sha(head) && head != self.base)
-                && self.branch == format!("symbiote/{run}-{}", &self.commit[..12]),
+                && self.branch == format!("symbiote/{run}-{}", &self.commit[..12])
+                && self.holds_group(),
             "invalid delivery"
         );
         Ok(())
@@ -282,10 +327,44 @@ pub struct Receipt {
     pub outcome: Outcome,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub shared: bool,
 }
 
 impl Receipt {
+    fn kept(self, is_kept: bool) -> Self {
+        assert_eq!(self.outcome, Outcome::Landed);
+        assert_ne!(self.gate, Gate::Running);
+        assert!(self.merged.is_some());
+        if is_kept {
+            return self;
+        }
+        Self {
+            merged: None,
+            own: None,
+            before: None,
+            outcome: Outcome::Stale,
+            ..self
+        }
+    }
+
     pub(crate) fn broke_main(&self) -> bool {
+        let is_own = self.is_red_after() && !self.is_suspect();
+        assert!(!is_own || self.gate == Gate::Failed);
+        assert!(!is_own || !self.shared);
+        is_own
+    }
+
+    pub(crate) fn is_suspect(&self) -> bool {
+        let is_unsure = self.shared || self.own == Some(Gate::Missing);
+        let is_open = self.own.is_some() && self.gate == Gate::Missing;
+        let is_suspect = is_unsure && (is_open || self.is_red_after());
+        assert!(!is_suspect || self.gate != Gate::Passed);
+        assert!(!is_suspect || self.merged.is_some());
+        is_suspect
+    }
+
+    pub(crate) fn is_red_after(&self) -> bool {
         assert_eq!(self.merged.is_some(), self.outcome == Outcome::Landed);
         assert!(self.own.is_none() || self.merged.is_some());
         assert!(self.before.is_none() || self.own.is_some());
@@ -302,7 +381,7 @@ pub trait SignIn: Send + 'static {
 
 pub trait Remote {
     fn current(&mut self, policy: &Policy) -> Result<String>;
-    fn stage(&mut self, policy: &Policy, bundle: &Bundle) -> Result<String>;
+    fn stage(&mut self, policy: &Policy, bundle: &Bundle, parent: &str) -> Result<String>;
     fn publish(&mut self, policy: &Policy, branch: &str, head: &str) -> Result<()>;
     fn branch(&mut self, policy: &Policy, branch: &str) -> Result<Option<String>>;
     fn checks(&mut self, policy: &Policy, branch: &str, head: &str) -> Result<Gate>;

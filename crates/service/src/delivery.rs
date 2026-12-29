@@ -2,7 +2,7 @@ use super::batch::TICK_SECS;
 use super::*;
 use std::thread::{JoinHandle, Scope, ScopedJoinHandle};
 use symbiote_core::schedule::DELIVERY_STEPS_MAX;
-use symbiote_engine::acceptance::Remote;
+use symbiote_engine::acceptance::{Paused, Remote};
 use symbiote_engine::now_ms;
 
 const LOGIN_POLLS_MAX: usize = 5;
@@ -187,10 +187,11 @@ impl<H: Host> Service<'_, H> {
             }
             Err(error) => error,
         };
-        if !watch.access.is_refused() {
+        let is_paused = error.is::<Paused>();
+        if !watch.access.is_refused() && !is_paused {
             watch.access.renew();
         }
-        assert!(!matches!(watch.access, Login::In(..)));
+        assert!(is_paused || !matches!(watch.access, Login::In(..)));
         eprintln!("Could not deliver run {id}: {error:#}");
         watch.recover(self.repo)?;
         let is_github = format!("{error:#}").contains("GitHub");
@@ -238,7 +239,7 @@ impl<H: Host> Service<'_, H> {
             return Ok(());
         };
         let head = client.current(&policy);
-        if head.is_err() {
+        if head.as_ref().is_err_and(|error| !error.is::<Paused>()) {
             access.renew();
         }
         if head? != self.repo.base()?.head {

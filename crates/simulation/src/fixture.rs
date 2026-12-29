@@ -143,7 +143,9 @@ const FIXTURE_BYTES_MAX: usize = 4 * 1024 * 1024;
 const SCENE_THREADS_MIN: usize = 4;
 const SCENE_THREADS_MAX: usize = 32;
 pub const PARTS_MAX: usize = 16;
-const LONG: [&str; 14] = [
+const LONG: [&str; 16] = [
+    "shared check behind",
+    "shared check",
     "killed in conversation",
     "cut off at every save",
     "several finds",

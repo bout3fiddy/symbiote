@@ -28,10 +28,9 @@ pub fn sweep() -> Result<()> {
         assert!(Phase::Preparing.decide("base", "base", None, gate, false) == Next::Publish);
         let merging = Phase::Merging("patch".into());
         let publishing = Phase::Publishing("patch".into());
-        for current in ["base", "later"] {
-            for phase in [&merging, &publishing] {
-                assert!(phase.decide("base", current, None, gate, false) == Next::Retry);
-            }
+        for (current, unmade) in [("base", Next::Retry), ("later", Next::Rebase)] {
+            assert!(merging.decide("base", current, None, gate, false) == Next::Retry);
+            assert!(publishing.decide("base", current, None, gate, false) == unmade);
             let arrived = publishing.decide("base", current, Some("patch"), gate, false);
             assert!(arrived == Next::Check);
         }
@@ -76,8 +75,8 @@ fn in_turn() {
     };
     for (place, is_taken) in [(InFlight, false), (InLine, true), (InFlight, true)] {
         let one = change(4, place, is_taken, 9);
-        assert_eq!(ids(&one), [2, 1, 4, 5], "one check at a time");
-        assert_eq!(due(&one[3..], 8), Some(5), "waited for the one in flight");
+        assert_eq!(ids(&one), [2, 4], "one check at a time");
+        assert_eq!(due(&one[3..], 8), None, "a second check beside the first");
         for other in [(InFlight, false), (InLine, true), (InFlight, true)] {
             let mut both = one.clone();
             (both[4].place, both[4].is_taken, both[4].after_ms) = (other.0, other.1, 10);
@@ -90,10 +89,10 @@ fn in_turn() {
             after_ms: 60_000,
             ..open[4]
         };
-        let rests = [one[0], one[3], far];
-        assert_eq!(ids(&rests), [1, 4, 5], "a fix at rest is in flight");
+        let rests = [one[0], far];
+        assert_eq!(ids(&rests), [1, 5], "a fix at rest is in flight");
         assert_eq!(due(&rests, 8), Some(1));
-        let woken = [one[0], one[3], Open { after_ms: 8, ..far }];
+        let woken = [one[0], Open { after_ms: 8, ..far }];
         assert_eq!(due(&woken, 8), Some(5), "a new fix before one in flight");
     }
     let resting = change(1, InLine, false, 9);
@@ -125,7 +124,7 @@ fn beside() {
         after_ms: 0,
     };
     for apart in 0..=4 {
-        for flying in 0..=2 {
+        for flying in 0..=3 {
             let pushed = (1..).zip([[true; 4], [false; 4]].concat());
             let pushed = pushed.filter(|(id, _)| *id <= apart || (5..5 + flying).contains(id));
             let mut open: Vec<_> = pushed
@@ -134,15 +133,15 @@ fn beside() {
             open.push(fix(9, Place::InLine, false));
             let ids = Vec::from_iter(turns(&open, 0).map(|fix| fix.id));
             assert!(ids.iter().all(|id| *id > 4), "two hands on one fix");
-            let has_room = flying < 2 && apart + flying < 4;
+            let has_room = flying == 0 && apart < 3;
             assert_eq!(ids.contains(&9), has_room, "{apart} beside {flying}");
             let later = turns(&open, HOUR_MS).any(|fix| fix.id == 9);
-            assert_eq!(later, flying < 2, "{apart} hold on after their check");
+            assert_eq!(later, flying < 3, "{apart} hold on after their check");
             for fix in open.iter_mut().filter(|fix| fix.id < 9) {
                 (fix.is_taken, fix.is_apart, fix.after_ms) = (false, false, 60_000);
             }
             let is_offered = turns(&open, 0).any(|fix| fix.id == 9);
-            assert_eq!(is_offered, apart + flying < 4, "forgot those at rest");
+            assert_eq!(is_offered, apart + flying < 3, "forgot those at rest");
         }
     }
 }
@@ -175,12 +174,8 @@ impl Remote for &mut Host {
     fn current(&mut self, _: &Policy) -> Result<String> {
         Ok(self.main.clone())
     }
-    fn stage(&mut self, _: &Policy, bundle: &Bundle) -> Result<String> {
-        ensure!(
-            bundle.ticket.base.head == self.main
-                && bundle.files.len() == 1
-                && bundle.tree != bundle.base_tree
-        );
+    fn stage(&mut self, _: &Policy, bundle: &Bundle, parent: &str) -> Result<String> {
+        ensure!(parent == self.main && bundle.files.len() == 1 && bundle.tree != bundle.base_tree);
         let mut stage_head = self.candidate.clone();
         if let Some(proposal) = &bundle.ticket.proposal {
             stage_head = proposal.commit.clone();

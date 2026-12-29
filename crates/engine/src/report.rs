@@ -278,7 +278,7 @@ impl Repo {
                 Some(Outcome::Landed)
                     if t.delivery
                         .as_ref()
-                        .is_some_and(crate::acceptance::Receipt::broke_main) =>
+                        .is_some_and(crate::acceptance::Receipt::is_red_after) =>
                 {
                     "post_merge_failed"
                 }

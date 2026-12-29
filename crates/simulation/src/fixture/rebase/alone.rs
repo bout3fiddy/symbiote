@@ -1,4 +1,4 @@
-use super::queued::{Burst, another, fill, propose};
+use super::queued::{Burst, another, entangle, fill, propose};
 use super::*;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -32,6 +32,7 @@ fn waiting(case: Sample, event: Event, index: usize) -> Result<()> {
     for sample in samples {
         fixes.push((propose(&repo, sample)?, sample));
     }
+    entangle(&repo)?;
     let mut run = Burst {
         host: MemHost {
             main: repo.base()?.head,

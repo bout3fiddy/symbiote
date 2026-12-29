@@ -334,7 +334,7 @@ fn row(home: &Path, nr: &str, model: &Value, output: u32, at_ms: u64) -> Result<
     Ok((at_ms, row))
 }
 
-fn read(stream: &TcpStream) -> Result<(String, Vec<u8>)> {
+pub(super) fn read(stream: &TcpStream) -> Result<(String, Vec<u8>)> {
     let mut reader = BufReader::new(stream);
     let mut line = || -> Result<String> {
         let mut line = String::new();

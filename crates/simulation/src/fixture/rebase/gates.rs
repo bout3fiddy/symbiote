@@ -245,6 +245,7 @@ fn beside_main(case: Sample, before: Gate, own: Gate) -> Result<()> {
         );
     }
     let came_back = &run.repo.report(200)?["north_star"]["came_back"];
-    assert_eq!(*came_back, u32::from(!first_fits) + u32::from(!second_fits));
+    let is_first = !first_fits && own != Gate::Missing;
+    assert_eq!(*came_back, u32::from(is_first) + u32::from(!second_fits));
     Ok(())
 }

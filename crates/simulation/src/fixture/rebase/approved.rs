@@ -1,5 +1,5 @@
 use super::alone::move_main;
-use super::queued::{Burst, another, fill, propose};
+use super::queued::{Burst, another, entangle, fill, propose};
 use super::*;
 use symbiote_core::accept::Phase;
 use symbiote_engine::now_ms;
@@ -40,6 +40,7 @@ pub(super) fn two(root: &Path, case: Sample) -> Result<(Burst, [u64; 2])> {
     fill(&repo, &[another(case, "other")])?;
     let first = propose(&repo, another(case, "other"))?;
     let second = propose(&repo, case)?;
+    entangle(&repo)?;
     let run = Burst {
         host: MemHost {
             main: repo.base()?.head,
@@ -113,7 +114,7 @@ fn at_once(case: Sample) -> Result<()> {
         assert!(!format!("{refused:#}").contains("asked"), "{refused:#}");
         Ok(host)
     })?;
-    assert_eq!(due(&run.repo, 0)?, Some(second), "one check at a time");
+    assert_eq!(due(&run.repo, 0)?, None, "two checks at once");
     assert_eq!(due(&run.repo, SOON_MS)?, Some(first));
     both_land(&mut run, [first, second])
 }
@@ -269,7 +270,7 @@ fn away(case: Sample) -> Result<()> {
     let dir = tempdir()?;
     let (mut run, [first, second]) = two(dir.path(), case)?;
     run.step(first)?;
-    assert_eq!(due(&run.repo, 0)?, Some(second), "one check at a time");
+    assert_eq!(due(&run.repo, 0)?, None, "two checks at once");
     let seen = std::mem::replace(&mut run.host.main, "d".repeat(40));
     assert!(run.step(first).is_err(), "built on a main it can't see");
     let phase = &run.repo.deliveries()?[0].approval()?.phase.clone();
@@ -297,8 +298,8 @@ fn paused(case: Sample) -> Result<()> {
     assert!(run.repo.pause(true)?.is_empty());
     for _ in 0..2 {
         run.step(first)?;
-        assert_eq!(due(&run.repo, 0)?, Some(second), "held up by a pause");
     }
+    assert_eq!(due(&run.repo, 0)?, Some(second), "held up by a pause");
     assert_eq!((run.probe.dispatches, run.host.merges), (0, 0));
     assert!(run.repo.pause(false)?.is_empty());
     run.step(first)?;
