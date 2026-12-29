@@ -112,7 +112,7 @@ export function InvariantView({ facts, id, now, size }: { facts: Facts; id: numb
   )
   return (
     <>
-      <Head title={rule.words} back="Rules" to={to_view('rules')} live={rule.kind === 'working'} note={[...(rule.kind === 'open' ? [] : [rule.said]), ...(again && rule.files_seen || rule.is_dropped && !files_total ? [] : [read || many(files_total, 'file')]), ...(checked ? [`looked at ${ago(checked, now)}`] : [])].join(', ')} bugs={rule.kind === 'open' ? rule.said : ''} />
+      <Head title={rule.words} back="Invariants" to={to_view('invariants')} live={rule.kind === 'working'} note={[...(rule.kind === 'open' ? [] : [rule.said]), ...(again && rule.files_seen || rule.is_dropped && !files_total ? [] : [read || many(files_total, 'file')]), ...(checked ? [`looked at ${ago(checked, now)}`] : [])].join(', ')} bugs={rule.kind === 'open' ? rule.said : ''} />
       <div class="grid">
         {size < 1000 ? [beside, map] : [map, beside]}
         <div class="half">

@@ -43,7 +43,7 @@ export function Promises({ facts, narrow }: { facts: Facts; narrow: boolean }) {
     <div class="full ruled opens">
       <div class="title">
         <div><Words kind="title">Agents on the rules</Words></div>
-        {found && rules.length > 0 && <a class="told" href={to_view('rules')}><Face mood={broken ? 'bad' : of('bare') ? 'bare' : 'good'} size={36} /><div><Words firm tone={broken ? 'bug' : 'ink'}>{`${broken} broken`}</Words></div></a>}
+        {found && rules.length > 0 && <a class="told" href={to_view('invariants')}><Face mood={broken ? 'bad' : of('bare') ? 'bare' : 'good'} size={36} /><div><Words firm tone={broken ? 'bug' : 'ink'}>{`${broken} broken`}</Words></div></a>}
       </div>
       <Writers writers={writers} rules={rules} most={most} />
       {groups.some(({ seats }) => seats.length) && <Bench small={narrow} groups={groups.filter(({ seats }) => seats.length)} />}

@@ -17,20 +17,20 @@ import { InsideView } from './views/inside'
 import { InvariantView } from './views/invariants'
 import { Now } from './views/now'
 import { Projects } from './views/projects'
-import { Rules } from './views/reader'
+import { Invariants } from './views/reader'
 import { RunView } from './views/run'
 
-type Tab = 'Home' | 'Now' | 'Rules' | 'Bugs'
+type Tab = 'Home' | 'Now' | 'Invariants' | 'Bugs'
 type Place = [project: string, view: string, rest: string, inside: string]
 
-const tab_of: Record<string, Tab> = { home: 'Home', now: 'Now', file: 'Home', rules: 'Rules', invariant: 'Rules', bugs: 'Bugs', bug: 'Bugs', run: 'Now' }
+const tab_of: Record<string, Tab> = { home: 'Home', now: 'Now', file: 'Home', invariants: 'Invariants', invariant: 'Invariants', bugs: 'Bugs', bug: 'Bugs', run: 'Now' }
 const moved = new Set(['code', 'performance'])
 
 function read(): Place {
   const [, project = '', view = '', rest = '', ...inside] = location.hash.split('/')
   try {
     if (moved.has(view)) return [decodeURIComponent(project), 'home', '', view === 'code' && rest ? `area:${decodeURIComponent(rest)}` : '']
-    if (view === 'invariants') return [decodeURIComponent(project), 'rules', '', '']
+    if (view === 'rules') return [decodeURIComponent(project), 'invariants', decodeURIComponent(rest), decodeURIComponent(inside.join('/'))]
     return [decodeURIComponent(project), view || 'home', decodeURIComponent(rest), decodeURIComponent(inside.join('/'))]
   } catch {
     return ['', 'home', '', '']
@@ -53,7 +53,7 @@ function useRoute(): Place {
         last = next
         return go(next)
       }
-      if (next[0] === last[0] && next[1] === 'rules' && last[1] === 'rules') {
+      if (next[0] === last[0] && next[1] === 'invariants' && last[1] === 'invariants') {
         last = next
         flushSync(() => go(next))
         if (innerWidth < 1000) scrollTo(0, spots.get(hash) ?? 0)
@@ -88,7 +88,7 @@ function Body({ facts, view, rest, now, size }: { facts: Facts; view: string; re
   switch (view) {
     case 'now': return <Now facts={facts} focus={rest} size={size} />
     case 'file': return <FileView facts={facts} path={rest} now={now} key={rest} />
-    case 'rules': return <Rules facts={facts} asked={rest} size={size} />
+    case 'invariants': return <Invariants facts={facts} asked={rest} size={size} />
     case 'invariant': return <InvariantView facts={facts} id={Number(rest)} now={now} size={size} key={rest} />
     case 'bugs': return <Bugs narrow={size < 700} facts={facts} kind={rest} now={now} key={rest} />
     case 'bug': return <BugView facts={facts} id={Number(rest)} now={now} key={rest} />

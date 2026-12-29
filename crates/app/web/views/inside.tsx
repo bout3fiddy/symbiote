@@ -260,7 +260,7 @@ export function InsideView({ facts, token, now }: { facts: Facts; token: string;
   const care = areas.find(({ name }) => name === area)
   const going = kind === 'run' ? undefined : facts.going.find((run) => run.file === path)
   const crumbs = [
-    { name: kind === 'more' && measures.includes(id as Measure) ? 'Symbiote' : ['rule', 'book'].includes(kind) ? 'Rules' : kind === 'run' ? 'Agents' : 'The code', href: to_outside() },
+    { name: kind === 'more' && measures.includes(id as Measure) ? 'Symbiote' : ['rule', 'book'].includes(kind) ? 'Invariants' : kind === 'run' ? 'Agents' : 'The code', href: to_outside() },
     ...(care ? [{ name: area, href: to_inside('area', area) }] : []),
     ...(file ? [{ name: base(path), href: to_inside('file', path) }] : []),
     ...(kind === 'bug' ? [{ name: 'Bug', href: to_inside('bug', id) }] : []),
