@@ -172,7 +172,7 @@ const BASICS: [Scene; 6] = [
     ("concurrent work", recovery::queue_replay),
 ];
 
-const SCENES: [Scene; 54] = [
+const SCENES: [Scene; 55] = [
     ("candidate checks", crate::gateway::checks::replay),
     ("known holes", advisory::holes),
     ("resolved update", preview::replay),
@@ -191,6 +191,7 @@ const SCENES: [Scene; 54] = [
     ("flake and lru", checks::flake_and_lru_replay),
     ("proven search", resume::search_dynamic_proven_replay),
     ("hardening", hardening::hardening_replay),
+    ("full disk", hardening::full_disk),
     ("simulator seeds", seeds::simulator_seeds_replay),
     ("memory guards", memory::ucb_memory_guards_replay),
     ("secret redaction", redaction::replay),

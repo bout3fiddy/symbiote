@@ -7,6 +7,7 @@ use symbiote_core::line::Kind;
 use symbiote_engine::{Held, SOURCE_BYTES_MAX, Sheet};
 use symbiote_providers::catalog::ERGO;
 use symbiote_providers::known_failures;
+use symbiote_providers::machine::make_room;
 use symbiote_providers::sandbox::{Local, Unavailable};
 use told::approve;
 
@@ -226,12 +227,38 @@ static CHECKS: AtomicUsize = AtomicUsize::new(0);
 
 thread_local! {
     static NAMES: RefCell<Vec<String>> = const { RefCell::new(vec![]) };
-    static FREE_GB: Cell<u64> = const { Cell::new(0) };
+    static FREE_GB: Cell<u64> = const { Cell::new(99) };
     static FAILS: Cell<(&str, i32)> = const { Cell::new(("", 0)) };
 }
 
 impl Machine for Shelf {
-    fn call(&self, args: &[&str], _: Vec<u8>, _: [usize; 2], _: u64) -> Result<process::Ran> {
+    fn call(
+        &self,
+        args: &[&str],
+        input: Vec<u8>,
+        kept: [usize; 2],
+        secs: u64,
+    ) -> Result<process::Ran> {
+        if let ["run", name, "off", ..] = args
+            && name.starts_with("talk-")
+        {
+            assert_eq!(FREE_GB.get(), 3, "cleaned before dropping the base");
+            let output = FOLDERS.project(name).join("build/output");
+            let built = output.exists();
+            let ran = FOLDERS.call(args, input, kept, secs)?;
+            if built && !output.exists() {
+                FREE_GB.set(10);
+            }
+            return Ok(ran);
+        }
+        if let ["discard", name] = args {
+            NAMES.with_borrow_mut(|names| {
+                assert!(names.iter().all(|one| one.starts_with("talk-")));
+                assert_eq!(names.pop().as_deref(), Some(*name));
+            });
+            FREE_GB.set(10);
+            return FOLDERS.call(&["drop", name], input, kept, secs);
+        }
         let mut said = String::new();
         let (verb, code) = FAILS.get();
         let code = [0, code][usize::from(args[0] == verb)];
@@ -314,6 +341,134 @@ fn shelf(case: Sample) -> Result<()> {
     let why = late.downcast_ref::<Unavailable>().context("a verdict")?;
     assert_eq!(why.0, "check_timed_out");
     assert_eq!(NAMES.take(), [""; 0]);
+    Ok(())
+}
+
+pub(super) fn full_disk() -> Result<()> {
+    let dir = tempdir()?;
+    let case = sample(Runtime::Bun);
+    let repo = init(dir.path(), case)?;
+    repo.add_row(&resume::found(case, None)?.draft())?;
+    let mut team = Team {
+        model: resume::AnyStage(case, "supported"),
+        sandbox: Local(&Shelf),
+    };
+    let mut ctl = Controller {
+        repo: &repo,
+        options: options(),
+        emit: &mut |_| {},
+    };
+    FREE_GB.set(0);
+    NAMES.set(vec!["temp-in-use".into()]);
+    for _ in 0..4 {
+        let run = ctl.round(&mut team)?.context("no retry")?;
+        assert_eq!((run.ticket.id, run.outcome), (1, Outcome::Interrupted));
+        let [left] = &repo.unfinished()?[..] else {
+            bail!("gave up on a full disk")
+        };
+        assert_eq!((left.id, left.cut_offs), (1, 0));
+        assert!(left.after_ms > 0);
+        assert_eq!(
+            repo.rows(Some(Kind::Bug), None)?[0].tries,
+            1,
+            "another bug try"
+        );
+        wake(&repo)?;
+    }
+    caches()?;
+    let (run, actions) = resume::next_round(&repo, case, "supported")?;
+    assert_eq!((run.ticket.id, run.outcome), (1, Outcome::Ready));
+    assert_eq!(actions.first(), Some(&Action::Prove));
+    desk::evicted()
+}
+
+fn caches() -> Result<()> {
+    let tag = "Signature: 8a477f597d28d172789f06886806bc55\n# Cache directory";
+    let [new, old] = ["talk-newer", "talk-older"];
+    for name in [new, old] {
+        let root = FOLDERS.project(name);
+        fs::create_dir_all(root.join("build"))?;
+        copies::own(&root, &["git", "init", "-q"])?;
+        fs::write(root.join(".gitignore"), "build/\nnode_modules/\n")?;
+        fs::create_dir(root.join("node_modules"))?;
+        fs::write(root.join("node_modules/dependency"), "installed")?;
+        fs::write(root.join("build/CACHEDIR.TAG"), tag)?;
+        fs::write(root.join(".git/CACHEDIR.TAG"), tag)?;
+        fs::create_dir(root.join("notes.d"))?;
+        fs::write(root.join("notes.d/CACHEDIR.TAG"), format!("invalid {tag}"))?;
+        fs::create_dir(root.join("linked"))?;
+        std::os::unix::fs::symlink("../.git/CACHEDIR.TAG", root.join("linked/CACHEDIR.TAG"))?;
+        std::os::unix::fs::symlink(".git", root.join("link"))?;
+        fs::write(root.join("build/output"), "compiled")?;
+        fs::write(root.join("notes"), "unsaved")?;
+        fs::write(root.join("source"), "before")?;
+        copies::own(&root, &["git", "add", "source"])?;
+        fs::write(root.join("source"), "after")?;
+    }
+    NAMES.set(vec![
+        new.into(),
+        "base-worn".into(),
+        old.into(),
+        "temp-in-use".into(),
+    ]);
+    assert!(made_room()?);
+    assert_eq!(NAMES.take(), [new, old, "temp-in-use"]);
+    for name in [new, old] {
+        let root = FOLDERS.project(name);
+        assert_eq!(root.join("build").exists(), name == new);
+        assert_eq!(
+            fixture_text(root.join("node_modules/dependency"))?,
+            "installed"
+        );
+        assert_eq!(fixture_text(root.join(".git/CACHEDIR.TAG"))?, tag);
+        assert!(root.join("notes.d/CACHEDIR.TAG").is_file());
+        assert!(root.join("linked/CACHEDIR.TAG").is_symlink());
+        assert!(root.join("link").is_symlink());
+        assert_eq!(fixture_text(root.join("notes"))?, "unsaved");
+        assert_eq!(fixture_text(root.join("source"))?, "after");
+        FOLDERS.call(&["drop", name], vec![], [0, 0], 60)?;
+    }
+    Ok(())
+}
+
+fn made_room() -> Result<bool> {
+    for _ in 0..50 {
+        if make_room(&Shelf)? {
+            return Ok(true);
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    Ok(false)
+}
+
+pub(super) fn evict(name: &str) -> Result<()> {
+    const NEW: &str = "talk-newest";
+    assert!(FOLDERS.project(name).exists());
+    fs::create_dir_all(FOLDERS.project(NEW))?;
+    FREE_GB.set(3);
+    NAMES.set(vec![NEW.into(), name.into(), "temp-in-use".into()]);
+    assert!(
+        !make_room(&Shelf)?,
+        "discarded while another copy was in use"
+    );
+    assert!(FOLDERS.project(name).exists());
+    assert_eq!(
+        NAMES.with_borrow_mut(Vec::pop).as_deref(),
+        Some("temp-in-use")
+    );
+    assert!(made_room()?);
+    assert_eq!(NAMES.take(), [NEW]);
+    assert!(!FOLDERS.project(name).exists());
+    FOLDERS.call(&["drop", NEW], vec![], [0, 0], 60)?;
+    Ok(())
+}
+
+pub(super) fn in_use(name: &str) -> Result<()> {
+    assert!(name.starts_with("talk-"));
+    FREE_GB.set(0);
+    NAMES.set(vec![name.into()]);
+    assert!(!make_room(&Shelf)?, "cleaned a copy between commands");
+    assert_eq!(NAMES.take(), [name]);
     Ok(())
 }
 

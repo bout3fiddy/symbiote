@@ -4,7 +4,7 @@ use super::{
 };
 use crate::catalog::{CONTEXT_BYTES_MAX, MODELS, PAYLOAD_BYTES_MAX, Profile, resolve};
 use crate::desk::{Desk, asked};
-use crate::machine::{Machine, kept, passing};
+use crate::machine::{Machine, hold, kept, passing};
 use crate::model::{Effort, Finish, Message, Request, Response, TOOL_CALLS_MAX, ToolCall};
 use crate::sandbox::Unavailable;
 use anyhow::{Context, Result, bail, ensure};
@@ -230,6 +230,7 @@ impl<'a> Exchange<'a> {
     ) -> Result<Result<T, E>> {
         assert!(!self.id.is_empty());
         let mut desk = self.desk();
+        let _held = self.origin.map(|_| hold(&desk.name)).transpose()?;
         let answer = self.talk(model, stage, sheet, &mut desk, check);
         let is_kept = match &answer {
             Ok(done) => done.is_ok(),

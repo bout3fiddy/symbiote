@@ -1,6 +1,6 @@
 use anyhow::{Context, Result, bail, ensure};
 use serde_json::Value;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -18,6 +18,7 @@ const NOTE_BYTES_MAX: usize = 64 * 1024;
 const _: () = assert!(STARTED.len() < NOTE_BYTES_MAX);
 
 thread_local! {
+    pub(crate) static FULL: Cell<bool> = const { Cell::new(false) };
     static HANDED: RefCell<Option<Vec<FileEdit>>> = const { RefCell::new(None) };
 }
 
@@ -166,6 +167,8 @@ impl Machine for Folders {
             }
             ["end", _] => Ok(said("")),
             ["drop", base] if base.starts_with("base-") => Ok(said("")),
+            ["free"] if FULL.get() => Ok(said("0\n")),
+            ["list"] if FULL.get() => Ok(said("")),
             ["free"] => Ok(said(FREE)),
             ["list"] => Ok(said(
                 &self

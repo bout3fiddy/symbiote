@@ -5,7 +5,7 @@ umask 022
 usage() {
     echo "copy new NAME | copy publish NAME BASE | copy from BASE NAME" >&2
     echo "copy run|check|idle NAME on|off SECONDS COMMAND..." >&2
-    echo "copy end NAME | copy drop NAME | copy list | copy free" >&2
+    echo "copy end NAME | copy drop|discard NAME | copy list | copy free" >&2
     exit 64
 }
 
@@ -148,10 +148,19 @@ case "$verb $#" in
         hold "$base" --shared
         is_base "$base" || usage
         btrfs -q subvolume snapshot "$base" "$copy"
+        touch "$copy"
         ;;
-    "drop 1")
-        end "$1"
-        if is_base "$copy"; then
+    "drop 1" | "discard 1")
+        if [ "$verb" = discard ]; then
+            case $1 in talk-*) ;; *) usage ;; esac
+            copy=$(at "$1")
+            exec 6</srv/copies
+            flock --nonblock 6 || exit 75
+            hold "$copy" --exclusive 0
+        else
+            end "$1"
+        fi
+        if [ "$verb" = discard ] || is_base "$copy"; then
             btrfs -q subvolume delete --commit-after "$copy"
             exec 9<&-
             btrfs filesystem sync /srv/copies
@@ -183,6 +192,8 @@ case "$verb $#" in
                 guard=$watch
                 ;;
         esac
+        exec 6</srv/copies
+        flock --shared 6
         hold "$copy" --exclusive
         [ "$verb" = idle ] || run "$(group "$slice")" "$name" "$copy" "$@"
         code=0

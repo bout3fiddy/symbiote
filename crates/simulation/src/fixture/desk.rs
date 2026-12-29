@@ -1,5 +1,6 @@
 use super::*;
 use std::os::unix::fs::PermissionsExt;
+use std::sync::atomic::AtomicBool;
 use symbiote_core::{Candidate, Claim, Proof};
 use symbiote_engine::Origin;
 use symbiote_providers::sandbox::Unavailable;
@@ -7,7 +8,6 @@ use symbiote_providers::sandbox::Unavailable;
 const NOTE: &str = "notes.txt";
 const TIDY: &str = "// tidy\n";
 const LOST: &str = "no usable Git history";
-const FULL: &str = "disk is full, which is no fault of the code";
 const KILLED: &str = "needed too much memory";
 const NEARBY: &str = "range.test.ts";
 const OTHERS: &str = "the tests next to every other file the fix changes";
@@ -39,6 +39,7 @@ pub(super) fn replay() -> Result<()> {
 
 pub(super) struct Watched {
     pub(super) open: [AtomicUsize; 2],
+    is_full: AtomicBool,
     fails: Option<(&'static str, i32)>,
 }
 
@@ -47,6 +48,7 @@ impl Watched {
         assert!(fails.is_none_or(|(_, code)| code > 0));
         Self {
             open: Default::default(),
+            is_full: AtomicBool::new(false),
             fails,
         }
     }
@@ -72,7 +74,6 @@ impl Machine for Watched {
         kept: [usize; 2],
         secs: u64,
     ) -> Result<process::Ran> {
-        let is_free = args[0] == "free" && self.fails.is_some_and(|(_, code)| code == 1);
         let asked = String::from_utf8_lossy(&input).into_owned();
         let mut ran = FOLDERS.call(args, input, kept, secs)?;
         self.note(args);
@@ -89,8 +90,9 @@ impl Machine for Watched {
             args[0] == "run" && (last.contains(words) || asked.contains(words))
         }) {
             ran.code = code;
+            self.is_full.store(code == 1, Ordering::Relaxed);
         }
-        if is_free {
+        if args[0] == "free" && self.is_full.swap(false, Ordering::Relaxed) {
             (ran.head, ran.size) = (b"1\n".into(), 2);
         }
         Ok(ran)
@@ -614,6 +616,9 @@ impl Machine for Shown<'_> {
             self.told.store(10 * before + told[0], Ordering::Relaxed);
         }
         let ran = self.own.call(args, input, kept, secs)?;
+        if args[args.len() - 1].contains("$HOME/.command") {
+            hardening::in_use(args[1])?;
+        }
         assert!(ran.size >= ran.head.len());
         Ok(ran)
     }
@@ -725,12 +730,18 @@ fn looks(
 
 fn machine_fails(place: (&Plan, &Snapshot), case: Sample) -> Result<()> {
     let nothing = json!({"finding":null,"covered":"ok"});
-    for (code, words) in [(1, FULL), (137, KILLED)] {
+    for code in [1, 137] {
         let says = [json!(["echo hungry"]), nothing.clone()];
         let own = Watched::new(Some(("echo hungry", code)));
         let (reply, heard, _) = talk(&Step::Hunt, place, &says, own);
-        assert_eq!(reply?, Reply::Hunt(None));
-        assert!(heard[1][0].contains(words), "{}", heard[1][0]);
+        if code == 1 {
+            let error = reply.expect_err("continued on a full disk");
+            assert_eq!(error.downcast_ref(), Some(&Unavailable::FULL));
+            assert_eq!(heard.len(), 1);
+        } else {
+            assert_eq!(reply?, Reply::Hunt(None));
+            assert!(heard[1][0].contains(KILLED), "{}", heard[1][0]);
+        }
         let fixed = json!([format!("echo >>{}", case.path)]);
         for part in ["git diff --cached", "add -A\ngit -c"] {
             let own = Watched::new(Some((part, code)));
@@ -740,5 +751,50 @@ fn machine_fails(place: (&Plan, &Snapshot), case: Sample) -> Result<()> {
             assert!(error.is::<Unavailable>(), "{part} {code}: {error:#}");
         }
     }
+    Ok(())
+}
+
+pub(super) fn evicted() -> Result<()> {
+    let dir = tempdir()?;
+    let repo = init(dir.path(), sample(Runtime::Bun))?;
+    let mut ctl = Controller {
+        repo: &repo,
+        options: options(),
+        emit: &mut |_| {},
+    };
+    let mut team = Team {
+        sandbox: Desk(Watched::new(Some(("echo hungry", 1)))),
+        model: Typist {
+            says: vec![
+                json!(["echo hungry > local"]),
+                json!(["test ! -e local && echo fresh"]),
+                json!({"finding":null,"covered":"ok"}),
+            ],
+            heard: vec![],
+        },
+    };
+    let first = ctl.round(&mut team)?.context("no hunt")?;
+    assert_eq!(first.outcome, Outcome::Interrupted);
+    let [left] = &repo.unfinished()?[..] else {
+        bail!("lost the paused step")
+    };
+    assert_eq!((left.id, left.cut_offs), (first.ticket.id, 0));
+    let copies = repo.read::<String>("SELECT record -> '$.copy' FROM talk", [])?;
+    let [name] = &copies[..] else {
+        bail!("expected a saved conversation")
+    };
+    assert!(FOLDERS.project(name).join("local").is_file());
+    hardening::evict(name)?;
+    team.sandbox.0.note(&["drop", name]);
+    wake(&repo)?;
+    let next = ctl.round(&mut team)?.context("no retry")?;
+    assert_eq!(
+        (next.ticket.id, next.outcome),
+        (left.id, Outcome::NoFinding)
+    );
+    assert_eq!(team.model.heard[0][1], team.model.heard[1][1]);
+    assert!(team.model.heard[2][0].contains("fresh"));
+    assert_eq!(team.sandbox.0.open[1].load(Ordering::Relaxed), 1);
+    FOLDERS.call(&["drop", name], vec![], [0, 0], 60)?;
     Ok(())
 }

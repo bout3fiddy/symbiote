@@ -87,6 +87,10 @@ impl Room {
 
 impl Machine for Room {
     fn call(&self, args: &[&str], input: Vec<u8>, kept: [usize; 2], secs: u64) -> Result<Ran> {
+        assert!(
+            args != ["list"] || !copies::FULL.get(),
+            "swept on the service loop"
+        );
         self.calls.fetch_add(1, Ordering::Relaxed);
         if let ["from", _, name] = args {
             let nr = name.rsplit('-').next().context("no number")?;

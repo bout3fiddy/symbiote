@@ -1,4 +1,5 @@
 use crate::machine::{self, Copy, Limits, Machine};
+use crate::sandbox::Unavailable;
 use anyhow::{Context, Result, ensure};
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -15,7 +16,7 @@ const DIFF_BYTES_MAX: usize = 2 * 1024 * 1024;
 const OWN_SECS: u64 = 120;
 const LOOK_SECS: u64 = 10;
 const LOOK_BYTES_MAX: usize = 64 * 1024;
-const COMMAND: &str = "cat >\"$HOME/.command\"; exec bash \"$HOME/.command\" </dev/null";
+const COMMAND: &str = "cat >\"$HOME/.command\" && exec bash \"$HOME/.command\" </dev/null";
 const WRITE: &str = "set -e; while IFS= read -r path; do IFS= read -r bytes
     case \"$path\" in */*) command -p mkdir -p -- \"${path%/*}\" ;; esac
     command -p head -c \"$bytes\" >\"$path\"; done";
@@ -94,6 +95,7 @@ impl<'a> Desk<'a> {
         let is_there = machine::names(self.machine)?.contains(&self.name);
         if is_there {
             self.copy().end()?;
+            ensure!(machine::has_room(self.machine)?, Unavailable::FULL);
         }
         Ok(is_there)
     }
@@ -150,11 +152,9 @@ impl<'a> Desk<'a> {
         let shell = self.place.0.recipe.opening().to_owned() + COMMAND;
         let ran = copy.run(&shell, command.into(), limits)?;
         let is_late = started.elapsed().as_secs() >= limits.secs;
-        let is_full = ran.code != KILLED && copy.fault(&ran)?.is_some();
         let why = match ran.code {
             TIMED_OUT if is_late => format!(". Ended by the machine after {} s", limits.secs),
             KILLED => ". It was killed, most often because it needed too much memory".into(),
-            _ if is_full => ". The machine's disk is full, which is no fault of the code".into(),
             _ => String::new(),
         };
         assert!(ran.size >= ran.head.len() + ran.tail.len());
@@ -208,9 +208,7 @@ impl<'a> Desk<'a> {
         assert!(!path.starts_with('/'));
         let copy = self.open()?;
         let ran = copy.run(READ, format!("{path}\n").into(), own(PROBE_BYTES_MAX))?;
-        if let Some(fault) = copy.fault(&ran)? {
-            return Err(fault.into());
-        }
+        ensure!(ran.code != KILLED, machine::CROWDED);
         if ran.code != 0 {
             return Ok(Err(format!("your copy has no file {path}")));
         }
@@ -229,9 +227,7 @@ impl<'a> Desk<'a> {
         assert!(given.ends_with('\n'), "bash drops an open line");
         let copy = self.copy();
         let ran = copy.run(DIFF, given.into(), own(DIFF_BYTES_MAX))?;
-        if let Some(fault) = copy.fault(&ran)? {
-            return Err(fault.into());
-        }
+        ensure!(ran.code != KILLED, machine::CROWDED);
         if ran.code != 0 {
             let said = String::from_utf8_lossy(&ran.head);
             return Ok(Err(format!("{LOST}. Git said: {said:.400}")));

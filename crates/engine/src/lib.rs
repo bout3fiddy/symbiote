@@ -105,11 +105,12 @@ pub struct Unavailable(pub &'static str);
 impl Unavailable {
     pub const MACHINE: Self = Self("machine_unavailable");
     pub const BUSY: Self = Self("check_not_started");
+    pub const FULL: Self = Self("machine_out_of_disk");
 
     pub fn never_ran(&self) -> bool {
         assert!(!self.0.is_empty());
         assert!(self.0.is_ascii());
-        [Self::MACHINE, Self::BUSY].contains(self)
+        [Self::MACHINE, Self::BUSY, Self::FULL].contains(self)
     }
 }
 

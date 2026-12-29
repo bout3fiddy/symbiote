@@ -53,6 +53,7 @@ pub(super) fn replay() -> Result<()> {
     }
     handed_in(case).context("a bug handed in during a long hunt")?;
     panicked(case).context("a loop whose worker panics")?;
+    disk_wait(case).context("a full disk between steps")?;
     crowded(case).context("a jar with two places left")?;
     out_of_money(case).context("steps without an allowance")?;
     restarted(case).context("a look while a delivery waits")?;
@@ -63,6 +64,8 @@ pub(super) fn replay() -> Result<()> {
 #[derive(Default)]
 struct Switches {
     is_down: AtomicBool,
+    fill_disk: AtomicBool,
+    waits: AtomicU64,
     is_lost: AtomicBool,
     is_quiet: AtomicBool,
     is_spent: AtomicBool,
@@ -117,6 +120,10 @@ impl Host for Stage {
 
     fn pace(&self) -> Result<Pace> {
         let switches = &self.upstream.switches;
+        if copies::FULL.get() {
+            copies::FULL.set(switches.fill_disk.load(Ordering::Relaxed));
+            switches.waits.fetch_add(1, Ordering::Relaxed);
+        }
         let offer = if switches.is_down.load(Ordering::Relaxed) {
             Offer::Blocked
         } else if switches.is_spent.load(Ordering::Relaxed) {
@@ -146,6 +153,9 @@ impl Host for Stage {
     }
 
     fn show(&self, event: Event) {
+        if matches!(event, Event::Dispatch { .. }) {
+            copies::FULL.set(self.upstream.switches.fill_disk.load(Ordering::Relaxed));
+        }
         self.report(json!(event));
     }
 
@@ -935,6 +945,38 @@ fn handed_in(case: Sample) -> Result<()> {
         seen.switches.is_held.store(false, Ordering::Relaxed);
         seen.until("ready")?;
         assert_eq!(repo.inspect(2, false)?["run"]["row"], told["id"]);
+        Ok(())
+    })
+}
+
+fn disk_wait(case: Sample) -> Result<()> {
+    let dir = tempdir()?;
+    let repo = Arc::new(init(dir.path(), case)?);
+    attached(&repo, true, 1, |seen| {
+        seen.until("sandbox_unavailable")?;
+        seen.switches.fill_disk.store(true, Ordering::Relaxed);
+        seen.switches.is_down.store(false, Ordering::Relaxed);
+        seen.wake()?;
+        assert_eq!(seen.until("dispatch")?["id"], 1);
+        let notice = seen.until(Unavailable::FULL.0)?;
+        assert!(
+            notice["message"]
+                .as_str()
+                .is_some_and(|s| s.contains("disk"))
+        );
+        assert!(notice["wait_secs"].as_u64().is_some_and(|secs| secs > 0));
+        seen.wake()?;
+        idle::until("a second look at the disk", || {
+            seen.switches.waits.load(Ordering::Relaxed) > 0
+        })?;
+        assert_eq!(repo.last_run()?, 1);
+        assert!(repo.working()?.is_empty(), "the first step never finished");
+        assert!(repo.approvals()?.is_empty(), "worked on a full disk");
+        assert!(seen.heard.try_iter().all(|v| v["event"] == "finished"));
+        seen.switches.fill_disk.store(false, Ordering::Relaxed);
+        assert_eq!(seen.heard.recv_timeout(PATIENCE)?["event"], "working");
+        seen.until("ready")?;
+        assert_eq!(repo.approvals()?.len(), 1);
         Ok(())
     })
 }

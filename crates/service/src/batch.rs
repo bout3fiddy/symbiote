@@ -9,12 +9,18 @@ use symbiote_core::schedule::{
     sync_due,
 };
 use symbiote_engine::{Controller, Options, Record, Round, Task, now_ms};
+use symbiote_providers::machine::{has_room, make_room};
 
 pub(super) const TICK_SECS: u64 = 1;
 const LOOK_SECS: u64 = 15;
+const SPACE_SECS: u64 = 5;
+const CLEAN_SECS: u64 = 60;
 
 const _: () = {
     assert!(TICK_SECS > 0);
+    assert!(SPACE_SECS >= TICK_SECS);
+    assert!(SPACE_SECS <= LOOK_SECS);
+    assert!(LOOK_SECS < CLEAN_SECS);
     assert!(TICK_SECS <= DELIVERY_WAIT_SECS);
     assert!(DELIVERY_WAIT_SECS <= LOOK_SECS);
 };
@@ -245,6 +251,9 @@ impl<H: Host> Pool<'_, H> {
             }
         }
         let done = result?;
+        if watch.is_full {
+            return Ok((sandbox::Unavailable::FULL.0, Some(SPACE_SECS)));
+        }
         if done.is_none() && self.pace.wait_ms > 0 {
             return self.service.rest(self.pace, self.since, flight.delivery);
         }
@@ -278,7 +287,9 @@ impl<H: Host> Pool<'_, H> {
     ) -> Result<Option<Completion>> {
         let Service { settings, host, .. } = self.service;
         let room = self.pace.room;
-        self.service.mark("working", 0)?;
+        if !watch.is_full {
+            self.service.mark("working", 0)?;
+        }
         let team = host.workers(self.pace)?;
         let hunters = team.models();
         let mut batch = Batch::new(settings.once || settings.auto_land);
@@ -349,6 +360,30 @@ impl<H: Host> Pool<'_, H> {
         broken: &mut Broken,
     ) -> Result<Option<Task>> {
         assert!(batch.has_room(self.pace.room));
+        let full = !has_room(H::MACHINE)?;
+        if full != watch.is_full {
+            let (reason, secs) = if full {
+                (sandbox::Unavailable::FULL.0, SPACE_SECS)
+            } else {
+                ("working", 0)
+            };
+            self.service.mark(reason, secs)?;
+            watch.is_full = full;
+        }
+        if full {
+            let busy = watch.cleaning.as_ref().is_some_and(|(start, worker)| {
+                !worker.is_finished() || start.elapsed().as_secs() < CLEAN_SECS
+            });
+            if !busy {
+                let worker = std::thread::Builder::new().spawn(|| {
+                    if let Err(error) = make_room(H::MACHINE) {
+                        eprintln!("Could not make room for working copies: {error:#}");
+                    }
+                })?;
+                watch.cleaning = Some((Instant::now(), worker));
+            }
+            return Ok(None);
+        }
         let project = self.service.repo.project();
         let elsewhere = self.pace.runs_elsewhere(&project)?;
         let settings = self.service.settings;

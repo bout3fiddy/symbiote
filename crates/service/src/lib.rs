@@ -68,6 +68,8 @@ struct Watch<S: SignIn> {
     signal: UnixDatagram,
     access: Login<S>,
     is_woken: bool,
+    is_full: bool,
+    cleaning: Option<(Instant, std::thread::JoinHandle<()>)>,
     has_news: bool,
     last_sync: Option<Instant>,
     held: Held,
@@ -117,6 +119,8 @@ impl<H: Host> Service<'_, H> {
             signal,
             access: Login::default(),
             is_woken: true,
+            is_full: false,
+            cleaning: None,
             has_news: false,
             last_sync: None,
             held: Held::new(),
@@ -143,7 +147,9 @@ impl<H: Host> Service<'_, H> {
             if self.stopped() {
                 break;
             }
-            self.mark(reason, delay_secs)?;
+            if !watch.is_full || reason != sandbox::Unavailable::FULL.0 {
+                self.mark(reason, delay_secs)?;
+            }
             if self.settings.once {
                 break;
             }
@@ -179,7 +185,11 @@ impl<H: Host> Service<'_, H> {
     fn mark(&self, event: &str, delay_secs: u64) -> Result<()> {
         assert!(!event.is_empty());
         assert!(delay_secs <= DAY_SECS);
-        let value = notice::served(self.repo, event, delay_secs, self.settings)?;
+        let mut value = notice::served(self.repo, event, delay_secs, self.settings)?;
+        if event == sandbox::Unavailable::FULL.0 {
+            value["message"] =
+                json!("The disk is low on space. New steps will resume when there is room.");
+        }
         self.host.report(value);
         Ok(())
     }

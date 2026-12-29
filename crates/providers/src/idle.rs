@@ -52,7 +52,9 @@ pub fn keep(
         })();
         if let Err(error) = turn {
             (idle, after) = (None, Instant::now() + RETRY);
-            let is_busy = error.downcast_ref() == Some(&Unavailable::BUSY);
+            let is_busy = error
+                .downcast_ref()
+                .is_some_and(|why| [Unavailable::BUSY, Unavailable::FULL].contains(why));
             let why = format!("{error:#}");
             if !is_busy && why != said {
                 eprintln!("Left the idle command: {why}");

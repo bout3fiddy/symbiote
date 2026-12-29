@@ -21,24 +21,33 @@ const VERB_SECS: u64 = 120;
 const PREPARE_SECS: u64 = 1500;
 const CHECK_SECS: u64 = 3000;
 const SPARE_BYTES: u64 = 512 * 1024 * 1024;
-const BASES_SPARE_BYTES: u64 = 8 * 1024 * 1024 * 1024;
+const ROOM_BYTES: u64 = 8 * 1024 * 1024 * 1024;
 const NAME_CHARS: usize = 12;
 const LOCK_CHARS: usize = "base-0000".len();
 const NOTE_BYTES_MAX: usize = 4 * 1024;
 const NAMES_BYTES_MAX: usize = 4 * 1024 * 1024;
 const MACHINE: Unavailable = Unavailable::MACHINE;
-const FULL: Unavailable = Unavailable("machine_out_of_disk");
-const CROWDED: Unavailable = Unavailable("machine_out_of_memory");
+pub(crate) const CROWDED: Unavailable = Unavailable("machine_out_of_memory");
 const LATE: Unavailable = Unavailable("check_timed_out");
 const FAULTS: [(&str, Unavailable); 5] = [
     ("timed_out", LATE),
     ("killed", CROWDED),
     ("busy", Unavailable::BUSY),
     ("not_started", Unavailable("check_cannot_start")),
-    ("disk_full", FULL),
+    ("disk_full", Unavailable::FULL),
 ];
 const FAULT: &str = "SYMBIOTE_FAULT=";
 const START: &str = "exec 2>&1; printf 'symbiote:started\\n'; eval \"$1\"";
+const CLEAR: &str = r#"PATH=/usr/bin:/bin
+tag='Signature: 8a477f597d28d172789f06886806bc55'
+find -P . -xdev -name .git -prune -o -name CACHEDIR.TAG -type f -print0 |
+while IFS= read -r -d '' file; do
+    dir=${file%/*}
+    [ "$dir" != . ] || continue
+    printf '%s' "$tag" | cmp -s -n "${#tag}" - "$file" || continue
+    git=$(find -P "$dir" -xdev -name .git -print -quit) || continue
+    [ -n "$git" ] || rm -rf --one-file-system -- "$dir"
+done"#;
 const UNPACK: &str = "set -e; tar -xzmf -; git init -q -b main
     git -c core.hooksPath=/dev/null add -Af .
     git -c core.hooksPath=/dev/null -c user.name=symbiote -c user.email=symbiote@localhost \\
@@ -56,7 +65,7 @@ const _: () = {
     assert!(WAIT_SECS < VERB_SECS);
     assert!(VERB_SECS < PREPARE_SECS);
     assert!(SPARE_BYTES > 0);
-    assert!(SPARE_BYTES < BASES_SPARE_BYTES);
+    assert!(SPARE_BYTES < ROOM_BYTES);
 };
 
 static NEXT: AtomicU64 = AtomicU64::new(0);
@@ -120,6 +129,10 @@ pub fn kept(own: &Origin, who: &str, files: &BTreeMap<String, String>) -> String
 
 fn verb(machine: &dyn Machine, args: &[&str]) -> Result<String> {
     assert!(args.iter().all(|arg| !arg.is_empty()));
+    let _gate = match args {
+        ["new", name] | ["from", _, name] => Some(enter(name)?),
+        _ => None,
+    };
     let ran = machine.call(args, vec![], [NAMES_BYTES_MAX, 0], VERB_SECS);
     let ran = ran.context(MACHINE)?;
     let why = || format!("copy {} exited with {}", args[0], ran.code);
@@ -157,6 +170,8 @@ impl<'a> Copy<'a> {
         let (copy, base) = (Self::known(machine, name), base(plan));
         assert_ne!(copy.name, base);
         assert!(!copy.name.starts_with("base-"));
+        let _held = hold(&base)?;
+        ensure!(has_room(machine)?, Unavailable::FULL);
         verb(machine, &["from", &base, &copy.name])?;
         Ok(copy)
     }
@@ -195,27 +210,18 @@ impl<'a> Copy<'a> {
         ran.head.drain(..STARTED.len());
         ran.size -= STARTED.len();
         assert!(ran.head.len() <= head);
-        Ok(ran)
-    }
-
-    pub(crate) fn fault(&self, ran: &Ran) -> Result<Option<Unavailable>> {
-        if ran.code == 0 {
-            return Ok(None);
-        }
-        if ran.code == KILLED {
-            return Ok(Some(CROWDED));
-        }
         assert!(ran.head.len() <= ran.size);
-        Ok((free(self.machine)? < SPARE_BYTES).then_some(FULL))
+        if ran.code != 0 && free(self.machine)? < SPARE_BYTES {
+            return Err(Unavailable::FULL.into());
+        }
+        Ok(ran)
     }
 
     pub(crate) fn must(&self, command: &str, input: Vec<u8>, limits: Limits) -> Result<Vec<u8>> {
         assert_eq!(limits.kept[1], 0);
         let ran = self.run(command, input, limits)?;
         assert!(ran.tail.is_empty());
-        if let Some(fault) = self.fault(&ran)? {
-            return Err(fault.into());
-        }
+        ensure!(ran.code != KILLED, CROWDED);
         let said = String::from_utf8_lossy(&ran.head);
         let told = said.lines().find_map(|line| line.strip_prefix(FAULT));
         let known = FAULTS.iter().find(|(name, _)| told == Some(name));
@@ -243,41 +249,114 @@ pub(crate) fn base(plan: &Plan) -> String {
     format!("base-{}", digest(&same))
 }
 
-fn lock_of(base: &str) -> Result<File> {
-    assert!(base.starts_with("base-"));
-    let few = base.get(..LOCK_CHARS).context("no base")?;
+fn lock_of(name: &str) -> Result<File> {
+    assert!(!name.contains('/'));
+    let key = if name.starts_with("talk-") {
+        format!("talk-{}", digest(&json!(name)))
+    } else {
+        assert!(name.starts_with("base-"));
+        name.to_owned()
+    };
+    let few = key.get(..LOCK_CHARS).context(MACHINE)?;
     let locks = storage_home()?.join("bases");
     std::fs::create_dir_all(&locks)?;
     assert!(few.len() > "base-".len());
     Ok(File::create(locks.join(few))?)
 }
 
-fn make_room(machine: &dyn Machine, names: &[String]) -> Result<()> {
+fn enter(name: &str) -> Result<File> {
+    assert!(name.starts_with("temp-") || name.starts_with("talk-"));
+    assert!(!name.contains('/'));
+    let gate = File::create(storage_home()?.join("copies.lock"))?;
+    gate.lock_shared()?;
+    Ok(gate)
+}
+
+pub(crate) fn hold(name: &str) -> Result<File> {
+    assert!(name.starts_with("base-") || name.starts_with("talk-"));
+    assert!(name.len() >= LOCK_CHARS);
+    let _gate = name.starts_with("talk-").then(|| enter(name)).transpose()?;
+    let lock = lock_of(name)?;
+    lock.lock_shared()?;
+    Ok(lock)
+}
+
+pub fn has_room(machine: &dyn Machine) -> Result<bool> {
+    Ok(free(machine)? >= ROOM_BYTES)
+}
+
+pub fn make_room(machine: &dyn Machine) -> Result<bool> {
+    if has_room(machine)? {
+        return Ok(true);
+    }
+    let turn = File::create(storage_home()?.join("cleaning.lock"))?;
+    if turn.try_lock().is_err() {
+        turn.lock()?;
+        return has_room(machine);
+    }
+    let names = names(machine)?;
     assert!(names.len() <= NAMES_BYTES_MAX);
-    assert!(names.iter().all(|name| !name.is_empty()));
-    for base in names.iter().rev().filter(|name| name.starts_with("base-")) {
-        let free = free(machine)?;
-        if free >= BASES_SPARE_BYTES {
-            break;
+    let oldest = names.iter().rev();
+    let bases = oldest.clone().filter(|name| name.starts_with("base-"));
+    let resting = oldest.filter(|name| name.starts_with("talk-"));
+    let mut in_use = false;
+    for name in bases.chain(resting) {
+        let lock = lock_of(name)?;
+        if lock.try_lock().is_err() {
+            in_use |= name.starts_with("talk-");
+            continue;
         }
-        let lock = lock_of(base)?;
-        if lock.try_lock().is_ok()
-            && let Err(error) = verb(machine, &["drop", base])
-        {
-            eprintln!("Left {base} with {free} bytes free: {error:#}");
+        if name.starts_with("base-") {
+            if let Err(error) = verb(machine, &["drop", name]) {
+                eprintln!("Left {name}: {error:#}");
+            }
+        } else {
+            assert!(name.starts_with("talk-"));
+            let copy = Copy::known(machine, name.clone());
+            let limits = Limits {
+                kept: [0, 0],
+                secs: VERB_SECS,
+                is_online: false,
+            };
+            let _ = copy.run(CLEAR, vec![], limits);
+        }
+        if has_room(machine)? {
+            return Ok(true);
         }
     }
-    Ok(())
+    if in_use {
+        return Ok(false);
+    }
+    discard(machine)
+}
+
+fn discard(machine: &dyn Machine) -> Result<bool> {
+    let gate = File::create(storage_home()?.join("copies.lock"))?;
+    gate.lock()?;
+    let names = names(machine)?;
+    assert!(names.len() <= NAMES_BYTES_MAX);
+    for name in &names {
+        if name.starts_with("temp-")
+            || name.starts_with("talk-") && lock_of(name)?.try_lock().is_err()
+        {
+            return Ok(false);
+        }
+    }
+    for name in names.iter().rev().filter(|name| name.starts_with("talk-")) {
+        if has_room(machine)? {
+            return Ok(true);
+        }
+        assert!(!name.starts_with("base-"));
+        verb(machine, &["discard", name])?;
+    }
+    has_room(machine)
 }
 
 pub(crate) fn prepare(machine: &dyn Machine, plan: &Plan, snapshot: &Snapshot) -> Result<()> {
     let base = base(plan);
-    let lock = lock_of(&base)?;
-    lock.lock_shared()?;
-    NEEDED.set(Some(lock));
-    let bases = names(machine)?;
-    make_room(machine, &bases)?;
-    if bases.contains(&base) {
+    NEEDED.set(Some(hold(&base)?));
+    ensure!(make_room(machine)?, Unavailable::FULL);
+    if names(machine)?.contains(&base) {
         return Ok(());
     }
     let draft = Copy::known(machine, passing());
@@ -317,6 +396,7 @@ pub(crate) fn prepare(machine: &dyn Machine, plan: &Plan, snapshot: &Snapshot) -
 }
 
 pub(crate) fn resolve(machine: &dyn Machine, root: &Path, config: &Value) -> Result<String> {
+    ensure!(make_room(machine)?, Unavailable::FULL);
     let script = configured(config, include_str!("resolve.py"))?.into_bytes();
     let draft = Copy::known(machine, passing());
     let limits = Limits {
