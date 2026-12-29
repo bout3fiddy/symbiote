@@ -34,8 +34,11 @@ const WORDS_CHARS_MAX: usize = 2000;
 const ROW_BYTES_MAX: usize = PROOF_BYTES_MAX;
 const LISTED_MAX: usize = 100;
 const ABOVE_MAX: usize = 16;
+const MARK_ROWS_MAX: usize = 256;
+const ACTION_CHARS_MAX: usize = 60;
 pub(crate) const BOOKS: &str =
-    "SELECT id, words, harm, outcome, body ->> '$.name' AS name FROM line
+    "SELECT id, words, harm, outcome, body ->> '$.name' AS name, body ->> '$.action' AS action
+    FROM line
     WHERE kind = 'invariant' AND body ->> '$.spans' IS NOT NULL AND body ->> '$.book' IS NULL
         AND coalesce(outcome, '') NOT IN ('stale', 'declined', 'disputed')";
 pub(crate) const RULED: &str = "SELECT id, words, body ->> '$.book' AS book,
@@ -92,17 +95,19 @@ const DUE: &str = "SELECT id FROM line
     AND (kind NOT IN ('fix', 'approval') OR run IS NOT NULL) AND (kind <> 'files' OR parent NOT IN (
         SELECT id FROM line WHERE kind = 'invariant'
             AND outcome IN ('disputed', 'stale', 'duplicate', 'declined')))";
-const UP: &str = "up (id, asked, is_idle, is_wide, harm, parent) AS (
+const UP: &str = "up (id, asked, is_idle, is_wide, security, harm, parent) AS (
         SELECT id, CASE added_by WHEN 'agent' THEN 1 + (kind = 'bug')
                 WHEN 'symbiote' THEN iif(kind = 'files', NULL, 0) ELSE 0 END, added_by = 'idle',
-            body ->> '$.spans' IS NOT NULL, harm, parent FROM line
+            body ->> '$.spans' IS NOT NULL, body ->> '$.security' IS 1, harm, parent
+        FROM line
         WHERE id IN (SELECT id FROM due)
         UNION ALL
         SELECT up.id, iif(line.outcome = 'landed', nullif(asked, 0),
                 max(asked, iif(added_by = 'agent', 1 + (line.kind = 'bug'), 0))),
             is_idle OR added_by = 'idle' AND line.outcome IS NOT 'landed',
-            is_wide OR line.body ->> '$.spans' IS NOT NULL, coalesce(up.harm, line.harm),
-            line.parent
+            is_wide OR line.body ->> '$.spans' IS NOT NULL,
+            security OR line.body ->> '$.security' IS 1,
+            coalesce(up.harm, line.harm), line.parent
         FROM up JOIN line ON line.id = up.parent
     )";
 const TODAY: &str = "SELECT record ->> '$.run.row' FROM run WHERE record ->> '$.started_ms' >= ?1";
@@ -113,6 +118,12 @@ const WAS_IDLE: &str = "SELECT json_quote(is_idle) FROM up JOIN (
         FROM (SELECT id, record FROM run ORDER BY id DESC LIMIT 64) GROUP BY 2) USING (id)
     WHERE up.parent IS NULL AND asked IS NOT 2
     ORDER BY last DESC LIMIT 1";
+const SEARCHES: &str = "SELECT id FROM line WHERE kind = ?1 AND run IS NOT NULL
+    AND added_by NOT IN ('agent', 'idle') ORDER BY run DESC LIMIT 64";
+const LAST_SEARCH: &str = "SELECT json_quote(up.harm IS 'critical') FROM up JOIN line USING (id)
+    JOIN run ON run.id = line.run AND run.record ->> '$.run.row' = line.id
+    WHERE up.parent IS NULL AND NOT is_idle AND asked IS NOT TRUE
+    ORDER BY line.run DESC LIMIT 1";
 const HUNTS: &str = "SELECT json_quote(count(*)) FROM due JOIN up USING (id) JOIN line USING (id)
     WHERE up.parent IS NULL AND kind = 'files' AND asked IS NOT TRUE";
 const HELD: &str = "approved (record) AS MATERIALIZED (
@@ -128,6 +139,7 @@ const OFFERED: &str = "SELECT json_object('id', id, 'run', run, 'tries', tries, 
         'rank', CASE asked WHEN 2 THEN 'report' WHEN 1 THEN 'asked' ELSE 'own' END,
         'is_idle', json(iif(is_idle, 'true', 'false')),
         'is_wide', json(iif(is_wide, 'true', 'false')),
+        'security', json(iif(security, 'true', 'false')),
         'is_changed', json(iif(was IS NULL, 'false', 'true')),
         'is_again', json(iif(kind = 'files' AND added_by = 'symbiote' AND (was IS NULL
             OR line.parent IN (SELECT id FROM line WHERE kind = 'invariant'
@@ -226,6 +238,10 @@ pub struct Invariant {
     pub covered_by: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub action: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub security: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wrong: Option<String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -379,6 +395,8 @@ impl Body {
             book: None,
             covered_by: None,
             name: None,
+            action: None,
+            security: false,
             wrong: None,
             is_source_wrong: false,
             overruled: Vec::new(),
@@ -605,6 +623,63 @@ pub fn withdraw(db: &Saving<'_>, id: u64, outcome: Outcome) -> Result<()> {
 }
 
 impl Repo {
+    pub fn mark(
+        &self,
+        ids: &[u64],
+        harm: Option<Severity>,
+        security: Option<bool>,
+        action: Option<&str>,
+    ) -> Result<Value> {
+        ensure!(
+            (1..=MARK_ROWS_MAX).contains(&ids.len()),
+            "Give 1 to 256 rows."
+        );
+        let mut patch = json!({});
+        if let Some(harm) = harm {
+            patch["harm"] = json!(harm);
+        }
+        if let Some(yes) = security {
+            patch["security"] = json!(yes.then_some(true));
+        }
+        if let Some(text) = action {
+            ensure!(
+                text.chars().count() <= ACTION_CHARS_MAX,
+                "An action can have at most 60 characters."
+            );
+            patch["action"] = json!((!text.is_empty()).then_some(text));
+        }
+        ensure!(patch != json!({}), "Give --harm, --security or --action.");
+        let wanted = json!(ids).to_string();
+        self.change(|db| {
+            let sql = basis::shelved(
+                "SELECT json_array(line.id, book.id IS NOT NULL)
+                FROM line LEFT JOIN book USING (id) LEFT JOIN ruled USING (id)
+                WHERE line.id IN (SELECT value FROM json_each(?1)) AND (book.id IS NOT NULL
+                    OR ruled.id IS NOT NULL OR line.kind = 'invariant'
+                    AND line.body ->> '$.spans' IS NULL AND line.body ->> '$.book' IS NULL
+                    AND coalesce(line.outcome, '') NOT IN
+                        ('stale', 'declined', 'disputed', 'duplicate'))",
+            );
+            let active = rows::<(u64, u8)>(db, &sql, [&wanted])?;
+            assert!(active.len() <= ids.len());
+            for (index, id) in ids.iter().enumerate() {
+                ensure!(!ids[..index].contains(id), "Row {id} is given twice.");
+                let found = active.iter().find(|(row, _)| row == id);
+                let inactive = || format!("Row {id} is not a rule or book in force.");
+                let (_, book) = found.with_context(inactive)?;
+                if *book == 1 {
+                    ensure!(security.is_none(), "Book {id} cannot take --security.");
+                } else {
+                    ensure!(action.is_none(), "Rule {id} cannot take --action.");
+                }
+            }
+            let sql = "UPDATE line SET body = json_patch(body, ?2)
+                WHERE id IN (SELECT value FROM json_each(?1))";
+            assert_eq!(db.execute(sql, (wanted, patch.to_string()))?, ids.len());
+            Ok(json!({"rows":ids,"changes":patch}))
+        })
+    }
+
     pub fn add_row(&self, draft: &Draft) -> Result<u64> {
         assert!(self.state_dir.is_absolute());
         assert!(!draft.added_by.is_empty());
@@ -633,7 +708,20 @@ impl Repo {
         assert!(working.len() <= crate::state::HISTORY_MAX);
         assert!(!working.contains(&Action::Plan));
         let seats = Seats::new(working, crate::places()?);
-        let offered = line_up(waiting.clone(), &seats, was_idle);
+        let mut last_critical = Vec::new();
+        for kind in [Kind::Files, Kind::Invariant] {
+            let own = |row: &Waiting| {
+                row.kind == kind && row.takes_turn() && row.harm == Some(Severity::Critical)
+            };
+            if waiting.iter().any(own) {
+                let sql = climbing(SEARCHES, LAST_SEARCH);
+                let last = db.read::<u8>(&sql, [json!(kind).as_str()])?;
+                if last.first() == Some(&1) {
+                    last_critical.push(kind);
+                }
+            }
+        }
+        let offered = line_up(waiting.clone(), &seats, was_idle, &last_critical);
         assert!(offered.len() <= waiting.len());
         Ok(Queue {
             waiting,

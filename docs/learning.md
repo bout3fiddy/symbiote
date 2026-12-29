@@ -68,6 +68,8 @@ Symbiote works through the queue in this order:
 
 What you asked for goes before all of these the first time. Another look at it waits its turn like any other.
 
+When finding files and when hunting in them, Symbiote takes separate turns between [critical rules](cli.md#mark) and the rest, starting with critical rules. A search you asked for takes neither turn, and when only one side has work it keeps going. A fresh look still comes before an unchanged repeat. Among rules with the same share of looks and the same harm, security comes first.
+
 Once every model has looked, Symbiote rests and spends nothing.
 
 Once a fix is merged, the rule that the bug broke joins your invariants, unless it was one already. Symbiote then looks for every other place that has to keep it and hunts there for the same mistake.

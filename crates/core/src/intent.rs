@@ -69,6 +69,8 @@ pub struct Invariant {
     #[serde(default)]
     pub formula: Option<String>,
     pub harm: Severity,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub security: bool,
     #[serde(default)]
     pub spans: BTreeSet<u64>,
     #[serde(flatten)]

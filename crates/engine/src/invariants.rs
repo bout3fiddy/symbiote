@@ -8,6 +8,9 @@ const INVARIANTS: &str = include_str!("invariants.sql");
 const MARK: &str =
     "SELECT json_array(kind, state, count(*), max(id), sum(tries), max(run), outcome)
     FROM line WHERE tries >= 0 AND kind <> 'approval' GROUP BY kind, state, outcome
+    UNION ALL SELECT json_array('invariant', NULL, count(*), max(id), NULL,
+        json_group_array(json_array(id, harm, body ->> '$.security', body ->> '$.action')
+            ORDER BY id), NULL) FROM line WHERE kind = 'invariant' HAVING count(*) > 0
     UNION ALL SELECT json_array(kind, NULL, count(*), max(id), NULL, json_group_array(
         json_array(id, run) ORDER BY id) FILTER (WHERE outcome IS NULL), outcome)
     FROM line WHERE tries >= 0 AND kind = 'approval' GROUP BY outcome";

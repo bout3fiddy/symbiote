@@ -123,7 +123,7 @@ pub(super) fn answers(step: &str, _: usize, request: &Value) -> Value {
             "quote":"a number **NEVER** gets past the limit"}]}),
         "derive" if request["sentences"].is_u64() => json!({"invariants":[]}),
         "derive" if is_promise => json!({"invariants":[
-            {"words":"Two limits at once keep the lower one.","harm":"medium"},
+            {"words":"Two limits at once keep the lower one.","harm":"medium","security":true},
             {"words":"A new limit counts for the next number.","harm":"low"}]}),
         "derive" => {
             let rule = json!({"words":"A shown number is never above its limit.",
@@ -389,6 +389,9 @@ fn in_reach() -> Result<()> {
 }
 
 fn written(repo: &Repo) -> Result<()> {
+    let rules = listed(repo, Kind::Invariant)?;
+    assert!(matches!(&rules[1].body, Body::Invariant(rule) if rule.security));
+    assert!(matches!(&rules[2].body, Body::Invariant(rule) if !rule.security));
     let [spec, guide, _] = &listed(repo, Kind::Project)?[..] else {
         bail!("not one row per document")
     };

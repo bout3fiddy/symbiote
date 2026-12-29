@@ -10,7 +10,7 @@ use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
-use symbiote_core::{Action, Outcome, line::Kind};
+use symbiote_core::{Action, Outcome, Severity, line::Kind};
 use symbiote_engine::{
     Access, Event, Plan, Repo, Runtime, SOURCE_BYTES_MAX, attached, bounded, connect,
     line::{Row, Told},
@@ -27,6 +27,7 @@ const DEFAULT_RUNS: u32 = 1_000;
 const INBOX_RECORDS: u64 = 256;
 const REPORT_RECORDS: u64 = 50;
 const RECORDS_MAX: u64 = 4096;
+const HARM: fn(&str) -> serde_json::Result<Severity> = |harm| serde_json::from_value(json!(harm));
 const KIND: fn(&str) -> serde_json::Result<Kind> = |kind| serde_json::from_value(json!(kind));
 
 const _: () = {
@@ -79,6 +80,11 @@ fn main() -> Result<()> {
             report(json!({"fix":fix,"how":help::HOW}), json);
         }
         Cmd::Done(answer) => done(&answer, json)?,
+        Cmd::Mark(m) => {
+            let security = m.security.map(|s| s == "yes");
+            let (repo, action) = (m.project.repo()?, m.action.as_deref());
+            report(repo.mark(&m.row, m.harm, security, action)?, json);
+        }
         Cmd::Redo(run) => report(json!(run.repo()?.redo(run.id)?), json),
         Cmd::Refuse(refusal) => refuse(&refusal, json)?,
         Cmd::Land(run) => land(&run, json)?,
@@ -445,6 +451,8 @@ enum Cmd {
     Next(Project),
     #[command(about=help::DONE)]
     Done(Answer),
+    #[command(about = "Change the harm, security mark or action of rules and books")]
+    Mark(Mark),
     #[command(about=help::REDO)]
     Redo(Run),
     #[command(about=help::REFUSE)]
@@ -516,6 +524,20 @@ struct Added {
     patch: Option<String>,
     #[arg(long,value_name="FILE:NAME",help=help::OVERRULES)]
     overrules: Vec<String>,
+}
+
+#[derive(Args)]
+struct Mark {
+    #[command(flatten)]
+    project: Project,
+    #[arg(long, required = true, value_name = "ID")]
+    row: Vec<u64>,
+    #[arg(long, value_parser=HARM, value_name="critical|high|medium|low")]
+    harm: Option<Severity>,
+    #[arg(long, value_parser=["yes","no"])]
+    security: Option<String>,
+    #[arg(long, value_name = "TEXT")]
+    action: Option<String>,
 }
 
 #[derive(Args)]

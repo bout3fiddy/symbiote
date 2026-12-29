@@ -478,6 +478,7 @@ fn write_below(
                 assert!(basis.sentences.is_empty() || spans.len() == told.spans.len());
                 let mut body = Body::rule(formula, told.harm, spans);
                 if let Body::Invariant(rule) = &mut body {
+                    rule.security = told.security;
                     rule.name = told.name.clone().filter(|_| !rule.spans.is_empty());
                 }
                 (&told.words, body)

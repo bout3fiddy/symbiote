@@ -30,7 +30,7 @@ pub const KNOBS: Knobs = Knobs {
     judge: Effort::High,
     review: Effort::High,
     read_version: 2,
-    derive_version: 7,
+    derive_version: 8,
     find_version: 5,
 };
 

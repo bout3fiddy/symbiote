@@ -89,6 +89,7 @@ pub struct Waiting {
     pub rank: Rank,
     pub is_idle: bool,
     pub is_wide: bool,
+    pub security: bool,
     pub is_changed: bool,
     pub is_again: bool,
     pub harm: Option<Severity>,
@@ -101,6 +102,12 @@ impl Waiting {
         assert!(turn <= self.rank);
         assert!(is_found || turn == self.rank);
         turn
+    }
+
+    pub fn takes_turn(&self) -> bool {
+        self.rank == Rank::Own
+            && !self.is_idle
+            && matches!(self.kind, Kind::Files | Kind::Invariant)
     }
 
     pub fn retry_at(&self, now_ms: u64) -> Option<u64> {
@@ -241,7 +248,12 @@ pub fn is_quiet(waiting: &[Waiting], seats: &Seats) -> bool {
     is_quiet
 }
 
-pub fn line_up(mut waiting: Vec<Waiting>, seats: &Seats, was_idle: bool) -> Vec<Waiting> {
+pub fn line_up(
+    mut waiting: Vec<Waiting>,
+    seats: &Seats,
+    was_idle: bool,
+    last_critical: &[Kind],
+) -> Vec<Waiting> {
     let place = |row: &Waiting| PLACES.iter().position(|place| place.0 == row.kind);
     let open = PLACES.iter().map(|place| !seats.rests(place.0, &waiting));
     let open: Vec<_> = open.collect();
@@ -284,16 +296,17 @@ pub fn line_up(mut waiting: Vec<Waiting>, seats: &Seats, was_idle: bool) -> Vec<
         (first, is_late(row), row.is_again, share, place(row))
     };
     waiting.sort_by_cached_key(|row| {
-        let is_tried = row.tries > 0;
+        let critical = row.harm == Some(Severity::Critical);
         let harm = (row.harm.is_some(), Reverse(row.harm));
         let is_known = row.is_again && !row.is_changed;
         let due = (!is_search(row)).then(|| priority_ms(row.harm, row.added_ms));
         let order = (
             due,
             is_known,
+            row.takes_turn() && critical == last_critical.contains(&row.kind),
             (row.looks / LOOKS_A_TURN).saturating_sub(row.days),
-            harm,
-            is_tried,
+            (harm, row.takes_turn() && !row.security),
+            row.tries > 0,
             !row.is_changed,
             !row.is_wide,
             row.looks,

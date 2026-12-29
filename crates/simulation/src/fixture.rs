@@ -172,7 +172,7 @@ const BASICS: [Scene; 6] = [
     ("concurrent work", recovery::queue_replay),
 ];
 
-const SCENES: [Scene; 51] = [
+const SCENES: [Scene; 53] = [
     ("candidate checks", crate::gateway::checks::replay),
     ("known holes", advisory::holes),
     ("resolved update", preview::replay),
@@ -206,6 +206,8 @@ const SCENES: [Scene; 51] = [
     ("command line", desk::replay),
     ("killed in conversation", talk::replay),
     ("line of rows", line::replay),
+    ("mark rules and books", line::marks),
+    ("critical searches take turns", line::critical),
     ("severity and cost", line::severity),
     ("judge severity", line::judged),
     ("mended severity", hunt::untyped_test),

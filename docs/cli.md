@@ -7,6 +7,7 @@ Most commands take a `TARGET`, the path of a local checkout (default `.`) or a G
 | [`attach`](#attach) | Hunts and repairs, round after round |
 | [`add`, `bug`, `rows`](#add-bug-and-rows) | Adds a row of your own at any step, and shows what became of it |
 | [`next`, `done`](#next-and-done) | Gives out a checked fix, and records the report on it |
+| [`mark`](#mark) | Changes the harm, security mark or action of rules and books |
 | [`redo`](#redo) | Gives a merged fix the test it lacks |
 | [`refuse`](#refuse) | Says that a row is wrong, whatever kind it is |
 | `status` | Running and cut-off rounds, waiting fixes and the 50 latest rounds |
@@ -124,6 +125,15 @@ Models wrote the proof and its test. Treat both as untrusted text, and read the 
 
 - `--merged COMMIT` takes the full id of the commit that contains the fix, which may differ from the proposal after a rebase or a squash. The commit has to be on the branch already. Pull first if you attached a local path.
 - `--declined WHY` keeps the fix's branch and tells later hunts nearby why, so the claim does not reappear.
+
+## mark
+
+```sh
+symbiote mark . --row 12 --row 7 --harm critical --security yes
+symbiote mark . --row 3 --action "Pay an invoice"
+```
+
+Give up to 256 different row numbers. All change together or none do, even while Symbiote works. For a rule or book, `--harm` is `critical` if the loss cannot be undone, otherwise `high`, `medium` or `low`. On a rule, `--security yes` marks a check on access, approval or a secret. Use `no` to clear it. On a book, `--action` names what people do that depends on its rules, in up to 60 characters. Use `--action ""` to clear it.
 
 ## redo
 

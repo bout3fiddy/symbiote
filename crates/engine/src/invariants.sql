@@ -18,7 +18,8 @@ twin AS (
 rule AS MATERIALIZED (
   SELECT
     rule.id, iif(rule.kind = 'bug', 0, rule.parent) AS parent, rule.words, rule.body,
-    coalesce(rule.harm, 'critical') AS harm, rule.added_by, rule.added_ms, rule.outcome,
+    iif(rule.kind = 'bug', coalesce(rule.harm, 'critical'), rule.harm) AS harm,
+    rule.added_by, rule.added_ms, rule.outcome,
     rule.kind = 'invariant' AND (
       coalesce(rule.outcome, '') IN ('stale', 'declined', 'duplicate')
       OR up.kind = 'behaviour' AND coalesce(up.outcome, '') IN ('stale', 'declined')
@@ -123,6 +124,7 @@ SELECT json_object(
     SELECT json_group_array(json_object(
       'id', id,
       'name', name,
+      'action', book.action,
       'words', words,
       'harm', harm,
       'outcome', outcome,
@@ -150,6 +152,7 @@ SELECT json_object(
       'book', (SELECT book FROM filed WHERE id = rule.id AND NOT is_own),
       'words', words,
       'harm', harm,
+      'security', json(iif(body ->> '$.security' IS 1, 'true', 'false')),
       'formula', body -> '$.formula',
       'spans', json(coalesce(body ->> '$.spans', '[]')),
       'added_by', added_by,

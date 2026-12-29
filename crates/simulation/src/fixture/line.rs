@@ -64,6 +64,7 @@ fn waiting(id: u64, kind: Kind) -> Waiting {
         rank: Rank::Own,
         is_idle: false,
         is_wide: false,
+        security: false,
         is_changed: false,
         is_again: false,
         harm: None,
@@ -78,7 +79,7 @@ fn taken(working: &[Action]) -> Seats {
 
 fn ids(rows: Vec<Waiting>, working: &[Action]) -> Vec<u64> {
     let count = rows.len();
-    let ids = line_up(rows, &taken(working), false);
+    let ids = line_up(rows, &taken(working), false, &[]);
     let ids: Vec<_> = ids.iter().map(|row| row.id).collect();
     assert!(ids.len() <= count);
     ids
@@ -130,7 +131,7 @@ fn in_order() {
     );
     for was_idle in [false, true] {
         let begun = vec![waiting(4, Kind::Fix), asked(5, Kind::Proof)];
-        let first = line_up(begun, &taken(&[]), was_idle)[0].id;
+        let first = line_up(begun, &taken(&[]), was_idle, &[])[0].id;
         assert_eq!(first, 5, "an asked repair waits for another");
     }
     let starts = |row: &Waiting| row.starts(Rank::Asked, true, true);
@@ -145,7 +146,7 @@ fn shared() {
     let rows: Vec<_> = rows.collect();
     let mut working = vec![];
     for _ in 0..32 {
-        let next = line_up(rows.clone(), &Seats::new(working.clone(), 32), false);
+        let next = line_up(rows.clone(), &Seats::new(working.clone(), 32), false, &[]);
         working.push(next[0].step);
     }
     let count = |step| working.iter().filter(|other| **other == step).count();
@@ -178,7 +179,7 @@ fn by_turns() {
         (false, [7, 6, 4, 3, 1, 5, 2]),
         (true, [7, 3, 1, 6, 4, 2, 5]),
     ] {
-        let rows = line_up(rows.clone(), &taken(&[]), was_idle);
+        let rows = line_up(rows.clone(), &taken(&[]), was_idle, &[]);
         let ids: Vec<_> = rows.iter().map(|row| row.id).collect();
         assert_eq!(ids, order, "{was_idle:?}");
     }
@@ -193,7 +194,7 @@ fn by_turns() {
         (false, false, &[3, 1]),
         (true, false, &[1, 3]),
     ] {
-        let mut rows = line_up(rows.clone(), &taken(&[]), was_idle);
+        let mut rows = line_up(rows.clone(), &taken(&[]), was_idle, &[]);
         rows.retain(|row| row.starts(Rank::Asked, true, can_hunt));
         let ids: Vec<_> = rows.iter().map(|row| row.id).collect();
         assert_eq!(ids, order, "a find takes turns with what is asked");
@@ -254,6 +255,114 @@ fn one_turn(other: &str) -> Result<()> {
     Ok(())
 }
 
+pub(super) fn marks() -> Result<()> {
+    let dir = tempdir()?;
+    let mut queue = Queue::new(dir.path())?;
+    queue.add(2, Kind::Invariant, &json!({"harm":"high","spans":[]}))?;
+    let filed = json!({"harm":"high","book":1,"spans":[]});
+    queue.add(1, Kind::Invariant, &filed)?;
+    queue.add(256, Kind::Invariant, &json!({"harm":"high"}))?;
+    queue.add(1, Kind::Files, &json!({}))?;
+    queue.begin(3, None)?;
+    let repo = &queue.0;
+    let stale = "UPDATE line SET state = 'done', outcome = 'stale' WHERE id = 2";
+    assert_eq!(repo.write(stale, [])?, 1);
+    let list = || repo.read::<Value>("SELECT record FROM line ORDER BY id", []);
+    let old = list()?;
+    let before = repo.line_mark()?;
+    let name = "Pay an invoice";
+    told::symbiote(repo, &["mark", "--row", "1", "--action", name])?;
+    let action = repo.line_mark()?;
+    assert_ne!(before, action);
+    let both = ["mark", "--row", "3", "--row", "4", "--security", "yes"];
+    assert_eq!(told::symbiote(repo, &both)?["rows"], json!([3, 4]));
+    let secured = repo.line_mark()?;
+    assert_ne!(secured, action);
+    let harm = [
+        "mark", "--row", "1", "--row", "3", "--row", "4", "--harm", "critical",
+    ];
+    told::symbiote(repo, &harm)?;
+    assert_ne!(secured, repo.line_mark()?);
+    let found = repo.invariants(300)?;
+    assert_eq!(found["books"][0]["action"], name);
+    let rules = found["invariants"].as_array().context("no rules")?;
+    assert!(rules.iter().any(|rule| rule["id"] == 3));
+    for rule in rules {
+        let marked = rule["id"] == 3 || rule["id"] == 4;
+        assert_eq!(rule["security"], marked);
+    }
+    let mut expected = old.clone();
+    expected[0]["body"]["action"] = json!(name);
+    for row in &mut expected[2..4] {
+        row["body"]["security"] = json!(true);
+    }
+    for id in [0, 2, 3] {
+        expected[id]["body"]["harm"] = json!("critical");
+    }
+    assert_eq!(list()?, expected);
+    let many: Vec<_> = (3..=259).collect();
+    for (ids, security, action) in [
+        (&[][..], None, None),
+        (&many[..], None, None),
+        (&[4, 4], None, None),
+        (&[4, 2], None, None),
+        (&[4, 260], None, None),
+        (&[4, 999], None, None),
+        (&[4, 1], Some(false), None),
+        (&[1, 3], None, Some("")),
+        (&[1], None, Some("é".repeat(61).as_str())),
+    ] {
+        assert!(repo.mark(ids, Some(Low), security, action).is_err());
+        assert_eq!(list()?, expected);
+    }
+    assert!(repo.mark(&[3], None, None, None).is_err());
+    repo.mark(&many[..256], Some(High), Some(false), None)?;
+    let clear = ["mark", "--row", "1", "--harm", "high", "--action", ""];
+    told::symbiote(repo, &clear)?;
+    assert_eq!(list()?, old);
+    assert_eq!(repo.line_mark()?, before);
+    Ok(())
+}
+
+pub(super) fn critical() -> Result<()> {
+    use Kind::{Files, Invariant};
+    let dir = tempdir()?;
+    let mut queue = Queue::new(dir.path())?;
+    queue.add(8, Invariant, &json!({}))?;
+    queue.add(8, Files, &json!({}))?;
+    queue.0.mark(&[2, 4, 6, 8], Some(Critical), None, None)?;
+    queue.0.mark(&[4], None, Some(true), None)?;
+    let under = "UPDATE line SET parent = CASE WHEN id = 12 THEN 4
+        WHEN id % 2 = 0 OR id = 13 THEN 2 ELSE 3 END WHERE kind = 'files'";
+    assert_eq!(queue.0.write(under, [])?, 8);
+    for id in [12, 4, 15, 9, 1, 2, 10, 3, 11, 13, 14, 16, 6, 5, 8, 7] {
+        let kind = if id > 8 { Files } else { Invariant };
+        if id == 15 {
+            let ask = "UPDATE line SET added_by = 'agent' WHERE id = 15";
+            assert_eq!(queue.0.write(ask, [])?, 1);
+        }
+        let offered = queue.0.offered(0)?;
+        let row = offered
+            .iter()
+            .find(|row| row.kind == kind)
+            .context("no turn")?;
+        assert_eq!(row.id, id, "{kind:?} took the wrong turn");
+        assert_eq!(row.security, id == 4 || id == 12);
+        assert_eq!(row.harm == Some(Critical), id % 2 == 0 || id == 13);
+        assert_eq!(row.rank == Rank::Asked, id == 15);
+        queue.begin(id, None)?;
+        if id == 12 {
+            let other = "WITH RECURSIVE n(i) AS (SELECT 3 UNION ALL SELECT i+1 FROM n WHERE i < 67)
+                INSERT INTO run (id, written, record) SELECT i, i, json_object('run',
+                    json_object('id', i)) FROM n";
+            assert_eq!(queue.0.write(other, [])?, 65);
+            queue.1 += 65;
+        }
+    }
+    assert!(queue.first()?.is_none());
+    Ok(())
+}
+
 fn seated() {
     for (kind, step, seats) in SEATS {
         let offered = |busy| ids(vec![waiting(1, kind)], &vec![step; busy]).len();
@@ -302,7 +411,7 @@ fn rests() {
                 };
                 let rows = (3..).take(count).map(|id| waiting(id, next));
                 let rows = rows.chain([waiting(1, kind), told]).collect();
-                let rows = line_up(rows, &Seats::new(vec![], places), false);
+                let rows = line_up(rows, &Seats::new(vec![], places), false, &[]);
                 let is_open = rows.iter().any(|row| row.id == 1);
                 assert_eq!(!is_open, is_resting, "{kind:?} at {count} of {places}");
                 let finds = [0, count][usize::from(next == Bug)];
