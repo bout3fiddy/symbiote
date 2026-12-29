@@ -621,8 +621,8 @@ fn older_search() -> Result<()> {
             }
             "is copied" => {
                 end(&repo, place, "no_finding", 2)?;
-                let text = repo.git(&["show", &format!("HEAD:{RANGE}")])?;
-                commit(&repo, RANGE, Some(&format!("{text}\n// copied\n")))?;
+                end(&repo, found(&repo, twin, &[OTHER])?, "no_finding", 2)?;
+                touch(&repo, RANGE)?;
             }
             _ => {}
         }

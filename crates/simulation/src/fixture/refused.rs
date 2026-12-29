@@ -250,7 +250,8 @@ fn spent(harm: Severity, runs: u32) -> Result<()> {
     let dir = tempdir()?;
     let repo = one(dir.path())?;
     let case = sample(Runtime::Bun);
-    let hunt = found("upper bound", case.probe);
+    let mut hunt = found("upper bound", case.probe);
+    hunt["finding"]["target"] = json!(case.path);
     let drafts = usize::from(harm.rounds());
     for run in 1..=runs {
         let hunts = if run == 1 { vec![hunt.clone()] } else { vec![] };
