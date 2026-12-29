@@ -48,7 +48,7 @@ pub(super) fn interrupted_replay() -> Result<()> {
         held_file,
         outgrown_probe,
         costly_bug,
-        many_reads,
+        saved_drafts,
         found_twice,
         spoiled_panel,
     ];
@@ -179,17 +179,17 @@ pub(super) fn saved_limits() -> Result<()> {
     stopped(&repo, case, Action::Review, End::Stop, None)?;
     assert_eq!(repo.unfinished()?.len(), 2);
 
-    let rate = "UPDATE line SET body = json_set(body, '$.harm', 'critical') WHERE id = ?1";
+    let rate = "UPDATE line SET body = json_set(body, '$.harm', 'high') WHERE id = ?1";
     assert_eq!(repo.write(rate, [id])?, 1);
     let more = "UPDATE line SET body = json_set(body, '$.attempts.retries.repairs', 4,
-        '$.attempts.approved_proof.claim.severity', 'critical',
-        '$.step.repair.claim.severity', 'critical') WHERE run = 1 AND kind = 'proof'";
+        '$.attempts.approved_proof.claim.severity', 'high',
+        '$.step.repair.claim.severity', 'high') WHERE run = 1 AND kind = 'proof'";
     assert_eq!(repo.write(more, [])?, 1);
     let mut run = repo.inspect(1, true)?;
-    run["evidence"]["proof"]["claim"]["severity"] = json!("critical");
+    run["evidence"]["proof"]["claim"]["severity"] = json!("high");
     let judge = &mut run["stages"][1]["meter"];
-    judge["severity"] = json!("critical");
-    judge["calls"][0]["severity"] = json!("critical");
+    judge["severity"] = json!("high");
+    judge["calls"][0]["severity"] = json!("high");
     let draft = standings::stage("repair", "no_valid_edit", &[(ERGO, None, 1); 1800]);
     let stages = run["stages"].as_array_mut().context("missing stages")?;
     stages.extend(vec![draft; 4]);
@@ -203,7 +203,7 @@ pub(super) fn saved_limits() -> Result<()> {
     let (ended, actions) = next_round(&repo, other, "")?;
     assert_eq!((ended.ticket.id, ended.outcome), (1, Outcome::NoRepair));
     assert!(actions.is_empty(), "paid for another draft");
-    assert_eq!(json!(repo.above(id)?[0].bug()?)["harm"], "critical");
+    assert_eq!(json!(repo.above(id)?[0].bug()?)["harm"], "high");
     assert!(repo.inspect(1, false)?["stages"] == saved["stages"]);
     assert!(repo.unfinished()?.is_empty());
     assert_eq!(repo.approvals()?.len(), 1);
@@ -213,21 +213,25 @@ pub(super) fn saved_limits() -> Result<()> {
 fn rejected_draft(case: Sample) -> Result<()> {
     let dir = tempdir()?;
     let repo = init(dir.path(), case)?;
-    repo.add_row(&found(case, None)?.draft())?;
+    let mut bug = found(case, None)?;
+    bug.claim.as_mut().context("missing claim")?.severity = Some(Severity::Low);
+    repo.add_row(&bug.draft())?;
     let cut = "CREATE TRIGGER cut BEFORE INSERT ON line WHEN new.kind = 'fix'
         BEGIN SELECT raise(ABORT, 'cut after the answer'); END";
     repo.write(cut, [])?;
     assert!(next_round(&repo, case, "supported").is_err());
     repo.write("DROP TRIGGER cut", [])?;
     assert_eq!(repo.recover_workers()?.len(), 1);
-    let more = "UPDATE line SET body = json_set(body, '$.attempts.retries.repairs', 4),
+    let more = "UPDATE line SET body = json_set(body, '$.attempts.retries.repairs', 2),
         after_ms = 0 WHERE kind = 'proof'";
     assert_eq!(repo.write(more, [])?, 1);
     let (run, actions) = next_round(&repo, case, "regression")?;
     assert_eq!(actions, [Action::Repair, Action::Verify, Action::Review]);
     assert_eq!(run.outcome, Outcome::Rejected);
     let saved = repo.inspect(run.ticket.id, false)?;
-    assert!(saved["stages"][2]["meter"]["calls"][0]["input_tokens"].is_null());
+    let calls = &saved["stages"][2]["meter"]["calls"];
+    assert_eq!(rows_of(calls).count(), 1);
+    assert!(calls[0]["input_tokens"].is_null());
     Ok(())
 }
 
@@ -641,27 +645,44 @@ impl Workers for ManyReads {
     }
 }
 
-fn many_reads(case: Sample) -> Result<()> {
-    let dir = tempdir()?;
-    let repo = init(dir.path(), case)?;
-    repo.add_row(&found(case, None)?.draft())?;
-    stopped(&repo, case, Action::Repair, End::Error, None)?;
-    wake(&repo)?;
-    let result = intent::controller(&repo, &mut |_| {}).round(&mut ManyReads)?;
-    assert_eq!(result.context("no round")?.outcome, Outcome::NoRepair);
-    let run = repo.inspect(1, false)?;
-    assert!(run.to_string().len() < 1024 * 1024);
-    let drafts = rows_of(&run["stages"]).filter(|s| s["action"] == "repair");
-    let mut paid = 0;
-    for draft in drafts {
-        let calls: Vec<_> = rows_of(&draft["meter"]["calls"]).collect();
-        let reads: Vec<_> = calls.iter().flat_map(|c| rows_of(&c["reads"])).collect();
-        let once: BTreeSet<_> = reads.iter().map(|path| path.to_string()).collect();
-        assert!(reads.len() > 90, "lost the files it read");
-        assert_eq!(once.len(), reads.len(), "listed a file twice");
-        paid += calls.len();
+fn saved_drafts(case: Sample) -> Result<()> {
+    for (harm, failed, left) in [
+        (Severity::Medium, 0, 3),
+        (Severity::Critical, 0, 5),
+        (Severity::Critical, 4, 1),
+        (Severity::Low, 2, 0),
+    ] {
+        let dir = tempdir()?;
+        let repo = init(dir.path(), case)?;
+        let mut bug = found(case, None)?;
+        bug.claim.as_mut().context("missing claim")?.severity = Some(harm);
+        let id = repo.add_row(&bug.draft())?;
+        stopped(&repo, case, Action::Repair, End::Error, None)?;
+        let mut next = saved_step(&repo)?;
+        assert_eq!(repo.above(id)?[0].bug()?.harm, None);
+        assert_eq!(
+            next["attempts"]["approved_proof"]["claim"]["severity"],
+            json!(harm)
+        );
+        next["attempts"]["retries"]["repairs"] = json!(failed);
+        let resume = "UPDATE line SET body = ?1, after_ms = 0 WHERE kind = 'proof'";
+        assert_eq!(repo.write(resume, [next.to_string()])?, 1);
+        let result = intent::controller(&repo, &mut |_| {}).round(&mut ManyReads)?;
+        assert_eq!(result.context("no round")?.outcome, Outcome::NoRepair);
+        let run = repo.inspect(1, false)?;
+        assert!(run.to_string().len() < 1024 * 1024);
+        let drafts = rows_of(&run["stages"]).filter(|s| s["action"] == "repair");
+        let mut paid = 0;
+        for draft in drafts {
+            let calls: Vec<_> = rows_of(&draft["meter"]["calls"]).collect();
+            let reads: Vec<_> = calls.iter().flat_map(|c| rows_of(&c["reads"])).collect();
+            let once: BTreeSet<_> = reads.iter().map(|path| path.to_string()).collect();
+            assert!(reads.len() > 90, "lost the files it read");
+            assert_eq!(once.len(), reads.len(), "listed a file twice");
+            paid += calls.len();
+        }
+        assert_eq!(paid, 120 * left);
     }
-    assert_eq!(paid, 120 * 3);
     Ok(())
 }
 
@@ -678,7 +699,7 @@ fn costly_bug(case: Sample) -> Result<()> {
     };
     let lives = [
         (0, Action::Prove, 3, Outcome::NoRepair),
-        (limit - 1, Action::Prove, 3, Outcome::NoRepair),
+        (limit - 1, Action::Prove, 1, Outcome::Regression),
         (limit, Action::Hunt, 3, Outcome::NoRepair),
     ];
     abreast(&lives, |&(spent, first, repairs, end)| {

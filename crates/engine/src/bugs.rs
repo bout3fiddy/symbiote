@@ -98,12 +98,13 @@ pub(crate) fn settle(db: &Saving<'_>, bug: u64, run: u64) -> Result<()> {
     let mut runs = runs_on(db, bug)?;
     let tried = tried(db, bug, &runs)?;
     let last = tried.last().and_then(|run| run.outcome);
-    let is_update = matches!(&row.body, Body::Bug(bug) if bug.update.is_some());
+    let severity = row.bug()?.severity().unwrap_or_default();
+    let is_update = row.bug()?.update.is_some();
     let is_over =
         |&end: &Outcome| is_update && !matches!(end, Outcome::Ready | Outcome::Interrupted);
     let end = last
         .filter(is_over)
-        .or_else(|| closes(row.report().is_some(), &tried));
+        .or_else(|| closes(row.report().is_some(), &tried, severity));
     let Some(end) = end else {
         let is_missed = last.is_some_and(is_miss);
         return match &mut row.body {

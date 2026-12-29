@@ -7,7 +7,7 @@ const PRIOR: f64 = 0.5;
 const DOUBT: f64 = 0.25;
 const LUCK: f64 = 0.5;
 const USD_PER_MINUTE: f64 = 0.004;
-const NEED: f64 = 4.0;
+pub(crate) const NEED: f64 = 4.0;
 const VOTES: f64 = 2.0;
 
 const _: () = {
@@ -62,7 +62,7 @@ pub struct Standings {
 }
 
 pub fn pressure(need: f64) -> f64 {
-    assert!((-1.0..=1.0).contains(&need));
+    assert!((-2.0..=2.0).contains(&need));
     let pressure = NEED.powf(need);
     assert!(pressure > 0.0);
     pressure
@@ -160,7 +160,7 @@ impl Standings {
     }
 
     pub fn pressed(&mut self, need: f64) {
-        assert!(pressure(need) <= NEED);
+        assert!(pressure(need) <= NEED * NEED);
         self.need = need;
     }
 

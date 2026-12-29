@@ -1,8 +1,9 @@
 use super::shared::rewrite;
 use super::*;
 use std::cmp::Reverse;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use symbiote_core::accept::{Next, Open, due, rest_ms, turns};
+use symbiote_core::{Severity, bug::priority_ms};
 
 const APPROVALS: &str = "SELECT record FROM line WHERE kind = 'approval' AND state <> 'done'
     AND run = coalesce(?1, run) ORDER BY id";
@@ -217,11 +218,28 @@ impl Repo {
         Ok(open)
     }
 
+    pub(super) fn delivery_order(&self) -> Result<impl Fn(u64, u64) -> u64> {
+        let sql = "SELECT json_array(a.id, bug.harm) FROM line AS a JOIN run ON run.id = a.run
+            JOIN line AS bug ON bug.id = run.record ->> '$.run.bug'
+            WHERE a.kind = 'approval' AND a.state <> 'done' AND bug.harm IS NOT NULL";
+        let harms = self.read::<(u64, Severity)>(sql, [])?;
+        assert!(harms.len() <= OPEN_MAX as usize);
+        let harms = BTreeMap::from_iter(harms);
+        assert!(harms.keys().all(|id| *id > 0));
+        Ok(move |id, added_ms| priority_ms(harms.get(&id).copied(), added_ms))
+    }
+
     pub fn due_delivery(&self, now_ms: u64, is_out: &impl Fn(&u64) -> bool) -> Result<Option<u64>> {
         let open = self.deliveries()?;
         let mut fixes = in_turn(&open, None);
         let is_held = |row: &&Row| row.run.as_ref().is_some_and(is_out);
         let held: BTreeSet<_> = open.iter().filter(is_held).map(|row| row.id).collect();
+        if fixes.len() > 1 {
+            let order = self.delivery_order()?;
+            for fix in &mut fixes {
+                fix.added_ms = order(fix.id, fix.added_ms);
+            }
+        }
         for fix in &mut fixes {
             fix.is_taken |= held.contains(&fix.id);
         }

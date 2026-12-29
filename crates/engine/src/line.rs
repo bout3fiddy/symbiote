@@ -123,7 +123,7 @@ const HELD: &str = "approved (record) AS MATERIALIZED (
         SELECT value FROM approved, json_each(record, '$.changed')
     )";
 const OFFERED: &str = "SELECT json_object('id', id, 'run', run, 'tries', tries, 'harm', up.harm,
-        'misses', misses, 'looks', coalesce(looks, 0),
+        'misses', misses, 'looks', coalesce(looks, 0), 'added_ms', added_ms,
         'days', min(999, max(0, ?1 - added_ms) / 86400000),
         'rank', CASE asked WHEN 2 THEN 'report' WHEN 1 THEN 'asked' ELSE 'own' END,
         'is_idle', json(iif(is_idle, 'true', 'false')),
@@ -343,6 +343,10 @@ impl Queue {
 }
 
 impl Bug {
+    pub(crate) fn severity(&self) -> Option<Severity> {
+        self.harm.or_else(|| self.claim.as_ref()?.severity)
+    }
+
     pub fn draft(self) -> Draft {
         let title = self.claim.as_ref().map(|claim| claim.title.clone());
         assert!(self.undo.is_none());

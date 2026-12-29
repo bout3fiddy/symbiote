@@ -42,6 +42,7 @@ fn in_turn() {
         tries: 0,
         looks: 0,
         days: 0,
+        added_ms: 0,
         misses: 0,
         step: Action::Hunt,
         is_behind: false,

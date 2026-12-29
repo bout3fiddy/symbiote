@@ -57,7 +57,6 @@ pub(super) fn replay() -> Result<()> {
         fixed_later,
         withdrawn,
         refused_test,
-        untyped_test,
         withdrawn_at_last,
         paused,
         broken_off,
@@ -86,6 +85,7 @@ pub(super) struct Call {
 pub(super) struct Crew<'a> {
     pub(super) hunts: Vec<Value>,
     pub(super) fixes: Vec<Value>,
+    pub(super) severity: Option<symbiote_core::Severity>,
     verdict: &'static str,
     pub(super) asked: Vec<Call>,
     meanwhile: &'a dyn Fn() -> Result<()>,
@@ -96,10 +96,24 @@ impl Crew<'_> {
         Self {
             hunts: hunts.to_vec(),
             fixes: vec![],
+            severity: None,
             verdict,
             asked: vec![],
             meanwhile: &|| Ok(()),
         }
+    }
+
+    fn step(told: &str) -> &'static str {
+        let step = [
+            ("SKEPTICAL REFUTATION", "judge"),
+            ("Fix ONLY the single proven", "repair"),
+            ("RAW PROPOSED", "review"),
+            ("behaviours\":[", "read"),
+            ("invariants\":[", "derive"),
+            ("why nothing fits", "find"),
+        ];
+        let step = step.iter().find(|(mark, _)| told.contains(mark));
+        step.map_or("hunt", |(_, step)| *step)
     }
 
     pub(super) fn steps(&self) -> Vec<&'static str> {
@@ -112,16 +126,7 @@ impl Model for Crew<'_> {
         let request = encode(input)?;
         let stage: Value = serde_json::from_str(stage_text(&request))?;
         let told = stage["instructions"].as_str().context("untold")?;
-        let step = [
-            ("SKEPTICAL REFUTATION", "judge"),
-            ("Fix ONLY the single proven", "repair"),
-            ("RAW PROPOSED", "review"),
-            ("behaviours\":[", "read"),
-            ("invariants\":[", "derive"),
-            ("why nothing fits", "find"),
-        ];
-        let step = step.iter().find(|(mark, _)| told.contains(mark));
-        let step = step.map_or("hunt", |(_, step)| *step);
+        let step = Self::step(told);
         self.asked.push(Call {
             step,
             model: request["model"].as_str().context("no model")?.to_owned(),
@@ -145,6 +150,11 @@ impl Model for Crew<'_> {
                 let mut fix = self.fixes.pop().unwrap_or_else(|| draft(&told));
                 fix["invariant"] = json!(LEARNT);
                 decode(input.profile, metered_response(fix, paid))
+            }
+            "judge" if self.severity.is_some() => {
+                assert!(told.contains("confirm or correct"));
+                let vote = json!({"approve":true,"reason":"supported","severity":self.severity});
+                decode(input.profile, metered_response(vote, paid))
             }
             "judge" | "review" => {
                 let is_late = matches!(self.verdict, "incomplete" | "no edit") && step == "judge";
@@ -1286,26 +1296,47 @@ fn refused_test() -> Result<()> {
     .map(drop)
 }
 
-fn untyped_test() -> Result<()> {
+pub(super) fn untyped_test() -> Result<()> {
+    use symbiote_core::Severity::{Critical, Low};
     let probe = sample(Runtime::Bun).probe;
     let untyped = format!("{probe}\n{UNTYPED};\n");
-    let mended = [found("upper bound", &untyped), found("upper bound", probe)];
+    let mut mended = [found("upper bound", &untyped), found("upper bound", probe)];
+    mended[0]["finding"]["severity"] = json!(Low);
+    mended[1]["finding"]["severity"] = json!(Critical);
     let stuck = [
         found("upper bound", &untyped),
         found("upper bound", &untyped),
     ];
-    let lives = [(mended, Outcome::Ready), (stuck, Outcome::Unproven)];
-    abreast(&lives, |(hunts, outcome)| {
+    let mut silent = mended.clone();
+    silent[0]["finding"]["severity"] = json!(Critical);
+    silent[1]["finding"]["severity"] = Value::Null;
+    let lives = [
+        (mended, Outcome::Ready, Some(Low), Some(Critical)),
+        (silent, Outcome::Ready, Some(Critical), None),
+        (stuck, Outcome::Unproven, None, Some(Critical)),
+    ];
+    abreast(&lives, |(hunts, outcome, first, judged)| {
         let dir = tempdir()?;
         let repo = one(dir.path())?;
         commit(&repo, "package.json", Some(TYPED))?;
-        let (end, crew) = work(&repo, hunts, "supported")?;
+        let mut crew = Crew::new(hunts, "supported");
+        crew.severity = *judged;
+        let (end, crew) = work_as(&repo, crew)?;
+        assert!(crew.hunts.is_empty());
         assert_eq!(end, *outcome);
         let tests = crew.asked.iter().filter(|call| call.step == "hunt");
         let told: Vec<_> = tests.map(|call| call.messages.contains(REFUSED)).collect();
         assert_eq!(told, [false, true], "nobody named the type check");
         let judges = crew.asked.iter().filter(|call| call.step == "judge");
         assert_eq!(judges.count() > 0, *outcome == Outcome::Ready);
+        if end == Outcome::Ready {
+            let bugs = listed(&repo, Kind::Bug)?;
+            let bug = bugs[0].bug()?;
+            assert_eq!(bug.claim.as_ref().and_then(|c| c.severity), *first);
+            assert_eq!(bug.harm, *judged);
+            let reviews = crew.asked.iter().filter(|call| call.step == "review");
+            assert_eq!(reviews.count(), 4, "forgot that the bug is critical");
+        }
         Ok(())
     })
     .map(drop)

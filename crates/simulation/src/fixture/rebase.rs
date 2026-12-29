@@ -50,7 +50,7 @@ enum Change {
     Untested,
 }
 
-pub(super) const SCENES: [Scene; 27] = [
+pub(super) const SCENES: [Scene; 28] = [
     ("cut off at every save", crash::replay),
     ("approved fixes", || approved::replay(bun())),
     ("file freed by a merge", || freed::replay(bun())),
@@ -75,6 +75,7 @@ pub(super) const SCENES: [Scene; 27] = [
     ("lost check", || lost::replay(bun())),
     ("queued fixes", || queued::replay(bun())),
     ("shared check", || shared::replay(bun())),
+    ("severity in a shared check", || shared::severity(bun())),
     ("shared check behind", || shared::every_save(bun(), true)),
     ("shared check on a real server", stacked::replay),
     ("shared check taken apart", || split::replay(bun())),
@@ -458,7 +459,7 @@ impl Workers for RebaseProbe {
         }
         if matches!(step, Step::Review(_)) {
             assert_eq!(self.need(), script::NEED, "lost on its way");
-            check_need(plan, script::NEED);
+            check_need(plan, step.severity().need(script::NEED));
             self.excluded.clone_from(&sheet.exclude_models);
         }
         let reply = self.inner.execute(step, plan, snapshot, sheet)?;

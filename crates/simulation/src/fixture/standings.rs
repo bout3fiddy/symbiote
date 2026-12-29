@@ -3,7 +3,7 @@ use symbiote_core::dispatch::SPARES_MAX;
 use symbiote_core::knobs::{Effort, LEVELS};
 use symbiote_core::line::Kind;
 use symbiote_core::standing::Standings;
-use symbiote_core::{Feedback, REPAIRS_MAX};
+use symbiote_core::{Feedback, Severity};
 use symbiote_providers::catalog::{
     DEEPSEEK, ERGO, GLM, GLM_FLASH, INKLING, KIMI, MIMO, MODELS, QWEN,
 };
@@ -657,7 +657,7 @@ fn three_times() -> Result<()> {
     let writers: Vec<_> = drafts
         .map(|stage| stage["meter"]["model"].as_str())
         .collect();
-    assert_eq!(writers.len(), REPAIRS_MAX as usize);
+    assert_eq!(writers.len(), Severity::Medium.rounds() as usize);
     assert!(
         writers.iter().all(|writer| *writer == Some(GLM)),
         "{writers:?}"
@@ -669,10 +669,24 @@ fn remembered() -> Result<()> {
     let dir = tempdir()?;
     let repo = init(dir.path(), sample(Runtime::Bun))?;
     let fix = json!([
+        stage("judge", "approved", &[(ERGO, Some("approved"), 1)]),
         stage("repair", "proposed", &[(KIMI, None, 1)]),
         stage("review", "approved", &[(QWEN, Some("approved"), 1)]),
     ]);
     record(&repo, 1, 0, Outcome::Landed, fix)?;
+    let learned = |harm: &str| {
+        let sql = "UPDATE stage SET record = json_set(record, '$.meter.severity', ?1)
+            WHERE run = 1 AND record ->> '$.action' = 'judge'";
+        assert_eq!(repo.write(sql, [harm])?, 1);
+        let plan = repo.plan(repo.discover(None)?, Runtime::Bun)?;
+        let economy = plan.economy;
+        assert!(economy.books.lambda > 0.0);
+        let writer = economy.next(MODELS, &[], &[]);
+        let effort = economy.level(KIMI, 0, None);
+        let books = economy.books;
+        anyhow::Ok((books.lambda, books.value(0), books.value(1), writer, effort))
+    };
+    assert_eq!(learned("low")?, learned("critical")?);
     record(&repo, 2, 0, Outcome::Written, Value::Null)?;
     let newer = "WITH RECURSIVE newer (id) AS (
             SELECT max(id) + 1 FROM run UNION ALL SELECT id + 1 FROM newer WHERE id < ?1
@@ -883,4 +897,56 @@ fn unanswered(
     assert!(reply.is_err());
     assert!(!team.model.asked.is_empty());
     Ok(team.model.asked)
+}
+
+pub(super) fn severity() {
+    use symbiote_core::Severity::{High, Low};
+    use symbiote_core::economy::{Economy, Episode, Turn};
+    use symbiote_core::standing::{Truth::Shown, pressure};
+
+    let choose = |harm: symbiote_core::Severity, same: bool| {
+        let price = pressure(harm.need(0.0));
+        let runs = (0..40).map(|nr| {
+            let dear = nr % 2 == 0;
+            let usd = if dear { 0.04 } else { 0.01 };
+            Episode {
+                id: nr + 1,
+                weight: 1.0,
+                recent: 1.0,
+                is_landed: dear || nr % 4 == 1,
+                spent: usd + 0.05,
+                turns: vec![Turn {
+                    writer: if dear && !same { ERGO } else { KIMI }.into(),
+                    effort: if dear { Effort::High } else { Effort::Low },
+                    word: None,
+                    cost: usd * price,
+                }],
+            }
+        });
+        let economy = Economy::new(runs.collect(), &Default::default(), None);
+        let model = economy.next(&[ERGO, KIMI], &[], &[]);
+        let level = economy.level(KIMI, 0, None);
+        assert!((economy.books.lambda - 30.0 / 3.0).abs() < 1e-9);
+        (model, level)
+    };
+    assert_eq!(choose(Low, false).0, Some(KIMI));
+    assert_eq!(choose(High, false).0, Some(ERGO));
+    assert_eq!(choose(Low, true).1, Effort::Low);
+    assert_eq!(choose(High, true).1, Effort::High);
+    for job in [Action::Judge, Action::Review] {
+        let mut votes = Standings::default();
+        for nr in 0..100 {
+            for (model, cost) in [(KIMI, 7_000_000), (ERGO, 100_000_000)] {
+                votes.tried(job, model, Shown(true), true, 1.0);
+                votes.tried(job, model, Shown(false), model == ERGO || nr % 5 > 0, 1.0);
+                votes.spent(job, model, cost, 1.0);
+            }
+        }
+        votes.priced(1.0);
+        let picks = [Low, High].map(|harm| {
+            votes.pressed(harm.need(0.0));
+            votes.line(job, &[KIMI, ERGO], &[])[0]
+        });
+        assert_eq!(picks, [KIMI, ERGO], "{job:?}");
+    }
 }

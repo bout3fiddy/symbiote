@@ -1,9 +1,59 @@
-use crate::Outcome;
+use crate::{Outcome, Severity, pace::HOUR_MS};
 
 pub const NANO_USD_MAX: u64 = 1_500_000_000;
-const RUNS_MAX: usize = 3;
+const HEAD_START_MS: u64 = HOUR_MS / 4;
+
+impl Severity {
+    pub const fn rounds(self) -> u8 {
+        self as u8 + 2
+    }
+
+    const fn quarters(self) -> u64 {
+        match self {
+            Self::Low => 1,
+            Self::Medium => 2,
+            Self::High => 8,
+            Self::Critical => 16,
+        }
+    }
+
+    pub fn worth(self) -> f64 {
+        let worth = self.quarters() as f64 / 4.0;
+        assert!(worth.is_finite() && worth > 0.0);
+        assert_eq!(worth > 1.0, self >= Self::High);
+        worth
+    }
+
+    pub const fn limit_nano_usd(self) -> u64 {
+        NANO_USD_MAX * self.quarters() / Self::Medium.quarters()
+    }
+
+    pub fn need(self, plan: f64) -> f64 {
+        assert!(plan.abs() <= 1.0);
+        let need = plan - self.worth().log(crate::standing::NEED);
+        assert!((-2.0..=2.0).contains(&need));
+        need
+    }
+}
+
+pub fn priority_ms(harm: Option<Severity>, added_ms: u64) -> u64 {
+    let steps = Severity::Critical.rounds() - harm.unwrap_or_default().rounds();
+    let priority = added_ms.saturating_add(u64::from(steps) * HEAD_START_MS);
+    assert!(priority >= added_ms);
+    assert!(priority - added_ms < HOUR_MS);
+    priority
+}
+
 const _: () = {
-    assert!(RUNS_MAX > 1);
+    assert!(Severity::Low.rounds() > 0);
+    assert!(Severity::Medium.rounds() == 3);
+    assert!(Severity::Critical.rounds() == 5);
+    assert!(Severity::Critical.limit_nano_usd() <= i64::MAX as u64);
+    assert!(Severity::Low.limit_nano_usd() < NANO_USD_MAX);
+    assert!(Severity::Medium.limit_nano_usd() == NANO_USD_MAX);
+    assert!(Severity::High.limit_nano_usd() > NANO_USD_MAX);
+    assert!(Severity::Critical.limit_nano_usd() > Severity::High.limit_nano_usd());
+    assert!(HEAD_START_MS > 0);
     assert!(NANO_USD_MAX > 0);
 };
 
@@ -32,7 +82,7 @@ pub fn nano_usd(runs: &[Tried]) -> u64 {
     spent.fold(0, u64::saturating_add)
 }
 
-pub fn closes(is_reported: bool, runs: &[Tried]) -> Option<Outcome> {
+pub fn closes(is_reported: bool, runs: &[Tried], harm: Severity) -> Option<Outcome> {
     let is_done = |run: &Tried| run.outcome.is_some_and(|end| end != Outcome::Ready);
     assert!(runs.iter().rev().skip(1).all(is_done));
     let last = runs.last()?.outcome?;
@@ -51,6 +101,7 @@ pub fn closes(is_reported: bool, runs: &[Tried]) -> Option<Outcome> {
     assert!(!is_settled || !is_reported || !is_miss(last));
     let rounds = runs.iter().filter(|run| !run.is_refused).count();
     let extra = usize::from(runs.iter().any(|run| run.is_sent_back));
-    let is_given_up = rounds >= RUNS_MAX + extra || nano_usd(runs) >= NANO_USD_MAX;
+    let is_given_up =
+        rounds >= usize::from(harm.rounds()) + extra || nano_usd(runs) >= harm.limit_nano_usd();
     (is_settled || is_given_up).then_some(last)
 }

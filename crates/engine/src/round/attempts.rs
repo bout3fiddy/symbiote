@@ -1,7 +1,7 @@
 use super::*;
 use crate::normalized_text;
 use std::collections::BTreeSet;
-use symbiote_core::{REPAIRS_MAX, Retries, clipped};
+use symbiote_core::{Retries, clipped};
 
 const FAILURES_MAX: usize = 8;
 
@@ -149,9 +149,11 @@ impl Attempts {
         assert!(self.correction.is_none());
         let is_test = matches!(step, Step::Prove(_) | Step::Judge(_));
         assert_eq!(matches!(revise, Step::Hunt), is_test);
-        assert!(self.retries.repairs < REPAIRS_MAX);
         if matches!(revise, Step::Repair(_)) {
             assert!(self.approved_proof.is_some());
+            assert_eq!(revise.severity(), step.severity());
+            assert!(self.retries.repairs > 0);
+            assert!(self.retries.repairs < revise.severity().rounds());
         }
         let details = sheet.correction.as_ref().unwrap_or(&Value::Null);
         let prior = match step {

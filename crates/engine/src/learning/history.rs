@@ -17,10 +17,9 @@ impl Repo {
             starts: self.guidance(None)?.starts,
             ..Guidance::default()
         };
+        assert!(need.is_finite());
         let history = self.history(&policy, need)?;
         (plan.standings, plan.economy) = (history.standings, history.economy);
-        assert!(need >= -1.0);
-        assert!(need <= 1.0);
         plan.standings.pressed(need);
         assert!(policy.learning || plan.standings.rows().next().is_none());
         Ok(())

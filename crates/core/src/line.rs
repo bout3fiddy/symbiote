@@ -1,4 +1,4 @@
-use crate::bug::{is_miss, is_real};
+use crate::bug::{is_miss, is_real, priority_ms};
 use crate::{Action, Lens, Outcome, Severity};
 use serde::{Deserialize, Serialize};
 use std::cmp::Reverse;
@@ -82,6 +82,7 @@ pub struct Waiting {
     pub tries: u32,
     pub looks: u32,
     pub days: u32,
+    pub added_ms: u64,
     pub misses: u32,
     pub step: Action,
     pub is_behind: bool,
@@ -100,6 +101,18 @@ impl Waiting {
         assert!(turn <= self.rank);
         assert!(is_found || turn == self.rank);
         turn
+    }
+
+    pub fn retry_at(&self, now_ms: u64) -> Option<u64> {
+        let tries = self.misses.saturating_add(1);
+        let Some(harm) = self.harm.filter(|_| self.kind == Kind::Bug) else {
+            return due_again(tries, now_ms);
+        };
+        let limit = u32::from(harm.rounds());
+        assert_eq!(self.step, Action::Prove);
+        let due = due_again(tries.min(LOOKS_MAX - 1), now_ms);
+        assert!(due.is_some());
+        due.filter(|_| tries < limit)
     }
 
     pub fn starts(&self, rank: Rank, can_ask: bool, can_hunt: bool) -> bool {
@@ -274,7 +287,9 @@ pub fn line_up(mut waiting: Vec<Waiting>, seats: &Seats, was_idle: bool) -> Vec<
         let is_tried = row.tries > 0;
         let harm = (row.harm.is_some(), Reverse(row.harm));
         let is_known = row.is_again && !row.is_changed;
+        let due = (!is_search(row)).then(|| priority_ms(row.harm, row.added_ms));
         let order = (
+            due,
             is_known,
             (row.looks / LOOKS_A_TURN).saturating_sub(row.days),
             harm,

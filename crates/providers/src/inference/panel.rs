@@ -27,6 +27,7 @@ const UNQUOTED: &str = "An invariant is only wrong with quotes: rule, words of t
 
 struct Ballot {
     job: Action,
+    severity: Option<symbiote_core::Severity>,
     votes: Vec<Vote>,
     summaries: Vec<Option<String>>,
     silent: Vec<String>,
@@ -45,6 +46,8 @@ struct Quotes {
 struct Opinion {
     #[serde(default)]
     effort: Value,
+    #[serde(default)]
+    severity: Value,
     #[serde(flatten)]
     vote: Vote,
     rule_id: Option<String>,
@@ -73,6 +76,7 @@ pub(super) fn evaluate(
     let [who, next] = [[task.who; 2], [CHANGES, LAST]][usize::from(is_review)];
     let mut ballot = Ballot {
         job,
+        severity: None,
         votes: Vec::with_capacity(VOTERS_MAX),
         summaries: Vec::with_capacity(VOTERS_MAX),
         silent: Vec::new(),
@@ -532,6 +536,7 @@ impl Ballot {
         let last = sheet.meter.calls[start..].last_mut();
         let Some(Opinion {
             effort,
+            severity,
             vote,
             rule_id,
             summary,
@@ -547,6 +552,9 @@ impl Ballot {
             sheet.meter.model = Some(voter.into());
         }
         let is_review = self.job == Action::Review;
+        if !is_review && vote.approve {
+            self.severity = serde_json::from_value(severity).ok();
+        }
         if !is_review && vote.approve && sheet.meter.effort.is_none() {
             sheet.meter.effort = serde_json::from_value(effort)
                 .ok()
@@ -633,6 +641,7 @@ impl Ballot {
         assert_eq!(is_yes, approved);
         assert!(!is_final || !approved);
         if job == Action::Judge && approved {
+            sheet.meter.severity = self.severity;
             sheet.judge_summaries = summaries;
         } else if !approved {
             sheet.correction =

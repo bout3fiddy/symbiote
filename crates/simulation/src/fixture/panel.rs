@@ -294,6 +294,7 @@ fn seated(
     };
     let mut sheet = symbiote_engine::Sheet::default();
     let reply = team.execute(step, plan, snap, &mut sheet)?;
+    assert!(sheet.meter.severity.is_none());
     let is_worse = job == symbiote_core::Action::Review && refuses == Some((0, "regression"));
     let is_yes = matches!(reply, Reply::Judge(true) | Reply::Review(true));
     assert_eq!(is_yes, !is_worse);
@@ -390,10 +391,11 @@ type Case = ([Value; 3], Result<(), (&'static str, usize)>, usize);
 fn cases() -> Vec<Case> {
     let no =
         |reason, ways| json!({"approve": false, "reason": reason, "summary": reason, "ways": ways});
-    let yes = || json!({"approve": true, "reason": "supported", "summary": "fine"});
+    let yes = || json!({"approve": true, "reason": "supported", "severity":"critical"});
     let way = json!([{"way": "twice", "where": "a.ts:1", "closed": false}]);
     let shown = || no("incomplete", way.clone());
     let mut worse = json!({"approve": false, "reason": "regression", "summary": "worse"});
+    worse["severity"] = json!("major");
     worse["differences"] = json!([{"where": "b.ts:1", "worse": true}]);
     let garbled = json!({"approve": false, "reason": "incomplete", "summary": ["x"], "ways": way});
     let stray = json!({"approve": false, "reason": "regression", "summary": "worse", "ways": []});
@@ -449,6 +451,7 @@ fn twice(plan: &Plan, snap: &Snapshot) -> Result<()> {
         let reply = team.execute(&review, plan, snap, &mut sheet)?;
         drop(team);
         let asked: Vec<_> = heard.iter().collect();
+        assert!(sheet.meter.severity.is_none());
         assert!(sheet.meter.calls.iter().all(|call| call.summary.is_none()));
         assert!(reply == Reply::Review(end.is_ok()), "{end:?}: {asked:?}");
         assert_eq!(asked.len(), votes, "{end:?}: {asked:?}");
@@ -533,7 +536,8 @@ impl Model for Seated {
         ensure!(Some(nr) != self.silent, "Boundless HTTP 502");
         let refusal = self.refuses.filter(|(at, _)| *at == nr);
         let reason = refusal.map_or("supported", |(_, reason)| reason);
-        let vote = json!({"approve": refusal.is_none(), "reason": reason, "summary": "x"});
+        let mut vote = json!({"approve": refusal.is_none(), "reason": reason, "summary": "x"});
+        vote["severity"] = json!("major");
         let usage = json!({"input_tokens":10,"output_tokens":5});
         model::scripted(input, |_| Ok(metered_response(vote, usage)))
     }

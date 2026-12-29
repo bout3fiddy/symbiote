@@ -625,7 +625,7 @@ pub(super) fn rest(db: &Saving<'_>, ticket: &Ticket) -> Result<()> {
 pub(crate) fn missed(db: &Saving<'_>, row: &Waiting) -> Result<()> {
     assert!(row.id > 0);
     let misses = row.misses + 1;
-    let due = due_again(misses, crate::now_ms()?);
+    let due = row.retry_at(crate::now_ms()?);
     let set = (row.id, due.map_or(0, |_| misses), due.unwrap_or_default());
     let missed = db.execute(PUT_OFF, set)?;
     assert!(missed <= 1);

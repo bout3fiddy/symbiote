@@ -54,6 +54,7 @@ fn waiting(id: u64, kind: Kind) -> Waiting {
         tries: 0,
         looks: 0,
         days: 0,
+        added_ms: 0,
         misses: 0,
         step: SEATS
             .iter()
@@ -112,7 +113,7 @@ fn in_order() {
         bug(7, 1, Rank::Report, None),
         bug(8, 0, Rank::Report, None),
     ];
-    assert_eq!(ids(bugs, &[]), [8, 7, 1, 6, 4, 5, 2, 3]);
+    assert_eq!(ids(bugs, &[]), [8, 7, 6, 4, 5, 2, 1, 3]);
     let asked = |id, kind| Waiting {
         rank: Rank::Asked,
         ..waiting(id, kind)
@@ -799,5 +800,133 @@ fn refused(repo: &Repo) -> Result<()> {
         assert!(repo.write(odd, [state]).is_err(), "took a row {state}");
     }
     assert_eq!(repo.rows(None, None)?.len(), count + 1);
+    Ok(())
+}
+
+pub(super) fn severity() -> Result<()> {
+    use symbiote_core::pace::HOUR_MS;
+    for kind in [Kind::Bug, Kind::Proof, Kind::Fix, Kind::Approval] {
+        let fresh = Waiting {
+            harm: Some(Critical),
+            added_ms: HOUR_MS,
+            ..waiting(2, kind)
+        };
+        let mut small = Waiting {
+            harm: Some(Low),
+            added_ms: HOUR_MS - 1,
+            ..waiting(1, kind)
+        };
+        assert_eq!(ids(vec![small, fresh], &[]), [2, 1], "{kind:?}");
+        small.added_ms = 0;
+        assert_eq!(ids(vec![fresh, small], &[]), [1, 2], "{kind:?}");
+    }
+    for (harm, drafts) in [(Low, 2), (Severity::Medium, 3), (High, 4), (Critical, 5)] {
+        let row = Waiting {
+            harm: Some(harm),
+            ..waiting(1, Kind::Bug)
+        };
+        let rests = (0..5).filter(|&misses| Waiting { misses, ..row }.retry_at(1).is_some());
+        assert_eq!(rests.count(), drafts - 1);
+        let case = sample(Runtime::Bun);
+        let dir = tempdir()?;
+        let repo = init(dir.path(), case)?;
+        let mut bug = resume::found(case, None)?;
+        let original = if harm == Low { Critical } else { Low };
+        bug.claim.as_mut().context("missing claim")?.severity = Some(original);
+        let id = repo.add_row(&bug.draft())?;
+        let offered = || repo.offered(symbiote_engine::now_ms()? + HOUR_MS);
+        let old = repo.above(id)?;
+        assert_eq!(old[0].bug()?.harm, None);
+        assert_eq!(offered()?[0].harm, Some(original));
+        let mut crew = hunt::Crew::new(&[], "no edit");
+        crew.severity = Some(harm);
+        let (end, _) = hunt::work_as(&repo, crew)?;
+        assert_eq!(end, Outcome::NoRepair);
+        let run = repo.inspect(repo.last_run()?, false)?;
+        let stages = run["stages"].as_array().context("missing stages")?;
+        assert_eq!(stages[0]["action"], "prove");
+        assert_eq!(stages[1]["action"], "judge");
+        assert_eq!(
+            stages.iter().filter(|s| s["action"] == "repair").count(),
+            drafts
+        );
+        assert_eq!(stages[1]["meter"]["severity"], json!(harm));
+        let saved = repo.above(id)?;
+        assert_eq!(saved[0].bug()?.harm, Some(harm));
+        assert_eq!(saved[0].bug()?.claim, old[0].bug()?.claim);
+        assert!(saved[0].outcome.is_none());
+        let proof = json!(repo.rows(Some(Kind::Proof), None)?[0]);
+        let approved = &proof["body"]["attempts"]["approved_proof"];
+        assert_eq!(approved["claim"]["severity"], json!(harm));
+        let retries = &proof["body"]["attempts"]["retries"];
+        let saved: symbiote_core::Retries = serde_json::from_value(retries.clone())?;
+        assert_eq!(usize::from(saved.repairs), drafts);
+        assert_eq!(offered()?[0].harm, Some(harm));
+        if harm == Low {
+            reused(&repo, id)?;
+        }
+    }
+    standings::severity();
+    Ok(())
+}
+
+fn reused(repo: &Repo, id: u64) -> Result<()> {
+    repo.store()
+        .change(|db| withdraw(db, id, Outcome::NoRepair))?;
+    let mut again = resume::found(sample(Runtime::Bun), None)?;
+    again.claim.as_mut().context("missing claim")?.severity = Some(Critical);
+    let next = repo.add_row(&again.draft())?;
+    assert_ne!(id, next);
+    let (end, crew) = hunt::work(repo, &[], "no edit")?;
+    assert_eq!(end, Outcome::NoRepair);
+    assert!(!crew.steps().contains(&"judge"));
+    let run = repo.inspect(repo.last_run()?, false)?;
+    let stages = run["stages"].as_array().context("missing stages")?;
+    assert_eq!(stages[1]["result"], "approved");
+    assert!(stages[1]["meter"].get("severity").is_none());
+    assert_eq!(stages.iter().filter(|s| s["action"] == "repair").count(), 5);
+    assert_eq!(repo.above(next)?[0].bug()?.harm, None);
+    Ok(())
+}
+
+pub(super) fn judged() -> Result<()> {
+    use symbiote_core::bug::{Tried, closes};
+    let grades = [
+        (Low, 0.25, 750_000_000, 2),
+        (Severity::Medium, 0.5, 1_500_000_000, 2),
+        (High, 2.0, 6_000_000_000, 4),
+        (Critical, 4.0, 12_000_000_000, 4),
+    ];
+    for (harm, worth, limit, reviews) in grades {
+        assert_eq!(harm.worth(), worth);
+        let mut attempt = Tried {
+            outcome: Some(Outcome::NoRepair),
+            nano_usd: limit - 1,
+            is_refused: false,
+            is_sent_back: false,
+        };
+        assert_eq!(closes(false, &[attempt], harm), None);
+        attempt.nano_usd += 1;
+        assert_eq!(closes(false, &[attempt], harm), attempt.outcome);
+        attempt.nano_usd = 0;
+        let tries = vec![attempt; usize::from(harm.rounds())];
+        assert_eq!(closes(false, &tries[1..], harm), None);
+        assert_eq!(closes(false, &tries, harm), attempt.outcome);
+
+        let case = sample(Runtime::Bun);
+        let dir = tempdir()?;
+        let repo = init(dir.path(), case)?;
+        let mut bug = resume::found(case, None)?;
+        let original = if harm >= High { Low } else { High };
+        bug.claim.as_mut().context("missing claim")?.severity = Some(original);
+        let id = repo.add_row(&bug.draft())?;
+        assert_eq!(id % 2, 1);
+        let mut crew = hunt::Crew::new(&[], "supported");
+        crew.severity = Some(harm);
+        let (end, crew) = hunt::work_as(&repo, crew)?;
+        assert_eq!(end, Outcome::Ready);
+        let asked = crew.steps().into_iter().filter(|step| *step == "review");
+        assert_eq!(asked.count(), reviews, "{harm:?}");
+    }
     Ok(())
 }

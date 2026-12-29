@@ -238,7 +238,7 @@ impl Controller<'_> {
             ensure!(plan.kept_test.is_ok(), "missing proof on the new base");
         }
         if matches!(next.step, Step::Repair(_))
-            && next.attempts.retries.repairs >= symbiote_core::REPAIRS_MAX
+            && next.attempts.retries.repairs >= next.step.severity().rounds()
         {
             let nth = (&next.step, run.stages.len() + 1, &plan);
             let origin = Origin::new(self.repo, (run.run.id, run.latest()), nth);
@@ -527,7 +527,7 @@ impl Round {
             repo.remind(&run, &mut sheet)?;
         }
         if matches!(step, Step::Judge(_) | Step::Repair(_) | Step::Review(_)) {
-            repo.rank(&mut self.plan, workers.need())?;
+            repo.rank(&mut self.plan, step.severity().need(workers.need()))?;
         }
         assert!(sheet.writers.is_empty());
         for (writer, level) in run.stages.iter().flat_map(journal::Stage::writers) {
@@ -639,7 +639,24 @@ impl Round {
         mut sheet: Sheet,
     ) -> Result<Option<(Reply, Sheet)>> {
         self.claim(db)?;
-        let step = self.next.step.clone();
+        let mut step = self.next.step.clone();
+        if let (Step::Judge(proof), Reply::Judge(true)) = (&mut step, &reply) {
+            let id = self.ticket.bug.context("judgment without a bug")?;
+            let mut row = line::row(db, id)?;
+            ensure!(
+                row.run == Some(self.ticket.id),
+                "bug changed during judgment"
+            );
+            let Body::Bug(bug) = &mut row.body else {
+                anyhow::bail!("judgment on a non-bug row");
+            };
+            let (judged, known) = (sheet.meter.severity, bug.severity());
+            proof.claim.severity = judged.or(proof.claim.severity).or(known);
+            if known != proof.claim.severity {
+                bug.harm = proof.claim.severity;
+                line::write(db, &row, None)?;
+            }
+        }
         let refused = match step {
             Step::Judge(_) => Outcome::Unproven,
             Step::Review(_) => Outcome::Rejected,
@@ -837,7 +854,7 @@ impl Round {
     }
 
     fn is_overspent(&self, db: &Saving<'_>, next: &Step) -> Result<bool> {
-        use symbiote_core::bug::NANO_USD_MAX;
+        use symbiote_core::bug::nano_usd;
         if !matches!(next, Step::Repair(_)) {
             return Ok(false);
         }
@@ -845,7 +862,10 @@ impl Round {
         let runs = bugs::tried(db, bug, &bugs::runs_on(db, bug)?)?;
         assert!(runs.last().is_some_and(|run| run.outcome.is_none()));
         assert!(runs.iter().rev().skip(1).all(|run| run.outcome.is_some()));
-        Ok(runs.last().is_some_and(|run| run.nano_usd >= NANO_USD_MAX))
+        let tries = line::row(db, bug)?.tries as usize;
+        assert!(tries > 0);
+        let since_rest = &runs[runs.len().saturating_sub(tries)..];
+        Ok(nano_usd(since_rest) >= next.severity().limit_nano_usd())
     }
 
     fn evidence(&self, db: &Saving<'_>, step: &Step) -> Result<()> {

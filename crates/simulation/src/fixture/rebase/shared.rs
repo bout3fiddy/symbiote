@@ -618,3 +618,28 @@ fn cut(mut pair: Pair, is_behind: bool, saves: u64, lost: u32) -> Result<(bool, 
     );
     Ok((is_cut, fuse::left(&pair.run.repo.store())?))
 }
+
+pub(super) fn severity(case: Sample) -> Result<()> {
+    let dir = tempdir()?;
+    let (mut run, ids) = many(dir.path(), case, Event::Passes)?;
+    let rate = "UPDATE line SET body = json_set(body, '$.harm', ?2)
+        FROM run WHERE run.id = ?1 AND line.id = run.record ->> '$.run.bug'";
+    for (&id, harm) in ids.iter().zip(["low", "high", "critical"]) {
+        assert_eq!(run.repo.write(rate, (id, harm))?, 1);
+    }
+    let due = || run.repo.due_delivery(ANY_TIME, &|_| false);
+    assert_eq!(due()?, Some(ids[2]));
+    let age = "UPDATE line SET added_ms = added_ms - ?1 WHERE kind = 'approval' AND run = ?2";
+    let hour = symbiote_core::pace::HOUR_MS as i64;
+    assert_eq!(run.repo.write(age, (hour, ids[0]))?, 1);
+    assert_eq!(due()?, Some(ids[0]), "a small fix starved");
+    assert_eq!(run.repo.write(age, (-hour, ids[0]))?, 1);
+    let lead = due()?.context("nothing due")?;
+    run.step(lead)?;
+    let order = "SELECT json_quote(rider.run) FROM line AS lead, json_each(lead.body, '$.group')
+        JOIN line AS rider ON rider.id = value ->> '$.row'
+        WHERE lead.kind = 'approval' AND lead.run = ?1 ORDER BY key";
+    let stack = run.repo.read::<u64>(order, [lead])?;
+    assert_eq!(stack, [ids[1], ids[0], lead], "a small rider went first");
+    Ok(())
+}

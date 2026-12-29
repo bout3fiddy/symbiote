@@ -139,7 +139,8 @@ impl Repo {
                     .is_ok_and(|job| is_new(job) && job.policy == fix.job.policy)
         };
         let mut ready: Vec<_> = open.iter().filter(shares).collect();
-        ready.sort_by_key(|row| (row.added_ms, row.id));
+        let order = self.delivery_order()?;
+        ready.sort_by_key(|row| (order(row.id, row.added_ms), row.id));
         let mut chosen = vec![lead];
         for row in ready.into_iter().take(SCAN_MAX) {
             if chosen.len() == GROUP_MAX {

@@ -140,18 +140,21 @@ impl Repo {
             "SELECT json_array(run.id, unfinished.record -> '$.step',
                     CASE WHEN asked = 2 THEN 'report'
                         WHEN asked = 1 OR run.record ->> '$.run.bug' IS NOT NULL THEN 'asked'
-                        ELSE 'own' END)
+                        ELSE 'own' END, iif(run.record ->> '$.run.bug' IS NULL, NULL, up.harm),
+                    run.record ->> '$.started_ms')
                 FROM unfinished JOIN run USING (id) LEFT JOIN up ON up.parent IS NULL
                     AND up.id = coalesce(run.record ->> '$.run.bug', run.record ->> '$.run.row')
                 WHERE after_ms <= ?1 AND (NOT ?2 OR asked IN (1, 2)) ORDER BY run.id",
         );
-        let paused = db.read::<(u64, Value, Rank)>(&sql, (now_ms, only_requested))?;
+        type Paused = (u64, Value, Rank, Option<symbiote_core::Severity>, u64);
+        let mut paused = db.read::<Paused>(&sql, (now_ms, only_requested))?;
+        paused.sort_by_key(|(_, _, _, harm, since)| symbiote_core::bug::priority_ms(*harm, *since));
         assert!(paused.len() <= state::HISTORY_MAX);
         assert!(paused.iter().all(|(run, ..)| *run > 0));
         let step = |step| serde_json::from_value::<Step>(step).ok()?.action();
         let paused = paused.into_iter();
         Ok(Vec::from_iter(
-            paused.map(|(run, next, rank)| (run, step(next), rank)),
+            paused.map(|(run, next, rank, ..)| (run, step(next), rank)),
         ))
     }
 

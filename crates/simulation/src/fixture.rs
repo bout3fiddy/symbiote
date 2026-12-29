@@ -99,7 +99,7 @@ impl<W: Workers> Workers for OneFind<'_, W> {
         sheet: &mut Sheet,
     ) -> Result<Reply> {
         if matches!(step, Step::Judge(_) | Step::Repair(_) | Step::Review(_)) {
-            check_need(plan, self.0.need());
+            check_need(plan, step.severity().need(self.0.need()));
         }
         let reply = self.0.execute(step, plan, snapshot, sheet)?;
         if *step == Step::Hunt {
@@ -172,7 +172,7 @@ const BASICS: [Scene; 6] = [
     ("concurrent work", recovery::queue_replay),
 ];
 
-const SCENES: [Scene; 48] = [
+const SCENES: [Scene; 51] = [
     ("candidate checks", crate::gateway::checks::replay),
     ("known holes", advisory::holes),
     ("resolved update", preview::replay),
@@ -206,6 +206,9 @@ const SCENES: [Scene; 48] = [
     ("command line", desk::replay),
     ("killed in conversation", talk::replay),
     ("line of rows", line::replay),
+    ("severity and cost", line::severity),
+    ("judge severity", line::judged),
+    ("mended severity", hunt::untyped_test),
     ("map of invariants", invariants::replay),
     ("from document to files", intent::replay),
     ("rules searched together", together::replay),

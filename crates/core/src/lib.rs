@@ -509,7 +509,7 @@ impl Step {
 }
 
 pub const FINDS_MAX: usize = 5;
-pub const REPAIRS_MAX: u8 = 3;
+pub const REPAIRS_MAX: u8 = Severity::Critical.rounds();
 
 #[derive(Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -554,6 +554,8 @@ impl Retries {
         ));
         self.repairs += 1;
         assert!(self.repairs <= REPAIRS_MAX);
-        (self.repairs < REPAIRS_MAX).then(|| Step::Repair(proof.clone()))
+        let limit = step.severity().rounds();
+        assert!(limit > 0);
+        (self.repairs < limit).then(|| Step::Repair(proof.clone()))
     }
 }

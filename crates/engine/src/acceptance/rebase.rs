@@ -98,7 +98,12 @@ impl Repo {
         if self.is_paused()? {
             return Ok(None);
         }
-        for row in open.iter().filter(is_due) {
+        let mut ready: Vec<_> = open.iter().filter(is_due).collect();
+        if ready.len() > 1 {
+            let order = self.delivery_order()?;
+            ready.sort_by_key(|row| (order(row.id, row.added_ms), row.id));
+        }
+        for row in ready {
             let Ok(Some(ticket)) = self.recheck_of(row, can_ask) else {
                 continue;
             };
@@ -326,7 +331,9 @@ impl Claimed {
         let same = rebase.filter(|rebase| rebase.tree == self.job.tree);
         let mut same = same.context(Unfit(self.id))?;
         if matches!(step, Step::Review(_)) {
-            same.plan.standings.pressed(workers.need());
+            same.plan
+                .standings
+                .pressed(step.severity().need(workers.need()));
         }
         same.attempt(repo, self, (&trace, step), workers)
     }
