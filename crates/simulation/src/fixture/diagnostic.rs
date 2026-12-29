@@ -136,7 +136,8 @@ impl Model for CheckRetry {
                     4 | 5 | 7 | 8 => {
                         let summary = VERDICTS[(turn - 1) % 3];
                         self.verdicts.push(own(summary));
-                        json!({"approve":false,"reason":"overfit","summary":summary})
+                        let ways = json!([{"way":format!("open: {summary}"),"closed":false}]);
+                        json!({"approve":false,"reason":"overfit","summary":summary,"ways":ways})
                     }
                     3 => draft(0),
                     6 | 9 => {
@@ -147,6 +148,9 @@ impl Model for CheckRetry {
                             continued(&q, "Math.min", "review_rejection")?
                         };
                         assert_eq!(corr["retry"], retry);
+                        let found = corr["review_evidence"].to_string();
+                        let is_told = |one| found.contains(&format!("open: {one}"));
+                        assert!(VERDICTS.into_iter().all(is_told), "{corr}");
                         let refused = &corr["prior"]["replace_patch"]["edits"][0]["after"];
                         let after = ["Math.min", LIMITED][(retry - 1) % 2];
                         assert_eq!(*refused, json!(c.source.replace(c.before, after)));

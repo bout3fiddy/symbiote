@@ -263,8 +263,9 @@ fn reviewed(place: (&Plan, &Snapshot), case: Sample) -> Result<()> {
     let names = "git show --name-only --format=";
     let yes = json!({"approve":true,"reason":"supported","summary":"ok"});
     let look = json!([format!("{names} HEAD"), format!("{names} HEAD~1")]);
+    let judge = Step::Judge(proof.clone());
     let step = Step::Review(Candidate { proof, edit });
-    let says = [look, yes.clone(), yes];
+    let says = [look, yes.clone(), yes.clone()];
     let (reply, heard, _) = talk(&step, place, &says, Watched::new(None));
     assert_eq!(reply?, Reply::Review(true));
     let shown = [case.path, &place.1.probe_path].map(|path| format!("exit 0\n{path}\n"));
@@ -272,6 +273,29 @@ fn reviewed(place: (&Plan, &Snapshot), case: Sample) -> Result<()> {
         heard[1], shown,
         "the test of the bug is told as a part of the fix"
     );
+    let worse = json!([{"where":"a","worse":true}, {"where":"b","worse":false}]);
+    let mut no = json!({"approve":false,"reason":"regression","summary":"worse"});
+    no["differences"] = worse.clone();
+    for (own, count) in [
+        ("echo mine >own.test.ts", 1),
+        ("seq 9999 >own.test.ts", 0),
+        ("true", 0),
+    ] {
+        let aside = json!([format!("echo x >{NOTE}")]);
+        let says = [json!([own]), no.clone(), aside, yes.clone()];
+        let (reply, _, sheet) = talk(&step, place, &says, Watched::new(None));
+        assert_eq!(reply?, Reply::Review(false));
+        let told = sheet.correction.context("no word for the writer")?;
+        let found = told["review_evidence"].as_array().context("no evidence")?;
+        assert_eq!(found[0], json!([worse[0]]).to_string(), "{own}: {told}");
+        assert_eq!(found.len(), 1 + count, "{own}: {told}");
+        assert_eq!(told.to_string().contains("+mine"), count > 0);
+        assert!(!told.to_string().contains(NOTE), "took a yes for a no");
+    }
+    let (reply, _, sheet) = talk(&judge, place, &[no.clone(), no], Watched::new(None));
+    assert_eq!(reply?, Reply::Judge(false));
+    let told = sheet.correction.context("no word for the hunter")?;
+    assert_eq!(told["review_evidence"], json!([]), "{told}");
     Ok(())
 }
 

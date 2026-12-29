@@ -243,7 +243,8 @@ fn cases() -> Vec<Case> {
     let yes = || json!({"approve": true, "reason": "supported", "summary": "fine"});
     let way = json!([{"way": "twice", "where": "a.ts:1", "closed": false}]);
     let shown = || no("incomplete", way.clone());
-    let worse = json!({"approve": false, "reason": "regression", "summary": "worse"});
+    let mut worse = json!({"approve": false, "reason": "regression", "summary": "worse"});
+    worse["differences"] = json!([{"where": "b.ts:1", "worse": true}]);
     let garbled = json!({"approve": false, "reason": "incomplete", "summary": ["x"], "ways": way});
     let stray = json!({"approve": false, "reason": "regression", "summary": "worse", "ways": []});
     let bare = json!({"approve": false, "reason": "regression", "summary": "debug prints"});
@@ -322,6 +323,9 @@ fn twice(plan: &Plan, snap: &Snapshot) -> Result<()> {
                 .as_str()
                 .context("no words")?;
             assert_eq!(said.split(" | ").count(), told, "{said}");
+            let found = &correction["review_evidence"];
+            let is_both = ["a.ts:1", "b.ts:1"].map(|place| found.to_string().contains(place));
+            assert!(told < 2 || is_both == [true; 2], "{found}");
         }
     }
     Ok(())

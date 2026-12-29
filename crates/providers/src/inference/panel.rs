@@ -16,6 +16,7 @@ const OPEN: &str = "review_open";
 const STILL: &str = "review_still";
 const LAST: &str = "review_last";
 const QUOTE_CHARS_MIN: usize = 12;
+const EVIDENCE_BYTES_MAX: usize = 8 * 1024;
 const UNQUOTED: &str = "An invariant is only wrong with quotes: rule, words of the invariant, and \
     source, at least 12 characters of its own source (of passage or fixed, if the request has \
     them) that say something else, both copied letter by letter from there. For \
@@ -28,6 +29,7 @@ struct Ballot {
     votes: Vec<Vote>,
     summaries: Vec<Option<String>>,
     silent: Vec<String>,
+    evidence: Vec<String>,
     is_final: bool,
 }
 
@@ -48,6 +50,10 @@ struct Opinion {
     summary: Option<String>,
     #[serde(default)]
     ways: Value,
+    #[serde(default)]
+    differences: Value,
+    #[serde(skip)]
+    evidence: Vec<String>,
     #[serde(skip)]
     is_final: bool,
 }
@@ -70,6 +76,7 @@ pub(super) fn evaluate(
         votes: Vec::with_capacity(VOTERS_MAX),
         summaries: Vec::with_capacity(VOTERS_MAX),
         silent: Vec::new(),
+        evidence: Vec::new(),
         is_final: false,
     };
     let one = voters.pick(ballot.seat(), who).expect("a voter");
@@ -191,6 +198,7 @@ fn closely(
     if let (Some(said), Some(other)) = (&mut said, other)
         && !other.vote.approve
     {
+        said.evidence.extend(other.evidence);
         let told = [said.summary.take(), other.summary].into_iter().flatten();
         let told = Vec::from_iter(told).join(" | ");
         said.summary = (!told.is_empty()).then_some(told);
@@ -225,6 +233,18 @@ impl Opinion {
         self.ways
             .as_array()
             .is_some_and(|ways| ways.iter().any(is_open))
+    }
+
+    fn found(&self) -> String {
+        assert!(!self.vote.approve);
+        let [ways, differences] = [&self.ways, &self.differences].map(Value::as_array);
+        let open = ways
+            .into_iter()
+            .flatten()
+            .filter(|way| way["closed"] == false);
+        let worse = differences.into_iter().flatten();
+        let worse = worse.filter(|route| route["worse"] == true);
+        json!(open.chain(worse).collect::<Vec<_>>()).to_string()
     }
 
     fn weight(&self) -> (bool, bool) {
@@ -385,7 +405,10 @@ fn vote(
         stand_in: &|_, _| None,
         ..task
     };
-    let outcome = task.checked(model, stage, local, |vote, _, _| {
+    let (is_told, mut left) = (stage["own_test"].is_string(), None);
+    let outcome = task.checked(model, stage, local, |vote, _, desk| {
+        let is_refused = is_told && vote["approve"] == false;
+        left = is_refused.then(|| desk.look()).flatten();
         Ok(with_quotes(task, vote))
     });
     assert!(
@@ -400,7 +423,13 @@ fn vote(
         Err(_) | Ok(Err(_)) => return Ok(None),
         Ok(Ok(said)) => said,
     };
-    let opinion = Opinion::read(said, question);
+    let mut opinion = Opinion::read(said, question);
+    if let Some(own) = opinion.as_mut().filter(|own| is_told && !own.vote.approve) {
+        assert!(own.evidence.is_empty());
+        let found = [own.found(), left.unwrap_or_default()].into_iter();
+        let is_fit = |told: &String| (3..=EVIDENCE_BYTES_MAX).contains(&told.len());
+        own.evidence = found.filter(is_fit).collect();
+    }
     if let Some(call) = local.meter.calls.last_mut()
         && opinion.is_none()
     {
@@ -457,6 +486,7 @@ impl Ballot {
             vote,
             rule_id,
             summary,
+            evidence,
             is_final,
             ..
         }) = opinion?
@@ -487,6 +517,7 @@ impl Ballot {
         }
         self.votes.push(vote);
         self.summaries.push(summary);
+        self.evidence.extend(evidence);
         self.is_final |= is_final;
         assert_eq!(self.votes.len(), self.summaries.len());
         Ok(())
@@ -524,6 +555,7 @@ impl Ballot {
             job,
             votes,
             summaries,
+            evidence,
             is_final,
             ..
         } = self;
@@ -554,7 +586,8 @@ impl Ballot {
         if job == Action::Judge && approved {
             sheet.judge_summaries = summaries;
         } else if !approved {
-            sheet.correction = Some(json!({"review_summary": summaries}));
+            sheet.correction =
+                Some(json!({"review_summary": summaries, "review_evidence": evidence}));
         }
         Ok(reply)
     }

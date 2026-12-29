@@ -177,6 +177,7 @@ impl Attempts {
             "reason": sheet.meter.reason,
             "review_rejection": matches!(step, Step::Review(_)).then_some(&sheet.meter.reason),
             "review_summary": details["review_summary"],
+            "review_evidence": details["review_evidence"],
             "patch_error": details["patch_error"],
             "checks": sheet.meter.checks,
             "probe_output": probe_output,

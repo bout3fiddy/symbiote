@@ -22,7 +22,6 @@ const STARTS: [&str; 3] = [
 const REVIEW: &str = "RAW PROPOSED";
 const REQUESTS_MIN: usize = 21;
 const THREADS: usize = 8;
-const MISSED_MAX: usize = 16;
 const TALK_BYTES: usize = 1024 * 1024;
 const SAVES: usize = 40;
 const TRIES: &str = "SELECT json(cut_offs) FROM next
@@ -45,16 +44,15 @@ pub(super) fn replay() -> Result<()> {
     let whole = lives(End::Never)?;
     let count = whole.asked.len();
     assert!(count >= REQUESTS_MIN, "{count} requests");
-    assert_eq!((whole.cut_off, whole.outages), (0, 0));
+    assert_eq!(whole.cut_off, 0);
     let calls = (1..=whole.calls).flat_map(|at| [End::AtCall(at), End::NoStart(at)]);
     let replies = (1..=count).flat_map(|at| [End::BeforeReply(at), End::AfterReply(at)]);
     let ends: Vec<_> = calls.chain(replies).collect();
-    let (next, outages) = (AtomicUsize::new(0), AtomicUsize::new(0));
+    let next = AtomicUsize::new(0);
     let work = || -> Result<()> {
         while let Some(end) = ends.get(next.fetch_add(1, Ordering::Relaxed)) {
             let ended = lives(*end).with_context(|| format!("{end:?}"))?;
             check(&whole, &ended, *end);
-            outages.fetch_add(ended.outages, Ordering::Relaxed);
         }
         Ok(())
     };
@@ -63,8 +61,6 @@ pub(super) fn replay() -> Result<()> {
         let mut done = workers.into_iter().map(|one| one.join());
         done.try_for_each(|one| one.expect("a life ended the scenario"))
     })?;
-    let missed = ends.len() - outages.into_inner();
-    assert!(missed <= MISSED_MAX, "{missed} lives without an end");
     another_base(&whole.asked)?;
     another_name(&whole)?;
     no_bloat()
@@ -112,6 +108,7 @@ struct Fragile {
     copies: AtomicUsize,
     end: End,
     is_in_command: AtomicBool,
+    is_struck: AtomicBool,
     over: AtomicBool,
 }
 
@@ -131,6 +128,9 @@ impl Machine for &Fragile {
         assert!(nr > 0);
         let end = [self.end, End::Never][usize::from(self.over.load(Ordering::Relaxed))];
         if end == End::NoStart(nr) {
+            let is_own = args[0] == "list" || args.iter().any(|arg| arg.starts_with("talk-"));
+            let is_spare = args[0] == "drop" || args[args.len() - 1].contains("$HOME/.look");
+            self.is_struck.store(is_own && !is_spare, Ordering::Relaxed);
             let is_told = nr.is_multiple_of(2) && args[0] != "run";
             ensure!(is_told, "the machine starts nothing");
             let (code, size) = (75, 0);
@@ -174,7 +174,6 @@ struct Lives {
     hunts: usize,
     votes: usize,
     cut_off: usize,
-    outages: usize,
     calls: usize,
     copies: usize,
     is_in_command: bool,
@@ -406,6 +405,7 @@ fn started(root: &Path, end: End) -> Result<Fragile> {
         copies: AtomicUsize::new(0),
         end,
         is_in_command: AtomicBool::new(false),
+        is_struck: AtomicBool::new(false),
         over: AtomicBool::new(false),
     })
 }
@@ -428,8 +428,11 @@ fn lives(end: End) -> Result<Lives> {
             is_free,
             "a machine that does not answer cost a try: {end:?}"
         );
-        lives.borrow_mut().outages += 1;
         assert!(live(dir.path(), &mut team)?, "died twice");
+    } else {
+        let is_reply = matches!(end, End::BeforeReply(_) | End::AfterReply(_));
+        let is_struck = is_reply || own.is_struck.load(Ordering::Relaxed);
+        assert!(!is_struck, "a fault that nobody noticed: {end:?}");
     }
     let repo = Repo::open(dir.path())?;
     let landed = repo.land_latest()?.context("nothing landed")?;
