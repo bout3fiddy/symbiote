@@ -26,7 +26,8 @@ pub(super) fn efficiency_pool_and_panel_replay() -> Result<()> {
 
     panel_repair(&plan, &snap)?;
     twice(&plan, &snap)?;
-    seats(&mut plan, &snap)
+    seats(&mut plan, &snap)?;
+    resumed(&repo, &mut plan, &snap)
 }
 
 fn install_panel_project(root: &Path) -> Result<()> {
@@ -207,6 +208,7 @@ fn seated(
     let mut team = Team {
         model: Seated {
             silent,
+            cut_off: None,
             refuses,
             asked: vec![],
         },
@@ -232,6 +234,56 @@ fn seated(
         let is_trial = *seat == symbiote_core::standing::Seat::Trial;
         assert!(left[0] == asked[nr] || is_trial, "{told}: seat {nr}");
     }
+    Ok(())
+}
+
+fn resumed(repo: &Repo, plan: &mut Plan, snap: &Snapshot) -> Result<()> {
+    let job = symbiote_core::Action::Review;
+    let proof = symbiote_core::Proof {
+        claim: symbiote_core::Claim::default(),
+        failure: "x".into(),
+        judge_reasons: vec![],
+        update: None,
+    };
+    let edit = fixed(snap)?;
+    let review = Step::Review(symbiote_core::Candidate { proof, edit });
+    let run = "INSERT INTO run (id, record, written) VALUES (1, '{}', 1)";
+    assert_eq!(repo.write(run, [])?, 1);
+    let sheet = || symbiote_engine::Sheet {
+        origin: Some(symbiote_engine::Origin {
+            project: repo.project(),
+            run: 1,
+            attempt: 1,
+            step: "any".into(),
+        }),
+        ..Default::default()
+    };
+    let mut team = Team {
+        model: Seated {
+            silent: Some(0),
+            cut_off: Some(2),
+            refuses: None,
+            asked: vec![],
+        },
+        sandbox: Disposable::new(sample(Runtime::Bun))?,
+    };
+    let mut first = sheet();
+    let fault = team.execute(&review, plan, snap, &mut first);
+    let fault = fault.expect_err("went on without money");
+    assert!(fault.is::<BudgetStop>());
+    for who in &first.over {
+        let over = "DELETE FROM talk WHERE who = ?1";
+        assert_eq!(repo.write(over, [who])?, 1);
+    }
+    let kept = team.model.asked[1].clone();
+    plan.standings.starts(job, &kept, [200, 200]);
+    assert_eq!(plan.standings.line(job, MODELS, &[])[0], kept);
+    (team.model.silent, team.model.cut_off) = (None, None);
+    let reply = team.execute(&review, plan, snap, &mut sheet())?;
+    assert!(reply == Reply::Review(true));
+    let asked = &team.model.asked[3..];
+    assert_eq!(asked.len(), 1, "paid again for {kept}: {asked:?}");
+    assert_ne!(asked[0], kept);
     Ok(())
 }
 
@@ -363,6 +415,7 @@ impl Model for Twice {
 
 struct Seated {
     silent: Option<usize>,
+    cut_off: Option<usize>,
     refuses: Option<(usize, &'static str)>,
     asked: Vec<String>,
 }
@@ -372,6 +425,9 @@ impl Model for Seated {
         let voter = input.profile.id;
         let nr = self.asked.len();
         self.asked.push(voter.to_owned());
+        if Some(nr) == self.cut_off {
+            return Err(BudgetStop("inference limit").into());
+        }
         ensure!(Some(nr) != self.silent, "Boundless HTTP 502");
         let refusal = self.refuses.filter(|(at, _)| *at == nr);
         let reason = refusal.map_or("supported", |(_, reason)| reason);

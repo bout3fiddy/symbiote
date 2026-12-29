@@ -284,16 +284,29 @@ impl<'a> Voters<'a> {
         let known = known.map(|at| self.begun.remove(at).1);
         let known = known.filter(|voter| !is_kin(voter, &self.heard));
         let known = known.and_then(|voter| MODELS.iter().find(|model| **model == voter).copied());
-        let next = || self.standings.pick(self.job, seat, MODELS, &self.heard);
+        let next = || {
+            let pick = |out: &[String]| self.standings.pick(self.job, seat, MODELS, out);
+            let kept = self.begun.iter().filter(|(job, _)| job != LAST);
+            let kept = kept.flat_map(|(_, voter)| self.ruled_out(voter));
+            let out: Vec<_> = self.heard.iter().cloned().chain(kept).collect();
+            pick(&out).or_else(|| pick(&self.heard))
+        };
         let voter = known.or_else(next)?;
         assert!(!who.is_empty());
         assert!(!self.heard.iter().any(|known| known == voter));
-        self.heard.push(voter.to_owned());
-        if self.job == Action::Review && is_kin(voter, &self.related) {
-            self.heard.extend(self.related.iter().cloned());
-        }
+        self.heard.extend(self.ruled_out(voter));
         assert!(is_kin(voter, &self.heard));
         Some(voter)
+    }
+
+    fn ruled_out(&self, voter: &str) -> Vec<String> {
+        assert!(!voter.is_empty());
+        let mut out = vec![voter.to_owned()];
+        if self.job == Action::Review && is_kin(voter, &self.related) {
+            out.extend(self.related.iter().cloned());
+        }
+        assert!(is_kin(voter, &out));
+        out
     }
 }
 
