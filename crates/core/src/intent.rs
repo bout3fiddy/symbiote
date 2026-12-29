@@ -64,8 +64,16 @@ pub struct Filing {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Hint {
+    pub event: String,
+    pub leaves_open: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Invariant {
     pub words: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hint: Option<Hint>,
     #[serde(default)]
     pub formula: Option<String>,
     pub harm: Severity,
@@ -307,6 +315,7 @@ impl Invariant {
         Ok(Self {
             words,
             formula,
+            hint: None,
             ..self
         })
     }

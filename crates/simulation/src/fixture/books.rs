@@ -3,6 +3,8 @@ use super::hunt::{nothing, one, told_otherwise};
 use super::intent::{self, MODULE, SPEC, commit, listed, project, request, round, start, tried};
 use super::*;
 use symbiote_core::Severity;
+use symbiote_core::dispatch::SPARES_MAX;
+use symbiote_core::intent::Hint;
 use symbiote_core::line::Kind;
 use symbiote_engine::line::{Files, Invariant, Place, Progress, Said};
 use symbiote_providers::catalog::DEEPSEEK;
@@ -653,16 +655,33 @@ const DISPLAY: &str = "Display a number";
 const SAVE: &str = "Save a number";
 const ONCE: &str = "Retrying a save after a lost reply never adds the number twice.";
 
+const EVENT: &str = "The reply is lost and the sender retries.";
+const GAP: &str = "Keeping a number does not preclude a second copy.";
+const REPEATED: &str = "The stored number remains available.";
+const HINTS: &str = "unproven_hints_from_another_model";
+
 pub(super) fn actions() -> Result<()> {
     retired()?;
+    failed_review()?;
     let dir = tempdir()?;
     let repo = start(dir.path())?;
     let display = wide(&repo, WIDE_SHOWN, None)?;
     let save = wide(&repo, BOOK, None)?;
     let more = wide(&repo, DONE, None)?;
     wide(&repo, RULE, Some(display))?;
-    for (book, words) in [(save, TYPED), (save, SAVED), (more, SENT), (more, CHECKED)] {
+    let saved = wide(&repo, SAVED, Some(save))?;
+    for (book, words) in [(save, TYPED), (more, SENT), (more, CHECKED)] {
         wide(&repo, words, Some(book))?;
+    }
+    for event in ["oldest", "middle", "recent"] {
+        let row = invariant(&repo, event, |rule| {
+            rule.covered_by = Some(saved);
+            rule.hint = Some(Hint {
+                event: event.into(),
+                leaves_open: GAP.into(),
+            });
+        })?;
+        end(&repo, row, "duplicate")?;
     }
     assert_eq!(round(&repo, action)?.1[0].0, "hunt");
     assert!(listed(&repo, Kind::Project)?.is_empty());
@@ -679,17 +698,11 @@ pub(super) fn actions() -> Result<()> {
     let later = symbiote_engine::now_ms()? + symbiote_core::pace::DAY_MS;
     assert_eq!(repo.write(wait, (promise, later))?, 1);
     let moved = wide(&repo, BARE, Some(display))?;
-    for name in [DISPLAY, SAVE] {
-        let (_, asked) = round(&repo, action)?;
-        assert_eq!((asked.len(), asked[0].0), (1, "derive"));
-        assert_eq!(request(&asked[0])?["action"], name);
-        assert_eq!(listed(&repo, Kind::Project)?.len(), 2);
-    }
-    let rules = listed(&repo, Kind::Invariant)?;
-    let row = rules
-        .iter()
-        .find(|row| row.words == ONCE)
-        .context("no rule")?;
+    let (_, asked) = round(&repo, action)?;
+    assert_eq!((asked.len(), asked[0].0), (1, "derive"));
+    assert_eq!(request(&asked[0])?["action"], DISPLAY);
+    assert_eq!(listed(&repo, Kind::Project)?.len(), 2);
+    let row = reviewed(&repo)?;
     let parent = &repo.above(row.id)?[1];
     assert!(matches!(&parent.body, Body::Project(doc) if doc.action.as_deref() == Some(SAVE)));
     let rule = held(&repo, row.id)?;
@@ -707,6 +720,132 @@ pub(super) fn actions() -> Result<()> {
     assert_eq!(asked[0].0, "derive", "two new rules in seven");
     assert_eq!(request(&asked[0])?["action"], SAVE);
     assert_eq!(listed(&repo, Kind::Project)?.len(), 3);
+    let again = "UPDATE line SET state = 'waiting', outcome = NULL WHERE id = ?1";
+    assert_eq!(repo.write(again, [saved])?, 1);
+    let found = find_next(&repo)?;
+    assert_eq!(found["row"], saved);
+    let hints = [SAVED, "recent", "middle"].map(|event| json!({"event":event,"leaves_open":GAP}));
+    assert_eq!(found[HINTS], json!(hints));
+    Ok(())
+}
+
+fn reviewed(repo: &Repo) -> Result<Row> {
+    let (_, asked) = round(repo, action)?;
+    let steps: Vec<_> = asked.iter().map(|one| one.0).collect();
+    assert_eq!(steps, ["derive", "derive", "covered", "covered", "covered"]);
+    corrected(&asked[1])?;
+    let written = request(&asked[0])?;
+    assert_eq!(written["action"], SAVE);
+    let new = json!([{"words":ONCE,"event":EVENT},{"words":REPEATED,"event":SAVED}]);
+    let expected = json!({"catalogue":written["catalogue"],"new":new});
+    assert_eq!(request(&asked[2])?, expected);
+    let writer = &asked[0].1["model"];
+    assert_ne!(*writer, asked[2].1["model"]);
+    assert_ne!(*writer, asked[3].1["model"]);
+    assert_ne!(asked[2].1["model"], asked[3].1["model"]);
+    assert_eq!(asked[3].1["model"], asked[4].1["model"]);
+    let sql = "SELECT record -> '$.meter.calls' FROM stage WHERE record ->> '$.action' = 'derive'
+        ORDER BY run DESC, nr DESC LIMIT 1";
+    let calls = repo
+        .read::<Vec<Value>>(sql, [])?
+        .pop()
+        .context("no calls")?;
+    assert_eq!(calls.len(), asked.len());
+    for (call, (_, sent)) in calls.iter().zip(&asked) {
+        assert_eq!(call["model"], sent["model"]);
+    }
+    let rules = listed(repo, Kind::Invariant)?;
+    let named = |words: &str| {
+        rules
+            .iter()
+            .find(|row| row.words == words)
+            .context("no rule")
+    };
+    let duplicate = named(REPEATED)?;
+    assert_eq!(duplicate.outcome, Some(Outcome::Duplicate));
+    assert_eq!(duplicate.takes, 0);
+    assert_eq!(held(repo, duplicate.id)?.covered_by, Some(named(SAVED)?.id));
+    let row = named(ONCE)?;
+    assert_eq!(*writer, row.added_by);
+    assert_eq!(row.state, Progress::Waiting);
+    Ok(row.clone())
+}
+
+fn corrected(asked: &(&str, Value)) -> Result<()> {
+    let messages = asked.1["messages"].as_array().context("no messages")?;
+    let last = &messages.last().context("no correction")?["content"];
+    let reason = last.as_str().context("no reason")?;
+    for at in 1..=4 {
+        assert!(reason.contains(&format!("entry {at}:")), "{reason}");
+    }
+    assert_eq!(asked.0, "derive");
+    Ok(())
+}
+
+fn failed_review() -> Result<()> {
+    let dir = tempdir()?;
+    let repo = start(dir.path())?;
+    let bytes = symbiote_engine::bounded(&repo.root.join("other.ts"), 1024)?;
+    let small = String::from_utf8(bytes)?;
+    let large = "x".repeat(224 * 1024 - small.len());
+    commit(&repo, "range.ts", Some(&large))?;
+    commit(&repo, "middle.ts", Some(&"m".repeat(small.len() + 1)))?;
+    commit(&repo, "away.ts", Some("a"))?;
+    commit(&repo, "closed.ts", Some("c"))?;
+    let book = wide(&repo, BOOK, None)?;
+    let more = wide(&repo, DONE, None)?;
+    let elsewhere = wide(&repo, WIDE_SHOWN, None)?;
+    let closed = wide(&repo, CHECKED, Some(book))?;
+    place(&repo, closed, "closed.ts")?;
+    end(&repo, closed, "declined")?;
+    place(&repo, wide(&repo, RULE, Some(elsewhere))?, "away.ts")?;
+    let typed = wide(&repo, TYPED, Some(book))?;
+    let saved = wide(&repo, SAVED, Some(more))?;
+    let sent = wide(&repo, SENT, Some(more))?;
+    for rule in [typed, saved, sent] {
+        place(&repo, rule, "range.ts")?;
+    }
+    for rule in [typed, saved] {
+        place(&repo, rule, "middle.ts")?;
+    }
+    place(&repo, typed, "other.ts")?;
+    for at in 0..40 {
+        let words = format!("Rule {at} {}", "kept ".repeat(380));
+        wide(&repo, &words, Some(elsewhere))?;
+    }
+    repo.mark(&[book, more], None, None, Some(SAVE))?;
+    let before = listed(&repo, Kind::Invariant)?;
+    let lost: intent::Answers = |step, _, request| match step {
+        "derive" => proposed(request),
+        "covered" => json!("offline"),
+        _ => panic!("unexpected {step}"),
+    };
+    let invalid: intent::Answers = |step, tries, request| match step {
+        "derive" => proposed(request),
+        "covered" if tries == 0 => json!({"answers":[{"at":0,"open":GAP}]}),
+        "covered" => json!({"answers":[{"at":0,"open":GAP},{"at":1,"covered_by":[0]}]}),
+        _ => panic!("unexpected {step}"),
+    };
+    for (answer, calls) in [(lost, 2 + SPARES_MAX), (invalid, 3)] {
+        let (end, asked) = round(&repo, answer)?;
+        assert_eq!((end, asked.len()), (Outcome::Interrupted, calls));
+        assert_ne!(asked[0].1["model"], asked[1].1["model"]);
+        assert_eq!(listed(&repo, Kind::Invariant)?, before);
+        assert_eq!(listed(&repo, Kind::Project)?[0].state, Progress::Waiting);
+        let sent = merge_payload(&asked[0].1)?;
+        let files = &sent["companions"];
+        assert_eq!(files.as_array().map(Vec::len), Some(2));
+        assert_eq!(files[0]["path"], "range.ts");
+        assert_eq!(files[0]["source"], large);
+        assert_eq!(files[1]["path"], "other.ts");
+        assert_eq!(files[1]["source"], small);
+        let books = &sent["request"]["catalogue"];
+        assert_eq!(*books, request(&asked[1])?["catalogue"]);
+        let others = books[2]["rules"].as_object().context("missing rules")?;
+        assert_eq!(others.len(), 41);
+        assert!(!books.to_string().contains(CHECKED));
+        repo.write("UPDATE line SET after_ms = 0 WHERE kind = 'project'", [])?;
+    }
     Ok(())
 }
 
@@ -727,18 +866,33 @@ fn retired() -> Result<()> {
     repo.mark(&[save, more], None, None, Some(SAVE))?;
     repo.mark(&[other], None, None, Some("Send a number"))?;
     let before = listed(&repo, Kind::Invariant)?;
-    let (outcome, asked) = round(&repo, |step, _, request| {
+    let (outcome, asked) = round(&repo, |step, tries, request| {
+        if step == "covered" {
+            return json!({"answers":[{"at":0,"open":GAP},{"at":1,"open":GAP}]});
+        }
         assert_eq!(step, "derive");
         assert_eq!(request["action"], DISPLAY);
-        json!({"invariants":[{"words":RULE,"harm":"critical","security":false},
-            {"words":TYPED,"harm":"high","security":false}]})
+        let mut answer = proposed(request);
+        if tries == 0 {
+            let rule = &answer["invariants"][0];
+            let mut entries = vec![rule.clone(); 4];
+            for (entry, key) in entries.iter_mut().zip(["event", "nearest", "leaves_open"]) {
+                entry.as_object_mut().expect("proposal").remove(key);
+            }
+            entries[3]["nearest"] = request["catalogue"][0]["book"].clone();
+            return json!({"invariants":entries});
+        }
+        answer["invariants"][0]["words"] = json!(RULE);
+        answer["invariants"][1]["words"] = json!(TYPED);
+        answer
     })?;
+    corrected(&asked[1])?;
     assert_eq!(
         listed(&repo, Kind::Invariant)?,
         before,
         "an older rule changed"
     );
-    assert_eq!((outcome, asked.len()), (Outcome::NoFinding, 1));
+    assert_eq!((outcome, asked.len()), (Outcome::NoFinding, 3));
     let questions = listed(&repo, Kind::Project)?;
     let [done, waiting, sent] = questions.as_slice() else {
         bail!("expected one question per action")
@@ -761,7 +915,27 @@ fn retired() -> Result<()> {
     Ok(())
 }
 
-fn action(step: &str, _: usize, request: &Value) -> Value {
+fn number(request: &Value, words: &str) -> u64 {
+    let books = request["catalogue"].as_array().expect("catalogue");
+    let mut rules = books
+        .iter()
+        .flat_map(|book| book["rules"].as_object().expect("rules"));
+    let (id, _) = rules
+        .find(|(_, rule)| **rule == words)
+        .expect("listed rule");
+    id.parse().expect("rule number")
+}
+
+fn proposed(request: &Value) -> Value {
+    let near = number(request, TYPED);
+    json!({"invariants":[
+        {"words":ONCE,"harm":"high","security":true,"event":EVENT,"leaves_open":GAP,
+            "nearest":near,"covered_by":near,"book":request["catalogue"][0]["book"],"wide":ONCE},
+        {"words":REPEATED,"harm":"critical","security":false,"event":SAVED,
+            "leaves_open":GAP,"nearest":near}]})
+}
+
+fn action(step: &str, tries: usize, request: &Value) -> Value {
     match step {
         "derive" => {
             let books = &request["catalogue"];
@@ -774,13 +948,30 @@ fn action(step: &str, _: usize, request: &Value) -> Value {
             assert!(request["books"].is_null());
             if request["action"] == SAVE && !text.contains(ONCE) {
                 assert_eq!(books[1]["own"], true);
-                return json!({"invariants":[{"words":ONCE,"harm":"high","security":true,
-                    "book":books[0]["book"],"wide":ONCE}]});
+                let answer = proposed(request);
+                if tries == 0 {
+                    let mut entries = vec![answer["invariants"][0].clone(); 4];
+                    entries[0]["event"] = json!(" ");
+                    entries[1]["event"] = json!("x".repeat(601));
+                    entries[2]["leaves_open"] = json!("");
+                    entries[3]["leaves_open"] = json!("x".repeat(301));
+                    return json!({"invariants":entries});
+                }
+                return answer;
             }
             json!({"invariants":[],"why":"The rules cover the action."})
         }
+        "covered" if tries == 0 => json!("offline"),
+        "covered" => {
+            let (first, last) = (number(request, SAVED), number(request, TYPED));
+            let at = usize::from(tries > 1);
+            json!({"answers":[{"at":at,"covered_by":[0,first,last],"open":null},
+                {"at":0,"covered_by":[0],"open":GAP}]})
+        }
         "find" => {
             assert_eq!(request["invariant"], ONCE);
+            assert_eq!(request["rules"].as_array().map(Vec::len), Some(1));
+            assert_eq!(request[HINTS], json!([{"event":EVENT,"leaves_open":GAP}]));
             assert_eq!(request["books"][0]["name"], BOOK);
             json!({"how":"It takes the number.","book":request["books"][0]["book"],"wide":ONCE,
                 "files":[{"path":"range.ts","why":"It accepts the number."}]})
@@ -798,6 +989,7 @@ fn searched(repo: &Repo, rule: u64) -> Result<()> {
         let place = files.iter().find(|row| row.parent == Some(rule));
         if place.is_some_and(|row| row.outcome == Some(Outcome::NoFinding)) {
             assert!(asked[0].1.to_string().contains(ONCE));
+            assert!(asked[0].1.to_string().contains(EVENT));
             return Ok(());
         }
     }

@@ -14,6 +14,13 @@ use symbiote_core::{Lens, Outcome::Disputed, Step, clipped};
 pub(super) const KNOWN_BYTES_MAX: [usize; 2] = [24 * 1024, 48 * 1024];
 pub(super) const KNOWN_MAX: u32 = 1024;
 const RULES_MAX: u32 = 4;
+const HINTS_MAX: u32 = 3;
+const HINTS_KEY: &str = "unproven_hints_from_another_model";
+const HINTS: &str = "SELECT (SELECT json_group_array(json(hint)) FROM (
+        SELECT body ->> '$.hint' AS hint FROM line WHERE kind = 'invariant' AND hint IS NOT NULL
+            AND (line.id = wanted.value OR body ->> '$.covered_by' = wanted.value)
+        ORDER BY line.id DESC LIMIT ?2
+    )) FROM json_each(?1) AS wanted ORDER BY wanted.key";
 const SIBLINGS_MAX: u32 = 64;
 const KNOWN: &str = "SELECT json_quote(line.words
         || coalesce(' (' || (line.body ->> '$.formula.name') || ' in '
@@ -105,6 +112,7 @@ impl Row {
     fn tell(&self, told: &mut Map<String, Value>) {
         assert!(!self.words.is_empty());
         let is_learnt = told.contains_key("behaviour");
+        let has_files = told.contains_key("files");
         let mut tell = |key: &str, value: Value| {
             if !value.is_null() {
                 told.entry(key).or_insert(value);
@@ -125,6 +133,9 @@ impl Row {
             Body::Invariant(invariant) => {
                 tell("invariant", json!(self.words));
                 tell("harm", json!(invariant.harm));
+                if has_files && let Some(hint) = &invariant.hint {
+                    tell(HINTS_KEY, json!([hint]));
+                }
                 let spans = Some(&invariant.spans).filter(|spans| !spans.is_empty());
                 tell("spans", json!(spans));
                 let formula = invariant.formula.as_ref();
@@ -354,8 +365,14 @@ impl Repo {
                 let along = (row.id, crate::now_ms()?, RULES_MAX - 1);
                 let along = self.read::<Row>(ALONG, along)?.into_iter();
                 basis.rows.extend(along.filter(|near| near.is_said(text)));
-                let rules = basis.rows.iter().map(|rule| {
+                let ids: Value = basis.rows.iter().map(|rule| json!(rule.id)).collect();
+                let hints = self.read::<Vec<Hint>>(HINTS, (ids.to_string(), HINTS_MAX))?;
+                assert_eq!(hints.len(), basis.rows.len());
+                let rules = basis.rows.iter().zip(hints).map(|(rule, hints)| {
                     let mut told = told(std::slice::from_ref(rule));
+                    if !hints.is_empty() {
+                        told.insert(HINTS_KEY.into(), json!(hints));
+                    }
                     let refused = refusals(&self.looks(rule.id)?);
                     told.extend([
                         ("row".into(), json!(rule.id)),
@@ -381,7 +398,8 @@ impl Repo {
         }
         if is_unfiled {
             let action = request["action"].as_str();
-            request["books"] = json!(self.catalogue(source, action)?);
+            let limits = (KNOWN_MAX, KNOWN_BYTES_MAX[1]);
+            request["books"] = json!(self.catalogue(source, action, limits)?);
         }
         Ok(())
     }
@@ -390,9 +408,9 @@ impl Repo {
         &self,
         source: Option<&str>,
         action: Option<&str>,
+        (count_max, bytes_max): (u32, usize),
     ) -> Result<Vec<Value>> {
-        let bytes_max = KNOWN_BYTES_MAX[1];
-        let titles = (KNOWN_MAX, action);
+        let titles = (count_max, action);
         let books = self.read::<(u64, String, u8)>(&shelved(CATALOGUE), titles)?;
         let books = books.into_iter().map(|(book, name, own)| {
             let name = clipped(&name, NAME_BYTES_MAX);
@@ -403,7 +421,7 @@ impl Repo {
             title
         });
         let bytes = |book: &Value| book.to_string().len() + 1;
-        let titles_max = if action.is_some() {
+        let titles_max = if action.is_some() && bytes_max == KNOWN_BYTES_MAX[1] {
             bytes_max / 2
         } else {
             bytes_max - 1
@@ -411,17 +429,21 @@ impl Repo {
         let mut books = fitting(books.collect(), titles_max, bytes);
         let mut used = json!(books).to_string().len();
         let rules =
-            self.read::<(u64, u64, String)>(&shelved(SHELVED), (KNOWN_MAX, source, action))?;
+            self.read::<(u64, u64, String)>(&shelved(SHELVED), (count_max, source, action))?;
         for (book, rule, words) in rules {
             let rule = rule.to_string();
-            let more = rule.len() + json!(words).to_string().len() + 4;
-            let of = books.iter_mut().find(|one| one["book"] == book);
-            if let Some(of) = of.filter(|_| used + more <= bytes_max) {
-                of["rules"][rule] = json!(words);
+            let Some(of) = books.iter_mut().find(|one| one["book"] == book) else {
+                continue;
+            };
+            let rules = of["rules"].as_object_mut().expect("catalogue rules");
+            let more =
+                rule.len() + json!(words).to_string().len() + 3 + usize::from(!rules.is_empty());
+            if used + more <= bytes_max {
+                rules.insert(rule, Value::String(words));
                 used += more;
             }
         }
-        assert!(json!(books).to_string().len() <= used);
+        assert_eq!(json!(books).to_string().len(), used);
         assert!(used <= bytes_max);
         Ok(books)
     }
@@ -524,6 +546,7 @@ fn write_below(
                 let mut body = Body::rule(formula, told.harm, spans);
                 if let Body::Invariant(rule) = &mut body {
                     rule.security = told.security;
+                    rule.hint.clone_from(&told.hint);
                     rule.name = told.name.clone().filter(|_| !rule.spans.is_empty());
                 }
                 (&told.words, body)

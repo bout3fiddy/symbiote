@@ -19,7 +19,7 @@ use rusqlite::{Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
-use symbiote_core::intent::{PLACES_MAX, plain, settled};
+use symbiote_core::intent::{Hint, PLACES_MAX, plain, settled};
 use symbiote_core::line::{Kind, OPEN_MAX, Seats, Waiting, is_quiet, line_up};
 use symbiote_core::pace::DAY_MS;
 use symbiote_core::{Action, Claim, Outcome, Severity};
@@ -234,6 +234,8 @@ pub struct Said {
 pub struct Invariant {
     pub formula: Option<Formula>,
     pub harm: Severity,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hint: Option<Hint>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub spans: Vec<Said>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -395,6 +397,7 @@ impl Body {
         Self::Invariant(Invariant {
             formula,
             harm,
+            hint: None,
             spans,
             book: None,
             covered_by: None,

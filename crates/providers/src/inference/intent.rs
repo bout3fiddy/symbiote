@@ -9,21 +9,29 @@ use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use symbiote_core::intent::{
-    BEHAVIOURS_MAX, Behaviour, Entry, Filing, HOW_CHARS_MAX, INVARIANTS_MAX, Invariant, NewBook,
-    PLACES_MAX, Place, Places, Reason, Skipped, WAYS_MAX, squeezed,
+    BEHAVIOURS_MAX, Behaviour, Entry, Filing, HOW_CHARS_MAX, Hint, INVARIANTS_MAX, Invariant,
+    NewBook, PLACES_MAX, Place, Places, Reason, Skipped, WAYS_MAX, squeezed,
 };
 use symbiote_core::knobs::KNOBS;
 use symbiote_core::standing::Seat;
-use symbiote_core::{Reply, Severity, Step};
+use symbiote_core::{Action, Reply, Severity, Step};
 use symbiote_engine::line::{Body, Row};
 use symbiote_engine::{Basis, Meter, Plan, Sheet, Snapshot};
 
 const UNREAD: &str = "no entry in rules has this row as a number. Read what it needs and \
     give it one, or leave it out again: a guess does harm";
 const ACTION_RULES_MAX: usize = 4;
+const EVENT_CHARS_MAX: usize = 600;
+const GAP_CHARS_MAX: usize = 300;
+const ACTION_FILES_BYTES_MAX: usize = 224 * 1024;
+const COVERED: &str = include_str!("../../prompts/derive_covered.txt");
 const ACTION: &str = include_str!("../../prompts/derive_action.txt");
 const WHOLE: &str = include_str!("../../prompts/derive_whole.txt");
 const BOOKS: &str = include_str!("../../prompts/books.txt");
+const _: () = {
+    assert!(ACTION_RULES_MAX <= INVARIANTS_MAX);
+    assert!(ACTION_FILES_BYTES_MAX <= symbiote_engine::SOURCE_BYTES_MAX);
+};
 
 type Checked = (Vec<Entry>, Vec<String>, Option<String>);
 
@@ -48,6 +56,7 @@ pub(super) fn write(
     let stand_in = |tried: &[String], meter: &Meter| next(job, (&[], &without), (tried, meter));
     let prefix = match step {
         Step::Find => context::prefix(plan, snapshot, step, false)?,
+        Step::Derive if basis.request["action"].is_string() => evidence(plan, snapshot, basis)?,
         _ => passage(basis),
     };
     let origin = sheet.origin.clone();
@@ -66,12 +75,32 @@ pub(super) fn write(
         draft: None,
     };
     sheet.meter.model = Some(id.to_owned());
+    let mut kept = collect(model, task, sheet, step, basis)?;
+    if let Some(books) = basis.request["catalogue"].as_array() {
+        assert_eq!(*step, Step::Derive);
+        let rules = kept.get_mut(&basis.rows[0].id).expect("checked action");
+        if !rules.is_empty() {
+            review(model, task, sheet, books, rules)?;
+        }
+    }
+    Ok(Reply::Rows(kept.into_iter().collect()))
+}
+
+fn collect(
+    model: &mut impl ModelProvider,
+    task: Exchange<'_>,
+    sheet: &mut Sheet,
+    step: &Step,
+    basis: &Basis,
+) -> Result<BTreeMap<u64, Vec<Entry>>> {
+    assert!(step.is_front());
     let stage = json!({"instructions": told(step, basis), "request": basis.request});
+    let is_action = basis.request["catalogue"].is_array();
     let mut kept = BTreeMap::new();
     let mut is_told = false;
     let mut check = |data: &Value, sheet: &mut Sheet| {
         let (mut wrong, mut notes) = (vec![], vec![]);
-        for (row, (good, bad, note)) in answers(data, basis, (step, plan, snapshot)) {
+        for (row, (good, bad, note)) in answers(data, basis, (step, task.plan, task.snapshot)) {
             if bad.is_empty() || !good.is_empty() {
                 kept.insert(row, good);
             }
@@ -82,19 +111,40 @@ pub(super) fn write(
         let notes: Vec<_> = refused.into_iter().chain(notes).collect();
         sheet.covered = clean_summary(Some(notes.join(" ")));
         let is_done = wrong.is_empty() || is_told && !kept.is_empty();
+        let failed = is_action && is_told && !is_done;
         is_told = true;
-        is_done.then_some(()).ok_or_else(|| wrong.join("\n"))
+        ensure!(!failed, "invalid action answer: {}", wrong.join("\n"));
+        Ok(is_done.then_some(()).ok_or_else(|| wrong.join("\n")))
     };
     for draft in task.refused()? {
-        let _ = check(&draft, sheet);
+        let _ = check(&draft, sheet)?;
     }
-    let done = task.checked(model, &stage, sheet, |data, sheet, _| {
-        Ok(check(&data, sheet))
-    })?;
+    let done = task.checked(model, &stage, sheet, |data, sheet, _| check(&data, sheet))?;
     let why = done.err().filter(|_| kept.is_empty());
     ensure!(why.is_none(), "invalid row: {}", why.unwrap_or_default());
     assert!(kept.len() <= basis.rows.len());
-    Ok(Reply::Rows(kept.into_iter().collect()))
+    Ok(kept)
+}
+
+fn evidence(plan: &Plan, snapshot: &Snapshot, basis: &Basis) -> Result<String> {
+    let mut used = 0;
+    let mut companions = vec![];
+    for path in &basis.action_paths {
+        if used == ACTION_FILES_BYTES_MAX {
+            break;
+        }
+        if !plan.editable.contains_key(path) {
+            continue;
+        }
+        let source = context::read_source(snapshot, path)?;
+        if used + source.len() <= ACTION_FILES_BYTES_MAX {
+            used += source.len();
+            companions.push(json!({"path":path,"size":source.len(),"source":source}));
+        }
+    }
+    assert!(companions.len() <= plan.editable.len());
+    assert!(used <= ACTION_FILES_BYTES_MAX);
+    Ok(json!({"companions":companions}).to_string())
 }
 
 fn told(step: &Step, basis: &Basis) -> String {
@@ -120,7 +170,9 @@ fn answers(
     assert!(!basis.rows.is_empty());
     let own = match step {
         Step::Read => behaviours(data, &basis.text),
-        Step::Derive if basis.request["action"].is_string() => missing(data),
+        Step::Derive if basis.request["action"].is_string() => {
+            missing(data, &basis.request["catalogue"])
+        }
         Step::Derive if !basis.sentences.is_empty() => rules(data, basis),
         Step::Derive => invariants(data, basis),
         _ => return found(data, basis, (plan, snapshot)),
@@ -185,14 +237,15 @@ fn behaviours(data: &Value, text: &str) -> Checked {
     (good, bad, why)
 }
 
+fn is_rule(books: &[Value], number: u64) -> bool {
+    let named = number.to_string();
+    books.iter().any(|book| book["rules"][&named].is_string())
+}
+
 fn filed(named: Filing, basis: &Basis) -> Option<Filing> {
     let books = basis.request["books"].as_array()?;
     let is_book = |named: u64| books.iter().any(|book| book["book"] == named);
-    let is_rule = |named: u64| {
-        let named = named.to_string();
-        books.iter().any(|book| !book["rules"][&named].is_null())
-    };
-    let filed = named.checked(is_rule, is_book);
+    let filed = named.checked(|number| is_rule(books, number), is_book);
     assert!(filed.iter().all(|filed| *filed != Filing::default()));
     assert!(filed.iter().all(|one| one.book.is_none_or(is_book)));
     filed
@@ -257,14 +310,38 @@ fn invariants(data: &Value, basis: &Basis) -> Checked {
     )
 }
 
-fn missing(data: &Value) -> Checked {
-    let all = list::<Invariant>(data, "invariants", ACTION_RULES_MAX).into_iter();
+#[derive(Deserialize)]
+struct Missing {
+    nearest: u64,
+    #[serde(flatten)]
+    hint: Hint,
+    #[serde(flatten)]
+    rule: Invariant,
+}
+
+fn missing(data: &Value, catalogue: &Value) -> Checked {
+    let books = catalogue.as_array().expect("action catalogue");
+    let all = list::<Missing>(data, "invariants", ACTION_RULES_MAX).into_iter();
     let (good, mut bad) = sorted(all.map(|entry| {
-        let rule = entry?.checked(&[])?;
+        let entry = entry?;
+        let (hint, nearest) = (entry.hint, entry.nearest);
+        for (key, text, limit) in [
+            ("event", &hint.event, EVENT_CHARS_MAX),
+            ("leaves_open", &hint.leaves_open, GAP_CHARS_MAX),
+        ] {
+            if text.trim().is_empty() || text.chars().count() > limit {
+                return Err(format!("{key} needs 1 to {limit} characters"));
+            }
+        }
+        if !is_rule(books, nearest) {
+            return Err(format!("nearest {nearest} is no rule in request.catalogue"));
+        }
+        let rule = entry.rule.checked(&[])?;
         if rule.harm < Severity::High {
             return Err("give only critical or high rules".into());
         }
         Ok(Entry::Invariant(Invariant {
+            hint: Some(hint),
             spans: BTreeSet::new(),
             filing: Filing::default(),
             name: None,
@@ -284,6 +361,96 @@ fn missing(data: &Value) -> Checked {
         .map(str::to_owned);
     assert!(note.is_none() || good.is_empty());
     (good, bad, note)
+}
+
+fn review(
+    model: &mut impl ModelProvider,
+    task: Exchange<'_>,
+    sheet: &mut Sheet,
+    books: &[Value],
+    entries: &mut [Entry],
+) -> Result<()> {
+    assert!((1..=ACTION_RULES_MAX).contains(&entries.len()));
+    let mut without = sheet.exclude_models.clone();
+    let writer = sheet.meter.model.as_ref().context("missing writer")?;
+    without.push(writer.clone());
+    let standings = &task.plan.standings;
+    let job = (task.plan, Action::Derive, None, task.effort);
+    let id = standings.pick(Action::Derive, Seat::Known, MODELS, &without);
+    let id = id.context("no independent reader")?;
+    assert_ne!(id, writer.as_str());
+    let task = Exchange {
+        id,
+        who: &format!("covered {id}"),
+        prefix: "{}",
+        stand_in: &|tried, meter| next(job, (&[], &without), (tried, meter)),
+        without: &without,
+        ..task
+    };
+    let new: Vec<_> = entries
+        .iter()
+        .map(|entry| {
+            let Entry::Invariant(rule) = entry else {
+                unreachable!()
+            };
+            let hint = rule.hint.as_ref().expect("action rule");
+            json!({"words":rule.words, "event":hint.event})
+        })
+        .collect();
+    let stage = json!({"instructions":COVERED, "request":{"catalogue":books,"new":new}});
+    let mut local = Sheet::default();
+    let mut is_told = !task.refused()?.is_empty();
+    let answer = task.checked(model, &stage, &mut local, |data, _, _| {
+        let answer = coverage(&data, books, entries.len());
+        if is_told {
+            return answer.map(Ok);
+        }
+        is_told = true;
+        Ok(answer)
+    });
+    let calls = local.meter.calls;
+    let allowed = |call: &Meter| call.model.as_ref().is_some_and(|id| !without.contains(id));
+    assert!(calls.iter().all(allowed));
+    sheet.meter.calls.extend(calls);
+    sheet.over.extend(local.over);
+    for (entry, covered) in entries.iter_mut().zip(answer??) {
+        let Entry::Invariant(rule) = entry else {
+            unreachable!()
+        };
+        rule.filing.covered_by = covered;
+    }
+    Ok(())
+}
+
+fn coverage(data: &Value, books: &[Value], count: usize) -> Result<Vec<Option<u64>>> {
+    assert!((1..=ACTION_RULES_MAX).contains(&count));
+    let answers = data["answers"]
+        .as_array()
+        .context("give a list named answers")?;
+    ensure!(
+        answers.len() == count,
+        "give one answer per at, 0 to {}",
+        count - 1
+    );
+    let mut covered = Vec::with_capacity(count);
+    for at in 0..count {
+        let answer = answers.iter().find(|one| one["at"] == at);
+        let answer = answer.with_context(|| format!("missing at {at}, use each at once"))?;
+        let numbers = answer["covered_by"].as_array().into_iter().flatten();
+        let rule = numbers
+            .filter_map(Value::as_u64)
+            .find(|n| is_rule(books, *n));
+        let open = answer["open"]
+            .as_str()
+            .is_some_and(|s| !s.trim().is_empty());
+        ensure!(
+            rule.is_some() || open,
+            "at {at} needs a catalogue rule in covered_by or open"
+        );
+        covered.push(rule);
+    }
+    assert_eq!(covered.len(), count);
+    Ok(covered)
 }
 
 fn rules(data: &Value, basis: &Basis) -> Checked {

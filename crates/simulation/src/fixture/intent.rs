@@ -89,6 +89,7 @@ impl Model for Writer<'_> {
         let step = [
             ("behaviours\":[", "read"),
             ("invariants\":[", "derive"),
+            ("answers\":[", "covered"),
             ("why nothing fits", "find"),
         ];
         let step = step.iter().find(|(mark, _)| told.contains(mark));
@@ -112,6 +113,7 @@ impl Model for Writer<'_> {
         if answer == "lost" {
             return Err(BudgetStop::LOST.into());
         }
+        ensure!(answer != "offline", "model unavailable");
         decode(input.profile, response(answer))
     }
 }

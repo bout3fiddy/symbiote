@@ -2,13 +2,15 @@ use super::basis::{fitting, shelved};
 use super::documents::renew;
 use super::*;
 use crate::Plan;
-use crate::project::Basis;
+use crate::project::{Basis, FILES_MAX};
 use std::collections::BTreeMap;
 use symbiote_core::line::{Known, enough_new, is_due};
 
 pub(super) const WHOLE: &str = ".";
 pub(super) const WORDS: &str = "The application as a whole";
 const TEXT_BYTES_MAX: usize = 160 * 1024;
+const ACTION_CATALOGUE_BYTES_MAX: usize = 160 * 1024;
+const ACTION_ITEMS_MAX: u32 = 16_384;
 const CODE_BYTES_MAX: usize = 24 * 1024;
 const CODE_DEPTH_MAX: usize = 8;
 const SOON_MS: u64 = 60 * 60 * 1000;
@@ -32,6 +34,11 @@ const KNOWN: &str = ", last (id) AS (
         'fresh', count(*) FILTER (WHERE said.id > last.id)
     ) FROM said, last";
 const BOOKED: &str = "SELECT json_array(count(*), count(action)) FROM book";
+const PATHS: &str = "SELECT json_quote(value ->> '$.path')
+    FROM book JOIN ruled ON ruled.book = book.id JOIN place ON place.parent = ruled.id,
+        json_each(place.body, '$.files')
+    WHERE book.action = ?1 AND coalesce(place.outcome, '') NOT IN ('stale', 'declined', 'disputed')
+    GROUP BY value ->> '$.path' ORDER BY count(*) DESC, value ->> '$.path' LIMIT ?2";
 const READING: &str = "SELECT EXISTS (SELECT 1 FROM line
     WHERE kind IN ('project', 'behaviour') AND state <> 'done' AND body ->> '$.action' IS NULL
         AND after_ms <= ?1)";
@@ -93,12 +100,14 @@ impl Repo {
         };
         assert_eq!(document.path, WHOLE);
         if let Some(action) = &document.action {
-            let books = self.catalogue(None, Some(action))?;
+            let limits = (ACTION_ITEMS_MAX, ACTION_CATALOGUE_BYTES_MAX);
+            let books = self.catalogue(None, Some(action), limits)?;
             if !books.iter().any(|book| book["own"] == true) {
                 return Ok(None);
             }
             return Ok(Some(Basis {
                 rows: vec![row.clone()],
+                action_paths: self.read(&shelved(PATHS), (action, FILES_MAX))?,
                 request: json!({"action":action, "catalogue":books, "code":outline(plan)}),
                 ..Basis::default()
             }));

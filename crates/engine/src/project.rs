@@ -65,6 +65,7 @@ pub struct Source {
 #[derive(Clone, Debug, Default)]
 pub struct Basis {
     pub rows: Vec<crate::line::Row>,
+    pub action_paths: Vec<String>,
     pub source: Option<String>,
     pub text: String,
     pub checks: Vec<String>,
