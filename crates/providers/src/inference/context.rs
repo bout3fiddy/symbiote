@@ -116,8 +116,9 @@ pub(super) fn prepare<'a>(
         _ => bail!("invalid inference stage"),
     };
 
-    for proof in ["", "/proof"] {
-        let proof = evidence.pointer_mut(proof).and_then(Value::as_object_mut);
+    let rest = (0..step.rest().len()).map(|at| format!("/proof/rest/{at}/proof"));
+    for proof in ["".into(), "/proof".into()].into_iter().chain(rest) {
+        let proof = evidence.pointer_mut(&proof).and_then(Value::as_object_mut);
         let Some(proof) = proof else { continue };
         proof.remove("judge_reasons");
         let claim = proof.get_mut("claim").and_then(Value::as_object_mut);
@@ -385,8 +386,12 @@ fn focused(plan: &Plan, snapshot: &Snapshot, step: &Step, is_fast: bool) -> Resu
     });
     if let Some(claim) = step.claim() {
         let is_writer = matches!(step, Step::Repair(_));
-        let fix = claim.fix.as_deref().filter(|_| is_writer);
-        let told: Vec<_> = claim.evidence.as_deref().into_iter().chain(fix).collect();
+        let rest = step.rest().iter().map(|one| &one.proof.claim);
+        let told = [claim].into_iter().chain(rest).flat_map(|claim| {
+            let fix = claim.fix.as_deref().filter(|_| is_writer);
+            claim.evidence.as_deref().into_iter().chain(fix)
+        });
+        let told: Vec<_> = told.collect();
         focused["places"] = json!(places(plan, snapshot, &told));
         if is_writer {
             focused["hardening_files"] = json!(open_files(plan, snapshot));
