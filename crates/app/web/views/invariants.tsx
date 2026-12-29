@@ -29,7 +29,7 @@ export function use_rules(facts: Facts): Known | null | undefined {
 
 export const Unread = () => <Empty title="The rules cannot be read" body="Symbiote tries again by itself." />
 
-export const More = ({ count, one }: { count: number; one: string }) => (count > 0 ? <Words kind="small" tone="quiet">{`${many(count, `more ${one}`)} not shown. The open ones come first.`}</Words> : null)
+export const More = ({ count, one }: { count: number; one: string }) => (count > 0 ? <Words kind="small" tone="quiet">{`${many(count, `more ${one}`)} not shown`}</Words> : null)
 
 export function List<T>({ items, first, row, stacked = false }: { items: T[]; first: number; stacked?: boolean; row: (item: T, last: boolean) => JSX.Element }) {
   const [more, grow] = useState(first)
@@ -76,7 +76,7 @@ export function InvariantView({ facts, id, now, size }: { facts: Facts; id: numb
   const rule = found?.rules.find((r) => r.id === id)
   if (found === undefined) return <div class="grid"><div class="full"><div class="wait" /></div></div>
   if (found === null) return <Unread />
-  if (!rule) return <Empty title="That rule is not here" body="It may have been taken out since." />
+  if (!rule) return <Empty title="That rule is not here" body="" />
   const { behaviour, flaws, others, files, files_total, formula } = rule
   const rest = files_total - files.length
   const ran = (look: Taken) => facts.yard.runs.get(look.run ?? 0)
@@ -103,11 +103,11 @@ export function InvariantView({ facts, id, now, size }: { facts: Facts; id: numb
         <Flaws flaws={flaws} now={now} />
         <More count={rule.bugs_total - flaws.length} one="bug" />
       </Panel>}
-      {(files.length > 0 || !rule.is_dropped) && <Panel bare title="Files it touches" note={files.length > 1 && !rest ? 'The likeliest place for a bug is first.' : ''}>
+      {(files.length > 0 || !rule.is_dropped) && <Panel bare title="Files it touches" note={''}>
         {files.length ? <FileRows key={id} rule={rule} /> : <Empty title="No files yet" body={rule.outcome === 'no_finding' ? 'Symbiote found no file that decides this.' : 'Symbiote still has to find where this is decided.'} />}
         <More count={rest} one="file" />
       </Panel>}
-      {others.length > 0 && <Panel bare title="Also found in these files" note="Breaks another promise, not this one."><Flaws flaws={others} now={now} /></Panel>}
+      {others.length > 0 && <Panel bare title="Also found in these files" note=""><Flaws flaws={others} now={now} /></Panel>}
     </div>
   )
   return (
@@ -116,7 +116,7 @@ export function InvariantView({ facts, id, now, size }: { facts: Facts; id: numb
       <div class="grid">
         {size < 1000 ? [beside, map] : [map, beside]}
         <div class="half">
-          <Panel title="Checks" note={partly ? 'No check is known to have read every file.' : again ? 'The files as they are now still have to be checked.' : last ? 'Newest first. Finding no break does not prove that there is none.' : ''}>
+          <Panel title="Checks" note={partly ? 'No check is known to have read every file.' : again ? 'The files as they are now still have to be checked.' : ''}>
             {!last && !wrong ? <Empty title={rule.is_dropped ? 'Never checked' : 'No check yet'} body={rule.is_dropped ? 'It was closed before anybody tried to break it.' : 'Nobody has tried to break it yet.'} /> : <div class="list">{wrong && <Row title="The rule was called wrong" note={short(wrong, 420)} end={<span />} last={!last} />}{rule.looks.slice(0, 12).map((look, k) => {
               const run = ran(look)
               const why = flaws.find((f) => f.look === look.id)?.misread
@@ -135,8 +135,8 @@ export function InvariantView({ facts, id, now, size }: { facts: Facts; id: numb
           </Panel>
         </div>
         <div class="half">
-          <Panel title={behaviour?.words ?? 'Added on its own'} note={behaviour?.id === 0 ? 'Bugs somebody reported. Symbiote looks for each in the files it may be in.' : behaviour ? 'What it belongs to, and what else must hold for that.' : 'No behaviour stands above it.'}>
-            {kin.length ? <RuleRows rules={kin} note={(r) => (r.files_total ? touched([r]) : r.is_dropped ? '' : 'No files yet')} /> : <Empty title="Nothing else" body="It is the only one here so far." />}
+          <Panel title={behaviour?.words ?? 'Added on its own'} note={behaviour?.id === 0 ? 'Bugs somebody reported. Symbiote looks for each in the files it may be in.' : behaviour ? '' : ''}>
+            {kin.length ? <RuleRows rules={kin} note={(r) => (r.files_total ? touched([r]) : r.is_dropped ? '' : 'No files yet')} /> : <Empty title="Nothing else" body="" />}
           </Panel>
         </div>
       </div>

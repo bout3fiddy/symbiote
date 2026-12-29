@@ -3,7 +3,7 @@ import type { Facts } from '../facts'
 import { many } from '../facts'
 import { Head } from '../head'
 import type { Kind, Rule } from '../invariants'
-import { in_book, is_undecided, kinds, looked, name_of, title_of, words } from '../invariants'
+import { in_book, is_undecided, kinds, name_of, title_of, words } from '../invariants'
 import { to_inside, to_view } from '../links'
 import { Empty, Field, Row, State, Tally, Words } from '../parts'
 import type { Behaviour, RuleBook } from '../store'
@@ -50,19 +50,14 @@ const text_of = (rule: Rule) => [rule.words, ...rule.files.map(({ path }) => pat
 
 function Counts({ rules }: { rules: Rule[] }) {
   const count = (kind: Kind) => rules.filter((rule) => rule.kind === kind).length
-  const notes: [Kind, string][] = [
-    ['open', count('open') ? 'a test shows each one' : 'no test shows one'],
-    ['working', 'right now'],
-    ['bare', `${Math.round((100 * count('bare')) / rules.length)}% of them all`],
-    ['checked', `and ${count('fixed')} with a bug fixed`],
-  ]
-  return <div class="days">{notes.map(([kind, note]) => <Tally key={kind} value={count(kind).toLocaleString('en-GB')} name={words[kind]} note={note} />)}</div>
+  const shown: Kind[] = ['open', 'working', 'bare', 'fixed', 'checked']
+  return <div class="days">{shown.map((kind) => <Tally key={kind} value={count(kind).toLocaleString('en-GB')} name={words[kind]} note="" />)}</div>
 }
 
 function note_of(rule: Rule): string {
   const open = rule.flaws.filter(({ kind }) => kind === 'open').map((flaw) => flaw.words)
   if (open.length) return `${open.slice(0, bugs_most).join('. ')}${open.length > bugs_most ? `, and ${many(open.length - bugs_most, 'more bug')}` : ''}`
-  return rule.files_total ? `Kept by ${many(rule.files_total, 'file')}` : ''
+  return rule.files_total ? many(rule.files_total, 'file') : ''
 }
 
 const RuleList = ({ rules, first, note }: { rules: Rule[]; first: number; note: (rule: Rule) => string }) =>
@@ -118,15 +113,14 @@ function Tree({ said, promise, rules }: { said: string; promise: Rule | undefine
 function Book({ entry, narrow, before, after }: { entry: Entry; narrow: boolean; before: Entry | undefined; after: Entry | undefined }) {
   const { id, name, said, harm, group, promise, bugs } = entry
   const rules = entry.rules.filter((rule) => rule !== promise)
-  const bare = rules.filter(is_untold).length
-  const facts = [many(rules.length, 'rule'), bare === rules.length ? 'not checked yet' : bare ? `${bare} not checked yet` : '', harm ? `${harm} if it breaks` : ''].filter(Boolean).join(', ')
+  const facts = many(rules.length, 'rule')
   const is_tree = group !== apart
   return (
     <article class="book">
       {!narrow && <div class="part"><div><Words kind="title">{name}</Words>{!is_tree && <Words>{said}</Words>}</div></div>}
       <div class="under">
         <span class="told"><Words kind="small" tone="quiet">{facts}</Words>{bugs > 0 && <State kind="open" word={many(bugs, 'open bug')} />}</span>
-        {harm && <a class="link" href={to_inside('book', id)}><Words kind="small" firm>Files and figures</Words></a>}
+        {harm && <a class="link" href={to_inside('book', id)}><Words kind="small" firm>More</Words></a>}
       </div>
       {is_tree ? <Tree key={id} said={said} promise={promise} rules={rules} /> : <RuleList key={id} rules={rules} first={rules_first} note={note_of} />}
       <div class="turn">
@@ -170,23 +164,22 @@ export function Rules({ facts, asked, size }: { facts: Facts; asked: string; siz
   useEffect(() => { document.querySelector('.index [aria-current]')?.scrollIntoView({ block: 'nearest' }) }, [entry?.id])
   const rules = every.filter((rule) => rule.kind !== 'quiet' && rule.behaviour?.id !== 0)
   const broken = rules.filter(({ kind }) => kind === 'open').length
-  const seen = rules.filter((rule) => rule.looks.some(looked)).length
   const type = (e: Event) => {
     seek((e.target as HTMLInputElement).value)
     if (asked) location.replace(to_view('rules'))
   }
   if (narrow && entry) return <><Head title={entry.name} back="Rules" to={to_view('rules')} note={entry.group === apart ? entry.said : ''} crowd={false} /><div class="grid"><div class="full"><Book entry={entry} narrow before={before} after={after} /></div></div></>
   const results = hits && <article class="book"><RuleList key={wanted.join(' ')} rules={[...new Set(hits.flatMap(({ own }) => own))].sort((a, b) => kinds.indexOf(a.kind) - kinds.indexOf(b.kind))} first={hits_first} note={(rule) => hits.find(({ own }) => own.includes(rule))!.entry.name} /></article>
-  const none = hits?.length === 0 && <Empty title="No rule says that" body="Try another word, or part of a file name." />
+  const none = hits?.length === 0 && <Empty title="No rule says that" body="" />
   return (
     <>
-      <Head title="Rules" note={rules.length ? `${many(rules.length, 'rule')} that must always hold${size < 1100 ? `, ${Math.round((100 * seen) / rules.length)}% looked at` : ''}` : 'What must always hold'} bugs={broken && size < 1100 ? `${broken} broken now` : ''}>
+      <Head title="Rules" note={rules.length ? many(rules.length, 'rule') : ''} bugs={broken && size < 1100 ? `${broken} broken` : ''}>
         {size >= 1100 && rules.length > 0 && <Counts rules={rules} />}
       </Head>
       <div class="grid reader">
         {found === undefined && <div class="full"><div class="wait" /></div>}
         {found === null && <div class="full"><Unread /></div>}
-        {found && !entries.length && <div class="full"><Empty title="No rule yet" body="They show here once Symbiote has read what the project promises." /></div>}
+        {found && !entries.length && <div class="full"><Empty title="No rule yet" body="" /></div>}
         {entries.length > 0 && <>
           <div class="rail">
             <div class="seek" onInput={type}><Field value={find} hint={`Find one of ${many(rules.length, 'rule')}`} /></div>

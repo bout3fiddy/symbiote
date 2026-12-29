@@ -15,7 +15,7 @@ export default function Empty({
       {mood !== '' && <Agent size={36} mood={mood} />}
       <div style={{ display: 'flex', flexDirection: 'column', gap: 'var(--spacing-xs)', minWidth: 0 }}>
         <Words firm>{title}</Words>
-        <Words kind="small" tone="quiet">{body}</Words>
+        {body !== '' && <Words kind="small" tone="quiet">{body}</Words>}
       </div>
     </div>
   )

@@ -29,19 +29,19 @@ export function Bugs({ facts, kind, now, narrow }: { facts: Facts; kind: string;
   const columns = days.map((day) => ({ name: day_name(day), parts: [{ value: real.filter((b) => key(b.first_ms) === day).length, tone: 'bug' }, { value: real.filter((b) => b.fixed_ms && key(b.fixed_ms) === day).length, tone: 'fixed' }] }))
   return (
     <>
-    <Head title="Bugs" note="A bug is open once a failing test has shown it is real." bugs={is_lost(facts.yard) ? 'Not known right now' : many(facts.bugs.filter((b) => b.kind === 'open' || b.kind === 'ready').length, 'open bug')} />
+    <Head title="Bugs" note="" bugs={is_lost(facts.yard) ? 'Not known right now' : many(facts.bugs.filter((b) => b.kind === 'open' || b.kind === 'ready').length, 'open bug')} />
     <div class="grid">
       {!is_lost(facts.yard) && stands.length > 0 && <div class="full"><Stands stands={stands} now={now} chosen={at[0]}>{severities.map((each) => <State key={each} kind={each} />)}<State kind="claimed" /></Stands></div>}
       <div class="wide">
         <Panel title="" note="">
           <Choice options={lists.map(([, name]) => name)} value={at[1]} hrefs={lists.map(([id]) => to_view(`bugs/${id}`))} counts={lists.map(([id]) => (id === 'claimed' ? claims.length : facts.bugs.filter((b) => b.kind === id).length))} />
           {at[0] === 'ready' && size > 0 && !facts.yard.automatic && <Words kind="small" tone="quiet">`symbiote next` hands one out, `symbiote done` closes it.</Words>}
-          {pile && size > 0 ? <OpenRows bugs={pile.slice(0, more)} facts={facts} now={now} /> : size ? <BugRows bugs={shown.slice(0, more)} now={now} area_of={(path) => facts.by_path.get(path)?.area ?? ''} /> : <Empty title={is_lost(facts.yard) ? 'Not known right now' : 'None here'} body="Bugs move between these lists as Symbiote works on them." />}
+          {pile && size > 0 ? <OpenRows bugs={pile.slice(0, more)} facts={facts} now={now} /> : size ? <BugRows bugs={shown.slice(0, more)} now={now} area_of={(path) => facts.by_path.get(path)?.area ?? ''} /> : <Empty title={is_lost(facts.yard) ? 'Not known right now' : 'None here'} body="" />}
           {size > more && <button class="more" onClick={() => grow(more + 20)}><Words kind="small" firm>{`Show more of ${size}`}</Words></button>}
         </Panel>
       </div>
       <div class="side">
-        <Panel title="Found and fixed" note="Real bugs by day.">
+        <Panel title="Found and fixed" note="">
           <Probe count={count}>{(k) => <Columns beside at={k} height={160} columns={columns} names={[{ name: 'Found', tone: 'bug' }, { name: 'Fixed', tone: 'fixed' }]} />}</Probe>
         </Panel>
       </div>
@@ -82,7 +82,7 @@ export function BugView({ facts, id, now }: { facts: Facts; id: number; now: num
   const told = use_told(best)
   const found = use_rules(facts)
   const broken = found?.rules.filter((r) => r.flaws.some((f) => f.known?.id === id)) ?? []
-  if (!bug || !best) return <Empty title="That bug is not here" body="It may have been renamed by a later run." />
+  if (!bug || !best) return <Empty title="That bug is not here" body="" />
   const place = facts.by_path.get(bug.file)
   const going = facts.yard.active.includes(best.id)
   const full = told ? proof_of(told).proof.claim?.claim ?? '' : ''
@@ -107,14 +107,14 @@ export function BugView({ facts, id, now }: { facts: Facts; id: number; now: num
             const name = (e.target as Element).closest('a')?.getAttribute('layer-name')
             if (name) turn(name)
           }}><Choice options={['The code', 'The test', 'The fix']} value={view} hrefs={[]} /></div>
-          {told === undefined ? <div class="wait" /> : told ? <CodeOf run={best} told={told} view={view} /> : <Empty title="The proof is gone" body="Symbiote no longer keeps the record of this run." />}
+          {told === undefined ? <div class="wait" /> : told ? <CodeOf run={best} told={told} view={view} /> : <Empty title="The proof is gone" body="" />}
         </Panel>
       </div>
       <div class="side">
-        <Panel title="How far it got" note="The furthest run."><Steps states={track(best, going)} /></Panel>
-        {(found === null || broken.length > 0) && <Panel title="What must hold" note="The invariant this bug was found for.">{found ? <RuleRows rules={broken} note={(r) => r.behaviour?.words ?? ''} /> : <Unread />}</Panel>}
+        <Panel title="How far it got" note=""><Steps states={track(best, going)} /></Panel>
+        {(found === null || broken.length > 0) && <Panel title="What must hold" note="">{found ? <RuleRows rules={broken} note={(r) => r.behaviour?.words ?? ''} /> : <Unread />}</Panel>}
         <Panel title="Where" note=""><Row last href={to_file(bug.file)} title={base(bug.file)} note={place ? `${place.area}, risk ${place.risk}` : 'No longer in the project'} end={<State kind={!place || place.state === 'bare' ? 'bare' : place.open ? 'open' : place.fixed ? 'fixed' : 'checked'} word={place?.open ? many(place.open, 'open bug') : place ? '' : 'Gone'} />} /></Panel>
-        <Panel title="Tries" note="Newest first.">
+        <Panel title="Tries" note="">
           <div class="list">{[...bug.runs].reverse().map((r, k) => <Row key={r.id} href={to_run(r.id)} title={ending(r, facts.yard.active.includes(r.id))} note={ago(r.finished_ms ?? r.started_ms, now)} end={<Words kind="small" tone="quiet">{money(spent(r))}</Words>} last={k === bug.runs.length - 1} />)}</div>
         </Panel>
       </div>

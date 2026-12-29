@@ -129,7 +129,7 @@ function App() {
         <span class="state">{!here ? <State kind="open" word="Not connected" /> : busy && <State kind={busy.kind} word={busy.word} />}</span>
       </header>
       <main>
-        {!names || (known && !facts) ? <Empty title={here ? 'Opening the project' : 'Symbiote cannot be reached'} body={here ? 'Reading every run so far.' : 'Start it with symbiote app, then this page fills in by itself.'} mood={here ? 'awake' : 'asleep'} />
+        {!names || (known && !facts) ? <Empty title={here ? 'Opening the project' : 'Symbiote cannot be reached'} body={here ? '' : 'Start it with symbiote app, then this page fills in by itself.'} mood={here ? 'awake' : 'asleep'} />
           : !project ? <Projects yards={shown} size={size} />
           : facts ? <Body facts={facts} view={view} rest={rest} now={now} size={size} />
           : <Empty title={`${project} is not here`} body="Press the logo for every project Symbiote is attached to." />}

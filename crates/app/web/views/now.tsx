@@ -10,10 +10,7 @@ import { Probe } from '../probe'
 import { useClock } from '../store'
 import { event } from '../story'
 import { files_in, Whole, Wide } from '../whole'
-import { use_live } from '../live'
-import { said_of } from '../moves'
 import { InCode } from './edits'
-import { use_rules } from './invariants'
 import { Pipeline } from './pipeline'
 import { Promises } from './promises'
 import { use_tabs } from '../tabbed'
@@ -37,19 +34,12 @@ function Jobs({ children }: { children: ComponentChildren }) {
 
 function Going({ facts, area, long }: { facts: Facts; area: string; long: boolean }) {
   const [is_all, open] = useState(false)
-  const lives = use_live(facts)
-  const found = use_rules(facts)
-  const by_look = useMemo(() => new Map((found?.rules ?? []).flatMap((rule) => rule.looks.map((look) => [look.id, rule.words] as const))), [found])
   const now = useClock(facts.going.length > 0)
   const place = (file: string) => order.indexOf(action_of(facts.going.find((r) => r.file === file)!))
   const shown = facts.going.filter((r) => !area || facts.by_path.get(r.file)?.area === area).sort((a, b) => place(b.file) - place(a.file) || a.id - b.id)
-  if (shown.length === 0) return <Empty title={area ? 'No file here is being worked on' : 'No file is being worked on'} body="The next one shows here as soon as it starts." mood="asleep" />
+  if (shown.length === 0) return <Empty title={area ? 'No file here is being worked on' : 'No file is being worked on'} body="" mood="asleep" />
   const some = long && !is_all ? shown.slice(0, jobs_first) : shown
-  return <><Jobs>{some.map((run) => {
-    const live = lives.get(run.id)
-    const rule = by_look.get(run.about ?? 0)
-    return <Job key={run.id} seed={run.id} href={to_inside('run', run.id)} file={file_of(run)} stage={stage_of(run)} time={span(now - since(run))} states={track(run, true)} doing={live ? said_of(live.now) : rule ? `Trying to break: ${rule}` : ''} />
-  })}</Jobs>{long && shown.length > jobs_first && <button class="more" onClick={() => open(!is_all)}><Words kind="small" firm>{is_all ? 'Show fewer' : `Show all ${shown.length} files`}</Words></button>}</>
+  return <><Jobs>{some.map((run) => <Job key={run.id} seed={run.id} href={to_inside('run', run.id)} file={file_of(run)} stage={stage_of(run)} time={span(now - since(run))} states={track(run, true)} doing="" />)}</Jobs>{long && shown.length > jobs_first && <button class="more" onClick={() => open(!is_all)}><Words kind="small" firm>{is_all ? 'Show fewer' : `Show all ${shown.length} files`}</Words></button>}</>
 }
 
 export function Top({ facts, area, open }: { facts: Facts; area: string; open: number }) {
@@ -57,7 +47,7 @@ export function Top({ facts, area, open }: { facts: Facts; area: string; open: n
   const preparing = area ? 0 : learning.length
   const busy = area ? going.filter((r) => facts.by_path.get(r.file)?.area === area).length : going.length
   return (
-    <Head title={area || `${yard.project}, live`} back={area ? 'Everything' : ''} to={to_view('now')} count={busy + preparing ? `${many(busy + preparing, 'agent')} active` : ''} note={busy + preparing ? [...(busy ? [`${busy} on ${busy === 1 ? 'a file' : 'files'}`] : []), ...(preparing ? [`${preparing} preparing`] : [])].join(', ') : 'No agents active'} bugs={open ? many(open, 'open bug') : 'No open bugs'} crowd={false} />
+    <Head title={area || `${yard.project}`} back={area ? 'Everything' : ''} to={to_view('now')} count={busy + preparing ? `${many(busy + preparing, 'agent')}` : ''} note={busy + preparing ? '' : 'No agents'} bugs={open ? many(open, 'open bug') : 'No open bugs'} crowd={false} />
   )
 }
 
@@ -106,30 +96,30 @@ export function Now({ facts, focus, size }: { facts: Facts; focus: string; size:
       {tabs}
       {!area && shows('Pipeline') && <Pipeline facts={facts} now={now} narrow={size < 1000} />}
       {!area && shows('Agents') && <InCode facts={facts} narrow={narrow} />}
-      {!area && shows('Files') && <div class="full title ruled opens"><div><Words kind="title">The code</Words><Words kind="small" tone="quiet">Each agent stands on the file it has open. Press one to look over its shoulder.</Words></div></div>}
+      {!area && shows('Files') && <div class="full title ruled opens"><Words kind="title">The code</Words></div>}
       {shows('Files') && <div class="map">
         {files.length > 0 ? (
           <div class="tiles" onClick={pick}><Moving facts={facts} workers={workers} small={narrow && !area}><Wide>{(wide) => area ? <Area named={false} name={area} bugs={0} files={files_in(facts, area)} wide={wide} tall={narrow ? 380 : 560} /> : <Whole facts={facts} wide={wide} />}</Wide></Moving></div>
         ) : (
-          <Empty title="Reading the code" body="The map is drawn once every file has been measured." />
+          <Empty title="Reading the code" body="" />
         )}
         {!area && <Elsewhere facts={facts} />}
-        <div class="under"><Key />{!area && !narrow && <Words kind="small" tone="quiet">Each block is a file. An arrow points to what an area uses most.</Words>}</div>
+        <div class="under"><Key /></div>
       </div>}
       {shows('Files') && <div class="beside"><div class="held">
-        <Panel bare title="Being worked on" note="The bar shows how far each file has come."><Going facts={facts} area={area} long={size < 1000} /></Panel>
-        {area && <Panel bare title="How it connects" note="A link is one file using another."><Linked facts={facts} area={area} /></Panel>}
+        <Panel bare title="Being worked on" note=""><Going facts={facts} area={area} long={size < 1000} /></Panel>
+        {area && <Panel bare title="How it connects" note=""><Linked facts={facts} area={area} /></Panel>}
       </div></div>}
       {!area && shows('Rules') && <Promises facts={facts} narrow={narrow} />}
       {shows('Activity') && <div class="third">
-        <Panel title="Last 24 hours" note="For each hour: files read with nothing found, new bugs, and bugs fixed.">
+        <Panel title="Last 24 hours" note="">
           <Probe count={24}>{(at) => <Columns columns={hours} at={at} height={narrow ? 150 : 200} names={[{ name: 'Nothing found', tone: 'dim' }, { name: 'New bugs', tone: 'bug' }, { name: 'Bugs fixed', tone: 'good' }]} />}</Probe>
-          {purse.cap > 0 && <Meter label="Spent on models today" value={`${money(purse.spent)} of ${money(purse.cap)}`} share={purse.spent / purse.cap} />}
+          {purse.cap > 0 && <Meter label="Spent today" value={`${money(purse.spent)} of ${money(purse.cap)}`} share={purse.spent / purse.cap} />}
           {purse.machines_max > 0 && <Meter label="Test machines running" value={`${purse.machines} of ${purse.machines_max}`} share={purse.machines / purse.machines_max} />}
         </Panel>
       </div>}
       {shows('Activity') && <div class="third">
-        <Panel title="Latest" note="Newest first. Tap one for the whole run.">
+        <Panel title="Latest" note="">
           <div>
             {latest.map((e, k) => {
               const said = event(e.run, e.step, e.k, null)

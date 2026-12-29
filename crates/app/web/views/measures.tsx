@@ -83,10 +83,10 @@ function Repairs({ facts, now }: { facts: Facts; now: number }) {
 }
 
 export const measure_titles: Record<Measure, [string, string]> = {
-  cost: ['What it costs', 'Costs are estimates from Symbiote’s own price list.'],
-  answers: ['Runs that gave an answer', 'A run without an answer costs money and settles nothing.'],
-  speed: ['How long each step takes', 'The usual time, over every run so far.'],
-  writers: ['Which models write good fixes', 'A fix counts once it is merged.'],
+  cost: ['What it costs', 'Estimates'],
+  answers: ['Runs that gave an answer', ''],
+  speed: ['How long each step takes', ''],
+  writers: ['Which models write good fixes', ''],
 }
 
 export function Doors({ facts, now }: { facts: Facts; now: number }) {
@@ -96,10 +96,10 @@ export function Doors({ facts, now }: { facts: Facts; now: number }) {
   const read = [...paid.values()].reduce((sum, each) => sum + each.read, 0)
   const rest = [...paid.values()].reduce((sum, each) => sum + each.rest, 0)
   const doors: { id: Measure; value: string; label: string; parts: { tone: string; share: number }[] }[] = [
-    { id: 'cost', value: fixed ? money(total / fixed) : '–', label: 'for each bug fixed', parts: [{ tone: 'plain', share: rest }, { tone: 'dim', share: read }] },
-    { id: 'answers', value: `${Math.round(100 - (100 * wasted.length) / Math.max(1, runs.length))}%`, label: 'of runs gave an answer', parts: [{ tone: 'plain', share: runs.length - wasted.length }, { tone: 'bare', share: wasted.length }] },
-    { id: 'speed', value: slowest?.middle ? span(slowest.middle) : '–', label: slowest?.middle ? `for ${slowest.name}, the slowest step` : 'no step timed yet', parts: steps.map((step) => ({ tone: step === slowest ? 'plain' : 'dim', share: step.middle })) },
-    { id: 'writers', value: best ? `${best[1].merged} of ${best[1].runs}` : '–', label: best ? `fixes merged from ${short(best[0])}` : 'no fix written yet', parts: best ? [{ tone: 'checked', share: best[1].merged }, { tone: 'bare', share: best[1].runs - best[1].merged }] : [] },
+    { id: 'cost', value: fixed ? money(total / fixed) : '–', label: 'a fix', parts: [{ tone: 'plain', share: rest }, { tone: 'dim', share: read }] },
+    { id: 'answers', value: `${Math.round(100 - (100 * wasted.length) / Math.max(1, runs.length))}%`, label: 'answered', parts: [{ tone: 'plain', share: runs.length - wasted.length }, { tone: 'bare', share: wasted.length }] },
+    { id: 'speed', value: slowest?.middle ? span(slowest.middle) : '–', label: slowest?.middle ? `${slowest.name}, the slowest` : 'no step timed yet', parts: steps.map((step) => ({ tone: step === slowest ? 'plain' : 'dim', share: step.middle })) },
+    { id: 'writers', value: best ? `${best[1].merged} of ${best[1].runs}` : '–', label: best ? short(best[0]) : 'no fix written yet', parts: best ? [{ tone: 'checked', share: best[1].merged }, { tone: 'bare', share: best[1].runs - best[1].merged }] : [] },
   ]
   return (
     <div class="doors">
@@ -112,31 +112,31 @@ export function Measured({ facts, now, of }: { facts: Facts; now: number; of: Me
   const { ends, most, steps, slow, count, days, paid, models, dear, written, top } = use_measured(facts, now)
   if (of === 'cost') return (
     <>
-        <Panel bare title="Fixes, day by day" note="How many were merged, what each one cost, and how many got through.">
+        <Panel bare title="Fixes, day by day" note="">
           <Repairs facts={facts} now={now} />
         </Panel>
-        <Panel bare title="Spent by day" note="On reading code and documents, and on proving and fixing what was found.">
+        <Panel bare title="Spent by day" note="">
           <Probe count={count}>{(at) => <Columns money at={at} height={180} names={[{ name: 'Reading', tone: 'dim' }, { name: 'Proving and fixing', tone: 'plain' }]} columns={days.map((d) => ({ name: day_name(d), parts: [{ value: paid.get(d)!.read, tone: 'dim' }, { value: paid.get(d)!.rest, tone: 'plain' }] }))} />}</Probe>
         </Panel>
-        <Panel bare title="Models" note="What each one has cost, and how often its answer could be read. That doesn't mean it was right.">
+        <Panel bare title="Models" note="Cost, and how many answers could be read">
           <Bars rows={[...models].sort((a, b) => b[1].usd - a[1].usd).map(([name, m]) => ({ name: short(name), said: `${money(m.usd)}, ${Math.round((100 * m.good) / m.steps)}% of ${many(m.steps, 'step')}`, href: '', parts: [{ share: m.usd / dear, tone: 'plain' }] }))} />
         </Panel>
     </>
   )
   if (of === 'answers') return (
     <>
-        <Panel bare title="How runs end" note="Pale ones gave no answer, so their cost was lost.">
+        <Panel bare title="How runs end" note="Pale gave no answer">
           <Bars rows={ends.map(([name, own]) => ({ name, said: `${own.length}, ${money(own.reduce((sum, r) => sum + spent(r), 0))}`, href: '', parts: [{ share: own.length / most, tone: tones[own[0]!.end.kind] ?? 'plain' }] }))} />
         </Panel>
-        <Panel bare title="Steps that give no answer" note="Orange is how often the reply was unreadable, cut off or out of budget. Grey is a usable answer, good or bad.">
+        <Panel bare title="Steps that give no answer" note="Orange could not be used">
           <Bars rows={steps.map((s) => ({ name: s.name, said: `${Math.round(100 * s.share)}% of ${s.count}`, href: '', parts: [{ share: s.share * 0.99, tone: 'plain' }, { share: (1 - s.share) * 0.99, tone: 'bug' }] }))} />
         </Panel>
     </>
   )
-  if (of === 'speed') return <Panel bare title="Time for each step" note="The usual time, with half of them faster.">
+  if (of === 'speed') return <Panel bare title="Time for each step" note="Half are faster">
           <Bars rows={steps.map((s) => ({ name: s.name, said: s.middle ? span(s.middle) : 'none', href: '', parts: [{ share: s.middle / slow, tone: 'plain' }] }))} />
         </Panel>
-  return <Panel bare title="Merged fixes" note="How many of the fixes each model wrote were merged. Runs that were cut off don't count.">
+  return <Panel bare title="Merged fixes" note="Without runs that were cut off">
           <Bars rows={[...written].sort((a, b) => b[1].merged - a[1].merged).map(([name, own]) => ({ name: short(name), said: `${own.merged} of ${own.runs}`, href: '', parts: [{ share: own.merged / top, tone: 'good' }] }))} />
         </Panel>
 }

@@ -1,9 +1,9 @@
 import type { ComponentChildren } from 'preact'
 import { useMemo } from 'preact/hooks'
 import type { Bug, Facts, Rated } from '../facts'
-import { ago, base, many, span } from '../facts'
+import { ago, base, many } from '../facts'
 import type { Open } from '../health'
-import { back, given_up, pile_names, piles, resting, severity_names, standing } from '../health'
+import { given_up, pile_names, piles, resting, severity_names, severity_of } from '../health'
 import { api, to_inside, to_run, to_view } from '../links'
 import { Code, Empty, Key, Lines, Piles, Row, State, Words } from '../parts'
 import type { Run } from '../store'
@@ -37,32 +37,29 @@ export function BugRows({ bugs, now, area_of }: { bugs: Bug[]; now: number; area
   return (
     <div class="list">
       {bugs.map((b, k) => (
-        <Row key={b.id} href={to_inside('bug', b.id)} title={b.title} note={`${base(b.file)}${area_of(b.file) ? ` in ${area_of(b.file)}` : ''}, ${b.kind === 'fixed' ? `fixed ${ago(b.fixed_ms, now)}` : `found ${ago(b.first_ms, now)}`}`} end={<State kind={b.kind} word={b.word} />} last={k === bugs.length - 1} />
+        <Row key={b.id} href={to_inside('bug', b.id)} title={b.title} note={`${base(b.file)}, ${ago(b.kind === 'fixed' ? b.fixed_ms : b.first_ms, now)}`} end={b.kind === 'open' || b.kind === 'ready' ? <State kind={severity_of(b.severity)} /> : <State kind={b.kind} word={b.word} />} last={k === bugs.length - 1} />
       ))}
     </div>
   )
 }
 
 export function OpenRows({ bugs, facts, now }: { bugs: Open[]; facts: Facts; now: number }) {
-  const place = (path: string) => (path ? `${base(path)}${facts.by_path.has(path) ? ` in ${facts.by_path.get(path)!.area}` : ''}` : 'No file yet')
   const link = (bug: Open) => (bug.is_proven ? to_inside('bug', bug.id) : bug.run ? to_run(bug.run) : '')
-  return <div class="list">{bugs.map((b, k) => <Row key={`${b.is_proven} ${b.id}`} href={link(b)} title={short(b.title, 140)} note={`${place(b.file)}, ${b.is_proven ? `open ${span(now - b.first_ms)}` : `found ${ago(b.first_ms, now)}`}, ${standing(b, now)}`} end={<State kind={b.is_proven ? b.severity : 'claimed'} word={b.is_proven ? '' : severity_names[b.severity]} />} last={k === bugs.length - 1} />)}</div>
+  return <div class="list">{bugs.map((b, k) => <Row key={`${b.is_proven} ${b.id}`} href={link(b)} title={short(b.title, 140)} note={`${b.file ? `${base(b.file)}, ` : ''}${ago(b.first_ms, now)}`} end={<State kind={b.is_proven ? b.severity : 'claimed'} word={b.is_proven ? '' : severity_names[b.severity]} />} last={k === bugs.length - 1} />)}</div>
 }
 
 export function Stands({ stands, now, chosen = '', children }: { stands: Open[]; now: number; chosen?: string; children?: ComponentChildren }) {
   const shown = piles.flatMap((step) => {
     const bugs = stands.filter((bug) => bug.step === step)
     if (step === given_up && !bugs.length && chosen !== step) return []
-    const longest = bugs.length ? span(now - Math.min(...bugs.map((bug) => bug.since_ms))) : ''
     return {
-      name: pile_names[step]!, href: to_view(`bugs/${step}`), apart: step === given_up || step === resting, note: step === resting && bugs.length ? `Next ${back(Math.min(...bugs.map((bug) => bug.until_ms ?? 0)), now)}` : bugs.length > 1 ? `Up to ${longest}` : longest,
+      name: pile_names[step]!, href: to_view(`bugs/${step}`), apart: step === given_up || step === resting, note: '',
       bugs: bugs.map((bug) => `${bug.is_proven ? bug.severity : 'claimed'}${bug.is_now ? ' now' : ''}`),
     }
   })
   return (
     <>
       <div class="under">
-        <Words kind="small" tone="quiet">Open bugs by step</Words>
         <Key>{children}{stands.some((bug) => bug.is_now) && <span class="now"><Words kind="small" firm>Being worked on</Words></span>}</Key>
       </div>
       <Wide>{(wide) => <Piles piles={shown} chosen={pile_names[chosen] ?? ''} wide={wide} />}</Wide>
@@ -80,7 +77,7 @@ export function FileRow({ file, last }: { file: Rated; last: boolean }) {
   const values = past?.days.map((d) => d.hardest) ?? []
   return (
     <Row
-      href={to_inside('file', file.path)} title={base(file.path)} note={file.why || `${file.lines} lines`} last={last}
+      href={to_inside('file', file.path)} title={base(file.path)} note="" last={last}
       lead={<Lines small series={[{ name: 'Hardest function', tone: 'plain', values: values.length > 1 ? values : [...values, ...values, 0].slice(0, 2) }]} labels={values.length > 1 ? values.map(String) : ['', '']} />}
       end={<Words kind="title" tone={file.risk >= 70 ? 'bug' : 'ink'}>{String(file.risk)}</Words>}
     />
@@ -98,7 +95,7 @@ export function CodeOf({ run, told, view }: { run: Run; told: Told; view: string
   const sources = useAnswers<{ text: string }>(view === 'The fix' && edit ? homes.map(from) : [])
   if (view === 'The test') {
     const probe = proof.claim?.probe ?? proof.probe
-    if (!probe) return <Empty title="No test yet" body="Symbiote has not written a test that shows this bug." />
+    if (!probe) return <Empty title="No test yet" body="" />
     const { lines, found } = test_lines(probe, proof.failure ?? '', run.file)
     const said = verdict(proof.failure ?? '')
     return (
@@ -109,12 +106,12 @@ export function CodeOf({ run, told, view }: { run: Run; told: Told; view: string
     )
   }
   if (view === 'The fix') {
-    if (!edit) return <Empty title="No fix yet" body="Symbiote has not written a fix for this bug." />
+    if (!edit) return <Empty title="No fix yet" body="" />
     if (sources === undefined) return <div class="wait" />
     return <Code says={[{ tone: 'cut', word: 'Taken out' }, { tone: 'add', word: 'Added' }]} lines={fix_lines(edit, new Map(homes.map((path, k) => [path, sources[k]?.text ?? ''])))} />
   }
   if (here === undefined) return <div class="wait" />
   const lines = here ? place(here.text, cites.filter((each) => each.file === file), file) : []
-  if (lines.length === 0) return <Empty title="No line named" body="Symbiote described this bug without naming a line." />
+  if (lines.length === 0) return <Empty title="No line named" body="" />
   return <Code says={[{ tone: 'mark', word: 'Where the bug is' }]} lines={[{ n: null, text: file, tone: 'file' }, ...lines]} />
 }

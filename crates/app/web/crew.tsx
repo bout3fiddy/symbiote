@@ -158,7 +158,7 @@ export function Elsewhere({ facts }: { facts: Facts }) {
   if (!out.length) return null
   return (
     <div class="elsewhere">
-      <Words kind="small" tone="quiet">Working on files the map leaves out</Words>
+      <Words kind="small" tone="quiet">Outside the map</Words>
       {out.map((run) => {
         const live = lives.get(run.id)
         const said = live ? said_of(live.now) : `${stage_of(run)}, ${file_of(run)}`

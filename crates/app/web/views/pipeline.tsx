@@ -68,7 +68,7 @@ function Past({ day, at, turn, plays, play }: { day: Moment[]; at: number; turn:
     turn(to)
   }
   return (
-    <div class="past">
+    <div class="player">
       <Press icon={plays ? 'pause' : 'play'} says={plays ? 'Pause' : at < moments ? 'Play on' : 'Play the last 24 hours'} press={start} />
       <Press icon="now" says="Back to now" off={at >= moments} press={() => move(moments)} />
       <div class="scrub">

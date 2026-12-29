@@ -41,7 +41,7 @@ export function FnIn({ facts, shown, token, now }: { facts: Facts; shown: Shown;
   const source = useAnswer<{ text: string }>(api('source', `head=&path=${encodeURIComponent(file.path)}`))
   if (past === undefined || found === undefined || source === undefined) return <div class="wait" />
   const fn = past?.functions.filter((each) => each.name === name).sort((a, b) => Math.abs(a.line - line) - Math.abs(b.line - line))[0]
-  if (!fn) return <Empty title="That function is not here" body="It was renamed or taken out, or it is no longer one of the hardest in its file." mood="asleep" />
+  if (!fn) return <Empty title="That function is not here" body="" mood="asleep" />
   const turns = fn.forks ?? []
   const end = fn.line + fn.lines - 1
   const counts = Object.keys(kinds).map((kind) => ({ kind, count: turns.filter((turn) => turn.kind === kind).length })).filter(({ count }) => count > 0).sort((a, b) => b.count - a.count)
@@ -73,23 +73,22 @@ export function FnIn({ facts, shown, token, now }: { facts: Facts; shown: Shown;
   }
   return (
     <>
-      <div class="told"><div><Words kind="figure">{fn.name}</Words><Words firm tone="quiet">{`In ${base(file.path)}, lines ${fn.line} to ${end}`}</Words></div></div>
+      <div class="told"><div><Words kind="figure">{fn.name}</Words><Words firm tone="quiet">{`${base(file.path)}, lines ${fn.line} to ${end}`}</Words></div></div>
       <div class="figures">
         <Figure value={String(fn.branches)} label={fn.branches === 1 ? 'path through it' : 'paths through it'} />
         <Figure value={String(fn.lines)} label={fn.lines === 1 ? 'line' : 'lines'} />
         <Figure value={String(inside.length)} label={inside.length === 1 ? 'open bug in it' : 'open bugs in it'} tone={inside.length ? 'bug' : 'ink'} />
       </div>
       {counts.length > 0 && <section class="part">
-        <div><Words kind="title">What makes the paths</Words><Words kind="small" tone="quiet">{`One way straight through, and one more for each of the ${many(turns.length, 'place')} where it can turn. Press a kind to see only those.`}</Words></div>
+        <div><Words kind="title">What makes the paths</Words></div>
         <div class="kinds" onClick={choose}><Bars rows={counts.map(({ kind, count }) => ({ name: kinds[kind]!, said: String(count), href: '', parts: [{ share: count / top, tone: !only || only === kind ? 'plain' : 'bare' }] }))} /></div>
       </section>}
       <section class="part">
-        <div><Words kind="title">Where they are</Words><Words kind="small" tone="quiet">{`${crowd.count >= crowd_least ? `The most crowded part is lines ${crowd.from} to ${crowd.to}, with ${many(crowd.count, 'turn')}. ` : ''}${turns.length ? 'Dark is a line where it can turn, press one to find it below.' : 'The server that is running does not send the places yet.'}`}</Words></div>
+        <div><Words kind="title">Where they are</Words><Words kind="small" tone="quiet">{`${crowd.count >= crowd_least ? `Most in lines ${crowd.from} to ${crowd.to}` : ''}${turns.length ? '' : 'Places not known'}`}</Words></div>
         <div class="strand" onClick={press}><Wide>{(wide) => <Strand lines={fn.lines} marks={marks} ground="bare" wide={wide} />}</Wide></div>
         <div class="turns" ref={box}>{code.length > 0 && <Code says={[...(turns.length ? [{ tone: 'turn', word: only ? kinds[only]! : 'Where it can turn' }] : []), ...(cited.length ? [{ tone: 'mark', word: found.is_moved ? 'Where a bug was when found' : 'Where a bug is' }] : [])]} lines={code} />}</div>
       </section>
       {inside.length > 0 && <section class="part"><div><Words kind="title">Bugs in it</Words></div><div class="list">{inside.map(({ id, title, severity }, k) => <Row key={id} href={to_inside('bug', id)} title={title} note="" end={<State kind={severity} />} last={k === inside.length - 1} />)}</div></section>}
-      <div class="foot"><Words kind="small" tone="quiet">Counted from the code itself, each time it changes.</Words></div>
     </>
   )
 }

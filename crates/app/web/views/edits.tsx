@@ -28,7 +28,7 @@ export function Changes({ facts, run, going }: { facts: Facts; run: Run; going: 
   if (!all.length) return <></>
   return (
     <section class="part">
-      <div><Words kind="title">{going ? 'What it is changing' : 'What it changed'}</Words><Words kind="small" tone="quiet">{`${said_in(all)} in ${many(all.length, 'file')}. This is the agent’s own copy, the project gets it once it has passed every check.`}</Words></div>
+      <div><Words kind="title">{going ? 'What it is changing' : 'What it changed'}</Words><Words kind="small" tone="quiet">{said_in(all)}</Words></div>
       <div class="fresh"><Code says={says} lines={all.flatMap(({ path, rows }) => [{ n: null, text: path, tone: 'file' }, ...rows])} /></div>
     </section>
   )
@@ -50,7 +50,7 @@ function Card({ facts, run, live, all, diff }: { facts: Facts; run: Run; live: L
   const area = facts.by_path.get(path)?.area
   return (
     <a class="edit" href={to_inside('run', run.id)}>
-      <div><Words firm cut>{`${base(path)}${area ? ` in ${area}` : ''}`}</Words><Words kind="small" tone="work" cut>{now ? said_of(now) : `${stage_of(run)} stage`}</Words><Words kind="small" tone="quiet" cut>{all.length ? said_in(all) : `${stage_of(run)} stage, nothing changed`}</Words></div>
+      <div><Words firm cut>{`${base(path)}${area ? ` in ${area}` : ''}`}</Words><Words kind="small" tone="work" cut>{now ? said_of(now) : stage_of(run)}</Words>{all.length > 0 && <Words kind="small" tone="quiet" cut>{said_in(all)}</Words>}</div>
       {scene?.rows.length ? <Stand key={scene.key} scene={scene} does={now ? look_of(now.verb, stage_of(run)) : stage_of(run)} wears={stage_of(run)} seed={run.id} /> : <div class="stand"><span class="worker resting"><Agent size={44} does={stage_of(run)} wears={stage_of(run)} seed={run.id} /></span>{scene?.none && <span class="none"><Words kind="small" tone="quiet">{scene.none}</Words></span>}</div>}
     </a>
   )
@@ -72,7 +72,7 @@ export function InCode({ facts, narrow }: { facts: Facts; narrow: boolean }) {
   if (!facts.going.length) return null
   return (
     <div class="full ruled opens">
-      <div class="title"><div><Words kind="title">Agents in the code</Words><Words kind="small" tone="quiet">Each agent stands in the code it has open, in blue. Orange and green lines are its own changes. Press one to look over its shoulder.</Words></div></div>
+      <div class="title"><Words kind="title">Agents in the code</Words></div>
       {all.length ? <div class="edits">{all.slice(0, first + more).map(({ run, changed }) => <Card key={run.id} facts={facts} run={run} live={lives.get(run.id)} all={changed} diff={texts.get(run.id) ?? ''} />)}</div> : <div class="wait" />}
       {all.length > first + more && <button class="more" onClick={() => grow(more + first)}><Words kind="small" firm>{`Show more of ${many(all.length, 'agent')}`}</Words></button>}
     </div>

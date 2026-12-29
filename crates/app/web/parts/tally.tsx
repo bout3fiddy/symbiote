@@ -21,7 +21,7 @@ export default function Tally({
     <div layer-name="Tally" style={{ display: 'flex', flexDirection: 'column', flex: '1 1 0', minWidth: 0, boxSizing: 'border-box', gap: 2, height: 140, paddingTop: 32, paddingLeft: 14, paddingRight: 'var(--spacing-xs)', borderLeft: `var(--spacing-hair) solid ${edge}` }}>
       <Words kind="hero" tone={light ? 'light' : value === '0' ? 'quiet' : 'ink'}>{value}</Words>
       {kind ? <State kind={kind} word={name} /> : <Words firm tone={light ? 'light' : 'ink'}>{name}</Words>}
-      <Words kind="small" tone={light ? 'light' : 'quiet'}>{note}</Words>
+      {note !== '' && <Words kind="small" tone={light ? 'light' : 'quiet'}>{note}</Words>}
     </div>
   )
 }

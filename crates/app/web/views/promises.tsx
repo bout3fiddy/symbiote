@@ -1,6 +1,6 @@
 import { useMemo } from 'preact/hooks'
 import type { Facts } from '../facts'
-import { base, many } from '../facts'
+import { base } from '../facts'
 import type { Kind } from '../invariants'
 import { to_inside, to_run, to_view } from '../links'
 import { Bench, Face, Words } from '../parts'
@@ -42,10 +42,10 @@ export function Promises({ facts, narrow }: { facts: Facts; narrow: boolean }) {
   return (
     <div class="full ruled opens">
       <div class="title">
-        <div><Words kind="title">Agents on the rules</Words><Words kind="small" tone="quiet">They read the documents and write down what the project must always do. The rules written last are shown when nobody is writing.</Words></div>
-        {found && rules.length > 0 && <a class="told" href={to_view('rules')}><Face mood={broken ? 'bad' : of('bare') ? 'bare' : 'good'} size={36} /><div><Words firm tone={broken ? 'bug' : 'ink'}>{`${broken} broken`}</Words><Words kind="small" tone="quiet">{`of ${many(rules.length, 'rule')}`}</Words></div></a>}
+        <div><Words kind="title">Agents on the rules</Words></div>
+        {found && rules.length > 0 && <a class="told" href={to_view('rules')}><Face mood={broken ? 'bad' : of('bare') ? 'bare' : 'good'} size={36} /><div><Words firm tone={broken ? 'bug' : 'ink'}>{`${broken} broken`}</Words></div></a>}
       </div>
-      <Writers writers={writers} rules={rules} books={found?.books ?? []} promise={promise} most={most} />
+      <Writers writers={writers} rules={rules} most={most} />
       {groups.some(({ seats }) => seats.length) && <Bench small={narrow} groups={groups.filter(({ seats }) => seats.length)} />}
     </div>
   )

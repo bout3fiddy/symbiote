@@ -1,5 +1,5 @@
 import type { Facts, Rated } from './facts'
-import { ago, many } from './facts'
+import { many } from './facts'
 import type { Severity } from './health'
 import { bugs_by, files_by, severities, severity_of } from './health'
 
@@ -15,9 +15,9 @@ export const mood_words: Record<Mood, string> = { bad: 'Needs care', some: 'Wort
 
 export const is_bad = (state: string) => severities.includes(state as Severity)
 
-function said_of(open: number, trouble: number, known: number): string {
-  if (open > 0) return `${many(open, 'open bug')}, in ${Math.max(1, Math.round(100 * trouble))}% of its code`
-  return known < known_least ? `No open bug, but only ${Math.round(100 * known)}% read since it changed` : `No open bug, ${Math.round(100 * known)}% read since it changed`
+function said_of(open: number, known: number): string {
+  if (open > 0) return many(open, 'open bug')
+  return `${Math.round(100 * known)}% read`
 }
 
 export function care_of(name: string, files: Shown[]): AreaCare {
@@ -29,7 +29,7 @@ export function care_of(name: string, files: Shown[]): AreaCare {
   const known = share('checked')
   const is_serious = trouble >= trouble_most || files.some(({ state }) => serious.has(state))
   const mood = open > 0 ? (is_serious ? 'bad' : 'some') : known < known_least ? 'bare' : 'good'
-  return { name, mood, open, files, parts, said: said_of(open, trouble, known) }
+  return { name, mood, open, files, parts, said: said_of(open, known) }
 }
 
 const order: Mood[] = ['bad', 'some', 'bare', 'good']
@@ -45,7 +45,6 @@ export const worst_of = (shown: Shown[]) =>
 
 export const risky = (shown: Shown[]) => [...shown].sort((a, b) => b.file.risk - a.file.risk || b.file.lines - a.file.lines)
 export const solid = (shown: Shown[]) => shown.filter(({ file, state }) => state === 'checked' && file.open === 0).sort((a, b) => b.file.checks - a.file.checks || b.file.lines - a.file.lines)
-export const solid_words = ({ file }: Shown, now: number) => `Read ${file.checks === 1 ? 'once' : `${file.checks} times`}, last ${ago(file.checked_ms, now)}${file.fixed ? `, ${many(file.fixed, 'bug')} fixed` : ''}`
 
 export const shown_of = (facts: Facts, now: number): Shown[] => files_by(facts, now)
 export const mood_of = ({ state, file }: Shown): Mood => (is_bad(state) ? 'bad' : file.risk >= 40 ? 'some' : state === 'checked' ? 'good' : 'bare')

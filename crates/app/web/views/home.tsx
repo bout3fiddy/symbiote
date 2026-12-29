@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'preact/hooks'
-import { areas_by, mood_of, risky, shown_of, solid, solid_words, worst_of } from '../care'
+import { areas_by, mood_of, risky, shown_of, solid, worst_of } from '../care'
 import type { Facts } from '../facts'
 import { base, gap, is_lost, many, money, span, tries } from '../facts'
 import type { Point } from '../focus'
@@ -41,7 +41,7 @@ function Counts({ bugs, lost }: { bugs: Bugs; lost: boolean }) {
             <a class="plain" href={to_view('bugs/claimed')}><Words kind="hero">{said(bugs.claims.length)}</Words><State kind="claimed" word="Not yet proven" /></a>
           </div>
           <div class="days">
-            {severities.map((each) => <Tally key={each} kind={each} name={severity_names[each]} value={said(bugs.open.filter((b) => severity_of(b.severity) === each).length)} note={`${said(bugs.claims.filter((c) => c.severity === each).length)} not proven`} />)}
+            {severities.map((each) => <Tally key={each} kind={each} name={severity_names[each]} value={said(bugs.open.filter((b) => severity_of(b.severity) === each).length)} note="" />)}
           </div>
           <Crowd />
         </div>
@@ -52,7 +52,7 @@ function Counts({ bugs, lost }: { bugs: Bugs; lost: boolean }) {
 
 function OverDays({ days }: { days: Bugs['days'] }) {
   const columns = days.map((d) => ({ name: d.name, parts: [...severities.map((each) => ({ tone: each as string, value: d.open.filter((b) => severity_of(b.severity) === each).length })), { tone: 'claimed', value: d.claimed }] }))
-  const said = (at: number) => (days[at] ? `${days[at].name}: ${days[at].open.length} proven, ${days[at].claimed} not yet proven` : 'Open at the end of each day')
+  const said = (at: number) => (days[at] ? `${days[at].name}: ${days[at].open.length} proven, ${days[at].claimed} not yet proven` : 'Open by day')
   return <Probe count={days.length}>{(at) => <Columns at={at} height={170} caption={said(at)} columns={columns} />}</Probe>
 }
 
@@ -61,7 +61,7 @@ function Read({ facts, now }: { facts: Facts; now: number }) {
   const columns = days.map((d) => ({ name: d.name, parts: [{ tone: 'good', value: d.checked }, { tone: 'changed', value: d.changed }, { tone: 'bare', value: d.bare }] }))
   return (
     <Panel bare title="" note="">
-      <Figure hero value={facts.files.length ? `${Math.round(days.at(-1)!.checked)}%` : '?'} label="Code read since last change" />
+      <Figure hero value={facts.files.length ? `${Math.round(days.at(-1)!.checked)}%` : '?'} label="Code read" />
       <Probe count={days.length}>{(at) => <Columns percent last="Now" at={at} height={72} columns={columns} names={[{ name: 'Read', tone: 'good', above: true }, { name: 'Changed', tone: 'changed' }, { name: 'Never', tone: 'bare' }]} />}</Probe>
     </Panel>
   )
@@ -96,10 +96,10 @@ function Small({ facts, bugs, now }: { facts: Facts; bugs: Bugs; now: number }) 
   const back = facts.bugs.filter((b) => b.runs.some((r) => r.end.said === gap)).length
   return (
     <div class="figures">
-      {check && <Figure value={check.failing.toLocaleString('en-GB')} label="Failing tests, last run" />}
+      {check && <Figure value={check.failing.toLocaleString('en-GB')} label="Failing tests" />}
       <Figure value={back.toLocaleString('en-GB')} label="Fixes that came back" href={to_view('bugs/fixed')} />
       {bugs.open.length > 0 && <Figure value={span(now - bugs.oldest_ms)} label="Oldest open bug" />}
-      <Figure value={facts.files.reduce((sum, f) => sum + f.lines, 0).toLocaleString('en-GB')} label={`Lines of code, ${facts.files.length.toLocaleString('en-GB')} files`} href={to_inside('more', 'growth')} />
+      <Figure value={facts.files.reduce((sum, f) => sum + f.lines, 0).toLocaleString('en-GB')} label={'Lines of code'} href={to_inside('more', 'growth')} />
     </div>
   )
 }
@@ -108,11 +108,11 @@ function Itself({ facts, now }: { facts: Facts; now: number }) {
   const from = now - day
   const usd = facts.every.flatMap(tries).filter((s) => s.started_ms > from).reduce((sum, s) => sum + s.usd, 0)
   const { kind, word, note } = doing(facts, now)
-  const spent = is_lost(facts.yard) || usd === 0 ? '' : `, ${money(usd)} spent in 24 hours`
+  const spent = is_lost(facts.yard) || usd === 0 ? '' : `${money(usd)} in 24 hours`
   return (
     <div class="told">
       <Agent size={44} mood={kind === 'working' ? 'awake' : 'asleep'} />
-      <div><Words kind="title">How Symbiote is doing</Words><Words kind="small" tone="quiet">{`${kind === 'working' ? note : `${word}. ${note}`}${spent}`}</Words></div>
+      <div><Words kind="title">Symbiote</Words><Words kind="small" tone="quiet">{[kind === 'working' ? '' : `${word}. ${note}`, spent].filter(Boolean).join(' ')}</Words></div>
     </div>
   )
 }
@@ -131,11 +131,11 @@ function Code({ facts, now, size }: { facts: Facts; now: number; size: number })
     if (file && size >= 700) location.hash = to_inside('file', file)
     else if (area) location.hash = to_inside('area', area)
   }
-  if (!facts.files.length) return <div class="full"><Empty title="Reading the code" body="This takes a few seconds the first time." mood="awake" /></div>
+  if (!facts.files.length) return <div class="full"><Empty title="Reading the code" body="" mood="awake" /></div>
   return (
     <>
       <div class="full title">
-        <div><Words kind="title">The code</Words><Words kind="small" tone="quiet">Each block is a file. Press one to see what is inside.</Words></div>
+        <div><Words kind="title">The code</Words></div>
         <div class="find" onInput={(e) => seek((e.target as HTMLInputElement).value)}><Field hint={`Find one of ${many(facts.files.length, 'file')}`} /></div>
       </div>
       <div class="wide">
@@ -144,11 +144,11 @@ function Code({ facts, now, size }: { facts: Facts; now: number; size: number })
       </div>
       <div class="side areas-care">
         {wanted ? (
-          <div class="list">{found.map((each, k) => <Row key={each.file.path} href={to_inside('file', each.file.path)} lead={<Face mood={mood_of(each)} size={28} />} title={base(each.file.path)} note={each.file.why || many(each.file.lines, 'line')} end={<span />} last={k === found.length - 1} />)}{found.length === 0 && <Empty title="No file has that name" body="Try part of the path." />}</div>
-        ) : areas.map(({ name, mood, said, parts }, k) => (
+          <div class="list">{found.map((each, k) => <Row key={each.file.path} href={to_inside('file', each.file.path)} lead={<Face mood={mood_of(each)} size={28} />} title={base(each.file.path)} note="" end={<span />} last={k === found.length - 1} />)}{found.length === 0 && <Empty title="No file has that name" body="" />}</div>
+        ) : areas.map(({ name, mood, open, said, parts }, k) => (
           <a key={name} class="care" data-press="" href={to_inside('area', name)}>
             <Face mood={mood} size={44} seed={k} />
-            <span><Words firm>{name}</Words><Words kind="small" tone={mood === 'bad' ? 'bug' : 'quiet'}>{said}</Words><Strip parts={parts} tall={8} /></span>
+            <span><span class="ends"><Words firm>{name}</Words>{open > 0 && <Words firm tone="bug">{String(open)}</Words>}</span>{!open && <Words kind="small" tone="quiet">{said}</Words>}<Strip parts={parts} tall={8} /></span>
           </a>
         ))}
       </div>
@@ -164,14 +164,14 @@ function Ends({ facts, now, most }: { facts: Facts; now: number; most: number })
   return (
     <>
       <div class="half">
-        <Panel bare title="Most likely to break" note="Open bugs, hard functions and frequent edits, out of 100.">
+        <Panel bare title="Most likely to break" note="">
           <div class="list">{bad.slice(0, most).map((each, k) => <FileRow key={each.file.path} file={each.file} last={k === most - 1} />)}</div>
           <a class="link" href={to_inside('more', 'files')}><Words kind="small" firm>Every file</Words></a>
         </Panel>
       </div>
       <div class="half">
-        <Panel bare title="Holding up best" note={good.length ? `Read again and again, with nothing open. ${many(good.length, 'file')} like this.` : ''}>
-          {good.length ? <div class="list">{good.slice(0, most).map((each, k) => <Row key={each.file.path} href={to_inside('file', each.file.path)} lead={<Face mood="good" size={28} seed={k} />} title={base(each.file.path)} note={`${solid_words(each, now)}, ${each.file.area}`} end={<Words kind="small" tone="quiet">{many(each.file.lines, 'line')}</Words>} last={k === Math.min(good.length, most) - 1} />)}</div> : <Empty title="None yet" body="A file shows here once it was read since its last change with nothing open." />}
+        <Panel bare title="Holding up best" note="">
+          {good.length ? <div class="list">{good.slice(0, most).map((each, k) => <Row key={each.file.path} href={to_inside('file', each.file.path)} lead={<Face mood="good" size={28} seed={k} />} title={base(each.file.path)} note="" end={<Words kind="small" firm tone="good">{`${each.file.checks} reads`}</Words>} last={k === Math.min(good.length, most) - 1} />)}</div> : <Empty title="None yet" body="" />}
         </Panel>
       </div>
     </>
@@ -205,7 +205,7 @@ export function Home({ facts, now, size }: { facts: Facts; now: number; size: nu
           {shows('Bugs') && <div class="side"><OverDays days={bugs.days} /></div>}
           {shown.length > 0 && shows('Bugs') && (
             <div class="wide">
-              <Panel bare title="Proven bugs, most serious first" note="">
+              <Panel bare title="Proven bugs" note="">
                 <OpenRows bugs={shown} facts={facts} now={now} />
                 {bugs.open.length > shown.length && <a class="link" href={to_view('bugs/open')}><Words kind="small" firm>All bugs</Words></a>}
               </Panel>

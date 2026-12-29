@@ -38,7 +38,7 @@ export function Projects({ yards, size }: { yards: Yard[]; size: number }) {
   const list = useMemo(() => yards.map((yard) => health_of(yard, now)).sort((a, b) => b.open - a.open || b.claimed - a.claimed || (a.facts.yard.project < b.facts.yard.project ? -1 : 1)), [yards.map((y) => `${y.project}${y.version}`).join()])
   return (
     <>
-      <Head title="Projects" note="Most open bugs first" />
+      <Head title="Projects" note="" />
       <div class="grid"><div class="full projects">
         {list.map((each, k) => <One key={each.facts.yard.project} health={each} first={k === 0} now={now} narrow={size < 700} />)}
         {list.length === 0 && <Empty title="Opening the projects" body="" />}

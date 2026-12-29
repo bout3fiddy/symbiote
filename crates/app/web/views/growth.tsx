@@ -24,12 +24,12 @@ export function Growth({ facts }: { facts: Facts }) {
   }
   return (
     <>
-      <Panel bare title="Lines of code" note="At the end of each day.">
+      <Panel bare title="Lines of code" note="">
         <Probe count={days.length}>{(at) => <Lines at={at} height={150} unit="lines" labels={days.map((d) => day_name(d.day))} series={[{ name: 'Code', tone: 'plain', values: days.map((d) => d.code) }, { name: 'Tests', tone: 'dim', values: days.map((d) => d.tests) }]} />}</Probe>
       </Panel>
-      <Panel bare title="Hard files that change often" note="Every file, orange with an open bug and green with a fixed one. New bugs are most likely at the top right. Touch near a mark to name it.">
+      <Panel bare title="Hard files that change often" note="">
         <div class="probe" onPointerMove={pick} onPointerDown={pick}><Scatter dots={dots} chosen={close?.path ?? ''} height={260} /></div>
-        {close && <Row last href={to_inside('file', close.path)} title={base(close.path)} note={`${close.area}, ${many(close.month, 'edit')} this month, hardest function has ${many(close.hardest?.branches ?? 1, 'path')}`} end={<FileState file={close} />} />}
+        {close && <Row last href={to_inside('file', close.path)} title={base(close.path)} note={`${many(close.month, 'edit')}, ${many(close.hardest?.branches ?? 1, 'path')}`} end={<FileState file={close} />} />}
       </Panel>
     </>
   )
@@ -44,7 +44,7 @@ export function Every({ facts }: { facts: Facts }) {
     <>
       <div onInput={(e) => (seek((e.target as HTMLInputElement).value), grow(12))}><Field hint={`Find one of ${many(facts.files.length, 'file')}`} /></div>
       <div class="list">{listed.slice(0, more).map((f, k) => <FileRow key={f.path} file={f} last={k === Math.min(more, listed.length) - 1} />)}</div>
-      {listed.length === 0 && <Empty title="No file has that name" body="Try part of the path." />}
+      {listed.length === 0 && <Empty title="No file has that name" body="" />}
       {listed.length > more && <button class="more" onClick={() => grow(more + 12)}><Words kind="small" firm>{`Show more of ${listed.length}`}</Words></button>}
     </>
   )

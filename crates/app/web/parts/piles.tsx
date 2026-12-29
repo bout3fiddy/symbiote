@@ -56,7 +56,7 @@ export default function Piles({
             <Words kind="figure" tone={bugs.length ? 'ink' : 'quiet'}>{bugs.length.toLocaleString('en-GB')}</Words>
             <Words kind="small" firm tone={bugs.length ? 'ink' : 'quiet'}>{name}</Words>
           </div>
-          <div layer-name="Note" style={{ display: 'flex', minHeight: 18 }}><Words kind="small" tone="quiet">{note}</Words></div>
+          {note !== '' && <div layer-name="Note" style={{ display: 'flex', minHeight: 18 }}><Words kind="small" tone="quiet">{note}</Words></div>}
         </a>,
         !narrow && apart && <div key={`${name}, apart`} layer-name="Apart" style={{ width: 32 }} />,
       ])}

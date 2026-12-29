@@ -40,7 +40,7 @@ The first page lists every project, the one with the most open bugs at the top. 
 - **Proven bugs open**: a failing test has shown the bug is real, and no fix for it has been merged.
 - **Not yet proven**: a bug that was found or handed in, with no failing test so far. It counts once, however many times it was tried.
 - **Critical, High, Medium, Low**: how serious the finder rated the bug. A bug handed in by a person or an agent is **Not rated** until a finder has read it.
-- **Open bugs by step**: every square is an open bug, piled up at the step it waits for. It has the colour of how serious the bug is, or is dotted while the bug is not yet proven. A blue edge means it is being worked on. The time says how long the one that has waited longest has been there. A proven bug goes back to `Prove` when its test has to be written again.
+- **Open bugs by step**: every square is an open bug, piled up at the step it waits for. It has the colour of how serious the bug is, or is dotted while the bug is not yet proven. A blue edge means it is being worked on. A proven bug goes back to `Prove` when its test has to be written again.
 - **Resting**: a proven bug whose rounds have all failed so far. Symbiote runs its test again by itself after a rest, and the time says when the next one is due. The [command line guide](cli.md) has the rule for how long.
 - **Given up**: Symbiote has stopped trying, and the bug is not coming back by itself. It starts again once the bug is reported again with `symbiote bug`. The pile is there only while it holds a bug.
 - **Code read since last change**: the share of lines in files that Symbiote started to read after their last edit. Earlier days use today's file sizes.

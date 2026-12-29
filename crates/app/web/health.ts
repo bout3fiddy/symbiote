@@ -1,5 +1,5 @@
 import type { Bug, Facts, Rated } from './facts'
-import { action_of, ago, answered, date, disagree, gap, order, since, span, step_names, tries, wrote } from './facts'
+import { action_of, answered, date, disagree, gap, order, since, step_names, tries, wrote } from './facts'
 import type { Rule } from './invariants'
 import { looked } from './invariants'
 import type { BugRow, Run } from './store'
@@ -85,10 +85,6 @@ export function stands_of(facts: Facts, { open, claims }: Pick<ReturnType<typeof
   const rest = claims.map((claim) => ({ id: claim.id, title: claim.title, file: claim.file, severity: claim.severity, first_ms: claim.found_ms, run: claim.row?.run ?? 0, is_proven: false, ...stand_of(facts, claim.row, undefined, 'prove', claim.found_ms) }))
   return [...proven, ...rest]
 }
-
-export const back = (until_ms: number, now: number) => (until_ms > now ? `in ${span(until_ms - now)}` : 'soon')
-export const standing = ({ step, since_ms, is_now, until_ms = 0 }: Stand, now: number) =>
-  is_now ? `in ${pile_names[step]} for ${span(now - since_ms)}` : step === given_up ? `given up ${ago(since_ms, now)}` : step === resting ? `resting, back ${back(until_ms, now)}` : `waiting ${span(now - since_ms)} for ${pile_names[step]}`
 
 const fixing = new Set(['judge', 'repair', 'verify', 'review', 'publish'])
 const is_decided = (run: Run) => run.finished_ms !== null && !['lost', 'paused', 'ready'].includes(run.end.kind)
