@@ -674,13 +674,13 @@ impl Trace {
     pub(crate) fn share(
         &mut self,
         stages: &[Stage],
-        label: &str,
+        label: Option<&str>,
         count: usize,
         mark: impl Fn(&mut Meter),
     ) {
         assert!(self.outcome.is_none() && !self.is_pending());
         assert!(count > 1);
-        for stage in stages {
+        for (stage, nr) in stages.iter().zip(1..) {
             let mut meter = stage.meter.clone();
             for bill in meter.bills_mut() {
                 let part = bill.estimated_nano_usd.map(|cost| cost / count as u64);
@@ -689,15 +689,16 @@ impl Trace {
                 (bill.cached_tokens, bill.reasoning_tokens) = (None, None);
                 (bill.request, bill.duration_ms) = (None, None);
             }
-            let is_review = stage.action == Action::Review;
-            if is_review {
+            let is_last = nr == stages.len();
+            if is_last {
                 mark(&mut meter);
             }
+            let label = label.filter(|_| is_last).unwrap_or(&stage.result);
             self.stages.push(Stage {
                 action: stage.action,
                 started_ms: stage.started_ms,
                 duration_ms: Some(0),
-                result: [&*stage.result, label][usize::from(is_review)].to_owned(),
+                result: label.to_owned(),
                 meter,
             });
         }
@@ -968,7 +969,13 @@ impl Trace {
             Reply::WrongInvariant => "wrong_invariant",
             Reply::SourcesDisagree => "sources_disagree",
             Reply::Judge(true) | Reply::Review(true) => "approved",
-            Reply::Parted { fits, .. } => ["parted", "approved"][usize::from(*fits)],
+            Reply::Parted { fits, .. } => {
+                let is_read = self
+                    .stages
+                    .last()
+                    .is_some_and(|s| s.action == Action::Review);
+                ["parted", "approved"][usize::from(*fits && is_read)]
+            }
             Reply::Judge(false) | Reply::Review(false) => "rejected",
             Reply::Updated(fix) => {
                 self.edited_paths(&fix.edit);

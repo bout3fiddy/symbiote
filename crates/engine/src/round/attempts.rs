@@ -230,19 +230,25 @@ impl Attempts {
         assert!(self.correction.is_some());
     }
 
-    pub(super) fn refused(&mut self, fix: &Candidate, why: Vec<&String>) {
-        assert!(fix.proof.rest.is_empty());
+    pub(super) fn returned(&mut self, prior: &Value, why: &[&String], key: &str) {
+        assert!(prior.is_object());
+        assert!(!key.is_empty());
         self.retries.repairs = (self.retries.repairs + 1).min(symbiote_core::REPAIRS_MAX);
-        for why in &why {
+        for why in why {
             self.remember(why);
         }
         self.correction = Some(json!({
             "retry": self.retries.repairs,
             "earlier_failures": self.failures,
-            "prior": {"replace_patch": fix.edit},
-            "review_summary": why,
+            "prior": prior,
+            key: why,
         }));
-        assert!(self.prior().is_some());
+    }
+
+    pub(super) fn takes_over(&mut self, author: Option<&String>) {
+        assert!(self.author.is_none());
+        assert!(self.approved_proof.is_some());
+        (self.author, self.correction) = (author.cloned(), None);
     }
 
     pub(super) fn prior(&self) -> Option<Edit> {

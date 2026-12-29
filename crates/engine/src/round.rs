@@ -869,15 +869,16 @@ impl Round {
             proof.rest.retain(|one| !over.contains(&one.run));
         }
         let is_parted = matches!(reply, Reply::Parted { fits: false, .. });
+        let is_cut = cut.is_some();
         self.next.step = match revise {
             Some(next) if !self.is_overspent(db, &next)? => next,
             _ => self.advance(db, step, reply, is_partial)?,
         };
         self.next.attempts.judge_anew(&self.next.step);
-        if let Some(cut) = cut {
-            if is_parted {
-                cut.part(&mut self.next.attempts);
-            }
+        if let Some(cut) = cut.filter(|_| is_parted) {
+            cut.part(&mut self.next.attempts);
+        }
+        if is_cut {
             evidence(db, &self.ticket, &self.next.step)?;
         }
         talk::keep(db, self.ticket.id, &self.next.step)?;

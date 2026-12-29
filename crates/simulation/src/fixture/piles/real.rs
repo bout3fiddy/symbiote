@@ -1,0 +1,292 @@
+use super::*;
+use symbiote_providers::sandbox::Unavailable;
+
+const FAR: &str = "import { late } from \"./other\"\n\
+    export const one = 1 + late.one\n\
+    export const a = 0\nexport const b = 0\nexport const c = 0\nexport const d = 0\n\
+    export const e = 0\nexport const f = 0\nexport const g = 0\nexport const h = 0\n\
+    export const two = 2 + late.two\n\
+    export const i = 0\nexport const j = 0\nexport const k = 0\nexport const l = 0\n\
+    export const m = 0\nexport const n = 0\nexport const o = 0\nexport const p = 0\n\
+    export const three = 3\n";
+const DUE: usize = 10;
+const ROUNDS_MAX: usize = 3;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Quirk {
+    Misnumbered,
+    Unfixed(&'static str),
+    Wrong(&'static str),
+    Worse(Option<&'static str>),
+    Open(&'static str),
+    Cut,
+}
+
+use Quirk::{Cut, Misnumbered, Open, Unfixed, Worse, Wrong};
+
+#[derive(Default)]
+struct Voice {
+    quirks: Vec<(usize, Quirk)>,
+    drafted: Vec<usize>,
+    votes: Vec<(bool, usize)>,
+}
+
+pub(super) fn replay() -> Result<()> {
+    let dir = tempdir()?;
+    let repo = project(dir.path(), FAR, &[])?;
+    commit(&repo, "other.ts", Some(&late(None)))?;
+    tell(&repo, FAR, &ordinary())?;
+    prove(&repo, &mut team(vec![])?, TITLES.len())?;
+    type Play = (Vec<(usize, Quirk)>, Option<&'static str>, &'static [usize]);
+    let plays: [Play; 6] = [
+        (
+            vec![(1, Misnumbered), (2, Wrong("three")), (3, Cut)],
+            None,
+            &[3, 3, 3],
+        ),
+        (
+            vec![(1, Unfixed("one")), (1, Open("three"))],
+            None,
+            &[3, 1, 1],
+        ),
+        (
+            vec![(1, Unfixed("two")), (1, Open("three"))],
+            None,
+            &[3, 1, 1],
+        ),
+        (
+            vec![
+                (1, Worse(None)),
+                (2, Worse(Some("two"))),
+                (2, Open("three")),
+            ],
+            None,
+            &[3, 3, 1, 1],
+        ),
+        (vec![], Some("one"), &[3]),
+        (vec![], Some("two"), &[3]),
+    ];
+    let plays: Vec<_> = plays.into_iter().enumerate().collect();
+    abreast(&plays, |(nr, (quirks, gone, drafted))| {
+        let play = play(&repo, quirks, *gone, drafted);
+        play.with_context(|| format!("play {nr}"))
+    })
+    .map(drop)
+}
+
+fn late(gone: Option<&str>) -> String {
+    let own = |title, due| if gone == Some(title) { due } else { 0 };
+    let text = format!(
+        "export const late = {{ one: {}, two: {} }}\n",
+        own("one", DUE - 1),
+        own("two", DUE - 2)
+    );
+    assert!(gone.is_none() || !text.contains("one: 0, two: 0"));
+    text
+}
+
+fn probe(title: &str) -> String {
+    assert!(!title.is_empty());
+    format!(
+        "import {{ test, expect }} from \"bun:test\"\nimport {{ {title} }} from \"./range\"\n\
+        test(\"{title}\", () => {{\n    expect({title}).toBe({DUE})\n}})"
+    )
+}
+
+pub(super) fn claim(source: &str, title: &str, harm: Severity) -> Value {
+    assert!(source.contains(title));
+    let probe = match source == FAR {
+        true => probe(title),
+        false => format!("test {title}"),
+    };
+    json!({"title":title,"probe":probe,"severity":harm})
+}
+
+fn team(quirks: Vec<(usize, Quirk)>) -> Result<Team<Voice, Disposable>> {
+    assert!(quirks.iter().all(|(nr, _)| *nr > 0));
+    let model = Voice {
+        quirks,
+        ..Voice::default()
+    };
+    Ok(Team {
+        model,
+        sandbox: Disposable::new(sample(Runtime::Bun))?,
+    })
+}
+
+fn play(
+    source: &Repo,
+    quirks: &[(usize, Quirk)],
+    gone: Option<&'static str>,
+    drafted: &[usize],
+) -> Result<()> {
+    let dir = tempdir()?;
+    let repo = duplicate(&source.root, dir.path())?;
+    let mut team = team(quirks.to_vec())?;
+    let mut moves = gone;
+    for _ in 0..ROUNDS_MAX {
+        drive_with(&repo, &mut team, |team| {
+            let moved = moves.take_if(|_| team.model.drafted.len() == 1);
+            moved.map_or(Ok(()), |gone| {
+                commit(&repo, "other.ts", Some(&late(Some(gone))))
+            })
+        })?;
+        wake(&repo)?;
+    }
+    assert!(moves.is_none(), "main never moved");
+    assert_eq!(team.model.drafted, drafted);
+    let left = &team.model.quirks;
+    assert!(left.is_empty(), "{} answers never given", left.len());
+    if quirks.iter().any(|(_, quirk)| *quirk == Cut) {
+        let mut votes = team.model.votes;
+        votes.sort_unstable();
+        assert_eq!(votes, [(false, 3), (true, 3)], "asked again for a vote");
+    }
+    if let Some(gone) = gone {
+        return left_alone(&repo, gone);
+    }
+    all_landed(&repo)?;
+    let refused = |own: &'static str| {
+        let is_own = |quirk: &Quirk| {
+            matches!(quirk, Worse(None)) || [Worse(Some(own)), Open(own)].contains(quirk)
+        };
+        quirks.iter().filter(|(_, quirk)| is_own(quirk)).count() as u64
+    };
+    let due = TITLES.map(|own| (own.to_owned(), refused(own)));
+    let is_own = |(title, _): &(String, u64)| TITLES.contains(&&**title);
+    let told = rejections(&repo)?.into_iter().filter(is_own);
+    assert_eq!(told.collect::<Vec<_>>(), due, "refusals of another bug");
+    Ok(())
+}
+
+fn left_alone(repo: &Repo, gone: &str) -> Result<()> {
+    for bug in listed(repo, Kind::Bug)? {
+        let is_landed = bug.outcome == Some(Outcome::Landed);
+        assert_eq!(
+            is_landed,
+            bug.words != gone,
+            "{}: {:?}",
+            bug.words,
+            bug.outcome
+        );
+    }
+    assert!(repo.unfinished()?.is_empty() && repo.working()?.is_empty());
+    assert!(repo.approvals()?.is_empty());
+    Ok(())
+}
+
+impl Model for Voice {
+    fn complete(&mut self, input: Request<'_>) -> Result<Response> {
+        model::scripted(input, |request| {
+            let payload = merge_payload(&request)?;
+            let told = payload["instructions"].as_str().unwrap_or_default();
+            if told.contains("SKEPTICAL REFUTATION") {
+                return Ok(response(json!({"approve":true,"reason":"supported"})));
+            }
+            let evidence = &payload["evidence"];
+            if told.contains("Fix ONLY the single proven") {
+                let usage = json!({"input_tokens":10,"output_tokens":5});
+                return Ok(metered_response(self.draft(&titles(evidence)?), usage));
+            }
+            assert!(told.contains("RAW PROPOSED"), "another question: {told}");
+            let is_open = told.contains("still happen with this patch?");
+            assert!(
+                is_open || told.contains("works less well with it?"),
+                "a third voter"
+            );
+            self.vote(&titles(&evidence["proof"])?, is_open)
+                .map(response)
+        })
+    }
+}
+
+fn titles(evidence: &Value) -> Result<Vec<String>> {
+    let own = |claim: &Value| claim["title"].as_str().map(str::to_owned);
+    let rows = |key: &str| evidence[key].as_array().into_iter().flatten();
+    let bugs = rows("bugs").map(|bug| own(&bug["claim"]));
+    let rest = rows("rest").map(|one| own(&one["proof"]["claim"]));
+    let first = (evidence["bugs"].is_null()).then(|| own(&evidence["claim"]));
+    let all: Option<Vec<_>> = first.into_iter().chain(rest).chain(bugs).collect();
+    let all = all.context("a bug without a title")?;
+    assert!(!all.is_empty() && all.len() <= TITLES.len());
+    Ok(all)
+}
+
+impl Voice {
+    fn takes(&mut self, is_due: impl Fn(Quirk) -> bool) -> Option<Quirk> {
+        let nr = self.drafted.len();
+        let is_now = |(at, quirk): &(usize, Quirk)| *at == nr && is_due(*quirk);
+        let at = self.quirks.iter().position(is_now)?;
+        assert!(nr > 0);
+        Some(self.quirks.remove(at).1)
+    }
+
+    fn draft(&mut self, titles: &[String]) -> Value {
+        self.drafted.push(titles.len());
+        let nr = self.drafted.len();
+        let unfixed = self.takes(|quirk| matches!(quirk, Unfixed(_)));
+        let wrong = self.takes(|quirk| matches!(quirk, Wrong(_)));
+        let is_short = self.takes(|quirk| quirk == Misnumbered).is_some();
+        let is_left = |title: &str| matches!(unfixed, Some(Unfixed(own)) if own == title);
+        let (mut all, mut bugs) = (vec![], vec![]);
+        for (bug, title) in titles.iter().enumerate() {
+            if is_left(title) {
+                bugs.push(json!({"bug":bug,"unfixed":WHY}));
+                continue;
+            }
+            let is_wrong = matches!(wrong, Some(Wrong(own)) if own == title);
+            let due = DUE - nr - usize::from(is_wrong);
+            let old = FAR
+                .lines()
+                .find(|line| line.contains(&format!(" {title} =")));
+            let old = old.expect("no such line");
+            let new = format!("export const {title} = {due} + {nr}");
+            bugs.push(json!({"bug":bug,"pieces":[all.len()]}));
+            all.push(json!({"path":"range.ts","before":old,"after":new}));
+        }
+        if is_short {
+            bugs.pop();
+        }
+        assert!(!all.is_empty());
+        json!({"edits":all,"invariant":"Each number is ten.","bugs":bugs})
+    }
+
+    fn vote(&mut self, titles: &[String], is_open: bool) -> Result<Value> {
+        assert!(!self.drafted.is_empty());
+        if self.votes.len() == 1 && self.takes(|quirk| quirk == Cut).is_some() {
+            return Err(Unavailable("cut").into());
+        }
+        self.votes.push((is_open, titles.len()));
+        let is_refusal = |quirk| match is_open {
+            true => matches!(quirk, Open(_)),
+            false => matches!(quirk, Worse(_)),
+        };
+        let refusal = self.takes(is_refusal);
+        let is_out =
+            |title: &str| matches!(refusal, Some(Open(own) | Worse(Some(own))) if own == title);
+        let out = titles.iter().enumerate().filter(|(_, title)| is_out(title));
+        let out: Vec<_> = out.map(|(nr, _)| nr).collect();
+        assert_eq!(out.is_empty(), matches!(refusal, None | Some(Worse(None))));
+        let yes = json!({"approve":true,"reason":"supported"});
+        if !is_open {
+            let told = json!({"where":"range.ts:1","who":"a reader","before":"1","after":"2",
+                "worse":true});
+            return Ok(match refusal {
+                None => yes,
+                _ => json!({"differences":[told],"approve":false,"reason":"regression",
+                    "summary":WHY,"bugs":out}),
+            });
+        }
+        let way = json!({"way":"a second limit","where":"range.ts:1","closed":false});
+        let no = json!({"ways":[way],"approve":false,"reason":"incomplete","summary":WHY});
+        if titles.len() == 1 {
+            return Ok([yes, no][out.len()].clone());
+        }
+        let each = (0..titles.len()).map(|nr| {
+            let mut own = [&yes, &no][usize::from(out.contains(&nr))].clone();
+            own["nr"] = json!(nr);
+            own
+        });
+        Ok(json!({"bugs":each.collect::<Vec<_>>()}))
+    }
+}

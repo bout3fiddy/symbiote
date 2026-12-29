@@ -1,3 +1,5 @@
+mod real;
+
 use super::intent::{commit, cut_off, listed, revive};
 use super::rebase::duplicate;
 use super::*;
@@ -23,6 +25,7 @@ struct Hands {
     refusals: usize,
     is_tangled: bool,
     is_red: bool,
+    is_split: bool,
     seen: Seen,
     drafts: usize,
     judged: usize,
@@ -43,6 +46,7 @@ pub(super) fn replay() -> Result<()> {
         cut_at_each_save,
         clock,
         clock_after_restart,
+        real::replay,
     ])
 }
 
@@ -139,6 +143,12 @@ impl Hands {
             return Reply::Review(true);
         }
         self.refusals -= 1;
+        let why = refused
+            .iter()
+            .map(|nr| (*nr, voters()[*nr % 2].into(), WHY.to_owned()));
+        if self.is_split {
+            sheet.refused = why.clone().collect();
+        }
         if refused.len() == titles.len() {
             sheet.correction = Some(json!({"review_summary":[WHY]}));
             sheet.meter.summary = Some(WHY.into());
@@ -147,8 +157,6 @@ impl Hands {
             }
             return Reply::Review(false);
         }
-        let by = voters()[1].to_owned();
-        let why = refused.iter().map(|nr| (*nr, by.clone(), WHY.to_owned()));
         sheet.refused = why.collect();
         Reply::Parted {
             refused,
@@ -210,22 +218,22 @@ impl Workers for Hands {
     }
 }
 
-fn project(root: &Path, bugs: &[(&str, Severity)]) -> Result<Repo> {
+fn project(root: &Path, source: &'static str, bugs: &[(&str, Severity)]) -> Result<Repo> {
     let case = Sample {
-        source: SOURCE,
+        source,
         ..sample(Runtime::Bun)
     };
     let repo = init(root, case)?;
-    tell(&repo, bugs)?;
+    tell(&repo, source, bugs)?;
     assert_eq!(listed(&repo, Kind::Bug)?.len(), bugs.len());
     Ok(repo)
 }
 
-fn tell(repo: &Repo, bugs: &[(&str, Severity)]) -> Result<()> {
-    assert!(!bugs.is_empty());
-    assert!(bugs.iter().all(|(title, _)| SOURCE.contains(title)));
+fn tell(repo: &Repo, source: &str, bugs: &[(&str, Severity)]) -> Result<()> {
+    assert!(bugs.len() <= TITLES.len());
+    assert!(bugs.iter().all(|(title, _)| source.contains(title)));
     for (title, harm) in bugs {
-        let claim = json!({"title":title,"probe":format!("test {title}"),"severity":harm});
+        let claim = real::claim(source, title, *harm);
         let bug = Bug {
             target: Some("range.ts".into()),
             runtime: Some(Runtime::Bun),
@@ -238,14 +246,14 @@ fn tell(repo: &Repo, bugs: &[(&str, Severity)]) -> Result<()> {
 }
 
 fn proven(root: &Path, bugs: &[(&str, Severity)]) -> Result<Repo> {
-    let repo = project(root, bugs)?;
-    prove(&repo, bugs.len())?;
+    let repo = project(root, SOURCE, bugs)?;
+    prove(&repo, &mut Hands::default(), bugs.len())?;
     Ok(repo)
 }
 
-fn prove(repo: &Repo, count: usize) -> Result<()> {
+fn prove(repo: &Repo, workers: &mut impl Workers, count: usize) -> Result<()> {
     assert!(count > 0);
-    let (mut hands, mut held) = (Hands::default(), Held::new());
+    let mut held = Held::new();
     let mut controller = Controller {
         repo,
         options: hunting(0),
@@ -256,13 +264,15 @@ fn prove(repo: &Repo, count: usize) -> Result<()> {
     for _ in 0..STEPS_MAX {
         let ready = repo.read::<u64>(sql, [])?;
         if ready.len() == count {
-            assert!(hands.seen.iter().all(|(action, _)| *action != Repair));
+            let drafts = "SELECT json_quote(count(*)) FROM stage
+                WHERE record ->> '$.action' = 'repair'";
+            assert_eq!(repo.read::<u64>(drafts, [])?, [0], "drafted on the way");
             return Ok(());
         }
         let task = controller.pick(&mut held, MODELS)?;
         let task = task.context("a bug on the same file was not proven")?;
         let run = task.run;
-        let ControlFlow::Continue(round) = controller.work(task, &mut hands)? else {
+        let ControlFlow::Continue(round) = controller.work(task, workers)? else {
             bail!("ended before its repair")
         };
         if !repo.read::<u64>(sql, [])?.contains(&run) {
@@ -273,6 +283,16 @@ fn prove(repo: &Repo, count: usize) -> Result<()> {
 }
 
 fn drive(repo: &Repo, hands: &mut Hands) -> Result<()> {
+    assert!(hands.seen.len() <= STEPS_MAX);
+    assert!(!listed(repo, Kind::Bug)?.is_empty());
+    drive_with(repo, hands, |_| Ok(()))
+}
+
+fn drive_with<W: Workers>(
+    repo: &Repo,
+    workers: &mut W,
+    mut before: impl FnMut(&W) -> Result<()>,
+) -> Result<()> {
     let mut held = Held::new();
     let mut controller = Controller {
         repo,
@@ -280,6 +300,7 @@ fn drive(repo: &Repo, hands: &mut Hands) -> Result<()> {
         emit: &mut |_| {},
     };
     for _ in 0..STEPS_MAX {
+        before(workers)?;
         let Some(task) = controller.pick(&mut held, MODELS)? else {
             if repo.land_latest()?.is_none() {
                 return Ok(());
@@ -287,7 +308,7 @@ fn drive(repo: &Repo, hands: &mut Hands) -> Result<()> {
             continue;
         };
         let run = task.run;
-        match controller.work(task, hands)? {
+        match controller.work(task, workers)? {
             ControlFlow::Continue(round) => drop(held.insert(run, Some(round))),
             ControlFlow::Break(_) => drop(held.remove(&run)),
         }
@@ -429,15 +450,29 @@ fn inseparable() -> Result<()> {
 }
 
 fn all_refused() -> Result<()> {
-    let dir = tempdir()?;
-    let repo = proven(dir.path(), &ordinary()[..2])?;
-    let mut hands = picky(&TITLES, 1);
-    drive(&repo, &mut hands)?;
-    assert_eq!(work_seen(&hands), [round_of(2), round_of(2)].concat());
-    all_landed(&repo)?;
-    paid(&repo, &hands)?;
-    let each = ["one", "two"].map(|title| (title.to_owned(), 1));
-    assert_eq!(rejections(&repo)?, each, "a refusal of all counts for each");
+    for is_split in [false, true] {
+        let dir = tempdir()?;
+        let repo = proven(dir.path(), &ordinary()[..2])?;
+        let mut hands = Hands {
+            is_split,
+            ..picky(&TITLES, 1)
+        };
+        drive(&repo, &mut hands)?;
+        assert_eq!(work_seen(&hands), [round_of(2), round_of(2)].concat());
+        all_landed(&repo)?;
+        paid(&repo, &hands)?;
+        let each = ["one", "two"].map(|title| (title.to_owned(), 1));
+        assert_eq!(rejections(&repo)?, each, "a refusal of all counts for each");
+        let votes = "SELECT json_group_array(value ->> '$.reason') FROM (
+            SELECT run, record FROM stage WHERE record ->> '$.result' = 'rejected'
+        ), json_each(record, '$.meter.calls') GROUP BY run ORDER BY run";
+        let due = match is_split {
+            true => [["rejected", "approved"], ["approved", "rejected"]],
+            false => [["rejected"; 2]; 2],
+        };
+        let told = repo.read::<[String; 2]>(votes, [])?;
+        assert_eq!(told, due, "a vote for one bug told as one on another");
+    }
     Ok(())
 }
 
@@ -555,7 +590,7 @@ fn clock() -> Result<()> {
         let repo = proven(dir.path(), &bugs[..count])?;
         age(&repo, minutes)?;
         if has_more {
-            tell(&repo, &[("const", Medium)])?;
+            tell(&repo, SOURCE, &[("const", Medium)])?;
         }
         let found = first(&repo)?;
         assert_eq!(found, due, "{count} {harm:?} after {minutes} minutes");
@@ -581,10 +616,10 @@ fn clock_after_restart() -> Result<()> {
         bail!("wrote on an old proof")
     };
     assert_eq!(ended.outcome, Outcome::Stale);
-    prove(&repo, 1)?;
+    prove(&repo, &mut Hands::default(), 1)?;
     repo.recover_workers()?;
     wake(&repo)?;
-    tell(&repo, &ordinary()[1..2])?;
+    tell(&repo, SOURCE, &ordinary()[1..2])?;
     assert_eq!(first(&repo)?, (Repair, 1), "the wait began again");
     Ok(())
 }

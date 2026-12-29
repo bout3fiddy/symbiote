@@ -114,12 +114,14 @@ fn carried_on(case: Sample, at: usize, end: End) -> Result<()> {
         End::Stop => json!([]),
     };
     assert_eq!(told(&run["prior_attempts"]), lost, "{at} {end:?}");
-    let [left] = &repo.unfinished()?[..] else {
-        bail!("lost a run")
-    };
-    let cuts = u32::from(end != End::Stop);
-    assert_eq!((left.id, left.cut_offs), (1, cuts));
-    assert_eq!(left.after_ms > 0, end == End::Error);
+    let left = repo.unfinished()?;
+    let left: Vec<_> = left
+        .iter()
+        .map(|run| (run.cut_offs, run.after_ms > 0))
+        .collect();
+    let is_collected = end == End::Stop && STEPS[at] == Action::Judge;
+    let due = (u32::from(end != End::Stop), end == End::Error);
+    assert_eq!(left, vec![due; usize::from(!is_collected)], "{at} {end:?}");
     if end == End::Error {
         assert!(round_of(&repo, case, "", 0).is_err(), "did not wait");
         wake(&repo)?;

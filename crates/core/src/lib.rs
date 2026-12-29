@@ -223,7 +223,7 @@ pub enum Outcome {
     Interrupted,
 }
 
-#[derive(Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum Observation {
     Pass,
@@ -231,7 +231,7 @@ pub enum Observation {
     Other,
 }
 
-#[derive(Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum Reply {
     Simulate(Verdict),
@@ -438,6 +438,7 @@ impl Step {
         use Step::*;
         let (previous, kind) = (self.action(), self.kind());
         let has_rows = reply.has_rows();
+        let is_parted = matches!(reply, Reply::Parted { .. });
         assert!(!has_rows || self.is_front());
         let next = match (self, reply) {
             (Simulate(slice), Reply::Simulate(verdict)) => {
@@ -486,21 +487,20 @@ impl Step {
                 candidate.after_checks(verified(checks, &probes))
             }
             (Review(candidate), Reply::Review(true)) => Publish(candidate),
-            (Review(whole), Reply::Parted { refused, fits }) => whole.without(&refused, fits),
+            (Verify(whole) | Review(whole), Reply::Parted { refused, fits }) => {
+                whole.without(&refused, fits, previous == Some(Action::Review))
+            }
             (Review(_), Reply::Review(false)) => Stop(Rejected),
             (Publish(_), Reply::Publish { .. }) => Stop(Ready),
             _ => return Err(WrongPhase),
         };
-        assert_ne!(previous, next.action());
-        let is_parted = previous == Some(Action::Review) && matches!(next, Repair(_));
+        assert!(is_parted || previous != next.action());
         assert!(is_parted || matches!(next, Stop(_)) || next.kind() >= kind);
         assert!(previous.is_some() && !next.is_front() && next != Baseline);
         if let Publish(fix) = &next {
             assert!(fix.is_read || previous == Some(Action::Review));
         }
-        if matches!(next, Review(_)) {
-            assert_eq!(previous, Some(Action::Verify));
-        }
+        assert!(!matches!(next, Review(_)) || previous == Some(Action::Verify));
         Ok(next)
     }
 

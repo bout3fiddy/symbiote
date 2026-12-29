@@ -672,20 +672,20 @@ fn held_up() -> Result<()> {
     )?;
     queue.add(1, Kind::Approval, &json!({}))?;
     queue.add(1, Kind::Files, &json!({}))?;
-    queue.add(12 * tables()? - 1, Kind::Bug, &bug("c.ts"))?;
-    queue.add(9, Kind::Bug, &bug("a.ts"))?;
-    queue.add(9, Kind::Bug, &bug("b.ts"))?;
-    queue.add(
-        1,
-        Kind::Bug,
-        &json!({"claim":{},"update":{"manifest":"b.ts"}}),
-    )?;
+    let update = |file| json!({"claim":{},"update":{"manifest":file}});
+    queue.add(12 * tables()? - 1, Kind::Bug, &bug("a.ts"))?;
+    queue.add(9, Kind::Bug, &update("a.ts"))?;
+    queue.add(10, Kind::Bug, &update("b.ts"))?;
     let offered = |kind| -> Result<usize> {
         let rows = queue.0.offered(0)?;
         Ok(rows.iter().filter(|row| row.kind == kind).count())
     };
     let free = 12 * tables()? - 1;
-    assert_eq!(offered(Kind::Bug)?, free, "a find on a file someone holds");
+    assert_eq!(
+        offered(Kind::Bug)?,
+        free,
+        "an update of a file someone holds"
+    );
     assert_eq!(offered(Kind::Files)?, 1, "held finds stop the searches");
     let merged = "UPDATE line SET body = json_set(body, '$.merged_nr', 1)
         WHERE kind = 'approval'";

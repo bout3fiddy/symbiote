@@ -437,9 +437,12 @@ fn lost_proof(
             None => "gives no steady failed assertion",
         };
         let why = format!("on the newest version of the project the test {how} without the fix");
+        if !proof.rest.is_empty() {
+            sheet.refused.push((nr, String::new(), why.clone()));
+        }
         lost.push(told_of(proof, nr, why));
     }
-    sheet.proves_again = !lost.is_empty();
+    sheet.proves_again = !lost.is_empty() && proof.rest.is_empty();
     Ok((!lost.is_empty()).then(|| lost.join("\n")))
 }
 

@@ -18,14 +18,15 @@ const READY: &str = "WITH HELD SELECT json_object('run', own.run,
             AND given.parent = bug.id AND given.run IS NULL AND given.state = 'waiting')";
 const LANDED: &str = "SELECT proof -> '$.candidate' FROM run
     WHERE id = ?1 AND json_array_length(proof, '$.candidate.proof.rest') > 0";
-const APART: &str = "Reviewers refused one of the bugs that this patch repairs, and its part can't \
-    be taken out by itself. Take out all that only serves that bug, and keep the rest as it is.";
+const APART: &str = "One of the bugs that this patch repairs is out of the list, and its part \
+    can't be taken out by itself. Take out all that only serves that bug, and keep the rest as it \
+    is.";
 
 pub(super) struct Cut {
-    whole: Candidate,
+    whole: Step,
     refused: Vec<usize>,
-    fits: bool,
     told: Vec<(usize, String, String)>,
+    kept: Reply,
 }
 
 fn own_stages(run: &Trace) -> Result<&[journal::Stage]> {
@@ -67,47 +68,97 @@ impl Cut {
         (step, reply): (&mut Step, &mut Reply),
         sheet: &mut Sheet,
     ) -> Option<Self> {
-        let Step::Review(whole) = &*step else {
-            return None;
-        };
-        let bugs = whole.proof.rest.len() + 1;
+        let bugs = step.rest().len() + 1;
         assert!(bugs <= LISTED_MAX);
-        let refused = match &*reply {
-            Reply::Review(false) => (0..bugs).collect(),
-            Reply::Parted { refused, .. } => refused.clone(),
+        let refused: BTreeSet<_> = match (&*step, &*reply) {
+            _ if bugs == 1 => return None,
+            (Step::Review(_), Reply::Review(false)) => (0..bugs).collect(),
+            (Step::Review(_), Reply::Parted { refused, .. }) => refused.iter().copied().collect(),
+            (Step::Repair(_), Reply::Repair(Some(_))) | (Step::Verify(_), Reply::Verify { .. }) => {
+                sheet.refused.iter().map(|(nr, ..)| *nr).collect()
+            }
             _ => return None,
         };
-        if bugs == 1 {
-            return None;
-        }
-        let left = whole.part(&refused);
-        let is_fit = |left: &Candidate| round.snapshot.kept_tests(&round.plan, &left.edit).is_ok();
+        let refused: Vec<_> = refused.into_iter().collect();
+        let kept = match &*step {
+            _ if refused.is_empty() => return None,
+            Step::Verify(whole) | Step::Review(whole) => {
+                let left = whole.part(&refused);
+                let tests = left.map(|left| round.snapshot.kept_tests(&round.plan, &left.edit));
+                Reply::Parted {
+                    refused: refused.clone(),
+                    fits: tests.is_some_and(|tests| tests.is_ok()),
+                }
+            }
+            _ => (*reply).clone(),
+        };
         let cut = Self {
-            whole: whole.clone(),
-            fits: left.as_ref().is_some_and(is_fit),
+            whole: step.clone(),
             told: std::mem::take(&mut sheet.refused),
             refused,
+            kept,
         };
-        if cut.refused.len() == bugs {
-            return Some(cut);
-        }
-        if cut.refused.contains(&0) {
-            cut.blame(0, &mut sheet.meter);
-            sheet.correction = Some(json!({"review_summary": cut.why(0)}));
-            (*step, *reply) = (Step::Review(whole.of(0)), Reply::Review(false));
-        } else {
-            *reply = cut.reply();
-        }
-        assert!(!cut.told.is_empty());
+        cut.answer((step, reply), sheet);
         Some(cut)
     }
 
-    fn reply(&self) -> Reply {
+    fn answer(&self, (step, reply): (&mut Step, &mut Reply), sheet: &mut Sheet) {
         assert!(!self.refused.is_empty());
-        assert!(self.refused.len() <= self.whole.proof.rest.len());
-        Reply::Parted {
-            refused: self.refused.clone(),
-            fits: self.fits,
+        assert_eq!(step.action(), self.whole.action());
+        if !self.refused.contains(&0) {
+            (*step, *reply) = (self.left(), self.kept.clone());
+            return;
+        }
+        self.blame(0, &mut sheet.meter);
+        let is_all = self.refused.len() > self.whole.rest().len();
+        match &self.whole {
+            Step::Review(_) if is_all => {
+                if !self.told.is_empty() {
+                    let told = self.told.iter();
+                    let told = told.map(|(nr, _, why)| format!("bug {nr}: {why}"));
+                    let told: Vec<_> = told.collect();
+                    sheet.correction.get_or_insert_default()["review_summary"] = json!(told);
+                }
+                return;
+            }
+            Step::Review(_) => {
+                sheet.correction.get_or_insert_default()["review_summary"] = json!(self.why(0));
+                *reply = Reply::Review(false);
+            }
+            Step::Repair(_) => {
+                sheet.meter.reason = Some("unfixed".into());
+                sheet.correction = Some(json!({"patch_error": self.why(0)}));
+                *reply = Reply::Repair(None);
+            }
+            _ => sheet.is_gone = true,
+        }
+        *step = self.alone(0);
+        assert!(step.rest().is_empty() && reply.repair_failed());
+    }
+
+    fn left(&self) -> Step {
+        assert!(!self.refused.is_empty());
+        match &self.whole {
+            Step::Repair(proof) => {
+                let left = proof.without(&self.refused);
+                Step::Repair(left.expect("a mended bug"))
+            }
+            whole => whole.clone(),
+        }
+    }
+
+    fn alone(&self, nr: usize) -> Step {
+        assert!(nr <= self.whole.rest().len());
+        assert!(!self.whole.rest().is_empty());
+        let others = (0..=self.whole.rest().len()).filter(|at| *at != nr);
+        match &self.whole {
+            Step::Verify(whole) => Step::Verify(whole.of(nr)),
+            Step::Review(whole) => Step::Review(whole.of(nr)),
+            Step::Repair(proof) => {
+                let own = proof.without(&others.collect::<Vec<_>>());
+                Step::Repair(own.expect("a bug of this list"))
+            }
+            step => unreachable!("a list at {:?}", step.action()),
         }
     }
 
@@ -120,12 +171,12 @@ impl Cut {
     }
 
     fn blame(&self, nr: usize, meter: &mut Meter) {
-        assert!(nr <= self.whole.proof.rest.len());
+        assert!(nr <= self.whole.rest().len());
         for call in &mut meter.calls {
             let own = self.told.iter();
             let own = own.filter(|(_, by, _)| call.model.as_ref() == Some(by));
             let at: Vec<_> = own.map(|(at, ..)| *at).collect();
-            if !at.is_empty() {
+            if !at.is_empty() && matches!(self.whole, Step::Review(_)) {
                 let word = ["approved", "rejected"][usize::from(at.contains(&nr))];
                 call.reason = Some(word.into());
             }
@@ -140,26 +191,46 @@ impl Cut {
     }
 
     fn label(&self, nr: usize) -> &'static str {
-        assert!(nr <= self.whole.proof.rest.len());
-        assert!(!self.fits || self.refused.len() <= self.whole.proof.rest.len());
-        match self.refused.contains(&nr) {
-            true => "rejected",
-            false if self.fits => "approved",
-            false => "parted",
+        assert!(nr <= self.whole.rest().len());
+        assert!(!self.refused.is_empty());
+        let is_refused = self.refused.contains(&nr);
+        let fits = !self.is_parted();
+        match (&self.whole, is_refused) {
+            (Step::Repair(_), _) => ["proposed", "no_valid_edit"][usize::from(is_refused)],
+            (Step::Verify(_), _) => ["parted", "checks_failed"][usize::from(is_refused)],
+            (_, true) => "rejected",
+            (_, false) => ["parted", "approved"][usize::from(fits)],
         }
     }
 
     fn leads(&self, nr: usize) -> bool {
         assert!(nr > 0);
-        let kept = (0..=self.whole.proof.rest.len()).find(|at| !self.refused.contains(at));
+        let kept = (0..=self.whole.rest().len()).find(|at| !self.refused.contains(at));
         assert!(kept.is_some() || self.refused.contains(&nr));
         kept == Some(nr)
     }
 
+    fn is_parted(&self) -> bool {
+        assert!(!self.refused.is_empty());
+        matches!(self.kept, Reply::Parted { fits: false, .. })
+    }
+
     pub(super) fn part(&self, attempts: &mut Attempts) {
-        assert!(!self.fits);
-        assert!(self.refused.len() <= self.whole.proof.rest.len());
-        attempts.part(&self.whole, APART);
+        assert!(self.is_parted());
+        assert!(self.refused.len() <= self.whole.rest().len());
+        if let Step::Verify(whole) | Step::Review(whole) = &self.whole {
+            attempts.part(whole, APART);
+        }
+    }
+
+    fn give_back(&self, nr: usize, attempts: &mut Attempts) {
+        assert!(self.refused.contains(&nr));
+        let (prior, key) = match self.alone(nr) {
+            Step::Review(fix) => (json!({"replace_patch": fix.edit}), "review_summary"),
+            _ => (json!({"invalid_edit": true}), "patch_error"),
+        };
+        assert!(!matches!(self.whole, Step::Verify(_)));
+        attempts.returned(&prior, &self.why(nr), key);
     }
 }
 
@@ -225,28 +296,31 @@ impl Round {
     pub(super) fn part(&self, db: &Saving<'_>, cut: &Cut) -> Result<Vec<u64>> {
         let host = journal::trace(db, self.ticket.id)?.context("missing trace")?;
         let stages = own_stages(&host)?;
-        let count = cut.whole.proof.rest.len() + 1;
+        let count = cut.whole.rest().len() + 1;
         let (mut over, mut shares) = (vec![], 0);
-        for (one, nr) in cut.whole.proof.rest.iter().zip(1..) {
+        for (one, nr) in cut.whole.rest().iter().zip(1..) {
             let is_refused = cut.refused.contains(&nr);
             let due = is_refused || cut.leads(nr);
             let Some((mut run, row, mut next)) = waiting(db, one.run)?.filter(|_| due) else {
                 continue;
             };
-            run.share(stages, cut.label(nr), count, |meter| cut.blame(nr, meter));
+            run.share(stages, Some(cut.label(nr)), count, |meter| {
+                cut.blame(nr, meter);
+            });
+            shares += 1;
             next.attempts.proves_again |= run.run.base != host.run.base;
             run.run.base.clone_from(&host.run.base);
+            if is_refused && matches!(cut.whole, Step::Verify(_)) {
+                journal::save(db, &run)?;
+                state::end(db, run.run, Outcome::Stale)?;
+                continue;
+            }
             if is_refused {
-                next.attempts.refused(&cut.whole.of(nr), cut.why(nr));
+                cut.give_back(nr, &mut next.attempts);
                 let rounds = next.step.severity().rounds();
                 over.extend((next.attempts.retries.repairs >= rounds).then_some(one.run));
             } else {
-                run.changed.clone_from(&host.changed);
-                let step = Step::Review(cut.whole.clone()).advance(cut.reply());
-                next.step = step.map_err(|_| anyhow::anyhow!("a list without a next step"))?;
-                if !cut.fits {
-                    cut.part(&mut next.attempts);
-                }
+                self.lead(cut, (&mut run, &host), &mut next)?;
             }
             journal::save(db, &run)?;
             line::hold(db, row.id, 0)?;
@@ -254,7 +328,6 @@ impl Round {
             let kind = next.step.kind().context("a list without a next step")?;
             hand(db, &run.run, (&next, kind), Some(row))?;
             evidence(db, &run.run, &next.step)?;
-            shares += 1;
         }
         assert!(shares < count);
         assert!(over.len() <= shares);
@@ -264,6 +337,26 @@ impl Round {
             Ok(())
         })?;
         Ok(over)
+    }
+
+    fn lead(&self, cut: &Cut, (run, host): (&mut Trace, &Trace), next: &mut Next) -> Result<()> {
+        assert_ne!(run.run.id, host.run.id);
+        assert!(cut.refused.contains(&0));
+        run.changed.clone_from(&host.changed);
+        if let Reply::Repair(Some(edit)) = &cut.kept {
+            let patches = self.snapshot.patched(&self.plan, edit);
+            run.changed = self
+                .snapshot
+                .changed(&patches.context("an edit that fits")?);
+        }
+        let step = cut.left().advance(cut.kept.clone());
+        next.step = step.map_err(|_| anyhow::anyhow!("a list without a next step"))?;
+        next.attempts
+            .takes_over(own_stages(host)?[0].meter.model.as_ref());
+        if cut.is_parted() {
+            cut.part(&mut next.attempts);
+        }
+        Ok(())
     }
 }
 
@@ -281,7 +374,7 @@ pub(crate) fn land(db: &Saving<'_>, id: u64) -> Result<()> {
         let Some((mut run, ..)) = waiting(db, one.run)? else {
             continue;
         };
-        run.share(stages, "approved", rest.len() + 1, |_| ());
+        run.share(stages, None, rest.len() + 1, |_| ());
         run.run.base.clone_from(&host.run.base);
         run.run.proposal.clone_from(&host.run.proposal);
         run.changed.clone_from(&host.changed);

@@ -133,7 +133,8 @@ fn verify_stages(trace: &Trace, failure: &str, finders: &[String]) -> Result<()>
         .iter()
         .position(|s| s.action == Action::Publish)
         .context("missing publication")?;
-    let stages = &trace.stages[..=end];
+    let is_kept = |stage: &&journal::Stage| stage.result != "parted";
+    let stages = Vec::from_iter(trace.stages[..=end].iter().filter(is_kept));
     let last = |action| {
         stages
             .iter()
@@ -148,7 +149,7 @@ fn verify_stages(trace: &Trace, failure: &str, finders: &[String]) -> Result<()>
         proof + 1 == judge && judge < edit && (is_cut || edit + 4 == stages.len()),
         "incomplete verification sequence"
     );
-    let mut stages = stages[proof..=judge].iter().chain(&stages[edit..]);
+    let mut stages = stages[proof..=judge].iter().chain(&stages[edit..]).copied();
     let mut check = |action, label: &str| {
         stages
             .next()

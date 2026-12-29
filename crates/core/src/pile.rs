@@ -270,15 +270,19 @@ impl Candidate {
         Some(Self {
             proof,
             edit: self.edit.without(refused)?,
-            is_read: true,
+            is_read: self.is_read,
         })
     }
 
-    pub(crate) fn without(&self, refused: &[usize], fits: bool) -> Step {
+    pub(crate) fn without(&self, refused: &[usize], fits: bool, is_read: bool) -> Step {
         assert!(!self.proof.rest.is_empty());
         let part = self.part(refused).filter(|_| fits);
         let proof = self.proof.without(refused).map(Step::Repair);
         assert!(part.is_none() || proof.is_some());
+        let part = part.map(|part| Self {
+            is_read: self.is_read || is_read,
+            ..part
+        });
         let next = part.map(Step::Verify).or(proof);
         next.unwrap_or(Step::Stop(crate::Outcome::Rejected))
     }
