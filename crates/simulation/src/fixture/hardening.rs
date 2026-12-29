@@ -346,7 +346,6 @@ fn shelf(case: Sample) -> Result<()> {
     let other = fs::File::create(turn.with_file_name("check-0.lock"))?;
     other.lock()?;
     check().context("one check waits for another")?;
-    drop(other);
     FAILS.set(("drop", TAKEN));
     for _ in 0..2 {
         assert!(check().is_err(), "left a copy behind in silence");
