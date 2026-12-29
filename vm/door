@@ -1,0 +1,20 @@
+#!/bin/sh
+set -euf
+input=$(mktemp)
+trap 'rm -f "$input"' EXIT
+cat >"$input"
+size=$(wc -c <"$input")
+exec 3<"$input"
+rm "$input"
+set -- $SSH_ORIGINAL_COMMAND
+[ "$size" -eq "$1" ] || exit 255
+shift
+for word; do
+    shift
+    word=$(printf %s "${word#x}" | base64 -d && echo .)
+    set -- "$@" "${word%.}"
+done
+code=0
+sudo -n /usr/local/sbin/copy "$@" <&3 || code=$?
+[ "$code" -ne 255 ] || code=254
+exit "$code"

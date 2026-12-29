@@ -1,0 +1,12 @@
+#!/bin/sh
+set -eu
+input=$(mktemp)
+trap 'rm -f "$input"' EXIT
+cat >"$input"
+words=$(wc -c <"$input" | tr -d ' ')
+exec 3<"$input"
+rm "$input"
+for word; do
+    words="$words x$(printf %s "$word" | base64 | tr -d '\n')"
+done
+exec ssh -F "$HOME/.ssh/sandbox" sandbox "$words" <&3

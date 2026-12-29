@@ -5,7 +5,7 @@ use sha2::{Digest, Sha256};
 use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::fs::File;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
@@ -15,6 +15,8 @@ use symbiote_engine::{
 };
 
 const TOOL: &str = "/usr/local/sbin/copy";
+const AWAY: &str = "SYMBIOTE_AWAY";
+const CUT_OFF: i32 = 255;
 const STARTED: &[u8] = b"symbiote:started\n";
 const WAIT_SECS: u64 = 60;
 const BUSY: i32 = 75;
@@ -97,9 +99,14 @@ impl Machine for Vm {
     fn call(&self, args: &[&str], input: Vec<u8>, kept: [usize; 2], secs: u64) -> Result<Ran> {
         assert!(!args.is_empty());
         assert!(secs > WAIT_SECS);
-        let mut tool = Command::new("sudo");
-        let tool = tool.args(["-n", TOOL]).args(args).current_dir("/");
-        process::ended(tool, input, kept, secs)
+        let away = std::env::var_os(AWAY);
+        let mut tool = Command::new(away.as_deref().unwrap_or("sudo".as_ref()));
+        if away.is_none() {
+            tool.args(["-n", TOOL]);
+        }
+        let ran = process::ended(tool.args(args).current_dir("/"), input, kept, secs)?;
+        ensure!(away.is_none() || ran.code != CUT_OFF, "lost the line");
+        Ok(ran)
     }
 }
 
@@ -271,6 +278,17 @@ pub(crate) fn base(plan: &Plan) -> String {
     format!("base-{}", digest(&same))
 }
 
+fn locks() -> Result<PathBuf> {
+    let mut locks = storage_home()?;
+    assert!(locks.is_absolute());
+    if std::env::var_os(AWAY).is_some() {
+        locks.push("away");
+        std::fs::create_dir_all(&locks)?;
+    }
+    assert!(locks.is_dir());
+    Ok(locks)
+}
+
 fn lock_of(name: &str) -> Result<File> {
     assert!(!name.contains('/'));
     let key = if name.starts_with("talk-") {
@@ -280,7 +298,7 @@ fn lock_of(name: &str) -> Result<File> {
         name.to_owned()
     };
     let few = key.get(..LOCK_CHARS).context(MACHINE)?;
-    let locks = storage_home()?.join("bases");
+    let locks = locks()?.join("bases");
     std::fs::create_dir_all(&locks)?;
     assert!(few.len() > "base-".len());
     Ok(File::create(locks.join(few))?)
@@ -289,7 +307,7 @@ fn lock_of(name: &str) -> Result<File> {
 fn enter(name: &str) -> Result<File> {
     assert!(name.starts_with("temp-") || name.starts_with("talk-"));
     assert!(!name.contains('/'));
-    let gate = File::create(storage_home()?.join("copies.lock"))?;
+    let gate = File::create(locks()?.join("copies.lock"))?;
     gate.lock_shared()?;
     Ok(gate)
 }
@@ -311,7 +329,7 @@ pub fn make_room(machine: &dyn Machine) -> Result<bool> {
     if has_room(machine)? {
         return Ok(true);
     }
-    let turn = File::create(storage_home()?.join("cleaning.lock"))?;
+    let turn = File::create(locks()?.join("cleaning.lock"))?;
     if turn.try_lock().is_err() {
         turn.lock()?;
         return has_room(machine);
@@ -353,7 +371,7 @@ pub fn make_room(machine: &dyn Machine) -> Result<bool> {
 }
 
 fn discard(machine: &dyn Machine) -> Result<bool> {
-    let gate = File::create(storage_home()?.join("copies.lock"))?;
+    let gate = File::create(locks()?.join("copies.lock"))?;
     gate.lock()?;
     let names = names(machine)?;
     assert!(names.len() <= NAMES_BYTES_MAX);
@@ -388,7 +406,7 @@ fn build_ahead(machine: &dyn Machine, plan: &Plan) -> Result<()> {
     let (base, build) = (base(plan), &plan.recipe.build);
     assert!(!build.is_empty());
     let warm = warm(&base);
-    let turn = storage_home()?.join("bases").join(&base[..LOCK_CHARS]);
+    let turn = locks()?.join("bases").join(&base[..LOCK_CHARS]);
     let turn = File::create(turn.with_extension("build"))?;
     if turn.try_lock().is_err() || names(machine)?.contains(&warm) {
         return Ok(());

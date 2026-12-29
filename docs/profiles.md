@@ -42,6 +42,14 @@ sudo -iu symbiote sh /path/to/vm/check.sh
 
 The second command proves that the walls hold: it reports everything that gets through.
 
+A project with long checks can have its copies on a second machine, so that they don't slow the others down. Set that machine up the same way, and give the user `symbiote` there a key that opens nothing but the copies, as one line of `~/.ssh/authorized_keys`:
+
+```
+restrict,command="/usr/local/sbin/door" ssh-ed25519 AAAA…
+```
+
+`door` is `vm/door`. On the first machine, describe the way there in `~/.ssh/sandbox`, an SSH configuration with a host `sandbox`, and start that project's service with `SYMBIOTE_AWAY` set to the full path of `vm/away`. If the line breaks, the step is tried again later. Keys and saved work stay on the first machine.
+
 A project is prepared once for each commit and set of dependencies, with internet. Every model and every check then gets its own copy of that within a second, without internet. A copy takes only the space of what is changed in it. Prepared projects are kept; when less than 8 GB are free, the oldest that no step needs go first.
 
 A command of a model may take 2 minutes unless it asks for more, preparing a project 25, and a full check 50. Symbiote keeps 1.5 GB of the memory for itself, the checks have a quarter of the whole, and the models get the rest. Two full checks of a project run at once, but only one if the project has to be compiled. A check also goes first at the processors, so busy models don't make a test miss its time limit. When projects run as separate systemd services, each has its own processor share. To give the service `hunt-small` less, run `sudo systemctl set-property agents-hunt_small.slice CPUWeight=25`; the default is 100, and the name has `_` for everything but letters and digits. Services whose names differ only in that share one, so give them clearly different names. A check that runs out of time, memory or disk says nothing about a fix, so the step is tried again later.

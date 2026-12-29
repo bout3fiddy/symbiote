@@ -24,6 +24,7 @@ use symbiote_providers::machine::Machine;
 
 mod advisory;
 mod app;
+mod away;
 mod books;
 mod changes;
 mod checkpoint;
@@ -189,7 +190,7 @@ const BASICS: [Scene; 6] = [
     ("concurrent work", recovery::queue_replay),
 ];
 
-const SCENES: [Scene; 56] = [
+const SCENES: [Scene; 57] = [
     ("candidate checks", crate::gateway::checks::replay),
     ("known holes", advisory::holes),
     ("resolved update", preview::replay),
@@ -246,6 +247,7 @@ const SCENES: [Scene; 56] = [
     ("idle command", idle::replay),
     ("handed over", handover::replay),
     ("prepared copies", prepared::replay),
+    ("copies on another machine", away::replay),
 ];
 
 pub(super) fn fixture_bytes(path: impl AsRef<Path>) -> Result<Vec<u8>> {
