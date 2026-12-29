@@ -1,5 +1,5 @@
 use super::*;
-use crate::{Base, Trace, journal::WINDOW_MAX};
+use crate::{Base, Trace, journal};
 use serde_json::json;
 use symbiote_core::standing::weight;
 use symbiote_core::{Action, Feedback, Outcome};
@@ -43,9 +43,10 @@ impl Repo {
         }
         let (base, now_ms) = (self.base()?, crate::now_ms()?);
         let merged = self.merged_runs(&base.head)?;
-        let mut traces = self.traces(WINDOW_MAX)?;
+        let db = self.store().reader()?;
+        let mut traces = journal::traces(&db, journal::WINDOW_MAX)?;
         let trace_count = traces.len();
-        history.proven = self.proven(&traces)?;
+        history.proven = self.proven(&db, &traces)?;
         traces.retain(|trace| trace.run.base.branch == base.branch);
         let starts = policy.starts.get(&Action::Repair).cloned();
         let seed = traces
@@ -54,13 +55,13 @@ impl Repo {
         let given = (starts.unwrap_or_default(), Some(seed.sum()), need);
         history.economy = history.proven.economy(&traces, now_ms, given);
         history.standings.priced(history.economy.books.lambda);
-        history.open = self.read(OPEN, [json!(merged).to_string()])?;
+        history.open = db.read(OPEN, [json!(merged).to_string()])?;
         let sql = "WITH RECURSIVE below (id) AS (
                 SELECT id FROM line WHERE kind = 'bug' AND added_by IN ('agent', 'idle')
                 UNION SELECT line.id FROM below JOIN line ON line.parent = below.id
                 WHERE +line.kind IN ('files', 'bug')
             ) SELECT json_quote(id) FROM below";
-        let reported: BTreeSet<_> = self.read::<u64>(sql, [])?.into_iter().collect();
+        let reported: BTreeSet<_> = db.read::<u64>(sql, [])?.into_iter().collect();
         for trace in traces {
             let age_ms = now_ms.saturating_sub(trace.finished_ms.unwrap_or(now_ms));
             assert!(age_ms == 0 || trace.outcome.is_some());
@@ -81,7 +82,7 @@ impl Repo {
         }
         let weigh = |added_ms| weight(now_ms.saturating_sub(added_ms));
         history.proven.rate(&mut history.standings, weigh);
-        assert!(trace_count as u64 <= WINDOW_MAX);
+        assert!(trace_count as u64 <= journal::WINDOW_MAX);
         assert!(history.landed.len() + history.refuted.len() <= trace_count);
         assert!(history.covered.len() <= 2 * trace_count);
         assert!(history.refusals.len() <= trace_count);

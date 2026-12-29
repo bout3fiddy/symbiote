@@ -217,7 +217,8 @@ impl Repo {
         hunters: &[&str],
     ) -> Result<Option<Waiting>> {
         let now = crate::now_ms()?;
-        if !self.seats()?.has(Action::Hunt) || !self.is_quiet(now, tried, true)? {
+        let line = Self::queue(&self.store().moment()?, now)?;
+        if !line.seats.has(Action::Hunt) || !line.is_quiet(tried, true) {
             return Ok(None);
         }
         let asked = (json!(busy).to_string(), json!(hunters).to_string());

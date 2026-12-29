@@ -1,4 +1,4 @@
-use crate::database::{self, Saving, rows};
+use crate::database::{self, Reader, Saving, rows};
 use crate::{Plan, Repo, Sheet, Ticket, bugs, learning::Advice, line};
 use anyhow::{Context, Result, ensure};
 use rusqlite::Connection;
@@ -924,9 +924,9 @@ pub(crate) fn trace(db: &Connection, id: u64) -> Result<Option<Trace>> {
     Ok(trace)
 }
 
-pub(crate) fn traces(db: &Connection, last: u64) -> Result<Vec<Trace>> {
+pub(crate) fn traces(db: &Reader, last: u64) -> Result<Vec<Trace>> {
     ensure!((1..=WINDOW_MAX).contains(&last), "invalid window");
-    let traces = rows::<Trace>(db, TRACES, [last])?;
+    let traces = db.read::<Trace>(TRACES, [last])?;
     traces.iter().try_for_each(|run| run.validate(run.run.id))?;
     assert!(traces.windows(2).all(|w| w[0].run.id > w[1].run.id));
     Ok(traces)
@@ -1050,8 +1050,7 @@ impl Repo {
     }
 
     pub(crate) fn traces(&self, last: u64) -> Result<Vec<Trace>> {
-        let db = self.store().saved()?;
-        db.map_or(Ok(vec![]), |db| traces(&db, last))
+        traces(&self.store().reader()?, last)
     }
 
     pub fn written(&self, since: u64) -> Result<Vec<(u64, Value, Value)>> {

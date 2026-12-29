@@ -1,4 +1,4 @@
-use crate::{Repo, Trace, journal::Stage};
+use crate::{Repo, Trace, database::Reader, journal::Stage};
 use anyhow::Result;
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
@@ -52,7 +52,7 @@ pub(crate) struct Proven {
 }
 
 impl Repo {
-    pub(crate) fn proven(&self, traces: &[Trace]) -> Result<Proven> {
+    pub(crate) fn proven(&self, db: &Reader, traces: &[Trace]) -> Result<Proven> {
         let has_landed = |trace: &&Trace| trace.outcome == Some(Outcome::Landed);
         let is_real = |trace: &&Trace| trace.feedback != Some(Feedback::FalsePositive);
         let real = traces.iter().filter(has_landed).filter(is_real);
@@ -61,7 +61,7 @@ impl Repo {
             .iter()
             .filter(|run| run.harness_epoch >= HARNESS_EPOCH);
         let since = own.map(|run| run.started_ms).min();
-        let rows = since.map(|since| self.read(ROWS, [since])).transpose()?;
+        let rows = since.map(|since| db.read(ROWS, [since])).transpose()?;
         let rows: Vec<Told> = rows.unwrap_or_default();
         assert!(rows.is_sorted_by(|newer, older| newer.0 > older.0));
         let (mut right, mut flawed) = (bugs.clone(), BTreeSet::new());

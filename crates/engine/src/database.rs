@@ -20,6 +20,8 @@ const _: () = {
 
 pub type Saving<'a> = Transaction<'a>;
 
+pub(crate) struct Reader(Option<Connection>);
+
 pub struct Database {
     path: PathBuf,
     schema: &'static str,
@@ -55,6 +57,17 @@ pub fn rows<T: DeserializeOwned>(
         found.push(serde_json::from_str(text)?);
     }
     Ok(found)
+}
+
+impl Reader {
+    pub(crate) fn read<T: DeserializeOwned>(
+        &self,
+        sql: &str,
+        params: impl Params,
+    ) -> Result<Vec<T>> {
+        let db = self.0.as_ref();
+        db.map_or(Ok(vec![]), |db| rows(db, sql, params))
+    }
 }
 
 impl Database {
@@ -109,9 +122,20 @@ impl Database {
         is_there.then(|| self.open()).transpose()
     }
 
-    pub fn read<T: DeserializeOwned>(&self, sql: &str, params: impl Params) -> Result<Vec<T>> {
+    pub(crate) fn reader(&self) -> Result<Reader> {
+        self.saved().map(Reader)
+    }
+
+    pub(crate) fn moment(&self) -> Result<Reader> {
         let db = self.saved()?;
-        db.map_or(Ok(vec![]), |db| rows(&db, sql, params))
+        assert!(db.iter().all(|db| db.is_autocommit()));
+        db.iter().try_for_each(|db| db.execute_batch("BEGIN"))?;
+        assert!(db.iter().all(|db| !db.is_autocommit()));
+        Ok(Reader(db))
+    }
+
+    pub fn read<T: DeserializeOwned>(&self, sql: &str, params: impl Params) -> Result<Vec<T>> {
+        self.reader()?.read(sql, params)
     }
 
     pub fn change<T>(&self, work: impl FnOnce(&Saving<'_>) -> Result<T>) -> Result<T> {

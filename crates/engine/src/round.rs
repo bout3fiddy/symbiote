@@ -33,6 +33,13 @@ enum Turn {
     Ended(Box<Record>),
 }
 
+struct Look {
+    line: line::Queue,
+    paused: Vec<(u64, Option<Action>, Rank)>,
+    open_runs: usize,
+    can_hunt: bool,
+}
+
 enum Tried {
     Row(Waiting),
     Run(u64),
@@ -115,21 +122,22 @@ impl Controller<'_> {
         if let Some(fix) = self.repo.take_recheck(now_ms()?, can_ask, &is_out) {
             return Ok(Some(Turn::Recheck(Box::new(fix))));
         }
-        let due = self.repo.due(can_ask, &is_out)?;
+        let mut look = self.look()?;
+        let due = look.due(can_ask, &is_out);
         for rank in [Rank::Report, Rank::Asked] {
             if due.is_none_or(|(_, due)| due > rank)
-                && let Some(round) = self.start(hunters, rank, tried)?
+                && let Some(round) = self.start(&mut look, hunters, rank, tried)?
             {
                 return Box::new(round).begin(self);
             }
         }
         let Some((id, _)) = due else {
-            let round = self.simulate().unwrap_or_else(|error| {
+            let round = self.simulate(&look).unwrap_or_else(|error| {
                 eprintln!("Left the simulator out: {error:#}");
                 None
             });
             let round = match round {
-                None => self.start(hunters, Rank::Own, tried)?,
+                None => self.start(&mut self.look()?, hunters, Rank::Own, tried)?,
                 round => round,
             };
             return round.map_or(Ok(None), |round| Box::new(round).begin(self));
@@ -232,13 +240,22 @@ impl Controller<'_> {
         Ok((plan, snapshot))
     }
 
-    fn is_full(&self) -> Result<bool> {
-        Ok(self.repo.open_runs()? >= state::HISTORY_MAX)
+    fn look(&self) -> Result<Look> {
+        let (now_ms, options) = (now_ms()?, &self.options);
+        let db = self.repo.store().moment()?;
+        let look = Look {
+            line: Repo::queue(&db, now_ms)?,
+            paused: Repo::paused(&db, now_ms)?,
+            open_runs: Repo::open_runs(&db)?,
+            can_hunt: options.can_ask && Repo::hunts(&db, now_ms)? < options.hunts_per_day,
+        };
+        assert!(options.can_ask || !look.can_hunt);
+        assert!(look.paused.len() <= look.open_runs);
+        Ok(look)
     }
 
-    fn simulate(&mut self) -> Result<Option<Round>> {
-        let is_open = self.repo.seats()?.has(Action::Simulate);
-        if !is_open || self.is_full()? {
+    fn simulate(&mut self, look: &Look) -> Result<Option<Round>> {
+        if !look.line.seats.has(Action::Simulate) || look.is_full() {
             return Ok(None);
         }
         let Some((runtime, slice)) = self.repo.slice()? else {
@@ -254,20 +271,19 @@ impl Controller<'_> {
 
     fn start(
         &mut self,
+        look: &mut Look,
         hunters: &[&str],
         rank: Rank,
         tried: &mut Option<Tried>,
     ) -> Result<Option<Round>> {
-        if self.is_full()? {
-            return Ok(None);
-        }
-        let can_ask = self.options.can_ask;
-        let can_hunt = can_ask && self.repo.hunts_today()? < self.options.hunts_per_day;
-        let is_open = can_ask && rank == Rank::Own && self.repo.seats()?.has(Action::Hunt);
-        let mut offered = self.repo.offered(now_ms()?)?.into_iter();
+        let (line, can_ask, can_hunt) = (&look.line, self.options.can_ask, look.can_hunt);
+        assert!(can_ask || !can_hunt);
+        let is_open = can_ask && rank == Rank::Own && line.seats.has(Action::Hunt);
+        let mut offered = line.offered.iter();
         let is_new = offered.any(|row| row.rank <= rank && row.starts(rank, can_ask, can_hunt));
-        let is_idle = is_open && self.repo.is_quiet(now_ms()?, &BTreeSet::new(), can_hunt)?;
-        if !is_new && !is_idle {
+        let is_idle = is_open && line.is_quiet(&BTreeSet::new(), can_hunt);
+        assert!(rank == Rank::Own || !is_idle);
+        if !is_new && !is_idle || look.is_full() {
             return Ok(None);
         }
         let inventory = self.inventory()?;
@@ -277,6 +293,7 @@ impl Controller<'_> {
         let may = (rank, can_ask, can_hunt);
         let mut selection = Selection::resolve(self.repo, &mut plan, hunters, may, tried)?;
         let Some(step) = selection.start.take() else {
+            *look = self.look()?;
             return Ok(None);
         };
         assert_eq!(plan.base, base);

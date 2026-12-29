@@ -189,8 +189,13 @@ impl Repo {
     pub(crate) fn finders(&self, run: &Trace) -> Result<Vec<String>> {
         assert_ne!(run.run.bug, Some(0));
         let key = run.fingerprint.as_deref();
-        let (runs, mut finders) = related(&self.store().open()?, Some(run.run.id), key)?;
-        finders.extend(self.read::<String>(SEARCHERS, (run.run.row, LOOKS_MAX - 1))?);
+        let db = self.store().open()?;
+        let (runs, mut finders) = related(&db, Some(run.run.id), key)?;
+        finders.extend(rows::<String>(
+            &db,
+            SEARCHERS,
+            (run.run.row, LOOKS_MAX - 1),
+        )?);
         ensure!(
             runs.iter().any(|saved| saved.run.id == run.run.id),
             "missing trace"

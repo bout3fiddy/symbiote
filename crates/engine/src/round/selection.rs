@@ -162,10 +162,11 @@ impl Selection {
         let runtime = plan.recipe.runtime;
         let busy = repo.held_files(Action::Hunt, &plan.base.head)?;
         let held = repo.held_files(Action::Prove, &plan.base.head)?;
-        let mut offered = repo.offered(now_ms()?)?;
+        let line = Repo::queue(&repo.store().moment()?, now_ms()?)?;
+        let mut offered = line.offered;
         let is_own = rank == Rank::Own;
         let is_idle = is_own && offered.iter().all(|row| row.step != Action::Prove);
-        let is_idle = is_idle && repo.seats()?.has(Action::Prove);
+        let is_idle = is_idle && line.seats.has(Action::Prove);
         if is_idle && list_failure(repo, plan)? {
             offered = repo.offered(now_ms()?)?;
         }

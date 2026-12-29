@@ -1,5 +1,5 @@
 use super::*;
-use database::rows;
+use database::{Reader, rows};
 use line::{Body, Row};
 use symbiote_core::line::{Kind, Rank};
 use symbiote_core::schedule::CutOff;
@@ -89,6 +89,32 @@ pub(crate) fn cut_off(db: &Saving<'_>, run: u64, by: CutOff) -> Result<bool> {
     Ok(!left.is_given_up())
 }
 
+impl Look {
+    pub(super) fn due(&self, can_ask: bool, is_out: &impl Fn(&u64) -> bool) -> Option<(u64, Rank)> {
+        let is_open = |step: Action| can_ask || step.is_free();
+        let begun = self.line.offered.iter();
+        let begun = begun.filter(|row| matches!(row.kind, Kind::Proof | Kind::Fix));
+        let begun = begun.filter(|row| is_open(row.step));
+        let mut due =
+            Vec::from_iter(begun.filter_map(|row| Some((row.run?, row.rank.min(Rank::Proven)))));
+        for (run, step, rank) in &self.paused {
+            if step.is_none_or(|step| is_open(step) && self.line.seats.has(step)) {
+                due.push((*run, *rank));
+            }
+        }
+        assert!(due.len() <= state::HISTORY_MAX);
+        due.retain(|(run, _)| !is_out(run));
+        assert!(due.iter().all(|(run, _)| *run > 0));
+        due.into_iter().min_by_key(|(_, rank)| *rank)
+    }
+
+    pub(super) fn is_full(&self) -> bool {
+        assert!(self.open_runs <= state::HISTORY_MAX);
+        assert!(self.open_runs >= self.paused.len());
+        self.open_runs == state::HISTORY_MAX
+    }
+}
+
 impl Repo {
     pub fn working(&self) -> Result<Vec<Working>> {
         let sql = "SELECT json_object('id', run.id, 'action', action,
@@ -103,31 +129,7 @@ impl Repo {
         Ok(runs)
     }
 
-    pub(super) fn due(
-        &self,
-        can_ask: bool,
-        is_out: &impl Fn(&u64) -> bool,
-    ) -> Result<Option<(u64, Rank)>> {
-        let now_ms = now_ms()?;
-        let is_open = |step: Action| can_ask || step.is_free();
-        let begun = self.offered(now_ms)?.into_iter();
-        let begun = begun.filter(|row| matches!(row.kind, Kind::Proof | Kind::Fix));
-        let begun = begun.filter(|row| is_open(row.step));
-        let seats = self.seats()?;
-        let mut due =
-            Vec::from_iter(begun.filter_map(|row| Some((row.run?, row.rank.min(Rank::Proven)))));
-        for (run, step, rank) in self.paused(now_ms)? {
-            if step.is_none_or(|step| is_open(step) && seats.has(step)) {
-                due.push((run, rank));
-            }
-        }
-        assert!(due.len() <= state::HISTORY_MAX);
-        due.retain(|(run, _)| !is_out(run));
-        assert!(due.iter().all(|(run, _)| *run > 0));
-        Ok(due.into_iter().min_by_key(|(_, rank)| *rank))
-    }
-
-    pub(crate) fn paused(&self, now_ms: u64) -> Result<Vec<(u64, Option<Action>, Rank)>> {
+    pub(crate) fn paused(db: &Reader, now_ms: u64) -> Result<Vec<(u64, Option<Action>, Rank)>> {
         let sql = line::climbing(
             "SELECT coalesce(record ->> '$.run.bug', record ->> '$.run.row') FROM run
                 WHERE id IN (SELECT id FROM unfinished WHERE after_ms <= ?1)",
@@ -139,7 +141,7 @@ impl Repo {
                     AND up.id = coalesce(run.record ->> '$.run.bug', run.record ->> '$.run.row')
                 WHERE after_ms <= ?1 ORDER BY run.id",
         );
-        let paused = self.read::<(u64, Value, Rank)>(&sql, [now_ms])?;
+        let paused = db.read::<(u64, Value, Rank)>(&sql, [now_ms])?;
         assert!(paused.len() <= state::HISTORY_MAX);
         assert!(paused.iter().all(|(run, ..)| *run > 0));
         let step = |step| serde_json::from_value::<Step>(step).ok()?.action();
@@ -166,13 +168,12 @@ impl Repo {
         Ok((next.clone(), Some(row)))
     }
 
-    pub(super) fn open_runs(&self) -> Result<usize> {
+    pub(super) fn open_runs(db: &Reader) -> Result<usize> {
         let sql = "SELECT id FROM working UNION SELECT id FROM unfinished
             UNION SELECT run FROM line
                 WHERE state = 'waiting' AND kind IN ('proof', 'fix') AND run IS NOT NULL";
-        let runs = self.read::<u64>(&format!("SELECT json_quote(id) FROM ({sql})"), [])?;
+        let runs = db.read::<u64>(&format!("SELECT json_quote(id) FROM ({sql})"), [])?;
         assert!(runs.iter().all(|run| *run > 0));
-        assert!(runs.len() <= state::HISTORY_MAX);
         Ok(runs.len())
     }
 

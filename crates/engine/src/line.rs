@@ -7,7 +7,7 @@ mod told;
 mod whole;
 
 use crate::acceptance::Approved;
-use crate::database::{self, Saving, rows};
+use crate::database::{self, Reader, Saving, rows};
 use crate::{Overruled, Repo, Runtime, Undo, journal::PROOF_BYTES_MAX};
 use anyhow::{Context, Result, bail, ensure};
 pub(crate) use basis::{missed, put_off, standing, untried, write_down};
@@ -323,6 +323,23 @@ pub struct Row {
     pub after_ms: u64,
 }
 
+pub(crate) struct Queue {
+    waiting: Vec<Waiting>,
+    pub(crate) offered: Vec<Waiting>,
+    pub(crate) seats: Seats,
+}
+
+impl Queue {
+    pub(crate) fn is_quiet(&self, tried: &BTreeSet<u64>, can_hunt: bool) -> bool {
+        let mut waiting = self.waiting.clone();
+        waiting.retain(|row| row.kind >= Kind::Bug || !tried.contains(&row.id));
+        assert!(waiting.len() + tried.len() >= self.waiting.len());
+        waiting.retain(|row| can_hunt || row.kind != Kind::Files);
+        assert!(waiting.len() <= self.waiting.len());
+        is_quiet(&waiting, &self.seats)
+    }
+}
+
 impl Bug {
     pub fn draft(self) -> Draft {
         let title = self.claim.as_ref().map(|claim| claim.title.clone());
@@ -596,53 +613,41 @@ impl Repo {
         Ok(found)
     }
 
-    fn waiting(&self, now_ms: u64) -> Result<Vec<Waiting>> {
-        let offered = format!(", {HELD} {OFFERED}");
-        let waiting = self.read::<Waiting>(&climbing(DUE, &offered), [now_ms])?;
+    pub(crate) fn queue(db: &Reader, now_ms: u64) -> Result<Queue> {
+        let sql = climbing(DUE, &format!(", {HELD} {OFFERED}"));
+        let waiting = db.read::<Waiting>(&sql, [now_ms])?;
         assert!(waiting.len() / (Kind::Approval as usize + 1) <= OPEN_MAX as usize);
         assert!(waiting.iter().all(|row| row.id > 0));
-        Ok(waiting)
+        let mut was_idle = false;
+        if waiting.iter().any(|row| row.is_idle) {
+            let last = db.read::<u8>(&climbing(LAST, WAS_IDLE), [])?;
+            was_idle = last.iter().any(|is_idle| *is_idle > 0);
+        }
+        let working = db.read::<Action>("SELECT json_quote(action) FROM working", [])?;
+        assert!(working.len() <= crate::state::HISTORY_MAX);
+        assert!(!working.contains(&Action::Plan));
+        let seats = Seats::new(working, crate::places()?);
+        let offered = line_up(waiting.clone(), &seats, was_idle);
+        assert!(offered.len() <= waiting.len());
+        Ok(Queue {
+            waiting,
+            offered,
+            seats,
+        })
     }
 
     pub fn offered(&self, now_ms: u64) -> Result<Vec<Waiting>> {
-        let waiting = self.waiting(now_ms)?;
-        let count = waiting.len();
-        let mut was_idle = false;
-        if waiting.iter().any(|row| row.is_idle) {
-            let last = self.read::<u8>(&climbing(LAST, WAS_IDLE), [])?;
-            was_idle = last.iter().any(|is_idle| *is_idle > 0);
-        }
-        let offered = line_up(waiting, &self.seats()?, was_idle);
-        assert!(offered.len() <= count);
-        Ok(offered)
-    }
-
-    pub(crate) fn is_quiet(
-        &self,
-        now_ms: u64,
-        tried: &BTreeSet<u64>,
-        can_hunt: bool,
-    ) -> Result<bool> {
-        let mut waiting = self.waiting(now_ms)?;
-        let count = waiting.len();
-        waiting.retain(|row| row.kind >= Kind::Bug || !tried.contains(&row.id));
-        assert!(waiting.len() + tried.len() >= count);
-        waiting.retain(|row| can_hunt || row.kind != Kind::Files);
-        Ok(is_quiet(&waiting, &self.seats()?))
+        Ok(Self::queue(&self.store().moment()?, now_ms)?.offered)
     }
 
     pub fn hunts_today(&self) -> Result<u32> {
-        let now = crate::now_ms()?;
-        let hunts = self.read::<u32>(&climbing(TODAY, HUNTS), [now - now % DAY_MS])?;
-        assert!(now >= DAY_MS);
-        assert!(hunts.len() <= 1);
-        Ok(hunts.into_iter().sum())
+        Self::hunts(&self.store().reader()?, crate::now_ms()?)
     }
 
-    pub(crate) fn seats(&self) -> Result<Seats> {
-        let working = self.read::<Action>("SELECT json_quote(action) FROM working", [])?;
-        assert!(working.len() <= crate::state::HISTORY_MAX);
-        assert!(!working.contains(&Action::Plan));
-        Ok(Seats::new(working, crate::places()?))
+    pub(crate) fn hunts(db: &Reader, now_ms: u64) -> Result<u32> {
+        let hunts = db.read::<u32>(&climbing(TODAY, HUNTS), [now_ms - now_ms % DAY_MS])?;
+        assert!(now_ms >= DAY_MS);
+        assert!(hunts.len() <= 1);
+        Ok(hunts.into_iter().sum())
     }
 }
