@@ -201,6 +201,8 @@ fn check_diagnostic(corr: &Value) -> Result<()> {
     assert!(diag.len() <= 16 * 1024);
     assert!(diag.contains("Expected: 5"));
     assert!(diag.contains("Received: 99"));
+    let earlier = corr["earlier_failures"].to_string();
+    assert!(earlier.contains("Received: 99"), "forgot why it failed");
     assert!(
         failed.contains(&json!(["other.test.ts", "preserves equal five"])),
         "missing verify check diagnostic: {corr}"

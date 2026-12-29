@@ -16,6 +16,7 @@ DIAGNOSTIC_BYTES_MAX = 16 * 1024
 DIAGNOSTIC_HEAD_BYTES = 4 * 1024
 DIAGNOSTIC_SIGNALS_BYTES = 4 * 1024
 DIAGNOSTIC_TAIL_BYTES = 7 * 1024
+DIAGNOSTIC_MARKS_BYTES = 64
 SCAN_BYTES_MAX = 4 * 1024 * 1024
 FAILED_TESTS_MAX = 128
 PROBE_FAULTS_MAX = 12
@@ -110,23 +111,53 @@ def scan_ranges(size):
     return [(0, half), (size - half, size)]
 
 
+def is_signal(line):
+    trimmed = line.lstrip()
+    return (
+        trimmed.startswith(
+            (
+                "(fail) ",
+                "AssertionError:",
+                "error:",
+                "Error:",
+                "FAIL ",
+                "FAILED ",
+                "--- FAIL:",
+                "Expected:",
+                "Received:",
+                "actual:",
+                "expected:",
+                "not ok ",
+                "assertion `",
+                "left: ",
+                "right: ",
+            )
+        )
+        or "error TS" in line
+        or "error[E" in line
+        or " panicked at " in line
+        or re.fullmatch(TEST_FAILED.get(RECIPE["runtime"], "(?!)"), line)
+    )
+
+
 def diagnostic_excerpt(log):
     size = log.seek(0, os.SEEK_END)
     if size == 0:
         return None
-    if size <= DIAGNOSTIC_BYTES_MAX:
-        log.seek(0)
-        return clip_bytes(log.read(size).decode("utf-8", "replace"), DIAGNOSTIC_BYTES_MAX)
+    is_whole = size <= DIAGNOSTIC_BYTES_MAX
     log.seek(0)
-    head = log.read(DIAGNOSTIC_HEAD_BYTES).decode("utf-8", "replace")
+    head = log.read(size if is_whole else DIAGNOSTIC_HEAD_BYTES).decode("utf-8", "replace")
+    spare = DIAGNOSTIC_BYTES_MAX - len(head.encode("utf-8")) - DIAGNOSTIC_MARKS_BYTES
+    room = min(DIAGNOSTIC_SIGNALS_BYTES, spare)
     signals = []
     signal_bytes = 0
     last_signal = None
+    is_panic = False
     for start, end in scan_ranges(size):
         log.seek(start)
         if start > 0:
             log.readline(OUTPUT_BYTES_MAX)
-        while log.tell() < end and signal_bytes < DIAGNOSTIC_SIGNALS_BYTES:
+        while log.tell() < end and signal_bytes < room:
             raw = log.readline(OUTPUT_BYTES_MAX)
             if not raw:
                 break
@@ -135,49 +166,25 @@ def diagnostic_excerpt(log):
                     raw = log.readline(OUTPUT_BYTES_MAX)
                 continue
             line = raw.decode("utf-8", "replace").rstrip("\r\n")
-            trimmed = line.lstrip()
-            if trimmed in ("Error:", "error:"):
+            if line.lstrip() in ("Error:", "error:"):
                 continue
-            if (
-                trimmed.startswith(
-                    (
-                        "(fail) ",
-                        "AssertionError:",
-                        "error:",
-                        "Error:",
-                        "FAIL ",
-                        "FAILED ",
-                        "--- FAIL:",
-                        "Expected:",
-                        "Received:",
-                        "actual:",
-                        "expected:",
-                        "not ok ",
-                        "assertion `",
-                        "left: ",
-                        "right: ",
-                    )
-                )
-                or "error TS" in line
-                or "error[E" in line
-                or " panicked at " in line
-                or re.fullmatch(TEST_FAILED.get(RECIPE["runtime"], "(?!)"), line)
-            ):
+            if is_panic or is_signal(line):
+                is_panic = " panicked at " in line
                 item = clip_bytes(line, 320)
                 if item == last_signal:
                     continue
                 last_signal = item
                 cost = len(item.encode("utf-8")) + 1
-                if signal_bytes + cost > DIAGNOSTIC_SIGNALS_BYTES:
+                if signal_bytes + cost > room:
                     break
                 signals.append(item)
                 signal_bytes += cost
-    log.seek(max(0, size - DIAGNOSTIC_TAIL_BYTES))
-    tail = log.read(DIAGNOSTIC_TAIL_BYTES).decode("utf-8", "replace")
-    parts = [head]
-    if signals:
-        parts.append("...[failures]...\n" + "\n".join(signals))
-    parts.append("...[tail]...\n" + tail)
+    parts = ["[failures]\n" + "\n".join(signals)] if signals else []
+    if not is_whole:
+        log.seek(max(0, size - DIAGNOSTIC_TAIL_BYTES))
+        tail = log.read(DIAGNOSTIC_TAIL_BYTES).decode("utf-8", "replace")
+        parts.append("...[tail]...\n" + tail)
+    parts.append("...[head]...\n" + head if parts else head)
     return clip_bytes("\n".join(parts), DIAGNOSTIC_BYTES_MAX)
 
 
