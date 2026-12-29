@@ -27,6 +27,7 @@ struct Hands {
     is_tangled: bool,
     is_red: bool,
     fails_first: bool,
+    is_mended: bool,
     is_split: bool,
     is_hard: bool,
     proves_again: bool,
@@ -45,6 +46,7 @@ pub(super) fn replay() -> Result<()> {
         || moved_after_refusal("other.ts"),
         older_companion,
         red_without,
+        removed_twice,
         inseparable,
         all_refused,
         spent,
@@ -216,6 +218,11 @@ impl Workers for Hands {
                 if is_red {
                     sheet.correction = Some(json!({"check_diagnostic": WHY}));
                 }
+                let is_gone = fix.is_read && std::mem::take(&mut self.is_mended);
+                if is_gone {
+                    sheet.refused = vec![(1, String::new(), WHY.into())];
+                }
+                let is_red = is_red || is_gone;
                 sheet.meter.checks = vec![Check {
                     phase: "check".into(),
                     index: 0,
@@ -516,6 +523,20 @@ fn older_companion() -> Result<()> {
         assert_eq!(hands.proves_again, is_older, "credited on an old proof");
         all_landed(&repo)?;
     }
+    Ok(())
+}
+
+fn removed_twice() -> Result<()> {
+    let dir = tempdir()?;
+    let repo = proven(dir.path(), &ordinary())?;
+    let mut hands = Hands {
+        is_mended: true,
+        ..picky(&["three"], usize::MAX)
+    };
+    drive(&repo, &mut hands)?;
+    let due = [round_of(3), vec![(Verify, 2), (Verify, 1), (Review, 1)]].concat();
+    let seen = work_seen(&hands);
+    assert!(seen.starts_with(&due), "landed unread: {seen:?}");
     Ok(())
 }
 

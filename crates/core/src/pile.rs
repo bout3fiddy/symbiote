@@ -318,10 +318,7 @@ impl Candidate {
         let part = self.part(refused).filter(|_| fits);
         let proof = self.proof.without(refused).map(Step::Repair);
         assert!(part.is_none() || proof.is_some());
-        let part = part.map(|part| Self {
-            is_read: self.is_read || is_read,
-            ..part
-        });
+        let part = part.map(|part| Self { is_read, ..part });
         let next = part.map(Step::Verify).or(proof);
         next.unwrap_or(Step::Stop(crate::Outcome::Rejected))
     }
