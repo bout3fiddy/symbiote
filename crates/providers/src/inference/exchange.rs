@@ -403,7 +403,7 @@ impl Conversation {
         let is_open = if is_same {
             chat.dispute() == stage["dispute"]
         } else {
-            chat.can_carry_on(task, desk)
+            chat.can_carry_on(task, stage, desk)
         };
         if !is_open || desk.original.is_some() && !desk.is_there()? {
             desk.original = None;
@@ -440,12 +440,23 @@ impl Conversation {
             .map_or(Value::Null, |told| told["dispute"].clone())
     }
 
-    fn can_carry_on(&self, task: &Exchange<'_>, desk: &Desk<'_>) -> bool {
+    fn bugs(&self) -> Value {
+        assert!(self.messages.len() >= OPENING);
+        assert!(!self.model.is_empty());
+        let Message::User(stage) = &self.messages[OPENING - 1] else {
+            return Value::Null;
+        };
+        let stage = serde_json::from_str::<Value>(stage).unwrap_or_default();
+        stage["evidence"]["bugs"].clone()
+    }
+
+    fn can_carry_on(&self, task: &Exchange<'_>, stage: &Value, desk: &Desk<'_>) -> bool {
         assert!(!self.messages.is_empty());
         assert!(!self.base.is_empty());
         let is_excluded = task.without.contains(&self.model);
         let is_long = json!(self.messages).to_string().len() > REUSED_BYTES_MAX;
-        self.answer.is_some() && self.base == desk.base() && !is_excluded && !is_long
+        let is_open = self.answer.is_some() && self.base == desk.base();
+        is_open && !is_excluded && !is_long && self.bugs() == stage["evidence"]["bugs"]
     }
 
     fn said(&self) -> Vec<&str> {

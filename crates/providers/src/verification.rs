@@ -9,7 +9,7 @@ use anyhow::{Context, Result, ensure};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::fs;
-use symbiote_core::REPLAYS;
+use symbiote_core::{Proof, REPLAYS};
 use symbiote_engine::{Check, Plan, RUNNER, SOURCE_BYTES_MAX, Snapshot, bounded};
 
 pub use differential::known_failures;
@@ -225,6 +225,12 @@ struct Existing<'a> {
     path: &'a str,
     title: &'a str,
     command: Vec<String>,
+}
+
+pub(crate) fn proofs(proof: &Proof) -> impl Iterator<Item = &Proof> {
+    assert!(!proof.failure.is_empty());
+    assert!(proof.rest.iter().all(|one| one.proof.rest.is_empty()));
+    std::iter::once(proof).chain(proof.rest.iter().map(|one| &one.proof))
 }
 
 pub(crate) fn probe_of<'a>(

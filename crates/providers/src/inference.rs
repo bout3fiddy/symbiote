@@ -5,6 +5,7 @@ mod intent;
 mod panel;
 mod places;
 
+use crate::verification::proofs;
 use crate::{
     catalog::MODELS,
     desk::Desk,
@@ -20,7 +21,8 @@ use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::time::Instant;
 use symbiote_core::knobs::KNOBS;
-use symbiote_core::{Action, Claim, Edit, Reply, Step, clipped};
+use symbiote_core::pile::Part;
+use symbiote_core::{Action, Claim, Edit, Proof, Reply, Step, clipped};
 use symbiote_engine::{
     Check, Meter, PROBE_BYTES_MAX, Plan, Runtime, Sheet, Snapshot, TITLE_BYTES_MAX, now_ms,
 };
@@ -29,6 +31,7 @@ const TURNS_MAX: usize = 120;
 const CLAIM_TEXT_CHARS_MAX: usize = 1024;
 const SUMMARY_CHARS_MAX: usize = 600;
 const DRAFT_PROJECTION_CHARS_MAX: usize = 16 * 1024;
+const PIECE_BYTES_MAX: usize = 400;
 const JSON_OBJECT_TRIES_MAX: usize = 64;
 const JSON_TEXT_BYTES_MAX: usize = 2 * REPLY_BYTES_MAX as usize;
 const _: () = {
@@ -53,7 +56,12 @@ pub fn ask(
 
     let prior = sheet.correction.as_ref().map(|told| &told["prior"]);
     let draft = prior.and_then(|prior| Edit::deserialize(&prior["replace_patch"]).ok());
-    let ((id, effort), message) = context::prepare(step, plan, sheet, is_mend)?;
+    let ((id, effort), mut message) = context::prepare(step, plan, sheet, is_mend)?;
+    if let Step::Repair(proof) = step
+        && !proof.rest.is_empty()
+    {
+        list(&mut message, proof, (plan, snapshot))?;
+    }
     let prefix = context::prefix(plan, snapshot, step, sheet.fast)?;
     let origin = sheet.origin.clone();
     let files = standing(step, plan, snapshot)?;
@@ -83,7 +91,7 @@ pub fn ask(
     sheet.meter.model = Some(id.to_owned());
     match step {
         Step::Hunt => hunt(model, task, &message, sheet).map(Reply::Hunt),
-        Step::Repair(_) => repair(model, task, &message, sheet),
+        Step::Repair(_) => repair(model, task, &message, sheet, step.rest().len() + 1),
         _ => bail!("invalid response stage"),
     }
 }
@@ -237,14 +245,21 @@ fn repair(
     task: Exchange<'_>,
     stage: &Value,
     sheet: &mut Sheet,
+    bugs: usize,
 ) -> Result<Reply> {
     assert!(stage["evidence"].is_object());
+    assert!(sheet.refused.is_empty());
     let draft = task.checked(model, stage, sheet, |data, _, desk| {
-        let edit = proposal(&data, desk)?;
+        let edit = proposal(&data, desk, bugs)?;
         Ok(edit.map_err(|why| json!({"patch_error": why})))
     })?;
     let draft = match draft {
-        Ok(edit) => Some(after(edit, task, sheet)?),
+        Ok((edit, left)) => {
+            let writer = sheet.meter.model.clone().context("no writer")?;
+            let left = left.into_iter();
+            sheet.refused = left.map(|(nr, why)| (nr, writer.clone(), why)).collect();
+            Some(apart(after(edit, task, sheet)?, (task.plan, task.snapshot)))
+        }
         Err(problem) => {
             sheet.meter.reason = Some("invalid_edit".into());
             sheet.correction = Some(problem);
@@ -284,7 +299,10 @@ fn after(edit: Edit, task: Exchange<'_>, sheet: &mut Sheet) -> Result<Edit> {
         ..edit.clone()
     });
     let (plan, snapshot) = desk.place;
-    let changed = edits.and_then(|edit| snapshot.fitting(plan, edit).ok());
+    let paths = |edit: &Edit| Vec::from_iter(edit.edits.iter().map(|own| own.path.clone()));
+    let is_same = |new: &Edit| edit.parts.is_empty() || paths(new) == paths(&edit);
+    let changed = edits.filter(is_same);
+    let changed = changed.and_then(|edit| snapshot.fitting(plan, edit).ok());
     assert!(code == 0 || changed.is_none());
     let is_refused = code == 0 && changed.is_none();
     sheet.meter.checks.push(Check {
@@ -297,21 +315,150 @@ fn after(edit: Edit, task: Exchange<'_>, sheet: &mut Sheet) -> Result<Edit> {
     Ok(changed.unwrap_or(edit))
 }
 
-fn proposal(data: &Value, desk: &mut Desk<'_>) -> Result<Result<Edit, String>> {
+fn list(stage: &mut Value, proof: &Proof, (plan, snapshot): (&Plan, &Snapshot)) -> Result<()> {
+    assert!(!proof.rest.is_empty());
+    let targets = proof.rest.iter().map(|one| &one.target);
+    let targets = std::iter::once(&plan.target).chain(targets);
+    let bugs = targets.zip(proofs(proof)).enumerate();
+    let bugs = bugs.map(|(nr, (path, own))| {
+        let claim = &own.claim;
+        let is_other = *path != plan.target;
+        let source = is_other.then(|| context::read_source(snapshot, path));
+        let source = source.transpose()?;
+        let told = [&claim.evidence, &claim.fix].into_iter().flatten();
+        let told: Vec<_> = told.filter(|_| nr > 0).map(String::as_str).collect();
+        Ok(json!({
+            "bug": nr,
+            "path": path,
+            "claim": claim,
+            "failure": own.failure,
+            "judge_reasons": own.judge_reasons,
+            "source": source.as_deref().map(context::page),
+            "places": places::places(plan, snapshot, &told),
+        }))
+    });
+    let bugs = bugs.collect::<Result<Vec<_>>>()?;
+    assert_eq!(bugs.len(), proof.rest.len() + 1);
+    let rules = stage["instructions"].as_str().context("no instructions")?;
+    let rules = format!("{rules}\n{}", include_str!("../prompts/repair_list.txt"));
+    stage["instructions"] = json!(rules);
+    stage["evidence"] = json!({"bugs": bugs});
+    let stage = stage.as_object_mut().context("no stage")?;
+    stage.remove("judge_reasons");
+    Ok(())
+}
+
+#[derive(Deserialize)]
+struct Mended {
+    bug: usize,
+    #[serde(default)]
+    pieces: Vec<usize>,
+    test: Option<String>,
+    unfixed: Option<String>,
+}
+
+type Left = Vec<(usize, String)>;
+
+fn split(edit: &mut Edit, data: &Value, bugs: usize) -> Result<Left, String> {
+    assert!(bugs > 1);
+    assert!(edit.parts.is_empty());
+    let pieces = edit.edits.iter().enumerate().map(|(nr, own)| {
+        let cut = [&own.before, &own.after].map(|text| clipped(text, PIECE_BYTES_MAX));
+        json!({"piece": nr, "path": own.path, "before": cut[0], "after": cut[1]})
+    });
+    let pieces = json!(Vec::from_iter(pieces));
+    let refuse = |why: &str| format!("{why}. The pieces of your patch, each cut short: {pieces}");
+    let mended = Vec::<Mended>::deserialize(&data["bugs"]);
+    let mut mended = mended.map_err(|why| refuse(&format!("invalid \"bugs\": {why}")))?;
+    mended.sort_by_key(|own| own.bug);
+    if !mended.iter().map(|own| own.bug).eq(0..bugs) {
+        let last = bugs - 1;
+        return Err(refuse(&format!(
+            "\"bugs\" needs each bug from 0 to {last} once"
+        )));
+    }
+    let mut left = vec![];
+    for Mended {
+        bug,
+        pieces,
+        test,
+        unfixed,
+    } in mended
+    {
+        match clean_summary(unfixed) {
+            Some(why) => left.push((bug, why)),
+            None => edit.parts.push(Part { pieces, test }),
+        }
+    }
+    if edit.parts.is_empty() {
+        return Err(refuse("mend at least one bug of the list"));
+    }
+    if !edit.is_split(edit.parts.len()) {
+        return Err(refuse(
+            "each mended bug needs its pieces, and each piece a bug that it serves",
+        ));
+    }
+    assert_eq!(edit.parts.len() + left.len(), bugs);
+    edit.test.clone_from(&edit.parts[0].test);
+    if edit.parts.len() == 1 {
+        edit.parts.clear();
+    }
+    assert!(left.len() < bugs);
+    Ok(left)
+}
+
+fn apart(edit: Edit, (plan, snapshot): (&Plan, &Snapshot)) -> Edit {
+    if edit.parts.is_empty() {
+        return edit;
+    }
+    let mut new = edit.clone().by_test();
+    let paths: Vec<_> = new.edits.iter().map(|own| own.path.clone()).collect();
+    for (at, path) in paths.iter().enumerate() {
+        if new.parts.iter().any(|part| part.pieces.contains(&at)) {
+            continue;
+        }
+        let is_beside = |part: &&mut Part| part.pieces.iter().any(|own| paths[*own] == *path);
+        let beside = new.parts.iter_mut().filter(is_beside);
+        beside.for_each(|part| part.pieces.push(at));
+    }
+    let text = |edit: &Edit| {
+        let files = snapshot.patched(plan, edit)?.into_iter();
+        Some(
+            files
+                .map(|file| (file.path, file.contents))
+                .collect::<Vec<_>>(),
+        )
+    };
+    assert!(edit.is_split(edit.parts.len()));
+    assert_eq!(new.parts.len(), edit.parts.len());
+    assert_eq!(new.edits.len(), paths.len());
+    let is_same = new.is_split(new.parts.len()) && text(&new) == text(&edit);
+    if is_same { new } else { edit }
+}
+
+fn proposal(
+    data: &Value,
+    desk: &mut Desk<'_>,
+    bugs: usize,
+) -> Result<Result<(Edit, Left), String>> {
     let edits = match desk.edits()? {
         Ok(edits) => edits,
         Err(why) => return Ok(Err(why)),
     };
     assert!(!edits.is_empty());
     let text = |key: &str| data[key].as_str().map(str::to_owned);
-    let edit = Edit {
+    let mut edit = Edit {
         edits,
         test: text("test"),
         invariant: clean_summary(text("invariant")),
         parts: vec![],
     };
     let (plan, snapshot) = desk.place;
-    Ok(snapshot.fitting(plan, edit))
+    let left = match bugs {
+        1 => Ok(vec![]),
+        _ => split(&mut edit, data, bugs),
+    };
+    Ok(left.and_then(|left| Ok((snapshot.fitting(plan, edit)?, left))))
 }
 
 fn clean_text(text: Option<String>, max: usize) -> Option<String> {
