@@ -66,7 +66,7 @@ export function bugs_by(facts: Facts, now: number) {
 }
 
 export type Stand = { step: string; since_ms: number; is_now: boolean; until_ms?: number }
-export type Open = Stand & { id: number; title: string; file: string; severity: Severity; first_ms: number; run: number; is_proven: boolean }
+export type Open = Stand & { id: number; title: string; file: string; severity: Severity; first_ms: number; run: number; is_proven: boolean; rule?: number | undefined }
 export const given_up = 'stopped'
 export const resting = 'resting'
 export const piles = [given_up, resting, ...order]
@@ -81,8 +81,8 @@ function stand_of({ yard }: Facts, row: BugRow | undefined, last: Run | undefine
 
 export function stands_of(facts: Facts, { open, claims }: Pick<ReturnType<typeof bugs_by>, 'open' | 'claims'>): Open[] {
   const still = (bug: Bug) => (bug.kind === 'ready' ? 'publish' : bug.word === disagree ? 'judge' : bug.rests_until_ms ? resting : given_up)
-  const proven = open.map((bug) => ({ id: bug.id, title: bug.title, file: bug.file, severity: severity_of(bug.severity), first_ms: proved_ms(bug), run: bug.runs.at(-1)!.id, is_proven: true, until_ms: bug.rests_until_ms, ...stand_of(facts, bug.row, bug.runs.at(-1), still(bug), bug.first_ms) }))
-  const rest = claims.map((claim) => ({ id: claim.id, title: claim.title, file: claim.file, severity: claim.severity, first_ms: claim.found_ms, run: claim.row?.run ?? 0, is_proven: false, ...stand_of(facts, claim.row, undefined, 'prove', claim.found_ms) }))
+  const proven = open.map((bug) => ({ id: bug.id, title: bug.title, file: bug.file, severity: severity_of(bug.severity), first_ms: proved_ms(bug), run: bug.runs.at(-1)!.id, is_proven: true, rule: bug.row?.rule, until_ms: bug.rests_until_ms, ...stand_of(facts, bug.row, bug.runs.at(-1), still(bug), bug.first_ms) }))
+  const rest = claims.map((claim) => ({ id: claim.id, title: claim.title, file: claim.file, severity: claim.severity, first_ms: claim.found_ms, run: claim.row?.run ?? 0, is_proven: false, rule: claim.row?.rule, ...stand_of(facts, claim.row, undefined, 'prove', claim.found_ms) }))
   return [...proven, ...rest]
 }
 

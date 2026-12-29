@@ -3,7 +3,9 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks'
 import { severity_of } from './health'
 import { Passenger } from './parts'
 import type { Stop, Wait } from './queue'
+import { box_most } from './queue'
 
+export type Held = { stop: number; seats: Seats; pitch: number }
 type Spot = { left: number; right: number; floor: number; exit_x: number; exit_y: number }
 type Rider = { wait: Wait; stop: number; seat: number; gone_ms: number }
 export type Seats = (number | null)[]
@@ -38,7 +40,10 @@ export const rows_of = (count: number, wide: number) => Math.ceil(Math.min(count
 const across = (wide: number) => Math.max(4, Math.floor(wide / step_x))
 const from_middle = (k: number) => (k % 2 ? (k + 1) / 2 : -k / 2)
 
-function place(spot: Spot, nr: number, centred: boolean): { x: number; y: number } {
+const slot_x = 20
+
+function place(spot: Spot, nr: number, centred: boolean, pitch: number): { x: number; y: number } {
+  if (pitch) return { x: spot.left + 3 + (nr % box_most) * slot_x, y: spot.floor + Math.floor(nr / box_most) * pitch - tall }
   const wide = spot.right - spot.left
   const most = across(wide)
   const [row, column] = [Math.floor(nr / most), nr % most]
@@ -51,11 +56,12 @@ export function use_spots(own: RefObject<HTMLElement>): Spot[] {
   const [spots, keep] = useState<Spot[]>([])
   useLayoutEffect(() => {
     const read = () => {
-      const next = [...own.current!.children].map((each) => {
-        const stop = each as HTMLElement
-        const [queue, platform] = [stop.querySelector<HTMLElement>('.queue')!, stop.querySelector<HTMLElement>('.platform')!]
-        const left = stop.offsetLeft + queue.offsetLeft
-        return { left, right: left + queue.offsetWidth, floor: stop.offsetTop + queue.offsetTop + queue.offsetHeight, exit_x: stop.offsetLeft + platform.offsetLeft + platform.offsetWidth / 2 - body / 2, exit_y: stop.offsetTop + platform.offsetTop + 16 }
+      const home = own.current!.getBoundingClientRect()
+      const next = [...own.current!.querySelectorAll<HTMLElement>('.queue')].map((each) => {
+        const queue = each.getBoundingClientRect()
+        const exit = (each.parentElement!.querySelector('.platform') ?? each).getBoundingClientRect()
+        const [left, exit_y] = [queue.left - home.left, exit.top - home.top + 16].map(Math.round) as [number, number]
+        return { left, right: left + Math.round(queue.width), floor: Math.round(queue.bottom - home.top), exit_x: Math.round(exit.left - home.left + exit.width / 2 - body / 2), exit_y }
       })
       keep((old) => (JSON.stringify(old) === JSON.stringify(next) ? old : next))
     }
@@ -67,18 +73,19 @@ export function use_spots(own: RefObject<HTMLElement>): Spot[] {
   return spots
 }
 
-export function Crowd({ stops, spots, at, centred }: { stops: Stop[]; spots: Spot[]; at: number; centred: boolean }) {
+export function Crowd({ stops, spots, at, centred, held }: { stops: Stop[]; spots: Spot[]; at: number; centred: boolean; held: Held }) {
   const seats = useRef<Seats[]>([])
   const riders = useRef(new Map<number, Rider>())
   const [, again] = useState(0)
   const real_ms = performance.now()
   const here = new Set<number>()
   seats.current = stops.map(({ waiting }, stop) => {
-    const next = seat(seats.current[stop] ?? [], waiting.map(({ row }) => row.id))
+    const next = stop === held.stop ? held.seats : seat(seats.current[stop] ?? [], waiting.map(({ row }) => row.id))
     const by_id = new Map(waiting.map((wait) => [wait.row.id, wait]))
     next.slice(0, crowd_most).forEach((id, nr) => {
-      here.add(id!)
-      riders.current.set(id!, { wait: by_id.get(id!)!, stop, seat: nr, gone_ms: 0 })
+      if (id === null) return
+      here.add(id)
+      riders.current.set(id, { wait: by_id.get(id)!, stop, seat: nr, gone_ms: 0 })
     })
     return next
   })
@@ -98,7 +105,7 @@ export function Crowd({ stops, spots, at, centred }: { stops: Stop[]; spots: Spo
     <div class="crowded" aria-hidden="true">
       {[...riders.current].sort(([a], [b]) => a - b).map(([id, { wait, stop, seat: nr, gone_ms }]) => {
         const spot = spots[stop]!
-        const { x, y } = gone_ms ? { x: spot.exit_x, y: spot.exit_y } : place(spot, nr, centred)
+        const { x, y } = gone_ms ? { x: spot.exit_x, y: spot.exit_y } : place(spot, nr, centred, stop === held.stop ? held.pitch : 0)
         const push = Math.min(push_most, Math.max(0.6, stops[stop]!.waiting.length / push_from / 2))
         return <i key={id} data-gone={gone_ms ? '' : undefined} style={{ transform: `translate(${x.toFixed(1)}px, ${y.toFixed(1)}px)`, zIndex: gone_ms ? 99 : 90 - Math.floor(nr / across(spot.right - spot.left)), '--push': push.toFixed(2) }}><Passenger harm={severity_of(wait.row.harm)} tired={at - wait.from_ms > tired_ms} seed={id} /></i>
       })}

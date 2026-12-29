@@ -38,6 +38,9 @@ const ROWS: &str = "WITH part AS MATERIALIZED (
             AND bug.id IN (SELECT max(id) FROM line WHERE kind = 'bug' GROUP BY same),
             (SELECT record ->> '$.finished_ms' + (?3 << min(max(bug.takes, 3), 16) - 1) FROM run
                 WHERE id = bug.run AND record ->> '$.feedback' IS NOT 'false-positive'), NULL),
+        'rule', iif(bug.state = 'done', NULL, (SELECT rule.id FROM line AS rule
+            WHERE rule.id = up.parent AND up.kind = 'files' AND rule.kind = 'invariant'
+                AND rule.added_by <> 'symbiote')),
         'harm', bug.harm, 'file', iif(bug.state = 'done', NULL, bug.body ->> '$.target'),
         'title', iif(bug.state = 'done', NULL, substr(bug.words, 1, 240)),
         'run', iif(bug.state = 'done', NULL, coalesce(part.run, bug.run)),

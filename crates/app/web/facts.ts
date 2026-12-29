@@ -47,9 +47,10 @@ export const cost = (bug: Bug) => bug.runs.reduce((sum, r) => sum + spent(r), bu
 export const answered = (run: Run) => run.steps.some((s) => ['found', 'no_finding', 'reproduced', 'did_not_fail'].includes(s.result))
 export const order = ['hunt', 'prove', 'judge', 'repair', 'verify', 'review', 'publish']
 export const early = ['simulate', 'read', 'derive', 'find']
-export const step_names: Record<string, string> = { simulate: 'Simulator', read: 'Read docs', derive: 'Invariants', find: 'Find files', hunt: 'Read', prove: 'Prove', judge: 'Check', repair: 'Fix', verify: 'Test', review: 'Review', publish: 'Merge', baseline: 'Old bugs' }
+export const step_names: Record<string, string> = { simulate: 'Simulator', read: 'Read docs', derive: 'Invariants', find: 'Find files', hunt: 'Read', prove: 'Prove', judge: 'Check', repair: 'Repair', verify: 'Test', review: 'Review', publish: 'Merge', baseline: 'Old bugs' }
 
 export const stage_means: Record<string, string> = { hunt: 'Look for a bug', prove: 'Write a failing test', judge: 'Ask a second model', repair: 'Write the change', verify: 'Run every test', review: 'Review the fix', publish: 'Add it to the project' }
+export const stages = [{ name: 'Find', steps: ['hunt', 'prove', 'judge'] }, { name: 'Fix', steps: ['repair', 'verify', 'review', 'publish'] }]
 export const action_of = (run: Run) => (order.includes(run.steps.at(-1)?.action ?? '') ? run.steps.at(-1)!.action : 'hunt')
 export const stage_of = (run: Run) => step_names[action_of(run)]!
 export const is_early = (run: Run) => early.includes(run.steps[0]?.action ?? '')

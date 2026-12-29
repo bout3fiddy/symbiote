@@ -33,7 +33,7 @@ export function workers_of({ going, learning, yard }: Facts): Worker[] {
 
 const early: Record<string, string> = { read: 'read', derive: 'write', find: 'check' }
 const looks: Record<Verb, string> = { Reading: 'read', Searching: 'check', Testing: 'test', Writing: 'write' }
-export const look_of = (verb: Verb, stage: string) => (verb === 'Writing' && stage === 'Fix' ? 'fix' : looks[verb])
+export const look_of = (verb: Verb, stage: string) => (verb === 'Writing' && stage === 'Repair' ? 'fix' : looks[verb])
 
 function moved(workers: Worker[], lives: Map<number, Live>): Worker[] {
   return workers.map((worker) => {

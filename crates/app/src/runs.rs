@@ -41,6 +41,7 @@ pub struct Run {
     pub finished_ms: Option<u64>,
     pub end: End,
     pub merged: bool,
+    pub with: Vec<u64>,
     pub title: Option<String>,
     pub severity: Option<String>,
     pub story: Option<String>,
@@ -173,6 +174,20 @@ fn near(trace: &Value) -> Vec<String> {
     out
 }
 
+fn companions(proof: &Value) -> Vec<u64> {
+    let lists = [
+        &proof["candidate"]["proof"]["rest"],
+        &proof["proof"]["rest"],
+        &proof["rest"],
+    ];
+    let rest = lists.into_iter().find_map(Value::as_array);
+    let runs = rest.into_iter().flatten();
+    let runs: Vec<u64> = runs.filter_map(|one| one["run"].as_u64()).collect();
+    assert!(runs.len() <= rest.map_or(0, Vec::len));
+    assert!(runs.iter().all(|run| *run > 0));
+    runs
+}
+
 fn last_reason(steps: &[Step]) -> &str {
     assert!(steps.len() <= STEPS_MAX);
     let is_bad = |step: &&Step| matches!(&*step.result, "error" | "interrupted");
@@ -234,6 +249,7 @@ fn summary(trace: &Value, proof: &Value, hunt_nano_usd: u64) -> Result<Run> {
         finished_ms: trace["finished_ms"].as_u64(),
         end: End::of(outcome, reason),
         merged: outcome == Some(Outcome::Landed),
+        with: companions(proof),
         title,
         severity: text(&claim["severity"]),
         story: text(&claim["claim"]),

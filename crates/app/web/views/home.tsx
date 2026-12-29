@@ -14,7 +14,7 @@ import { Ground, Wide } from '../whole'
 import { use_rules } from './invariants'
 import { Marks } from './inside'
 import { Doors } from './measures'
-import { FileRow, OpenRows, Stands } from './shared'
+import { FileRow, OpenPiles, OpenRows } from './shared'
 import { use_tabs } from '../tabbed'
 
 const day = 86_400_000
@@ -201,7 +201,7 @@ export function Home({ facts, now, size }: { facts: Facts; now: number; size: nu
             </div>
           )}
           {shows('Health') && <Ends facts={facts} now={now} most={narrow ? narrow_shown : ends_shown} />}
-          {stands.length > 0 && shows('Bugs') && <div class="full ruled opens"><Stands stands={stands} now={now} /></div>}
+          {stands.length > 0 && shows('Bugs') && <div class="full ruled opens"><OpenPiles facts={facts} stands={stands} now={now}>{severities.map((each) => <State key={each} kind={each} />)}<State kind="claimed" /></OpenPiles></div>}
           {shows('Bugs') && <div class="side"><OverDays days={bugs.days} /></div>}
           {shown.length > 0 && shows('Bugs') && (
             <div class="wide">

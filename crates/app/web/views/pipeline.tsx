@@ -1,11 +1,11 @@
 import { useEffect, useMemo, useRef, useState } from 'preact/hooks'
 import type { Facts } from '../facts'
-import { ago, base, file_of, many, since, span, stage_means, step_names, time } from '../facts'
+import { ago, base, file_of, many, since, span, stage_means, stages, step_names, time } from '../facts'
 import { severity_of } from '../health'
 import { to_inside } from '../links'
 import { Agent, Lines, Row, State, Words } from '../parts'
-import type { Stop } from '../queue'
-import { landed_in, log_of, stops_at } from '../queue'
+import type { Box, Stop } from '../queue'
+import { box_most, boxes_of, landed_in, log_of, pile, stops_at } from '../queue'
 import type { Seats as Seated } from '../crowd'
 import { Crowd, rows_of, seat, step_y, use_spots } from '../crowd'
 import type { Run } from '../store'
@@ -20,6 +20,8 @@ const queue_top = 14
 const crew_wide = 6
 const crew_narrow = 3
 const rows_most = 6
+const [boxes_wide, boxes_narrow] = [7, 4]
+const pitch = 34
 
 function Seats({ taken, places }: { taken: number; places: number }) {
   return <span class="seats" role="img" aria-label={`${taken} of ${places} places in use`}>{Array.from({ length: places }, (_, k) => <i key={k} data-on={k < taken ? '' : undefined} />)}</span>
@@ -28,17 +30,18 @@ function Seats({ taken, places }: { taken: number; places: number }) {
 function Inside({ stop, now, is_past }: { stop: Stop; now: number; is_past: boolean }) {
   const { action, waiting, working } = stop
   const own = useRef<HTMLDivElement>(null)
+  const is_pile = action === pile
   useEffect(() => own.current!.scrollIntoView({ block: 'nearest', behavior: 'smooth' }), [action])
   return (
     <div class="aboard" ref={own}>
-      <section>
+      {!is_pile && <section>
         <Words firm>{working.length ? `At work in ${step_names[action]}` : `Nobody is at work in ${step_names[action]}`}</Words>
         <div class="list">{working.slice(0, rows_most).map((run, k, all) => <Row key={run.id} href={to_inside('run', run.id)} lead={<Agent size={28} does={step_names[action]!} seed={run.id} />} title={file_of(run)} note={run.title ?? ''} end={is_past ? <span /> : <Words kind="small" tone="quiet">{span(now - since(run))}</Words>} last={k === all.length - 1} />)}</div>
         {working.length > rows_most && <Words kind="small" tone="quiet">{`and ${working.length - rows_most} more`}</Words>}
-      </section>
+      </section>}
       <section>
-        <Words firm>{waiting.length ? `Waiting for ${step_names[action]}, the longest wait first` : `Nothing waits for ${step_names[action]}`}</Words>
-        <div class="list">{waiting.slice(0, rows_most).map(({ row, title, file, from_ms }, k, all) => <Row key={row.id} href={row.run ? to_inside('run', row.run) : file ? to_inside('file', file) : ''} title={title || base(file) || 'A bug that is settled now'} note={`${title && file ? `${base(file)}, ` : ''}waiting for ${span(now - from_ms)}, found ${ago(row.found_ms, now)}`} end={row.harm ? <State kind={severity_of(row.harm)} /> : <span />} last={k === all.length - 1} />)}</div>
+        <Words firm>{is_pile ? 'Waiting in the pile, the longest wait first' : waiting.length ? `Waiting for ${step_names[action]}, the longest wait first` : `Nothing waits for ${step_names[action]}`}</Words>
+        <div class="list">{waiting.slice(0, rows_most).map(({ row, title, file, from_ms }, k, all) => <Row key={row.id} href={row.run ? to_inside('run', row.run) : file ? to_inside('file', file) : ''} title={title || base(file) || 'A bug that is settled now'} note={`${title && file ? `${base(file)}, ` : ''}waiting ${span(now - from_ms)}, found ${ago(row.found_ms, now)}`} end={row.harm ? <State kind={severity_of(row.harm)} /> : <span />} last={k === all.length - 1} />)}</div>
         {waiting.length > rows_most && <Words kind="small" tone="quiet">{`and ${waiting.length - rows_most} more`}</Words>}
       </section>
     </div>
@@ -119,7 +122,7 @@ function Platform({ name, working, cells, stuck, now }: { name: string; working:
         const run = by_id.get(seats.current[k] ?? -1)
         if (run) shown.current[k] = run
         const last = shown.current[k]
-        return last ? <a key={k} data-off={run ? undefined : ''} tabIndex={run ? 0 : -1} aria-hidden={!run} href={to_inside('run', last.id)} title={now ? `${file_of(last)}, ${span(now - since(last))}` : file_of(last)} aria-label={`${name}: ${file_of(last)}`}><Agent size={28} does={name} wears={name} seed={k * 7 + 1} /></a> : <span key={k} />
+        return last ? <a key={k} data-off={run ? undefined : ''} tabIndex={run ? 0 : -1} aria-hidden={!run} href={to_inside('run', last.id)} title={`${file_of(last)}${last.with?.length ? `, ${last.with.length + 1} bugs together` : ''}${now ? `, ${span(now - since(last))}` : ''}`} aria-label={`${name}: ${file_of(last)}`}><Agent size={28} does={name} wears={name} seed={k * 7 + 1} />{!!last.with?.length && <span class="carries">{[last.id, ...last.with].map((id) => <i key={id} />)}</span>}</a> : <span key={k} />
       })}
       <span class="more-of"><Words kind="small" firm tone="work">{more > 0 ? `+${more}` : ''}</Words></span>
       {stuck && <span class="nobody" role="img" aria-label="Nobody on it" title="Nobody on it" />}
@@ -127,11 +130,39 @@ function Platform({ name, working, cells, stuck, now }: { name: string; working:
   )
 }
 
+function Pile({ boxes, slots, count, by, plays, open, press, high }: { boxes: Box[]; slots: Seated; count: number; by: number; plays: boolean; open: boolean; press: () => void; high: number }) {
+  const by_id = new Map(boxes.map((box) => [box.id, box]))
+  const more = boxes.length - slots.filter((id) => id !== null).length
+  const says = `Pile: ${many(count, 'proven bug')} waiting for up to two others in the same file. ${turned(by)} than an hour ago`
+  return (
+    <section class="pile">
+      <button class="sign" onClick={press} aria-expanded={open} aria-label={says} title={says}>
+        <Words firm>Pile</Words>
+        <span class="count"><Words kind="figure">{String(count)}</Words><span class="turns-by" data-off={plays ? '' : undefined}><Change by={by} /></span></span>
+      </button>
+      <div class="boxes">
+        <div class="queue" style={{ height: pitch - 5 }} />
+        {Array.from({ length: high }, (_, k) => {
+          const box = by_id.get(slots[k] ?? -1)
+          return <a key={k} class="box" data-full={box?.waits.length === box_most ? '' : undefined} data-empty={box ? undefined : ''} {...(box?.file ? { href: to_inside('file', box.file) } : {})} title={box ? `${many(box.waits.length, 'bug')} in ${base(box.file)}` : ''}><span class="slots"><i /><i /><i /></span><Words kind="small" cut>{box ? base(box.file) : ''}</Words></a>
+        })}
+      </div>
+      <span class="more-of"><Words kind="small" firm tone="quiet">{more > 0 ? `+${more}` : ''}</Words></span>
+    </section>
+  )
+}
+
+function use_slots(boxes: Box[], high: number): Seated {
+  const slots = useRef<Seated>([])
+  slots.current = seat(slots.current, boxes.map(({ id }) => id))
+  return Array.from({ length: high }, (_, k) => slots.current[k] ?? null)
+}
+
 export function Pipeline({ facts, now, narrow }: { facts: Facts; now: number; narrow: boolean }) {
   const [open, turn] = useState('')
   const [moment, move] = useState(moments)
   const [plays, play] = useState(false)
-  const line = useRef<HTMLOListElement>(null)
+  const line = useRef<HTMLDivElement>(null)
   const spots = use_spots(line)
   const is_past = moment < moments
   const held = useRef(now)
@@ -146,17 +177,33 @@ export function Pipeline({ facts, now, narrow }: { facts: Facts; now: number; na
   const at = held.current - (moments - beat) * moment_ms
   const stops = useMemo(() => stops_at(log, at), [log, at])
   const before = useMemo(() => stops_at(log, at - hour_ms), [log, at])
-  const most = useMemo(() => stops.map((_, k) => Math.max(...day.map((each) => each.stops[k]!.waiting.length))), [day])
+  const most = useMemo(() => stops.map(({ action }, k) => (action === pile ? 0 : Math.max(...day.map((each) => each.stops[k]!.waiting.length)))), [day])
   const deep = most.map((count, k) => queue_top + step_y * Math.max(1, rows_of(count, spots[k] ? spots[k]!.right - spots[k]!.left : 160)) + 6)
   const deepest = Math.max(...deep)
+  const piled = stops.findIndex(({ action }) => action === pile)
+  const boxes = useMemo(() => boxes_of(stops[piled]!.waiting), [stops])
+  const high = narrow ? boxes_narrow : boxes_wide
+  const slots = use_slots(boxes, high)
+  const seats = slots.flatMap((id) => {
+    const own = boxes.find((box) => box.id === id)?.waits ?? []
+    return Array.from({ length: box_most }, (_, k) => own[k]?.row.id ?? null)
+  })
   const landed = useMemo(() => ({ now: landed_in(log, at - hour_ms, at), before: landed_in(log, at - 2 * hour_ms, at - hour_ms) }), [log, at])
   const taken = is_past ? stops.reduce((sum, { working }) => sum + working.length, 0) : facts.yard.active.length
   const places = facts.yard.places ?? 0
   const chosen = stops.find(({ action }) => action === open)
-  const crowd = useMemo(() => <Crowd stops={stops} spots={spots} at={at} centred={!narrow} />, [stops, spots, narrow])
-  const metro = useMemo(() => (
-    <ol class="metro" ref={line}>
-      {stops.map(({ action, waiting, working }, k) => {
+  const crowd = useMemo(() => <Crowd stops={stops} spots={spots} at={at} centred={!narrow} held={{ stop: piled, seats, pitch }} />, [stops, spots, narrow, seats.join()])
+  const by_hour = (k: number) => stops[k]!.waiting.length - before[k]!.waiting.length
+  const metro = useMemo(() => stages.map(({ name: stage, steps }) => {
+    const busy = stops.filter(({ action }) => steps.includes(action)).reduce((sum, { working }) => sum + working.length, 0)
+    return [
+      stage === 'Fix' && <Pile key={pile} boxes={boxes} slots={slots} count={stops[piled]!.waiting.length} by={by_hour(piled)} plays={plays} open={open === pile} press={() => turn(open === pile ? '' : pile)} high={high} />,
+      <section key={stage} class="stage" data-stage={stage}>
+        <div class="stage-name"><Words firm tone="light">{stage}</Words><span title={many(busy, 'agent at work', 'agents at work')}><Agent size={16} mood={busy ? 'awake' : 'asleep'} /><Words firm tone="light">{String(busy)}</Words></span></div>
+        <ol class="metro" style={{ '--steps': steps.length }}>
+          {steps.map((step) => {
+        const k = stops.findIndex(({ action }) => action === step)
+        const { action, waiting, working } = stops[k]!
         const name = step_names[action]!
         const is_last = action === 'publish'
         const by = is_last ? landed.now - landed.before : waiting.length - before[k]!.waiting.length
@@ -174,8 +221,10 @@ export function Pipeline({ facts, now, narrow }: { facts: Facts; now: number; na
           </li>
         )
       })}
-    </ol>
-  ), [stops, before, landed, open, plays, narrow, deep.join()])
+        </ol>
+      </section>,
+    ]
+  }), [stops, before, landed, open, plays, narrow, deep.join(), slots.join()])
   return (
     <div class="full pipeline">
       <div class="title">
@@ -185,7 +234,7 @@ export function Pipeline({ facts, now, narrow }: { facts: Facts; now: number; na
           <Words firm tone="work">{places ? `${taken}/${places}` : String(taken)}</Words>
         </div>
       </div>
-      <div class="tracks">{metro}{crowd}</div>
+      <div class="tracks" ref={line}>{metro}{crowd}</div>
       <Past day={day} at={moment} turn={move} plays={plays} play={play} />
       {chosen && <Inside stop={chosen} now={at} is_past={is_past} />}
     </div>

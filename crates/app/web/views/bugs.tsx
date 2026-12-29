@@ -9,7 +9,7 @@ import { Probe } from '../probe'
 import { event, proof_of } from '../story'
 import { short, told as prose } from '../text'
 import { RuleRows, Unread, use_rules } from './invariants'
-import { BugRows, CodeOf, day_name, OpenRows, Stands, use_told } from './shared'
+import { BugRows, CodeOf, day_name, OpenPiles, OpenRows, use_told } from './shared'
 
 const lists = [['open', 'Open'], ['claimed', 'Not yet proven'], ['ready', 'Fix ready'], ['fixed', 'Fixed'], ['quiet', 'Dismissed']] as const
 
@@ -31,7 +31,7 @@ export function Bugs({ facts, kind, now, narrow }: { facts: Facts; kind: string;
     <>
     <Head title="Bugs" note="" bugs={is_lost(facts.yard) ? 'Not known right now' : many(facts.bugs.filter((b) => b.kind === 'open' || b.kind === 'ready').length, 'open bug')} />
     <div class="grid">
-      {!is_lost(facts.yard) && stands.length > 0 && <div class="full"><Stands stands={stands} now={now} chosen={at[0]}>{severities.map((each) => <State key={each} kind={each} />)}<State kind="claimed" /></Stands></div>}
+      {!is_lost(facts.yard) && stands.length > 0 && <div class="full"><OpenPiles key={at[0]} facts={facts} stands={stands} now={now} chosen={at[0]}>{severities.map((each) => <State key={each} kind={each} />)}<State kind="claimed" /></OpenPiles></div>}
       <div class="wide">
         <Panel title="" note="">
           <Choice options={lists.map(([, name]) => name)} value={at[1]} hrefs={lists.map(([id]) => to_view(`bugs/${id}`))} counts={lists.map(([id]) => (id === 'claimed' ? claims.length : facts.bugs.filter((b) => b.kind === id).length))} />

@@ -1,17 +1,19 @@
 import type { ComponentChildren } from 'preact'
-import { useMemo } from 'preact/hooks'
+import { useMemo, useState } from 'preact/hooks'
 import type { Bug, Facts, Rated } from '../facts'
 import { ago, base, many } from '../facts'
 import type { Open } from '../health'
 import { given_up, pile_names, piles, resting, severity_names, severity_of } from '../health'
 import { api, to_inside, to_run, to_view } from '../links'
-import { Code, Empty, Key, Lines, Piles, Row, State, Words } from '../parts'
+import { Choice, Code, Empty, Key, Lines, Piles, Row, State, Words } from '../parts'
 import type { Run } from '../store'
 import { useAnswer, useAnswers } from '../store'
 import type { Told } from '../story'
 import { cites_of, fix_lines, pieces_of, place, proof_of, test_lines, verdict } from '../story'
 import { short } from '../text'
 import { Wide } from '../whole'
+import type { Sort } from './heaps'
+import { Heaps, sorts } from './heaps'
 
 export type Turn = { line: number; kind: string }
 export type Fn = { name: string; line: number; lines: number; branches: number; forks?: Turn[] }
@@ -63,6 +65,27 @@ export function Stands({ stands, now, chosen = '', children }: { stands: Open[];
         <Key>{children}{stands.some((bug) => bug.is_now) && <span class="now"><Words kind="small" firm>Being worked on</Words></span>}</Key>
       </div>
       <Wide>{(wide) => <Piles piles={shown} chosen={pile_names[chosen] ?? ''} wide={wide} />}</Wide>
+    </>
+  )
+}
+
+const sorted_by = { at: 'Files' as Sort }
+
+export function OpenPiles({ facts, stands, now, chosen = '', children }: { facts: Facts; stands: Open[]; now: number; chosen?: string; children?: ComponentChildren }) {
+  const [sort, turn] = useState<Sort>(piles.includes(chosen) ? 'Steps' : sorted_by.at)
+  const press = (e: MouseEvent) => {
+    const name = sorts.find((each) => each === (e.target as Element).closest('a')?.getAttribute('layer-name'))
+    if (!name) return
+    sorted_by.at = name
+    turn(name)
+  }
+  return (
+    <>
+      <div onClick={press}><Choice options={[...sorts]} value={sort} /></div>
+      {sort === 'Steps' ? <Stands stands={stands} now={now} chosen={chosen}>{children}</Stands> : <>
+        <div class="under"><Key>{children}{stands.some((bug) => bug.is_now) && <span class="now"><Words kind="small" firm>Being worked on</Words></span>}</Key></div>
+        <Heaps facts={facts} open={stands} sort={sort} />
+      </>}
     </>
   )
 }

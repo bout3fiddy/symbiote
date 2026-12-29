@@ -7,6 +7,8 @@ type Stay = { run: Run; action: string; from_ms: number; until_ms: number }
 export type Log = { waits: Wait[]; stays: Stay[]; landed: number[] }
 export type Stop = { action: string; waiting: Wait[]; working: Run[] }
 
+export const pile = 'pile'
+export const stops = order.flatMap((action) => (action === 'repair' ? [pile, action] : [action]))
 const place = (action: string) => (order.includes(action) ? action : 'hunt')
 const covers = (at: number) => ({ from_ms, until_ms }: { from_ms: number; until_ms: number }) => from_ms <= at && at < until_ms
 
@@ -18,34 +20,65 @@ function stays_of(run: Run, is_live: boolean): Stay[] {
   return [...stays, { run, action: action_of(run), from_ms: last?.from_ms ?? run.started_ms, until_ms: Infinity }]
 }
 
-function waits_of(row: BugRow, stays: Stay[], is_taken: boolean, now: number): Wait[] {
+function waits_of(row: BugRow, stays: Stay[], is_taken: boolean, step: string, now: number): Wait[] {
   const run = stays.at(-1)?.run
   const said = { row, title: row.title || run?.title || '', file: row.file ?? run?.file ?? '' }
   const waits: Wait[] = []
+  let is_drafted = false
+  const stop = (action: string) => (action === 'repair' && !is_drafted ? pile : action)
   let from_ms = row.found_ms
   for (const stay of stays) {
-    if (stay.from_ms > from_ms) waits.push({ ...said, action: stay.action, from_ms, until_ms: stay.from_ms })
+    if (stay.from_ms > from_ms) waits.push({ ...said, action: stop(stay.action), from_ms, until_ms: stay.from_ms })
     from_ms = Math.max(from_ms, stay.until_ms)
+    is_drafted ||= stay.action === 'repair'
   }
   if (row.is_over && stays.at(-1)?.action === 'publish') waits.push({ ...said, action: 'publish', from_ms, until_ms: row.settled_ms ?? from_ms })
-  if (!row.is_over && !is_taken && (row.rests_until_ms ?? 0) <= now) waits.push({ ...said, action: place(row.step ?? ''), from_ms: Math.min(from_ms, now), until_ms: Infinity })
+  if (!row.is_over && !is_taken && (row.rests_until_ms ?? 0) <= now) waits.push({ ...said, action: stop(place(step)), from_ms: Math.min(from_ms, now), until_ms: Infinity })
   return waits
 }
+
+const by_start = (a: Stay, b: Stay) => a.from_ms - b.from_ms
 
 export function log_of(facts: Facts, now: number): Log {
   const live = new Set(facts.yard.active)
   const going = new Set(facts.going.map(({ id }) => id))
-  const stays = facts.every.flatMap((run) => stays_of(run, going.has(run.id)))
+  const every = facts.every.flatMap((run) => stays_of(run, going.has(run.id)))
+  const by_run = new Map<number, Stay[]>()
+  for (const stay of every) by_run.set(stay.run.id, [...(by_run.get(stay.run.id) ?? []), stay])
   const by_row = new Map<number, Stay[]>()
-  for (const stay of stays) if (stay.run.row !== null) by_row.set(stay.run.row, [...(by_row.get(stay.run.row) ?? []), stay])
-  const waits = facts.yard.rows.flatMap((row) => waits_of(row, (by_row.get(row.id) ?? []).sort((a, b) => a.from_ms - b.from_ms), live.has(row.run ?? 0), now))
+  for (const stay of every) if (stay.run.row !== null) by_row.set(stay.run.row, [...(by_row.get(stay.run.row) ?? []), stay])
+  const leads = new Map(facts.every.filter(({ finished_ms }) => finished_ms === null).flatMap((run) => (run.with ?? []).map((id) => [id, run] as const)))
+  const steps = new Map(facts.yard.rows.map(({ run, step }) => [run, step]))
+  const waits = facts.yard.rows.flatMap((row) => {
+    const lead = row.is_over ? undefined : leads.get(row.run ?? 0)
+    const own = (by_row.get(row.id) ?? []).sort(by_start)
+    const shared = lead ? (by_run.get(lead.id) ?? []).sort(by_start) : []
+    const drafted = shared.findIndex(({ action }) => action === 'repair')
+    return waits_of(row, drafted < 0 ? own : [...own, ...shared.slice(drafted)], live.has(lead?.id ?? row.run ?? 0), (lead ? steps.get(lead.id) : row.step) ?? '', now)
+  })
   const landed = facts.yard.rows.filter(({ outcome }) => outcome === 'landed').map(({ settled_ms }) => settled_ms ?? 0)
-  return { waits, stays, landed }
+  const once = new Map(every.map((stay) => [stay.until_ms === Infinity ? `${stay.run.id}` : `${stay.action} ${stay.from_ms} ${stay.until_ms}`, stay]))
+  return { waits, stays: [...once.values()], landed }
 }
 
 export const landed_in = ({ landed }: Log, from: number, to: number) => landed.filter((ms) => ms > from && ms <= to).length
 
 export function stops_at({ waits, stays }: Pick<Log, 'waits' | 'stays'>, at: number): Stop[] {
   const [waiting, working] = [waits.filter(covers(at)).sort((a, b) => a.from_ms - b.from_ms), stays.filter(covers(at)).sort((a, b) => b.from_ms - a.from_ms)]
-  return order.map((action) => ({ action, waiting: waiting.filter((each) => each.action === action), working: working.filter((each) => each.action === action).map(({ run }) => run) }))
+  return stops.map((action) => ({ action, waiting: waiting.filter((each) => each.action === action), working: working.filter((each) => each.action === action).map(({ run }) => run) }))
+}
+
+export type Box = { id: number; file: string; waits: Wait[] }
+export const box_most = 3
+
+export function boxes_of(waits: Wait[]): Box[] {
+  const files = new Map<string, Wait[]>()
+  const boxes: Box[] = []
+  const pack = (file: string, own: Wait[]) => boxes.push({ id: own[0]!.row.id, file, waits: own })
+  for (const wait of waits) {
+    if (wait.row.harm === 'critical') pack(wait.file, [wait])
+    else files.set(wait.file, [...(files.get(wait.file) ?? []), wait])
+  }
+  for (const [file, own] of files) for (let k = 0; k < own.length; k += box_most) pack(file, own.slice(k, k + box_most))
+  return boxes.sort((a, b) => b.waits.length - a.waits.length || a.waits[0]!.from_ms - b.waits[0]!.from_ms)
 }
