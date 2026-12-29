@@ -263,7 +263,7 @@ impl Repo {
             }
         };
         assert!(!changes.is_empty());
-        assert!(changes.len() <= plan.files_max());
+        assert!(changes.len() <= plan.files_max(candidate.edit.bugs()));
         let paths = snapshot.changed(&changes);
         let tree = self.stage_tree(&plan.base.head, &changes)?;
         Ok(Some(Rebase {

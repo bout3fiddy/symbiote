@@ -181,10 +181,10 @@ impl Guidance {
         let is_open = self.retain_regression || !self.hardening_paths.is_empty();
         self.is_hardening(path) || is_open && runtime.is_test(path) && self.readable(path)
     }
-    pub(crate) fn fix_files_max(&self) -> usize {
+    pub(crate) fn fix_files_max(&self, bugs: usize) -> usize {
         let files_max = self.max_files + usize::from(self.retain_regression);
         assert!(self.max_files > 0);
-        files_max.min(FILES_PER_REPAIR)
+        symbiote_core::pile::room(files_max, bugs).min(FILES_PER_REPAIR)
     }
     pub(crate) fn readable(&self, path: &str) -> bool {
         self.selected(path)
@@ -698,7 +698,7 @@ impl Repo {
         let mut any = 0;
         let mut all = 0;
         let mut above = 0;
-        let max = inventory.guidance.fix_files_max();
+        let max = inventory.guidance.fix_files_max(1);
         for (sha, paths) in seed.commits {
             let mut eligible = 0;
             let mut hardening = 0;

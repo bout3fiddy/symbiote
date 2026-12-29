@@ -145,7 +145,7 @@ impl Repo {
         let fixed = fixed.collect::<Result<Vec<_>>>()?;
         assert_eq!(fixed.len(), paths.len());
         ensure!(
-            (1..=plan.files_max()).contains(&paths.len()) && revert(self, root, to, &paths),
+            (1..=plan.files_max(1)).contains(&paths.len()) && revert(self, root, to, &paths),
             "later changes build on this fix, so it cannot be taken back"
         );
         Ok(fixed)

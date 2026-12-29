@@ -141,6 +141,11 @@ fn standing(step: &Step, plan: &Plan, snapshot: &Snapshot) -> Result<BTreeMap<St
         let path = claim.existing.as_ref().unwrap_or(&snapshot.probe_path);
         let before = files.insert(path.clone(), claim.probe.clone());
         assert!(before.is_none() || claim.existing.is_some());
+        for (one, nr) in step.rest().iter().zip(1..) {
+            let path = format!("{}.{nr}", snapshot.probe_path);
+            let before = files.insert(path, one.proof.claim.probe.clone());
+            assert!(before.is_none());
+        }
     }
     Ok(files)
 }

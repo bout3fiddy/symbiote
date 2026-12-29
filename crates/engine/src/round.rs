@@ -790,7 +790,7 @@ impl Round {
         let changes = self.snapshot.patched(&self.plan, &candidate.edit);
         let changes = changes.context("edit no longer matches")?;
         assert!(!changes.is_empty());
-        assert!(changes.len() <= self.plan.files_max());
+        assert!(changes.len() <= self.plan.files_max(candidate.edit.bugs()));
         let (id, run) = (self.ticket.id, repo.trace(self.ticket.id)?);
         let made_ms = run.context("missing trace")?.started_ms;
         let (branch, commit) = repo.publish(&self.plan.base, changes, id, made_ms)?;

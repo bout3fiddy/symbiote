@@ -174,7 +174,7 @@ fn apply_candidate(
     let changes = snapshot
         .patched(plan, &candidate.edit)
         .context("invalid edit")?;
-    assert!(changes.len() <= plan.files_max());
+    assert!(changes.len() <= plan.files_max(candidate.edit.bugs()));
     apply_patches(snapshot, changes)
 }
 

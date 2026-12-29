@@ -101,6 +101,14 @@ fn verify_update(trace: &Trace) -> Result<()> {
     Ok(())
 }
 
+pub(crate) fn bugs(info: &Value) -> usize {
+    let parts = info["evidence"]["candidate"]["edit"]["parts"].as_array();
+    let bugs = parts.map_or(1, |parts| parts.len().max(1));
+    assert!(bugs > 0);
+    assert!(bugs <= symbiote_core::pile::LISTED_MAX);
+    bugs
+}
+
 pub(crate) fn update_scope(
     info: &Value,
     guidance: &crate::Guidance,
@@ -353,7 +361,7 @@ impl Repo {
         let is_named = |path: &String| tests.iter().any(|test| test.path == *path);
         let is_open = |path: &String| is_eligible(path) || guidance.takes_checks(runtime, path);
         ensure!(
-            (1..=guidance.fix_files_max()).contains(&paths.len())
+            (1..=guidance.fix_files_max(bugs(info))).contains(&paths.len())
                 && (ticket.undo.is_some() || paths.iter().any(is_eligible))
                 && paths.iter().all(|path| is_open(path) || is_named(path)),
             "repair outside policy"

@@ -35,7 +35,8 @@ struct Edits {
 
 impl Snapshot {
     pub fn try_patched(&self, plan: &Plan, edit: &Edit) -> Result<Vec<Patch>, String> {
-        assert!(plan.files_max() <= crate::learning::FILES_PER_REPAIR);
+        let files_max = plan.files_max(edit.bugs());
+        assert!(files_max <= crate::learning::FILES_PER_REPAIR);
         if let Some(installed) = &plan.installed {
             let is_it = installed.edit == *edit;
             let files = is_it.then(|| installed.files.clone());
@@ -45,9 +46,9 @@ impl Snapshot {
         for change in &edit.edits {
             edits.apply(self, plan, change)?;
         }
-        edits.validate(plan)?;
+        edits.validate(plan, edit.bugs())?;
         assert!(!edits.files.is_empty());
-        assert!(edits.files.len() <= plan.files_max());
+        assert!(edits.files.len() <= files_max);
         assert_eq!(edits.files.len(), edits.originals.len());
         assert!(
             edits
@@ -61,10 +62,9 @@ impl Snapshot {
                 files.push(undone.clone());
             }
         }
-        if files.len() > plan.files_max() {
-            let max = plan.files_max();
+        if files.len() > files_max {
             return Err(format!(
-                "edit and the files taken back exceed max_files {max}"
+                "edit and the files taken back exceed max_files {files_max}"
             ));
         }
         Ok(files)
@@ -375,17 +375,17 @@ impl Edits {
         Ok(())
     }
 
-    fn validate(&self, plan: &Plan) -> Result<(), String> {
+    fn validate(&self, plan: &Plan, bugs: usize) -> Result<(), String> {
         let files = &self.files;
         let originals = &self.originals;
         if files.is_empty() {
             return Err("edit changed no files".into());
         }
-        if files.len() > plan.files_max() {
+        let files_max = plan.files_max(bugs);
+        if files.len() > files_max {
             return Err(format!(
-                "edit touches {} files, exceeding max_files {}",
-                files.len(),
-                plan.files_max()
+                "edit touches {} files, exceeding max_files {files_max}",
+                files.len()
             ));
         }
         let is_fix = files.iter().any(|f| plan.editable.contains_key(&f.path));
@@ -403,33 +403,33 @@ impl Edits {
             return Err("edit produced no net change".into());
         }
         let mut hardening_touched = 0usize;
+        let touched_max = room(HARDENING_FILES_MAX, bugs);
+        let deleted_max = room(PROD_NET_DELETED_LINES_MAX, bugs);
         for file in files {
             let original = &originals[&file.path];
             if plan.hardening.contains_key(&file.path) {
                 let is_named = plan.overruled.iter().any(|test| test.path == file.path);
                 hardening_touched += usize::from(!is_named);
-                if hardening_touched > HARDENING_FILES_MAX {
+                if hardening_touched > touched_max {
                     return Err(format!(
-                        "edit touches more than {HARDENING_FILES_MAX} hardening files"
+                        "edit touches more than {touched_max} hardening files"
                     ));
                 }
-                check_hardening(file, original, plan)?;
-            } else if nonempty(original).saturating_sub(nonempty(&file.contents))
-                > PROD_NET_DELETED_LINES_MAX
-            {
+                check_hardening(file, original, plan, bugs)?;
+            } else if nonempty(original).saturating_sub(nonempty(&file.contents)) > deleted_max {
                 return Err(format!(
-                    "edit deletes too many lines in {} (max {PROD_NET_DELETED_LINES_MAX} net \
+                    "edit deletes too many lines in {} (max {deleted_max} net \
                      deleted lines); fix the root cause without removing features",
                     file.path
                 ));
             }
         }
-        assert!(hardening_touched <= HARDENING_FILES_MAX);
+        assert!(hardening_touched <= touched_max);
         assert!(hardening_touched <= files.len());
-        self.check_growth(plan)
+        self.check_growth(plan, room(PROD_NET_ADDED_LINES_MAX, bugs))
     }
 
-    fn check_growth(&self, plan: &Plan) -> Result<(), String> {
+    fn check_growth(&self, plan: &Plan, added_max: usize) -> Result<(), String> {
         assert!(!self.files.is_empty());
         assert_eq!(self.files.len(), self.originals.len());
         let files = self.files.iter();
@@ -442,9 +442,9 @@ impl Edits {
             )
         });
         let added = after.saturating_sub(before);
-        if added > PROD_NET_ADDED_LINES_MAX {
+        if added > added_max {
             return Err(format!(
-                "edit adds {added} lines net (max {PROD_NET_ADDED_LINES_MAX}); correct or call \
+                "edit adds {added} lines net (max {added_max}); correct or call \
                  what exists instead of copying or rebuilding it"
             ));
         }
@@ -456,15 +456,17 @@ fn nonempty(text: &str) -> usize {
     text.lines().filter(|l| !l.trim().is_empty()).count()
 }
 
-fn check_hardening(file: &Patch, orig: &str, plan: &Plan) -> Result<(), String> {
+fn check_hardening(file: &Patch, orig: &str, plan: &Plan, bugs: usize) -> Result<(), String> {
     let new_nonempty = nonempty(&file.contents);
     let orig_nonempty = nonempty(orig);
     let added_lines = new_nonempty.saturating_sub(orig_nonempty);
     let added_bytes = file.contents.len().saturating_sub(orig.len());
-    if added_lines > HARDENING_ADDED_LINES_MAX || added_bytes > HARDENING_ADDED_BYTES_MAX {
+    let lines_max = room(HARDENING_ADDED_LINES_MAX, bugs);
+    let bytes_max = room(HARDENING_ADDED_BYTES_MAX, bugs);
+    if added_lines > lines_max || added_bytes > bytes_max {
         return Err(format!(
-            "hardening edit in {} exceeds scope limit (max {HARDENING_ADDED_LINES_MAX} \
-                     added lines / {HARDENING_ADDED_BYTES_MAX} bytes)",
+            "hardening edit in {} exceeds scope limit (max {lines_max} \
+                     added lines / {bytes_max} bytes)",
             file.path
         ));
     }

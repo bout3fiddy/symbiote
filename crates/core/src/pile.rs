@@ -7,6 +7,12 @@ pub const LISTED_MAX: usize = 3;
 const MINUTE_MS: u64 = 60_000;
 const _: () = assert!(LISTED_MAX > 1);
 
+pub const fn room(one: usize, bugs: usize) -> usize {
+    assert!(one > 0);
+    assert!(bugs > 0 && bugs <= LISTED_MAX);
+    one * bugs
+}
+
 impl Severity {
     pub const fn wait_ms(self) -> u64 {
         match self {
@@ -141,6 +147,12 @@ impl Proof {
 }
 
 impl Edit {
+    pub fn bugs(&self) -> usize {
+        let bugs = self.parts.len().max(1);
+        assert!(bugs <= LISTED_MAX);
+        bugs
+    }
+
     pub fn is_split(&self, bugs: usize) -> bool {
         assert!((1..=LISTED_MAX).contains(&bugs));
         let pieces = self.parts.iter().flat_map(|part| &part.pieces);

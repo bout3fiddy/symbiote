@@ -5,6 +5,7 @@ use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
 use symbiote_core::economy::Arm;
 use symbiote_core::knobs::KNOBS;
+use symbiote_core::pile::room;
 use symbiote_core::{Action, Lens, Step, clipped};
 use symbiote_engine::{HARDENING_ADDED_BYTES_MAX, HARDENING_ADDED_LINES_MAX, HARDENING_FILES_MAX};
 use symbiote_engine::{PROD_NET_ADDED_LINES_MAX, PROD_NET_DELETED_LINES_MAX, TEST_NAME_CHARS_MAX};
@@ -84,7 +85,7 @@ pub(super) fn prepare<'a>(
     assert!(MODELS.contains(&best));
     let is_free = |own: &&str| !without.iter().any(|other| other == own);
     let hunter = plan.hunter_model.as_deref().filter(is_free).unwrap_or(best);
-    let (hunt, repair) = (hunting(plan), repairing());
+    let (hunt, repair) = (hunting(plan), repairing(step.rest().len() + 1));
     let (arm, system, mut evidence) = match step {
         Step::Hunt => (
             (hunter, KNOBS.hunt),
@@ -146,15 +147,15 @@ fn hunting(plan: &Plan) -> String {
     told
 }
 
-fn repairing() -> String {
+fn repairing(bugs: usize) -> String {
     let rules = include_str!("../../prompts/repair.txt");
     let limits = [
         ("{title_max}", TEST_NAME_CHARS_MAX),
-        ("{files_max}", HARDENING_FILES_MAX),
-        ("{lines_max}", HARDENING_ADDED_LINES_MAX),
-        ("{bytes_max}", HARDENING_ADDED_BYTES_MAX),
-        ("{added_max}", PROD_NET_ADDED_LINES_MAX),
-        ("{deleted_max}", PROD_NET_DELETED_LINES_MAX),
+        ("{files_max}", room(HARDENING_FILES_MAX, bugs)),
+        ("{lines_max}", room(HARDENING_ADDED_LINES_MAX, bugs)),
+        ("{bytes_max}", room(HARDENING_ADDED_BYTES_MAX, bugs)),
+        ("{added_max}", room(PROD_NET_ADDED_LINES_MAX, bugs)),
+        ("{deleted_max}", room(PROD_NET_DELETED_LINES_MAX, bugs)),
     ];
     let told = limits.iter().fold(rules.to_owned(), |told, (name, max)| {
         assert!(told.contains(name));
@@ -382,7 +383,7 @@ fn focused(plan: &Plan, snapshot: &Snapshot, step: &Step, is_fast: bool) -> Resu
         "source": source,
         "source_size": snapshot.source.len(),
         "neighbor": snapshot.neighbor.as_deref().map(page),
-        "max_files": plan.files_max(),
+        "max_files": plan.files_max(step.rest().len() + 1),
     });
     if let Some(claim) = step.claim() {
         let is_writer = matches!(step, Step::Repair(_));

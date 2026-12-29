@@ -297,7 +297,7 @@ impl Round {
         };
         let patches = self.snapshot.patched(&self.plan, edit)?;
         assert!(!patches.is_empty());
-        assert!(patches.len() <= self.plan.files_max());
+        assert!(patches.len() <= self.plan.files_max(edit.bugs()));
         assert!(self.next.attempts.approved_proof.is_some());
         let digest = patch_digest(&patches);
         if self.next.attempts.failed_edit_hashes.contains(&digest) {

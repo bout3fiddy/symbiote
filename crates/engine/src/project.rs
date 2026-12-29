@@ -20,6 +20,7 @@ use anyhow::{Context, Result, ensure};
 use serde::Serialize;
 use std::collections::BTreeSet;
 use std::path::Path;
+use symbiote_core::pile::room;
 use symbiote_core::{Action, Edit, FileEdit, clipped};
 
 const TREE_BYTES_MAX: usize = 8 * 1024 * 1024;
@@ -277,10 +278,10 @@ impl Plan {
         format!("{}:{:?}", self.base.head, self.recipe.runtime)
     }
 
-    pub fn files_max(&self) -> usize {
+    pub fn files_max(&self, bugs: usize) -> usize {
         assert!(self.max_files > 0);
         let files_max = self.max_files + usize::from(self.kept_test.is_ok());
-        files_max.min(crate::learning::FILES_PER_REPAIR)
+        room(files_max, bugs).min(crate::learning::FILES_PER_REPAIR)
     }
 
     pub fn beside(&self, target: Option<&str>) -> Result<Recipe> {

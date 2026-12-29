@@ -426,17 +426,48 @@ fn lost_proof(
     for (nr, own) in proofs(proof).enumerate() {
         let seen = observed(sandbox, (plan, snapshot), &own.claim, &[])?;
         let failure = reproduced(&seen);
-        if failure == Some(&own.failure) {
+        if failure == Some(&known_failure((plan, snapshot), proof, nr)?) {
             continue;
         }
-        let is_gone = failure.is_some() || seen.iter().all(|one| *one == Observation::Pass);
-        sheet.is_gone |= is_gone && proof.rest.is_empty();
-        let how = ["no longer fails", "fails in another way"][usize::from(failure.is_some())];
+        let has_passed = seen.iter().all(|one| *one == Observation::Pass);
+        sheet.is_gone |= (failure.is_some() || has_passed) && proof.rest.is_empty();
+        let how = match failure {
+            Some(_) => "fails in another way",
+            None if has_passed => "no longer fails",
+            None => "gives no steady failed assertion",
+        };
         let why = format!("on the newest version of the project the test {how} without the fix");
         lost.push(told_of(proof, nr, why));
     }
     sheet.proves_again = !lost.is_empty();
     Ok((!lost.is_empty()).then(|| lost.join("\n")))
+}
+
+fn with_lost(
+    sandbox: &mut impl Sandbox,
+    place: (&Plan, &Snapshot),
+    (proof, seen): (&Proof, Option<String>),
+    sheet: &mut Sheet,
+) -> Result<Option<String>> {
+    assert!(sheet.proves_again);
+    let lost = lost_proof(sandbox, place, proof, sheet)?;
+    let lost = lost.filter(|_| sheet.is_gone || !proof.rest.is_empty());
+    let seen = seen.filter(|_| !sheet.is_gone);
+    let told = Vec::from_iter(lost.into_iter().chain(seen));
+    assert!(!sheet.is_gone || told.len() == 1);
+    Ok((!told.is_empty()).then(|| told.join("\n")))
+}
+
+fn known_failure((plan, snapshot): (&Plan, &Snapshot), proof: &Proof, nr: usize) -> Result<String> {
+    assert!(nr <= proof.rest.len());
+    let Some(one) = nr.checked_sub(1).map(|at| &proof.rest[at]) else {
+        return Ok(proof.failure.clone());
+    };
+    let earlier = plan.beside(Some(&one.target))?.probe_path;
+    let paths = [&earlier, &snapshot.probe_path];
+    let [earlier, now] = paths.map(|path| path.rsplit('/').next().unwrap_or(path));
+    assert!(!earlier.is_empty() && !now.is_empty());
+    Ok(one.proof.failure.replace(earlier, now))
 }
 
 fn fault_of(seen: &Observation, is_fixed: bool) -> Option<String> {
@@ -622,8 +653,8 @@ impl Verification<'_> {
             let why = why.map(|why| format!("No test of its own: {why}."));
             sheet.meter.summary = sheet.meter.summary.take().or(why);
         } else if sheet.proves_again && sheet.shared.is_none() {
-            let lost = lost_proof(sandbox, (plan, snapshot), &candidate.proof, sheet)?;
-            failures.diagnostic = lost.filter(|_| sheet.is_gone).or(failures.diagnostic);
+            let (proof, seen) = (&candidate.proof, failures.diagnostic.take());
+            failures.diagnostic = with_lost(sandbox, (plan, snapshot), (proof, seen), sheet)?;
         }
         assert!(!checks || failed_guard.is_none());
         assert!(!sheet.meter.differential_pass || passed && failures.suite_only);

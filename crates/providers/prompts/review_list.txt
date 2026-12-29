@@ -1,7 +1,7 @@
 SEVERAL BUGS IN ONE PATCH (THIS COMES BEFORE WHAT IS SAID ABOVE FOR ONE BUG):
 - One writer repaired {count} separate bugs in this patch. They are numbered from 0 to {last}. Bug 0 is evidence.proof.claim. Bug n is evidence.proof.rest[n-1].proof.claim, with its file in target and its failure beside the claim.
 - evidence.edit.parts[n] belongs to bug n: pieces has the places of its edits in evidence.edit.edits, counted from 0, and test names its own test. Bugs may share a piece.
-- probe_path and probe_command are for bug 0 only. To run the probe of another bug, put its claim.probe into a new file next to probe_path. Each bug's own test is in the patch.
+- The probe of bug 0 stands at probe_path, that of bug n at probe_path with .n behind it. To run one, copy it to probe_path and use probe_command. Each bug's own test is in the patch.
 - request, when present, speaks of bug 0 only. Use the reasons "wrong_invariant" and "sources_disagree" for no other bug.
 - When dispute is present, it is a list. Each entry names its bug in nr.
 - Judge each bug as strictly as if it had come alone. A refusal of one bug says nothing for or against another, and a bug never passes because its neighbor was refused. A part that is refused may be taken out, and the rest then lands without it.

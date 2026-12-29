@@ -5,7 +5,7 @@ mod reopen;
 mod shared;
 mod turn;
 pub use evidence::Bundle;
-pub(crate) use evidence::{seal, update_scope, validate};
+pub(crate) use evidence::{bugs, seal, update_scope, validate};
 pub use rebase::Recheck;
 use shared::{Member, SCAN_MAX, carried};
 pub(crate) use turn::approval;

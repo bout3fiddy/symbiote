@@ -1,4 +1,4 @@
-use crate::acceptance::{Receipt, approval, close, sha, update_scope, validate};
+use crate::acceptance::{Receipt, approval, bugs, close, sha, update_scope, validate};
 use crate::database::{Saving, rows};
 use crate::line::{self, Progress, Row};
 use crate::state::finish;
@@ -126,7 +126,7 @@ impl Repo {
             let is_named = tests.iter().any(|test| test.path == *path);
             is_named || guidance.selected(path) || guidance.takes_checks(runtime, path)
         };
-        let is_few = (1..=guidance.fix_files_max()).contains(&run.changed.len());
+        let is_few = (1..=guidance.fix_files_max(bugs(&info))).contains(&run.changed.len());
         let is_in = update_scope(&info, guidance, &run.changed)?
             .unwrap_or_else(|| is_few && run.changed.iter().all(is_allowed));
         ensure!(is_in, "repair outside current policy");

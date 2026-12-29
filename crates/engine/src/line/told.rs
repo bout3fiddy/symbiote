@@ -432,7 +432,7 @@ impl Snapshot {
     pub fn fitting(&self, plan: &Plan, mut edit: Edit) -> Result<Edit, String> {
         assert!(!plan.target.is_empty());
         let patches = self.try_patched(plan, &edit)?;
-        assert!((1..=plan.files_max()).contains(&patches.len()));
+        assert!((1..=plan.files_max(edit.bugs())).contains(&patches.len()));
         self.kept_tests(plan, &edit)?;
         edit.test = edit.test.filter(|_| plan.kept_test.is_ok());
         for part in edit.parts.iter_mut().filter(|_| plan.kept_test.is_err()) {

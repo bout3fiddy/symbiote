@@ -112,9 +112,10 @@ impl<'a> Desk<'a> {
             let script = format!("{WRITE}\n{COMMIT}");
             copy.must(&script, parcel(files)?, own(HEAD_BYTES))
         };
-        let probe = self.files.get(&snapshot.probe_path);
-        if let Some(probe) = probe.filter(|_| self.files.len() > 1) {
-            place(&[(snapshot.probe_path.clone(), probe.clone())].into())?;
+        let mut probes = self.files.clone();
+        probes.retain(|path, _| path.starts_with(&snapshot.probe_path));
+        if !probes.is_empty() && probes.len() < self.files.len() {
+            place(&probes)?;
         }
         let commit = String::from_utf8(place(self.files)?)?;
         let commit = commit.trim().to_owned();
