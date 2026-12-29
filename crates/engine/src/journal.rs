@@ -631,6 +631,16 @@ impl Trace {
         Some(why)
     }
 
+    pub(crate) fn refused_by(&self) -> Option<Vec<String>> {
+        let mut done = self.stages.iter().rev().filter(|s| s.is_done());
+        let review = done.next()?;
+        let is_refused = review.action == Action::Review && review.result == "rejected";
+        let bills = is_refused.then(|| review.meter.bills())?;
+        assert!(!bills.is_empty());
+        assert!(self.refusals() > 0);
+        Some(bills.iter().filter_map(Meter::writer).cloned().collect())
+    }
+
     pub(crate) fn refusals(&self) -> usize {
         assert!(self.stages.len() <= STAGES_MAX);
         let reviews = self.stages.iter().rev();

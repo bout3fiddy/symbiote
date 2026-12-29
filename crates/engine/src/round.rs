@@ -569,6 +569,14 @@ impl Round {
             sheet.level = level;
         }
         sheet.writers.dedup();
+        let is_free = matches!(step, Step::Repair(_))
+            && symbiote_core::may_change_hands(run.run.id, run.refusals());
+        if let Some(reviewers) = run.refused_by().filter(|_| is_free) {
+            let last = sheet.writers.last();
+            let others = reviewers.into_iter().filter(|model| Some(model) != last);
+            sheet.exclude_models = others.collect();
+            sheet.may_change_hands = true;
+        }
         sheet.word = run.judge().and_then(|judge| judge.effort);
         let nth = (&step, run.stages.len(), &self.plan);
         sheet.origin = Some(Origin::new(repo, (run.run.id, run.latest()), nth));

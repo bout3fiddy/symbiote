@@ -162,6 +162,15 @@ impl Economy {
         fresh.first().or(again.first()).copied()
     }
 
+    pub fn finisher<'a>(&self, pool: &[&'a str], last: &str, without: &[String]) -> &'a str {
+        assert!(!without.iter().any(|model| model == last));
+        let own = pool.iter().copied().find(|model| *model == last);
+        let own = own.expect("a writer from the pool");
+        let others = pool.iter().copied().filter(|model| *model != last);
+        let pool: Vec<_> = std::iter::once(own).chain(others).collect();
+        self.line(&pool, without, 1).first().copied().unwrap_or(own)
+    }
+
     pub fn line<'a>(&self, pool: &[&'a str], without: &[String], round: usize) -> Vec<&'a str> {
         assert!(!pool.is_empty());
         let mut seen: BTreeSet<_> = without.iter().map(|model| model_family(model)).collect();

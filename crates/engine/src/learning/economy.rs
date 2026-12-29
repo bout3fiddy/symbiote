@@ -57,15 +57,16 @@ impl Trace {
         );
         let is_told = is_ours && !fate.is_false && (is_landed || is_lost || fate.is_broken);
         let (mut spent, mut turns) = (0.0, Vec::<Turn>::new());
-        let mut word = None;
+        let (mut word, mut is_refused) = (None, false);
         for stage in stages {
             if stage.action == Action::Judge && stage.result == "approved" {
                 word = stage.meter.effort;
             }
             for bill in stage.meter.bills() {
                 let writer = bill.writer().filter(|_| is_told && stage.is_draft());
-                let is_same = |last: &Turn| Some(&last.writer) == writer;
+                let is_same = |last: &Turn| !is_refused && Some(&last.writer) == writer;
                 if let Some(writer) = writer.filter(|_| !turns.last().is_some_and(is_same)) {
+                    is_refused = false;
                     let writer = writer.clone();
                     turns.push(Turn {
                         writer,
@@ -80,6 +81,7 @@ impl Trace {
                     turn.cost += price(usd * pressure, 0.0);
                 }
             }
+            is_refused |= stage.action == Action::Review && stage.result == "rejected";
             let own = price(0.0, stage.minutes());
             spent += own;
             if let Some(turn) = turns.last_mut() {

@@ -15,6 +15,11 @@ const PAGE_BYTES: usize = 32 * 1024;
 const NEARBY: &str = "the tests next to every other file the fix changes";
 const AFTER: &str = "runs on a fix as soon as it is handed in. prior has the fix as it was checked \
     after that. The copy it was written in is unchanged.";
+const FINISH: &str = "Another writer made prior.replace_patch and reviewers refused it. It is \
+    handed to you to finish, not to begin again. Keep what holds, and mend what each objection \
+    shows. Start anew only if its whole idea is what they refused. said is what that writer \
+    noted on the way, the newest last: use it instead of finding it out again, but check what \
+    you rely on.";
 const LEFT: &str = "If you refuse this patch, whoever writes the next one can also see what is \
     still changed in your copy when you answer. So a test of yours that fails because of what \
     you refuse the patch for may stay there. It is no reason to write a test you do not need.";
@@ -90,7 +95,11 @@ pub(super) fn prepare<'a>(
             include_str!("../../prompts/judge.txt"),
             json!(proof),
         ),
-        Step::Repair(proof) => (writer(plan, sheet), repair.as_str(), json!(proof)),
+        Step::Repair(proof) => {
+            let arm = writer(plan, sheet);
+            hand_over(arm.0, sheet);
+            (arm, repair.as_str(), json!(proof))
+        }
         Step::Review(candidate) => (
             ("", KNOBS.review),
             match candidate.proof.update {
@@ -153,14 +162,32 @@ fn writer(plan: &Plan, sheet: &Sheet) -> Arm<'static> {
     let turns = &sheet.writers;
     let same = turns
         .last()
-        .and_then(|last| MODELS.iter().find(|model| *model == last));
+        .and_then(|last| MODELS.iter().find(|model| *model == last))
+        .copied();
+    let finisher = same.filter(|_| sheet.may_change_hands);
+    let without = &sheet.exclude_models;
+    let finisher = finisher.map(|last| plan.economy.finisher(MODELS, last, without));
     let next = || plan.economy.next(MODELS, turns, &[]);
-    let writer = same.copied().or_else(next).expect("a writer");
-    let next = || plan.economy.level(writer, 0, sheet.word);
-    let level = same.map_or_else(next, |_| sheet.level);
+    let writer = finisher.or(same).or_else(next).expect("a writer");
+    let round = usize::from(finisher.is_some());
+    let level = match same {
+        Some(last) if last == writer => sheet.level,
+        _ => plan.economy.level(writer, round, sheet.word),
+    };
     assert!(MODELS.contains(&writer));
-    assert!(same.is_none_or(|same| turns.last().is_some_and(|last| last == same)));
+    assert!(sheet.may_change_hands || same.is_none_or(|last| last == writer));
     (writer, level)
+}
+
+fn hand_over(writer: &str, sheet: &mut Sheet) {
+    assert!(!writer.is_empty());
+    let last = sheet.writers.last().filter(|last| *last != writer);
+    let last = last.filter(|_| sheet.may_change_hands);
+    if let (Some(last), Some(told)) = (last, &mut sheet.correction) {
+        assert!(told.is_object());
+        told["take_over"] = json!({"rule": FINISH});
+        sheet.exclude_models.push(last.clone());
+    }
 }
 
 fn message(step: &Step, plan: &Plan, system: &str, evidence: Value, sheet: &mut Sheet) -> Value {

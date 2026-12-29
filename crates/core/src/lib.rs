@@ -515,6 +515,14 @@ impl Step {
     }
 }
 
+pub const KEPT_ONE_IN: u64 = 4;
+
+pub fn may_change_hands(run: u64, refusals: usize) -> bool {
+    assert!(run > 0);
+    const { assert!(KEPT_ONE_IN > 1) };
+    refusals == 1 && !run.is_multiple_of(KEPT_ONE_IN)
+}
+
 pub const FINDS_MAX: usize = 5;
 pub const REPAIRS_MAX: u8 = Severity::Critical.rounds();
 

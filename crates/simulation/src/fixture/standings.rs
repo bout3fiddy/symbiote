@@ -41,6 +41,9 @@ pub(super) fn replay() -> Result<()> {
     last_word()?;
     handed_in()?;
     three_times()?;
+    for first in [20, 21] {
+        finished_by_another(first).with_context(|| format!("runs from {first}"))?;
+    }
     remembered()?;
     let report = repo.report(50)?;
     check_quarters(&report["standings"], &TALLIES)?;
@@ -672,6 +675,50 @@ fn three_times() -> Result<()> {
         writers.iter().all(|writer| *writer == Some(GLM)),
         "{writers:?}"
     );
+    Ok(())
+}
+
+fn finished_by_another(first: u64) -> Result<()> {
+    let dir = tempdir()?;
+    let repo = init(dir.path(), sample(Runtime::Bun))?;
+    let draft = |model| stage("repair", "proposed", &[(model, None, 1)]);
+    let review = |vote| stage("review", vote, &[(QWEN, Some(vote), 1)]);
+    let mut ids = first..;
+    for model in MODELS.repeat(8) {
+        let single = json!([draft(model), review("approved")]);
+        let refused = json!([draft(model), review("rejected")]);
+        let second = [
+            ("rejected", Outcome::Rejected),
+            ("approved", Outcome::Landed),
+        ];
+        let (vote, end) = second[usize::from(model == KIMI)];
+        let both = json!([draft(QWEN), review("rejected"), draft(model), review(vote)]);
+        let one = match model {
+            GLM => (single, Outcome::Landed),
+            _ => (refused, Outcome::Rejected),
+        };
+        for (stages, end) in [one, (both, end)] {
+            record(&repo, ids.next().context("no number")?, 0, end, stages)?;
+        }
+    }
+    assert!(repo.write("DELETE FROM attempt", [])? > 0);
+    repo.add_row(&resume::found(sample(Runtime::Bun), Some(KIMI))?.draft())?;
+    let (end, crew) = hunt::work(&repo, &[], "incomplete")?;
+    assert_eq!(end, Outcome::Rejected);
+    let drafts: Vec<_> = crew.asked.iter().filter(|c| c.step == "repair").collect();
+    let writers: Vec<_> = drafts.iter().map(|call| call.model.as_str()).collect();
+    let told = drafts
+        .iter()
+        .map(|call| call.messages.contains("take_over"));
+    let told: Vec<_> = told.collect();
+    if repo.last_run()?.is_multiple_of(symbiote_core::KEPT_ONE_IN) {
+        assert_eq!(writers, [GLM; 3], "the old way is never tried");
+        assert_eq!(told, [false; 3]);
+        return Ok(());
+    }
+    assert_eq!(writers, [GLM, KIMI, KIMI], "the best finisher stood by");
+    assert_eq!(told, [false, true, true]);
+    assert!(drafts[1].messages.contains("said"), "nothing handed on");
     Ok(())
 }
 

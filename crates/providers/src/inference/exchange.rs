@@ -12,10 +12,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::{fmt::Display, time::Instant};
-use symbiote_core::Edit;
 use symbiote_core::dispatch::{
     ATTEMPTS_MAX, Attempts, CORRECTIONS_MAX, Corrections, Decision, Fault, SPARES_MAX,
 };
+use symbiote_core::{Edit, clipped};
 use symbiote_engine::{BudgetStop, Meter, Origin, Plan, Sheet, Snapshot, now_ms};
 
 const CONTEXT_WRAP_BYTES: usize = 880 * 1024;
@@ -58,6 +58,8 @@ const REUSED_BYTES_MAX: usize = 1280 * 1024;
 const ROOM_BYTES: usize = 384 * 1024;
 const CALL_HEADER_BYTES: usize = 128;
 const TOOL_RESERVE_BYTES: usize = 4096;
+const NOTE_BYTES_MAX: usize = 1200;
+const NOTES_MAX: usize = 12;
 const TOOL_FAILURE: &str = "Nothing ran. The only tool is run, with a JSON object that has the \
     text command. Call it so, or give the final answer now.";
 const CUT_OFF: &str = "Symbiote stopped while this command ran and has started again. The command \
@@ -398,7 +400,11 @@ impl Conversation {
         let is_open = is_same || chat.can_carry_on(task, desk);
         if !is_open || desk.original.is_some() && !desk.is_there()? {
             desk.original = None;
-            return Ok(Self::open(task, stage, desk));
+            let mut stage = stage.clone();
+            if let Some(told) = stage.pointer_mut("/correction/take_over") {
+                told["said"] = json!(chat.said());
+            }
+            return Ok(Self::open(task, &stage, desk));
         }
         if !is_same {
             return Ok(chat.renewed(stage, desk));
@@ -414,6 +420,26 @@ impl Conversation {
         let is_excluded = task.without.contains(&self.model);
         let is_long = json!(self.messages).to_string().len() > REUSED_BYTES_MAX;
         self.answer.is_some() && self.base == desk.base() && !is_excluded && !is_long
+    }
+
+    fn said(&self) -> Vec<&str> {
+        let said = self.messages.iter().rev().filter_map(|message| {
+            let (text, thought) = match message {
+                Message::Assistant(text) => (text, None),
+                Message::Calls {
+                    text, reasoning, ..
+                } => (text, reasoning.as_ref()),
+                _ => return None,
+            };
+            let text = [Some(text), thought].into_iter().flatten();
+            text.map(|text| text.trim()).find(|text| !text.is_empty())
+        });
+        let said = said.map(|text| clipped(text, NOTE_BYTES_MAX));
+        let mut said: Vec<_> = said.take(NOTES_MAX).collect();
+        said.reverse();
+        assert!(said.len() <= NOTES_MAX);
+        assert!(said.iter().all(|text| !text.is_empty()));
+        said
     }
 
     fn open(task: &Exchange<'_>, stage: &Value, desk: &Desk<'_>) -> Self {
