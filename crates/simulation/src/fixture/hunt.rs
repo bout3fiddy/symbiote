@@ -1564,21 +1564,32 @@ fn turn_at(width: usize, hunting: usize, starts: u64) -> (Hunts, bool) {
     (Batch::default().hunts(places), places.turn.is_none())
 }
 
+fn only_new(repo: &Repo) -> Result<()> {
+    let over = "UPDATE line SET state = 'done', outcome = 'no_finding'
+        WHERE kind = 'files' AND state = 'waiting'";
+    assert!(repo.write(over, [])? > 0);
+    commit(repo, "new.ts", Some("export const fresh = 1\n"))?;
+    assert!(repo.root.join("new.ts").is_file());
+    Ok(())
+}
+
 fn led() -> Result<()> {
     use Action::{Judge, Prove, Repair};
     use symbiote_core::Severity::{Critical, High};
-    for (harm, waits, (width, hunting, starts), is_new, is_hunt) in [
-        (High, Judge, (8, 0, 0), false, false),
-        (High, Repair, (8, 3, 0), false, false),
-        (High, Repair, (8, 0, 0), false, true),
-        (High, Repair, (8, 0, 0), true, true),
-        (High, Repair, (8, 0, 3), false, true),
-        (High, Repair, (8, 0, 7), false, false),
-        (High, Repair, (1, 0, 3), false, true),
-        (High, Repair, (1, 0, 7), false, false),
-        (Critical, Repair, (8, 0, 0), false, false),
-        (Critical, Repair, (8, 0, 3), false, true),
-        (Critical, Repair, (8, 3, 7), false, true),
+    for (harm, waits, (width, hunting, starts), is_new, is_hunt, is_clocked) in [
+        (High, Judge, (8, 0, 0), false, false, false),
+        (High, Repair, (8, 3, 0), false, false, false),
+        (High, Repair, (8, 0, 0), false, true, false),
+        (High, Repair, (8, 0, 0), true, true, false),
+        (High, Repair, (8, 0, 3), false, true, false),
+        (High, Repair, (8, 0, 7), false, false, false),
+        (High, Repair, (1, 0, 3), false, true, false),
+        (High, Repair, (1, 0, 7), false, false, false),
+        (Critical, Repair, (8, 0, 0), false, false, false),
+        (Critical, Repair, (8, 0, 3), false, true, false),
+        (Critical, Repair, (8, 3, 7), false, true, false),
+        (High, Repair, (8, 3, 0), false, true, true),
+        (Critical, Repair, (8, 3, 0), false, false, true),
     ] {
         let case = sample(Runtime::Bun);
         let dir = tempdir()?;
@@ -1598,8 +1609,9 @@ fn led() -> Result<()> {
         let is_general = |rule: &Row| rule.added_by == symbiote_engine::line::SYMBIOTE;
         let mut held = Held::new();
         for step in [Prove, Judge].into_iter().filter(|step| *step < waits) {
-            let task = controller.pick(&mut held, team.models())?;
-            let task = task.context("no work")?;
+            let task = controller
+                .pick(&mut held, team.models())?
+                .context("no work")?;
             let run = task.run;
             assert_eq!(repo.working()?[0].action, step);
             let ControlFlow::Continue(round) = controller.work(task, &mut team)? else {
@@ -1611,22 +1623,18 @@ fn led() -> Result<()> {
         assert_eq!(held.len(), 1);
         assert!(listed(&repo, Kind::Invariant)?.iter().all(is_general));
         if is_new {
-            let over = "UPDATE line SET state = 'done', outcome = 'no_finding'
-                WHERE kind = 'files' AND state = 'waiting'";
-            assert!(repo.write(over, [])? > 0);
-            commit(&repo, "new.ts", Some("export const fresh = 1\n"))?;
+            only_new(&repo)?;
         }
         let (hunts, is_fast) = turn_at(width, hunting, starts);
         (controller.options.hunts, controller.options.is_fast) = (hunts, is_fast);
+        controller.options.waits = is_clocked;
         let next = controller.pick(&mut held, team.models())?;
         let next = next.context("nothing waits")?;
         let action = repo.working()?[0].action;
         assert_eq!(next.run != proven, is_hunt, "{harm:?} at {hunts:?}");
         assert_eq!(action == waits, !is_hunt, "{action:?} at {hunts:?}");
-        assert!(
-            !is_hunt || action.stage() == symbiote_core::Stage::Find,
-            "{action:?}"
-        );
+        let is_find = action.stage() == symbiote_core::Stage::Find;
+        assert!(!is_hunt || is_find, "{action:?}");
         controller.options.hunts_per_day = 0;
         let last = controller.pick(&mut held, team.models())?;
         let is_last = last.is_some_and(|last| last.run == proven);

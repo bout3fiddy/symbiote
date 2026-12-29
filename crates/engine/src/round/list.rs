@@ -1,16 +1,17 @@
 use super::*;
-use database::rows;
+use database::{Reader, rows};
 use symbiote_core::Candidate;
-use symbiote_core::pile::{Collected, LISTED_MAX, Listed, pile};
+use symbiote_core::pile::{Collected, LISTED_MAX, Listed, leaves_ms, pile};
 
 const READY: &str = "WITH HELD SELECT json_object('run', own.run,
+        'scope', concat_ws(' ', run.record ->> '$.runtime', run.record ->> '$.run.base.branch'),
         'target', run.record ->> '$.run.target', 'harm', coalesce(bug.harm, 'medium'),
         'rule', (SELECT parent FROM line AS files WHERE files.id = bug.parent AND kind = 'files'),
-        'since_ms', own.added_ms, 'is_urgent', json(iif(bug.harm IS 'critical', 'true', 'false')))
-    FROM (SELECT run, body, added_ms FROM line WHERE COLLECTED AND NOT (BEHIND)) AS own
+        'since_ms', (SELECT min(added_ms) FROM line WHERE parent = bug.id AND kind = 'proof'),
+        'is_urgent', json(iif(bug.harm IS 'critical', 'true', 'false')))
+    FROM (SELECT run, body FROM line WHERE COLLECTED AND NOT (BEHIND)) AS own
     JOIN run ON run.id = own.run JOIN line AS bug ON bug.id = run.record ->> '$.run.bug'
-    WHERE run.record ->> '$.run.base.branch' = ?1 AND run.record ->> '$.runtime' = ?2
-        AND coalesce(json_array_length(own.body, '$.attempts.failures'), 0) = 0
+    WHERE coalesce(json_array_length(own.body, '$.attempts.failures'), 0) = 0
         AND own.body ->> '$.step.repair.claim.existing' IS NULL
         AND bug.body ->> '$.update' IS NULL AND bug.body ->> '$.undo' IS NULL
         AND NOT EXISTS (SELECT 1 FROM line AS given WHERE given.kind = 'fix'
@@ -34,6 +35,15 @@ fn own_stages(run: &Trace) -> Result<&[journal::Stage]> {
     assert!(!made.is_empty());
     assert!(end != Some(0));
     Ok(&made[..end.unwrap_or(made.len())])
+}
+
+pub(crate) fn resting(db: &Reader, now_ms: u64) -> Result<BTreeSet<u64>> {
+    let ready = db.read::<Collected>(&line::holding(READY), [])?;
+    let rests = |run: &u64| now_ms < leaves_ms(&ready, *run, LISTED_MAX);
+    let resting: BTreeSet<_> = ready.iter().map(|row| row.run).filter(rests).collect();
+    assert!(now_ms > 0);
+    assert!(resting.len() <= ready.len());
+    Ok(resting)
 }
 
 fn waiting(db: &Saving<'_>, run: u64) -> Result<Option<(Trace, Row, Next)>> {
@@ -183,9 +193,7 @@ impl Round {
         if !proof.rest.is_empty() || !proof.is_plain() {
             return Ok(());
         }
-        let runtime = json!(self.plan.recipe.runtime);
-        let own = (&base.branch, runtime.as_str());
-        let mut ready = rows::<Collected>(db, &line::holding(READY), own)?;
+        let mut ready = rows::<Collected>(db, &line::holding(READY), [])?;
         ready.retain(|row| self.plan.editable.contains_key(&row.target));
         if !ready.iter().any(|row| row.run == id) {
             return Ok(());

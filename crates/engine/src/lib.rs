@@ -157,6 +157,7 @@ pub struct Options {
     pub can_ask: bool,
     pub only_requested: bool,
     pub is_fast: bool,
+    pub waits: bool,
     pub hunts: Hunts,
     pub hunts_per_day: u32,
     pub runtime: Option<Runtime>,

@@ -21,6 +21,7 @@ use symbiote_core::{Claim, Lens, Proof, Slice, Verdict};
 
 const HELD_MAX: usize = 2 * WORKERS_MAX;
 const MISSES_MAX: usize = 3;
+const PASSES_MAX: usize = 3;
 
 pub type Held = BTreeMap<u64, Option<Box<Round>>>;
 
@@ -117,15 +118,16 @@ impl Controller<'_> {
         tried: &mut Option<Tried>,
     ) -> Result<Option<Turn>> {
         assert!(tried.is_none());
-        if !self.options.is_fast {
-            let ordinary = self.choose(held, hunters, tried)?;
-            if ordinary.is_some() {
-                return Ok(ordinary);
+        for _ in 0..PASSES_MAX {
+            let chosen = self.choose(held, hunters, tried)?;
+            let options = &mut self.options;
+            if chosen.is_some() || options.is_fast && !options.waits {
+                return Ok(chosen);
             }
-            (*tried, self.options.is_fast) = (None, true);
+            options.waits &= !options.is_fast;
+            (*tried, options.is_fast) = (None, true);
         }
-        assert!(self.options.is_fast);
-        self.choose(held, hunters, tried)
+        anyhow::bail!("the last pass left something out")
     }
 
     fn choose(
@@ -141,6 +143,8 @@ impl Controller<'_> {
         let is_out = |run: &u64| held.get(run).is_some_and(Option::is_none);
         let (can_ask, is_fast) = (self.options.can_ask, self.options.is_fast);
         let mut look = self.look()?;
+        self.options.waits &= !is_fast || look.line.has_resting;
+        let waits = self.options.waits;
         let is_held = |run: &u64| {
             let asked = |row: &Waiting| row.kind == Kind::Approval && row.run == Some(*run);
             is_out(run) || self.options.only_requested && !look.line.offered.iter().any(asked)
@@ -154,7 +158,7 @@ impl Controller<'_> {
         assert!(due.is_none_or(|(run, _)| !is_out(&run)));
         assert!(is_fast || begun.is_none_or(|(_, rank)| rank != Rank::Urgent));
         for rank in [Rank::Urgent, Rank::Report, Rank::Asked, Rank::Own] {
-            if (hunts_lead || !is_fast || rank != Rank::Own)
+            if (hunts_lead || !is_fast || waits || rank != Rank::Own)
                 && due.is_none_or(|(_, due)| due > rank)
                 && let Some(round) = self.start(&mut look, hunters, rank, tried)?
             {
@@ -162,7 +166,7 @@ impl Controller<'_> {
             }
         }
         let Some((id, _)) = due.or(begun) else {
-            if self.options.only_requested || !is_fast {
+            if self.options.only_requested || !is_fast || waits {
                 return Ok(None);
             }
             let round = self.simulate(&look).unwrap_or_else(|error| {
@@ -296,11 +300,12 @@ impl Controller<'_> {
 
     fn look(&self) -> Result<Look> {
         let (now_ms, options) = (now_ms()?, &self.options);
-        let which = (options.only_requested, options.is_fast);
+        let (only_requested, is_fast) = (options.only_requested, options.is_fast);
+        let which = (only_requested, is_fast, options.waits);
         let db = self.repo.store().moment()?;
         let look = Look {
             line: Repo::queue(&db, now_ms, which)?,
-            paused: Repo::paused(&db, now_ms, which)?,
+            paused: Repo::paused(&db, now_ms, (only_requested, is_fast))?,
             open_runs: Repo::open_runs(&db)?,
             can_hunt: options.can_ask
                 && options.hunts != Hunts::Wait
@@ -351,7 +356,8 @@ impl Controller<'_> {
         self.repo.study(&inventory)?;
         let (base, runtime) = (inventory.base.clone(), inventory.selection());
         let mut plan = self.repo.plan_current(inventory, runtime)?;
-        let which = (self.options.only_requested, self.options.is_fast);
+        let options = &self.options;
+        let which = (options.only_requested, options.is_fast, options.waits);
         let may = (rank, can_ask, can_hunt, which);
         let mut selection = Selection::resolve(self.repo, &mut plan, hunters, may, tried)?;
         let Some(step) = selection.start.take() else {

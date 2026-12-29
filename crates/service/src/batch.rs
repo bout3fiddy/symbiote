@@ -431,6 +431,7 @@ impl<H: Host> Pool<'_, H> {
                 can_ask: false,
                 only_requested: false,
                 is_fast: true,
+                waits: !(settings.once || settings.auto_land),
                 hunts: Hunts::Follow,
                 hunts_per_day: settings.hunts_per_day,
                 runtime: settings.runtime,

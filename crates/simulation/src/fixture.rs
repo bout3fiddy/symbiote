@@ -589,6 +589,7 @@ fn hunting(hunts_per_day: u32) -> Options {
         can_ask: true,
         only_requested: false,
         is_fast: true,
+        waits: false,
         hunts: Hunts::Follow,
         hunts_per_day,
         runtime: None,

@@ -162,7 +162,7 @@ impl Selection {
         repo: &Repo,
         plan: &mut Plan,
         hunters: &[&str],
-        (rank, can_ask, can_hunt, which): (Rank, bool, bool, (bool, bool)),
+        (rank, can_ask, can_hunt, which): (Rank, bool, bool, (bool, bool, bool)),
         tried: &mut Option<Tried>,
     ) -> Result<Self> {
         let runtime = plan.recipe.runtime;
@@ -382,7 +382,7 @@ impl Repo {
             &repo,
             &mut plan,
             hunters,
-            (Rank::Quiet, true, true, (false, true)),
+            (Rank::Quiet, true, true, (false, true, false)),
             &mut None,
         )?;
         let row = first.bug.or(first.row).map(|id| repo.row(id)).transpose()?;

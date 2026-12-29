@@ -8,6 +8,7 @@ mod whole;
 
 use crate::acceptance::Approved;
 use crate::database::{self, Reader, Saving, rows};
+use crate::round::list;
 use crate::{Overruled, Repo, Runtime, Undo, journal::PROOF_BYTES_MAX};
 use anyhow::{Context, Result, bail, ensure};
 pub(crate) use basis::{missed, put_off, standing, untried, write_down};
@@ -389,6 +390,7 @@ pub(crate) struct Queue {
     waiting: Vec<Waiting>,
     pub(crate) offered: Vec<Waiting>,
     pub(crate) seats: Seats,
+    pub(crate) has_resting: bool,
 }
 
 impl Queue {
@@ -757,11 +759,18 @@ impl Repo {
     pub(crate) fn queue(
         db: &Reader,
         now_ms: u64,
-        (only_requested, is_fast): (bool, bool),
+        (only_requested, is_fast, waits): (bool, bool, bool),
     ) -> Result<Queue> {
         let sql = climbing(DUE, &holding(&format!(", HELD {OFFERED}")));
         let mut waiting = db.read::<Waiting>(&sql, (now_ms, only_requested))?;
         waiting.retain(|row| is_fast || !row.is_urgent());
+        let resting = match waits {
+            true => list::resting(db, now_ms)?,
+            false => BTreeSet::new(),
+        };
+        for row in waiting.iter_mut().filter(|row| row.kind == Kind::Proof) {
+            row.is_behind |= row.run.is_some_and(|run| resting.contains(&run));
+        }
         assert!(waiting.len() / (Kind::Approval as usize + 1) <= OPEN_MAX as usize);
         assert!(waiting.iter().all(|row| row.id > 0));
         let mut before = Last::default();
@@ -788,11 +797,12 @@ impl Repo {
             waiting,
             offered,
             seats,
+            has_resting: !resting.is_empty(),
         })
     }
 
     pub fn offered(&self, now_ms: u64) -> Result<Vec<Waiting>> {
-        Ok(Self::queue(&self.store().moment()?, now_ms, (false, true))?.offered)
+        Ok(Self::queue(&self.store().moment()?, now_ms, (false, true, false))?.offered)
     }
 
     pub fn hunts_today(&self) -> Result<u32> {

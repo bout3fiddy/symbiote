@@ -1,4 +1,4 @@
-use symbiote_core::pile::{Collected, LISTED_MAX, pile};
+use symbiote_core::pile::{Collected, LISTED_MAX, leaves_ms, pile};
 use symbiote_core::schedule::{
     Backoff, Batch, Completion, CutOff, Hunts, Places, Unfinished, WORKERS_MAX, after_batch,
     ordinary_turn,
@@ -185,6 +185,7 @@ fn cut_offs() {
 pub(super) fn piles() {
     let row = |run, target: &str, rule, harm| Collected {
         run,
+        scope: "one".into(),
         target: target.into(),
         rule,
         harm,
@@ -216,5 +217,22 @@ pub(super) fn piles() {
         let found = pile(&rows, first, files_max);
         assert_eq!(found, due, "{first} with {files_max} files");
         assert!(found.len() <= LISTED_MAX);
+    }
+    let mut apart = rows.to_vec();
+    apart[1].scope = "two".into();
+    assert_eq!(pile(&apart, 1, 1), [1, 3], "piled across branches");
+    let minutes = |count: u64| count * 60_000;
+    for (first, files_max, due) in [
+        (1, 1, 0),
+        (4, 1, 4 + minutes(30)),
+        (4, 2, 4 + minutes(30)),
+        (4, 3, 0),
+        (6, 3, 0),
+        (7, 3, 7 + minutes(60)),
+        (9, 1, 9 + minutes(60)),
+        (9, 2, 4 + minutes(30)),
+    ] {
+        let found = leaves_ms(&rows, first, files_max);
+        assert_eq!(found, due, "{first} with {files_max} files");
     }
 }

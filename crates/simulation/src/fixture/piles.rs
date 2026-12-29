@@ -41,6 +41,8 @@ pub(super) fn replay() -> Result<()> {
         critical_alone,
         gone_before,
         cut_at_each_save,
+        clock,
+        clock_after_restart,
     ])
 }
 
@@ -214,25 +216,38 @@ fn project(root: &Path, bugs: &[(&str, Severity)]) -> Result<Repo> {
         ..sample(Runtime::Bun)
     };
     let repo = init(root, case)?;
+    tell(&repo, bugs)?;
+    assert_eq!(listed(&repo, Kind::Bug)?.len(), bugs.len());
+    Ok(repo)
+}
+
+fn tell(repo: &Repo, bugs: &[(&str, Severity)]) -> Result<()> {
+    assert!(!bugs.is_empty());
+    assert!(bugs.iter().all(|(title, _)| SOURCE.contains(title)));
     for (title, harm) in bugs {
         let claim = json!({"title":title,"probe":format!("test {title}"),"severity":harm});
         let bug = Bug {
-            target: Some(case.path.into()),
+            target: Some("range.ts".into()),
             runtime: Some(Runtime::Bun),
             claim: Some(serde_json::from_value(claim)?),
             ..Bug::default()
         };
         repo.add_row(&bug.draft())?;
     }
-    assert_eq!(listed(&repo, Kind::Bug)?.len(), bugs.len());
-    Ok(repo)
+    Ok(())
 }
 
 fn proven(root: &Path, bugs: &[(&str, Severity)]) -> Result<Repo> {
     let repo = project(root, bugs)?;
+    prove(&repo, bugs.len())?;
+    Ok(repo)
+}
+
+fn prove(repo: &Repo, count: usize) -> Result<()> {
+    assert!(count > 0);
     let (mut hands, mut held) = (Hands::default(), Held::new());
     let mut controller = Controller {
-        repo: &repo,
+        repo,
         options: hunting(0),
         emit: &mut |_| {},
     };
@@ -240,9 +255,9 @@ fn proven(root: &Path, bugs: &[(&str, Severity)]) -> Result<Repo> {
         AND body -> '$.step.repair' IS NOT NULL ORDER BY run";
     for _ in 0..STEPS_MAX {
         let ready = repo.read::<u64>(sql, [])?;
-        if ready.len() == bugs.len() {
+        if ready.len() == count {
             assert!(hands.seen.iter().all(|(action, _)| *action != Repair));
-            return Ok(repo);
+            return Ok(());
         }
         let task = controller.pick(&mut held, MODELS)?;
         let task = task.context("a bug on the same file was not proven")?;
@@ -496,4 +511,80 @@ fn cut_at_each_save() -> Result<()> {
     assert!((1..SAVES_MAX).contains(&saves));
     let cuts: Vec<_> = (0..saves).collect();
     abreast(&cuts, |&nr| play(nr)).map(drop)
+}
+
+fn first(repo: &Repo) -> Result<(Action, usize)> {
+    let mut hands = Hands::default();
+    let options = Options {
+        waits: true,
+        ..hunting(0)
+    };
+    let mut controller = Controller {
+        repo,
+        options,
+        emit: &mut |_| {},
+    };
+    let task = controller.pick(&mut Held::new(), MODELS)?;
+    let _ = controller.work(task.context("an empty place")?, &mut hands)?;
+    assert_eq!(hands.seen.len(), 1);
+    hands.seen.pop().context("no work")
+}
+
+fn age(repo: &Repo, minutes: u64) -> Result<()> {
+    let sql = "UPDATE line SET added_ms = added_ms - ?1 WHERE kind = 'proof'";
+    assert!(minutes > 0);
+    assert!(repo.write(sql, [minutes * 60_000])? > 0);
+    Ok(())
+}
+
+fn clock() -> Result<()> {
+    use Severity::{Critical, High, Low, Medium};
+    for (harm, count, minutes, has_more, due) in [
+        (Medium, 2, 50, true, (Prove, 1)),
+        (Medium, 2, 61, true, (Repair, 2)),
+        (Low, 1, 50, true, (Prove, 1)),
+        (High, 2, 20, true, (Prove, 1)),
+        (High, 1, 31, true, (Repair, 1)),
+        (Medium, 3, 1, true, (Repair, 3)),
+        (Medium, 2, 1, false, (Repair, 2)),
+        (Medium, 1, 1, false, (Repair, 1)),
+        (Critical, 2, 1, true, (Repair, 1)),
+    ] {
+        let dir = tempdir()?;
+        let bugs = TITLES.map(|title| (title, harm));
+        let repo = proven(dir.path(), &bugs[..count])?;
+        age(&repo, minutes)?;
+        if has_more {
+            tell(&repo, &[("const", Medium)])?;
+        }
+        let found = first(&repo)?;
+        assert_eq!(found, due, "{count} {harm:?} after {minutes} minutes");
+    }
+    Ok(())
+}
+
+fn clock_after_restart() -> Result<()> {
+    let dir = tempdir()?;
+    let repo = proven(dir.path(), &ordinary()[..1])?;
+    age(&repo, 61)?;
+    let moved = SOURCE.replace("three = 3", "three = 7");
+    commit(&repo, "range.ts", Some(&moved))?;
+    let mut hands = Hands::default();
+    let mut controller = Controller {
+        repo: &repo,
+        options: hunting(0),
+        emit: &mut |_| {},
+    };
+    let task = controller.pick(&mut Held::new(), MODELS)?;
+    let ended = controller.work(task.context("no work")?, &mut hands)?;
+    let ControlFlow::Break(ended) = ended else {
+        bail!("wrote on an old proof")
+    };
+    assert_eq!(ended.outcome, Outcome::Stale);
+    prove(&repo, 1)?;
+    repo.recover_workers()?;
+    wake(&repo)?;
+    tell(&repo, &ordinary()[1..2])?;
+    assert_eq!(first(&repo)?, (Repair, 1), "the wait began again");
+    Ok(())
 }

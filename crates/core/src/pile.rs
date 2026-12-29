@@ -4,7 +4,18 @@ use std::cmp::Reverse;
 use std::collections::BTreeSet;
 
 pub const LISTED_MAX: usize = 3;
+const MINUTE_MS: u64 = 60_000;
 const _: () = assert!(LISTED_MAX > 1);
+
+impl Severity {
+    pub const fn wait_ms(self) -> u64 {
+        match self {
+            Self::Low | Self::Medium => 60 * MINUTE_MS,
+            Self::High => 30 * MINUTE_MS,
+            Self::Critical => 0,
+        }
+    }
+}
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
@@ -25,6 +36,7 @@ pub struct Part {
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
 pub struct Collected {
     pub run: u64,
+    pub scope: String,
     pub target: String,
     pub rule: Option<u64>,
     pub harm: Severity,
@@ -44,7 +56,8 @@ pub fn pile(rows: &[Collected], first: u64, files_max: usize) -> Vec<u64> {
     let is_beside = |row: &Collected| is_near(row) || is_kin(row) && folder(row) == folder(own);
     let others = rows
         .iter()
-        .filter(|row| row.run != first && !row.is_urgent && is_beside(row));
+        .filter(|row| row.run != first && !row.is_urgent && row.scope == own.scope)
+        .filter(|row| is_beside(row));
     let mut others: Vec<_> = others.collect();
     others.sort_by_key(|row| (!is_near(row), Reverse(row.harm), row.since_ms, row.run));
     let mut files = BTreeSet::from([&own.target]);
@@ -56,6 +69,19 @@ pub fn pile(rows: &[Collected], first: u64, files_max: usize) -> Vec<u64> {
     let runs: Vec<_> = runs.take(LISTED_MAX).collect();
     assert!(!runs.is_empty() && runs.len() <= LISTED_MAX);
     runs
+}
+
+pub fn leaves_ms(rows: &[Collected], first: u64, files_max: usize) -> u64 {
+    let runs = pile(rows, first, files_max);
+    let own = rows.iter().filter(|row| runs.contains(&row.run));
+    let due = own.map(|row| match row.is_urgent {
+        true => 0,
+        false => row.since_ms.saturating_add(row.harm.wait_ms()),
+    });
+    let due = due.min().unwrap_or(0);
+    assert!(runs.contains(&first));
+    assert!(runs.len() <= LISTED_MAX);
+    if runs.len() == LISTED_MAX { 0 } else { due }
 }
 
 fn blocks(edit: &FileEdit, tests: &[&String]) -> Option<Vec<FileEdit>> {
