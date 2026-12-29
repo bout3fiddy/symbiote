@@ -32,6 +32,8 @@ pub(super) fn replay() {
     }
     assert!(batch.draining());
     assert!(!batch.has_room(WORKERS_MAX));
+    batch.finish(7, Some(Outcome::NoFinding));
+    assert!(batch.has_room(WORKERS_MAX), "waited for the slowest step");
     while batch.active() > 0 {
         batch.finish(7, Some(Outcome::NoFinding));
     }

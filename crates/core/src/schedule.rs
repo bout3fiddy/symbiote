@@ -117,8 +117,8 @@ impl Batch {
     }
 
     pub fn draining(&self) -> bool {
-        assert!(self.interrupts.len() < INTERRUPTS_MAX || self.draining);
-        self.draining
+        assert!(self.active <= WORKERS_MAX);
+        self.draining || self.interrupts.len() >= INTERRUPTS_MAX
     }
 
     pub fn drain(&mut self) {
@@ -130,7 +130,7 @@ impl Batch {
         assert!(width <= WORKERS_MAX);
         assert!(self.active <= WORKERS_MAX);
         let width = if self.is_single { width.min(1) } else { width };
-        !self.draining && self.active < width
+        !self.draining() && self.active < width
     }
 
     pub fn leaves_room(&self, width: usize, elsewhere: usize) -> bool {
@@ -165,7 +165,7 @@ impl Batch {
         } else {
             self.interrupts.clear();
         }
-        if self.is_single || self.interrupts.len() >= INTERRUPTS_MAX {
+        if self.is_single {
             self.drain();
         }
         assert!(self.completed >= Some(observed));
