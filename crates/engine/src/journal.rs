@@ -884,13 +884,14 @@ pub(crate) struct Evidence {
 }
 
 const TRACE: &str = "SELECT record FROM trace WHERE id = ?1";
-const TRACES: &str = "SELECT concat(substr(record, 1, length(record) - 1), ',\"stages\":[', (
+const TRACES: &str = "SELECT concat('{\"stages\":[', (
         SELECT group_concat(record)
         FROM (SELECT record FROM stage WHERE run = run.id ORDER BY nr)
     ), '],\"prior_attempts\":[', (
         SELECT group_concat(record)
         FROM (SELECT record FROM attempt WHERE run = run.id ORDER BY nr)
-    ), ']}') FROM run WHERE id > (SELECT max(id) FROM run) - ?1 ORDER BY id DESC";
+    ), '],', substr(json_remove(record, '$.advice'), 2))
+    FROM run WHERE id > (SELECT max(id) FROM run) - ?1 ORDER BY id DESC";
 const FLAKY_MAX: usize = 64;
 const FLAKY: &str = "SELECT json_quote(value) FROM run, json_each(record, '$.flaky')
     GROUP BY value ORDER BY max(run.id) DESC LIMIT ?1";
