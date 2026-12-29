@@ -12,6 +12,7 @@ use notice::WORK;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::os::unix::net::UnixDatagram;
+use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
@@ -99,9 +100,9 @@ pub fn run<H: Host>(repo: &Repo, settings: &Settings, host: &H) -> Result<()> {
                 )
             });
         }
-        let watched = service.watch(signal);
+        let watched = catch_unwind(AssertUnwindSafe(|| service.watch(signal)));
         is_over.store(true, Ordering::Relaxed);
-        watched
+        watched.unwrap_or_else(|panic| resume_unwind(panic))
     })
 }
 

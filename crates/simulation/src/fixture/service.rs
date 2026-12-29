@@ -45,6 +45,7 @@ pub(super) fn replay() -> Result<()> {
     followed(case).context("a loop that begins while another ends")?;
     abandoned(case).context("a loop that dies while it ends")?;
     handed_in(case).context("a bug handed in during a long hunt")?;
+    panicked(case).context("a loop whose worker panics")?;
     crowded(case).context("a jar with two places left")?;
     out_of_money(case).context("steps without an allowance")?;
     restarted(case).context("a look while a delivery waits")?;
@@ -65,6 +66,7 @@ struct Switches {
     is_held: AtomicBool,
     is_asked_on: AtomicBool,
     is_costly: AtomicBool,
+    is_broken: AtomicBool,
 }
 
 struct Stage {
@@ -159,6 +161,10 @@ impl<W: Workers> Workers for Shift<'_, W> {
         sheet: &mut Sheet,
     ) -> Result<Reply> {
         let Self(team, switches, home, pace) = self;
+        assert!(
+            !switches.is_broken.load(Ordering::Relaxed),
+            "a worker broke"
+        );
         if matches!(step, Step::Hunt) {
             let is_free = |_| {
                 std::thread::sleep(POLL);
@@ -871,6 +877,23 @@ fn checked_beside(case: Sample) -> Result<()> {
         let fixed = origin.git(&["show", &format!("main:{path}")])?;
         assert!(fixed.contains(case.after), "gave the fix up");
         Ok(())
+    })
+}
+
+fn panicked(case: Sample) -> Result<()> {
+    let (dir, home) = (tempdir()?, tempdir()?);
+    let repo = Arc::new(init(dir.path(), case)?);
+    let settings = settings(home.path());
+    let (stage, _heard) = Stage::new(&repo, home.path(), false);
+    let switches = &stage.upstream.switches;
+    switches.is_broken.store(true, Ordering::Relaxed);
+    STOP.store(false, Ordering::Relaxed);
+    std::thread::scope(|scope| {
+        let service = scope.spawn(|| symbiote_service::run(&repo, &settings, &stage));
+        let ended = idle::until("the end", || service.is_finished());
+        STOP.store(true, Ordering::Relaxed);
+        assert!(service.join().is_err(), "nothing broke");
+        ended
     })
 }
 
