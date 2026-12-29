@@ -50,6 +50,7 @@ mod near;
 mod overruled;
 mod panel;
 mod pipeline;
+mod prepared;
 mod preview;
 mod rebase;
 mod recovery;
@@ -172,7 +173,7 @@ const BASICS: [Scene; 6] = [
     ("concurrent work", recovery::queue_replay),
 ];
 
-const SCENES: [Scene; 55] = [
+const SCENES: [Scene; 56] = [
     ("candidate checks", crate::gateway::checks::replay),
     ("known holes", advisory::holes),
     ("resolved update", preview::replay),
@@ -228,6 +229,7 @@ const SCENES: [Scene; 55] = [
     ("own code", first_run::own_code),
     ("idle command", idle::replay),
     ("handed over", handover::replay),
+    ("prepared copies", prepared::replay),
 ];
 
 pub(super) fn fixture_bytes(path: impl AsRef<Path>) -> Result<Vec<u8>> {

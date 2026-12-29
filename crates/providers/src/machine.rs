@@ -1,5 +1,5 @@
 use crate::sandbox::{OUTPUT_BYTES_MAX, Unavailable, archive};
-use anyhow::{Context, Result, anyhow, ensure};
+use anyhow::{Context, Result, anyhow, bail, ensure};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::cell::Cell;
@@ -56,8 +56,17 @@ const PREPARE: &str = "set -e; cat >.symbiote-run.py; python3 .symbiote-run.py
     git ls-files -o --exclude-standard --directory | sed 's|^|/|' >>.git/info/exclude
     git -c core.hooksPath=/dev/null -c user.name=symbiote -c user.email=symbiote@localhost \\
     commit -qam ready --allow-empty";
-const CHECK: &str = "set -e; git ls-files -z | xargs -0r rm -f --
-    tar -xzmf -; exec python3 .symbiote-run.py";
+const BUILD: &str = "set -e; cat >.symbiote-run.py; python3 -I .symbiote-run.py
+    git diff --quiet HEAD --
+    git ls-files -o --exclude-standard --directory | sed 's|^|/|' >>.git/info/exclude";
+const CHECK: &str = "set -e; new=$PWD/.git/new; mkdir \"$new\"; tar -xzf - -C \"$new\"
+    none=$(git hash-object -wt tree /dev/null)
+    raw() { GIT_ATTR_SOURCE=$none git -c core.autocrlf=false \"$@\"; }
+    laid() { GIT_INDEX_FILE=$new.index raw \"$@\"; }
+    laid -C \"$new\" --git-dir=.. --work-tree=. add -Af .
+    tree=$(laid write-tree); git read-tree HEAD; raw update-index -q --refresh || :
+    raw read-tree --reset -u \"$tree\"
+    rm -rf \"$new\" \"$new.index\"; exec python3 .symbiote-run.py";
 const RESOLVE: &str = "set -e; cat >.symbiote-resolve.py; python3 -I .symbiote-resolve.py";
 const RESOLVED_BYTES_MAX: usize = 4 * 1024 * 1024;
 const _: () = {
@@ -172,7 +181,11 @@ impl<'a> Copy<'a> {
         assert!(!copy.name.starts_with("base-"));
         let _held = hold(&base)?;
         ensure!(has_room(machine)?, Unavailable::FULL);
-        verb(machine, &["from", &base, &copy.name])?;
+        if plan.recipe.build.is_empty()
+            || verb(machine, &["from", &warm(&base), &copy.name]).is_err()
+        {
+            verb(machine, &["from", &base, &copy.name])?;
+        }
         Ok(copy)
     }
 
@@ -353,6 +366,52 @@ fn discard(machine: &dyn Machine) -> Result<bool> {
 }
 
 pub(crate) fn prepare(machine: &dyn Machine, plan: &Plan, snapshot: &Snapshot) -> Result<()> {
+    set_up(machine, plan, snapshot)?;
+    if !plan.recipe.build.is_empty()
+        && let Err(error) = build_ahead(machine, plan)
+    {
+        eprintln!("Not built ahead: {error:#}");
+    }
+    Ok(())
+}
+
+fn build_ahead(machine: &dyn Machine, plan: &Plan) -> Result<()> {
+    let (base, build) = (base(plan), &plan.recipe.build);
+    assert!(!build.is_empty());
+    let warm = warm(&base);
+    let turn = storage_home()?.join("bases").join(&base[..LOCK_CHARS]);
+    let turn = File::create(turn.with_extension("build"))?;
+    if turn.try_lock().is_err() || names(machine)?.contains(&warm) {
+        return Ok(());
+    }
+    let secs = PREPARE_SECS / (build.len() as u64 + 1);
+    assert!(secs < PREPARE_SECS);
+    let config = json!({"recipe": plan.recipe, "build": build, "seconds": secs});
+    let limits = Limits {
+        kept: [NOTE_BYTES_MAX, 0],
+        secs: PREPARE_SECS,
+        is_online: false,
+    };
+    for script in [Some(script(&config)?), None] {
+        let draft = Copy::known(machine, passing());
+        verb(machine, &["from", &base, &draft.name])?;
+        let built = script.map(|script| draft.must(BUILD, script.into_bytes(), limits));
+        let is_good = built.is_none_or(|built| built.is_ok()) && has_room(machine).unwrap_or(false);
+        if is_good && verb(machine, &["publish", &draft.name, &warm]).is_ok() {
+            return Ok(());
+        }
+        draft.drop()?;
+    }
+    bail!("no copy to start from")
+}
+
+fn warm(base: &str) -> String {
+    assert!(base.starts_with("base-"));
+    assert!(!base.ends_with("-warm"));
+    format!("{base}-warm")
+}
+
+fn set_up(machine: &dyn Machine, plan: &Plan, snapshot: &Snapshot) -> Result<()> {
     let base = base(plan);
     NEEDED.set(Some(hold(&base)?));
     ensure!(make_room(machine)?, Unavailable::FULL);

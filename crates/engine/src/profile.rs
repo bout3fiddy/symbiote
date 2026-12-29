@@ -75,6 +75,8 @@ pub(crate) struct Config {
 pub struct Recipe {
     pub runtime: Runtime,
     pub setup: Vec<Vec<String>>,
+    #[serde(skip)]
+    pub build: Vec<Vec<String>>,
     pub checks: Vec<Vec<String>>,
     pub probe_checks: Vec<Vec<String>>,
     pub probe_path: String,
@@ -203,6 +205,7 @@ impl Config {
         let mut recipe = Recipe {
             runtime: rt,
             setup: vec![],
+            build: vec![],
             checks: vec![],
             probe_checks: vec![],
             probe_path: String::new(),

@@ -77,11 +77,43 @@ fn prepare(recipe: &mut Recipe, project: &Project<'_>) -> Result<Vec<String>> {
     suite.extend(argv("--workspace --no-fail-fast"));
     recipe.checks.push(suite);
     cmd.extend(["--manifest-path".into(), manifest.clone()]);
+    let has = |args: &[String], name| args.iter().any(|arg| arg.split('=').next() == Some(name));
+    let is_whole = |args: &Vec<String>| has(args, "--workspace") && !has(args, "--exclude");
+    let checks = project.config.checks.as_ref();
+    if checks.is_none_or(|all| all.iter().any(is_whole)) {
+        cmd.push("--workspace".into());
+        let mut build = cargo_test(is_locked);
+        build.extend(argv("--workspace --no-run"));
+        recipe.build.push(build);
+    }
+    let checks = checks.into_iter().flatten();
+    recipe
+        .build
+        .extend(checks.filter_map(|args| build_command(args)));
     cmd.extend(argv(
         "--test symbiote_probe -- --exact symbiote_probe --nocapture",
     ));
     assert!(Path::new(&recipe.probe_path).starts_with(parent));
     assert_eq!(cmd.iter().any(|arg| arg == "--locked"), is_locked);
-    assert!(!cmd.iter().any(|arg| arg == "--workspace"));
     Ok(cmd)
+}
+
+fn build_command(check: &[String]) -> Option<Vec<String>> {
+    assert!(valid_arglist(check));
+    let [bin, tool, ..] = check else {
+        return None;
+    };
+    if bin != "cargo" || check.iter().any(|arg| arg == "--fix") {
+        return None;
+    }
+    if tool != "test" {
+        return matches!(tool.as_str(), "build" | "check" | "clippy").then(|| check.to_vec());
+    }
+    let end = check.iter().position(|a| a == "--").unwrap_or(check.len());
+    let mut args = check[..end].to_vec();
+    if !args.iter().any(|a| a == "--no-run") {
+        args.push("--no-run".into());
+    }
+    assert!(args.contains(tool));
+    Some(args)
 }

@@ -85,7 +85,7 @@ impl Folders {
             ["new", _] => fs::create_dir_all(self.project(name)).map_err(Into::into),
             ["publish", old, _] => fs::rename(self.root().join(old), folder).map_err(Into::into),
             ["from", base, _] => {
-                own(&self.root(), &["cp", "-R", base, &passing])?;
+                own(&self.root(), &["cp", "-pR", base, &passing])?;
                 fs::rename(self.root().join(passing), folder).map_err(Into::into)
             }
             ["drop", _] => {

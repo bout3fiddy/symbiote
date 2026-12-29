@@ -596,6 +596,12 @@ def main():
     os.environ.pop("FORCE_COLOR", None)
     if "prepare" in config:
         return prepare()
+    if "build" in config:
+        os.environ["CARGO_NET_OFFLINE"] = "true"
+        for args in config["build"]:
+            if not command(args, config["seconds"]):
+                raise RuntimeError("build")
+        return
     python_paths()
     if "seeds" in config:
         is_mutant = bool(config.get("seeds_mutant"))
