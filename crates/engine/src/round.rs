@@ -285,7 +285,7 @@ impl Controller<'_> {
             return Ok(None);
         };
         let plan = self.repo.discover(Some(runtime))?;
-        let plan = self.repo.plan(plan, runtime)?;
+        let plan = self.repo.plan_current(plan, runtime)?;
         assert_eq!(plan.recipe.runtime, runtime);
         assert!(plan.undo.is_none());
         let step = Step::Simulate(slice);
@@ -312,7 +312,7 @@ impl Controller<'_> {
         let inventory = self.inventory()?;
         self.repo.study(&inventory)?;
         let (base, runtime) = (inventory.base.clone(), inventory.selection());
-        let mut plan = self.repo.plan(inventory, runtime)?;
+        let mut plan = self.repo.plan_current(inventory, runtime)?;
         let may = (rank, can_ask, can_hunt, self.options.only_requested);
         let mut selection = Selection::resolve(self.repo, &mut plan, hunters, may, tried)?;
         let Some(step) = selection.start.take() else {

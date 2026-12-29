@@ -247,7 +247,11 @@ impl Approval {
             base: run.base.head.clone(),
             branch: made.branch.clone(),
             commit: made.commit.clone(),
-            tree: repo.git(&["rev-parse", &format!("{}^{{tree}}", made.commit)])?,
+            tree: repo.git(&[
+                "rev-parse",
+                "--verify",
+                &format!("{}^{{tree}}", made.commit),
+            ])?,
             proven_on: None,
             rechecked_after: 0,
             failure: None,
@@ -497,7 +501,7 @@ impl Repo {
             self.clean()? && base.branch == policy.branch && policy.verifier_sha256.is_some(),
             "expected configured verifier and clean default branch"
         );
-        let tree = self.git(&["rev-parse", &format!("{}^{{tree}}", base.head)])?;
+        let tree = self.git(&["rev-parse", "--verify", &format!("{}^{{tree}}", base.head)])?;
         assert!(sha(&tree));
         if let Some(reason) = self.verify_project(&policy, &tree)? {
             bail!("project verification failed: {reason}");

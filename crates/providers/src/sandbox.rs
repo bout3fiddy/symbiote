@@ -3,7 +3,6 @@ use crate::machine::{self, Machine};
 use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
 use std::path::Path;
-use std::process::Command;
 use symbiote_core::pace::{DAY_MS, MAX_PERIOD_MS, Month};
 use symbiote_core::schedule::WORKERS_MAX;
 pub use symbiote_engine::Unavailable;
@@ -157,7 +156,7 @@ impl Availability {
 pub fn archive(root: &Path) -> Result<Vec<u8>> {
     ensure!(root.is_dir(), "missing snapshot directory");
     let archive = process::run(
-        Command::new("tar")
+        process::tool("tar")
             .env("COPYFILE_DISABLE", "1")
             .args(["--numeric-owner", "-czf", "-", "-C"])
             .arg(root)

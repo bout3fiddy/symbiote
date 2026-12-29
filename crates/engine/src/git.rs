@@ -1,3 +1,4 @@
+mod objects;
 use crate::process::{is_gone, run};
 use crate::remote::storage_home;
 use anyhow::{Context, Result, ensure};
@@ -13,7 +14,7 @@ const SCRATCH: &str = "symbiote-";
 const ENTRIES_MAX: usize = 64 * 1024;
 
 pub fn command(dir: &Path) -> Command {
-    let mut command = Command::new("git");
+    let mut command = crate::process::tool("git");
     command
         .current_dir(dir)
         .env_remove("GIT_DIR")
@@ -109,7 +110,12 @@ pub fn sweep(home: &Path) -> Result<()> {
 pub(crate) fn text(cmd: &mut Command, input: Vec<u8>) -> Result<String> {
     let bytes = run(cmd, input, TEXT_BYTES_MAX, GIT_TIMEOUT_SECS)?;
     assert!(bytes.len() <= TEXT_BYTES_MAX);
-    let output = String::from_utf8(bytes)?.trim_end_matches('\n').to_owned();
+    string(bytes)
+}
+
+fn string(bytes: Vec<u8>) -> Result<String> {
+    let mut output = String::from_utf8(bytes)?;
+    output.truncate(output.trim_end_matches('\n').len());
     assert!(!output.ends_with('\n'));
     Ok(output)
 }
@@ -122,6 +128,7 @@ pub struct Base {
 
 #[derive(Clone)]
 pub struct Repo {
+    objects: objects::Objects,
     pub root: PathBuf,
     pub state_dir: PathBuf,
     pub(crate) upstream: Option<String>,
@@ -129,16 +136,28 @@ pub struct Repo {
 
 impl Repo {
     pub fn open(path: &Path) -> Result<Self> {
-        let read = |key| text(command(path).args(["rev-parse", key]), vec![]);
-        let root: PathBuf = read("--show-toplevel")
-            .context("expected a Git working tree")?
-            .into();
-        let git_dir = PathBuf::from(read("--absolute-git-dir")?);
+        let keys = [
+            "rev-parse",
+            "--show-object-format",
+            "--show-toplevel",
+            "--absolute-git-dir",
+        ];
+        let reply =
+            text(command(path).args(keys), vec![]).context("expected a Git working tree")?;
+        let (format, paths) = reply.split_once('\n').context("missing Git paths")?;
+        let (root, git_dir) = match paths.split_once('\n') {
+            Some((root, dir)) if !dir.contains('\n') => (PathBuf::from(root), PathBuf::from(dir)),
+            _ => {
+                let read = |key| text(command(path).args(["rev-parse", key]), vec![]);
+                (PathBuf::from(read(keys[2])?), PathBuf::from(read(keys[3])?))
+            }
+        };
         ensure!(root.is_absolute(), "expected absolute work tree");
         ensure!(git_dir.is_absolute(), "expected absolute Git directory");
         let state_dir = git_dir.join("symbiote");
         assert_eq!(state_dir.parent(), Some(git_dir.as_path()));
         Ok(Self {
+            objects: objects::Objects::new(format),
             root,
             state_dir,
             upstream: None,
@@ -147,18 +166,27 @@ impl Repo {
 
     pub fn git(&self, args: &[&str]) -> Result<String> {
         assert!(self.root.is_absolute());
-        text(command(&self.root).args(args), vec![])
+        self.bytes(args, vec![], TEXT_BYTES_MAX)
+            .and_then(string)
             .with_context(|| format!("git {}", args.first().unwrap_or(&"operation")))
     }
 
     pub fn bytes(&self, args: &[&str], input: Vec<u8>, limit: usize) -> Result<Vec<u8>> {
         assert!(self.root.is_absolute());
-        let bytes = run(
-            command(&self.root).args(args),
-            input,
-            limit,
-            GIT_TIMEOUT_SECS,
-        )?;
+        let empty = input.is_empty();
+        let load = || {
+            run(
+                command(&self.root).args(args),
+                input,
+                limit,
+                GIT_TIMEOUT_SECS,
+            )
+        };
+        let bytes = if empty {
+            self.objects.read(args, limit, load)?
+        } else {
+            load()?
+        };
         assert!(bytes.len() <= limit);
         Ok(bytes)
     }

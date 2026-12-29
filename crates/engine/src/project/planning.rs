@@ -25,7 +25,14 @@ struct Planning<'a> {
 
 impl Repo {
     pub fn plan(&self, inventory: Inventory, runtime: Runtime) -> Result<Plan> {
-        let plan = self.plan_inner(inventory, runtime, Request::default())?;
+        let plan = self.plan_inner(inventory, runtime, Request::default(), false)?;
+        assert!(plan.hunter_model.is_none());
+        assert_eq!(plan.recipe.runtime, runtime);
+        Ok(plan)
+    }
+
+    pub(crate) fn plan_current(&self, inventory: Inventory, runtime: Runtime) -> Result<Plan> {
+        let plan = self.plan_inner(inventory, runtime, Request::default(), true)?;
         assert!(plan.hunter_model.is_none());
         assert_eq!(plan.recipe.runtime, runtime);
         Ok(plan)
@@ -45,7 +52,7 @@ impl Repo {
             model,
             pool: &[],
         };
-        let plan = self.plan_inner(inventory, runtime, request)?;
+        let plan = self.plan_inner(inventory, runtime, request, false)?;
         assert_eq!(plan.target, target);
         assert_eq!(plan.recipe.runtime, runtime);
         Ok(plan)
@@ -109,7 +116,7 @@ impl Repo {
             model: None,
             pool,
         };
-        let plan = self.plan_inner(inventory, runtime, request)?;
+        let plan = self.plan_inner(inventory, runtime, request, false)?;
         assert_eq!(plan.target, target);
         assert_eq!(plan.hunter_model.is_some(), !pool.is_empty());
         let hunter = plan.hunter_model.as_deref();
@@ -122,6 +129,7 @@ impl Repo {
         inventory: Inventory,
         runtime: Runtime,
         request: Request<'_>,
+        is_current: bool,
     ) -> Result<Plan> {
         ensure!(
             inventory.choices.iter().any(|c| c.runtime == runtime),
@@ -129,7 +137,11 @@ impl Repo {
         );
         let planning = Planning {
             repo: self,
-            history: self.history(&inventory.guidance, 0.0)?,
+            history: self.history(
+                &inventory.guidance,
+                0.0,
+                is_current.then_some(&inventory.base),
+            )?,
             inventory: &inventory,
             runtime,
         };

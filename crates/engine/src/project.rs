@@ -346,13 +346,11 @@ impl Repo {
             bytes <= SNAPSHOT_BYTES_MAX,
             "snapshot exceeds {SNAPSHOT_BYTES_MAX} bytes"
         );
-        let has = |path: &str| files.iter().any(|f| f.path == path);
+        let get = |path: &str| files.iter().find(|f| f.path == path);
+        let has = |path: &str| get(path).is_some();
         let manifest = |file: &str| {
-            self.bytes(
-                &["show", &format!("{}:{file}", base.head)],
-                vec![],
-                MANIFEST_BYTES_MAX,
-            )
+            let oid = &get(file).context("missing manifest")?.oid;
+            self.bytes(&["cat-file", "blob", oid], vec![], MANIFEST_BYTES_MAX)
         };
         let is_harness = has("crates/engine/Cargo.toml")
             && has("crates/providers/Cargo.toml")

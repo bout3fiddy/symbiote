@@ -18,14 +18,19 @@ impl Repo {
             ..Guidance::default()
         };
         assert!(need.is_finite());
-        let history = self.history(&policy, need)?;
+        let history = self.history(&policy, need, None)?;
         (plan.standings, plan.economy) = (history.standings, history.economy);
         plan.standings.pressed(need);
         assert!(policy.learning || plan.standings.rows().next().is_none());
         Ok(())
     }
 
-    pub(crate) fn history(&self, policy: &Guidance, need: f64) -> Result<History> {
+    pub(crate) fn history(
+        &self,
+        policy: &Guidance,
+        need: f64,
+        current: Option<&Base>,
+    ) -> Result<History> {
         let mut history = History::default();
         if !policy.learning {
             return Ok(history);
@@ -40,7 +45,8 @@ impl Repo {
                 history.standings.starts(*job, model, *start);
             }
         }
-        let (base, now_ms) = (self.base()?, crate::now_ms()?);
+        let base = current.cloned().map_or_else(|| self.base(), Ok)?;
+        let now_ms = crate::now_ms()?;
         let merged = self.merged_runs(&base.head)?;
         let db = self.store().reader()?;
         let mut traces = journal::traces(&db, journal::WINDOW_MAX)?;

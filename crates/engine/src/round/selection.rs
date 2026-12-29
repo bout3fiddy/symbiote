@@ -368,11 +368,8 @@ impl Repo {
                 fs::copy(file, state_dir.join(name))?;
             }
         }
-        let repo = Self {
-            root: self.root.clone(),
-            state_dir,
-            upstream: self.upstream.clone(),
-        };
+        let mut repo = self.clone();
+        repo.state_dir = state_dir;
         repo.study(&now)?;
         let runtime = now.selection();
         let mut plan = repo.plan(now, runtime)?;

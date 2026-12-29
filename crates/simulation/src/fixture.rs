@@ -49,9 +49,11 @@ mod line;
 mod memory;
 mod model;
 mod near;
+mod objects;
 mod overruled;
 mod panel;
 mod pipeline;
+mod pipes;
 mod prepared;
 mod preview;
 mod rebase;
@@ -192,7 +194,9 @@ const BASICS: [Scene; 6] = [
     ("concurrent work", recovery::queue_replay),
 ];
 
-const SCENES: [Scene; 57] = [
+const SCENES: [Scene; 59] = [
+    ("git objects", objects::replay),
+    ("subprocess pipes", pipes::replay),
     ("candidate checks", crate::gateway::checks::replay),
     ("known holes", advisory::holes),
     ("resolved update", preview::replay),
@@ -393,7 +397,7 @@ impl Workers for Cut {
 
 fn empty_repo(root: &Path) -> Result<Repo> {
     process::run(
-        Command::new("git")
+        process::tool("git")
             .current_dir(root)
             .args(["init", "-q", "--template=", "-b", "main"])
             .env_remove("GIT_DIR")

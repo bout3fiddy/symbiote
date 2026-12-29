@@ -1,9 +1,12 @@
 use anyhow::{Context, Result, ensure};
+use rustix::event::{PollFd, PollFlags, Timespec, poll};
+use rustix::io::{Errno, ioctl_fionbio};
 use std::ffi::{OsStr, OsString};
-use std::io::{Read, Write};
-use std::path::Path;
-use std::process::{Command, Stdio};
-use std::sync::mpsc;
+use std::io::{ErrorKind, Read, Write};
+use std::os::unix::process::CommandExt;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::sync::OnceLock;
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -14,11 +17,37 @@ pub const TIMED_OUT: i32 = 124;
 pub const KILLED: i32 = 137;
 const _: () = assert!(TIMED_OUT < KILLED);
 
+pub fn tool(name: &str) -> Command {
+    const TOOLS: [&str; 4] = ["git", "tar", "cp", "bash"];
+    static PATHS: [OnceLock<PathBuf>; TOOLS.len()] = [const { OnceLock::new() }; TOOLS.len()];
+    let Some(index) = TOOLS.iter().position(|tool| *tool == name) else {
+        return Command::new(name);
+    };
+    let path = PATHS[index].get_or_init(|| {
+        let path = std::env::var_os("PATH").unwrap_or_default();
+        let dirs = std::env::split_paths(&path).filter(|dir| dir.is_absolute());
+        let executable = |path: &PathBuf| {
+            path.is_file() && rustix::fs::access(path, rustix::fs::Access::EXEC_OK).is_ok()
+        };
+        dirs.map(|dir| dir.join(name))
+            .find(executable)
+            .unwrap_or_else(|| name.into())
+    });
+    assert!(path.is_absolute() || path == Path::new(name));
+    let mut command = Command::new(path);
+    command.arg0(name);
+    assert_eq!(command.get_program(), path);
+    command
+}
+
 pub fn guarded(cmd: &mut Command) -> &mut Command {
     let path = std::env::var_os("PATH").unwrap_or_default();
-    let kept = absolute(&path);
-    if kept != path && !cmd.get_envs().any(|(name, _)| name == "PATH") {
-        cmd.env("PATH", kept);
+    let mut dirs = path.as_encoded_bytes().split(|b| *b == b':');
+    if !dirs.all(|dir| dir.starts_with(b"/")) && !cmd.get_envs().any(|(name, _)| name == "PATH") {
+        let kept = absolute(&path);
+        if kept != path {
+            cmd.env("PATH", kept);
+        }
     }
     for (name, _) in std::env::vars_os() {
         if name.to_string_lossy().starts_with(MODEL_KEY) {
@@ -51,32 +80,104 @@ pub struct Ran {
 }
 
 impl Ran {
-    fn read(stream: &mut impl Read, [head_max, tail_max]: [usize; 2]) -> std::io::Result<Self> {
-        let mut ran = Self {
-            code: 0,
-            head: vec![],
-            tail: vec![],
-            size: 0,
-        };
-        let mut chunk = [0; CHUNK_BYTES];
-        loop {
-            let count = stream.read(&mut chunk)?;
-            if count == 0 {
-                break;
+    fn keep(&mut self, data: &[u8], [head, tail]: [usize; 2]) {
+        let room = (head - self.head.len()).min(data.len());
+        self.head.extend_from_slice(&data[..room]);
+        if tail > 0 {
+            self.tail.extend_from_slice(&data[room..]);
+            if self.tail.len() > tail.saturating_mul(2) {
+                self.tail.drain(..self.tail.len() - tail);
             }
-            let room = (head_max - ran.head.len()).min(count);
-            ran.head.extend(&chunk[..room]);
-            ran.tail.extend(&chunk[room..count]);
-            if ran.tail.len() > 2 * tail_max {
-                ran.tail.drain(..ran.tail.len() - tail_max);
-            }
-            ran.size = ran.size.saturating_add(count);
-            assert!(ran.head.len() <= head_max);
         }
-        ran.tail.drain(..ran.tail.len().saturating_sub(tail_max));
-        assert!(ran.head.len() + ran.tail.len() <= ran.size);
-        Ok(ran)
+        self.size = self.size.saturating_add(data.len());
+        assert!(self.head.len() <= head);
+        assert!(self.head.len() + self.tail.len() <= self.size);
     }
+}
+
+fn ready(
+    stdout: &std::process::ChildStdout,
+    stdin: Option<&std::process::ChildStdin>,
+    eof: bool,
+    deadline: Instant,
+) -> Result<(bool, bool)> {
+    assert!(!eof || stdin.is_some());
+    loop {
+        let left = deadline.saturating_duration_since(Instant::now());
+        ensure!(
+            !left.is_zero(),
+            "{} timed out",
+            if eof { "stdin" } else { "stdout" }
+        );
+        let timeout = Timespec::try_from(left.min(Duration::from_secs(3600)))?;
+        let read = PollFd::new(stdout, PollFlags::IN);
+        let write = stdin.map(|pipe| PollFd::new(pipe, PollFlags::OUT));
+        let mut fds = [read.clone(), write.unwrap_or(read)];
+        let active = usize::from(eof)..=usize::from(stdin.is_some());
+        match poll(&mut fds[active], Some(&timeout)) {
+            Ok(0) | Err(Errno::INTR) => continue,
+            result => result?,
+        };
+        let reading = !fds[0].revents().is_empty();
+        let writing = !fds[1].revents().is_empty();
+        assert!(reading || writing);
+        assert!(!reading || !eof);
+        assert!(!writing || stdin.is_some());
+        return Ok((reading, writing));
+    }
+}
+
+fn exchange(
+    child: &mut Child,
+    mut input: &[u8],
+    kept: [usize; 2],
+    deadline: Instant,
+) -> Result<Ran> {
+    let mut stdout = child.stdout.take().context("missing stdout")?;
+    let mut stdin = child.stdin.take().filter(|_| !input.is_empty());
+    ioctl_fionbio(&stdout, true)?;
+    if let Some(pipe) = &stdin {
+        ioctl_fionbio(pipe, true)?;
+    }
+    let mut ran = Ran {
+        code: 0,
+        head: vec![],
+        tail: vec![],
+        size: 0,
+    };
+    let mut chunk = [0; CHUNK_BYTES];
+    let mut eof = false;
+    let mut written = Ok(());
+    let retry =
+        |e: &std::io::Error| matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::Interrupted);
+    while !eof || stdin.is_some() {
+        let (reading, writing) = ready(&stdout, stdin.as_ref(), eof, deadline)?;
+        if reading {
+            match stdout.read(&mut chunk) {
+                Ok(0) => eof = true,
+                Ok(n) => ran.keep(&chunk[..n], kept),
+                Err(e) if retry(&e) => {}
+                Err(e) => return Err(e.into()),
+            }
+        }
+        if writing {
+            let pipe = stdin.as_mut().expect("polled stdin");
+            match pipe.write(input) {
+                Ok(0) => written = Err(ErrorKind::WriteZero.into()),
+                Ok(n) => input = &input[n..],
+                Err(e) if retry(&e) => {}
+                Err(e) => written = Err(e),
+            }
+            if input.is_empty() || written.is_err() {
+                stdin = None;
+            }
+        }
+    }
+    written?;
+    assert!(input.is_empty());
+    ran.tail.drain(..ran.tail.len().saturating_sub(kept[1]));
+    assert!(ran.tail.len() <= kept[1]);
+    Ok(ran)
 }
 
 pub fn run(cmd: &mut Command, input: Vec<u8>, limit: usize, seconds: u64) -> Result<Vec<u8>> {
@@ -105,26 +206,9 @@ pub fn ended(cmd: &mut Command, input: Vec<u8>, kept: [usize; 2], seconds: u64) 
         .stderr(Stdio::null())
         .spawn()
         .with_context(|| format!("cannot start {program}"))?;
-    let mut stdin = child.stdin.take().context("missing stdin")?;
-    let mut stdout = child.stdout.take().context("missing stdout")?;
-    let (writer, written) = mpsc::sync_channel(1);
-    thread::spawn(move || {
-        let _ = writer.send(stdin.write_all(&input));
-    });
-    let (reader, output) = mpsc::sync_channel(1);
-    thread::spawn(move || {
-        let _ = reader.send(Ran::read(&mut stdout, kept));
-    });
-    let remaining = || deadline.saturating_duration_since(Instant::now());
     let result = (|| -> Result<Ran> {
-        let mut ran = output
-            .recv_timeout(remaining())
-            .context("stdout timed out")??;
-        assert!(ran.head.len() <= kept[0]);
-        assert!(ran.tail.len() <= kept[1]);
-        written
-            .recv_timeout(remaining())
-            .context("stdin timed out")??;
+        let mut ran = exchange(&mut child, &input, kept, deadline)?;
+        let remaining = || deadline.saturating_duration_since(Instant::now());
         let mut pause = Duration::from_micros(100);
         loop {
             if let Some(status) = child.try_wait()? {

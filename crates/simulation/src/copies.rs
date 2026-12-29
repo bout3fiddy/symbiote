@@ -3,7 +3,6 @@ use serde_json::Value;
 use std::cell::{Cell, RefCell};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use symbiote_core::FileEdit;
 use symbiote_engine::process::{self, Ran};
 use symbiote_engine::{SOURCE_BYTES_MAX, bounded};
@@ -45,7 +44,7 @@ fn said(text: &str) -> Ran {
 
 pub(crate) fn own(folder: &Path, args: &[&str]) -> Result<()> {
     assert!(folder.is_absolute());
-    let mut command = Command::new(args[0]);
+    let mut command = process::tool(args[0]);
     let command = command.args(&args[1..]).current_dir(folder);
     process::run(command, vec![], NOTE_BYTES_MAX, OWN_SECS).map(drop)
 }
@@ -109,9 +108,8 @@ impl Folders {
             )?;
         }
         let path = std::env::var_os("PATH").context("PATH missing")?;
-        let mut places = std::env::split_paths(&path).map(|place| place.join(command[0]));
-        let program = places.find(|place| place.is_absolute() && place.is_file());
-        let mut shell = Command::new(program.context("no program")?);
+        let mut shell = process::tool(command[0]);
+        ensure!(Path::new(shell.get_program()).is_absolute(), "no program");
         let shell = shell.args(&command[1..]).current_dir(&folder).env_clear();
         let home = folder.parent().context("no home")?;
         let shell = shell.env("PATH", path).env("HOME", home);

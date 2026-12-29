@@ -4,7 +4,6 @@ use crate::{keeps_tests, process};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::ops::Range;
-use std::process::Command;
 use symbiote_core::Claim;
 
 const DIFF_SECS: u64 = 60;
@@ -289,7 +288,7 @@ pub(crate) fn lines_changed(path: &str, (old, new): (&str, &str)) -> Result<Vec<
     let dir = scratch()?;
     fs::write(dir.path().join("old"), old)?;
     fs::write(dir.path().join("new"), new)?;
-    let mut git = Command::new("git");
+    let mut git = process::tool("git");
     let git = git.args(
         "diff --no-index --text --no-ext-diff --no-color -U0 --inter-hunk-context=0 old new"
             .split(' '),

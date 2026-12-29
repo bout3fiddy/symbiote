@@ -270,8 +270,8 @@ impl Repo {
         assert_eq!(files.len(), actual.split_terminator('\0').count());
         assert!(!files.is_empty());
         Ok(Bundle {
-            tree: self.git(&["rev-parse", &format!("{commit}^{{tree}}")])?,
-            base_tree: self.git(&["rev-parse", &format!("{base}^{{tree}}")])?,
+            tree: self.git(&["rev-parse", "--verify", &format!("{commit}^{{tree}}")])?,
+            base_tree: self.git(&["rev-parse", "--verify", &format!("{base}^{{tree}}")])?,
             ticket,
             files,
             allowed: can_be_sent
