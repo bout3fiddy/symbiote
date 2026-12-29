@@ -95,18 +95,28 @@ main > [layer-name='Empty'] { margin: var(--spacing-l); }
 .risks { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--spacing-l); }
 .strand { cursor: crosshair; }
 .strand [data-mark] { cursor: pointer; }
-.shelf { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: var(--spacing-l); padding-bottom: var(--spacing-s); }
-.shelf > a { transition: transform var(--time-quick) var(--ease-move); }
-@media (hover: hover) { .shelf > a:hover { transform: translateY(-6px); } }
-.shelf > a [data-state='working'] { animation: pulse 1.8s ease-in-out infinite; }
-.plainly { border-top: 0; padding-top: 0; }
-.shelved { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: var(--spacing-m); padding-top: var(--spacing-m); }
-.shelved > div { min-width: 0; }
-.shelved > div > a { display: flex; align-items: flex-end; justify-content: space-between; gap: var(--spacing-s); min-height: 28px; padding: 0 0 var(--spacing-xs); }
-.shelved > div > a > :first-child { min-width: 0; }
-.shelved > div > a > :last-child:not(:first-child) { flex-shrink: 0; white-space: nowrap; }
-.shelved > .loose { grid-column: 1 / -1; }
-.shelved > .loose > .more { width: 100%; }
+.grid > .ruled:first-child { border-top: 0; padding-top: 0; }
+.rail { grid-column: span 5; }
+.pane { grid-column: span 7; padding-left: var(--spacing-l); border-left: var(--spacing-hair) solid var(--color-line); animation: none !important; }
+.index { display: flex; flex-direction: column; gap: var(--spacing-m); }
+.index section > div { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: var(--spacing-m); padding-top: var(--spacing-xs); }
+.index a { display: flex; align-items: center; gap: var(--spacing-s); min-height: 36px; padding: var(--spacing-xs) var(--spacing-s); border-bottom: var(--spacing-hair) solid var(--color-line); text-decoration: none; }
+.index a::before { content: ''; flex-shrink: 0; width: 10px; height: 10px; background: conic-gradient(var(--color-grain) 25%, transparent 0 50%, var(--color-grain) 0 75%, transparent 0) 0 0 / 5px 5px, var(--color-wash); }
+.index a[data-state='open']::before { background: var(--color-bug); }
+.index a[data-state='working']::before { background: var(--color-work); animation: pulse 1.8s ease-in-out infinite; }
+.index a[data-state='checked']::before { background: var(--color-good); }
+.index a > :last-child { margin-left: auto; }
+.index a[aria-current] { background: var(--color-wash); box-shadow: inset 3px 0 0 var(--color-ink); }
+.book { display: flex; flex-direction: column; gap: var(--spacing-m); }
+.book > .under { align-items: center; padding-top: 0; }
+.turn { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--spacing-m); border-top: var(--spacing-hair) solid var(--color-line); }
+.turn > a { display: flex; flex-direction: column; padding: var(--spacing-s) 0; }
+.turn > a:last-child { text-align: right; }
+@media (min-width: 1000px) {
+  .reader > .rail, .reader > .pane { height: max(420px, calc(100dvh - 5.4 * var(--spacing-bar))); }
+  .reader .index, .reader > .pane { overflow-y: auto; overscroll-behavior: contain; }
+  .reader > .pane { padding-right: var(--spacing-s); }
+}
 .kinds { cursor: pointer; }
 .kinds a[data-on] { box-shadow: -8px 0 0 var(--color-wash), 8px 0 0 var(--color-wash); background: var(--color-wash); }
 .turns [data-line] { scroll-margin: 120px; }
@@ -280,7 +290,9 @@ input::placeholder { color: var(--color-quiet); }
   .third { grid-column: span 6; }
 }
 @media (max-width: 999px) {
-  .shelf, .shelved { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .rail { grid-column: span 12; }
+  .seek { position: sticky; top: calc(var(--spacing-bar) + env(safe-area-inset-top)); z-index: 1; padding: var(--spacing-s) 0; background: var(--color-paper); }
+  .index a { min-height: var(--spacing-target); }
   .beside { min-height: 0; }
   .held { position: static; }
   .held > section { max-height: none !important; }
@@ -293,8 +305,8 @@ input::placeholder { color: var(--color-quiet); }
 }
 @media (max-width: 699px) {
   .stacked > a { flex-wrap: wrap; row-gap: var(--spacing-s); }
+  .stacked > a > span:empty { display: none; }
   .stacked > a > [layer-name='Name'] { flex-basis: 100% !important; }
-  .shelf, .shelved { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--spacing-m) 12px; }
   .half, .third, .fact { grid-column: span 12 !important; }
   .writers { grid-template-columns: minmax(0, 1fr); }
   .writer { height: 208px; }

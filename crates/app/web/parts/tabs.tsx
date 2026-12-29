@@ -3,6 +3,7 @@ import Words from './words'
 const icons = {
   Home: 'M3 11L12 4L21 11V20H3ZM9.5 20V14H14.5V20',
   Now: 'M3 4H11V11H3ZM13 4H21V11H13ZM3 14H21V20H3Z',
+  Rules: 'M4 3.5H20V20.5H4ZM8 3.5V20.5M12 9H16M12 13H16',
   Bugs: 'M12 3.5L21.5 20H2.5ZM12 10V14.5M12 17V17.6',
 }
 
@@ -11,12 +12,12 @@ export default function Tabs({
   place = 'bottom',
   root = '#',
 }: {
-  view?: 'Home' | 'Now' | 'Bugs'
+  view?: 'Home' | 'Now' | 'Rules' | 'Bugs'
   place?: 'bottom' | 'top'
   root?: string
 }) {
   const low = place === 'bottom'
-  const names = ['Home', 'Now', 'Bugs'] as const
+  const names = ['Home', 'Now', 'Rules', 'Bugs'] as const
   return (
     <nav layer-name="Tabs" style={{ display: 'flex', width: low ? '100%' : 'auto', height: 'var(--spacing-bar)', backgroundColor: low ? 'var(--color-sheet)' : 'transparent', borderTop: low ? 'var(--spacing-hair) solid var(--color-line)' : 'none', boxSizing: 'border-box' }}>
       {names.map((name) => {

@@ -2,14 +2,12 @@ import { useMemo } from 'preact/hooks'
 import type { Facts } from '../facts'
 import { base, many } from '../facts'
 import type { Kind } from '../invariants'
-import { kinds, words } from '../invariants'
 import { to_inside, to_run, to_view } from '../links'
-import { Bench, Face, Key, State, Words } from '../parts'
+import { Bench, Face, Words } from '../parts'
 import type { Run } from '../store'
 import { short } from '../text'
 import { use_live, use_writing } from '../live'
 import { rules_in, said_of } from '../moves'
-import { Wall } from './books'
 import { use_rules } from './invariants'
 import { Writers } from './writers'
 
@@ -40,20 +38,15 @@ export function Promises({ facts, narrow }: { facts: Facts; narrow: boolean }) {
     { name: 'Finding the files a rule needs', seats: doing('find', 'check', rule) },
     ...(rest.length ? [{ name: 'Running the simulator', seats: rest }] : []),
   ]
-  const looked = new Set(facts.learning.filter((run) => on(run) === 'find').map((run) => String(run.about)))
   const broken = of('open')
   return (
-    <div class="full">
-      <div class="full title">
-        <div><Words kind="title">Rules</Words><Words kind="small" tone="quiet">What the project must always do. Agents read the documents, write rules down, then try to break them.</Words></div>
-        {found && rules.length > 0 && <a class="told" href={to_view('invariants')}><Face mood={broken ? 'bad' : of('bare') ? 'bare' : 'good'} size={36} /><div><Words firm tone={broken ? 'bug' : 'ink'}>{`${broken} broken`}</Words><Words kind="small" tone="quiet">{`of ${many(rules.length, 'rule')}`}</Words></div></a>}
+    <div class="full ruled opens">
+      <div class="title">
+        <div><Words kind="title">Agents on the rules</Words><Words kind="small" tone="quiet">They read the documents and write down what the project must always do. The rules written last are shown when nobody is writing.</Words></div>
+        {found && rules.length > 0 && <a class="told" href={to_view('rules')}><Face mood={broken ? 'bad' : of('bare') ? 'bare' : 'good'} size={36} /><div><Words firm tone={broken ? 'bug' : 'ink'}>{`${broken} broken`}</Words><Words kind="small" tone="quiet">{`of ${many(rules.length, 'rule')}`}</Words></div></a>}
       </div>
       <Writers writers={writers} rules={rules} books={found?.books ?? []} promise={promise} most={most} />
-      <Bench small={narrow} groups={narrow && groups.some(({ seats }) => seats.length) ? groups.filter(({ seats }) => seats.length) : groups} />
-      {rules.length > 0 && <>
-        <Wall books={found?.books ?? []} rules={rules} busy={looked} narrow={narrow} />
-        <div class="under"><Key>{kinds.filter((kind) => of(kind)).map((kind) => <State key={kind} kind={kind} word={`${words[kind]} ${of(kind)}`} />)}</Key><Words kind="small" tone="quiet">Each block is a rule, under the promise it keeps. Press one to see what breaks it.</Words></div>
-      </>}
+      {groups.some(({ seats }) => seats.length) && <Bench small={narrow} groups={groups.filter(({ seats }) => seats.length)} />}
     </div>
   )
 }

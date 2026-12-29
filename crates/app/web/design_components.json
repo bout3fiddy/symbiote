@@ -240,7 +240,7 @@
         "Words"
       ],
       "paper": "CaA",
-      "sent": "6674289972532920071"
+      "sent": "13465234985335236667"
     },
     {
       "name": "Lines",
@@ -410,17 +410,6 @@
       ],
       "paper": "CaU",
       "sent": "13895012766655163909"
-    },
-    {
-      "name": "Book",
-      "about": "One promise and the rules that keep it, as the front of a book. Its back is darker the worse a break would be, and more rules make more pages.",
-      "file": "parts/book.tsx",
-      "uses": [
-        "Words",
-        "State"
-      ],
-      "paper": "Ca16",
-      "sent": "16540293293141789912"
     }
   ]
 }

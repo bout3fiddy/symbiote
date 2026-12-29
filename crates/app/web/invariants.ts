@@ -1,7 +1,6 @@
 import type { Bug, Facts } from './facts'
 import { base, disagree, known_as, many } from './facts'
 import type { Behaviour, Invariant, Line, Look, Run, Taken } from './store'
-import type { Held } from './whole'
 
 export type Kind = 'open' | 'working' | 'bare' | 'fixed' | 'checked' | 'quiet'
 export type Flaw = Invariant['bugs'][number] & { kind: Exclude<Kind, 'checked'>; known: Bug | undefined }
@@ -121,19 +120,6 @@ export function in_book(all: Rule[], id: number): { promise: Rule | undefined; r
 }
 
 export const blocks_of = (rules: Rule[]) => rules.map((r) => ({ id: String(r.id), name: r.kind, size: 2 ** (harms.length - harms.indexOf(r.harm)), state: r.kind, stage: '' }))
-
-export const held_by = (rules: Rule[], facts: Facts): Held =>
-  new Map(facts.stations.map(({ name }) => {
-    const own = rules.filter((r) => r.area === name)
-    return [name, { bugs: own.flatMap((r) => r.flaws).filter((f) => f.kind === 'open').length, files: blocks_of(own) }]
-  }))
-
-export function said_of(rules: Rule[]): string {
-  const { kind, said } = rules[0]!
-  if (rules.length === 1) return said
-  const count = rules.filter((r) => r.kind === kind).length
-  return kind === 'checked' ? words[kind] : `${count} ${words[kind].toLowerCase()}`
-}
 
 export function touched(rules: Rule[], most = 2): string {
   const paths = [...new Set(rules.flatMap((r) => r.files.map((f) => f.path)))]

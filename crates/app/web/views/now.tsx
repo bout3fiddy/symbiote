@@ -99,14 +99,13 @@ export function Now({ facts, focus, size }: { facts: Facts; focus: string; size:
     else if (file) location.hash = to_inside('file', file)
     else if (name && name !== area) location.hash = to_area('now', name)
   }
-  const { tabs, shows } = use_tabs('now', ['Rules', ...(facts.going.length ? ['Agents'] : []), 'Files', 'Activity'], narrow && !area)
+  const { tabs, shows } = use_tabs('now', [...(facts.going.length ? ['Agents'] : []), 'Files', 'Rules', 'Activity'], narrow && !area)
   const here = open.filter((b) => !area || facts.by_path.get(b.file)?.area === area).length
   return (
     <>
     <Top facts={facts} area={area} open={here} wide={size >= 1100} />
     <div class="grid">
       {tabs}
-      {!area && shows('Rules') && <Promises facts={facts} narrow={narrow} />}
       {!area && shows('Agents') && <InCode facts={facts} narrow={narrow} />}
       {!area && shows('Files') && <div class="full title ruled opens"><div><Words kind="title">The code</Words><Words kind="small" tone="quiet">Each agent stands on the file it has open. Press one to look over its shoulder.</Words></div></div>}
       {shows('Files') && <div class="map">
@@ -122,6 +121,7 @@ export function Now({ facts, focus, size }: { facts: Facts; focus: string; size:
         <Panel bare title="Being worked on" note="The bar shows how far each file has come."><Going facts={facts} area={area} long={size < 1000} /></Panel>
         {area && <Panel bare title="How it connects" note="A link is one file using another."><Linked facts={facts} area={area} /></Panel>}
       </div></div>}
+      {!area && shows('Rules') && <Promises facts={facts} narrow={narrow} />}
       {shows('Activity') && <div class="third">
         <Panel title="Last 24 hours" note="For each hour: files read with nothing found, new bugs, and bugs fixed.">
           <Probe count={24}>{(at) => <Columns columns={hours} at={at} height={narrow ? 150 : 200} names={[{ name: 'Nothing found', tone: 'dim' }, { name: 'New bugs', tone: 'bug' }, { name: 'Bugs fixed', tone: 'good' }]} />}</Probe>

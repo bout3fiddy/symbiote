@@ -11,7 +11,6 @@ import { Agent, Band, Columns, Empty, Face, Field, Figure, Focus, Names, Panel, 
 import { Probe } from '../probe'
 import { minute_ms } from '../store'
 import { Ground, Wide } from '../whole'
-import { Shelf } from './books'
 import { use_rules } from './invariants'
 import { Marks } from './inside'
 import { Doors } from './measures'
@@ -86,7 +85,7 @@ function Rules({ facts, now }: { facts: Facts; now: number }) {
   const names = [{ name: 'Broken', tone: 'bug', above: true }, { name: 'Bug fixed', tone: 'fixed' }, ...(held ? [{ name: 'No break found', tone: 'good' }] : []), { name: 'Not checked', tone: 'bare' }]
   return (
     <Panel bare title="" note="">
-      <Figure hero value={found ? broken.toLocaleString('en-GB') : '?'} label={`Rules broken, of ${all.toLocaleString('en-GB')}`} href={to_view('invariants')} />
+      <Figure hero value={found ? broken.toLocaleString('en-GB') : '?'} label={`Rules broken, of ${all.toLocaleString('en-GB')}`} href={to_view('rules')} />
       <Probe count={days.length}>{(at) => <Columns last="Now" at={at} height={72} columns={columns} names={names} />}</Probe>
     </Panel>
   )
@@ -186,7 +185,7 @@ export function Home({ facts, now, size }: { facts: Facts; now: number; size: nu
   const stands = useMemo(() => stands_of(facts, bugs), [bugs])
   const narrow = size < 700
   const shown = stands.filter((bug) => bug.is_proven).slice(0, narrow ? narrow_shown : rows_shown)
-  const { tabs, shows } = use_tabs('home', ['Code', ...(points.length ? ['For you'] : []), 'Rules', 'Bugs', 'Health'], narrow && !lost)
+  const { tabs, shows } = use_tabs('home', ['Code', ...(points.length ? ['For you'] : []), 'Bugs', 'Health'], narrow && !lost)
   return (
     <>
       <Counts bugs={bugs} lost={lost} />
@@ -201,7 +200,6 @@ export function Home({ facts, now, size }: { facts: Facts; now: number; size: nu
               </Panel>
             </div>
           )}
-          {shows('Rules') && <Shelf facts={facts} narrow={narrow} />}
           {shows('Health') && <Ends facts={facts} now={now} most={narrow ? narrow_shown : ends_shown} />}
           {stands.length > 0 && shows('Bugs') && <div class="full ruled opens"><Stands stands={stands} now={now} /></div>}
           {shows('Bugs') && <div class="side"><OverDays days={bugs.days} /></div>}
@@ -215,7 +213,7 @@ export function Home({ facts, now, size }: { facts: Facts; now: number; size: nu
           )}
           {shows('Health') && <div class="fact"><Read facts={facts} now={now} /></div>}
           {shows('Bugs') && <div class="fact"><Fixed bugs={bugs} /></div>}
-          {shows('Rules') && <div class="fact"><Rules facts={facts} now={now} /></div>}
+          {shows('Health') && <div class="fact"><Rules facts={facts} now={now} /></div>}
           {shows('Health') && <div class="full ruled"><Small facts={facts} bugs={bugs} now={now} /></div>}
         </>}
         {shows('Health') && <div class="full ruled opens">
