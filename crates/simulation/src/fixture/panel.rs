@@ -33,6 +33,7 @@ pub(super) fn efficiency_pool_and_panel_replay() -> Result<()> {
     disputed(&mut plan, &snap)?;
     together(&mut plan, &snap)?;
     still_leaving(&repo, &mut plan, &snap)?;
+    crowded(&mut plan, &snap)?;
     for cut_off in 1..=3 {
         ordered(&repo, &mut plan, &snap, cut_off)?;
     }
@@ -612,6 +613,54 @@ fn together(plan: &mut Plan, snap: &Snapshot) -> Result<()> {
             assert_eq!(*leaving == json!([0]), is_told, "{case}");
         }
     }
+    Ok(())
+}
+
+#[derive(Default)]
+struct Crowd(Vec<String>);
+
+impl Model for Crowd {
+    fn complete(&mut self, input: Request<'_>) -> Result<Response> {
+        let voter = input.profile.id.to_owned();
+        if !self.0.contains(&voter) {
+            self.0.push(voter.clone());
+        }
+        let at = self.0.iter().position(|own| *own == voter);
+        let at = at.context("no voter")?;
+        model::scripted(input, |request| {
+            let usage = json!({"input_tokens":10,"output_tokens":5});
+            if request.to_string().contains("Compare the whole patch") {
+                let veto = json!({"approve": false, "reason": "regression", "summary": "x",
+                    "bugs": [0]});
+                return Ok(metered_response(veto, usage));
+            }
+            ensure!(at > 1, "Boundless HTTP 502");
+            let yes = json!({"nr": 0, "approve": true, "reason": "supported"});
+            let mut other = json!({"nr": 1, "approve": true, "reason": "supported"});
+            if at == 3 {
+                other = json!({"nr": 1, "approve": false, "reason": "ambiguous", "with": []});
+            }
+            Ok(metered_response(json!({"bugs": [yes, other]}), usage))
+        })
+    }
+}
+
+fn crowded(plan: &mut Plan, snap: &Snapshot) -> Result<()> {
+    plan.standings = Default::default();
+    let review = listed_as(plan, snap, 2)?;
+    let sandbox = Disposable::new(sample(Runtime::Bun))?;
+    let model = Crowd::default();
+    let mut team = Team { model, sandbox };
+    let mut sheet = Sheet::default();
+    let reply = team.execute(&review, plan, snap, &mut sheet)?;
+    let left = Reply::Parted {
+        refused: vec![0],
+        fits: false,
+    };
+    assert!(reply == left);
+    assert_eq!(team.model.0.len(), 5, "{:?}", team.model.0);
+    let vetoes = sheet.refused.iter().filter(|own| own.0 == 0).count();
+    assert_eq!(vetoes, 2, "counted a vote on a bug already refused");
     Ok(())
 }
 

@@ -423,7 +423,9 @@ impl Conversation {
         let own = Some(&chat).filter(|chat| chat.copy == desk.name);
         desk.original = own.and_then(|chat| chat.original.clone());
         let is_open = if is_same {
-            let is_paid = chat.answer.is_some() || chat.reply.is_some();
+            let is_whole =
+                |reply: &Response| reply.finish == Finish::Stop && reply.calls.is_empty();
+            let is_paid = chat.answer.is_some() || chat.reply.as_ref().is_some_and(is_whole);
             chat.told("dispute") == stage["dispute"]
                 && (is_paid || chat.told("leaving") == stage["leaving"])
         } else {

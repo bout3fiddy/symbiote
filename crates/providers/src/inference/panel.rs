@@ -272,7 +272,7 @@ fn vetoes(
         for (mut call, said) in saved(task, voter, stage)? {
             let mut is_new = false;
             for (ballot, mut own) in ballots.iter_mut().zip(said) {
-                if own.is_final && !ballot.has_heard(voter) {
+                if own.is_final && !ballot.is_refused() && !ballot.has_heard(voter) {
                     let is_fit = |told: &String| (3..=EVIDENCE_BYTES_MAX).contains(&told.len());
                     own.evidence.extend(Some(own.found()).filter(is_fit));
                     ballot.count(voter, Some(own), None);
@@ -425,10 +425,7 @@ fn record(
     let mut leaning = vec![];
     for (nr, (ballot, own)) in ballots.iter_mut().zip(said).enumerate() {
         let is_final = own.as_ref().is_some_and(|own| own.is_final);
-        if is_final && ballot.has_heard(voter) {
-            continue;
-        }
-        if is_due(nr) || is_final {
+        if is_due(nr) || is_final && !ballot.is_refused() {
             let meter = Some(&mut sheet.meter).filter(|_| nr == 0);
             ballot.count(voter, own, meter);
         } else if let Some(own) = own {
@@ -443,7 +440,9 @@ fn record(
         let (nr, mut own) = leaning.swap_remove(at);
         assert!(!own.vote.approve && !own.leans_on.contains(&nr));
         own.is_final = true;
-        ballots[nr].count(voter, Some(own), None);
+        if !ballots[nr].is_refused() {
+            ballots[nr].count(voter, Some(own), None);
+        }
     }
     Ok(())
 }
@@ -1038,7 +1037,7 @@ impl Ballot {
 
     fn seat(&self) -> Seat {
         assert!(matches!(self.job, Action::Judge | Action::Review));
-        assert!(self.votes.len() <= VOTERS_MAX);
+        assert!(self.votes.len() <= VOTERS_MAX + usize::from(self.is_final));
         match self.job {
             Action::Judge if self.votes.is_empty() => Seat::Alone,
             _ => Seat::Known,
@@ -1046,7 +1045,8 @@ impl Ballot {
     }
 
     fn count(&mut self, voter: &str, opinion: Option<Opinion>, meter: Option<&mut Meter>) {
-        assert!(self.votes.len() < VOTERS_MAX || opinion.as_ref().is_some_and(|own| own.is_final));
+        let is_veto = opinion.as_ref().is_some_and(|own| own.is_final);
+        assert!(self.votes.len() < VOTERS_MAX + usize::from(is_veto));
         assert!(!self.silent.iter().any(|known| known == voter));
         let Some(Opinion {
             effort,
@@ -1117,7 +1117,7 @@ impl Ballot {
             is_final,
             ..
         } = self;
-        assert!(votes.len() <= VOTERS_MAX || is_final);
+        assert!(votes.len() <= VOTERS_MAX + usize::from(is_final));
         assert_eq!(votes.len(), summaries.len());
         let approved = matches!(reply, Reply::Judge(true) | Reply::Review(true));
         let winners = votes.iter().zip(summaries);
