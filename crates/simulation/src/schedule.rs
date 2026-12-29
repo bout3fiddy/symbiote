@@ -1,17 +1,19 @@
 use symbiote_core::Outcome;
 use symbiote_core::schedule::{
-    Backoff, Batch, Completion, CutOff, Unfinished, WORKERS_MAX, after_batch,
+    Backoff, Batch, Completion, CutOff, Hunts, Places, Unfinished, WORKERS_MAX, after_batch,
 };
 
 pub(super) fn replay() {
     delivery();
     delivery_retry();
     cut_offs();
+    hunting_share();
     let mut batch = Batch::default();
     assert!(!batch.has_room(0));
-    assert!(batch.leaves_room(1, 0), "a hunt waits for nobody");
-    assert!(!batch.leaves_room(2, 1), "a hunt took the last place");
-    assert!(batch.leaves_room(3, 1));
+    let hunts = |width, elsewhere| batch.hunts(places(width, elsewhere));
+    assert_eq!(hunts(1, 0), Hunts::Follow, "a hunt waits for nobody");
+    assert_eq!(hunts(2, 1), Hunts::Wait, "a hunt took the last place");
+    assert_eq!(hunts(3, 1), Hunts::Follow);
     for pending in 1..=WORKERS_MAX {
         assert!(batch.has_room(pending));
         batch.start();
@@ -51,7 +53,8 @@ pub(super) fn replay() {
     for ended in [None, Some(Outcome::Ready)] {
         single.start();
         assert!(!single.has_room(WORKERS_MAX));
-        assert!(single.leaves_room(1, 1), "a single round waits for others");
+        let hunts = single.hunts(places(1, 1));
+        assert_eq!(hunts, Hunts::Follow, "a single round waits for others");
         single.finish(1, ended);
     }
     assert!(!single.has_room(1), "began a second case");
@@ -69,6 +72,47 @@ pub(super) fn replay() {
     assert_eq!(planned(Some(Completion::Complete)), Some(60));
     assert_eq!(planned(Some(Completion::Interrupted)), None);
     assert_eq!(after_batch(None, 60), ("idle", None));
+}
+
+fn places(width: usize, elsewhere: usize) -> Places {
+    Places {
+        width,
+        share: width,
+        elsewhere,
+        hunting: 0,
+    }
+}
+
+fn hunting_share() {
+    for (width, share, elsewhere, kept) in [
+        (0, 0, 0, 0),
+        (1, 1, 0, 0),
+        (2, 2, 0, 0),
+        (3, 3, 0, 1),
+        (8, 8, 0, 3),
+        (32, 32, 0, 12),
+        (32, 32, 20, 4),
+        (32, 32, 40, 0),
+        (32, 8, 0, 3),
+    ] {
+        let mut batch = Batch::default();
+        let mut now = Places {
+            share,
+            ..places(width, elsewhere)
+        };
+        while batch.has_room(width.saturating_sub(elsewhere)) {
+            let is_hunt = batch.hunts(now) == Hunts::Lead;
+            now.hunting += usize::from(is_hunt);
+            batch.start();
+        }
+        let told = format!("{share} of {width}, {elsewhere} elsewhere");
+        assert_eq!(now.hunting, kept, "{told}");
+        assert_ne!(batch.hunts(now), Hunts::Lead, "{told}");
+        if kept > 0 {
+            now.hunting -= 1;
+            assert_eq!(batch.hunts(now), Hunts::Lead, "lost a place: {told}");
+        }
+    }
 }
 
 pub(super) fn delivery() {

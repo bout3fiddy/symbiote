@@ -205,6 +205,8 @@ Use `attach --usd-per-day 2` to give one project a daily allowance of $2 across 
 
 Automatic work gets the project's share of available places, rounded up. For example, $2 out of $20 with eight places gives the project one place. A step can make several requests, so its final cost can take the total over the limit. The shared limits below still apply to every request.
 
+Three eighths of a project's places, rounded down, go to hunting first: reading rules, finding files, searching them and proving what was found. While a hunt waits, a place that comes free goes there until that share is in use. Hunting may use more when no begun fix waits, and fixes may use the share when no hunt waits. Critical bugs and updates that close a known security hole come before both. No step at work is stopped for this.
+
 The total can lag by one batch of concurrent steps and can undercount if the shared ledger drops older charges after 200,000 newer requests in one day, including when another service runs an older version.
 
 Set your own limits in `~/.symbiote/budget.json`. They cover model use for every project on this computer; a day starts at midnight UTC.

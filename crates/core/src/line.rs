@@ -68,10 +68,12 @@ pub enum Kind {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Rank {
+    Urgent,
     Proven,
     Report,
     Asked,
     Own,
+    Quiet,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
@@ -92,6 +94,7 @@ pub struct Waiting {
     pub security: bool,
     pub is_changed: bool,
     pub is_again: bool,
+    pub is_update: bool,
     pub harm: Option<Severity>,
 }
 
@@ -107,9 +110,15 @@ impl Waiting {
         !self.is_again && (self.looks == 0 || self.is_changed)
     }
 
-    fn turn(&self) -> Rank {
+    pub fn is_urgent(&self) -> bool {
+        let is_open = matches!(self.kind, Kind::Bug | Kind::Proof | Kind::Fix);
+        is_open && (self.is_critical() || self.is_update)
+    }
+
+    pub fn turn(&self) -> Rank {
         let is_found = self.kind >= Kind::Bug;
         let turn = [self.rank, self.rank.min(Rank::Asked)][usize::from(is_found)];
+        let turn = [turn, Rank::Urgent][usize::from(self.is_urgent())];
         assert!(turn <= self.rank);
         assert!(is_found || turn == self.rank);
         turn
@@ -300,7 +309,7 @@ pub fn line_up(
     waiting.retain(|row| {
         let is_open = place(row).is_some_and(|place| open[place]);
         let is_open = is_open || row.rank < Rank::Own || has_own_places(row);
-        is_open && !row.is_behind && seats.has(row.step)
+        !row.is_behind && (row.is_urgent() || is_open && seats.has(row.step))
     });
     let is_search = |row: &Waiting| row.kind < Kind::Bug;
     let others = waiting.iter().filter(|row| !row.is_idle && is_search(row));

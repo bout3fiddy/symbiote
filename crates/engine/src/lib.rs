@@ -43,7 +43,7 @@ pub use talk::{forget_closed, open_copies, open_runs};
 
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
-use symbiote_core::schedule::CutOff;
+use symbiote_core::schedule::{CutOff, Hunts};
 use symbiote_core::{Action, Candidate, Outcome, Reply, Step};
 
 #[derive(Debug)]
@@ -156,6 +156,7 @@ pub trait Workers {
 pub struct Options {
     pub can_ask: bool,
     pub only_requested: bool,
+    pub hunts: Hunts,
     pub hunts_per_day: u32,
     pub runtime: Option<Runtime>,
     pub stop: fn() -> bool,

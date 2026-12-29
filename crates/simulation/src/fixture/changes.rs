@@ -52,6 +52,7 @@ fn in_turn() {
         security: false,
         is_changed,
         is_again,
+        is_update: false,
         harm: Some(harm),
     };
     let (first, again) = ((false, false), (false, true));

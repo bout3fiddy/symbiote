@@ -1,6 +1,7 @@
 use super::*;
 use database::{Reader, rows};
 use line::{Body, Row};
+use symbiote_core::Severity;
 use symbiote_core::line::{Kind, Rank};
 use symbiote_core::schedule::CutOff;
 pub use symbiote_core::schedule::Unfinished;
@@ -90,15 +91,24 @@ pub(crate) fn cut_off(db: &Saving<'_>, run: u64, by: CutOff) -> Result<bool> {
 }
 
 impl Look {
-    pub(super) fn due(&self, can_ask: bool, is_out: &impl Fn(&u64) -> bool) -> Option<(u64, Rank)> {
+    pub(super) fn due(
+        &self,
+        (can_ask, hunts_only): (bool, bool),
+        is_out: &impl Fn(&u64) -> bool,
+    ) -> Option<(u64, Rank)> {
         let is_open = |step: Action| can_ask || step.is_free();
+        let is_turn = |step: Option<Action>, rank| {
+            !hunts_only || rank == Rank::Urgent || step.is_some_and(Action::is_hunting)
+        };
         let begun = self.line.offered.iter();
         let begun = begun.filter(|row| matches!(row.kind, Kind::Proof | Kind::Fix));
-        let begun = begun.filter(|row| is_open(row.step));
+        let begun = begun.filter(|row| is_open(row.step) && is_turn(Some(row.step), row.turn()));
         let mut due =
-            Vec::from_iter(begun.filter_map(|row| Some((row.run?, row.rank.min(Rank::Proven)))));
+            Vec::from_iter(begun.filter_map(|row| Some((row.run?, row.turn().min(Rank::Proven)))));
         for (run, step, rank) in &self.paused {
-            if step.is_none_or(|step| is_open(step) && self.line.seats.has(step)) {
+            let has_seat = |step| *rank == Rank::Urgent || self.line.seats.has(step);
+            let is_open = step.is_none_or(|step| is_open(step) && has_seat(step));
+            if is_open && is_turn(*step, *rank) {
                 due.push((*run, *rank));
             }
         }
@@ -141,21 +151,30 @@ impl Repo {
                     CASE WHEN asked = 2 THEN 'report'
                         WHEN asked = 1 OR run.record ->> '$.run.bug' IS NOT NULL THEN 'asked'
                         ELSE 'own' END, iif(run.record ->> '$.run.bug' IS NULL, NULL, up.harm),
-                    run.record ->> '$.started_ms')
+                    run.record ->> '$.started_ms',
+                    iif(run.record ->> '$.run.bug' IS NULL, 0, coalesce(is_update, 0)))
                 FROM unfinished JOIN run USING (id) LEFT JOIN up ON up.parent IS NULL
                     AND up.id = coalesce(run.record ->> '$.run.bug', run.record ->> '$.run.row')
                 WHERE after_ms <= ?1 AND (NOT ?2 OR asked IN (1, 2)) ORDER BY run.id",
         );
-        type Paused = (u64, Value, Rank, Option<symbiote_core::Severity>, u64);
+        type Paused = (u64, Value, Rank, Option<Severity>, u64, u8);
         let mut paused = db.read::<Paused>(&sql, (now_ms, only_requested))?;
-        paused.sort_by_key(|(_, _, _, harm, since)| symbiote_core::bug::priority_ms(*harm, *since));
+        paused.sort_by_key(|(_, _, _, harm, since, _)| {
+            symbiote_core::bug::priority_ms(*harm, *since)
+        });
         assert!(paused.len() <= state::HISTORY_MAX);
         assert!(paused.iter().all(|(run, ..)| *run > 0));
         let step = |step| serde_json::from_value::<Step>(step).ok()?.action();
         let paused = paused.into_iter();
-        Ok(Vec::from_iter(
-            paused.map(|(run, next, rank, ..)| (run, step(next), rank)),
-        ))
+        let paused = paused.map(|(run, next, rank, harm, _, is_update)| {
+            let is_urgent = harm == Some(Severity::Critical) || is_update > 0;
+            (
+                run,
+                step(next),
+                [rank, Rank::Urgent][usize::from(is_urgent)],
+            )
+        });
+        Ok(Vec::from_iter(paused))
     }
 
     pub(super) fn begun(&self, run: u64) -> Result<(Value, Option<Row>)> {

@@ -68,6 +68,7 @@ fn waiting(id: u64, kind: Kind) -> Waiting {
         security: false,
         is_changed: false,
         is_again: false,
+        is_update: false,
         harm: None,
     }
 }
@@ -115,7 +116,13 @@ fn in_order() {
         bug(7, 1, Rank::Report, None),
         bug(8, 0, Rank::Report, None),
     ];
-    assert_eq!(ids(bugs, &[]), [8, 7, 6, 4, 5, 2, 1, 3]);
+    assert_eq!(ids(bugs, &[]), [6, 8, 7, 4, 5, 2, 1, 3]);
+    let update = Waiting {
+        is_update: true,
+        ..waiting(9, Kind::Proof)
+    };
+    let rows = vec![waiting(1, Kind::Fix), bug(2, 0, Rank::Report, None), update];
+    assert_eq!(ids(rows, &[]), [9, 2, 1], "a known hole waits");
     let asked = |id, kind| Waiting {
         rank: Rank::Asked,
         ..waiting(id, kind)
@@ -403,6 +410,13 @@ fn seated() {
         let offered = |busy| ids(vec![waiting(1, kind)], &vec![step; busy]).len();
         assert_eq!(offered(seats - 1), 1, "{kind:?} rests too early");
         assert_eq!(offered(seats), 0, "{kind:?} at {seats}");
+        let critical = Waiting {
+            harm: Some(Critical),
+            ..waiting(1, kind)
+        };
+        let is_urgent = matches!(kind, Kind::Bug | Kind::Proof | Kind::Fix);
+        let is_offered = !ids(vec![critical], &vec![step; seats]).is_empty();
+        assert_eq!(is_offered, is_urgent, "a critical {kind:?} without a seat");
     }
     use Action::{Baseline, Hunt, Judge, Land, Prove, Publish, Repair, Verify};
     for (step, other) in [
@@ -953,7 +967,7 @@ pub(super) fn severity() -> Result<()> {
     use symbiote_core::pace::HOUR_MS;
     for kind in [Kind::Bug, Kind::Proof, Kind::Fix, Kind::Approval] {
         let fresh = Waiting {
-            harm: Some(Critical),
+            harm: Some(High),
             added_ms: HOUR_MS,
             ..waiting(2, kind)
         };

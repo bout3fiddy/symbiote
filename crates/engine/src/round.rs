@@ -14,7 +14,7 @@ use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::ControlFlow;
 use symbiote_core::line::{Kind, Rank, Waiting};
-use symbiote_core::schedule::{CutOff, WORKERS_MAX};
+use symbiote_core::schedule::{CutOff, Hunts, WORKERS_MAX};
 use symbiote_core::{Claim, Lens, Proof, Slice, Verdict};
 
 const HELD_MAX: usize = 2 * WORKERS_MAX;
@@ -127,15 +127,18 @@ impl Controller<'_> {
         if let Some(fix) = self.repo.take_recheck(now_ms()?, can_ask, &is_held) {
             return Ok(Some(Turn::Recheck(Box::new(fix))));
         }
-        let due = look.due(can_ask, &is_out);
-        for rank in [Rank::Report, Rank::Asked] {
-            if due.is_none_or(|(_, due)| due > rank)
+        let begun = look.due((can_ask, false), &is_out);
+        let hunts_lead = self.options.hunts == Hunts::Lead && begun.is_some();
+        let due = begun.and_then(|_| look.due((can_ask, hunts_lead), &is_out));
+        for rank in [Rank::Urgent, Rank::Report, Rank::Asked, Rank::Own] {
+            if (hunts_lead || rank != Rank::Own)
+                && due.is_none_or(|(_, due)| due > rank)
                 && let Some(round) = self.start(&mut look, hunters, rank, tried)?
             {
                 return Box::new(round).begin(self);
             }
         }
-        let Some((id, _)) = due else {
+        let Some((id, _)) = due.or(begun) else {
             if self.options.only_requested {
                 return Ok(None);
             }
@@ -144,7 +147,7 @@ impl Controller<'_> {
                 None
             });
             let round = match round {
-                None => self.start(&mut self.look()?, hunters, Rank::Own, tried)?,
+                None => self.start(&mut self.look()?, hunters, Rank::Quiet, tried)?,
                 round => round,
             };
             return round.map_or(Ok(None), |round| Box::new(round).begin(self));
@@ -270,7 +273,9 @@ impl Controller<'_> {
             line: Repo::queue(&db, now_ms, options.only_requested)?,
             paused: Repo::paused(&db, now_ms, options.only_requested)?,
             open_runs: Repo::open_runs(&db)?,
-            can_hunt: options.can_ask && Repo::hunts(&db, now_ms)? < options.hunts_per_day,
+            can_hunt: options.can_ask
+                && options.hunts != Hunts::Wait
+                && Repo::hunts(&db, now_ms)? < options.hunts_per_day,
         };
         assert!(options.can_ask || !look.can_hunt);
         assert!(look.paused.len() <= look.open_runs);
@@ -301,11 +306,14 @@ impl Controller<'_> {
     ) -> Result<Option<Round>> {
         let (line, can_ask, can_hunt) = (&look.line, self.options.can_ask, look.can_hunt);
         assert!(can_ask || !can_hunt);
-        let is_open = can_ask && rank == Rank::Own && line.seats.has(Action::Hunt);
+        let is_open = can_ask && rank == Rank::Quiet && line.seats.has(Action::Hunt);
         let mut offered = line.offered.iter();
-        let is_new = offered.any(|row| row.rank <= rank && row.starts(rank, can_ask, can_hunt));
+        let is_new = offered.any(|row| {
+            let is_due = row.rank <= rank || rank == Rank::Urgent;
+            is_due && row.starts(rank, can_ask, can_hunt)
+        });
         let is_idle = is_open && line.is_quiet(&BTreeSet::new(), can_hunt);
-        assert!(rank == Rank::Own || !is_idle);
+        assert!(rank == Rank::Quiet || !is_idle);
         if !is_new && !is_idle || look.is_full() {
             return Ok(None);
         }

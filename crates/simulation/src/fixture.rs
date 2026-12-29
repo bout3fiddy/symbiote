@@ -8,6 +8,7 @@ use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 use symbiote_core::line::Kind;
+use symbiote_core::schedule::Hunts;
 use symbiote_core::{Action, Outcome, Reply, Step};
 use symbiote_engine::line::{Body, Document, Draft, Row, SYMBIOTE, Told};
 use symbiote_engine::{
@@ -581,6 +582,7 @@ fn hunting(hunts_per_day: u32) -> Options {
     Options {
         can_ask: true,
         only_requested: false,
+        hunts: Hunts::Follow,
         hunts_per_day,
         runtime: None,
         stop: || false,

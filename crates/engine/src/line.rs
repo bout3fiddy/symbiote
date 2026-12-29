@@ -95,10 +95,11 @@ const DUE: &str = "SELECT id FROM line
     AND (kind NOT IN ('fix', 'approval') OR run IS NOT NULL) AND (kind <> 'files' OR parent NOT IN (
         SELECT id FROM line WHERE kind = 'invariant'
             AND outcome IN ('disputed', 'stale', 'duplicate', 'declined')))";
-const UP: &str = "up (id, asked, is_idle, is_wide, security, harm, parent) AS (
+const UP: &str = "up (id, asked, is_idle, is_wide, security, is_update, harm, parent) AS (
         SELECT id, CASE added_by WHEN 'agent' THEN 1 + (kind = 'bug')
                 WHEN 'symbiote' THEN iif(kind = 'files', NULL, 0) ELSE 0 END, added_by = 'idle',
-            body ->> '$.spans' IS NOT NULL, body ->> '$.security' IS 1, harm, parent
+            body ->> '$.spans' IS NOT NULL, body ->> '$.security' IS 1,
+            body ->> '$.update' IS NOT NULL, harm, parent
         FROM line
         WHERE id IN (SELECT id FROM due)
         UNION ALL
@@ -107,6 +108,7 @@ const UP: &str = "up (id, asked, is_idle, is_wide, security, harm, parent) AS (
             is_idle OR added_by = 'idle' AND line.outcome IS NOT 'landed',
             is_wide OR line.body ->> '$.spans' IS NOT NULL,
             security OR line.body ->> '$.security' IS 1,
+            is_update OR line.body ->> '$.update' IS NOT NULL,
             coalesce(up.harm, line.harm), line.parent
         FROM up JOIN line ON line.id = up.parent
     )";
@@ -140,6 +142,7 @@ const OFFERED: &str = "SELECT json_object('id', id, 'run', run, 'tries', tries, 
         'is_idle', json(iif(is_idle, 'true', 'false')),
         'is_wide', json(iif(is_wide, 'true', 'false')),
         'security', json(iif(security, 'true', 'false')),
+        'is_update', json(iif(is_update, 'true', 'false')),
         'is_changed', json(iif(was IS NULL, 'false', 'true')),
         'is_again', json(iif(kind = 'files' AND added_by = 'symbiote' AND (was IS NULL
             OR line.parent IN (SELECT id FROM line WHERE kind = 'invariant'

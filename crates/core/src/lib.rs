@@ -283,6 +283,13 @@ impl Action {
         )
     }
 
+    pub fn is_hunting(self) -> bool {
+        use Action::{Baseline, Derive, Find, Hunt, Plan, Prove, Read};
+        let is_hunting = matches!(self, Plan | Read | Derive | Find | Baseline | Hunt | Prove);
+        assert!(!is_hunting || self < Self::Judge);
+        is_hunting
+    }
+
     pub fn is_free(self) -> bool {
         use Action::{Baseline, Land, Plan, Prove, Publish, Simulate, Verify};
         matches!(

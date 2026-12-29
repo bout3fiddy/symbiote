@@ -9,10 +9,12 @@ const INTERRUPTS_MAX: usize = 3;
 const RETRY_SECS_MAX: u64 = 600;
 const RETRY_GROWTH: u64 = 2;
 const CUT_OFF_SECS: [u64; 2] = [60, RETRY_SECS_MAX];
+const HUNT_EIGHTHS: usize = 3;
 const CUT_OFFS_MAX: u32 = 1 + CUT_OFF_SECS.len() as u32;
 
 const _: () = {
     assert!(INTERRUPTS_MAX > 0);
+    assert!(HUNT_EIGHTHS > 0 && HUNT_EIGHTHS < 8);
     assert!(WORKERS_MAX <= u32::MAX as usize);
     assert!(RETRY_GROWTH > 1);
     assert!(RETRY_SECS_MAX <= u64::MAX / RETRY_GROWTH);
@@ -87,6 +89,21 @@ impl Unfinished {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Hunts {
+    Wait,
+    Follow,
+    Lead,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Places {
+    pub width: usize,
+    pub share: usize,
+    pub elsewhere: usize,
+    pub hunting: usize,
+}
+
 #[derive(Default)]
 pub struct Batch {
     is_single: bool,
@@ -133,11 +150,26 @@ impl Batch {
         !self.draining() && self.active < width
     }
 
-    pub fn leaves_room(&self, width: usize, elsewhere: usize) -> bool {
+    pub fn hunts(&self, places: Places) -> Hunts {
+        let Places {
+            width, elsewhere, ..
+        } = places;
         assert!(width <= WORKERS_MAX);
+        assert!(places.share <= width);
         assert!(elsewhere <= OPEN_MAX);
+        let own = places.share.min(width.saturating_sub(elsewhere));
+        let kept = own * HUNT_EIGHTHS / 8;
+        assert!(kept < own.max(1));
         let busy = self.active + elsewhere;
-        self.is_single || busy == 0 || busy + 1 < width
+        if self.is_single {
+            Hunts::Follow
+        } else if places.hunting < kept {
+            Hunts::Lead
+        } else if busy == 0 || busy + 1 < width {
+            Hunts::Follow
+        } else {
+            Hunts::Wait
+        }
     }
 
     pub fn start(&mut self) {

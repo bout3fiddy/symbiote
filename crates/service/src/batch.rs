@@ -5,8 +5,8 @@ use std::sync::mpsc::{self, RecvTimeoutError};
 use std::thread::Scope;
 use symbiote_core::Outcome;
 use symbiote_core::schedule::{
-    Batch, Completion, DELIVERY_WAIT_SECS, REMOTE_WAKE_SECS, WORKERS_MAX, after_batch, delay,
-    sync_due,
+    Batch, Completion, DELIVERY_WAIT_SECS, Hunts, Places, REMOTE_WAKE_SECS, WORKERS_MAX,
+    after_batch, delay, sync_due,
 };
 use symbiote_engine::{Controller, Options, Record, Round, Task, now_ms};
 use symbiote_providers::machine::{has_room, make_room};
@@ -386,19 +386,24 @@ impl<H: Host> Pool<'_, H> {
             return Ok(None);
         }
         let project = self.service.repo.project();
-        let elsewhere = self.pace.runs_elsewhere(&project)?;
+        let working = self.service.repo.working()?.into_iter();
+        let mut places = Places {
+            width,
+            share: width,
+            elsewhere: self.pace.runs_elsewhere(&project)?,
+            hunting: working.filter(|job| job.action.is_hunting()).count(),
+        };
         let settings = self.service.settings;
         self.control(|control| {
             control.options.can_ask = batch.has_room(width);
             if let Some(limit) = settings.usd_per_day {
                 let used = symbiote_providers::budget::spent_today(&settings.home, &project)?;
                 flight.is_spent = used >= limit;
-                let share = self.pace.project_width(width, limit);
-                control.options.only_requested = flight.is_spent || batch.active() >= share.max(1);
+                places.share = self.pace.project_width(width, limit);
+                let is_over = batch.active() >= places.share.max(1);
+                control.options.only_requested = flight.is_spent || is_over;
             }
-            if !batch.leaves_room(width, elsewhere) {
-                control.options.hunts_per_day = 0;
-            }
+            control.options.hunts = batch.hunts(places);
             if broken.0.is_some() {
                 watch.recover(control.repo)?;
                 broken.0 = None;
@@ -419,6 +424,7 @@ impl<H: Host> Pool<'_, H> {
             options: Options {
                 can_ask: false,
                 only_requested: false,
+                hunts: Hunts::Follow,
                 hunts_per_day: settings.hunts_per_day,
                 runtime: settings.runtime,
                 stop: settings.stop,

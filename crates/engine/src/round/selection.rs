@@ -164,9 +164,9 @@ impl Selection {
         let held = repo.held_files(Action::Prove, &plan.base.head)?;
         let line = Repo::queue(&repo.store().moment()?, now_ms()?, only_requested)?;
         let mut offered = line.offered;
-        let is_own = rank == Rank::Own;
-        assert!(!only_requested || !is_own);
-        let is_idle = is_own && offered.iter().all(|row| row.step != Action::Prove);
+        let is_quiet = rank == Rank::Quiet;
+        assert!(!only_requested || !is_quiet);
+        let is_idle = is_quiet && offered.iter().all(|row| row.step != Action::Prove);
         let is_idle = is_idle && line.seats.has(Action::Prove);
         if is_idle && list_failure(repo, plan)? {
             offered = repo.offered(now_ms()?)?;
@@ -184,7 +184,7 @@ impl Selection {
                 _ => selected.follow(repo, plan, &next, &busy, hunters)?,
             }
         }
-        if selected.start.is_none() && is_own && can_hunt {
+        if selected.start.is_none() && is_quiet && can_hunt {
             let again = repo.look_once_more(&seen, &busy, hunters)?;
             if let Some(next) = again {
                 *tried = Some(Tried::Row(next));
@@ -377,7 +377,7 @@ impl Repo {
             &repo,
             &mut plan,
             hunters,
-            (Rank::Own, true, true, false),
+            (Rank::Quiet, true, true, false),
             &mut None,
         )?;
         let row = first.bug.or(first.row).map(|id| repo.row(id)).transpose()?;

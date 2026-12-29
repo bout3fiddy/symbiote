@@ -66,6 +66,7 @@ pub(super) fn replay() -> Result<()> {
         not_to_be_resumed,
         learnt,
         out_until_back,
+        led,
         unsaid,
         unreadable,
         stuck,
@@ -1546,6 +1547,51 @@ fn out_until_back() -> Result<()> {
     held.insert(run, Some(round));
     let next = controller.pick(&mut held, team.models())?;
     assert_eq!(next.map(|task| task.run), Some(run), "forgot a begun case");
+    Ok(())
+}
+
+fn led() -> Result<()> {
+    use symbiote_core::Severity::{Critical, High};
+    for (harm, hunts, is_hunt) in [
+        (High, Hunts::Follow, false),
+        (High, Hunts::Lead, true),
+        (Critical, Hunts::Lead, false),
+    ] {
+        let case = sample(Runtime::Bun);
+        let dir = tempdir()?;
+        let repo = start(dir.path())?;
+        let mut bug = resume::found(case, None)?;
+        bug.claim.as_mut().context("no claim")?.severity = Some(harm);
+        repo.add_row(&bug.draft())?;
+        let mut team = Team {
+            sandbox: Disposable::new(case)?,
+            model: Crew::new(&[], "supported"),
+        };
+        let mut controller = Controller {
+            repo: &repo,
+            options: options(),
+            emit: &mut |_| {},
+        };
+        let mut held = Held::new();
+        let task = controller.pick(&mut held, team.models())?;
+        let task = task.context("no proof")?;
+        let proven = task.run;
+        assert_eq!(repo.working()?[0].action, Action::Prove);
+        let ControlFlow::Continue(round) = controller.work(task, &mut team)? else {
+            bail!("the proof was lost")
+        };
+        held.insert(proven, Some(round));
+        controller.options.hunts = hunts;
+        let next = controller.pick(&mut held, team.models())?;
+        let next = next.context("nothing waits")?;
+        let action = repo.working()?[0].action;
+        assert_eq!(next.run != proven, is_hunt, "{harm:?} at {hunts:?}");
+        assert_eq!(action.is_hunting(), is_hunt, "{action:?} at {hunts:?}");
+        controller.options.hunts_per_day = 0;
+        let last = controller.pick(&mut held, team.models())?;
+        let is_last = last.is_some_and(|last| last.run == proven);
+        assert_eq!(is_last, is_hunt, "a place stays empty without a hunt");
+    }
     Ok(())
 }
 
