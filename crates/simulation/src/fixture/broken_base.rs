@@ -193,6 +193,19 @@ fn beside(case: Sample) -> Result<()> {
     intent::commit(&repo, MARK, Some("broken\n"))?;
     let mut team = script::script(case)?;
     let first = round(&repo, &mut team, true)?.context("missing round")?;
+    let hunts = "UPDATE line SET added_by = ?1 WHERE kind = 'files' AND state = 'waiting'";
+    for (by, is_open) in [("symbiote", false), ("agent", true)] {
+        let place = tempdir()?;
+        let near = rebase::duplicate(&repo.root, place.path())?;
+        assert_eq!(near.write(hunts, [by])?, 1);
+        let mut controller = Controller {
+            repo: &near,
+            options: options(),
+            emit: &mut |_| {},
+        };
+        let hunt = controller.pick(&mut Held::new(), team.models())?;
+        assert_eq!(hunt.is_some(), is_open, "asked by {by}");
+    }
     let other = Sample {
         probe: Box::leak(format!("{}\nconst again = 1\n", case.probe).into_boxed_str()),
         ..case

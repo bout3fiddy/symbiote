@@ -429,7 +429,11 @@ impl Repo {
         Ok(plan)
     }
 
-    pub(crate) fn held_files(&self, step: Action, head: &str) -> Result<BTreeSet<String>> {
+    pub(crate) fn held_files(
+        &self,
+        (step, is_asked): (Action, bool),
+        head: &str,
+    ) -> Result<BTreeSet<String>> {
         let is_held = |action: Action| match action {
             Action::Hunt => step == Action::Hunt,
             action => !action.is_front(),
@@ -445,7 +449,10 @@ impl Repo {
             WHERE state = 'waiting' AND kind IN ('proof', 'fix') AND run IS NOT NULL
                 AND NOT COLLECTED AND (?1 OR body ->> '$.attempts.held' IS NULL)";
         let cut_off = self
-            .read::<u64>(&crate::line::holding(sql), [step == Action::Hunt])?
+            .read::<u64>(
+                &crate::line::holding(sql),
+                [step == Action::Hunt && !is_asked],
+            )?
             .into_iter();
         let cut_off = cut_off.filter(|id| !is_free(id));
         let approved = self.approvals()?.into_iter().filter_map(|row| row.run);

@@ -166,8 +166,8 @@ impl Selection {
         tried: &mut Option<Tried>,
     ) -> Result<Self> {
         let runtime = plan.recipe.runtime;
-        let busy = repo.held_files(Action::Hunt, &plan.base.head)?;
-        let held = repo.held_files(Action::Prove, &plan.base.head)?;
+        let busy = repo.held_files((Action::Hunt, false), &plan.base.head)?;
+        let held = repo.held_files((Action::Prove, false), &plan.base.head)?;
         let line = Repo::queue(&repo.store().moment()?, now_ms()?, which)?;
         let mut offered = line.offered;
         let is_quiet = rank == Rank::Quiet;
@@ -234,7 +234,8 @@ impl Selection {
             Body::Files(_) if repo.find_again(&rows[0])? => return Ok(()),
             Body::Files(place) => {
                 let target = &*place.files.first().context("no files")?.path;
-                if busy.contains(target) {
+                let asked = || repo.held_files((Action::Hunt, true), &plan.base.head);
+                if busy.contains(target) && (next.rank >= Rank::Own || asked()?.contains(target)) {
                     return Ok(());
                 }
                 let is_here = |file: &Place| plan.editable.contains_key(&file.path);
