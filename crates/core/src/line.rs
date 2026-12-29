@@ -322,12 +322,14 @@ fn check_marks(waiting: &[Waiting]) {
     );
 }
 
-pub fn line_up(
-    mut waiting: Vec<Waiting>,
-    seats: &Seats,
-    was_idle: bool,
-    was_critical: bool,
-) -> Vec<Waiting> {
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Last {
+    pub is_idle: bool,
+    pub is_critical: bool,
+    pub is_changed: bool,
+}
+
+pub fn line_up(mut waiting: Vec<Waiting>, seats: &Seats, last: Last) -> Vec<Waiting> {
     let place = |row: &Waiting| PLACES.iter().position(|place| place.0 == row.kind);
     let open = PLACES.iter().map(|place| !seats.rests(place.0, &waiting));
     let open: Vec<_> = open.collect();
@@ -351,7 +353,7 @@ pub fn line_up(
             row.rank = row.rank.min(first);
         }
     }
-    let is_late = |row: &Waiting| row.rank > Rank::Report && row.is_idle == was_idle;
+    let is_late = |row: &Waiting| row.rank > Rank::Report && row.is_idle == last.is_idle;
     let turn = |row: &Waiting| {
         let first = (row.turn(), is_search(row), row.rank);
         let order = seats.order(row, has_untouched);
@@ -359,14 +361,14 @@ pub fn line_up(
     };
     waiting.sort_by_cached_key(|row| {
         let harm = (row.harm.is_some(), Reverse(row.harm));
-        let is_known = row.is_again && !row.is_changed;
+        let is_known = row.is_again && row.is_changed == last.is_changed;
         let is_later = row.takes_turn() && !row.is_first();
         let due = (!is_search(row)).then(|| priority_ms(row.harm, row.added_ms));
         let order = (
             due,
             is_known,
             is_later,
-            row.takes_turn() && row.is_critical() == (is_later && was_critical),
+            row.takes_turn() && row.is_critical() == (is_later && last.is_critical),
             (row.looks / LOOKS_A_TURN).saturating_sub(row.days),
             (harm, row.takes_turn() && !row.security),
             row.tries > 0,

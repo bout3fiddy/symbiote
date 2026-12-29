@@ -120,6 +120,10 @@ fn hunting_share() {
         assert_eq!(batch.is_over_share(now), width > 0, "{told}");
         assert_eq!(now.hunting, kept, "{told}");
         assert_ne!(batch.hunts(now), Hunts::Lead, "{told}");
+        now.turn = Some(Stage::Find);
+        now.hunting = 0;
+        assert_eq!(batch.hunts(now), Hunts::Lead, "never a hunt: {told}");
+        (now.turn, now.hunting) = (None, kept);
         if kept > 0 {
             now.hunting -= 1;
             assert_eq!(batch.hunts(now), Hunts::Lead, "lost a place: {told}");

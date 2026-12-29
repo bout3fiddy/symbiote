@@ -3,7 +3,7 @@ use intent::{Answers, answers, commit, round, start, tried};
 use invariants::end;
 use std::collections::BTreeSet;
 use symbiote_core::Severity::{self, Critical, High, Low};
-use symbiote_core::line::{Kind, Rank, STANDING, Seats, Waiting, line_up};
+use symbiote_core::line::{Kind, Last, Rank, STANDING, Seats, Waiting, line_up};
 use symbiote_engine::line::{AGENT, Body, Bug, Draft, Files, IDLE, Place, Progress, Row, SYMBIOTE};
 use symbiote_providers::catalog::MODELS;
 
@@ -34,8 +34,8 @@ pub(super) fn replay() -> Result<()> {
     older_search()
 }
 
-fn in_turn() {
-    let row = |id, (is_changed, is_again), harm: Severity| Waiting {
+fn waits(id: u64, (is_changed, is_again): (bool, bool), harm: Severity) -> Waiting {
+    Waiting {
         id,
         kind: Kind::Files,
         run: None,
@@ -54,7 +54,11 @@ fn in_turn() {
         is_again,
         is_urgent: false,
         harm: Some(harm),
-    };
+    }
+}
+
+fn in_turn() {
+    let row = waits;
     let (first, again) = ((false, false), (false, true));
     let empty = Seats::new(vec![], 8);
     let rows = [
@@ -68,10 +72,17 @@ fn in_turn() {
         row(8, (true, true), Low),
         row(9, again, Low),
     ];
-    let ids = line_up(rows.to_vec(), &empty, false, false)
-        .into_iter()
-        .map(|row| row.id);
-    assert_eq!(ids.collect::<Vec<_>>(), [9, 6, 2, 7, 1, 8, 4, 3, 5]);
+    for (is_changed, order) in [
+        (false, [9, 6, 2, 7, 1, 8, 4, 3, 5]),
+        (true, [9, 6, 2, 7, 1, 4, 3, 5, 8]),
+    ] {
+        let last = Last {
+            is_changed,
+            ..Last::default()
+        };
+        let ids = line_up(rows.to_vec(), &empty, last).into_iter();
+        assert_eq!(ids.map(|row| row.id).collect::<Vec<_>>(), order);
+    }
     for look in [first, again, (true, false), (true, true)] {
         let mut rows: Vec<_> = (10..60).map(|id| row(id, look, High)).collect();
         let kind = Kind::Invariant;
@@ -80,9 +91,8 @@ fn in_turn() {
             step: Action::Find,
             ..row(1, first, High)
         });
-        let is_open = line_up(rows, &empty, false, false)
-            .iter()
-            .any(|row| row.kind == kind);
+        let lined = line_up(rows, &empty, Last::default());
+        let is_open = lined.iter().any(|row| row.kind == kind);
         assert_eq!(is_open, look != first, "repeated looks held up find");
     }
     let looked = [
@@ -98,7 +108,7 @@ fn in_turn() {
         days,
         ..row(id, (looks > 3, false), harm)
     });
-    let ids = line_up(looked.to_vec(), &empty, false, false);
+    let ids = line_up(looked.to_vec(), &empty, Last::default());
     let ids = ids.iter().map(|row| row.id).collect::<Vec<_>>();
     assert_eq!(ids, [4, 6, 1, 5, 3, 2], "one rule keeps the others waiting");
 }
@@ -433,6 +443,14 @@ fn changed_first() -> Result<()> {
         }
     });
     assert_eq!(offered.collect::<Result<Vec<_>>>()?, due);
+    let general = "UPDATE line SET state = 'done', outcome = 'stale' WHERE kind = 'files'
+        AND state = 'waiting' AND parent NOT IN (SELECT id FROM line
+            WHERE kind = 'invariant' AND added_by = 'symbiote')";
+    assert_eq!(repo.write(general, [])?, 5);
+    for path in [RANGE, OTHER, RANGE, OTHER] {
+        assert_eq!(next(&repo, NOTHING)?.0, "hunt");
+        assert_eq!(hunted(&repo)?.0.1, path, "one kind of file gets every turn");
+    }
     Ok(())
 }
 

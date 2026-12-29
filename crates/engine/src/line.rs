@@ -20,7 +20,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
 use symbiote_core::intent::{Hint, PLACES_MAX, plain, settled};
-use symbiote_core::line::{Kind, OPEN_MAX, Rank, Seats, Waiting, is_quiet, line_up};
+use symbiote_core::line::{Kind, Last, OPEN_MAX, Rank, Seats, Waiting, is_quiet, line_up};
 use symbiote_core::pace::DAY_MS;
 use symbiote_core::{Action, Claim, Outcome, Severity};
 pub use told::Told;
@@ -128,6 +128,15 @@ const LAST_SEARCH: &str = "SELECT json_quote(up.harm IS 'critical') FROM up JOIN
     JOIN run ON run.id = line.run AND run.record ->> '$.run.row' = line.id
     WHERE up.parent IS NULL AND NOT is_idle AND asked IS NOT TRUE
     ORDER BY line.run DESC LIMIT 1";
+const LAST_CHANGED: &str = "SELECT json_quote(EXISTS (SELECT 1 FROM line AS earlier
+        WHERE earlier.parent = latest.parent AND earlier.id < latest.id AND earlier.kind = 'files'
+            AND earlier.state = 'done' AND earlier.outcome <> 'stale'
+            AND earlier.body ->> '$.files[0].path' = latest.path))
+    FROM (SELECT line.id, line.parent, line.body ->> '$.files[0].path' AS path
+        FROM line JOIN line AS rule ON rule.id = line.parent AND rule.kind = 'invariant'
+        WHERE line.kind = 'files' AND line.run IS NOT NULL AND line.added_by = 'symbiote'
+            AND rule.added_by = 'symbiote'
+        ORDER BY line.run DESC LIMIT 1) AS latest";
 const HUNTS: &str = "SELECT json_quote(count(*)) FROM due JOIN up USING (id) JOIN line USING (id)
     WHERE up.parent IS NULL AND kind = 'files' AND asked IS NOT TRUE";
 const HELD: &str = "approved (record) AS MATERIALIZED (
@@ -727,22 +736,24 @@ impl Repo {
         waiting.retain(|row| is_fast || !row.is_urgent());
         assert!(waiting.len() / (Kind::Approval as usize + 1) <= OPEN_MAX as usize);
         assert!(waiting.iter().all(|row| row.id > 0));
-        let mut was_idle = false;
+        let mut before = Last::default();
         if waiting.iter().any(|row| row.is_idle) {
             let last = db.read::<u8>(&climbing(LAST, WAS_IDLE), [])?;
-            was_idle = last.iter().any(|is_idle| *is_idle > 0);
+            before.is_idle = last.iter().any(|is_idle| *is_idle > 0);
         }
         let working = db.read::<Action>("SELECT json_quote(action) FROM working", [])?;
         assert!(working.len() <= crate::state::HISTORY_MAX);
         assert!(!working.contains(&Action::Plan));
         let seats = Seats::new(working, crate::places()?);
-        let mut was_critical = false;
         let own = |row: &Waiting| row.kind == Kind::Files && row.takes_turn();
         if waiting.iter().any(|row| own(row) && row.is_critical()) {
             let last = db.read::<u8>(&climbing(SEARCHES, LAST_SEARCH), [])?;
-            was_critical = last.first() == Some(&1);
+            before.is_critical = last.first() == Some(&1);
         }
-        let offered = line_up(waiting.clone(), &seats, was_idle, was_critical);
+        if waiting.iter().any(|row| row.is_again && row.is_changed) {
+            before.is_changed = db.read::<u8>(LAST_CHANGED, [])?.first() == Some(&1);
+        }
+        let offered = line_up(waiting.clone(), &seats, before);
         assert!(is_fast || offered.iter().all(|row| row.turn() != Rank::Urgent));
         assert!(offered.len() <= waiting.len());
         Ok(Queue {

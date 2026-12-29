@@ -1,7 +1,7 @@
 use super::*;
 use std::collections::VecDeque;
 use symbiote_core::Severity::{self, Critical, High, Low};
-use symbiote_core::line::{Kind, Rank, Seats, Waiting, due_again, is_quiet, line_up};
+use symbiote_core::line::{Kind, Last, Rank, Seats, Waiting, due_again, is_quiet, line_up};
 use symbiote_engine::line::{
     AGENT, Body, Bug, Document, Draft, Files, Formula, Place, Progress, Row, SYMBIOTE, done,
     put_back, take, withdraw, write,
@@ -81,9 +81,16 @@ fn taken(working: &[Action]) -> Seats {
     seats
 }
 
+fn after(is_idle: bool) -> Last {
+    Last {
+        is_idle,
+        ..Last::default()
+    }
+}
+
 fn ids(rows: Vec<Waiting>, working: &[Action]) -> Vec<u64> {
     let count = rows.len();
-    let ids = line_up(rows, &taken(working), false, false);
+    let ids = line_up(rows, &taken(working), Last::default());
     let ids: Vec<_> = ids.iter().map(|row| row.id).collect();
     assert!(ids.len() <= count);
     ids
@@ -141,7 +148,7 @@ fn in_order() {
     );
     for was_idle in [false, true] {
         let begun = vec![waiting(4, Kind::Fix), asked(5, Kind::Proof)];
-        let first = line_up(begun, &taken(&[]), was_idle, false)[0].id;
+        let first = line_up(begun, &taken(&[]), after(was_idle))[0].id;
         assert_eq!(first, 5, "an asked repair waits for another");
     }
     let starts = |row: &Waiting| row.starts(Rank::Asked, true, true);
@@ -156,7 +163,11 @@ fn shared() {
     let rows: Vec<_> = rows.collect();
     let mut working = vec![];
     for _ in 0..32 {
-        let next = line_up(rows.clone(), &Seats::new(working.clone(), 32), false, false);
+        let next = line_up(
+            rows.clone(),
+            &Seats::new(working.clone(), 32),
+            Last::default(),
+        );
         working.push(next[0].step);
     }
     let count = |step| working.iter().filter(|other| **other == step).count();
@@ -189,7 +200,7 @@ fn by_turns() {
         (false, [7, 6, 4, 3, 1, 5, 2]),
         (true, [7, 3, 1, 6, 4, 2, 5]),
     ] {
-        let rows = line_up(rows.clone(), &taken(&[]), was_idle, false);
+        let rows = line_up(rows.clone(), &taken(&[]), after(was_idle));
         let ids: Vec<_> = rows.iter().map(|row| row.id).collect();
         assert_eq!(ids, order, "{was_idle:?}");
     }
@@ -204,7 +215,7 @@ fn by_turns() {
         (false, false, &[3, 1]),
         (true, false, &[1, 3]),
     ] {
-        let mut rows = line_up(rows.clone(), &taken(&[]), was_idle, false);
+        let mut rows = line_up(rows.clone(), &taken(&[]), after(was_idle));
         rows.retain(|row| row.starts(Rank::Asked, true, can_hunt));
         let ids: Vec<_> = rows.iter().map(|row| row.id).collect();
         assert_eq!(ids, order, "a find takes turns with what is asked");
@@ -514,7 +525,7 @@ fn rests() {
                 };
                 let rows = (3..).take(count).map(|id| waiting(id, next));
                 let rows = rows.chain([waiting(1, kind), told]).collect();
-                let rows = line_up(rows, &Seats::new(vec![], places), false, false);
+                let rows = line_up(rows, &Seats::new(vec![], places), Last::default());
                 let is_open = rows.iter().any(|row| row.id == 1);
                 assert_eq!(!is_open, is_resting, "{kind:?} at {count} of {places}");
                 let finds = [0, count][usize::from(next == Bug)];

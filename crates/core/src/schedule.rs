@@ -172,7 +172,8 @@ impl Batch {
         let kept = places.share * HUNT_EIGHTHS / 8;
         assert!(kept < places.share.max(1));
         let busy = self.active + elsewhere;
-        let is_short = places.hunting < kept;
+        let is_own_turn = places.turn == Some(Stage::Find) && places.hunting == 0;
+        let is_short = places.hunting < kept || is_own_turn;
         if self.is_single || is_short && places.turn == Some(Stage::Fix) {
             Hunts::Follow
         } else if is_short {

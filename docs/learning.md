@@ -66,6 +66,8 @@ Symbiote works through the queue in this order:
 3. Files that have not had the two general looks yet, along with the second look at a rule whose bug was just fixed.
 4. Another pass by other models when nothing else is left, starting where files were left unread or a look was cut off.
 
+As long as both 2 and 3 have something waiting, they take turns, so in a project that changes all the time no file stays unread for ever.
+
 What you asked for goes before all of these the first time. Another look at it waits its turn like any other.
 
 First looks go to [critical rules](cli.md#mark), then to high ones, then to the rest. After that, Symbiote takes turns between critical rules and the rest when hunting. A search you asked for takes neither turn, and when only one side has work it keeps going. A fresh look still comes before an unchanged repeat. Among rules with the same share of looks and the same harm, security comes first.

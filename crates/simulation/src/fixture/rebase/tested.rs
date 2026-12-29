@@ -1,6 +1,8 @@
 use super::*;
 use crate::fixture::hardening::switch_on;
 use crate::fixture::intent::commit;
+use symbiote_core::Stage;
+use symbiote_core::schedule::{Batch, Places};
 
 pub(super) fn replay(case: Sample) -> Result<()> {
     beside(case).context("other work beside a re-check")?;
@@ -98,23 +100,34 @@ fn unproven(root: &Path, case: Sample) -> Result<(Repo, u64, RebaseProbe)> {
 }
 
 fn in_turn(case: Sample) -> Result<()> {
-    let dir = tempdir()?;
-    let (repo, id, probe) = unproven(dir.path(), case)?;
-    repo.add_row(&resume::found(case, None)?.draft())?;
-    let mut controller = Controller {
-        repo: &repo,
-        options: options(),
-        emit: &mut |_| {},
-    };
-    let mut held = Held::new();
-    controller.options.is_fast = false;
-    let other = controller.pick(&mut held, probe.models())?;
-    let other = other.context("nothing takes the ordinary turn")?;
-    assert_ne!(other.run, id, "a re-check took the ordinary turn");
-    controller.options.is_fast = true;
-    let next = controller.pick(&mut held, probe.models())?;
-    assert_eq!(next.map(|next| next.run), Some(id), "lost a re-check");
-    Ok(())
+    let played = abreast(&[1, 2, 3], |&width| {
+        let dir = tempdir()?;
+        let (repo, id, probe) = unproven(dir.path(), case)?;
+        let mut controller = Controller {
+            repo: &repo,
+            options: options(),
+            emit: &mut |_| {},
+        };
+        let mut held = Held::new();
+        let places = Places {
+            width,
+            share: width,
+            elsewhere: width - 1,
+            hunting: 0,
+            turn: Some(Stage::Find),
+        };
+        controller.options.hunts = Batch::default().hunts(places);
+        controller.options.is_fast = false;
+        let hunt = controller.pick(&mut held, probe.models())?;
+        let hunt = hunt.context("nothing takes the ordinary turn")?;
+        assert_ne!(hunt.run, id, "no hunt at {width} places");
+        assert_eq!(repo.working()?[0].action.stage(), Stage::Find);
+        controller.options.is_fast = true;
+        let next = controller.pick(&mut held, probe.models())?;
+        assert_eq!(next.map(|next| next.run), Some(id), "lost a re-check");
+        Ok(())
+    });
+    played.map(drop)
 }
 
 fn beside(case: Sample) -> Result<()> {

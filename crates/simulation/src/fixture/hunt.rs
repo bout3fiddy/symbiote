@@ -1553,10 +1553,10 @@ fn out_until_back() -> Result<()> {
     Ok(())
 }
 
-fn turn_at(hunting: usize, starts: u64) -> (Hunts, bool) {
+fn turn_at(width: usize, hunting: usize, starts: u64) -> (Hunts, bool) {
     let places = Places {
-        width: 8,
-        share: 8,
+        width,
+        share: width,
         elsewhere: 0,
         hunting,
         turn: ordinary_turn(starts),
@@ -1567,16 +1567,18 @@ fn turn_at(hunting: usize, starts: u64) -> (Hunts, bool) {
 fn led() -> Result<()> {
     use Action::{Judge, Prove, Repair};
     use symbiote_core::Severity::{Critical, High};
-    for (harm, waits, (hunting, starts), is_new, is_hunt) in [
-        (High, Judge, (0, 0), false, false),
-        (High, Repair, (3, 0), false, false),
-        (High, Repair, (0, 0), false, true),
-        (High, Repair, (0, 0), true, true),
-        (High, Repair, (0, 3), false, true),
-        (High, Repair, (0, 7), false, false),
-        (Critical, Repair, (0, 0), false, false),
-        (Critical, Repair, (0, 3), false, true),
-        (Critical, Repair, (3, 7), false, true),
+    for (harm, waits, (width, hunting, starts), is_new, is_hunt) in [
+        (High, Judge, (8, 0, 0), false, false),
+        (High, Repair, (8, 3, 0), false, false),
+        (High, Repair, (8, 0, 0), false, true),
+        (High, Repair, (8, 0, 0), true, true),
+        (High, Repair, (8, 0, 3), false, true),
+        (High, Repair, (8, 0, 7), false, false),
+        (High, Repair, (1, 0, 3), false, true),
+        (High, Repair, (1, 0, 7), false, false),
+        (Critical, Repair, (8, 0, 0), false, false),
+        (Critical, Repair, (8, 0, 3), false, true),
+        (Critical, Repair, (8, 3, 7), false, true),
     ] {
         let case = sample(Runtime::Bun);
         let dir = tempdir()?;
@@ -1614,7 +1616,7 @@ fn led() -> Result<()> {
             assert!(repo.write(over, [])? > 0);
             commit(&repo, "new.ts", Some("export const fresh = 1\n"))?;
         }
-        let (hunts, is_fast) = turn_at(hunting, starts);
+        let (hunts, is_fast) = turn_at(width, hunting, starts);
         (controller.options.hunts, controller.options.is_fast) = (hunts, is_fast);
         let next = controller.pick(&mut held, team.models())?;
         let next = next.context("nothing waits")?;
@@ -1651,7 +1653,7 @@ fn undocumented() -> Result<()> {
     let (mut held, mut steps) = (Held::new(), vec![]);
     while !steps.contains(&Find) || steps.last() != Some(&Hunt) {
         assert!(steps.len() < STARTS_MAX, "never got there: {steps:?}");
-        let (hunts, is_fast) = turn_at(0, steps.len() as u64);
+        let (hunts, is_fast) = turn_at(8, 0, steps.len() as u64);
         (controller.options.hunts, controller.options.is_fast) = (hunts, is_fast);
         let task = controller.pick(&mut held, team.models())?;
         let task = task.with_context(|| format!("stands still after {steps:?}"))?;
