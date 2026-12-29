@@ -14,7 +14,7 @@ Everyone the tailnet lets through can read it too. Never use `tailscale funnel` 
 
 ## Finding the way in
 
-A project has four pages. `Home` shows how the code is doing, `Now` shows what is going on, `Rules` holds what the project must always do, and `Bugs` lists every bug. `Now` starts with the agents in the code they have open, then shows the map with an agent on every file that is open, and then the agents that write down rules. On a phone, `Home` and `Now` show one part at a time, with tabs under the header that stay in reach while you scroll.
+A project has four pages. `Home` shows how the code is doing, `Now` shows what is going on, `Rules` holds what the project must always do, and `Bugs` lists every bug. `Now` starts with the pipeline, then shows the agents in the code they have open, then the map with an agent on every file that is open, and then the agents that write down rules. On a phone, `Home` and `Now` show one part at a time, with tabs under the header that stay in reach while you scroll.
 
 Nothing the app shows asks a model anything. It counts and draws from three things: the code in the repository, Symbiote's records, and the files Symbiote has already saved. It works the same with no model key and no agent running.
 
@@ -89,6 +89,8 @@ The page of a run that prepared something shows what came out of it: the rules i
 An agent looks over the edge of an opened file or bug while Symbiote is working on that file.
 
 The small agent under the tabs shows the page you are on. All of this stands still if the device asks for less motion.
+
+`The pipeline` is a line with a station for each of the seven stages. The small squares are work that waits for a stage, coloured by how serious a bug is, and the agents below a station are at work there. Bugs that rest or are given up are left out. Press a station for both lists. The row of seats shows how many steps run at once and how many may; the average counts the steps of the last hour by how long they ran.
 
 The number at the top of the live page counts those agents. An agent that is `preparing` is reading documents, writing down rules, running the simulator or looking for files, and is not in one of the seven stages yet. It stands under `Agents on the rules` on `Now`, beside the rule or document it is working on. While an agent writes a rule down, a card shows the sentence as it is being written, a few seconds late. When fewer are writing, the cards show the rules that were written last. A sentence on a card is a draft: Symbiote still checks it, and may refuse it. An agent whose file the map does not draw stands below the map. Together they add up to the number at the top.
 

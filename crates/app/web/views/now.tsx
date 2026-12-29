@@ -1,11 +1,11 @@
 import type { ComponentChildren } from 'preact'
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks'
 import type { Facts } from '../facts'
-import { action_of, answered, base, file_of, limits, many, money, order, since, span, stage_means, stage_of, step_names, time, track } from '../facts'
+import { action_of, answered, base, file_of, limits, many, money, order, since, span, stage_of, time, track } from '../facts'
 import { Elsewhere, Moving, workers_of } from '../crew'
 import { Head } from '../head'
 import { to_area, to_inside, to_run, to_view } from '../links'
-import { Area, Columns, Empty, Event, Job, Key, Meter, Panel, Stage, Uses, Words } from '../parts'
+import { Area, Columns, Empty, Event, Job, Key, Meter, Panel, Uses, Words } from '../parts'
 import { Probe } from '../probe'
 import { useClock } from '../store'
 import { event } from '../story'
@@ -14,6 +14,7 @@ import { use_live } from '../live'
 import { said_of } from '../moves'
 import { InCode } from './edits'
 import { use_rules } from './invariants'
+import { Pipeline } from './pipeline'
 import { Promises } from './promises'
 import { use_tabs } from '../tabbed'
 
@@ -51,15 +52,12 @@ function Going({ facts, area, long }: { facts: Facts; area: string; long: boolea
   })}</Jobs>{long && shown.length > jobs_first && <button class="more" onClick={() => open(!is_all)}><Words kind="small" firm>{is_all ? 'Show fewer' : `Show all ${shown.length} files`}</Words></button>}</>
 }
 
-export function Top({ facts, area, open, wide }: { facts: Facts; area: string; open: number; wide: boolean }) {
+export function Top({ facts, area, open }: { facts: Facts; area: string; open: number }) {
   const { going, learning, yard } = facts
   const preparing = area ? 0 : learning.length
   const busy = area ? going.filter((r) => facts.by_path.get(r.file)?.area === area).length : going.length
-  const live = order.map((action) => going.filter((r) => action_of(r) === action).length)
   return (
-    <Head title={area || `${yard.project}, live`} back={area ? 'Everything' : ''} to={to_view('now')} count={busy + preparing ? `${many(busy + preparing, 'agent')} active` : ''} note={busy + preparing ? [...(busy ? [`${busy} on ${busy === 1 ? 'a file' : 'files'}`] : []), ...(preparing ? [`${preparing} preparing`] : [])].join(', ') : 'No agents active'} bugs={open ? many(open, 'open bug') : 'No open bugs'} crowd={!wide && !area}>
-      {wide && !area && <div class="stages">{order.map((action, k) => <Stage key={action} name={step_names[action]!} means={stage_means[action]!} count={live[k]!} follows={k > 0 && (live[k]! > 0) === (live[k - 1]! > 0)} />)}</div>}
-    </Head>
+    <Head title={area || `${yard.project}, live`} back={area ? 'Everything' : ''} to={to_view('now')} count={busy + preparing ? `${many(busy + preparing, 'agent')} active` : ''} note={busy + preparing ? [...(busy ? [`${busy} on ${busy === 1 ? 'a file' : 'files'}`] : []), ...(preparing ? [`${preparing} preparing`] : [])].join(', ') : 'No agents active'} bugs={open ? many(open, 'open bug') : 'No open bugs'} crowd={false} />
   )
 }
 
@@ -99,13 +97,14 @@ export function Now({ facts, focus, size }: { facts: Facts; focus: string; size:
     else if (file) location.hash = to_inside('file', file)
     else if (name && name !== area) location.hash = to_area('now', name)
   }
-  const { tabs, shows } = use_tabs('now', [...(facts.going.length ? ['Agents'] : []), 'Files', 'Rules', 'Activity'], narrow && !area)
+  const { tabs, shows } = use_tabs('now', ['Pipeline', ...(facts.going.length ? ['Agents'] : []), 'Files', 'Rules', 'Activity'], narrow && !area)
   const here = open.filter((b) => !area || facts.by_path.get(b.file)?.area === area).length
   return (
     <>
-    <Top facts={facts} area={area} open={here} wide={size >= 1100} />
+    <Top facts={facts} area={area} open={here} />
     <div class="grid">
       {tabs}
+      {!area && shows('Pipeline') && <Pipeline facts={facts} now={now} narrow={size < 1000} />}
       {!area && shows('Agents') && <InCode facts={facts} narrow={narrow} />}
       {!area && shows('Files') && <div class="full title ruled opens"><div><Words kind="title">The code</Words><Words kind="small" tone="quiet">Each agent stands on the file it has open. Press one to look over its shoulder.</Words></div></div>}
       {shows('Files') && <div class="map">

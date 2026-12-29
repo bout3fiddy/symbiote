@@ -81,18 +81,6 @@
       "sent": "3447074327833849415"
     },
     {
-      "name": "Stage",
-      "about": "One of the seven stages in the band. Blue only while a file is in it.",
-      "file": "parts/stage.tsx",
-      "uses": [
-        "Agent",
-        "Band",
-        "Tally"
-      ],
-      "paper": "CaQ",
-      "sent": "1147799314856024448"
-    },
-    {
       "name": "Area",
       "about": "One area of the code, a block for each file. The colour says what is known. Pale blue is being worked on, and the app stands an agent there.",
       "file": "parts/area.tsx",
