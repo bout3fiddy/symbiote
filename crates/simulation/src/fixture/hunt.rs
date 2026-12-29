@@ -311,6 +311,12 @@ fn work_within<'a>(
 }
 
 pub(super) fn one(root: &Path) -> Result<Repo> {
+    let repo = rebase::prepared_copy(root, "hunt", first_find)?;
+    assert_eq!(files(&repo)?.tries, 0);
+    Ok(repo)
+}
+
+fn first_find(root: &Path) -> Result<()> {
     let repo = start(root)?;
     commit(&repo, "formal/UpperLimit.cfg", Some(CHECKED_BY))?;
     commit(&repo, SPEC, Some(MODULE))?;
@@ -323,7 +329,7 @@ pub(super) fn one(root: &Path) -> Result<Repo> {
         assert!(families.insert(family), "{model} checks its own sentence");
     }
     assert_eq!(files(&repo)?.tries, 0);
-    Ok(repo)
+    Ok(())
 }
 
 pub(super) fn files(repo: &Repo) -> Result<Row> {

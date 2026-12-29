@@ -160,23 +160,25 @@ impl Case for Controller<'_> {
 
 const FIXTURE_BYTES_MAX: usize = 4 * 1024 * 1024;
 pub const PARTS_MAX: usize = 16;
-const LONG: [&str; 16] = [
-    "shared check behind",
-    "shared check",
+const LONG: [&str; 18] = [
+    "service",
     "killed in conversation",
     "cut off at every save",
-    "several finds",
-    "reported bug",
-    "from files to a fix",
-    "overruled tests",
-    "service",
-    "approved fixes",
-    "interrupted bug",
-    "queued fixes",
     "hardening",
-    "gates",
+    "shared check on a real server",
+    "interrupted bug",
+    "from files to a fix",
+    "reported bug",
+    "sealed update",
+    "shared check",
+    "shared check behind",
+    "several finds",
     "fix alone",
-    "rows by hand",
+    "re-check cut off",
+    "gates",
+    "overruled tests",
+    "approved fixes",
+    "queued fixes",
 ];
 
 type Scene = (&'static str, fn() -> Result<()>);

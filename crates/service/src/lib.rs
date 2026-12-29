@@ -48,6 +48,7 @@ pub struct Settings {
 pub trait Host: Sync {
     type Access: SignIn;
     const MACHINE: &'static dyn Machine;
+    const LOOK_SECS: u64 = batch::LOOK_SECS;
     fn access(&self) -> Self::Access;
     fn pace(&self) -> Result<Pace>;
     fn workers<'a>(&self, pace: &'a Pace) -> Result<impl Workers + 'a>;

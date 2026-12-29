@@ -97,6 +97,21 @@ fn prepared(
     name: &str,
     build: impl FnOnce(&Path) -> Result<Vec<u64>>,
 ) -> Result<(Repo, Vec<u64>)> {
+    let repo = prepared_copy(root, name, |dir| {
+        let ids = build(dir)?;
+        assert!(!ids.is_empty());
+        assert_eq!(fixes(&Repo::open(dir)?, false)?, ids);
+        Ok(())
+    })?;
+    let ids = fixes(&repo, false)?;
+    Ok((repo, ids))
+}
+
+pub(super) fn prepared_copy(
+    root: &Path,
+    name: &str,
+    build: impl FnOnce(&Path) -> Result<()>,
+) -> Result<Repo> {
     let place = copies::PROPOSALS.project(name);
     fs::create_dir_all(&place)?;
     let turn = fs::File::create(place.join("lock"))?;
@@ -104,16 +119,13 @@ fn prepared(
     let source = place.join("ready");
     if !source.try_exists()? {
         let draft = tempfile::tempdir_in(&place)?;
-        let ids = build(draft.path())?;
-        assert!(!ids.is_empty());
-        assert_eq!(fixes(&Repo::open(draft.path())?, false)?, ids);
+        build(draft.path())?;
         fs::rename(draft.path(), &source)?;
     }
     drop(turn);
     let repo = duplicate(&source, root)?;
-    let ids = fixes(&repo, false)?;
     assert_ne!(repo.root, source);
-    Ok((repo, ids))
+    Ok(repo)
 }
 
 fn proposed(root: &Path, case: Sample, mode: Change) -> Result<(Repo, u64)> {

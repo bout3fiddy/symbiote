@@ -198,18 +198,20 @@ fn kept_replay() -> Result<()> {
         "kept a fix without a test"
     );
     let green = "has to fail on an assertion without the fix";
-    for (first, told) in [
+    let attempts = [
         (bare, unasked),
         (fix(&file(&test(NAME, &idle))), green),
         (fix(&file(&(test(NAME, &idle) + &other))), green),
         (fix(&file(&test(NAME, thrown))), green),
         (fix(&file(&test(&format!("{NAME} at all"), &red))), green),
-    ] {
+    ];
+    crate::abreast::independent(&attempts, |(first, told)| {
         assert_eq!(
-            keep(case, "", &[first, good.clone()], told)?,
+            keep(case, "", &[first.clone(), good.clone()], told)?,
             [TEST, case.path]
         );
-    }
+        Ok(())
+    })?;
     let same = [fix(&test(NAME, &red)), named(case, [TEST, OTHER, &other])];
     let there = file(&test(NAME, &idle));
     assert_eq!(
@@ -532,16 +534,20 @@ impl Sandbox for Broken {
 
 fn broken_machine(case: Sample, fix: &Value) -> Result<()> {
     let (trips, whole, _) = checked_on(case, fix, None)?;
-    assert!(trips > 3, "no check in reverse: {trips}");
-    let mut seen = 0;
-    for (at, fault) in (1..=trips).flat_map(|at| FAULTS.map(|fault| (at, fault))) {
+    assert!((4..=STEPS_MAX).contains(&trips), "check trips: {trips}");
+    let cases: Vec<_> = (1..=trips)
+        .flat_map(|at| FAULTS.map(|fault| (at, fault)))
+        .collect();
+    let seen = crate::abreast::independent(&cases, |&(at, fault)| {
         let (_, stages, lost) = checked_on(case, fix, Some((at, fault)))?;
         assert_eq!(stages, whole, "a verdict of the machine: {at} {fault:?}");
         let is_unseen = fault[2] == "machine_out_of_disk" && lost.is_empty();
-        seen += usize::from(!is_unseen);
         let due = vec![fault[2]; times(fault)];
         assert!(is_unseen || lost == due, "{at} {fault:?}: {lost:?}");
-    }
+        Ok(usize::from(!is_unseen))
+    })?
+    .into_iter()
+    .sum::<usize>();
     let others = trips * (FAULTS.len() - 1);
     assert!(
         (others + 1..others + trips).contains(&seen),

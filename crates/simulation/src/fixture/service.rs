@@ -34,31 +34,60 @@ const WAITS_DIGEST: &str = "7e49f8d621906064101529f58f6e5db7ca2715907b9b2137f72c
 const ANSWERS: u64 = 4;
 pub(super) const BAD: &str = "0 + ";
 pub(super) const RIVAL: &str = "refs/rival";
-static STOP: AtomicBool = AtomicBool::new(false);
-static NEXT_STOP: AtomicBool = AtomicBool::new(false);
 static ROOM: idle::Room = idle::Room::new();
+
+type Stop = (&'static AtomicBool, fn() -> bool);
+
+macro_rules! stop {
+    () => {{
+        static FLAG: AtomicBool = AtomicBool::new(false);
+        FLAG.store(false, Ordering::Relaxed);
+        (&FLAG, || FLAG.load(Ordering::Relaxed))
+    }};
+}
+
+type Activity = (&'static str, fn(Sample) -> Result<()>);
 
 pub(super) fn replay() -> Result<()> {
     let case = sample(Runtime::Python);
     woken().context("a notice")?;
-    single(case).context("a single round")?;
     unattended(case).context("rounds without a code host")?;
-    beside(case).context("the idle command beside the loop")?;
-    muddled(case).context("a round that breaks off")?;
-    broken_beside(case).context("a round that breaks off beside a long hunt")?;
-    followed(case).context("a loop that begins while another ends")?;
-    abandoned(case).context("a loop that dies while it ends")?;
-    for answer in 1..=ANSWERS {
-        passed_on(answer).with_context(|| format!("a shared push handed over at {answer}"))?;
-    }
-    handed_in(case).context("a bug handed in during a long hunt")?;
-    panicked(case).context("a loop whose worker panics")?;
-    disk_wait(case).context("a full disk between steps")?;
-    crowded(case).context("a jar with two places left")?;
-    out_of_money(case).context("steps without an allowance")?;
-    restarted(case).context("a look while a delivery waits")?;
-    checked_beside(case).context("a long check of a delivery beside other work")?;
-    delivered(case).context("rounds with a code host")
+    let activities: [Activity; 14] = [
+        ("rounds with a code host", delivered),
+        (
+            "a long check of a delivery beside other work",
+            checked_beside,
+        ),
+        ("a loop that begins while another ends", followed),
+        ("a full disk between steps", disk_wait),
+        ("steps without an allowance", out_of_money),
+        ("a round that breaks off", muddled),
+        ("a look while a delivery waits", restarted),
+        ("a single round", single),
+        ("the idle command beside the loop", beside),
+        ("a round that breaks off beside a long hunt", broken_beside),
+        ("a loop that dies while it ends", abandoned),
+        ("a bug handed in during a long hunt", handed_in),
+        ("a loop whose worker panics", panicked),
+        ("a jar with two places left", crowded),
+    ];
+    let flags: [[Stop; 2]; ANSWERS as usize] = [
+        [stop!(), stop!()],
+        [stop!(), stop!()],
+        [stop!(), stop!()],
+        [stop!(), stop!()],
+    ];
+    let cases = Vec::from_iter(0..flags.len() + activities.len());
+    crate::abreast::independent(&cases, |&i| {
+        if let Some(&stops) = flags.get(i) {
+            let answer = i as u64 + 1;
+            return passed_on(answer, stops)
+                .with_context(|| format!("a shared push handed over at {answer}"));
+        }
+        let (name, act) = activities[i - flags.len()];
+        act(case).context(name)
+    })
+    .map(drop)
 }
 
 #[derive(Default)]
@@ -97,6 +126,7 @@ impl Stage {
         switches.is_down.store(is_down, Ordering::Relaxed);
         let upstream = Upstream {
             repo: repo.clone(),
+            stop: None,
             switches,
         };
         let stage = Self {
@@ -113,6 +143,7 @@ impl Stage {
 impl Host for Stage {
     type Access = Door;
     const MACHINE: &'static dyn Machine = &ROOM;
+    const LOOK_SECS: u64 = 1;
 
     fn access(&self) -> Door {
         Door(self.upstream.clone())
@@ -185,7 +216,7 @@ impl<W: Workers> Workers for Shift<'_, W> {
             !switches.is_broken.load(Ordering::Relaxed),
             "a worker broke"
         );
-        if matches!(step, Step::Hunt) {
+        if matches!(step, Step::Hunt) && switches.is_held.load(Ordering::Relaxed) {
             let is_free = |_| {
                 std::thread::sleep(POLL);
                 !switches.is_held.load(Ordering::Relaxed)
@@ -250,6 +281,7 @@ impl SignIn for Door {
 
 #[derive(Clone)]
 pub(super) struct Upstream {
+    stop: Option<&'static AtomicBool>,
     repo: Arc<Repo>,
     switches: Arc<Switches>,
 }
@@ -258,6 +290,7 @@ impl Upstream {
     pub(super) fn new(repo: &Repo) -> Self {
         Self {
             repo: Arc::new(repo.clone()),
+            stop: None,
             switches: Arc::default(),
         }
     }
@@ -265,7 +298,9 @@ impl Upstream {
     fn answered(&self) -> Result<()> {
         let nr = self.switches.answers.fetch_add(1, Ordering::Relaxed) + 1;
         if nr == self.switches.ends_after.load(Ordering::Relaxed) {
-            STOP.store(true, Ordering::Relaxed);
+            self.stop
+                .context("missing service")?
+                .store(true, Ordering::Relaxed);
             bail!("GitHub transport failed");
         }
         Ok(())
@@ -414,11 +449,12 @@ fn settings(home: &Path) -> Settings {
         interval_secs: DAY_SECS,
         once: false,
         auto_land: false,
-        stop: || STOP.load(Ordering::Relaxed),
+        stop: || false,
     }
 }
 
 fn attached(
+    (flag, stop): Stop,
     repo: &Arc<Repo>,
     is_down: bool,
     hunts_per_day: u32,
@@ -427,10 +463,11 @@ fn attached(
     let home = tempdir()?;
     let settings = Settings {
         hunts_per_day,
+        stop,
         ..settings(home.path())
     };
     let (mut stage, heard) = Stage::new(repo, home.path(), is_down);
-    STOP.store(false, Ordering::Relaxed);
+    stage.upstream.stop = Some(flag);
     let asker = Origin {
         project: repo.project(),
         run: u64::MAX >> 1,
@@ -457,7 +494,7 @@ fn attached(
         home: home.path(),
         switches: &stage.upstream.switches,
         heard,
-        stop: &STOP,
+        stop: flag,
     };
     serve(&stage, &settings, seen, act)?;
     assert_eq!(symbiote_service::status(repo)?["event"], "stopped");
@@ -601,7 +638,6 @@ fn spending_round(
 ) -> Result<()> {
     let settings = Settings {
         once: true,
-        stop: || false,
         usd_per_day,
         ..settings(home)
     };
@@ -634,7 +670,6 @@ fn single(case: Sample) -> Result<()> {
     };
     let base = repo.base()?.head;
     let (stage, heard) = Stage::new(&repo, home.path(), true);
-    STOP.store(false, Ordering::Relaxed);
     let refused = symbiote_service::run(&repo, &settings, &stage);
     let refused = refused.expect_err("worked without a sandbox");
     assert!(refused.is::<Unavailable>(), "{refused:#}");
@@ -653,7 +688,7 @@ fn single(case: Sample) -> Result<()> {
     let landed: Vec<_> = landed.map(|told| told["run"]["outcome"].clone()).collect();
     assert_eq!(landed, ["landed"], "{told:?}");
     assert_ne!(repo.base()?.head, base);
-    attached(&repo, true, 2, |seen| {
+    attached(stop!(), &repo, true, 2, |seen| {
         seen.until("sandbox_unavailable")?;
         let left = untold(seen.home)?;
         assert!(left.is_empty(), "forgot what a dead round cost: {left:?}");
@@ -669,7 +704,7 @@ fn single(case: Sample) -> Result<()> {
 fn unattended(case: Sample) -> Result<()> {
     let dir = tempdir()?;
     let repo = Arc::new(init(dir.path(), case)?);
-    attached(&repo, true, 1, |seen| {
+    attached(stop!(), &repo, true, 1, |seen| {
         for secs in [1, 2, 4] {
             let told = seen.until("sandbox_unavailable")?;
             assert_eq!(told["wait_secs"], secs, "asked again without a pause");
@@ -720,7 +755,7 @@ fn beside(case: Sample) -> Result<()> {
     idle::says(folder.path(), "idle", "a sum", ("", "sh replay", 1))?;
     idle::says(folder.path(), "replay", "a sum", ("", "true", 1))?;
     idle::set(&repo, folder.path(), "sh idle")?;
-    attached(&repo, false, 1, |_| {
+    attached(stop!(), &repo, false, 1, |_| {
         idle::until("a find", || {
             idle::finds(&repo).is_ok_and(|finds| finds.len() == 1)
         })
@@ -751,7 +786,7 @@ fn muddled(case: Sample) -> Result<()> {
         let dir = tempdir()?;
         let repo = Arc::new(init(dir.path(), case)?);
         add(&repo, "other.py", case.source)?;
-        attached(&repo, true, rounds, |seen| {
+        attached(stop!(), &repo, true, rounds, |seen| {
             seen.until("sandbox_unavailable")?;
             let is_fruitless = &seen.switches.is_fruitless;
             is_fruitless.store(rounds == 2, Ordering::Relaxed);
@@ -775,7 +810,7 @@ fn broken_beside(case: Sample) -> Result<()> {
     let dir = tempdir()?;
     let repo = Arc::new(init(dir.path(), case)?);
     add(&repo, "other.py", case.source)?;
-    attached(&repo, true, 1, |seen| {
+    attached(stop!(), &repo, true, 1, |seen| {
         seen.until("sandbox_unavailable")?;
         seen.switches.is_held.store(true, Ordering::Relaxed);
         seen.switches.is_down.store(false, Ordering::Relaxed);
@@ -799,7 +834,7 @@ fn followed(case: Sample) -> Result<()> {
     let dir = tempdir()?;
     let repo = Arc::new(init(dir.path(), case)?);
     add(&repo, "other.py", case.source)?;
-    attached(&repo, true, 1, |seen| {
+    attached(stop!(), &repo, true, 1, |seen| {
         seen.until("sandbox_unavailable")?;
         seen.switches.is_held.store(true, Ordering::Relaxed);
         seen.switches.is_down.store(false, Ordering::Relaxed);
@@ -808,11 +843,11 @@ fn followed(case: Sample) -> Result<()> {
         let path = [case.path, "other.py"][usize::from(is_first)];
         assert_eq!(seen.until("dispatch")?["id"], 1);
         assert!(repo.lease(Duration::ZERO).is_err(), "two owners");
-        STOP.store(true, Ordering::Relaxed);
+        seen.stop.store(true, Ordering::Relaxed);
         seen.until("stopped")?;
         assert_eq!(repo.leaving()?, BTreeSet::from([1]));
         report(&repo, "a limit is not kept", Some(path), None)?;
-        succeed(&repo, seen, |next| {
+        succeed(stop!(), &repo, seen, |next| {
             assert_eq!(next.until("dispatch")?["id"], 2, "waited for the last step");
             assert_eq!(next.until("finished")?["run"]["id"], 2);
             assert_eq!(repo.working()?.first().map(|run| run.id), Some(1));
@@ -832,15 +867,15 @@ fn followed(case: Sample) -> Result<()> {
 }
 
 fn succeed(
+    (flag, stop): Stop,
     repo: &Arc<Repo>,
     last: &Loop<'_>,
     act: impl FnOnce(&Loop<'_>) -> Result<()>,
 ) -> Result<()> {
     let (mut stage, heard) = Stage::new(repo, last.home, false);
     stage.lease = Some(repo.lease(LEASE_WAIT)?);
-    NEXT_STOP.store(false, Ordering::Relaxed);
     let settings = Settings {
-        stop: || NEXT_STOP.load(Ordering::Relaxed),
+        stop,
         ..settings(last.home)
     };
     let next = Loop {
@@ -848,12 +883,12 @@ fn succeed(
         home: last.home,
         switches: &stage.upstream.switches,
         heard,
-        stop: &NEXT_STOP,
+        stop: flag,
     };
     serve(&stage, &settings, next, act)
 }
 
-fn passed_on(answer: u64) -> Result<()> {
+fn passed_on(answer: u64, [first, second]: [Stop; 2]) -> Result<()> {
     let dir = tempdir()?;
     let (connected, ids) = stacked::queue(dir.path(), None)?;
     let repo = Arc::new(connected.repo);
@@ -865,7 +900,7 @@ fn passed_on(answer: u64) -> Result<()> {
         on.switches.is_reachable.store(true, Ordering::Relaxed);
         on.switches.revision.store(1, Ordering::Relaxed);
     };
-    attached(&repo, true, repo.hunts_today()? + 1, |seen| {
+    attached(first, &repo, true, repo.hunts_today()? + 1, |seen| {
         seen.until("sandbox_unavailable")?;
         seen.switches.is_held.store(true, Ordering::Relaxed);
         seen.switches.is_fruitless.store(true, Ordering::Relaxed);
@@ -875,7 +910,7 @@ fn passed_on(answer: u64) -> Result<()> {
         let at_work = BTreeSet::from([seen.until("dispatch")?["id"].as_u64().context("no run")?]);
         sign_in(seen);
         idle::until("the end", || {
-            STOP.load(Ordering::Relaxed) || seen.nudge().is_err()
+            seen.stop.load(Ordering::Relaxed) || seen.nudge().is_err()
         })?;
         seen.until("stopped")?;
         assert_eq!(repo.leaving()?, at_work);
@@ -887,7 +922,7 @@ fn passed_on(answer: u64) -> Result<()> {
             .context("nothing in hand")?;
         let expected = ["publishing", "checking", "merging", "monitoring"][answer as usize - 1];
         assert!(phase[expected].is_string(), "{phase} instead of {expected}");
-        succeed(&repo, seen, |next| {
+        succeed(second, &repo, seen, |next| {
             sign_in(next);
             idle::until("the landings", || {
                 next.nudge().is_ok() && repo.deliveries().is_ok_and(|open| open.is_empty())
@@ -914,7 +949,7 @@ fn abandoned(case: Sample) -> Result<()> {
     let task = controller(&repo, &mut |_| {}).pick(&mut Held::new(), team.models())?;
     let run = task.context("no work")?.run;
     let word = repo.leave(run)?;
-    attached(&repo, false, 1, |seen| {
+    attached(stop!(), &repo, false, 1, |seen| {
         assert!(seen.rests()?);
         assert_eq!(repo.working()?.first().map(|job| job.id), Some(run));
         assert!(repo.recover_workers()?.is_empty(), "took a step at work");
@@ -929,7 +964,7 @@ fn handed_in(case: Sample) -> Result<()> {
     let dir = tempdir()?;
     let repo = Arc::new(init(dir.path(), case)?);
     add(&repo, "other.py", case.source)?;
-    attached(&repo, true, 1, |seen| {
+    attached(stop!(), &repo, true, 1, |seen| {
         seen.until("sandbox_unavailable")?;
         seen.switches.is_held.store(true, Ordering::Relaxed);
         seen.switches.is_down.store(false, Ordering::Relaxed);
@@ -951,7 +986,7 @@ fn handed_in(case: Sample) -> Result<()> {
 fn disk_wait(case: Sample) -> Result<()> {
     let dir = tempdir()?;
     let repo = Arc::new(init(dir.path(), case)?);
-    attached(&repo, true, 1, |seen| {
+    attached(stop!(), &repo, true, 1, |seen| {
         seen.until("sandbox_unavailable")?;
         seen.switches.fill_disk.store(true, Ordering::Relaxed);
         seen.switches.is_down.store(false, Ordering::Relaxed);
@@ -986,7 +1021,7 @@ fn crowded(case: Sample) -> Result<()> {
     for name in ["other.py", "third.py"] {
         add(&repo, name, case.source)?;
     }
-    attached(&repo, true, 2, |seen| {
+    attached(stop!(), &repo, true, 2, |seen| {
         seen.until("sandbox_unavailable")?;
         seen.switches.is_held.store(true, Ordering::Relaxed);
         seen.switches.is_down.store(false, Ordering::Relaxed);
@@ -1023,7 +1058,7 @@ fn crowded(case: Sample) -> Result<()> {
 fn out_of_money(case: Sample) -> Result<()> {
     let dir = tempdir()?;
     let repo = Arc::new(init(dir.path(), case)?);
-    attached(&repo, true, 1, |seen| {
+    attached(stop!(), &repo, true, 1, |seen| {
         seen.until("sandbox_unavailable")?;
         seen.switches.is_costly.store(true, Ordering::Relaxed);
         seen.switches.is_down.store(false, Ordering::Relaxed);
@@ -1114,7 +1149,7 @@ fn checked_beside(case: Sample) -> Result<()> {
     let repo = Arc::new(connected.repo.clone());
     let (begun, go) = (repo.state_dir.join("begun"), repo.state_dir.join("go"));
     crate::delivery::check_with(&repo, [WAITS, WAITS_DIGEST])?;
-    attached(&repo, true, 1, |seen| {
+    attached(stop!(), &repo, true, 1, |seen| {
         seen.until("sandbox_unavailable")?;
         seen.switches.is_held.store(true, Ordering::Relaxed);
         seen.switches.revision.store(1, Ordering::Relaxed);
@@ -1153,15 +1188,18 @@ fn checked_beside(case: Sample) -> Result<()> {
 fn panicked(case: Sample) -> Result<()> {
     let (dir, home) = (tempdir()?, tempdir()?);
     let repo = Arc::new(init(dir.path(), case)?);
-    let settings = settings(home.path());
+    let (flag, stop) = stop!();
+    let settings = Settings {
+        stop,
+        ..settings(home.path())
+    };
     let (stage, _heard) = Stage::new(&repo, home.path(), false);
     let switches = &stage.upstream.switches;
     switches.is_broken.store(true, Ordering::Relaxed);
-    STOP.store(false, Ordering::Relaxed);
     std::thread::scope(|scope| {
         let service = scope.spawn(|| symbiote_service::run(&repo, &settings, &stage));
         let ended = idle::until("the end", || service.is_finished());
-        STOP.store(true, Ordering::Relaxed);
+        flag.store(true, Ordering::Relaxed);
         assert!(service.join().is_err(), "nothing broke");
         ended
     })
@@ -1171,7 +1209,7 @@ fn restarted(case: Sample) -> Result<()> {
     let dir = tempdir()?;
     let connected = connected(&init(dir.path(), case)?)?;
     let repo = Arc::new(connected.repo.clone());
-    attached(&repo, false, 1, |seen| {
+    attached(stop!(), &repo, false, 1, |seen| {
         seen.until("ready")?;
         Ok(())
     })?;
@@ -1180,7 +1218,7 @@ fn restarted(case: Sample) -> Result<()> {
     if ledger.exists() {
         fs::remove_file(&ledger)?;
     }
-    attached(&repo, false, 1, |_| {
+    attached(stop!(), &repo, false, 1, |_| {
         idle::until("a look for known holes", || ledger.exists())?;
         assert!(!repo.deliveries()?.is_empty(), "nothing waited");
         Ok(())
@@ -1192,7 +1230,7 @@ fn delivered(case: Sample) -> Result<()> {
     let origin = init(dir.path(), case)?;
     let connected = connected(&origin)?;
     let repo = Arc::new(connected.repo.clone());
-    attached(&repo, false, 1, |seen| {
+    attached(stop!(), &repo, false, 1, |seen| {
         signs_in(seen)?;
         assert!(!seen.rests()?, "forgot a finished fix");
         add(&origin, "other.py", case.source)?;

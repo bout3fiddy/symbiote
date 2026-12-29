@@ -12,7 +12,7 @@ use symbiote_engine::{Controller, Options, Record, Round, Task, now_ms};
 use symbiote_providers::machine::{has_room, make_room};
 
 pub(super) const TICK_SECS: u64 = 1;
-const LOOK_SECS: u64 = 15;
+pub(super) const LOOK_SECS: u64 = 15;
 const SPACE_SECS: u64 = 5;
 const CLEAN_SECS: u64 = 60;
 
@@ -214,7 +214,8 @@ impl Flight {
             return Ok(0);
         }
         let width = pool.pace.live_width()?;
-        if self.last_look.elapsed() >= Duration::from_secs(LOOK_SECS) {
+        assert!(H::LOOK_SECS >= TICK_SECS);
+        if self.last_look.elapsed() >= Duration::from_secs(H::LOOK_SECS) {
             self.last_look = Instant::now();
             self.is_due = true;
         }

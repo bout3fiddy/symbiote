@@ -6,6 +6,7 @@ use std::thread::{Builder, Scope, available_parallelism, scope};
 
 const THREADS_MIN: usize = 4;
 const THREADS_MAX: usize = 32;
+const GROUP_MAX: usize = 8;
 const JOBS_MAX: usize = 4096;
 
 static HIRED: AtomicUsize = AtomicUsize::new(0);
@@ -14,6 +15,7 @@ struct Jobs<'a, T, R, F> {
     all: &'a [T],
     next: AtomicUsize,
     threads: usize,
+    hired: &'a AtomicUsize,
     play: F,
     told: SyncSender<Result<R>>,
 }
@@ -37,11 +39,13 @@ impl<T: Sync, R: Send, F: Fn(&T) -> Result<R> + Sync> Jobs<'_, T, R, F> {
     fn hire<'scope>(&'scope self, scope: &'scope Scope<'scope, '_>) {
         assert!(self.threads >= THREADS_MIN);
         let is_free = |hired| (hired < self.threads).then_some(hired + 1);
-        let place = HIRED.fetch_update(Ordering::Relaxed, Ordering::Relaxed, is_free);
+        let place = self
+            .hired
+            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, is_free);
         if place.is_err() {
             return;
         }
-        let leave = || assert!(HIRED.fetch_sub(1, Ordering::Relaxed) > 0);
+        let leave = || assert!(self.hired.fetch_sub(1, Ordering::Relaxed) > 0);
         let hired = Builder::new().spawn_scoped(scope, move || {
             self.work(scope);
             leave();
@@ -56,13 +60,35 @@ pub(crate) fn abreast<T: Sync, R: Send>(
     all: &[T],
     play: impl Fn(&T) -> Result<R> + Sync,
 ) -> Result<Vec<R>> {
+    let threads = 2 * available_parallelism()?.get();
+    run(all, play, &HIRED, threads.clamp(THREADS_MIN, THREADS_MAX))
+}
+
+pub(crate) fn independent<T: Sync, R: Send>(
+    all: &[T],
+    play: impl Fn(&T) -> Result<R> + Sync,
+) -> Result<Vec<R>> {
+    let extra = available_parallelism()?.get().saturating_sub(1);
+    let hired = AtomicUsize::new(0);
+    let result = run(all, play, &hired, extra.clamp(THREADS_MIN, GROUP_MAX - 1));
+    assert_eq!(hired.into_inner(), 0);
+    result
+}
+
+fn run<T: Sync, R: Send>(
+    all: &[T],
+    play: impl Fn(&T) -> Result<R> + Sync,
+    hired: &AtomicUsize,
+    threads: usize,
+) -> Result<Vec<R>> {
+    assert!((THREADS_MIN..=THREADS_MAX).contains(&threads));
     assert!((1..=JOBS_MAX).contains(&all.len()));
     let (told, ends) = sync_channel(all.len());
-    let threads = 2 * available_parallelism()?.get();
     let jobs = Jobs {
         all,
         next: AtomicUsize::new(0),
-        threads: threads.clamp(THREADS_MIN, THREADS_MAX),
+        threads,
+        hired,
         play,
         told,
     };
