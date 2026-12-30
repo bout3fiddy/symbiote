@@ -25,8 +25,7 @@ struct Till {
 
 impl Till {
     fn open(root: &Path, case: Sample) -> Result<Self> {
-        let repo = init(root, case)?;
-        let run = proposal(&repo, case, Change::Overlap)?.ticket.id;
+        let (repo, run) = proposed(root, case, Change::Overlap)?;
         let home = repo.root.join(".git/home");
         let pace = Pace::acquire_in(&home, None)?;
         Ok(Self {

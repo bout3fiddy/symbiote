@@ -44,9 +44,8 @@ pub(super) fn replay(case: Sample) -> Result<()> {
     ];
     abreast(&lives, |&(verdict, is_red, end)| {
         let dir = tempdir()?;
-        let repo = init(dir.path(), case)?;
         let other = another(case, "other");
-        let id = proposal(&repo, case, Change::Overlap)?.ticket.id;
+        let (repo, id) = proposed(dir.path(), case, Change::Overlap)?;
         fs::write(repo.root.join(other.path), other.source)?;
         repo.git(&["add", other.path])?;
         advance(&repo, case, Change::Overlap)?;

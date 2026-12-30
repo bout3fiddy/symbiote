@@ -42,13 +42,7 @@ pub(super) fn replay(case: Sample) -> Result<()> {
         Main::RedThrice,
         Main::RedRuns,
     ];
-    abreast(&ways, |main| {
-        burst(case, *main).with_context(|| format!("second fix while main {main:?}"))
-    })
-    .map(drop)
-}
 
-fn burst(case: Sample, main: Main) -> Result<()> {
     let dir = tempdir()?;
     let repo = init(dir.path(), case)?;
     fill(&repo, &[another(case, "other")])?;
@@ -72,6 +66,22 @@ fn burst(case: Sample, main: Main) -> Result<()> {
     assert_eq!(fixes(&run.repo, true)?, [first]);
     assert_eq!(fixes(&run.repo, false)?, [second]);
 
+    assert_eq!(run.probe.dispatches, 0);
+    assert!(run.host.real.is_none());
+    abreast(&ways, |main| {
+        let copy = tempdir()?;
+        let private = Burst {
+            repo: duplicate(dir.path(), copy.path())?,
+            host: run.host.clone(),
+            probe: RebaseProbe::new(case, Verdict::Approve)?,
+        };
+        burst(private, first, second, *main)
+            .with_context(|| format!("second fix while main {main:?}"))
+    })
+    .map(drop)
+}
+
+fn burst(mut run: Burst, first: u64, second: u64, main: Main) -> Result<()> {
     let rebuilt = run.step(second)?;
     assert_eq!(rebuilt["pending"]["base"], run.host.main);
     for _ in 0..2 {

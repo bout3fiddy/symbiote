@@ -364,8 +364,12 @@ fn tell(repo: &Repo, source: &str, bugs: &[(&str, Severity)]) -> Result<()> {
 }
 
 fn proven(root: &Path, bugs: &[(&str, Severity)]) -> Result<Repo> {
-    let repo = project(root, SOURCE, bugs)?;
-    prove(&repo, &mut Hands::default(), bugs.len())?;
+    let name = format!("proofs-{bugs:?}");
+    let repo = rebase::prepared_copy(root, &name, |dir| {
+        let repo = project(dir, SOURCE, bugs)?;
+        prove(&repo, &mut Hands::default(), bugs.len()).map(drop)
+    })?;
+    assert_eq!(listed(&repo, Kind::Bug)?.len(), bugs.len());
     Ok(repo)
 }
 

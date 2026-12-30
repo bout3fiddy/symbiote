@@ -132,10 +132,7 @@ impl Workers for Overtaken<'_> {
 }
 
 fn pushed(root: &Path, case: Sample, mode: Option<Change>) -> Result<(Repo, u64, MemHost)> {
-    let repo = init(root, case)?;
-    let id = proposal(&repo, case, mode.unwrap_or(Change::Disjoint))?
-        .ticket
-        .id;
+    let (repo, id) = proposed(root, case, mode.unwrap_or(Change::Disjoint))?;
     if let Some(mode) = mode {
         advance(&repo, case, mode)?;
     }

@@ -44,6 +44,11 @@ pub(super) fn replay() -> Result<()> {
 }
 
 fn start(root: &Path, case: Sample) -> Result<Repo> {
+    assert_eq!(case, sample(Runtime::Bun));
+    rebase::prepared_copy(root, "reported", |dir| build(dir, case))
+}
+
+fn build(root: &Path, case: Sample) -> Result<()> {
     let repo = init(root, case)?;
     fs::write(
         root.join("other.ts"),
@@ -51,7 +56,7 @@ fn start(root: &Path, case: Sample) -> Result<Repo> {
     )?;
     repo.git(&["add", "other.ts"])?;
     repo.git(&["-c", "commit.gpgSign=false", "commit", "-qm", "other"])?;
-    Ok(repo)
+    Ok(())
 }
 
 fn round(repo: &Repo, model: Reporter<'_>) -> Result<(Outcome, Vec<Action>, Vec<String>)> {

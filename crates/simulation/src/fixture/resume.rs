@@ -495,9 +495,14 @@ fn twice(case: Sample, (first, past): (&str, Past), cut: Option<Action>) -> Resu
         ..case
     };
     let dir = tempdir()?;
-    let repo = init(dir.path(), case)?;
-    repo.add_row(&found(broken, Some(first))?.draft())?;
-    given_up(&repo, case, Action::Repair, None)?;
+    assert_eq!(case, sample(Runtime::Bun));
+    assert!([GLM, KIMI].contains(&first));
+    let name = ["finder-a", "finder-b"][usize::from(first == KIMI)];
+    let repo = rebase::prepared_copy(dir.path(), name, |root| {
+        let repo = init(root, case)?;
+        repo.add_row(&found(broken, Some(first))?.draft())?;
+        given_up(&repo, case, Action::Repair, None)
+    })?;
     let mut run = repo.inspect(1, false)?;
     assert_eq!(told(&run["stages"])[1], json!(["hunt", "found"]));
     let mut finders = vec![json!(first), run["stages"][1]["meter"]["model"].clone()];

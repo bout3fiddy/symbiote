@@ -117,9 +117,12 @@ fn most_often() -> Result<()> {
 }
 
 fn ready(root: &Path, kind: Kind) -> Result<(Repo, u64)> {
-    let repo = one(root)?;
-    let hunt = found("upper bound", sample(Runtime::Bun).probe);
-    assert_eq!(work(&repo, &[hunt], "supported")?.0, Outcome::Ready);
+    let repo = rebase::prepared_copy(root, "refusable", |dir| {
+        let repo = one(dir)?;
+        let hunt = found("upper bound", sample(Runtime::Bun).probe);
+        assert_eq!(work(&repo, &[hunt], "supported")?.0, Outcome::Ready);
+        Ok(())
+    })?;
     let row = last(&repo, kind)?.id;
     let shown = &repo.inbox(9)?["items"][0]["row"];
     assert_eq!(*shown, last(&repo, Kind::Approval)?.id);

@@ -4,8 +4,7 @@ const OUTAGE_POLLS: u32 = 60;
 
 pub(super) fn replay(case: Sample) -> Result<()> {
     let dir = tempdir()?;
-    let repo = init(dir.path(), case)?;
-    let id = proposal(&repo, case, Change::Overlap)?.ticket.id;
+    let (repo, id) = proposed(dir.path(), case, Change::Overlap)?;
     let before = repo.base()?.head;
     advance(&repo, case, Change::Overlap)?;
     let after = repo.base()?.head;

@@ -851,6 +851,13 @@ pub(super) fn told_otherwise(repo: &Repo) -> Result<()> {
 }
 
 pub(super) fn dispute(root: &Path) -> Result<(Repo, u64)> {
+    let repo = rebase::prepared_copy(root, "disputed", disagree)?;
+    let bug = listed(&repo, Kind::Bug)?.pop().context("no bug")?.id;
+    assert_eq!(three(&repo, bug)?, [Some(Outcome::Disputed); 3]);
+    Ok((repo, bug))
+}
+
+fn disagree(root: &Path) -> Result<()> {
     let repo = one(root)?;
     told_otherwise(&repo)?;
     let hunt = found("upper bound", sample(Runtime::Bun).probe);
@@ -861,15 +868,13 @@ pub(super) fn dispute(root: &Path) -> Result<(Repo, u64)> {
             .contains("two sources of this project disagree")
     };
     assert!(crew.asked.iter().all(is_told));
-    let bug = listed(&repo, Kind::Bug)?.pop().context("no bug")?.id;
-    assert_eq!(three(&repo, bug)?, [Some(Outcome::Disputed); 3]);
     let inbox = repo.inbox(9)?;
     assert_eq!(inbox["items"][0]["reason"], "disputed", "{inbox}");
     for (job, open) in [("derive", 1), ("hunt", 4), ("judge", 8)] {
         let ended = quarters(&repo, job)?;
         assert_eq!(ended, [0, 0, open], "{job} settled before a person did");
     }
-    Ok((repo, bug))
+    Ok(())
 }
 
 pub(super) fn three(repo: &Repo, bug: u64) -> Result<Vec<Option<Outcome>>> {
