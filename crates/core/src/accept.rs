@@ -84,8 +84,11 @@ impl Open {
 
 impl Priority {
     pub fn new(harm: Severity, since_ms: u64, starts: u64, now_ms: u64) -> Self {
-        let overdue = now_ms.saturating_sub(since_ms) >= HOUR_MS;
-        let oldest = overdue && ordinary_turn(starts).is_some();
+        Self::on_turn(harm, since_ms, ordinary_turn(starts).map(|_| now_ms))
+    }
+
+    pub fn on_turn(harm: Severity, since_ms: u64, ordinary_ms: Option<u64>) -> Self {
+        let oldest = ordinary_ms.is_some_and(|now| now.saturating_sub(since_ms) >= HOUR_MS);
         let rank = if oldest {
             harm.max(Severity::High)
         } else {

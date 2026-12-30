@@ -4,6 +4,7 @@ use symbiote_core::Severity::{self, Critical, High, Low};
 use symbiote_core::line::{
     CHECK_TURNS, Kind, Last, Rank, Seats, Waiting, due_again, is_quiet, line_up,
 };
+use symbiote_core::pace::HOUR_MS;
 use symbiote_engine::line::{
     AGENT, Body, Bug, Document, Draft, Files, Formula, Place, Progress, Row, SYMBIOTE, done,
     put_back, take, withdraw, write,
@@ -710,6 +711,40 @@ fn held_up() -> Result<()> {
     assert_eq!(queue.0.write(merged, [])?, 1);
     assert_eq!(offered(Kind::Bug)?, free + 19, "a merged fix holds a file");
     assert_eq!(offered(Kind::Files)?, 0, "searches without end");
+    let pair = "UPDATE line SET body = json_set(body, '$.update.lockfile', 'c.lock')
+        WHERE body ->> '$.update.manifest' = 'a.ts'";
+    assert_eq!(queue.0.write(pair, [])?, 9);
+    for (id, path) in [(2, "a.ts"), (3, "c.lock"), (4, "other.ts")] {
+        keep(&queue.0, &json!({"run":{"id":id,"target":path}}))?;
+        queue.add(1, Kind::Proof, &json!({"step":{"repair":{}},"hunter":path}))?;
+        let start = "UPDATE line SET run = ?1 WHERE kind = 'proof' AND run IS NULL";
+        assert_eq!(queue.0.write(start, [id])?, 1);
+    }
+    let repairs = || -> Result<Vec<_>> {
+        let rows = queue.0.offered(symbiote_engine::now_ms()?)?;
+        Ok(rows
+            .iter()
+            .filter(|row| row.step == Action::Repair)
+            .filter_map(|row| row.run)
+            .collect())
+    };
+    assert_eq!(repairs()?, [4], "a repair took a file needed by an update");
+    let updating = "UPDATE line SET body = json_set(body, '$.step.repair.update', json('{}'))
+        WHERE run = 3 AND kind = 'proof'";
+    assert_eq!(queue.0.write(updating, [])?, 1);
+    assert_eq!(repairs()?, [3, 4], "a waiting update blocked a running one");
+    let reset = "UPDATE line SET body = json_remove(body, '$.step.repair.update') WHERE run = 3";
+    assert_eq!(queue.0.write(reset, [])?, 1);
+    let draft = "INSERT INTO stage VALUES (2, 0, json_object('action','repair','duration_ms',1))";
+    assert_eq!(queue.0.write(draft, [])?, 1);
+    assert_eq!(
+        repairs()?,
+        [2, 4],
+        "the update waited on a draft it blocked"
+    );
+    let later = "UPDATE line SET after_ms = ?1 WHERE body ->> '$.update' IS NOT NULL";
+    assert_eq!(queue.0.write(later, [i64::MAX])?, 19);
+    assert_eq!(repairs()?, [2, 3, 4], "a deferred update held the files");
     Ok(())
 }
 
@@ -1046,8 +1081,7 @@ fn refused(repo: &Repo) -> Result<()> {
     Ok(())
 }
 
-pub(super) fn severity() -> Result<()> {
-    use symbiote_core::pace::HOUR_MS;
+fn oldest() {
     for kind in [Kind::Bug, Kind::Proof, Kind::Fix, Kind::Approval] {
         let fresh = Waiting {
             harm: Some(Critical),
@@ -1061,8 +1095,23 @@ pub(super) fn severity() -> Result<()> {
         };
         assert_eq!(ids(vec![small, fresh], &[]), [2, 1], "{kind:?}");
         small.added_ms = 0;
-        assert_eq!(ids(vec![fresh, small], &[]), [1, 2], "{kind:?}");
+        let high = Waiting {
+            harm: Some(High),
+            ..fresh
+        };
+        assert_eq!(ids(vec![high, small], &[]), [2, 1], "{kind:?}");
+        let last = Last {
+            ordinary_ms: Some(HOUR_MS),
+            ..Last::default()
+        };
+        let next = |row| line_up(vec![row, small], &taken(&[]), last)[0].id;
+        assert_eq!(next(high), small.id, "{kind:?}");
+        assert_eq!(next(fresh), fresh.id, "{kind:?}");
     }
+}
+
+pub(super) fn severity() -> Result<()> {
+    oldest();
     for (harm, drafts) in [(Low, 2), (Severity::Medium, 3), (High, 4), (Critical, 5)] {
         let row = Waiting {
             harm: Some(harm),

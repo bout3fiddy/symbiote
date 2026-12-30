@@ -199,6 +199,7 @@ fn mended(case: Sample) -> Result<()> {
         }
     }
     assert_eq!(last["outcome"], "rejected");
+    after_refusal(&repo, id, case.path)?;
     let mut team = Team {
         model: Mender { case, turn: 0 },
         sandbox: Disposable::new(case)?,
@@ -214,6 +215,29 @@ fn mended(case: Sample) -> Result<()> {
     assert_eq!(
         team.model.turn, 4,
         "mended without the test that refused it"
+    );
+    Ok(())
+}
+
+fn after_refusal(repo: &Repo, id: u64, path: &str) -> Result<()> {
+    let bug = listed(repo, Kind::Bug)?.pop().context("missing bug")?;
+    let rival = "INSERT INTO line (kind, parent, words, body, same, added_by, added_ms)
+        SELECT kind, parent, words, json_set(body, '$.target', ?2, '$.claim.probe', ?2),
+            ?2, added_by, ?3 FROM line WHERE id = ?1";
+    assert_eq!(repo.write(rival, (bug.id, "other.ts", 1))?, 1);
+    assert_eq!(repo.write(rival, (bug.id, path, 2))?, 1);
+    let offered = repo.offered(symbiote_engine::now_ms()?)?;
+    let bugs = offered.iter().filter(|row| row.kind == Kind::Bug);
+    assert_eq!(
+        bugs.map(|row| row.run).collect::<Vec<_>>(),
+        [None, Some(id), None]
+    );
+    assert_eq!(
+        repo.write(
+            "DELETE FROM line WHERE same IN (?1, ?2)",
+            ("other.ts", path)
+        )?,
+        2
     );
     Ok(())
 }

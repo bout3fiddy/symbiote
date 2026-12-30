@@ -1,7 +1,9 @@
-use crate::bug::{is_miss, is_real, priority_ms};
+use crate::accept::Priority;
+use crate::bug::{is_miss, is_real};
 use crate::{Action, Lens, Outcome, Severity};
 use serde::{Deserialize, Serialize};
 use std::cmp::Reverse;
+use std::collections::BTreeMap;
 
 pub const OPEN_MAX: u32 = 65_536;
 const FRESH_SHARE: u32 = 4;
@@ -318,6 +320,7 @@ fn check_marks(waiting: &[Waiting]) {
 
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Last {
+    pub ordinary_ms: Option<u64>,
     pub is_idle: bool,
     pub is_critical: bool,
     pub is_changed: bool,
@@ -360,7 +363,9 @@ pub fn line_up(mut waiting: Vec<Waiting>, seats: &Seats, last: Last) -> Vec<Wait
         let harm = (row.harm.is_some(), Reverse(row.harm));
         let is_known = row.is_again && row.is_changed == last.is_changed;
         let is_later = row.takes_turn() && !row.is_first();
-        let due = (!is_search(row)).then(|| priority_ms(row.harm, row.added_ms));
+        let due = (!is_search(row)).then(|| {
+            Priority::on_turn(row.harm.unwrap_or_default(), row.added_ms, last.ordinary_ms)
+        });
         let order = (
             due,
             is_known,
@@ -379,4 +384,41 @@ pub fn line_up(mut waiting: Vec<Waiting>, seats: &Seats, last: Last) -> Vec<Wait
     assert!(waiting.iter().all(|row| row.id > 0));
     assert!(waiting.is_sorted_by_key(turn));
     waiting
+}
+
+pub fn prefer_drafts(
+    offered: &mut [Waiting],
+    targets: &BTreeMap<u64, (String, bool)>,
+    ordinary_ms: Option<u64>,
+) {
+    if targets.is_empty() {
+        return;
+    }
+    let mut groups = BTreeMap::new();
+    for (at, row) in offered.iter().enumerate() {
+        let Some((path, drafted)) = targets.get(&row.id) else {
+            continue;
+        };
+        let harm = row.harm.unwrap_or_default();
+        let rank = Priority::on_turn(harm, row.added_ms, ordinary_ms).harm;
+        let turn = (row.turn(), row.rank, row.is_idle);
+        let key = (path, row.step, turn, harm, rank);
+        let group = groups.entry(key).or_insert_with(Vec::new);
+        group.push((at, *drafted));
+    }
+    for group in groups.values() {
+        let rows = group.iter().map(|&(at, drafted)| (offered[at], drafted));
+        let mut rows = Vec::from_iter(rows);
+        rows.sort_by_key(|(_, drafted)| !drafted);
+        assert!(rows.len() <= offered.len());
+        for (&(at, _), (row, _)) in group.iter().zip(rows) {
+            assert_eq!(offered[at].step, row.step);
+            assert_eq!(offered[at].turn(), row.turn());
+            assert_eq!(
+                offered[at].harm.unwrap_or_default(),
+                row.harm.unwrap_or_default()
+            );
+            offered[at] = row;
+        }
+    }
 }

@@ -1,7 +1,6 @@
-use crate::{Outcome, Severity, pace::HOUR_MS};
+use crate::{Outcome, Severity};
 
 pub const NANO_USD_MAX: u64 = 1_500_000_000;
-const HEAD_START_MS: u64 = HOUR_MS / 4;
 
 impl Severity {
     pub const fn rounds(self) -> u8 {
@@ -45,14 +44,6 @@ impl Severity {
     }
 }
 
-pub fn priority_ms(harm: Option<Severity>, added_ms: u64) -> u64 {
-    let steps = Severity::Critical.rounds() - harm.unwrap_or_default().rounds();
-    let priority = added_ms.saturating_add(u64::from(steps) * HEAD_START_MS);
-    assert!(priority >= added_ms);
-    assert!(priority - added_ms < HOUR_MS);
-    priority
-}
-
 const _: () = {
     assert!(Severity::Low.rounds() > 0);
     assert!(Severity::Medium.rounds() == 3);
@@ -65,7 +56,6 @@ const _: () = {
     assert!(Severity::Medium.limit_nano_usd() == NANO_USD_MAX);
     assert!(Severity::High.limit_nano_usd() > NANO_USD_MAX);
     assert!(Severity::Critical.limit_nano_usd() > Severity::High.limit_nano_usd());
-    assert!(HEAD_START_MS > 0);
     assert!(NANO_USD_MAX > 0);
 };
 

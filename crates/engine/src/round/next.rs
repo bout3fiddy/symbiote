@@ -1,6 +1,7 @@
 use super::*;
 use database::{Reader, rows};
 use line::{Body, Row};
+use symbiote_core::accept::Priority;
 use symbiote_core::line::{Kind, Rank};
 use symbiote_core::schedule::CutOff;
 pub use symbiote_core::schedule::Unfinished;
@@ -192,7 +193,7 @@ impl Repo {
                     CASE WHEN asked = 2 THEN 'report'
                         WHEN asked = 1 OR run.record ->> '$.run.bug' IS NOT NULL THEN 'asked'
                         ELSE 'own' END, iif(run.record ->> '$.run.bug' IS NULL, NULL, up.harm),
-                    run.record ->> '$.started_ms',
+                    coalesce(up.bug_ms, run.record ->> '$.started_ms'),
                     iif(run.record ->> '$.run.bug' IS NULL, 0, coalesce(is_urgent, 0)))
                 FROM unfinished JOIN run USING (id) LEFT JOIN up ON up.parent IS NULL
                     AND up.id = coalesce(run.record ->> '$.run.bug', run.record ->> '$.run.row')
@@ -201,7 +202,11 @@ impl Repo {
         type Paused = (u64, Value, Rank, Option<Severity>, u64, u8);
         let mut paused = db.read::<Paused>(&sql, (now_ms, only_requested))?;
         paused.sort_by_key(|(_, _, _, harm, since, _)| {
-            symbiote_core::bug::priority_ms(*harm, *since)
+            Priority::on_turn(
+                harm.unwrap_or_default(),
+                *since,
+                (!is_fast).then_some(now_ms),
+            )
         });
         assert!(paused.len() <= state::HISTORY_MAX);
         assert!(paused.iter().all(|(run, ..)| *run > 0));

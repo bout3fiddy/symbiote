@@ -19,7 +19,8 @@ pub(crate) use rule::leave_behind;
 use rusqlite::{Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
+use symbiote_core::accept::Priority;
 pub use symbiote_core::intent::Said;
 use symbiote_core::intent::{self, ACTION_CHARS_MAX, Hint, PLACES_MAX, plain, settled};
 use symbiote_core::line::{Kind, Last, OPEN_MAX, Rank, Seats, Waiting, is_quiet, line_up};
@@ -90,33 +91,38 @@ const CLOSE: &str = "UPDATE line SET state = 'done', outcome = ?2,
 const WITHDRAW: &str = "UPDATE line SET state = 'done', outcome = ?2,
         body = json_remove(body, '$.attempts.passed', '$.group')
     WHERE id = ?1 AND state = 'waiting'";
-const DUE: &str = "SELECT id FROM line
-    WHERE kind IN ('project', 'behaviour', 'invariant', 'files', 'bug', 'proof', 'fix', 'approval')
-    AND state IN ('waiting', 'taken')
-    AND iif(kind = 'approval', body ->> '$.merged_nr' IS NULL, state = 'waiting' AND after_ms <= ?1)
-    AND (kind NOT IN ('fix', 'approval') OR run IS NOT NULL) AND (kind <> 'files' OR parent NOT IN (
-        SELECT id FROM line WHERE kind = 'invariant'
-            AND outcome IN ('disputed', 'stale', 'duplicate', 'declined')))";
-const UP: &str =
-    "up (id, asked, is_idle, is_wide, is_guess, security, is_urgent, harm, parent) AS (
+const DUE: &str = "kind = 'approval' AND state IN ('waiting', 'taken')
+        AND run IS NOT NULL AND body ->> '$.merged_nr' IS NULL
+    OR kind IN ('project', 'behaviour', 'invariant', 'files', 'bug', 'proof', 'fix')
+        AND state = 'waiting' AND after_ms <= ?1 AND (kind <> 'fix' OR run IS NOT NULL)
+        AND (kind <> 'files' OR parent NOT IN (
+            SELECT id FROM line WHERE kind = 'invariant'
+                AND outcome IN ('disputed', 'stale', 'duplicate', 'declined')))";
+const UP: &str = "up (id, asked, is_idle, is_wide, is_guess, security, is_urgent,
+        harm, bug_ms, target, parent) AS (
         SELECT id, CASE added_by WHEN 'agent' THEN 1 + (kind = 'bug')
                 WHEN 'symbiote' THEN iif(kind = 'files', NULL, 0) ELSE 0 END, added_by = 'idle',
-            body ->> '$.spans' IS NOT NULL, body ->> '$.starts' IS NOT NULL,
-            body ->> '$.security' IS 1,
+            iif(kind = 'invariant', body ->> '$.spans' IS NOT NULL, 0),
+            iif(kind = 'behaviour', body ->> '$.starts' IS NOT NULL, 0),
+            iif(kind = 'invariant', body ->> '$.security' IS 1, 0),
             CASE WHEN kind = 'bug' THEN body ->> '$.update' IS NOT NULL OR harm IS 'critical'
-                WHEN kind NOT IN ('proof', 'fix', 'approval') THEN 0 END, harm, parent
+                WHEN kind NOT IN ('proof', 'fix', 'approval') THEN 0 END,
+            iif(kind IN ('bug', 'invariant'), harm, NULL),
+            iif(kind = 'bug', added_ms, NULL), iif(kind = 'bug', body ->> '$.target', NULL), parent
         FROM line
-        WHERE id IN (SELECT id FROM due)
+        WHERE STARTS_HERE
         UNION ALL
         SELECT up.id, iif(line.outcome = 'landed', nullif(asked, 0),
                 max(asked, iif(added_by = 'agent', 1 + (line.kind = 'bug'), 0))),
             is_idle OR added_by = 'idle' AND line.outcome IS NOT 'landed',
-            is_wide OR line.body ->> '$.spans' IS NOT NULL,
-            is_guess OR line.body ->> '$.starts' IS NOT NULL,
-            security OR line.body ->> '$.security' IS 1,
+            iif(kind = 'invariant', is_wide OR body ->> '$.spans' IS NOT NULL, is_wide),
+            iif(kind = 'behaviour', is_guess OR body ->> '$.starts' IS NOT NULL, is_guess),
+            iif(kind = 'invariant', security OR body ->> '$.security' IS 1, security),
             coalesce(is_urgent, iif(line.kind = 'bug',
                 line.body ->> '$.update' IS NOT NULL OR line.harm IS 'critical', NULL)),
-            coalesce(up.harm, line.harm), line.parent
+            coalesce(up.harm, line.harm),
+            coalesce(bug_ms, iif(line.kind = 'bug', added_ms, NULL)),
+            coalesce(target, iif(line.kind = 'bug', body ->> '$.target', NULL)), line.parent
         FROM up JOIN line ON line.id = up.parent
     )";
 const TODAY: &str = "SELECT record ->> '$.run.row' FROM run WHERE record ->> '$.started_ms' >= ?1";
@@ -147,17 +153,23 @@ const LAST_CHANGED: &str = "SELECT json_quote(is_own AND EXISTS (SELECT 1 FROM l
 const HUNTS: &str = "SELECT json_quote(count(*)) FROM due JOIN up USING (id) JOIN line USING (id)
     WHERE up.parent IS NULL AND kind = 'files' AND asked IS NOT TRUE";
 const COLLECTED: &str = "(kind = 'proof' AND state = 'waiting'
-    AND body -> '$.step.repair' IS NOT NULL AND NOT DRAFTED)";
+    AND json_type(body, '$.step.repair') IS NOT NULL AND NOT DRAFTED)";
 const DRAFTED: &str = "(EXISTS (SELECT 1 FROM stage
         WHERE stage.run = line.run AND stage.record ->> '$.action' = 'repair')
     OR EXISTS (SELECT 1 FROM attempt
         WHERE attempt.run = line.run AND attempt.record ->> '$.action' = 'repair'))";
-const BEHIND: &str = "kind = 'proof' AND body -> '$.step.repair' IS NOT NULL
-    AND (run IN (SELECT own FROM carried) OR EXISTS (SELECT 1 FROM held
-        WHERE lead <> run AND path = (SELECT record ->> '$.run.target' FROM run AS own
-            WHERE own.id = line.run) AND (at < line.id OR NOT DRAFTED)
-        GROUP BY path HAVING count(DISTINCT lead) >= FIXES_PER_FILE_MAX
-            OR max(lead IN (SELECT lead FROM updating))))";
+const BEHIND: &str = "kind = 'proof' AND json_type(body, '$.step.repair') IS NOT NULL
+    AND (run IN (SELECT own FROM carried)
+        OR (SELECT record ->> '$.run.target' FROM run WHERE id = line.run)
+            IN (SELECT path FROM blocked WHERE path IS NOT NULL) AND CASE
+                WHEN run IN (SELECT lead FROM open WHERE at > 0)
+                    OR body ->> '$.step.repair.update' IS NOT NULL
+                THEN EXISTS (SELECT 1 FROM held WHERE lead <> run AND path = (
+                    SELECT record ->> '$.run.target' FROM run WHERE id = line.run)
+                    AND (at < line.id OR NOT DRAFTED)
+                    GROUP BY path HAVING count(DISTINCT lead) >= FIXES_PER_FILE_MAX
+                        OR max(lead IN (SELECT lead FROM updating)))
+                ELSE 1 END)";
 const HELD: &str = "open (lead, at, is_free) AS MATERIALIZED (
         SELECT run, iif(kind = 'proof' AND state = 'waiting', id, 0),
             body ->> '$.merged_nr' IS NOT NULL
@@ -165,7 +177,7 @@ const HELD: &str = "open (lead, at, is_free) AS MATERIALIZED (
                     AND run IS NOT NULL AND body ->> '$.attempts.held' IS NOT NULL)
         FROM line WHERE kind IN ('proof', 'fix', 'approval') AND state IN ('waiting', 'taken')
             AND run IS NOT NULL AND (kind <> 'proof'
-                OR body -> '$.step.repair' IS NOT NULL AND (state = 'taken' OR DRAFTED))
+                OR json_type(body, '$.step.repair') IS NOT NULL AND (state = 'taken' OR DRAFTED))
     ), carried (own, path, lead, at, is_free) AS MATERIALIZED (
         SELECT value ->> '$.run', value ->> '$.target', lead, at, is_free
         FROM open JOIN run ON run.id = lead, json_each(
@@ -183,37 +195,54 @@ const HELD: &str = "open (lead, at, is_free) AS MATERIALIZED (
         UNION SELECT path, lead, at FROM carried WHERE NOT is_free
         UNION SELECT manifest, lead, 0 FROM updating
         UNION SELECT lockfile, lead, 0 FROM updating
+    ), blocked (path) AS MATERIALIZED (
+        SELECT path FROM held GROUP BY path HAVING count(DISTINCT lead) >= FIXES_PER_FILE_MAX
+            OR max(lead IN (SELECT lead FROM updating))
+        UNION
+        SELECT value FROM line, json_each(body, '$.update')
+        WHERE kind = 'bug' AND state = 'waiting' AND after_ms <= 1000 * unixepoch()
+            AND body ->> '$.update' IS NOT NULL AND key IN ('manifest', 'lockfile')
     )";
-const OFFERED: &str = "SELECT json_object('id', id, 'run', run, 'tries', tries, 'harm', up.harm,
-        'misses', misses, 'looks', coalesce(looks, 0), 'added_ms', added_ms,
-        'days', min(999, max(0, ?1 - added_ms) / 86400000),
-        'rank', CASE asked WHEN 2 THEN 'report' WHEN 1 THEN 'asked' ELSE 'own' END,
-        'is_idle', json(iif(is_idle, 'true', 'false')),
-        'is_wide', json(iif(is_wide, 'true', 'false')),
-        'security', json(iif(security, 'true', 'false')),
-        'is_urgent', json(iif(is_urgent, 'true', 'false')),
-        'is_changed', json(iif(was IS NULL, 'false', 'true')),
-        'is_again', json(iif(is_guess AND kind IN ('behaviour', 'invariant', 'files')
-            OR kind = 'files' AND added_by = 'symbiote' AND (was IS NULL
-            OR line.parent IN (SELECT id FROM line WHERE kind = 'invariant'
-                AND added_by = 'symbiote')), 'true', 'false')),
-        'is_behind', json(iif(CASE kind
-            WHEN 'behaviour' THEN EXISTS (SELECT 1 FROM line AS near WHERE near.kind = 'behaviour'
-                AND near.parent = line.parent AND near.state = 'taken')
-            WHEN 'bug' THEN EXISTS (SELECT 1 FROM held WHERE path IN (
-                body ->> '$.update.manifest', body ->> '$.update.lockfile'))
-            WHEN 'proof' THEN BEHIND END, 'true', 'false')),
-        'kind', iif(kind = 'bug' AND body ->> '$.claim' IS NULL, 'invariant', kind),
-        'step', CASE kind
+const OFFERED: &str = "SELECT json_array(json_array(
+        id, iif(kind = 'bug' AND body ->> '$.claim' IS NULL, 'invariant', kind),
+        run, tries, coalesce(looks, 0), min(999, max(0, ?1 - added_ms) / 86400000),
+        coalesce(bug_ms, added_ms), misses, CASE kind
             WHEN 'project' THEN iif(body ->> '$.path' = '.' OR body ->> '$.path' GLOB '*.tla',
                 'derive', 'read')
             WHEN 'behaviour' THEN 'derive'
             WHEN 'invariant' THEN 'find'
             WHEN 'files' THEN 'hunt'
             WHEN 'bug' THEN iif(body ->> '$.claim' IS NULL, 'find', 'prove')
-            WHEN 'proof' THEN iif(body ->> '$.step.repair' IS NULL, 'judge', 'repair')
+            WHEN 'proof' THEN iif(json_type(body, '$.step.repair') IS NULL, 'judge', 'repair')
             WHEN 'fix' THEN iif(body ->> '$.step.review' IS NULL, 'verify', 'review')
-            ELSE 'land' END)
+            ELSE 'land' END,
+        iif(CASE kind
+            WHEN 'behaviour' THEN EXISTS (SELECT 1 FROM line AS near WHERE near.kind = 'behaviour'
+                AND near.parent = line.parent AND near.state = 'taken')
+            WHEN 'bug' THEN EXISTS (SELECT 1 FROM held WHERE path IN (
+                body ->> '$.update.manifest', body ->> '$.update.lockfile'))
+            WHEN 'proof' THEN CASE WHEN EXISTS (SELECT 1 FROM carried)
+                OR EXISTS (SELECT 1 FROM blocked)
+                THEN BEHIND END END, json('true'), json('false')),
+        CASE asked WHEN 2 THEN 'report' WHEN 1 THEN 'asked' ELSE 'own' END,
+        iif(is_idle, json('true'), json('false')), iif(is_wide, json('true'), json('false')),
+        iif(security, json('true'), json('false')), iif(was IS NULL, json('false'), json('true')),
+        iif(is_guess AND kind IN ('behaviour', 'invariant', 'files')
+            OR kind = 'files' AND added_by = 'symbiote' AND (was IS NULL
+            OR line.parent IN (SELECT id FROM line WHERE kind = 'invariant'
+                AND added_by = 'symbiote')), json('true'), json('false')),
+        iif(is_urgent, json('true'), json('false')), up.harm), up.target,
+        CASE WHEN kind = 'proof' AND run IN (SELECT lead FROM open WHERE at > 0) THEN 1
+            WHEN kind = 'bug' AND run IS NOT NULL THEN EXISTS (
+                SELECT 1 FROM run WHERE id = line.run AND record ->> '$.run.proposal' IS NOT NULL)
+            WHEN kind = 'proof' AND body ->> '$.attempts.retries.known' THEN EXISTS (
+                SELECT 1 FROM run WHERE record ->> '$.run.bug' = +line.parent
+                    AND record ->> '$.run.proposal' IS NOT NULL)
+            ELSE 0 END,
+        CASE WHEN kind IN ('proof', 'fix') AND run IN (SELECT lead FROM carried) THEN json((
+            SELECT json_group_array(DISTINCT json_array(b.harm, b.added_ms))
+            FROM carried JOIN run r ON r.id = own JOIN line b ON b.id = r.record ->> '$.run.bug'
+            WHERE lead = line.run)) END)
     FROM up JOIN line USING (id) LEFT JOIN (
         SELECT parent AS looked, sum(iif(state = 'done', tries, (state = 'taken') + (
             SELECT count(*) FROM run WHERE record ->> '$.run.row' = +line.id
@@ -614,8 +643,9 @@ fn reopen(db: &Saving<'_>, rows: &[u64]) -> Result<()> {
 
 pub(crate) fn climbing(due: &str, told: &str) -> String {
     assert!(due.starts_with("SELECT "));
-    assert!(told.starts_with("SELECT ") || told.starts_with(", "));
-    format!("WITH RECURSIVE due (id) AS ({due}), {UP} {told}")
+    assert!(told.starts_with("SELECT "));
+    let up = UP.replace("STARTS_HERE", "id IN (SELECT id FROM due)");
+    format!("WITH RECURSIVE due (id) AS ({due}), {up} {told}")
 }
 
 pub(crate) fn holding(sql: &str) -> String {
@@ -810,8 +840,29 @@ impl Repo {
         now_ms: u64,
         (only_requested, is_fast, waits): (bool, bool, bool),
     ) -> Result<Queue> {
-        let sql = climbing(DUE, &holding(&format!(", HELD {OFFERED}")));
-        let mut waiting = db.read::<Waiting>(&sql, (now_ms, only_requested))?;
+        let up = UP.replace("STARTS_HERE", DUE);
+        let sql = holding(&format!("WITH RECURSIVE {up}, HELD {OFFERED}"));
+        let ordinary_ms = (!is_fast).then_some(now_ms);
+        type Member = (Option<Severity>, u64);
+        type Offer = (Waiting, Option<String>, u8, Option<Vec<Member>>);
+        let rows = db.read::<Offer>(&sql, (now_ms, only_requested))?;
+        let returned = rows.iter().any(|(_, _, drafted, _)| *drafted > 0);
+        let mut targets = BTreeMap::new();
+        let mut waiting = Vec::with_capacity(rows.len());
+        for (mut row, target, drafted, rest) in rows {
+            if returned && let Some(target) = target {
+                targets.insert(row.id, (target, drafted > 0));
+            }
+            if let Some(rest) = rest {
+                let key = |&(harm, since): &Member| {
+                    Priority::on_turn(harm.unwrap_or_default(), since, ordinary_ms)
+                };
+                let own = (row.harm, row.added_ms);
+                let best = rest.into_iter().chain([own]).min_by_key(key);
+                (row.harm, row.added_ms) = best.unwrap_or(own);
+            }
+            waiting.push(row);
+        }
         waiting.retain(|row| is_fast || !row.is_urgent());
         let resting = match waits {
             true => list::resting(db, now_ms)?,
@@ -822,7 +873,10 @@ impl Repo {
         }
         assert!(waiting.len() / (Kind::Approval as usize + 1) <= OPEN_MAX as usize);
         assert!(waiting.iter().all(|row| row.id > 0));
-        let mut before = Last::default();
+        let mut before = Last {
+            ordinary_ms,
+            ..Last::default()
+        };
         if waiting.iter().any(|row| row.is_idle) {
             let last = db.read::<u8>(&climbing(LAST, WAS_IDLE), [])?;
             before.is_idle = last.iter().any(|is_idle| *is_idle > 0);
@@ -836,7 +890,8 @@ impl Repo {
         if waiting.iter().any(|row| row.is_again && row.is_changed) {
             before.is_changed = db.read::<u8>(LAST_CHANGED, [])?.first() == Some(&1);
         }
-        let offered = line_up(waiting.clone(), &seats, before);
+        let mut offered = line_up(waiting.clone(), &seats, before);
+        symbiote_core::line::prefer_drafts(&mut offered, &targets, ordinary_ms);
         assert!(is_fast || offered.iter().all(|row| row.turn() != Rank::Urgent));
         assert!(offered.len() <= waiting.len());
         Ok(Queue {

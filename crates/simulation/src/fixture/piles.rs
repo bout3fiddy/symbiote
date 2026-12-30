@@ -62,6 +62,8 @@ pub(super) fn replay() -> Result<()> {
         each_spent,
         asked_only,
         critical_alone,
+        by_severity,
+        returned,
         beside,
         gone_before,
         cut_at_each_save,
@@ -928,6 +930,63 @@ fn critical_alone() -> Result<()> {
     let ends = repo.read::<(String, String)>(ends, [])?;
     assert_eq!(ends, [("one".into(), "landed".into())], "critical waited");
     all_landed(&repo)
+}
+
+fn by_severity() -> Result<()> {
+    use Severity::{High, Low};
+    use symbiote_core::schedule::ordinary_turn;
+    for (starts, first) in [(0, "two"), (7, "one")] {
+        let dir = tempdir()?;
+        let repo = proven(dir.path(), &[("one", Low), ("two", High)])?;
+        let old = "UPDATE line SET added_ms = 1 WHERE words = 'one' AND kind IN ('bug','proof')";
+        assert_eq!(repo.write(old, [])?, 2);
+        let mut emit = |_| {};
+        let mut controller = super::intent::controller(&repo, &mut emit);
+        controller.options.turn = ordinary_turn(starts);
+        let task = controller
+            .pick(&mut Held::new(), MODELS)?
+            .context("no fix")?;
+        assert_eq!(repo.working()?[0].action, Repair);
+        let lead = repo.inspect(task.run, true)?;
+        assert_eq!(lead["title"], first, "after {starts} starts");
+        assert_eq!(lead["left"]["waited"].as_array().map(Vec::len), Some(2));
+        assert!(controller.work(task, &mut Hands::default())?.is_continue());
+        let next = repo.offered(symbiote_engine::now_ms()?)?[0];
+        assert_eq!(next.step, Verify);
+        assert_eq!(next.harm, Some(High), "lost the gravest bug in a pile");
+    }
+    Ok(())
+}
+
+fn returned() -> Result<()> {
+    let dir = tempdir()?;
+    let repo = proven(dir.path(), &[("one", Severity::Medium)])?;
+    assert_eq!(first_with(&repo, hunting(0))?, (Repair, 1));
+    let mut hands = Hands {
+        fails_first: true,
+        ..Hands::default()
+    };
+    let mut emit = |_| {};
+    let mut controller = super::intent::controller(&repo, &mut emit);
+    let task = controller
+        .pick(&mut Held::new(), MODELS)?
+        .context("no check")?;
+    let _ = controller.work(task, &mut hands)?;
+    assert_eq!(hands.seen, [(Verify, 1)]);
+    tell(&repo, SOURCE, &[("two", Severity::Medium)])?;
+    prove(&repo, &mut hands, 2)?;
+    let older = "UPDATE line SET added_ms = 1 WHERE words = 'two' AND kind IN ('bug','proof')";
+    assert_eq!(repo.write(older, [])?, 2);
+    let task = controller
+        .pick(&mut Held::new(), MODELS)?
+        .context("no fix")?;
+    assert_eq!(repo.working()?[0].action, Repair);
+    assert_eq!(
+        repo.inspect(task.run, false)?["title"],
+        "one",
+        "lost the draft"
+    );
+    Ok(())
 }
 
 fn beside() -> Result<()> {
