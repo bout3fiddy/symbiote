@@ -1061,7 +1061,37 @@ pub(crate) struct Evidence {
     pub(crate) judge_reasons: Vec<String>,
 }
 
-const TRACE: &str = "SELECT record FROM trace WHERE id = ?1";
+const TRACE: &str = "SELECT json_array(json(record), record -> '$.run.call_notes')
+    FROM trace WHERE id = ?1";
+type CallNote = (
+    usize,
+    usize,
+    Option<usize>,
+    Vec<(u64, symbiote_core::Severity)>,
+);
+
+pub(crate) fn separate(stages: &mut Value) -> Vec<Value> {
+    let mut notes = Vec::new();
+    let stages = stages.as_array_mut().expect("journal stages");
+    assert!(stages.len() <= STAGES_MAX);
+    for (nr, stage) in stages.iter_mut().enumerate() {
+        let calls = stage
+            .pointer_mut("/meter/calls")
+            .and_then(Value::as_array_mut);
+        for (at, call) in calls.into_iter().flatten().enumerate() {
+            let call = call.as_object_mut().expect("a call");
+            let bytes = call.remove("case_bytes");
+            let grades = call.remove("member_severities");
+            if bytes.is_some() || grades.is_some() {
+                let grades = grades.unwrap_or_else(|| json!([]));
+                assert!(grades.is_array());
+                notes.push(json!([nr, at, bytes, grades]));
+            }
+        }
+    }
+    notes
+}
+
 const TRACES: &str = "SELECT concat('{\"stages\":[', (
         SELECT group_concat(record)
         FROM (SELECT record FROM stage WHERE run = run.id ORDER BY nr)
@@ -1077,9 +1107,22 @@ const RECENT: &str = "SELECT json_set(record -> '$.run', '$.outcome', record ->>
     FROM run WHERE record ->> '$.outcome' IS NOT NULL ORDER BY written DESC LIMIT ?1";
 
 pub(crate) fn trace(db: &Connection, id: u64) -> Result<Option<Trace>> {
-    let trace = rows::<Trace>(db, TRACE, [id])?.pop();
-    trace.iter().try_for_each(|run| run.validate(id))?;
-    Ok(trace)
+    let mut rows = rows::<(Trace, Option<[Vec<CallNote>; 2]>)>(db, TRACE, [id])?;
+    let Some((mut trace, notes)) = rows.pop() else {
+        return Ok(None);
+    };
+    assert!(rows.is_empty());
+    let lists = [&mut trace.stages, &mut trace.prior_attempts];
+    for (stages, notes) in lists.into_iter().zip(notes.unwrap_or_default()) {
+        for (nr, at, bytes, grades) in notes {
+            let stage = stages.get_mut(nr).context("missing stage")?;
+            let call = stage.meter.calls.get_mut(at).context("missing call")?;
+            (call.case_bytes, call.member_severities) = (bytes, grades);
+        }
+    }
+    trace.validate(id)?;
+    assert_eq!(trace.run.id, id);
+    Ok(Some(trace))
 }
 
 pub(crate) fn traces(db: &Reader, last: u64) -> Result<Vec<Trace>> {
@@ -1107,7 +1150,18 @@ pub(crate) fn save(db: &Saving<'_>, trace: &Trace) -> Result<()> {
     assert!(trace.run.id > 0);
     assert!(trace.outcome.is_none() || !trace.is_pending());
     trace.validate(trace.run.id)?;
-    let record = database::record(trace, TRACE_BYTES_MAX)?;
+    let stages = trace.stages.iter().chain(&trace.prior_attempts);
+    let mut calls = stages.flat_map(|stage| &stage.meter.calls);
+    let record =
+        if calls.any(|call| call.case_bytes.is_some() || !call.member_severities.is_empty()) {
+            let mut record = json!(trace);
+            let notes = ["stages", "prior_attempts"]
+                .map(|key| record.get_mut(key).map(separate).unwrap_or_default());
+            record["run"]["call_notes"] = json!(notes);
+            database::record(&record, TRACE_BYTES_MAX)?
+        } else {
+            database::record(trace, TRACE_BYTES_MAX)?
+        };
     db.execute("INSERT INTO trace (record) VALUES (?1)", [record])?;
     let Some(outcome) = trace.outcome else {
         return Ok(());

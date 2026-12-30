@@ -521,6 +521,9 @@ fn together() -> Result<()> {
                 WHERE record ->> '$.action' = 'review' GROUP BY run ORDER BY run";
             let bills = repo.read::<[u64; 2]>(sql, [])?;
             assert_eq!(bills, [[4, 5], [3, 3], [3, 3]], "shared review");
+            let old = "SELECT json_quote(count(*)) FROM stage, json_each(record, '$.meter.calls')
+                WHERE value -> '$.member_severities' IS NOT NULL";
+            assert_eq!(repo.read::<usize>(old, [])?, [0]);
             let grades = sql.replace("estimated_nano_usd", "severity");
             let grades = repo.read::<[Option<Severity>; 2]>(&grades, [])?;
             let expected = [
@@ -605,8 +608,8 @@ fn as_before(repo: &Repo) -> Result<bool> {
     assert_eq!(repo.write(gone, [run, nr])?, 1);
     let later = "UPDATE stage SET nr = nr - 1 WHERE run = ?1 AND nr > ?2";
     assert_eq!(repo.write(later, [run, nr])?, 1);
-    let read = "UPDATE run SET proof = json_set(proof, '$.candidate.is_read', json('true'))
-        WHERE id = ?1";
+    let read = "UPDATE run SET proof = json_set(proof, '$.candidate.is_read', json('true')),
+        record = json_remove(record, '$.run.call_notes') WHERE id = ?1";
     assert_eq!(repo.write(read, [run])?, 1);
     let sealed = "SELECT json_array(record -> '$.run', proof -> '$.candidate',
         record -> '$.runtime', record -> '$.changed', json((SELECT json_group_array(json(record))
@@ -1018,7 +1021,15 @@ fn kept_case() -> Result<()> {
             ..picky(&["one"], 5)
         };
         let mut was_older = !is_older;
+        let incompatible =
+            "SELECT json_quote(count(*)) FROM line, json_each(body, '$.attempts.failures')
+            WHERE type <> 'text'";
         drive_with(&repo, &mut hands, |hands| {
+            assert_eq!(
+                repo.read::<u64>(incompatible, [])?,
+                [0],
+                "an unreadable pending case"
+            );
             if hands.drafts == 2 && !std::mem::replace(&mut was_older, true) {
                 assert!(repo.write(plain, [json!([WHY]).to_string()])? > 0);
             }

@@ -17,17 +17,27 @@ pub(crate) fn seal(ticket: &Ticket, candidate: &impl Serialize, trace: &Trace) -
         .iter()
         .position(|s| s.action == Action::Publish)
         .context("missing publication")?;
-    let evidence = json!([
+    let mut evidence = json!([
         ticket,
         candidate,
         trace.runtime,
         trace.changed,
         &trace.stages[..=publish]
     ]);
-    Ok(format!(
-        "{:x}",
-        Sha256::digest(serde_json::to_vec(&evidence)?)
-    ))
+    let digest = |data: &Value| -> Result<_> {
+        Ok(format!("{:x}", Sha256::digest(serde_json::to_vec(data)?)))
+    };
+    if let Some(known) = &trace.seal
+        && digest(&evidence)? == *known
+    {
+        return Ok(known.clone());
+    }
+    let run = evidence[0].as_object_mut().expect("ticket");
+    for key in ["search", "hunt", "finder"] {
+        run.remove(key);
+    }
+    journal::separate(&mut evidence[4]);
+    digest(&evidence)
 }
 
 pub(crate) fn validate(trace: &Trace, candidate: &Value, finders: &[String]) -> Result<()> {

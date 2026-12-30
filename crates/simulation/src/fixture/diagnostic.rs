@@ -75,10 +75,20 @@ test("preserves equal five", () => {
 }
 
 fn metered(repo: &Repo, told: &[usize]) -> Result<()> {
-    let sql = "SELECT value -> '$.case_bytes' FROM stage, json_each(record, '$.meter.calls')
-        WHERE record ->> '$.action' = 'repair' AND value -> '$.case_bytes' IS NOT NULL
-        ORDER BY run, nr";
-    let sent = repo.read::<usize>(sql, [])?;
+    let sql = "SELECT json_quote(count(*)) FROM stage, json_each(record, '$.meter.calls')
+        WHERE value -> '$.case_bytes' IS NOT NULL OR value -> '$.member_severities' IS NOT NULL";
+    assert_eq!(
+        repo.read::<usize>(sql, [])?,
+        [0],
+        "older readers reject the meter"
+    );
+    let run = repo.inspect(repo.last_run()?, false)?;
+    let stages = run["stages"].as_array().context("missing stages")?;
+    let repairs = stages.iter().filter(|stage| stage["action"] == "repair");
+    let calls = repairs.flat_map(|stage| stage["meter"]["calls"].as_array().into_iter().flatten());
+    let sent: Vec<_> = calls
+        .filter_map(|call| call["case_bytes"].as_u64().map(|n| n as usize))
+        .collect();
     assert!(
         sent.starts_with(told),
         "told more or less: {sent:?}, {told:?}"

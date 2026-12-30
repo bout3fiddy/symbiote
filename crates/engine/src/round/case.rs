@@ -20,7 +20,7 @@ const OVER: &str = "UPDATE line SET body = json_remove(body, '$.attempts.failure
         AND run IN (SELECT id FROM run WHERE record ->> '$.run.bug' = ?1)";
 
 #[derive(Clone, Default, Serialize, Deserialize)]
-#[serde(transparent)]
+#[serde(into = "Vec<String>")]
 pub(crate) struct Case(Vec<Tried>);
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -41,10 +41,33 @@ enum Saved {
     },
 }
 
+const CASE: &str = "Case evidence\n";
+
+impl From<Case> for Vec<String> {
+    fn from(case: Case) -> Self {
+        assert!(case.0.len() <= TRIED_MAX);
+        let write = |one: Tried| match Saved::from(one) {
+            Saved::Why(why) => why,
+            rich => format!("{CASE}{}", json!(rich)),
+        };
+        let saved: Vec<_> = case.0.into_iter().map(write).collect();
+        assert!(saved.iter().all(|text| !text.is_empty()));
+        saved
+    }
+}
+
 impl From<Saved> for Tried {
     fn from(saved: Saved) -> Self {
         let (why, shown) = match saved {
-            Saved::Why(why) => (why, Shown::default()),
+            Saved::Why(why) => {
+                let rich = why
+                    .strip_prefix(CASE)
+                    .and_then(|s| serde_json::from_str(s).ok());
+                match rich {
+                    Some(Saved::Shown { why, shown }) if !why.is_empty() => (why, shown),
+                    _ => (why, Shown::default()),
+                }
+            }
             Saved::Shown { why, shown } => (why, shown),
         };
         assert!(!why.is_empty());
