@@ -387,18 +387,7 @@ impl<'a> Controller<'a> {
         if !is_new && !is_idle || look.is_full() {
             return Ok(None);
         }
-        if ground.is_none() {
-            let inventory = self.inventory()?;
-            let runtime = inventory.selection();
-            *ground = Some((Planning::new(self.repo, inventory, runtime, true)?, None));
-        }
-        let (ground, studied) = ground.as_mut().context("no ground")?;
-        let is_moved = studied.as_ref().map_or(Ok(true), Mark::is_moved)?;
-        if is_moved {
-            self.repo.study(&ground.inventory)?;
-            *studied = Some(self.repo.store().mark()?);
-        }
-        assert!(studied.is_some());
+        let ground = self.ground(ground)?;
         let options = &self.options;
         let which = (
             options.only_requested,
@@ -415,6 +404,33 @@ impl<'a> Controller<'a> {
         assert_eq!(plan.base, ground.inventory.base);
         assert_eq!(plan.recipe.runtime, ground.runtime);
         self.open(plan, step, selection).map(Some)
+    }
+
+    fn ground<'b>(&self, known: &'b mut Ground<'a>) -> Result<&'b Planning<'a>> {
+        let inventory = self.inventory()?;
+        if let Some((ground, Some(mark))) = known.as_ref()
+            && ground.inventory.guidance == inventory.guidance
+            && !mark.is_moved()?
+        {
+            assert_eq!(ground.inventory.base, inventory.base);
+        } else {
+            let is_settled = self.repo.study(&inventory)?;
+            let mark = self.repo.store().mark()?;
+            let runtime = inventory.selection();
+            let ground = Planning::new(self.repo, inventory, runtime, true)?;
+            ground.general()?;
+            assert_eq!(ground.runtime, runtime);
+            *known = Some((ground, is_settled.then_some(mark)));
+        }
+        let (ground, _) = known.as_ref().context("no ground")?;
+        assert!(
+            ground
+                .inventory
+                .choices
+                .iter()
+                .any(|one| one.runtime == ground.runtime)
+        );
+        Ok(ground)
     }
 
     fn open(&mut self, plan: Plan, step: Step, selection: Selection) -> Result<Round> {

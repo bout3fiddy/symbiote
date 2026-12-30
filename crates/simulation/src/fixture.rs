@@ -38,6 +38,7 @@ mod durability;
 mod failures;
 mod finds;
 mod first_run;
+mod ground;
 mod handoff;
 mod handover;
 mod hardening;
@@ -197,7 +198,7 @@ const BASICS: [Scene; 6] = [
     ("concurrent work", recovery::queue_replay),
 ];
 
-const SCENES: [Scene; 62] = [
+const SCENES: [Scene; 66] = [
     ("git objects", objects::replay),
     ("subprocess pipes", pipes::replay),
     ("broken base", broken_base::replay),
@@ -260,6 +261,10 @@ const SCENES: [Scene; 62] = [
     ("handed over", handover::replay),
     ("prepared copies", prepared::replay),
     ("copies on another machine", away::replay),
+    ("unread past", ground::unread_past),
+    ("file freed between", ground::freed_between),
+    ("policy between", ground::allowed_between),
+    ("document gone between", ground::gone_between),
 ];
 
 pub(super) fn fixture_bytes(path: impl AsRef<Path>) -> Result<Vec<u8>> {

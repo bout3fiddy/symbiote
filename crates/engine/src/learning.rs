@@ -28,14 +28,14 @@ const SEED_OVERVIEW_PATHS_MAX: usize = 20;
 const START_TRIES_MAX: u8 = 100;
 const IDLE_POLICY: &str = "policy_idle.json";
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Rule {
     pub path: String,
     pub expectation: String,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AreaWeight {
     pub path: String,
@@ -46,7 +46,7 @@ pub struct AreaWeight {
     pub files: Vec<String>,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Guidance {
     pub learning: bool,

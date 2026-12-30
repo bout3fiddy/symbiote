@@ -81,7 +81,7 @@ impl Row {
 }
 
 impl Repo {
-    pub(crate) fn study(&self, inventory: &Inventory) -> Result<()> {
+    pub(crate) fn study(&self, inventory: &Inventory) -> Result<bool> {
         self.look_again(inventory)?;
         let documents = inventory.documents();
         self.rename(&documents)?;
@@ -105,7 +105,7 @@ impl Repo {
         assert!(changed.is_sorted_by_key(|(path, ..)| !path.ends_with(SPEC)));
         assert!(changed.iter().all(|(path, ..)| !path.is_empty()));
         if changed.is_empty() {
-            return self.step_back(inventory);
+            return self.step_back(inventory).map(|()| true);
         }
         let again = self.said_elsewhere(&changed, &documents)?;
         self.change(|db| {
@@ -114,7 +114,8 @@ impl Repo {
             }
             let mut again = again.iter();
             again.try_for_each(|path| Ok(db.execute(READ_AGAIN, [path]).map(drop)?))
-        })
+        })?;
+        Ok(self.versions()? == known)
     }
 
     fn versions(&self) -> Result<BTreeSet<(String, String)>> {
