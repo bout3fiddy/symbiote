@@ -553,12 +553,12 @@ fn evidence(db: &Saving<'_>, run: &Ticket, step: &Step) -> Result<()> {
 
 fn is_overspent(db: &Saving<'_>, run: u64, next: &Step) -> Result<bool> {
     use symbiote_core::bug::nano_usd;
-    if !matches!(next, Step::Repair(_)) {
+    let Step::Repair(proof) = next else {
         return Ok(false);
-    }
-    let rest = next.rest().iter().map(|one| one.run);
+    };
+    let rest = next.rest().iter().map(|one| (one.run, &one.proof));
     let (mut spent, mut limit) = (0, 0);
-    for run in [run].into_iter().chain(rest) {
+    for (run, proof) in [(run, proof)].into_iter().chain(rest) {
         let run = journal::trace(db, run)?.context("missing trace")?;
         let bug = run.run.bug.context("repair without a bug")?;
         let runs = bugs::tried(db, bug, &bugs::runs_on(db, bug)?)?;
@@ -566,7 +566,7 @@ fn is_overspent(db: &Saving<'_>, run: u64, next: &Step) -> Result<bool> {
         let tries = line::row(db, bug)?.tries as usize;
         let since_rest = &runs[runs.len().saturating_sub(tries.max(1))..];
         spent += nano_usd(since_rest);
-        limit += next.severity().limit_nano_usd();
+        limit += proof.claim.severity.unwrap_or_default().limit_nano_usd();
     }
     assert!(limit > 0);
     Ok(spent >= limit)
