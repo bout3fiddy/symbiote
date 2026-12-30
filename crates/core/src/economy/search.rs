@@ -16,11 +16,13 @@ impl Returns {
         self.usd.add(usd, weight);
     }
 
-    fn pooled(mut self, prior: Self) -> Self {
-        assert!(prior.usd.value > 0.0);
-        self.add(prior.serious.value, prior.usd.value, 1.0);
+    fn pool(&mut self, sources: &[Option<&Self>]) {
+        assert!(!sources.is_empty());
+        for source in sources.iter().copied().flatten() {
+            let share = source.usd.weight / sources.len() as f64;
+            self.add(source.serious.value, source.usd.value, share);
+        }
         assert_eq!(self.serious.weight, self.usd.weight);
-        self
     }
 }
 
@@ -59,28 +61,31 @@ impl Searches {
         }
     }
 
+    pub fn priced(&self) -> bool {
+        assert_eq!(self.all.usd.weight, self.all.serious.weight);
+        assert!(self.all.usd.value >= 0.0);
+        self.all.usd.value > 0.0 && self.all.serious.value > 0.0
+    }
+
     pub fn rate(&self, rule: u64, harm: Severity, paths: &[String]) -> f64 {
         assert!(rule > 0);
-        if paths.is_empty() || self.all.usd.value == 0.0 || self.all.serious.value == 0.0 {
+        if paths.is_empty() || !self.priced() {
             return harm.worth();
         }
-        let mut project = self.all;
-        project.add(0.0, project.usd.value, 1.0);
-        let prior = self
-            .harm
-            .get(&harm)
-            .copied()
-            .unwrap_or_default()
-            .pooled(project);
         let mut near = Returns::default();
-        let own = self.rules.get(&rule).copied().unwrap_or_default();
+        let own = self.rules.get(&rule);
         let pairs = self.pairs.get(&rule);
         for path in paths {
-            let group = self.folders.get(folder(path)).copied().unwrap_or_default();
-            let file = self.files.get(path).copied().unwrap_or_default();
-            let local = own.pooled(file.pooled(group.pooled(prior)));
-            let pair = pairs.and_then(|files| files.get(path));
-            let local = pair.copied().unwrap_or_default().pooled(local);
+            let mut local = Returns::default();
+            local.pool(&[
+                Some(&self.all),
+                self.harm.get(&harm),
+                self.folders.get(folder(path)),
+                self.files.get(path),
+                own,
+                pairs.and_then(|files| files.get(path)),
+            ]);
+            local.add(0.0, self.all.usd.value, 1.0);
             near.add(local.serious.value, local.usd.value, 1.0);
         }
         let rate = near.serious.value / near.usd.value;

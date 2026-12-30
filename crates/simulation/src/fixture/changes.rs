@@ -16,6 +16,7 @@ const NOTHING: Answers = |_, _, _| json!({"behaviours":[],"finding":null});
 
 pub(super) fn replay() -> Result<()> {
     in_turn();
+    shared();
     priced()?;
     bounded_wait()?;
     full_batch()?;
@@ -56,6 +57,17 @@ fn bounded_wait() -> Result<()> {
         }
     }
     Ok(())
+}
+
+fn shared() {
+    let mut searches = symbiote_core::economy::Searches::default();
+    let (a, b) = (["src/a".to_owned()], ["src/b".to_owned()]);
+    searches.record(1, High, &a, 1.0, 1.0);
+    searches.record(2, High, &b, 0.0, 1.0);
+    let won = searches.rate(1, High, &a);
+    let lost = searches.rate(2, High, &b);
+    assert!((won - 0.4).abs() < 1e-10);
+    assert!((lost - 0.2).abs() < 1e-10);
 }
 
 fn priced() -> Result<()> {
