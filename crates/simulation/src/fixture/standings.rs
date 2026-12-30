@@ -37,6 +37,7 @@ pub(super) fn replay() -> Result<()> {
     drafts()?;
     resumed_cost()?;
     vetoed()?;
+    replaced_proof()?;
     above()?;
     declined()?;
     last_word()?;
@@ -347,6 +348,29 @@ fn resumed_cost() -> Result<()> {
     let lost = lost.context("missing failed repair")?.2;
     assert_eq!(lost.tries, [0.0; 2]);
     assert!(lost.open > 0.0);
+    Ok(())
+}
+
+fn replaced_proof() -> Result<()> {
+    let dir = tempdir()?;
+    let repo = init(dir.path(), sample(Runtime::Bun))?;
+    let no = Some("rejected");
+    let refused = stage("judge", "invalid_probe", &[(ERGO, no, 1), (GLM, no, 1)]);
+    let fresh = stage("hunt", "found", &[(MIMO, None, 1)]);
+    let mut proof = stage("verify", "reproduced", &[]);
+    proof["action"] = json!("prove");
+    let approved = stage("judge", "approved", &[(KIMI, Some("approved"), 1)]);
+    let stages = json!([proof, refused, fresh, proof, approved]);
+    record(&repo, 5, 0, Outcome::Landed, stages)?;
+    let plan = repo.plan(repo.discover(None)?, Runtime::Bun)?;
+    for model in [ERGO, GLM, KIMI] {
+        let mut rows = plan.standings.rows();
+        let own = rows.find(|(job, by, ..)| *job == Action::Judge && *by == model);
+        let tally = own.context("missing judge")?.2;
+        assert_eq!(tally.tries, tally.right);
+        assert_eq!(tally.open > 0.0, model != KIMI);
+        assert_eq!(tally.right[1] > 0.0, model == KIMI);
+    }
     Ok(())
 }
 

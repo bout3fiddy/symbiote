@@ -195,11 +195,18 @@ impl Trace {
                     weight
                 };
                 let paused = stage.meter.reason.as_deref() == Some("provider_budget_paused");
+                let later = &stages[at + 1..];
+                let replaced = || {
+                    later
+                        .iter()
+                        .any(|s| s.action == Action::Hunt && s.result == "found")
+                };
                 let truth = match (job, &*stage.result) {
                     (_, "interrupted") => continue,
                     (Action::Review | Action::Derive, "error") if paused => continue,
                     (Action::Repair, "no_valid_edit") => Truth::Shown(false),
-                    (Action::Repair, _) => drafted(&stages[at + 1..], fate),
+                    (Action::Repair, _) => drafted(later, fate),
+                    (Action::Judge, "invalid_probe") if replaced() => Truth::Open,
                     _ if is_vetoed => Truth::Open,
                     _ if is_refused => Truth::Shown(false),
                     (Action::Judge | Action::Review, end) => fate.proves(job, end == "approved"),
@@ -209,7 +216,7 @@ impl Trace {
                 let heard = heard(stage);
                 let model = &stage.meter.model;
                 let is_next = |s: &Stage| (s.action, &s.meter.model) == (Action::Repair, model);
-                let is_mended = job == Action::Repair && stages[at + 1..].iter().any(is_next);
+                let is_mended = job == Action::Repair && later.iter().any(is_next);
                 if self.outcome != Some(Outcome::Written) && !is_mended {
                     standings.voted(job, &heard, truth, weight);
                 }
