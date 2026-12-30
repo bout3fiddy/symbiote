@@ -2,7 +2,12 @@ use super::*;
 
 pub(super) fn own_code() -> Result<()> {
     let dir = tempdir()?;
-    let case = sample(Runtime::Python);
+    let case = Sample {
+        path: "clamp/__init__.py",
+        manifest: "__init__.py",
+        metadata: "",
+        ..sample(Runtime::Python)
+    };
     let repo = init(dir.path(), case)?;
     for manifest in ["", "crates/engine", "crates/providers"] {
         let owner = dir.path().join(manifest);
@@ -24,9 +29,18 @@ pub(super) fn own_code() -> Result<()> {
     let record = controller.round(&mut workers)?;
     let record = record.context("refused its own code")?;
     assert_eq!(record.outcome, Outcome::Ready);
+    assert_eq!(record.ticket.target, case.path);
     let landed = repo.land_run(record.ticket.id);
     assert!(landed.is_err(), "landed its own code");
     assert_eq!(repo.base()?, record.ticket.base);
+    intent::commit(
+        &repo,
+        "tests/test_clamp.py",
+        Some("def test_limit(): pass\n"),
+    )?;
+    let plan = repo.plan(repo.discover(Some(case.runtime))?, case.runtime)?;
+    assert_eq!(plan.targets, 1);
+    assert_eq!(plan.target, case.path);
     Ok(())
 }
 

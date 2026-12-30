@@ -15,7 +15,7 @@ pub(super) const PROFILE: Profile = Profile {
     ],
     manifest_required: false,
     extensions: &["py"],
-    ignored: &["setup.py", "conftest.py", "__init__.py"],
+    ignored: &["setup.py", "conftest.py"],
     test: |name, path| {
         name.starts_with("test_")
             || name.ends_with("_test.py")
