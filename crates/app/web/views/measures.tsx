@@ -1,6 +1,6 @@
 import { useMemo } from 'preact/hooks'
 import type { Facts } from '../facts'
-import { early, has_landed, is_first, length_of, money, order, shares_of, span, spent, step_names, tries, useful, wrote } from '../facts'
+import { drafts_of, early, has_landed, is_first, length_of, money, order, shares_of, span, spent, step_names, tries, useful } from '../facts'
 import { repairs_by } from '../health'
 import { Bars, Columns, Panel, Strip, Trends, Words } from '../parts'
 import { to_inside } from '../links'
@@ -45,13 +45,7 @@ function measured(facts: Facts, now: number) {
     if (day) day[s.action === 'hunt' || early.includes(s.action) ? 'read' : 'rest'] += s.usd
     for (const { model, usd } of s.parts ?? (s.model ? [{ model: s.model, usd: s.usd }] : [])) models.set(model, (models.get(model) ?? 0) + usd)
   }
-  const written = new Map<string, { merged: number; runs: number }>()
-  for (const run of runs.filter((r) => !lost(r))) {
-    const writer = tries(run).findLast((s) => wrote(s) && is_first(shares, s))?.model
-    if (!writer) continue
-    const own = written.get(writer) ?? { merged: 0, runs: 0 }
-    written.set(writer, { merged: own.merged + Number(run.end.kind === 'fixed'), runs: own.runs + 1 })
-  }
+  const written = drafts_of(facts)
   const top = Math.max(1, ...[...written.values()].map((own) => own.merged))
   const dear = Math.max(0.01, ...models.values())
   const slow = Math.max(1, ...steps.map((s) => s.middle))
@@ -97,7 +91,7 @@ export function Doors({ facts, now }: { facts: Facts; now: number }) {
     { id: 'cost', value: fixed ? money(total / fixed) : '–', label: 'a fix', parts: [{ tone: 'plain', share: rest }, { tone: 'dim', share: read }] },
     { id: 'answers', value: `${Math.round(100 - (100 * wasted.length) / Math.max(1, runs.length))}%`, label: 'answered', parts: [{ tone: 'plain', share: runs.length - wasted.length }, { tone: 'bare', share: wasted.length }] },
     { id: 'speed', value: slowest?.middle ? span(slowest.middle) : '–', label: slowest?.middle ? `${slowest.name}, the slowest` : 'no step timed yet', parts: steps.map((step) => ({ tone: step === slowest ? 'plain' : 'dim', share: step.middle })) },
-    { id: 'writers', value: best ? `${best[1].merged} of ${best[1].runs}` : '–', label: best ? short(best[0]) : 'no fix written yet', parts: best ? [{ tone: 'checked', share: best[1].merged }, { tone: 'bare', share: best[1].runs - best[1].merged }] : [] },
+    { id: 'writers', value: best ? `${best[1].merged} of ${best[1].all}` : '–', label: best ? short(best[0]) : 'no fix written yet', parts: best ? [{ tone: 'checked', share: best[1].merged }, { tone: 'bare', share: best[1].all - best[1].merged }] : [] },
   ]
   return (
     <div class="doors">
@@ -135,6 +129,6 @@ export function Measured({ facts, now, of }: { facts: Facts; now: number; of: Me
           <Bars rows={steps.map((s) => ({ name: s.name, said: s.middle ? span(s.middle) : 'none', href: '', parts: [{ share: s.middle / slow, tone: 'plain' }] }))} />
         </Panel>
   return <Panel bare title="Merged fixes" note="Without runs that were cut off">
-          <Bars rows={[...written].sort((a, b) => b[1].merged - a[1].merged).map(([name, own]) => ({ name: short(name), said: `${own.merged} of ${own.runs}`, href: '', parts: [{ share: own.merged / top, tone: 'good' }] }))} />
+          <Bars rows={[...written].sort((a, b) => b[1].merged - a[1].merged).map(([name, own]) => ({ name: short(name), said: `${own.merged} of ${own.all}`, href: '', parts: [{ share: own.merged / top, tone: 'good' }] }))} />
         </Panel>
 }

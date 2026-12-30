@@ -81,6 +81,23 @@ export function leads_of({ every, yard }: Facts): Map<number, Run> {
   const leads = every.filter((run) => run.finished_ms === null || (run.end.kind === 'ready' && waits.has(run.id)))
   return new Map(leads.flatMap((run) => (run.with ?? []).map((id) => [id, run] as const)))
 }
+export function drafts_of({ every, yard }: Facts): Map<string, { merged: number; all: number }> {
+  const drafts = new Map<number, { model: string; is_merged: boolean; is_waiting: boolean }>()
+  for (const run of every) {
+    const fix = tries(run).findLast(wrote)
+    if (!fix?.model) continue
+    const old = drafts.get(fix.started_ms)
+    const is_waiting = yard.active.includes(run.id) || run.finished_ms === null || ['lost', 'paused', 'ready'].includes(run.end.kind)
+    drafts.set(fix.started_ms, { model: fix.model, is_merged: old?.is_merged || run.end.kind === 'fixed', is_waiting: old?.is_waiting || is_waiting })
+  }
+  const all = new Map<string, { merged: number; all: number }>()
+  for (const { model, is_merged, is_waiting } of drafts.values()) {
+    if (is_waiting && !is_merged) continue
+    const own = all.get(model) ?? { merged: 0, all: 0 }
+    all.set(model, { merged: own.merged + Number(is_merged), all: own.all + 1 })
+  }
+  return all
+}
 export const since = (run: Run) => run.steps.at(-1)?.started_ms ?? run.started_ms
 
 export function track(run: Run, going: boolean): string[] {

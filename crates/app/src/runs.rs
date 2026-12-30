@@ -90,15 +90,16 @@ fn text(value: &Value) -> Option<String> {
 }
 
 fn price(meter: &Value) -> Option<f64> {
-    assert!(!meter.is_array());
+    let is_sound = |usd: &f64| usd.is_finite() && *usd >= 0.0;
     let divided = meter["estimated_nano_usd"].as_f64().map(|nano| nano / 1e9);
-    let usd = divided.or_else(|| meter["reported_usd"].as_f64());
+    let told = divided.filter(is_sound);
+    let usd = told.or_else(|| meter["reported_usd"].as_f64().filter(is_sound));
     assert!(usd.is_none_or(f64::is_finite));
+    assert!(usd.is_none_or(|usd| usd >= 0.0));
     usd
 }
 
 fn is_kept_vote(call: &Value) -> bool {
-    assert!(!call.is_array());
     let is_vote = matches!(call["reason"].as_str(), Some("approved" | "rejected"));
     let told = ["request", "input_tokens", "output_tokens"];
     let is_asked = told.iter().any(|key| call[key].is_u64()) || price(call).is_some();
@@ -110,7 +111,9 @@ fn parts(meter: &Value, model: Option<&str>) -> Vec<Part> {
     let calls = meter["calls"].as_array().map_or(&[][..], Vec::as_slice);
     let mut parts: Vec<Part> = Vec::new();
     for call in calls.iter().filter(|call| !is_kept_vote(call)) {
-        let Some(model) = text(&call["model"]) else {
+        let is_priced = price(call).is_some_and(|usd| usd > 0.0);
+        let named = text(&call["model"]);
+        let Some(model) = named.or_else(|| is_priced.then(|| "Unknown".into())) else {
             continue;
         };
         let nr = parts.iter().position(|part| part.model == model);
@@ -126,7 +129,8 @@ fn parts(meter: &Value, model: Option<&str>) -> Vec<Part> {
         });
         let part = &mut parts[nr];
         part.usd += price(call).unwrap_or(0.0);
-        part.ms += call["duration_ms"].as_u64().unwrap_or(0);
+        let ms = call["duration_ms"].as_u64().unwrap_or(0);
+        part.ms = part.ms.saturating_add(ms);
         let is_long = call["finish_reason"] == "length";
         part.said = text(&call["reason"]).or_else(|| is_long.then(|| "length".into()));
     }
@@ -154,11 +158,12 @@ fn spent(meter: &Value) -> f64 {
 
 fn tokens(meter: &Value) -> u64 {
     let own = |m: &Value| {
-        m["input_tokens"].as_u64().unwrap_or(0) + m["output_tokens"].as_u64().unwrap_or(0)
+        let told = |key: &str| m[key].as_u64().unwrap_or(0);
+        told("input_tokens").saturating_add(told("output_tokens"))
     };
-    let calls: u64 = meter["calls"]
-        .as_array()
-        .map_or(0, |calls| calls.iter().map(own).sum());
+    let calls: u64 = meter["calls"].as_array().map_or(0, |calls| {
+        calls.iter().map(own).fold(0, u64::saturating_add)
+    });
     let all = calls.max(own(meter));
     assert!(all >= calls);
     assert!(all >= own(meter));

@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'preact/hooks'
 import type { Facts } from '../facts'
-import { early, many, money, order, span, step_names, tries, wrote } from '../facts'
+import { drafts_of, early, many, money, order, span, step_names, tries } from '../facts'
 import { Choice, Words } from '../parts'
 import type { Step } from '../store'
 import { minute_ms } from '../store'
@@ -17,6 +17,7 @@ const poor = 80
 const bare: Sum = { count: 0, good: 0, bad: 0, usd: 0, middle: 0 }
 const verdicts = new Set(['approved', 'rejected', 'supported'])
 const cut_short = new Set(['interrupted', 'discarded', 'voter_skipped', 'not_asked', 'no_known_price', 'provider_budget_paused'])
+const unusable = new Set(['no_valid_edit', 'invalid_edit'])
 const shared = new Set(['repair', 'verify', 'review'])
 const rate = ({ good, bad }: Sum) => (good + bad ? Math.round((100 * good) / (good + bad)) : 0)
 const price = ({ usd, count }: Sum) => (count ? usd / count : 0)
@@ -37,10 +38,12 @@ function end_of(said: string | null): Part['end'] {
 
 function parts_of(step: Step): Part[] {
   const { action, model, usd, ms, result, reason, parts } = step
-  if (parts?.length) return parts.map((part) => ({ action, model: part.model, usd: part.usd, ms: part.ms, end: end_of(part.said) }))
+  const is_unusable = unusable.has(result) || unusable.has(reason ?? '')
+  const judged = (end: Part['end']) => (is_unusable && end === 'good' ? 'bad' : end)
+  if (parts?.length) return parts.map((part) => ({ action, model: part.model, usd: part.usd, ms: part.ms, end: judged(end_of(part.said)) }))
   if (!model || ms === null || (!step.tokens && !usd && result !== 'error')) return []
   const end = result === 'interrupted' ? 'cut' : result === 'error' ? end_of(reason ?? 'error') : 'good'
-  return [{ action, model, usd, ms, end }]
+  return [{ action, model, usd, ms, end: judged(end) }]
 }
 
 function sum_of(parts: Part[]): Sum {
@@ -51,21 +54,13 @@ function sum_of(parts: Part[]): Sum {
 
 function gathered(facts: Facts) {
   const whole = new Map<string, Part>()
-  const fixes = new Map<string, { merged: number; all: number }>()
-  const seen = new Set<string>()
+  const fixes = drafts_of(facts)
   for (const run of facts.every) {
     for (const step of tries(run)) for (const part of parts_of(step)) {
       const key = `${shared.has(step.action) ? '' : run.id} ${step.action} ${step.started_ms} ${part.model}`
       const old = whole.get(key)
       whole.set(key, old ? { ...old, usd: old.usd + part.usd, ms: old.ms + part.ms } : part)
     }
-    const fix = tries(run).findLast(wrote)
-    if (!fix?.model || facts.yard.active.includes(run.id) || ['lost', 'paused'].includes(run.end.kind)) continue
-    const key = `${fix.started_ms}`
-    if (seen.has(key)) continue
-    seen.add(key)
-    const own = fixes.get(fix.model) ?? { merged: 0, all: 0 }
-    fixes.set(fix.model, { merged: own.merged + Number(run.end.kind === 'fixed'), all: own.all + 1 })
   }
   const all = [...whole.values()]
   const steps = [...order, ...early].filter((action) => all.some((part) => part.action === action))
