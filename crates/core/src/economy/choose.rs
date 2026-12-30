@@ -182,15 +182,14 @@ impl Economy {
     ) -> Option<&'a str> {
         let last = turns.last().cloned().into_iter();
         let last: Vec<_> = last.chain(without.iter().cloned()).collect();
-        let fresh = self.line(pool, &[turns, without].concat(), round);
         let again = self.line(pool, &last, round);
-        assert!(fresh.len() <= again.len());
-        assert!(
-            !again
-                .iter()
-                .any(|model| last.iter().any(|out| out == model))
-        );
-        fresh.first().or(again.first()).copied()
+        let used: BTreeSet<_> = turns.iter().map(|m| model_family(m)).collect();
+        let fresh = |model: &&str| !used.contains(model_family(model));
+        let first = again.iter().copied().find(fresh);
+        let excluded = |model: &&str| last.iter().any(|out| out == model);
+        assert!(!again.iter().any(excluded));
+        assert!(first.is_none_or(|model| !turns.iter().any(|old| old == model)));
+        first.or_else(|| again.first().copied())
     }
 
     pub fn finisher<'a>(&self, pool: &[&'a str], last: &str, without: &[String]) -> &'a str {

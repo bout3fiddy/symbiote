@@ -528,9 +528,8 @@ impl Repo {
         assert!(advice.refuted_claims.is_empty());
         assert!(advice.covered_rules.is_empty());
         assert!(advice.covered_notes.is_empty());
-        self.prior_repairs(history, base, primary, advice);
-        let same_area =
-            |p: &str| p == primary || Path::new(p).parent() == Path::new(primary).parent();
+        let same_area = |p: &str| Path::new(p).parent() == Path::new(primary).parent();
+        self.prior_repairs(history, base, same_area, advice);
         let mut refuted_refs: Vec<&(String, RefutedNote)> = history.refuted.iter().collect();
         refuted_refs.sort_by_key(|(t, _)| !same_area(t));
         for (_, note) in refuted_refs {
@@ -569,11 +568,9 @@ impl Repo {
         &self,
         history: &History,
         base: &crate::Base,
-        primary: &str,
+        same_area: impl Fn(&str) -> bool,
         advice: &mut Advice,
     ) {
-        let same_area =
-            |p: &str| p == primary || Path::new(p).parent() == Path::new(primary).parent();
         assert!(advice.fixed_here.is_empty());
         let mut landed_refs: Vec<&crate::Trace> = history.landed.iter().collect();
         landed_refs.sort_by_key(|t| !same_area(&t.run.target));
