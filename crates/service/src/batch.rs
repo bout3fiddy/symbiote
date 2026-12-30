@@ -317,6 +317,7 @@ impl<H: Host> Pool<'_, H> {
                         self.service.leave(watch)?;
                     }
                 }
+                let room = room.saturating_sub(watch.leaving.len());
                 if flight.is_due && batch.has_room(room) {
                     watch.has_news = false;
                     let task = self.pick(watch, hunters, &batch, width, flight, &mut broken);
@@ -360,7 +361,7 @@ impl<H: Host> Pool<'_, H> {
         flight: &mut Flight,
         broken: &mut Broken,
     ) -> Result<Option<Task>> {
-        assert!(batch.has_room(self.pace.room));
+        assert!(batch.active() + watch.leaving.len() < self.pace.room);
         let full = !has_room(H::MACHINE)?;
         if full != watch.is_full {
             let (reason, secs) = if full {

@@ -52,7 +52,7 @@ pub(super) fn replay() -> Result<()> {
     let case = sample(Runtime::Python);
     woken().context("a notice")?;
     unattended(case).context("rounds without a code host")?;
-    let activities: [Activity; 15] = [
+    let activities: [Activity; 16] = [
         ("rounds with a code host", delivered),
         (
             "a long check of a delivery beside other work",
@@ -68,6 +68,7 @@ pub(super) fn replay() -> Result<()> {
         ("the idle command beside the loop", beside),
         ("a round that breaks off beside a long hunt", broken_beside),
         ("a loop that dies while it ends", abandoned),
+        ("a loop that inherits a full machine", inherited),
         ("a bug handed in during a long hunt", handed_in),
         ("a loop whose worker panics", panicked),
         ("a jar with two places left", crowded),
@@ -945,6 +946,36 @@ fn passed_on(answer: u64, [first, second]: [Stop; 2]) -> Result<()> {
     let pushed = stacked::pushed(dir.path())?;
     assert_eq!(pushed.len(), 4, "pushed twice or not at all: {pushed:?}");
     stacked::check_landed(&repo, &ids)
+}
+
+fn inherited(case: Sample) -> Result<()> {
+    let (dir, home) = (tempdir()?, tempdir()?);
+    let repo = Arc::new(init(dir.path(), case)?);
+    for name in ["other.py", "third.py"] {
+        add(&repo, name, case.source)?;
+    }
+    let test = Some(case.probe.into());
+    report(&repo, "a limit is not kept", Some(case.path), test)?;
+    let mut held = Held::new();
+    let mut words = Vec::new();
+    let (stage, heard) = Stage::new(&repo, home.path(), false);
+    let room = stage.pace()?.room;
+    assert_eq!(room, 2);
+    for _ in 0..room {
+        let task = controller(&repo, &mut |_| {}).pick(&mut held, &[])?;
+        words.push(repo.leave(task.context("no work")?.run)?);
+    }
+    assert_eq!(repo.working()?[0].action, Action::Prove);
+    let settings = Settings {
+        once: true,
+        hunts_per_day: 2,
+        ..settings(home.path())
+    };
+    symbiote_service::run(&repo, &settings, &stage)?;
+    assert!(!heard.try_iter().any(|event| event["event"] == "dispatch"));
+    assert_eq!(repo.working()?.len(), room);
+    drop(words);
+    Ok(())
 }
 
 fn abandoned(case: Sample) -> Result<()> {
