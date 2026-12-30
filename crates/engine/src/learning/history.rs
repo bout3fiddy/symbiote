@@ -247,8 +247,11 @@ impl History {
         }
         if outcome == Outcome::Landed && trace.feedback != Some(Feedback::FalsePositive) {
             let mut landed = trace;
-            landed.stages = vec![];
             landed.prior_attempts = vec![];
+            landed.stages.retain(|stage| stage.action == Action::Review);
+            for stage in &mut landed.stages {
+                stage.meter.calls = vec![];
+            }
             self.landed.push(landed);
         }
     }

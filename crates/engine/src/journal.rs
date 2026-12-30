@@ -1233,8 +1233,9 @@ impl Window {
         self.db
             .scan(STAGES, [self.last], |(id, steps, prior): Steps| {
                 let mut trace = heads.next().expect("one header per run");
+                let is_head = trace.stages.is_empty() && trace.prior_attempts.is_empty();
+                ensure!(id == trace.run.id && is_head, "wrong trace id or version");
                 (trace.stages, trace.prior_attempts) = (steps, prior);
-                ensure!(id == trace.run.id, "wrong trace id or version");
                 trace.validate_stages()?;
                 visit(trace);
                 Ok(())

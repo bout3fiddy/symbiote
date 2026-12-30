@@ -39,9 +39,13 @@ pub(super) fn existing_test_history() -> Result<()> {
     let (run, actions) = run_one(&repo, &mut team)?;
     land(&repo, Some(run.clone()))?;
     assert!(!actions.contains(&Action::Hunt));
+    let rule = "UPDATE stage SET record = json_set(record, '$.meter.rule_id', 'bounds')
+        WHERE record ->> '$.action' = 'review' AND record ->> '$.result' = 'approved'";
+    assert_eq!(repo.write(rule, [])?, 1);
     let next = plan()?;
     assert!(next.guards.is_empty());
     assert_eq!(next.advice.fixed_here, ["upper bound"]);
+    assert_eq!(next.advice.prior_rules, ["bounds"]);
     let mut run = repo.inspect(run.ticket.id, true)?;
     run["evidence"]["candidate"]["proof"]["claim"]["title"] = json!("tampered");
     keep(&repo, &run)?;
