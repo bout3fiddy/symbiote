@@ -2,6 +2,7 @@ use crate::{Meter, Repo};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;
+use symbiote_core::Reply;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Origin {
@@ -56,6 +57,8 @@ pub struct Sheet {
     pub shared: Option<String>,
     #[serde(skip)]
     pub refused: Vec<(usize, String, String)>,
+    #[serde(skip)]
+    pub unreal: Vec<(usize, Reply)>,
 }
 
 impl Repo {

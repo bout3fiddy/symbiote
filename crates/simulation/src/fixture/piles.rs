@@ -25,6 +25,7 @@ type Seen = Vec<(Action, usize)>;
 struct Hands {
     refuses: Vec<&'static str>,
     refusals: usize,
+    unreal: Option<Reply>,
     is_tangled: bool,
     is_red: bool,
     fails_first: bool,
@@ -52,6 +53,7 @@ pub(super) fn replay() -> Result<()> {
         read_before,
         inseparable,
         all_refused,
+        unreal,
         spent,
         spent_together,
         critical_alone,
@@ -165,6 +167,9 @@ impl Hands {
         let why = refused
             .iter()
             .map(|nr| (*nr, voters()[*nr % 2].into(), WHY.to_owned()));
+        if let Some(end) = &self.unreal {
+            sheet.unreal = refused.iter().map(|nr| (*nr, end.clone())).collect();
+        }
         if self.is_split {
             sheet.refused = why.clone().collect();
         }
@@ -660,6 +665,39 @@ fn all_refused() -> Result<()> {
         };
         let told = repo.read::<[String; 2]>(votes, [])?;
         assert_eq!(told, due, "a vote for one bug told as one on another");
+    }
+    Ok(())
+}
+
+fn unreal() -> Result<()> {
+    let wrong = [
+        (Reply::InvalidProbe, Outcome::Unproven),
+        (Reply::Judge(false), Outcome::Refuted),
+    ];
+    for refuses in [&TITLES[..1], &TITLES[1..2], &TITLES] {
+        for (reply, end) in &wrong {
+            let dir = tempdir()?;
+            let repo = proven(dir.path(), &ordinary())?;
+            let mut hands = Hands {
+                unreal: Some(reply.clone()),
+                ..picky(refuses, 1)
+            };
+            drive(&repo, &mut hands)?;
+            let left = match TITLES.len() - refuses.len() {
+                0 => vec![],
+                left => vec![(Verify, left), (Review, left)],
+            };
+            assert_eq!(work_seen(&hands), [round_of(3), left].concat());
+            let sql = "SELECT json_array(record ->> '$.title', record ->> '$.outcome') FROM run
+                ORDER BY id";
+            let ends = repo.read::<(String, Outcome)>(sql, [])?;
+            assert_eq!(ends.len(), TITLES.len());
+            for (title, own) in ends {
+                let is_unreal = refuses.contains(&&*title);
+                let due = [Outcome::Landed, *end][usize::from(is_unreal)];
+                assert_eq!(own, due, "{title} of {refuses:?}");
+            }
+        }
     }
     Ok(())
 }

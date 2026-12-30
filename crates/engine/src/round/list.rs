@@ -54,6 +54,7 @@ pub(super) struct Cut {
     whole: Step,
     refused: Vec<usize>,
     told: Vec<(usize, String, String)>,
+    unreal: Vec<(usize, Reply)>,
     kept: Reply,
 }
 
@@ -147,6 +148,7 @@ impl Cut {
         let cut = Self {
             whole: step.clone(),
             told,
+            unreal: std::mem::take(&mut sheet.unreal),
             refused,
             kept,
         };
@@ -166,7 +168,7 @@ impl Cut {
         match &self.whole {
             Step::Review(_) => {
                 sheet.correction.get_or_insert_default()["review_summary"] = json!(self.why(0));
-                *reply = Reply::Review(false);
+                *reply = self.unreal(0).cloned().unwrap_or(Reply::Review(false));
             }
             Step::Repair(_) => {
                 sheet.meter.reason = Some("unfixed".into());
@@ -176,7 +178,27 @@ impl Cut {
             _ => sheet.is_gone = true,
         }
         *step = self.alone(0);
-        assert!(step.rest().is_empty() && reply.repair_failed());
+        assert!(step.rest().is_empty());
+        assert_ne!(reply.repair_failed(), self.unreal(0).is_some());
+    }
+
+    fn unreal(&self, nr: usize) -> Option<&Reply> {
+        assert!(nr <= self.whole.rest().len());
+        assert!(self.unreal.len() <= self.refused.len());
+        let own = self.unreal.iter().find(|(at, _)| *at == nr);
+        own.map(|(_, reply)| reply)
+    }
+
+    fn end(&self, nr: usize) -> Option<Outcome> {
+        assert!(nr > 0);
+        assert!(self.refused.contains(&nr));
+        if matches!(self.whole, Step::Verify(_)) {
+            return Some(Outcome::Stale);
+        }
+        match self.alone(nr).advance(self.unreal(nr)?.clone()) {
+            Ok(Step::Stop(end)) => Some(end),
+            _ => None,
+        }
     }
 
     fn left(&self) -> Step {
@@ -232,6 +254,7 @@ impl Cut {
         match (&self.whole, is_refused) {
             (Step::Repair(_), _) => ["proposed", "no_valid_edit"][usize::from(is_refused)],
             (Step::Verify(_), _) => ["parted", "checks_failed"][usize::from(is_refused)],
+            (_, true) if self.unreal(nr) == Some(&Reply::InvalidProbe) => "invalid_probe",
             (_, true) => "rejected",
             (_, false) => ["parted", "approved"][usize::from(fits)],
         }
@@ -355,9 +378,9 @@ impl Round {
             shares += own;
             next.attempts.proves_again |= run.run.base != host.run.base;
             run.run.base.clone_from(&host.run.base);
-            if is_refused && matches!(cut.whole, Step::Verify(_)) {
+            if let Some(end) = is_refused.then(|| cut.end(nr)).flatten() {
                 journal::save(db, &run)?;
-                state::end(db, run.run, Outcome::Stale)?;
+                state::end(db, run.run, end)?;
                 continue;
             }
             if is_refused {

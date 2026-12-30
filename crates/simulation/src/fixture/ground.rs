@@ -26,7 +26,7 @@ fn pick(repo: &Repo, held: &mut Held, act: Option<Act>) -> Result<Option<Task>> 
     let task = Controller {
         repo,
         options: Options {
-            is_fast: false,
+            turn: Some(symbiote_core::Stage::Find),
             stop: passed,
             ..options()
         },

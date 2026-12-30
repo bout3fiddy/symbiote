@@ -121,11 +121,7 @@ pub(super) fn evaluate(
         (stage, prompts),
         (&mut ballots, sheet),
     )?;
-    let is_ours = rule_of(task).is_some();
-    Ok(match conclude(ballots, step, sheet)? {
-        Reply::WrongInvariant | Reply::SourcesDisagree if !is_ours => Reply::Judge(false),
-        reply => reply,
-    })
+    conclude(ballots, step, rule_of(task).is_some(), sheet)
 }
 
 type Seated<'a> = (&'a str, &'a str, bool);
@@ -406,15 +402,28 @@ fn mark_votes(ballots: &[Ballot], step: &Step, meter: &mut Meter) {
     }
 }
 
-fn conclude(mut ballots: Vec<Ballot>, step: &Step, sheet: &mut Sheet) -> Result<Reply> {
+fn conclude(
+    mut ballots: Vec<Ballot>,
+    step: &Step,
+    has_rule: bool,
+    sheet: &mut Sheet,
+) -> Result<Reply> {
     mark_votes(&ballots, step, &mut sheet.meter);
     let count = ballots.len();
     assert!((1..=LISTED_MAX).contains(&count));
     let mut refused = vec![];
+    let known = |nr, reply| match reply {
+        Reply::WrongInvariant | Reply::SourcesDisagree if nr > 0 || !has_rule => {
+            Reply::Judge(false)
+        }
+        reply => reply,
+    };
     for (nr, ballot) in ballots.iter().enumerate() {
         let verdict = ballot.verdict().context("unresolved panel")?;
         if count > 1 && verdict != Reply::Review(true) {
             refused.push(nr);
+            let unreal = Some(known(nr, verdict)).filter(|reply| *reply != Reply::Review(false));
+            sheet.unreal.extend(unreal.map(|reply| (nr, reply)));
             sheet
                 .refused
                 .extend(ballot.told().map(|(by, why)| (nr, by, why)));
@@ -424,7 +433,7 @@ fn conclude(mut ballots: Vec<Ballot>, step: &Step, sheet: &mut Sheet) -> Result<
     assert_eq!(refused.is_empty(), sheet.refused.is_empty());
     let own = ballots.swap_remove(0).conclude(sheet)?;
     Ok(match refused.len() {
-        _ if count == 1 => own,
+        _ if count == 1 => known(0, own),
         0 => Reply::Review(true),
         all if all == count => Reply::Review(false),
         _ => Reply::Parted {

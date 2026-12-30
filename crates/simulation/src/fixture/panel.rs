@@ -485,12 +485,15 @@ fn together(plan: &mut Plan, snap: &Snapshot) -> Result<()> {
     let review = listed_as(plan, snap, 2)?;
     let (shown, unsure) = ("incomplete", "ambiguous");
     type Told = &'static [usize];
-    let cases: [(&str, [Told; 2], bool, usize, Told); 5] = [
+    let cases: [(&str, [Told; 2], bool, usize, Told); 8] = [
         (shown, [&[0, 1], &[]], false, 2, &[0, 1]),
         (shown, [&[0], &[]], false, 4, &[0]),
         (shown, [&[0], &[]], true, 5, &[0]),
         (unsure, [&[1], &[1]], false, 5, &[1]),
         (unsure, [&[1], &[]], false, 5, &[]),
+        ("invalid_probe", [&[1], &[1]], false, 5, &[1]),
+        ("wrong_behavior", [&[0], &[0]], false, 5, &[0]),
+        ("wrong_invariant", [&[1], &[1]], false, 5, &[1]),
     ];
     for (reason, says, is_vague, count, refused) in cases {
         let model = Listing {
@@ -518,6 +521,13 @@ fn together(plan: &mut Plan, snap: &Snapshot) -> Result<()> {
             [0, 1].map(is_refused),
             [0, 1].map(|nr| refused.contains(&nr))
         );
+        let unreal = match reason {
+            "invalid_probe" => vec![(1, Reply::InvalidProbe)],
+            "wrong_behavior" => vec![(0, Reply::Judge(false))],
+            "wrong_invariant" => vec![(1, Reply::Judge(false))],
+            _ => vec![],
+        };
+        assert!(sheet.unreal == unreal, "{case}: {:?}", sheet.unreal);
     }
     Ok(())
 }
