@@ -10,7 +10,7 @@ pub(super) fn replay(case: Sample) -> Result<()> {
     unstarted(case).context("a check that starts at the third try")
 }
 
-const AGE: &str = "UPDATE line SET body = json_set(body, '$.blocked_ms', 1)
+pub(super) const AGE: &str = "UPDATE line SET body = json_set(body, '$.blocked_ms', 1)
     WHERE kind = 'approval' AND run = ?1";
 pub(super) const SENT: &str = "UPDATE line SET body = json_set(body, '$.sent_ms', 1)
     WHERE kind = 'approval' AND run = ?1";

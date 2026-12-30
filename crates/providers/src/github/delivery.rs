@@ -43,6 +43,7 @@ pub struct Github {
     pub(super) api: Api,
     pub(super) token: String,
     snapshot: BTreeMap<String, Arc<Value>>,
+    missing_log: bool,
     parked: Arc<[AtomicU64; PARKED_MAX]>,
 }
 
@@ -200,6 +201,7 @@ impl Github {
             api: Api(agent),
             token: token.to_owned(),
             snapshot: BTreeMap::new(),
+            missing_log: false,
             parked: Arc::new(std::array::from_fn(|_| AtomicU64::new(0))),
         }
     }
@@ -324,6 +326,7 @@ impl Github {
 impl Remote for Github {
     fn unchanged(&mut self, p: &Policy, parked: Option<Parked<'_>>) -> Result<bool> {
         self.snapshot.clear();
+        self.missing_log = false;
         let Some(parked) = parked else {
             return Ok(false);
         };
@@ -336,7 +339,11 @@ impl Remote for Github {
     fn remember(&mut self, p: &Policy, parked: Parked<'_>) -> Result<()> {
         assert!(parked.id > 0);
         assert_ne!(parked.head, parked.base);
-        let stamp = self.stamp(p, parked)?;
+        let stamp = if self.missing_log {
+            0
+        } else {
+            self.stamp(p, parked)?
+        };
         self.parked[parked.id as usize % PARKED_MAX].store(stamp, Ordering::Relaxed);
         Ok(())
     }
@@ -612,6 +619,7 @@ impl Remote for Github {
                 let log = (read < FAILED_JOBS_MAX)
                     .then(|| self.log(p, id).ok())
                     .flatten();
+                self.missing_log |= read < FAILED_JOBS_MAX && log.is_none();
                 read += 1;
                 let log = log.as_deref().or(summary).unwrap_or_default();
                 let [lines, tests] = symptoms(log);

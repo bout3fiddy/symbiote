@@ -215,7 +215,7 @@ impl Repo {
         if is_late || parked {
             let gate = remote.checks(&fix.policy, &fix.policy.branch, fix.job.parent())?;
             if main.waits(fix, remote, &observed.current, gate)? {
-                return self.wait_for_main(fix, remote);
+                return self.wait_for_main(fix, remote, gate);
             }
             if !absent && !is_late {
                 fix.job.blocked_ms = None;
@@ -611,14 +611,16 @@ impl Repo {
         Ok((Gate::Missing, at))
     }
 
-    fn wait_for_main(&self, fix: &Claimed, remote: &mut impl Remote) -> Result<Step> {
+    fn wait_for_main(&self, fix: &Claimed, remote: &mut impl Remote, gate: Gate) -> Result<Step> {
         assert!(!fix.job.is_merged());
         assert!(matches!(fix.job.phase, Phase::Checking(_)));
         if let Some(parked) = fix.parked()? {
             if parked.expired {
                 fix.job.clear_branch(remote)?;
             }
-            remote.remember(&fix.policy, parked)?;
+            if gate == Gate::Failed {
+                remote.remember(&fix.policy, parked)?;
+            }
         }
         Ok(Step::Rests(Next::Wait, Gate::Failed))
     }
@@ -631,17 +633,21 @@ impl Repo {
         current: &str,
     ) -> Result<Step> {
         assert!(matches!(fix.job.phase, Phase::Checking(_)));
+        let gate = remote.checks(&fix.policy, &fix.policy.branch, fix.job.parent())?;
+        if gate == Gate::Missing {
+            if current != fix.job.parent() {
+                return Ok(Step::Rests(Next::Retry, gate));
+            }
+            if main.waits(fix, remote, current, gate)? {
+                return self.wait_for_main(fix, remote, gate);
+            }
+        }
         let head = fix.job.phase.sha().context("missing checked revision")?;
         assert_ne!(head, fix.job.parent());
         let policy = &fix.policy;
         let parent = fix.job.parent();
-        let gate = remote.checks(policy, &policy.branch, parent)?;
-        if matches!(gate, Gate::Missing | Gate::Running) {
-            main.waits(fix, remote, current, gate)?;
-            return self.wait_for_main(fix, remote);
-        }
         let results = remote.results(policy, &fix.job.branch, head, None)?;
-        let before = if results.failed.is_empty() {
+        let before = if gate == Gate::Missing || results.failed.is_empty() {
             Checks::default()
         } else {
             remote.results(policy, &policy.branch, parent, Some(&results))?
@@ -650,9 +656,9 @@ impl Repo {
         let regression = !failures.is_empty();
         if !regression {
             if fix.job.blocked_ms.is_some() && current != parent
-                || main.waits(fix, remote, current, gate)?
+                || gate != Gate::Missing && main.waits(fix, remote, current, gate)?
             {
-                return self.wait_for_main(fix, remote);
+                return self.wait_for_main(fix, remote, gate);
             }
             failures.extend(&results.failed);
         }

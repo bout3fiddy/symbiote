@@ -125,7 +125,7 @@ pub(crate) fn parked(
                 let update = version.load(std::sync::atomic::Ordering::Relaxed);
                 json!({"total_count":1,"check_suites":[{"id":id,"app":{"id":123},
                     "head_branch":name,"head_sha":sha,"latest_check_runs_count":1,
-                    "updated_at":if id == 1 {update} else {0},
+                    "updated_at":if id == 1 {update.min(2)} else {0},
                     "status":"completed","conclusion":"failure"}]})
             }
             _ if path.ends_with("/check-runs") => {
@@ -139,7 +139,10 @@ pub(crate) fn parked(
                     "check_suite":{"id":id}}]})
             }
             "/actions/runs" => json!({"workflow_runs":[]}),
-            _ if path.ends_with("/logs") => return (302, Value::Null),
+            _ if path.ends_with("/logs") => {
+                let lost = version.load(std::sync::atomic::Ordering::Relaxed) == 2;
+                return (if lost { 503 } else { 302 }, Value::Null);
+            }
             _ => {
                 assert_eq!(ask, format!("GET {ELSEWHERE}"));
                 json!("same failure")

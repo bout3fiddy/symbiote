@@ -670,7 +670,16 @@ pub(super) const RATE: &str = "UPDATE line SET body = json_set(body, '$.harm', ?
     FROM run WHERE run.id = ?1 AND line.id = run.record ->> '$.run.bug'";
 
 pub(super) fn severity(case: Sample) -> Result<()> {
-    let cases: [fn(Sample) -> Result<()>; 5] = [flaky, missing, moved_retry, taken, parked];
+    let cases: [fn(Sample) -> Result<()>; 8] = [
+        flaky,
+        |case| missing(case, Gate::Passed),
+        moved_retry,
+        taken,
+        parked,
+        |case| missing(case, Gate::Running),
+        |case| missing(case, Gate::Missing),
+        moved_missing,
+    ];
     abreast(&cases, |play| play(case))?;
     oldest(case)?;
     successors(case)?;
@@ -725,7 +734,7 @@ fn flaky(case: Sample) -> Result<()> {
     Ok(())
 }
 
-fn missing(case: Sample) -> Result<()> {
+fn missing(case: Sample, next: Gate) -> Result<()> {
     let dir = tempdir()?;
     let (mut run, [first, _]) = two(dir.path(), case)?;
     run.step(first)?;
@@ -741,8 +750,41 @@ fn missing(case: Sample) -> Result<()> {
         "blamed on an older green"
     );
     assert_eq!(wait["pending"]["tries"], 0);
-    run.host.told.insert(run.host.main.clone(), Gate::Passed);
-    assert_eq!(run.step(first)?["outcome"], "rejected");
+    run.host.told.insert(run.host.main.clone(), next);
+    if next == Gate::Missing {
+        assert_eq!(run.repo.write(lost::SENT, [first])?, 1);
+        assert_eq!(
+            run.step(first)?["pending"]["tries"],
+            1,
+            "waited past overdue"
+        );
+    } else {
+        assert_eq!(
+            run.step(first)?["outcome"],
+            "rejected",
+            "ignored a finished job"
+        );
+    }
+    Ok(())
+}
+
+fn moved_missing(case: Sample) -> Result<()> {
+    let dir = tempdir()?;
+    let (mut run, [first, second]) = two(dir.path(), case)?;
+    run.step(first)?;
+    run.host
+        .told
+        .insert(run.host.candidate.clone(), Gate::Failed);
+    run.host.told.insert(run.host.main.clone(), Gate::Missing);
+    assert!(run.step(first)?["pending"]["blocked_ms"].is_number());
+    assert_eq!(run.repo.write(lost::AGE, [first])?, 1);
+    move_main(&mut run, "notes.txt", "moved")?;
+    let moved = run.step(first)?;
+    assert_eq!(moved["pending"]["base"], run.host.main);
+    assert_eq!(moved["pending"]["tries"], 0);
+    assert!(moved["pending"]["batch"].is_number());
+    assert_eq!(run.due()?, Some(second));
+    assert_eq!(run.host.cancelled.len(), 1, "parked again on an old parent");
     Ok(())
 }
 
@@ -786,7 +828,7 @@ fn parked(case: Sample) -> Result<()> {
     let version = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
     let (host, calls) =
         crate::gateway::checks::parked(branch, head, run.host.main, version.clone());
-    for (update, expected) in [(0, 9), (0, 3), (1, 10), (1, 3)] {
+    for (update, expected) in [(0, 9), (0, 3), (1, 10), (1, 3), (2, 10), (3, 9), (3, 3)] {
         version.store(update, std::sync::atomic::Ordering::Relaxed);
         let now = symbiote_engine::now_ms()?;
         let wait = run
