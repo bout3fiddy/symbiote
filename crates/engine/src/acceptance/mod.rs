@@ -453,7 +453,7 @@ pub trait SignIn: Send + 'static {
     fn revision(&self) -> Result<u64>;
 }
 
-#[derive(Clone, Copy, Hash)]
+#[derive(Clone, Copy, Default, Hash)]
 pub struct Parked<'a> {
     pub id: u64,
     pub head: &'a str,
@@ -477,8 +477,8 @@ pub trait Remote {
     fn verify(&mut self, policy: &Policy, head: &str, tree: &str, base: &str) -> Result<()>;
     fn contains(&mut self, policy: &Policy, head: &str, tip: &str) -> Result<bool>;
     fn merge(&mut self, policy: &Policy, head: &str) -> Result<Merge>;
-    fn rerun(&mut self, _policy: &Policy, _head: &str) -> Result<bool> {
-        Ok(false)
+    fn rerun(&mut self, _: &Policy, _: &str) -> Result<Option<Checks>> {
+        Ok(Some(Checks::default()))
     }
     fn results(
         &mut self,

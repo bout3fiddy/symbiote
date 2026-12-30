@@ -782,6 +782,7 @@ pub(super) struct MemHost {
     refused: Option<String>,
     rerun: Option<String>,
     reruns: u32,
+    attempts: BTreeMap<String, Vec<String>>,
     merges: u32,
     cancelled: Vec<String>,
     withdraw_verifier: Option<PathBuf>,
@@ -792,6 +793,11 @@ pub(super) struct MemHost {
 }
 
 impl MemHost {
+    fn failed_twice(&mut self, sha: String) {
+        self.attempts.insert(sha.clone(), vec!["platform".into()]);
+        self.faults.insert(sha, vec![("platform", "red")]);
+    }
+
     pub(super) fn fail(&mut self, test: &'static str) {
         self.naming = Naming::Member(test);
         self.told.insert(self.candidate.clone(), Gate::Failed);
@@ -953,12 +959,30 @@ impl symbiote_engine::acceptance::Remote for &mut MemHost {
         self.lose(MERGE_ANSWER)?;
         Ok(symbiote_core::accept::Merge::Confirmed)
     }
-    fn rerun(&mut self, _: &symbiote_engine::acceptance::Policy, head: &str) -> Result<bool> {
+    fn rerun(
+        &mut self,
+        policy: &symbiote_engine::acceptance::Policy,
+        head: &str,
+    ) -> Result<Option<symbiote_core::accept::Checks>> {
+        if let Some(first) = self.attempts.get(head).cloned() {
+            let mut now = self.results(policy, &policy.branch, head, None)?;
+            now.failed.retain(|name, _| first.contains(name));
+            return Ok(Some(now));
+        }
         self.reruns += 1;
-        let last = self.rerun.replace(head.to_owned());
-        let allowed = !self.denied && last.as_deref() != Some(head);
-        self.failures = self.failures.saturating_sub(allowed.into());
-        Ok(allowed)
+        self.rerun = Some(head.to_owned());
+        if self.denied {
+            return Ok(Some(Default::default()));
+        }
+        let first = self
+            .faults
+            .get(head)
+            .into_iter()
+            .flatten()
+            .map(|(name, _)| name.to_string());
+        self.attempts.insert(head.into(), first.collect());
+        self.failures = self.failures.saturating_sub(1);
+        Ok(None)
     }
     fn results(
         &mut self,

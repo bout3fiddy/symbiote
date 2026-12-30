@@ -223,33 +223,70 @@ pub(super) fn update(
     db: &Saving<'_>,
     gate: Gate,
     latest: Option<Checks>,
-    reports: Vec<(Draft, String)>,
+    reports: Vec<(Draft, Value)>,
 ) -> Result<()> {
     assert!(latest.is_none() || gate == Gate::Failed);
     assert!(reports.is_empty() || latest.is_some());
     if gate == Gate::Passed || latest.is_some() {
         for (id, name) in rows::<(u64, String)>(db, REPORTS, [])? {
-            if latest
-                .as_ref()
-                .is_none_or(|now| now.passed.contains(&name) && !now.failed.contains_key(&name))
-            {
+            let green = |c: &Checks| c.passed.contains(&name) && !c.failed.contains_key(&name);
+            if latest.as_ref().is_none_or(green) {
                 line::drop_bug(db, id, None, Outcome::Stale)?;
             }
         }
     }
-    for (draft, key) in reports {
-        line::add_as(db, &draft, Some(&key))?;
+    let append = "UPDATE line SET words = iif(instr(words, ?1), words,
+            substr(words, 1, instr(words, char(10))) ||
+            substr(substr(words, instr(words, char(10)) + 1) || char(10) || ?1,
+                instr(words, char(10)) - ?3))
+        WHERE kind = 'bug' AND state <> 'done' AND json_valid(same) AND same ->> '$.check' = ?2";
+    for (name, why) in latest.into_iter().flat_map(|now| now.failed) {
+        if db.execute(append, (why.text, &name, line::WORDS_CHARS_MAX))? == 0
+            && let Some((draft, key)) = reports.iter().find(|(_, key)| key["check"] == name)
+        {
+            line::add_as(db, draft, Some(&key.to_string()))?;
+        }
     }
     Ok(())
 }
 
 impl Repo {
+    pub fn watch_main(&self, remote: &mut impl Remote, policy: &Policy, head: &str) -> Result<()> {
+        assert!(sha(head));
+        let parked = Parked {
+            head,
+            base: head,
+            ..Default::default()
+        };
+        if remote.unchanged(policy, Some(parked))? {
+            return Ok(());
+        }
+        let gate = remote.checks(policy, &policy.branch, head)?;
+        let ours = "SELECT '1' FROM line WHERE kind = 'approval'
+            AND body ->> '$.phase.monitoring' = ?1 LIMIT 1";
+        let mut reports = vec![];
+        let latest = match gate {
+            Gate::Failed => remote.rerun(policy, head)?,
+            _ => None,
+        };
+        if let Some(now) = &latest
+            && self.read::<u64>(ours, [head])?.is_empty()
+        {
+            for (name, why) in &now.failed {
+                reports.push(self.regression(head, &mut [], name, why)?);
+            }
+        }
+        self.change(|db| update(db, gate, latest, reports))?;
+        remote.remember(policy, parked)
+    }
+
     pub(super) fn regression(
         &self,
+        head: &str,
         group: &mut [(Row, Receipt)],
         name: &str,
         failure: &Refusal,
-    ) -> Result<(Draft, String)> {
+    ) -> Result<(Draft, Value)> {
         let sql = "SELECT json_array(json_object('target', r.record ->> '$.run.target',
                 'runtime', r.record ->> '$.runtime', 'harm', bug.harm), r.record -> '$.changed')
             FROM json_each(?1) JOIN run r ON r.id = value
@@ -257,14 +294,15 @@ impl Repo {
         let ids: Vec<_> = group.iter().map(|(row, _)| row.run).collect();
         let data = self.read::<(Bug, Vec<String>)>(sql, [json!(ids).to_string()])?;
         ensure!(data.len() == group.len(), "missing landed run");
-        assert!(!data.is_empty());
+        assert!(sha(head));
         let named = |&i: &usize| data[i].1.iter().any(|path| failure.mentions(path));
         let take = match (0..data.len()).filter(named).collect::<Vec<_>>().as_slice() {
             [one] => *one..*one + 1,
             _ => 0..data.len(),
         };
-        let parent = group[take.start].0.parent;
-        let mut bug = data[take.start].0.clone();
+        let parent = group.get(take.start).and_then(|(row, _)| row.parent);
+        let first = data.get(take.start);
+        let mut bug = first.map(|(bug, _)| bug.clone()).unwrap_or_default();
         let mut files = vec![];
         for at in take.clone() {
             let (one, paths) = &data[at];
@@ -274,9 +312,14 @@ impl Repo {
             bug.harm = bug.harm.max(one.harm);
             files.extend(paths.iter().map(String::as_str));
         }
-        let key = json!({"check":name,"runs":&ids[take]}).to_string();
+        let key = json!({"check":name,"runs":&ids[take]});
         let title = format!("{name} failed on main.\n");
         let title = clipped(&title, line::WORDS_CHARS_MAX);
+        let touched;
+        if group.is_empty() {
+            touched = self.touched(head);
+            files.extend(touched.split_terminator('\0'));
+        }
         let log = format!("{}\n{}", files.join(", "), failure.text.trim());
         let room = line::WORDS_CHARS_MAX - title.chars().count();
         let cut = log.char_indices().rev().nth(room);

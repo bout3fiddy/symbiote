@@ -158,25 +158,22 @@ impl Main {
 
     pub(super) fn waits(
         &self,
+        repo: &Repo,
         fix: &mut Claimed,
         remote: &mut impl Remote,
         current: &str,
         gate: Gate,
     ) -> Result<bool> {
         assert!(!fix.job.is_merged());
-        let (policy, base) = (&fix.policy, fix.job.parent());
+        let base = fix.job.parent();
         assert_ne!(fix.job.phase.sha(), Some(&**base));
-        if current != base {
-            return Ok(gate != Gate::Passed);
+        if current == base && self.merged.is_empty() {
+            repo.watch_main(remote, &fix.policy, current)?;
         }
-        let waits = gate != Gate::Passed;
-        if waits {
+        if current == base && gate != Gate::Passed {
             fix.job.blocked_ms.get_or_insert(crate::now_ms()?);
-            if self.merged.is_empty() && gate == Gate::Failed {
-                remote.rerun(policy, current)?;
-            }
         }
-        Ok(waits)
+        Ok(gate != Gate::Passed)
     }
 }
 

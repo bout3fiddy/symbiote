@@ -107,7 +107,7 @@ impl Repo {
         Ok(Some((runtime, slice)))
     }
 
-    fn touched(&self, sha: &str) -> String {
+    pub(crate) fn touched(&self, sha: &str) -> String {
         assert!(is_commit(sha));
         let parent = format!("{sha}^");
         let files = self.git(&["diff", "--name-only", "--no-renames", "-z", &parent, sha]);

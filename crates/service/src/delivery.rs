@@ -238,10 +238,11 @@ impl<H: Host> Service<'_, H> {
         if head.as_ref().is_err_and(|error| !error.is::<Paused>()) {
             access.renew();
         }
-        if head? != self.repo.base()?.head {
+        let head = head?;
+        if head != self.repo.base()?.head {
             self.repo.refresh()?;
         }
         assert!(!access.is_refused());
-        Ok(())
+        self.repo.watch_main(&mut client, &policy, &head)
     }
 }

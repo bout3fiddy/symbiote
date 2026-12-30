@@ -856,7 +856,7 @@ fn parked(case: Sample) -> Result<()> {
     let version = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
     let (host, calls) =
         crate::gateway::checks::parked(branch, head, run.host.main, version.clone());
-    for (update, expected) in [(0, 9), (0, 3), (1, 10), (1, 3), (2, 10), (3, 9), (3, 3)] {
+    for (update, expected) in [(0, 9), (0, 3), (1, 9), (1, 3), (2, 9), (3, 8), (3, 3)] {
         version.store(update, std::sync::atomic::Ordering::Relaxed);
         let now = symbiote_engine::now_ms()?;
         let wait = run

@@ -191,7 +191,11 @@ fn overtakes(mut run: Burst, (first, second): (u64, u64), fails: bool) -> Result
     run.step(second)?;
     let left = fixes(&run.repo, true)?;
     if fails {
+        run.host
+            .faults
+            .insert(run.host.main.clone(), vec![("platform", "red")]);
         assert_eq!(left, [second], "a passed main confirms what it holds");
+        assert_eq!(run.step(second)?["rerun"], true);
     } else {
         assert_eq!(left.len(), 8, "settled too many at once");
         assert_eq!(left[..2], [first, second], "settled the newest first");
@@ -231,7 +235,11 @@ fn confirms(
             101 | 103 => Gate::Passed,
             _ => Gate::Missing,
         };
-        run.host.told.insert(format!("{id:040x}"), gate);
+        let sha = format!("{id:040x}");
+        run.host.told.insert(sha.clone(), gate);
+        if gate == Gate::Failed {
+            run.host.failed_twice(sha);
+        }
     }
     assert!(run.host.main_running);
     run.step(second)?;
@@ -353,6 +361,7 @@ fn fails(mut run: Burst, first: u64, second: u64) -> Result<()> {
         assert_eq!(tried["pending"]["tries"], 0, "blamed for a broken main");
     }
     assert_eq!(run.host.reruns, 0, "checked again on a broken main");
+    assert_eq!(run.step(first)?["rerun"], true);
     let failed = run.step(first)?;
     assert_eq!(failed["outcome"], "landed");
     assert_eq!(failed["delivery"]["gate"], "failed");

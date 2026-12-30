@@ -13,6 +13,7 @@ const WIDE_RULE: &str = "import { test, expect } from 'bun:test'\n\
 
 pub(super) fn replay(case: Sample) -> Result<()> {
     let all = [
+        confirmed,
         beside_red,
         regressions,
         recovered_during_search,
@@ -44,7 +45,7 @@ fn beside_red(case: Sample) -> Result<()> {
 
 fn flakes(case: Sample, denied: bool) -> Result<()> {
     let ways = [
-        (true, Naming::Same, false, 1, false),
+        (true, Naming::Same, false, 1, !denied),
         (true, Naming::Same, false, 2, false),
         (false, Naming::Same, false, 1, true),
         (false, Naming::Same, false, 2, false),
@@ -99,12 +100,12 @@ fn flaky(
     assert_eq!(last["outcome"], if landed { "landed" } else { "rejected" });
     assert_eq!(host.merges, u32::from(landed));
     let again = if merged {
-        0
+        u32::from(!denied)
     } else {
         failures - u32::from(!passes)
     };
     assert_eq!(retries, again, "blamed the fix too early or too late");
-    assert_eq!(host.reruns, 0, "held up the line");
+    assert_eq!(host.reruns, u32::from(merged), "held up the line");
     let flaky = match naming {
         _ if merged => 0,
         Naming::Same | Naming::Member(_) => usize::from(known || passes),
@@ -328,7 +329,18 @@ fn beside_main(case: Sample, before: Gate, own: Gate) -> Result<()> {
         assert_eq!(run.host.merges, merges, "waited for main to finish");
         run.repo.git(&["reset", "-q", "--hard", &run.host.main])?;
     }
-    (run.host.main_running, run.host.red, run.host.denied) = (false, true, true);
+    (run.host.main_running, run.host.red) = (false, true);
+    for sha in run.host.merged.clone() {
+        run.host.failed_twice(sha);
+    }
+    if before != Gate::Passed {
+        let checked = if before == Gate::Missing {
+            run.repo.git(&["rev-parse", &format!("{base}^")])?
+        } else {
+            base.clone()
+        };
+        run.host.failed_twice(checked);
+    }
     run.host.told.insert(base.clone(), Gate::Running);
     let waiting = run.step(second)?;
     assert!(
@@ -364,7 +376,7 @@ fn beside_main(case: Sample, before: Gate, own: Gate) -> Result<()> {
         assert_eq!(
             run.repo.good_merges()?.contains(&merged),
             fits,
-            "blamed for a red main"
+            "blamed for a red main at {id} with {receipt}"
         );
     }
     let came_back = &run.repo.report(200)?["north_star"]["came_back"];
@@ -420,7 +432,10 @@ fn land(run: &mut queued::Burst, id: u64, faults: Vec<(&'static str, &'static st
         run.host.told.insert(tip.clone(), Gate::Failed);
         run.host.faults.insert(tip, faults);
     }
-    let done = run.step(id)?;
+    let mut done = run.step(id)?;
+    if done["outcome"].is_null() {
+        done = run.step(id)?;
+    }
     assert_eq!(done["outcome"], "landed");
     let asked = run.host.checked.len();
     assert_eq!(run.step(id)?, done);
@@ -431,7 +446,6 @@ fn land(run: &mut queued::Burst, id: u64, faults: Vec<(&'static str, &'static st
 fn together(case: Sample, output: &'static str) -> Result<Vec<symbiote_engine::line::Row>> {
     let dir = tempdir()?;
     let mut pair = shared::pair(dir.path(), case)?;
-    pair.run.host.denied = true;
     land(&mut pair.run, pair.ids[0], vec![(PLATFORM.0, output)])?;
     assert_eq!(pair.run.host.merges, 1);
     assert!(pair.run.repo.approvals()?.is_empty());
@@ -441,7 +455,6 @@ fn together(case: Sample, output: &'static str) -> Result<Vec<symbiote_engine::l
 fn regressions(case: Sample) -> Result<()> {
     let dir = tempdir()?;
     let (mut run, [first, second]) = two(dir.path(), case)?;
-    run.host.denied = true;
     land(&mut run, first, vec![PLATFORM])?;
     let before = open_bugs(&run.repo, false)?;
     land(&mut run, second, vec![PLATFORM, INTEGRATION])?;
@@ -450,7 +463,6 @@ fn regressions(case: Sample) -> Result<()> {
     let group = together(case, PLATFORM.1)?;
     let other = tempdir()?;
     let (mut recovery, [bad, good]) = two(other.path(), case)?;
-    recovery.host.denied = true;
     land(&mut recovery, bad, vec![PLATFORM])?;
     let seen = open_bugs(&recovery.repo, false)?;
     land(&mut recovery, good, vec![])?;
@@ -475,7 +487,7 @@ fn regressions(case: Sample) -> Result<()> {
     }
     assert_eq!(named[0].bug()?.target.as_deref(), Some("other.ts"));
     assert!(group[0].words.contains("range.ts") && group[0].words.contains("other.ts"));
-    assert_eq!(run.host.reruns, 0);
+    assert_eq!(run.host.reruns, 2);
     Ok(())
 }
 
@@ -515,7 +527,7 @@ fn correction(case: Sample) -> Result<()> {
     let next = run.repo.last_run()?;
     assert_eq!(run.repo.inspect(next, false)?["run"]["base"]["head"], base);
     land(&mut run, next, vec![PLATFORM])?;
-    assert_eq!(run.host.reruns, 0);
+    assert_eq!(run.host.reruns, 2);
     assert!(
         open_bugs(&run.repo, false)?.is_empty(),
         "reopened an unchanged failure"
@@ -546,5 +558,64 @@ fn recovered_during_search(case: Sample) -> Result<()> {
     let open = open_bugs(&run.repo, false)?;
     assert_eq!(open.len(), 1);
     assert!(open[0].words.ends_with(INTEGRATION.1));
+    Ok(())
+}
+
+fn confirmed(case: Sample) -> Result<()> {
+    let dir = tempdir()?;
+    let (mut run, [id, _]) = two(dir.path(), case)?;
+    run.step(id)?;
+    run.step(id)?;
+    assert_eq!(run.host.merges, 1);
+    let head = run.host.main.clone();
+    run.host.told.insert(head.clone(), Gate::Failed);
+    run.host.faults.insert(head.clone(), vec![PLATFORM]);
+    let first = run.step(id)?;
+    let flake = open_bugs(&run.repo, false)?;
+    run.host.told.insert(head.clone(), Gate::Passed);
+    run.host.faults.remove(&head);
+    let end = run.step(id)?;
+
+    let dir = tempdir()?;
+    let (mut pair, [a, b]) = two(dir.path(), case)?;
+    land(&mut pair, a, vec![("platform", "(fail) first")])?;
+    land(&mut pair, b, vec![("platform", "(fail) next")])?;
+    let repeated = open_bugs(&pair.repo, false)?;
+
+    let dir = tempdir()?;
+    let (mut pushed, [waiting, _]) = two(dir.path(), case)?;
+    pushed.step(waiting)?;
+    for sha in [pushed.host.main.clone(), pushed.host.candidate.clone()] {
+        pushed.host.told.insert(sha.clone(), Gate::Failed);
+        pushed.host.faults.insert(sha, vec![PLATFORM]);
+    }
+    pushed.step(waiting)?;
+    assert!(open_bugs(&pushed.repo, false)?.is_empty());
+    pushed.step(waiting)?;
+    let outside = open_bugs(&pushed.repo, false)?;
+    let counts = [flake.len(), repeated.len(), outside.len()];
+    assert_eq!(counts, [0, 1, 1], "once, repeated job, human push");
+    assert_eq!(first["rerun"], true);
+    assert_eq!(end["delivery"]["gate"], "passed");
+    assert_eq!(run.repo.report(200)?["north_star"]["came_back"], 0);
+    assert!(repeated[0].words.contains("(fail) first"));
+    assert!(repeated[0].words.ends_with("(fail) next"));
+    assert_eq!(outside[0].parent, None);
+    assert!(
+        outside[0].words.contains("other.ts"),
+        "{}",
+        outside[0].words
+    );
+    assert!(outside[0].words.ends_with(PLATFORM.1));
+    assert_eq!(pushed.host.merges, 0);
+    let policy = pushed.repo.github_policy()?;
+    let head = pushed.host.main.clone();
+    pushed.host.told.insert(head.clone(), Gate::Passed);
+    pushed.host.faults.remove(&head);
+    pushed
+        .repo
+        .watch_main(&mut &mut pushed.host, &policy, &head)?;
+    assert!(open_bugs(&pushed.repo, false)?.is_empty());
+    assert_eq!(pushed.repo.report(200)?["north_star"]["came_back"], 0);
     Ok(())
 }

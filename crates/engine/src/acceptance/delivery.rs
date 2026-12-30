@@ -220,7 +220,7 @@ impl Repo {
         let parked = fix.job.blocked_ms.is_some() && (waiting || absent);
         if is_late || parked {
             let gate = remote.checks(&fix.policy, &fix.policy.branch, fix.job.parent())?;
-            if main.waits(fix, remote, &observed.current, gate)? {
+            if main.waits(self, fix, remote, &observed.current, gate)? {
                 return self.wait_for_main(fix, remote, gate);
             }
             if !absent && !is_late {
@@ -498,7 +498,7 @@ impl Repo {
         let oldest = oldest.context("nothing merged")?;
         let told = self.settle(oldest, policy, remote, (gate, &observed.current))?;
         let Some(told) = told else {
-            return Ok(Step::Rests(Next::Wait, gate));
+            return Ok(Step::Reruns);
         };
         if main.merged.len() > SETTLED_MAX {
             return Ok(Step::Rests(Next::Retry, gate));
@@ -551,13 +551,16 @@ impl Repo {
                 ended.push((self.row(rider.row)?, receipt.kept(is_kept || is_left)));
             }
             if let Some(base) = parent {
-                let (now, before) = compare(remote, policy, &policy.branch, head, Some(&base))?;
+                let Some(now) = remote.rerun(policy, head)? else {
+                    return Ok(None);
+                };
+                if now.failed.is_empty() && !receipt.shared {
+                    ended[start].1.own = Some(Gate::Missing);
+                }
+                let before = remote.results(policy, &policy.branch, &base, Some(&now))?;
                 for (name, why) in now.regressions(&before) {
-                    if latest
-                        .as_ref()
-                        .is_none_or(|last| last.failed.contains_key(name))
-                    {
-                        reports.push(self.regression(&mut ended[start..], name, why)?);
+                    if latest.as_ref().is_none_or(|c| c.failed.contains_key(name)) {
+                        reports.push(self.regression(head, &mut ended[start..], name, why)?);
                     }
                 }
                 latest.get_or_insert(now);
@@ -671,7 +674,7 @@ impl Repo {
                 return Ok(Step::Rests(Next::Retry, gate));
             }
             if !overdue(fix.job.sent_ms, crate::now_ms()?) {
-                main.waits(fix, remote, current, gate)?;
+                main.waits(self, fix, remote, current, gate)?;
                 return self.wait_for_main(fix, remote, gate);
             }
         }
@@ -685,7 +688,7 @@ impl Repo {
         let regression = !failures.is_empty();
         if !regression {
             if fix.job.blocked_ms.is_some() && current != parent
-                || gate != Gate::Missing && main.waits(fix, remote, current, gate)?
+                || gate != Gate::Missing && main.waits(self, fix, remote, current, gate)?
             {
                 return self.wait_for_main(fix, remote, gate);
             }

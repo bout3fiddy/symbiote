@@ -35,6 +35,38 @@ pub(crate) fn replay() -> Result<()> {
     assert!(reads.try_iter().all(|ask| ask.starts_with("GET ")));
     assert!(results.passed.contains("build"));
     assert!(results.failed["test"].text.contains("compiler stopped"));
+    for (attempt, name) in [(1, "test"), (2, "test"), (2, "build")] {
+        let (mut retry, asked) = host(move |ask| {
+            if ask.contains("/actions/runs?") {
+                return (
+                    200,
+                    json!({"workflow_runs":[{
+                        "id":12, "head_sha":HEAD, "status":"completed",
+                        "conclusion":"failure", "run_attempt":attempt
+                    }]}),
+                );
+            }
+            if ask.contains("/actions/runs/12/attempts/1/jobs?") {
+                return (
+                    200,
+                    json!({"total_count":1,"jobs":[{
+                        "head_sha":HEAD, "name":name, "conclusion":"failure"
+                    }]}),
+                );
+            }
+            (202, Value::Null)
+        });
+        let result = retry.rerun(&policy()?, HEAD)?;
+        let posts = asked
+            .try_iter()
+            .filter(|ask| ask.starts_with("POST "))
+            .count();
+        assert_eq!(posts, usize::from(attempt == 1));
+        assert_eq!(result.is_none(), attempt == 1);
+        if let Some(now) = result {
+            assert_eq!(now.failed.contains_key("test"), name == "test");
+        }
+    }
     let (mut host, asked) = host(|_| (302, Value::Null));
     let told = host.results(&policy()?, BRANCH, HEAD, None)?;
     assert_eq!(told.failed["test"].text, "", "read a log that moved on");

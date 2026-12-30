@@ -166,7 +166,7 @@ pub fn symptoms(log: &str) -> [Vec<String>; 2] {
 fn page<'a>(v: &'a Value, name: &str) -> Result<&'a [Value]> {
     assert!(matches!(
         name,
-        "check_runs" | "check_suites" | "workflow_runs"
+        "check_runs" | "check_suites" | "workflow_runs" | "jobs"
     ));
     let list = v[name].as_array().context("missing GitHub check list")?;
     ensure!(
@@ -228,7 +228,7 @@ impl Github {
     }
 
     fn stamp(&mut self, p: &Policy, parked: Parked<'_>) -> Result<u64> {
-        assert_ne!(parked.head, parked.base);
+        assert_eq!(parked.head == parked.base, parked.id == 0);
         assert!(p.repository_id > 0);
         let mut stamp = DefaultHasher::new();
         p.hash(&mut stamp);
@@ -309,6 +309,12 @@ impl Github {
             .read_to_string()?)
     }
 
+    fn dispatch(&self, url: String) -> Result<(), ureq::Error> {
+        let auth = format!("Bearer {}", self.token);
+        let request = self.api.0.post(url).header("Authorization", auth);
+        request.send_empty().map(drop)
+    }
+
     fn post(&self, policy: &Policy, path: &str, body: Value) -> Result<Value> {
         assert!(self.token.starts_with("ghu_"));
         assert!(matches!(path, "git/trees" | "git/commits" | "git/refs"));
@@ -325,20 +331,24 @@ impl Github {
 
 impl Remote for Github {
     fn unchanged(&mut self, p: &Policy, parked: Option<Parked<'_>>) -> Result<bool> {
-        self.snapshot.clear();
-        self.missing_log = false;
+        if parked.is_none_or(|key| key.id != 0) {
+            self.snapshot.clear();
+            self.missing_log = false;
+        }
         let Some(parked) = parked else {
             return Ok(false);
         };
-        assert!(parked.id > 0);
+        assert!(!parked.head.is_empty());
         let prior = self.parked[parked.id as usize % PARKED_MAX].load(Ordering::Relaxed);
-        assert!(self.snapshot.is_empty());
-        Ok(prior != 0 && self.default_head(p)? == parked.base && prior == self.stamp(p, parked)?)
+        assert!(parked.id == 0 || self.snapshot.is_empty());
+        Ok(prior != 0
+            && (parked.id == 0 || self.default_head(p)? == parked.base)
+            && prior == self.stamp(p, parked)?)
     }
 
     fn remember(&mut self, p: &Policy, parked: Parked<'_>) -> Result<()> {
-        assert!(parked.id > 0);
-        assert_ne!(parked.head, parked.base);
+        assert!(!parked.head.is_empty());
+        assert_eq!(parked.head == parked.base, parked.id == 0);
         let stamp = if self.missing_log {
             0
         } else {
@@ -536,7 +546,7 @@ impl Remote for Github {
         Ok(Merge::Confirmed)
     }
 
-    fn rerun(&mut self, p: &Policy, head: &str) -> Result<bool> {
+    fn rerun(&mut self, p: &Policy, head: &str) -> Result<Option<Checks>> {
         revision(head)?;
         let branch = &p.branch;
         assert!(!branch.is_empty());
@@ -544,36 +554,45 @@ impl Remote for Github {
         let data = self.get(p, &query)?;
         let runs = data["workflow_runs"].as_array().context("missing runs")?;
         assert!(runs.len() <= PAGE_MAX);
+        let mut failed = vec![];
         for run in runs {
             ensure!(run["head_sha"] == head, "unexpected workflow run");
             if run["status"] != "completed" {
-                return Ok(true);
+                return Ok(None);
             }
             if matches!(run["conclusion"].as_str(), Some("success" | "skipped")) {
                 continue;
             }
             let attempts = run["run_attempt"].as_u64().filter(|&n| n > 0);
             let attempts = attempts.context("missing attempt")?;
-            if !may_rerun(attempts) {
-                return Ok(false);
-            }
             let id = run["id"].as_u64().context("missing run id")?;
+            if attempts > 1 && run["conclusion"] == "failure" {
+                let path = format!("actions/runs/{id}/attempts/1/jobs?per_page={PAGE_MAX}");
+                for job in page(&self.get(p, &path)?, "jobs")? {
+                    if job["conclusion"] == "failure" && job["head_sha"] == head {
+                        failed.push(field(job, "name")?.to_owned());
+                    }
+                }
+                continue;
+            }
+            if !may_rerun(attempts) {
+                continue;
+            }
             let is_cancelled = run["conclusion"] == "cancelled";
             let what = ["rerun-failed-jobs", "rerun"][usize::from(is_cancelled)];
             let url = endpoint(p, &format!("actions/runs/{id}/{what}"))?;
-            let sent = self
-                .api
-                .0
-                .post(url)
-                .header("Authorization", format!("Bearer {}", self.token))
-                .send_empty();
-            if let Err(error) = sent {
+            if let Err(error) = self.dispatch(url) {
                 eprintln!("Could not rerun failed GitHub jobs: {error}");
-                return Ok(false);
+                continue;
             }
-            return Ok(true);
+            return Ok(None);
         }
-        Ok(false)
+        if failed.is_empty() {
+            return Ok(Some(Checks::default()));
+        }
+        let mut now = self.results(p, branch, head, None)?;
+        now.failed.retain(|name, _| failed.contains(name));
+        Ok(Some(now))
     }
 
     fn results(
@@ -651,12 +670,7 @@ impl Remote for Github {
             let id = run["id"].as_u64().context("missing run id")?;
             assert!(id > 0);
             let url = endpoint(p, &format!("actions/runs/{id}/cancel"))?;
-            let result = self
-                .api
-                .0
-                .post(url)
-                .header("Authorization", format!("Bearer {}", self.token))
-                .send_empty();
+            let result = self.dispatch(url);
             if !matches!(result, Err(ureq::Error::StatusCode(409))) {
                 result?;
             }
