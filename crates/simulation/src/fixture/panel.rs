@@ -425,7 +425,7 @@ fn disputed(plan: &mut Plan, snap: &Snapshot) -> Result<()> {
 struct Listing {
     reason: &'static str,
     says: [(&'static str, &'static [usize]); 2],
-    is_vague: bool,
+    mistake: Option<&'static str>,
     asked: Vec<String>,
 }
 
@@ -452,18 +452,23 @@ impl Model for Listing {
             let says = self.says.iter().find(is_own);
             let says = says.map_or(&[][..], |(_, says)| says);
             let answers = changes == (self.reason == "regression");
-            let is_vague = answers && std::mem::take(&mut self.is_vague);
+            let mistake = answers.then(|| self.mistake.take()).flatten();
             if changes {
-                let grades = json!(["low", "critical"]);
-                if !answers || says.is_empty() {
-                    let mut yes = yes;
-                    yes["severity"] = grades;
-                    return Ok(metered_response(yes, usage));
+                let bugs = if answers { says } else { &[] };
+                let mut vote = if bugs.is_empty() {
+                    yes
+                } else {
+                    json!({"approve":false,"reason":self.reason,"summary":"x"})
+                };
+                vote["severity"] = json!(["low", "critical"]);
+                match mistake {
+                    Some("missing") => {}
+                    Some("empty") => vote["bugs"] = json!([]),
+                    Some("duplicate") => vote["bugs"] = json!([1, 1]),
+                    None => vote["bugs"] = json!(bugs),
+                    _ => unreachable!(),
                 }
-                let bugs = if is_vague { &[1, 1][..] } else { says };
-                let no = json!({"approve":false,"reason":self.reason,"summary":"x",
-                    "bugs":bugs, "severity":grades});
-                return Ok(metered_response(no, usage));
+                return Ok(metered_response(vote, usage));
             }
             let bugs = (0..2).rev().map(|nr| {
                 let ways = json!([{"way": "x", "where": "a.ts:1", "closed": false}]);
@@ -472,7 +477,7 @@ impl Model for Listing {
                         "ways": ways}),
                     false => yes.clone(),
                 };
-                own["nr"] = json!(nr + usize::from(is_vague && nr == 0));
+                own["nr"] = json!(nr + usize::from(mistake.is_some() && nr == 0));
                 own["severity"] = json!(["low", "critical"][nr]);
                 own
             });
@@ -510,22 +515,26 @@ fn together(plan: &mut Plan, snap: &Snapshot) -> Result<()> {
     let review = listed_as(plan, snap, 2)?;
     let (shown, unsure) = ("incomplete", "ambiguous");
     type Told = &'static [usize];
-    let cases: [(&str, [Told; 2], bool, usize, Told); 9] = [
-        (shown, [&[0, 1], &[]], false, 2, &[0, 1]),
-        (shown, [&[0], &[]], false, 4, &[0]),
-        (shown, [&[0], &[]], true, 5, &[0]),
-        ("regression", [&[1], &[]], true, 5, &[1]),
-        (unsure, [&[1], &[1]], false, 5, &[1]),
-        (unsure, [&[1], &[]], false, 5, &[]),
-        ("invalid_probe", [&[1], &[1]], false, 5, &[1]),
-        ("wrong_behavior", [&[0], &[0]], false, 5, &[0]),
-        ("wrong_invariant", [&[1], &[1]], false, 5, &[1]),
+    type Case = (&'static str, [Told; 2], Option<&'static str>, usize, Told);
+    let cases: [Case; 12] = [
+        (shown, [&[0, 1], &[]], None, 2, &[0, 1]),
+        (shown, [&[0], &[]], None, 4, &[0]),
+        (shown, [&[0], &[]], Some("duplicate"), 5, &[0]),
+        ("regression", [&[1], &[]], Some("duplicate"), 5, &[1]),
+        ("regression", [&[1], &[]], Some("empty"), 5, &[1]),
+        ("regression", [&[0, 1], &[]], Some("missing"), 3, &[0, 1]),
+        ("regression", [&[], &[]], Some("missing"), 5, &[]),
+        (unsure, [&[1], &[1]], None, 5, &[1]),
+        (unsure, [&[1], &[]], None, 5, &[]),
+        ("invalid_probe", [&[1], &[1]], None, 5, &[1]),
+        ("wrong_behavior", [&[0], &[0]], None, 5, &[0]),
+        ("wrong_invariant", [&[1], &[1]], None, 5, &[1]),
     ];
-    for (reason, says, is_vague, count, refused) in cases {
+    for (reason, says, mistake, count, refused) in cases {
         let model = Listing {
             reason,
             says: [(GLM, says[0]), ("spare", says[1])],
-            is_vague,
+            mistake,
             asked: vec![],
         };
         let sandbox = Disposable::new(sample(Runtime::Bun))?;
@@ -543,7 +552,10 @@ fn together(plan: &mut Plan, snap: &Snapshot) -> Result<()> {
         assert!(reply == expected, "{case}");
         assert_eq!(team.model.asked.len(), count, "{case}");
         let graded = sheet.meter.calls.iter().filter(|c| c.severity.is_some());
-        assert_eq!(graded.clone().count(), count - usize::from(is_vague));
+        assert_eq!(
+            graded.clone().count(),
+            count - usize::from(mistake.is_some())
+        );
         for call in graded {
             assert_eq!(call.severity, Some(Severity::Low));
             assert_eq!(call.member_severities, [(7, Severity::Critical)]);

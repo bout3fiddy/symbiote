@@ -31,6 +31,7 @@ use Quirk::{Breaks, Cut, Misnumbered, Open, Unfixed, Worse, Wrong};
 #[derive(Default)]
 struct Voice {
     quirks: Vec<(usize, Quirk)>,
+    is_cached: bool,
     drafted: Vec<usize>,
     votes: Vec<(bool, usize)>,
 }
@@ -119,12 +120,9 @@ fn isolated(source: &Repo) -> Result<()> {
     commit(&repo, "other.ts", Some(cache))?;
     tell(&repo, FAR, &ordinary())?;
     for title in TITLES {
-        let call = format!("expect(cached({title}))");
-        let probe = probe(title).replace(&format!("expect({title})"), &call);
-        let probe = format!("import {{ cached }} from './other'\n{probe}");
         let sql = "UPDATE line SET body = json_set(body, '$.claim.probe', ?1)
             WHERE kind = 'bug' AND words = ?2";
-        assert_eq!(repo.write(sql, (probe, title))?, 1);
+        assert_eq!(repo.write(sql, (probe(title, true), title))?, 1);
     }
     prove(&repo, &mut team(vec![])?, TITLES.len())?;
     let (_, team) = ready(&repo, vec![(1, Wrong("three"))], &[3, 3])?;
@@ -175,18 +173,27 @@ fn late(gone: Option<&str>) -> String {
     text
 }
 
-fn probe(title: &str) -> String {
+fn probe(title: &str, is_cached: bool) -> String {
     assert!(!title.is_empty());
+    let (import, value) = if is_cached {
+        (
+            "import { cached } from './other'\n",
+            format!("cached({title})"),
+        )
+    } else {
+        ("", title.to_owned())
+    };
     format!(
-        "import {{ test, expect }} from \"bun:test\"\nimport {{ {title} }} from \"./range\"\n\
-        test(\"{title}\", () => {{\n    expect({title}).toBe({DUE})\n}})"
+        "{import}import {{ test, expect }} from \"bun:test\"\n\
+        import {{ {title} }} from \"./range\"\n\
+        test(\"{title}\", () => {{\n    expect({value}).toBe({DUE})\n}})"
     )
 }
 
 pub(super) fn claim(source: &str, title: &str, harm: Severity) -> Value {
     assert!(source.contains(title));
     let probe = match source == FAR {
-        true => probe(title),
+        true => probe(title, false),
         false => format!("test {title}"),
     };
     json!({"title":title,"probe":probe,"severity":harm})
@@ -352,6 +359,8 @@ fn ready(
     drafted: &[usize],
 ) -> Result<(u64, Team<Voice, Disposable>)> {
     let mut team = team(quirks)?;
+    team.model.is_cached =
+        fixture_text(repo.root.join("other.ts"))?.contains("export const cached");
     let mut controller = Controller {
         repo,
         options: hunting(0),
@@ -468,7 +477,7 @@ impl Model for Voice {
                     let claim = &bug["claim"];
                     let title = claim["title"].as_str().context("missing title")?;
                     assert_eq!(bug["bug"], nr);
-                    assert_eq!(claim["probe"], probe(title));
+                    assert_eq!(claim["probe"], probe(title, self.is_cached));
                     assert!(bug["failure"].is_string());
                 }
             } else if evidence["claim"].is_object() {
@@ -591,17 +600,22 @@ impl Voice {
         let is_out =
             |title: &str| matches!(refusal, Some(Open(own) | Worse(Some(own))) if own == title);
         let out = titles.iter().enumerate().filter(|(_, title)| is_out(title));
-        let out: Vec<_> = out.map(|(nr, _)| nr).collect();
+        let mut out: Vec<_> = out.map(|(nr, _)| nr).collect();
         assert_eq!(out.is_empty(), matches!(refusal, None | Some(Worse(None))));
         let yes = json!({"approve":true,"reason":"supported"});
         if !is_open {
+            if matches!(refusal, Some(Worse(None))) {
+                out.extend(0..titles.len());
+            }
             let told = json!({"where":"range.ts:1","who":"a reader","before":"1","after":"2",
                 "worse":true});
-            return Ok(match refusal {
+            let mut vote = match refusal {
                 None => yes,
                 _ => json!({"differences":[told],"approve":false,"reason":"regression",
-                    "summary":WHY,"bugs":out}),
-            });
+                    "summary":WHY}),
+            };
+            vote["bugs"] = json!(out);
+            return Ok(vote);
         }
         let way = json!({"way":"a second limit","where":"range.ts:1","closed":false});
         let no = json!({"ways":[way],"approve":false,"reason":"incomplete","summary":WHY});

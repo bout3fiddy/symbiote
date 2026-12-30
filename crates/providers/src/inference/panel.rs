@@ -27,8 +27,7 @@ const UNQUOTED: &str = "An invariant is only wrong with quotes: rule, words of t
     and path names it. Something is missing, is not there, or both say the same. Without such \
     words the invariant is right: go on with it as it is.";
 
-const CHANGES_RETRY: &str = "Approve with \"bugs\":[]. For a refusal list only the responsible \
-    bug numbers, once each. Refuse with [] only if you cannot trace the cause. It rejects all.";
+const CHANGES_LIST: &str = include_str!("../../prompts/review_list_changes.txt");
 const EACH_RETRY: &str = "Return one verdict per bug in \"bugs\". Give each listed \"nr\" once, \
     with approve, reason and summary.";
 
@@ -341,7 +340,7 @@ fn listed(mut stage: Value, question: &str) -> Value {
     assert!(!told.is_empty());
     let list = include_str!("../../prompts/review_list.txt");
     let form = match question {
-        CHANGES => include_str!("../../prompts/review_list_changes.txt"),
+        CHANGES => CHANGES_LIST,
         _ => include_str!("../../prompts/review_list_each.txt"),
     };
     let rules = format!("{list}{form}")
@@ -614,24 +613,22 @@ impl Opinion {
         if count == 1 {
             return Self::read(said.clone(), question).map(|own| vec![own]);
         }
-        let bugs = said["bugs"].as_array().map_or(&[][..], Vec::as_slice);
+        let bugs = said["bugs"].as_array()?;
+        let includes = |nr: usize| bugs.iter().any(|own| *own == nr);
         let of = |nr: usize| {
             if question != CHANGES {
                 let own = bugs.iter().find(|own| own["nr"] == nr)?;
                 return Self::read(own.clone(), question);
             }
-            let is_free = !bugs.is_empty() && !bugs.iter().any(|own| *own == nr);
+            let is_free = !bugs.is_empty() && !includes(nr);
             let free = json!({"approve": true, "reason": "supported"});
             let mut own = Self::read(if is_free { free } else { said.clone() }, question)?;
             own.severity = super::grade(&said["severity"][nr]);
             Some(own)
         };
         let is_clear = if question == CHANGES {
-            let is_known = |own: &&Value| (0..count).any(|nr| **own == nr);
-            let is_list = said["bugs"].is_null() || said["bugs"].is_array();
-            let is_once = (0..count).all(|nr| bugs.iter().filter(|own| **own == nr).count() < 2);
-            let is_no = bugs.is_empty() || said["approve"] == false;
-            is_list && is_once && is_no && bugs.iter().all(|own| is_known(&own))
+            let known = (0..count).filter(|nr| includes(*nr)).count();
+            said["approve"] == bugs.is_empty() && known == bugs.len()
         } else {
             bugs.len() == count
         };
@@ -873,7 +870,7 @@ fn vote(
     let is_told = stage["own_test"].is_string();
     let mut left = None;
     let retry = match question {
-        CHANGES => CHANGES_RETRY,
+        CHANGES => CHANGES_LIST,
         _ => EACH_RETRY,
     };
     let is_clear = |said: &Value| count == 1 || Opinion::each(said, question, count).is_some();
