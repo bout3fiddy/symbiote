@@ -282,22 +282,43 @@ impl Repo {
         assert!(now_ms > 0);
         let main = self.base().ok().map(|base| (base.head, base.branch));
         let (head, branch) = main.unwrap_or_default();
-        let sql = "SELECT json_quote(line.id) FROM line JOIN run ON run.id = line.run
-            WHERE line.kind = 'fix' AND line.state = 'waiting' AND line.after_ms <= ?3
-                AND line.body ->> '$.attempts.held' IS NOT NULL
-                AND (run.record ->> '$.run.base.branch' <> ?2 OR EXISTS (
+        let sql = "WITH held AS (
+            SELECT line.id, line.run, line.after_ms,
+                bug.body ->> '$.update' IS NOT NULL AS updating,
+                run.record ->> '$.run.base.head' = ?1 AS same,
+                run.record ->> '$.run.base.branch' <> ?2 OR EXISTS (
                     SELECT 1 FROM baseline WHERE json_array_length(failures) > 0
-                        AND key = ?1 || ':' || (line.body ->> '$.attempts.held')))";
-        let held = self.read::<u64>(sql, (head, branch, now_ms))?;
-        assert!(held.iter().all(|row| *row > 0));
-        if held.is_empty() {
+                        AND key = ?1 || ':' || (line.body ->> '$.attempts.held')) AS blocked
+            FROM line JOIN run ON run.id = line.run
+            LEFT JOIN line AS bug ON bug.id = run.record ->> '$.run.bug'
+            WHERE line.kind = 'fix' AND line.state = 'waiting'
+                AND line.body ->> '$.attempts.held' IS NOT NULL
+                AND run.record ->> '$.outcome' IS NULL AND run.id NOT IN (SELECT id FROM working)
+        ) SELECT json_array(id, iif(blocked OR same, NULL, run)) FROM held
+            WHERE updating AND NOT same AND NOT blocked
+                OR after_ms <= ?3 AND (blocked OR updating AND same)";
+        let at = (&head, &branch, now_ms);
+        type Held = (u64, Option<u64>);
+        if self.read::<Held>(sql, at)?.is_empty() {
             return Ok(());
         }
         let until_ms = now_ms.saturating_add(REST_MS);
         assert!(until_ms > now_ms);
         self.change(|db| {
-            let mut held = held.iter();
-            held.try_for_each(|row| line::hold(db, *row, until_ms))
+            for (row, run) in rows::<Held>(db, sql, at)? {
+                let Some(run) = run else {
+                    line::hold(db, row, until_ms)?;
+                    continue;
+                };
+                let trace = journal::trace(db, run)?.context("missing update")?;
+                let bug = trace.run.bug.context("update without a bug")?;
+                assert!(!trace.is_pending());
+                finish(db, trace.run, Outcome::Stale)?;
+                let again = "UPDATE line SET state = 'waiting', outcome = NULL, after_ms = 0
+                    WHERE id = ?1 AND run = ?2 AND outcome = 'stale'";
+                ensure!(db.execute(again, (bug, run))? == 1, "the update changed");
+            }
+            Ok(())
         })
     }
 }

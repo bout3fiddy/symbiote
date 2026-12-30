@@ -624,14 +624,12 @@ impl Round {
     }
 
     fn renew(&mut self, controller: &Controller<'_>) -> Result<bool> {
-        if !matches!(self.next.step, Step::Verify(_) | Step::Repair(_)) {
+        if self.plan.update.is_some()
+            || !matches!(self.next.step, Step::Verify(_) | Step::Repair(_))
+        {
             return Ok(false);
         }
         let is_held = self.next.attempts.held.is_some();
-        if self.plan.update.is_some() {
-            ensure!(!is_held, "the update has to be resolved on a newer main");
-            return Ok(false);
-        }
         let (run, plan, snapshot) = match self.on_main(controller) {
             Ok(Some(moved)) => moved,
             Err(why) if is_held => return Err(why),
@@ -712,7 +710,8 @@ impl Round {
         }
         let can_ask = controller.options.may_ask(rank);
         let is_open = |step: &Step| step.action().filter(|step| can_ask || step.is_free());
-        if is_open(&self.next.step).is_none() {
+        let held_update = self.plan.update.is_some() && self.next.attempts.held.is_some();
+        if held_update || is_open(&self.next.step).is_none() {
             return Ok(None);
         }
         if self.is_outdated(controller.repo)? {

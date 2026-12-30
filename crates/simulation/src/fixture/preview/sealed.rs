@@ -570,6 +570,28 @@ fn broken_before() -> Result<()> {
     let run = worked(&repo, Says::Yes, &[CURED])?;
     assert_eq!(run.outcome, Outcome::Interrupted, "blamed the update");
     assert_eq!(repo.above(row)?[0].outcome, None);
+    wake(&repo)?;
+    repo.write("DELETE FROM baseline", [])?;
+    let mut controller = Controller {
+        repo: &repo,
+        options: hunting(0),
+        emit: &mut |_| {},
+    };
+    let waiting = controller.pick(&mut Held::new(), team(Says::Yes, &[CURED]).models())?;
+    assert!(waiting.is_none(), "retried on the broken base");
+    let fix = repo.rows(Some(Kind::Fix), None)?.remove(0);
+    assert_eq!(fix.state, Progress::Waiting);
+    assert!(fix.after_ms > now_ms()?);
+    intent::commit(&repo, "types.ts", Some("process.exit(0)\n"))?;
+    let fresh = worked(&repo, Says::Yes, &[CURED])?;
+    assert_eq!(fresh.outcome, Outcome::Ready);
+    assert_eq!(fresh.ticket.bug, Some(row));
+    assert_ne!(fresh.ticket.id, run.ticket.id);
+    assert_eq!(fresh.ticket.base, repo.base()?);
+    assert_eq!(stages(&repo, fresh.ticket.id)?[0], "resolved");
+    let retired = repo.above(fix.id)?.remove(0);
+    assert_eq!(retired.outcome, Some(Outcome::Stale));
+    assert_eq!(retired.takes, fix.takes, "tried the old candidate");
     Ok(())
 }
 
