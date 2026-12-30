@@ -90,8 +90,8 @@ pub fn run<H: Host>(repo: &Repo, settings: &Settings, host: &H) -> Result<()> {
     std::fs::create_dir_all(&settings.home)?;
     if let Some(limit) = settings.usd_per_day {
         assert!(limit.is_finite() && limit > 0.0);
-        symbiote_providers::budget::index_days(&settings.home)?;
     }
+    symbiote_providers::budget::index_days(&settings.home)?;
     let service = Service {
         repo,
         settings,

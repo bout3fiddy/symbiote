@@ -175,6 +175,7 @@ pub struct Options<'a> {
     pub only_requested: bool,
     pub turn: Option<symbiote_core::Stage>,
     pub grants: &'a [Grant],
+    pub spent: &'a (dyn Fn(u64) -> Result<u64> + Sync),
     pub hunts: Hunts,
     pub hunts_per_day: u32,
     pub runtime: Option<Runtime>,

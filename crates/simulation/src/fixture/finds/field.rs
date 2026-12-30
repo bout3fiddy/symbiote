@@ -1,13 +1,25 @@
 use super::*;
 use symbiote_engine::PLACES_BYTES_MAX;
+use symbiote_providers::budget;
 use symbiote_providers::catalog::{GRANTS, KIMI};
 
 fn portion(repo: &Repo, now: u64) -> Result<(u8, u64, u64)> {
-    let money = repo.portion(&GRANTS[0], now)?;
+    let money = repo.portion(&GRANTS[0], now, &|at| {
+        budget::spent(&repo.state_dir, &repo.project(), at)
+    })?;
     Ok((money.percent, money.limit, money.spent))
 }
 
 fn charge(repo: &Repo, id: u64, when: u64, amount: u64, result: &str) -> Result<()> {
+    budget::index_days(&repo.state_dir)?;
+    let paid = "INSERT INTO request (key, project, run, attempt, model, refusals, at_ms,
+        closes_ms, ended_ms, settled_ms, charge)
+        VALUES ('test', ?1, ?2, ?3, ?4, 0, ?3, ?3, ?3, ?3, json_object('answered',?5))";
+    budget::store(&repo.state_dir).change(|db| {
+        let params = (repo.project(), id, when, ERGO, amount * 1_000_000);
+        assert_eq!(db.execute(paid, params)?, 1);
+        Ok(())
+    })?;
     let (hunter, found) = match result {
         "dry" => (ERGO, "no_finding"),
         _ => (KIMI, "found"),
@@ -58,6 +70,9 @@ pub(super) fn money() -> Result<()> {
     charge(&repo, 9, now, 1, "approved")?;
     charge(&repo, 10, now + 5, 300, "approved")?;
     assert_eq!(portion(&repo, now + 10)?.0, 20);
+    assert_eq!(portion(&repo, later)?, (20, 60_000_000, 300_000_000));
+    let before = later - 1;
+    assert_eq!(portion(&repo, before)?, (20, 60_200_000, 301_000_000));
     Ok(())
 }
 
@@ -97,6 +112,7 @@ fn funded(repo: &Repo, held: &mut Held, crew: &Hunters) -> Result<Task> {
         repo,
         options: Options {
             grants: GRANTS,
+            spent: &|at| budget::spent(&repo.state_dir, &repo.project(), at),
             hunts: Hunts::Wait,
             ..options()
         },
@@ -196,6 +212,14 @@ pub(super) fn entrance(proves: bool) -> Result<()> {
     assert_eq!(finish(&repo, &mut held, judge, &mut crew)?, Outcome::Ready);
     let writer = crew.model.asked.iter().find(|call| call.step == "repair");
     assert!(!writer.context("no writer")?.messages.contains("changes="));
-    assert_eq!(portion(&repo, now_ms()?)?.0, 10);
+    let now = now_ms()?;
+    let money = repo.portion(&GRANTS[0], now, &|at| {
+        assert_eq!(at, now, "read the ledger again for a saved look");
+        budget::spent(&repo.state_dir, &repo.project(), at)
+    })?;
+    assert_eq!(money.percent, 10);
+    repo.feedback(id, symbiote_core::Feedback::FalsePositive)?;
+    assert_eq!(portion(&repo, now)?.0, 5);
+    repo.feedback(id, symbiote_core::Feedback::Useful)?;
     landed(&repo, 0)
 }

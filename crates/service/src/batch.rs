@@ -490,6 +490,9 @@ impl<H: Host> Pool<'_, H> {
                 only_requested: false,
                 turn: None,
                 grants: symbiote_providers::catalog::GRANTS,
+                spent: &|now| {
+                    symbiote_providers::budget::spent(&settings.home, &repo.project(), now)
+                },
                 hunts: Hunts::Follow,
                 hunts_per_day: settings.hunts_per_day,
                 runtime: settings.runtime,

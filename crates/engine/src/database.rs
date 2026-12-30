@@ -206,6 +206,9 @@ pub(crate) fn store(state_dir: &Path) -> Database {
             WHERE kind = 'bug';
             CREATE INDEX IF NOT EXISTS automatic_search ON run (id)
             WHERE record ->> '$.run.search.after' IS NOT NULL;
+            CREATE INDEX IF NOT EXISTS run_account ON run
+                (record -> '$.run.search', id, record -> '$.run.account')
+                WHERE json_type(record, '$.run.search') = 'text';
             CREATE TABLE IF NOT EXISTS hunt_context (
                 bug INTEGER PRIMARY KEY REFERENCES line(id) ON DELETE CASCADE,
                 record TEXT NOT NULL

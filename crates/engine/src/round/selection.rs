@@ -22,6 +22,7 @@ pub(super) struct Selection {
     pub(super) bug: Option<u64>,
     pub(super) row: Option<u64>,
     pub(super) search: Option<state::Search>,
+    pub(super) pool: Option<u64>,
     pub(super) hunt: Option<u64>,
     pub(super) finder: Option<String>,
     pub(super) known: Option<Known>,

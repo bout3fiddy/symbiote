@@ -69,6 +69,8 @@ pub struct Ticket {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub search: Option<Search>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pool: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hunt: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub finder: Option<String>,

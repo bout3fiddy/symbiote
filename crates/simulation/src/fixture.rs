@@ -603,6 +603,7 @@ fn hunting(hunts_per_day: u32) -> Options<'static> {
         only_requested: false,
         turn: None,
         grants: &[],
+        spent: &|_| Ok(0),
         hunts: Hunts::Follow,
         hunts_per_day,
         runtime: None,

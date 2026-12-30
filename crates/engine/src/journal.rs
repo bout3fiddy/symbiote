@@ -1242,6 +1242,7 @@ pub(crate) fn save(db: &Saving<'_>, trace: &Trace) -> Result<()> {
         .clone()
         .any(|call| call.member_votes.len().max(call.member_severities.len()) > 2);
     let record = if pile
+        || trace.run.pool.is_some()
         || calls.any(|call| call.case_bytes.is_some() || !call.member_severities.is_empty())
     {
         let mut record = json!(trace);
@@ -1253,6 +1254,9 @@ pub(crate) fn save(db: &Saving<'_>, trace: &Trace) -> Result<()> {
         });
         let key = if pile { "pile_notes" } else { "call_notes" };
         record["run"][key] = json!(notes);
+        if let Some(total) = trace.run.pool {
+            record["run"]["account"] = json!(trace.account(total));
+        }
         database::record(&record, TRACE_BYTES_MAX)?
     } else {
         database::record(trace, TRACE_BYTES_MAX)?

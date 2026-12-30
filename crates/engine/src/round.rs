@@ -267,12 +267,14 @@ impl<'a> Controller<'a> {
             if !active.is_empty() {
                 continue;
             }
-            let budget = self.repo.portion(grant, now_ms()?)?;
+            let now = now_ms()?;
+            let budget = self.repo.portion(grant, now, options.spent)?;
             if budget.spent >= budget.limit {
                 continue;
             }
             let ground = self.ground(known)?;
-            let selection = grant.select(ground, hunters)?;
+            let mut selection = grant.select(ground, hunters)?;
+            selection.pool = Some(budget.total);
             let mut plan = ground.general()?.clone();
             plan.hunter_model.clone_from(&selection.finder);
             assert!(plan.hunter_model.is_some());
@@ -541,6 +543,7 @@ impl<'a> Controller<'a> {
             bug: selection.bug,
             row: selection.row,
             search: selection.search.take(),
+            pool: selection.pool,
             hunt: selection.hunt,
             finder: selection.finder.take(),
         };

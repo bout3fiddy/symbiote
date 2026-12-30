@@ -79,7 +79,8 @@ pub fn store(home: &Path) -> Database {
 }
 
 pub fn index_days(home: &Path) -> Result<()> {
-    let sql = "CREATE INDEX IF NOT EXISTS request_day ON request (project, at_ms)";
+    let sql = "CREATE INDEX IF NOT EXISTS request_cost ON request (project, at_ms, nano_usd)
+        WHERE charge IS NOT NULL AND charge IS NOT '\"refused\"'";
     store(home).change(|db| Ok(db.execute_batch(sql)?))
 }
 
@@ -96,6 +97,14 @@ pub(super) fn due_at(home: &Path, now: u64) -> Result<Vec<Sent>> {
     Ok(due)
 }
 
+pub fn spent(home: &Path, project: &str, now: u64) -> Result<u64> {
+    let first = now.saturating_sub(symbiote_core::share::PERIOD_MS - 1);
+    assert!(!project.is_empty());
+    assert!(first <= now);
+    let (paid, _) = charges(home, project, first, now)?;
+    Ok(paid)
+}
+
 pub fn spent_today(home: &Path, project: &str) -> Result<f64> {
     let (total, paid) = project_today(home, project)?;
     assert!(total >= paid);
@@ -109,21 +118,28 @@ pub fn project_today(home: &Path, project: &str) -> Result<(f64, f64)> {
     assert!(!project.is_empty());
     assert!(start.is_multiple_of(DAY_MS));
     assert!(start <= now && now < start + DAY_MS);
-    let sql = "SELECT json_array(coalesce(sum(coalesce(nano_usd, ?4)), 0),
-            (SELECT count(*) FROM request INDEXED BY request_open
-             WHERE project = ?1 AND charge IS NULL))
-        FROM request INDEXED BY request_day
-        WHERE project = ?1 AND at_ms >= ?2 AND at_ms < ?3
-          AND charge IS NOT NULL AND charge IS NOT '\"refused\"'";
-    let params = (project, start, start + DAY_MS, LOST_NANO_USD);
-    let mut total = store(home).read::<(u64, u64)>(sql, params)?;
-    assert!(total.len() <= 1);
-    let (paid, open) = total.pop().context("missing request ledger")?;
-    assert!(open <= OPEN_MAX as u64);
+    let (paid, open) = charges(home, project, start, start + DAY_MS - 1)?;
     Ok((
         (paid + open * HOLD_NANO_USD) as f64 / 1e9,
         paid as f64 / 1e9,
     ))
+}
+
+fn charges(home: &Path, project: &str, first: u64, last: u64) -> Result<(u64, u64)> {
+    assert!(first <= last);
+    assert!(last - first < DAY_MS);
+    let sql = "SELECT json_array(coalesce(sum(coalesce(nano_usd, ?4)), 0),
+            (SELECT count(*) FROM request INDEXED BY request_open
+             WHERE project = ?1 AND charge IS NULL))
+        FROM request INDEXED BY request_cost
+        WHERE project = ?1 AND at_ms >= ?2 AND at_ms <= ?3
+          AND charge IS NOT NULL AND charge IS NOT '\"refused\"'";
+    let params = (project, first, last, LOST_NANO_USD);
+    let mut total = store(home).read::<(u64, u64)>(sql, params)?;
+    assert!(total.len() <= 1);
+    let (paid, open) = total.pop().context("missing request ledger")?;
+    assert!(open <= OPEN_MAX as u64);
+    Ok((paid, open))
 }
 
 pub(crate) fn keys(home: &Path) -> Result<Vec<String>> {
