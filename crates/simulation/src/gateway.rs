@@ -31,7 +31,7 @@ fn context_policy() -> Result<()> {
         max_tokens: profile.tokens_max,
         can_call: false,
         origin: None,
-        first_request: None,
+        last_request: None,
         keep: None,
     };
     let encoded = encode(request)?;

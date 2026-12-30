@@ -273,7 +273,7 @@ fn ask(
         messages: &[Message::User("find a bug".into())],
         can_call: false,
         origin: Some(origin),
-        first_request: None,
+        last_request: None,
         keep: None,
     });
     (reply, model.take_failure_usage())

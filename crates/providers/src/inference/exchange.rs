@@ -128,8 +128,8 @@ pub(super) struct Exchange<'a> {
 #[derive(Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Conversation {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    first_request: Option<u64>,
+    #[serde(rename = "first_request", skip_serializing_if = "Option::is_none")]
+    last_request: Option<u64>,
     #[serde(default)]
     effort: Effort,
     model: String,
@@ -563,7 +563,7 @@ impl Conversation {
         messages.push(Message::User(briefed(&order, id)));
         Some(Self {
             messages,
-            first_request: self.first_request,
+            last_request: self.last_request,
             model: self.model,
             effort,
             base: self.base,
@@ -760,7 +760,7 @@ impl Conversation {
         };
         self.messages.push(Message::User(next));
         Self {
-            first_request: self.first_request,
+            last_request: self.last_request,
             model: self.model,
             effort: self.effort,
             tried: self.tried,
@@ -878,7 +878,7 @@ impl Conversation {
             can_call: !self.wrapping,
             messages: &self.messages,
             origin: task.origin,
-            first_request: self.first_request,
+            last_request: self.last_request,
             keep: Some(keep),
         }
     }
@@ -913,7 +913,7 @@ impl Conversation {
         let profile = resolve(next)?;
         self.effort = effort;
         let before = std::mem::replace(&mut self.model, next.to_owned());
-        self.first_request = None;
+        self.last_request = None;
         self.instead_of.get_or_insert(before);
         meter.model = meter.model.take().map(|_| profile.id.into());
         self.corrections = Corrections::default();
@@ -959,7 +959,7 @@ impl Conversation {
         (task, desk): (&Exchange<'_>, &mut Desk<'_>),
         meter: &mut Meter,
     ) -> Result<Option<Value>> {
-        self.first_request = self.first_request.or(reply.usage.request);
+        self.last_request = reply.usage.request.or(self.last_request);
         let Response {
             text,
             reasoning,

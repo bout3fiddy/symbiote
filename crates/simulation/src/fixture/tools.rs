@@ -166,18 +166,14 @@ impl Model for LongThoughtModel {
         let (model, origin) = (input.profile.id, input.origin);
         let send = || self.pace.send(model, origin)?.ok().context("held back");
         let busy = (self.calls == 2).then(send).transpose()?;
-        let sent = self
-            .pace
-            .reserve(model, origin, input.first_request, |_| true)?;
+        let last = input.last_request;
+        let sent = self.pace.reserve(model, origin, last, |_| true)?;
         let sent = sent.ok().context("waited on a busy account")?;
         if self.calls == 10 {
-            assert_eq!(input.first_request, Some(1), "lost the account on resume");
+            assert_eq!(last, Some(sent.id - 1), "lost the last reply");
         }
-        assert_eq!(
-            sent.key.ends_with("_B"),
-            busy.is_some(),
-            "lost the conversation"
-        );
+        let on_b = (2..12).contains(&self.calls);
+        assert_eq!(sent.key.ends_with("_B"), on_b, "lost the conversation");
         if self.calls == 0 {
             let sibling = send()?;
             assert_ne!(sibling.key, sent.key);

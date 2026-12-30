@@ -217,13 +217,13 @@ impl Pace {
         &self,
         model: &str,
         origin: Option<&Origin>,
-        first_request: Option<u64>,
+        last_request: Option<u64>,
         available: impl Fn(&str) -> bool,
     ) -> Result<Result<Sent, u64>> {
         assert!(!model.is_empty());
         assert!(origin.is_none_or(|from| from.run > 0));
         let local = |key: &str| self.accounts.contains_key(key) && available(key);
-        self.change(|books| books.send(model, origin, first_request, local))
+        self.change(|books| books.send(model, origin, last_request, local))
     }
 
     pub fn settle(&self, sent: &Sent, charge: &Charge) -> Result<()> {

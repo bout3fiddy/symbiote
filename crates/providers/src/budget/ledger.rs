@@ -46,7 +46,7 @@ const _: () = {
 #[derive(Deserialize)]
 struct Last {
     key: String,
-    first: Option<String>,
+    preferred: Option<String>,
     is_refused: bool,
 }
 
@@ -295,10 +295,10 @@ impl<'a> Books<'a> {
             let wait_ms = account.call_wait_ms(self.now).max(full_ms);
             let share = sent * FLYING_MAX / at_once;
             let last = last.as_ref();
-            let away = last.is_some_and(|last| last.first.as_ref() != Some(key));
+            let away = last.is_some_and(|last| last.preferred.as_ref() != Some(key));
             let refused = last.is_some_and(|last| last.is_refused && last.key == *key);
             let moved = last.is_some_and(|last| last.key != *key);
-            (wait_ms, account.resting, refused, away, moved, share, key)
+            (wait_ms, away, account.resting, refused, moved, share, key)
         });
         let (wait_ms, .., key) = ways.min().context("no key")?;
         assert!(wait_ms >= self.accounts[key].call_wait_ms(self.now));
@@ -309,7 +309,7 @@ impl<'a> Books<'a> {
         &mut self,
         model: &str,
         origin: Option<&Origin>,
-        first_request: Option<u64>,
+        last_request: Option<u64>,
         local: impl Fn(&str) -> bool,
     ) -> Result<Result<Sent, u64>> {
         let project = origin.map(|origin| origin.project.as_str());
@@ -321,12 +321,12 @@ impl<'a> Books<'a> {
         let looks = unknown.into_iter();
         let look_ms = looks.map(|next| next.saturating_sub(self.now).max(BLOCKED_MS));
         let sql = "SELECT json_object('key', key,
-                'first', (SELECT key FROM request
+                'preferred', (SELECT key FROM request
                     WHERE id = ?4 AND project IS ?1 AND run IS ?2 AND model = ?3),
                 'is_refused', json(iif(charge = '\"refused\"', 'true', 'false')))
             FROM request WHERE project IS ?1 AND run IS ?2 AND model = ?3
             ORDER BY id DESC LIMIT 1";
-        let last = rows(self.db, sql, (project, run, model, first_request))?.pop();
+        let last = rows(self.db, sql, (project, run, model, last_request))?.pop();
         let (free_ms, key) = self.pick(last, local)?;
         let wait_ms = free_ms.max(look_ms.max().unwrap_or_default());
         if wait_ms > 0 {
