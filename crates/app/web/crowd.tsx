@@ -6,7 +6,7 @@ import type { Stop, Wait } from './queue'
 import { box_most } from './queue'
 
 export type Held = { stop: number; seats: Seats }
-type Spot = { left: number; right: number; top: number; floor: number; exit_x: number; exit_y: number }
+export type Spot = { left: number; right: number; top: number; floor: number; exit_x: number; exit_y: number }
 type Rider = { wait: Wait; stop: number; seat: number; gone_ms: number }
 export type Seats = (number | null)[]
 

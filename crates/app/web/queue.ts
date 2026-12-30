@@ -74,18 +74,20 @@ export const box_most = 3
 
 const box_of = (file: string, waits: Wait[]): Box => ({ id: Math.min(...waits.map(({ row }) => row.id)), file, waits })
 
+const stacked = (waits: Wait[]) => Array.from({ length: Math.ceil(waits.length / box_most) }, (_, k) => waits.slice(k * box_most, (k + 1) * box_most))
+
 export function boxes_of(waits: Wait[], known: Yard['piles']): Box[] {
   const by_id = new Map(waits.map((wait) => [wait.row.id, wait]))
   const boxes = (known?.piles ?? []).flatMap(({ tie, rule, leaves_ms, bugs }): Box[] => {
     const own = bugs.flatMap((id) => by_id.get(id) ?? [])
     for (const { row } of own) by_id.delete(row.id)
-    return own.length ? [{ ...box_of(own[0]!.file, own), rule: tie === 'rule' ? rule ?? undefined : undefined, leaves_ms: leaves_ms ?? undefined }] : []
+    return stacked(own).map((part) => ({ ...box_of(part[0]!.file, part), rule: tie === 'rule' ? rule ?? undefined : undefined, leaves_ms: leaves_ms ?? undefined }))
   })
   const files = new Map<string, Wait[]>()
   for (const wait of by_id.values()) {
     if (wait.row.harm === 'critical') boxes.push(box_of(wait.file, [wait]))
     else files.set(wait.file, [...(files.get(wait.file) ?? []), wait])
   }
-  for (const [file, own] of files) for (let k = 0; k < own.length; k += box_most) boxes.push(box_of(file, own.slice(k, k + box_most)))
+  for (const [file, own] of files) boxes.push(...stacked(own).map((part) => box_of(file, part)))
   return boxes.sort((a, b) => b.waits.length - a.waits.length || a.waits[0]!.from_ms - b.waits[0]!.from_ms)
 }

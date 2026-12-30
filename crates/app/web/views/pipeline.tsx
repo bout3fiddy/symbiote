@@ -11,6 +11,7 @@ import type { Seats as Seated } from '../crowd'
 import { Crowd, depth_of, is_roomy, large, plain, seat, stack_depth, stacks_in, use_spots } from '../crowd'
 import type { Run } from '../store'
 import { minute_ms } from '../store'
+import { Chunks } from './chunks'
 import { use_rules } from './invariants'
 
 const hour_ms = 60 * minute_ms
@@ -146,7 +147,7 @@ function Platform({ name, working, cells, stuck, now }: { name: string; working:
         const run = by_id.get(seats.current[k] ?? -1)
         if (run) shown.current[k] = run
         const last = shown.current[k]
-        return last ? <a key={k} data-off={run ? undefined : ''} tabIndex={run ? 0 : -1} aria-hidden={!run} href={to_inside('run', last.id)} title={`${file_of(last)}${last.with?.length ? `, ${last.with.length + 1} bugs together` : ''}${now ? `, ${span(now - since(last))}` : ''}`} aria-label={`${name}: ${file_of(last)}`}><Agent size={28} does={name} wears={name} seed={k * 7 + 1} />{!!last.with?.length && <span class="carries">{[last.id, ...last.with].map((id) => <i key={id} />)}</span>}</a> : <span key={k} />
+        return last ? <a key={k} data-off={run ? undefined : ''} tabIndex={run ? 0 : -1} aria-hidden={!run} href={to_inside('run', last.id)} title={`${file_of(last)}${last.with?.length ? `, ${last.with.length + 1} bugs together` : ''}${now ? `, ${span(now - since(last))}` : ''}`} aria-label={`${name}: ${file_of(last)}`}><Agent size={28} does={name} wears={name} seed={k * 7 + 1} /></a> : <span key={k} />
       })}
       <span class="more-of"><Words kind="small" firm tone="work">{more > 0 ? `+${more}` : ''}</Words></span>
       {stuck && <span class="nobody" role="img" aria-label="Nobody on it" title="Nobody on it" />}
@@ -252,6 +253,7 @@ export function Pipeline({ facts, now, narrow }: { facts: Facts; now: number; na
       </div>
       <Past day={day} at={moment} turn={move} plays={plays} play={play} />
       <div class="tracks" ref={line}><div class="deck"><Band pad={false}>{[]}</Band></div><ol class="metro">{metro}</ol>{crowd}</div>
+      <Chunks facts={facts} stops={stops} boxes={boxes} names={names} spots={spots} now={is_past ? 0 : now} />
       {chosen?.action === pile ? <Boxes boxes={boxes} names={names} now={at} /> : chosen && <Inside stop={chosen} now={at} is_past={is_past} />}
     </div>
   )
