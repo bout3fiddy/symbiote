@@ -19,7 +19,7 @@ pub(crate) use rule::leave_behind;
 use rusqlite::{Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use symbiote_core::accept::Priority;
 use symbiote_core::economy::Searches;
 pub use symbiote_core::intent::Said;
@@ -835,19 +835,19 @@ impl Repo {
         type Member = (Option<Severity>, u64);
         type Offer = (Waiting, Option<String>, u8, Option<Vec<Member>>);
         let rows = db.read::<Offer>(&sql, (now_ms, only_requested))?;
-        let returned = rows.iter().any(|(_, _, drafted, _)| *drafted > 0);
-        let mut targets = BTreeMap::new();
+        let paths = rows
+            .iter()
+            .filter_map(|(row, target, draft, _)| Some((row.id, target.as_deref()?, *draft > 0)));
+        let targets = symbiote_core::line::draft_targets(paths);
         let mut waiting = Vec::with_capacity(rows.len());
-        for (mut row, target, drafted, rest) in rows {
-            if returned && let Some(target) = target {
-                targets.insert(row.id, (target, drafted > 0));
-            }
+        for (row, _, _, rest) in &rows {
+            let mut row = *row;
             if let Some(rest) = rest {
                 let key = |&(harm, since): &Member| {
                     Priority::on_turn(harm.unwrap_or_default(), since, ordinary_ms)
                 };
                 let own = (row.harm, row.added_ms);
-                let best = rest.into_iter().chain([own]).min_by_key(key);
+                let best = rest.iter().copied().chain([own]).min_by_key(key);
                 (row.harm, row.added_ms) = best.unwrap_or(own);
             }
             waiting.push(row);

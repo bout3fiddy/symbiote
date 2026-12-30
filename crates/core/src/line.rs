@@ -3,7 +3,7 @@ use crate::bug::{is_miss, is_real};
 use crate::{Action, Lens, Outcome, Severity};
 use serde::{Deserialize, Serialize};
 use std::cmp::Reverse;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 pub const OPEN_MAX: u32 = 65_536;
 const FRESH_SHARE: u32 = 4;
@@ -380,9 +380,26 @@ pub fn line_up(mut waiting: Vec<Waiting>, seats: &Seats, last: Last) -> Vec<Wait
     waiting
 }
 
+pub fn draft_targets<'a>(
+    rows: impl Iterator<Item = (u64, &'a str, bool)> + Clone,
+) -> BTreeMap<u64, (&'a str, bool)> {
+    let drafts = rows
+        .clone()
+        .filter_map(|(_, path, draft)| draft.then_some(path));
+    let paths = BTreeSet::from_iter(drafts);
+    if paths.is_empty() {
+        return BTreeMap::new();
+    }
+    let same = rows.filter(|(_, path, _)| paths.contains(path));
+    let targets = BTreeMap::from_iter(same.map(|(id, path, draft)| (id, (path, draft))));
+    assert!(targets.len() >= paths.len());
+    assert!(targets.keys().all(|id| *id > 0));
+    targets
+}
+
 pub fn prefer_drafts(
     offered: &mut [Waiting],
-    targets: &BTreeMap<u64, (String, bool)>,
+    targets: &BTreeMap<u64, (&str, bool)>,
     ordinary_ms: Option<u64>,
 ) {
     if targets.is_empty() {
@@ -401,6 +418,9 @@ pub fn prefer_drafts(
         group.push((at, *drafted));
     }
     for group in groups.values() {
+        if group.is_sorted_by_key(|(_, drafted)| !drafted) {
+            continue;
+        }
         let rows = group.iter().map(|&(at, drafted)| (offered[at], drafted));
         let mut rows = Vec::from_iter(rows);
         rows.sort_by_key(|(_, drafted)| !drafted);

@@ -1126,6 +1126,11 @@ fn shared_rule() -> Result<()> {
 }
 
 fn returned() -> Result<()> {
+    let rows = (1..=10_000).map(|id| (id, if id <= 2 { "one" } else { "other" }, id == 2));
+    let targets = symbiote_core::line::draft_targets(rows);
+    assert_eq!(targets.len(), 2);
+    assert_eq!(targets[&1], ("one", false));
+    assert_eq!(targets[&2], ("one", true));
     let dir = tempdir()?;
     let repo = proven(dir.path(), &[("one", Severity::Medium)])?;
     assert_eq!(first_with(&repo, hunting(0))?, (Repair, 1));
