@@ -35,6 +35,7 @@ pub(super) fn replay() -> Result<()> {
     finished(&repo)?;
     unlanded(&repo)?;
     drafts()?;
+    resumed_cost()?;
     vetoed()?;
     above()?;
     declined()?;
@@ -305,6 +306,48 @@ fn drafts() -> Result<()> {
         ("review", MIMO, [0, 0], [4, 4], 0, 1),
     ];
     check_quarters(&repo.report(50)?["standings"], &each)
+}
+
+fn resumed_cost() -> Result<()> {
+    use symbiote_core::economy::price;
+    let dir = tempdir()?;
+    let repo = init(dir.path(), sample(Runtime::Bun))?;
+    let mut stages = [
+        stage("repair", "proposed", &[(KIMI, None, 2)]),
+        stage("review", "rejected", &[(GLM, Some("rejected"), 3)]),
+        stage(
+            "repair",
+            "proposed",
+            &[(GLM, Some("no_answer"), 5), (ERGO, None, 7)],
+        ),
+        stage("review", "approved", &[(QWEN, Some("approved"), 11)]),
+    ];
+    for (at, step) in stages.iter_mut().enumerate() {
+        step["started_ms"] = json!((at + 1) * 600_000);
+        step["duration_ms"] = json!(0);
+    }
+    stages[2]["meter"]["model"] = json!(ERGO);
+    record(&repo, 1, 0, Outcome::Landed, json!(stages))?;
+    assert!(repo.write("DELETE FROM attempt", [])? > 0);
+    for (at, result, cost) in [(0, "interrupted", 13), (1, "error", 17)] {
+        let mut lost = stage("repair", result, &[(MIMO, None, cost)]);
+        lost["started_ms"] = json!(1 + at * 1_300_000);
+        lost["duration_ms"] = json!(60_000);
+        let sql = "INSERT INTO attempt VALUES (1, ?1, ?2)";
+        assert_eq!(repo.write(sql, (at, lost.to_string()))?, 1);
+    }
+    let plan = repo.plan(repo.discover(None)?, Runtime::Bun)?;
+    let books = plan.economy.books;
+    let total = price(0.058, 2.0);
+    assert!((books.lambda * total - 1.0).abs() < 1e-9);
+    assert!(books.value(0).abs() < 1e-9);
+    assert!((books.value(1) - price(0.018, 1.0) / total).abs() < 1e-9);
+    let mut rows = plan.standings.rows();
+    let lost = rows.find(|(job, model, ..)| (*job, *model) == (Action::Repair, MIMO));
+    let lost = lost.context("missing failed repair")?.2;
+    assert_eq!(lost.tries, [0.0; 2]);
+    assert!(lost.open > 0.0);
+    Ok(())
 }
 
 fn vetoed() -> Result<()> {

@@ -35,6 +35,28 @@ impl Proven {
 }
 
 impl Trace {
+    fn outcome_for_writers(
+        &self,
+        stages: &[&Stage],
+        end: Outcome,
+        proven: &Proven,
+    ) -> (bool, bool) {
+        assert!(!stages.is_empty());
+        let writers = stages.iter().filter(|stage| stage.is_draft());
+        let mut writers = writers.map(|stage| stage.meter.model.as_deref().unwrap_or_default());
+        let is_ours = !writers.any(|writer| ["", AGENT].contains(&writer));
+        let fate = self.fate(proven);
+        let is_landed = is_ours && fate.is_landed && !fate.is_false && !fate.is_broken;
+        let is_lost = matches!(
+            end,
+            Outcome::NoRepair | Outcome::Regression | Outcome::Rejected
+        );
+        let is_told = is_ours && !fate.is_false && (is_landed || is_lost || fate.is_broken);
+        assert!(!is_landed || is_ours);
+        assert!(!is_landed || is_told);
+        (is_landed, is_told)
+    }
+
     fn episode(&self, (weight, pressure): (f64, f64), proven: &Proven) -> Option<Episode> {
         let end = self.outcome.filter(|end| *end != Outcome::Ready)?;
         if self.harness_epoch < HARNESS_EPOCH {
@@ -46,30 +68,23 @@ impl Trace {
             return None;
         }
         stages.sort_by_key(|stage| stage.started_ms);
-        let writers = stages.iter().filter(|stage| stage.is_draft());
-        let mut writers = writers.map(|stage| stage.meter.model.as_deref().unwrap_or_default());
-        let is_ours = !writers.any(|writer| ["", AGENT].contains(&writer));
-        let fate = self.fate(proven);
-        let is_landed = is_ours && fate.is_landed && !fate.is_false && !fate.is_broken;
-        let is_lost = matches!(
-            end,
-            Outcome::NoRepair | Outcome::Regression | Outcome::Rejected
-        );
-        let is_told = is_ours && !fate.is_false && (is_landed || is_lost || fate.is_broken);
+        let (is_landed, is_told) = self.outcome_for_writers(&stages, end, proven);
         let (mut spent, mut turns) = (0.0, Vec::<Turn>::new());
         let (mut word, mut is_refused) = (None, false);
+        let mut pending = 0.0;
         for stage in stages {
             if stage.action == Action::Judge && stage.result == "approved" {
                 word = stage.meter.effort;
             }
-            for bill in stage.meter.bills() {
+            let mut active = stage.action != Action::Repair;
+            let bills = stage.meter.bills();
+            for (at, bill) in bills.iter().enumerate() {
                 let writer = bill.writer().filter(|_| is_told && stage.is_draft());
                 let is_same = |last: &Turn| !is_refused && Some(&last.writer) == writer;
                 if let Some(writer) = writer.filter(|_| !turns.last().is_some_and(is_same)) {
                     let stands_in = !std::mem::take(&mut is_refused) && !turns.is_empty();
-                    let writer = writer.clone();
                     turns.push(Turn {
-                        writer,
+                        writer: writer.clone(),
                         effort: bill.level(),
                         word,
                         cost: 0.0,
@@ -77,23 +92,29 @@ impl Trace {
                     });
                 }
                 let usd = bill.estimated_nano_usd.unwrap_or_default() as f64 / 1e9;
-                spent += price(usd, 0.0);
-                if let Some(turn) = turns.last_mut() {
-                    turn.cost += price(usd * pressure, 0.0);
+                let minutes = if at + 1 == bills.len() {
+                    stage.minutes()
+                } else {
+                    0.0
+                };
+                spent += price(usd, minutes);
+                let mut cost = price(usd * pressure, minutes);
+                if writer.is_some() {
+                    cost += std::mem::take(&mut pending);
+                    active = true;
+                }
+                if !active {
+                    pending += cost;
+                } else if let Some(turn) = turns.last_mut() {
+                    turn.cost += cost;
                 }
             }
             is_refused |= stage.is_refusal();
-            let own = price(0.0, stage.minutes());
-            spent += own;
-            if let Some(turn) = turns.last_mut() {
-                turn.cost += own;
-            }
         }
         assert!(spent.is_finite() && spent >= 0.0);
         assert!(is_told || turns.is_empty());
         assert!(turns.first().is_none_or(|first| !first.stands_in));
         assert!(turns.iter().all(|turn| !turn.writer.is_empty()));
-        assert!(!is_landed || is_ours);
         assert!(turns.iter().all(|turn| turn.cost.is_finite()));
         Some(Episode {
             id: self.run.id,
@@ -129,7 +150,9 @@ impl Stage {
     }
 
     fn minutes(&self) -> f64 {
-        let ms = self.duration_ms.filter(|_| self.is_done());
+        let ms = self
+            .duration_ms
+            .filter(|_| self.is_done() || self.action == Action::Repair);
         let minutes = ms.unwrap_or_default() as f64 / 60_000.0;
         assert!(!self.is_search());
         assert!(minutes.is_finite());
