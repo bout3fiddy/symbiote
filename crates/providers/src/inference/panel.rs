@@ -629,7 +629,9 @@ impl Opinion {
             bugs.len() == count
         };
         let said = is_clear.then(|| (0..count).map(of).collect::<Option<Vec<_>>>());
-        said.flatten()
+        let said = said.flatten();
+        assert!(said.as_ref().is_none_or(|said| said.len() == count));
+        said
     }
 
     fn is_open(&self) -> bool {
@@ -879,13 +881,8 @@ fn vote(
         }
         Ok(said.and_then(|said| is_clear(&said).then_some(said).ok_or(retry)))
     });
-    assert!(
-        local
-            .meter
-            .calls
-            .iter()
-            .all(|call| call.model.as_deref() == Some(voter))
-    );
+    let mut calls = local.meter.calls.iter();
+    assert!(calls.all(|call| call.model.as_deref() == Some(voter)));
     let said = match outcome {
         Err(err) if can_resume(&err) => return Err(err),
         Err(_) | Ok(Err(_)) => return Ok((0..count).map(|_| None).collect()),
@@ -921,6 +918,7 @@ fn ratings(call: &mut Meter, stage: &Value, said: &[Opinion]) {
     call.member_severities = peers
         .filter_map(|(run, own)| Some((run.as_u64()?, own.severity?)))
         .collect();
+    assert!(call.member_severities.len() < said.len());
 }
 
 fn dispute_swap(target: &str, first: Option<&str>, second: Option<&str>) -> bool {

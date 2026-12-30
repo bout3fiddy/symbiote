@@ -309,16 +309,7 @@ impl Cut {
         assert!(self.is_parted());
         assert!(self.refused.len() <= self.whole.rest().len());
         if let Step::Verify(whole) | Step::Review(whole) = &self.whole {
-            let kept = (0..=whole.proof.rest.len()).filter(|nr| !self.refused.contains(nr));
-            let pairs = kept.enumerate().map(|(now, old)| format!("{now} -> {old}"));
-            let map = Vec::from_iter(pairs).join(", ");
-            let why = format!(
-                "Prior bugs {:?} are out. Remove only their exclusive changes and tests. \
-                Keep everything the remaining bugs need. Current bug -> prior.replace_patch.parts \
-                index: {map}.",
-                self.refused
-            );
-            attempts.part(whole, &why);
+            attempts.part(whole, &without(whole, &self.refused));
         }
     }
 
@@ -528,6 +519,19 @@ impl Round {
     }
 }
 
+fn without(whole: &Candidate, refused: &[usize]) -> String {
+    let count = whole.proof.rest.len() + 1;
+    assert!(!refused.is_empty() && refused.len() < count);
+    assert!(refused.iter().all(|nr| *nr < count));
+    let kept = (0..count).filter(|nr| !refused.contains(nr));
+    let pairs = kept.enumerate().map(|(now, old)| format!("{now} -> {old}"));
+    let map = Vec::from_iter(pairs).join(", ");
+    format!(
+        "Prior bugs {refused:?} are out. Remove only their exclusive changes and tests. Keep \
+        everything the remaining bugs need. Current bug -> prior.replace_patch.parts index: {map}."
+    )
+}
+
 pub(crate) fn split(
     db: &Saving<'_>,
     host: &Trace,
@@ -570,7 +574,7 @@ pub(crate) fn split(
             next.step = left.map_err(|_| anyhow::anyhow!("a list without a next step"))?;
             next.attempts.takes_over(draft.meter.model.as_ref());
             if matches!(next.step, Step::Repair(_)) {
-                next.attempts.part(whole, APART);
+                next.attempts.part(whole, &without(whole, &refused));
             }
         }
         put_back(db, (&run, row.id), &next)?;
