@@ -770,10 +770,11 @@ impl<'a> Voters<'a> {
         let has_panel = standings.has_panel(job, MODELS, &related);
         ensure!(has_panel, "insufficient independent panel");
         let is_review = job == Action::Review;
+        let heard = if is_review { &sheet.writers } else { &related };
         Ok(Self {
             job,
             standings,
-            heard: if is_review { vec![] } else { related.clone() },
+            heard: heard.clone(),
             related,
             begun: begun(task, sheet.landed.is_some())?,
         })

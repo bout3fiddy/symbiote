@@ -194,7 +194,12 @@ pub(crate) fn list(db: &Saving<'_>, plan: &Plan, bug: Bug, parent: Option<u64>) 
     let asked = (draft.same(), hunt, hunt.is_some() && report.is_none());
     let is_known: bool = db.query_row(KNOWN, asked, |row| row.get(0))?;
     if !is_known {
-        line::add(db, &draft)?;
+        let id = line::add(db, &draft)?;
+        if let Some(run) = hunt.filter(|_| symbiote_core::bug::finder_turn(id)) {
+            let sql = "INSERT INTO hunt_context SELECT ?1, record FROM talk
+                WHERE run = ?2 AND who = 'hunt'";
+            assert!(db.execute(sql, (id, run))? <= 1);
+        }
         return Ok(Reply::Listed);
     }
     let Some(words) = report else {

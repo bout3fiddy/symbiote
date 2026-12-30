@@ -54,6 +54,8 @@ pub struct Meter {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub case_bytes: Option<usize>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub from_hunt: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub differential_pass: bool,
     pub model: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

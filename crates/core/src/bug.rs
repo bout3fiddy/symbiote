@@ -2,6 +2,14 @@ use crate::{Outcome, Severity};
 
 pub const NANO_USD_MAX: u64 = 1_500_000_000;
 
+pub const FINDER_REFUSALS: usize = 2;
+
+pub fn finder_turn(bug: u64) -> bool {
+    const { assert!(FINDER_REFUSALS < Severity::High.rounds() as usize) };
+    assert!(bug > 0);
+    bug.is_multiple_of(2)
+}
+
 impl Severity {
     pub const fn rounds(self) -> u8 {
         self as u8 + 2

@@ -205,7 +205,15 @@ pub(crate) fn store(state_dir: &Path) -> Database {
         indexes: "CREATE INDEX IF NOT EXISTS line_hunt ON line (body ->> '$.hunt')
             WHERE kind = 'bug';
             CREATE INDEX IF NOT EXISTS automatic_search ON run (id)
-            WHERE record ->> '$.run.search.after' IS NOT NULL",
+            WHERE record ->> '$.run.search.after' IS NOT NULL;
+            CREATE TABLE IF NOT EXISTS hunt_context (
+                bug INTEGER PRIMARY KEY REFERENCES line(id) ON DELETE CASCADE,
+                record TEXT NOT NULL
+            ) STRICT;
+            CREATE TRIGGER IF NOT EXISTS hunt_ended AFTER UPDATE OF state ON line
+            WHEN new.kind = 'bug' AND new.state = 'done' BEGIN
+                DELETE FROM hunt_context WHERE bug = new.id;
+            END",
         ..Database::new(state_dir.join(FILE), SCHEMA, SCHEMA_VERSION)
     }
 }

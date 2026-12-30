@@ -178,7 +178,8 @@ impl Model for Crew<'_> {
                 decode(input.profile, metered_response(fix, paid))
             }
             "judge" if self.severity.is_some() => {
-                let vote = json!({"approve":true,"reason":"supported","severity":self.severity});
+                let vote = json!({"approve":true,"reason":"supported","severity":self.severity,
+                    "summary":"The limit is exceeded."});
                 decode(input.profile, metered_response(vote, paid))
             }
             "judge" | "review" => {

@@ -216,9 +216,7 @@ fn partial(plan: &Plan, snap: &Snapshot, review: &Step) -> Result<()> {
     for silent in 0..4 {
         let model = Seated {
             silent: Some(silent),
-            cut_off: None,
-            refuses: None,
-            asked: vec![],
+            ..Seated::default()
         };
         let sandbox = Disposable::new(sample(Runtime::Bun))?;
         let mut team = Team { model, sandbox };
@@ -241,6 +239,20 @@ fn partial(plan: &Plan, snap: &Snapshot, review: &Step) -> Result<()> {
         ];
         assert_eq!(told, both, "the stand-in heard one question");
     }
+    let model = Seated::default();
+    let sandbox = Disposable::new(sample(Runtime::Bun))?;
+    let mut team = Team { model, sandbox };
+    let related = MODELS.iter().copied().filter(|id| *id != KIMI);
+    let mut sheet = Sheet {
+        exclude_models: related.map(str::to_owned).collect(),
+        writers: vec![ERGO.to_owned()],
+        ..Sheet::default()
+    };
+    assert!(team.execute(review, plan, snap, &mut sheet)? == Reply::Review(true));
+    let asked = &team.model.asked;
+    assert!(asked.iter().all(|model| model != ERGO));
+    assert_eq!(asked.iter().filter(|model| *model == KIMI).count(), 2);
+    assert_eq!(asked.len(), 4);
     Ok(())
 }
 
@@ -1211,6 +1223,7 @@ impl Model for Twice {
     }
 }
 
+#[derive(Default)]
 struct Seated {
     silent: Option<usize>,
     cut_off: Option<usize>,

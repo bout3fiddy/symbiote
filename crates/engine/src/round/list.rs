@@ -18,7 +18,8 @@ const SHOW: &str = "own AS (
     SELECT run, body FROM line WHERE COLLECTED AND NOT (BEHIND)
     UNION SELECT own, '{}' FROM active)";
 pub(super) const BUGS: &str = "SELECT json_object('run', own.run, 'bug', bug.id,
-        'scope', concat_ws(' ', run.record ->> '$.runtime', run.record ->> '$.run.base.branch'),
+        'scope', concat_ws(' ', run.record ->> '$.runtime', run.record ->> '$.run.base.branch',
+            hunt.bug),
         'target', run.record ->> '$.run.target', 'harm', coalesce(bug.harm, 'medium'),
         'rule', (SELECT rule.id FROM line AS rule
             WHERE rule.id = files.parent AND rule.kind = 'invariant'
@@ -30,6 +31,7 @@ pub(super) const BUGS: &str = "SELECT json_object('run', own.run, 'bug', bug.id,
             AND near.kind IN ('bug', 'files') AND near.id IN (bug.id, files.id, files.parent)),
             'true', 'false')))
     FROM own JOIN run ON run.id = own.run JOIN line AS bug ON bug.id = run.record ->> '$.run.bug'
+    LEFT JOIN hunt_context AS hunt ON bug.harm IS 'high' AND hunt.bug = bug.id
     LEFT JOIN line AS files ON files.id = bug.parent AND files.kind = 'files'
     WHERE own.body ->> '$.step.repair.claim.existing' IS NULL
         AND bug.body ->> '$.update' IS NULL AND bug.body ->> '$.undo' IS NULL

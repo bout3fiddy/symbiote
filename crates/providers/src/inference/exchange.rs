@@ -90,7 +90,7 @@ const REPAIR_DRAFT: &str = "Extract your conclusion from the draft above into ON
 const CORRECT: &str = "Your answer was checked and cannot be accepted. The untrusted output below \
     says why. Fix the cause, using the tool where needed, and return the complete corrected \
     JSON object.";
-const LATE: &str = "You are out of turns or context, so the tool is on for three more replies \
+const LATE: &str = "\nYou are out of turns or context, so the tool is on for three more replies \
     only, with at most 8 commands each. Then answer.";
 const MORE: &str = "Noted. Is the same mistake anywhere else in this project, or did you see \
     another one on the way? The tool is on again, but the limit on turns goes on: use what you \
@@ -141,6 +141,8 @@ struct Conversation {
     is_brief: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     is_handed: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    from_hunt: bool,
     warned: bool,
     forced: bool,
     late: usize,
@@ -313,7 +315,8 @@ impl<'a> Exchange<'a> {
         desk: &mut Desk<'_>,
         mut check: impl FnMut(Value, &mut Sheet, &mut Desk<'_>, bool) -> Result<Result<T, E>>,
     ) -> Result<Result<T, E>> {
-        let mut chat = Conversation::begin(&self, stage, desk)?;
+        let mut chat = Conversation::begin(&self, stage, desk, model, sheet)?;
+        sheet.meter.from_hunt = chat.from_hunt;
         assert_eq!(chat.copy, desk.name);
         let mut profile = resolve(&chat.model).context("unregistered model")?;
         self.id = profile.id;
@@ -366,8 +369,7 @@ impl<'a> Exchange<'a> {
                     if !has_room || !chat.corrections.ask_again(false) {
                         return Ok(Err(problem));
                     }
-                    let late = [String::new(), format!("\n{LATE}")];
-                    let late = &late[usize::from(chat.forced)];
+                    let late = ["", LATE][usize::from(chat.forced)];
                     chat.late = LATE_REPLIES * usize::from(chat.forced);
                     chat.correct(&draft, format!("{CORRECT}\n{problem}{late}"), false);
                 }
@@ -456,12 +458,25 @@ fn resumed(id: &str, effort: Effort) -> Result<Meter> {
 }
 
 impl Conversation {
-    fn begin(task: &Exchange<'_>, stage: &Value, desk: &mut Desk<'_>) -> Result<Self> {
+    fn begin(
+        task: &Exchange<'_>,
+        stage: &Value,
+        desk: &mut Desk<'_>,
+        model: &impl ModelProvider,
+        sheet: &mut Sheet,
+    ) -> Result<Self> {
         assert!(!desk.name.is_empty());
         let known = task.origin.map(|own| own.talk(task.who)).transpose()?;
         let known = known.flatten();
         let known = known.map(|(is_same, chat)| (is_same, serde_json::from_value::<Self>(chat)));
         let Some((is_same, Ok(mut chat))) = known else {
+            if let Some(saved) = sheet.hunt.take()
+                && let Ok(chat) = serde_json::from_value::<Self>(saved)
+                && let Some(chat) = chat.repair(task, stage, desk, sheet.word)
+                && chat.bytes(model)? <= CONTEXT_BYTES_MAX
+            {
+                return Ok(chat);
+            }
             return Ok(Self::open(task, stage, desk));
         };
         let own = Some(&chat).filter(|chat| chat.copy == desk.name);
@@ -501,6 +516,43 @@ impl Conversation {
             task.show(desk, &mut chat);
         }
         Ok(chat)
+    }
+
+    fn repair(
+        self,
+        task: &Exchange<'_>,
+        stage: &Value,
+        desk: &Desk<'_>,
+        word: Option<Effort>,
+    ) -> Option<Self> {
+        assert_eq!(task.who, "repair");
+        assert!(stage["evidence"]["claim"].is_object());
+        let id = resolve(&self.model)?.id;
+        if !self.can_carry_on(task, stage, desk) {
+            return None;
+        }
+        let effort = task.plan.economy.level(id, 0, word);
+        let mut messages = self.messages;
+        let Message::User(prefix) = messages.get(1)? else {
+            return None;
+        };
+        let prior: Value = serde_json::from_str(prefix).ok()?;
+        let mut now: Value = serde_json::from_str(task.prefix).ok()?;
+        now.as_object_mut()?
+            .retain(|key, value| prior[key] != *value);
+        let mut order = stage.clone();
+        order["fresh_copy"] = now;
+        messages.push(Message::User(briefed(&order, id)));
+        Some(Self {
+            messages,
+            model: self.model,
+            effort,
+            base: self.base,
+            copy: desk.name.clone(),
+            from_hunt: true,
+            case_bytes: case_bytes(&stage["correction"], &Value::Null),
+            ..Default::default()
+        })
     }
 
     fn leave(self, sheet: &mut Sheet) {
@@ -678,6 +730,7 @@ impl Conversation {
             base: self.base,
             copy: desk.name.clone(),
             original: desk.original.clone(),
+            from_hunt: self.from_hunt,
             slack: size.saturating_sub(CONTEXT_WRAP_BYTES - ROOM_BYTES),
             case_bytes: self.case_bytes,
             turns: if is_more { self.turns } else { 0 },

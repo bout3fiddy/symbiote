@@ -28,6 +28,8 @@ pub struct Sheet {
     #[serde(skip)]
     pub writers: Vec<String>,
     #[serde(skip)]
+    pub hunt: Option<Value>,
+    #[serde(skip)]
     pub refusals: usize,
     #[serde(skip)]
     pub kin: Option<Vec<String>>,

@@ -19,6 +19,13 @@ pub(super) fn replay() -> Result<()> {
     parts(&[
         || three_finds(false),
         || three_finds(true),
+        separate_finders,
+        || finder("keep"),
+        || finder("medium"),
+        || finder("control"),
+        || finder("missing"),
+        || finder("long"),
+        || finder("refused"),
         properties,
         from_its_copy,
         known_elsewhere,
@@ -61,12 +68,16 @@ pub(super) fn find(title: &str) -> Value {
 }
 
 pub(super) fn pick(repo: &Repo, held: &mut Held, team: &Hunters) -> Result<Task> {
+    pick_from(repo, held, team.models())
+}
+
+fn pick_from(repo: &Repo, held: &mut Held, models: &[&str]) -> Result<Task> {
     let mut controller = Controller {
         repo,
         options: options(),
         emit: &mut |_| {},
     };
-    let task = controller.pick(held, team.models())?;
+    let task = controller.pick(held, models)?;
     task.context("no work")
 }
 
@@ -209,6 +220,133 @@ fn three_finds(is_landed_first: bool) -> Result<()> {
     Ok(())
 }
 
+fn separate_finders() -> Result<()> {
+    let dir = tempdir()?;
+    let repo = one(dir.path())?;
+    let hunts = [find("first"), find("second"), nothing()];
+    assert_eq!(hunted(&repo, &mut team(&hunts, "")?)?, Outcome::Written);
+    let mut judges = team(&[], "supported")?;
+    judges.model.severity = Some(Severity::High);
+    let mut held = Held::new();
+    for _ in 0..2 {
+        for _ in [Action::Prove, Action::Judge] {
+            let task = pick(&repo, &mut held, &judges)?;
+            assert_eq!(act(&repo, &mut held, task, &mut judges)?, None);
+        }
+        for round in held.values_mut() {
+            *round = None;
+        }
+    }
+    assert_eq!(judges.model.steps(), ["judge", "judge"]);
+    let piles = repo.piles()?.piles;
+    assert_eq!(piles.len(), 2, "the kept hunt needs its own writer");
+    assert_eq!(repo.write("DELETE FROM hunt_context", [])?, 1);
+    let joined = repo.piles()?.piles;
+    assert_eq!(
+        joined.len(),
+        1,
+        "high bugs without a kept hunt belong together"
+    );
+    assert_eq!(joined[0].bugs.len(), 2);
+    Ok(())
+}
+
+fn finder(case: &str) -> Result<()> {
+    let dir = tempdir()?;
+    let repo = one(dir.path())?;
+    let place = files(&repo)?.id;
+    let trial = case != "control";
+    if place.is_multiple_of(2) == trial {
+        let move_row = "UPDATE line SET id = id + 1 WHERE id = ?1";
+        assert_eq!(repo.write(move_row, [place])?, 1);
+    }
+    let read = json!({"command":"cat range.ts && echo hunt-'only'"});
+    let mut hunters = team(&[read, find("upper bound"), nothing()], "")?;
+    let mut held = Held::new();
+    let pool = &hunters.models()[usize::from(!trial)..];
+    let hunt = pick_from(&repo, &mut held, pool)?;
+    let outcome = finish(&repo, &mut held, hunt, &mut hunters)?;
+    assert_eq!(outcome, Outcome::Written);
+    let row = listed(&repo, Kind::Bug)?.remove(0);
+    assert_eq!(row.id.is_multiple_of(2), trial);
+    let found = row.bug()?.finder.as_deref().context("missing finder")?;
+    if case == "missing" {
+        let clear = "DELETE FROM hunt_context WHERE bug = ?1";
+        assert_eq!(repo.write(clear, [row.id])?, 1);
+    }
+    if case == "long" {
+        let sql = "UPDATE hunt_context SET record = json_set(record, '$.messages[1].User', ?2)
+            WHERE bug = ?1";
+        let full = "x".repeat(2 * symbiote_engine::CONTEXT_BYTES_MAX);
+        assert_eq!(repo.write(sql, (row.id, full))?, 1);
+    }
+    let refused = case == "refused";
+    let verdict = if refused { "incomplete" } else { "supported" };
+    let mut crew = team(&[], verdict)?;
+    let harm = match case {
+        "refused" => Severity::Critical,
+        "medium" => Severity::Medium,
+        _ => Severity::High,
+    };
+    crew.model.severity = Some(harm);
+    for nr in (0..harm.rounds()).rev() {
+        let mut fix = sample(Runtime::Bun).fix();
+        fix["edits"][0]["after"] = json!(format!("Math.min{}", ".bind(null)".repeat(nr.into())));
+        crew.model.fixes.push(fix);
+    }
+    let expected = [Outcome::Ready, Outcome::Rejected][usize::from(refused)];
+    assert_eq!(hunted(&repo, &mut crew)?, expected);
+    check_finder(&repo, &crew.model.asked, found, case)
+}
+
+fn check_finder(repo: &Repo, calls: &[hunt::Call], found: &str, case: &str) -> Result<()> {
+    use symbiote_core::model_family;
+    let finder = model_family(found);
+    let mut own = false;
+    for call in calls {
+        if call.step == "repair" {
+            own = case != "medium" && call.model == found;
+        } else if call.step == "judge" || call.step == "review" && own {
+            let family = model_family(&call.model);
+            assert_ne!(family, finder, "finder judged its own work");
+        }
+    }
+    let kept = matches!(case, "keep" | "refused");
+    let run = repo.inspect(repo.last_run()?, false)?;
+    let stages = run["stages"].as_array().context("no stages")?;
+    let first = stages
+        .iter()
+        .find(|s| s["action"] == "repair")
+        .context("no draft")?;
+    assert_eq!(first["meter"]["from_hunt"] == true, kept);
+    let saved = repo.read::<u64>("SELECT bug FROM hunt_context", [])?;
+    assert!(saved.is_empty());
+    let drafts: Vec<_> = calls.iter().filter(|call| call.step == "repair").collect();
+    let first = &drafts[0].messages;
+    assert_eq!(first.contains("hunt-only"), kept, "{case}");
+    assert!(!first.contains(ASKED), "saw later finds");
+    assert!(first.contains("The limit is exceeded.") && first.contains("failure"));
+    if kept {
+        assert_eq!(drafts[0].model, found);
+    } else if case == "control" {
+        let mut judges = calls.iter().filter(|c| c.step == "judge");
+        let writer = &drafts[0].model;
+        assert!(judges.any(|c| c.model == *writer), "a judge may write");
+    }
+    if case == "refused" {
+        assert_eq!(drafts[1].model, found);
+        assert!(drafts[1].messages.contains("hunt-only"));
+        assert_ne!(drafts[2].model, found);
+        assert!(drafts[2].messages.contains("take_over"));
+        assert!(drafts[2].messages.contains("earlier_failures"));
+        assert!(!drafts[2].messages.contains("hunt-only"));
+    } else {
+        assert_eq!(drafts.len(), 1);
+        landed(repo, 0)?;
+    }
+    Ok(())
+}
+
 fn starts() {
     use Lens::{Break, Property};
     use symbiote_core::Hunt;
@@ -316,13 +454,10 @@ fn properties() -> Result<()> {
             .len(),
         symbiote_core::REPLAYS
     );
-    assert!(
-        judges
-            .model
-            .asked
-            .iter()
-            .all(|call| !call.messages.contains("let seed"))
-    );
+    for call in &judges.model.asked {
+        let own = call.step == "repair" && row.id.is_multiple_of(2);
+        assert_eq!(call.messages.contains("let seed"), own, "{}", call.step);
+    }
     landed(&repo, 0)?;
     record(&repo, 6, 0, Outcome::Written, Value::Null)?;
     assert_eq!(repo.inspect(6, false)?["lens"], "break");

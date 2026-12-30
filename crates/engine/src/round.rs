@@ -501,7 +501,13 @@ impl<'a> Controller<'a> {
     }
 }
 
-fn after_refusal(repo: &Repo, lead: &Trace, rest: &[Trace], sheet: &mut Sheet) -> Result<()> {
+fn after_refusal(
+    repo: &Repo,
+    lead: &Trace,
+    rest: &[Trace],
+    step: &Step,
+    sheet: &mut Sheet,
+) -> Result<()> {
     assert!(sheet.exclude_models.is_empty());
     assert!(sheet.kin.is_none());
     assert!(rest.len() < symbiote_core::pile::LISTED_MAX);
@@ -534,13 +540,42 @@ fn after_refusal(repo: &Repo, lead: &Trace, rest: &[Trace], sheet: &mut Sheet) -
     let others = run.refused_by().filter(|model| Some(*model) != last);
     sheet.exclude_models = others.cloned().collect();
     sheet.refusals = refusals;
-    if run.is_just_refused() && symbiote_core::may_change_hands(run.run.bug, refusals) {
+    let keep = rest.is_empty()
+        && step.severity() >= symbiote_core::Severity::High
+        && finder(repo, run, sheet)?;
+    let change = if keep {
+        refusals == symbiote_core::bug::FINDER_REFUSALS
+    } else {
+        symbiote_core::may_change_hands(run.run.bug, refusals)
+    };
+    if run.is_just_refused() && change {
         sheet.kin = Some([repo.finders(run)?, repo.writers(run)?].concat());
     }
     let is_out = |model| sheet.exclude_models.contains(model);
     assert!(!sheet.writers.last().is_some_and(is_out));
-    assert!(sheet.kin.is_none() || refusals == 1);
+    assert!(sheet.kin.is_none() || change);
     Ok(())
+}
+
+fn finder(repo: &Repo, run: &Trace, sheet: &mut Sheet) -> Result<bool> {
+    let (Some(bug), Some(model)) = (run.run.bug, &run.run.finder) else {
+        return Ok(false);
+    };
+    assert!(run.outcome.is_none());
+    assert!(sheet.hunt.is_none());
+    if !symbiote_core::bug::finder_turn(bug) {
+        return Ok(false);
+    }
+    if let Some(writer) = sheet.writers.last() {
+        let mut drafts = run
+            .stages
+            .iter()
+            .filter(|s| s.action == Action::Repair && s.is_done());
+        return Ok(writer == model && drafts.next_back().is_some_and(|s| s.meter.from_hunt));
+    }
+    let sql = "SELECT record FROM hunt_context WHERE bug = ?1 AND record ->> '$.model' = ?2";
+    sheet.hunt = repo.read(sql, (bug, model))?.pop();
+    Ok(false)
 }
 
 fn hand(
@@ -885,7 +920,7 @@ impl Round {
             repo.rank(&mut self.plan, step.severity().need(workers.need()))?;
         }
         if matches!(step, Step::Repair(_)) {
-            after_refusal(repo, &run, &members, &mut sheet)?;
+            after_refusal(repo, &run, &members, &step, &mut sheet)?;
         }
         sheet.word = run.judge().and_then(|judge| judge.effort);
         let nth = (&step, run.stages.len(), &self.plan);
@@ -1102,6 +1137,9 @@ impl Round {
         changed: Option<Vec<String>>,
     ) -> Result<()> {
         assert!(self.ticket.proposal.is_none());
+        if let (Step::Repair(_), Some(bug)) = (step, self.ticket.bug) {
+            db.execute("DELETE FROM hunt_context WHERE bug = ?1", [bug])?;
+        }
         if reply.repair_failed()
             && let Some(why) = &sheet.meter.summary
         {

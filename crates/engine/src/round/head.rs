@@ -267,6 +267,13 @@ impl Repo {
             .into_iter()
             .chain(step.rest().iter().map(|one| one.run));
         let chunk = Chunk::read(&db, run, &Vec::from_iter(ids))?;
+        if matches!(step, Step::Review(_))
+            && step.severity() >= symbiote_core::Severity::High
+            && let Some(finder) = &run.run.finder
+            && run.writers().last() == Some(finder)
+        {
+            sheet.writers.push(finder.clone());
+        }
         let writer = matches!(step, Step::Repair(_));
         assert!(sheet.cases.is_empty());
         for bug in &chunk.bugs {

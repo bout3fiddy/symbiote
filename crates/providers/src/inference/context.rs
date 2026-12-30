@@ -214,7 +214,11 @@ fn writer(plan: &Plan, sheet: &mut Sheet) -> Result<Arm<'static>> {
         .and_then(|last| MODELS.iter().find(|model| *model == last))
         .copied();
     let finisher = same.zip(sheet.kin.as_ref()).and_then(|(last, kin)| {
-        let next = plan.economy.finisher(MODELS, last, without);
+        let next = if sheet.refusals == symbiote_core::bug::FINDER_REFUSALS {
+            plan.economy.next(MODELS, turns, without, sheet.refusals)?
+        } else {
+            plan.economy.finisher(MODELS, last, without)
+        };
         let kin = [&kin[..], &[next.to_owned()]].concat();
         let is_open = plan.standings.has_panel(Action::Review, MODELS, &kin);
         is_open.then_some(next)
@@ -229,7 +233,7 @@ fn writer(plan: &Plan, sheet: &mut Sheet) -> Result<Arm<'static>> {
     assert!(MODELS.contains(&writer));
     assert!(!without.iter().any(|model| model == writer));
     assert!(!writer.is_empty());
-    assert!(sheet.kin.is_none() || sheet.refusals == 1);
+    assert!(sheet.kin.is_none() || sheet.refusals > 0);
     let last = sheet.writers.last().filter(|last| *last != writer);
     let last = last.filter(|_| sheet.refusals > 0);
     if let (Some(last), Some(told)) = (last, &mut sheet.correction) {
