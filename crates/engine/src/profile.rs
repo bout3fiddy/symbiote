@@ -20,7 +20,7 @@ pub use verdict::Probe;
 
 pub(crate) use factory::choices;
 use factory::{Profile, Project};
-pub(crate) use paths::{own_test, test_stem};
+pub(crate) use paths::own_test;
 use std::str::FromStr;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]

@@ -223,14 +223,6 @@ fn python_import(line: &str) -> Option<String> {
     Some(relative)
 }
 
-pub(super) fn matches_source_stem(source_path: &str, stem: &str) -> bool {
-    let Some((src_stem, _)) = source_path.rsplit_once('.') else {
-        return false;
-    };
-    src_stem == stem
-        || (!stem.contains('/') && src_stem.rsplit('/').next().is_some_and(|name| name == stem))
-}
-
 pub(super) fn safe_path(path: &str) -> bool {
     if path.is_empty()
         || path.eq_ignore_ascii_case(RUNNER)

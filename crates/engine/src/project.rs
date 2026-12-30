@@ -6,16 +6,13 @@ mod snapshot;
 
 pub(crate) use documents::{CONFIGURATION, SPEC};
 pub(crate) use patch::{lines_changed, places, replace, skips};
-use paths::{
-    context_paths, is_program, local_imports, matches_source_stem, safe_path, secret_path,
-    secret_paths,
-};
+use paths::{context_paths, is_program, local_imports, safe_path, secret_path, secret_paths};
 pub use snapshot::Snapshot;
 pub(crate) use snapshot::snapshot_source;
 
 use crate::git::{Base, Repo, command as git_command, text};
 use crate::learning::{Advice, Guidance};
-use crate::profile::{Choice, Config, Recipe, Runtime, choices, test_stem};
+use crate::profile::{Choice, Config, Recipe, Runtime, choices};
 use anyhow::{Context, Result, ensure};
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
@@ -559,13 +556,11 @@ impl Repo {
         let runtime = plan.recipe.runtime;
         let inventory = self.discover_base(plan.base.clone(), Some(runtime))?;
         ensure!(plan.context.iter().any(|p| p == path), "changed test scope");
-        let stem = test_stem(runtime, path);
+        let is_covered = runtime.covers(path);
         let owners = inventory
             .path_scope(runtime)
             .into_iter()
-            .filter(|(p, scope)| {
-                *scope == "eligible" && stem.as_deref().is_some_and(|s| matches_source_stem(p, s))
-            })
+            .filter(|(source, scope)| *scope == "eligible" && is_covered(source))
             .map(|(p, _)| p.to_owned())
             .collect::<Vec<_>>();
         let [owner] = owners.as_slice() else {

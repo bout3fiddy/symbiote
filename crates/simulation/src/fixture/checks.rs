@@ -12,6 +12,7 @@ test("smaller values", () => assert.equal(clampToMaximum(9, 9), 9))
 
 pub(super) fn existing_test_history() -> Result<()> {
     unfixable()?;
+    same_named_sources()?;
     excluded_probe()?;
     let dir = tempdir()?;
     let case = sample(Runtime::Bun);
@@ -150,6 +151,27 @@ fn unfixable() -> Result<()> {
     assert!(known[0].bug()?.rest_until_ms.is_some());
     intent::commit(&repo, case.path, Some(case.source))?;
     assert!(!is_due()?, "a changed target bypassed the rest");
+    Ok(())
+}
+
+fn same_named_sources() -> Result<()> {
+    let dir = tempdir()?;
+    let case = sample(Runtime::Python);
+    let repo = init(dir.path(), case)?;
+    let test = "from clamp import clamp\n\n\ndef test_upper():\n    assert clamp(12, 9) == 9\n";
+    intent::commit(&repo, "tests/test_clamp.py", Some(test))?;
+    let proven = || -> Result<Option<String>> {
+        let key = format!("{}:Python", repo.base()?.head);
+        observed(&repo, &key, json!([["tests/test_clamp.py", "test_upper"]]))?;
+        let (plan, first) = repo.first(repo.discover(None)?, MODELS)?;
+        let is_proof = first.is_some_and(|(step, _)| step == Action::Prove);
+        Ok(is_proof.then_some(plan.target))
+    };
+    assert_eq!(proven()?.as_deref(), Some(case.path));
+    intent::commit(&repo, "other/clamp.py", Some(case.source))?;
+    assert_eq!(proven()?, None, "guessed between two sources of one name");
+    intent::commit(&repo, "other/clamp.py", None)?;
+    assert_eq!(proven()?.as_deref(), Some(case.path));
     Ok(())
 }
 

@@ -63,7 +63,20 @@ impl Runtime {
 
         out
     }
+
+    pub(crate) fn covers(self, test: &str) -> impl Fn(&str) -> bool {
+        let stem = test_stem(self, test);
+        move |source| {
+            let Some((source, _)) = source.rsplit_once('.') else {
+                return false;
+            };
+            let name = source.rsplit('/').next();
+            stem.as_deref()
+                .is_some_and(|stem| source == stem || name == Some(stem))
+        }
+    }
 }
+
 pub(crate) fn own_test(runtime: Runtime, target: &str, package: Option<&str>) -> Option<String> {
     let (stem, ext) = target.rsplit_once('.').unwrap_or((target, ""));
     let (parent, name) = stem
@@ -86,7 +99,7 @@ pub(crate) fn own_test(runtime: Runtime, target: &str, package: Option<&str>) ->
     Some(path)
 }
 
-pub(crate) fn test_stem(runtime: Runtime, path: &str) -> Option<String> {
+fn test_stem(runtime: Runtime, path: &str) -> Option<String> {
     let (base, _) = path.rsplit_once('.')?;
     match runtime {
         Runtime::Bun | Runtime::Node => base
