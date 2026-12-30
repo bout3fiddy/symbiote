@@ -259,9 +259,6 @@ impl Repo {
         for end in ends.filter(gap) {
             let sentence = words[start..end].rsplit(" | ").next()?.trim();
             start = end;
-            if sentence.chars().count() > symbiote_core::intent::SENTENCE_CHARS_MAX {
-                continue;
-            }
             let line = sentence.trim_end_matches(stops).replace('\\', "/");
             for (at, _) in line.match_indices(name) {
                 let (left, tail) = line.split_at(at + name.len());
