@@ -452,6 +452,8 @@ impl Change {
 enum Twist {
     Late,
     Dirty,
+    Guard,
+    Once,
     Reworded,
     Past,
 }

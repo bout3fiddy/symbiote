@@ -2,115 +2,81 @@ use super::queued::pending;
 use super::*;
 
 const TAKE_OFF: usize = 3;
-const SOON_MS: u64 = 10_000;
-
-struct Field {
-    repo: Repo,
-    ids: [u64; 3],
-    hosts: [MemHost; 3],
-    probe: RebaseProbe,
-}
-
-impl Field {
-    fn step(&mut self, nr: usize) -> Result<Value> {
-        let at_ms = match nr {
-            0 => ANY_TIME,
-            _ => symbiote_engine::now_ms()? + SOON_MS,
-        };
-        let (id, host) = (self.ids[nr], &mut self.hosts[nr]);
-        let told = deliver_at(&self.repo, id, host, &mut self.probe, at_ms)?;
-        let main = self.hosts[nr].main.clone();
-        if self.repo.base()?.head != main {
-            self.repo.git(&["reset", "--hard", &main])?;
-            for host in &mut self.hosts {
-                host.main.clone_from(&main);
-            }
-        }
-        assert!(self.hosts.iter().all(|host| host.main == main));
-        Ok(told)
-    }
-
-    fn until(&mut self, nr: usize, is_there: impl Fn(&Value, &MemHost) -> bool) -> Result<Value> {
-        for _ in 0..SETTLE_STEPS_MAX {
-            let told = self.step(nr)?;
-            if is_there(&told, &self.hosts[nr]) {
-                return Ok(told);
-            }
-        }
-        bail!("fix {nr} never came there")
-    }
-
-    fn lose(&mut self, told: &Value) -> Result<()> {
-        let head = told["pending"]["phase"]["checking"].as_str();
-        let head = head.context("missing head")?.to_owned();
-        let pushed = self.hosts[0].published.len();
-        self.hosts[0].told.insert(head, Gate::Missing);
-        self.hosts[0].real = Some(Repo::open(&self.repo.root)?);
-        for _ in 0..TAKE_OFF {
-            assert!(is_checked(&self.step(0)?), "gave up at once");
-        }
-        let sent = "UPDATE line SET body = json_set(body, '$.sent_ms', 1)
-            WHERE kind = 'approval' AND run = ?1";
-        assert_eq!(self.repo.write(sent, [self.ids[0]])?, 1);
-        self.until(0, |_, host| host.published.len() > pushed)?;
-        Ok(())
-    }
-}
 
 pub(super) fn replay(case: Sample) -> Result<()> {
-    unclear(case).context("behind a re-check that says nothing")?;
-    unstarted(case).context("a check that never started")
+    blocked(case).context("a repair behind three failures on main")?;
+    unstarted(case, true).context("a required check stays missing")?;
+    unstarted(case, false).context("a check that never started")
 }
 
-fn is_checked(told: &Value) -> bool {
-    told["pending"]["phase"]["checking"].is_string()
-}
-
-fn field(root: &Path, case: Sample) -> Result<Field> {
-    let (repo, ids) = pending::<3>(root, case)?;
-    let main = repo.base()?.head;
-    let host = |_| MemHost {
-        main: main.clone(),
-        ..Default::default()
-    };
-    Ok(Field {
-        hosts: ids.map(host),
-        probe: RebaseProbe::new(case, Verdict::Approve)?,
-        repo,
-        ids,
-    })
-}
-
-fn unclear(case: Sample) -> Result<()> {
+fn blocked(case: Sample) -> Result<()> {
     let dir = tempdir()?;
-    let mut field = field(dir.path(), case)?;
-    advance(&field.repo, case, Change::Overlap)?;
-    let main = field.repo.base()?.head;
-    for host in &mut field.hosts {
-        host.main.clone_from(&main);
+    let (repo, [first, second, third, repair]) = pending(dir.path(), case)?;
+    let mut probe = RebaseProbe::new(case, Verdict::Approve)?;
+    let mut hosts = [first, second, third].map(|_| MemHost::default());
+    for (host, id) in hosts.iter_mut().zip([first, second, third]) {
+        host.main = repo.base()?.head;
+        (host.red, host.denied) = (true, true);
+        deliver(&repo, id, host, &mut probe)?;
+        let held = deliver(&repo, id, host, &mut probe)?;
+        assert_eq!(held["pending"]["tries"], 0);
+        assert_eq!(held["gate"], "failed");
     }
-    field.probe.twist = Some(Twist::Dirty);
-    let mut told = Value::Null;
-    for _ in 0..SETTLE_STEPS_MAX {
-        told = field.step(0)?;
+    let repo = Repo::open(dir.path())?;
+    let now = symbiote_engine::now_ms()?;
+    assert_eq!(repo.due_delivery(now, &|_| false)?, Some(repair));
+    let age = "UPDATE line SET body = json_set(body, '$.blocked_ms', 1)
+        WHERE kind = 'approval' AND run = ?1";
+    assert_eq!(repo.write(age, [first])?, 1);
+    let expired = deliver(&repo, first, &mut hosts[0], &mut probe)?;
+    assert_eq!(expired["outcome"], "stale");
+    assert!(hosts[0].branch.is_none());
+    hosts[1].red = false;
+    hosts[1].failures = 1;
+    let awake = deliver(&repo, second, &mut hosts[1], &mut probe)?;
+    assert_eq!(awake["pending"]["tries"], 1, "missed recovery");
+    let mut host = MemHost::at(repo.base()?.head);
+    for _ in 0..2 {
+        deliver(&repo, repair, &mut host, &mut probe)?;
     }
-    assert_eq!(field.probe.verify_calls, 1);
-    field.lose(&told)?;
-    field.step(0)?;
-    field.probe.twist = None;
-    field.until(1, |_, host| host.merges == 1)?;
-    assert_eq!(field.hosts[0].merges, 0, "landed without an answer");
-    field.until(0, |_, host| host.merges == 1)?;
+    assert_eq!(host.merges, 1);
+    repo.git(&["reset", "--hard", &host.main])?;
+    hosts[2].main = host.main;
+    let moved = deliver(&repo, third, &mut hosts[2], &mut probe)?;
+    assert_eq!(moved["pending"]["base"], hosts[2].main);
+    assert_eq!(moved["pending"]["tries"], 0);
     Ok(())
 }
 
-fn unstarted(case: Sample) -> Result<()> {
+fn unstarted(case: Sample, missing: bool) -> Result<()> {
     let dir = tempdir()?;
-    let mut field = field(dir.path(), case)?;
-    let told = field.until(0, |told, _| is_checked(told))?;
-    field.lose(&told)?;
-    let told = field.until(0, |_, host| host.merges == 1)?;
-    assert_eq!(field.hosts[0].published.len(), 2);
-    assert_eq!(told["pending"]["tries"], 0, "blamed for a lost check");
+    let (repo, [id, _]) = pending(dir.path(), case)?;
+    let mut host = MemHost::at(repo.base()?.head);
+    let mut probe = RebaseProbe::new(case, Verdict::Approve)?;
+    let sent = "UPDATE line SET body = json_set(body, '$.sent_ms', 1)
+        WHERE kind = 'approval' AND run = ?1";
+    host.real = Some(Repo::open(&repo.root)?);
+    for attempt in 0..=1 {
+        let sent_out = deliver(&repo, id, &mut host, &mut probe)?;
+        assert_eq!(sent_out["pending"]["tries"], 0, "blamed for a lost check");
+        assert_eq!(host.published.len(), attempt + 1);
+        if attempt == 1 && !missing {
+            deliver(&repo, id, &mut host, &mut probe)?;
+            assert_eq!(host.merges, 1);
+            return Ok(());
+        }
+        host.told.insert(host.candidate.clone(), Gate::Missing);
+        for _ in 0..TAKE_OFF {
+            let wait = deliver(&repo, id, &mut host, &mut probe)?;
+            assert!(wait["pending"]["phase"]["checking"].is_string());
+        }
+        assert_eq!(repo.write(sent, [id])?, 1);
+        let late = deliver(&repo, id, &mut host, &mut probe)?;
+        if attempt == 1 {
+            assert_eq!(late["outcome"], "stale");
+            assert!(host.branch.is_none());
+        }
+    }
+    assert_eq!(host.merges, 0);
     Ok(())
 }

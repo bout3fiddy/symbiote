@@ -2,7 +2,7 @@ use super::shared::rewrite;
 use super::*;
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
-use symbiote_core::accept::{Next, Open, due, rest_ms, turns};
+use symbiote_core::accept::{Next, Open, Place, due, rest_ms, turns};
 use symbiote_core::{Severity, bug::priority_ms};
 
 const APPROVALS: &str = "SELECT record FROM line WHERE kind = 'approval' AND state <> 'done'
@@ -48,7 +48,10 @@ fn in_turn(open: &[Row], own: Option<u64>) -> Vec<Open> {
         let job = row.approval().ok().filter(|job| job.policy.is_some())?;
         (!held.contains(&row.id)).then(|| Open {
             id: row.id,
-            place: job.phase.place(job.merged_nr),
+            place: match job.blocked_ms {
+                Some(_) => Place::Parked,
+                None => job.phase.place(job.merged_nr),
+            },
             tries: job.tries,
             added_ms: row.added_ms,
             is_taken: row.state == Progress::Taken,
@@ -132,7 +135,7 @@ impl Main {
     pub(super) fn excuses(
         &self,
         repo: &Repo,
-        fix: &Claimed,
+        fix: &mut Claimed,
         remote: &mut impl Remote,
         current: &str,
     ) -> Result<bool> {
@@ -147,8 +150,11 @@ impl Main {
             return Ok(remote.checks(policy, &policy.branch, base)? != Gate::Passed);
         }
         let gate = repo.main_checks(remote, policy, base)?;
-        if gate == Gate::Failed && newest.is_none() && !is_moved {
-            remote.rerun(policy, base)?;
+        if gate == Gate::Failed && !is_moved {
+            fix.job.blocked_ms.get_or_insert(crate::now_ms()?);
+            if newest.is_none() {
+                remote.rerun(policy, base)?;
+            }
         }
         Ok(gate == Gate::Failed || gate == Gate::Running && !is_ours)
     }

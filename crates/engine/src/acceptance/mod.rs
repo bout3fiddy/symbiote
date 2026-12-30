@@ -126,6 +126,10 @@ pub struct Approval {
     merged_nr: Option<u32>,
     #[serde(default)]
     sent_ms: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    blocked_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    republished: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     group: Vec<Member>,
     pub phase: Phase,
@@ -185,6 +189,7 @@ impl Approval {
     fn landed(&mut self, main: &Main) -> Result<()> {
         assert!(!self.is_merged());
         let head = self.phase.sha().context("missing merged revision")?;
+        self.blocked_ms = None;
         self.phase = Phase::Monitoring(head.into());
         self.merged_nr = Some(main.next_nr());
         assert_ne!(self.merged_nr, Some(0));
@@ -218,6 +223,7 @@ impl Approval {
             self.refused = Some(head.clone());
         }
         assert_ne!(self.refused.as_ref(), Some(&self.base));
+        self.blocked_ms = None;
         self.group.clear();
         self.phase = Phase::Preparing;
     }
@@ -266,6 +272,8 @@ impl Approval {
             failed_on: None,
             merged_nr: None,
             sent_ms: 0,
+            blocked_ms: None,
+            republished: false,
             group: vec![],
             phase: Phase::Preparing,
         };
@@ -314,6 +322,7 @@ impl Approval {
                 && self.merged_nr.is_some() == matches!(self.phase, Phase::Monitoring(_))
                 && head.is_none_or(|head| sha(head) && head != self.base)
                 && self.branch == format!("symbiote/{run}-{}", &self.commit[..12])
+                && (self.blocked_ms.is_none() || matches!(self.phase, Phase::Checking(_)))
                 && self.holds_group(),
             "invalid delivery"
         );

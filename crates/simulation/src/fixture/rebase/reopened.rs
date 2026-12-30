@@ -7,6 +7,7 @@ pub(super) fn red_main(repo: &Repo, id: u64, case: Sample) -> Result<()> {
         ..Default::default()
     };
     let mut idle = RebaseProbe::new(case, Verdict::Approve)?;
+    host.told.insert(host.main.clone(), Gate::Failed);
     for own in [Gate::Running, Gate::Passed, Gate::Failed] {
         host.branch_running = own == Gate::Running;
         host.red = own == Gate::Failed;

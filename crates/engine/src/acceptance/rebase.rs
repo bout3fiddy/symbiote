@@ -5,7 +5,7 @@ use crate::{
 use std::collections::BTreeSet;
 use symbiote_core::{
     Action, Candidate, Reply, Step,
-    accept::{Next, rest_ms},
+    accept::{Next, recheck, rest_ms},
     reproduced,
 };
 
@@ -91,7 +91,10 @@ impl Repo {
         let (open, real_ms) = (self.deliveries()?, crate::now_ms()?);
         let is_unproven = |job: &Approval| {
             let is_pushed = matches!(job.phase, Phase::Checking(_));
-            is_pushed && job.proven_on.is_some() && job.left.is_due(real_ms)
+            is_pushed
+                && job.proven_on.is_some()
+                && job.blocked_ms.is_none()
+                && job.left.is_due(real_ms)
         };
         let is_due = |row: &&Row| {
             row.state == Progress::Waiting
@@ -127,7 +130,7 @@ impl Repo {
         let trace = self.trace(id)?.context("missing trace")?;
         let step = self.recheck_step(&trace, job)?;
         assert_eq!(trace.run.id, id);
-        let is_open = match step.and_then(|step| step.action()) {
+        let is_open = match step.action() {
             Some(action @ (Action::Prove | Action::Verify)) => {
                 Self::seats(&self.store().moment()?)?.has(action)
             }
@@ -147,7 +150,7 @@ impl Repo {
         Ok(urgent.then_some(trace.run))
     }
 
-    pub(super) fn recheck_step(&self, trace: &Trace, job: &Approval) -> Result<Option<Step>> {
+    pub(super) fn recheck_step(&self, trace: &Trace, job: &Approval) -> Result<Step> {
         assert!(job.matches_run(&trace.run));
         assert!(!job.is_merged());
         let earlier = job.proven_on.as_deref().context("nothing to prove again")?;
@@ -164,22 +167,28 @@ impl Repo {
             }
             _ => return Err(Unfit(trace.run.id).into()),
         }
-        let done = match trace.last_recheck(after) {
-            Some((_, None)) => return Ok(None),
-            Some((action, Some(is_good))) => Some((action, is_good)),
-            None => None,
-        };
+        let last = trace.last_recheck(after);
+        let fresh = |s: &&Stage| s.started_ms > after && s.action != Action::Hunt && s.is_done();
+        let mut attempts = trace.prior_attempts.iter().rev().filter(fresh);
+        let latest = attempts.next();
+        let failed_guard = latest.is_some_and(|s| {
+            s.action == Action::Verify && s.meter.guards.values().any(|label| label == "failed")
+        });
+        let repeated = attempts
+            .next()
+            .is_some_and(|s| Some(s.action) == last.map(|l| l.0));
         assert!(!trace.changed.is_empty());
         let moved = self.moved(trace, earlier)?;
         let runtime = trace.runtime.context("missing runtime")?;
         let is_test_touched = moved.iter().any(|path| runtime.is_test(path));
         assert!(!is_test_touched || !moved.is_empty());
-        let step = Step::after_recheck(fix, done, (!moved.is_empty(), is_test_touched));
+        let touched = (!moved.is_empty(), is_test_touched);
+        let step = recheck(fix, last, touched, failed_guard, repeated);
         let is_ended = matches!(step, Step::Stop(_) | Step::Publish(_));
         if !is_ended && (trace.is_full() || job.left.is_given_up()) {
-            return Ok(Some(Step::Stop(Outcome::Stale)));
+            return Ok(Step::Stop(Outcome::Stale));
         }
-        Ok(Some(step))
+        Ok(step)
     }
 
     pub(super) fn rechecked(
@@ -346,7 +355,6 @@ impl Claimed {
         let trace = repo.trace(self.id)?.context("missing trace")?;
         ensure!(self.job.matches_run(&trace.run), "stale queue identity");
         let step = repo.recheck_step(&trace, &self.job)?;
-        let step = step.context("main has to move first")?;
         assert_eq!(trace.run.id, self.id);
         let rebase = repo.prepare_rebase(&trace)?;
         ensure!(repo.base()?.head == self.job.base, "main moved again");
@@ -415,6 +423,9 @@ impl Rebase {
         let lost = failure.map(BudgetStop::cut_off);
         let job = &mut moved.job;
         job.left = job.left.tried(lost.transpose()?, sheet.meter.is_idle());
+        if sheet.shared.is_some() && reply.is_ok() {
+            job.blocked_ms = Some(crate::now_ms()?);
+        }
         if let Ok(Reply::Prove(probes)) = &reply {
             job.failure = reproduced(probes).map(str::to_owned);
         }

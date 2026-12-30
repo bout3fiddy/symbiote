@@ -1,4 +1,4 @@
-use crate::pace::HOUR_MS;
+use crate::{Action, Candidate, Outcome, Step, pace::HOUR_MS};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -53,6 +53,7 @@ pub const GROUP_MAX: usize = 3;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Place {
     InLine,
+    Parked,
     InFlight,
     Merged(u32),
 }
@@ -90,7 +91,7 @@ pub fn turns(open: &[Open], now_ms: u64) -> impl Iterator<Item = &Open> {
         move |fix: &Open| fix.place == Place::InFlight && is_near(fix) && !is_checked(fix);
     let has_room = !ahead.clone().any(|fix| fix.is_taken || is_flying(fix));
     let has_room = has_room && pushed < PUSHED_MAX;
-    let ahead = ahead.filter(move |fix| has_room || is_away(fix));
+    let ahead = ahead.filter(move |fix| has_room || is_away(fix) || fix.place == Place::Parked);
     merged.max_by_key(merged_nr).into_iter().chain(ahead)
 }
 
@@ -98,7 +99,7 @@ pub fn due(open: &[Open], now_ms: u64) -> Option<u64> {
     let is_due = |fix: &&Open| !fix.is_taken && fix.after_ms <= now_ms;
     let far = |fix: &Open| match fix.place {
         Place::Merged(_) => 0,
-        Place::InFlight => 1,
+        Place::InFlight | Place::Parked => 1,
         Place::InLine => 2,
     };
     let since_ms = |fix: &Open| fix.added_ms.saturating_add(u64::from(fix.tries) * HOUR_MS);
@@ -122,6 +123,39 @@ pub fn is_lost(gate: Gate, sent_ms: u64, now_ms: u64) -> bool {
     const { assert!(START_MS_MAX > LINE_LOOK_MS) };
     assert!(now_ms > 0);
     gate == Gate::Missing && now_ms.saturating_sub(sent_ms) > START_MS_MAX
+}
+
+pub fn waiting_on_main(since_ms: u64, now_ms: u64) -> Next {
+    const { assert!(LEASE_MS > START_MS_MAX) };
+    assert!(now_ms > 0);
+    if now_ms.saturating_sub(since_ms) >= LEASE_MS {
+        Next::Stale
+    } else {
+        Next::Wait
+    }
+}
+
+pub fn recheck(
+    fix: Candidate,
+    last: Option<(Action, Option<bool>)>,
+    moved: (bool, bool),
+    failed_guard: bool,
+    repeated: bool,
+) -> Step {
+    if failed_guard {
+        assert!(matches!(last, Some((Action::Verify, _))));
+        return Step::Stop(Outcome::Rejected);
+    }
+    match last {
+        Some((_, None)) if repeated => Step::Stop(Outcome::Stale),
+        Some((Action::Verify, None)) => Step::Verify(fix),
+        Some((action, None)) => {
+            assert_eq!(action, Action::Prove);
+            Step::Prove(fix.proof.claim)
+        }
+        Some((action, Some(good))) => Step::after_recheck(fix, Some((action, good)), moved),
+        None => Step::after_recheck(fix, None, moved),
+    }
 }
 
 pub fn may_rerun(attempts: u64) -> bool {

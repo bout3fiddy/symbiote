@@ -14,7 +14,12 @@ pub(super) fn reply(twist: &mut Option<Twist>, reply: Reply, meter: &mut Meter) 
                 probes,
             }
         }
-        (Some(Twist::Dirty), reply @ Reply::Verify { .. }) => {
+        (Some(Twist::Guard), reply @ Reply::Verify { .. }) => {
+            meter.guards.insert(1, "failed".into());
+            reply
+        }
+        (Some(Twist::Dirty | Twist::Once), reply @ Reply::Verify { .. }) => {
+            twist.take_if(|way| *way == Twist::Once);
             meter.differential_pass = true;
             let last = meter.checks.iter_mut().rfind(|c| c.phase == "check");
             last.expect("a suite without a check").code = 1;
@@ -33,7 +38,9 @@ pub(super) fn reply(twist: &mut Option<Twist>, reply: Reply, meter: &mut Meter) 
 pub(super) fn replay(case: Sample) -> Result<()> {
     let lives = [
         (Twist::Late, "landed", 1, 2),
-        (Twist::Dirty, "landed", 0, 2),
+        (Twist::Dirty, "stale", 0, 2),
+        (Twist::Once, "landed", 0, 2),
+        (Twist::Guard, "rejected", 0, 1),
         (Twist::Reworded, "landed", 0, 1),
         (Twist::Past, "stale", 0, 0),
     ];
@@ -47,29 +54,15 @@ pub(super) fn replay(case: Sample) -> Result<()> {
         };
         let mut probe = RebaseProbe::new(case, Verdict::Approve)?;
         probe.twist = Some(twist);
-        if twist == Twist::Dirty {
-            for _ in 0..SETTLE_STEPS_MAX {
-                let step = deliver(&repo, id, &mut host, &mut probe)?;
-                assert!(step["pending"].is_object(), "blamed for main: {step}");
-            }
-            assert_eq!((probe.verify_calls, host.merges), (1, 0));
-            probe.twist = None;
-            advance(&repo, case, Change::Disjoint)?;
-            host.main = repo.base()?.head;
-        }
-        if twist == Twist::Past {
-            host.branch_running = true;
-            for _ in 0..SETTLE_STEPS_MAX {
-                let step = deliver(&repo, id, &mut host, &mut probe)?;
-                assert!(step["pending"].is_object(), "ended too early: {step}");
-            }
-            host.branch_running = false;
-        }
+        host.branch_running = twist == Twist::Guard;
         let settled = follow(&repo, id, &mut host, &mut probe)?;
         assert_eq!(settled, (end.to_owned(), errors), "{twist:?}");
         assert_eq!(probe.verify_calls, verified, "{twist:?}");
         assert_eq!(host.merges, u32::from(end == "landed"), "{twist:?}");
-        if end == "stale" {
+        if twist == Twist::Past {
+            assert_eq!(probe.dispatches, 2);
+        }
+        if end != "landed" {
             reopened::check_reopened(&repo, id)?;
             assert!(host.branch.is_none(), "left a branch behind");
         }

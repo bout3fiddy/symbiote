@@ -341,10 +341,10 @@ pub(super) fn another(case: Sample, name: &str) -> Sample {
 
 pub(super) fn pending<const N: usize>(root: &Path, case: Sample) -> Result<(Repo, [u64; N])> {
     assert_eq!(case, bun());
-    assert!(matches!(N, 2 | 3));
+    assert!((2..=4).contains(&N));
     let (repo, ids) = prepared(root, &format!("plain-{N}"), |dir| {
         let repo = init(dir, case)?;
-        let more = [another(case, "other"), another(case, "third")];
+        let more = ["other", "third", "fourth"].map(|name| another(case, name));
         let more = &more[..N - 1];
         fill(&repo, more)?;
         let samples = more.iter().copied().chain([case]);
