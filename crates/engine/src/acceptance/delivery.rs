@@ -9,6 +9,7 @@ const REDS_SURE: usize = 3;
 struct Observation {
     current: String,
     branch: Option<String>,
+    contains_merge: bool,
     gate: Gate,
     next: Next,
 }
@@ -21,6 +22,7 @@ impl Observation {
         Self {
             current: job.base.clone(),
             branch: None,
+            contains_merge: false,
             gate: Gate::Running,
             next: Next::Wait,
         }
@@ -309,6 +311,7 @@ impl Repo {
             assert_eq!(gate, own);
         }
         Ok(Observation {
+            contains_merge: job.is_merged() && (ancestor || job.phase.sha() == Some(&current)),
             current,
             branch,
             gate,
@@ -363,7 +366,7 @@ impl Repo {
             }
             Next::Wait => {}
         }
-        if fix.job.is_merged() {
+        if fix.job.is_merged() && (next != Next::Wait || observed.contains_merge) {
             let earlier = match next {
                 Next::Wait => &main.merged[1..],
                 _ => &main.merged[..],

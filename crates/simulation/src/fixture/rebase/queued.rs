@@ -111,6 +111,13 @@ fn later(mut run: Burst, first: u64, second: u64, main: Main) -> Result<()> {
         run.host.told.insert(run.host.main.clone(), Gate::Passed);
         run.step(second)?;
         assert_eq!(fixes(&run.repo, true)?, [first, second], "unrelated pass");
+        run.host.told.insert(earlier, Gate::Passed);
+        run.step(second)?;
+        assert_eq!(
+            fixes(&run.repo, true)?,
+            [first, second],
+            "lost an earlier merge"
+        );
         run.host.merged = merged;
         run.host.main = "d".repeat(40);
         "running"
@@ -121,7 +128,8 @@ fn later(mut run: Burst, first: u64, second: u64, main: Main) -> Result<()> {
     for id in [first, second] {
         let receipt = &run.repo.inspect(id, false)?["delivery"];
         assert_eq!(receipt["outcome"], "landed");
-        assert_eq!([&receipt["own"], &receipt["gate"]], [own, "passed"]);
+        let expected = if id == first { "passed" } else { own };
+        assert_eq!([&receipt["own"], &receipt["gate"]], [expected, "passed"]);
     }
     Ok(())
 }
