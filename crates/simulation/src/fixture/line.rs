@@ -786,7 +786,7 @@ fn crowded() -> Result<()> {
 
 fn rested() {
     let due = [0, 1, 2, 3, 4, u32::MAX].map(|tries| due_again(tries, 5));
-    let [first, second] = [600_005, 2_400_005].map(Some);
+    let [first, second] = [2_005, 4_005].map(Some);
     assert_eq!(due, [first, first, second, None, None, None]);
 }
 

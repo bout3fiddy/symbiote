@@ -121,6 +121,8 @@ fn carried_on(case: Sample, at: usize, end: End) -> Result<()> {
     assert_eq!((left.id, left.cut_offs), (1, cuts));
     assert_eq!(left.after_ms > 0, end == End::Error);
     if end == End::Error {
+        let now = symbiote_engine::now_ms()?;
+        assert!(left.after_ms <= now + 2_000, "a long pause after {at}");
         assert!(round_of(&repo, case, "", 0).is_err(), "did not wait");
         wake(&repo)?;
     }

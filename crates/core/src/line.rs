@@ -22,7 +22,8 @@ pub const STANDING: [(Lens, &str); 2] = [
             can harm the program.",
     ),
 ];
-const RESTS_MS: [u64; 2] = [600_000, 2_400_000];
+const RETRY_MS: u64 = crate::dispatch::RETRY_STEP_SECS * 1000;
+const RESTS_MS: [u64; 2] = [RETRY_MS, 2 * RETRY_MS];
 pub const CHECK_TURNS: usize = 3;
 const PLACES: [Kind; 8] = [
     Kind::Approval,

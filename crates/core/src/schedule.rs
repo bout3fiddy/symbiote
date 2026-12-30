@@ -67,6 +67,17 @@ impl Unfinished {
         left
     }
 
+    pub fn retry(self, by: CutOff) -> Self {
+        let mut left = self.cut_off(by);
+        if let CutOff::Failed(now) = by {
+            let due = crate::line::due_again(left.cut_offs, now);
+            assert_eq!(due.is_none(), left.is_given_up());
+            left.after_ms = due.unwrap_or(now);
+        }
+        assert_eq!(left.id, self.id);
+        left
+    }
+
     pub fn tried(self, lost: Option<CutOff>, is_idle: bool) -> Self {
         let left = match lost {
             None => Self {

@@ -1119,7 +1119,7 @@ fn broken_beside(case: Sample) -> Result<()> {
         seen.wake()?;
         assert_eq!(seen.until("dispatch")?["id"], 1);
         seen.switches.is_muddled.store(true, Ordering::Relaxed);
-        report(&repo, "a limit is not kept", Some(case.path), None)?;
+        let told = report(&repo, "a limit is not kept", Some(case.path), None)?;
         for _ in 0..2 {
             assert_eq!(seen.until("dispatch")?["id"], 2, "waited for the long hunt");
         }
@@ -1127,7 +1127,16 @@ fn broken_beside(case: Sample) -> Result<()> {
         assert_eq!(repo.working()?.first().map(|run| run.id), Some(1));
         seen.switches.is_held.store(false, Ordering::Relaxed);
         seen.until("ready")?;
-        assert_eq!(repo.last_run()?, 3, "began a broken step anew");
+        let sql = "SELECT json_array(id, record ->> '$.started_ms', record ->> '$.finished_ms')
+            FROM run WHERE record ->> '$.run.row' = ?1 ORDER BY id";
+        let row = told["id"].as_u64().context("missing report")?;
+        let tries = repo.read::<(u64, u64, Option<u64>)>(sql, [row])?;
+        assert_eq!(tries[0].0, 2);
+        for (nr, pair) in tries.windows(2).enumerate() {
+            let end = pair[0].2.context("started the same work twice")?;
+            let due = symbiote_core::line::due_again(nr as u32 + 1, end);
+            assert!(due.is_some_and(|due| pair[1].1 >= due), "retried early");
+        }
         Ok(())
     })
 }

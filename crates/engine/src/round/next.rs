@@ -102,7 +102,7 @@ pub(crate) fn cut_off(db: &Saving<'_>, run: u64, by: CutOff) -> Result<bool> {
             cut_offs: row.tries - 1,
             after_ms: 0,
         };
-        let left = left.cut_off(by);
+        let left = left.retry(by);
         assert!(left.is_given_up() || left.cut_offs <= row.tries);
         row.tries = row.tries.min(left.cut_offs);
         line::put_back(db, &row, left.after_ms)?;
@@ -113,7 +113,7 @@ pub(crate) fn cut_off(db: &Saving<'_>, run: u64, by: CutOff) -> Result<bool> {
         return Ok(false);
     };
     assert_eq!(left.id, run);
-    let left = left.cut_off(by);
+    let left = left.retry(by);
     let sql = "UPDATE next SET cut_offs = ?2, after_ms = ?3 WHERE run = ?1";
     let saved = db.execute(sql, (run, left.cut_offs, left.after_ms))?;
     assert_eq!(saved, 1);
