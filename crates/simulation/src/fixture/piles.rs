@@ -58,6 +58,8 @@ pub(super) fn replay() -> Result<()> {
         unreal,
         spent,
         spent_together,
+        each_spent,
+        asked_only,
         critical_alone,
         gone_before,
         cut_at_each_save,
@@ -819,8 +821,57 @@ fn spent_together() -> Result<()> {
     let lists = hands.seen.iter().filter(|seen| **seen == (Repair, 2));
     assert_eq!(lists.count(), 2);
     paid(&repo, &hands)?;
-    let due = [DRAFT_NANO_USD, 3 * DRAFT_NANO_USD];
-    assert_eq!(costs(&repo)?[..2], due, "one bug paid for both");
+    let due = [DRAFT_NANO_USD; 2];
+    assert_eq!(
+        costs(&repo)?[..2],
+        due,
+        "a shared draft counted for one bug"
+    );
+    Ok(())
+}
+
+fn each_spent() -> Result<()> {
+    let dear = "UPDATE stage SET record =
+            json_set(record, '$.meter.estimated_nano_usd', 1000000000)
+        WHERE record ->> '$.action' = 'prove'
+            AND run = (SELECT id FROM run WHERE record ->> '$.title' = 'two')";
+    for (fails_first, is_dear) in [(true, false), (false, true), (false, false)] {
+        let dir = tempdir()?;
+        let bugs = [("one", Severity::Medium), ("two", Severity::Low)];
+        let repo = proven(dir.path(), &bugs)?;
+        if is_dear {
+            assert_eq!(repo.write(dear, [])?, 1);
+        }
+        let mut hands = Hands {
+            fails_first,
+            ..picky(&["two"], usize::MAX)
+        };
+        drive(&repo, &mut hands)?;
+        let failed = [(Repair, 2), (Verify, 2)];
+        let failed: Seen = failed.into_iter().filter(|_| fails_first).collect();
+        let more = match fails_first || is_dear {
+            true => vec![],
+            false => round_of(1),
+        };
+        let due = [failed, round_of(2), vec![(Verify, 1), (Review, 1)], more].concat();
+        assert_eq!(work_seen(&hands), due, "{fails_first} {is_dear}");
+    }
+    Ok(())
+}
+
+fn asked_only() -> Result<()> {
+    for (is_over, due) in [(true, 2), (false, 3)] {
+        let dir = tempdir()?;
+        let repo = proven(dir.path(), &ordinary())?;
+        let asked = "UPDATE line SET added_by = 'agent'
+            WHERE kind = 'bug' AND words IN ('one', 'three')";
+        assert_eq!(repo.write(asked, [])?, 2);
+        let options = Options {
+            only_requested: is_over,
+            ..hunting(0)
+        };
+        assert_eq!(first_with(&repo, options)?, (Repair, due), "{is_over}");
+    }
     Ok(())
 }
 
@@ -881,11 +932,15 @@ fn cut_at_each_save() -> Result<()> {
 }
 
 fn first(repo: &Repo) -> Result<(Action, usize)> {
-    let mut hands = Hands::default();
     let options = Options {
         waits: true,
         ..hunting(0)
     };
+    first_with(repo, options)
+}
+
+fn first_with(repo: &Repo, options: Options) -> Result<(Action, usize)> {
+    let mut hands = Hands::default();
     let mut controller = Controller {
         repo,
         options,

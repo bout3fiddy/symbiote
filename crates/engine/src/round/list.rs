@@ -91,10 +91,25 @@ fn waiting(db: &Saving<'_>, run: u64) -> Result<Option<(Trace, Row, Next)>> {
     Ok(Some((trace, row, next)))
 }
 
+fn drafts(stages: &[journal::Stage]) -> usize {
+    assert!(!stages.is_empty());
+    let drafts = stages.iter().filter(|s| s.action == Action::Repair);
+    let count = drafts.count();
+    assert!(count > 0);
+    count
+}
+
 fn put_back(db: &Saving<'_>, (run, row): (&Trace, u64), next: &Next) -> Result<()> {
     assert!(run.outcome.is_none());
     assert!(next.step.rest().iter().all(|one| one.run != run.run.id));
     journal::save(db, run)?;
+    let is_repair = matches!(next.step, Step::Repair(_));
+    if is_repair
+        && (next.attempts.retries.repairs >= next.step.severity().rounds()
+            || is_overspent(db, run.run.id, &next.step)?)
+    {
+        return state::end(db, run.run.clone(), Outcome::NoRepair).map(drop);
+    }
     line::hold(db, row, 0)?;
     let row = line::take(db, row, run.run.id, now_ms()?)?;
     let kind = next.step.kind().context("a list without a next step")?;
@@ -313,7 +328,11 @@ impl Round {
         Ok(moved.contains(&self.ticket.target))
     }
 
-    pub(super) fn compared(&self, repo: &Repo) -> Result<BTreeMap<u64, Base>> {
+    pub(super) fn compared(
+        &self,
+        repo: &Repo,
+        only_requested: bool,
+    ) -> Result<BTreeMap<u64, Base>> {
         let (id, base) = (self.ticket.id, &self.ticket.base);
         let mut checked = BTreeMap::new();
         let Step::Repair(proof) = &self.next.step else {
@@ -325,6 +344,7 @@ impl Round {
         let db = repo.store().open()?;
         let mut ready = rows::<Collected>(&db, &line::holding(READY), [])?;
         ready.retain(|row| self.plan.editable.contains_key(&row.target));
+        ready.retain(|row| !only_requested || row.is_asked || row.run == id);
         if !ready.iter().any(|row| row.run == id) {
             return Ok(checked);
         }
@@ -348,7 +368,7 @@ impl Round {
     pub(super) fn gather(
         &mut self,
         db: &Saving<'_>,
-        checked: &BTreeMap<u64, Base>,
+        (checked, only_requested): (&BTreeMap<u64, Base>, bool),
     ) -> Result<Option<Left>> {
         let (id, base) = (self.ticket.id, &self.ticket.base);
         if checked.is_empty() {
@@ -356,6 +376,7 @@ impl Round {
         }
         let mut ready = rows::<Collected>(db, &line::holding(READY), [])?;
         ready.retain(|row| self.plan.editable.contains_key(&row.target));
+        ready.retain(|row| !only_requested || row.is_asked || row.run == id);
         if !ready.iter().any(|row| row.run == id) {
             return Ok(None);
         }
@@ -412,6 +433,8 @@ impl Round {
                 state::end(db, run.run, end)?;
                 continue;
             }
+            let failed = drafts(stages) - usize::from(!is_refused);
+            next.attempts.drafted(failed);
             if is_refused {
                 cut.give_back(nr, &mut next.attempts);
             } else {
@@ -437,6 +460,7 @@ impl Round {
                 continue;
             };
             run.share(stages, None, (1, count), |_| ());
+            next.attempts.drafted(drafts(stages));
             next.attempts.proves_again |= run.run.base != host.run.base;
             run.run.base.clone_from(&host.run.base);
             put_back(db, (&run, row.id), &next)?;

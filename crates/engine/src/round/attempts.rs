@@ -233,7 +233,6 @@ impl Attempts {
     pub(super) fn returned(&mut self, prior: &Value, why: &[&String], key: &str) {
         assert!(prior.is_object());
         assert!(!key.is_empty());
-        self.retries.repairs = (self.retries.repairs + 1).min(symbiote_core::REPAIRS_MAX);
         for why in why {
             self.remember(why);
         }
@@ -243,6 +242,14 @@ impl Attempts {
             "prior": prior,
             key: why,
         }));
+    }
+
+    pub(super) fn drafted(&mut self, failed: usize) {
+        assert!(failed <= journal::STAGES_MAX);
+        let all = usize::from(self.retries.repairs) + failed;
+        let all = all.min(usize::from(symbiote_core::REPAIRS_MAX));
+        self.retries.repairs = u8::try_from(all).expect("few repairs");
+        assert!(self.retries.repairs <= symbiote_core::REPAIRS_MAX);
     }
 
     pub(super) fn takes_over(&mut self, author: Option<&String>) {

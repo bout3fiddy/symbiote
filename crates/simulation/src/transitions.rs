@@ -15,6 +15,7 @@ pub(super) fn replay() {
     reproduction();
     repair();
     lists();
+    retries();
     suites();
     votes();
     disputes();
@@ -376,6 +377,21 @@ fn list(pieces: [&[usize]; 3]) -> Candidate {
             edits: edits.into(),
             parts: parts.collect(),
         },
+    }
+}
+
+fn retries() {
+    use symbiote_core::Severity::{Critical, Low};
+    for (harm, due) in [(Low, 2), (Critical, 5)] {
+        let mut proof = list([&[0], &[1], &[2]]).proof;
+        proof.claim.severity = Some(Low);
+        proof.rest[0].proof.claim.severity = Some(Low);
+        proof.rest[1].proof.claim.severity = Some(harm);
+        let step = Step::Repair(proof);
+        let mut known = symbiote_core::Retries::default();
+        let again = || known.correction(&step, &Reply::Repair(None));
+        let drafts = 1 + std::iter::from_fn(again).count();
+        assert_eq!(drafts, due, "{harm:?} did not set the limit");
     }
 }
 

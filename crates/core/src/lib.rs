@@ -616,8 +616,9 @@ impl Retries {
         ));
         self.repairs += 1;
         assert!(self.repairs <= REPAIRS_MAX);
-        let limit = proof.claim.severity.unwrap_or_default().rounds();
+        let next = Step::Repair(proof.clone());
+        let limit = next.severity().rounds();
         assert!(limit > 0);
-        (self.repairs < limit).then(|| Step::Repair(proof.clone()))
+        (self.repairs < limit).then_some(next)
     }
 }

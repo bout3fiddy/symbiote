@@ -551,6 +551,27 @@ fn evidence(db: &Saving<'_>, run: &Ticket, step: &Step) -> Result<()> {
     journal::prove(db, run.id, &proof)
 }
 
+fn is_overspent(db: &Saving<'_>, run: u64, next: &Step) -> Result<bool> {
+    use symbiote_core::bug::nano_usd;
+    if !matches!(next, Step::Repair(_)) {
+        return Ok(false);
+    }
+    let rest = next.rest().iter().map(|one| one.run);
+    let (mut spent, mut limit) = (0, 0);
+    for run in [run].into_iter().chain(rest) {
+        let run = journal::trace(db, run)?.context("missing trace")?;
+        let bug = run.run.bug.context("repair without a bug")?;
+        let runs = bugs::tried(db, bug, &bugs::runs_on(db, bug)?)?;
+        assert!(runs.iter().rev().skip(1).all(|run| run.outcome.is_some()));
+        let tries = line::row(db, bug)?.tries as usize;
+        let since_rest = &runs[runs.len().saturating_sub(tries.max(1))..];
+        spent += nano_usd(since_rest);
+        limit += next.severity().limit_nano_usd();
+    }
+    assert!(limit > 0);
+    Ok(spent >= limit)
+}
+
 impl Round {
     pub fn twin(&self, repo: &Repo) -> Result<Self> {
         assert_eq!(self.plan.project, self.snapshot.repo.project());
@@ -735,12 +756,13 @@ impl Round {
         let (repo, id) = (controller.repo, self.ticket.id);
         assert!(id > 0);
         assert_eq!(self.next.step.action(), Some(action));
-        let checked = self.compared(repo)?;
+        let only_requested = controller.options.only_requested;
+        let checked = self.compared(repo, only_requested)?;
         let is_begun = repo.change(|db| {
             if repo.is_paused()? {
                 return Ok(false);
             }
-            let left = self.gather(db, &checked)?;
+            let left = self.gather(db, (&checked, only_requested))?;
             self.claim(db)?;
             self.drop_row(db, Outcome::Stale, false)?;
             let is_list = !self.next.step.rest().is_empty();
@@ -964,7 +986,7 @@ impl Round {
         }
         let is_cut = cut.is_some();
         self.next.step = match revise {
-            Some(next) if !self.is_overspent(db, &next)? => next,
+            Some(next) if !is_overspent(db, self.ticket.id, &next)? => next,
             _ => self.advance(db, step, reply, is_partial)?,
         };
         self.next.attempts.judge_anew(&self.next.step);
@@ -1136,28 +1158,6 @@ impl Round {
             }
         }
         Ok(())
-    }
-
-    fn is_overspent(&self, db: &Saving<'_>, next: &Step) -> Result<bool> {
-        use symbiote_core::bug::nano_usd;
-        if !matches!(next, Step::Repair(_)) {
-            return Ok(false);
-        }
-        let own = next.claim().map(|claim| (self.ticket.id, claim));
-        let rest = next.rest().iter().map(|one| (one.run, &one.proof.claim));
-        let (mut spent, mut limit) = (0, 0);
-        for (run, claim) in own.into_iter().chain(rest) {
-            let run = journal::trace(db, run)?.context("missing trace")?;
-            let bug = run.run.bug.context("repair without a bug")?;
-            let runs = bugs::tried(db, bug, &bugs::runs_on(db, bug)?)?;
-            assert!(runs.iter().rev().skip(1).all(|run| run.outcome.is_some()));
-            let tries = line::row(db, bug)?.tries as usize;
-            let since_rest = &runs[runs.len().saturating_sub(tries.max(1))..];
-            spent += nano_usd(since_rest);
-            limit += claim.severity.unwrap_or_default().limit_nano_usd();
-        }
-        assert!(limit > 0);
-        Ok(spent >= limit)
     }
 
     fn evidence(&self, db: &Saving<'_>, step: &Step) -> Result<()> {
