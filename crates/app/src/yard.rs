@@ -413,7 +413,7 @@ impl Yard {
     fn piles(&self) -> Result<Value> {
         let found = self.repo.piles()?;
         let pile = |pile: &Pile| {
-            let leaves_ms = Some(pile.leaves_ms).filter(|_| pile.why == Why::Early);
+            let leaves_ms = (pile.why == Why::Early).then_some(pile.leaves_ms);
             let bugs: Vec<_> = pile.bugs.iter().map(|bug| bug.bug).collect();
             assert!(!bugs.is_empty());
             json!({"tie": pile.tie, "rule": pile.rule, "leaves_ms": leaves_ms, "bugs": bugs})
