@@ -74,7 +74,7 @@ impl Repo {
             assert!(age_ms == 0 || trace.outcome.is_some());
             trace.rate(&mut history.standings, weight(age_ms), &history.proven);
             history.time(&trace);
-            if let Some(outcome) = trace.outcome {
+            if let Some(outcome) = trace.outcome.filter(|_| !merged.contains(&trace.run.id)) {
                 let is_open = trace
                     .run
                     .bug
@@ -82,9 +82,7 @@ impl Repo {
                     .is_none_or(|row| !reported.contains(&row));
                 let first = trace.stages.first();
                 let is_free = is_open && first.is_none_or(|stage| !stage.action.is_front());
-                if !merged.contains(&trace.run.id) {
-                    history.record(trace, outcome, &base, is_free);
-                }
+                history.record(trace, outcome, &base, is_free);
             }
         }
         let weigh = |added_ms| weight(now_ms.saturating_sub(added_ms));
