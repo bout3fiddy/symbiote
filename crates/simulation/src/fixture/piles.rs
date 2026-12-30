@@ -523,8 +523,8 @@ fn as_before(repo: &Repo) -> Result<bool> {
         WHERE id = ?1";
     assert_eq!(repo.write(read, [run])?, 1);
     let sealed = "SELECT json_array(record -> '$.run', proof -> '$.candidate',
-        record -> '$.runtime', record -> '$.changed', (SELECT json_group_array(json(record))
-            FROM (SELECT record FROM stage WHERE run = ?1 ORDER BY nr))) FROM run WHERE id = ?1";
+        record -> '$.runtime', record -> '$.changed', json((SELECT json_group_array(json(record))
+            FROM (SELECT record FROM stage WHERE run = ?1 ORDER BY nr)))) FROM run WHERE id = ?1";
     let sealed = repo.read::<Value>(sealed, [run])?.remove(0);
     let seal = format!("{:x}", Sha256::digest(serde_json::to_vec(&sealed)?));
     let sql = "UPDATE run SET record = json_set(record, '$.seal', ?2) WHERE id = ?1";
@@ -537,10 +537,11 @@ fn read_before() -> Result<()> {
     let repo = proven(dir.path(), &ordinary())?;
     let mut hands = picky(&["one"], 1);
     let mut is_old = false;
-    drive_with(&repo, &mut hands, |_| {
+    let driven = drive_with(&repo, &mut hands, |_| {
         is_old = is_old || as_before(&repo)?;
         Ok(())
-    })?;
+    });
+    driven.context("a list sealed by the old form")?;
     assert!(is_old, "no list was ready");
     all_landed(&repo)
 }
@@ -561,7 +562,8 @@ fn verified_before() -> Result<()> {
         old = repo.write(rows, [])?;
         assert_eq!(repo.write(kept, [])?, old);
         Ok(())
-    })?;
+    })
+    .context("a list saved in its check by the old form")?;
     assert_eq!(old, 1);
     all_landed(&repo)
 }
