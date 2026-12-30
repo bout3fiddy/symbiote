@@ -114,25 +114,35 @@ impl Stage {
         }
         let seats = calls.chunk_by(|a, b| a.model == b.model);
         let start = |seat: &&[Meter]| seat.iter().filter_map(|call| call.started_ms).min();
-        let [a, b] = seats.min_by_key(start)? else {
-            return None;
-        };
-        assert_eq!(a.model, b.model);
-        assert!(calls.len() >= 2);
-        b.summary.as_deref()?.strip_prefix("review_")?;
-        let cost = a.estimated_nano_usd?.saturating_add(b.estimated_nano_usd?);
-        let ms = |c: &Meter| Some(c.duration_ms?.saturating_sub(c.wait_ms.unwrap_or(0)));
-        let minutes = ms(a)?.max(ms(b)?) as f64 / 60_000.0;
+        let seat = seats.min_by_key(start)?;
+        let vote = seat.last()?;
+        let mut cost = 0_u64;
+        let mut end = 0;
+        let mut work = [None; 2];
+        for call in seat {
+            let question = match call.summary.as_deref()?.split_whitespace().next()? {
+                "review_changes" => 0,
+                "review_open" => 1,
+                _ => return None,
+            };
+            let duration = call.duration_ms?;
+            cost = cost.saturating_add(call.estimated_nano_usd?);
+            end = end.max(call.started_ms?.saturating_add(duration));
+            let ms = duration.saturating_sub(call.wait_ms.unwrap_or(0));
+            let total = work[question].get_or_insert(0_u64);
+            *total = total.saturating_add(ms);
+        }
+        let minutes = work[0]?.max(work[1]?) as f64 / 60_000.0;
+        assert!(seat.len() >= 2);
         assert!(minutes.is_finite() && minutes >= 0.0);
-        let refused = self.is_refusal() && b.reason.as_deref() == Some("rejected");
-        let end = |c: &Meter| Some(c.started_ms?.saturating_add(c.duration_ms?));
-        let others = calls.iter().filter(|c| c.model != a.model);
+        let refused = self.is_refusal() && vote.reason.as_deref() == Some("rejected");
+        let others = calls.iter().filter(|c| c.model != vote.model);
         let stop = match others.filter_map(|c| c.started_ms).min() {
             None => Some(refused),
-            Some(next) if refused && next <= end(a)?.max(end(b)?) => None,
+            Some(next) if refused && next <= end => None,
             Some(_) => Some(false),
         };
-        Some((a.model.as_deref()?, stop, cost, minutes))
+        Some((vote.model.as_deref()?, stop, cost, minutes))
     }
 
     fn votes(&self, word: &str) -> usize {

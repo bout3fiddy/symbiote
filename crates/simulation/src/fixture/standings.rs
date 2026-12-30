@@ -460,17 +460,18 @@ fn vetoed() -> Result<()> {
     ];
     check_quarters(&repo.report(50)?["standings"], &each)
         .context("credit for a refusal nobody confirmed")?;
-    let pair = |model, cost| [(model, None, 1), (model, rejected, cost)];
+    let pair = |model, cost| [(model, None, 1), (model, None, cost), (model, rejected, 1)];
     let both = [pair(QWEN, 1), pair(KIMI, 1)].concat();
     let mut reviews = [&pair(GLM, 2)[..], &both].map(|calls| stage("review", "rejected", calls));
+    let turns = ["review_open", "review_changes", "review_changes rejected"];
     for review in &mut reviews {
         let calls = review["meter"]["calls"]
             .as_array_mut()
             .context("no calls")?;
         for (nr, call) in calls.iter_mut().enumerate() {
-            call["started_ms"] = json!(1);
+            call["started_ms"] = json!(1 + usize::from(nr % turns.len() == 2));
             call["duration_ms"] = json!(1);
-            call["summary"] = json!(["review_open approved", "review_changes rejected"][nr % 2]);
+            call["summary"] = json!(turns[nr % turns.len()]);
         }
     }
     for (id, count, first) in [(31, 1, 1), (32, 15, 0)] {
