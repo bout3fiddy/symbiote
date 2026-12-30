@@ -19,17 +19,19 @@ impl Proven {
         (starts, seed, need): Given,
     ) -> Economy {
         let pressure = pressure(need);
-        let episodes = traces.iter().filter_map(|trace| {
+        let order = |trace: &&Trace| std::cmp::Reverse((trace.finished_ms, trace.run.id));
+        let mut finished: Vec<_> = traces.iter().filter(|t| t.finished_ms.is_some()).collect();
+        finished.sort_unstable_by_key(order);
+        assert!(finished.is_sorted_by_key(order));
+        let episodes = finished.into_iter().filter_map(|trace| {
             let age_ms = now_ms.saturating_sub(trace.finished_ms?);
             trace.episode((weight(age_ms), pressure), self)
         });
         let mut episodes: Vec<_> = episodes.collect();
-        episodes.sort_by_key(|run| std::cmp::Reverse(run.id));
         for (newer, run) in episodes.iter_mut().enumerate() {
             run.recent = 0.5_f64.powf(newer as f64 / RECENT);
         }
         assert!(episodes.len() <= traces.len());
-        assert!(episodes.is_sorted_by_key(|run| std::cmp::Reverse(run.id)));
         Economy::new(episodes, &starts, seed)
     }
 }

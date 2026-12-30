@@ -48,6 +48,7 @@ pub(super) fn replay() -> Result<()> {
         finished_by_another(first, bug).with_context(|| format!("bug {bug}"))?;
     }
     remembered()?;
+    finished_last()?;
     let report = repo.report(50)?;
     check_quarters(&report["standings"], &TALLIES)?;
     let stood_in = &report["stages"]["review"]["models"][ERGO];
@@ -828,6 +829,31 @@ fn finished_by_another(first: u64, bug: u64) -> Result<()> {
     assert_eq!(told, [false, true, true]);
     let said = r#"\"said\":"#;
     assert!(!drafts[1].messages.contains(said), "the patch as a note");
+    Ok(())
+}
+
+fn finished_last() -> Result<()> {
+    let dir = tempdir()?;
+    let repo = init(dir.path(), sample(Runtime::Bun))?;
+    let mut draft = stage("repair", "proposed", &[(KIMI, None, 1000)]);
+    let mut check = stage("verify", "passed", &[]);
+    draft["duration_ms"] = json!(0);
+    check["duration_ms"] = json!(0);
+    record(&repo, 1, 0, Outcome::Landed, json!([draft, check]))?;
+    record(&repo, 2, 1, Outcome::NoRepair, json!([draft]))?;
+    assert!(repo.write("DELETE FROM attempt", [])? > 0);
+    let price = || {
+        let plan = repo.plan(repo.discover(None)?, Runtime::Bun)?;
+        anyhow::Ok(plan.economy.books.lambda)
+    };
+    let latest = price()?;
+    assert!(latest > 0.5, "discounted the last round to finish");
+    let tie = "UPDATE run SET record = json_set(record, '$.finished_ms',
+        (SELECT record ->> '$.finished_ms' FROM run WHERE id = 1)) WHERE id = 2";
+    assert_eq!(repo.write(tie, [])?, 1);
+    let tied = price()?;
+    assert!(tied < 0.5, "ignored the run number on a tie");
+    assert!((latest + tied - 1.0).abs() < 1e-9);
     Ok(())
 }
 
