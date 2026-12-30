@@ -93,11 +93,9 @@ pub(super) fn prepare<'a>(
     if matches!(step, Step::Hunt) && plan.hunter_model.as_ref().is_some_and(String::is_empty) {
         bail!("missing hunter model");
     }
-    let without = &sheet.exclude_models;
-    let without = if matches!(step, Step::Hunt) {
-        &without[..]
-    } else {
-        &[]
+    let without: &[String] = match step {
+        Step::Hunt => &sheet.exclude_models,
+        _ => &[],
     };
     let hunters = plan.standings.line(Action::Hunt, MODELS, without);
     let best = *hunters.first().context("no hunter")?;
@@ -120,11 +118,7 @@ pub(super) fn prepare<'a>(
             include_str!("../../prompts/judge.txt"),
             json!(proof),
         ),
-        Step::Repair(proof) => {
-            let arm = writer(plan, sheet)?;
-            hand_over(arm.0, sheet);
-            (arm, repair.as_str(), json!(proof))
-        }
+        Step::Repair(proof) => (writer(plan, sheet)?, repair.as_str(), json!(proof)),
         Step::Review(candidate) => (
             ("", KNOBS.review),
             match candidate.proof.update {
@@ -213,7 +207,7 @@ fn repairing(bugs: usize) -> String {
     told
 }
 
-fn writer(plan: &Plan, sheet: &Sheet) -> Result<Arm<'static>> {
+fn writer(plan: &Plan, sheet: &mut Sheet) -> Result<Arm<'static>> {
     let (turns, without) = (&sheet.writers, &sheet.exclude_models);
     let same = turns
         .last()
@@ -234,10 +228,6 @@ fn writer(plan: &Plan, sheet: &Sheet) -> Result<Arm<'static>> {
     };
     assert!(MODELS.contains(&writer));
     assert!(!without.iter().any(|model| model == writer));
-    Ok((writer, level))
-}
-
-fn hand_over(writer: &str, sheet: &mut Sheet) {
     assert!(!writer.is_empty());
     assert!(sheet.kin.is_none() || sheet.refusals == 1);
     let last = sheet.writers.last().filter(|last| *last != writer);
@@ -249,6 +239,7 @@ fn hand_over(writer: &str, sheet: &mut Sheet) {
         }
         sheet.exclude_models.push(last.clone());
     }
+    Ok((writer, level))
 }
 
 fn message(step: &Step, plan: &Plan, system: &str, evidence: Value, sheet: &mut Sheet) -> Value {
