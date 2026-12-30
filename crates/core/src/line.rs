@@ -314,7 +314,7 @@ pub struct Last {
     pub ordinary_ms: Option<u64>,
     pub is_idle: bool,
     pub starts: u64,
-    pub rates: BTreeMap<u64, f64>,
+    pub rates: BTreeMap<u64, (u64, f64)>,
 }
 
 pub fn line_up(mut waiting: Vec<Waiting>, seats: &Seats, last: Last) -> Vec<Waiting> {
@@ -329,18 +329,15 @@ pub fn line_up(mut waiting: Vec<Waiting>, seats: &Seats, last: Last) -> Vec<Wait
         !row.is_behind && (row.is_urgent() || is_open && seats.has(row.step))
     });
     let is_search = |row: &Waiting| row.kind < Kind::Bug;
-    let fresh = waiting
+    let untried = |row: &Waiting| !row.is_again && row.looks == 0 && row.after.is_none();
+    let fresh = waiting.iter().any(|row| row.automatic() && untried(row));
+    let cycle = last.starts % OLDEST_EVERY + 1;
+    let needs_files = |row: &Waiting| row.kind == Kind::Invariant && row.takes_turn();
+    let waits = !fresh && waiting.iter().any(needs_files);
+    let others = waiting
         .iter()
-        .any(|row| row.automatic() && !row.is_again && row.looks == 0);
-    let waits = !fresh
-        && waiting
-            .iter()
-            .any(|row| row.kind == Kind::Invariant && row.takes_turn());
-    let others = waiting.iter().filter(|row| !row.is_idle && is_search(row));
-    let first = others
-        .map(|row| row.rank)
-        .filter(|rank| *rank > Rank::Report);
-    let first = first.min().unwrap_or(Rank::Own);
+        .filter(|r| !r.is_idle && is_search(r) && r.rank > Rank::Report);
+    let first = others.map(|row| row.rank).min().unwrap_or(Rank::Own);
     for row in &mut waiting {
         if row.is_idle && is_search(row) {
             row.rank = row.rank.min(first);
@@ -361,15 +358,16 @@ pub fn line_up(mut waiting: Vec<Waiting>, seats: &Seats, last: Last) -> Vec<Wait
         let due = (!is_search(row)).then(|| {
             Priority::on_turn(row.harm.unwrap_or_default(), row.added_ms, last.ordinary_ms)
         });
-        let rate = || row.harm.unwrap_or_default().worth();
+        let fallback = || (row.id, row.harm.unwrap_or_default().worth());
         let search = row.automatic().then(|| {
-            let rate = last.rates.get(&row.id).copied().unwrap_or_else(rate);
+            let (rule, rate) = last.rates.get(&row.id).copied().unwrap_or_else(fallback);
             assert!(rate.is_finite() && rate >= 0.0);
-            let oldest = last.starts % OLDEST_EVERY == OLDEST_EVERY - 1;
-            let rate = if oldest { 0.0 } else { rate };
+            let first = cycle == OLDEST_EVERY / 2 && untried(row);
+            let rate = if cycle == OLDEST_EVERY { 0.0 } else { rate };
             assert!(row.after.is_none_or(|id| id >= row.id));
             let ticket = (row.after.unwrap_or(row.id), row.after.and(row.run), row.id);
-            (Reverse(rate.to_bits()), ticket)
+            let rule = if first { rule } else { u64::MAX };
+            (rule, Reverse(rate.to_bits()), ticket)
         });
         let order = (
             due,

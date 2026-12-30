@@ -895,7 +895,7 @@ impl Repo {
             let places = db.read::<Paths>(PATHS, [json!(ids).to_string()])?;
             assert!(places.len() <= ids.len());
             for (id, rule, harm, files) in places {
-                before.rates.insert(id, searches.rate(rule, harm, &files));
+                before.rates.insert(id, (rule, searches.rate(rule, harm, &files)));
             }
         }
         let mut offered = line_up(waiting.clone(), &seats, before);

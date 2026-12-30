@@ -41,19 +41,23 @@ pub(super) fn replay() -> Result<()> {
 fn bounded_wait() -> Result<()> {
     let dir = tempdir()?;
     let repo = start(dir.path())?;
-    assert_eq!(next(&repo, NOTHING)?.0, "hunt");
+    for _ in 0..2 {
+        assert_eq!(next(&repo, NOTHING)?.0, "hunt");
+    }
     let oldest = looks(&repo, true)?.remove(0).0;
     repo.mark(&[oldest.parent.context("no rule")?], Some(Low), None, None)?;
     let oldest = oldest.id;
-    for turn in 2..=8 {
-        let critical = rule(&repo, &format!("Limit {turn} holds."), Critical)?;
+    let new = rule(&repo, "The limit holds.", Low)?;
+    let first = found(&repo, new, &[OTHER])?;
+    let critical = rule(&repo, "The count holds.", Critical)?;
+    for turn in 3..=8 {
         assert!(found(&repo, critical, &[RANGE])? > oldest);
         assert_eq!(next(&repo, NOTHING)?.0, "hunt");
         let run = repo.inspect(repo.last_run()?, false)?;
-        if turn == 8 {
-            assert_eq!(run["run"]["row"], oldest);
-        } else {
-            assert_eq!(run["run"]["search"]["harm"], "critical", "turn {turn}");
+        match turn {
+            4 => assert_eq!(run["run"]["row"], first, "repeats shut out a new rule"),
+            8 => assert_eq!(run["run"]["row"], oldest),
+            _ => assert_eq!(run["run"]["search"]["harm"], "critical", "turn {turn}"),
         }
     }
     Ok(())
