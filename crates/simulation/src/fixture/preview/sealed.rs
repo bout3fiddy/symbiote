@@ -828,7 +828,8 @@ fn added(files: &[(&str, &str)], end: Outcome) -> Result<()> {
         let old = [["env.test.ts", "broken here"], ["moved.test.ts", "moved"]];
         let old = old.map(|test| test.map(str::to_owned));
         assert_eq!(known, Some(old.to_vec()), "not the project before");
-        assert_eq!(fixture_text(seen)?, "..", "the whole suite ran");
+        let runs = if files.len() == 1 { ".." } else { "..." };
+        assert_eq!(fixture_text(seen)?, runs, "unexpected full suite count");
     }
     if end == Outcome::Ready {
         assert!(repo.land_run(id).is_err(), "landed on a comparison");

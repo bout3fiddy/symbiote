@@ -319,13 +319,21 @@ pub(super) fn flake_and_lru_replay() -> Result<()> {
         metadata: r#"{"packageManager":"bun@1.3.5","scripts":{"test":"bun test"}}"#,
         ..sample(Runtime::Bun)
     };
-    flaky_round(case, [false, true], 1)?;
-    flaky_round(case, [false, false], 1)?;
-    flaky_round(case, [true, true], 1)?;
-    flaky_round(case, [true, true], 2)
+    let test = Some("range.test.ts");
+    flaky_round(case, false, test, &[1, 2])?;
+    flaky_round(case, false, test, &[1])?;
+    flaky_round(case, false, Some("absent.test.ts"), &[1])?;
+    flaky_round(case, false, None, &[1])?;
+    flaky_round(case, true, test, &[1])?;
+    flaky_round(case, true, test, &[2])
 }
 
-fn flaky_round(case: Sample, [delivered, is_named]: [bool; 2], flaky_call: usize) -> Result<()> {
+fn flaky_round(
+    case: Sample,
+    delivered: bool,
+    file: Option<&'static str>,
+    flaky_calls: &'static [usize],
+) -> Result<()> {
     let dir = tempdir()?;
     let repo = init(dir.path(), case)?;
     let test = r#"import { test, expect } from "bun:test"
@@ -340,8 +348,8 @@ test("transient flake", () => expect(clampToMaximum(5, 5)).toBe(5))
         sandbox: FlakySandbox {
             inner: Disposable::new(case)?,
             suite_calls: 0,
-            flaky_call,
-            is_named,
+            flaky_calls,
+            file,
         },
     };
     if delivered {
@@ -356,16 +364,24 @@ test("transient flake", () => expect(clampToMaximum(5, 5)).toBe(5))
     assert!(run.outcome == Outcome::Ready);
     let calls = team.sandbox.suite_calls;
     if !delivered {
-        assert_eq!(calls, 3, "flake recheck did not rescue transient failure");
-        if is_named {
+        if flaky_calls.contains(&2) {
+            assert_eq!(calls, 2);
             return differential_proposal(&repo, run.ticket.id);
+        }
+        let targeted = file == Some("range.test.ts");
+        assert_eq!(calls, 3 + usize::from(targeted));
+        if file.is_some() {
+            let fixes = &repo.report(1)?["north_star"];
+            assert_eq!(fixes["differential_ready"], 0);
+            assert_eq!(repo.land_run(run.ticket.id)?.outcome, Outcome::Landed);
+            return Ok(());
         }
         let trace = repo.inspect(run.ticket.id, false)?;
         let told = trace["stages"].to_string();
         assert!(told.contains("failed once and passed when it ran again alone"));
         return Ok(());
     }
-    let due = [3, 1][usize::from(flaky_call > 1)];
+    let due = [3, 1][usize::from(!flaky_calls.contains(&1))];
     assert_eq!(calls, due, "one main and one more run for a failure alone");
     let sql = "SELECT failures FROM baseline WHERE instr(key, ' ') = 0";
     let known = repo.read::<Value>(sql, [])?;
@@ -437,8 +453,8 @@ fn differential_proposal(repo: &Repo, id: u64) -> Result<()> {
 struct FlakySandbox {
     inner: Disposable,
     suite_calls: usize,
-    flaky_call: usize,
-    is_named: bool,
+    flaky_calls: &'static [usize],
+    file: Option<&'static str>,
 }
 
 impl Sandbox for FlakySandbox {
@@ -455,20 +471,24 @@ impl Sandbox for FlakySandbox {
             if runner.contains("./range.test.ts") {
                 assert_eq!(runner.contains("--timeout"), plan.recipe.is_alone);
             }
-            if self.suite_calls == self.flaky_call {
+            if self.suite_calls >= 3 && self.file.is_some() {
+                let targeted = self.suite_calls == 3 && self.file == Some("range.test.ts");
+                assert_eq!(runner.contains("./range.test.ts"), targeted);
+            }
+            if self.flaky_calls.contains(&self.suite_calls) {
                 let passed = json!({
                     "code": 0,
                     "output": "bun test v1.3.5\n(pass) limit\n 1 pass\n 0 fail\n 3 expect() calls\n"
                 });
                 let result = json!({
                     "checks": false,
-                    "suite_only_fail": self.is_named,
+                    "suite_only_fail": self.file.is_some(),
                     "probes": [passed, passed, passed],
                     "timings": [{"phase": "check", "index": 0, "code": 1, "duration_ms": 10}],
                     "guards": [],
                     "check_diagnostic": "(fail) transient flake",
-                    "failed_tests": if self.is_named {
-                        json!([["range.test.ts", "transient flake"]])
+                    "failed_tests": if let Some(file) = self.file {
+                        json!([[file, "transient flake"]])
                     } else {
                         json!([])
                     },

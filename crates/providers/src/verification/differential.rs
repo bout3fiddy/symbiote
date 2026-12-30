@@ -3,7 +3,7 @@ use super::{
     hardening_commands, hashes, restore_files, restore_snapshot, run_once,
 };
 use crate::inference::shown;
-use anyhow::Result;
+use anyhow::{Result, ensure};
 use serde_json::json;
 use symbiote_core::Candidate;
 use symbiote_engine::{Patch, Recipe, Sheet};
@@ -12,23 +12,7 @@ use symbiote_engine::{Plan, Snapshot};
 const UNNAMED: &str = "command";
 const LOOKS_MAX: usize = 3;
 
-pub(super) struct Differential {
-    pub failed: Vec<[String; 2]>,
-    pub diagnostic: Option<String>,
-    pub suite_only: bool,
-}
-
-impl Differential {
-    pub(super) fn from_verdict(verdict: ResultSet, passed: bool) -> Self {
-        assert!(!passed || verdict.checks);
-        assert!(verdict.failed_tests.len() <= FAILED_TESTS_MAX);
-        Self {
-            failed: verdict.failed_tests,
-            diagnostic: verdict.check_diagnostic,
-            suite_only: verdict.suite_only_fail,
-        }
-    }
-
+impl ResultSet {
     pub(super) fn confirm(
         &mut self,
         sandbox: &mut impl Sandbox,
@@ -37,43 +21,63 @@ impl Differential {
         candidate: &Candidate,
         sheet: &mut Sheet,
     ) -> Result<bool> {
-        assert!(self.suite_only);
+        assert!(self.suite_only_fail && !self.checks);
+        assert!(self.ran.len() >= plan.recipe.checks.len());
         let Some(before) = known_failures(sandbox, plan, snapshot, sheet)? else {
             return Ok(false);
         };
-        let newly_broken: Vec<_> = self
-            .failed
-            .iter()
-            .filter(|t| !before.contains(t))
-            .cloned()
-            .collect();
-        assert!(newly_broken.len() <= self.failed.len());
-        assert!(newly_broken.iter().all(|test| !before.contains(test)));
-        if !newly_broken.is_empty() {
-            let recipe = targeted(plan, snapshot, &newly_broken);
+        self.failed_tests.retain(|test| !before.contains(test));
+        if !self.failed_tests.is_empty() {
             let (paths, originals) = apply_candidate(snapshot, plan, candidate)?;
-            let result = run_suite(sandbox, plan, snapshot, &paths, recipe.patient());
+            let mut run =
+                |recipe: Recipe| run_suite(sandbox, plan, snapshot, &paths, recipe.patient());
+            let result = (|| {
+                if let Some(recipe) = targeted(plan, snapshot, &self.failed_tests)
+                    && recipe.checks != self.ran
+                {
+                    let single = run(recipe)?;
+                    if !single.checks {
+                        return Ok(single);
+                    }
+                }
+                let mut full = plan.recipe.clone();
+                full.checks.clone_from(&self.ran);
+                run(full)
+            })();
             restore_snapshot(snapshot, plan, originals, candidate)?;
             let again = result?;
-            if !again.checks {
-                if again.check_diagnostic.is_some() {
-                    self.diagnostic = again.check_diagnostic;
-                }
+            if again.checks {
+                let checks = &mut sheet.meter.checks;
+                let clean = again.timings.iter().enumerate().all(|(i, check)| {
+                    check.phase == "check" && check.index == i && check.code == 0
+                });
+                ensure!(
+                    clean && again.timings.len() == self.ran.len(),
+                    "incomplete rerun"
+                );
+                checks.retain(|check| check.phase != "check");
+                ensure!(
+                    checks.len() + again.timings.len() <= super::TIMINGS_MAX,
+                    "too many checks"
+                );
+                checks.extend(again.timings);
+                self.checks = true;
+                self.suite_only_fail = false;
+            } else {
+                self.check_diagnostic = again.check_diagnostic.or(self.check_diagnostic.take());
                 if !again.suite_only_fail {
                     return Ok(false);
                 }
-                self.failed = newly_broken
-                    .into_iter()
-                    .filter(|t| again.failed_tests.contains(t))
-                    .collect();
-                if !self.failed.is_empty() {
+                self.failed_tests = again.failed_tests;
+                self.failed_tests.retain(|test| !before.contains(test));
+                if !self.failed_tests.is_empty() {
                     return Ok(false);
                 }
             }
         }
-        assert!(self.failed.len() <= FAILED_TESTS_MAX);
-        self.failed.clear();
-        self.diagnostic = None;
+        sheet.meter.differential_pass = !self.checks;
+        self.failed_tests.clear();
+        self.check_diagnostic = None;
         Ok(true)
     }
 }
@@ -249,7 +253,7 @@ fn run_suite(
     Ok(seen)
 }
 
-fn targeted(plan: &Plan, snapshot: &Snapshot, newly_broken: &[[String; 2]]) -> Recipe {
+fn targeted(plan: &Plan, snapshot: &Snapshot, newly_broken: &[[String; 2]]) -> Option<Recipe> {
     let mut files = std::collections::BTreeSet::new();
     let mut targeted = Vec::new();
     assert!(newly_broken.len() <= FAILED_TESTS_MAX);
@@ -261,11 +265,9 @@ fn targeted(plan: &Plan, snapshot: &Snapshot, newly_broken: &[[String; 2]]) -> R
             || !plan.context.contains(file)
             || !snapshot.path().join(file).is_file()
         {
-            return plan.recipe.clone();
+            return None;
         }
-        let Some(cmd) = plan.recipe.test_command(file, None) else {
-            return plan.recipe.clone();
-        };
+        let cmd = plan.recipe.test_command(file, None)?;
         if !targeted.contains(&cmd) {
             targeted.push(cmd);
         }
@@ -274,10 +276,8 @@ fn targeted(plan: &Plan, snapshot: &Snapshot, newly_broken: &[[String; 2]]) -> R
     assert!(targeted.len() <= files.len());
     assert_eq!(targeted.is_empty(), newly_broken.is_empty());
     let mut recipe = plan.recipe.clone();
-    if !targeted.is_empty() {
-        recipe.checks = targeted;
-    }
-    recipe
+    recipe.checks = targeted;
+    Some(recipe)
 }
 
 pub(super) fn check_hardening(

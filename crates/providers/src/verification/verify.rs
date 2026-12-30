@@ -15,7 +15,7 @@ use symbiote_engine::process::KILLED;
 use symbiote_engine::{Check, Patch, STALE, Sheet};
 use symbiote_engine::{Plan, Recipe, Snapshot};
 
-use super::differential::{Differential, check_hardening, is_shared, is_unnamed, known_failures};
+use super::differential::{check_hardening, is_shared, is_unnamed, known_failures};
 
 const IDLE: &str = "hardening edit did not fail when production edit was reverted";
 
@@ -108,27 +108,29 @@ pub fn check(
 
 fn installed(
     sandbox: &mut impl Sandbox,
-    verdict: ResultSet,
+    mut verdict: ResultSet,
     (plan, snapshot): (&Plan, &Snapshot),
     fix: &Candidate,
     sheet: &mut Sheet,
 ) -> Result<Reply> {
     assert!(plan.installed.is_some());
     assert!(plan.update.is_some());
-    let checks = verdict.checks;
-    let mut failures = Differential::from_verdict(verdict, checks);
-    let is_compared = !checks && sheet.shared.is_none() && failures.suite_only;
-    let is_compared = is_compared && failures.confirm(sandbox, plan, snapshot, fix, sheet)?;
-    sheet.meter.differential_pass = is_compared;
-    let is_held = checks || is_compared;
-    let mut said: Vec<_> = failures.failed.iter().map(|at| at.join(": ")).collect();
-    said.extend(failures.diagnostic);
+    let is_held = verdict.checks
+        || sheet.shared.is_none()
+            && verdict.suite_only_fail
+            && verdict.confirm(sandbox, plan, snapshot, fix, sheet)?;
+    let mut said: Vec<_> = verdict
+        .failed_tests
+        .iter()
+        .map(|at| at.join(": "))
+        .collect();
+    said.extend(verdict.check_diagnostic);
     let said = said.join("\n");
     let fault = (!is_held).then(|| format!("a check fails: {said:.2000}"));
-    if checks {
+    if verdict.checks {
         sheet.passed = plan.recipe.checks.iter().map(|one| shown(one)).collect();
     }
-    assert_eq!(sheet.passed.is_empty(), !checks);
+    assert_eq!(sheet.passed.is_empty(), !verdict.checks);
     sheet.meter.summary = fault;
     Ok(Reply::Installed(is_held))
 }
@@ -596,12 +598,9 @@ impl Verification<'_> {
         let passed = probes.iter().all(|p| *p == Observation::Pass);
         let failed_guard = guards.failed(&plan.recipe);
         let mut checks = verdict.checks && failed_guard.is_none();
-        let ran = std::mem::take(&mut verdict.ran);
-        let mut failures = Differential::from_verdict(verdict, checks);
         let is_open = !checks && failed_guard.is_none() && passed;
-        if is_open && failures.suite_only && !is_fast && sheet.shared.is_none() {
-            checks = failures.confirm(sandbox, plan, snapshot, candidate, sheet)?;
-            sheet.meter.differential_pass = checks;
+        if is_open && verdict.suite_only_fail && !is_fast && sheet.shared.is_none() {
+            checks = verdict.confirm(sandbox, plan, snapshot, candidate, sheet)?;
         }
         if checks && passed {
             let fault = self.test_fault(sandbox, extra, sheet)?;
@@ -610,37 +609,32 @@ impl Verification<'_> {
                 && !check_hardening(sandbox, plan, snapshot, self.hardening)?;
             let fault = fault.or(is_idle.then(|| IDLE.into()));
             checks = fault.is_none();
-            failures.diagnostic = fault.or(failures.diagnostic);
+            verdict.check_diagnostic = fault.or(verdict.check_diagnostic);
             let why = plan.kept_test.as_ref().err().filter(|_| checks);
             let why = why.map(|why| format!("No test of its own: {why}."));
             sheet.meter.summary = sheet.meter.summary.take().or(why);
         } else if sheet.proves_again && sheet.shared.is_none() {
-            let (proof, seen) = (&candidate.proof, failures.diagnostic.take());
-            failures.diagnostic = with_lost(sandbox, (plan, snapshot), (proof, seen), sheet)?;
+            let (proof, seen) = (&candidate.proof, verdict.check_diagnostic.take());
+            verdict.check_diagnostic = with_lost(sandbox, (plan, snapshot), (proof, seen), sheet)?;
         }
         assert!(!checks || failed_guard.is_none());
-        assert!(!sheet.meter.differential_pass || passed && failures.suite_only);
-        let Differential {
-            failed: effective_failed,
-            diagnostic: effective_diag,
-            ..
-        } = failures;
+        assert!(!sheet.meter.differential_pass || passed && verdict.suite_only_fail);
         assert!(!sheet.meter.differential_pass || failed_guard.is_none());
         if (!checks || !passed)
             && (probe_output.is_some()
-                || effective_diag.is_some()
-                || !effective_failed.is_empty()
+                || verdict.check_diagnostic.is_some()
+                || !verdict.failed_tests.is_empty()
                 || failed_guard.is_some())
         {
             sheet.correction = Some(json!({
                 "probe": probe_output,
-                "check_diagnostic": effective_diag,
-                "failed_tests": effective_failed,
+                "check_diagnostic": verdict.check_diagnostic,
+                "failed_tests": verdict.failed_tests,
                 "failed_guard": failed_guard,
             }));
         }
         if checks && passed && !sheet.meter.differential_pass {
-            sheet.passed = ran.iter().map(|command| shown(command)).collect();
+            sheet.passed = verdict.ran.iter().map(|command| shown(command)).collect();
         }
         Ok(Reply::Verify { checks, probes })
     }
