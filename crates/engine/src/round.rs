@@ -445,7 +445,7 @@ impl<'a> Controller<'a> {
         Ok(ground)
     }
 
-    fn open(&mut self, plan: Plan, step: Step, selection: Selection) -> Result<Round> {
+    fn open(&mut self, plan: Plan, step: Step, mut selection: Selection) -> Result<Round> {
         assert!(step.action().is_some());
         assert!(selection.start.is_none());
         let ticket = Ticket {
@@ -456,6 +456,9 @@ impl<'a> Controller<'a> {
             undo: plan.undo.clone(),
             bug: selection.bug,
             row: selection.row,
+            search: selection.search.take(),
+            hunt: selection.hunt,
+            finder: selection.finder.take(),
         };
         assert!(ticket.id > 0);
         let mut round = Round {

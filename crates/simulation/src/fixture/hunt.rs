@@ -455,6 +455,9 @@ fn landed(repo: &Repo) -> Result<()> {
     };
     let run = bug.run.context("no run")?;
     let above = repo.above(bug.id)?;
+    let proof = &repo.inspect(run, false)?["run"];
+    assert_eq!(proof["hunt"], json!(bug.bug()?.hunt));
+    assert_eq!(proof["finder"], json!(bug.bug()?.finder));
     let hunted = (Progress::Taken, above[0].bug()?.hunt);
     assert_eq!((above[1].state, above[1].run), hunted);
     assert_eq!(repo.land_run(run)?.outcome, Outcome::Landed);

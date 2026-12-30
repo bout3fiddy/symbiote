@@ -40,6 +40,13 @@ pub struct Proposal {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Search {
+    pub rule: u64,
+    pub harm: Option<symbiote_core::Severity>,
+    pub files: BTreeMap<String, String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Ticket {
     pub id: u64,
     pub base: Base,
@@ -51,6 +58,12 @@ pub struct Ticket {
     pub bug: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub row: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub search: Option<Search>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hunt: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub finder: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

@@ -22,6 +22,9 @@ pub(super) struct Selection {
     pub(super) start: Option<Step>,
     pub(super) bug: Option<u64>,
     pub(super) row: Option<u64>,
+    pub(super) search: Option<state::Search>,
+    pub(super) hunt: Option<u64>,
+    pub(super) finder: Option<String>,
     pub(super) known: Option<Known>,
     pub(super) plan: Option<Plan>,
 }
@@ -164,6 +167,22 @@ fn list_failure(repo: &Repo, plan: &Plan) -> Result<bool> {
     Ok(false)
 }
 
+impl state::Search {
+    fn new(row: &Row, place: &line::Files, next: &Waiting, plan: &Plan) -> Result<Self> {
+        assert_eq!(row.id, next.id);
+        assert_eq!(next.kind, Kind::Files);
+        let version = |file: &Place| {
+            let oid = plan.oid(&file.path).context("unknown file")?;
+            Ok((file.path.clone(), oid.to_owned()))
+        };
+        Ok(Self {
+            rule: row.parent.context("files of no rule")?,
+            harm: next.harm,
+            files: place.files.iter().map(version).collect::<Result<_>>()?,
+        })
+    }
+}
+
 impl Selection {
     pub(super) fn resolve(
         repo: &Repo,
@@ -267,6 +286,10 @@ impl Selection {
             }
         }
         if is_so {
+            if let Body::Files(place) = &rows[0].body {
+                self.search = Some(state::Search::new(&rows[0], place, next, &plan)?);
+                self.finder = plan.hunter_model.clone();
+            }
             self.start = Some(step);
             self.row = Some(id);
             self.plan = Some(plan);
@@ -370,6 +393,8 @@ impl Selection {
         repo.rest_on(&mut plan, &repo.above(row.id)?)?;
         assert_eq!(plan.target, target);
         self.known = Known::new(repo, bug, key)?;
+        self.hunt = bug.hunt;
+        self.finder.clone_from(&bug.finder);
         self.bug = Some(row.id);
         self.start = Some(Step::Prove(claim));
         self.plan = Some(plan);

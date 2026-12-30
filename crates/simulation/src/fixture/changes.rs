@@ -491,7 +491,17 @@ fn hunted(repo: &Repo) -> Result<((u64, String), String)> {
     let run = repo.inspect(repo.last_run()?, false)?;
     let row = run["run"]["row"].as_u64().context("a hunt of no row")?;
     let model = &run["stages"][0]["meter"]["model"];
-    let rule = repo.above(row)?.remove(0).parent;
+    let place = repo.above(row)?.remove(0);
+    let rule = place.parent;
+    let Body::Files(place) = place.body else {
+        bail!("hunted without files")
+    };
+    let search = &run["run"]["search"];
+    assert_eq!(search["rule"], json!(rule));
+    assert_eq!(run["run"]["finder"], *model);
+    for file in place.files {
+        assert_eq!(search["files"][file.path], file.oid);
+    }
     let model = model.as_str().context("no model")?;
     let file = run["run"]["target"].as_str().context("no file")?;
     Ok(((rule.context("no rule")?, file.into()), model.into()))
