@@ -636,7 +636,7 @@ fn waited(repo: &Repo) -> Result<usize> {
     repo.write(sql, [symbiote_engine::now_ms()?])
 }
 
-fn counted_preflight(repo: &Repo) -> Result<()> {
+pub(super) fn counted_preflight(repo: &Repo) -> Result<()> {
     const SCRIPT: &str = "cat >/dev/null\n\
         echo \"$1\" >> verify-count\n\
         test ! -f fail-verify || exit 1\n\
@@ -709,7 +709,7 @@ pub(super) struct MemHost {
     checked: Vec<String>,
     pub(super) main_running: bool,
     branch_running: bool,
-    failures: u32,
+    pub(super) failures: u32,
     naming: Naming,
     lost_writes: u32,
     lost_write_seen: bool,

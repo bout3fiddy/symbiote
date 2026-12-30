@@ -308,6 +308,25 @@ impl Plan {
         recipe
     }
 
+    pub(crate) fn seated(&self, own: Recipe, patches: &[crate::Patch]) -> Option<Recipe> {
+        assert_eq!(own.runtime, self.recipe.runtime);
+        let inside = format!("{}/", own.probe_path);
+        let is_there = |path: &String| *path == own.probe_path || path.starts_with(&inside);
+        let added = patches.iter().map(|patch| &patch.path);
+        if !self
+            .files
+            .iter()
+            .map(|file| &file.path)
+            .chain(added)
+            .any(is_there)
+        {
+            return Some(own);
+        }
+        let [there, here] = [&own, &self.recipe].map(|one| Path::new(&one.probe_path).parent());
+        assert!(there.is_some() && here.is_some());
+        (there == here).then(|| self.recipe.clone())
+    }
+
     pub fn beside(&self, target: Option<&str>) -> Result<Recipe> {
         assert!(self.editable.contains_key(&self.target));
         let is_other = |path: &&str| *path != self.target && self.editable.contains_key(*path);

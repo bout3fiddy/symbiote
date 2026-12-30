@@ -314,6 +314,7 @@ fn beside(source: &Repo, case: Sample) -> Result<()> {
     let dir = tempdir()?;
     let repo = rebase::duplicate(&source.root, dir.path())?;
     intent::commit(&repo, "limit.py", Some(case.source))?;
+    intent::commit(&repo, "clamp_symbiote.py", Some(case.source))?;
     let policy = repo.root.join(".git/policy.json");
     fs::write(&policy, r#"{"max_files":2}"#)?;
     repo.policy(Some(&policy))?;

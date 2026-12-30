@@ -1,6 +1,6 @@
 use super::{Observation, REPLAYS, Reply, Step, sample_claim};
 use symbiote_core::{
-    Action, Candidate, Edit, FileEdit, Outcome, Proof,
+    Action, Candidate, Change, Edit, FileEdit, Outcome, Proof, Update,
     accept::may_rerun,
     ballot::{Reason, Vote, verdict},
     bug::is_real,
@@ -102,6 +102,36 @@ fn rechecks() {
                 "{done:?}, touched: {is_touched:?}, {test:?}, {list:?}"
             );
         }
+        moved_update(fix, is_touched);
+    }
+}
+
+fn moved_update(mut fix: Candidate, is_touched: bool) {
+    assert!(fix.proof.update.is_none());
+    fix.proof.update = Some(Box::new(sample_change()));
+    let next = match is_touched {
+        true => Step::Verify(fix.clone()),
+        false => Step::Publish(fix.clone()),
+    };
+    assert_eq!(Step::after_recheck(fix, None, is_touched), next);
+}
+
+fn sample_change() -> Change {
+    let own = |text: &str| text.to_owned();
+    Change {
+        update: Update {
+            ids: vec![],
+            package: own("zod"),
+            from: own("1.0.0"),
+            to: own("1.0.1"),
+            lockfile: own("bun.lock"),
+            manifest: own("package.json"),
+            section: own("dependencies"),
+            lock: own("lock"),
+        },
+        integrity: own("sha512-zod"),
+        published: own("2026-01-01"),
+        resolved: own("zod@1.0.1"),
     }
 }
 

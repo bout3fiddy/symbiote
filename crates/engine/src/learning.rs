@@ -268,6 +268,7 @@ impl Guidance {
 pub(crate) const GUARDS_MAX: usize = 24;
 pub const GUARDS_ALL_MAX: usize = 2 * GUARDS_MAX;
 pub const CHECKS_MAX: usize = GUARDS_ALL_MAX + 48;
+pub const NEIGHBORS_MAX: usize = 8;
 const EPISODIC_MAX: usize = 12;
 const COVERED_NOTES_MAX: usize = 6;
 const OPEN_FINDINGS_MAX: usize = 24;
@@ -695,7 +696,7 @@ impl crate::Snapshot {
         let mut plan = plan.clone();
         let mut beside = vec![];
         for one in listed {
-            let recipe = self.listed_recipe(&plan, &one.target, one.run)?;
+            let recipe = self.listed_recipe(&plan, (&one.target, one.run), patches)?;
             plan.replays.insert(one.run, recipe);
         }
         let targets = listed.iter().map(|one| &one.target);
@@ -722,15 +723,21 @@ impl crate::Snapshot {
                     plan.recipe.checks.push(command.clone());
                 }
             }
-            let guards = self.repo.guards(&history, &[&path], runtime, &plan.base)?;
-            files.push((recipe, guards));
+            if let Some(recipe) = plan.seated(recipe, patches) {
+                let guards = self.repo.guards(&history, &[&path], runtime, &plan.base)?;
+                files.push((recipe, guards));
+            }
         }
         let turns = (0..GUARDS_MAX).flat_map(|nr| {
             files
                 .iter()
                 .filter_map(move |(recipe, guards)| Some((recipe, guards.get(nr)?)))
         });
-        for (recipe, guard) in turns.take(GUARDS_MAX) {
+        let more = NEIGHBORS_MAX + usize::from(plan.mutation_verify.is_some());
+        let used = plan.recipe.checks.len() + more + symbiote_core::REPLAYS;
+        plan.guards.truncate(CHECKS_MAX.saturating_sub(used));
+        let room = CHECKS_MAX.saturating_sub(used + plan.guards.len());
+        for (recipe, guard) in turns.take(room.min(GUARDS_MAX)) {
             plan.guards.push(guard.clone());
             plan.replays.insert(guard.0, recipe.clone());
         }

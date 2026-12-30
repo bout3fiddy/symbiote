@@ -126,10 +126,18 @@ impl Repo {
 }
 
 impl Snapshot {
-    pub(crate) fn listed_recipe(&self, plan: &Plan, target: &str, run: u64) -> Result<Recipe> {
+    pub(crate) fn listed_recipe(
+        &self,
+        plan: &Plan,
+        (target, run): (&str, u64),
+        patches: &[crate::Patch],
+    ) -> Result<Recipe> {
         ensure!(plan.editable.contains_key(target), "missing probe target");
         let mut recipe = plan.beside(Some(target))?;
         self.repo.restore_probe(&mut recipe, run, &plan.files)?;
+        let recipe = plan
+            .seated(recipe, patches)
+            .context("a probe file already exists")?;
         assert_eq!(recipe.runtime, plan.recipe.runtime);
         assert_ne!(recipe.probe_path, target);
         Ok(recipe)

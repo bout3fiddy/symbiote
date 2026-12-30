@@ -17,7 +17,7 @@ mod sheet;
 pub mod simulator;
 pub use bill::Bill;
 pub use journal::{Check, Meter, STALE, Trace};
-pub use learning::{CHECKS_MAX, GUARDS_ALL_MAX, Guidance, bounded};
+pub use learning::{CHECKS_MAX, GUARDS_ALL_MAX, Guidance, NEIGHBORS_MAX, bounded};
 pub use line::Bug;
 pub use round::list::Piles;
 pub use round::{Held, Round, Task, Unfinished, Working};

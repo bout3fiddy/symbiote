@@ -1,7 +1,6 @@
 use super::{
     NEIGHBORS_MAX, ResultSet, Sandbox, TIMING_SLOTS_MAX, TIMINGS_MAX, apply_candidate,
-    apply_patches, hardening_commands, hashes, proofs, quick, restore_files, restore_snapshot,
-    run_once,
+    apply_patches, hardening_commands, hashes, quick, restore_files, restore_snapshot, run_once,
 };
 use crate::Probe;
 use crate::inference::shown;
@@ -460,9 +459,9 @@ fn lost_proof(
         .chain(rest)
         .collect();
     let all = observed(sandbox, (plan, snapshot), &tests, vec![])?;
-    for (nr, (seen, own)) in all.into_iter().zip(proofs(proof)).enumerate() {
+    for (nr, seen) in all.into_iter().enumerate() {
         let failure = reproduced(&seen);
-        if failure == Some(&own.failure) {
+        if failure == Some(&known_failure(plan, proof, nr)?) {
             continue;
         }
         let has_passed = seen.iter().all(|one| *one == Observation::Pass);
@@ -495,6 +494,18 @@ fn with_lost(
     let told = Vec::from_iter(lost.into_iter().chain(seen));
     assert!(!sheet.is_gone || told.len() == 1);
     Ok((!told.is_empty()).then(|| told.join("\n")))
+}
+
+fn known_failure(plan: &Plan, proof: &Proof, nr: usize) -> Result<String> {
+    assert!(nr <= proof.rest.len());
+    let Some(one) = nr.checked_sub(1).map(|at| &proof.rest[at]) else {
+        return Ok(proof.failure.clone());
+    };
+    let earlier = plan.beside(Some(&one.target))?.probe_path;
+    let paths = [&earlier, &plan.replay_recipe(one.run).probe_path];
+    let [earlier, now] = paths.map(|path| path.rsplit('/').next().unwrap_or(path));
+    assert!(!earlier.is_empty() && !now.is_empty());
+    Ok(one.proof.failure.replace(earlier, now))
 }
 
 fn fault_of(seen: &[Observation; REPLAYS], is_fixed: bool) -> Option<String> {

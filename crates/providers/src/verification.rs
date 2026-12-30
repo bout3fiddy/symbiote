@@ -21,7 +21,7 @@ const CHECK_DIAGNOSTIC_BYTES_MAX: usize = 16 * 1024;
 const FAILED_TESTS_MAX: usize = 128;
 const FAILED_TEST_FIELD_BYTES_MAX: usize = 256;
 const TIMINGS_MAX: usize = symbiote_engine::CHECKS_MAX;
-const TIMING_SLOTS_MAX: usize = symbiote_engine::GUARDS_ALL_MAX;
+const TIMING_SLOTS_MAX: usize = TIMINGS_MAX;
 const RUNNER_BYTES_MAX: usize = 16 * 1024 * 1024;
 const HASH_HEX_BYTES: usize = 64;
 const EXPECTED_BYTES_MAX: usize = 4 * 1024 * 1024;
@@ -218,7 +218,7 @@ fn restore_snapshot(
     Ok(())
 }
 
-const NEIGHBORS_MAX: usize = 8;
+const NEIGHBORS_MAX: usize = symbiote_engine::NEIGHBORS_MAX;
 const _: () = {
     assert!(REPLAYS <= TIMING_SLOTS_MAX);
     assert!(TIMING_SLOTS_MAX <= TIMINGS_MAX);

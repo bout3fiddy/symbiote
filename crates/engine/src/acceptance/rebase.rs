@@ -238,7 +238,13 @@ impl Repo {
             Some((Action::Verify, Some(true))) if touched && !proven => None,
             _ => last,
         };
-        let Some(step) = recheck(fix, last, touched, failed_guard, repeated) else {
+        let has_checks = |policy: &Policy| !policy.checks.is_empty();
+        let is_checked = job.policy.as_ref().is_some_and(has_checks);
+        let step = match last {
+            None if fix.proof.update.is_some() && !is_checked => Some(Step::Verify(fix)),
+            _ => recheck(fix, last, touched, failed_guard, repeated),
+        };
+        let Some(step) = step else {
             return Ok(None);
         };
         let is_ended = matches!(step, Step::Stop(_) | Step::Publish(_));

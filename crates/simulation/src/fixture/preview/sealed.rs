@@ -1,6 +1,6 @@
 use super::*;
 use crate::fixture::Case as _;
-use crate::fixture::rebase::{MemHost, SETTLE_STEPS_MAX, deliver};
+use crate::fixture::rebase::{MemHost, SETTLE_STEPS_MAX, counted_preflight, deliver};
 use symbiote_core::Severity;
 use symbiote_core::pace::DAY_MS;
 use symbiote_engine::BudgetStop;
@@ -555,10 +555,24 @@ fn refusal_kept() -> Result<()> {
     Ok(())
 }
 
+fn locally(repo: &Repo) -> Result<()> {
+    counted_preflight(repo)?;
+    let path = repo.state_dir.join("github.json");
+    let mut policy: Value = serde_json::from_slice(&fixture_bytes(&path)?)?;
+    (policy["checks"], policy["default_checks"]) = (json!([]), json!([]));
+    fs::write(path, serde_json::to_vec(&policy)?)?;
+    assert!(repo.github_policy()?.required("main").is_empty());
+    Ok(())
+}
+
 fn moved(file: &str, change: fn(&str) -> String, end: &str) -> Result<()> {
     let dir = tempdir()?;
     let repo = project(dir.path(), PLAIN)?;
-    crate::delivery::preflight(&repo)?;
+    let is_local = file == "local.ts";
+    match is_local {
+        true => locally(&repo)?,
+        false => crate::delivery::preflight(&repo)?,
+    }
     listed(&repo)?;
     let cut = worked(&repo, Says::Cut, &[CURED])?;
     wake(&repo)?;
@@ -579,10 +593,20 @@ fn moved(file: &str, change: fn(&str) -> String, end: &str) -> Result<()> {
     repo.git(&["-c", "commit.gpgSign=false", "commit", "-qm", "moved"])?;
     let main = repo.base()?.head;
     let mut host = MemHost::at(main.clone());
+    host.failures = u32::from(end == "rejected") * 5;
+    let checks = || -> Result<u64> {
+        let sql = "SELECT '' || count(*) FROM attempt WHERE record ->> '$.action' = 'verify'";
+        Ok(repo.read(sql, [])?[0])
+    };
+    let before = checks()?;
     let told = sent(&repo, run.ticket.id, &mut host)?;
     assert_eq!(told["outcome"], end, "{file}: {told}");
     let is_again = !looked(&repo, &[CURED])?.is_empty();
     assert_eq!(is_again, end == "stale", "{file}");
+    assert!(
+        end == "stale" || checks()? == before + u64::from(is_local),
+        "{file}: checked anew or not at all"
+    );
     let Some(merged) = host.merged.first() else {
         assert_ne!(end, "landed");
         return Ok(());
@@ -686,6 +710,7 @@ pub(in super::super) fn replay() -> Result<()> {
         || waits("unpublished"),
         || waits("rewrites"),
         || moved("other.ts", |_| "export const extra = 1\n".into(), "landed"),
+        || moved("local.ts", |_| "export const extra = 1\n".into(), "landed"),
         || {
             moved(
                 "bun.lock",
@@ -694,7 +719,7 @@ pub(in super::super) fn replay() -> Result<()> {
             )
         },
         || moved("bun.lock", str::to_owned, "stale"),
-        || moved("new.test.ts", |_| HELD.into(), "stale"),
+        || moved("new.test.ts", |_| HELD.into(), "rejected"),
         rejected,
         || set_up(variant("own-setup")),
         installed_anew,
@@ -756,8 +781,7 @@ fn broken_after_move() -> Result<()> {
         assert!(host.merged.is_empty());
     }
     let prior = repo.inspect(id, false)?["prior_attempts"].clone();
-    assert_eq!(prior[0]["result"], "checks_failed");
-    assert_eq!(prior.as_array().map(Vec::len), Some(1));
+    assert!(prior.is_null(), "checked anew: {prior}");
     intent::commit(&repo, "types.ts", Some("process.exit(0)\n"))?;
     let mut clean = MemHost::at(repo.base()?.head);
     assert_eq!(sent(&repo, id, &mut clean)?["outcome"], "landed");
