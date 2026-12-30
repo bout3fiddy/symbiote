@@ -871,6 +871,8 @@ impl Trace {
                 && matches!(self.run.base.head.len(), 40 | 64),
             "invalid trace base"
         );
+        assert_eq!(self.run.id, id);
+        assert!(self.companions.len() < crate::learning::FILES_PER_REPAIR);
         Ok(())
     }
 
@@ -899,6 +901,8 @@ impl Trace {
                 "invalid stage"
             );
         }
+        assert!(self.stages.len() <= STAGES_MAX);
+        assert!(self.prior_attempts.len() <= ATTEMPTS_MAX);
         Ok(())
     }
 
@@ -1223,6 +1227,7 @@ pub(crate) struct Window {
 
 impl Window {
     pub(crate) fn visit(self, mut visit: impl FnMut(Trace)) -> Result<()> {
+        assert!((1..=WINDOW_MAX).contains(&self.last));
         let mut heads = self.heads.into_iter();
         type Steps = (u64, Vec<Stage>, Vec<Stage>);
         self.db

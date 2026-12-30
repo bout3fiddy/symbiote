@@ -84,6 +84,7 @@ fn scan<T: DeserializeOwned>(
         );
         let rest = left.checked_sub(text.len());
         left = rest.context("a read exceeds its bytes")?;
+        assert!(left <= READ_BYTES_MAX);
         visit(serde_json::from_str(text)?)?;
     }
     Ok(())
