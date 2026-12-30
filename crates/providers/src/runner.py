@@ -596,25 +596,20 @@ def main():
             raise RuntimeError("git add")
     elif not command(["git", "-c", "core.hooksPath=/dev/null", "add", "-A"], SETUP_SECS):
         raise RuntimeError("git add")
-    cases = config.get("extra", [])
-    with sandbox_copy(bool(cases)):
-        checks, probes, guards = verify()
     extra = []
-    if checks or SUITE_ONLY_FAIL[0]:
-        start = len(TIMINGS)
-        for index, case in enumerate(cases):
-            with sandbox_copy(index + 1 < len(cases)):
-                unchanged()
-                extra.append(probe_runs(case, config["replays"]))
-        del TIMINGS[start:]
+    for case in config.get("extra", []):
+        with sandbox_copy():
+            unchanged()
+            extra.append(probe_runs(case, config["replays"]))
+    TIMINGS.clear()
+    checks, probes, guards = verify()
+    if not checks and not SUITE_ONLY_FAIL[0]:
+        extra.clear()
     emit_results(checks, probes, guards, extra)
 
 
 @contextmanager
-def sandbox_copy(needed):
-    if not needed:
-        yield
-        return
+def sandbox_copy():
     project = Path.cwd()
     home = Path.home()
     tmp = Path(os.environ["SYMBIOTE_TMP"]).resolve(strict=True)
