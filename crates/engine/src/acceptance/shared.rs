@@ -487,9 +487,10 @@ impl Repo {
         let head = fix.job.phase.sha().context("nothing in flight")?.to_owned();
         let riders = fix.job.riders().to_vec();
         assert!(riders.len() < MEMBERS_MAX);
+        let is_alone = is_alone || fix.job.blocked_ms.is_some();
         fix.job.unpublish();
         if is_alone {
-            fix.job.batch = None;
+            fix.job.batch = Some(fix.row.id);
         }
         assert!(fix.job.group.is_empty());
         fix.save(self, |db| {
@@ -497,7 +498,7 @@ impl Repo {
                 let mut job = line::row(db, rider.row)?.approval()?.clone();
                 if is_alone {
                     job.refused = Some(head.clone());
-                    job.batch = None;
+                    job.batch = Some(rider.row);
                 }
                 if is_moved && nr + 1 == riders.len() {
                     job.phase = Phase::Publishing(rider.sha.clone());

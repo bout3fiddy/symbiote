@@ -946,6 +946,7 @@ impl symbiote_engine::acceptance::Remote for &mut MemHost {
         policy: &symbiote_engine::acceptance::Policy,
         branch: &str,
         head: &str,
+        _: Option<&symbiote_core::accept::Checks>,
     ) -> Result<symbiote_core::accept::Checks> {
         assert!(branch == policy.branch || branch.starts_with("symbiote/"));
         let mut results = symbiote_core::accept::Checks::default();

@@ -131,18 +131,19 @@ impl Repo {
             "it is being merged, try again soon"
         );
         assert!(branch.phase.sha().is_none() || branch.policy.is_some());
-        if branch.phase.sha().is_some() {
-            let mut remote = open()?;
-            let latest = self.row(owner.id)?;
-            ensure!(
-                latest.outcome.is_none() && latest.approval()? == branch,
-                "the delivery went on"
-            );
-            branch.clear_branch(&mut remote)?;
-        } else if branch.refused.is_some()
-            && let Ok(mut remote) = open()
-        {
-            let _ = branch.clear_branch(&mut remote);
+        let mut remote = match (branch.phase.sha(), &branch.refused) {
+            (Some(_), _) => Some(open()?),
+            (_, Some(_)) => open().ok(),
+            _ => None,
+        };
+        let latest = self.row(owner.id)?;
+        ensure!(
+            latest.outcome.is_none() && latest.approval()? == branch,
+            "the delivery went on"
+        );
+        let clear_first = carrier.is_none() && branch.phase.sha().is_some();
+        if clear_first && let Some(remote) = remote.as_mut() {
+            branch.clear_branch(remote)?;
         }
         let job = fix.approval()?;
         let latest = self.row(fix.id)?;
@@ -165,7 +166,11 @@ impl Repo {
             shared: false,
             is_sent_back: false,
         };
-        self.end(&[(latest, receipt)], Some(why), vec![]).map(drop)
+        self.end(&[(latest, receipt)], Some(why), vec![])?;
+        if !clear_first && let Some(remote) = remote.as_mut() {
+            let _ = branch.clear_branch(remote);
+        }
+        Ok(())
     }
 
     pub fn redo(&self, id: u64) -> Result<Row> {

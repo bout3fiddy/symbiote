@@ -670,6 +670,8 @@ pub(super) const RATE: &str = "UPDATE line SET body = json_set(body, '$.harm', ?
     FROM run WHERE run.id = ?1 AND line.id = run.record ->> '$.run.bug'";
 
 pub(super) fn severity(case: Sample) -> Result<()> {
+    let cases: [fn(Sample) -> Result<()>; 5] = [flaky, missing, moved_retry, taken, parked];
+    abreast(&cases, |play| play(case))?;
     oldest(case)?;
     successors(case)?;
     let dir = tempdir()?;
@@ -700,6 +702,110 @@ pub(super) fn severity(case: Sample) -> Result<()> {
         WHERE lead.kind = 'approval' AND lead.run = ?1 ORDER BY key";
     let stack = run.repo.read::<u64>(order, [lead])?;
     assert!(stack.is_empty(), "critical waited for a group");
+    Ok(())
+}
+
+fn flaky(case: Sample) -> Result<()> {
+    let dir = tempdir()?;
+    let (mut run, [first, _]) = two(dir.path(), case)?;
+    run.step(first)?;
+    let known = "UPDATE run SET record = json_set(record, '$.flaky', json_array('short lines'))
+        WHERE id = ?1";
+    assert_eq!(run.repo.write(known, [first])?, 1);
+    let head = run.host.candidate.clone();
+    run.host.told.insert(head.clone(), Gate::Failed);
+    run.host
+        .faults
+        .insert(head, vec![("integration", "(fail) short lines")]);
+    assert_eq!(
+        run.step(first)?["pending"]["tries"],
+        1,
+        "refused a known flake"
+    );
+    Ok(())
+}
+
+fn missing(case: Sample) -> Result<()> {
+    let dir = tempdir()?;
+    let (mut run, [first, _]) = two(dir.path(), case)?;
+    run.step(first)?;
+    let head = run.host.candidate.clone();
+    run.host.told.insert(head.clone(), Gate::Failed);
+    run.host
+        .faults
+        .insert(head, vec![("integration", "(fail) short lines")]);
+    run.host.told.insert(run.host.main.clone(), Gate::Missing);
+    let wait = run.step(first)?;
+    assert!(
+        wait["pending"]["blocked_ms"].is_number(),
+        "blamed on an older green"
+    );
+    assert_eq!(wait["pending"]["tries"], 0);
+    run.host.told.insert(run.host.main.clone(), Gate::Passed);
+    assert_eq!(run.step(first)?["outcome"], "rejected");
+    Ok(())
+}
+
+fn moved_retry(case: Sample) -> Result<()> {
+    let dir = tempdir()?;
+    let (mut run, ids) = many(dir.path(), case, Event::Passes)?;
+    let (first, second) = (ids[0], ids[1]);
+    assert_eq!(run.repo.write(RATE, (first, "critical", 1))?, 1);
+    assert_eq!(run.repo.write(RATE, (second, "high", 0))?, 1);
+    assert_eq!(run.due()?, Some(first));
+    run.step(first)?;
+    run.host.red = true;
+    assert!(run.step(first)?["pending"]["blocked_ms"].is_number());
+    move_main(&mut run, "notes.txt", "moved")?;
+    let moved = run.step(first)?;
+    assert_eq!(moved["pending"]["base"], run.host.main);
+    assert_eq!(run.due()?, Some(second), "lost failure on move");
+    Ok(())
+}
+
+fn taken(case: Sample) -> Result<()> {
+    let dir = tempdir()?;
+    let mut pair = pair(dir.path(), case)?;
+    pair.push()?;
+    let sql = "UPDATE line SET state = 'taken' WHERE kind = 'approval' AND run = ?1";
+    assert_eq!(pair.run.repo.write(sql, [pair.ids[0]])?, 1);
+    assert!(pair.refuse(1).is_err());
+    assert!(
+        pair.run.host.cancelled.is_empty(),
+        "cancelled a taken carrier"
+    );
+    assert!(pair.run.host.branch.is_some());
+    Ok(())
+}
+
+fn parked(case: Sample) -> Result<()> {
+    let dir = tempdir()?;
+    let (mut run, [first, _]) = two(dir.path(), case)?;
+    run.step(first)?;
+    let (branch, head) = run.host.branch.take().context("missing branch")?;
+    let version = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
+    let (host, calls) =
+        crate::gateway::checks::parked(branch, head, run.host.main, version.clone());
+    for (update, expected) in [(0, 9), (0, 3), (1, 10), (1, 3)] {
+        version.store(update, std::sync::atomic::Ordering::Relaxed);
+        let now = symbiote_engine::now_ms()?;
+        let wait = run
+            .repo
+            .accept_with(first, ANY_TIME, || Ok(Some(host.clone())))?;
+        let row = run
+            .repo
+            .deliveries()?
+            .into_iter()
+            .find(|row| row.run == Some(first));
+        let delay = row.context("lost parked fix")?.after_ms - now;
+        assert!(delay >= 300_000);
+        assert!(wait["pending"]["blocked_ms"].is_number());
+        let asks = calls
+            .try_iter()
+            .filter(|ask| ask.contains("api.github.com"))
+            .count();
+        assert_eq!(asks, expected, "host calls while parked");
+    }
     Ok(())
 }
 

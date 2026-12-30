@@ -4,9 +4,14 @@ use super::{
 };
 use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
+use std::hash::{DefaultHasher, Hash, Hasher};
+use std::sync::{
+    Arc,
+    atomic::{AtomicU64, Ordering},
+};
 use symbiote_core::accept::{Gate, Merge, may_rerun};
-use symbiote_engine::acceptance::{Bundle, Checks, Policy, Refusal, Remote, SignIn};
+use symbiote_engine::acceptance::{Bundle, Checks, Parked, Policy, Refusal, Remote, SignIn};
 
 const SUITES_MAX: usize = 8;
 const FAILED_JOBS_MAX: usize = 3;
@@ -23,6 +28,7 @@ const BLOCK_ENDS: [&str; 7] = [
     "Usage:",
 ];
 const PAGE_MAX: usize = 100;
+const PARKED_MAX: usize = 256;
 const SHA_BYTES: usize = 40;
 const BRANCH_SUFFIX_BYTES: usize = 12;
 const _: () = {
@@ -36,6 +42,8 @@ const _: () = {
 pub struct Github {
     pub(super) api: Api,
     pub(super) token: String,
+    snapshot: BTreeMap<String, Arc<Value>>,
+    parked: Arc<[AtomicU64; PARKED_MAX]>,
 }
 
 fn endpoint(policy: &Policy, path: &str) -> Result<String> {
@@ -191,6 +199,8 @@ impl Github {
         Self {
             api: Api(agent),
             token: token.to_owned(),
+            snapshot: BTreeMap::new(),
+            parked: Arc::new(std::array::from_fn(|_| AtomicU64::new(0))),
         }
     }
 
@@ -206,9 +216,40 @@ impl Github {
         )
     }
 
-    fn suites(&self, p: &Policy, head: &str) -> Result<Value> {
+    fn default_head(&self, p: &Policy) -> Result<String> {
+        let branch = self.get(p, &format!("branches/{}", p.branch))?;
+        ensure!(
+            branch["protected"] == true && branch["name"] == p.branch,
+            "expected protected default branch"
+        );
+        Ok(revision(field(&branch["commit"], "sha")?)?.into())
+    }
+
+    fn stamp(&mut self, p: &Policy, parked: Parked<'_>) -> Result<u64> {
+        assert_ne!(parked.head, parked.base);
+        assert!(p.repository_id > 0);
+        let mut stamp = DefaultHasher::new();
+        p.hash(&mut stamp);
+        parked.hash(&mut stamp);
+        for at in [parked.head, parked.base] {
+            self.suites(p, at)?.hash(&mut stamp);
+        }
+        Ok(stamp.finish())
+    }
+
+    fn once(&mut self, p: &Policy, path: &str) -> Result<Arc<Value>> {
+        assert!(path.starts_with("commits/") || path.starts_with("check-suites/"));
+        if let Some(data) = self.snapshot.get(path) {
+            return Ok(data.clone());
+        }
+        let data = Arc::new(self.get(p, path)?);
+        assert!(self.snapshot.insert(path.into(), data.clone()).is_none());
+        Ok(data)
+    }
+
+    fn suites(&mut self, p: &Policy, head: &str) -> Result<Arc<Value>> {
         revision(head)?;
-        let data = self.get(
+        let data = self.once(
             p,
             &format!(
                 "commits/{head}/check-suites?app_id={}&per_page={PAGE_MAX}",
@@ -222,9 +263,9 @@ impl Github {
         Ok(data)
     }
 
-    fn jobs(&self, p: &Policy, head: &str, suite: &Value) -> Result<Value> {
+    fn jobs(&mut self, p: &Policy, head: &str, suite: &Value) -> Result<Arc<Value>> {
         let id = suite["id"].as_u64().context("missing suite id")?;
-        let data = self.get(
+        let data = self.once(
             p,
             &format!("check-suites/{id}/check-runs?filter=latest&per_page={PAGE_MAX}"),
         )?;
@@ -281,6 +322,25 @@ impl Github {
 }
 
 impl Remote for Github {
+    fn unchanged(&mut self, p: &Policy, parked: Option<Parked<'_>>) -> Result<bool> {
+        self.snapshot.clear();
+        let Some(parked) = parked else {
+            return Ok(false);
+        };
+        assert!(parked.id > 0);
+        let prior = self.parked[parked.id as usize % PARKED_MAX].load(Ordering::Relaxed);
+        assert!(self.snapshot.is_empty());
+        Ok(prior != 0 && self.default_head(p)? == parked.base && prior == self.stamp(p, parked)?)
+    }
+
+    fn remember(&mut self, p: &Policy, parked: Parked<'_>) -> Result<()> {
+        assert!(parked.id > 0);
+        assert_ne!(parked.head, parked.base);
+        let stamp = self.stamp(p, parked)?;
+        self.parked[parked.id as usize % PARKED_MAX].store(stamp, Ordering::Relaxed);
+        Ok(())
+    }
+
     fn current(&mut self, p: &Policy) -> Result<String> {
         let repo = self.get(p, "")?;
         ensure!(
@@ -293,12 +353,7 @@ impl Remote for Github {
         );
         assert!(p.repository_id > 0);
         assert!(!p.branch.contains('/'));
-        let branch = self.get(p, &format!("branches/{}", p.branch))?;
-        ensure!(
-            branch["protected"] == true && branch["name"] == p.branch,
-            "expected protected default branch"
-        );
-        Ok(revision(field(&branch["commit"], "sha")?)?.into())
+        self.default_head(p)
     }
 
     fn stage(&mut self, p: &Policy, bundle: &Bundle, parent: &str) -> Result<String> {
@@ -514,7 +569,13 @@ impl Remote for Github {
         Ok(false)
     }
 
-    fn results(&mut self, p: &Policy, branch: &str, head: &str) -> Result<Checks> {
+    fn results(
+        &mut self,
+        p: &Policy,
+        branch: &str,
+        head: &str,
+        other: Option<&Checks>,
+    ) -> Result<Checks> {
         let data = self.suites(p, head)?;
         let suites = page(&data, "check_suites")?;
         let mut results = Checks::default();
@@ -535,6 +596,12 @@ impl Remote for Github {
                     continue;
                 }
                 if job["conclusion"] != "failure" {
+                    continue;
+                }
+                if other.is_some_and(|checks| {
+                    checks.failed.get(name).is_none_or(|f| f.tests.is_empty())
+                }) {
+                    results.failed.entry(name.into()).or_default();
                     continue;
                 }
                 let id = job["id"]

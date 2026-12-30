@@ -31,12 +31,12 @@ pub(crate) fn replay() -> Result<()> {
         }
         (302, Value::Null)
     });
-    let results = main.results(&policy()?, "main", HEAD)?;
+    let results = main.results(&policy()?, "main", HEAD, None)?;
     assert!(reads.try_iter().all(|ask| ask.starts_with("GET ")));
     assert!(results.passed.contains("build"));
     assert!(results.failed["test"].text.contains("compiler stopped"));
     let (mut host, asked) = host(|_| (302, Value::Null));
-    let told = host.results(&policy()?, BRANCH, HEAD)?;
+    let told = host.results(&policy()?, BRANCH, HEAD, None)?;
     assert_eq!(told.failed["test"].text, "", "read a log that moved on");
     assert_eq!(asked.try_iter().last(), Some(format!("GET {ELSEWHERE}")));
     Ok(())
@@ -96,5 +96,55 @@ fn answer(ask: &str) -> Option<Value> {
         "check-suites/12/check-runs" => json!({"total_count":2, "check_runs":[
             job(21, "test", "failure"), job(22, "build", "success")]}),
         _ => return None,
+    })
+}
+
+pub(crate) fn parked(
+    branch: String,
+    head: String,
+    main: String,
+    version: std::sync::Arc<std::sync::atomic::AtomicU64>,
+) -> (Github, Receiver<String>) {
+    host(move |ask| {
+        let path = ask
+            .split_once("repos/sample/project")
+            .map_or(ask, |(_, path)| path);
+        let path = path.split_once('?').map_or(path, |(path, _)| path);
+        let data = match path {
+            "" => json!({"id":1,"full_name":"sample/project","default_branch":"main"}),
+            "/branches/main" => json!({"protected":true,"name":"main","commit":{"sha":main}}),
+            _ if path.starts_with("/git/ref/") => json!({
+                "ref":format!("refs/heads/{branch}"),"object":{"sha":head}
+            }),
+            _ if path.ends_with("/check-suites") => {
+                let (id, name, sha) = if path.contains(&head) {
+                    (1, branch.as_str(), &head)
+                } else {
+                    (2, "main", &main)
+                };
+                let update = version.load(std::sync::atomic::Ordering::Relaxed);
+                json!({"total_count":1,"check_suites":[{"id":id,"app":{"id":123},
+                    "head_branch":name,"head_sha":sha,"latest_check_runs_count":1,
+                    "updated_at":if id == 1 {update} else {0},
+                    "status":"completed","conclusion":"failure"}]})
+            }
+            _ if path.ends_with("/check-runs") => {
+                let (id, sha) = if path.contains("/1/") {
+                    (1, &head)
+                } else {
+                    (2, &main)
+                };
+                json!({"total_count":1,"check_runs":[{"name":"tests","head_sha":sha,
+                    "id":id,"app":{"id":123},"status":"completed","conclusion":"failure",
+                    "check_suite":{"id":id}}]})
+            }
+            "/actions/runs" => json!({"workflow_runs":[]}),
+            _ if path.ends_with("/logs") => return (302, Value::Null),
+            _ => {
+                assert_eq!(ask, format!("GET {ELSEWHERE}"));
+                json!("same failure")
+            }
+        };
+        (200, data)
     })
 }

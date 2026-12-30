@@ -203,7 +203,7 @@ fn outrun(case: Sample, before: Before) -> Result<()> {
     }
     let (ends, checks) = match before {
         Before::Passes => (None, (2, 2)),
-        Before::Cancelled => (None, (3, 4)),
+        Before::Cancelled => (Some(1), (3, 4)),
         Before::Runs => (Some(0), (3, 4)),
         Before::Ours => (Some(0), (3, 5)),
     };

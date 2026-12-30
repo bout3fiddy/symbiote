@@ -5,6 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use symbiote_core::accept::{Next, Open, Place, Priority, due_in_order, position, rest_ms, turns};
 use symbiote_core::{Severity, pile::LISTED_MAX};
 
+const PARKED_MS: u64 = 300_000;
 const APPROVALS: &str = "SELECT record FROM line WHERE kind = 'approval' AND state <> 'done'
     AND run = coalesce(?1, run) ORDER BY id";
 const WAKE: &str = "UPDATE line SET after_ms = 0
@@ -168,7 +169,7 @@ impl Main {
         if current != base {
             return Ok(gate != Gate::Passed);
         }
-        let waits = matches!(gate, Gate::Failed | Gate::Running);
+        let waits = gate != Gate::Passed;
         if waits {
             fix.job.blocked_ms.get_or_insert(crate::now_ms()?);
             if self.merged.is_empty() && gate == Gate::Failed {
@@ -457,7 +458,13 @@ impl Repo {
         }
         let now = crate::now_ms()?;
         let again = matches!(step, Ok(Step::Reruns)) && fix.job.batch.is_some();
-        let after_ms = if again { now } else { now + rest_ms(done) };
+        let after_ms = if again {
+            now
+        } else if fix.job.blocked_ms.is_some() && done == Some((Next::Wait, Gate::Failed)) {
+            now + PARKED_MS
+        } else {
+            now + rest_ms(done)
+        };
         let after_ms = after_ms.max(fix.row.approval()?.left.after_ms);
         assert!(after_ms > 0);
         assert!(!matches!(step, Ok(Step::Ended(_))));

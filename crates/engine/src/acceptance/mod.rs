@@ -44,7 +44,7 @@ pub(crate) fn sha(value: &str) -> bool {
     value.len() == 40 && value.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq, Hash)]
 #[serde(deny_unknown_fields)]
 pub struct Policy {
     pub repository: String,
@@ -419,7 +419,22 @@ pub trait SignIn: Send + 'static {
     fn revision(&self) -> Result<u64>;
 }
 
+#[derive(Clone, Copy, Hash)]
+pub struct Parked<'a> {
+    pub id: u64,
+    pub head: &'a str,
+    pub base: &'a str,
+    since: u64,
+    expired: bool,
+}
+
 pub trait Remote {
+    fn unchanged(&mut self, _: &Policy, _: Option<Parked<'_>>) -> Result<bool> {
+        Ok(false)
+    }
+    fn remember(&mut self, _: &Policy, _: Parked<'_>) -> Result<()> {
+        Ok(())
+    }
     fn current(&mut self, policy: &Policy) -> Result<String>;
     fn stage(&mut self, policy: &Policy, bundle: &Bundle, parent: &str) -> Result<String>;
     fn publish(&mut self, policy: &Policy, branch: &str, head: &str) -> Result<()>;
@@ -431,7 +446,13 @@ pub trait Remote {
     fn rerun(&mut self, _policy: &Policy, _head: &str) -> Result<bool> {
         Ok(false)
     }
-    fn results(&mut self, _: &Policy, _branch: &str, _head: &str) -> Result<Checks> {
+    fn results(
+        &mut self,
+        _: &Policy,
+        _branch: &str,
+        _head: &str,
+        _: Option<&Checks>,
+    ) -> Result<Checks> {
         Ok(Checks::default())
     }
     fn cancel(&mut self, _: &Policy, _branch: &str, _head: &str) -> Result<()> {

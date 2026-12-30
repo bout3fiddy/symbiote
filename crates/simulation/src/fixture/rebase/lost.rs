@@ -62,7 +62,9 @@ fn riders(case: Sample) -> Result<()> {
         assert!(pair.run.host.branch.is_none());
         assert_eq!(pair.run.repo.deliveries()?.len(), 2);
     }
+    assert!(pair.run.due()?.is_none(), "polled again within a minute");
     pair.run.host.red = false;
+    pair.run.repo.wake_deliveries()?;
     pair.settle()?;
     for nr in 0..2 {
         assert_eq!(pair.delivery(nr)?["outcome"], "landed");
