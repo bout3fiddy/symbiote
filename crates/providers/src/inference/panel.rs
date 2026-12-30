@@ -5,7 +5,7 @@ use crate::catalog::MODELS;
 use anyhow::{Context, Result, ensure};
 use serde::Deserialize;
 use serde_json::{Value, json};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use symbiote_core::ballot::{MAJORITY, Reason, VOTERS_MAX, Vote, verdict};
 use symbiote_core::intent::says;
 use symbiote_core::pile::LISTED_MAX;
@@ -99,23 +99,24 @@ pub(super) fn evaluate(
     let prompts = (pair, both);
     let is_twice = is_new && (both || sheet.asks_twice);
     let seats = two.map(|two| [(one, CHANGES, is_twice), (two, STILL, both)]);
+    let mut others = Others::new();
     if let Some(seats) = seats {
         let known = [
-            leaving(task, one, stage)?,
-            leaving(task, seats[1].0, stage)?,
+            leaving(&saved(task, one, stage)?),
+            leaving(&saved(task, seats[1].0, stage)?),
         ];
-        let mut others = BTreeSet::new();
         for (_, voter) in voters.begun.iter().filter(|(job, _)| job != LAST) {
-            if seats.iter().all(|seat| seat.0 != voter) {
-                others.extend(leaving(task, voter, stage)?);
+            if seats.iter().all(|seat| seat.0 != voter) && !others.contains_key(voter) {
+                others.insert(voter.clone(), saved(task, voter, stage)?);
             }
         }
+        let gone = others.values().flat_map(leaving).collect();
         let first = both.then(|| begins(&task.plan.standings, seats, (underway, &known)));
         ask(
             model,
             task,
             seats,
-            (first.flatten(), prompts, known, others),
+            (first.flatten(), prompts, known, gone),
             (&mut ballots, sheet),
         )?;
     } else {
@@ -124,7 +125,7 @@ pub(super) fn evaluate(
         record(&mut ballots, (one, said), local, sheet, |_| true)?;
     }
     if is_review {
-        vetoes(task, &voters, stage, (&mut ballots, sheet))?;
+        vetoes(task, (&voters, others), stage, (&mut ballots, sheet))?;
     }
     let task = Exchange { who: next, ..task };
     settle(
@@ -143,6 +144,8 @@ pub(super) fn evaluate(
 
 type Seated<'a> = (&'a str, &'a str, bool);
 type Said = Vec<Option<Opinion>>;
+type Known = Vec<(Meter, Vec<Opinion>)>;
+type Others = BTreeMap<String, Known>;
 type Prompts<'a> = ([&'a Value; 2], bool);
 type Asked<'a> = (Option<usize>, Prompts<'a>, [Vec<usize>; 2], BTreeSet<usize>);
 
@@ -238,7 +241,7 @@ fn ask(
     result
 }
 
-fn saved(task: Exchange<'_>, voter: &str, stage: &Value) -> Result<Vec<(Meter, Vec<Opinion>)>> {
+fn saved(task: Exchange<'_>, voter: &str, stage: &Value) -> Result<Known> {
     assert!(!voter.is_empty());
     let count = count(stage);
     let mut known = vec![];
@@ -265,25 +268,31 @@ fn saved(task: Exchange<'_>, voter: &str, stage: &Value) -> Result<Vec<(Meter, V
     Ok(known)
 }
 
-fn leaving(task: Exchange<'_>, voter: &str, stage: &Value) -> Result<Vec<usize>> {
-    let known = saved(task, voter, stage)?;
-    let is_gone = |nr: &usize| known.iter().any(|(_, said)| said[*nr].is_final);
-    let gone: Vec<_> = (0..count(stage)).filter(is_gone).collect();
+fn leaving(known: &Known) -> Vec<usize> {
+    let is_gone = |nr: &usize| {
+        let mut said = known.iter().filter_map(|(_, said)| said.get(*nr));
+        said.any(|own| own.is_final)
+    };
+    let gone: Vec<_> = (0..LISTED_MAX).filter(is_gone).collect();
     assert!(gone.len() <= LISTED_MAX);
     assert!(gone.is_empty() || !known.is_empty());
-    Ok(gone)
+    gone
 }
 
 fn vetoes(
     task: Exchange<'_>,
-    voters: &Voters<'_>,
+    (voters, mut others): (&Voters<'_>, Others),
     stage: &Value,
     (ballots, sheet): (&mut [Ballot], &mut Sheet),
 ) -> Result<()> {
     assert_eq!(voters.job, Action::Review);
     assert_eq!(ballots.len(), count(stage));
     for (_, voter) in voters.begun.iter().filter(|(job, _)| job != LAST) {
-        for (mut call, said) in saved(task, voter, stage)? {
+        let known = match others.get_mut(voter) {
+            Some(known) => std::mem::take(known),
+            None => saved(task, voter, stage)?,
+        };
+        for (mut call, said) in known {
             let mut is_new = false;
             for (ballot, mut own) in ballots.iter_mut().zip(said) {
                 if own.is_final && !ballot.is_refused() && !ballot.has_heard(voter) {
