@@ -91,7 +91,7 @@ fn waiting(db: &Saving<'_>, run: u64) -> Result<Option<(Trace, Row, Next)>> {
     Ok(Some((trace, row, next)))
 }
 
-fn drafts(stages: &[journal::Stage]) -> usize {
+pub(super) fn drafts(stages: &[journal::Stage]) -> usize {
     assert!(!stages.is_empty());
     let drafts = stages.iter().filter(|s| s.action == Action::Repair);
     let count = drafts.count();

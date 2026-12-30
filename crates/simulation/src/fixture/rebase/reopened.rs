@@ -91,6 +91,10 @@ pub(super) fn displaced(repo: &Repo, case: Sample, id: u64) -> Result<()> {
         assert_eq!(json!(run.ticket.bug), bug, "lost the bug after a move");
         if now == case {
             advance(repo, case, Change::Conflict)?;
+            let dir = tempdir()?;
+            let spent = duplicate(&repo.root, dir.path())?;
+            tested::exhaust(&spent, id)?;
+            exhausted(&spent, run.ticket.id, now)?;
         } else {
             intent::commit(repo, next.path, Some(next.source))?;
         }
@@ -103,11 +107,22 @@ pub(super) fn displaced(repo: &Repo, case: Sample, id: u64) -> Result<()> {
     }
     let run = redone::round(repo, case, case.fix(), false)?;
     assert_eq!(json!(run.ticket.bug), bug);
+    let dir = tempdir()?;
+    let spent = duplicate(&repo.root, dir.path())?;
+    advance(&spent, case, Change::Conflict)?;
+    exhausted(&spent, run.ticket.id, case)?;
     let mut probe = RebaseProbe::new(case, Verdict::Approve)?;
     assert_eq!(
         super::settle(repo, run.ticket.id, &mut probe)?,
         ("landed".into(), 1)
     );
+    Ok(())
+}
+
+fn exhausted(repo: &Repo, id: u64, case: Sample) -> Result<()> {
+    let mut probe = RebaseProbe::new(case, Verdict::Approve)?;
+    assert_eq!(super::settle(repo, id, &mut probe)?, ("stale".into(), 0));
+    assert!(open_bugs(repo, true)?.is_empty(), "kept returning a fix");
     Ok(())
 }
 

@@ -329,9 +329,64 @@ pub(super) fn with_tests(case: Sample) -> Sample {
     }
 }
 
+fn spent(case: Sample, paid: bool) -> Result<()> {
+    let dir = tempdir()?;
+    let (repo, _) = written(case, dir.path())?;
+    let moved = Sample {
+        before: "n > limit",
+        after: "n < limit",
+        ..case
+    };
+    let limit = if paid { 2 } else { symbiote_core::REPAIRS_MAX };
+    let mut ctl = controller(&repo);
+    for conflict in 1..=limit {
+        let now = if conflict % 2 == 1 {
+            advance(&repo, case, Change::Conflict)?;
+            moved
+        } else {
+            commit(&repo, case.path, Some(case.source))?;
+            case
+        };
+        let mut writer = redone::team(now, own_test(now), false)?;
+        let task = ctl
+            .pick(&mut Held::new(), writer.models())?
+            .context("no result")?;
+        if conflict == limit {
+            assert!(repo.working()?.is_empty(), "another writer after the limit");
+            let end = ctl
+                .work(task, &mut writer)?
+                .break_value()
+                .context("still writing")?;
+            assert_eq!(end.outcome, Outcome::NoRepair);
+            assert!(repo.deliveries()?.is_empty());
+            if paid {
+                assert!(open_bugs(&repo, true)?.is_empty());
+            }
+            return Ok(());
+        }
+        let id = task.run;
+        assert_eq!(repo.working()?[0].action, Action::Repair);
+        assert!(ctl.work(task, &mut writer)?.is_continue());
+        if paid {
+            exhaust(&repo, id)?;
+        }
+    }
+    bail!("kept replacing drafts")
+}
+
+pub(super) fn exhaust(repo: &Repo, id: u64) -> Result<()> {
+    let cost = symbiote_core::Severity::Critical.limit_nano_usd();
+    let bill = "UPDATE stage SET record = json_set(record, '$.meter.estimated_nano_usd', ?1)
+        WHERE run = ?2 AND record ->> '$.action' = 'prove'";
+    assert_eq!(repo.write(bill, [cost, id])?, 1);
+    Ok(())
+}
+
 pub(super) fn cut_off() -> Result<()> {
     let dir = tempdir()?;
     let case = with_tests(bun());
+    spent(case, true)?;
+    spent(case, false)?;
     let (repo, team) = written(case, dir.path())?;
     let fix = repo.rows(Some(Kind::Fix), None)?.remove(0);
     let id = fix.run.context("no waiting round")?;

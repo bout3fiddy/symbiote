@@ -302,13 +302,7 @@ impl<'a> Controller<'a> {
         let known = row.as_ref().and_then(|row| row.bug().ok()?.claim.as_ref());
         let claim = next.step.claim().or(known);
         let (plan, snapshot) = self.rebuild(run, claim, next.hunter.as_deref())?;
-        if let Step::Verify(fix) | Step::Review(fix) | Step::Publish(fix) = &next.step
-            && fix.proof.update.is_none()
-            && let Err(why) = snapshot.kept_tests(&plan, &fix.edit)
-        {
-            next.attempts.untested(fix, &why);
-            next.step = next.step.untested();
-        }
+        next.check_fit(self.repo, run, &plan, &snapshot)?;
         if next.attempts.is_renewed && !matches!(next.step, Step::Publish(_)) {
             ensure!(plan.kept_test.is_ok(), "missing proof on the new base");
         }
@@ -551,7 +545,7 @@ fn evidence(db: &Saving<'_>, run: &Ticket, step: &Step) -> Result<()> {
     journal::prove(db, run.id, &proof)
 }
 
-fn is_overspent(db: &Saving<'_>, run: u64, next: &Step) -> Result<bool> {
+fn is_overspent(db: &rusqlite::Connection, run: u64, next: &Step) -> Result<bool> {
     use symbiote_core::bug::nano_usd;
     let Step::Repair(proof) = next else {
         return Ok(false);
@@ -656,11 +650,10 @@ impl Round {
             Err(why) if is_held => return Err(why),
             _ => return Ok(false),
         };
-        if let Step::Verify(fix) = &self.next.step
-            && let Err(why) = snapshot.kept_tests(&plan, &fix.edit)
-        {
-            self.next.attempts.untested(fix, &why);
-            self.next.step = self.next.step.clone().untested();
+        self.next
+            .check_fit(controller.repo, &run, &plan, &snapshot)?;
+        if matches!(self.next.step, Step::Stop(_)) {
+            return Ok(false);
         }
         let is_kept = plan.kept_test.is_ok();
         self.next.attempts.is_renewed |= is_kept;
@@ -730,6 +723,9 @@ impl Round {
             return self.finish(controller).map(Some);
         }
         let is_moved = self.renew(controller)?;
+        if matches!(self.next.step, Step::Stop(_)) {
+            return self.finish(controller).map(Some);
+        }
         let Some(action) = is_open(&self.next.step) else {
             return Ok(None);
         };

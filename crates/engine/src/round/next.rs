@@ -20,6 +20,34 @@ pub(crate) struct Next {
 }
 
 impl Next {
+    pub(super) fn check_fit(
+        &mut self,
+        repo: &Repo,
+        run: &Trace,
+        plan: &Plan,
+        snapshot: &Snapshot,
+    ) -> Result<()> {
+        let (Step::Verify(fix) | Step::Review(fix) | Step::Publish(fix)) = &self.step else {
+            return Ok(());
+        };
+        if fix.proof.update.is_none()
+            && let Err(why) = snapshot.kept_tests(plan, &fix.edit)
+        {
+            assert!(run.outcome.is_none());
+            assert_eq!(run.run.base, plan.base);
+            self.attempts.untested(fix, &why);
+            self.step = self.step.clone().untested();
+            let drafts = list::drafts(&run.stages);
+            let retries = usize::from(self.attempts.retries.repairs);
+            if drafts.saturating_sub(retries) >= usize::from(symbiote_core::REPAIRS_MAX)
+                || is_overspent(&repo.store().open()?, run.run.id, &self.step)?
+            {
+                self.step = Step::Stop(Outcome::NoRepair);
+            }
+        }
+        Ok(())
+    }
+
     pub(crate) fn first(plan: &Plan, step: Step) -> Self {
         assert!(!plan.target.is_empty());
         let is_code = plan.editable.contains_key(&plan.target);

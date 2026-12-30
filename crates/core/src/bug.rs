@@ -120,6 +120,7 @@ pub fn closes(is_reported: bool, runs: &[Tried], harm: Severity) -> Option<Outco
     assert!(!runs.is_empty());
     assert!(!is_settled || !is_reported || !is_miss(last));
     let moved = |run: &Tried| run.is_sent_back && run.outcome == Some(Outcome::Stale);
+    let conflicts = runs.iter().rev().take_while(|run| moved(run)).count();
     let rounds = runs
         .iter()
         .filter(|run| !run.is_refused && !moved(run))
@@ -129,6 +130,7 @@ pub fn closes(is_reported: bool, runs: &[Tried], harm: Severity) -> Option<Outco
     let refusals: usize = runs.iter().map(|run| run.refusals).sum();
     let is_sent_back = runs.last().is_some_and(|run| run.is_sent_back);
     let is_given_up = rounds >= usize::from(harm.rounds()) + extra
+        || conflicts >= usize::from(crate::REPAIRS_MAX)
         || rests(last) && !is_sent_back && refusals >= harm.refusals()
         || nano_usd(runs) >= harm.limit_nano_usd();
     (is_settled || is_given_up).then_some(last)
