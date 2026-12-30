@@ -49,8 +49,8 @@ impl Look {
         clock: &dyn Fn() -> u64,
         is_over: &dyn Fn() -> bool,
     ) -> Result<bool> {
-        let turned = if self.is_looking() {
-            self.hear(repo, clock, is_over)
+        let turned = if let Some(pending) = self.pending.take() {
+            self.hear(pending, repo, clock, is_over)
         } else {
             self.start(repo, source, clock, is_over)
         };
@@ -65,13 +65,11 @@ impl Look {
 
     fn hear(
         &mut self,
+        pending: Pending,
         repo: &Repo,
         clock: &dyn Fn() -> u64,
         is_over: &dyn Fn() -> bool,
     ) -> Result<bool> {
-        let Some(pending) = self.pending.take() else {
-            return Ok(false);
-        };
         assert!(!pending.name.is_empty());
         let now_ms = clock();
         match pending.answer.try_recv() {

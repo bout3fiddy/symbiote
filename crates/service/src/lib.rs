@@ -115,20 +115,14 @@ pub fn run<H: Host>(repo: &Repo, settings: &Settings, host: &H) -> Result<()> {
                     std::thread::sleep(Duration::from_secs(TICK_SECS));
                 }
             });
+            let target = (repo, settings.runtime);
             let is_ready = || !repo.is_paused().unwrap_or(true);
-            scope.spawn(move || idle::keep(H::MACHINE, (repo, settings.runtime), is_over));
-            scope.spawn(move || {
-                look_out(
-                    (repo, settings.runtime),
-                    || host.advisories(),
-                    || {
-                        let socket = notice::socket(&settings.home, repo);
-                        let _ = notice::tell(&socket, WORK);
-                    },
-                    is_ready,
-                    is_over,
-                )
-            });
+            let wake = move || {
+                let socket = notice::socket(&settings.home, repo);
+                let _ = notice::tell(&socket, WORK);
+            };
+            scope.spawn(move || idle::keep(H::MACHINE, target, is_over));
+            scope.spawn(move || look_out(target, || host.advisories(), wake, is_ready, is_over));
         }
         let watched = catch_unwind(AssertUnwindSafe(|| service.watch(signal)));
         is_over.store(true, Ordering::Relaxed);

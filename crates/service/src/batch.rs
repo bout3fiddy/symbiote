@@ -202,14 +202,14 @@ impl Flight {
         watch.drain_signals()?;
         service.follow(watch)?;
         self.is_due |= watch.has_news;
-        if courier.is_none() && batch.active() == 0 {
-            self.delivery = service.poll_delivery(watch, false)?;
+        self.delivery = if courier.is_some() {
+            true
+        } else if batch.active() == 0 {
+            service.poll_delivery(watch, false)?
         } else {
-            if courier.is_none() {
-                *courier = service.send(scope, watch)?;
-            }
-            self.delivery = courier.is_some() || !service.repo.deliveries()?.is_empty();
-        }
+            *courier = service.send(scope, watch)?;
+            courier.is_some() || !service.repo.deliveries()?.is_empty()
+        };
         service.sync(watch, self.delivery)?;
         if batch.draining() {
             return Ok(0);
