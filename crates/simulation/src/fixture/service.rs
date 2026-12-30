@@ -769,6 +769,13 @@ fn local_keys() -> Result<()> {
     assert_eq!(second.live_width()?, 1);
     let sent = second.send("any", None)?.ok().context("held back")?;
     assert!(sent.key.ends_with("_B"));
+    let both = Pace::acquire_in(home, None)?;
+    let free = both
+        .stay("any", None)?
+        .ok()
+        .context("waited on a busy key")?;
+    assert_ne!(free.key, sent.key);
+    both.settle(&free, &Charge::Answered(0))?;
     second.refused(&sent, symbiote_core::pace::Refusal::Other, 60)?;
     assert_eq!(second.live_width()?, 0);
     assert_eq!(local(true)?.width(), 0);

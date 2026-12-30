@@ -259,28 +259,18 @@ impl<'a> Books<'a> {
     }
 
     pub(crate) fn wait_ms(&self, local: &Accounts) -> Result<u64> {
-        let (wait_ms, key) = self.pick(None, false, |key| local.contains_key(key))?;
+        let (wait_ms, key) = self.pick(None, |key| local.contains_key(key))?;
         assert!(self.accounts.contains_key(&key));
         assert!(wait_ms >= self.accounts[&key].call_wait_ms(self.now));
         Ok(wait_ms)
     }
 
-    fn pick(
-        &self,
-        last: Option<Last>,
-        is_patient: bool,
-        local: impl Fn(&str) -> bool,
-    ) -> Result<(u64, String)> {
+    fn pick(&self, last: Option<Last>, local: impl Fn(&str) -> bool) -> Result<(u64, String)> {
         let sql = "SELECT json_quote(key) FROM request
             WHERE charge IS NULL AND next_ms IS NULL AND closes_ms > ?1";
         let flying: Vec<String> = rows(self.db, sql, [self.now])?;
         assert!(flying.len() <= OPEN_MAX);
         let last = last.filter(|last| local(&last.key));
-        let own = last.as_ref().filter(|last| is_patient && !last.is_refused);
-        let own = own.filter(|last| {
-            let account = self.accounts.get(&last.key);
-            account.is_some_and(|own| !own.resting && own.call_wait_ms(self.now) == 0)
-        });
         let available = self.accounts.iter().filter(|(key, _)| local(key));
         let ways = available.map(|(key, account)| {
             let at_once = account.flights as usize;
@@ -290,10 +280,9 @@ impl<'a> Books<'a> {
             let share = sent * FLYING_MAX / at_once;
             let last = last.as_ref();
             let is_strange = last.is_some_and(|last| (last.key == *key) == last.is_refused);
-            let is_left = own.is_some_and(|last| last.key != *key);
-            (is_left, wait_ms, account.resting, is_strange, share, key)
+            (wait_ms, account.resting, is_strange, share, key)
         });
-        let (_, wait_ms, .., key) = ways.min().context("no key")?;
+        let (wait_ms, .., key) = ways.min().context("no key")?;
         assert!(wait_ms >= self.accounts[key].call_wait_ms(self.now));
         Ok((wait_ms, key.clone()))
     }
@@ -302,7 +291,6 @@ impl<'a> Books<'a> {
         &mut self,
         model: &str,
         origin: Option<&Origin>,
-        is_patient: bool,
         local: impl Fn(&str) -> bool,
     ) -> Result<Result<Sent, u64>> {
         let project = origin.map(|origin| origin.project.as_str());
@@ -318,7 +306,7 @@ impl<'a> Books<'a> {
             FROM request WHERE project IS ?1 AND run IS ?2 AND model = ?3
             ORDER BY id DESC LIMIT 1";
         let last = rows(self.db, sql, (project, run, model))?.pop();
-        let (free_ms, key) = self.pick(last, is_patient, local)?;
+        let (free_ms, key) = self.pick(last, local)?;
         let wait_ms = free_ms.max(look_ms.max().unwrap_or_default());
         if wait_ms > 0 {
             return Ok(Err(wait_ms));

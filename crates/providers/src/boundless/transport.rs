@@ -29,7 +29,6 @@ const API: &str = "https://api.inference.boundless.network/v1";
 const TIMEOUT_SECS: u64 = CALL_MS_MAX / 1000;
 const CLOSED_SECS: u64 = 600;
 const LIST_SECS: u64 = 3;
-const STAY_SECS_MAX: u64 = 30;
 const LEAVE_SECS: u64 = 600;
 const SHOWN_EVERY: Duration = Duration::from_millis(700);
 const LIST_BYTES_MAX: u64 = 128 * 1024;
@@ -44,7 +43,6 @@ const _: () = {
     assert!(LOOKS_MS[0] + LOOKS_MS[1] + LOOKS_MS[2] > SURE_MS);
     assert!(WAIT_SECS_MAX < TIMEOUT_SECS);
     assert!(CLOSED_SECS < WAIT_SECS_MAX);
-    assert!(STAY_SECS_MAX < CLOSED_SECS);
     assert!(LEAVE_SECS < WAIT_SECS_MAX);
     assert!(ERROR_CODE_BYTES_MAX as u64 <= REFUSAL_BYTES_MAX);
     assert!(REFUSAL_BYTES_MAX <= LIST_BYTES_MAX);
@@ -197,10 +195,9 @@ impl<'a> Boundless<'a> {
             if self.cancelled() {
                 return Err(BudgetStop::CANCELLED.into());
             }
-            let patient = waited_secs < STAY_SECS_MAX;
             let sent = self
                 .pace
-                .reserve(model, origin, patient, |key| self.keys.contains_key(key));
+                .reserve(model, origin, |key| self.keys.contains_key(key));
             let secs = match sent? {
                 Ok(sent) => return Ok(sent),
                 Err(wait_ms) => wait_ms.div_ceil(1000),

@@ -100,8 +100,12 @@ fn stay_on() -> Result<()> {
     assert_eq!(own.key, MODEL_KEY);
     pace.settle(large[0], &Charge::Answered(10_000_000))?;
     let talk = origin("a", small[0].id);
-    let held = pace.stay("any", Some(&talk))?.err();
-    assert_eq!(held, Some(1_000), "left its key for an idle one at once");
+    let moved = pace
+        .stay("any", Some(&talk))?
+        .ok()
+        .context("waited on a busy key")?;
+    assert_eq!(moved.key, OTHER);
+    pace.settle(&moved, &Charge::Answered(0))?;
     let other = pace.stay("another", Some(&talk))?.ok();
     let other = other.context("a new conversation was held back")?;
     assert_eq!(other.key, OTHER, "waits for a key it never used");
