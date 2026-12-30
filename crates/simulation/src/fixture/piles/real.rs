@@ -196,7 +196,8 @@ pub(super) fn claim(source: &str, title: &str, harm: Severity) -> Value {
         true => probe(title, false),
         false => format!("test {title}"),
     };
-    json!({"title":title,"probe":probe,"severity":harm})
+    let cited = (source == FAR).then_some("other.ts:1 is read by range.ts:2");
+    json!({"title":title,"probe":probe,"severity":harm,"evidence":cited})
 }
 
 fn team(quirks: Vec<(usize, Quirk)>) -> Result<Team<Voice, Disposable>> {
@@ -487,6 +488,9 @@ impl Model for Voice {
             if evidence["bugs"].is_array() || evidence["claim"].is_object() {
                 assert_eq!(told.matches("Return raw JSON only").count(), 1);
                 assert!(!told.contains("_max}") && !told.contains("{workflow}"));
+                let all = request["messages"].to_string();
+                let count = all.matches("export const late").count();
+                assert_eq!(count, 1, "an excerpt told {count} times: {all}");
                 let usage = json!({"input_tokens":10,"output_tokens":5});
                 return Ok(metered_response(self.draft(&titles(evidence)?), usage));
             }

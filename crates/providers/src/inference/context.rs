@@ -3,6 +3,7 @@ use crate::catalog::MODELS;
 use crate::verification::{commands, probe_of};
 use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
+use std::collections::BTreeMap;
 use symbiote_core::economy::Arm;
 use symbiote_core::knobs::KNOBS;
 use symbiote_core::pile::room;
@@ -439,9 +440,22 @@ fn focused(plan: &Plan, snapshot: &Snapshot, step: &Step, is_fast: bool) -> Resu
             let fix = claim.fix.as_deref().filter(|_| is_writer);
             claim.evidence.as_deref().into_iter().chain(fix)
         });
-        focused["places"] = Value::Array(places(plan, snapshot, told));
+        let told: Vec<_> = told.collect();
+        let mut pages = BTreeMap::from([(&*plan.target, snapshot.source.clone())]);
         if is_writer {
+            for one in step.rest() {
+                let source = read_source(snapshot, &one.target)?;
+                pages.entry(&one.target).or_insert(source);
+            }
             focused["hardening_files"] = json!(open_files(plan, snapshot));
+        }
+        let bugs = if is_writer { step.rest().len() + 1 } else { 1 };
+        focused["places"] = json!(places((plan, snapshot), &told, (&pages, bugs)));
+        pages.remove(&*plan.target);
+        if !pages.is_empty() {
+            let pages = pages.iter();
+            let pages = pages.map(|(path, text)| json!({"path": path, "source": page(text)}));
+            focused["sources"] = pages.collect();
         }
     } else {
         focused["companions"] = json!(companions(snapshot));

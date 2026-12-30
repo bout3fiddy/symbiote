@@ -1,4 +1,4 @@
-Repair each entry in evidence.bugs in one patch. Return one entry per bug number, starting at 0. Read all claims, paths, failures and judge_reasons before editing. Start with each claim.fix where given. Any request applies to bug 0 alone.
+Repair each entry in evidence.bugs in one patch. Return one entry per bug number, starting at 0. Read all claims, paths, failures and judge_reasons before editing. sources has the list's other files, and places the code around the lines they all name. Start with each claim.fix where given. Any request applies to bug 0 alone.
 - Keep edits separate unless bugs share a cause. Reviewers can remove any part. Divide the patch limits on lines, bytes and files equally so each part also fits alone.
 - Bug 0's probe is at probe_path. For bug n above 0, copy probe_path.n to probe_path before running probe_command. Restore bug 0 with git checkout HEAD -- followed by the path before counting hunks.
 - With test_file, separate tests by a blank line. Avoid new imports. No test may depend on another or on setup shared only by the new tests.

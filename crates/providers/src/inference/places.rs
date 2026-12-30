@@ -3,6 +3,7 @@ use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use symbiote_core::clipped;
+use symbiote_core::pile::room;
 use symbiote_engine::{Plan, Snapshot};
 
 const PLACES_MAX: usize = 8;
@@ -16,42 +17,45 @@ struct Place<'a> {
     last: usize,
 }
 
-pub(super) fn places<'a>(
-    plan: &Plan,
-    snapshot: &Snapshot,
-    told: impl Iterator<Item = &'a str>,
+pub(super) fn places(
+    (plan, snapshot): (&Plan, &Snapshot),
+    told: &[&str],
+    (pages, bugs): (&BTreeMap<&str, String>, usize),
 ) -> Vec<Value> {
-    let page = page(&snapshot.source);
-    let is_whole = page.len() == snapshot.source.len();
     let mut places = Vec::<Place<'_>>::new();
-    for (path, first, last) in told.flat_map(named) {
+    for (path, first, last) in told.iter().flat_map(|told| named(told)) {
         let Some(path) = resolved(plan, path) else {
             continue;
         };
-        let is_target = path == plan.target;
-        let shown = if is_target { page.lines().count() } else { 1 };
+        let shown = pages.get(path).map_or(1, |source| match page(source) {
+            whole if whole.len() == source.len() => usize::MAX,
+            page => page.lines().count(),
+        });
         let last = last.min(first.saturating_add(CITED_LINES_MAX - 1));
         let place = Place {
             path,
             first: first.saturating_sub(AROUND_LINES).max(shown),
             last: last.saturating_add(AROUND_LINES),
         };
-        if place.first <= place.last && !(is_target && is_whole) {
+        if place.first <= place.last {
             join(&mut places, place);
         }
     }
-    let mut room = PLACES_BYTES_MAX;
-    let shown = places.iter().take(PLACES_MAX).filter_map(|place| {
-        let source = read_source(snapshot, place.path).ok()?;
-        let lines = source.split_inclusive('\n').skip(place.first - 1);
-        let text: String = lines.take(place.last - place.first + 1).collect();
-        let text = clipped(&text, room);
-        room -= text.len();
-        let told = json!({"path": place.path, "first_line": place.first, "source": text});
-        (!text.is_empty()).then_some(told)
-    });
+    let mut left = room(PLACES_BYTES_MAX, bugs);
+    let shown = places
+        .iter()
+        .take(room(PLACES_MAX, bugs))
+        .filter_map(|place| {
+            let source = read_source(snapshot, place.path).ok()?;
+            let lines = source.split_inclusive('\n').skip(place.first - 1);
+            let text: String = lines.take(place.last - place.first + 1).collect();
+            let text = clipped(&text, left);
+            left -= text.len();
+            let told = json!({"path": place.path, "first_line": place.first, "source": text});
+            (!text.is_empty()).then_some(told)
+        });
     let shown: Vec<_> = shown.collect();
-    assert!(shown.len() <= PLACES_MAX);
+    assert!(shown.len() <= room(PLACES_MAX, bugs));
     shown
 }
 

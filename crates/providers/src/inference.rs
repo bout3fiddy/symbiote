@@ -59,12 +59,14 @@ pub fn ask(
         let cited = [evidence, &told["probe_output"], &told["check_diagnostic"]];
         let judges = told["review_summary"].as_array().into_iter().flatten();
         let cited = cited.into_iter().chain(judges).filter_map(Value::as_str);
-        message["places"] = Value::Array(places::places(plan, snapshot, cited));
+        let cited: Vec<_> = cited.collect();
+        let pages = [(&*plan.target, snapshot.source.clone())].into();
+        message["places"] = json!(places::places((plan, snapshot), &cited, (&pages, 1)));
     }
     if let Step::Repair(proof) = step
         && !proof.rest.is_empty()
     {
-        list(&mut message, proof, (plan, snapshot))?;
+        list(&mut message, proof, plan)?;
     }
     let prefix = context::prefix(plan, snapshot, step, sheet.fast)?;
     let origin = sheet.origin.clone();
@@ -336,29 +338,21 @@ fn after(edit: Edit, task: Exchange<'_>, sheet: &mut Sheet) -> Result<Edit> {
     Ok(changed.unwrap_or(edit))
 }
 
-fn list(stage: &mut Value, proof: &Proof, (plan, snapshot): (&Plan, &Snapshot)) -> Result<()> {
+fn list(stage: &mut Value, proof: &Proof, plan: &Plan) -> Result<()> {
     assert!(!proof.rest.is_empty());
     let targets = proof.rest.iter().map(|one| &one.target);
     let targets = std::iter::once(&plan.target).chain(targets);
     let bugs = targets.zip(proofs(proof)).enumerate();
     let bugs = bugs.map(|(nr, (path, own))| {
-        let claim = &own.claim;
-        let is_other = *path != plan.target;
-        let source = is_other.then(|| context::read_source(snapshot, path));
-        let source = source.transpose()?;
-        let told = [&claim.evidence, &claim.fix].into_iter().flatten();
-        let told = told.filter(|_| nr > 0).map(String::as_str);
-        Ok(json!({
+        json!({
             "bug": nr,
             "path": path,
-            "claim": claim,
+            "claim": own.claim,
             "failure": own.failure,
             "judge_reasons": own.judge_reasons,
-            "source": source.as_deref().map(context::page),
-            "places": places::places(plan, snapshot, told),
-        }))
+        })
     });
-    let bugs = bugs.collect::<Result<Vec<_>>>()?;
+    let bugs = Vec::from_iter(bugs);
     assert_eq!(bugs.len(), proof.rest.len() + 1);
     stage["evidence"] = json!({"bugs": bugs});
     let stage = stage.as_object_mut().context("no stage")?;
