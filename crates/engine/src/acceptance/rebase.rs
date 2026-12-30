@@ -67,8 +67,7 @@ impl Repo {
     ) -> Result<Option<Outcome>> {
         let (whole, _) = self.sealed(trace)?;
         let parts = std::mem::take(&mut fix.job.parts);
-        let mut refused: Vec<_> = parts.iter().map(|(nr, _)| *nr).collect();
-        refused.dedup();
+        let refused: Vec<_> = parts.iter().map(|(nr, _)| *nr).collect();
         assert!(!refused.is_empty() && fix.job.group.is_empty());
         let is_refused = refused.contains(&0);
         let left = match is_refused {
