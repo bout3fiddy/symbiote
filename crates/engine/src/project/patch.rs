@@ -143,26 +143,66 @@ impl Snapshot {
         let Ok(own) = &plan.kept_test else {
             return Ok(tests);
         };
-        for title in edit.tests() {
-            let is_kept = |file: &&Patch| {
-                plan.recipe.test_command(&file.path, Some(title)).is_some()
-                    && file.contents.matches(title).count() == 1
+        let titles = edit.tests();
+        let mut choices = vec![];
+        for (nr, title) in titles.iter().copied().enumerate() {
+            let fits = |(at, file): (usize, &Patch)| {
+                let touches = |part: &symbiote_core::pile::Part| {
+                    let mut pieces = part.pieces.iter().filter_map(|at| edit.edits.get(*at));
+                    pieces.any(|piece| piece.path == file.path)
+                };
+                (title.chars().count() <= TEST_NAME_CHARS_MAX
+                    && edit.parts.get(nr).is_none_or(touches)
+                    && plan.recipe.test_command(&file.path, Some(title)).is_some()
+                    && file.contents.matches(title).count() == 1)
+                    .then_some(at)
             };
-            let is_short = title.chars().count() <= TEST_NAME_CHARS_MAX;
-            let Some(test) = files.iter().find(is_kept).filter(|_| is_short) else {
-                return Err(format!(
-                    "no fix without its test: add one and name it in \"test\", exactly as in \
-                     the code, with at most {TEST_NAME_CHARS_MAX} characters and once in its \
-                     file. It belongs in the test file that covers this code, or in {own} if \
-                     none does"
-                ));
-            };
-            assert!(plan.hardening.contains_key(&test.path));
-            tests.push(claim(title, test));
+            choices.push(files.iter().enumerate().filter_map(fits).collect());
+        }
+        let Some(found) = matching(&titles, &choices) else {
+            return Err(format!(
+                "no fix without its test: add one and name it in \"test\", exactly as in \
+                 the code, with at most {TEST_NAME_CHARS_MAX} characters and once in its \
+                 file. Give each bug a distinct file and title pair. Pick a test file that \
+                 covers this code, or {own} if none does"
+            ));
+        };
+        for (title, at) in titles.into_iter().zip(found) {
+            assert!(plan.hardening.contains_key(&files[at].path));
+            tests.push(claim(title, &files[at]));
         }
         tests.dedup();
         Ok(tests)
     }
+}
+
+fn matching(titles: &[&str], choices: &[Vec<usize>]) -> Option<Vec<usize>> {
+    assert_eq!(titles.len(), choices.len());
+    assert!(titles.len() <= symbiote_core::pile::LISTED_MAX);
+    let mut found = vec![];
+    for start in 0..titles.len() {
+        let mut queue = std::collections::VecDeque::from([start]);
+        let mut via = vec![None; start];
+        let (mut bug, mut file) = 'search: loop {
+            let bug = queue.pop_front()?;
+            for &file in &choices[bug] {
+                let taken = |nr: usize| found[nr] == file && titles[nr] == titles[bug];
+                let Some(next) = (0..start).find(|&nr| taken(nr)) else {
+                    break 'search (bug, file);
+                };
+                if via[next].is_none() {
+                    via[next] = Some(bug);
+                    queue.push_back(next);
+                }
+            }
+        };
+        while bug != start {
+            std::mem::swap(&mut found[bug], &mut file);
+            bug = via[bug].expect("an alternating path");
+        }
+        found.push(file);
+    }
+    Some(found)
 }
 
 pub(crate) fn skips(text: &str) -> usize {

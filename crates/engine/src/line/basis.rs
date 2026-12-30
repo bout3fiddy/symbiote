@@ -396,9 +396,10 @@ impl Repo {
         for (one, nr) in rest.iter().zip(1..) {
             let run = self.trace(one.run)?.context("missing trace")?;
             let bug = run.run.bug.context("a proof without a bug")?;
+            let join = || self.can_join(plan, &one.target, one.run);
             match self.rule_for(plan, bug, false)? {
-                Some(basis) => plan.others.push(basis),
-                None => gone.push(nr),
+                Some(rule) if join().or_else(|_| join()).unwrap_or(false) => plan.others.push(rule),
+                _ => gone.push(nr),
             }
         }
         assert_eq!(plan.others.len() + gone.len(), rest.len());

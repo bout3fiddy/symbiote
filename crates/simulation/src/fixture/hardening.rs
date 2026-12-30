@@ -532,6 +532,15 @@ pub(super) fn in_use(name: &str) -> Result<()> {
     Ok(())
 }
 
+pub(super) fn impatient(slow: bool) -> impl Sandbox {
+    Broken {
+        own: Local(&FOLDERS),
+        trips: 0,
+        fault: slow.then_some((1, ["PROBE_SECS = 300", "PROBE_SECS = 1", "endless"])),
+        lost: vec![],
+    }
+}
+
 struct Broken {
     own: Local,
     trips: usize,
@@ -781,12 +790,14 @@ fn out_of_reach(case: Sample, good: &Value) -> Result<()> {
     let snapshot = repo.snapshot(&plan)?;
     let mut fix = good.clone();
     fix["parts"] = json!([{"pieces":[0,1],"test":NAME},{"pieces":[0,1],"test":OTHER}]);
-    let edit = whole(snapshot.path(), fix)?;
+    let mut edit = whole(snapshot.path(), fix)?;
     assert!(edit.is_split(2));
     let why = snapshot
         .kept_tests(&plan, &edit)
         .expect_err("missing companion test");
     assert!(why.contains("no fix without its test"), "{why}");
+    edit.parts[1].test = Some(NAME.into());
+    assert!(snapshot.kept_tests(&plan, &edit).is_err());
     std::os::unix::fs::symlink("gone.ts", &file)?;
     let none = Err("no test file here may be changed");
     let plan = place(true)?;
@@ -812,6 +823,19 @@ fn out_of_reach(case: Sample, good: &Value) -> Result<()> {
     let plan = place(true)?;
     assert_eq!(plan.kept_test, Ok(TEST.into()));
     let snapshot = repo.snapshot(&plan)?;
+    edit.edits[1].path = "a.test.ts".into();
+    edit.edits[1].after = edit.edits[1].after.replace(IMPORTS, "");
+    edit.edits.push(edit.edits[1].clone());
+    edit.edits[2].path = "z.test.ts".into();
+    for (nr, first) in ["z.test.ts", "a.test.ts"].into_iter().enumerate() {
+        edit.parts[nr].pieces.push(2);
+        let tests = snapshot
+            .kept_tests(&plan, &edit)
+            .map_err(anyhow::Error::msg)?;
+        assert_eq!(tests.len(), 2);
+        assert_eq!(tests[0].existing.as_deref(), Some(first));
+        assert_ne!(tests[0].existing, tests[1].existing);
+    }
     for (added, told) in [("let two = 2", "oversized"), ("\0", "NUL")] {
         let edit = whole(snapshot.path(), named(case, [TEST, NAME, added]))?;
         let why = snapshot.try_patched(&plan, &edit).err();

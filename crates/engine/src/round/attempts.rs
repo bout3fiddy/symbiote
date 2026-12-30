@@ -213,13 +213,18 @@ impl Attempts {
         assert!(self.correction.is_some());
     }
 
-    pub(super) fn start_clean(&mut self) {
-        assert!(self.held.is_none());
-        assert!(self.correction.as_ref().is_none_or(Value::is_object));
+    pub(super) fn regroup(&mut self) {
         if let Some(told) = &mut self.correction {
-            assert!(!self.case.is_empty());
-            told["prior"] = Value::Null;
+            assert!(told.is_object());
+            told["returned"] = json!(true);
         }
+    }
+
+    pub(super) fn case_bytes(&self) -> usize {
+        if self.case.is_empty() {
+            return 0;
+        }
+        json!(self.case).to_string().len()
     }
 
     pub(super) fn returned(
@@ -244,7 +249,7 @@ impl Attempts {
     }
 
     pub(super) fn takes_over(&mut self, author: Option<&String>) {
-        assert!(self.author.is_none());
+        assert!(author.is_none_or(|model| !model.is_empty()));
         assert!(self.approved_proof.is_some());
         (self.author, self.correction) = (author.cloned(), None);
     }

@@ -381,7 +381,7 @@ pub(crate) fn leave(db: &Saving<'_>, id: u64, by: CutOff) -> Result<Record> {
     let ticket = run.run;
     assert!(run.outcome.is_none());
     let goes_on = next::cut_off(db, id, by)?;
-    if !goes_on || run.prior_attempts.len() >= journal::STAGES_MAX {
+    if !goes_on || run.prior_attempts.len() >= journal::ATTEMPTS_MAX {
         return finish(db, ticket, Outcome::Interrupted);
     }
     journal::update(db, id, Trace::set_aside)?;

@@ -113,7 +113,7 @@ fn checked(
             if let Some(nr) = verdict.stopped {
                 let probes = verdict.observations(extra[nr - 1].0, plan)?;
                 let why = fault_of(&probes, true).context("missing timeout")?;
-                let told = context.extra_fault(nr, why);
+                let told = context.extra_fault(nr, why, sheet);
                 sheet.correction = Some(json!({"check_diagnostic": told}));
                 let checks = verdict.checks;
                 return Ok(Reply::Verify { checks, probes });
@@ -265,7 +265,7 @@ pub(crate) fn commands(
     };
     let existing = claim.is_some_and(|claim| claim.existing.is_some());
     let paths = std::slice::from_ref(&plan.target);
-    let commands = checks.recipe(plan, snapshot, paths, existing).checks;
+    let commands = checks.recipe(plan, snapshot, paths, &[], existing).checks;
     assert!(is_fast || commands == plan.recipe.checks);
     assert!(commands.iter().all(|command| !command.is_empty()));
     commands
@@ -285,6 +285,7 @@ impl Checks<'_> {
         plan: &Plan,
         snapshot: &Snapshot,
         paths: &[String],
+        listed: &[symbiote_core::pile::Listed],
         existing: bool,
     ) -> symbiote_engine::Recipe {
         let mut recipe = plan.recipe.clone();
@@ -292,7 +293,8 @@ impl Checks<'_> {
             let neighbors = if existing {
                 Vec::new()
             } else {
-                quick::neighbors(plan, snapshot, paths)
+                let targets = listed.iter().map(|one| &one.target);
+                quick::neighbors(plan, snapshot, targets.chain(paths))
             };
             assert!(neighbors.len() <= NEIGHBORS_MAX);
             assert!(!existing || neighbors.is_empty());
@@ -369,7 +371,7 @@ fn configuration(
     let is_proving = matches!(step, Step::Prove(_));
     let guards = plan.guards.iter().filter(|_| !is_proving);
     let guards = guards.map(|(run, claim)| probe_case(claim, plan.replay_recipe(*run)));
-    let recipe = options.recipe(plan, snapshot, paths, existing.is_some());
+    let recipe = options.recipe(plan, snapshot, paths, step.rest(), existing.is_some());
     ensure!(
         recipe.checks.len() <= TIMING_SLOTS_MAX
             && recipe.checks.len() + plan.guards.len() + REPLAYS <= TIMINGS_MAX,
@@ -474,16 +476,18 @@ fn lost_proof(
         .collect();
     let all = observed(sandbox, (plan, snapshot), &tests, vec![])?;
     for (nr, seen) in all {
-        ensure!(
-            !seen.contains(&Observation::TimedOut),
-            "test {nr} did not end on main"
-        );
+        if seen.contains(&Observation::TimedOut) {
+            let why = format!("test {nr} did not end on main");
+            ensure!(!proof.rest.is_empty(), "{why}");
+            sheet.refused.push((nr, String::new(), why.clone()));
+            return Ok(Some(why));
+        }
         let failure = reproduced(&seen);
         if failure == Some(&known_failure(plan, proof, nr)?) {
             continue;
         }
         let has_passed = seen.iter().all(|one| *one == Observation::Pass);
-        sheet.is_gone |= (failure.is_some() || has_passed) && proof.rest.is_empty();
+        sheet.is_gone |= failure.is_some() || has_passed;
         let how = match failure {
             Some(_) => "fails in another way",
             None if has_passed => "no longer fails",
@@ -678,11 +682,12 @@ impl Verification<'_> {
             Some(p) if p.timed_out => Some(format!("{:?}: {}", claim.title, p.diagnostic())),
             _ => verdict.probes.first().map(Probe::diagnostic),
         };
-        let probe_output = probe_output.filter(|s| !s.is_empty());
-        let probe_output = probe_output.map(|output| told_of(&candidate.proof, 0, output));
+        let output = probe_output.filter(|s| !s.is_empty());
+        let probe_output = output.map(|s| told_of(&candidate.proof, 0, s));
         let probes = verdict.observations(claim, plan)?;
         let stopped = probes.contains(&Observation::TimedOut);
         let passed = probes.iter().all(|p| *p == Observation::Pass);
+        let listed = !candidate.proof.rest.is_empty();
         let failed_guard = guards.failed();
         let mut checks = verdict.checks && failed_guard.is_none();
         let is_open = !checks && failed_guard.is_none() && passed;
@@ -701,9 +706,15 @@ impl Verification<'_> {
             let why = plan.kept_test.as_ref().err().filter(|_| checks);
             let why = why.map(|why| format!("No test of its own: {why}."));
             sheet.meter.summary = sheet.meter.summary.take().or(why);
+        } else if listed && passed && !extra.is_empty() {
+            self.check_extra(&extra, sheet);
         } else if sheet.proves_again && sheet.shared.is_none() && !stopped {
             let (proof, seen) = (&candidate.proof, verdict.check_diagnostic.take());
             verdict.check_diagnostic = with_lost(sandbox, (plan, snapshot), (proof, seen), sheet)?;
+        }
+        let failed = listed && sheet.refused.is_empty();
+        if failed && let Some(why) = fault_of(&probes, true) {
+            sheet.refused.push((0, String::new(), why));
         }
         assert!(!checks || failed_guard.is_none());
         assert!(!sheet.meter.differential_pass || passed && verdict.suite_only_fail);
@@ -739,39 +750,43 @@ impl Verification<'_> {
                 "the patch does not say which piece mends which bug".into(),
             ));
         }
-        let (extra, after) = extra.split_at(proof.rest.len());
-        let mut fault = self.tests.as_ref().err().cloned();
-        if !after.is_empty() {
-            let tests = self.tests.as_ref().expect("checked tests");
-            assert_eq!(tests.len(), after.len());
+        if let Ok(tests) = self.tests
+            && !tests.is_empty()
+        {
+            let mut faults = vec![];
             for (nr, before) in self.kept_before(sandbox, tests)? {
-                let seen = super::observations(&after[nr], &tests[nr], self.plan);
-                let why = fault_of(&before, false).or_else(|| fault_of(&seen, true));
-                if let Some(why) = why {
-                    fault = Some(self.extra_fault(proof.rest.len() + 1 + nr, why));
-                    if before.contains(&Observation::TimedOut) {
-                        return Ok(fault);
-                    }
-                    break;
+                if let Some(why) = fault_of(&before, false) {
+                    faults.push(self.extra_fault(proof.rest.len() + 1 + nr, why, sheet));
                 }
             }
+            if !faults.is_empty() {
+                return Ok(Some(faults.join("\n")));
+            }
         }
-        let lost = match sheet.proves_again {
-            true => lost_proof(sandbox, (self.plan, self.snapshot), proof, sheet)?,
-            false => None,
-        };
-        if extra.is_empty() {
-            return Ok(lost.or(fault));
+        if sheet.proves_again
+            && let Some(lost) = lost_proof(sandbox, (self.plan, self.snapshot), proof, sheet)?
+        {
+            return Ok(Some(lost));
         }
-        let mut faults = Vec::from_iter(lost);
-        assert_eq!(extra.len(), proof.rest.len());
-        for (nr, (probes, own)) in extra.iter().zip(&proof.rest).enumerate() {
-            let seen = super::observations(probes, &own.proof.claim, self.plan);
-            let why = fault_of(&seen, true);
-            faults.extend(why.map(|why| self.extra_fault(nr + 1, why)));
+        let fault = self.check_extra(&extra, sheet);
+        Ok(fault.or_else(|| self.tests.as_ref().err().cloned()))
+    }
+
+    fn check_extra(&self, extra: &[[Probe; REPLAYS]], sheet: &mut Sheet) -> Option<String> {
+        let rest = &self.candidate.proof.rest;
+        let probes = rest.iter().map(|one| &one.proof.claim);
+        let tests = self.tests.iter().flatten();
+        let claims = probes.chain(tests);
+        assert!(self.is_split);
+        assert_eq!(extra.len(), claims.clone().count());
+        let mut faults = vec![];
+        for (at, (probes, claim)) in extra.iter().zip(claims).enumerate() {
+            let seen = super::observations(probes, claim, self.plan);
+            if let Some(why) = fault_of(&seen, true) {
+                faults.push(self.extra_fault(at + 1, why, sheet));
+            }
         }
-        faults.extend(fault);
-        Ok((!faults.is_empty()).then(|| faults.join("\n")))
+        (!faults.is_empty()).then(|| faults.join("\n"))
     }
 
     fn kept_before(
@@ -789,21 +804,27 @@ impl Verification<'_> {
         observed(sandbox, (plan, snapshot), &tests, broken)
     }
 
-    fn extra_fault(&self, nr: usize, why: String) -> String {
+    fn extra_fault(&self, nr: usize, why: String, sheet: &mut Sheet) -> String {
         let proof = &self.candidate.proof;
         assert!(nr > 0);
         assert!(self.is_split);
-        if nr <= proof.rest.len() {
+        let count = proof.rest.len() + 1;
+        let (bug, told) = if nr < count {
             let title = &proof.rest[nr - 1].proof.claim.title;
-            return told_of(proof, nr, format!("its failing test {title:?} {why}"));
+            (nr, format!("its failing test {title:?} {why}"))
+        } else {
+            let tests = self.tests.as_ref().expect("checked tests");
+            let title = &tests[nr - count].title;
+            let bug = if self.plan.kept_test.is_ok() {
+                nr.saturating_sub(tests.len())
+            } else {
+                0
+            };
+            (bug, format!("the test {title:?} {why}"))
+        };
+        if count > 1 {
+            sheet.refused.push((bug, String::new(), told.clone()));
         }
-        let tests = self.tests.as_ref().expect("checked tests");
-        let title = &tests[nr - 1 - proof.rest.len()].title;
-        let told = format!("the test {title:?} {why}");
-        let names = self.candidate.edit.tests();
-        match names.iter().position(|name| name == title) {
-            Some(nr) => told_of(&self.candidate.proof, nr, told),
-            None => told,
-        }
+        told_of(proof, bug, told)
     }
 }

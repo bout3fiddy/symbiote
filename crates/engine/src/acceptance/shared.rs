@@ -163,6 +163,15 @@ impl Repo {
         Ok((head, group, rows))
     }
 
+    fn sharing_trace(&self, id: u64) -> Result<Trace> {
+        let mut trace = self.trace(id)?.context("missing trace")?;
+        assert_eq!(trace.run.id, id);
+        let listed = self.read::<String>(super::rebase::LISTED, [id])?;
+        assert!(listed.iter().all(|path| !path.is_empty()));
+        trace.companions.extend(listed);
+        Ok(trace)
+    }
+
     fn riders(
         &self,
         fix: &Claimed,
@@ -172,7 +181,7 @@ impl Repo {
         if GROUP_MAX == 1 || !fix.job.may_share() {
             return Ok(found);
         }
-        let lead = self.trace(fix.id)?.context("missing trace")?;
+        let lead = self.sharing_trace(fix.id)?;
         if self.is_update(&lead)? || !self.is_proven(&lead, &fix.job)? {
             return Ok(found);
         }
@@ -237,8 +246,7 @@ impl Repo {
     }
 
     fn may_join(&self, id: u64, job: &Approval, with: &[Trace]) -> Result<Option<Trace>> {
-        let trace = self.trace(id)?.context("missing trace")?;
-        assert_eq!(trace.run.id, id);
+        let trace = self.sharing_trace(id)?;
         assert!(with.iter().all(|other| other.run.id != id));
         let is_apart = with.iter().all(|other| is_apart(other, &trace));
         let joins = trace.clean_suite() && job.matches_run(&trace.run) && is_apart;
@@ -334,10 +342,14 @@ impl Repo {
 
     fn revalidate(&self, fix: &Claimed) -> Result<()> {
         let mut bundles = vec![];
+        let mut chosen = vec![self.sharing_trace(fix.id)?];
         for rider in fix.job.riders() {
-            let found = self.rider(&self.row(rider.row)?, &fix.job, &[])?;
-            bundles.push(found.context("a rider changed")?.0);
+            let found = self.rider(&self.row(rider.row)?, &fix.job, &chosen)?;
+            let (bundle, trace) = found.context("a rider changed")?;
+            chosen.push(trace);
+            bundles.push(bundle);
         }
+        assert_eq!(chosen.len(), bundles.len() + 1);
         bundles.push(self.write_allowed(fix.id, &fix.job)?);
         self.stack(&mut bundles, fix.job.on.as_ref())?;
         assert_eq!(bundles.len(), fix.job.group.len());

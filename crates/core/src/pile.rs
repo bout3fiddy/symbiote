@@ -1,13 +1,11 @@
 use crate::{Candidate, Edit, FileEdit, Proof, Severity, Step};
 use serde::{Deserialize, Serialize};
 use std::cmp::Reverse;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
-pub const FIXES_PER_FILE_MAX: usize = 16;
-pub const LISTED_MAX: usize = 3;
+pub const LISTED_MAX: usize = 8;
 const MINUTE_MS: u64 = 60_000;
 const _: () = assert!(LISTED_MAX > 1);
-const _: () = assert!(FIXES_PER_FILE_MAX > 1);
 
 pub const fn room(one: usize, bugs: usize) -> usize {
     assert!(one > 0);
@@ -73,12 +71,13 @@ pub struct Left {
     pub waited: Vec<(u64, u64)>,
 }
 
-#[derive(Clone, Copy, Debug, Serialize, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Serialize, PartialEq, Eq, PartialOrd, Ord)]
 #[serde(rename_all = "snake_case")]
 pub enum Tie {
     Alone,
     File,
     Rule,
+    Folder,
 }
 
 #[derive(Clone, Debug, Serialize, PartialEq, Eq)]
@@ -97,26 +96,20 @@ impl Collected {
         self.since_ms.saturating_add(self.harm.wait_ms())
     }
 
-    pub fn matches(&self, other: &Self) -> bool {
+    fn tie(&self, other: &Self) -> Tie {
         assert!(self.run > 0);
         assert!(other.run > 0);
-        let same_rule = self.rule.is_some() && self.rule == other.rule;
-        self.run != other.run
-            && !other.is_urgent
-            && self.scope == other.scope
-            && (self.target == other.target || same_rule && self.folder() == other.folder())
-    }
-
-    pub fn waits(&self, rows: &[Self], coming: &[Self], now_ms: u64) -> bool {
-        assert!(!rows.is_empty());
-        assert!(self.bug > 0);
-        if coming.is_empty() {
-            return false;
+        let urgent = |row: &Self| row.is_urgent || row.harm == Severity::Critical;
+        if self.run == other.run || self.scope != other.scope || urgent(self) || urgent(other) {
+            return Tie::Alone;
         }
-        let runs = pile(rows, self.run);
-        let joins = |row: &Self| coming.iter().any(|other| row.matches(other));
-        rows.iter().any(|row| runs.contains(&row.run) && joins(row))
-            && Left::of(rows, &runs, now_ms).why == Why::Early
+        match () {
+            () if self.target == other.target => Tie::File,
+            () if self.folder() != other.folder() => Tie::Alone,
+            () if self.rule.is_some() && self.rule == other.rule => Tie::Rule,
+            () if self.harm == other.harm && self.harm < Severity::High => Tie::Folder,
+            () => Tie::Alone,
+        }
     }
 
     fn folder(&self) -> Option<&str> {
@@ -128,47 +121,36 @@ impl Collected {
 }
 
 impl Pile {
-    fn of(bugs: Vec<Collected>, coming: &[Collected], now_ms: u64) -> Self {
-        assert!(!bugs.is_empty() && bugs.len() <= LISTED_MAX);
-        let runs: Vec<_> = bugs.iter().map(|bug| bug.run).collect();
-        let why = Left::of(&bugs, &runs, now_ms).why;
-        let waits = bugs[0].waits(&bugs, coming, now_ms);
-        let due = bugs.iter().map(Collected::leaves_ms).min();
-        let across = bugs.iter().find(|bug| bug.target != bugs[0].target);
-        let tie = match (bugs.len(), across) {
-            (1, _) => Tie::Alone,
-            (_, None) => Tie::File,
-            _ => Tie::Rule,
-        };
-        let rule = across.unwrap_or(&bugs[0]).rule;
-        assert!(tie != Tie::Rule || rule.is_some());
-        Self {
-            tie,
-            rule,
-            why,
-            leaves_ms: due.filter(|_| waits).unwrap_or(now_ms),
-            bugs,
-        }
-    }
-
-    pub fn all(mut rows: Vec<Collected>, coming: &[Collected], now_ms: u64) -> Vec<Self> {
-        let mut firsts: Vec<_> = rows
-            .iter()
-            .map(|row| (row.waits(&rows, coming, now_ms), row.leaves_ms(), row.run))
-            .collect();
+    pub fn all(rows: Vec<Collected>, now_ms: u64) -> Vec<Self> {
+        let mut firsts: Vec<_> = rows.iter().map(|row| (row.leaves_ms(), row.run)).collect();
         firsts.sort_unstable();
         let count = rows.len();
+        let mut rows: BTreeMap<_, _> = rows.into_iter().map(|row| (row.run, row)).collect();
         let mut piles = vec![];
-        for (.., first) in firsts {
-            if !rows.iter().any(|row| row.run == first) {
+        for (_, first) in firsts {
+            let Some(lead) = rows.remove(&first) else {
                 continue;
-            }
-            let own = pile(&rows, first).into_iter().filter_map(|run| {
-                let at = rows.iter().position(|row| row.run == run)?;
-                Some(rows.remove(at))
+            };
+            let rest = tied(&lead, rows.values());
+            let mut bugs = vec![lead];
+            bugs.extend(
+                rest.into_iter()
+                    .map(|run| rows.remove(&run).expect("a waiting bug")),
+            );
+            let tie = bugs
+                .iter()
+                .map(|bug| bugs[0].tie(bug))
+                .max()
+                .expect("a lead");
+            let rule = bugs[0].rule.filter(|_| tie != Tie::Folder);
+            let why = Why::of(&bugs, now_ms);
+            piles.push(Self {
+                tie,
+                rule,
+                why,
+                leaves_ms: now_ms,
+                bugs,
             });
-            let own = own.collect();
-            piles.push(Self::of(own, coming, now_ms));
         }
         assert!(rows.is_empty());
         assert_eq!(
@@ -179,53 +161,62 @@ impl Pile {
     }
 }
 
-pub fn pile(rows: &[Collected], first: u64) -> Vec<u64> {
-    assert!(first > 0);
-    let own = rows.iter().find(|row| row.run == first);
-    let Some(own) = own.filter(|own| !own.is_urgent) else {
-        return vec![first];
-    };
-    let mut others: Vec<_> = rows.iter().filter(|row| own.matches(row)).collect();
-    let order = |row: &&Collected| {
-        (
-            row.target != own.target,
-            Reverse(row.harm),
-            row.since_ms,
-            row.run,
-        )
-    };
-    others.sort_by_key(order);
-    if let [second] = others.as_slice() {
-        let more = rows
-            .iter()
-            .filter(|row| row.run != first && second.matches(row));
-        if let Some(third) = more.min_by_key(order) {
-            assert!(!own.matches(third));
-            assert_ne!(second.run, third.run);
-            others.push(third);
+fn tied<'a>(own: &Collected, rows: impl Iterator<Item = &'a Collected>) -> Vec<u64> {
+    let mut files = BTreeMap::new();
+    let mut others = vec![];
+    for row in rows {
+        let tie = own.tie(row);
+        if tie != Tie::Alone {
+            let rank = (tie, Reverse(row.harm), row.since_ms, row.run);
+            let best = files.entry(&row.target).or_insert(rank);
+            *best = rank.min(*best);
+            others.push((rank, &row.target));
         }
     }
-    let runs = [first].into_iter().chain(others.iter().map(|row| row.run));
-    let runs: Vec<_> = runs.take(LISTED_MAX).collect();
-    assert!(!runs.is_empty() && runs.len() <= LISTED_MAX);
-    assert_eq!(runs[0], first);
+    others.sort_unstable_by_key(|(rank, path)| (rank.0, files[path], *rank));
+    assert!(files.len() <= others.len());
+    assert!(others.iter().all(|(rank, _)| rank.3 != own.run));
+    others.into_iter().map(|(rank, _)| rank.3).collect()
+}
+
+pub fn chunk(rows: &[Collected], first: u64) -> Vec<u64> {
+    assert!(first > 0);
+    let Some(own) = rows.iter().find(|row| row.run == first) else {
+        return vec![first];
+    };
+    let rest = tied(own, rows.iter());
+    let runs = [first].into_iter().chain(rest).take(LISTED_MAX);
+    let runs = Vec::from_iter(runs);
+    assert!(runs.len() <= LISTED_MAX);
     assert!(runs[1..].iter().all(|run| *run != first));
+    assert_eq!(runs[0], first);
     runs
+}
+
+impl Why {
+    fn of(own: &[Collected], now_ms: u64) -> Self {
+        assert!(!own.is_empty());
+        assert!(now_ms > 0);
+        match () {
+            () if own.iter().any(|row| row.is_urgent) => Why::Urgent,
+            () if own.len() >= LISTED_MAX => Why::Full,
+            () if own.iter().any(|row| row.is_asked) => Why::Asked,
+            () if own.iter().any(|row| now_ms >= row.leaves_ms()) => Why::Due,
+            () => Why::Early,
+        }
+    }
 }
 
 impl Left {
     pub fn of(rows: &[Collected], runs: &[u64], now_ms: u64) -> Self {
-        let own: Vec<_> = rows.iter().filter(|row| runs.contains(&row.run)).collect();
+        let own: Vec<_> = rows
+            .iter()
+            .filter(|row| runs.contains(&row.run))
+            .cloned()
+            .collect();
         assert!(!own.is_empty() && own.len() <= LISTED_MAX);
         assert_eq!(own.len(), runs.len());
-        let is_due = |row: &&Collected| now_ms >= row.leaves_ms();
-        let why = match () {
-            () if own.iter().any(|row| row.is_urgent) => Why::Urgent,
-            () if own.len() == LISTED_MAX => Why::Full,
-            () if own.iter().any(|row| row.is_asked) => Why::Asked,
-            () if own.iter().any(is_due) => Why::Due,
-            () => Why::Early,
-        };
+        let why = Why::of(&own, now_ms);
         let waited = own.iter();
         let waited = waited.map(|row| (row.run, now_ms.saturating_sub(row.since_ms)));
         Self {
@@ -391,6 +382,20 @@ impl Edit {
         assert!(pieces.all(|piece| *piece < self.edits.len()));
     }
 
+    pub fn shares_piece(&self, refused: &[usize]) -> bool {
+        assert!(!refused.is_empty());
+        assert!(refused.iter().all(|nr| *nr < self.parts.len()));
+        let gone = refused.iter().flat_map(|nr| &self.parts[*nr].pieces);
+        let gone = BTreeSet::from_iter(gone.copied());
+        let kept = self
+            .parts
+            .iter()
+            .enumerate()
+            .filter(|(nr, _)| !refused.contains(nr));
+        kept.flat_map(|(_, part)| &part.pieces)
+            .any(|p| gone.contains(p))
+    }
+
     fn without(&self, refused: &[usize]) -> Option<Self> {
         let (gone, kept): (Vec<_>, Vec<_>) =
             (0..self.parts.len()).partition(|nr| refused.contains(nr));
@@ -399,9 +404,10 @@ impl Edit {
             parts.flat_map(|part| &part.pieces).copied().collect()
         };
         let (gone, own) = (pieces(&gone), pieces(&kept));
-        if own.is_empty() || !own.is_disjoint(&gone) {
+        if own.is_empty() {
             return None;
         }
+        let gone: Vec<_> = gone.difference(&own).copied().collect();
         let mut left = self.clone();
         left.parts = kept.iter().map(|nr| self.parts[*nr].clone()).collect();
         gone.iter().rev().for_each(|at| left.drop_piece(*at));

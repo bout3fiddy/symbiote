@@ -1,12 +1,11 @@
 mod companions;
 use super::*;
-use crate::learning::{Focus, History, Quick};
+use crate::learning::{Focus, History, MISSED_TESTS_MAX, Quick};
 use std::cell::OnceCell;
 use std::collections::BTreeMap;
 use symbiote_core::standing::Seat;
 use symbiote_core::{Action, Lens};
 
-const MISSED_TESTS_MAX: usize = 3;
 const REFUSAL_MS: u64 = 600_000;
 
 #[derive(Default)]
@@ -72,7 +71,7 @@ impl Repo {
 
     pub(crate) fn plan_for_run(
         &self,
-        inventory: Inventory,
+        mut inventory: Inventory,
         run: &crate::Trace,
         claim: Option<&symbiote_core::Claim>,
         hunter: Option<&str>,
@@ -98,6 +97,11 @@ impl Repo {
                 .for_each(|update| plan.for_update(update));
             plan
         } else {
+            let added = |path: &&String| {
+                inventory.is_test_path(runtime, path)
+                    && inventory.files.iter().all(|file| file.path != **path)
+            };
+            inventory.new_test = run.changed.iter().find(added).cloned();
             self.plan_for_target(inventory, runtime, target, run.lens, hunter)?
         };
         let is_so = self.rest_on(&mut plan, &rows)?;
@@ -123,21 +127,32 @@ impl Repo {
         assert!(!recipe.probe_path.is_empty());
         Ok(())
     }
-}
 
-impl Snapshot {
-    pub(crate) fn listed_recipe(
-        &self,
-        plan: &Plan,
-        (target, run): (&str, u64),
-        patches: &[crate::Patch],
-    ) -> Result<Recipe> {
+    pub(crate) fn can_join(&self, plan: &Plan, target: &str, run: u64) -> Result<bool> {
+        assert!(run > 0);
+        assert!(plan.editable.contains_key(&plan.target));
+        if !plan.editable.contains_key(target) {
+            return Ok(false);
+        }
+        let recipe = self.listed_recipe(plan, target, run)?;
+        let probe = &recipe.probe_path;
+        if plan.occupied(probe) || plan.hardening.contains_key(probe) {
+            return Ok(false);
+        }
+        if target == plan.target || !plan.retain_regression {
+            return Ok(true);
+        }
+        let inventory = self.discover_base(plan.base.clone(), Some(recipe.runtime))?;
+        let own = inventory.own_test(&recipe, target);
+        let other = Planning::new(self, inventory, recipe.runtime, false)?;
+        let paths = other.hardening(&plan.editable, own.as_ref())?;
+        Ok(other.kept_test(own, &paths, &recipe).is_ok() == plan.kept_test.is_ok())
+    }
+
+    pub(crate) fn listed_recipe(&self, plan: &Plan, target: &str, run: u64) -> Result<Recipe> {
         ensure!(plan.editable.contains_key(target), "missing probe target");
         let mut recipe = plan.beside(Some(target))?;
-        self.repo.restore_probe(&mut recipe, run, &plan.files)?;
-        let recipe = plan
-            .seated(recipe, patches)
-            .context("a probe file already exists")?;
+        self.restore_probe(&mut recipe, run, &plan.files)?;
         assert_eq!(recipe.runtime, plan.recipe.runtime);
         assert_ne!(recipe.probe_path, target);
         Ok(recipe)
@@ -241,7 +256,7 @@ impl<'a> Planning<'a> {
     }
 
     fn finish(&self, targets: &[&File], request: Request<'_>) -> Result<Plan> {
-        let history = self.history()?;
+        let (repo, history) = (self.repo, self.history()?);
         let (runtime, standings, pool) = (self.runtime, &history.standings, request.pool);
         let (base, guidance) = (&self.inventory.base, &self.inventory.guidance);
         let (files, config) = (&self.inventory.files, &self.inventory.config);
@@ -257,23 +272,23 @@ impl<'a> Planning<'a> {
         let mut advice = guidance.explain(primary, signal.unwrap_or_default());
         let companions = self.companions(history, primary, targets, &mut advice);
         let recipe = config.for_source(runtime, primary, &self.inventory.package, files)?;
-        let guards = self.repo.guards(history, &[primary], runtime, base)?;
+        let guards = repo.guards(history, &[primary], runtime, base)?;
         let focus = Focus {
             primary,
             lens: request.lens,
             guards: &guards,
         };
-        self.repo
-            .populate_episodic(history, base, focus, &mut advice);
+        repo.populate_episodic(history, base, focus, &mut advice);
         let editable = targets.iter().map(|f| (f.path.clone(), f.mode.clone()));
         let editable = editable.collect();
         let context = context_paths(files, guidance, config, runtime);
         let own = self.inventory.own_test(&recipe, primary);
         let hardening = self.hardening(&editable, own.as_ref())?;
         Ok(Plan {
-            project: self.repo.project(),
-            change_diff: excerpt(self.repo, &base.head, primary),
+            project: repo.project(),
+            change_diff: excerpt(repo, &base.head, primary),
             area_focus: guidance.area_focus(primary),
+            retain_regression: guidance.retain_regression,
             kept_test: self.kept_test(own, &hardening, &recipe),
             editable,
             hardening,

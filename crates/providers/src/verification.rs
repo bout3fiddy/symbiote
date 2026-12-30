@@ -122,7 +122,7 @@ fn run_once(
         );
     }
     ensure!(
-        seen.extra.len() == extra.filter(|_| due).map_or(0, Vec::len),
+        seen.extra.len() == extra.filter(|_| seen.stopped.is_none()).map_or(0, Vec::len),
         "incomplete probe batch"
     );
     Ok(seen)

@@ -454,7 +454,6 @@ impl<H: Host> Pool<'_, H> {
                 urgent_only: false,
                 only_requested: false,
                 turn: None,
-                waits: !(settings.once || settings.auto_land),
                 hunts: Hunts::Follow,
                 hunts_per_day: settings.hunts_per_day,
                 runtime: settings.runtime,

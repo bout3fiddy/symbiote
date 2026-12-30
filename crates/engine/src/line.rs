@@ -8,7 +8,6 @@ mod whole;
 
 use crate::acceptance::Approved;
 use crate::database::{self, Reader, Saving, rows};
-use crate::round::list;
 use crate::{Overruled, Repo, Runtime, Undo, journal::PROOF_BYTES_MAX};
 use anyhow::{Context, Result, bail, ensure};
 pub(crate) use basis::{missed, put_off, standing, untried, write_down};
@@ -26,7 +25,6 @@ pub use symbiote_core::intent::Said;
 use symbiote_core::intent::{self, ACTION_CHARS_MAX, Hint, PLACES_MAX, plain, settled};
 use symbiote_core::line::{Kind, Last, OPEN_MAX, Rank, Seats, Waiting, is_quiet, line_up};
 use symbiote_core::pace::DAY_MS;
-use symbiote_core::pile::FIXES_PER_FILE_MAX;
 use symbiote_core::{Action, Claim, Outcome, Severity};
 pub use told::Told;
 pub(crate) use told::{drop_bug, hand_over, unused};
@@ -137,51 +135,44 @@ const STARTS: &str = "SELECT json_quote(count(*)) FROM run
 const HUNTS: &str = "SELECT json_quote(count(*)) FROM due JOIN up USING (id) JOIN line USING (id)
     WHERE up.parent IS NULL AND kind = 'files' AND asked IS NOT TRUE";
 const COLLECTED: &str = "(kind = 'proof' AND state = 'waiting'
-    AND json_type(body, '$.step.repair') IS NOT NULL AND NOT DRAFTED)";
+    AND json_type(body, '$.step.repair') IS NOT NULL
+    AND (NOT DRAFTED OR body ->> '$.attempts.correction.returned' IS 1
+        AND body ->> '$.step.repair.rest' IS NULL))";
 const DRAFTED: &str = "(EXISTS (SELECT 1 FROM stage
         WHERE stage.run = line.run AND stage.record ->> '$.action' = 'repair')
     OR EXISTS (SELECT 1 FROM attempt
         WHERE attempt.run = line.run AND attempt.record ->> '$.action' = 'repair'))";
 const BEHIND: &str = "kind = 'proof' AND json_type(body, '$.step.repair') IS NOT NULL
     AND (run IN (SELECT own FROM carried)
-        OR (SELECT record ->> '$.run.target' FROM run WHERE id = line.run)
-            IN (SELECT path FROM blocked WHERE path IS NOT NULL) AND CASE
-                WHEN run IN (SELECT lead FROM open WHERE at > 0)
-                    OR body ->> '$.step.repair.update' IS NOT NULL
-                THEN EXISTS (SELECT 1 FROM held WHERE lead <> run AND path = (
-                    SELECT record ->> '$.run.target' FROM run WHERE id = line.run)
-                    AND (at < line.id OR NOT DRAFTED)
-                    GROUP BY path HAVING count(DISTINCT lead) >= FIXES_PER_FILE_MAX
-                        OR max(lead IN (SELECT lead FROM updating)))
-                ELSE 1 END)";
-const HELD: &str = "open (lead, at, is_free) AS MATERIALIZED (
-        SELECT run, iif(kind = 'proof' AND state = 'waiting', id, 0),
+        OR body ->> '$.step.repair.update' IS NULL AND run NOT IN (SELECT lead FROM open)
+            AND (SELECT record ->> '$.run.target' FROM run WHERE id = line.run)
+                IN (SELECT path FROM blocked))";
+const HELD: &str = "open (lead, is_free) AS MATERIALIZED (
+        SELECT run,
             body ->> '$.merged_nr' IS NOT NULL
                 OR run IN (SELECT run FROM line WHERE kind = 'fix' AND state = 'waiting'
                     AND run IS NOT NULL AND body ->> '$.attempts.held' IS NOT NULL)
         FROM line WHERE kind IN ('proof', 'fix', 'approval') AND state IN ('waiting', 'taken')
             AND run IS NOT NULL AND (kind <> 'proof'
-                OR json_type(body, '$.step.repair') IS NOT NULL AND (state = 'taken' OR DRAFTED))
-    ), carried (own, path, lead, at, is_free) AS MATERIALIZED (
-        SELECT value ->> '$.run', value ->> '$.target', lead, at, is_free
+                OR json_type(body, '$.step.repair') IS NOT NULL AND NOT COLLECTED)
+    ), carried (own, path, lead, is_free) AS MATERIALIZED (
+        SELECT value ->> '$.run', value ->> '$.target', lead, is_free
         FROM open JOIN run ON run.id = lead, json_each(
             coalesce(proof -> '$.candidate.proof.rest', proof -> '$.proof.rest'))
     ), updating (lead, manifest, lockfile) AS MATERIALIZED (
         SELECT run, body ->> '$.update.manifest', body ->> '$.update.lockfile' FROM line
         WHERE kind = 'bug' AND state = 'taken' AND body ->> '$.update' IS NOT NULL
             AND (run IN (SELECT run FROM next) OR run IN (SELECT lead FROM open WHERE NOT is_free))
-    ), held (path, lead, at) AS MATERIALIZED (
-        SELECT record ->> '$.run.target', lead, at FROM open JOIN run ON run.id = lead
-        WHERE NOT is_free AND lead NOT IN (SELECT own FROM carried)
-        UNION SELECT value, lead, at
-        FROM open JOIN run ON run.id = lead, json_each(record, '$.changed')
-        WHERE NOT is_free AND lead NOT IN (SELECT own FROM carried)
-        UNION SELECT path, lead, at FROM carried WHERE NOT is_free
-        UNION SELECT manifest, lead, 0 FROM updating
-        UNION SELECT lockfile, lead, 0 FROM updating
+    ), held (path) AS MATERIALIZED (
+        SELECT record ->> '$.run.target' FROM open JOIN run ON run.id = lead
+        WHERE NOT is_free
+        UNION SELECT value FROM open JOIN run ON run.id = lead, json_each(record, '$.changed')
+        WHERE NOT is_free
+        UNION SELECT path FROM carried WHERE NOT is_free
+        UNION SELECT manifest FROM updating
+        UNION SELECT lockfile FROM updating
     ), blocked (path) AS MATERIALIZED (
-        SELECT path FROM held GROUP BY path HAVING count(DISTINCT lead) >= FIXES_PER_FILE_MAX
-            OR max(lead IN (SELECT lead FROM updating))
+        SELECT manifest FROM updating UNION SELECT lockfile FROM updating
         UNION
         SELECT value FROM line, json_each(body, '$.update')
         WHERE kind = 'bug' AND state = 'waiting' AND after_ms <= 1000 * unixepoch()
@@ -224,7 +215,7 @@ const OFFERED: &str = "SELECT json_array(json_array(
         iif(is_guess AND kind IN ('behaviour', 'invariant', 'files')
             OR kind = 'files' AND added_by = 'symbiote', json('true'), json('false')),
         iif(is_urgent, json('true'), json('false')), up.harm), up.target,
-        CASE WHEN kind = 'proof' AND run IN (SELECT lead FROM open WHERE at > 0) THEN 1
+        CASE WHEN kind = 'proof' AND DRAFTED THEN 1
             WHEN kind = 'bug' AND run IS NOT NULL THEN EXISTS (
                 SELECT 1 FROM run WHERE id = line.run AND record ->> '$.run.proposal' IS NOT NULL)
             WHEN kind = 'proof' AND body ->> '$.attempts.retries.known' THEN EXISTS (
@@ -409,7 +400,6 @@ pub(crate) struct Queue {
     waiting: Vec<Waiting>,
     pub(crate) offered: Vec<Waiting>,
     pub(crate) seats: Seats,
-    pub(crate) has_resting: bool,
 }
 
 impl Queue {
@@ -726,7 +716,6 @@ pub(crate) fn climbing(due: &str, told: &str) -> String {
 
 pub(crate) fn holding(sql: &str) -> String {
     let told = sql.replace("BEHIND", BEHIND).replace("HELD", HELD);
-    let told = told.replace("FIXES_PER_FILE_MAX", &FIXES_PER_FILE_MAX.to_string());
     let told = told.replace("COLLECTED", COLLECTED);
     assert!(!DRAFTED.contains("DRAFTED"));
     assert!(told.contains("DRAFTED"));
@@ -915,7 +904,7 @@ impl Repo {
     pub(crate) fn queue(
         db: &Reader,
         now_ms: u64,
-        (only_requested, is_fast, waits): (bool, bool, bool),
+        (only_requested, is_fast): (bool, bool),
         searches: Option<&Searches>,
         hunters: &[&str],
     ) -> Result<Queue> {
@@ -949,13 +938,6 @@ impl Repo {
             }
             waiting.push(row);
         }
-        let resting = match waits {
-            true => list::resting(db, now_ms)?,
-            false => BTreeSet::new(),
-        };
-        for row in waiting.iter_mut().filter(|row| row.kind == Kind::Proof) {
-            row.is_behind |= row.run.is_some_and(|run| resting.contains(&run));
-        }
         assert!(waiting.len() / (Kind::Approval as usize + 1) <= OPEN_MAX as usize);
         assert!(waiting.iter().all(|row| row.id > 0));
         if waiting.iter().any(|row| row.is_idle) {
@@ -971,14 +953,13 @@ impl Repo {
             waiting,
             offered,
             seats,
-            has_resting: !resting.is_empty(),
         })
     }
 
     pub fn offered(&self, now_ms: u64) -> Result<Vec<Waiting>> {
         let db = self.store().moment()?;
         let searches = crate::learning::searches(&db, None)?.searches;
-        Ok(Self::queue(&db, now_ms, (false, true, false), Some(&searches), &[])?.offered)
+        Ok(Self::queue(&db, now_ms, (false, true), Some(&searches), &[])?.offered)
     }
 
     pub fn hunts_today(&self) -> Result<u32> {

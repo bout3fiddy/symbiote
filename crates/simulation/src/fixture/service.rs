@@ -1263,8 +1263,9 @@ fn disk_wait(case: Sample) -> Result<()> {
 fn crowded(case: Sample) -> Result<()> {
     let dir = tempdir()?;
     let repo = Arc::new(init(dir.path(), case)?);
-    for name in ["other.py", "third.py"] {
-        add(&repo, name, case.source)?;
+    for folder in ["other", "third"] {
+        fs::create_dir(dir.path().join(folder))?;
+        add(&repo, &format!("{folder}/{}", case.path), case.source)?;
     }
     attached(stop!(), &repo, true, 2, |seen| {
         seen.until("sandbox_unavailable")?;

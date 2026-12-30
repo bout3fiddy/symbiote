@@ -1,9 +1,8 @@
 SEVERAL BUGS IN ONE PATCH (THIS COMES BEFORE WHAT IS SAID ABOVE FOR ONE BUG):
 - One writer repaired {count} separate bugs in this patch. They are numbered from 0 to {last}. Bug 0 is evidence.proof.claim. Bug n is evidence.proof.rest[n-1].proof.claim, with its file in target and its failure beside the claim.
 - evidence.edit.parts[n] belongs to bug n: pieces has the places of its edits in evidence.edit.edits, counted from 0, test names its own test, and invariant is the rule its writer states for it alone. Bugs may share a piece.
-- The probe of bug 0 stands at probe_path, that of bug n at probe_path with .n behind it. To run one, copy it to probe_path and use probe_command. Each bug's own test is in the patch.
+- Bug 0's probe is at probe_path. For each bug n above 0, remove bug 0's probe, copy probe_path.n to probe_path and run probe_command. Restore bug 0 with git checkout HEAD -- followed by the path after each run.
 - request, when present, names in bugs whose rule it gives. The reasons "wrong_invariant" and "sources_disagree" fit only these.
 - When dispute is present, it is a list. Each entry names its bug in nr.
 - Judge each bug as strictly as if it had come alone. A refusal of one bug says nothing for or against another, and a bug never passes because its neighbor was refused.
-- A part that is refused is taken out, and what is left is checked and reviewed again without it. Judge here the patch as it stands.
-
+- Each part you approve can land without another review. Check it on its own, including how it works without the parts you refuse. If a refused part shares a piece with an approved part, that piece stays and the remaining patch gets another review. The remaining patch must pass its tests again.

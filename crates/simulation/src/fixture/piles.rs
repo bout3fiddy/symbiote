@@ -4,7 +4,7 @@ use super::intent::{commit, cut_off, listed, revive};
 use super::rebase::duplicate;
 use super::*;
 use crate::fuse::{self, SAVES_MAX};
-use symbiote_core::pile::{Left, Part, Pile, Tie, Why};
+use symbiote_core::pile::{Left, Part, Tie, Why};
 use symbiote_core::schedule::{Batch, Places};
 use symbiote_core::{Edit, FileEdit, Observation, REPLAYS, Severity, model_family};
 use symbiote_engine::line::{Files, Place};
@@ -12,6 +12,9 @@ use symbiote_engine::{Check, Meter, Shown, Task};
 use symbiote_providers::catalog::MODELS;
 
 const SOURCE: &str = "export const one = 1\nexport const two = 2\nexport const three = 3\n";
+const MANY: &str = "export const one = 1\nexport const two = 2\nexport const three = 3\n\
+    export const four = 4\nexport const five = 5\nexport const six = 6\n\
+    export const seven = 7\nexport const eight = 8\nexport const nine = 9\nexport const ten = 10\n";
 const TITLES: [&str; 3] = ["one", "two", "three"];
 const WHY: &str = "It still happens with a second limit.";
 const DRAFT_NANO_USD: u64 = 90;
@@ -29,6 +32,9 @@ struct Hands {
     unreal: Option<Reply>,
     is_tangled: bool,
     replaces_file: bool,
+    apart: bool,
+    chunks: bool,
+    broken: Option<&'static str>,
     is_red: bool,
     fails_first: bool,
     draft_nano_usd: Option<u64>,
@@ -49,20 +55,16 @@ pub(super) fn replay() -> Result<()> {
     if let Some(root) = std::env::var_os("SYMBIOTE_SPLIT_FIXTURE") {
         let dir = tempdir()?;
         let repo = duplicate(Path::new(&root), dir.path())?;
-        let run = repo.deliveries()?[0].run.context("missing run")?;
-        let before = repo.inspect(run, false)?;
-        let mut host = rebase::MemHost::at(repo.base()?.head);
-        let retry = repo.accept(run, || Ok(&mut host)).unwrap_err();
-        assert!(retry.to_string().contains("moved again"), "{retry:#}");
-        assert_eq!(repo.inspect(run, false)?, before);
-        let next = repo.base()?.head;
-        let mut host = rebase::MemHost::at(next.clone());
-        repo.accept(run, || Ok(&mut host))?;
-        assert_eq!(repo.inspect(run, false)?["run"]["base"]["head"], next);
-        return Ok(());
+        return interrupted(&repo, &std::env::var("SYMBIOTE_SPLIT_ERROR")?);
     }
     parts(&[
         together,
+        whole,
+        || chunks(false),
+        || chunks(true),
+        tangled_pair,
+        || panel(false),
+        || panel(true),
         || one_refused("one"),
         || one_refused("two"),
         || one_refused("three"),
@@ -74,7 +76,6 @@ pub(super) fn replay() -> Result<()> {
         removed_twice,
         read_before,
         verified_before,
-        inseparable,
         all_refused,
         unreal,
         spent,
@@ -96,10 +97,40 @@ pub(super) fn replay() -> Result<()> {
         places_taken,
         fixing,
         kin,
+        neighbors,
         drained,
         clock_after_restart,
         real::replay,
     ])
+}
+
+fn interrupted(repo: &Repo, why: &str) -> Result<()> {
+    if why.starts_with("gather") {
+        let pair = repo.piles()?.piles.remove(0);
+        assert_eq!(first(repo)?, (Repair, 1));
+        let active = repo.piles()?;
+        let lead = pair.bugs[0].run;
+        assert_eq!(active.chunks[&lead], [lead]);
+        assert_eq!(active.piles[0].bugs, pair.bugs);
+        return Ok(());
+    }
+    let run = repo.deliveries()?[0].run.context("missing run")?;
+    if why == "moved again" {
+        let before = repo.inspect(run, false)?;
+        let mut host = rebase::MemHost::at(repo.base()?.head);
+        let retry = repo.accept(run, || Ok(&mut host)).unwrap_err();
+        assert!(retry.to_string().contains("base or policy changed"));
+        assert_eq!(repo.inspect(run, false)?, before);
+    }
+    let mut host = rebase::MemHost::at(repo.base()?.head);
+    repo.accept(run, || Ok(&mut host))?;
+    let kept = repo.inspect(run, true)?;
+    assert_eq!(kept["run"]["base"]["head"], repo.base()?.head);
+    let rest = &kept["evidence"]["candidate"]["proof"]["rest"];
+    assert_eq!(rest[0].is_object(), why != "twice");
+    let sql = "SELECT coalesce(body -> '$.split', 'false') FROM line WHERE kind = 'approval'";
+    assert_eq!(repo.read::<bool>(sql, [])?, [why != "once"]);
+    Ok(())
 }
 
 fn told(step: &Step) -> Vec<String> {
@@ -148,46 +179,38 @@ impl Hands {
         let told = told.context("lost the objection")?;
         let own = told["earlier_failures"].as_array().context("no case")?;
         let last = own.last().context("no entry")?;
-        let [test, patch] = ["tests", "patch"].map(|key| last[key].to_string());
+        let test = last["tests"].to_string();
         assert!(self.is_hard || told["review_summary"] == json!([WHY]));
         assert!(test.contains(&format!("{title} in draft")), "{told}");
         assert!(!test.contains(','), "another bug's test: {told}");
-        if self.is_tangled {
-            assert!(told["prior"].is_null(), "begins with another bug's edits");
-            let is_there = |title| patch.contains(&format!("-export const {title}"));
-            assert!(["one", "two"].into_iter().all(is_there), "{told}");
-        }
         Ok(())
     }
 
     fn draft(&mut self, titles: &[String], source: &str, sheet: &mut Sheet) -> Result<Reply> {
         self.drafts += 1;
         std::thread::sleep(std::time::Duration::from_millis(DRAFT_MS));
-        let is_noted = titles.len() == 1 && self.refuses.contains(&&*titles[0]);
-        if is_noted && self.refusals > 0 && self.seen.len() > 1 {
+        let is_noted = titles.iter().all(|t| self.refuses.contains(&t.as_str()));
+        if is_noted && titles.len() == 1 && self.refusals > 0 && self.seen.len() > 1 {
             self.noted(&titles[0], sheet.correction.as_ref())?;
         }
-        let reviewed = self.seen.iter().any(|(step, _)| *step == Review);
-        if self.is_tangled && reviewed && !is_noted {
-            let correction = sheet.correction.as_ref().context("missing cut")?;
-            let parts = &correction["prior"]["replace_patch"]["parts"];
-            let parts = parts.as_array().context("missing prior parts")?;
-            let why = correction["patch_error"].as_str().context("missing map")?;
-            let prior = |title: &str| parts.iter().position(|part| part["test"] == title);
-            let gone = prior(self.refuses[0]).context("no refused test")?;
-            assert!(why.contains(&format!("Prior bugs [{gone}] are out")));
-            assert!(why.contains("Remove only their exclusive changes and tests"));
-            for (now, title) in titles.iter().enumerate() {
-                let old = prior(title).context("lost a test")?;
-                assert!(why.contains(&format!("{now} -> {old}")), "{why}");
+        if self.apart && self.refuses.len() == 2 && self.drafts == 2 {
+            let why = json!(sheet.correction).to_string();
+            assert_eq!(sheet.refusals, 1);
+            for bug in &self.refuses {
+                assert!(why.contains(&format!("{bug} in draft 1")), "{why}");
             }
         }
+        let reviewed = self.seen.iter().any(|(step, _)| *step == Review);
         let told = sheet.correction.as_ref();
         self.told
             .extend(told.map(|told| told["earlier_failures"].clone()));
         let edit = |title: &String| {
             Ok::<_, anyhow::Error>(FileEdit {
-                path: "range.ts".into(),
+                path: if self.apart {
+                    place(title)
+                } else {
+                    "range.ts".into()
+                },
                 before: if self.replaces_file {
                     source.into()
                 } else {
@@ -197,17 +220,24 @@ impl Hands {
             })
         };
         let mut edits = titles.iter().map(edit).collect::<Result<Vec<_>>>()?;
-        if self.is_tangled && titles.len() > 1 && !reviewed {
-            let join = |part: fn(&FileEdit) -> &str| edits.iter().map(part).collect::<String>();
-            edits = vec![FileEdit {
-                path: "range.ts".into(),
-                before: join(|edit| &edit.before),
-                after: join(|edit| &edit.after),
-            }];
+        if let Some(after) = self.broken.filter(|_| !reviewed && titles.len() == 8) {
+            edits[5].after = after.into();
+        }
+        let shared = self.is_tangled && titles.len() > 1 && !reviewed;
+        if shared {
+            edits.push(FileEdit {
+                path: "common.ts".into(),
+                before: "export const shared = false\n".into(),
+                after: "export const shared = true\n".into(),
+            });
         }
         let test = |nr: usize| self.is_tangled.then(|| titles[nr].clone());
         let parts = (0..titles.len()).map(|nr| Part {
-            pieces: vec![nr.min(edits.len() - 1)],
+            pieces: if shared {
+                vec![nr, titles.len()]
+            } else {
+                vec![nr]
+            },
             test: test(nr),
             invariant: None,
         });
@@ -225,6 +255,34 @@ impl Hands {
         })))
     }
 
+    fn verify(&mut self, sheet: &mut Sheet) -> Reply {
+        self.proves_again |= sheet.proves_again;
+        let is_read = self.seen.iter().any(|(action, _)| *action == Review);
+        let is_red = self.never_fits
+            || std::mem::take(&mut self.fails_first)
+            || is_read && std::mem::take(&mut self.is_red);
+        if is_red {
+            sheet.correction = Some(json!({"check_diagnostic": WHY}));
+        }
+        let is_gone = is_read && std::mem::take(&mut self.is_mended);
+        if is_gone {
+            sheet.is_gone = true;
+            sheet.refused = vec![(1, String::new(), WHY.into())];
+        }
+        let is_red = is_red || is_gone;
+        sheet.meter.checks = vec![Check {
+            phase: "check".into(),
+            index: 0,
+            code: i32::from(is_red),
+            duration_ms: 1,
+            test: None,
+        }];
+        Reply::Verify {
+            checks: !is_red,
+            probes: [const { Observation::Pass }; REPLAYS],
+        }
+    }
+
     fn review(&mut self, step: &Step, titles: &[String], sheet: &mut Sheet) -> Reply {
         self.shown.push(std::mem::take(&mut sheet.tests));
         assert!(sheet.correction.is_none(), "an opinion for a reviewer");
@@ -234,7 +292,14 @@ impl Hands {
             call.severity = Some(Severity::Low);
             let grades = [Severity::High, Severity::Critical];
             let runs = step.rest().iter().map(|one| one.run);
-            call.member_severities = runs.zip(grades).collect();
+            call.member_severities = runs.clone().zip(grades.into_iter().cycle()).collect();
+            if titles.len() > TITLES.len() {
+                let approve =
+                    |t: &String| self.refusals == 0 || !self.refuses.contains(&t.as_str());
+                call.mark_vote(Some(approve(&titles[0])));
+                let votes = titles[1..].iter().map(|t| Some(approve(t)));
+                call.member_votes = runs.zip(votes).collect();
+            }
         }
         assert!(!sheet.exclude_models.is_empty(), "the writer may review");
         let is_out = |title: &String| self.refuses.contains(&&**title);
@@ -312,10 +377,11 @@ impl Workers for Hands {
         };
         let action = step.action().context("no step")?;
         self.seen.push((action, titles.len()));
-        let wrong = SOURCE.lines().map(|line| format!("{line}\n"));
-        let is_wrong = wrong.into_iter().any(|line| {
-            line.contains(&format!(" {} ", titles[0])) && snapshot.source.contains(&line)
-        });
+        let wrong = MANY.lines().map(|line| format!("{line}\n"));
+        let is_wrong = self.chunks
+            || wrong.into_iter().any(|line| {
+                line.contains(&format!(" {} ", titles[0])) && snapshot.source.contains(&line)
+            });
         Ok(match step {
             Step::Prove(_) if !is_wrong => Reply::Prove([const { Observation::Pass }; REPLAYS]),
             Step::Prove(claim) => Reply::Prove(std::array::from_fn(|_| {
@@ -326,33 +392,26 @@ impl Workers for Hands {
                 sheet.meter = votes();
                 Reply::Judge(!self.rejects)
             }
-            Step::Repair(_) => self.draft(&titles, &snapshot.source, sheet)?,
-            Step::Verify(_) => {
-                self.proves_again |= sheet.proves_again;
-                let is_read = self.seen.iter().any(|(action, _)| *action == Review);
-                let is_red = self.never_fits
-                    || std::mem::take(&mut self.fails_first)
-                    || is_read && std::mem::take(&mut self.is_red);
-                if is_red {
-                    sheet.correction = Some(json!({"check_diagnostic": WHY}));
+            Step::Repair(_) if self.chunks => {
+                let mut reply = self.draft(&titles, &snapshot.source, sheet)?;
+                let Reply::Repair(Some(edit)) = &mut reply else {
+                    unreachable!()
+                };
+                let paths = step.rest().iter().map(|one| &one.target);
+                for (piece, path) in edit
+                    .edits
+                    .iter_mut()
+                    .zip([&plan.target].into_iter().chain(paths))
+                {
+                    piece.path.clone_from(path);
                 }
-                let is_gone = is_read && std::mem::take(&mut self.is_mended);
-                if is_gone {
-                    sheet.refused = vec![(1, String::new(), WHY.into())];
-                }
-                let is_red = is_red || is_gone;
-                sheet.meter.checks = vec![Check {
-                    phase: "check".into(),
-                    index: 0,
-                    code: i32::from(is_red),
-                    duration_ms: 1,
-                    test: None,
-                }];
-                Reply::Verify {
-                    checks: !is_red,
-                    probes: [const { Observation::Pass }; REPLAYS],
-                }
+                reply
             }
+            Step::Repair(_) => self.draft(&titles, &snapshot.source, sheet)?,
+            Step::Verify(_) if !self.chunks && titles.len() > TITLES.len() => {
+                return check_many(step, plan, snapshot, sheet);
+            }
+            Step::Verify(_) => self.verify(sheet),
             Step::Review(_) => {
                 let reply = self.review(step, &titles, sheet);
                 sheet.meter.rule_id = Some("upper_limit".into());
@@ -375,7 +434,7 @@ fn project(root: &Path, source: &'static str, bugs: &[(&str, Severity)]) -> Resu
 }
 
 fn tell(repo: &Repo, source: &str, bugs: &[(&str, Severity)]) -> Result<()> {
-    assert!(bugs.len() <= TITLES.len());
+    assert!(bugs.len() <= MANY.lines().count());
     assert!(bugs.iter().all(|(title, _)| source.contains(title)));
     for (title, harm) in bugs {
         let claim = real::claim(source, title, *harm);
@@ -527,15 +586,305 @@ fn costs(repo: &Repo) -> Result<Vec<u64>> {
     Ok(costs)
 }
 
+fn place(title: &str) -> String {
+    assert!(!title.is_empty());
+    assert!(MANY.contains(title) || title == "prior");
+    match title {
+        "one" => "range.ts".into(),
+        "two" => "other.ts".into(),
+        _ => format!("{title}.ts"),
+    }
+}
+
+fn check_many(step: &Step, plan: &Plan, snapshot: &Snapshot, sheet: &mut Sheet) -> Result<Reply> {
+    let Step::Verify(fix) = step else {
+        unreachable!()
+    };
+    let slow = fix.edit.edits.iter().any(|e| e.after.contains("while"));
+    let mut sandbox = hardening::impatient(slow);
+    let mut plan = plan.clone();
+    plan.missed_tests.push("prior.test.ts".into());
+    sheet.fast = true;
+    sandbox.prepare(&plan, snapshot)?;
+    let checked = symbiote_providers::check_sandbox(&mut sandbox, step, &plan, snapshot, sheet)?;
+    if !sheet.refused.is_empty() {
+        assert_eq!(sheet.refused[0].0, 5);
+        assert_eq!(sheet.refused[0].2.contains("did not end"), slow);
+        assert!(sheet.passed.is_empty());
+        return Ok(checked);
+    }
+    let checks = sheet.passed.join(" ");
+    assert!(checks.contains("prior.test.ts"), "{checks}");
+    for title in told(step) {
+        let path = place(&title).replace(".ts", ".test.ts");
+        assert!(checks.contains(&path), "missing {path} in {checks}");
+    }
+    Ok(checked)
+}
+
+fn crowded(repo: &Repo, size: usize) -> Result<()> {
+    let probe = "\\".repeat(symbiote_engine::PROBE_BYTES_MAX);
+    let sql = "UPDATE line SET body = json_set(body, '$.step.repair.claim.probe', ?1)
+        WHERE kind = 'proof' AND state = 'waiting'";
+    assert_eq!(repo.write(sql, [&probe])?, size);
+    let (action, count) = first(repo)?;
+    assert_eq!(action, Repair);
+    assert!((2..size).contains(&count), "gathered {count}");
+    let remaining: usize = repo.piles()?.piles.iter().map(|p| p.bugs.len()).sum();
+    assert_eq!(remaining, size);
+    Ok(())
+}
+
+fn saved_votes(repo: &Repo, id: u64, size: usize) -> Result<()> {
+    let sql = "SELECT json_quote(count(*)) FROM stage, json_each(record, '$.meter.calls')
+        WHERE json_array_length(value, '$.member_votes') > 2";
+    assert_eq!(repo.read::<usize>(sql, [])?, [0]);
+    let lead = repo.inspect(id, false)?;
+    let stages = lead["stages"].as_array().context("missing stages")?;
+    let review = stages
+        .iter()
+        .find(|s| s["action"] == "review")
+        .context("no review")?;
+    for field in ["member_votes", "member_severities"] {
+        let saved = &review["meter"]["calls"][0][field];
+        assert_eq!(saved.as_array().map(Vec::len), Some(size - 1));
+    }
+    Ok(())
+}
+
+fn chunks(single: bool) -> Result<()> {
+    let dir = tempdir()?;
+    let count: usize = if single { 10 } else { 20 };
+    let titles = (0..count)
+        .map(|nr| format!("value{nr}"))
+        .collect::<Vec<_>>();
+    let source = titles
+        .iter()
+        .map(|title| format!("export const {title} = 1\n"))
+        .collect::<String>();
+    let repo = project(dir.path(), MANY, &[])?;
+    let paths = ["range.ts", "b.ts", "c.ts", "d.ts", "e.ts"];
+    let paths = &paths[..if single { 1 } else { 5 }];
+    for path in paths {
+        commit(&repo, path, Some(&source))?;
+    }
+    for (title, path) in titles.iter().zip(paths.iter().cycle()) {
+        tell(&repo, &source, &[(title, Severity::Medium)])?;
+        let sql = "UPDATE line SET body = json_set(body, '$.target', ?1)
+            WHERE id = (SELECT max(id) FROM line WHERE kind = 'bug')";
+        assert_eq!(repo.write(sql, [path])?, 1);
+    }
+    let agents = count.div_ceil(symbiote_core::pile::LISTED_MAX);
+    let mut hands = Hands {
+        chunks: true,
+        ..Hands::default()
+    };
+    prove(&repo, &mut hands, count)?;
+    let pile = repo.piles()?.piles.remove(0);
+    assert_eq!(pile.bugs.len(), count, "single={single}");
+    let mut held = Held::new();
+    let mut controller = Controller {
+        repo: &repo,
+        options: hunting(0),
+        emit: &mut |_| {},
+    };
+    let mut tasks = vec![];
+    for _ in 0..agents {
+        tasks.push(
+            controller
+                .pick(&mut held, MODELS)?
+                .context("missing chunk")?,
+        );
+    }
+    assert!(controller.pick(&mut held, MODELS)?.is_none());
+    assert_eq!(repo.working()?.len(), agents);
+    let active = repo.piles()?;
+    assert_eq!(active.chunks.len(), agents);
+    assert_eq!(active.piles[0].bugs.len(), count);
+    for path in paths {
+        let own = active.piles[0]
+            .bugs
+            .iter()
+            .filter(|bug| bug.target == *path);
+        let chunks = active.chunks.values();
+        let held = chunks.filter(|runs| own.clone().any(|bug| runs.contains(&bug.run)));
+        assert_eq!(held.count(), if single { agents } else { 1 });
+    }
+    for task in tasks {
+        assert!(controller.work(task, &mut hands)?.is_continue());
+    }
+    drive(&repo, &mut hands)?;
+    assert_eq!(hands.drafts, agents);
+    let bugs = listed(&repo, Kind::Bug)?;
+    assert_eq!(bugs.len(), count);
+    assert!(bugs.iter().all(|bug| bug.outcome == Some(Outcome::Landed)));
+    Ok(())
+}
+
+fn tangled_pair() -> Result<()> {
+    let dir = tempdir()?;
+    let repo = project(dir.path(), SOURCE, &ordinary())?;
+    commit(&repo, "common.ts", Some("export const shared = false\n"))?;
+    fs::write(repo.state_dir.join("policy.json"), r#"{"max_files":2}"#)?;
+    prove(&repo, &mut Hands::default(), 3)?;
+    let mut hands = Hands {
+        is_tangled: true,
+        ..picky(&["two", "three"], 1)
+    };
+    drive(&repo, &mut hands)?;
+    assert_eq!(
+        work_seen(&hands),
+        [round_of(3), vec![(Verify, 1), (Review, 1)], round_of(2)].concat()
+    );
+    assert!(fixture_text(repo.root.join("common.ts"))?.contains("true"));
+    all_landed(&repo)
+}
+
+fn panel(late: bool) -> Result<()> {
+    let dir = tempdir()?;
+    let repo = proven(dir.path(), &ordinary())?;
+    let pool = [MODELS[0], MODELS[3], MODELS[4]];
+    for (title, model) in TITLES.into_iter().zip(pool) {
+        let sql = "UPDATE line SET body = json_set(body, '$.finder', ?1)
+            WHERE kind = 'bug' AND words = ?2";
+        assert_eq!(repo.write(sql, (model, title))?, 1);
+    }
+    let mut hands = Hands::default();
+    let mut held = Held::new();
+    let mut controller = Controller {
+        repo: &repo,
+        options: hunting(0),
+        emit: &mut |_| {},
+    };
+    let mut due = vec![];
+    if late {
+        due.extend([(Repair, 3), (Verify, 3)]);
+    }
+    due.push(if late { (Verify, 2) } else { (Repair, 2) });
+    for &expected in &due {
+        let models = if expected.1 == 3 { MODELS } else { &pool };
+        let task = controller
+            .pick(&mut held, models)?
+            .context("missing chunk")?;
+        let id = task.run;
+        let ControlFlow::Continue(round) = controller.work(task, &mut hands)? else {
+            bail!("chunk ended before its expected check")
+        };
+        assert_eq!(hands.seen.last(), Some(&expected), "late={late}");
+        held.insert(id, Some(round));
+    }
+    drive(&repo, &mut hands)?;
+    if !late {
+        due.push((Verify, 2));
+    }
+    due.push((Review, 2));
+    due.extend(round_of(1));
+    assert_eq!(work_seen(&hands), due);
+    all_landed(&repo)
+}
+
+fn whole() -> Result<()> {
+    let dir = tempdir()?;
+    let titles = [
+        "one", "two", "three", "four", "five", "six", "seven", "eight",
+    ];
+    let bugs = titles.map(|title| (title, Severity::Medium));
+    let source = project(dir.path(), MANY, &bugs)?;
+    for title in &titles[1..] {
+        let path = place(title);
+        commit(&source, &path, Some(MANY))?;
+        let sql = "UPDATE line SET body = json_set(body, '$.target', ?1)
+            WHERE kind = 'bug' AND words = ?2";
+        assert_eq!(source.write(sql, (&path, title))?, 1);
+    }
+    commit(&source, "nine.ts", Some(MANY))?;
+    for title in titles.into_iter().chain(["prior"]) {
+        let path = place(title).replace(".ts", ".test.ts");
+        let test = "import { test } from 'bun:test'; test('ok', () => {})\n";
+        commit(&source, &path, Some(test))?;
+    }
+    prove(&source, &mut Hands::default(), bugs.len())?;
+    abreast(
+        &[
+            "whole", "eight", "one", "pair", "broken", "slow", "small", "context",
+        ],
+        |&case| batch(&source, case),
+    )
+    .map(drop)
+}
+
+fn batch(source: &Repo, case: &'static str) -> Result<()> {
+    let dir = tempdir()?;
+    let repo = duplicate(&source.root, dir.path())?;
+    if case == "context" {
+        return crowded(&repo, symbiote_core::pile::LISTED_MAX);
+    }
+    if case == "pair" {
+        tell(&repo, MANY, &[("nine", Severity::Medium)])?;
+        let sql = "UPDATE line SET body = json_set(body, '$.target', 'nine.ts')
+                WHERE kind = 'bug' AND words = 'nine'";
+        assert_eq!(repo.write(sql, [])?, 1);
+        prove(&repo, &mut Hands::default(), 9)?;
+    }
+    let small = case == "small";
+    if small {
+        fs::write(repo.state_dir.join("policy.json"), r#"{"max_files":10}"#)?;
+    }
+    let refused = match case {
+        "pair" => vec!["seven", "eight"],
+        "one" | "eight" => vec![case],
+        _ => vec![],
+    };
+    let mut hands = Hands {
+        apart: true,
+        refuses: refused.clone(),
+        broken: match case {
+            "broken" => Some("export const six = 99\n"),
+            "slow" => Some("export const six = 10\nwhile (true) {}\n"),
+            _ => None,
+        },
+        refusals: 1,
+        ..Hands::default()
+    };
+    drive(&repo, &mut hands)?;
+    let mut due = round_of(if small { 6 } else { 8 });
+    if !refused.is_empty() {
+        due.push((Verify, 8 - refused.len()));
+        due.extend(round_of(if case == "pair" { 3 } else { 1 }));
+    } else if hands.broken.is_some() {
+        due = [(Repair, 8), (Verify, 8), (Verify, 7), (Review, 7)].to_vec();
+        due.extend(round_of(1));
+    } else if small {
+        due.extend(round_of(2));
+    }
+    assert_eq!(work_seen(&hands), due, "{case}");
+    let left = left(&repo)?;
+    assert_eq!(left[0].why == Why::Full, !small);
+    let commits = format!("{}..HEAD", source.base()?.head);
+    let landed = repo.git(&["rev-list", "--count", &commits])?;
+    assert_eq!(landed, if case == "whole" { "1" } else { "2" });
+    if case == "pair" {
+        let sql = "SELECT json_quote(count(*)) FROM stage WHERE record ->> '$.action' = 'review'
+            GROUP BY run ORDER BY run";
+        assert_eq!(repo.read::<usize>(sql, [])?, [1, 1, 1, 1, 1, 1, 2, 2, 1]);
+        paid(&repo, &hands)?;
+    }
+    if case == "whole" {
+        saved_votes(&repo, left[0].waited[0].0, symbiote_core::pile::LISTED_MAX)?;
+    }
+    for bug in listed(&repo, Kind::Bug)? {
+        assert_eq!(bug.outcome, Some(Outcome::Landed));
+        let text = fixture_text(repo.root.join(place(&bug.words)))?;
+        assert!(!text.contains(&line(MANY, &bug.words)?));
+    }
+    Ok(())
+}
+
 fn together() -> Result<()> {
-    let ways = (1..=TITLES.len()).flat_map(|count| [(count, false), (count, true)]);
-    for (count, is_tangled) in ways {
+    for count in 1..=TITLES.len() {
         let dir = tempdir()?;
         let repo = proven(dir.path(), &ordinary()[..count])?;
-        let mut hands = Hands {
-            is_tangled,
-            ..Hands::default()
-        };
+        let mut hands = Hands::default();
         drive(&repo, &mut hands)?;
         assert_eq!(work_seen(&hands), round_of(count));
         all_landed(&repo)?;
@@ -596,7 +945,7 @@ fn one_refused(title: &'static str) -> Result<()> {
     let repo = proven(dir.path(), &ordinary())?;
     let mut hands = picky(&[title], usize::MAX);
     drive(&repo, &mut hands)?;
-    let due = [round_of(3), vec![(Verify, 2), (Review, 2)], round_of(1)].concat();
+    let due = [round_of(3), vec![(Verify, 2)], round_of(1)].concat();
     assert_eq!(work_seen(&hands), due, "{title}");
     all_landed(&repo)?;
     paid(&repo, &hands)?;
@@ -611,7 +960,7 @@ fn one_refused(title: &'static str) -> Result<()> {
     let grades = repo.read::<Severity>(first, [])?;
     assert_eq!(grades, [Severity::Low, Severity::High, Severity::Critical]);
     let left = left(&repo)?;
-    assert_eq!((left.len(), left[0].why), (1, Why::Full), "{title}");
+    assert_eq!((left.len(), left[0].why), (1, Why::Early), "{title}");
     let runs: Vec<_> = left[0].waited.iter().map(|(run, _)| *run).collect();
     let all: Vec<_> = listed(&repo, Kind::Bug)?
         .iter()
@@ -625,16 +974,10 @@ fn one_refused(title: &'static str) -> Result<()> {
 
 fn as_before(repo: &Repo) -> Result<bool> {
     use sha2::{Digest, Sha256};
-    let own = "SELECT json_array(run.id, max(stage.nr)) FROM run JOIN stage ON stage.run = run.id
-            AND stage.record ->> '$.action' = 'review'
-        WHERE run.record ->> '$.outcome' = 'ready' GROUP BY run.id HAVING count(*) = 2";
-    let Some((run, nr)) = repo.read::<(u64, u64)>(own, [])?.pop() else {
+    let own = "SELECT json_quote(id) FROM run WHERE record ->> '$.outcome' = 'ready'";
+    let Some(run) = repo.read::<u64>(own, [])?.pop() else {
         return Ok(false);
     };
-    let gone = "DELETE FROM stage WHERE run = ?1 AND nr = ?2";
-    assert_eq!(repo.write(gone, [run, nr])?, 1);
-    let later = "UPDATE stage SET nr = nr - 1 WHERE run = ?1 AND nr > ?2";
-    assert_eq!(repo.write(later, [run, nr])?, 1);
     let read = "UPDATE run SET proof = json_set(proof, '$.candidate.is_read', json('true')),
         record = json_remove(record, '$.run.call_notes') WHERE id = ?1";
     assert_eq!(repo.write(read, [run])?, 1);
@@ -717,7 +1060,7 @@ fn moved_after_refusal(path: &str) -> Result<()> {
         moved.map_or(Ok(()), |text| commit(&repo, path, Some(&text)))
     })?;
     assert!(moves.is_none(), "main never moved");
-    let due = [round_of(3), vec![(Verify, 2), (Review, 2)], round_of(1)].concat();
+    let due = [round_of(3), vec![(Verify, 2)], round_of(1)].concat();
     assert_eq!(work_seen(&hands), due, "{path} moved after the review");
     all_landed(&repo)
 }
@@ -725,8 +1068,12 @@ fn moved_after_refusal(path: &str) -> Result<()> {
 fn older_companion() -> Result<()> {
     for is_older in [true, false] {
         let dir = tempdir()?;
-        let repo = proven(dir.path(), &[("two", Severity::Medium)])?;
+        let repo = project(dir.path(), SOURCE, &[("two", Severity::Medium)])?;
+        fs::write(repo.state_dir.join("policy.json"), r#"{"max_files":2}"#)?;
+        commit(&repo, "other.ts", Some("import { two } from './range'\n"))?;
+        prove(&repo, &mut Hands::default(), 1)?;
         if is_older {
+            assert_eq!(repo.inspect(1, false)?["companions"], json!(["other.ts"]));
             commit(&repo, "other.ts", Some("export const other = 1\n"))?;
         }
         tell(&repo, SOURCE, &[("one", Severity::High)])?;
@@ -752,20 +1099,10 @@ fn changed_during_diff() -> Result<()> {
     let mut held = prove(&repo, &mut Hands::default(), 2)?;
     search(&repo, MODELS[0], "other.ts", "three")?;
     prove(&repo, &mut Hands::default(), 3)?;
-    let rows = &repo.piles()?.piles[0].bugs;
-    assert_eq!(rows.len(), 3);
-    assert_eq!(rows[0].rule, None);
-    assert!(rows[1].rule.is_some() && rows[1].rule == rows[2].rule);
-    let (ready, coming) = rows.split_at(2);
-    assert!(ready.iter().all(|row| row.waits(ready, coming, 4)));
-    assert!(Pile::all(ready.to_vec(), coming, 4)[0].leaves_ms > 4);
-    for lead in 0..rows.len() {
-        let mut ready = rows.clone();
-        ready[lead].since_ms = 0;
-        let shown = Pile::all(ready, &[], 4);
-        assert_eq!(shown.len(), 1);
-        assert_eq!(shown[0].rule, rows[1].rule);
-    }
+    let piles = repo.piles()?.piles;
+    assert_eq!(piles.len(), 2);
+    assert_eq!(piles[0].tie, Tie::File);
+    assert_eq!(piles[1].tie, Tie::Alone);
     let mut controller = Controller {
         repo: &repo,
         options: hunting(0),
@@ -825,40 +1162,9 @@ fn removed_twice() -> Result<()> {
         Ok(())
     })?;
     assert_eq!(read.len(), 2);
-    let due = [round_of(3), vec![(Verify, 2), (Verify, 1), (Review, 1)]].concat();
+    let due = [round_of(3), vec![(Verify, 2), (Verify, 1)]].concat();
     let seen = work_seen(&hands);
     assert!(seen.starts_with(&due), "landed unread: {seen:?}");
-    Ok(())
-}
-
-fn inseparable() -> Result<()> {
-    let refused = [(2, "one"), (2, "two"), (3, "one"), (3, "two")];
-    let ways = refused
-        .into_iter()
-        .flat_map(|own| [(own, false), (own, true)]);
-    for ((count, out), fails_first) in ways {
-        let dir = tempdir()?;
-        let repo = proven(dir.path(), &ordinary()[..count])?;
-        let mut hands = Hands {
-            is_tangled: true,
-            fails_first,
-            ..picky(&[out], usize::MAX)
-        };
-        drive(&repo, &mut hands)?;
-        let failed = [(Repair, count), (Verify, count)];
-        let failed = failed.into_iter().filter(|_| fails_first).collect();
-        let first = [failed, round_of(count)].concat();
-        let seen = work_seen(&hands);
-        let rest = seen.strip_prefix(&first[..]).context("wrong first round")?;
-        let due = [1, count - 1].map(|n| [round_of(n), round_of(count - n)].concat());
-        assert!(due.iter().any(|order| order == rest), "{seen:?}");
-        all_landed(&repo)?;
-        let told = rejections(&repo)?;
-        for kept in TITLES[..count].iter().filter(|title| **title != out) {
-            assert!(told.contains(&((*kept).into(), 0)), "blamed {kept} as well");
-        }
-        assert!(told.contains(&(out.into(), 1)));
-    }
     Ok(())
 }
 
@@ -871,8 +1177,8 @@ fn all_refused() -> Result<()> {
             ..picky(&TITLES, 1)
         };
         drive(&repo, &mut hands)?;
-        let due = [round_of(2), round_of(1), round_of(1)].concat();
-        assert_eq!(work_seen(&hands), due, "piled twice");
+        let due = [round_of(2), round_of(2)].concat();
+        assert_eq!(work_seen(&hands), due, "repaired separately");
         all_landed(&repo)?;
         paid(&repo, &hands)?;
         let each = ["one", "two"].map(|title| (title.to_owned(), 1));
@@ -907,7 +1213,7 @@ fn unreal() -> Result<()> {
             drive(&repo, &mut hands)?;
             let left = match TITLES.len() - refuses.len() {
                 0 => vec![],
-                left => vec![(Verify, left), (Review, left)],
+                left => vec![(Verify, left)],
             };
             assert_eq!(work_seen(&hands), [round_of(3), left].concat());
             let sql = "SELECT json_array(record ->> '$.title', record ->> '$.outcome') FROM run
@@ -949,7 +1255,7 @@ fn spent() -> Result<()> {
         ..picky(&TITLES, usize::MAX)
     };
     drive(&repo, &mut hands)?;
-    let due = [round_of(2), round_of(1), round_of(1)].concat();
+    let due = [round_of(2), round_of(2)].concat();
     assert_eq!(work_seen(&hands), due, "one bug got more tries");
     for bug in listed(&repo, Kind::Bug)? {
         let end = bug.outcome.context("still open")?;
@@ -1042,7 +1348,7 @@ fn each_spent() -> Result<()> {
             true => vec![],
             false => round_of(1),
         };
-        let due = [failed, round_of(2), vec![(Verify, 1), (Review, 1)], more].concat();
+        let due = [failed, round_of(2), vec![(Verify, 1)], more].concat();
         assert_eq!(work_seen(&hands), due, "{fails_first} {is_dear}");
         let sql = "SELECT json_quote(record ->> '$.outcome') FROM run
             WHERE record ->> '$.title' = 'two' AND record ->> '$.outcome' <> 'stale'
@@ -1399,11 +1705,7 @@ fn cut_at_each_save() -> Result<()> {
 }
 
 fn first(repo: &Repo) -> Result<(Action, usize)> {
-    let options = Options {
-        waits: true,
-        ..hunting(0)
-    };
-    first_with(repo, options)
+    first_with(repo, hunting(0))
 }
 
 fn first_with(repo: &Repo, options: Options) -> Result<(Action, usize)> {
@@ -1430,7 +1732,10 @@ fn left(repo: &Repo) -> Result<Vec<Left>> {
     let sql = "SELECT record -> '$.left' FROM run WHERE record -> '$.left' IS NOT NULL ORDER BY id";
     let left = repo.read::<Left>(sql, [])?;
     assert!(left.iter().all(|left| !left.waited.is_empty()));
-    assert!(left.iter().all(|left| left.waited.len() <= TITLES.len()));
+    assert!(
+        left.iter()
+            .all(|left| left.waited.len() <= symbiote_core::pile::LISTED_MAX)
+    );
     Ok(left)
 }
 
@@ -1440,7 +1745,7 @@ fn clock() -> Result<()> {
         (Low, 1, Why::Early),
         (Medium, 2, Why::Early),
         (High, 2, Why::Early),
-        (Medium, 3, Why::Full),
+        (Medium, 3, Why::Early),
         (Critical, 2, Why::Urgent),
     ] {
         let dir = tempdir()?;
@@ -1477,59 +1782,24 @@ fn companion(controller: &mut Controller<'_>, step: Action) -> Result<Task> {
 }
 
 fn arriving() -> Result<()> {
-    use Severity::{Critical, High, Low, Medium};
-    for (harm, minutes, why) in [
-        (Low, 59, Why::Early),
-        (Medium, 60, Why::Due),
-        (High, 29, Why::Early),
-        (High, 30, Why::Due),
-        (Critical, 1, Why::Urgent),
-    ] {
+    for step in [Prove, Action::Judge] {
         let dir = tempdir()?;
-        let repo = proven(dir.path(), &[("one", harm)])?;
-        age(&repo, minutes)?;
-        tell(&repo, SOURCE, &[("two", Medium)])?;
+        let repo = proven(dir.path(), &ordinary()[..1])?;
+        tell(&repo, SOURCE, &ordinary()[1..2])?;
         let mut controller = Controller {
             repo: &repo,
             options: hunting(0),
             emit: &mut |_| {},
         };
-        let mut hands = Hands::default();
-        for step in [Prove, Action::Judge] {
-            let task = companion(&mut controller, step)?;
-            let shown = repo.piles()?.piles;
-            assert_eq!(shown.len(), 1);
-            assert_eq!(shown[0].bugs.len(), 1);
-            assert_eq!(shown[0].why, why);
-            if why != Why::Early {
-                assert_eq!(first(&repo)?, (Repair, 1));
-                let left = left(&repo)?;
-                assert_eq!(left[0].why, why);
-                assert!(left[0].waited[0].1 >= minutes * 60_000);
-                break;
-            }
-            let bug = &shown[0].bugs[0];
-            assert_eq!(shown[0].leaves_ms, bug.since_ms + harm.wait_ms());
-            controller.options.waits = true;
-            let next = controller.pick(&mut Held::new(), MODELS)?;
-            assert!(next.is_none(), "started a writer during {step:?}");
-            let task_run = task.run;
-            let _ = controller.work(task, &mut hands)?;
-            if step == Prove {
-                assert!(repo.working()?.is_empty());
-                assert_eq!(repo.piles()?.piles[0].leaves_ms, shown[0].leaves_ms);
-                let mut held = Held::from([(task_run, None)]);
-                assert!(controller.pick(&mut held, MODELS)?.is_none());
-                let defer = "UPDATE line SET after_ms = ?1 WHERE kind = 'proof' AND run = ?2";
-                assert_eq!(repo.write(defer, (i64::MAX, task_run))?, 1);
-                assert!(repo.piles()?.piles[0].leaves_ms <= symbiote_engine::now_ms()?);
-                assert_eq!(repo.write(defer, (0, task_run))?, 1);
-            }
+        let task = companion(&mut controller, Prove)?;
+        if step == Action::Judge {
+            let _ = controller.work(task, &mut Hands::default())?;
+            companion(&mut controller, step)?;
         }
-        if why == Why::Early {
-            assert_eq!(hands.judged, 1);
-            assert_eq!(first(&repo)?, (Repair, 2));
-        }
+        let shown = repo.piles()?.piles;
+        assert_eq!(shown.len(), 1);
+        assert!(shown[0].leaves_ms <= symbiote_engine::now_ms()?);
+        assert_eq!(first(&repo)?, (Repair, 1), "waiting for {step:?}");
     }
     Ok(())
 }
@@ -1581,7 +1851,6 @@ fn places_taken() -> Result<()> {
         let mut controller = Controller {
             repo: &repo,
             options: Options {
-                waits: true,
                 hunts,
                 ..hunting(hunts_per_day)
             },
@@ -1603,7 +1872,6 @@ fn fixing() -> Result<()> {
     assert_eq!(first(&repo)?, (Prove, 1));
     let mut emit = |_| {};
     let mut controller = super::intent::controller(&repo, &mut emit);
-    controller.options.waits = true;
     controller.options.turn = symbiote_core::schedule::ordinary_turn(7);
     age(&repo, 31)?;
     assert_eq!(
@@ -1628,7 +1896,10 @@ fn drained() -> Result<()> {
 fn drained_past(out: usize, order: &[Action]) -> Result<()> {
     let dir = tempdir()?;
     let repo = project(dir.path(), SOURCE, &[])?;
-    for (title, path) in TITLES.into_iter().zip(["range.ts", "other.ts", "third.ts"]) {
+    for (title, path) in TITLES
+        .into_iter()
+        .zip(["range.ts", "b/other.ts", "c/third.ts"])
+    {
         if path != "range.ts" {
             commit(&repo, path, Some(SOURCE))?;
         }
@@ -1663,11 +1934,91 @@ fn drained_past(out: usize, order: &[Action]) -> Result<()> {
     Ok(())
 }
 
+fn moved_neighbor(source: &Repo, change: &str) -> Result<()> {
+    let dir = tempdir()?;
+    let repo = duplicate(&source.root, dir.path())?;
+    fs::write(repo.state_dir.join("policy.json"), r#"{"max_files":3}"#)?;
+    crate::delivery::preflight(&repo)?;
+    let add = || commit(&repo, "new.ts", Some("import { two } from './other'\n"));
+    if change == "renew" {
+        add()?;
+    }
+    let apart = change == "delete";
+    let mut hands = Hands {
+        apart,
+        ..Hands::default()
+    };
+    let mut emit = |_| {};
+    let mut controller = super::intent::controller(&repo, &mut emit);
+    let run = controller.round(&mut hands)?.context("no repair")?;
+    assert_eq!(run.outcome, Outcome::Ready);
+    let id = run.ticket.id;
+    let sql = "SELECT json_quote(value) FROM run, json_each(record, '$.companions')
+        WHERE record ->> '$.title' = 'two' AND value = 'new.ts'";
+    let known = || repo.read::<String>(sql, []).map(|paths| !paths.is_empty());
+    assert_eq!(known()?, change == "renew");
+    assert_eq!(repo.inspect(id, false)?["changed"][1] == "other.ts", apart);
+    match change {
+        "renew" => commit(&repo, "new.ts", Some("export const value = 0\n"))?,
+        "delete" => commit(&repo, "other.ts", None)?,
+        _ => add()?,
+    }
+    hands.seen.clear();
+    let end = rebase::settle(&repo, id, &mut hands)?;
+    assert_eq!(end, ("landed".to_owned(), 1));
+    assert!(hands.seen.contains(&(Review, if apart { 1 } else { 2 })));
+    assert_eq!(known()?, !apart);
+    assert_eq!(repo.inspect(id, false)?["changed"], json!(["range.ts"]));
+    Ok(())
+}
+
+fn neighbors() -> Result<()> {
+    for blocked in [None, Some("range.ts"), Some("other_symbiote.ts")] {
+        let lead = blocked.unwrap_or("range.ts");
+        let dir = tempdir()?;
+        let repo = project(dir.path(), SOURCE, &ordinary()[..2])?;
+        commit(&repo, "other.ts", Some(SOURCE))?;
+        let sql = "UPDATE line SET body = json_set(body, '$.target',
+            iif(words = 'one', ?1, 'other.ts')) WHERE kind = 'bug'";
+        assert_eq!(repo.write(sql, [lead])?, 2);
+        if blocked.is_some() {
+            if lead == "range.ts" {
+                let huge = "x".repeat(symbiote_engine::SOURCE_BYTES_MAX + 1);
+                commit(&repo, "range.test.ts", Some(&huge))?;
+            } else {
+                commit(&repo, lead, Some(SOURCE))?;
+            }
+            hardening::switch_on(&repo)?;
+        }
+        prove(&repo, &mut Hands::default(), 2)?;
+        let piles = repo.piles()?.piles;
+        assert_eq!(piles[0].tie, Tie::Folder);
+        assert!(piles.iter().all(|pile| pile.rule.is_none()));
+        let joins = blocked.is_none();
+        if joins {
+            let cases = ["renew", "delete", "add"];
+            abreast(&cases, |change| moved_neighbor(&repo, change))?;
+            for gathered in [false, true] {
+                let dir = tempdir()?;
+                let copy = duplicate(&repo.root, dir.path())?;
+                if gathered {
+                    assert_eq!(first(&copy)?, (Repair, 2));
+                }
+                commit(&copy, "other_symbiote.test.ts", Some("export {}\n"))?;
+                let action = if gathered { Verify } else { Repair };
+                assert_eq!(first(&copy)?, (action, 1));
+            }
+        }
+        assert_eq!(first(&repo)?, (Repair, if joins { 2 } else { 1 }));
+    }
+    Ok(())
+}
+
 fn kin() -> Result<()> {
-    for (rule_by, second, due) in [
-        (MODELS[0], "other.ts", 2),
-        (SYMBIOTE, "other.ts", 1),
-        (SYMBIOTE, "range.ts", 2),
+    for (rule_by, second, tie) in [
+        (MODELS[0], "other.ts", Tie::Rule),
+        (SYMBIOTE, "other.ts", Tie::Folder),
+        (SYMBIOTE, "range.ts", Tie::File),
     ] {
         let dir = tempdir()?;
         let repo = project(dir.path(), SOURCE, &[])?;
@@ -1684,19 +2035,14 @@ fn kin() -> Result<()> {
         };
         let task = companion(&mut controller, Prove)?;
         let leaves = repo.piles()?.piles[0].leaves_ms;
-        assert_eq!(leaves > symbiote_engine::now_ms()?, due == 2);
+        assert!(leaves <= symbiote_engine::now_ms()?);
         let _ = controller.work(task, &mut hands)?;
         prove(&repo, &mut hands, 2)?;
         let shown = repo.piles()?;
         let found = first(&repo)?;
-        assert_eq!(found, (Repair, due), "a rule by {rule_by}, {second}");
-        let bugs = shown.piles.iter().map(|pile| (pile.tie, pile.bugs.len()));
-        let tie = match (due, second) {
-            (1, _) => Tie::Alone,
-            (_, "range.ts") => Tie::File,
-            _ => Tie::Rule,
-        };
-        assert_eq!(bugs.collect::<Vec<_>>(), vec![(tie, due); 3 - due]);
+        assert_eq!(found, (Repair, 2), "a rule by {rule_by}, {second}");
+        assert_eq!(shown.piles.len(), 1);
+        assert_eq!(shown.piles[0].tie, tie);
         for pile in shown.piles {
             assert_eq!(pile.rule.is_some(), rule_by != SYMBIOTE);
             assert_eq!(pile.why, Why::Early);

@@ -380,14 +380,13 @@ assert"#
             proves_again: true,
             ..Sheet::default()
         };
-        let reply = check_sandbox(&mut sandbox, &slow, plan, snapshot, &mut sheet);
-        assert!(sheet.refused.is_empty() && !sheet.is_gone);
-        assert!(sheet.proves_again);
+        let reply = check_sandbox(&mut sandbox, &slow, plan, snapshot, &mut sheet)?;
+        assert!(reply.repair_failed() && sheet.proves_again && !sheet.is_gone);
+        assert_eq!(sheet.refused.len(), 1);
+        assert_eq!(sheet.refused[0].0, 1);
         if value == 3 {
-            let error = reply.expect_err("the proof on main was lost");
-            assert!(error.to_string().contains("did not end on main"), "{error}");
+            assert!(sheet.refused[0].2.contains("did not end on main"));
         } else {
-            assert!(reply?.repair_failed());
             assert_eq!(sandbox.0.trips, 1, "ran another check");
             assert_eq!(sheet.meter.checks.len(), 2, "repeated a stopped test");
             let told = sheet.correction.context("no correction")?;

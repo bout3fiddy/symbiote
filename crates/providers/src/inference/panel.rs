@@ -261,7 +261,8 @@ fn vetoes(
         for (call, said) in saved(task, voter, stage)? {
             let mut is_new = false;
             for (ballot, mut own) in ballots.iter_mut().zip(said) {
-                if own.is_final && !ballot.is_refused() && !ballot.has_heard(voter) {
+                let open = ballot.verdict().is_none_or(|v| v == Reply::Review(true));
+                if own.is_final && open && !ballot.has_heard(voter) {
                     let is_fit = |told: &String| (3..=EVIDENCE_BYTES_MAX).contains(&told.len());
                     own.shown.found.extend(Some(own.found()).filter(is_fit));
                     own.call = sheet.meter.calls.len();
@@ -444,7 +445,7 @@ fn record(
             own.call += start;
         }
         let is_final = own.as_ref().is_some_and(|own| own.is_final);
-        if is_due(nr) || is_final && !ballot.is_refused() {
+        if is_due(nr) || is_final && ballot.verdict().is_none() {
             let meter = (nr == 0).then_some(&mut sheet.meter);
             ballot.count(voter, own, meter);
         }
@@ -1090,13 +1091,6 @@ impl Ballot {
         assert!(!voter.is_empty());
         assert!(!self.silent.iter().any(String::is_empty));
         self.has_said(voter) || self.silent.iter().any(|own| own == voter)
-    }
-
-    fn is_refused(&self) -> bool {
-        assert!(self.votes.len() == self.voters.len());
-        assert!(!self.is_final || !self.votes.is_empty());
-        let verdict = self.verdict();
-        verdict.is_some_and(|reply| !matches!(reply, Reply::Judge(true) | Reply::Review(true)))
     }
 
     fn seat(&self) -> Seat {

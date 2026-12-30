@@ -21,7 +21,7 @@ const _: () = {
 };
 
 pub const TOKENS_MAX: u32 = 131_072;
-pub const CONTEXT_BYTES_MAX: usize = 1024 * 1024;
+pub use symbiote_engine::CONTEXT_BYTES_MAX;
 pub const PAYLOAD_BYTES_MAX: usize = 1808 * 1024;
 
 #[derive(Clone, Copy, PartialEq, Eq)]

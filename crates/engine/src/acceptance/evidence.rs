@@ -26,7 +26,7 @@ pub(crate) fn seal(ticket: &Ticket, candidate: &impl Serialize, trace: &Trace) -
     for key in ["search", "hunt", "finder"] {
         run.remove(key);
     }
-    journal::separate(&mut evidence[4]);
+    journal::separate(&mut evidence[4], false);
     digest(&evidence)
 }
 

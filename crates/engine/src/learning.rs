@@ -268,7 +268,8 @@ impl Guidance {
 pub(crate) const GUARDS_MAX: usize = 24;
 pub const GUARDS_ALL_MAX: usize = 2 * GUARDS_MAX;
 pub const CHECKS_MAX: usize = GUARDS_ALL_MAX + 48;
-pub const NEIGHBORS_MAX: usize = 8;
+pub(crate) const MISSED_TESTS_MAX: usize = 3;
+pub const NEIGHBORS_MAX: usize = MISSED_TESTS_MAX + symbiote_core::pile::LISTED_MAX;
 const EPISODIC_MAX: usize = 12;
 const COVERED_NOTES_MAX: usize = 6;
 const OPEN_FINDINGS_MAX: usize = 24;
@@ -696,7 +697,10 @@ impl crate::Snapshot {
         let mut plan = plan.clone();
         let mut beside = vec![];
         for one in listed {
-            let recipe = self.listed_recipe(&plan, (&one.target, one.run), patches)?;
+            let recipe = self.repo.listed_recipe(&plan, &one.target, one.run)?;
+            let recipe = plan
+                .seated(recipe, patches)
+                .context("a probe file already exists")?;
             plan.replays.insert(one.run, recipe);
         }
         let targets = listed.iter().map(|one| &one.target);

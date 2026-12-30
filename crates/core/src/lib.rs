@@ -451,6 +451,10 @@ impl Step {
     }
 
     pub fn advance(self, reply: Reply) -> Result<Self, WrongPhase> {
+        self.advance_reviewed(reply, false)
+    }
+
+    pub fn advance_reviewed(self, reply: Reply, approved: bool) -> Result<Self, WrongPhase> {
         use Outcome::*;
         use Step::*;
         let (previous, kind) = (self.action(), self.kind());
@@ -498,6 +502,7 @@ impl Step {
                 if candidate.proof.update.is_none() =>
             {
                 match verified(checks, &probes) {
+                    true if approved => Publish(candidate),
                     true => Review(candidate),
                     false => Stop(Regression),
                 }
@@ -513,7 +518,8 @@ impl Step {
         assert!(is_parted || previous != next.action());
         assert!(is_parted || matches!(next, Stop(_)) || next.kind() >= kind);
         assert!(previous.is_some() && !next.is_front() && next != Baseline);
-        assert!(!matches!(next, Publish(_)) || previous == Some(Action::Review));
+        assert!(!approved || previous == Some(Action::Verify));
+        assert!(!matches!(next, Publish(_)) || approved || previous == Some(Action::Review));
         assert!(!matches!(next, Review(_)) || previous == Some(Action::Verify));
         Ok(next)
     }

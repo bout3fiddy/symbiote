@@ -27,7 +27,6 @@ PROBE_FAULTS_MAX = 12
 FAILED_FIELD_BYTES_MAX = 256
 SETUP_SECS = 240
 DEADLINE = time.monotonic() + CHECK_SECS
-PROBE_SECS = 300
 STOPPED = {"code": 2, "timed_out": True, "output": f"The test did not end in {PROBE_SECS} s."}
 SPARE_BYTES = 512 * 1024 * 1024
 FILE_BYTES_MAX = 4 * 1024 * 1024 * 1024
@@ -591,7 +590,7 @@ def main():
         TIMINGS.clear()
     else:
         checks, probes, guards = verify()
-    if not checks and not SUITE_ONLY_FAIL[0]:
+    if stopped is not None:
         extra.clear()
     result = {
         "stopped": stopped,

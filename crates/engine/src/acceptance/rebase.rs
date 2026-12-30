@@ -7,15 +7,20 @@ use crate::{
     talk,
 };
 use std::collections::{BTreeMap, BTreeSet};
+use symbiote_core::pile::Listed;
 use symbiote_core::{
     Action, Candidate, Reply, Step,
     accept::{Next, recheck, rest_ms},
     reproduced,
 };
 
-const LISTED: &str = "SELECT value -> '$.target' FROM run, json_each(
+pub(super) const LISTED: &str = "WITH members AS (
+    SELECT value AS member FROM run, json_each(
         coalesce(proof -> '$.candidate.proof.rest', proof -> '$.proof.rest'))
-    WHERE run.id = ?1";
+    WHERE run.id = ?1)
+    SELECT member -> '$.target' FROM members
+    UNION SELECT json_quote(value) FROM members
+        JOIN run ON run.id = member ->> '$.run', json_each(run.record, '$.companions')";
 
 pub struct Recheck {
     fix: Claimed,
@@ -33,7 +38,10 @@ impl Approval {
     }
 }
 
+type Parts = Vec<(usize, String)>;
+
 struct Rebase {
+    cut: Option<(Candidate, Parts)>,
     plan: Plan,
     snapshot: Snapshot,
     candidate: Candidate,
@@ -42,7 +50,82 @@ struct Rebase {
     finders: Vec<String>,
 }
 
+#[derive(Default)]
+pub(crate) struct Companions {
+    pub(crate) paths: BTreeMap<u64, Vec<String>>,
+    touched: bool,
+    split: bool,
+}
+
+impl Companions {
+    pub(crate) fn save(mut self, db: &Saving<'_>, lead: &mut Trace, rest: &[Listed]) -> Result<()> {
+        lead.companions = self.paths.remove(&lead.run.id).expect("lead plan");
+        for one in rest {
+            if let Some(paths) = self.paths.remove(&one.run) {
+                assert_ne!(one.run, lead.run.id);
+                journal::update(db, one.run, |trace| {
+                    assert_eq!(trace.run.target, one.target);
+                    trace.companions = paths;
+                    Ok(())
+                })?;
+            }
+        }
+        Ok(())
+    }
+}
+
 impl Repo {
+    pub(crate) fn companions(
+        &self,
+        plan: &Plan,
+        id: u64,
+        runs: impl Iterator<Item = u64>,
+        job: Option<&Approval>,
+    ) -> Result<Companions> {
+        let mut changes = Changes::new();
+        let mut all = Companions::default();
+        for run in std::iter::once(id).chain(runs.filter(|run| *run != id)) {
+            let mut trace = self.trace(run)?.context("missing trace")?;
+            let other;
+            let own = if run == id {
+                plan
+            } else {
+                let inventory = self.discover_base(plan.base.clone(), trace.runtime)?;
+                other = self.plan_for_run(inventory, &trace, None, None);
+                let Ok(own) = &other else {
+                    all.split = true;
+                    continue;
+                };
+                own
+            };
+            assert_eq!(trace.run.target, own.target);
+            assert_eq!(own.base, plan.base);
+            let before = trace.companions.len();
+            let planned = own.companions.iter().map(|file| file.path.clone());
+            trace.companions.extend(planned);
+            let old = std::mem::replace(&mut trace.run.base, plan.base.clone());
+            let from = job.map_or(&old.head, |job| &job.base);
+            let mut moved = BTreeSet::new();
+            if *from != plan.base.head {
+                moved = self.changed_paths(&trace, from, &mut changes)?;
+                all.touched |= !moved.is_empty();
+            }
+            if let Some(on) = job.and_then(|job| job.proven_on.as_deref()) {
+                moved.extend(self.changed_paths(&trace, on, &mut changes)?);
+            }
+            let mut paths = trace.companions.split_off(before);
+            for path in &trace.companions {
+                if *path != own.target && moved.contains(path) && !paths.contains(path) {
+                    paths.push(path.clone());
+                }
+            }
+            all.split |= paths.len() >= FILES_PER_REPAIR;
+            paths.truncate(FILES_PER_REPAIR - 1);
+            all.paths.insert(run, paths);
+        }
+        Ok(all)
+    }
+
     pub(super) fn follow_main(&self, head: &str) -> Result<()> {
         assert!(sha(head));
         if !self.has(head, "HEAD") && self.upstream.is_some() && self.clean()? {
@@ -56,32 +139,15 @@ impl Repo {
         assert_ne!(fix.job.base, current);
         assert!(!fix.job.is_merged());
         self.follow_main(current)?;
-        let mut trace = self.trace(fix.id)?.context("missing trace")?;
+        let trace = self.trace(fix.id)?.context("missing trace")?;
         ensure!(fix.job.matches_run(&trace.run), "stale queue identity");
-        let prepare = |trace: &Trace, refused: &[usize]| {
-            let rebase = self.prepare_rebase(trace, refused)?;
-            let is_same = self.base()?.head == current;
-            ensure!(is_same, "the default branch moved again");
-            Ok(rebase)
-        };
-        let Some(mut rebase) = prepare(&trace, &[])? else {
+        let rebase = self.prepare_rebase(&trace, vec![])?;
+        let is_same = self.base()?.head == current;
+        ensure!(is_same, "the default branch moved again");
+        let Some(rebase) = rebase else {
             return Ok(false);
         };
-        let gone = self.rules_of(&mut rebase.plan, &rebase.candidate.proof.rest)?;
-        if gone.is_empty() {
-            let companions = rebase.plan.companions.iter().map(|c| c.path.clone());
-            trace.companions.extend(companions);
-            rebase.publish(self, fix, &trace, None)?;
-        } else {
-            let Some(left) = prepare(&trace, &gone)? else {
-                return Ok(false);
-            };
-            let parts: Vec<_> = gone
-                .into_iter()
-                .map(|nr| (nr, "Rule changed".into()))
-                .collect();
-            left.publish(self, fix, &trace, Some((&rebase.candidate, &parts)))?;
-        }
+        rebase.publish(self, fix, &trace)?;
         assert_eq!(fix.job.base, current);
         Ok(true)
     }
@@ -92,16 +158,15 @@ impl Repo {
         remote: &mut impl Remote,
         trace: &Trace,
     ) -> Result<Option<Outcome>> {
-        let (whole, _) = self.sealed(trace)?;
         let parts = std::mem::take(&mut fix.job.parts);
-        let refused: Vec<_> = parts.iter().map(|(nr, _)| *nr).collect();
-        assert!(!refused.is_empty() && fix.job.group.is_empty());
-        let is_refused = refused.contains(&0);
+        assert!(!parts.is_empty() && fix.job.group.is_empty());
+        let is_refused = parts.iter().any(|(nr, _)| *nr == 0);
         let left = match is_refused {
             true => None,
-            false => self.prepare_rebase(trace, &refused)?,
+            false => self.prepare_rebase(trace, parts.clone())?,
         };
         let Some(left) = left else {
+            let (whole, _) = self.sealed(trace)?;
             let after = fix.job.rechecked_after;
             fix.save(self, |db| {
                 record(db, &trace.run, &whole, |t| {
@@ -115,7 +180,7 @@ impl Repo {
         let previous = fix.job.clone();
         fix.job.unpublish();
         fix.job.refused = None;
-        left.publish(self, fix, trace, Some((&whole, &parts)))?;
+        left.publish(self, fix, trace)?;
         let _ = previous.clear_branch(remote);
         assert!(fix.job.proven_on.is_some());
         Ok(None)
@@ -452,15 +517,8 @@ impl Repo {
         Ok((fix, finders))
     }
 
-    fn prepare_rebase(&self, trace: &Trace, refused: &[usize]) -> Result<Option<Rebase>> {
-        let runtime = trace.runtime.context("missing runtime")?;
+    fn prepare_rebase(&self, trace: &Trace, mut parts: Parts) -> Result<Option<Rebase>> {
         let (mut candidate, finders) = self.sealed(trace)?;
-        if !refused.is_empty() {
-            let Some(left) = candidate.part(refused) else {
-                return Ok(None);
-            };
-            candidate = left;
-        }
         let full_inv = self.proposal_inventory(trace)?;
         if full_inv.guidance.proposals_only {
             return Ok(None);
@@ -475,7 +533,20 @@ impl Repo {
         {
             return Ok(None);
         }
-        assert_eq!(plan.recipe.runtime, runtime);
+        if plan.base != trace.run.base {
+            let gone = self.rules_of(&mut plan, &candidate.proof.rest)?;
+            parts.extend(gone.into_iter().map(|nr| (nr, "Rule changed".into())));
+        }
+        let mut cut = None;
+        if !parts.is_empty() {
+            let refused: Vec<_> = parts.iter().map(|(nr, _)| *nr).collect();
+            let Some(left) = candidate.part(&refused) else {
+                return Ok(None);
+            };
+            cut = Some((candidate, parts));
+            candidate = left;
+        }
+        assert_eq!(Some(plan.recipe.runtime), trace.runtime);
         assert!(!plan.proposals_only);
         let snapshot = match self.snapshot(&plan) {
             Err(_) if plan.undo.is_some() => return Ok(None),
@@ -485,10 +556,8 @@ impl Repo {
             let (manifest, lockfile) = (&change.update.manifest, &change.update.lockfile);
             let (from, to) = (&trace.run.base.head, &plan.base.head);
             let diff = ["diff", "--name-only", from, to, "--", manifest, lockfile];
-            if !self
-                .git(&[&["--literal-pathspecs"], &diff[..]].concat())?
-                .is_empty()
-            {
+            let paths = self.git(&[&["--literal-pathspecs"], &diff[..]].concat())?;
+            if !paths.is_empty() {
                 return Ok(None);
             }
         }
@@ -497,8 +566,7 @@ impl Repo {
             done.map_err(|why| format!("{why:#}"))
         });
         let tested = installed.and_then(|()| snapshot.kept_tests(&plan, &candidate.edit));
-        let changes = tested.and_then(|_| snapshot.try_patched(&plan, &candidate.edit));
-        let changes = match changes {
+        let changes = match tested.and_then(|_| snapshot.try_patched(&plan, &candidate.edit)) {
             Ok(changes) => changes,
             Err(why) => {
                 eprintln!("Run {} no longer fits main: {why}", trace.run.id);
@@ -510,6 +578,7 @@ impl Repo {
         let paths = snapshot.changed(&changes);
         let tree = self.stage_tree(&plan.base.head, &changes)?;
         Ok(Some(Rebase {
+            cut,
             plan,
             snapshot,
             candidate,
@@ -579,7 +648,7 @@ impl Claimed {
             return Ok(());
         }
         assert_eq!(trace.run.id, self.id);
-        let rebase = repo.prepare_rebase(&trace, &[])?;
+        let rebase = repo.prepare_rebase(&trace, vec![])?;
         ensure!(repo.base()?.head == self.job.base, "main moved again");
         let same = rebase.filter(|rebase| rebase.tree == self.job.tree);
         let mut same = same.context(Unfit(self.id))?;
@@ -696,32 +765,7 @@ impl Rebase {
         Ok(())
     }
 
-    fn companions(
-        &self,
-        repo: &Repo,
-        trace: &Trace,
-        moved: &BTreeSet<String>,
-        proven_on: Option<&str>,
-    ) -> Result<Vec<String>> {
-        let before = proven_on.map(|on| repo.moved(trace, on)).transpose()?;
-        let earlier: BTreeSet<_> = moved.iter().chain(before.iter().flatten()).collect();
-        let own: BTreeSet<_> = self.plan.companions.iter().map(|file| &file.path).collect();
-        let is_left = |path: &&String| earlier.contains(path) && !own.contains(path);
-        let left: BTreeSet<_> = trace.companions.iter().filter(is_left).collect();
-        let left = left.into_iter().filter(|path| **path != trace.run.target);
-        let all: Vec<_> = own.iter().copied().chain(left).cloned().collect();
-        assert!(all.len() >= own.len());
-        assert!(!all.contains(&trace.run.target));
-        Ok(all)
-    }
-
-    fn publish(
-        self,
-        repo: &Repo,
-        fix: &mut Claimed,
-        trace: &Trace,
-        cut: Option<(&Candidate, &[(usize, String)])>,
-    ) -> Result<()> {
+    fn publish(self, repo: &Repo, fix: &mut Claimed, trace: &Trace) -> Result<()> {
         let (id, job) = (fix.id, &mut fix.job);
         assert_eq!(id, trace.run.id);
         assert_eq!(trace.run.target, self.plan.target);
@@ -741,21 +785,18 @@ impl Rebase {
         });
         let after = job.rechecked_after;
         let last = trace.last_recheck(after);
-        let moved = repo.moved(trace, &base.head)?;
-        let mut companions = self.companions(repo, trace, &moved, job.proven_on.as_deref())?;
-        let is_full = companions.len() >= FILES_PER_REPAIR;
-        companions.truncate(FILES_PER_REPAIR - 1);
-        let keep = cut.is_none()
-            && !job.split
+        let rest = &self.candidate.proof.rest;
+        let runs = rest.iter().map(|one| one.run);
+        let companions = repo.companions(&self.plan, id, runs, Some(job))?;
+        job.split |= self.cut.is_some() || companions.split;
+        let keep = !job.split
             && self.candidate.proof.update.is_none()
             && job.proven_on.as_ref() != Some(&base.head)
             && job.failure.is_some()
             && (job.proven_on.is_none() || matches!(last, Some((_, Some(true)))))
-            && moved.is_empty()
-            && !is_full;
+            && !companions.touched;
         let earlier = std::mem::replace(&mut job.base, base.head.clone());
         let earlier = job.proven_on.take().or((!keep).then_some(earlier));
-        job.split |= cut.is_some() || is_full;
         job.proven_on = earlier.filter(|on| job.split || *on != job.base);
         job.refused.take_if(|head| *head == job.base);
         if !keep {
@@ -772,12 +813,11 @@ impl Rebase {
         assert!(job.split || job.proven_on.as_ref() != Some(&job.base));
         fix.save(repo, |db| {
             record(db, &ticket, &self.candidate, |t| {
-                if let Some((whole, parts)) = cut {
+                if let Some((whole, parts)) = &self.cut {
                     split(db, t, whole, parts, after)?;
                 }
                 t.changed.clone_from(&self.paths);
-                t.companions = companions;
-                Ok(())
+                companions.save(db, t, rest)
             })
         })
     }

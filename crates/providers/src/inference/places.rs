@@ -4,12 +4,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use symbiote_core::clipped;
 use symbiote_core::pile::room;
-use symbiote_engine::{Plan, Snapshot};
+use symbiote_engine::{PLACES_BYTES_MAX, Plan, Snapshot};
 
 const PLACES_MAX: usize = 8;
 const AROUND_LINES: usize = 30;
 const CITED_LINES_MAX: usize = 120;
-const PLACES_BYTES_MAX: usize = 24 * 1024;
 
 struct Place<'a> {
     path: &'a str,

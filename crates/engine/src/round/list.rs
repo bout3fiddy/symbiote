@@ -1,20 +1,22 @@
 use super::case::patch;
 use super::*;
 use crate::Shown;
-use database::{Reader, rows};
+use database::rows;
 use std::collections::BTreeMap;
-use symbiote_core::pile::{Collected, LISTED_MAX, Left, Listed, Pile, pile};
+use symbiote_core::pile::{Collected, LISTED_MAX, Left, Listed, Pile, chunk};
 use symbiote_core::schedule::kept_for_finding;
-use symbiote_core::{Candidate, Edit, Stage};
+use symbiote_core::{Candidate, Stage};
 
 const READY: &str = "WITH HELD, own AS (
     SELECT run, body FROM line WHERE COLLECTED AND NOT (BEHIND))";
-const COMING: &str = "WITH own AS (
-    SELECT run, record AS body FROM next WHERE run IN (
-        SELECT id FROM working WHERE action = 'prove')
-    UNION ALL SELECT run, body FROM line WHERE kind = 'proof'
-        AND (state = 'taken' OR state = 'waiting' AND after_ms <= ?1)
-        AND json_type(body, '$.step.judge') = 'object' AND NOT DRAFTED)";
+const ACTIVE: &str = "WITH HELD, active AS (
+    SELECT lead, own FROM carried WHERE NOT is_free
+    UNION SELECT lead, lead FROM open JOIN run ON run.id = lead
+        WHERE NOT is_free AND record ->> '$.left.why' <> 'urgent'
+    UNION SELECT lead, lead FROM carried WHERE NOT is_free)";
+const SHOW: &str = "own AS (
+    SELECT run, body FROM line WHERE COLLECTED AND NOT (BEHIND)
+    UNION SELECT own, '{}' FROM active)";
 const BUGS: &str = "SELECT json_object('run', own.run, 'bug', bug.id,
         'scope', concat_ws(' ', run.record ->> '$.runtime', run.record ->> '$.run.base.branch'),
         'target', run.record ->> '$.run.target', 'harm', coalesce(bug.harm, 'medium'),
@@ -28,10 +30,7 @@ const BUGS: &str = "SELECT json_object('run', own.run, 'bug', bug.id,
             'true', 'false')))
     FROM own JOIN run ON run.id = own.run JOIN line AS bug ON bug.id = run.record ->> '$.run.bug'
     LEFT JOIN line AS files ON files.id = bug.parent AND files.kind = 'files'
-    WHERE coalesce(json_array_length(own.body, '$.attempts.failures'), 0) = 0
-        AND own.body ->> '$.step.repair.claim.existing' IS NULL
-        AND own.body ->> '$.step.judge.claim.existing' IS NULL
-        AND own.body ->> '$.step.prove.existing' IS NULL
+    WHERE own.body ->> '$.step.repair.claim.existing' IS NULL
         AND bug.body ->> '$.update' IS NULL AND bug.body ->> '$.undo' IS NULL
         AND NOT EXISTS (SELECT 1 FROM line AS given WHERE given.kind = 'fix'
             AND given.parent = bug.id AND given.run IS NULL AND given.state = 'waiting')";
@@ -41,6 +40,7 @@ const LANDED: &str = "SELECT proof -> '$.candidate' FROM run
 #[derive(Clone, Debug, Serialize)]
 pub struct Piles {
     pub piles: Vec<Pile>,
+    pub chunks: BTreeMap<u64, Vec<u64>>,
     pub stages: BTreeMap<Action, Stage>,
     pub kept_for_finding: usize,
 }
@@ -48,12 +48,29 @@ pub struct Piles {
 impl Repo {
     pub fn piles(&self) -> Result<Piles> {
         let now = now_ms()?;
-        let (ready, coming) = collecting(&self.store().moment()?, now)?;
-        let stages = Action::ALL.map(|action| (action, action.stage()));
+        let db = self.store().moment()?;
+        let show = format!("{ACTIVE}, {SHOW} {BUGS}");
+        let ready = db.read::<Collected>(&line::holding(&show), [])?;
+        let sql = format!("{ACTIVE} SELECT json_array(lead, own) FROM active ORDER BY lead <> own");
+        let mut chunks = BTreeMap::new();
+        for (lead, run) in db.read::<(u64, u64)>(&line::holding(&sql), [])? {
+            chunks.entry(lead).or_insert_with(Vec::new).push(run);
+        }
+        assert!(chunks.iter().all(|(lead, runs)| runs[0] == *lead));
         assert!(ready.iter().all(|row| row.bug > 0));
+        let mut piles = Pile::all(ready, now);
+        for pile in &mut piles {
+            pile.bugs.sort_by_key(|bug| {
+                let lead = chunks.iter().find(|(_, runs)| runs.contains(&bug.run));
+                lead.map_or((u64::MAX, false), |(&id, _)| (id, id != bug.run))
+            });
+        }
+        let stages = Action::ALL.map(|action| (action, action.stage()));
+        assert!(chunks.values().all(|runs| runs.len() <= LISTED_MAX));
         assert!(stages.is_sorted_by_key(|(action, _)| action));
         Ok(Piles {
-            piles: Pile::all(ready, &coming, now),
+            piles,
+            chunks,
             stages: stages.into(),
             kept_for_finding: kept_for_finding(crate::places()?),
         })
@@ -62,40 +79,38 @@ impl Repo {
 
 pub(super) struct Cut {
     whole: Step,
+    proves_again: bool,
     refused: Vec<usize>,
     told: Vec<(usize, String, String)>,
     unreal: Vec<(usize, Reply)>,
     shown: BTreeMap<usize, Shown>,
     kept: Reply,
+    is_gone: bool,
 }
 
 fn own_stages(run: &Trace) -> Result<&[journal::Stage]> {
-    let made = run.stages.iter().position(|s| s.action == Action::Repair);
-    let made = &run.stages[made.context("a list without a draft")?..];
+    let last = run.stages.iter().rposition(|s| s.action == Action::Repair);
+    let before = &run.stages[..last.context("a list without a draft")?];
+    let returned = |s: &journal::Stage| {
+        s.is_refusal()
+            || s.meter.reason.as_deref() == Some("unfixed")
+                && !matches!(&*s.result, "proposed" | "parted")
+    };
+    let start = before.iter().rposition(returned).map_or(0, |nr| nr + 1);
+    let made = &run.stages[start..];
+    let draft = made.iter().position(|s| s.action == Action::Repair);
+    let made = &made[draft.expect("current draft")..];
     let end = made.iter().position(|s| s.action == Action::Publish);
     assert!(!made.is_empty());
     assert!(end != Some(0));
     Ok(&made[..end.unwrap_or(made.len())])
 }
 
-fn collecting(db: &Reader, now_ms: u64) -> Result<(Vec<Collected>, Vec<Collected>)> {
-    let ready = db.read::<Collected>(&line::holding(&format!("{READY} {BUGS}")), [])?;
-    if ready.is_empty() {
-        return Ok((ready, vec![]));
-    }
-    let coming = db.read::<Collected>(&line::holding(&format!("{COMING} {BUGS}")), [now_ms])?;
-    assert!(ready.iter().all(|row| row.run > 0));
-    assert!(coming.iter().all(|row| row.run > 0));
-    Ok((ready, coming))
-}
-
-pub(crate) fn resting(db: &Reader, now_ms: u64) -> Result<BTreeSet<u64>> {
-    let (ready, coming) = collecting(db, now_ms)?;
-    let rests = |row: &&Collected| row.waits(&ready, &coming, now_ms);
-    let resting: BTreeSet<_> = ready.iter().filter(rests).map(|row| row.run).collect();
-    assert!(now_ms > 0);
-    assert!(resting.len() <= ready.len());
-    Ok(resting)
+fn context_bytes(proof: &Proof, rule: &Basis) -> usize {
+    assert!(proof.rest.is_empty());
+    assert!(!proof.failure.is_empty());
+    let content = json!([proof, rule.request.to_string()]).to_string();
+    json!(content).to_string().len() + crate::PAGE_BYTES + crate::PLACES_BYTES_MAX
 }
 
 fn waiting(db: &Saving<'_>, run: u64) -> Result<Option<(Trace, Row, Next)>> {
@@ -185,6 +200,8 @@ impl Cut {
         }
         let cut = Self {
             whole: step.clone(),
+            is_gone: std::mem::take(&mut sheet.is_gone),
+            proves_again: round.next.attempts.proves_again,
             told,
             unreal: std::mem::take(&mut sheet.unreal),
             shown: sheet.shown.clone(),
@@ -199,22 +216,25 @@ impl Cut {
     fn answer(&self, (step, reply): (&mut Step, &mut Reply), sheet: &mut Sheet) {
         assert!(!self.refused.is_empty());
         assert_eq!(step.action(), self.whole.action());
+        self.mark(0, &mut sheet.meter);
         if !self.refused.contains(&0) {
             (*step, *reply) = (self.left(), self.kept.clone());
             return;
         }
-        self.blame(0, &mut sheet.meter);
         match &self.whole {
             Step::Review(_) => {
                 sheet.correction.get_or_insert_default()["review_summary"] = json!(self.why(0));
                 *reply = self.unreal(0).cloned().unwrap_or(Reply::Review(false));
             }
             Step::Repair(_) => {
-                sheet.meter.reason = Some("unfixed".into());
                 sheet.correction = Some(json!({"patch_error": self.why(0)}));
                 *reply = Reply::Repair(None);
             }
-            _ => sheet.is_gone = true,
+            Step::Verify(_) => {
+                sheet.is_gone = self.is_gone;
+                sheet.correction = Some(json!({"check_diagnostic": self.why(0)}));
+            }
+            _ => unreachable!(),
         }
         *step = self.alone(0);
         assert!(step.rest().is_empty());
@@ -231,7 +251,7 @@ impl Cut {
     fn end(&self, nr: usize) -> Option<Outcome> {
         assert!(nr > 0);
         assert!(self.refused.contains(&nr));
-        if matches!(self.whole, Step::Verify(_)) {
+        if self.is_gone {
             return Some(Outcome::Stale);
         }
         match self.alone(nr).advance(self.unreal(nr)?.clone()) {
@@ -274,12 +294,22 @@ impl Cut {
         why
     }
 
-    fn blame(&self, nr: usize, meter: &mut Meter) {
+    fn mark(&self, nr: usize, meter: &mut Meter) {
         assert!(nr <= self.whole.rest().len());
-        if self.refused.contains(&nr) && !self.told.is_empty() {
+        if !self.refused.contains(&nr) {
+            if let Step::Verify(fix) | Step::Review(fix) = &self.whole
+                && !self.is_parted()
+                && fix.edit.shares_piece(&self.refused)
+            {
+                meter.reason = Some("shared_piece".into());
+            }
+        } else if !self.told.is_empty() {
             let why = self.why(nr).join(" | ");
             let why = symbiote_core::clipped(&why, state::REASON_BYTES_MAX);
             meter.summary = Some(why.to_owned()).filter(|why| !why.is_empty());
+            if !matches!(self.whole, Step::Review(_)) {
+                meter.reason = Some("unfixed".into());
+            }
         }
         assert!(meter.calls.iter().all(|call| call.calls.is_empty()));
     }
@@ -319,8 +349,8 @@ impl Cut {
         assert!(!self.refused.is_empty());
         if is_parted {
             self.part(attempts);
-        } else if self.is_bound() {
-            attempts.start_clean();
+        } else if self.refused.contains(&0) {
+            attempts.regroup();
         }
     }
 
@@ -334,25 +364,23 @@ impl Cut {
 
     fn give_back(&self, nr: usize, attempts: &mut Attempts, saved: bool) {
         assert!(self.refused.contains(&nr));
-        assert!(!matches!(self.whole, Step::Verify(_)));
         let mut shown = self.shown.get(&nr).cloned().unwrap_or_default();
         let (own, key) = match &self.whole {
-            Step::Review(whole) => {
+            Step::Review(whole) | Step::Verify(whole) => {
+                let edit = whole.of(nr).edit;
                 if !saved {
-                    shown.patch = patch(&whole.of(nr).edit);
+                    shown.patch = patch(&edit);
                 }
-                (alone(whole, nr), "review_summary")
+                let key = match self.whole {
+                    Step::Review(_) => "review_summary",
+                    _ => "check_diagnostic",
+                };
+                (Some(edit), key)
             }
             _ => (None, "patch_error"),
         };
         attempts.returned(own.as_ref(), (key, &self.why(nr)), shown);
-    }
-
-    fn is_bound(&self) -> bool {
-        assert!(!self.refused.is_empty());
-        assert!(!self.whole.rest().is_empty());
-        let is_bound = |whole| self.refused.contains(&0) && alone(whole, 0).is_none();
-        matches!(&self.whole, Step::Review(whole) if is_bound(whole))
+        attempts.regroup();
     }
 }
 
@@ -378,7 +406,34 @@ impl Round {
         Ok(moved.contains(&self.ticket.target))
     }
 
-    pub(super) fn prune(&mut self, repo: &Repo) -> Result<bool> {
+    fn can_add(
+        &self,
+        repo: &Repo,
+        models: &[&str],
+        kin: &mut Vec<String>,
+        trace: &Trace,
+    ) -> Result<bool> {
+        assert_ne!(trace.run.id, self.ticket.id);
+        if models.is_empty() {
+            return Ok(true);
+        }
+        if kin.is_empty() {
+            let lead = repo.trace(self.ticket.id)?.context("missing lead")?;
+            kin.extend(repo.finders(&lead)?);
+            kin.extend(repo.writers(&lead)?);
+        }
+        let before = kin.len();
+        kin.extend(repo.finders(trace)?);
+        kin.extend(repo.writers(trace)?);
+        let fits = self.plan.standings.has_panel(Action::Review, models, kin);
+        if !fits {
+            kin.truncate(before);
+        }
+        assert!(kin.len() >= before);
+        Ok(fits)
+    }
+
+    pub(super) fn prune(&mut self, repo: &Repo, models: &[&str]) -> Result<bool> {
         let step = &self.next.step;
         if !matches!(step, Step::Repair(_))
             && (step.rest().is_empty() || !matches!(step, Step::Verify(_) | Step::Review(_)))
@@ -394,7 +449,19 @@ impl Round {
             self.next.step = Step::Stop(Outcome::Stale);
             return Ok(true);
         }
-        let gone = repo.rules_of(&mut self.plan, step.rest())?;
+        let mut rest = step.rest();
+        if matches!(step, Step::Review(_)) {
+            let mut kin = vec![];
+            for (at, one) in rest.iter().enumerate() {
+                let trace = repo.trace(one.run)?.context("missing trace")?;
+                if !self.can_add(repo, models, &mut kin, &trace)? {
+                    rest = &rest[..at];
+                    break;
+                }
+            }
+        }
+        let mut gone = repo.rules_of(&mut self.plan, rest)?;
+        gone.extend(rest.len() + 1..=step.rest().len());
         if gone.is_empty() {
             return Ok(false);
         }
@@ -422,6 +489,7 @@ impl Round {
         &self,
         repo: &Repo,
         only_requested: bool,
+        models: &[&str],
     ) -> Result<BTreeMap<u64, (Base, Basis)>> {
         let (id, base) = (self.ticket.id, &self.ticket.base);
         let mut checked = BTreeMap::new();
@@ -438,8 +506,15 @@ impl Round {
         if !ready.iter().any(|row| row.run == id) {
             return Ok(checked);
         }
-        for run in pile(&ready, id) {
+        let unseen = repo.unseen_files()?;
+        let mut kin = vec![];
+        for run in chunk(&ready, id) {
             let mut trace = journal::trace(&db, run)?.context("missing trace")?;
+            let target = &trace.run.target;
+            let joins = || repo.can_join(&self.plan, target, run).unwrap_or(false);
+            if run != id && (unseen.contains(target) || !joins()) {
+                continue;
+            }
             let bug = trace.run.bug.context("a proof without a bug")?;
             let Some(rule) = repo.rule_for(&self.plan, bug, false)? else {
                 if run == id {
@@ -448,12 +523,13 @@ impl Round {
                 continue;
             };
             let earlier = std::mem::replace(&mut trace.run.base, base.clone());
-            if run == id
+            let current = run == id
                 || earlier == *base
+                || trace.has_draft()
                 || repo
                     .moved(&trace, &earlier.head)
-                    .is_ok_and(|m| m.is_empty())
-            {
+                    .is_ok_and(|moved| !moved.contains(&trace.run.target));
+            if current && (run == id || self.can_add(repo, models, &mut kin, &trace)?) {
                 checked.insert(run, (earlier, rule));
             }
         }
@@ -474,23 +550,30 @@ impl Round {
         let mut ready = rows::<Collected>(db, &line::holding(&format!("{READY} {BUGS}")), [])?;
         ready.retain(|row| self.plan.editable.contains_key(&row.target));
         ready.retain(|row| !only_requested || row.is_asked || row.run == id);
-        let Some(lead) = ready.iter().find(|row| row.run == id) else {
+        if !ready.iter().any(|row| row.run == id) {
             return Ok(None);
+        }
+        let Step::Repair(lead) = &mut self.next.step else {
+            unreachable!()
         };
-        let (mut rest, mut is_older) = (vec![], false);
-        for run in pile(&ready, id).into_iter().skip(1) {
-            let Some((trace, _, next)) = waiting(db, run)? else {
-                continue;
-            };
+        let mut is_older = false;
+        let files = crate::learning::FILES_PER_REPAIR / self.plan.files_max(1);
+        let mut bytes = context_bytes(lead, &checked[&id].1) + self.next.attempts.case_bytes();
+        let rest = &mut lead.rest;
+        for run in chunk(&ready, id).into_iter().skip(1) {
             if let Some((earlier, rule)) = checked.get(&run)
+                && let Some((trace, _, next)) = waiting(db, run)?
                 && earlier == &trace.run.base
-                && (!rest.is_empty() || ready.iter().any(|row| row.run == run && lead.matches(row)))
                 && let Step::Repair(proof) = next.step
             {
+                bytes += context_bytes(&proof, rule) + next.attempts.case_bytes();
+                if rest.len() + 2 > files || bytes > crate::CONTEXT_BYTES_MAX / 2 {
+                    break;
+                }
                 self.plan.others.push(rule.clone());
                 let target = trace.run.target;
                 rest.push(Listed { run, target, proof });
-                is_older |= trace.run.base != *base;
+                is_older |= trace.run.base != *base || next.attempts.proves_again;
             }
         }
         assert_eq!(rest.len(), self.plan.others.len());
@@ -501,9 +584,6 @@ impl Round {
             .into_iter()
             .chain(rest.iter().map(|one| one.run))
             .collect();
-        if let Step::Repair(proof) = &mut self.next.step {
-            proof.rest = rest;
-        }
         self.next.attempts.proves_again |= is_older;
         Ok(Some(Left::of(&ready, &runs, now_ms()?)))
     }
@@ -576,8 +656,13 @@ impl Cut {
             } else {
                 stages
             };
-            run.share(marked, Some(self.label(nr)), (own, count), |meter| {
-                self.blame(nr, meter);
+            let label = if saved && !is_refused {
+                "parted"
+            } else {
+                self.label(nr)
+            };
+            run.share(marked, Some(label), (own, count), |meter| {
+                self.mark(nr, meter);
             });
             shares += own;
             next.attempts.proves_again |= saved || run.run.base != host.run.base;
@@ -590,6 +675,7 @@ impl Cut {
             let failed = drafts(stages) - usize::from(!is_refused);
             next.attempts.drafted(failed);
             if !is_refused {
+                next.attempts.proves_again |= self.proves_again;
                 self.lead(&mut run, host, &mut next)?;
             } else if !marked.is_empty() {
                 self.give_back(nr, &mut next.attempts, saved);
@@ -597,9 +683,8 @@ impl Cut {
             put_back(db, (&run, row.id), &next)?;
         }
         assert!(shares < count);
-        let drafted = host.stages.iter().position(|s| s.action == Action::Repair);
-        let last = host.stages.len() - drafted.context("a list without a draft")?;
-        assert!(last >= stages.len());
+        let last = stages.len() + usize::from(host.run.proposal.is_some());
+        assert!(last <= host.stages.len());
         Ok((last, shares, count))
     }
 
@@ -623,15 +708,6 @@ impl Cut {
         }
         Ok(())
     }
-}
-
-fn alone(whole: &Candidate, nr: usize) -> Option<Edit> {
-    let others: Vec<_> = (0..=whole.proof.rest.len())
-        .filter(|at| *at != nr)
-        .collect();
-    assert!(!others.is_empty());
-    assert_eq!(others.len(), whole.proof.rest.len());
-    whole.part(&others).map(|own| own.edit)
 }
 
 fn without(whole: &Candidate, refused: &[usize]) -> String {
@@ -659,6 +735,8 @@ pub(crate) fn split(
     assert!(!refused.is_empty());
     assert!(refused.iter().all(|nr| *nr <= whole.proof.rest.len()));
     let cut = Cut {
+        proves_again: true,
+        is_gone: false,
         whole: Step::Review(whole.clone()),
         told: told
             .iter()

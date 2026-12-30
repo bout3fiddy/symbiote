@@ -601,7 +601,6 @@ fn hunting(hunts_per_day: u32) -> Options {
         urgent_only: false,
         only_requested: false,
         turn: None,
-        waits: false,
         hunts: Hunts::Follow,
         hunts_per_day,
         runtime: None,

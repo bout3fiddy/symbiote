@@ -1631,21 +1631,19 @@ fn only_new(repo: &Repo) -> Result<()> {
 fn led() -> Result<()> {
     use Action::{Judge, Prove, Repair};
     use symbiote_core::Severity::{Critical, High};
-    for (harm, waits, (width, hunting, starts), is_new, is_hunt, is_clocked) in [
-        (High, Judge, (8, 0, 0), false, false, false),
-        (High, Repair, (8, 3, 0), false, false, false),
-        (High, Repair, (8, 0, 0), false, true, false),
-        (High, Repair, (8, 0, 0), true, true, false),
-        (High, Repair, (8, 0, 3), false, true, false),
-        (High, Repair, (8, 0, 7), false, false, false),
-        (High, Repair, (1, 0, 3), false, true, false),
-        (High, Repair, (1, 0, 7), false, false, false),
-        (Critical, Repair, (8, 0, 0), false, false, false),
-        (Critical, Repair, (8, 0, 3), false, true, false),
-        (Critical, Repair, (8, 3, 7), false, true, false),
-        (High, Repair, (8, 0, 0), false, true, true),
-        (High, Repair, (8, 3, 0), false, false, true),
-        (Critical, Repair, (8, 3, 0), false, false, true),
+    for (harm, waits, (width, hunting, starts), is_new, is_hunt) in [
+        (High, Judge, (8, 0, 0), false, false),
+        (High, Repair, (8, 3, 0), false, false),
+        (High, Repair, (8, 0, 0), false, true),
+        (High, Repair, (8, 0, 0), true, true),
+        (High, Repair, (8, 0, 3), false, true),
+        (High, Repair, (8, 0, 7), false, false),
+        (High, Repair, (1, 0, 3), false, true),
+        (High, Repair, (1, 0, 7), false, false),
+        (Critical, Repair, (8, 0, 0), false, false),
+        (Critical, Repair, (8, 0, 3), false, true),
+        (Critical, Repair, (8, 3, 7), false, true),
+        (Critical, Repair, (8, 3, 0), false, false),
     ] {
         let case = sample(Runtime::Bun);
         let dir = tempdir()?;
@@ -1683,7 +1681,6 @@ fn led() -> Result<()> {
         }
         let (hunts, turn) = turn_at(width, hunting, starts);
         (controller.options.hunts, controller.options.turn) = (hunts, turn);
-        controller.options.waits = is_clocked;
         let next = controller.pick(&mut held, team.models())?;
         let next = next.context("nothing waits")?;
         let action = repo.working()?[0].action;

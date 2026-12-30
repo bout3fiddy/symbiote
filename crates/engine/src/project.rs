@@ -20,7 +20,7 @@ use anyhow::{Context, Result, ensure};
 use serde::Serialize;
 use std::collections::BTreeSet;
 use std::path::Path;
-use symbiote_core::pile::room;
+use symbiote_core::pile::{LISTED_MAX, room};
 use symbiote_core::{Action, Edit, FileEdit, clipped};
 
 const TREE_BYTES_MAX: usize = 8 * 1024 * 1024;
@@ -92,6 +92,7 @@ pub struct Plan {
     pub mutation_verify: Option<Vec<String>>,
     pub after: std::collections::BTreeMap<Action, Vec<String>>,
     pub(crate) max_files: usize,
+    retain_regression: bool,
     pub kept_test: Result<String, &'static str>,
     pub change_diff: Option<String>,
     pub area_focus: Option<String>,
@@ -219,6 +220,7 @@ pub struct Inventory {
     pub choices: Vec<Choice>,
     pub bytes: usize,
     pub kept: Vec<String>,
+    new_test: Option<String>,
     package: serde_json::Value,
     config: Config,
     files: Vec<File>,
@@ -308,18 +310,18 @@ impl Plan {
         recipe
     }
 
+    fn occupied(&self, probe: &str) -> bool {
+        assert!(!probe.is_empty());
+        assert!(!self.files.is_empty());
+        self.files
+            .iter()
+            .any(|file| Path::new(&file.path).starts_with(probe))
+    }
+
     pub(crate) fn seated(&self, own: Recipe, patches: &[crate::Patch]) -> Option<Recipe> {
         assert_eq!(own.runtime, self.recipe.runtime);
-        let inside = format!("{}/", own.probe_path);
-        let is_there = |path: &String| *path == own.probe_path || path.starts_with(&inside);
-        let added = patches.iter().map(|patch| &patch.path);
-        if !self
-            .files
-            .iter()
-            .map(|file| &file.path)
-            .chain(added)
-            .any(is_there)
-        {
+        let added = |patch: &crate::Patch| Path::new(&patch.path).starts_with(&own.probe_path);
+        if !self.occupied(&own.probe_path) && !patches.iter().any(added) {
             return Some(own);
         }
         let [there, here] = [&own, &self.recipe].map(|one| Path::new(&one.probe_path).parent());
@@ -439,6 +441,7 @@ impl Repo {
             choices,
             bytes,
             kept: secret_paths(&tree),
+            new_test: None,
             files,
             config,
             guidance,
@@ -519,7 +522,13 @@ impl Repo {
                 }
             }
         }
-        assert!(out.len() <= open.len() * (crate::learning::FILES_PER_REPAIR + 2));
+        let listed = "WITH HELD SELECT json_quote(path) FROM carried
+            WHERE lead IN (SELECT value FROM json_each(?1))";
+        out.extend(self.read::<String>(
+            &crate::line::holding(listed),
+            [serde_json::to_string(&open)?],
+        )?);
+        assert!(out.len() <= open.len() * (crate::learning::FILES_PER_REPAIR + LISTED_MAX + 1));
         assert!(!open.is_empty() || out.is_empty());
         Ok(out)
     }
@@ -561,8 +570,8 @@ impl Basis {
 
 impl Plan {
     pub fn rule_of(&self, nr: usize) -> Option<&Basis> {
-        assert!(nr <= symbiote_core::pile::LISTED_MAX);
-        assert!(self.others.len() < symbiote_core::pile::LISTED_MAX);
+        assert!(nr <= LISTED_MAX);
+        assert!(self.others.len() < LISTED_MAX);
         let own = nr.checked_sub(1).map(|at| self.others.get(at));
         let own = own.map_or(self.basis.as_ref(), |other| other);
         own.filter(|basis| nr == 0 || basis.request.is_object())
@@ -593,7 +602,8 @@ impl Inventory {
         if !self.guidance.retain_regression {
             return None;
         }
-        let path = recipe.proposed_test(target);
+        let proposed = || recipe.proposed_test(target);
+        let path = self.new_test.clone().or_else(proposed);
         path.filter(|path| {
             safe_path(path)
                 && !secret_path(path)

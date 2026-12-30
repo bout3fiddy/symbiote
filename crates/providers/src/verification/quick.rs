@@ -1,7 +1,11 @@
 use super::NEIGHBORS_MAX;
 use symbiote_engine::{Plan, Snapshot};
 
-pub(super) fn neighbors(plan: &Plan, snapshot: &Snapshot, paths: &[String]) -> Vec<String> {
+pub(super) fn neighbors<'a>(
+    plan: &Plan,
+    snapshot: &Snapshot,
+    paths: impl Iterator<Item = &'a String>,
+) -> Vec<String> {
     let mut neighbor_paths = plan.missed_tests.clone();
     assert!(neighbor_paths.len() < NEIGHBORS_MAX);
     let nearest = snapshot.neighbor_path.iter().cloned();

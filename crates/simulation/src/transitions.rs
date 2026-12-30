@@ -434,7 +434,7 @@ fn lists() {
         let reply = Reply::Parted { refused, fits };
         Step::Review(whole.clone()).advance(reply)
     };
-    assert!(matches!(part(&[1], true), Ok(Step::Repair(proof)) if proof.rest.len() == 1));
+    assert!(matches!(part(&[1], true), Ok(Step::Verify(left)) if left.edit.edits.len() == 3));
     assert_eq!(part(&[0, 1, 2], true), Ok(Step::Stop(Outcome::Rejected)));
     let whole = list([&[0], &[1, 3], &[2]]);
     let left = Step::Review(whole.clone()).advance(Reply::Parted {

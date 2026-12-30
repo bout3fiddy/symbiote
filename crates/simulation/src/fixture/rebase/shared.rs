@@ -50,6 +50,22 @@ pub(super) fn replay(case: Sample) -> Result<()> {
 }
 
 fn two_in_one(case: Sample) -> Result<()> {
+    for (nr, path) in [(0, "range.ts"), (1, "other.ts"), (1, "helper.ts")] {
+        let dir = tempdir()?;
+        let mut pair = pair(dir.path(), case)?;
+        let extra = "INSERT INTO run (id, record, written)
+            SELECT 99, json_set(record, '$.run.id', 99, '$.run.target', ?2,
+                '$.companions', json_array('other.ts')), 99 FROM run WHERE id = ?1";
+        if path == "helper.ts" {
+            assert_eq!(pair.run.repo.write(extra, (pair.ids[nr], path))?, 1);
+        }
+        let listed = "UPDATE run SET proof = json_set(proof, '$.proof.rest',
+            json_array(json_object('run', 99, 'target', ?2))) WHERE id = ?1";
+        assert_eq!(pair.run.repo.write(listed, (pair.ids[nr], path))?, 1);
+        let tip = pair.push()?;
+        let parent = pair.run.repo.git(&["rev-parse", &format!("{tip}^")])?;
+        assert_eq!(parent, pair.run.repo.base()?.head);
+    }
     let events = [
         Event::Passes,
         Event::RedCheck,

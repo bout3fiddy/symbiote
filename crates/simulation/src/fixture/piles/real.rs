@@ -32,6 +32,7 @@ use Quirk::{Breaks, Cut, Misnumbered, Open, Unfixed, Worse, Wrong};
 struct Voice {
     quirks: Vec<(usize, Quirk)>,
     is_cached: bool,
+    ran_neighbor: bool,
     drafted: Vec<usize>,
     votes: Vec<(bool, usize)>,
     cases: Vec<Value>,
@@ -41,6 +42,9 @@ pub(super) fn replay() -> Result<()> {
     let dir = tempdir()?;
     let repo = project(dir.path(), FAR, &[])?;
     commit(&repo, "other.ts", Some(&late(None)))?;
+    takeover(&repo, false)?;
+    takeover(&repo, true)?;
+    unseen(&repo)?;
     isolated(&repo)?;
     apart(&repo, false).context("main moved the file of a listed bug")?;
     apart(&repo, true).context("a single survivor with a test")?;
@@ -62,28 +66,16 @@ pub(super) fn replay() -> Result<()> {
     kept(&repo)?;
     type Play = (Vec<(usize, Quirk)>, Option<&'static str>, &'static [usize]);
     let plays: [Play; 8] = [
-        (vec![(1, Wrong("two"))], None, &[3, 3]),
-        (
-            vec![(1, Misnumbered), (2, Wrong("three")), (3, Cut)],
-            None,
-            &[3, 3, 3],
-        ),
-        (
-            vec![(1, Unfixed("one")), (1, Open("three"))],
-            None,
-            &[3, 1, 1],
-        ),
-        (
-            vec![(1, Unfixed("two")), (1, Open("three"))],
-            None,
-            &[3, 1, 1],
-        ),
+        (vec![(1, Wrong("two"))], None, &[3, 1]),
+        (vec![(1, Misnumbered), (2, Cut)], None, &[3, 3]),
+        (vec![(1, Unfixed("one")), (1, Open("three"))], None, &[3, 2]),
+        (vec![(1, Unfixed("two")), (1, Open("three"))], None, &[3, 2]),
         (
             vec![(1, Worse(Some("two"))), (1, Open("three"))],
             None,
-            &[3, 1, 1],
+            &[3, 2],
         ),
-        (vec![(1, Worse(None))], None, &[3, 1, 1, 1]),
+        (vec![(1, Worse(None))], None, &[3, 3]),
         (vec![], Some("one"), &[3]),
         (vec![], Some("two"), &[3]),
     ];
@@ -99,6 +91,64 @@ pub(super) fn replay() -> Result<()> {
         play.with_context(|| format!("play {nr}"))
     })
     .map(drop)
+}
+
+fn takeover(source: &Repo, moved: bool) -> Result<()> {
+    let dir = tempdir()?;
+    let repo = duplicate(&source.root, dir.path())?;
+    let mut workers = team(vec![(1, Quirk::Kept), (1, Unfixed("one"))])?;
+    under_rule(&repo)?;
+    tell_apart(&repo, &[("three", Severity::Low)])?;
+    prove(&repo, &mut workers, 1)?;
+    commit(&repo, "note.md", Some("new base"))?;
+    tell_apart(&repo, &ordinary()[..2])?;
+    prove(&repo, &mut workers, 3)?;
+    if moved {
+        commit(&repo, "new.ts", Some("import { late } from './other'\n"))?;
+        let add = "UPDATE line SET body = json_insert(body, '$.files[#]',
+            json_object('path', 'new.ts', 'why', 'uses it', 'oid', '0'))
+            WHERE kind = 'files' AND words = 'Each number is ten.'";
+        assert!(repo.write(add, [])? > 0);
+    }
+    hardening::switch_on(&repo)?;
+    let mut emit = |_| {};
+    let mut controller = super::super::intent::controller(&repo, &mut emit);
+    let task = controller.pick(&mut Held::new(), MODELS)?;
+    let task = task.context("no writer")?;
+    let _ = controller.work(task, &mut workers)?;
+    let sql = "SELECT body -> '$.attempts.proves_again' FROM line
+        WHERE kind = 'fix' AND state = 'waiting'";
+    assert_eq!(repo.read::<bool>(sql, [])?, [true]);
+    let kept = controller.round(&mut workers)?.context("no survivor")?;
+    assert_eq!(kept.outcome, Outcome::Ready);
+    assert_eq!(workers.model.drafted, [3]);
+    let kept = repo.inspect(kept.ticket.id, false)?;
+    assert_eq!(kept["title"], "two");
+    assert_eq!(kept["companions"].to_string().contains("new.ts"), moved);
+    assert!(kept["changed"].to_string().contains("range.test.ts"));
+    Ok(())
+}
+
+fn unseen(source: &Repo) -> Result<()> {
+    let dir = tempdir()?;
+    let repo = duplicate(&source.root, dir.path())?;
+    crate::delivery::preflight(&repo)?;
+    tell(&repo, FAR, &ordinary()[2..])?;
+    ready(&repo, vec![], &[1])?;
+    let merged = "UPDATE line SET body = json_set(body, '$.merged_nr', 1,
+        '$.phase', json_object('monitoring', body ->> '$.commit'))
+        WHERE kind = 'approval'";
+    assert_eq!(repo.write(merged, [])?, 1);
+    under_rule(&repo)?;
+    tell_apart(&repo, &ordinary()[..2])?;
+    prove(&repo, &mut team(vec![])?, 2)?;
+    let mut emit = |_| {};
+    let mut controller = super::super::intent::controller(&repo, &mut emit);
+    let task = controller.pick(&mut Held::new(), MODELS)?;
+    let task = task.context("no writer")?;
+    assert_eq!(repo.inspect(task.run, false)?["title"], "two");
+    assert_eq!(left(&repo)?.last().context("no repair")?.waited.len(), 1);
+    Ok(())
 }
 
 fn isolated(source: &Repo) -> Result<()> {
@@ -128,8 +178,8 @@ fn isolated(source: &Repo) -> Result<()> {
         assert_eq!(repo.write(sql, (probe(title, true), title))?, 1);
     }
     prove(&repo, &mut team(vec![])?, TITLES.len())?;
-    let (_, team) = ready(&repo, vec![(1, Wrong("three"))], &[3, 3])?;
-    assert_eq!(team.sandbox.trips, 2, "one sandbox per draft");
+    let (_, team) = ready(&repo, vec![(1, Wrong("three"))], &[3])?;
+    assert_eq!(team.sandbox.trips, 2, "checked again after removal");
     Ok(())
 }
 
@@ -142,8 +192,8 @@ fn kept(source: &Repo) -> Result<()> {
         Ok(team.sandbox.trips)
     };
     assert_eq!(trips(vec![(1, Quirk::Kept)], &[3])?, 2);
-    let changing = vec![(1, Quirk::Changing), (2, Quirk::Kept)];
-    assert_eq!(trips(changing, &[3, 3])?, 4, "accepted different failures");
+    let changing = vec![(1, Quirk::Changing)];
+    assert_eq!(trips(changing, &[3])?, 4, "accepted different failures");
     Ok(())
 }
 
@@ -195,9 +245,10 @@ fn probe(title: &str, is_cached: bool) -> String {
 
 pub(super) fn claim(source: &str, title: &str, harm: Severity) -> Value {
     assert!(source.contains(title));
-    let probe = match source == FAR {
-        true => probe(title, false),
-        false => format!("test {title}"),
+    let probe = match source {
+        FAR => probe(title, false),
+        MANY => probe(title, false).replace("./range", &format!("./{}", place(title))),
+        _ => format!("test {title}"),
     };
     let is_cited = source == FAR && title != "one";
     let cited = is_cited.then_some("other.ts:1 is read by range.ts:2");
@@ -332,17 +383,24 @@ fn tell_apart(repo: &Repo, bugs: &[(&str, Severity)]) -> Result<()> {
 fn apart(source: &Repo, split: bool) -> Result<()> {
     let dir = tempdir()?;
     let repo = duplicate(&source.root, dir.path())?;
+    let earlier = "import { test } from 'bun:test'; test('earlier', () => {})\n";
+    for path in ["range.test.ts", "other.test.ts"] {
+        commit(&repo, path, Some(earlier))?;
+    }
     under_rule(&repo)?;
     tell_apart(&repo, &ordinary()[..2])?;
     prove(&repo, &mut team(vec![])?, 2)?;
     crate::delivery::preflight(&repo)?;
     let quirks = if split {
         hardening::switch_on(&repo)?;
+        retry_split(&repo, "gather")?;
+        retry_split(&repo, "gather companions")?;
         vec![(1, Quirk::Kept)]
     } else {
         vec![]
     };
     let (run, mut team) = ready(&repo, quirks, &[2])?;
+    assert!(team.model.ran_neighbor);
     if split {
         let fix = &repo.inspect(run, true)?["evidence"]["candidate"];
         let whole: symbiote_core::Candidate = serde_json::from_value(fix.clone())?;
@@ -356,6 +414,11 @@ fn apart(source: &Repo, split: bool) -> Result<()> {
         "other.ts",
         Some(&(late(None) + "export const more = 1\n")),
     )?;
+    if split {
+        abreast(&["once", "twice", "companions"], |why| {
+            retry_split(&repo, why)
+        })?;
+    }
     let mut watch = Watch(team, vec![], 0);
     let settled = rebase::settle(&repo, run, &mut watch)?;
     assert_eq!(settled, ("landed".to_owned(), 1));
@@ -445,7 +508,7 @@ fn review_history(repo: &Repo, closed: bool) -> Result<()> {
     Ok(())
 }
 
-fn move_during_split(repo: &Repo) -> Result<()> {
+fn retry_split(repo: &Repo, why: &str) -> Result<()> {
     use std::os::unix::fs::PermissionsExt;
     let bin = tempdir()?;
     let git = bin.path().join("git");
@@ -453,8 +516,14 @@ fn move_during_split(repo: &Repo) -> Result<()> {
 set -e
 PATH=${PATH#*:}
 git "$@"
-case " $* " in
-    *" write-tree "*) touch .git/prepared ;;
+case "$SYMBIOTE_SPLIT_ERROR $* " in
+    *" ls-tree "*" -- other.test.ts "*)
+        case "$SYMBIOTE_SPLIT_ERROR" in
+            *companions) if ! test -f .git/tried; then touch .git/tried; exit 0; fi ;;
+            twice) if ! test -f .git/tried; then touch .git/tried; exit 1; fi ;;
+        esac
+        rm "$0"; exit 1 ;;
+    "moved again "*" write-tree "*) touch .git/prepared ;;
     *" rev-parse HEAD^{commit} "*) if test -f .git/prepared; then
         rm "$0"
         git -c core.hooksPath=/dev/null -c commit.gpgSign=false commit --allow-empty -qm next
@@ -470,9 +539,10 @@ esac
         .args(["simulate", "--fixture", "--runtime", "bun"])
         .args(["--only", "piles"])
         .env("SYMBIOTE_SPLIT_FIXTURE", &repo.root)
+        .env("SYMBIOTE_SPLIT_ERROR", why)
         .env("PATH", std::env::join_paths(dirs)?);
     process::run(&mut child, vec![], FIXTURE_BYTES_MAX, 60)?;
-    assert!(!git.try_exists()?, "main did not move between plans");
+    assert!(!git.try_exists()?, "missed the interruption");
     Ok(())
 }
 
@@ -512,7 +582,7 @@ fn parted(source: &Repo, out: &'static str) -> Result<()> {
         let close = "UPDATE line SET outcome='declined' WHERE kind='invariant'
             AND words='Each number is ten.'";
         assert_eq!(repo.write(close, [])?, 1);
-        move_during_split(&repo)?;
+        retry_split(&repo, "moved again")?;
     } else {
         team.model.quirks.extend([(1, Open(out)); 2]);
     }
@@ -589,8 +659,10 @@ impl Model for Voice {
                 return Ok(response(yes));
             }
             let evidence = &payload["evidence"];
+            self.ran_neighbor |= payload["passed"].to_string().contains("other.test.ts");
             if let Some(bugs) = evidence["bugs"].as_array() {
                 assert!(told.starts_with("Repair each entry in evidence.bugs in one patch"));
+                assert!(told.contains(&format!("each of the {} bugs", bugs.len())));
                 assert!(!told.contains("single proven") && !told.contains("evidence.claim"));
                 assert!(!told.contains(r#"{"invariant":"#));
                 assert!(told.contains(r#"{"bugs":[{"bug":0"#));
@@ -698,8 +770,12 @@ impl Voice {
                     const drift = range.three !== 10 && existsSync('seen') ? 1 : 0\n\
                     writeFileSync('seen', '')\n";
             }
-            for (nr, title) in titles.iter().enumerate() {
-                if nr > 0 {
+            let fixed = titles
+                .iter()
+                .enumerate()
+                .filter(|(_, title)| !is_left(title));
+            for (at, (nr, title)) in fixed.enumerate() {
+                if at > 0 {
                     tests.push('\n');
                 }
                 let name = format!("{title} is ten");
@@ -709,7 +785,7 @@ impl Voice {
                 }
                 tests += &format!("test('{name}', () => expect({value}).toBe({DUE}))\n");
                 bugs[nr]["test"] = json!(name);
-                bugs[nr]["pieces"] = json!([nr + 1, 0]);
+                bugs[nr]["pieces"] = json!([at + 1, 0]);
             }
             all.push(json!({"path":"range.test.ts","before":"","after":tests}));
         }

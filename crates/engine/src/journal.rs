@@ -8,16 +8,20 @@ use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
 use std::time::{SystemTime, UNIX_EPOCH};
 use symbiote_core::knobs::Effort;
+use symbiote_core::pile::LISTED_MAX;
 use symbiote_core::{Action, Claim, Feedback, Observation, Outcome, Reply, Verdict, clipped};
 
 pub const STALE: &str = "stale";
-pub(crate) const STAGES_MAX: usize = 32;
+pub(crate) const ATTEMPTS_MAX: usize = 32;
+pub(crate) const STAGES_MAX: usize = 8 + 3 * (symbiote_core::REPAIRS_MAX as usize + LISTED_MAX);
 pub(crate) const TRACE_BYTES_MAX: usize = 3 * 1024 * 1024;
 pub(crate) const PROOF_BYTES_MAX: usize = 4 * 1024 * 1024;
 pub const WINDOW_MAX: u64 = 4096;
 const BATCH_MAX: u64 = 64;
+const READS_BYTES_MAX: usize = 12 * 1024;
 const _: () = {
-    assert!(STAGES_MAX > 7 + 3 * symbiote_core::REPAIRS_MAX as usize);
+    assert!(STAGES_MAX >= ATTEMPTS_MAX);
+    assert!((STAGES_MAX + ATTEMPTS_MAX) * READS_BYTES_MAX <= TRACE_BYTES_MAX / 2);
     assert!(PROOF_BYTES_MAX > crate::PROBE_BYTES_MAX);
     assert!(TRACE_BYTES_MAX < PROOF_BYTES_MAX);
     assert!(WINDOW_MAX as usize <= symbiote_core::economy::EPISODES_MAX);
@@ -150,7 +154,7 @@ impl Stage {
         assert!(meter.calls.iter().all(|call| call.calls.is_empty()));
         ensure!(self.duration_ms.is_none(), "this stage has ended");
         self.finish(label, now()?.saturating_sub(self.started_ms));
-        let mut left = TRACE_BYTES_MAX / (2 * STAGES_MAX) / 4;
+        let mut left = READS_BYTES_MAX;
         let mut seen = BTreeSet::new();
         for call in &mut meter.calls {
             call.reads.retain(|path| {
@@ -399,8 +403,8 @@ impl Meter {
     }
 
     fn valid_usage(&self) -> bool {
-        self.member_votes.len() < symbiote_core::pile::LISTED_MAX
-            && self.member_severities.len() < symbiote_core::pile::LISTED_MAX
+        self.member_votes.len() < LISTED_MAX
+            && self.member_severities.len() < LISTED_MAX
             && self
                 .cached_tokens
                 .is_none_or(|n| self.input_tokens.is_some_and(|input| n <= input))
@@ -463,7 +467,7 @@ impl Meter {
 impl Trace {
     pub(crate) fn nano_usd(&self) -> u64 {
         assert!(self.stages.len() <= STAGES_MAX);
-        assert!(self.prior_attempts.len() <= STAGES_MAX);
+        assert!(self.prior_attempts.len() <= ATTEMPTS_MAX);
         let stages = self.stages.iter().chain(&self.prior_attempts);
         let spent = stages.map(|stage| stage.meter.nano_usd());
         spent.fold(0, u64::saturating_add)
@@ -507,7 +511,7 @@ impl Trace {
     }
 
     fn open_late(&mut self) -> Option<&mut Stage> {
-        assert!(self.prior_attempts.len() <= STAGES_MAX);
+        assert!(self.prior_attempts.len() <= ATTEMPTS_MAX);
         let mut late = self.prior_attempts.iter_mut();
         let open = late.find(|stage| stage.duration_ms.is_none());
         assert!(open.as_ref().is_none_or(|open| open.result == "pending"));
@@ -516,7 +520,7 @@ impl Trace {
 
     fn oldest_check(&self) -> Option<usize> {
         assert!(self.outcome.is_some());
-        assert!(self.prior_attempts.len() <= STAGES_MAX);
+        assert!(self.prior_attempts.len() <= ATTEMPTS_MAX);
         let is_unpaid = |s: &Stage| s.meter.calls.is_empty();
         let is_check = |s: &Stage| matches!(s.action, Action::Prove | Action::Verify);
         let mut attempts = self.prior_attempts.iter();
@@ -524,7 +528,7 @@ impl Trace {
     }
 
     pub(crate) fn is_full(&self) -> bool {
-        let is_full = self.prior_attempts.len() == STAGES_MAX && self.oldest_check().is_none();
+        let is_full = self.prior_attempts.len() == ATTEMPTS_MAX && self.oldest_check().is_none();
         assert!(self.run.proposal.is_some());
         assert!(!is_full || !self.prior_attempts.is_empty());
         is_full
@@ -538,7 +542,7 @@ impl Trace {
         self.prior_attempts.pop_if(is_idle);
         ensure!(!self.is_full(), "history full");
         let begun = self.begun_ms()?;
-        if self.prior_attempts.len() == STAGES_MAX {
+        if self.prior_attempts.len() == ATTEMPTS_MAX {
             let oldest = self.oldest_check().context("history full")?;
             self.prior_attempts.remove(oldest);
         }
@@ -548,7 +552,7 @@ impl Trace {
     }
 
     pub(crate) fn latest(&self) -> u64 {
-        assert!(self.prior_attempts.len() <= STAGES_MAX);
+        assert!(self.prior_attempts.len() <= ATTEMPTS_MAX);
         let known = self.stages.iter().chain(&self.prior_attempts);
         known.map(|stage| stage.started_ms).max().unwrap_or(0)
     }
@@ -707,7 +711,7 @@ impl Trace {
 
     pub(crate) fn refusals(&self) -> usize {
         assert!(self.stages.len() <= STAGES_MAX);
-        assert!(self.prior_attempts.len() <= STAGES_MAX);
+        assert!(self.prior_attempts.len() <= ATTEMPTS_MAX);
         let stages = self.stages.iter().chain(&self.prior_attempts).rev();
         let is_approval = |s: &Stage| s.action == Action::Review && s.result == "approved";
         let since = stages.take_while(|s| !is_approval(s));
@@ -774,7 +778,7 @@ impl Trace {
     }
 
     pub(crate) fn has_draft(&self) -> bool {
-        assert!(self.prior_attempts.len() <= STAGES_MAX);
+        assert!(self.prior_attempts.len() <= ATTEMPTS_MAX);
         let mut stages = self.stages.iter().chain(&self.prior_attempts);
         stages.any(|stage| stage.action == Action::Repair)
     }
@@ -819,7 +823,7 @@ impl Trace {
         );
         ensure!(
             self.stages.len() <= STAGES_MAX
-                && self.prior_attempts.len() <= STAGES_MAX
+                && self.prior_attempts.len() <= ATTEMPTS_MAX
                 && self.changed.len() <= crate::learning::FILES_PER_REPAIR + 1
                 && self.companions.len() < crate::learning::FILES_PER_REPAIR
                 && self.flaky.len() <= FLAKY_MAX
@@ -1079,16 +1083,19 @@ pub(crate) struct Evidence {
     pub(crate) judge_reasons: Vec<String>,
 }
 
-const TRACE: &str = "SELECT json_array(json(record), record -> '$.run.call_notes')
+const TRACE: &str = "SELECT json_array(json(record),
+    coalesce(record -> '$.run.pile_notes', record -> '$.run.call_notes'))
     FROM trace WHERE id = ?1";
-type CallNote = (
+#[derive(Deserialize)]
+struct CallNote(
     usize,
     usize,
     Option<usize>,
     Vec<(u64, symbiote_core::Severity)>,
+    #[serde(default)] Option<Vec<(u64, Option<bool>)>>,
 );
 
-pub(crate) fn separate(stages: &mut Value) -> Vec<Value> {
+pub(crate) fn separate(stages: &mut Value, pile: bool) -> Vec<Value> {
     let mut notes = Vec::new();
     let stages = stages.as_array_mut().expect("journal stages");
     assert!(stages.len() <= STAGES_MAX);
@@ -1100,10 +1107,14 @@ pub(crate) fn separate(stages: &mut Value) -> Vec<Value> {
             let call = call.as_object_mut().expect("a call");
             let bytes = call.remove("case_bytes");
             let grades = call.remove("member_severities");
-            if bytes.is_some() || grades.is_some() {
+            let votes = pile.then(|| call.remove("member_votes")).flatten();
+            if bytes.is_some() || grades.is_some() || votes.is_some() {
                 let grades = grades.unwrap_or_else(|| json!([]));
                 assert!(grades.is_array());
-                notes.push(json!([nr, at, bytes, grades]));
+                notes.push(match votes {
+                    Some(votes) => json!([nr, at, bytes, grades, votes]),
+                    None => json!([nr, at, bytes, grades]),
+                });
             }
         }
     }
@@ -1132,10 +1143,13 @@ pub(crate) fn trace(db: &Connection, id: u64) -> Result<Option<Trace>> {
     assert!(rows.is_empty());
     let lists = [&mut trace.stages, &mut trace.prior_attempts];
     for (stages, notes) in lists.into_iter().zip(notes.unwrap_or_default()) {
-        for (nr, at, bytes, grades) in notes {
+        for CallNote(nr, at, bytes, grades, votes) in notes {
             let stage = stages.get_mut(nr).context("missing stage")?;
             let call = stage.meter.calls.get_mut(at).context("missing call")?;
             (call.case_bytes, call.member_severities) = (bytes, grades);
+            if let Some(votes) = votes {
+                call.member_votes = votes;
+            }
         }
     }
     trace.validate(id)?;
@@ -1170,16 +1184,25 @@ pub(crate) fn save(db: &Saving<'_>, trace: &Trace) -> Result<()> {
     trace.validate(trace.run.id)?;
     let stages = trace.stages.iter().chain(&trace.prior_attempts);
     let mut calls = stages.flat_map(|stage| &stage.meter.calls);
-    let record =
-        if calls.any(|call| call.case_bytes.is_some() || !call.member_severities.is_empty()) {
-            let mut record = json!(trace);
-            let notes = ["stages", "prior_attempts"]
-                .map(|key| record.get_mut(key).map(separate).unwrap_or_default());
-            record["run"]["call_notes"] = json!(notes);
-            database::record(&record, TRACE_BYTES_MAX)?
-        } else {
-            database::record(trace, TRACE_BYTES_MAX)?
-        };
+    let pile = calls
+        .clone()
+        .any(|call| call.member_votes.len().max(call.member_severities.len()) > 2);
+    let record = if pile
+        || calls.any(|call| call.case_bytes.is_some() || !call.member_severities.is_empty())
+    {
+        let mut record = json!(trace);
+        let notes = ["stages", "prior_attempts"].map(|key| {
+            record
+                .get_mut(key)
+                .map(|s| separate(s, pile))
+                .unwrap_or_default()
+        });
+        let key = if pile { "pile_notes" } else { "call_notes" };
+        record["run"][key] = json!(notes);
+        database::record(&record, TRACE_BYTES_MAX)?
+    } else {
+        database::record(trace, TRACE_BYTES_MAX)?
+    };
     db.execute("INSERT INTO trace (record) VALUES (?1)", [record])?;
     let Some(outcome) = trace.outcome else {
         return Ok(());

@@ -9,11 +9,10 @@ use symbiote_core::knobs::KNOBS;
 use symbiote_core::pile::room;
 use symbiote_core::{Action, Lens, Step, clipped};
 use symbiote_engine::{HARDENING_ADDED_BYTES_MAX, HARDENING_ADDED_LINES_MAX, HARDENING_FILES_MAX};
+use symbiote_engine::{PAGE_BYTES, Plan, SOURCE_BYTES_MAX, Sheet, Snapshot, bounded};
 use symbiote_engine::{PROD_NET_ADDED_LINES_MAX, PROD_NET_DELETED_LINES_MAX, TEST_NAME_CHARS_MAX};
-use symbiote_engine::{Plan, SOURCE_BYTES_MAX, Sheet, Snapshot, bounded};
 
 const COMPANIONS_BYTES_MAX: usize = 64 * 1024;
-const PAGE_BYTES: usize = 32 * 1024;
 const NEARBY: &str = "the tests next to every other file the fix changes";
 const AFTER: &str = "runs on a fix as soon as it is handed in. prior has the fix as it was checked \
     after that. The copy it was written in is unchanged.";
@@ -191,6 +190,7 @@ fn repairing(bugs: usize) -> String {
     };
     let workflow = include_str!("../../prompts/repair_workflow.txt");
     let rules = contract.replace("{workflow}", workflow.trim_end());
+    let rules = rules.replace("{count}", &bugs.to_string());
     let limits = [
         ("{title_max}", TEST_NAME_CHARS_MAX),
         ("{files_max}", room(HARDENING_FILES_MAX, bugs)),

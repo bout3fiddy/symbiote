@@ -24,8 +24,12 @@ const BUSY: i32 = 75;
 const VERB_SECS: u64 = 120;
 const PREPARE_SECS: u64 = 1500;
 const CHECK_SECS: u64 = 3000;
+const PROBE_SECS: u64 = 300;
+const REPLAY_SECS: u64 = PROBE_SECS * symbiote_core::REPLAYS as u64;
+const EXTRA_MAX: u64 = 2 * (symbiote_core::pile::LISTED_MAX as u64 - 1);
+const CHECK_SECS_MAX: u64 = CHECK_SECS + EXTRA_MAX * REPLAY_SECS;
 const TURN_POLL: Duration = Duration::from_millis(100);
-const TURN_POLLS_MAX: u64 = 2 * CHECK_SECS * 10;
+const TURN_POLLS_MAX: u64 = 2 * CHECK_SECS_MAX * 10;
 const SPARE_BYTES: u64 = 512 * 1024 * 1024;
 const ROOM_BYTES: u64 = 8 * 1024 * 1024 * 1024;
 const NAME_CHARS: usize = 12;
@@ -550,7 +554,15 @@ pub(crate) fn resolve(machine: &dyn Machine, root: &Path, config: &Value) -> Res
 }
 
 pub(crate) fn script(config: &Value) -> Result<String> {
-    let runner = format!("CHECK_SECS = {CHECK_SECS}\n{}", include_str!("runner.py"));
+    let extra = config["extra"]
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or_default();
+    let test = extra.iter().any(|case| case["title"].is_string());
+    let more = (extra.len() - usize::from(test)) as u64;
+    let secs = CHECK_SECS + more.min(EXTRA_MAX) * REPLAY_SECS;
+    let runner = include_str!("runner.py");
+    let runner = format!("CHECK_SECS = {secs}\nPROBE_SECS = {PROBE_SECS}\n{runner}");
     configured(config, &runner)
 }
 
@@ -613,7 +625,7 @@ pub(crate) fn check(machine: &dyn Machine, plan: &Plan, root: &Path) -> Result<V
     assert!(root.join(RUNNER).is_file());
     let limits = Limits {
         kept: [OUTPUT_BYTES_MAX, 0],
-        secs: CHECK_SECS,
+        secs: CHECK_SECS_MAX,
         is_online: false,
     };
     let files = archive(root)?;
