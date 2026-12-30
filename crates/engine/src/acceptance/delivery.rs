@@ -22,6 +22,16 @@ struct Observation {
 }
 
 impl Claimed {
+    pub(super) fn park(&self, remote: &mut impl Remote) -> Result<Option<Parked<'_>>> {
+        assert!(!self.job.is_merged());
+        assert!(matches!(self.job.phase, Phase::Checking(_)));
+        let parked = self.parked()?;
+        if parked.is_some_and(|p| p.expired) {
+            self.job.clear_branch(remote)?;
+        }
+        Ok(parked)
+    }
+
     fn parked(&self) -> Result<Option<Parked<'_>>> {
         let Some(since) = self.job.blocked_ms else {
             return Ok(None);
@@ -221,7 +231,7 @@ impl Repo {
         if is_late || parked {
             let gate = remote.checks(&fix.policy, &fix.policy.branch, fix.job.parent())?;
             if main.waits(self, fix, remote, &observed.current, gate)? {
-                return self.wait_for_main(fix, remote, gate);
+                return Ok(Step::Rests(Next::Wait, Gate::Failed));
             }
             if !absent && !is_late {
                 fix.job.blocked_ms = None;
@@ -651,20 +661,6 @@ impl Repo {
         Ok((Gate::Missing, at))
     }
 
-    fn wait_for_main(&self, fix: &Claimed, remote: &mut impl Remote, gate: Gate) -> Result<Step> {
-        assert!(!fix.job.is_merged());
-        assert!(matches!(fix.job.phase, Phase::Checking(_)));
-        if let Some(parked) = fix.parked()? {
-            if parked.expired {
-                fix.job.clear_branch(remote)?;
-            }
-            if gate == Gate::Failed {
-                remote.remember(&fix.policy, parked)?;
-            }
-        }
-        Ok(Step::Rests(Next::Wait, Gate::Failed))
-    }
-
     fn settle_failure(
         &self,
         fix: &mut Claimed,
@@ -680,7 +676,7 @@ impl Repo {
             }
             if !overdue(fix.job.sent_ms, crate::now_ms()?) {
                 main.waits(self, fix, remote, current, gate)?;
-                return self.wait_for_main(fix, remote, gate);
+                return Ok(Step::Rests(Next::Wait, Gate::Failed));
             }
         }
         let head = fix.job.phase.sha().context("missing checked revision")?;
@@ -692,10 +688,12 @@ impl Repo {
         let mut failures = results.regressions(&before);
         let regression = !failures.is_empty();
         if !regression {
-            if fix.job.blocked_ms.is_some() && current != parent
-                || gate != Gate::Missing && main.waits(self, fix, remote, current, gate)?
-            {
-                return self.wait_for_main(fix, remote, gate);
+            if fix.job.blocked_ms.is_some() && current != parent {
+                fix.park(remote)?;
+                return Ok(Step::Rests(Next::Wait, Gate::Failed));
+            }
+            if gate != Gate::Missing && main.waits(self, fix, remote, current, gate)? {
+                return Ok(Step::Rests(Next::Wait, Gate::Failed));
             }
             failures.extend(&results.failed);
         }

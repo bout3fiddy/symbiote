@@ -43,7 +43,7 @@ pub struct Github {
     pub(super) api: Api,
     pub(super) token: String,
     snapshot: BTreeMap<String, Arc<Value>>,
-    missing_log: bool,
+    incomplete: bool,
     parked: Arc<[AtomicU64; PARKED_MAX]>,
 }
 
@@ -201,7 +201,7 @@ impl Github {
             api: Api(agent),
             token: token.to_owned(),
             snapshot: BTreeMap::new(),
-            missing_log: false,
+            incomplete: false,
             parked: Arc::new(std::array::from_fn(|_| AtomicU64::new(0))),
         }
     }
@@ -289,6 +289,28 @@ impl Github {
         Ok(data)
     }
 
+    fn failures(
+        &self,
+        policy: &Policy,
+        head: &str,
+        id: u64,
+        attempt: u64,
+    ) -> Result<[BTreeSet<String>; 2]> {
+        assert!(attempt > 1);
+        assert_eq!(head.len(), SHA_BYTES);
+        let path = format!("actions/runs/{id}/jobs?filter=all&per_page={PAGE_MAX}");
+        let mut failed = [BTreeSet::new(), BTreeSet::new()];
+        for job in page(&self.get(policy, &path)?, "jobs")? {
+            if job["head_sha"] != head || job["conclusion"] != "failure" {
+                continue;
+            }
+            let n = job["run_attempt"].as_u64().context("missing job attempt")?;
+            ensure!((1..=attempt).contains(&n), "unexpected job attempt");
+            failed[usize::from(n == attempt)].insert(field(job, "name")?.to_owned());
+        }
+        Ok(failed)
+    }
+
     fn log(&self, policy: &Policy, job: u64) -> Result<String> {
         assert!(job > 0);
         assert!(self.token.starts_with("ghu_"));
@@ -333,7 +355,7 @@ impl Remote for Github {
     fn unchanged(&mut self, p: &Policy, parked: Option<Parked<'_>>) -> Result<bool> {
         if parked.is_none_or(|key| key.id != 0) {
             self.snapshot.clear();
-            self.missing_log = false;
+            self.incomplete = false;
         }
         let Some(parked) = parked else {
             return Ok(false);
@@ -349,7 +371,7 @@ impl Remote for Github {
     fn remember(&mut self, p: &Policy, parked: Parked<'_>) -> Result<()> {
         assert!(!parked.head.is_empty());
         assert_eq!(parked.head == parked.base, parked.id == 0);
-        let stamp = if self.missing_log {
+        let stamp = if self.incomplete {
             0
         } else {
             self.stamp(p, parked)?
@@ -554,7 +576,7 @@ impl Remote for Github {
         let data = self.get(p, &query)?;
         let runs = data["workflow_runs"].as_array().context("missing runs")?;
         assert!(runs.len() <= PAGE_MAX);
-        let mut failed = vec![];
+        let mut failed = BTreeSet::new();
         for run in runs {
             ensure!(run["head_sha"] == head, "unexpected workflow run");
             if run["status"] != "completed" {
@@ -567,13 +589,18 @@ impl Remote for Github {
             let attempts = attempts.context("missing attempt")?;
             let id = run["id"].as_u64().context("missing run id")?;
             if attempts > 1 && run["conclusion"] == "failure" {
-                let path = format!("actions/runs/{id}/attempts/1/jobs?per_page={PAGE_MAX}");
-                for job in page(&self.get(p, &path)?, "jobs")? {
-                    if job["conclusion"] == "failure" && job["head_sha"] == head {
-                        failed.push(field(job, "name")?.to_owned());
+                let [earlier, current] = match self.failures(p, head, id, attempts) {
+                    Ok(jobs) => jobs,
+                    Err(error) => {
+                        self.incomplete = true;
+                        eprintln!("Could not confirm repeated job failures: {error:#}");
+                        continue;
                     }
+                };
+                failed.extend(current.intersection(&earlier).cloned());
+                if current.is_subset(&earlier) {
+                    continue;
                 }
-                continue;
             }
             if !may_rerun(attempts) {
                 continue;
@@ -638,7 +665,7 @@ impl Remote for Github {
                 let log = (read < FAILED_JOBS_MAX)
                     .then(|| self.log(p, id).ok())
                     .flatten();
-                self.missing_log |= read < FAILED_JOBS_MAX && log.is_none();
+                self.incomplete |= read < FAILED_JOBS_MAX && log.is_none();
                 read += 1;
                 let log = log.as_deref().or(summary).unwrap_or_default();
                 let [lines, tests] = symptoms(log);

@@ -35,7 +35,33 @@ pub(crate) fn replay() -> Result<()> {
     assert!(reads.try_iter().all(|ask| ask.starts_with("GET ")));
     assert!(results.passed.contains("build"));
     assert!(results.failed["test"].text.contains("compiler stopped"));
-    for (attempt, name) in [(1, "test"), (2, "test"), (2, "build")] {
+    attempts()?;
+    let (mut host, asked) = host(|_| (302, Value::Null));
+    let told = host.results(&policy()?, BRANCH, HEAD, None)?;
+    assert_eq!(told.failed["test"].text, "", "read a log that moved on");
+    assert_eq!(asked.try_iter().last(), Some(format!("GET {ELSEWHERE}")));
+    Ok(())
+}
+
+fn attempts() -> Result<()> {
+    for (history, rerun, confirmed) in [
+        (vec!["test"], true, false),
+        (vec!["", "test"], true, false),
+        (vec!["", "test", "test"], false, true),
+        (vec!["test", "test"], false, true),
+        (vec!["test", "", "test"], false, true),
+        (vec!["build", "test"], true, false),
+        (vec!["", "build", "", "test"], false, false),
+    ] {
+        let attempt = history.len();
+        let jobs = history
+            .iter()
+            .enumerate()
+            .map(|(i, name)| {
+                json!({"head_sha":HEAD, "name":name, "run_attempt":i+1,
+                "conclusion":if name.is_empty() {"cancelled"} else {"failure"}})
+            })
+            .collect::<Vec<_>>();
         let (mut retry, asked) = host(move |ask| {
             if ask.contains("/actions/runs?") {
                 return (
@@ -46,13 +72,8 @@ pub(crate) fn replay() -> Result<()> {
                     }]}),
                 );
             }
-            if ask.contains("/actions/runs/12/attempts/1/jobs?") {
-                return (
-                    200,
-                    json!({"total_count":1,"jobs":[{
-                        "head_sha":HEAD, "name":name, "conclusion":"failure"
-                    }]}),
-                );
+            if ask.contains("/actions/runs/12/jobs?filter=all") {
+                return (200, json!({"total_count":jobs.len(),"jobs":jobs}));
             }
             (202, Value::Null)
         });
@@ -61,16 +82,12 @@ pub(crate) fn replay() -> Result<()> {
             .try_iter()
             .filter(|ask| ask.starts_with("POST "))
             .count();
-        assert_eq!(posts, usize::from(attempt == 1));
-        assert_eq!(result.is_none(), attempt == 1);
+        assert_eq!(posts, usize::from(rerun), "rerun after {history:?}");
+        assert_eq!(result.is_none(), rerun);
         if let Some(now) = result {
-            assert_eq!(now.failed.contains_key("test"), name == "test");
+            assert_eq!(now.failed.contains_key("test"), confirmed);
         }
     }
-    let (mut host, asked) = host(|_| (302, Value::Null));
-    let told = host.results(&policy()?, BRANCH, HEAD, None)?;
-    assert_eq!(told.failed["test"].text, "", "read a log that moved on");
-    assert_eq!(asked.try_iter().last(), Some(format!("GET {ELSEWHERE}")));
     Ok(())
 }
 
@@ -131,6 +148,14 @@ fn answer(ask: &str) -> Option<Value> {
     })
 }
 
+fn repeated(head: &str, name: &str) -> Value {
+    let jobs = [1, 2].map(|n| {
+        json!({"head_sha":head,"name":name,
+        "conclusion":"failure","run_attempt":n})
+    });
+    json!({"total_count":jobs.len(),"jobs":jobs})
+}
+
 pub(crate) fn parked(
     branch: String,
     head: String,
@@ -142,6 +167,9 @@ pub(crate) fn parked(
             .split_once("repos/sample/project")
             .map_or(ask, |(_, path)| path);
         let path = path.split_once('?').map_or(path, |(path, _)| path);
+        let update = version.load(std::sync::atomic::Ordering::Relaxed);
+        let mixed = update == 4;
+        let unavailable = update == 5;
         let data = match path {
             "" => json!({"id":1,"full_name":"sample/project","default_branch":"main"}),
             "/branches/main" => json!({"protected":true,"name":"main","commit":{"sha":main}}),
@@ -154,11 +182,12 @@ pub(crate) fn parked(
                 } else {
                     (2, "main", &main)
                 };
-                let update = version.load(std::sync::atomic::Ordering::Relaxed);
                 json!({"total_count":1,"check_suites":[{"id":id,"app":{"id":123},
-                    "head_branch":name,"head_sha":sha,"latest_check_runs_count":1,
+                    "head_branch":name,"head_sha":sha,
+                    "latest_check_runs_count":if id == 2 && mixed {2} else {1},
                     "updated_at":if id == 1 {update.min(2)} else {0},
-                    "status":"completed","conclusion":"failure"}]})
+                    "status":"completed",
+                    "conclusion":if id == 1 && unavailable {"success"} else {"failure"}}]})
             }
             _ if path.ends_with("/check-runs") => {
                 let (id, sha) = if path.contains("/1/") {
@@ -166,13 +195,27 @@ pub(crate) fn parked(
                 } else {
                     (2, &main)
                 };
-                json!({"total_count":1,"check_runs":[{"name":"tests","head_sha":sha,
-                    "id":id,"app":{"id":123},"status":"completed","conclusion":"failure",
-                    "check_suite":{"id":id}}]})
+                let job = |name, end| {
+                    json!({"name":name,"head_sha":sha,
+                    "id":id,"app":{"id":123},"status":"completed","conclusion":end,
+                    "check_suite":{"id":id}})
+                };
+                let jobs = match id {
+                    1 if unavailable => vec![job("default", "success")],
+                    2 if unavailable => vec![job("default", "failure")],
+                    2 if mixed => vec![job("tests", "failure"), job("platform", "success")],
+                    _ => vec![job("tests", "failure")],
+                };
+                json!({"total_count":jobs.len(),"check_runs":jobs})
             }
+            "/actions/runs" if mixed || unavailable => json!({"workflow_runs":[{
+                "id":12,"head_sha":main,"status":"completed","conclusion":"failure","run_attempt":2
+            }]}),
+            _ if path.ends_with("/jobs") && unavailable => return (503, Value::Null),
+            _ if path.ends_with("/jobs") => repeated(&main, "tests"),
             "/actions/runs" => json!({"workflow_runs":[]}),
             _ if path.ends_with("/logs") => {
-                let lost = version.load(std::sync::atomic::Ordering::Relaxed) == 2;
+                let lost = update == 2;
                 return (if lost { 503 } else { 302 }, Value::Null);
             }
             _ => {
@@ -194,9 +237,8 @@ pub(crate) fn main_checks(head: String, conclusion: &'static str) -> (Github, Re
         } else if path.ends_with("/actions/runs") {
             json!({"workflow_runs":[{"id":12,"head_sha":head,"status":"completed",
                 "conclusion":"failure","run_attempt":2}]})
-        } else if path.ends_with("/attempts/1/jobs") {
-            json!({"total_count":1,"jobs":[{"head_sha":head,"name":"default",
-                "conclusion":"failure"}]})
+        } else if path.ends_with("/jobs") {
+            repeated(&head, "default")
         } else if path.ends_with("/check-runs") {
             json!({"total_count":1,"check_runs":[{"name":"default","head_sha":head,
                 "id":21,"app":{"id":123},"status":"completed","conclusion":conclusion,

@@ -266,7 +266,12 @@ pub(super) fn update(
 }
 
 impl Repo {
-    pub fn watch_main(&self, remote: &mut impl Remote, policy: &Policy, head: &str) -> Result<()> {
+    pub fn watch_main(
+        &self,
+        remote: &mut impl Remote,
+        policy: &Policy,
+        head: &str,
+    ) -> Result<bool> {
         assert!(sha(head));
         let parked = Parked {
             head,
@@ -274,7 +279,7 @@ impl Repo {
             ..Default::default()
         };
         if remote.unchanged(policy, Some(parked))? {
-            return Ok(());
+            return Ok(true);
         }
         let gate = remote.checks(policy, &policy.branch, head)?;
         let ours = "SELECT '1' FROM line WHERE kind = 'approval'
@@ -292,10 +297,11 @@ impl Repo {
             }
         }
         let latest = latest.map(|checks| (head, checks));
-        if self.change(|db| update(db, gate, latest, reports))? {
+        let complete = self.change(|db| update(db, gate, latest, reports))?;
+        if complete {
             remote.remember(policy, parked)?;
         }
-        Ok(())
+        Ok(complete)
     }
 
     pub(super) fn regression(

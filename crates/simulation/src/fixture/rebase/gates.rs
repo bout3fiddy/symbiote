@@ -13,6 +13,8 @@ const WIDE_RULE: &str = "import { test, expect } from 'bun:test'\n\
 
 pub(super) fn replay(case: Sample) -> Result<()> {
     let all = [
+        missing_history,
+        parked_search,
         missing_log,
         busy_search,
         confirmed,
@@ -650,21 +652,61 @@ fn busy_search(case: Sample) -> Result<()> {
     let (mut run, [first, _]) = two(dir.path(), case)?;
     land(&mut run, first, vec![PLATFORM])?;
     let repo = &run.repo;
+    let policy = repo.github_policy()?;
+    let head = repo.base()?.head;
+    let (host, _calls) = crate::gateway::checks::main_checks(head.clone(), "success");
+    during_search(repo, || {
+        repo.watch_main(&mut host.clone(), &policy, &head).map(drop)
+    })
+}
+
+fn during_search(repo: &Repo, mut check: impl FnMut() -> Result<()>) -> Result<()> {
     let row = open_bugs(repo, false)?.pop().context("missing red job")?;
     assert_eq!(work(repo, &[], "one place")?.0, Outcome::Written);
     let set = "UPDATE line SET state = ?2, run = ?3 WHERE parent = ?1 AND kind = 'files'";
     assert_eq!(repo.write(set, (row.id, "taken", repo.last_run()?))?, 1);
-    let policy = repo.github_policy()?;
-    let head = repo.base()?.head;
-    let (host, _calls) = crate::gateway::checks::main_checks(head.clone(), "success");
-    repo.watch_main(&mut host.clone(), &policy, &head)?;
+    check()?;
     assert_eq!(repo.read::<String>(STATUS, [row.id])?, ["taken"]);
     assert_eq!(repo.write(set, (row.id, "waiting", None::<u64>))?, 1);
-    repo.watch_main(&mut host.clone(), &policy, &head)?;
+    check()?;
     assert_eq!(
         repo.read::<String>(STATUS, [row.id])?,
         ["stale"],
         "forgot green"
     );
     Ok(())
+}
+
+fn missing_history(case: Sample) -> Result<()> {
+    let dir = tempdir()?;
+    let (mut run, [id, _]) = two(dir.path(), case)?;
+    let base = run.host.main.clone();
+    run.step(id)?;
+    run.step(id)?;
+    assert_eq!(run.host.merges, 1);
+    let version = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(5));
+    let (host, calls) = crate::gateway::checks::parked("main".into(), base, run.host.main, version);
+    let done = run.repo.accept_with(id, ANY_TIME, || Ok(Some(host)))?;
+    assert!(calls.try_iter().any(|ask| ask.contains("/jobs?")));
+    assert_eq!(done["outcome"], "landed");
+    assert_eq!(run.repo.report(200)?["north_star"]["came_back"], 0);
+    assert!(open_bugs(&run.repo, false)?.is_empty());
+    Ok(())
+}
+
+fn parked_search(case: Sample) -> Result<()> {
+    let dir = tempdir()?;
+    let (mut run, [first, second]) = two(dir.path(), case)?;
+    land(&mut run, first, vec![PLATFORM])?;
+    run.step(second)?;
+    let (branch, head) = run.host.branch.take().context("missing branch")?;
+    let repo = &run.repo;
+    let version = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(4));
+    let (host, calls) = crate::gateway::checks::parked(branch, head, run.host.main, version);
+    during_search(repo, || {
+        let step = repo.accept_with(second, ANY_TIME, || Ok(Some(host.clone())))?;
+        assert!(step["pending"]["blocked_ms"].is_number());
+        assert!(calls.try_iter().any(|ask| ask.contains("/jobs?")));
+        Ok(())
+    })
 }

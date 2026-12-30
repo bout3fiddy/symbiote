@@ -167,13 +167,22 @@ impl Main {
         assert!(!fix.job.is_merged());
         let base = fix.job.parent();
         assert_ne!(fix.job.phase.sha(), Some(&**base));
-        if current == base && self.merged.is_empty() {
-            repo.watch_main(remote, &fix.policy, current)?;
+        let complete = current == base
+            && self.merged.is_empty()
+            && repo.watch_main(remote, &fix.policy, current)?;
+        if gate == Gate::Passed {
+            return Ok(false);
         }
-        if current == base && gate != Gate::Passed {
+        if current == base {
             fix.job.blocked_ms.get_or_insert(crate::now_ms()?);
         }
-        Ok(gate != Gate::Passed)
+        if let Some(parked) = fix.park(remote)?
+            && complete
+            && gate == Gate::Failed
+        {
+            remote.remember(&fix.policy, parked)?;
+        }
+        Ok(true)
     }
 }
 
