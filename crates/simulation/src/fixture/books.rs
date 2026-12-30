@@ -365,31 +365,20 @@ fn covers(step: &str, _: usize, request: &Value) -> Value {
     }
 }
 
-fn read_all(repo: &Repo) -> Result<Vec<&'static str>> {
-    let mut steps = vec![];
-    for _ in 0..8 {
-        let (outcome, asked) = tried(repo, covers)?;
-        steps.extend(asked.iter().map(|(step, _)| *step));
-        if outcome.is_err() {
-            return Ok(steps);
-        }
-    }
-    bail!("there is always more to do")
-}
-
 fn read_again() -> Result<()> {
     let dir = tempdir()?;
     let repo = project(dir.path())?;
     let book = wide(&repo, BOOK, None)?;
     wide(&repo, RULE, Some(book))?;
-    let steps = read_all(&repo)?;
-    assert!(steps.contains(&"derive"), "{steps:?}");
+    assert_eq!(round(&repo, covers)?.1[0].0, "derive");
+    assert_eq!(round(&repo, covers)?.1[0].0, "read");
     let before = listed(&repo, Kind::Invariant)?;
     assert!(before.len() > 2, "nothing was derived");
     let more = format!("{MODULE}\n\\* Read once more.\n");
     commit(&repo, SPEC, Some(&more))?;
-    let steps = read_all(&repo)?;
-    assert!(!steps.contains(&"derive"), "derived again: {steps:?}");
+    let (outcome, asked) = round(&repo, covers)?;
+    assert_eq!(outcome, Outcome::NoFinding);
+    assert!(asked.is_empty(), "derived again");
     assert_eq!(listed(&repo, Kind::Invariant)?.len(), before.len());
     Ok(())
 }

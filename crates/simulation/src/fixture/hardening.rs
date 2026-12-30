@@ -7,7 +7,7 @@ use symbiote_core::line::Kind;
 use symbiote_engine::{Held, SOURCE_BYTES_MAX, Sheet};
 use symbiote_providers::catalog::ERGO;
 use symbiote_providers::known_failures;
-use symbiote_providers::machine::make_room;
+use symbiote_providers::machine::{check_name, make_room};
 use symbiote_providers::sandbox::{Local, Unavailable};
 use told::approve;
 
@@ -391,7 +391,8 @@ fn shelf(case: Sample) -> Result<()> {
     compiled.recipe.build = vec![vec!["build".into()]];
     let mut patient = plan.clone();
     patient.recipe = plan.recipe.patient();
-    let light = symbiote_engine::check_turns()?.min(4);
+    let turns = symbiote_engine::check_turns()?;
+    let light = turns.min(4);
     for (plan, most) in [(&plan, light), (&compiled, 1), (&patient, light)] {
         WANTED.store(most, Ordering::SeqCst);
         MOST.store(0, Ordering::SeqCst);
@@ -404,27 +405,30 @@ fn shelf(case: Sample) -> Result<()> {
         })?;
         assert_eq!(MOST.load(Ordering::SeqCst), most, "checks at once");
     }
-    two_projects(&plan, snapshot.path(), symbiote_engine::check_turns()?)?;
+    two_projects(&plan, snapshot.path(), turns)?;
     MEMORY.store(1024 * 1024 * 1024, Ordering::SeqCst);
     two_projects(&plan, snapshot.path(), light.min(2))?;
     drop(cleaning);
-    check_failures(&plan, snapshot.path(), light)
+    check_failures(&plan, snapshot.path(), turns)
 }
 
-fn check_failures(plan: &Plan, path: &Path, light: usize) -> Result<()> {
+fn check_failures(plan: &Plan, path: &Path, turns: usize) -> Result<()> {
     MEMORY.store(usize::MAX, Ordering::SeqCst);
     WANTED.store(1, Ordering::SeqCst);
     let check = || Local(&Shelf).run(plan, path).map(drop);
-    if light > 1 {
+    if turns > 1 {
         let other = fs::File::open(symbiote_engine::storage_home()?.join("check-0.lock"))?;
         other.lock()?;
         check().context("one check waits for another")?;
     }
     FAILS.set(("drop", TAKEN));
-    for _ in 0..2 {
-        assert!(check().is_err(), "left a copy behind in silence");
-        assert_eq!(NAMES.with_borrow(Vec::len), 1, "copies pile up");
-    }
+    assert!(check().is_err(), "left a copy behind in silence");
+    let all: Vec<_> = (0..turns).map(|p| check_name(&plan.project, p)).collect();
+    let left = NAMES.replace(all.clone());
+    assert_eq!(left.len(), 1);
+    assert!(all.contains(&left[0]));
+    assert!(check().is_err(), "ignored a failed drop before reuse");
+    assert_eq!(NAMES.take(), all, "copies pile up");
     FAILS.set(("check", process::TIMED_OUT));
     let late = check().err().context("a check without an end")?;
     let why = late.downcast_ref::<Unavailable>().context("a verdict")?;

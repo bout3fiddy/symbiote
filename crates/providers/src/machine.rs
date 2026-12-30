@@ -665,6 +665,16 @@ fn turn(machine: &dyn Machine) -> Result<(Lease, usize)> {
     Err(Unavailable::BUSY.into())
 }
 
+pub fn check_name(project: &str, place: usize) -> String {
+    assert!(!project.is_empty());
+    assert!(std::process::id() > 0);
+    format!(
+        "temp-{}-{}-{place}",
+        std::process::id(),
+        digest(&json!(project))
+    )
+}
+
 pub(crate) fn check(machine: &dyn Machine, plan: &Plan, root: &Path) -> Result<Vec<u8>> {
     assert!(root.join(RUNNER).is_file());
     let limits = Limits {
@@ -683,11 +693,7 @@ pub(crate) fn check(machine: &dyn Machine, plan: &Plan, root: &Path) -> Result<V
         Some(build)
     };
     let (_turn, place) = turn(machine)?;
-    let name = format!(
-        "temp-{}-{}-{place}",
-        std::process::id(),
-        digest(&json!(plan.project))
-    );
+    let name = check_name(&plan.project, place);
     if names(machine)?.contains(&name) {
         Copy::known(machine, name.clone()).drop()?;
     }

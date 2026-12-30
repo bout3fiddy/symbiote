@@ -126,6 +126,7 @@ fn carried_on(case: Sample, at: usize, end: End) -> Result<()> {
     if end == End::Error {
         let now = symbiote_engine::now_ms()?;
         assert!(left.after_ms <= now + 2_000, "a long pause after {at}");
+        reschedule(&repo, now + DAY_MS)?;
         assert!(round_of(&repo, case, "", 0).is_err(), "did not wait");
         wake(&repo)?;
     }
@@ -484,12 +485,11 @@ fn sleeping(case: Sample) -> Result<()> {
     let waiting = "INSERT INTO next (run, after_ms, record)
         SELECT id, ?1, ?2 FROM run WHERE id > 1";
     let later = symbiote_engine::now_ms()? + DAY_MS;
+    reschedule(&repo, later)?;
     assert_eq!(
         repo.write(waiting, (later, saved_step(&repo)?.to_string()))?,
         50
     );
-    repo.write("UPDATE next SET after_ms = ?1", [later])?;
-    repo.write("UPDATE line SET after_ms = ?1 WHERE run = 1", [later])?;
     fs::write(dir.path().join("second.ts"), case.source)?;
     repo.git(&["add", "second.ts"])?;
     repo.git(&["-c", "commit.gpgSign=false", "commit", "-qm", "second"])?;
@@ -504,6 +504,7 @@ fn held_file(case: Sample) -> Result<()> {
     let repo = init(dir.path(), case)?;
     repo.add_row(&found(case, None)?.draft())?;
     stopped(&repo, case, Action::Judge, End::Error, None)?;
+    reschedule(&repo, symbiote_engine::now_ms()? + DAY_MS)?;
     fs::write(dir.path().join("second.ts"), case.source)?;
     repo.git(&["add", "second.ts"])?;
     repo.git(&["-c", "commit.gpgSign=false", "commit", "-qm", "second"])?;

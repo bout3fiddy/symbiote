@@ -286,12 +286,14 @@ pub(super) fn keep(repo: &Repo, run: &Value) -> Result<()> {
 }
 
 fn wake(repo: &Repo) -> Result<()> {
-    let rows = "UPDATE line SET after_ms = 0 WHERE state = 'waiting' AND run IS NOT NULL";
-    let woken = [
-        repo.write("UPDATE next SET after_ms = 0", [])?,
-        repo.write(rows, [])?,
-    ];
-    assert!(woken.iter().sum::<usize>() <= 8, "woke {woken:?}");
+    reschedule(repo, 0)
+}
+
+fn reschedule(repo: &Repo, after_ms: u64) -> Result<()> {
+    let rows = "UPDATE line SET after_ms = ?1 WHERE state = 'waiting' AND run IS NOT NULL";
+    let next = repo.write("UPDATE next SET after_ms = ?1", [after_ms])?;
+    let waiting = repo.write(rows, [after_ms])?;
+    assert!(next + waiting <= 8, "rescheduled {next} and {waiting}");
     Ok(())
 }
 

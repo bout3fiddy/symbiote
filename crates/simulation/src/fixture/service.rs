@@ -218,7 +218,10 @@ impl Host for Stage {
         if matches!(event, Event::Dispatch { .. }) {
             if self.upstream.switches.three.load(Ordering::Relaxed) {
                 let active = self.upstream.repo.active_steps().expect("active steps");
-                assert!(active.len() <= 3, "too many steps: {active:?}");
+                let checks = active.iter().filter(|(_, job)| job.is_check()).count();
+                let turns = symbiote_engine::check_turns().expect("check turns");
+                assert!(checks <= turns, "too many checks: {active:?}");
+                assert!(active.len() - checks <= 3, "too many steps: {active:?}");
             }
             copies::FULL.set(self.upstream.switches.fill_disk.load(Ordering::Relaxed));
         }
@@ -446,12 +449,16 @@ struct Loop<'a> {
 
 impl Loop<'_> {
     fn until(&self, event: &str) -> Result<Value> {
+        self.wait_for(event, |told| Ok(told["event"] == event))
+    }
+
+    fn wait_for(&self, event: &str, done: impl Fn(&Value) -> Result<bool>) -> Result<Value> {
         let deadline = Instant::now() + PATIENCE;
         for _ in 0..EVENTS_MAX {
             let left = deadline.saturating_duration_since(Instant::now());
             let told = self.heard.recv_timeout(left);
             let told = told.with_context(|| format!("never heard of {event}"))?;
-            if told["event"] == event {
+            if done(&told)? {
                 return Ok(told);
             }
             ensure!(told["event"] != "controller_error", "failed before {event}");
@@ -1236,9 +1243,16 @@ fn passed_on(answer: u64, [first, second]: [Stop; 2]) -> Result<()> {
     add(&origin, "zone.ts", "export const zone = 1\n")?;
     origin.git(&["push", "-q", "../bare", "main"])?;
     repo.refresh()?;
-    let sign_in = |on: &Loop<'_>| {
+    let deliver = |on: &Loop<'_>| {
         on.switches.is_reachable.store(true, Ordering::Relaxed);
         on.switches.revision.store(1, Ordering::Relaxed);
+        notify_all(on.home)?;
+        on.wait_for("delivery or stop", |told| {
+            if told["pending"].is_object() || told["event"] == "github_attention" {
+                notify_all(on.home)?;
+            }
+            Ok(told["event"] == "stopped" || told["delivery"].is_object())
+        })
     };
     attached(first, &repo, true, repo.hunts_today()? + 1, |seen| {
         seen.until("sandbox_unavailable")?;
@@ -1248,11 +1262,8 @@ fn passed_on(answer: u64, [first, second]: [Stop; 2]) -> Result<()> {
         seen.switches.ends_after.store(answer, Ordering::Relaxed);
         seen.wake()?;
         let at_work = BTreeSet::from([seen.until("dispatch")?["id"].as_u64().context("no run")?]);
-        sign_in(seen);
-        idle::until("the end", || {
-            seen.stop.load(Ordering::Relaxed) || seen.nudge().is_err()
-        })?;
-        seen.until("stopped")?;
+        assert_eq!(deliver(seen)?["event"], "stopped");
+        assert_eq!(seen.switches.answers.load(Ordering::Relaxed), answer);
         assert_eq!(repo.leaving()?, at_work);
         let phase =
             "SELECT body -> '$.phase' FROM line WHERE json_array_length(body, '$.group') = 3";
@@ -1263,10 +1274,8 @@ fn passed_on(answer: u64, [first, second]: [Stop; 2]) -> Result<()> {
         let expected = ["publishing", "checking", "merging", "monitoring"][answer as usize - 1];
         assert!(phase[expected].is_string(), "{phase} instead of {expected}");
         succeed(second, &repo, seen, |next| {
-            sign_in(next);
-            idle::until("the landings", || {
-                next.nudge().is_ok() && repo.deliveries().is_ok_and(|open| open.is_empty())
-            })?;
+            assert_eq!(deliver(next)?["outcome"], "landed");
+            assert!(repo.deliveries()?.is_empty());
             assert_eq!(repo.leaving()?, at_work, "waited for the last step");
             seen.switches.is_held.store(false, Ordering::Relaxed);
             idle::until("the last step", || {
