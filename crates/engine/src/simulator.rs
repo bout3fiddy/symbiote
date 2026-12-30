@@ -28,6 +28,7 @@ const GOOD_MERGES: &str = "SELECT json_quote(merged) FROM (
             coalesce(record ->> '$.delivery.gate', '') <> 'failed'
             OR record ->> '$.delivery.own' = 'passed'
             OR record ->> '$.delivery.before' = 'failed'
+                AND record ->> '$.delivery.is_sent_back' IS NOT 1
         ) ORDER BY id DESC LIMIT ?1
     ) ORDER BY id";
 const _: () = {

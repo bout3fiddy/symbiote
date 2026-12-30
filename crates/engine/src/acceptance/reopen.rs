@@ -155,7 +155,7 @@ impl Repo {
         if let Some(policy) = &job.policy {
             receipt.repository.clone_from(&policy.repository);
         }
-        self.end(&[(latest, receipt)], Some(why), vec![])?;
+        self.end(&[(latest, receipt)], |db, id| journal::explain(db, id, why))?;
         if !clear_first && let Some(remote) = remote.as_mut() {
             let _ = branch.clear_branch(remote);
         }
@@ -209,5 +209,85 @@ impl Repo {
             run: None,
         })?;
         self.row(id)
+    }
+}
+
+const REPORTS: &str = "SELECT json_array(id, same ->> '$.check') FROM line
+    WHERE kind = 'bug' AND state IN ('waiting', 'taken') AND json_valid(same)
+        AND same ->> '$.check' IS NOT NULL AND (state = 'waiting' OR EXISTS (
+            SELECT 1 FROM line child WHERE child.parent = line.id AND child.state = 'waiting'
+                AND child.kind = 'files') AND NOT EXISTS (
+            SELECT 1 FROM line child WHERE child.parent = line.id AND child.state = 'taken'))";
+
+pub(super) fn update(
+    db: &Saving<'_>,
+    gate: Gate,
+    latest: Option<Checks>,
+    reports: Vec<(Draft, String)>,
+) -> Result<()> {
+    assert!(latest.is_none() || gate == Gate::Failed);
+    assert!(reports.is_empty() || latest.is_some());
+    if gate == Gate::Passed || latest.is_some() {
+        for (id, name) in rows::<(u64, String)>(db, REPORTS, [])? {
+            if latest
+                .as_ref()
+                .is_none_or(|now| now.passed.contains(&name) && !now.failed.contains_key(&name))
+            {
+                line::drop_bug(db, id, None, Outcome::Stale)?;
+            }
+        }
+    }
+    for (draft, key) in reports {
+        line::add_as(db, &draft, Some(&key))?;
+    }
+    Ok(())
+}
+
+impl Repo {
+    pub(super) fn regression(
+        &self,
+        group: &mut [(Row, Receipt)],
+        name: &str,
+        failure: &Refusal,
+    ) -> Result<(Draft, String)> {
+        let sql = "SELECT json_array(json_object('target', r.record ->> '$.run.target',
+                'runtime', r.record ->> '$.runtime', 'harm', bug.harm), r.record -> '$.changed')
+            FROM json_each(?1) JOIN run r ON r.id = value
+            LEFT JOIN line bug ON bug.id = r.record ->> '$.run.bug' ORDER BY key";
+        let ids: Vec<_> = group.iter().map(|(row, _)| row.run).collect();
+        let data = self.read::<(Bug, Vec<String>)>(sql, [json!(ids).to_string()])?;
+        ensure!(data.len() == group.len(), "missing landed run");
+        assert!(!data.is_empty());
+        let named = |&i: &usize| data[i].1.iter().any(|path| failure.mentions(path));
+        let take = match (0..data.len()).filter(named).collect::<Vec<_>>().as_slice() {
+            [one] => *one..*one + 1,
+            _ => 0..data.len(),
+        };
+        let parent = group[take.start].0.parent;
+        let mut bug = data[take.start].0.clone();
+        let mut files = vec![];
+        for at in take.clone() {
+            let (one, paths) = &data[at];
+            let receipt = &mut group[at].1;
+            assert_eq!(receipt.outcome, Outcome::Landed);
+            receipt.is_sent_back = true;
+            bug.harm = bug.harm.max(one.harm);
+            files.extend(paths.iter().map(String::as_str));
+        }
+        let key = json!({"check":name,"runs":&ids[take]}).to_string();
+        let title = format!("{name} failed on main.\n");
+        let title = clipped(&title, line::WORDS_CHARS_MAX);
+        let log = format!("{}\n{}", files.join(", "), failure.text.trim());
+        let room = line::WORDS_CHARS_MAX - title.chars().count();
+        let cut = log.char_indices().rev().nth(room);
+        let start = cut.map_or(0, |(at, c)| at + c.len_utf8());
+        let draft = Draft {
+            parent,
+            words: format!("{title}{}", &log[start..]),
+            body: Body::Bug(bug),
+            added_by: AGENT.into(),
+            run: None,
+        };
+        Ok((draft, key))
     }
 }

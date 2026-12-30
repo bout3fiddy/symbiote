@@ -218,7 +218,7 @@ pub fn omit_known<'a>(next: &mut Value, seen: impl Iterator<Item = &'a Value>) {
     }
 }
 
-pub(super) fn patch(edit: &Edit) -> String {
+pub(crate) fn patch(edit: &Edit) -> String {
     let mut room = PATCH_BYTES_MAX / 2;
     let told = edit
         .edits

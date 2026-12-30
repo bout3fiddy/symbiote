@@ -14,6 +14,9 @@ const WIDE_RULE: &str = "import { test, expect } from 'bun:test'\n\
 pub(super) fn replay(case: Sample) -> Result<()> {
     let all = [
         beside_red,
+        regressions,
+        recovered_during_search,
+        correction,
         local_checks,
         mended,
         |case| taken_over(case).context("a refused commit put on main by hand"),
@@ -41,7 +44,7 @@ fn beside_red(case: Sample) -> Result<()> {
 
 fn flakes(case: Sample, denied: bool) -> Result<()> {
     let ways = [
-        (true, Naming::Same, false, 1, !denied),
+        (true, Naming::Same, false, 1, false),
         (true, Naming::Same, false, 2, false),
         (false, Naming::Same, false, 1, true),
         (false, Naming::Same, false, 2, false),
@@ -96,13 +99,12 @@ fn flaky(
     assert_eq!(last["outcome"], if landed { "landed" } else { "rejected" });
     assert_eq!(host.merges, u32::from(landed));
     let again = if merged {
-        u32::from(!denied)
+        0
     } else {
         failures - u32::from(!passes)
     };
     assert_eq!(retries, again, "blamed the fix too early or too late");
-    let reruns = u32::from(merged) * (again + u32::from(!passes));
-    assert_eq!(host.reruns, reruns, "held up the line");
+    assert_eq!(host.reruns, 0, "held up the line");
     let flaky = match naming {
         _ if merged => 0,
         Naming::Same | Naming::Member(_) => usize::from(known || passes),
@@ -342,7 +344,9 @@ fn beside_main(case: Sample, before: Gate, own: Gate) -> Result<()> {
             .pop()
             .map(|head| (head, own)),
     );
-    run.step(second)?;
+    if run.step(second)?["outcome"].is_null() {
+        assert_eq!(run.step(second)?["outcome"], "landed");
+    }
     let first_fits = before != Gate::Passed;
     let earlier = [before, Gate::Failed][usize::from(before == Gate::Missing)];
     let second_fits = own == Gate::Failed;
@@ -395,5 +399,152 @@ fn local_checks(case: Sample) -> Result<()> {
         assert_eq!(host.merges, u32::from(!rejected));
         assert!(repo.approvals()?.is_empty());
     }
+    Ok(())
+}
+
+const PLATFORM: (&str, &str) = ("platform", "cannot open device");
+const INTEGRATION: (&str, &str) = ("integration", "bad offset");
+
+fn land(run: &mut queued::Burst, id: u64, faults: Vec<(&'static str, &'static str)>) -> Result<()> {
+    let count = run.host.merges;
+    for _ in 0..SETTLE_STEPS_MAX {
+        run.step(id)?;
+        if run.host.merges > count {
+            break;
+        }
+    }
+    assert_eq!(run.host.merges, count + 1);
+    let tip = run.host.main.clone();
+    run.repo.git(&["reset", "-q", "--hard", &tip])?;
+    if !faults.is_empty() {
+        run.host.told.insert(tip.clone(), Gate::Failed);
+        run.host.faults.insert(tip, faults);
+    }
+    let done = run.step(id)?;
+    assert_eq!(done["outcome"], "landed");
+    let asked = run.host.checked.len();
+    assert_eq!(run.step(id)?, done);
+    assert_eq!(run.host.checked.len(), asked);
+    Ok(())
+}
+
+fn together(case: Sample, output: &'static str) -> Result<Vec<symbiote_engine::line::Row>> {
+    let dir = tempdir()?;
+    let mut pair = shared::pair(dir.path(), case)?;
+    pair.run.host.denied = true;
+    land(&mut pair.run, pair.ids[0], vec![(PLATFORM.0, output)])?;
+    assert_eq!(pair.run.host.merges, 1);
+    assert!(pair.run.repo.approvals()?.is_empty());
+    open_bugs(&pair.run.repo, false)
+}
+
+fn regressions(case: Sample) -> Result<()> {
+    let dir = tempdir()?;
+    let (mut run, [first, second]) = two(dir.path(), case)?;
+    run.host.denied = true;
+    land(&mut run, first, vec![PLATFORM])?;
+    let before = open_bugs(&run.repo, false)?;
+    land(&mut run, second, vec![PLATFORM, INTEGRATION])?;
+    let after = open_bugs(&run.repo, false)?;
+    let named = together(case, "at other.ts:9")?;
+    let group = together(case, PLATFORM.1)?;
+    let other = tempdir()?;
+    let (mut recovery, [bad, good]) = two(other.path(), case)?;
+    recovery.host.denied = true;
+    land(&mut recovery, bad, vec![PLATFORM])?;
+    let seen = open_bugs(&recovery.repo, false)?;
+    land(&mut recovery, good, vec![])?;
+    let left = open_bugs(&recovery.repo, false)?;
+    let counts = [
+        before.len(),
+        after.len(),
+        named.len(),
+        group.len(),
+        seen.len(),
+        left.len(),
+    ];
+    assert_eq!(
+        counts,
+        [1, 2, 1, 1, 1, 0],
+        "first, second, named, group, flake, recovered"
+    );
+    assert_eq!(before[0].id, after[0].id);
+    for (row, (job, tail)) in after.iter().zip([PLATFORM, INTEGRATION]) {
+        assert!(row.words.contains(job));
+        assert!(row.words.ends_with(tail));
+    }
+    assert_eq!(named[0].bug()?.target.as_deref(), Some("other.ts"));
+    assert!(group[0].words.contains("range.ts") && group[0].words.contains("other.ts"));
+    assert_eq!(run.host.reruns, 0);
+    Ok(())
+}
+
+fn correction(case: Sample) -> Result<()> {
+    use crate::fixture::hunt::{Crew, work_as};
+    let dir = tempdir()?;
+    let (repo, first) = proposed(dir.path(), case, Change::Overlap)?;
+    let mut run = queued::Burst {
+        host: MemHost::at(repo.base()?.head),
+        probe: RebaseProbe::new(case, Verdict::Approve)?,
+        repo,
+    };
+    land(&mut run, first, vec![PLATFORM])?;
+    let base = run.host.main.clone();
+    let (end, finder) = work(&run.repo, &[], "one place")?;
+    assert_eq!(end, Outcome::Written);
+    assert_eq!(finder.steps(), ["find"]);
+    let probe = case
+        .probe
+        .replace("(12, 9)).toBe(9)", "(12, NaN)).toBe(12)");
+    let mut crew = Crew::new(&[found("absent bound", &probe)], "supported");
+    let fix = "Number.isNaN(limit) ? n : Math.min(n, limit)";
+    crew.fixes
+        .push(edits(&[[case.path, "Math.min(n, limit)", fix]]));
+    let (end, crew) = work_as(&run.repo, crew)?;
+    assert_eq!(end, Outcome::Ready);
+    for step in ["repair", "review"] {
+        let call = crew
+            .asked
+            .iter()
+            .find(|call| call.step == step)
+            .context("missing request")?;
+        for text in [PLATFORM.0, PLATFORM.1, "approved_patch", "Math.max"] {
+            assert!(call.messages.contains(text), "{step} missed {text}");
+        }
+    }
+    let next = run.repo.last_run()?;
+    assert_eq!(run.repo.inspect(next, false)?["run"]["base"]["head"], base);
+    land(&mut run, next, vec![PLATFORM])?;
+    assert_eq!(run.host.reruns, 0);
+    assert!(
+        open_bugs(&run.repo, false)?.is_empty(),
+        "reopened an unchanged failure"
+    );
+    Ok(())
+}
+
+fn recovered_during_search(case: Sample) -> Result<()> {
+    let dir = tempdir()?;
+    let (mut run, [first, second]) = two(dir.path(), case)?;
+    land(&mut run, first, vec![PLATFORM])?;
+    let repo = &run.repo;
+    let report = open_bugs(repo, false)?.pop().context("missing report")?;
+    let rival = "INSERT INTO line (kind, words, body, same, added_by)
+        SELECT kind, 'ordinary', json_set(body, '$.claim', json('{}')), 'fresh', 'symbiote'
+        FROM line WHERE id = ?1";
+    assert_eq!(repo.write(rival, [report.id])?, 1);
+    let mut due = repo.offered(symbiote_engine::now_ms()?)?;
+    due.retain(|row| row.id >= report.id);
+    assert_eq!(due[0].id, report.id, "a new bug went first");
+    assert_eq!(due[0].harm, due[1].harm);
+    assert_eq!(repo.write("DELETE FROM line WHERE same = 'fresh'", [])?, 1);
+    assert_eq!(work(repo, &[], "")?.0, Outcome::Written);
+    let status = "SELECT json_quote(coalesce(outcome, state)) FROM line WHERE id = ?1";
+    assert_eq!(repo.read::<String>(status, [report.id])?, ["taken"]);
+    land(&mut run, second, vec![INTEGRATION])?;
+    assert_eq!(run.repo.read::<String>(status, [report.id])?, ["stale"]);
+    let open = open_bugs(&run.repo, false)?;
+    assert_eq!(open.len(), 1);
+    assert!(open[0].words.ends_with(INTEGRATION.1));
     Ok(())
 }

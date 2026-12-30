@@ -398,7 +398,10 @@ pub(crate) fn drop_bug(
     claim: Option<&Claim>,
     end: Outcome,
 ) -> Result<()> {
-    assert!(matches!(end, Outcome::Duplicate | Outcome::Declined));
+    assert!(matches!(
+        end,
+        Outcome::Duplicate | Outcome::Declined | Outcome::Stale
+    ));
     assert_eq!(claim.is_some(), end == Outcome::Duplicate);
     let claim = claim.map(|claim| json!(claim).to_string());
     let dropped = db.execute(DROPPED, (bug, claim, json!(end).as_str()))?;

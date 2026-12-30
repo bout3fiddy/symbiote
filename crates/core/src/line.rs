@@ -145,13 +145,19 @@ impl Waiting {
     pub fn order(&self, turn: Option<u64>) -> Order {
         assert!(self.id > 0);
         assert!(self.kind != Kind::Bug || self.step == Action::Prove);
-        Order::new(
-            self.step,
-            self.harm,
-            self.rest_until_ms,
-            self.added_ms,
-            turn,
-        )
+        let step = if self.is_report() {
+            Action::Prove
+        } else {
+            self.step
+        };
+        Order::new(step, self.harm, self.rest_until_ms, self.added_ms, turn)
+    }
+
+    pub fn is_report(&self) -> bool {
+        let report = self.rank == Rank::Report && self.harm.is_some() && self.kind < Kind::Bug;
+        assert!(!report || matches!(self.kind, Kind::Invariant | Kind::Files));
+        assert!(!report || matches!(self.step, Action::Find | Action::Hunt));
+        report
     }
 
     pub fn automatic(&self) -> bool {
@@ -161,7 +167,7 @@ impl Waiting {
     pub fn is_urgent(&self) -> bool {
         assert!(self.id > 0);
         let is_open = matches!(self.kind, Kind::Bug | Kind::Proof | Kind::Fix);
-        is_open && self.is_urgent
+        (is_open || self.is_report()) && self.is_urgent
     }
 
     pub fn turn(&self) -> Rank {
@@ -169,7 +175,7 @@ impl Waiting {
         let turn = [self.rank, self.rank.min(Rank::Asked)][usize::from(is_found)];
         let turn = turn.with_urgent(self.is_urgent());
         assert!(turn <= self.rank);
-        assert!(is_found || turn == self.rank);
+        assert!(is_found || self.is_report() || turn == self.rank);
         turn
     }
 

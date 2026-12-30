@@ -443,7 +443,7 @@ impl Receipt {
         assert!(self.own.is_none() || self.merged.is_some());
         assert!(self.before.is_none() || self.own.is_some());
         let is_red = self.gate == Gate::Failed && self.own != Some(Gate::Passed);
-        self.merged.is_some() && is_red && self.before != Some(Gate::Failed)
+        self.merged.is_some() && is_red && (self.is_sent_back || self.before != Some(Gate::Failed))
     }
 }
 

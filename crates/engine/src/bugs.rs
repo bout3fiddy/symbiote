@@ -296,9 +296,24 @@ impl Repo {
 
     pub(crate) fn remind(&self, run: &Trace, sheet: &mut Sheet) -> Result<()> {
         let key = run.fingerprint.as_deref();
-        let (runs, _) = related(&self.store().open()?, Some(run.run.id), key)?;
+        let db = self.store().open()?;
+        let (runs, _) = related(&db, Some(run.run.id), key)?;
         let mut refusals: Vec<_> = runs.iter().filter_map(Trace::refusal).cloned().collect();
         refusals.drain(..refusals.len().saturating_sub(REFUSALS_MAX));
+        let landed = "SELECT json_array(report.words, source.proof -> '$.candidate.edit')
+            FROM line bug JOIN line files ON files.id = bug.parent
+            JOIN line report ON report.id = files.parent AND report.kind = 'bug'
+            JOIN json_each(iif(json_valid(report.same), report.same, NULL), '$.runs') part
+            JOIN run source ON source.id = part.value
+            WHERE bug.id = ?1 AND source.proof ->> '$.candidate.edit' IS NOT NULL";
+        let mut prior =
+            rows::<(String, symbiote_core::Edit)>(&db, landed, [run.run.bug])?.into_iter();
+        if let Some((why, mut edit)) = prior.next() {
+            refusals.push(why);
+            edit.edits.extend(prior.flat_map(|(_, next)| next.edits));
+            let told = sheet.correction.get_or_insert_with(|| json!({}));
+            told["prior"]["approved_patch"] = json!(crate::round::case::patch(&edit));
+        }
         if refusals.is_empty() {
             return Ok(());
         }

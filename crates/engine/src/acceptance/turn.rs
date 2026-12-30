@@ -454,12 +454,10 @@ impl Repo {
     pub(super) fn end(
         &self,
         ended: &[(Row, Receipt)],
-        told: Option<&str>,
-        passed: Vec<String>,
+        finish: impl FnOnce(&Saving<'_>, u64) -> Result<()>,
     ) -> Result<Value> {
         let (row, receipt) = ended.first().context("nothing ended")?;
         let id = row.run.context("missing run")?;
-        assert!(told.is_none() || ended.len() == 1);
         assert!(ended.len() <= OPEN_MAX as usize);
         assert!(ended.iter().all(|(row, _)| row.outcome.is_none()));
         self.change(|db| {
@@ -489,8 +487,7 @@ impl Repo {
                 }
                 close(db, row, receipt)?;
             }
-            journal::flaked(db, id, passed)?;
-            told.map_or(Ok(()), |told| journal::explain(db, id, told))
+            finish(db, id)
         })?;
         Ok(json!({"id":id,"outcome":receipt.outcome,"delivery":receipt}))
     }

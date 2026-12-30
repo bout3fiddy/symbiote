@@ -121,8 +121,12 @@ type Due = (u64, Rank, Option<Order>);
 
 impl Look {
     pub(super) fn fresh(&self, begun: Option<Due>) -> Option<Rank> {
-        let row = self.line.offered.iter().find(|row| row.kind == Kind::Bug)?;
-        assert_eq!(row.step, Action::Prove);
+        let row = self
+            .line
+            .offered
+            .iter()
+            .find(|row| row.kind == Kind::Bug || row.is_report())?;
+        assert!(row.is_report() || row.step == Action::Prove);
         let rank = row.rank.with_urgent(row.is_urgent());
         assert!(rank <= row.rank);
         let priority = row.order(self.ordinary_ms);

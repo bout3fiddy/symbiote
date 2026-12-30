@@ -188,9 +188,7 @@ fn overtakes(mut run: Burst, (first, second): (u64, u64), fails: bool) -> Result
     run.host.main_running = false;
     let red = fails.then(|| (run.host.main.clone(), Gate::Failed));
     run.host.told.extend(red);
-    for _ in 0..=u32::from(fails) {
-        run.step(second)?;
-    }
+    run.step(second)?;
     let left = fixes(&run.repo, true)?;
     if fails {
         assert_eq!(left, [second], "a passed main confirms what it holds");
@@ -220,7 +218,7 @@ fn confirms(
     reds: &[u64],
     running: Option<u64>,
 ) -> Result<()> {
-    let is_sure = reds.len() > 2 && running.is_none();
+    let is_sure = running.is_none();
     let earlier = run.host.main.clone();
     crowd(&mut run, first)?;
     run.host.branch_running = false;
@@ -239,19 +237,17 @@ fn confirms(
     run.step(second)?;
     assert_eq!(run.host.merges, 2);
     let mut left = vec![first, second];
-    left.extend(if is_sure { 105..=108 } else { 104..=108 });
-    assert_eq!(
-        fixes(&run.repo, true)?,
-        left,
-        "sure of a red main: {is_sure}"
-    );
+    let last = *reds.last().context("missing red")?;
+    left.extend(if is_sure { last + 1 } else { 104 }..=108);
+    assert_eq!(fixes(&run.repo, true)?, left, "late failure ignored");
     let told = |id| Ok::<_, anyhow::Error>(run.repo.inspect(id, false)?["delivery"].clone());
     for (id, own) in [(103, "passed"), (102, "missing")] {
         assert_eq!([&told(id)?["own"], &told(id)?["gate"]], [own, "passed"]);
     }
     assert_eq!(told(104)?["before"] == "passed", is_sure, "wrong blame");
     let came_back = &run.repo.report(200)?["north_star"]["came_back"];
-    assert_eq!(*came_back, u32::from(is_sure), "blamed without proof");
+    let failed = if is_sure { reds.len() } else { 0 };
+    assert_eq!(*came_back, failed, "blamed without proof");
     let Some(running) = running else {
         return Ok(());
     };
@@ -300,9 +296,8 @@ fn cancelled(mut run: Burst, first: u64) -> Result<()> {
         run.host.reruns, 1,
         "pushed the newer commit out of the queue"
     );
-    (run.host.main_running, run.host.failures) = (false, 1);
-    assert_eq!(run.step(first)?["rerun"], true);
-    assert_eq!(run.host.rerun, Some(newer));
+    run.host.main_running = false;
+    assert_eq!(run.host.main, newer);
     let landed = run.step(first)?;
     let both = [&landed["delivery"]["own"], &landed["delivery"]["gate"]];
     assert_eq!(both, ["missing", "passed"], "blamed a push nobody checked");
@@ -358,7 +353,6 @@ fn fails(mut run: Burst, first: u64, second: u64) -> Result<()> {
         assert_eq!(tried["pending"]["tries"], 0, "blamed for a broken main");
     }
     assert_eq!(run.host.reruns, 0, "checked again on a broken main");
-    assert_eq!(run.step(first)?["rerun"], true);
     let failed = run.step(first)?;
     assert_eq!(failed["outcome"], "landed");
     assert_eq!(failed["delivery"]["gate"], "failed");

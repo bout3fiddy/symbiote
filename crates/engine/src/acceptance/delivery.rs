@@ -4,7 +4,6 @@ use symbiote_core::accept::{Next, is_refused, overdue, withdraw};
 use symbiote_core::{Action, Severity, Step as Check};
 
 const SETTLED_MAX: usize = 8;
-const REDS_SURE: usize = 3;
 
 enum Failure {
     Stale,
@@ -154,7 +153,10 @@ impl Repo {
                 receipt.is_sent_back = send_back;
                 let why = Some(told.text.as_str()).filter(|s| !s.is_empty());
                 receipt.note = why.filter(|_| regression.is_none()).map(str::to_owned);
-                Step::Ended(self.end(&[(fix.row.clone(), receipt)], why, passed)?)
+                Step::Ended(self.end(&[(fix.row.clone(), receipt)], |db, id| {
+                    journal::flaked(db, id, passed)?;
+                    why.map_or(Ok(()), |text| journal::explain(db, id, text))
+                })?)
             } else {
                 Step::Reruns
             }
@@ -486,9 +488,6 @@ impl Repo {
         assert!(matches!(gate, Gate::Passed | Gate::Failed));
         assert!(fix.job.is_merged());
         if gate == Gate::Failed {
-            if remote.rerun(policy, &observed.current)? {
-                return Ok(Step::Reruns);
-            }
             let earlier = &main.merged[1..];
             let next = self.confirm_earlier(earlier, policy, remote, &observed.current, None)?;
             if next != Next::Learn {
@@ -519,19 +518,24 @@ impl Repo {
         assert!(sha(current));
         assert!((1..=SETTLED_MAX).contains(&merged.len()));
         let mut ended = vec![];
+        let mut reports = vec![];
+        let mut latest: Option<Checks> = None;
         for row in merged {
             let job = row.approval()?;
             let head = job.phase.sha().context("missing merged revision")?;
             let own = remote.checks(policy, &policy.branch, head)?;
             let is_kept = head == current || remote.contains(policy, head, current)?;
             let mut receipt = job.receipt(Outcome::Landed, gate, Some(own))?;
+            let mut parent = None;
             if receipt.is_red_after() {
-                let (before, _) = self.main_checks(remote, policy, job.parent())?;
+                let (before, base) = self.main_checks(remote, policy, job.parent())?;
+                parent = (is_kept && own == Gate::Failed).then_some(base);
                 if [own, before].contains(&Gate::Running) {
                     return Ok(None);
                 }
                 receipt.before = Some(before);
             }
+            let start = ended.len();
             ended.push((row.clone(), receipt.clone().kept(is_kept)));
             for rider in job.riders() {
                 let mut receipt = receipt.clone();
@@ -546,9 +550,22 @@ impl Repo {
                 }
                 ended.push((self.row(rider.row)?, receipt.kept(is_kept || is_left)));
             }
+            if let Some(base) = parent {
+                let (now, before) = compare(remote, policy, &policy.branch, head, Some(&base))?;
+                for (name, why) in now.regressions(&before) {
+                    if latest
+                        .as_ref()
+                        .is_none_or(|last| last.failed.contains_key(name))
+                    {
+                        reports.push(self.regression(&mut ended[start..], name, why)?);
+                    }
+                }
+                latest.get_or_insert(now);
+            }
         }
         assert!(ended.len() >= merged.len());
-        self.end(&ended, None, vec![]).map(Some)
+        self.end(&ended, |db, _| reopen::update(db, gate, latest, reports))
+            .map(Some)
     }
 
     fn confirm_earlier(
@@ -571,19 +588,27 @@ impl Repo {
                 break;
             }
             if poll.is_some() {
+                if gate == Gate::Failed {
+                    self.settle(&merged[..1], policy, remote, (gate, current))?;
+                }
                 return Ok(Next::Wait);
             }
             gates.push(gate);
         }
         let (open, held) = merged.split_at(gates.len());
-        let mut reds = (0..open.len()).filter(|&at| gates[at] == Gate::Failed);
-        let third = reds.nth(REDS_SURE - 1);
-        let sure = third.filter(|&at| !gates[at..].contains(&Gate::Running));
-        let sure = sure.map_or(&[][..], |at| &open[at..]);
+        let last = gates.iter().rposition(|g| *g == Gate::Running);
+        let mut after = last.map_or(0, |at| at + 1)..open.len();
+        let red = after
+            .find(|&at| gates[at] == Gate::Failed)
+            .unwrap_or(open.len());
+        let sure = &open[red..];
         let held = held.chunks(SETTLED_MAX).map(|rows| (rows, Gate::Passed));
         let sure = sure.chunks(SETTLED_MAX).map(|rows| (rows, Gate::Failed));
-        let is_open = gates.contains(&Gate::Running);
-        let mut next = if is_open { Next::Wait } else { Next::Learn };
+        let mut next = if last.is_some() {
+            Next::Wait
+        } else {
+            Next::Learn
+        };
         for (rows, gate) in held.rev().chain(sure.rev()) {
             let told = self.settle(rows, policy, remote, (gate, current))?;
             if told.is_none() {
@@ -654,12 +679,8 @@ impl Repo {
         assert_ne!(head, fix.job.parent());
         let policy = &fix.policy;
         let parent = fix.job.parent();
-        let results = remote.results(policy, &fix.job.branch, head, None)?;
-        let before = if gate == Gate::Missing || results.failed.is_empty() {
-            Checks::default()
-        } else {
-            remote.results(policy, &policy.branch, parent, Some(&results))?
-        };
+        let base = (gate != Gate::Missing).then_some(parent.as_str());
+        let (results, before) = compare(remote, policy, &fix.job.branch, head, base)?;
         let mut failures = results.regressions(&before);
         let regression = !failures.is_empty();
         if !regression {
@@ -937,4 +958,23 @@ impl Repo {
         let _ = above.last().unwrap_or(fix).job.clear_branch(remote);
         Ok(())
     }
+}
+
+fn compare(
+    remote: &mut impl Remote,
+    policy: &Policy,
+    branch: &str,
+    head: &str,
+    base: Option<&str>,
+) -> Result<(Checks, Checks)> {
+    assert!(!branch.is_empty());
+    assert_ne!(base, Some(head));
+    let now = remote.results(policy, branch, head, None)?;
+    let before = match base {
+        Some(at) if !now.failed.is_empty() => {
+            remote.results(policy, &policy.branch, at, Some(&now))?
+        }
+        _ => Checks::default(),
+    };
+    Ok((now, before))
 }

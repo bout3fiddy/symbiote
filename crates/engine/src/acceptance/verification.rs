@@ -116,7 +116,9 @@ impl Repo {
         };
         let why = (end == Outcome::Rejected).then(|| error.to_string());
         let receipt = self.local_receipt(end, None, why.clone());
-        self.end(&[(row.clone(), receipt)], why.as_deref(), vec![])?;
+        self.end(&[(row.clone(), receipt)], |db, id| {
+            why.map_or(Ok(()), |text| journal::explain(db, id, &text))
+        })?;
         Err(error)
     }
 

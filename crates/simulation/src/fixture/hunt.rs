@@ -207,6 +207,7 @@ impl Model for Crew<'_> {
                 let answer = by_rule(&stage["request"], |told| match (self.verdict, step) {
                     ("stubborn", "find") => json!({"differs":MISREAD,"quotes":quotes}),
                     ("gone", "find") => json!({"how":"It is gone.","files":[]}),
+                    ("one place", "find") => at("range.ts"),
                     ("two places", "find") => json!({"places":[at("range.ts"), at("other.ts")]}),
                     _ => answers(step, 0, told),
                 });
