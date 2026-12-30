@@ -188,7 +188,7 @@ fn kept_replay() -> Result<()> {
     let fix = |text: &str| named(case, [TEST, NAME, text]);
     let good = fix(&file(&test(NAME, &red)));
     asked_again(case, &file(&test(NAME, &red)))?;
-    out_of_reach(case)?;
+    out_of_reach(case, &good)?;
     endless_log(case)?;
     broken_machine(case, &good)?;
     let bare = case.fix();
@@ -643,7 +643,7 @@ fn checked_on(
     Ok((team.sandbox.trips, stages, team.sandbox.lost))
 }
 
-fn out_of_reach(case: Sample) -> Result<()> {
+fn out_of_reach(case: Sample, good: &Value) -> Result<()> {
     let dir = tempdir()?;
     let repo = init(dir.path(), case)?;
     switch_on(&repo)?;
@@ -655,7 +655,17 @@ fn out_of_reach(case: Sample) -> Result<()> {
         }
         repo.plan(repo.discover(Some(case.runtime))?, case.runtime)
     };
-    assert_eq!(place(false)?.kept_test, Ok(TEST.into()));
+    let plan = place(false)?;
+    assert_eq!(plan.kept_test, Ok(TEST.into()));
+    let snapshot = repo.snapshot(&plan)?;
+    let mut fix = good.clone();
+    fix["parts"] = json!([{"pieces":[0,1],"test":NAME},{"pieces":[0,1],"test":OTHER}]);
+    let edit = whole(snapshot.path(), fix)?;
+    assert!(edit.is_split(2));
+    let why = snapshot
+        .kept_tests(&plan, &edit)
+        .expect_err("missing companion test");
+    assert!(why.contains("no fix without its test"), "{why}");
     std::os::unix::fs::symlink("gone.ts", &file)?;
     let none = Err("no test file here may be changed");
     let plan = place(true)?;

@@ -45,7 +45,8 @@ pub(super) fn replay() -> Result<()> {
     prove(&repo, &mut team(vec![])?, TITLES.len())?;
     kept(&repo)?;
     type Play = (Vec<(usize, Quirk)>, Option<&'static str>, &'static [usize]);
-    let plays: [Play; 7] = [
+    let plays: [Play; 8] = [
+        (vec![(1, Wrong("two"))], None, &[3, 3]),
         (
             vec![(1, Misnumbered), (2, Wrong("three")), (3, Cut)],
             None,
@@ -330,12 +331,17 @@ fn moved(source: &Repo, gone: Option<&str>) -> Result<()> {
     let (end, merges) = rebase::settle(&repo, run, &mut watch)?;
     assert_eq!((&*end, merges), due);
     assert_eq!(watch.1, vec![true; merges as usize], "a finder may approve");
-    let landed = |bug: &Row| bug.outcome == Some(Outcome::Landed);
-    let landed = listed(&repo, Kind::Bug)?
-        .iter()
-        .filter(|bug| landed(bug))
-        .count();
-    assert_eq!(landed, 3 * merges as usize, "closed without a proof");
+    let bugs = listed(&repo, Kind::Bug)?;
+    assert_eq!(bugs.len(), TITLES.len());
+    let merged = &repo.inspect(run, false)?["delivery"]["merged"];
+    assert_eq!(merged.is_string(), gone.is_none());
+    for bug in bugs {
+        assert_eq!(bug.outcome == Some(Outcome::Landed), gone.is_none());
+        if gone.is_none() {
+            let own = repo.inspect(bug.run.context("no run")?, false)?;
+            assert_eq!(own["delivery"]["merged"], *merged, "{}", bug.words);
+        }
+    }
     Ok(())
 }
 

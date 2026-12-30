@@ -442,7 +442,7 @@ impl Model for Listing {
             let says = self.says.iter().find(is_own);
             let says = says.map_or(&[][..], |(_, says)| says);
             let is_vague = std::mem::take(&mut self.is_vague);
-            let bugs = (0..2).map(|nr| {
+            let bugs = (0..2).rev().map(|nr| {
                 let ways = json!([{"way": "x", "where": "a.ts:1", "closed": false}]);
                 let mut own = match says.contains(&nr) {
                     true => json!({"approve": false, "reason": self.reason, "summary": "x",

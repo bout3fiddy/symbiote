@@ -240,6 +240,10 @@ pub(super) fn piles() {
         assert_eq!(found.why, due, "two bugs, two waits");
         assert_eq!(found.waited, [(4, now_ms - 4), (9, now_ms - 9)]);
     }
+    let deadline = two[1].since_ms + minutes(60);
+    two[0].since_ms = deadline - minutes(1);
+    assert_eq!(Left::of(&two, &[4, 9], deadline - 1).why, Why::Early);
+    assert_eq!(Left::of(&two, &[4, 9], deadline).why, Why::Due);
     two[1].is_asked = true;
-    assert_eq!(Left::of(&two, &[9, 4], 9).why, Why::Asked);
+    assert_eq!(Left::of(&two, &[9, 4], deadline - 1).why, Why::Asked);
 }

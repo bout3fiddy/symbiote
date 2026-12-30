@@ -29,6 +29,7 @@ struct Hands {
     is_tangled: bool,
     is_red: bool,
     fails_first: bool,
+    draft_nano_usd: Option<u64>,
     never_fits: bool,
     is_mended: bool,
     is_split: bool,
@@ -147,7 +148,7 @@ impl Hands {
         let parts: Vec<_> = parts.collect();
         let is_list = titles.len() > 1;
         sheet.meter.model = Some(MODELS[0].into());
-        sheet.meter.estimated_nano_usd = Some(DRAFT_NANO_USD);
+        sheet.meter.estimated_nano_usd = self.draft_nano_usd.take().or(Some(DRAFT_NANO_USD));
         sheet.meter.input_tokens = Some(OUTPUT_TOKENS);
         sheet.meter.output_tokens = Some(OUTPUT_TOKENS);
         Ok(Reply::Repair(Some(Edit {
@@ -160,6 +161,9 @@ impl Hands {
 
     fn review(&mut self, step: &Step, titles: &[String], sheet: &mut Sheet) -> Reply {
         sheet.meter = votes();
+        for (call, cost) in sheet.meter.calls.iter_mut().zip([10, 11]) {
+            call.estimated_nano_usd = Some(cost);
+        }
         assert!(!sheet.exclude_models.is_empty(), "the writer may review");
         let is_out = |title: &String| self.refuses.contains(&&**title);
         let refused = titles.iter().enumerate().filter(|(_, title)| is_out(title));
@@ -450,6 +454,13 @@ fn together() -> Result<()> {
         paid(&repo, &hands)?;
         let each = DRAFT_NANO_USD / count as u64;
         assert_eq!(costs(&repo)?, vec![each; count]);
+        if count == 3 {
+            let sql = "SELECT json_group_array(value ->> '$.estimated_nano_usd' ORDER BY key)
+                FROM stage, json_each(record, '$.meter.calls')
+                WHERE record ->> '$.action' = 'review' GROUP BY run ORDER BY run";
+            let bills = repo.read::<[u64; 2]>(sql, [])?;
+            assert_eq!(bills, [[4, 5], [3, 3], [3, 3]], "shared review");
+        }
         let drafts = "SELECT json_quote(record ->> '$.duration_ms') FROM stage
             WHERE record ->> '$.action' = 'repair'";
         let times = repo.read::<u64>(drafts, [])?;
@@ -791,6 +802,22 @@ fn unreal() -> Result<()> {
 }
 
 fn spent() -> Result<()> {
+    let bugs = [("one", Severity::Low), ("two", Severity::Medium)];
+    let limit = Severity::Low.limit_nano_usd() + Severity::Medium.limit_nano_usd();
+    for (cost, retry) in [(limit - 1, round_of(2)), (limit, vec![])] {
+        let dir = tempdir()?;
+        let repo = proven(dir.path(), &bugs)?;
+        let mut hands = Hands {
+            fails_first: true,
+            draft_nano_usd: Some(cost),
+            ..Hands::default()
+        };
+        let mut emit = |_| {};
+        let mut controller = super::intent::controller(&repo, &mut emit);
+        controller.round(&mut hands)?.context("no draft")?;
+        let due = [vec![(Repair, 2), (Verify, 2)], retry].concat();
+        assert_eq!(work_seen(&hands), due, "spent {cost}");
+    }
     let dir = tempdir()?;
     let bugs = [("one", Severity::Low), ("two", Severity::Low)];
     let repo = proven(dir.path(), &bugs)?;
