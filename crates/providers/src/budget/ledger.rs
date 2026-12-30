@@ -298,7 +298,7 @@ impl<'a> Books<'a> {
             let away = last.is_some_and(|last| last.preferred.as_ref() != Some(key));
             let refused = last.is_some_and(|last| last.is_refused && last.key == *key);
             let moved = last.is_some_and(|last| last.key != *key);
-            (wait_ms, away, account.resting, refused, moved, share, key)
+            (wait_ms, account.resting, refused, away, moved, share, key)
         });
         let (wait_ms, .., key) = ways.min().context("no key")?;
         assert!(wait_ms >= self.accounts[key].call_wait_ms(self.now));

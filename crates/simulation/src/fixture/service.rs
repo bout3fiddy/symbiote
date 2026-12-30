@@ -793,7 +793,19 @@ fn local_keys() -> Result<()> {
     assert_eq!(first.live_width()?, 2);
     let next = first.send("any", None)?.ok().context("held back")?;
     assert_ne!(next.key, sent.key);
-    first.settle(&next, &Charge::Refused)
+    first.refused(&next, symbiote_core::pace::Refusal::Concurrency, 1)?;
+    let both = Pace::at(home, first.now_ms()? + 60_000)?;
+    let resume = |id| {
+        both.reserve("any", None, Some(id), |_| true)?
+            .ok()
+            .context("held back")
+    };
+    let retry = resume(free.id)?;
+    assert_eq!(retry.key, sent.key, "returned to the account that refused");
+    both.settle(&retry, &Charge::Answered(2_750_000_000))?;
+    let awake = resume(retry.id)?;
+    assert_eq!(awake.key, free.key, "returned to a resting account");
+    both.settle(&awake, &Charge::Answered(0))
 }
 
 fn last_call(critical: bool) -> Result<()> {

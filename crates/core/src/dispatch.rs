@@ -62,13 +62,16 @@ impl Flow {
 
     pub fn stalled(&mut self, bytes: usize, now_ms: u64) -> bool {
         assert!(bytes >= self.bytes);
+        let stalled = now_ms >= self.until_ms;
         if bytes > self.bytes {
             self.first_ms = self.first_ms.or(Some(now_ms));
-            self.until_ms = now_ms + PATIENCE_MS;
+            if !stalled {
+                self.until_ms = now_ms + PATIENCE_MS;
+            }
             self.bytes = bytes;
         }
         assert_eq!(self.first_ms.is_some(), self.bytes > 0);
-        now_ms >= self.until_ms
+        stalled
     }
 }
 

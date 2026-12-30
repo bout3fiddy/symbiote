@@ -29,6 +29,9 @@ pub(super) fn replay(repo: &Repo) -> Result<()> {
         assert!(!flow.stalled(0, deadline - 1));
         assert!(flow.stalled(0, deadline));
         assert_eq!(flow.first_ms, None);
+        assert!(flow.stalled(1, deadline));
+        assert_eq!(flow.first_ms, Some(deadline));
+        assert_eq!(flow.until_ms, deadline);
     }
     let mut slow = symbiote_core::dispatch::Flow::new(0);
     assert!(!slow.stalled(1, 40_000));
@@ -36,6 +39,7 @@ pub(super) fn replay(repo: &Repo) -> Result<()> {
     assert_eq!(slow.first_ms, Some(40_000));
     assert!(!slow.stalled(2, 124_999));
     assert!(slow.stalled(2, 125_000));
+    assert!(slow.stalled(3, 140_000));
     let found = repo.discover(Some(Runtime::Bun))?;
     let lens = Some(symbiote_core::Lens::Break);
     let plan = repo.plan_for_target(found, Runtime::Bun, "a.ts", lens, Some(ERGO))?;
