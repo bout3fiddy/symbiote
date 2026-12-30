@@ -3,8 +3,8 @@ use super::intent::{commit, cut_off, ends, killed, listed, quarters, revive};
 use super::standings::{record, stage};
 use super::told::symbiote;
 use super::*;
-use symbiote_core::FINDS_MAX;
 use symbiote_core::line::{Kind, Rank};
+use symbiote_core::{FINDS_MAX, Lens, Severity};
 use symbiote_engine::line::{Body, Progress};
 use symbiote_engine::{PROBE_BYTES_MAX, Task, now_ms};
 use symbiote_providers::catalog::ERGO;
@@ -19,6 +19,7 @@ pub(super) fn replay() -> Result<()> {
     parts(&[
         || three_finds(false),
         || three_finds(true),
+        properties,
         from_its_copy,
         known_elsewhere,
         other_promises,
@@ -205,6 +206,129 @@ fn three_finds(is_landed_first: bool) -> Result<()> {
     assert_eq!(files(&repo)?.parent, place.parent, "no look after a fix");
     let ended = quarters(&repo, "hunt")?;
     assert_eq!(ended, [0, 4, 4], "not judged find by find");
+    Ok(())
+}
+
+fn starts() {
+    use Lens::{Break, Property};
+    use symbiote_core::Hunt;
+
+    let picks = |count, serious, cost| {
+        let picked = |&seed: &u64| {
+            let hunts = (1..=count).map(|run| {
+                let lens = if run % 2 == 0 { Property } else { Break };
+                Hunt {
+                    lens,
+                    run,
+                    nano_usd: if lens == Property { cost } else { 100 },
+                    serious: if lens == Property { serious } else { 1 },
+                    weight: 1.0,
+                }
+            });
+            Lens::choose(seed, hunts) == Property
+        };
+        (1..=512).filter(picked).count()
+    };
+    let cold = picks(0, 0, 0);
+    assert!((200..312).contains(&cold));
+    assert!(picks(1, 0, 0) > 100, "a newcomer gets no turn");
+    assert!(picks(64, 0, 100) < cold);
+    assert!(picks(64, 1, 10) > cold);
+    assert!(picks(64, 2, 100) > cold);
+    assert!(picks(64, 2, 1000) < cold);
+}
+
+fn generated(path: &str) -> (Value, Value, &'static str) {
+    let test = r#"import { test, expect } from "bun:test"
+import { clampToMaximum as clamp } from "./range"
+test("limit", () => expect(clamp(2, 1)).toBe(1))
+"#;
+    let search = r#"import { test, expect } from "bun:test"
+import { clampToMaximum as clamp } from "./range"
+test("limits", () => {
+    let seed = 2
+    const actual = (limits: number[]) => limits.reduce(clamp, 2)
+    const expected = (limits: number[]) => Math.min(2, ...limits)
+    for (let i = 0; i < 128; i++) {
+        const limits = Array.from({length: 4}, () => (seed = seed * 3 % 7))
+        if (actual(limits) === expected(limits)) continue
+        while (limits.length > 1 && actual(limits.slice(1)) !== expected(limits.slice(1))) {
+            limits.shift()
+        }
+        console.log("smallest", limits.join(","))
+        expect(actual(limits)).toBe(expected(limits))
+    }
+})
+"#;
+    let write =
+        |text| json!({"command":format!("cat >{path} <<'END'\n{text}END\nbun test ./{path}")});
+    (write(search), write(test), test)
+}
+
+fn properties() -> Result<()> {
+    starts();
+    let dir = tempdir()?;
+    let repo = one(dir.path())?;
+    let next = || {
+        repo.first(repo.discover(None)?, &[ERGO])
+            .map(|(plan, _)| plan)
+    };
+    let plan = next()?;
+    assert_eq!(plan.lens, Lens::Property);
+    assert!(plan.basis.is_some());
+    let path = &plan.recipe.probe_path;
+    let (search, small, test) = generated(path);
+    let found = json!({"finding":{"title":"upper bound","breaks_invariant":true}});
+    let mut crew = team(&[search, small, found, nothing()], "")?;
+    assert_eq!(hunted(&repo, &mut crew)?, Outcome::Written);
+    assert!(crew.model.asked[1].messages.contains("smallest 1"));
+    let words = &crew.model.asked[0].messages;
+    for part in [
+        "Try to break that invariant",
+        "fixed seed",
+        "60 seconds",
+        "Drop actions",
+    ] {
+        assert!(words.contains(part), "{part}");
+    }
+    let row = listed(&repo, Kind::Bug)?.remove(0);
+    let bug = row.bug()?;
+    let hunt = bug.hunt.context("no finder")?;
+    assert_eq!(repo.inspect(hunt, false)?["lens"], "property");
+    assert_eq!(
+        bug.claim.as_ref().context("no claim")?.probe.trim(),
+        test.trim()
+    );
+    let paid = "UPDATE stage SET record = json_set(record,
+        '$.meter.calls[0].estimated_nano_usd', 1000000) WHERE run = ?1";
+    assert!(repo.write(paid, [hunt])? > 0);
+    let mut judges = team(&[], "supported")?;
+    judges.model.severity = Some(Severity::High);
+    assert_eq!(hunted(&repo, &mut judges)?, Outcome::Ready);
+    let id = repo.last_run()?;
+    let proof = repo.inspect(id, false)?;
+    let first = &proof["stages"][0];
+    assert_eq!(first["result"], "reproduced");
+    assert_eq!(
+        first["meter"]["replays"]
+            .as_array()
+            .context("no replays")?
+            .len(),
+        symbiote_core::REPLAYS
+    );
+    assert!(
+        judges
+            .model
+            .asked
+            .iter()
+            .all(|call| !call.messages.contains("let seed"))
+    );
+    landed(&repo, 0)?;
+    record(&repo, 6, 0, Outcome::Written, Value::Null)?;
+    assert_eq!(repo.inspect(6, false)?["lens"], "break");
+    assert_eq!(next()?.lens, Lens::Property);
+    repo.feedback(id, symbiote_core::Feedback::FalsePositive)?;
+    assert_eq!(next()?.lens, Lens::Break);
     Ok(())
 }
 

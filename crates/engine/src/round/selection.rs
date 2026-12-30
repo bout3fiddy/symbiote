@@ -266,10 +266,15 @@ impl Selection {
                     return Ok(());
                 }
                 let pool = fresh(&repo.searchers(id)?, hunters);
-                let lens = line::standing(&rows);
+                let standing = line::standing(&rows);
+                let lens = match standing {
+                    Some(Lens::Guards) => Lens::Guards,
+                    _ if rows.iter().any(|row| row.report().is_some()) => Lens::Break,
+                    _ => ground.history()?.lens,
+                };
                 plan = ground.plan(Request {
                     target: Some(target),
-                    lens: lens.unwrap_or_default(),
+                    lens,
                     model: None,
                     pool: &pool,
                 })?;
@@ -277,7 +282,7 @@ impl Selection {
                 assert!(hunter.is_none_or(|hunter| pool.contains(&hunter)));
                 assert_eq!(hunter.is_some(), !pool.is_empty());
                 is_so = repo.rest_on(&mut plan, &rows)?;
-                if is_so && lens.is_some() {
+                if is_so && standing.is_some() {
                     step = Step::start(!plan.guards.is_empty());
                 }
             }

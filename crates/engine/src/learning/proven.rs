@@ -22,7 +22,7 @@ const ROWS: &str = "SELECT json_array(line.id, line.parent, CASE
                 THEN iif(line.outcome = 'declined', 'wrong', 'refused')
             WHEN line.kind <> 'files' AND line.outcome = 'declined' THEN 'refused' END,
         iif(line.outcome IN ('written', 'stale'), line.run, NULL),
-        iif(up.kind = 'fix', up.run, NULL))
+        hunt.id, iif(up.kind = 'fix', up.run, NULL))
     FROM line LEFT JOIN line AS up ON up.id = line.parent
     LEFT JOIN run AS hunt ON hunt.id = line.body ->> '$.hunt'
         AND hunt.record ->> '$.run.bug' IS NOT line.id
@@ -41,6 +41,7 @@ type Told = (
     Option<String>,
     Option<u64>,
     Option<u64>,
+    Option<u64>,
 );
 type Written = (Action, String, u64, Truth, f64);
 
@@ -49,6 +50,7 @@ pub(crate) struct Proven {
     pub(crate) bugs: BTreeSet<u64>,
     pub(crate) flawed: BTreeSet<u64>,
     written: Vec<Written>,
+    pub(super) finds: BTreeMap<u64, Vec<(u64, bool)>>,
 }
 
 impl Repo {
@@ -84,8 +86,12 @@ impl Repo {
             is_new && trace.outcome == Some(Outcome::Written)
         };
         let readings: Vec<_> = traces.iter().filter(is_reading).collect();
+        let mut finds = BTreeMap::<_, Vec<_>>::new();
         let written = rows.into_iter().filter_map(|row| {
-            let (id, _, step, writer, added_ms, verdict, run, _) = row;
+            let (id, _, step, writer, added_ms, verdict, run, hunt, _) = row;
+            if let Some(hunt) = hunt {
+                finds.entry(hunt).or_default().push((id, verdict.is_some()));
+            }
             let is_other = |stage: &Stage| {
                 let reader = stage.meter.model.as_deref().map(model_family);
                 let is_known = reader.is_some_and(|reader| reader != model_family(&writer));
@@ -110,6 +116,7 @@ impl Repo {
             bugs,
             flawed,
             written,
+            finds,
         })
     }
 

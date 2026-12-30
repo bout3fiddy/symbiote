@@ -174,10 +174,15 @@ fn hunting(plan: &Plan) -> String {
             include_str!("../../prompts/objective_report.txt")
         }
         (Some(_), _) => include_str!("../../prompts/objective_invariant.txt"),
-        (None, Lens::Break) => include_str!("../../prompts/objective_break.txt"),
+        (None, Lens::Break | Lens::Property) => include_str!("../../prompts/objective_break.txt"),
         (None, Lens::Guards) => include_str!("../../prompts/objective_guards.txt"),
     };
+    let search = match plan.lens {
+        Lens::Property => include_str!("../../prompts/objective_property.txt"),
+        _ => include_str!("../../prompts/hunt_try.txt"),
+    };
     let told = rules.replace("{objective}", objective.trim_end());
+    let told = told.replace("{search}", search.trim_end());
     assert!(told.len() > rules.len());
     assert!(!told.contains("{objective}"));
     told

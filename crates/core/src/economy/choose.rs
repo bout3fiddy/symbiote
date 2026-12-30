@@ -1,5 +1,6 @@
 use super::value::{Books, Episode, Mean};
 use crate::{
+    Hunt, Lens,
     knobs::{Effort, LEVELS},
     model_family,
 };
@@ -17,6 +18,35 @@ pub struct Economy {
     gains: Vec<(f64, f64)>,
     prices: BTreeMap<(String, usize), Mean>,
     seed: Option<u64>,
+}
+
+impl Lens {
+    pub fn choose(seed: u64, hunts: impl Iterator<Item = Hunt>) -> Self {
+        let mut spent = [0.0; 2];
+        let mut gains = [luck(seed, 0), luck(seed, 1)];
+        let mut hits = 0.0;
+        for hunt in hunts {
+            assert!(hunt.run > 0);
+            assert!((0.0..=1.0).contains(&hunt.weight));
+            let at = match hunt.lens {
+                Self::Break => 0,
+                Self::Property => 1,
+                Self::Guards => continue,
+            };
+            let found = f64::from(hunt.serious) * hunt.weight;
+            spent[at] += hunt.nano_usd as f64 * hunt.weight;
+            hits += found;
+            gains[at] += found * luck(seed, hunt.run + 1);
+        }
+        let prior = (spent[0] + spent[1]).max(1.0) / hits.max(1.0);
+        let rates = [0, 1].map(|i| gains[i] / (spent[i] + prior));
+        assert!(rates.iter().all(|rate| rate.is_finite() && *rate > 0.0));
+        if rates[1] > rates[0] {
+            Self::Property
+        } else {
+            Self::Break
+        }
+    }
 }
 
 impl Economy {

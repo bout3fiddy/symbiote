@@ -313,6 +313,7 @@ pub(crate) struct Quick {
 
 #[derive(Default)]
 pub(crate) struct History {
+    pub lens: symbiote_core::Lens,
     pub blocked: BTreeMap<String, u64>,
     pub landed: Vec<crate::Trace>,
     pub refuted: Vec<(String, RefutedNote)>,

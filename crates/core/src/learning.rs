@@ -8,6 +8,15 @@ pub enum Lens {
     #[default]
     Break,
     Guards,
+    Property,
+}
+
+pub struct Hunt {
+    pub lens: Lens,
+    pub run: u64,
+    pub nano_usd: u64,
+    pub serious: u32,
+    pub weight: f64,
 }
 
 #[derive(Clone, Copy, Serialize, Deserialize, Debug, Eq, PartialEq)]
