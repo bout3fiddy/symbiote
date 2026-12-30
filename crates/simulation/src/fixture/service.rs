@@ -648,7 +648,63 @@ fn local_keys() -> Result<()> {
     first.settle(&next, &Charge::Refused)
 }
 
+fn last_call(critical: bool) -> Result<()> {
+    let (dir, home) = (tempdir()?, tempdir()?);
+    let home = home.path();
+    let case = sample(Runtime::Python);
+    let repo = Arc::new(init(dir.path(), case)?);
+    let bug = report(
+        &repo,
+        "a limit is missed",
+        Some(case.path),
+        Some(case.probe.into()),
+    )?;
+    if critical {
+        let sql =
+            "UPDATE line SET body = json_set(body, '$.claim.severity', 'critical') WHERE id = ?1";
+        assert_eq!(
+            repo.write(sql, [bug["id"].as_u64().context("missing bug")?])?,
+            1
+        );
+    }
+    fs::write(
+        home.join("budget.json"),
+        r#"{"BOUNDLESS_API_KEY":{"usd_per_day":0.5}}"#,
+    )?;
+    let pace = Pace::acquire_in(home, None)?;
+    let sent = pace.send("any", None)?.ok().context("held back")?;
+    pace.settle(
+        &sent,
+        &Charge::Answered(symbiote_core::request::HOLD_NANO_USD),
+    )?;
+    let held = pace.send("any", None)?.ok().context("lost the last call")?;
+    let waiting = Pace::acquire_in(home, Some(Box::new(Offer::Free)))?;
+    assert!(!waiting.urgent_ready()?);
+    assert!((1..=symbiote_core::request::LISTED_MS).contains(&waiting.wait_ms));
+    pace.settle(&held, &Charge::Refused)?;
+    let (stage, heard) = Stage::new(&repo, home, false);
+    let settings = Settings {
+        once: true,
+        ..settings(home)
+    };
+    symbiote_service::run(&repo, &settings, &stage)?;
+    let steps = heard
+        .try_iter()
+        .filter(|event| event["event"] == "dispatch");
+    let actions = steps
+        .map(|event| event["action"].clone())
+        .collect::<Vec<_>>();
+    if critical {
+        assert_eq!(actions, ["prove", "judge"]);
+    } else {
+        assert_eq!(actions, ["prove"]);
+    }
+    Ok(())
+}
+
 pub(super) fn project_spending() -> Result<()> {
+    last_call(false)?;
+    last_call(true)?;
     local_keys()?;
     held_call(true)?;
     held_call(false)?;

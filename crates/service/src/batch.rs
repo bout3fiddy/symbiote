@@ -357,16 +357,7 @@ impl<H: Host> Pool<'_, H> {
         }
     }
 
-    fn pick(
-        &self,
-        watch: &mut Watch<H::Access>,
-        hunters: &[&str],
-        batch: &Batch,
-        width: usize,
-        flight: &mut Flight,
-        broken: &mut Broken,
-    ) -> Result<Option<Task>> {
-        assert!(batch.active() + watch.leaving.len() < self.pace.room);
+    fn is_full(&self, watch: &mut Watch<H::Access>) -> Result<bool> {
         let full = !has_room(H::MACHINE)?;
         if full != watch.is_full {
             let (reason, secs) = if full {
@@ -389,6 +380,22 @@ impl<H: Host> Pool<'_, H> {
                 })?;
                 watch.cleaning = Some((Instant::now(), worker));
             }
+        }
+        assert_eq!(full, watch.is_full);
+        Ok(full)
+    }
+
+    fn pick(
+        &self,
+        watch: &mut Watch<H::Access>,
+        hunters: &[&str],
+        batch: &Batch,
+        width: usize,
+        flight: &mut Flight,
+        broken: &mut Broken,
+    ) -> Result<Option<Task>> {
+        assert!(batch.active() + watch.leaving.len() < self.pace.room);
+        if self.is_full(watch)? {
             return Ok(None);
         }
         let project = self.service.repo.project();
@@ -409,6 +416,8 @@ impl<H: Host> Pool<'_, H> {
         let settings = self.service.settings;
         self.control(|control| {
             control.options.can_ask = places.asking < width;
+            control.options.urgent_only =
+                width == 0 && places.asking == 0 && self.pace.urgent_ready()?;
             if let Some(limit) = settings.usd_per_day {
                 let (used, paid) =
                     symbiote_providers::budget::project_today(&settings.home, &project)?;
@@ -418,7 +427,8 @@ impl<H: Host> Pool<'_, H> {
                 control.options.only_requested = flight.is_spent || places.is_over_share();
             }
             control.options.hunts = batch.hunts(places);
-            control.options.turn = places.turn;
+            let is_ordinary = !control.options.urgent_only;
+            control.options.turn = places.turn.filter(|_| is_ordinary);
             if broken.0.is_some() {
                 watch.recover(control.repo)?;
                 broken.0 = None;
@@ -440,6 +450,7 @@ impl<H: Host> Pool<'_, H> {
             repo,
             options: Options {
                 can_ask: false,
+                urgent_only: false,
                 only_requested: false,
                 turn: None,
                 waits: !(settings.once || settings.auto_land),

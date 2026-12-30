@@ -94,21 +94,24 @@ pub(crate) fn cut_off(db: &Saving<'_>, run: u64, by: CutOff) -> Result<bool> {
 impl Look {
     pub(super) fn due(
         &self,
-        (can_ask, stage): (bool, Option<Stage>),
+        options: &Options,
+        stage: Option<Stage>,
         is_out: &impl Fn(&u64) -> bool,
     ) -> Option<(u64, Rank)> {
-        let is_open = |step: Action| can_ask || step.is_free();
+        let is_open = |step: Action, rank| options.may_ask(rank) || step.is_free();
         let is_turn = |step: Option<Action>, rank| {
             stage.is_none() || rank == Rank::Urgent || step.map(Action::stage) == stage
         };
         let begun = self.line.offered.iter();
         let begun = begun.filter(|row| matches!(row.kind, Kind::Proof | Kind::Fix));
-        let begun = begun.filter(|row| is_open(row.step) && is_turn(Some(row.step), row.turn()));
-        let mut due =
-            Vec::from_iter(begun.filter_map(|row| Some((row.run?, row.turn().min(Rank::Proven)))));
+        let mut due = Vec::from_iter(begun.filter_map(|row| {
+            let rank = row.turn();
+            let open = is_open(row.step, rank) && is_turn(Some(row.step), rank);
+            open.then_some((row.run?, rank.min(Rank::Proven)))
+        }));
         for (run, step, rank) in &self.paused {
             let has_seat = |step| *rank == Rank::Urgent || self.line.seats.has(step);
-            let is_open = step.is_none_or(|step| is_open(step) && has_seat(step));
+            let is_open = step.is_none_or(|step| is_open(step, *rank) && has_seat(step));
             if is_open && is_turn(*step, *rank) {
                 due.push((*run, *rank));
             }

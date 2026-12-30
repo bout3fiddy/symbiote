@@ -128,6 +128,18 @@ impl Pace {
         Ok(width)
     }
 
+    pub fn urgent_ready(&self) -> Result<bool> {
+        assert!(self.sandbox.is_some());
+        assert!(self.room > 0);
+        self.change(|books| {
+            let mut local = self
+                .accounts
+                .keys()
+                .filter_map(|key| books.accounts.get(key));
+            Ok(local.any(|account| account.urgent_ready(books.now)))
+        })
+    }
+
     pub fn need(&self) -> Result<f64> {
         self.change(|books| {
             let accounts = self

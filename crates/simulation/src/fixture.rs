@@ -593,6 +593,7 @@ fn options() -> Options {
 fn hunting(hunts_per_day: u32) -> Options {
     Options {
         can_ask: true,
+        urgent_only: false,
         only_requested: false,
         turn: None,
         waits: false,

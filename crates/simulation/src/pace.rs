@@ -131,7 +131,9 @@ fn reserve_overnight() -> Result<()> {
     assert!(held.today.metered_calls == 0, "lost reservation");
     held.today.estimated_usd = USD_DAY - 0.25;
     held.advance(DAY_MS - 1);
-    assert!(held.hunt_wait_ms(DAY_MS) == DAY_MS, "daily overspend");
+    assert_eq!(held.hunt_wait_ms(DAY_MS), symbiote_core::request::LISTED_MS);
+    assert_eq!(held.ready(DAY_MS), 0);
+    assert!(!held.urgent_ready(DAY_MS), "daily overspend");
     held.advance(DAY_MS * 2);
     assert!(held.hunt_wait_ms(DAY_MS * 2) == 0);
     assert!(close(held.today.estimated_usd, 0.0), "missed UTC reset");

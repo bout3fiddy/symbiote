@@ -368,8 +368,24 @@ impl Account {
         until.saturating_sub(now)
     }
 
+    pub fn urgent_ready(&self, now: u64) -> bool {
+        let ready = self.day_left_usd() < RUN_USD
+            && self.can_spend(HUNT_USD)
+            && self.call_wait_ms(now) == 0
+            && self.sandbox_resume_ms <= now;
+        assert!(!ready || self.resting);
+        assert!(!ready || self.retry_ms <= now);
+        ready
+    }
+
     pub fn inference_wait_ms(&self, now: u64) -> u64 {
-        let delay = self.wait_ms(RUN_USD, now).max(self.jar.refill_ms(RUN_USD));
+        let mut delay = self.wait_ms(RUN_USD, now).max(self.jar.refill_ms(RUN_USD));
+        if delay > 0 && self.day_left_usd() < RUN_USD {
+            let urgent = self.call_wait_ms(now).max(self.jar.refill_ms(HUNT_USD));
+            if urgent > 0 {
+                delay = delay.min(urgent);
+            }
+        }
         assert!(delay > 0 || !self.resting);
         assert!(now.saturating_add(delay) >= self.jar.at_ms);
         delay

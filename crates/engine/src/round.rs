@@ -71,6 +71,14 @@ impl Turn {
     }
 }
 
+impl Options {
+    fn may_ask(&self, rank: Rank) -> bool {
+        assert!(!self.urgent_only || !self.can_ask);
+        assert!(!self.urgent_only || self.turn.is_none());
+        self.can_ask || self.urgent_only && rank == Rank::Urgent
+    }
+}
+
 impl<'a> Controller<'a> {
     pub fn pick(&mut self, held: &mut Held, hunters: &[&str]) -> Result<Option<Task>> {
         let kept = held.iter().filter(|(_, round)| round.is_some());
@@ -166,11 +174,11 @@ impl<'a> Controller<'a> {
         if is_fast && let Some(fix) = self.repo.take_recheck(now_ms()?, can_ask, &is_held) {
             return Ok(Some(Turn::Recheck(Box::new(fix))));
         }
-        let ready = |stage| look.due((can_ask, stage), &is_out);
+        let ready = |stage| look.due(&self.options, stage, &is_out);
         if self.options.turn == Some(Stage::Fix)
-            && let Some((id, _)) = ready(Some(Stage::Fix))
+            && let Some((id, rank)) = ready(Some(Stage::Fix))
         {
-            return self.go_on(held, id, tried);
+            return self.go_on(held, (id, rank), tried);
         }
         let begun = ready(None);
         let hunts_lead = self.options.hunts == Hunts::Lead && begun.is_some();
@@ -186,10 +194,10 @@ impl<'a> Controller<'a> {
                 && due.is_none_or(|(_, due)| due > rank)
                 && let Some(round) = self.start(&mut look, hunters, rank, tried, ground)?
             {
-                return Box::new(round).begin(self);
+                return Box::new(round).begin(self, rank);
             }
         }
-        let Some((id, _)) = due.or(begun) else {
+        let Some((id, rank)) = due.or(begun) else {
             if self.options.only_requested || !is_fast || waits {
                 return Ok(None);
             }
@@ -201,15 +209,15 @@ impl<'a> Controller<'a> {
                 None => self.start(&mut look, hunters, Rank::Quiet, tried, ground)?,
                 round => round,
             };
-            return round.map_or(Ok(None), |round| Box::new(round).begin(self));
+            return round.map_or(Ok(None), |round| Box::new(round).begin(self, Rank::Quiet));
         };
-        self.go_on(held, id, tried)
+        self.go_on(held, (id, rank), tried)
     }
 
     fn go_on(
         &mut self,
         held: &mut Held,
-        id: u64,
+        (id, rank): (u64, Rank),
         tried: &mut Option<Tried>,
     ) -> Result<Option<Turn>> {
         assert!(id > 0);
@@ -217,16 +225,16 @@ impl<'a> Controller<'a> {
         *tried = None;
         self.repo.seed()?;
         *tried = Some(Tried::Run(id));
-        self.resume(held, id)
+        self.resume(held, id, rank)
     }
 
-    fn resume(&mut self, held: &mut Held, id: u64) -> Result<Option<Turn>> {
+    fn resume(&mut self, held: &mut Held, id: u64, rank: Rank) -> Result<Option<Turn>> {
         let (next, row) = self.repo.begun(id)?;
         let known = held.remove(&id).flatten();
         assert!(known.iter().all(|round| round.ticket.id == id));
         if let Some(mut round) = known.filter(|round| json!(round.next) == next) {
             round.row = row;
-            return round.begin(self);
+            return round.begin(self, rank);
         }
         let run = self.repo.trace(id)?.context("missing trace")?;
         assert!(!run.is_pending());
@@ -250,7 +258,7 @@ impl<'a> Controller<'a> {
             next,
             row,
         };
-        Box::new(round).begin(self)
+        Box::new(round).begin(self, rank)
     }
 
     pub fn work(
@@ -385,7 +393,7 @@ impl<'a> Controller<'a> {
         tried: &mut Option<Tried>,
         ground: &mut Ground<'a>,
     ) -> Result<Option<Round>> {
-        let (line, can_ask, can_hunt) = (&look.line, self.options.can_ask, look.can_hunt);
+        let (line, can_ask, can_hunt) = (&look.line, self.options.may_ask(rank), look.can_hunt);
         assert!(can_ask || !can_hunt);
         let is_turn = rank == Rank::Quiet || rank == Rank::Own && self.options.turn.is_none();
         let is_open = can_ask && is_turn && line.seats.has(Action::Hunt);
@@ -694,11 +702,15 @@ impl Round {
         self.evidence(db, &self.next.step)
     }
 
-    fn begin(mut self: Box<Self>, controller: &mut Controller<'_>) -> Result<Option<Turn>> {
+    fn begin(
+        mut self: Box<Self>,
+        controller: &mut Controller<'_>,
+        rank: Rank,
+    ) -> Result<Option<Turn>> {
         if self.next.step.action().is_none() {
             return self.finish(controller).map(Some);
         }
-        let can_ask = controller.options.can_ask;
+        let can_ask = controller.options.may_ask(rank);
         let is_open = |step: &Step| step.action().filter(|step| can_ask || step.is_free());
         if is_open(&self.next.step).is_none() {
             return Ok(None);
