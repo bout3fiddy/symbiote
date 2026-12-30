@@ -413,9 +413,8 @@ fn conclude(
     assert!((1..=LISTED_MAX).contains(&count));
     let mut refused = vec![];
     let known = |nr, reply| match reply {
-        Reply::WrongInvariant | Reply::SourcesDisagree if nr > 0 || !has_rule => {
-            Reply::Judge(false)
-        }
+        Reply::WrongInvariant | Reply::SourcesDisagree if nr > 0 => Reply::Review(false),
+        Reply::WrongInvariant | Reply::SourcesDisagree if !has_rule => Reply::Judge(false),
         reply => reply,
     };
     for (nr, ballot) in ballots.iter().enumerate() {

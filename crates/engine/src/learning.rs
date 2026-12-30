@@ -303,7 +303,7 @@ pub struct Advice {
 
 #[derive(Serialize, Deserialize, Default)]
 #[serde(deny_unknown_fields)]
-struct Seed {
+pub(crate) struct Seed {
     commits: BTreeMap<String, Vec<String>>,
 }
 
@@ -466,7 +466,7 @@ impl Repo {
         }))
     }
 
-    fn seed(&self) -> Result<Seed> {
+    pub(crate) fn seed(&self) -> Result<Seed> {
         let path = self.state_dir.join("seed.json");
         if !path.try_exists()? {
             return Ok(Seed::default());

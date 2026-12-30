@@ -170,8 +170,7 @@ impl<'a> Controller<'a> {
         if self.options.turn == Some(Stage::Fix)
             && let Some((id, _)) = ready(Some(Stage::Fix))
         {
-            *tried = Some(Tried::Run(id));
-            return self.resume(held, id);
+            return self.go_on(held, id, tried);
         }
         let begun = ready(None);
         let hunts_lead = self.options.hunts == Hunts::Lead && begun.is_some();
@@ -204,6 +203,19 @@ impl<'a> Controller<'a> {
             };
             return round.map_or(Ok(None), |round| Box::new(round).begin(self));
         };
+        self.go_on(held, id, tried)
+    }
+
+    fn go_on(
+        &mut self,
+        held: &mut Held,
+        id: u64,
+        tried: &mut Option<Tried>,
+    ) -> Result<Option<Turn>> {
+        assert!(id > 0);
+        assert!(held.get(&id).is_none_or(Option::is_some));
+        *tried = None;
+        self.repo.seed()?;
         *tried = Some(Tried::Run(id));
         self.resume(held, id)
     }
@@ -409,10 +421,11 @@ impl<'a> Controller<'a> {
     fn ground<'b>(&self, known: &'b mut Ground<'a>) -> Result<&'b Planning<'a>> {
         let inventory = self.inventory()?;
         if let Some((ground, Some(mark))) = known.as_ref()
+            && ground.inventory.base == inventory.base
             && ground.inventory.guidance == inventory.guidance
             && !mark.is_moved()?
         {
-            assert_eq!(ground.inventory.base, inventory.base);
+            assert_eq!(ground.runtime, inventory.selection());
         } else {
             let is_settled = self.repo.study(&inventory)?;
             let mark = self.repo.store().mark()?;

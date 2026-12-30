@@ -198,7 +198,7 @@ const BASICS: [Scene; 6] = [
     ("concurrent work", recovery::queue_replay),
 ];
 
-const SCENES: [Scene; 66] = [
+const SCENES: [Scene; 67] = [
     ("git objects", objects::replay),
     ("subprocess pipes", pipes::replay),
     ("broken base", broken_base::replay),
@@ -263,6 +263,7 @@ const SCENES: [Scene; 66] = [
     ("copies on another machine", away::replay),
     ("unread past", ground::unread_past),
     ("file freed between", ground::freed_between),
+    ("commit between", ground::moved_between),
     ("policy between", ground::allowed_between),
     ("document gone between", ground::gone_between),
 ];

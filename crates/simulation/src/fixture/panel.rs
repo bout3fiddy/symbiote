@@ -524,7 +524,6 @@ fn together(plan: &mut Plan, snap: &Snapshot) -> Result<()> {
         let unreal = match reason {
             "invalid_probe" => vec![(1, Reply::InvalidProbe)],
             "wrong_behavior" => vec![(0, Reply::Judge(false))],
-            "wrong_invariant" => vec![(1, Reply::Judge(false))],
             _ => vec![],
         };
         assert!(sheet.unreal == unreal, "{case}: {:?}", sheet.unreal);

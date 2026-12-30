@@ -1,4 +1,4 @@
-use super::intent::start;
+use super::intent::{commit, start};
 use super::*;
 use std::cell::RefCell;
 use symbiote_engine::Task;
@@ -61,9 +61,19 @@ pub(super) fn unread_past() -> Result<()> {
         let known = repo.read::<(u32, String)>(sql, [bug])?;
         assert_eq!(known, [(0, "waiting".into())], "the bug pays for it");
     }
-    fs::remove_file(seed)?;
-    pick(&repo, &mut held, None)?.context("nothing was picked")?;
+    fs::remove_file(&seed)?;
+    let run = pick(&repo, &mut held, None)?.context("nothing was picked")?;
+    let run = run.run;
     assert_eq!(repo.working()?[0].action, Action::Prove);
+    assert_eq!(repo.recover(&|_| false)?, [run]);
+    fs::write(&seed, "{")?;
+    let mut held = Held::new();
+    assert!(pick(&repo, &mut held, None).is_err(), "read a broken file");
+    let known = repo.inspect(run, false)?;
+    assert!(known["outcome"].is_null(), "the run pays for it");
+    fs::remove_file(&seed)?;
+    let next = pick(&repo, &mut held, None)?.context("nothing goes on")?;
+    assert_eq!(next.run, run);
     Ok(())
 }
 
@@ -84,6 +94,25 @@ pub(super) fn freed_between() -> Result<()> {
     };
     let next = pick(&repo, &mut held, Some(Box::new(end)))?;
     assert_eq!(target(&repo, next)?, own, "still takes the file for held");
+    Ok(())
+}
+
+pub(super) fn moved_between() -> Result<()> {
+    let dir = tempdir()?;
+    let repo = start(dir.path())?;
+    let mut held = Held::new();
+    for _ in 0..2 {
+        pick(&repo, &mut held, None)?.context("nothing was picked")?;
+    }
+    let known = repo.clone();
+    let text = "export const next = (n: number) => n + 1\n";
+    let change = move || commit(&known, "added.ts", Some(text));
+    let next = pick(&repo, &mut held, Some(Box::new(change)))?;
+    assert_eq!(
+        target(&repo, next)?,
+        "added.ts",
+        "goes by the commit of before"
+    );
     Ok(())
 }
 
