@@ -39,6 +39,7 @@ pub(super) fn replay(case: Sample) -> Result<()> {
     let lives = [
         (Twist::Late, "landed", 1, 2),
         (Twist::Dirty, "landed", 0, 3),
+        (Twist::Dirty, "stale", 0, 2),
         (Twist::Once, "landed", 0, 2),
         (Twist::Guard, "rejected", 0, 1),
         (Twist::Reworded, "landed", 0, 1),
@@ -62,7 +63,10 @@ pub(super) fn replay(case: Sample) -> Result<()> {
             }
             assert_eq!(host.merges, 0);
         }
-        if twist == Twist::Dirty {
+        if twist == Twist::Dirty && end == "stale" {
+            assert_eq!(repo.write(lost::SENT, [id])?, 1);
+            assert!(!repo.is_recheck_due(ANY_TIME));
+        } else if twist == Twist::Dirty {
             assert_eq!(probe.verify_calls, 2);
             probe.twist = None;
             advance(&repo, case, Change::Disjoint)?;

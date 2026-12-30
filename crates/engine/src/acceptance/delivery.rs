@@ -198,6 +198,9 @@ impl Repo {
     ) -> Result<Option<Check>> {
         assert!(job.proven_on.is_some());
         let step = match self.recheck_step(trace, job) {
+            Ok(None) if observed.settling(job) && overdue(job.sent_ms, crate::now_ms()?) => {
+                return Ok(Some(Check::Stop(Outcome::Stale)));
+            }
             Err(error) if !observed.settling(job) && error.is::<Unfit>() => return Ok(None),
             step => step?,
         };
