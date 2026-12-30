@@ -443,12 +443,12 @@ fn project_checks() -> Result<()> {
         let reply = check_sandbox(&mut sandbox, &step, &plan, &snapshot, &mut sheet)?;
         assert!(!reply.repair_failed(), "{:?}", sheet.correction);
         let due = match shared {
-            true => ["zig build test", "zig test ./left_test.zig"],
-            false => ["zig test ./left.zig", "zig test ./inner/right.zig"],
+            true => &["zig test ./left_test.zig"][..],
+            false => &["zig test ./left.zig", "zig test ./inner/right.zig"],
         };
         assert_eq!(sheet.passed, due);
         let checks = sheet.meter.checks.iter().filter(|one| one.phase == "check");
-        assert!(checks.map(|one| one.index).eq([0, 1]));
+        assert!(checks.map(|one| one.index).eq(0..due.len()));
     }
     Ok(())
 }

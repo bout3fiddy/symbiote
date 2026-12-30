@@ -8,7 +8,7 @@ use crate::sandbox::Unavailable;
 use anyhow::{Context, Result, bail, ensure};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use std::path::Path;
+use std::collections::BTreeSet;
 use std::time::Instant;
 use symbiote_core::{Candidate, Claim, Observation, Proof};
 use symbiote_core::{REPLAYS, Reply, Step, reproduced};
@@ -298,19 +298,19 @@ impl Checks<'_> {
             assert!(!existing || neighbors.is_empty());
             let is_only = recipe.checks.len() == 1;
             let count = usize::from(!is_only || neighbors.is_empty());
-            let folder = Path::new(&recipe.probe_path).parent();
-            let local = |own: &Recipe| Path::new(&own.probe_path).parent() == folder;
-            let mut sources = paths
-                .iter()
-                .filter(|path| plan.editable.contains_key(*path));
-            let here = Path::new(&plan.target).parent();
-            let nearby = sources.all(|path| Path::new(path).parent() == here);
-            if nearby && !self.combined && self.extra.iter().all(|(_, own)| local(own)) {
-                recipe.checks.truncate(count);
-            }
-            if !neighbors.is_empty() {
-                let refs: Vec<_> = neighbors.iter().map(String::as_str).collect();
-                for command in hardening_commands(plan, &refs) {
+            let bare = |argument: &String| argument.trim_start_matches("./").to_owned();
+            let is_other = |path: String| path != plan.target && paths.contains(&path);
+            let mut nr = 0;
+            recipe.checks.retain(|command| {
+                nr += 1;
+                let names_other = command.iter().map(bare).any(is_other);
+                nr <= count || self.combined || names_other
+            });
+            let named: Vec<_> = recipe.checks.iter().flatten().map(bare).collect();
+            let left = neighbors.iter().filter(|path| !named.contains(path));
+            let left: Vec<_> = left.map(String::as_str).collect();
+            if !left.is_empty() {
+                for command in hardening_commands(plan, &left) {
                     if !recipe.checks.contains(&command) {
                         recipe.checks.push(command);
                     }
@@ -332,6 +332,11 @@ impl Checks<'_> {
             && let Some(command) = &plan.mutation_verify
         {
             assert!(recipe.checks.contains(command));
+        }
+        if self.is_fast {
+            let mut seen = BTreeSet::new();
+            let mut patient = recipe.patient().checks.into_iter();
+            recipe.checks.retain(|_| seen.insert(patient.next()));
         }
         assert_eq!(recipe.runtime, plan.recipe.runtime);
         recipe
