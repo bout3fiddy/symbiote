@@ -2,6 +2,7 @@ use super::dropped::read;
 use anyhow::{Result, ensure};
 use std::io::Write;
 use std::net::{Ipv4Addr, TcpListener};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::Duration;
 use symbiote_providers::github::agent;
@@ -45,6 +46,7 @@ fn asked(head: &str, text: &str, wait: Duration) -> Result<bool> {
         Ok(())
     };
     let agent = agent();
+    let done = AtomicBool::new(false);
     thread::scope(|scope| {
         let first = scope.spawn(|| answer(head, text));
         let told = agent.get(&url).call();
@@ -54,14 +56,19 @@ fn asked(head: &str, text: &str, wait: Duration) -> Result<bool> {
         listener.set_nonblocking(true)?;
         let second = scope.spawn(|| {
             for _ in 0..100 {
+                let finished = done.load(Ordering::Acquire);
                 if answer("200 Any", "").is_ok() {
                     return true;
+                }
+                if finished {
+                    break;
                 }
                 thread::sleep(Duration::from_millis(5));
             }
             false
         });
         let is_told = agent.get(&url).call().is_ok();
+        done.store(true, Ordering::Release);
         let is_asked = second.join().expect("the host stopped");
         ensure!(is_told == is_asked, "{why}: an answer without a question");
         ensure!(is_told || why.contains("asked for a pause"), "{why}");

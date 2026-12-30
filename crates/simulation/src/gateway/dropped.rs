@@ -1,4 +1,4 @@
-use crate::pace::booked;
+use crate::pace::{booked, booked_with};
 use anyhow::{Context, Result, bail, ensure};
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Read, Write};
@@ -190,16 +190,28 @@ fn keys() -> Keys {
 
 fn play(scene: &Scene) -> Result<()> {
     let dir = tempdir()?;
-    let pace = Pace::acquire_in(dir.path(), None)?;
+    let start = now_ms()?;
+    let pace = Pace::at(dir.path(), start)?;
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
     let address = listener.local_addr()?;
     thread::scope(|scope| {
-        let server = scope.spawn(|| serve(&listener, dir.path(), scene));
+        let server = scope.spawn(|| serve(&listener, dir.path(), scene, &pace));
         let goodbye = Goodbye(address);
         let api = format!("http://{address}/v1");
         let mut model = Boundless::at(&api, keys(), &pace, || false);
         let told = converse(&mut model, &pace, dir.path(), scene);
         told.with_context(|| format!("{:?} listed at {}", scene.answer, scene.listed_at))?;
+        let elapsed = pace.now_ms()? - start;
+        let expected = match scene.answer {
+            Unpriced => 8_000,
+            Cut | Status(502 | 503) => match scene.listed_at {
+                1 if scene.list == List::Readable => 5_000,
+                2 => 7_000,
+                _ => 12_000,
+            },
+            _ => 0,
+        };
+        assert_eq!(elapsed, expected, "wrong listing schedule");
         drop(goodbye);
         let asked = server.join().expect("the provider stopped")?;
         assert_eq!(asked, 1 + usize::from(scene.is_settled()));
@@ -226,6 +238,7 @@ fn converse(model: &mut Boundless<'_>, pace: &Pace, home: &Path, scene: &Scene) 
     assert_eq!(usage.estimated_nano_usd, paid);
     let is_sent = !matches!(scene.answer, Status(400..=402 | 429));
     assert_eq!(usage.request, is_sent.then_some(1));
+    let booked = |home: &Path| booked_with(home, &Pace::at(home, pace.now_ms()?)?);
     let paid = paid.unwrap_or_default();
     assert_eq!(booked(home)?, (paid, u32::from(scene.is_open)));
     let held = pace.send(GLM, Some(&origin))?;
@@ -271,14 +284,14 @@ fn price(profile: Profile) -> Result<u64> {
     price.context("missing price")
 }
 
-fn serve(listener: &TcpListener, home: &Path, scene: &Scene) -> Result<usize> {
+fn serve(listener: &TcpListener, home: &Path, scene: &Scene, pace: &Pace) -> Result<usize> {
     let (mut asked, mut looks, mut rows, mut is_blind) = (0, 0, vec![], false);
     loop {
         let (mut stream, _) = listener.accept()?;
         let (line, body) = read(&stream)?;
         if line.starts_with("POST /v1/chat/completions ") {
             let model = &serde_json::from_slice::<Value>(&body)?["model"];
-            let now = now_ms()?;
+            let now = pace.now_ms()?;
             if rows.is_empty() {
                 rows.push(row(home, "other", model, 1_000_000, now - EARLIER_MS)?);
             }

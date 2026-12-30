@@ -39,6 +39,8 @@ const _: () = {
     assert!(CONNECT_SECS * 1000 < PATIENCE_MS);
     assert!(PATIENCE_MS + REQUEST_BYTES_MAX as u64 / 10 < TIMEOUT_SECS * 1000);
     assert!(LIST_SECS < CONNECT_SECS);
+    assert!(LOOKS_MS[0] >= LISTED_MS);
+    assert!(LOOKS_MS[0] + LOOKS_MS[1] < SURE_MS);
     assert!(LOOKS_MS[0] + LOOKS_MS[1] + LOOKS_MS[2] > SURE_MS);
     assert!(WAIT_SECS_MAX < TIMEOUT_SECS);
     assert!(CLOSED_SECS < WAIT_SECS_MAX);
@@ -181,7 +183,7 @@ impl<'a> Boundless<'a> {
             if self.cancelled() {
                 return Err(BudgetStop::CANCELLED.into());
             }
-            std::thread::sleep(Duration::from_secs(1));
+            self.pace.sleep_ms(1_000);
         }
         Ok(())
     }
@@ -357,10 +359,7 @@ impl<'a> Boundless<'a> {
             assert!(sent.charge.is_none());
             if self.keys.contains_key(&sent.key) {
                 paid |= self.look_up(&sent)?.is_some();
-            } else if sent
-                .reconcile(None, &[], symbiote_engine::now_ms()?)
-                .is_some()
-            {
+            } else if sent.reconcile(None, &[], self.pace.now_ms()?).is_some() {
                 self.pace.claim(&sent, None)?;
             }
         }
@@ -469,7 +468,7 @@ impl<'a> Boundless<'a> {
         self.pace.ended(sent)?;
         let mut known = None;
         for wait_ms in LOOKS_MS {
-            std::thread::sleep(Duration::from_millis(wait_ms));
+            self.pace.sleep_ms(wait_ms);
             known = self.look_up(sent).unwrap_or_default();
             if known.is_some() || stalled || self.cancelled() {
                 break;

@@ -3,7 +3,7 @@ mod keys;
 mod ledger;
 
 pub(crate) use capacity::{Offer, fill, replay as replay_capacity, substitute_sandbox};
-pub(crate) use ledger::{booked, pass};
+pub(crate) use ledger::{booked, booked_with, pass};
 
 use anyhow::Result;
 use symbiote_core::pace::{AT_ONCE, Account, DAY_MS, HOUR_MS, Jar, Month, Refusal, USD_DAY};

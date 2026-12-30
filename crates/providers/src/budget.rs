@@ -7,10 +7,11 @@ pub(crate) use ledger::{Books, keys};
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use symbiote_core::pace::{Account, Daily, RUN_USD, RateHints, Refusal, USD_DAY};
 use symbiote_core::request::{Charge, Listed, OPEN_MAX, Sent};
 use symbiote_core::schedule::WORKERS_MAX;
-use symbiote_engine::{Origin, Repo, storage_home};
+use symbiote_engine::{Origin, Repo, now_ms, storage_home};
 
 const _: () = {
     assert!(RUN_USD * WORKERS_MAX as f64 <= USD_DAY);
@@ -23,6 +24,7 @@ struct SandboxBudget {
 
 pub struct Pace {
     home: PathBuf,
+    clock: Option<AtomicU64>,
     accounts: Accounts,
     sandbox: Option<SandboxBudget>,
     pub wait_ms: u64,
@@ -43,14 +45,50 @@ impl Pace {
         capacity: Option<Box<dyn Capacity>>,
         local: impl Fn(&str) -> bool,
     ) -> Result<Self> {
+        Self::acquire(home, capacity, local, None)
+    }
+
+    pub fn at(home: &Path, now: u64) -> Result<Self> {
+        let pace = Self::acquire(home, None, |_| true, Some(now))?;
+        assert_eq!(pace.now_ms()?, now);
+        assert_eq!(pace.room, 0);
+        Ok(pace)
+    }
+
+    pub fn now_ms(&self) -> Result<u64> {
+        assert!(self.clock.is_none() || self.sandbox.is_none());
+        self.clock
+            .as_ref()
+            .map_or_else(now_ms, |at| Ok(at.load(Ordering::SeqCst)))
+    }
+
+    pub(crate) fn sleep_ms(&self, ms: u64) {
+        assert!(ms > 0);
+        if let Some(at) = &self.clock {
+            let before = at.fetch_add(ms, Ordering::SeqCst);
+            assert!(before.checked_add(ms).is_some());
+        } else {
+            std::thread::sleep(std::time::Duration::from_millis(ms));
+        }
+    }
+
+    fn acquire(
+        home: &Path,
+        capacity: Option<Box<dyn Capacity>>,
+        local: impl Fn(&str) -> bool,
+        clock: Option<u64>,
+    ) -> Result<Self> {
         let sandbox = if let Some(source) = capacity {
             let report = Availability::observe(source.as_ref())?;
             Some(SandboxBudget { source, report })
         } else {
             None
         };
-        let (mut accounts, now) =
-            ledger::change(home, |books| Ok((books.accounts.clone(), books.now)))?;
+        let (mut accounts, now) = ledger::change(
+            home,
+            || clock.map_or_else(now_ms, Ok),
+            |books| Ok((books.accounts.clone(), books.now)),
+        )?;
         accounts.retain(|key, _| local(key));
         ensure!(!accounts.is_empty(), "no configured key available here");
         let wait_ms = if let Some(budget) = &sandbox {
@@ -76,8 +114,10 @@ impl Pace {
         assert!(wait_ms > 0 || accounts.values().any(|account| account.ready(now) > 0));
         let room = sandbox.as_ref();
         let room = room.map_or(0, |budget| budget.report.room(&accounts, now));
+        assert!(room <= WORKERS_MAX);
         Ok(Self {
             home: home.to_owned(),
+            clock: clock.map(AtomicU64::new),
             accounts,
             sandbox,
             wait_ms,
@@ -160,7 +200,7 @@ impl Pace {
     }
 
     pub(crate) fn change<T>(&self, work: impl FnOnce(&mut Books<'_>) -> Result<T>) -> Result<T> {
-        ledger::change(&self.home, work)
+        ledger::change(&self.home, || self.now_ms(), work)
     }
 
     pub fn send(&self, model: &str, origin: Option<&Origin>) -> Result<Result<Sent, u64>> {
@@ -245,7 +285,7 @@ impl Pace {
     }
 
     pub fn due(&self) -> Result<Vec<Sent>> {
-        due(&self.home)
+        ledger::due_at(&self.home, self.now_ms()?)
     }
 
     pub fn claim(&self, sent: &Sent, rows: Option<&[Listed]>) -> Result<Option<Charge>> {
@@ -307,7 +347,9 @@ pub fn status(capacity: &impl Capacity, model_name: &str) -> Result<Value> {
     }
     let mut report = Availability::observe(capacity)?;
     let home = storage_home()?;
-    let (accounts, now) = ledger::change(&home, |books| Ok((books.accounts.clone(), books.now)))?;
+    let (accounts, now) = ledger::change(&home, now_ms, |books| {
+        Ok((books.accounts.clone(), books.now))
+    })?;
     let wait = report.wait_ms(&accounts, now);
     let ready = report.blocked.is_none() && report.parallel_starts > 0 && wait == 0;
     assert!(!ready || accounts.values().any(|account| account.ready(now) > 0));

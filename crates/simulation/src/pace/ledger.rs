@@ -63,11 +63,15 @@ fn back(mut row: Listed, ms: u64) -> Listed {
 }
 
 pub(crate) fn booked(home: &Path) -> Result<(u64, u32)> {
+    booked_with(home, &Pace::acquire_in(home, None)?)
+}
+
+pub(crate) fn booked_with(home: &Path, reopened: &Pace) -> Result<(u64, u32)> {
     let sql = "SELECT json_array(
         coalesce(sum(iif(charge = '\"unknown\"', ?1, nano_usd)), 0), count(*) - count(charge)
     ) FROM request";
     let (nano_usd, open) = store(home).read(sql, [HOLD])?.pop().context("no sum")?;
-    let today = Pace::acquire_in(home, None)?.accounts()[MODEL_KEY].today;
+    let today = reopened.accounts()[MODEL_KEY].today;
     assert!(
         close(today.estimated_usd, nano_usd as f64 / 1e9),
         "{today:?}"

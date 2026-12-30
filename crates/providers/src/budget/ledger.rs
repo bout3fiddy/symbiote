@@ -84,9 +84,14 @@ pub fn index_days(home: &Path) -> Result<()> {
 }
 
 pub fn due(home: &Path) -> Result<Vec<Sent>> {
+    due_at(home, now_ms()?)
+}
+
+pub(super) fn due_at(home: &Path, now: u64) -> Result<Vec<Sent>> {
     let sql = format!("{SENT} charge IS NULL AND coalesce(next_ms, closes_ms) <= ?1 ORDER BY id");
-    let due: Vec<Sent> = store(home).read(&sql, [now_ms()?])?;
+    let due: Vec<Sent> = store(home).read(&sql, [now])?;
     assert!(due.len() <= OPEN_MAX);
+    assert!(due.windows(2).all(|pair| pair[0].id < pair[1].id));
     assert!(due.iter().all(|sent| sent.charge.is_none()));
     Ok(due)
 }
@@ -161,9 +166,13 @@ fn limits(home: &Path) -> Result<Limits> {
     Ok(limits)
 }
 
-pub(super) fn change<T>(home: &Path, work: impl FnOnce(&mut Books<'_>) -> Result<T>) -> Result<T> {
+pub(super) fn change<T>(
+    home: &Path,
+    clock: impl FnOnce() -> Result<u64>,
+    work: impl FnOnce(&mut Books<'_>) -> Result<T>,
+) -> Result<T> {
     store(home).change(|db| {
-        let mut books = Books::open(db, home)?;
+        let mut books = Books::open(db, home, clock()?)?;
         let known = books.accounts.clone();
         let done = work(&mut books)?;
         let open = open_requests(db)?;
@@ -220,8 +229,8 @@ fn held_usd(db: &Saving<'_>, key: &str, account: &Account) -> Result<f64> {
 }
 
 impl<'a> Books<'a> {
-    fn open(db: &'a Saving<'a>, home: &Path) -> Result<Self> {
-        let (now, limits) = (now_ms()?, limits(home)?);
+    fn open(db: &'a Saving<'a>, home: &Path, now: u64) -> Result<Self> {
+        let limits = limits(home)?;
         let mut accounts = Accounts::new();
         for (key, limit) in &limits {
             let mut account = saved(db, key)?.unwrap_or_else(|| Account::new(now));
