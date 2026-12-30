@@ -127,6 +127,21 @@ impl Hands {
             let told = sheet.correction.as_ref().context("lost the objection")?;
             assert_eq!(told["review_summary"], json!([WHY]));
         }
+        let reviewed = self.seen.iter().any(|(step, _)| *step == Review);
+        if self.is_tangled && reviewed && !is_noted {
+            let correction = sheet.correction.as_ref().context("missing cut")?;
+            let parts = &correction["prior"]["replace_patch"]["parts"];
+            let parts = parts.as_array().context("missing prior parts")?;
+            let why = correction["patch_error"].as_str().context("missing map")?;
+            let prior = |title: &str| parts.iter().position(|part| part["test"] == title);
+            let gone = prior(self.refuses[0]).context("no refused test")?;
+            assert!(why.contains(&format!("Prior bugs [{gone}] are out")));
+            assert!(why.contains("Remove only their exclusive changes and tests"));
+            for (now, title) in titles.iter().enumerate() {
+                let old = prior(title).context("lost a test")?;
+                assert!(why.contains(&format!("{now} -> {old}")), "{why}");
+            }
+        }
         let edit = |title: &String| {
             Ok::<_, anyhow::Error>(FileEdit {
                 path: "range.ts".into(),
@@ -135,7 +150,7 @@ impl Hands {
             })
         };
         let mut edits = titles.iter().map(edit).collect::<Result<Vec<_>>>()?;
-        if self.is_tangled && titles.len() > 1 {
+        if self.is_tangled && titles.len() > 1 && !reviewed {
             let join = |part: fn(&FileEdit) -> &str| edits.iter().map(part).collect::<String>();
             edits = vec![FileEdit {
                 path: "range.ts".into(),
@@ -718,26 +733,31 @@ fn removed_twice() -> Result<()> {
 }
 
 fn inseparable() -> Result<()> {
-    let refused = [("one", "two"), ("two", "one")];
+    let refused = [(2, "one"), (2, "two"), (3, "one"), (3, "two")];
     let ways = refused
         .into_iter()
         .flat_map(|own| [(own, false), (own, true)]);
-    for ((out, kept), fails_first) in ways {
+    for ((count, out), fails_first) in ways {
         let dir = tempdir()?;
-        let repo = proven(dir.path(), &ordinary()[..2])?;
+        let repo = proven(dir.path(), &ordinary()[..count])?;
         let mut hands = Hands {
             is_tangled: true,
             fails_first,
             ..picky(&[out], usize::MAX)
         };
         drive(&repo, &mut hands)?;
-        let failed = [(Repair, 2), (Verify, 2)];
+        let failed = [(Repair, count), (Verify, count)];
         let failed = failed.into_iter().filter(|_| fails_first).collect();
-        let due = [failed, round_of(2), round_of(1), round_of(1)].concat();
-        assert_eq!(work_seen(&hands), due);
+        let first = [failed, round_of(count)].concat();
+        let seen = work_seen(&hands);
+        let rest = seen.strip_prefix(&first[..]).context("wrong first round")?;
+        let due = [1, count - 1].map(|n| [round_of(n), round_of(count - n)].concat());
+        assert!(due.iter().any(|order| order == rest), "{seen:?}");
         all_landed(&repo)?;
         let told = rejections(&repo)?;
-        assert!(told.contains(&(kept.into(), 0)), "blamed {kept} as well");
+        for kept in TITLES[..count].iter().filter(|title| **title != out) {
+            assert!(told.contains(&((*kept).into(), 0)), "blamed {kept} as well");
+        }
         assert!(told.contains(&(out.into(), 1)));
     }
     Ok(())

@@ -34,9 +34,6 @@ const BUGS: &str = "SELECT json_object('run', own.run, 'bug', bug.id,
             AND given.parent = bug.id AND given.run IS NULL AND given.state = 'waiting')";
 const LANDED: &str = "SELECT proof -> '$.candidate' FROM run
     WHERE id = ?1 AND json_array_length(proof, '$.candidate.proof.rest') > 0";
-const APART: &str = "One of the bugs that this patch repairs is out of the list, and its part \
-    can't be taken out by itself. Take out all that only serves that bug, and keep the rest as it \
-    is.";
 
 #[derive(Clone, Debug, Serialize)]
 pub struct Piles {
@@ -312,7 +309,16 @@ impl Cut {
         assert!(self.is_parted());
         assert!(self.refused.len() <= self.whole.rest().len());
         if let Step::Verify(whole) | Step::Review(whole) = &self.whole {
-            attempts.part(whole, APART);
+            let kept = (0..=whole.proof.rest.len()).filter(|nr| !self.refused.contains(nr));
+            let pairs = kept.enumerate().map(|(now, old)| format!("{now} -> {old}"));
+            let map = Vec::from_iter(pairs).join(", ");
+            let why = format!(
+                "Prior bugs {:?} are out. Remove only their exclusive changes and tests. \
+                Keep everything the remaining bugs need. Current bug -> prior.replace_patch.parts \
+                index: {map}.",
+                self.refused
+            );
+            attempts.part(whole, &why);
         }
     }
 
