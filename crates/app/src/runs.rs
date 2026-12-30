@@ -52,6 +52,8 @@ pub struct Run {
     pub end: End,
     pub merged: bool,
     pub with: Vec<u64>,
+    #[serde(skip_serializing_if = "Value::is_null")]
+    pub pile: Value,
     pub title: Option<String>,
     pub severity: Option<String>,
     pub story: Option<String>,
@@ -316,6 +318,7 @@ fn summary(trace: &Value, proof: &Value, hunt_nano_usd: u64) -> Result<Run> {
         end: End::of(outcome, reason),
         merged: outcome == Some(Outcome::Landed),
         with: companions(proof),
+        pile: trace["pile"].clone(),
         title,
         severity: text(&claim["severity"]),
         story: text(&claim["claim"]),

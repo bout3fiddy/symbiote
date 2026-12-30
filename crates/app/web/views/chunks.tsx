@@ -2,13 +2,15 @@ import { useMemo, useRef } from 'preact/hooks'
 import type { Seats, Spot } from '../crowd'
 import { seat } from '../crowd'
 import type { Facts } from '../facts'
-import { base, file_of, many, since, span, step_names } from '../facts'
+import { file_of, many, since, span, step_names } from '../facts'
 import { severities, severity_of } from '../health'
 import { to_inside } from '../links'
 import { Agent, Passenger, Words } from '../parts'
 import type { Box, Stop } from '../queue'
 import { pile } from '../queue'
 import type { BugRow, Run } from '../store'
+import type { Tag } from '../ties'
+import { by_file, tag_for } from '../ties'
 
 type Chunk = { id: number; stop: number; run: Run | undefined; file: string; bugs: BugRow[] }
 type Heap = { id: number; name: string; said: string; href: string; loose: BugRow[]; chunks: Chunk[] }
@@ -21,7 +23,6 @@ const more_room = 30
 const label_room = 46
 const [column_least, phone_most] = [140, 500]
 const [row_wide, row_narrow] = [48, 92]
-const no_rule = 0
 
 const columns_of = (count: number) => Math.min(across_most, Math.ceil(count / (count > across_most ? high_most : 1)))
 const width_of = ({ run, bugs }: Chunk) => (run ? body + beside : 0) + columns_of(bugs.length) * bug_step - (bug_step - bug) + frame
@@ -51,23 +52,15 @@ function chunks_of(facts: Facts, stops: Stop[]): Chunk[] {
   })
 }
 
-function rule_of({ bugs }: Chunk): number {
-  const [first] = bugs
-  const is_tied = bugs.length > 1 && first?.rule && bugs.every(({ rule }) => rule === first.rule) && bugs.some(({ file }) => file !== first.file)
-  return is_tied ? first.rule! : no_rule
-}
-
-function heaps_of(facts: Facts, stops: Stop[], boxes: Box[], names: Map<number, string>): Heap[] {
+function heaps_of(facts: Facts, stops: Stop[], boxes: Box[], tags: Map<number, Tag>, names: Map<number, string>): Heap[] {
   const all = new Map<string, Heap>()
-  const heap = (rule: number, file: string) => {
-    const key = rule ? `rule ${rule}` : file
-    const name = rule ? names.get(rule) ?? 'Same rule' : base(file) || 'No file'
-    const old = all.get(key) ?? { id: 0, name, said: rule ? name : file || name, href: rule ? to_inside('rule', rule) : file ? to_inside('file', file) : '', loose: [], chunks: [] }
+  const heap = ({ key, name, said, href }: Tag) => {
+    const old = all.get(key) ?? { id: 0, name, said: said || name, href, loose: [], chunks: [] }
     all.set(key, old)
     return old
   }
-  for (const { rule, file, waits } of boxes) heap(rule ?? no_rule, file).loose.push(...waits.map(({ row }) => row))
-  for (const chunk of chunks_of(facts, stops)) heap(rule_of(chunk), chunk.file).chunks.push(chunk)
+  for (const { tag, file, waits } of boxes) heap(tag ?? by_file(file)).loose.push(...waits.map(({ row }) => row))
+  for (const chunk of chunks_of(facts, stops)) heap(tag_for(chunk.bugs, chunk.run, tags, names) ?? by_file(chunk.file)).chunks.push(chunk)
   const heaps = [...all.values()].map((each) => ({ ...each, id: Math.min(...each.loose.map(({ id }) => id), ...each.chunks.flatMap(({ bugs }) => bugs.map(({ id }) => id))) }))
   return heaps.sort((a, b) => held_in(b) - held_in(a) || size_of(b) - size_of(a) || worst_of(a) - worst_of(b) || a.id - b.id)
 }
@@ -107,10 +100,10 @@ function Held({ placed: { chunk, x }, step, now, named }: { placed: Placed; step
   )
 }
 
-export function Chunks({ facts, stops, boxes, names, spots, now }: { facts: Facts; stops: Stop[]; boxes: Box[]; names: Map<number, string>; spots: Spot[]; now: number }) {
+export function Chunks({ facts, stops, boxes, tags, names, spots, now }: { facts: Facts; stops: Stop[]; boxes: Box[]; tags: Map<number, Tag>; names: Map<number, string>; spots: Spot[]; now: number }) {
   const flows = Math.min(...spots.slice(1).map(({ left }, k) => left - spots[k]!.left)) < column_least
   const right = Math.max(...spots.map((each) => each.right))
-  const heaps = useMemo(() => heaps_of(facts, stops, boxes, names), [stops, boxes, names])
+  const heaps = useMemo(() => heaps_of(facts, stops, boxes, tags, names), [stops, boxes, tags, names])
   const seats = useRef<Seats>([])
   const high = right < phone_most ? heaps_narrow : heaps_wide
   seats.current = seat(seats.current.slice(0, high), heaps.slice(0, high).map(({ id }) => id))

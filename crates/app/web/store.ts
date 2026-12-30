@@ -7,7 +7,7 @@ export type End = {
 }
 export type Run = {
   id: number; row: number | null; about?: number | null; file: string; home: string; lens: string; started_ms: number; finished_ms: number | null
-  end: End; merged: boolean; with?: number[]; title: string | null; severity: string | null; story: string | null; test: string | null; steps: Step[]; earlier: Step[]; hunt_usd: number; noted: boolean
+  end: End; merged: boolean; with?: number[]; pile?: { tie: string; key?: string | number | null }; title: string | null; severity: string | null; story: string | null; test: string | null; steps: Step[]; earlier: Step[]; hunt_usd: number; noted: boolean
 }
 export type Fn = { name: string; line: number; lines: number; branches: number }
 export type File = {
@@ -29,7 +29,7 @@ export type Line = { books?: RuleBook[]; unfiled?: number; behaviours: Behaviour
 export type Budget = Record<string, Record<string, unknown> | boolean | number>
 export type Yard = {
   boot: number; version: number; now_ms: number; project: string; branch: string; reading: boolean; unread: string[]; running: boolean; paused: boolean; hunts: number | null
-  active: number[]; places?: number; piles?: { kept_for_finding: number; piles: { tie: string; rule: number | null; bugs: number[] }[] } | null; budget: Budget | null; runs: Map<number, Run>; code: Code | null; map: Atlas | null; invariants: number; ahead_ms: number
+  active: number[]; places?: number; piles?: { kept_for_finding: number; piles: { tie: string; rule: number | null; leaves_ms?: number | null; bugs: number[] }[] } | null; budget: Budget | null; runs: Map<number, Run>; code: Code | null; map: Atlas | null; invariants: number; ahead_ms: number
   check: { head: string; failing: number } | null; disputes: Invariant[]; rows: BugRow[]; automatic: boolean
 }
 export type BugRow = { id: number; after?: number; of?: number; outcome?: string; is_over: boolean; found_ms: number; settled_ms?: number; rests_until_ms?: number; rule?: number; harm?: string; file?: string; title?: string; run?: number; step?: string }

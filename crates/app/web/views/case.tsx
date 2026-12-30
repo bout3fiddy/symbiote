@@ -8,6 +8,7 @@ import { to_inside, to_view } from '../links'
 import { Agent, Choice, Empty, Figure, Passenger, Prose, State, Words } from '../parts'
 import type { BugRow, Run, Step } from '../store'
 import { event, proof_of } from '../story'
+import { tags_of } from '../ties'
 import { told as prose } from '../text'
 import { use_rules } from './invariants'
 import { Life, tone_of } from './life'
@@ -47,8 +48,8 @@ function Place({ facts, bug, row, lead }: { facts: Facts; bug: Bug; row: BugRow 
   const book = found?.books.find(({ id }) => id === rule?.book)
   const pile = facts.yard.piles?.piles.find(({ bugs }) => row && bugs.includes(row.id))
   const file = row?.file ?? bug.file
-  const folder = file.split('/').slice(0, -1).join('/')
-  const pile_name = pile?.tie === 'rule' ? 'Same rule' : pile?.tie === 'folder' ? `${folder}/` : base(file)
+  const names = new Map(found?.rules.map((each) => [each.id, title_of(each)]))
+  const pile_name = tags_of(facts, names).get(row?.id ?? 0)?.name ?? base(file)
   const run = lead ?? bug.runs.at(-1)!
   const chunk = [run.id, ...(run.with ?? [])].flatMap((id) => by_id.get(facts.yard.runs.get(id)?.row ?? 0) ?? [])
   const is_going = facts.yard.active.includes(run.id)

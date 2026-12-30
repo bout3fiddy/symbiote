@@ -13,6 +13,8 @@ import type { Run } from '../store'
 import { minute_ms } from '../store'
 import { Branch, Waiting } from './branch'
 import { Chunks } from './chunks'
+import type { Tag } from '../ties'
+import { by_file, tags_of } from '../ties'
 import { Journey } from './journey'
 import { use_rules } from './invariants'
 import { Press } from './press'
@@ -42,8 +44,6 @@ function Aboard({ stop, now, is_past }: { stop: Stop; now: number; is_past: bool
   )
 }
 
-const named = (box: Box, names: Map<number, string>) => (box.rule ? names.get(box.rule) ?? 'Same rule' : base(box.file) || 'No file')
-const link_of = ({ rule, file }: Box) => (rule ? to_inside('rule', rule) : file ? to_inside('file', file) : '')
 
 type Moment = { from: number; stops: Stop[] }
 
@@ -121,13 +121,11 @@ function Platform({ name, working, cells, stuck, now, followed }: { followed: nu
   )
 }
 
-function Piled({ boxes, names, most }: { boxes: Box[]; names: Map<number, string>; most: number }) {
+function Piled({ boxes, most }: { boxes: Box[]; most: number }) {
   const sums = new Map<string, { name: string; said: string; href: string; count: number }>()
   for (const box of boxes) {
-    const name = named(box, names)
-    const href = link_of(box)
-    const key = href || name
-    sums.set(key, { name, said: box.rule ? name : box.file || name, href, count: (sums.get(key)?.count ?? 0) + box.waits.length })
+    const { key, name, said, href } = box.tag ?? by_file(box.file)
+    sums.set(key, { name, said: said || name, href, count: (sums.get(key)?.count ?? 0) + box.waits.length })
   }
   const rows = [...sums].sort(([, a], [, b]) => b.count - a.count)
   const more = rows.length - most
@@ -177,7 +175,8 @@ export function Pipeline({ facts, now, narrow, ends, chart }: { facts: Facts; no
   const piled = stops.findIndex(({ action }) => action === pile)
   const found = use_rules(facts)
   const names = useMemo(() => new Map(found?.rules.map((rule) => [rule.id, title_of(rule)])), [found])
-  const boxes = useMemo(() => boxes_of(stops[piled]!.waiting, is_past ? null : facts.yard.piles), [stops, is_past])
+  const tags = useMemo(() => (is_past ? new Map<number, Tag>() : tags_of(facts, names)), [facts, names, is_past])
+  const boxes = useMemo(() => boxes_of(stops[piled]!.waiting, is_past ? null : facts.yard.piles, tags), [stops, is_past, tags])
   const high = stacks_in(wide_of(piled), grow)
   const slots = use_slots(boxes, high)
   const seats = slots.flatMap((id) => {
@@ -217,11 +216,11 @@ export function Pipeline({ facts, now, narrow, ends, chart }: { facts: Facts; no
         </button>
         <div class="queue" style={{ height: narrow ? deep[k] : deepest }} />
         <button class="stop" onClick={press} aria-expanded={grown === action} aria-label={says}><i /></button>
-        {is_pile ? <Piled boxes={boxes} names={names} most={narrow ? names_narrow : names_wide} /> : <Platform followed={followed} name={name} working={working} cells={narrow ? crew_narrow : wide_of(0) < tight_under ? crew_tight : crew_wide} stuck={!plays && waiting.length > 0 && !working.length} now={is_past ? 0 : now} />}
+        {is_pile ? <Piled boxes={boxes} most={narrow ? names_narrow : names_wide} /> : <Platform followed={followed} name={name} working={working} cells={narrow ? crew_narrow : wide_of(0) < tight_under ? crew_tight : crew_wide} stuck={!plays && waiting.length > 0 && !working.length} now={is_past ? 0 : now} />}
       </li>,
     ]
   }), [stops, before, landed, open, grown, followed, plays, narrow, wide_of(0) < tight_under, deep.join(), slots.join(), boxes, names])
-  const piles = <Chunks facts={facts} stops={stops} boxes={boxes} names={names} spots={spots} now={is_past ? 0 : now} />
+  const piles = <Chunks facts={facts} stops={stops} boxes={boxes} names={names} tags={tags} spots={spots} now={is_past ? 0 : now} />
   const here = stops[branch]
   const shown = agent ? <Journey key={followed} facts={facts} run={agent} now={at} is_past={is_past} close={() => follow(0)} chart={chart} />
     : !here ? chart(null, [])

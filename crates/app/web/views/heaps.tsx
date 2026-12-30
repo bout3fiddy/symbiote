@@ -13,7 +13,7 @@ import { use_rules } from './invariants'
 type Heap = { name: string; said: string; href: string; bugs: Open[] }
 type Group = { name: string; heaps: Heap[]; bugs: number }
 
-export const sorts = ['Files', 'Invariants', 'Steps'] as const
+export const sorts = ['Piles', 'Files', 'Invariants', 'Steps'] as const
 export type Sort = (typeof sorts)[number]
 
 const [heaps_first, heaps_first_phone] = [6, 3]
@@ -89,7 +89,7 @@ function Card({ group }: { group: Group }) {
   )
 }
 
-export function Heaps({ facts, open, sort }: { facts: Facts; open: Open[]; sort: Exclude<Sort, 'Steps'> }) {
+export function Heaps({ facts, open, sort }: { facts: Facts; open: Open[]; sort: Exclude<Sort, 'Piles' | 'Steps'> }) {
   const found = use_rules(facts)
   const groups = useMemo(() => (sort === 'Files' ? by_file(facts, open) : found ? by_rule(open, found.rules, found.books) : []), [facts, open, found, sort])
   if (sort === 'Invariants' && found === undefined) return <div class="wait" />

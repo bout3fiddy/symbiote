@@ -12,6 +12,7 @@ import type { Told } from '../story'
 import { cites_of, fix_lines, pieces_of, place, proof_of, test_lines, verdict } from '../story'
 import { short } from '../text'
 import { Wide } from '../whole'
+import { Groups } from './groups'
 import type { Sort } from './heaps'
 import { Heaps, sorts } from './heaps'
 
@@ -69,7 +70,7 @@ export function Stands({ stands, now, chosen = '', children }: { stands: Open[];
   )
 }
 
-const sorted_by = { at: 'Files' as Sort }
+const sorted_by = { at: 'Piles' as Sort }
 
 export function OpenPiles({ facts, stands, now, chosen = '', children }: { facts: Facts; stands: Open[]; now: number; chosen?: string; children?: ComponentChildren }) {
   const [sort, turn] = useState<Sort>(piles.includes(chosen) ? 'Steps' : sorted_by.at)
@@ -82,7 +83,7 @@ export function OpenPiles({ facts, stands, now, chosen = '', children }: { facts
   return (
     <>
       <div onClick={press}><Choice options={[...sorts]} value={sort} /></div>
-      {sort === 'Steps' ? <Stands stands={stands} now={now} chosen={chosen}>{children}</Stands> : <>
+      {sort === 'Piles' ? <Groups facts={facts} now={now} narrow={innerWidth < 700} /> : sort === 'Steps' ? <Stands stands={stands} now={now} chosen={chosen}>{children}</Stands> : <>
         <div class="under"><Key>{children}{stands.some((bug) => bug.is_now) && <span class="now"><Words kind="small" firm>Being worked on</Words></span>}</Key></div>
         <Heaps facts={facts} open={stands} sort={sort} />
       </>}
