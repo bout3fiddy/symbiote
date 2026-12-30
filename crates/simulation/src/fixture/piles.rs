@@ -1240,7 +1240,6 @@ fn returned() -> Result<()> {
 }
 
 fn beside() -> Result<()> {
-    use symbiote_core::pile::FIXES_PER_FILE_MAX;
     let dir = tempdir()?;
     let bugs = TITLES.map(|title| (title, Severity::Critical));
     let repo = project(dir.path(), SOURCE, &bugs)?;
@@ -1251,13 +1250,13 @@ fn beside() -> Result<()> {
     controller.options = hunting(0);
     let mut held = Held::new();
     let mut started = vec![];
-    for _ in 0..FIXES_PER_FILE_MAX {
+    for _ in 0..=bugs.len() {
         let task = controller
             .pick(&mut held, MODELS)?
             .context("a free writer")?;
         started.push(task.run);
     }
-    assert_eq!(repo.working()?.len(), FIXES_PER_FILE_MAX);
+    assert_eq!(repo.working()?.len(), bugs.len() + 1);
     assert!(controller.pick(&mut held, MODELS)?.is_none());
     assert!(repo.piles()?.piles.is_empty());
     assert_eq!(repo.recover(&|_| false)?, started);

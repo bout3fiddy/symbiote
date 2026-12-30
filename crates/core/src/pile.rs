@@ -3,7 +3,7 @@ use serde::{Deserialize, Serialize};
 use std::cmp::Reverse;
 use std::collections::BTreeSet;
 
-pub const FIXES_PER_FILE_MAX: usize = 3;
+pub const FIXES_PER_FILE_MAX: usize = 16;
 pub const LISTED_MAX: usize = 3;
 const MINUTE_MS: u64 = 60_000;
 const _: () = assert!(LISTED_MAX > 1);
