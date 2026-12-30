@@ -298,6 +298,10 @@ fn settle(
         };
         let mut local = Sheet::default();
         let said = if let Some(seat) = empty {
+            if !ballots.iter().any(|own| own.has_said(seat.0)) {
+                let over = halves(seat.1).map(|who| named(who, seat.0, stage));
+                sheet.over.extend(over);
+            }
             seat.0 = voter;
             closely(model, task, *seat, prompts, &mut local)
         } else {
@@ -471,11 +475,7 @@ fn closely(
         let prompt = if who == CHANGES { changes } else { open };
         return vote(model, Exchange { who, ..task }, voter, prompt, local);
     }
-    let [worse, still] = if who == CHANGES {
-        [CHANGES, OPEN]
-    } else {
-        [REGRESSION, STILL]
-    };
+    let [worse, still] = halves(who);
     let worse = Exchange { who: worse, ..task };
     let still = Exchange { who: still, ..task };
     assert_ne!(worse.who, still.who);
@@ -507,13 +507,16 @@ fn closely(
         local.over.extend(sheet.over);
     }
     let (left, right) = (left?, right?);
-    let has_answer = left.iter().chain(&right).any(Option::is_some);
-    let said: Said = left.into_iter().zip(right).map(joined).collect();
-    if has_answer && said.iter().all(Option::is_none) {
-        let halves = [worse.who, still.who].map(|who| named(who, voter, changes));
-        local.over.extend(halves);
+    Ok(left.into_iter().zip(right).map(joined).collect())
+}
+
+fn halves(who: &str) -> [&'static str; 2] {
+    assert!(matches!(who, CHANGES | STILL));
+    if who == CHANGES {
+        [CHANGES, OPEN]
+    } else {
+        [REGRESSION, STILL]
     }
-    Ok(said)
 }
 
 fn heavier(left: &Said, right: &Said) -> bool {
@@ -944,11 +947,16 @@ impl Ballot {
         verdict(self.job, &self.votes)
     }
 
-    fn has_heard(&self, voter: &str) -> bool {
+    fn has_said(&self, voter: &str) -> bool {
         assert!(!voter.is_empty());
         assert_eq!(self.votes.len(), self.voters.len());
-        let mut known = self.voters.iter().chain(&self.silent);
-        known.any(|own| own == voter)
+        self.voters.iter().any(|own| own == voter)
+    }
+
+    fn has_heard(&self, voter: &str) -> bool {
+        assert!(!voter.is_empty());
+        assert!(!self.silent.iter().any(String::is_empty));
+        self.has_said(voter) || self.silent.iter().any(|own| own == voter)
     }
 
     fn is_refused(&self) -> bool {

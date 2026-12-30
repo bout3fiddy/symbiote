@@ -36,6 +36,7 @@ pub(super) fn efficiency_pool_and_panel_replay() -> Result<()> {
         ordered(&repo, &mut plan, &snap, cut_off)?;
     }
     kept_words(&repo, &mut plan, &snap)?;
+    paused(&repo, &mut plan, &snap)?;
     plan.standings = known;
     resumed(&repo, &mut plan, &snap)
 }
@@ -726,6 +727,73 @@ fn kept_words(repo: &Repo, plan: &mut Plan, snap: &Snapshot) -> Result<()> {
     let (reply, asked) = ask(&older, &plain, said(None, vec![ERGO], false))?;
     assert!(reply == Reply::Review(true));
     assert_eq!(asked, [ERGO, &*spare], "an old answer served a new dispute");
+    Ok(())
+}
+
+#[derive(Default)]
+struct Paused {
+    says: Vec<(&'static str, &'static str)>,
+    asked: Vec<(String, bool)>,
+}
+
+impl Model for Paused {
+    fn complete(&mut self, input: Request<'_>) -> Result<Response> {
+        let voter = input.profile.id.to_owned();
+        model::scripted(input, |request| {
+            let is_open = request
+                .to_string()
+                .contains("still happen with this patch?");
+            self.asked.push((voter.clone(), is_open));
+            let says = self.says.iter().find(|(who, _)| *who == voter);
+            let reason = match says.map(|(_, says)| *says) {
+                Some("pause") => return Err(BudgetStop("inference limit").into()),
+                Some("half") if is_open => "unsure",
+                Some("regression") => "regression",
+                _ => "supported",
+            };
+            let vote = json!({"approve": reason == "supported", "reason": reason, "summary": "x"});
+            let usage = json!({"input_tokens":10,"output_tokens":5});
+            Ok(metered_response(vote, usage))
+        })
+    }
+}
+
+fn paused(repo: &Repo, plan: &mut Plan, snap: &Snapshot) -> Result<()> {
+    plan.standings = Default::default();
+    for (run, first, harm, due) in [
+        (10, "half", Some(Severity::Critical), true),
+        (11, "regression", None, false),
+    ] {
+        let review = proposal(snap, harm)?;
+        let origin = begun(repo, run)?;
+        let sheet = || Sheet {
+            origin: Some(origin.clone()),
+            ..Default::default()
+        };
+        let model = Paused {
+            says: vec![(ERGO, first), (GLM, "pause")],
+            ..Default::default()
+        };
+        let sandbox = Disposable::new(sample(Runtime::Bun))?;
+        let mut team = Team { model, sandbox };
+        let mut stopped = sheet();
+        let fault = team.execute(&review, plan, snap, &mut stopped);
+        let fault = fault.expect_err("went on without money");
+        assert!(fault.is::<BudgetStop>());
+        for who in &stopped.over {
+            let over = "DELETE FROM talk WHERE run = ?1 AND who = ?2";
+            assert_eq!(repo.write(over, (run, who))?, 1);
+        }
+        let copied = "UPDATE talk SET record = json_set(record, '$.original', ?2)
+            WHERE run = ?1 AND who LIKE '%' || ?3";
+        assert_eq!(repo.write(copied, (run, "a".repeat(40), ERGO))?, 1);
+        team.model = Paused::default();
+        let reply = team.execute(&review, plan, snap, &mut sheet())?;
+        assert!(reply == Reply::Review(due), "{first} was lost");
+        let own = team.model.asked.iter().filter(|(who, _)| who == ERGO);
+        let own: Vec<_> = own.map(|(_, is_open)| *is_open).collect();
+        assert_eq!(own, vec![true; usize::from(due)], "paid {first} again");
+    }
     Ok(())
 }
 

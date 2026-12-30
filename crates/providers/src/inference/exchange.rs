@@ -427,8 +427,13 @@ impl Conversation {
         } else {
             chat.can_carry_on(task, stage, desk)
         };
-        if !is_open || desk.original.is_some() && !desk.is_there()? {
+        let is_there = !is_open || desk.original.is_none() || desk.is_there()?;
+        if !is_open || !is_there {
             desk.original = None;
+        }
+        let is_vote = task.who.starts_with("judge") || task.who.starts_with("review");
+        let is_said = is_same && is_vote && chat.answer.is_some();
+        if !is_open || !is_there && !is_said {
             if is_same && chat.is_handed {
                 return Ok(chat.again(desk));
             }
