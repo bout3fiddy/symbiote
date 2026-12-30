@@ -19,6 +19,8 @@ pub struct Sheet {
     pub correction: Option<Value>,
     #[serde(skip)]
     pub cases: Vec<Value>,
+    #[serde(skip)]
+    pub reading: Vec<Value>,
     pub exclude_models: Vec<String>,
     pub baseline_before: Option<Vec<[String; 2]>>,
     pub baseline_observed: Option<Vec<[String; 2]>>,

@@ -205,7 +205,7 @@ fn target_source(plan: &Plan, dir: &Path) -> Result<String> {
     Ok(source)
 }
 
-pub(super) fn snapshot_source(dir: &Path, path: &str) -> Result<String> {
+pub(crate) fn snapshot_source(dir: &Path, path: &str) -> Result<String> {
     ensure!(
         safe_path(path) && !secret_path(path),
         "invalid snapshot source path"

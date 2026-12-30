@@ -49,6 +49,8 @@ struct Hands {
     told: Vec<Value>,
     shown: Vec<Vec<String>>,
     rejects: bool,
+    moves: bool,
+    reads: Option<Vec<Vec<String>>>,
 }
 
 pub(super) fn replay() -> Result<()> {
@@ -83,6 +85,8 @@ pub(super) fn replay() -> Result<()> {
         each_spent,
         asked_only,
         kept_case,
+        || shared_case(false),
+        || shared_case(true),
         critical_leads,
         by_severity,
         old_proof,
@@ -176,6 +180,55 @@ fn votes() -> Meter {
 }
 
 impl Hands {
+    fn read(
+        &mut self,
+        action: Action,
+        titles: &[String],
+        plan: &Plan,
+        snapshot: &Snapshot,
+        sheet: &mut Sheet,
+    ) -> Result<()> {
+        assert_eq!(sheet.cases.len(), titles.len());
+        for (head, title) in sheet.cases.iter().zip(titles) {
+            assert_eq!(head["title"], *title);
+            assert_eq!(head["chunk"].as_array().map(Vec::len), Some(titles.len()));
+            assert_eq!(head.get("harm").is_some(), action == Repair, "{action:?}");
+            assert_eq!(head.get("writers").is_some(), action == Repair);
+        }
+        let Some(reads) = &mut self.reads else {
+            return Ok(());
+        };
+        let moved = self.moves && reads.len() >= 3;
+        for entry in &sheet.reading {
+            assert!(entry["file"].is_object());
+            assert_eq!(entry.as_object().map(|o| o.len()), Some(1));
+        }
+        let mut asked = vec![];
+        for path in ["range.ts", "other.ts"] {
+            let known = sheet.reading.iter().find(|e| e["file"]["path"] == path);
+            let text = if let Some(entry) = known {
+                entry["file"]["excerpt"]
+                    .as_str()
+                    .context("missing text")?
+                    .to_owned()
+            } else {
+                sheet.meter.calls.push(Meter::default());
+                sheet
+                    .meter
+                    .note_paths(&format!("cat {path}"), &plan.context);
+                asked.push(path.to_owned());
+                fixture_text(snapshot.path().join(path))?
+            };
+            if moved && path == "other.ts" {
+                assert_eq!(text, format!("{MANY}export const extra = 1\n"));
+            } else {
+                assert_eq!(text, MANY);
+            }
+        }
+        reads.push(asked);
+        Ok(())
+    }
+
     fn noted(&self, title: &str, told: Option<&Value>) -> Result<()> {
         let told = told.context("lost the objection")?;
         let own = told["earlier_failures"].as_array().context("no case")?;
@@ -378,13 +431,7 @@ impl Workers for Hands {
         };
         let action = step.action().context("no step")?;
         if matches!(action, Action::Judge | Repair | Verify | Review) {
-            assert_eq!(sheet.cases.len(), titles.len());
-            for (head, title) in sheet.cases.iter().zip(&titles) {
-                assert_eq!(head["title"], *title);
-                assert_eq!(head["chunk"].as_array().map(Vec::len), Some(titles.len()));
-                assert_eq!(head.get("harm").is_some(), action == Repair, "{action:?}");
-                assert_eq!(head.get("writers").is_some(), action == Repair);
-            }
+            self.read(action, &titles, plan, snapshot, sheet)?;
         }
         self.seen.push((action, titles.len()));
         let wrong = MANY.lines().map(|line| format!("{line}\n"));
@@ -1457,6 +1504,61 @@ fn asked_only() -> Result<()> {
         };
         assert_eq!(first_with(&repo, options)?, (Repair, due), "{is_over}");
     }
+    Ok(())
+}
+
+fn shared_case(moves: bool) -> Result<()> {
+    let dir = tempdir()?;
+    let titles = ["one", "two", "three", "four", "five"];
+    let bugs = titles.map(|title| (title, Severity::Medium));
+    let repo = project(dir.path(), MANY, &bugs)?;
+    commit(&repo, "other.ts", Some(MANY))?;
+    let apart = "UPDATE line SET body = json_set(body, '$.target', 'other.ts')
+        WHERE kind = 'bug' AND words IN ('two','four')";
+    assert_eq!(repo.write(apart, [])?, 2);
+    prove(&repo, &mut Hands::default(), bugs.len())?;
+    let mut hands = Hands {
+        chunks: true,
+        moves,
+        reads: Some(vec![]),
+        ..picky(&titles, 1)
+    };
+    let saved = "SELECT json_quote(count(*)) FROM line WHERE body -> '$.reading' IS NOT NULL";
+    let mut left = false;
+    drive_with(&repo, &mut hands, |hands| {
+        if hands.seen.last() == Some(&(Review, 5)) && !left {
+            assert_eq!(repo.read::<usize>(saved, [])?, [5]);
+            left = true;
+            let old = "UPDATE line SET body = json_insert(body, '$.reading[#]', json(?1),
+                '$.reading[#]', json(?2)) WHERE kind = 'bug' AND words = 'one'";
+            let note = json!({"at":1,"uses":1,"item":{"notes":{"files":{},"said":["old"]}}});
+            let check = json!({"at":1,"uses":1,"item":{"verification":{"base":"","output":{}}}});
+            assert_eq!(repo.write(old, [note.to_string(), check.to_string()])?, 1);
+            if moves {
+                commit(
+                    &repo,
+                    "other.ts",
+                    Some(&format!("{MANY}export const extra = 1\n")),
+                )?;
+            }
+        }
+        if hands.seen.last() == Some(&(Verify, 5)) {
+            assert_eq!(repo.read::<usize>(saved, [])?, [1]);
+        }
+        Ok(())
+    })?;
+    assert_eq!(work_seen(&hands), [round_of(5), round_of(5)].concat());
+    let reads = hands.reads.context("no reading")?;
+    assert_eq!(reads[0], ["range.ts", "other.ts"]);
+    assert!(left && reads[1..3].iter().all(Vec::is_empty), "{reads:?}");
+    assert_eq!(reads[3], if moves { vec!["other.ts"] } else { vec![] });
+    assert!(reads[4..].iter().all(Vec::is_empty), "{reads:?}");
+    assert_eq!(repo.read::<usize>(saved, [])?, [0]);
+    assert!(
+        listed(&repo, Kind::Bug)?
+            .iter()
+            .all(|b| b.outcome == Some(Outcome::Landed))
+    );
     Ok(())
 }
 

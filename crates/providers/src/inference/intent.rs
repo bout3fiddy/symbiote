@@ -57,7 +57,7 @@ pub(super) fn write(
     let job = (plan, job, None, KNOBS.hunt);
     let stand_in = |tried: &[String], meter: &Meter| next(job, (&[], &without, 0), (tried, meter));
     let prefix = match step {
-        _ if has_code(step, basis) => context::prefix(plan, snapshot, &Step::Find, false)?,
+        _ if has_code(step, basis) => context::prefix(plan, snapshot, &Step::Find, false, &[])?,
         Step::Derive if basis.request["action"].is_string() => evidence(plan, snapshot, basis)?,
         _ => passage(basis),
     };

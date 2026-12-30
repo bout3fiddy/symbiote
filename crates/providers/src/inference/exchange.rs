@@ -639,6 +639,14 @@ impl Conversation {
         }
         let size = json!(self.messages).to_string().len();
         let is_more = !edit.is_object() && !stage["correction"].is_object();
+        let brief = |instruction: &str, mut told: Value| {
+            for key in ["cases", "reading"] {
+                if let Some(value) = stage.get(key) {
+                    told[key] = value.clone();
+                }
+            }
+            format!("{instruction}\n{told}")
+        };
         let next = if edit.is_object() {
             let mut told = json!({"edit":edit,"dispute":stage["dispute"]});
             if let Some(tests) = stage.get("earlier_tests") {
@@ -648,10 +656,7 @@ impl Conversation {
             if stage["passed"].is_array() {
                 told["passed"] = stage["passed"].clone();
             }
-            if let Some(cases) = stage.get("cases") {
-                told["cases"] = cases.clone();
-            }
-            format!("{REVISED}\n{told}")
+            brief(REVISED, told)
         } else if is_more {
             assert!(stage["evidence"].is_null());
             desk.original = None;
@@ -662,10 +667,7 @@ impl Conversation {
                 all.drain(..all.len().saturating_sub(1));
             }
             self.case_bytes = case_bytes(&told, &Value::Null);
-            if let Some(cases) = stage.get("cases") {
-                told["cases"] = cases.clone();
-            }
-            format!("{CORRECT}\n{told}")
+            brief(CORRECT, told)
         };
         self.messages.push(Message::User(next));
         Self {

@@ -720,7 +720,7 @@ impl Rebase {
         assert_eq!((moved.id, moved.job.left.id), (run.id, run.id));
         assert!(moved.job.proven_on.is_some());
         let mut sheet = self.check_sheet(repo, trace, &step, &moved.job)?;
-        repo.brief(trace, &step, &mut sheet)?;
+        let mut reading = repo.brief(trace, &step, &self.plan, &mut sheet)?;
         assert!(sheet.meter.is_idle());
         repo.change(|db| {
             ensure!(!repo.is_paused()?, "paused");
@@ -735,6 +735,7 @@ impl Rebase {
         assert!(sheet.origin.is_some());
         let reply = workers.execute(&step, &self.plan, &self.snapshot, &mut sheet);
         assert!(!sheet.fast || sheet.baseline_observed.is_none() || self.plan.installed.is_some());
+        reading.observe(&self.plan, &self.snapshot, &sheet);
         let refused = std::mem::take(&mut sheet.refused).into_iter();
         let refused = refused.filter(|_| action == Action::Review);
         moved.job.parts = refused.map(|(nr, _, why)| (nr, why)).collect();
@@ -755,6 +756,7 @@ impl Rebase {
         };
         moved.save(repo, |db| {
             crate::state::measured(db, &self.plan, &mut sheet)?;
+            reading.save(db, &sheet)?;
             Case::keep(db, &step, &told, &mut sheet.shown)?;
             let over = std::mem::take(&mut sheet.over);
             journal::update(db, run.id, |trace| {

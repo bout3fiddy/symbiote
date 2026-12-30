@@ -234,9 +234,15 @@ impl Repo {
         Chunk::read(&db, &lead, &ids)?.head(&db, bug, true)
     }
 
-    pub(crate) fn brief(&self, run: &Trace, step: &Step, sheet: &mut Sheet) -> Result<()> {
+    pub(crate) fn brief(
+        &self,
+        run: &Trace,
+        step: &Step,
+        plan: &Plan,
+        sheet: &mut Sheet,
+    ) -> Result<Reading> {
         if run.run.bug.is_none() {
-            return Ok(());
+            return Ok(Reading::default());
         }
         let db = self.store().open()?;
         let db = db.unchecked_transaction()?;
@@ -250,6 +256,6 @@ impl Repo {
             sheet.cases.push(chunk.head(&db, *bug, writer)?);
         }
         assert_eq!(sheet.cases.len(), step.rest().len() + 1);
-        Ok(())
+        Reading::load(&db, &chunk.bugs, plan, sheet)
     }
 }

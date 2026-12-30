@@ -66,7 +66,8 @@ const TAKE: &str =
         SELECT id FROM line WHERE kind = 'invariant'
             AND outcome IN ('disputed', 'stale', 'duplicate', 'declined'))) RETURNING record";
 const DONE: &str = "UPDATE line SET state = 'done', outcome = ?3,
-        body = json_remove(body, '$.attempts.passed', '$.attempts.failures', '$.group', '$.on')
+        body = json_remove(body, '$.attempts.passed', '$.attempts.failures',
+            '$.group', '$.on', '$.reading')
     WHERE id = ?1 AND state = 'taken' AND takes = ?2";
 const PUT_BACK: &str = "UPDATE line SET state = 'waiting', after_ms = ?3, tries = ?4
     WHERE id = ?1 AND state = 'taken' AND takes = ?2";
@@ -88,7 +89,7 @@ const CLOSE: &str = "UPDATE line SET state = 'done', outcome = ?2,
         body = json_remove(body, '$.attempts.passed')
     WHERE run = ?1 AND kind IN ('proof', 'fix') AND state IN ('waiting', 'taken')";
 const WITHDRAW: &str = "UPDATE line SET state = 'done', outcome = ?2,
-        body = json_remove(body, '$.attempts.passed', '$.group', '$.on')
+        body = json_remove(body, '$.attempts.passed', '$.group', '$.on', '$.reading')
     WHERE id = ?1 AND state = 'waiting'";
 const DUE: &str = "kind = 'approval' AND state IN ('waiting', 'taken')
         AND run IS NOT NULL AND body ->> '$.merged_nr' IS NULL
@@ -334,6 +335,8 @@ pub struct Find {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Bug {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reading: Option<Box<Value>>,
     pub target: Option<String>,
     pub runtime: Option<Runtime>,
     pub claim: Option<Claim>,

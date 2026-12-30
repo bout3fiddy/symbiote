@@ -3,6 +3,7 @@ pub(crate) mod case;
 pub(crate) mod head;
 pub(crate) mod list;
 pub(crate) mod next;
+mod reading;
 mod selection;
 
 use super::*;
@@ -15,6 +16,7 @@ use list::Cut;
 use next::Next;
 pub use next::{Unfinished, Working};
 use project::planning::Planning;
+use reading::Reading;
 use selection::{Known, Selection};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
@@ -869,7 +871,7 @@ impl Round {
         }
         let attempts = &mut self.next.attempts;
         let mut sheet = attempts.sheet(&step, finders);
-        repo.brief(&run, &step, &mut sheet)?;
+        let reading = repo.brief(&run, &step, &self.plan, &mut sheet)?;
         sheet.asks_twice = step.asks_twice(run.run.bug);
         if matches!(step, Step::Verify(_)) {
             sheet.baseline_before = repo.baseline(&self.plan)?;
@@ -904,7 +906,7 @@ impl Round {
             None => Ok(reply),
         });
         match result {
-            Ok(reply) => self.record(repo, reply, sheet, given)?,
+            Ok(reply) => self.record(repo, reply, sheet, given, reading)?,
             Err(error) => {
                 let run = self.leave(controller, &error, sheet)?;
                 return Ok(Turn::Ended(Box::new(run)));
@@ -966,13 +968,16 @@ impl Round {
         mut reply: Reply,
         mut sheet: Sheet,
         given: Option<Row>,
+        mut reading: Reading,
     ) -> Result<()> {
         assert!(self.ticket.proposal.is_none());
         if let (Step::Simulate(slice), Reply::Simulate(verdict)) = (&self.next.step, &reply) {
             repo.sliced(&self.plan, slice, verdict)?;
         }
         repo.recheck(&self.plan, &mut reply, &mut sheet)?;
+        reading.observe(&self.plan, &self.snapshot, &sheet);
         repo.change(|db| {
+            reading.save(db, &sheet)?;
             if let Some(row) = given {
                 let is_fit = !matches!(reply, Reply::Repair(None));
                 let fix = line::hand_over(db, &row, self.ticket.id, is_fit)?;

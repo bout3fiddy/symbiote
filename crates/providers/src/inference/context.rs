@@ -242,6 +242,27 @@ fn writer(plan: &Plan, sheet: &mut Sheet) -> Result<Arm<'static>> {
     Ok((writer, level))
 }
 
+fn cases(stage: &mut Value, step: &Step, plan: &Plan, sheet: &Sheet) {
+    assert!(stage.is_object());
+    assert!(sheet.reading.is_empty() || !sheet.cases.is_empty());
+    if !sheet.cases.is_empty() {
+        stage["cases"] = json!(sheet.cases);
+    }
+    if sheet.reading.is_empty() {
+        return;
+    }
+    let mut reading = sheet.reading.clone();
+    for entry in &mut reading {
+        let file = entry["file"].as_object_mut().expect("file excerpt");
+        let path = &file["path"];
+        let member = step.rest().iter().any(|one| path == &one.target);
+        if path == &plan.target || matches!(step, Step::Repair(_)) && member {
+            file.remove("excerpt");
+        }
+    }
+    stage["reading"] = Value::Array(reading);
+}
+
 fn message(step: &Step, plan: &Plan, system: &str, evidence: Value, sheet: &mut Sheet) -> Value {
     let existing = step.claim().is_some_and(|claim| claim.existing.is_some());
     let stage_instructions = format!(
@@ -263,9 +284,7 @@ fn message(step: &Step, plan: &Plan, system: &str, evidence: Value, sheet: &mut 
         "evidence": evidence,
         "correction": sheet.correction.take(),
     });
-    if !sheet.cases.is_empty() {
-        stage["cases"] = json!(sheet.cases);
-    }
+    cases(&mut stage, step, plan, sheet);
     if let Some(diff) = &sheet.landed {
         assert!(matches!(step, Step::Review(_)));
         assert!(plan.update.is_none());
@@ -430,6 +449,7 @@ pub(super) fn prefix(
     snapshot: &Snapshot,
     step: &Step,
     is_fast: bool,
+    reading: &[Value],
 ) -> Result<String> {
     let mut project = json!({
         "runtime": plan.recipe.runtime,
@@ -443,7 +463,7 @@ pub(super) fn prefix(
     }
     let mut prefix = project.to_string();
     if !matches!(step, Step::Find) && plan.update.is_none() {
-        let focused = focused(plan, snapshot, step, is_fast)?.to_string();
+        let focused = focused(plan, snapshot, step, is_fast, reading)?.to_string();
         assert!(prefix.ends_with('}') && focused.len() > 2);
         prefix.pop();
         prefix.push(',');
@@ -454,7 +474,25 @@ pub(super) fn prefix(
     Ok(prefix)
 }
 
-fn focused(plan: &Plan, snapshot: &Snapshot, step: &Step, is_fast: bool) -> Result<Value> {
+fn member_source(snapshot: &Snapshot, path: &str, reading: &[Value]) -> Result<String> {
+    assert!(!path.is_empty());
+    assert!(!path.starts_with('/'));
+    let source = reading.iter().find_map(|e| {
+        let file = &e["file"];
+        let text = file["excerpt"].as_str()?;
+        (file["path"] == path && file["bytes"] == text.len()).then_some(text)
+    });
+    let load = || read_source(snapshot, path);
+    source.map_or_else(load, |s| Ok(s.to_owned()))
+}
+
+fn focused(
+    plan: &Plan,
+    snapshot: &Snapshot,
+    step: &Step,
+    is_fast: bool,
+    reading: &[Value],
+) -> Result<Value> {
     let (probe_path, probe_command) = probe_of(plan, step.claim())?;
     let checks = commands(plan, snapshot, step.claim(), is_fast);
     let has_test = step.claim().is_some_and(|claim| claim.existing.is_some());
@@ -489,8 +527,9 @@ fn focused(plan: &Plan, snapshot: &Snapshot, step: &Step, is_fast: bool) -> Resu
         let mut pages = BTreeMap::from([(&*plan.target, snapshot.source.clone())]);
         if is_writer {
             for one in step.rest() {
-                let source = read_source(snapshot, &one.target)?;
-                pages.entry(&one.target).or_insert(source);
+                if let std::collections::btree_map::Entry::Vacant(slot) = pages.entry(&one.target) {
+                    slot.insert(member_source(snapshot, &one.target, reading)?);
+                }
             }
             focused["hardening_files"] = json!(open_files(plan, snapshot));
         }

@@ -514,6 +514,7 @@ impl Round {
                 continue;
             }
             journal::update(db, one.run, |run| {
+                Reading::copy(db, host, run)?;
                 let reason = if at < old.eligible {
                     "rule_or_files_changed"
                 } else {
@@ -662,6 +663,7 @@ impl Round {
             let Some((mut run, row, mut next)) = waiting(db, one.run)? else {
                 continue;
             };
+            Reading::copy(db, &host, &run)?;
             run.departed.push(left(&last.result));
             run.share(stages, None, (1, count), |_| ());
             run.tested_on.clone_from(&host.tested_on);
@@ -702,6 +704,7 @@ impl Cut {
             let Some((mut run, row, mut next)) = waiting(db, one.run)?.filter(|_| due) else {
                 continue;
             };
+            Reading::copy(db, host, &run)?;
             if is_refused {
                 run.departed.push(left(self.label(nr)));
             } else {

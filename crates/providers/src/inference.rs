@@ -68,7 +68,7 @@ pub fn ask(
     {
         list(&mut message, proof, plan)?;
     }
-    let prefix = context::prefix(plan, snapshot, step, sheet.fast)?;
+    let prefix = context::prefix(plan, snapshot, step, sheet.fast, &sheet.reading)?;
     let origin = sheet.origin.clone();
     let files = standing(step, plan, snapshot)?;
     let (writers, without) = (sheet.writers.clone(), sheet.exclude_models.clone());

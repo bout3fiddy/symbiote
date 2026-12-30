@@ -11,7 +11,7 @@ use paths::{
     context_paths, local_imports, matches_source_stem, safe_path, secret_path, secret_paths,
 };
 pub use snapshot::Snapshot;
-use snapshot::snapshot_source;
+pub(crate) use snapshot::snapshot_source;
 
 use crate::git::{Base, Repo, command as git_command, text};
 use crate::learning::{Advice, Guidance};
