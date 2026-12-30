@@ -221,7 +221,7 @@ impl Repo {
         let head = self.case_head(bug)?;
         assert_eq!(head["row"], bug);
         assert!(head["chunk"].is_array());
-        let db = self.store().open()?;
+        let db = self.store().saved()?.context("nothing is saved here")?;
         let tried = rows::<case::Case>(&db, TRIED, [bug])?.pop();
         let read = rows::<Value>(&db, reading::SAVED, [head["chunk"].to_string()])?;
         Ok(json!({
@@ -231,7 +231,7 @@ impl Repo {
     }
 
     pub fn case_head(&self, bug: u64) -> Result<Value> {
-        let db = self.store().open()?;
+        let db = self.store().saved()?.context("nothing is saved here")?;
         let db = db.unchecked_transaction()?;
         let sql = "WITH HELD SELECT json_quote(coalesce(
             (SELECT lead FROM carried WHERE own = run.id), record ->> '$.landed_under', id))
