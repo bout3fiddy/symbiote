@@ -760,9 +760,14 @@ impl Model for Paused {
 
 fn paused(repo: &Repo, plan: &mut Plan, snap: &Snapshot) -> Result<()> {
     plan.standings = Default::default();
+    let replied = "UPDATE talk SET record = json_remove(json_set(record, '$.answer', NULL,
+            '$.reply', json_object('text', record ->> '$.answer', 'calls', json_array(),
+                'finish', 'Stop', 'usage', json_object())), '$.messages[#-1]')
+        WHERE run = ?1 AND who LIKE '%' || ?2";
     for (run, first, harm, due) in [
         (10, "half", Some(Severity::Critical), true),
         (11, "regression", None, false),
+        (12, "regression", None, false),
     ] {
         let review = proposal(snap, harm)?;
         let origin = begun(repo, run)?;
@@ -787,6 +792,9 @@ fn paused(repo: &Repo, plan: &mut Plan, snap: &Snapshot) -> Result<()> {
         let copied = "UPDATE talk SET record = json_set(record, '$.original', ?2)
             WHERE run = ?1 AND who LIKE '%' || ?3";
         assert_eq!(repo.write(copied, (run, "a".repeat(40), ERGO))?, 1);
+        if run == 12 {
+            assert_eq!(repo.write(replied, (run, ERGO))?, 1);
+        }
         team.model = Paused::default();
         let reply = team.execute(&review, plan, snap, &mut sheet())?;
         assert!(reply == Reply::Review(due), "{first} was lost");

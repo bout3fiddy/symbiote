@@ -229,9 +229,7 @@ impl<'a> Exchange<'a> {
         let Ok(chat) = serde_json::from_value::<Conversation>(chat) else {
             return Ok(None);
         };
-        let reply = chat.reply.filter(|reply| reply.calls.is_empty());
-        let said = reply.and_then(|reply| extract_json(&(chat.partial + &reply.text)));
-        let Some(said) = chat.answer.or(said) else {
+        let Some(said) = chat.given() else {
             return Ok(None);
         };
         let call = resumed(self.id, chat.effort)?;
@@ -432,7 +430,7 @@ impl Conversation {
             desk.original = None;
         }
         let is_vote = task.who.starts_with("judge") || task.who.starts_with("review");
-        let is_said = is_same && is_vote && chat.answer.is_some();
+        let is_said = is_same && is_vote && chat.given().is_some();
         if !is_open || !is_there && !is_said {
             if is_same && chat.is_handed {
                 return Ok(chat.again(desk));
@@ -450,6 +448,14 @@ impl Conversation {
         assert_eq!(chat.copy, desk.name);
         chat.go_on();
         Ok(chat)
+    }
+
+    fn given(&self) -> Option<Value> {
+        assert!(!self.model.is_empty());
+        assert!(!self.messages.is_empty());
+        let reply = self.reply.as_ref().filter(|reply| reply.calls.is_empty());
+        let said = || extract_json(&(self.partial.clone() + &reply?.text));
+        self.answer.clone().or_else(said)
     }
 
     fn dispute(&self) -> Value {

@@ -883,7 +883,8 @@ fn each_spent() -> Result<()> {
         let due = [failed, round_of(2), vec![(Verify, 1), (Review, 1)], more].concat();
         assert_eq!(work_seen(&hands), due, "{fails_first} {is_dear}");
         let sql = "SELECT json_quote(record ->> '$.outcome') FROM run
-            WHERE record ->> '$.title' = 'two' ORDER BY id";
+            WHERE record ->> '$.title' = 'two' AND record ->> '$.outcome' <> 'stale'
+            ORDER BY id";
         let ends = repo.read::<Outcome>(sql, [])?;
         let due = match (fails_first, is_dear) {
             (true, _) => vec![Outcome::Rejected, Outcome::Landed],
