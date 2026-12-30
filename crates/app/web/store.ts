@@ -65,7 +65,7 @@ function keep(sheet: Sheet): void {
   const runs = new Map<number, Run>(same?.runs)
   for (const run of sheet.runs) runs.set(run.id, run)
   ahead = sheet.now_ms - Date.now()
-  yards.set(sheet.project, { ...sheet, runs, code: sheet.code ?? same?.code ?? null, map: sheet.map ?? same?.map ?? null, rows: sheet.rows ?? same?.rows ?? [], ahead_ms: ahead })
+  yards.set(sheet.project, { ...sheet, runs, code: sheet.code ?? same?.code ?? null, map: sheet.map ?? same?.map ?? null, rows: sheet.rows ?? same?.rows ?? [], piles: sheet.piles ?? same?.piles ?? null, ahead_ms: ahead })
 }
 
 async function pull(name: string): Promise<void> {

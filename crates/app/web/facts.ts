@@ -54,6 +54,11 @@ export const stages = [{ name: 'Find', steps: ['hunt', 'prove', 'judge'] }, { na
 export const action_of = (run: Run) => (order.includes(run.steps.at(-1)?.action ?? '') ? run.steps.at(-1)!.action : 'hunt')
 export const stage_of = (run: Run) => step_names[action_of(run)]!
 export const is_early = (run: Run) => early.includes(run.steps[0]?.action ?? '')
+export function leads_of({ every, yard }: Facts): Map<number, Run> {
+  const waits = new Set(yard.rows.filter(({ is_over }) => !is_over).map(({ run }) => run))
+  const leads = every.filter((run) => run.finished_ms === null || (run.end.kind === 'ready' && waits.has(run.id)))
+  return new Map(leads.flatMap((run) => (run.with ?? []).map((id) => [id, run] as const)))
+}
 export const since = (run: Run) => run.steps.at(-1)?.started_ms ?? run.started_ms
 
 export function track(run: Run, going: boolean): string[] {

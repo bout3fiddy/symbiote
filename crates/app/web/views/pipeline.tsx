@@ -155,16 +155,18 @@ function Platform({ name, working, cells, stuck, now }: { name: string; working:
 }
 
 function Piled({ boxes, names, most }: { boxes: Box[]; names: Map<number, string>; most: number }) {
-  const sums = new Map<string, { href: string; count: number }>()
+  const sums = new Map<string, { name: string; said: string; href: string; count: number }>()
   for (const box of boxes) {
     const name = named(box, names)
-    sums.set(name, { href: link_of(box), count: (sums.get(name)?.count ?? 0) + box.waits.length })
+    const href = link_of(box)
+    const key = href || name
+    sums.set(key, { name, said: box.rule ? name : box.file || name, href, count: (sums.get(key)?.count ?? 0) + box.waits.length })
   }
   const rows = [...sums].sort(([, a], [, b]) => b.count - a.count)
   const more = rows.length - most
   return (
     <div class="piled">
-      {rows.slice(0, most).map(([name, { href, count }]) => <a key={name} {...(href ? { href } : {})} title={`${name}: ${many(count, 'bug')}`}><Words kind="small" cut>{name}</Words><Words kind="small" firm>{String(count)}</Words></a>)}
+      {rows.slice(0, most).map(([key, { name, said, href, count }]) => <a key={key} {...(href ? { href } : {})} title={`${said}: ${many(count, 'bug')}`}><Words kind="small" cut>{name}</Words><Words kind="small" firm>{String(count)}</Words></a>)}
       {more > 0 && <span class="more-of"><Words kind="small" firm tone="quiet">{`+${more}`}</Words></span>}
     </div>
   )

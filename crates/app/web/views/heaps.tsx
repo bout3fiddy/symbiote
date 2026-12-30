@@ -24,7 +24,11 @@ const heavy_first = (a: { bugs: Open[] }, b: { bugs: Open[] }) => weight(b.bugs)
 
 function gather<T>(items: T[], key: (item: T) => string): Map<string, T[]> {
   const all = new Map<string, T[]>()
-  for (const item of items) all.set(key(item), [...(all.get(key(item)) ?? []), item])
+  for (const item of items) {
+    const own = all.get(key(item))
+    if (own) own.push(item)
+    else all.set(key(item), [item])
+  }
   return all
 }
 

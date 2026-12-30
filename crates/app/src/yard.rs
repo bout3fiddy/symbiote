@@ -121,7 +121,7 @@ struct Sheet<'a> {
     invariants: u64,
     disputes: &'a [Value],
     rows: Option<&'a [Value]>,
-    piles: &'a Value,
+    piles: Option<&'a Value>,
 }
 
 pub struct Yard {
@@ -335,7 +335,7 @@ impl Yard {
             invariants: self.line_version,
             disputes: &self.disputes,
             rows: (self.line_version > since).then_some(&*self.rows),
-            piles: &self.piles,
+            piles: (self.line_version > since).then_some(&self.piles),
         };
         assert!(sheet.runs.len() <= self.runs.kept.len());
         serde_json::to_vec(&sheet).unwrap_or_default()

@@ -1,5 +1,5 @@
 import type { Bug, Facts, Rated } from './facts'
-import { action_of, answered, date, disagree, gap, order, since, step_names, tries, wrote } from './facts'
+import { action_of, answered, date, disagree, gap, leads_of, order, since, step_names, tries, wrote } from './facts'
 import type { Rule } from './invariants'
 import { looked } from './invariants'
 import type { BugRow, Run } from './store'
@@ -72,17 +72,20 @@ export const resting = 'resting'
 export const piles = [given_up, resting, ...order]
 export const pile_names: Record<string, string> = { [given_up]: 'Given up', [resting]: 'Resting', ...step_names }
 
-function stand_of({ yard }: Facts, row: BugRow | undefined, last: Run | undefined, still: string, first_ms: number): Stand {
-  const run = yard.runs.get(row?.run ?? 0) ?? last
+function stand_of({ yard }: Facts, leads: Map<number, Run>, row: BugRow | undefined, last: Run | undefined, still: string, first_ms: number): Stand {
+  const lead = leads.get(row?.run ?? last?.id ?? 0)
+  const run = lead ?? yard.runs.get(row?.run ?? 0) ?? last
   if (run && yard.active.includes(run.id)) return { step: action_of(run), since_ms: since(run), is_now: true }
   const step = run?.steps.at(-1)
-  return { step: row?.step ?? still, since_ms: Math.max(run?.finished_ms ?? 0, step ? step.started_ms + (step.ms ?? 0) : first_ms), is_now: false }
+  const own = lead ? yard.rows.find((each) => each.run === lead.id) ?? row : row
+  return { step: own?.step ?? still, since_ms: Math.max(run?.finished_ms ?? 0, step ? step.started_ms + (step.ms ?? 0) : first_ms), is_now: false }
 }
 
 export function stands_of(facts: Facts, { open, claims }: Pick<ReturnType<typeof bugs_by>, 'open' | 'claims'>): Open[] {
+  const leads = leads_of(facts)
   const still = (bug: Bug) => (bug.kind === 'ready' ? 'publish' : bug.word === disagree ? 'judge' : bug.rests_until_ms ? resting : given_up)
-  const proven = open.map((bug) => ({ id: bug.id, title: bug.title, file: bug.file, severity: severity_of(bug.severity), first_ms: proved_ms(bug), run: bug.runs.at(-1)!.id, is_proven: true, rule: bug.row?.rule, until_ms: bug.rests_until_ms, ...stand_of(facts, bug.row, bug.runs.at(-1), still(bug), bug.first_ms) }))
-  const rest = claims.map((claim) => ({ id: claim.id, title: claim.title, file: claim.file, severity: claim.severity, first_ms: claim.found_ms, run: claim.row?.run ?? 0, is_proven: false, rule: claim.row?.rule, ...stand_of(facts, claim.row, undefined, 'prove', claim.found_ms) }))
+  const proven = open.map((bug) => ({ id: bug.id, title: bug.title, file: bug.file, severity: severity_of(bug.severity), first_ms: proved_ms(bug), run: bug.runs.at(-1)!.id, is_proven: true, rule: bug.row?.rule, until_ms: bug.rests_until_ms, ...stand_of(facts, leads, bug.row, bug.runs.at(-1), still(bug), bug.first_ms) }))
+  const rest = claims.map((claim) => ({ id: claim.id, title: claim.title, file: claim.file, severity: claim.severity, first_ms: claim.found_ms, run: claim.row?.run ?? 0, is_proven: false, rule: claim.row?.rule, ...stand_of(facts, leads, claim.row, undefined, 'prove', claim.found_ms) }))
   return [...proven, ...rest]
 }
 
