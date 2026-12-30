@@ -70,10 +70,22 @@ fn priced() -> Result<()> {
     let offered = || repo.offered(symbiote_engine::now_ms()?);
     assert!(cold < hot);
     assert_eq!(offered()?[0].id, hot, "ignored serious finds per dollar");
+    let fresh = self::rule(&repo, "It is exact.", High)?;
+    let older = found(&repo, fresh, &[OTHER])?;
+    let newer = found(&repo, fresh, &[RANGE])?;
+    let first = |a, b| -> Result<_> {
+        let rows = offered()?;
+        Ok(rows
+            .into_iter()
+            .find(|row| [a, b].contains(&row.id))
+            .map(|row| row.id))
+    };
+    assert_eq!(first(older, newer)?, Some(newer), "ignored other rules on the file");
     let price = "UPDATE stage SET record = json_set(record,
         '$.meter.estimated_nano_usd', 1000000000) WHERE run = 5";
     assert_eq!(repo.write(price, [])?, 2);
-    assert_eq!(offered()?[0].id, cold, "ignored the cost of proof");
+    assert_eq!(first(cold, hot)?, Some(cold), "ignored the cost of proof");
+    assert_eq!(first(older, newer)?, Some(older));
     Ok(())
 }
 

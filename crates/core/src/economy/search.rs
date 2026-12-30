@@ -31,6 +31,7 @@ pub struct Searches {
     rules: BTreeMap<u64, Returns>,
     pairs: BTreeMap<u64, BTreeMap<String, Returns>>,
     folders: BTreeMap<String, Returns>,
+    files: BTreeMap<String, Returns>,
 }
 
 fn folder(path: &str) -> &str {
@@ -48,6 +49,8 @@ impl Searches {
         for path in paths {
             let group = self.folders.entry(folder(path).into()).or_default();
             group.add(serious, usd, share);
+            let file = self.files.entry(path.clone()).or_default();
+            file.add(serious, usd, share);
             let files = self.pairs.entry(rule).or_default();
             files
                 .entry(path.clone())
@@ -71,7 +74,8 @@ impl Searches {
         for path in paths {
             let group = self.folders.get(folder(path)).copied().unwrap_or_default();
             let own = self.rules.get(&rule).copied().unwrap_or_default();
-            let local = own.pooled(group.pooled(prior));
+            let file = self.files.get(path).copied().unwrap_or_default();
+            let local = own.pooled(file.pooled(group.pooled(prior)));
             let pair = self.pairs.get(&rule).and_then(|files| files.get(path));
             let local = pair.copied().unwrap_or_default().pooled(local);
             near.add(local.serious.value, local.usd.value, 1.0);
