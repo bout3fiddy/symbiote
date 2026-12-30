@@ -130,6 +130,13 @@ fn check_grades(step: &str, told: &str, stage: &Value) {
         assert!(told.contains("regardless of likelihood"));
         assert!(told.contains("irreversible loss or an outage for everyone"));
     }
+    if step == "judge" {
+        assert!(told.contains("false or unreachable claim"));
+        assert!(told.contains("plausible claim with faulty proof"));
+        assert!(told.contains("insufficient evidence"));
+        assert!(!told.contains("|overfit") && !told.contains("|regression"));
+        assert!(!told.contains("|incomplete"));
+    }
     if matches!(step, "judge" | "review") {
         let request = stage["request"].as_str().unwrap_or_default();
         assert!(!request.contains(r#""harm":"#));
