@@ -121,13 +121,16 @@ impl Controller<'_> {
         for _ in 0..PASSES_MAX {
             let chosen = self.choose(held, hunters, tried)?;
             let options = &mut self.options;
-            if chosen.is_some() || options.is_fast && !options.waits {
+            if chosen.is_some() {
                 return Ok(chosen);
             }
             *tried = None;
-            if options.is_fast && options.hunts == Hunts::Wait {
+            if options.hunts == Hunts::Wait {
                 options.hunts = Hunts::Follow;
                 continue;
+            }
+            if options.is_fast && !options.waits {
+                return Ok(None);
             }
             options.waits &= !options.is_fast;
             options.is_fast = true;
