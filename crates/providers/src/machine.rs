@@ -378,10 +378,10 @@ pub fn make_room(machine: &dyn Machine, project: Option<&str>) -> Result<bool> {
         return Ok(true);
     }
     let turn = machine.cleaning_lock()?;
-    let Some(_turn) = Lease::of(turn.try_clone()?)? else {
-        turn.lock()?;
-        return has_room(machine);
-    };
+    turn.lock()?;
+    if has_room(machine)? {
+        return Ok(true);
+    }
     let names = names(machine)?;
     assert!(names.len() <= NAMES_BYTES_MAX);
     let oldest = names.iter().rev();
