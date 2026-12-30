@@ -24,6 +24,18 @@ struct Flaky {
 }
 
 pub(super) fn replay(repo: &Repo) -> Result<()> {
+    for (bytes, deadline) in [(0, 45_000), (900_000, 135_000)] {
+        let mut flow = symbiote_core::dispatch::Flow::new(bytes);
+        assert!(!flow.stalled(0, deadline - 1));
+        assert!(flow.stalled(0, deadline));
+        assert_eq!(flow.first_ms, None);
+    }
+    let mut slow = symbiote_core::dispatch::Flow::new(0);
+    assert!(!slow.stalled(1, 40_000));
+    assert!(!slow.stalled(2, 80_000));
+    assert_eq!(slow.first_ms, Some(40_000));
+    assert!(!slow.stalled(2, 124_999));
+    assert!(slow.stalled(2, 125_000));
     let found = repo.discover(Some(Runtime::Bun))?;
     let lens = Some(symbiote_core::Lens::Break);
     let plan = repo.plan_for_target(found, Runtime::Bun, "a.ts", lens, Some(ERGO))?;

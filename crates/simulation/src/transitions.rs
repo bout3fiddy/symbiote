@@ -5,7 +5,7 @@ use symbiote_core::{
     ballot::{Reason, Vote, verdict},
     bug::is_real,
     clean_suite,
-    dispatch::{Attempts, CORRECTIONS_MAX, Corrections, Decision, Fault, Flow},
+    dispatch::{Attempts, CORRECTIONS_MAX, Corrections, Decision, Fault},
     pile::{Listed, Part},
     reproduced,
 };
@@ -21,7 +21,6 @@ pub(super) fn replay() {
     disputes();
     dispatch();
     corrections();
-    flow();
     rate_limits();
     rechecks();
     reruns();
@@ -319,29 +318,6 @@ fn dispatch() {
     let mut failed = Attempts::default();
     assert_eq!(failed.decide(Fault::Rejected), Decision::HandOver);
     assert_eq!(failed.decide(Fault::Capacity), Decision::HandOver);
-}
-
-fn flow() {
-    for (sent_bytes, first_ms, tokens_per_sec, cut, why) in [
-        (0, 140_000, 11, Some(45), "waited for a stalled model"),
-        (0, 40_000, 11, Some(62), "waited for a slow answer"),
-        (0, 40_000, 24, None, "took a working model's place"),
-        (900_000, 100_000, 200, None, "gave no time to read"),
-        (900_000, 200_000, 200, Some(135), "gave too long to read"),
-    ] {
-        let mut flow = Flow::new(sent_bytes);
-        let at = (0..=600_000).step_by(1_000).find(|&now: &u64| {
-            let secs = now.saturating_sub(first_ms) as usize / 1_000;
-            flow.stalled(secs * tokens_per_sec * 7 / 2, now)
-        });
-        assert!(flow.first_ms.is_none_or(|first| first >= first_ms));
-        assert_eq!(at.map(|ms| ms / 1_000), cut, "{why}");
-    }
-    let mut silent = Flow::new(0);
-    assert!(!silent.stalled(90_000, 20_000));
-    assert!(!silent.stalled(90_010, 65_199));
-    assert!(silent.stalled(90_010, 65_200), "sat through a silence");
-    assert_eq!(silent.first_ms, Some(20_000));
 }
 
 fn rate_limits() {

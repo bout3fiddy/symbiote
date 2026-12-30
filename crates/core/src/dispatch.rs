@@ -7,7 +7,6 @@ const LOST_RETRIES_MAX: u64 = 2;
 pub(crate) const RETRY_STEP_SECS: u64 = 2;
 pub const PATIENCE_MS: u64 = 45_000;
 const READ_BYTES_PER_MS: usize = 10;
-const MS_PER_BYTE: u64 = 20;
 pub const ATTEMPTS_MAX: u64 = 1 + REFUSALS_MAX + CAPACITY_RETRIES_MAX + LOST_RETRIES_MAX + 1;
 pub const SPARES_MAX: usize = 3;
 pub const CORRECTIONS_MAX: usize = 6;
@@ -64,9 +63,8 @@ impl Flow {
     pub fn stalled(&mut self, bytes: usize, now_ms: u64) -> bool {
         assert!(bytes >= self.bytes);
         if bytes > self.bytes {
-            let earned_ms = (bytes - self.bytes) as u64 * MS_PER_BYTE;
             self.first_ms = self.first_ms.or(Some(now_ms));
-            self.until_ms = (self.until_ms + earned_ms).min(now_ms + PATIENCE_MS);
+            self.until_ms = now_ms + PATIENCE_MS;
             self.bytes = bytes;
         }
         assert_eq!(self.first_ms.is_some(), self.bytes > 0);
