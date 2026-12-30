@@ -97,12 +97,24 @@ pub(super) fn run(args: Attach, json: bool) -> Result<()> {
         stop: stopped,
     };
     wake_on_stop(&settings, repo)?;
+    end_on_panic();
     let live = Live {
         json,
         is_once: settings.once,
         lease,
     };
     symbiote_service::run(repo, &settings, &live)
+}
+
+fn end_on_panic() {
+    let told = std::panic::take_hook();
+    let main = std::thread::current().id();
+    std::panic::set_hook(Box::new(move |panic| {
+        told(panic);
+        if std::thread::current().id() == main {
+            std::process::exit(101);
+        }
+    }));
 }
 
 fn wake_on_stop(settings: &Settings, repo: &Repo) -> Result<()> {

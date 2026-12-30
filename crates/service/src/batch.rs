@@ -144,7 +144,7 @@ impl<S: SignIn> Watch<S> {
                 broken.sift(Err::<(), _>(error));
                 Some(Outcome::Interrupted)
             }
-            Err(panic) => std::panic::resume_unwind(panic),
+            Err(_) => panic!("a worker broke"),
         };
         batch.finish(run, outcome);
         assert_eq!(batch.active() + 1, active);

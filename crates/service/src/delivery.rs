@@ -163,9 +163,7 @@ impl<H: Host> Service<'_, H> {
         let Some((id, job)) = courier.take_if(|(_, job)| job.is_finished()) else {
             return Ok(false);
         };
-        let answer = job
-            .join()
-            .unwrap_or_else(|panic| std::panic::resume_unwind(panic));
+        let answer = job.join().unwrap_or_else(|_| panic!("the delivery broke"));
         let out = watch.held.remove(&id);
         assert!(matches!(out, Some(None)));
         assert!(courier.is_none());
