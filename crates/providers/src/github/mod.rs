@@ -60,10 +60,8 @@ fn now() -> Result<u64> {
 }
 
 fn symbiote_dir() -> Result<PathBuf> {
-    let home = PathBuf::from(std::env::var_os("HOME").context("missing HOME")?);
-    ensure!(home.is_absolute(), "expected an absolute home directory");
-    let dir = home.join(".symbiote");
-    assert_eq!(dir.parent(), Some(home.as_path()));
+    let dir = symbiote_engine::storage_home()?;
+    assert!(dir.is_absolute());
     assert_ne!(LOCK_FILE, SESSION_FILE);
     ensure_dir(&dir)?;
     Ok(dir)
