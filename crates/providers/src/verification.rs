@@ -253,7 +253,7 @@ pub(crate) fn probe_of<'a>(
     };
     let command = recipe.test_command(path, Some(title));
     let command = command.context("invalid test selection")?;
-    assert!(recipe.runtime.is_test(path));
+    assert!(recipe.is_test(path));
     assert!(!command.is_empty());
     Ok((path, command))
 }

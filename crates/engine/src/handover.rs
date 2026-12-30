@@ -124,7 +124,7 @@ impl Repo {
         let tests = self.overruled_for(&run.run)?;
         let is_allowed = |path: &String| {
             let is_named = tests.iter().any(|test| test.path == *path);
-            is_named || guidance.selected(path) || guidance.takes_checks(runtime, path)
+            is_named || guidance.selected(path) || inventory.takes_checks(runtime, path)
         };
         let is_few = (1..=guidance.fix_files_max(bugs(&info))).contains(&run.changed.len());
         let is_in = update_scope(&info, guidance, &run.changed)?

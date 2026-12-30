@@ -279,8 +279,8 @@ impl Repo {
         let mut files = Vec::with_capacity(paths.len());
         for path in paths {
             let eligible = is_update || scope.get(path.as_str()) == Some(&"eligible");
-            let is_test = !eligible && runtime.is_test(&path);
-            let is_open = inventory.guidance.takes_checks(runtime, &path);
+            let is_test = !eligible && inventory.is_test_path(runtime, &path);
+            let is_open = inventory.takes_checks(runtime, &path);
             let is = (eligible, is_test, is_open);
             let most = [FILE_BYTES_MAX, LOCK_BYTES_MAX][usize::from(is_update)];
             files.push(self.bundle_file(path, (base, commit), (is, most), &tests)?);
@@ -365,7 +365,7 @@ impl Repo {
         let guidance = &inventory.guidance;
         let is_eligible = |path: &String| scope.get(path.as_str()) == Some(&"eligible");
         let is_named = |path: &String| tests.iter().any(|test| test.path == *path);
-        let is_open = |path: &String| is_eligible(path) || guidance.takes_checks(runtime, path);
+        let is_open = |path: &String| is_eligible(path) || inventory.takes_checks(runtime, path);
         ensure!(
             (1..=guidance.fix_files_max(bugs(info))).contains(&paths.len())
                 && (ticket.undo.is_some() || paths.iter().any(is_eligible))

@@ -61,6 +61,8 @@ pub struct Choice {
 #[derive(Clone, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Config {
+    #[serde(skip)]
+    pytest: python::Pytest,
     pub guidance: Option<crate::Guidance>,
     pub runtime: Option<Runtime>,
     setup: Option<Vec<Vec<String>>>,
@@ -73,6 +75,8 @@ pub(crate) struct Config {
 
 #[derive(Clone, Debug, Serialize)]
 pub struct Recipe {
+    #[serde(skip)]
+    pytest: python::Pytest,
     pub runtime: Runtime,
     pub setup: Vec<Vec<String>>,
     #[serde(skip)]
@@ -171,6 +175,10 @@ impl Config {
         Ok(())
     }
 
+    pub fn is_test(&self, runtime: Runtime, file: &str) -> bool {
+        self.pytest.is_test(runtime, file)
+    }
+
     pub fn accepts(&self, runtime: Runtime, file: &str) -> bool {
         let Some((_, ext)) = file.rsplit_once('.') else {
             return false;
@@ -184,7 +192,7 @@ impl Config {
         } else {
             profile.extensions.contains(&ext)
         };
-        supported && !profile.ignored.contains(&name) && !runtime.is_test(file)
+        supported && !profile.ignored.contains(&name) && !self.is_test(runtime, file)
     }
 
     pub fn recipe(
@@ -205,6 +213,7 @@ impl Config {
             paths,
         };
         let mut recipe = Recipe {
+            pytest: self.pytest.clone(),
             runtime: rt,
             setup: vec![],
             build: vec![],
@@ -245,12 +254,17 @@ impl Config {
         );
         ensure!(recipe.probe_path != target, "probe would overwrite target");
         assert!(recipe.probe_path.starts_with(stem) || recipe.package.is_some());
+        assert!(!recipe.is_test(target));
         recipe.assert_ready(rt);
         Ok(recipe)
     }
 }
 
 impl Recipe {
+    pub fn is_test(&self, path: &str) -> bool {
+        self.pytest.is_test(self.runtime, path)
+    }
+
     pub fn patient(&self) -> Self {
         let mut patient = self.clone();
         patient.is_alone = true;
@@ -295,7 +309,7 @@ impl Recipe {
     }
 
     pub fn test_command(&self, path: &str, title: Option<&str>) -> Option<Vec<String>> {
-        if !self.runtime.is_test(path) || path.split('/').any(|p| matches!(p, "" | "." | "..")) {
+        if !self.is_test(path) || path.split('/').any(|p| matches!(p, "" | "." | "..")) {
             return None;
         }
         if path.chars().any(char::is_control)

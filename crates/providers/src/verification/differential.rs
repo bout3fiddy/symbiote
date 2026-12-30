@@ -109,7 +109,7 @@ pub(super) fn is_shared(
     assert!(!seen.checks);
     let plain = plan.before_update();
     let is_there = |command: &&Vec<String>| {
-        let is_path = |arg: &&String| arg.starts_with("./") || plan.recipe.runtime.is_test(arg);
+        let is_path = |arg: &&String| arg.starts_with("./") || plan.recipe.is_test(arg);
         let mut paths = command
             .iter()
             .filter(is_path)

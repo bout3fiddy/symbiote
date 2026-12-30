@@ -303,7 +303,7 @@ fn around(source: &str, starts: &[&str], bytes_max: usize) -> String {
 
 fn is_line(said: &Said, (plan, snapshot): (&Plan, &Snapshot)) -> bool {
     let path = &said.source;
-    if !plan.editable.contains_key(path) || plan.recipe.runtime.is_test(path) {
+    if !plan.editable.contains_key(path) || plan.recipe.is_test(path) {
         return false;
     }
     assert!(!path.is_empty());

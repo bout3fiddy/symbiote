@@ -11,7 +11,7 @@ pub(super) fn neighbors(plan: &Plan, snapshot: &Snapshot, paths: &[String]) -> V
             break;
         }
 
-        let is_test = plan.recipe.runtime.is_test(p);
+        let is_test = plan.recipe.is_test(p);
         if is_test && !neighbor_paths.contains(p) {
             neighbor_paths.push(p.clone());
             continue;
@@ -20,7 +20,8 @@ pub(super) fn neighbors(plan: &Plan, snapshot: &Snapshot, paths: &[String]) -> V
             if neighbor_paths.len() >= NEIGHBORS_MAX {
                 break;
             }
-            if !neighbor_paths.contains(&cand)
+            if plan.recipe.is_test(&cand)
+                && !neighbor_paths.contains(&cand)
                 && plan.context.contains(&cand)
                 && snapshot.path().join(&cand).is_file()
             {
@@ -38,10 +39,6 @@ pub(super) fn neighbors(plan: &Plan, snapshot: &Snapshot, paths: &[String]) -> V
         neighbor_paths.len()
     );
     assert!(neighbor_paths.len() <= NEIGHBORS_MAX);
-    assert!(
-        neighbor_paths
-            .iter()
-            .all(|path| plan.recipe.runtime.is_test(path))
-    );
+    assert!(neighbor_paths.iter().all(|path| plan.recipe.is_test(path)));
     neighbor_paths
 }

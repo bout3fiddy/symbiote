@@ -8,6 +8,8 @@ pub(super) const PROFILE: Profile = Profile {
         "requirements.txt",
         "setup.py",
         "pytest.ini",
+        ".pytest.ini",
+        "tox.ini",
         "uv.lock",
         "setup.cfg",
     ],
@@ -68,7 +70,7 @@ impl Recipe {
     fn python(&mut self, paths: &[&str]) {
         assert_eq!(self.runtime, Runtime::Python);
         let has = |name| paths.contains(&name);
-        let has_tests = paths.iter().any(|p| self.runtime.is_test(p));
+        let has_tests = self.pytest.0.is_some() || paths.iter().any(|p| self.is_test(p));
         if has("uv.lock") {
             self.setup.push(argv("uv sync --frozen"));
         } else {
@@ -97,5 +99,76 @@ impl Recipe {
             assert_eq!(self.setup.len(), 1);
             assert!(self.setup[0].iter().any(|arg| arg == "--frozen"));
         }
+    }
+}
+
+type Paths = std::collections::BTreeSet<String>;
+
+#[derive(Clone, Debug, Default)]
+pub(super) struct Pytest(Option<std::sync::Arc<Paths>>);
+
+impl Pytest {
+    pub(super) fn is_test(&self, runtime: Runtime, path: &str) -> bool {
+        if runtime == Runtime::Python
+            && let Some(paths) = &self.0
+        {
+            return paths.contains(path);
+        }
+        runtime.is_test(path)
+    }
+}
+
+impl Config {
+    pub(crate) fn discover_tests<'a>(
+        &mut self,
+        selected: Option<Runtime>,
+        paths: impl Iterator<Item = &'a str> + Clone,
+        manifest: impl Fn(&str) -> Result<Vec<u8>>,
+    ) -> Result<()> {
+        const FILES: [&str; 5] = [
+            "pytest.ini",
+            ".pytest.ini",
+            "pyproject.toml",
+            "tox.ini",
+            "setup.cfg",
+        ];
+        const DISCOVERY_SECS: u64 = 10;
+        const OUTPUT_BYTES_MAX: usize = crate::project::FILES_MAX * 8;
+        assert!(self.pytest.0.is_none());
+        if selected.is_some_and(|rt| rt != Runtime::Python) {
+            return Ok(());
+        }
+        let present = |name: &&str| paths.clone().any(|path| path == *name);
+        let files = FILES.into_iter().filter(present);
+        let paths: Vec<_> = paths.clone().filter(|path| path.ends_with(".py")).collect();
+        assert!(paths.len() <= crate::project::FILES_MAX);
+        if paths.is_empty() {
+            return Ok(());
+        }
+        let mut settings = Vec::new();
+        for name in files {
+            settings.push((name, String::from_utf8(manifest(name)?)?));
+            if name.ends_with("pytest.ini") {
+                break;
+            }
+        }
+        assert!(settings.len() <= FILES.len());
+        if settings.is_empty() {
+            return Ok(());
+        }
+        let mut cmd = std::process::Command::new("python3");
+        cmd.args(["-I", "-S", "-c", include_str!("pytest.py")]);
+        let input = serde_json::to_vec(&(settings, &paths))?;
+        let output = crate::process::run(&mut cmd, input, OUTPUT_BYTES_MAX, DISCOVERY_SECS)
+            .context("invalid pytest configuration")?;
+        if let Some(indices) = serde_json::from_slice::<Option<Vec<usize>>>(&output)? {
+            assert!(indices.len() <= paths.len());
+            assert!(indices.windows(2).all(|pair| pair[0] < pair[1]));
+            assert!(indices.last().is_none_or(|&i| i < paths.len()));
+            let tests: Paths = indices.iter().map(|&i| paths[i].to_owned()).collect();
+            assert_eq!(tests.len(), indices.len());
+            self.pytest = Pytest(Some(tests.into()));
+        }
+        Ok(())
     }
 }

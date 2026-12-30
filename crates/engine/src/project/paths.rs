@@ -67,7 +67,7 @@ pub(super) fn context_paths(
                 && !f.path.split('/').any(|p| p.starts_with('.'))
                 && ((guidance.readable(&f.path)
                     && (config.accepts(runtime, &f.path)
-                        || runtime.is_test(&f.path)
+                        || config.is_test(runtime, &f.path)
                         || guidance.is_hardening(&f.path)
                         || f.path.ends_with(".tla")
                         || f.path.ends_with(".cfg")))

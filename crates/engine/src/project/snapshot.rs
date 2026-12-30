@@ -69,7 +69,7 @@ impl Repo {
             .runtime
             .neighbor_candidates(&plan.target)
             .into_iter()
-            .filter(|name| plan.context.contains(name))
+            .filter(|name| plan.recipe.is_test(name) && plan.context.contains(name))
             .find_map(|name| {
                 let mut text = String::new();
                 let file = fs::File::open(dir.path().join(&name)).ok()?;

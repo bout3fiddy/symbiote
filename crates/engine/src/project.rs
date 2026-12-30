@@ -356,7 +356,7 @@ impl Repo {
             && has("crates/providers/Cargo.toml")
             && has("Cargo.toml")
             && String::from_utf8_lossy(&manifest("Cargo.toml")?).contains("symbiote-engine");
-        let config: Config = if has(".symbiote.json") {
+        let mut config: Config = if has(".symbiote.json") {
             serde_json::from_slice(&manifest(".symbiote.json")?)
                 .context("invalid .symbiote.json")?
         } else {
@@ -367,6 +367,8 @@ impl Repo {
             selected.is_none() || config.runtime.is_none() || selected == config.runtime,
             "--runtime conflicts with .symbiote.json"
         );
+        let selected = selected.or(config.runtime);
+        config.discover_tests(selected, files.iter().map(|f| f.path.as_str()), manifest)?;
         let package: serde_json::Value = if has("package.json") {
             serde_json::from_slice(&manifest("package.json")?).context("invalid package.json")?
         } else {
@@ -380,7 +382,7 @@ impl Repo {
                 .filter(|f| source(f) && config.accepts(rt, &f.path) && guidance.permits(&f.path))
                 .count()
         };
-        let choices = choices(has, count, &package, selected.or(config.runtime))?;
+        let choices = choices(has, count, &package, selected)?;
         assert!(choices.iter().all(|c| c.sources <= files.len()));
         Ok(Inventory {
             base,
@@ -512,14 +514,21 @@ impl Plan {
         assert!(!self.documents.contains_key(""));
         let own = self.basis.iter().flat_map(Basis::sources);
         let is_known = self.context.iter().any(|known| known == path);
-        let is_test = is_known && self.recipe.runtime.is_test(path);
+        let is_test = is_known && self.recipe.is_test(path);
         (self.documents.contains_key(path) || is_test) && !own.into_iter().any(|own| own == path)
     }
 }
 
 impl Inventory {
     pub fn is_test_path(&self, runtime: Runtime, path: &str) -> bool {
-        runtime.is_test(path)
+        self.config.is_test(runtime, path)
+    }
+
+    pub(crate) fn takes_checks(&self, runtime: Runtime, path: &str) -> bool {
+        let policy = &self.guidance;
+        let open = policy.retain_regression || !policy.hardening_paths.is_empty();
+        policy.is_hardening(path)
+            || open && self.is_test_path(runtime, path) && policy.readable(path)
     }
 
     pub(crate) fn own_test(&self, recipe: &Recipe, target: &str) -> Option<String> {

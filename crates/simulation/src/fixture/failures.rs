@@ -157,7 +157,63 @@ fn observed(runtime: Runtime, output: &str, code: u8) -> Result<String> {
     Ok(names.join("|"))
 }
 
+fn configured_python() -> Result<()> {
+    let ini = "testpaths = qa\npython_files =\n    spec_*.py\n    *_case.py\n";
+    let project = r#"[tool.pytest.ini_options]
+testpaths = ["qa"]
+python_files = ["spec_*.py", "*_case.py"]
+"#;
+    let runtime = Runtime::Python;
+    for (manifest, metadata) in [
+        ("pytest.ini", format!("[pytest]\n{ini}")),
+        ("pyproject.toml", project.to_owned()),
+        ("setup.cfg", format!("[tool:pytest]\n{ini}")),
+        ("tox.ini", format!("[pytest]\n{ini}")),
+    ] {
+        let dir = tempdir()?;
+        let repo = init(dir.path(), sample(runtime))?;
+        fs::write(dir.path().join(manifest), metadata)?;
+        fs::create_dir(dir.path().join("qa"))?;
+        let tests = ["qa/spec_limit.py", "qa/lower_case.py"];
+        for path in tests.into_iter().chain(["spec_tool.py", "qa/support.py"]) {
+            fs::write(dir.path().join(path), "def test_limit(): assert False\n")?;
+        }
+        repo.git(&["add", "."])?;
+        repo.git(&["commit", "-qm", "configure tests"])?;
+        let inventory = repo.discover(None)?;
+        for path in tests {
+            assert!(inventory.is_test_path(runtime, path), "{manifest} {path}");
+        }
+        let plan = repo.plan(inventory, runtime)?;
+        assert_eq!(plan.recipe.checks[0], ["python3", "-m", "pytest", "-q"]);
+        for path in tests {
+            assert!(!plan.editable.contains_key(path));
+            assert!(plan.context.iter().any(|p| p == path));
+            assert!(plan.recipe.test_command(path, None).is_some());
+        }
+        assert!(plan.editable.contains_key("spec_tool.py"));
+        assert!(plan.editable.contains_key("qa/support.py"));
+    }
+    let case = Sample {
+        manifest: "pytest.ini",
+        metadata: "[pytest]\npython_files = spec_*.py\n",
+        path: "pytest.py",
+        source: "print('no tests ran in 0.01s')\nraise SystemExit(5)\n",
+        ..sample(runtime)
+    };
+    let dir = tempdir()?;
+    let repo = init(dir.path(), case)?;
+    let plan = repo.plan(repo.discover(None)?, runtime)?;
+    let mut sandbox = Disposable::new(case)?;
+    let snapshot = repo.snapshot(&plan)?;
+    let mut sheet = Sheet::default();
+    let result = known_failures(&mut sandbox, &plan, &snapshot, &mut sheet)?;
+    assert_eq!(result, None, "empty collection counted as a pass");
+    Ok(())
+}
+
 pub(super) fn replay() -> Result<()> {
+    configured_python()?;
     let ended = format!("{RUST}\nerror: 4 targets failed:\n    `-p a --lib`");
     let many = "not ok 1 - works\n".repeat(128) + "# fail 128";
     let (crashed, _) = BUN.rsplit_once('\n').context("closing line")?;

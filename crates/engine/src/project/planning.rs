@@ -284,7 +284,7 @@ impl<'a> Planning<'a> {
     fn missed_tests(&self, history: &History, context: &[String], recipe: &Recipe) -> Vec<String> {
         let refusals = &history.refusals;
         let refused = |path: &String| refusals.iter().filter(|r| r.contains(path)).count();
-        let tests = context.iter().filter(|path| self.runtime.is_test(path));
+        let tests = context.iter().filter(|path| recipe.is_test(path));
         let earned_ms = |quick: &Quick| (quick.caught + 1).saturating_mul(REFUSAL_MS);
         let quick = history.quick.iter();
         let spent = quick.filter(|(_, quick)| quick.ms > earned_ms(quick));
@@ -330,15 +330,14 @@ impl<'a> Planning<'a> {
         editable: &BTreeMap<String, String>,
         own: Option<&String>,
     ) -> Result<BTreeMap<String, String>> {
-        let Inventory {
-            files, guidance, ..
-        } = &self.inventory;
+        let files = &self.inventory.files;
         let head = &self.inventory.base.head;
         let there = |path: &String| self.repo.git(&["ls-tree", head, "--", path]);
         let there = own.map(there).transpose()?;
         let runtime = self.runtime;
-        let is_free =
-            |path: &&String| there.as_deref() == Some("") && guidance.takes_checks(runtime, path);
+        let is_free = |path: &&String| {
+            there.as_deref() == Some("") && self.inventory.takes_checks(runtime, path)
+        };
         let new = own.filter(is_free);
         let tests: BTreeMap<_, _> = files
             .iter()
@@ -346,7 +345,7 @@ impl<'a> Planning<'a> {
                 f.bytes <= SOURCE_BYTES_MAX
                     && !f.path.split('/').any(|p| p.starts_with('.'))
                     && !editable.contains_key(&f.path)
-                    && guidance.takes_checks(runtime, &f.path)
+                    && self.inventory.takes_checks(runtime, &f.path)
             })
             .map(|f| (f.path.clone(), f.mode.clone()))
             .chain(new.map(|path| (path.clone(), "100644".into())))
