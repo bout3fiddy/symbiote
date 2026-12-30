@@ -638,7 +638,7 @@ impl Round {
         Ok(())
     }
 
-    fn renew(&mut self, controller: &Controller<'_>) -> Result<bool> {
+    fn renew(&mut self, controller: &Controller<'_>, can_ask: bool) -> Result<bool> {
         if self.plan.update.is_some()
             || !matches!(self.next.step, Step::Verify(_) | Step::Repair(_))
         {
@@ -650,8 +650,16 @@ impl Round {
             Err(why) if is_held => return Err(why),
             _ => return Ok(false),
         };
-        self.next
-            .check_fit(controller.repo, &run, &plan, &snapshot)?;
+        let mut next = self.next.clone();
+        next.check_fit(controller.repo, &run, &plan, &snapshot)?;
+        let is_new = matches!(
+            (&self.next.step, &next.step),
+            (Step::Verify(_), Step::Repair(_))
+        );
+        if is_new && !is_held && !can_ask {
+            return Ok(false);
+        }
+        self.next = next;
         if matches!(self.next.step, Step::Stop(_)) {
             return Ok(false);
         }
@@ -722,7 +730,7 @@ impl Round {
             self.next.step = Step::Stop(Outcome::Stale);
             return self.finish(controller).map(Some);
         }
-        let is_moved = self.renew(controller)?;
+        let is_moved = self.renew(controller, can_ask)?;
         if matches!(self.next.step, Step::Stop(_)) {
             return self.finish(controller).map(Some);
         }

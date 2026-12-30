@@ -374,6 +374,20 @@ fn spent(case: Sample, paid: bool) -> Result<()> {
     bail!("kept replacing drafts")
 }
 
+fn unpaid(case: Sample) -> Result<()> {
+    let dir = tempdir()?;
+    let (repo, team) = written(case, dir.path())?;
+    let before = repo.base()?.head;
+    advance(&repo, case, Change::Conflict)?;
+    let mut ctl = controller(&repo);
+    ctl.options.can_ask = false;
+    let task = ctl.pick(&mut Held::new(), team.models())?;
+    let id = task.context("a free check waits for money")?.run;
+    assert_eq!(repo.working()?[0].action, Action::Verify);
+    assert_eq!(repo.inspect(id, false)?["run"]["base"]["head"], before);
+    Ok(())
+}
+
 pub(super) fn exhaust(repo: &Repo, id: u64) -> Result<()> {
     let cost = symbiote_core::Severity::Critical.limit_nano_usd();
     let bill = "UPDATE stage SET record = json_set(record, '$.meter.estimated_nano_usd', ?1)
@@ -387,6 +401,7 @@ pub(super) fn cut_off() -> Result<()> {
     let case = with_tests(bun());
     spent(case, true)?;
     spent(case, false)?;
+    unpaid(case)?;
     let (repo, team) = written(case, dir.path())?;
     let fix = repo.rows(Some(Kind::Fix), None)?.remove(0);
     let id = fix.run.context("no waiting round")?;
