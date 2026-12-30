@@ -8,6 +8,7 @@ const PROBE: &str = "import { test, expect } from 'bun:test'\n\
     test('floor', () => expect(raiseToMinimum(3, 9)).toBe(9))\n";
 
 pub(super) fn replay(case: Sample) -> Result<()> {
+    rider(case)?;
     let first = Sample {
         source: TWO,
         before: "Math.max(n, limit)",
@@ -86,6 +87,58 @@ fn watched(first: Sample, second: Sample) -> Result<()> {
     let plan = repo.plan_for_target(inv, first.runtime, first.path, None, None)?;
     assert_eq!(plan.guards.len(), 1);
     assert_eq!(plan.guards[0].0, next.ticket.id);
+    Ok(())
+}
+
+fn rider(case: Sample) -> Result<()> {
+    let dir = tempdir()?;
+    let mut pair = shared::pair(dir.path(), case)?;
+    let probe = case
+        .probe
+        .replace("12, 9", "15, 9")
+        .replace("limit", "another");
+    let repo = &pair.run.repo;
+    report(repo, "a larger input escapes", Some(case.path), Some(probe))?;
+    wait_for_main(repo, case)?;
+    let tip = pair.push()?;
+    pair.run.host.main_running = true;
+    pair.run.step(pair.ids[0])?;
+    let repo = &pair.run.repo;
+    assert_eq!(pair.run.host.main, tip);
+    let parent = repo.git(&["rev-parse", &format!("{tip}^")])?;
+    assert_ne!(parent, repo.base()?.head);
+    assert_ne!(repo.base()?.head, tip);
+    let open = "SELECT json_quote(run) FROM line WHERE kind = 'proof' AND state = 'waiting'";
+    let id = repo.read::<u64>(open, [])?.pop().context("missing proof")?;
+    let target = "UPDATE run SET record = json_set(record, '$.run.target', ?2) WHERE id = ?1";
+    let offered = || {
+        repo.offered(ANY_TIME)
+            .map(|rows| rows.iter().any(|r| r.run == Some(id)))
+    };
+    assert!(!offered()?, "started a repair on the rider");
+    assert_eq!(repo.write(target, (id, "third.ts"))?, 1);
+    assert!(offered()?);
+    let group = "UPDATE line SET body = json_set(body, '$.step.repair.rest',
+        json_array(json_object('target', ?2, 'run', ?3, 'proof', body -> '$.step.repair')))
+        WHERE run = ?1 AND state = 'waiting'";
+    assert_eq!(repo.write(group, (id, case.path, pair.ids[1]))?, 1);
+    assert!(!offered()?, "offered an assembled repair on the rider");
+    let undo = "UPDATE line SET body = json_remove(body, '$.step.repair.rest')
+        WHERE run = ?1 AND state = 'waiting'";
+    assert_eq!(repo.write(undo, [id])?, 1);
+    assert_eq!(repo.write(target, (id, case.path))?, 1);
+    pair.run.host.main_running = false;
+    let done = pair.run.step(pair.ids[0])?;
+    assert_eq!(done["outcome"], "landed");
+    let repo = &pair.run.repo;
+    assert!(repo.approvals()?.is_empty());
+    assert!(
+        repo.offered(ANY_TIME)?.iter().any(|r| r.run == Some(id)),
+        "finished approval still holds the rider"
+    );
+    repo.git(&["merge", "-q", "--ff-only", &tip])?;
+    let stale = again(repo, case, 2)?.context("still holding the rider")?;
+    assert_eq!(stale.outcome, Outcome::Stale);
     Ok(())
 }
 

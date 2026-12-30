@@ -450,7 +450,7 @@ fn numbered(repo: &Repo, (plan, snap): (&Plan, &Snapshot)) -> Result<()> {
     Ok(())
 }
 
-fn proven(case: Sample) -> Step {
+pub(super) fn proven(case: Sample) -> Step {
     let claim = Claim {
         title: "upper bound".into(),
         probe: case.probe.into(),

@@ -6,7 +6,7 @@ mod shared;
 mod turn;
 mod verification;
 pub use evidence::Bundle;
-pub(crate) use evidence::{bugs, seal, update_scope, validate};
+pub(crate) use evidence::{seal, validate};
 pub use rebase::Recheck;
 use shared::{MEMBERS_MAX, Member, carried};
 pub(crate) use turn::approval;

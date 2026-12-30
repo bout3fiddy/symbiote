@@ -1,7 +1,6 @@
 use super::case::{Case, patch};
 use super::*;
 use crate::Shown;
-use crate::normalized_text;
 use std::collections::BTreeSet;
 use symbiote_core::{Edit, Retries};
 
@@ -365,8 +364,8 @@ fn patch_digest(patches: &[Patch]) -> String {
     for patch in patches {
         hash.update(patch.path.as_bytes());
         hash.update(b"\0");
-        hash.update(normalized_text(&patch.contents).as_bytes());
-        hash.update(b"\0");
+        hash.update((patch.contents.len() as u64).to_le_bytes());
+        hash.update(patch.contents.as_bytes());
     }
     format!("{:x}", hash.finalize())
 }

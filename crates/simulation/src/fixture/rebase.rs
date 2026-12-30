@@ -651,12 +651,14 @@ fn deliver_at(
 pub(super) fn settle(repo: &Repo, id: u64, workers: &mut impl Workers) -> Result<(String, u32)> {
     let mut host = MemHost {
         main: repo.base()?.head,
+        real: Some(repo.clone()),
         split: Some((repo.clone(), id)),
         ..Default::default()
     };
     let (end, errors) = follow(repo, id, &mut host, workers)?;
     assert_eq!(errors, 0);
     assert!(host.merges <= 1);
+    repo.git(&["merge", "-q", "--ff-only", &host.main])?;
     Ok((end, host.merges))
 }
 

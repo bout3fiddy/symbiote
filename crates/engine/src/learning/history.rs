@@ -42,9 +42,10 @@ impl Repo {
         }
         history.start(self.seed()?, policy);
         let base = current.cloned().map_or_else(|| self.base(), Ok)?;
-        let (now_ms, merged) = (crate::now_ms()?, self.merged_runs(&base.head)?);
-        let window = self.window(journal::WINDOW_MAX)?;
+        let now_ms = crate::now_ms()?;
+        let window = self.window(&base.head, journal::WINDOW_MAX)?;
         let db = &window.db;
+        let merged = db.merged.seen.clone();
         let trace_count = window.heads.len();
         history.proven = self.proven(&window)?;
         history.open = db.read(OPEN, [json!(merged).to_string()])?;

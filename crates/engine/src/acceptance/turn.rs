@@ -234,38 +234,6 @@ impl Repo {
         Ok(open)
     }
 
-    pub(crate) fn merged_runs(&self, head: &str) -> Result<BTreeSet<u64>> {
-        let mut rows = self.approvals()?;
-        let count = rows.len();
-        let is_in = |row: &&Row| row.merged().is_some_and(|commit| self.has(commit, head));
-        let mut merged = BTreeSet::new();
-        for row in rows.iter().filter(is_in) {
-            merged.insert(row.id);
-            merged.extend(row.approval()?.riders().iter().map(|rider| rider.row));
-        }
-        rows.retain(|row| merged.contains(&row.id));
-        assert!(rows.iter().all(Row::is_delivered));
-        assert!(rows.len() <= count);
-        Ok(rows.into_iter().filter_map(|row| row.run).collect())
-    }
-
-    pub(crate) fn unseen_files(&self) -> Result<BTreeSet<String>> {
-        let mut rows = self.approvals()?;
-        rows.retain(|row| row.merged_nr().is_some());
-        let mut files = BTreeSet::new();
-        if rows.is_empty() {
-            return Ok(files);
-        }
-        let seen = self.merged_runs(&self.base()?.head)?;
-        rows.retain(|row| row.run.is_some_and(|run| !seen.contains(&run)));
-        for run in rows.iter().filter_map(|row| row.run) {
-            files.extend(self.trace(run)?.context("missing trace")?.changed);
-        }
-        assert!(files.iter().all(|path| !path.is_empty()));
-        assert!(!rows.is_empty() || files.is_empty());
-        Ok(files)
-    }
-
     pub fn deliveries(&self) -> Result<Vec<Row>> {
         let mut open = self.approvals()?;
         open.retain(Row::is_delivered);

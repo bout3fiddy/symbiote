@@ -137,6 +137,10 @@ pub struct Repo {
     pub(crate) upstream: Option<String>,
 }
 
+pub(crate) fn object_id(value: &str) -> bool {
+    matches!(value.len(), 40 | 64) && value.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
 impl Repo {
     pub fn open(path: &Path) -> Result<Self> {
         let keys = [
@@ -310,35 +314,12 @@ impl Repo {
             }),
             format!("repair({id}): {path}\n").into_bytes(),
         )?;
-        ensure!(
-            matches!(commit.len(), 40 | 64) && commit.bytes().all(|byte| byte.is_ascii_hexdigit()),
-            "invalid commit-tree response"
-        );
+        ensure!(object_id(&commit), "invalid commit-tree response");
         let branch = format!("symbiote/{id}-{}", &commit[..BRANCH_PREFIX_LENGTH]);
         assert!(branch.starts_with("symbiote/"));
         assert!(!branch.contains(".."));
         self.git(&["update-ref", &format!("refs/heads/{branch}"), &commit])?;
         Ok((branch, commit))
-    }
-
-    pub(crate) fn can_land(&self, base: &Base, commit: &str) -> Result<()> {
-        assert_ne!(base.head, commit);
-        assert!(!base.branch.is_empty());
-        ensure!(
-            commit.len() == base.head.len() && commit.bytes().all(|c| c.is_ascii_hexdigit()),
-            "invalid commit"
-        );
-        ensure!(
-            self.git(&["rev-parse", &format!("{commit}^")])? == base.head,
-            "unexpected parent"
-        );
-        ensure!(
-            self.base()? == *base,
-            "base changed, leaving the proposal on its branch"
-        );
-        ensure!(self.clean()?, "checkout has local changes");
-        ensure!(self.upstream_current()?, "remote branch changed");
-        Ok(())
     }
 
     pub(crate) fn land(&self, commit: &str) -> Result<()> {

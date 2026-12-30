@@ -12,6 +12,7 @@ test("smaller values", () => assert.equal(clampToMaximum(9, 9), 9))
 
 pub(super) fn existing_test_history() -> Result<()> {
     unfixable()?;
+    excluded_probe()?;
     let dir = tempdir()?;
     let case = sample(Runtime::Bun);
     let repo = red(dir.path(), case)?;
@@ -37,6 +38,18 @@ pub(super) fn existing_test_history() -> Result<()> {
         sandbox: Disposable::new(case)?,
     };
     let (run, actions) = run_one(&repo, &mut team)?;
+    let id = run.ticket.id;
+    let policy = dir.path().join(".git/policy.json");
+    let original = fixture_bytes(&policy)?;
+    fs::write(&policy, r#"{"include":["range.ts"]}"#)?;
+    repo.policy(Some(&policy))?;
+    let review = repo.review(id).expect_err("sent without the test");
+    assert!(format!("{review:#}").contains("existing test evidence mismatch"));
+    let local = repo.land_run(id).expect_err("landed without the test");
+    assert!(format!("{local:#}").contains("existing test evidence mismatch"));
+    fs::write(&policy, original)?;
+    repo.policy(Some(&policy))?;
+    repo.review(id)?;
     land(&repo, Some(run.clone()))?;
     assert!(!actions.contains(&Action::Hunt));
     let rule = "UPDATE stage SET record = json_set(record, '$.meter.rule_id', 'bounds')
@@ -50,6 +63,36 @@ pub(super) fn existing_test_history() -> Result<()> {
     run["evidence"]["candidate"]["proof"]["claim"]["title"] = json!("tampered");
     keep(&repo, &run)?;
     assert!(plan().is_err(), "changed existing proof was trusted");
+    Ok(())
+}
+
+fn excluded_probe() -> Result<()> {
+    let dir = tempdir()?;
+    let case = sample(Runtime::Bun);
+    let repo = red(dir.path(), case)?;
+    let key = format!("{}:Bun", repo.base()?.head);
+    observed(&repo, &key, json!([["range.test.ts", "upper bound"]]))?;
+    let mut team = script(case)?;
+    let mut emit = |_| {};
+    let mut ctl = intent::controller(&repo, &mut emit);
+    let proof = ctl.pick(&mut Held::new(), MODELS)?.context("no proof")?;
+    assert_eq!(repo.working()?[0].action, Action::Prove);
+    let run = proof.run;
+    let saved = ctl
+        .work(proof, &mut team)?
+        .continue_value()
+        .context("lost proof")?;
+    let mut held = Held::from([(run, Some(saved))]);
+    let policy = dir.path().join(".git/policy.json");
+    fs::write(&policy, r#"{"include":["range.ts"]}"#)?;
+    repo.policy(Some(&policy))?;
+    let next = ctl.pick(&mut held, MODELS)?.context("no resumed proof")?;
+    assert!(repo.working()?.is_empty(), "sent an excluded probe");
+    let run = ctl
+        .work(next, &mut team)?
+        .break_value()
+        .context("still judging")?;
+    assert_eq!(run.outcome, Outcome::Interrupted);
     Ok(())
 }
 

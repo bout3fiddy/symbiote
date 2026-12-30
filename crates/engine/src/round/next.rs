@@ -27,14 +27,12 @@ impl Next {
         plan: &Plan,
         snapshot: &Snapshot,
     ) -> Result<()> {
-        let (Step::Verify(fix) | Step::Review(fix) | Step::Publish(fix)) = &self.step else {
-            return Ok(());
-        };
-        if fix.proof.update.is_none()
+        assert!(run.outcome.is_none());
+        assert_eq!(run.run.base, plan.base);
+        if let Step::Verify(fix) | Step::Review(fix) | Step::Publish(fix) = &self.step
+            && fix.proof.update.is_none()
             && let Err(why) = snapshot.kept_tests(plan, &fix.edit)
         {
-            assert!(run.outcome.is_none());
-            assert_eq!(run.run.base, plan.base);
             self.attempts.untested(fix, &why);
             self.step = self.step.clone().untested();
             let drafts = list::drafts(&run.stages);
@@ -252,8 +250,8 @@ impl Repo {
     }
 
     pub fn unfinished(&self) -> Result<Vec<Unfinished>> {
-        let sql = line::holding(UNFINISHED);
-        let runs = self.read::<Unfinished>(&sql, [])?;
+        let db = self.moment("HEAD")?;
+        let runs = db.read::<Unfinished>(&db.merged.holding(UNFINISHED), [])?;
         assert!(runs.iter().all(|run| run.id > 0));
         assert!(runs.windows(2).all(|two| two[0].id < two[1].id));
         Ok(runs)

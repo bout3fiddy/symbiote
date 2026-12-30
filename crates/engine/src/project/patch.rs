@@ -591,18 +591,3 @@ pub(crate) fn places<'a>(source: &'a str, lines: &'a str) -> impl Iterator<Item 
         rest.is_some_and(|rest| lines.ends_with('\n') || rest.is_empty())
     })
 }
-
-pub fn normalized_text(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    for line in text.lines() {
-        let trimmed = line.trim();
-        if trimmed.is_empty() {
-            continue;
-        }
-        out.push_str(trimmed);
-        out.push('\n');
-    }
-    assert!(out.len() <= text.len().saturating_add(1));
-    assert!(out.is_empty() || out.ends_with('\n'));
-    out
-}

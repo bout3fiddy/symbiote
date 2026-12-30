@@ -436,10 +436,10 @@ pub(super) fn unreadable() -> Result<()> {
 pub(super) fn unkept() -> Result<()> {
     let dir = tempdir()?;
     let case = with_tests(bun());
-    interrupted_repair(case).context("interrupted while replacing a renewed fix")?;
-    for (limit, end) in [(2, Outcome::Ready), (1, Outcome::Interrupted)] {
-        approved(case, limit, end).with_context(|| format!("approved with a limit of {limit}"))?;
-    }
+    let wider = json!({"retain_regression":true,"max_files":2});
+    let named = json!({"hardening_paths":["range.test.ts"],"max_files":2});
+    approved(case, wider, Outcome::Ready)?;
+    approved(case, named, Outcome::Interrupted)?;
     let (repo, mut team) = written(case, dir.path())?;
     advance(&repo, case, Change::Overlap)?;
     let mut controller = controller(&repo);
@@ -451,43 +451,26 @@ pub(super) fn unkept() -> Result<()> {
     let proof = repo.rows(Some(Kind::Proof), None)?.remove(0);
     assert_eq!(proof.state, symbiote_engine::line::Progress::Waiting);
     let policy = dir.path().join(".git/policy.json");
-    fs::write(&policy, r#"{"retain_regression":false}"#)?;
+    let id = proof.run.context("no proof")?;
+    fs::write(
+        &policy,
+        r#"{"retain_regression":true,"exclude":["range.test.ts"]}"#,
+    )?;
     repo.policy(Some(&policy))?;
     let run = finished(&repo, &mut team)?;
+    assert_eq!((run.ticket.id, run.outcome), (id, Outcome::Interrupted));
+    let task = controller.pick(&mut Held::new(), team.models())?;
+    let next = task.context("lost the bug")?.run;
+    assert_ne!(id, next);
+    assert_eq!(repo.working()?[0].action, Action::Prove);
     assert_eq!(
-        run.outcome,
-        Outcome::Interrupted,
-        "proven on another version"
+        repo.inspect(next, false)?["run"]["bug"],
+        json!(run.ticket.bug)
     );
     Ok(())
 }
 
-fn interrupted_repair(case: Sample) -> Result<()> {
-    let dir = tempdir()?;
-    let (repo, mut team) = written(case, dir.path())?;
-    commit(&repo, "other.test.ts", Some("export const other = 1\n"))?;
-    advance(&repo, case, Change::Overlap)?;
-    let policy = dir.path().join(".git/policy.json");
-    let before = repo.rows(Some(Kind::Proof), None)?.remove(0);
-    for action in [Action::Verify, Action::Repair] {
-        let task = controller(&repo).pick(&mut Held::new(), team.models())?;
-        let id = task.context("missing step")?.run;
-        assert_eq!(repo.working()?[0].action, action);
-        assert_eq!(repo.recover(&|_| false)?, [id]);
-        let keep = action == Action::Verify;
-        let rules = json!({"retain_regression":keep,"exclude":["range.test.ts"]});
-        fs::write(&policy, rules.to_string())?;
-        repo.policy(Some(&policy))?;
-    }
-    let saved = repo.rows(Some(Kind::Proof), None)?.remove(0);
-    assert_eq!((saved.id, saved.tries), (before.id, before.tries));
-    assert!(json!(saved)["body"]["attempts"]["correction"]["patch_error"].is_string());
-    let run = finished(&repo, &mut team)?;
-    assert_eq!(run.outcome, Outcome::Interrupted, "lost the renewed base");
-    Ok(())
-}
-
-fn approved(case: Sample, limit: u32, end: Outcome) -> Result<()> {
+fn approved(case: Sample, rules: Value, end: Outcome) -> Result<()> {
     let dir = tempdir()?;
     let (repo, mut team) = written(case, dir.path())?;
     commit(&repo, "range.test.ts", Some("export const prior = 1\n"))?;
@@ -500,14 +483,13 @@ fn approved(case: Sample, limit: u32, end: Outcome) -> Result<()> {
         assert!(controller.work(task, &mut team)?.is_continue());
     }
     let policy = dir.path().join(".git/policy.json");
-    let rules = json!({"hardening_paths":["range.test.ts"],"max_files":limit});
     fs::write(&policy, rules.to_string())?;
     repo.policy(Some(&policy))?;
-    let mut controller = controller(&repo);
-    let task = controller.pick(&mut Held::new(), team.models())?;
-    let done = controller.work(task.context("no restart")?, &mut team)?;
-    let run = done.break_value().context("unexpected replacement")?;
-    assert_eq!(run.ticket.base, repo.base()?);
+    if end == Outcome::Ready {
+        let unsaved = "UPDATE run SET record = json_remove(record, '$.knobs.file_rules')";
+        assert!(repo.write(unsaved, [])? > 0);
+    }
+    let run = finished(&repo, &mut team)?;
     assert_eq!(run.outcome, end, "lost approval or allowed another repair");
     Ok(())
 }

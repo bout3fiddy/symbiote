@@ -120,7 +120,7 @@ impl Repo {
     }
 
     pub fn report(&self, last: u64) -> Result<Value> {
-        let window = self.window(last)?;
+        let window = self.window("HEAD", last)?;
         let proven = self.proven(&window)?;
         let runs = window.traces()?;
         let now = crate::now_ms()?;
@@ -259,7 +259,7 @@ impl Repo {
         let current = self.base()?;
         let (mut items, fixes) = (vec![], self.approvals()?);
         let mut grouped = BTreeSet::new();
-        for t in self.window(last)?.traces()? {
+        for t in self.window("HEAD", last)?.traces()? {
             if let Some(key) = &t.fingerprint
                 && !grouped.insert((t.run.base.branch.clone(), key.clone()))
             {

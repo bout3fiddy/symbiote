@@ -80,7 +80,13 @@ fn revise() -> Result<()> {
     assert!(r.outcome == Outcome::Ready);
     let run = repo.inspect(r.ticket.id, false)?;
     assert!(team.model.0 == 16, "revision failed {:?}", run["stages"]);
-    assert_eq!(run["knobs"], json!(KNOBS), "the record hides its settings");
+    let mut knobs = run["knobs"].clone();
+    let rules = knobs
+        .as_object_mut()
+        .context("missing settings")?
+        .remove("file_rules");
+    assert!(rules.is_some_and(|key| key.as_str().is_some_and(|s| s.len() == 64)));
+    assert_eq!(knobs, json!(KNOBS), "the record hides its settings");
     let review = repo.review(r.ticket.id)?;
     assert!(
         review["files"].as_array().is_some_and(|a| a.len() == 1),

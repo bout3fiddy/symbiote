@@ -161,8 +161,18 @@ fn fix(kind: Kind) -> Result<()> {
         let forgotten = "UPDATE stage SET record = json_remove(record, '$.meter.summary')";
         assert!(repo.write(forgotten, [])? > 0);
     }
-    let (outcome, crew) = work(&repo, &[], "supported")?;
+    let case = sample(Runtime::Bun);
+    let fixed = case.source.replace(case.before, case.after);
+    let indented = format!("    {fixed}");
+    let mut crew = Crew::new(&[], "supported");
+    crew.fixes = vec![edits(&[[case.path, case.source, &indented]]), case.fix()];
+    let (outcome, crew) = hunt::work_as(&repo, crew)?;
     assert_eq!(outcome, Outcome::Ready);
+    let run = repo.inspect(repo.last_run()?, true)?;
+    assert_eq!(
+        run["evidence"]["candidate"]["edit"]["edits"][0]["after"],
+        indented
+    );
     assert_eq!(
         heard(&crew, "repair", WHY),
         [true; 2],

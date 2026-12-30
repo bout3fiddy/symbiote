@@ -62,11 +62,12 @@ struct Chunk<'a> {
 }
 
 impl<'a> Chunk<'a> {
-    fn current(db: &Connection, bug: u64) -> Result<(Value, Option<Trace>)> {
+    fn current(repo: &Repo, db: &Connection, bug: u64) -> Result<(Value, Option<Trace>)> {
         let sql = "WITH HELD SELECT json_quote(coalesce(
             (SELECT lead FROM carried WHERE own = run.id), record ->> '$.landed_under', id))
             FROM run WHERE record ->> '$.run.bug' = ?1 ORDER BY id DESC LIMIT 1";
-        if let Some(id) = rows::<u64>(db, &line::holding(sql), [bug])?.pop()
+        let merged = repo.merged_runs(db, "HEAD")?;
+        if let Some(id) = rows::<u64>(db, &merged.holding(sql), [bug])?.pop()
             && let Ok(Some(lead)) = journal::trace(db, id)
             && let Ok(rest) = rows::<u64>(db, REST, [id])
             && rest.len() < LISTED_MAX
@@ -74,7 +75,7 @@ impl<'a> Chunk<'a> {
             let ids = Vec::from_iter([id].into_iter().chain(rest));
             assert_eq!(ids[0], lead.run.id);
             assert!(ids.len() <= LISTED_MAX);
-            if let Ok(chunk) = Chunk::read(db, &lead, &ids) {
+            if let Ok(chunk) = Chunk::read(&merged, db, &lead, &ids) {
                 return Ok((chunk.head(db, bug, true)?, Some(lead)));
             }
         }
@@ -85,10 +86,10 @@ impl<'a> Chunk<'a> {
         Ok((chunk.head(db, bug, true)?, None))
     }
 
-    fn read(db: &Connection, run: &'a Trace, ids: &[u64]) -> Result<Self> {
+    fn read(merged: &line::Merged, db: &Connection, run: &'a Trace, ids: &[u64]) -> Result<Self> {
         let bugs = members(db, ids)?;
         assert_eq!(bugs.first().copied(), run.run.bug);
-        let ready = line::holding(&format!("{} {}", list::READY, list::BUGS));
+        let ready = merged.holding(&format!("{} {}", list::READY, list::BUGS));
         let ready = rows::<Collected>(db, &ready, [])?;
         let pile = if ready.iter().any(|row| row.run == run.run.id) {
             Pile::all(ready.clone(), now_ms()?)
@@ -331,7 +332,7 @@ impl Repo {
     pub fn case_file(&self, bug: u64) -> Result<Value> {
         let db = self.store().saved()?.context("nothing is saved here")?;
         let db = db.unchecked_transaction()?;
-        let (head, lead) = Chunk::current(&db, bug)?;
+        let (head, lead) = Chunk::current(self, &db, bug)?;
         assert_eq!(head["row"], bug);
         let chunk = head["chunk"].as_array().expect("a list of bugs");
         let nr = chunk.iter().position(|id| id == bug);
@@ -392,7 +393,7 @@ impl Repo {
     pub fn case_head(&self, bug: u64) -> Result<Value> {
         let db = self.store().saved()?.context("nothing is saved here")?;
         let db = db.unchecked_transaction()?;
-        Ok(Chunk::current(&db, bug)?.0)
+        Ok(Chunk::current(self, &db, bug)?.0)
     }
 
     pub(crate) fn brief(
@@ -410,7 +411,8 @@ impl Repo {
         let ids = [run.run.id]
             .into_iter()
             .chain(step.rest().iter().map(|one| one.run));
-        let chunk = Chunk::read(&db, run, &Vec::from_iter(ids))?;
+        let merged = self.merged_runs(&db, "HEAD")?;
+        let chunk = Chunk::read(&merged, &db, run, &Vec::from_iter(ids))?;
         if matches!(step, Step::Review(_))
             && step.severity() >= symbiote_core::Severity::High
             && let Some(finder) = &run.run.finder

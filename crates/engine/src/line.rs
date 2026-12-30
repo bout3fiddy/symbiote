@@ -155,31 +155,42 @@ const DRAFTED: &str = "(EXISTS (SELECT 1 FROM stage
         WHERE attempt.run = line.run AND attempt.record ->> '$.action' = 'repair'))";
 const BEHIND: &str = "kind = 'proof' AND json_type(body, '$.step.repair') IS NOT NULL
     AND (run IN (SELECT own FROM carried)
+        OR EXISTS (SELECT 1 FROM unseen) AND (
+            (SELECT record ->> '$.run.target' FROM run WHERE id = line.run)
+                IN (SELECT path FROM unseen)
+            OR EXISTS (SELECT 1 FROM json_each(body, '$.step.repair.rest')
+                WHERE value ->> '$.target' IN (SELECT path FROM unseen)))
         OR body ->> '$.step.repair.update' IS NULL AND run NOT IN (SELECT lead FROM open)
             AND (SELECT record ->> '$.run.target' FROM run WHERE id = line.run)
                 IN (SELECT path FROM blocked))";
-const HELD: &str = "open (lead, is_free) AS MATERIALIZED (
-        SELECT run,
-            body ->> '$.merged_nr' IS NOT NULL
-                OR run IN (SELECT run FROM line WHERE kind = 'fix' AND state = 'waiting'
-                    AND run IS NOT NULL AND body ->> '$.attempts.held' IS NOT NULL)
-        FROM line WHERE kind IN ('proof', 'fix', 'approval') AND state IN ('waiting', 'taken')
+const OPENED: &str = "open (lead, kind, is_free) AS MATERIALIZED (
+        SELECT run, kind, run IN (SELECT value FROM json_each('VISIBLE'))
+            OR kind = 'fix' AND state = 'waiting' AND body ->> '$.attempts.held' IS NOT NULL
+        FROM line WHERE kind IN ('approval', 'proof', 'fix') AND state IN ('waiting', 'taken')
             AND run IS NOT NULL AND (kind <> 'proof'
                 OR json_type(body, '$.step.repair') IS NOT NULL AND NOT COLLECTED)
     ), carried (own, path, lead, is_free) AS MATERIALIZED (
         SELECT value ->> '$.run', value ->> '$.target', lead, is_free
         FROM open JOIN run ON run.id = lead, json_each(
             coalesce(proof -> '$.candidate.proof.rest', proof -> '$.proof.rest'))
+    )";
+const RESERVED: &str = "changed (lead, path) AS MATERIALIZED (
+        SELECT lead, value FROM busy JOIN run ON run.id = lead, json_each(record, '$.changed')
+    ), reserved (path) AS (
+        SELECT record ->> '$.run.target' FROM busy JOIN run ON run.id = lead
+        UNION SELECT path FROM changed
+        UNION SELECT path FROM carried JOIN busy USING (lead)
+    )";
+const HELD: &str = "OPENED, busy (lead) AS (
+        SELECT lead FROM open WHERE NOT is_free
+    ), RESERVED, unseen (path) AS MATERIALIZED (
+        SELECT path FROM changed WHERE lead IN (SELECT value FROM json_each('MISSING'))
     ), updating (lead, manifest, lockfile) AS MATERIALIZED (
         SELECT run, body ->> '$.update.manifest', body ->> '$.update.lockfile' FROM line
         WHERE kind = 'bug' AND state = 'taken' AND body ->> '$.update' IS NOT NULL
-            AND (run IN (SELECT run FROM next) OR run IN (SELECT lead FROM open WHERE NOT is_free))
+            AND (run IN (SELECT run FROM next) OR run IN (SELECT lead FROM busy))
     ), held (path) AS MATERIALIZED (
-        SELECT record ->> '$.run.target' FROM open JOIN run ON run.id = lead
-        WHERE NOT is_free
-        UNION SELECT value FROM open JOIN run ON run.id = lead, json_each(record, '$.changed')
-        WHERE NOT is_free
-        UNION SELECT path FROM carried WHERE NOT is_free
+        SELECT path FROM reserved
         UNION SELECT manifest FROM updating
         UNION SELECT lockfile FROM updating
     ), blocked (path) AS MATERIALIZED (
@@ -215,9 +226,7 @@ const OFFERED: &str = "SELECT json_array(json_array(
         iif(CASE kind
             WHEN 'bug' THEN EXISTS (SELECT 1 FROM held WHERE path IN (
                 body ->> '$.update.manifest', body ->> '$.update.lockfile'))
-            WHEN 'proof' THEN CASE WHEN EXISTS (SELECT 1 FROM carried)
-                OR EXISTS (SELECT 1 FROM blocked)
-                THEN BEHIND END END, json('true'), json('false')),
+            WHEN 'proof' THEN BEHIND END, json('true'), json('false')),
         CASE asked WHEN 2 THEN 'report' WHEN 1 THEN 'asked' ELSE 'own' END,
         iif(is_idle, json('true'), json('false')), iif(is_wide, json('true'), json('false')),
         iif(security, json('true'), json('false')),
@@ -691,7 +700,9 @@ fn offers(
     let mut places: BTreeMap<_, _> = groups.into_values().map(|p| (p[0].id, p)).collect();
     let ids = places.keys().collect::<Vec<_>>();
     let up = UP.replace("STARTS_HERE", DUE);
-    let sql = holding(&format!("WITH RECURSIVE {up}, HELD {OFFERED}"));
+    let sql = db
+        .merged
+        .holding(&format!("WITH RECURSIVE {up}, HELD {OFFERED}"));
     let rows = db.read::<Offer>(&sql, (now, requested, json!(ids).to_string()))?;
     let mut offers = Vec::new();
     for (row, target, drafted, rest) in rows {
@@ -727,12 +738,47 @@ pub(crate) fn climbing(due: &str, told: &str) -> String {
     format!("WITH RECURSIVE due (id) AS ({due}), {up} {told}")
 }
 
-pub(crate) fn holding(sql: &str) -> String {
-    let told = sql.replace("BEHIND", BEHIND).replace("HELD", HELD);
-    let told = told.replace("COLLECTED", COLLECTED);
-    assert!(!DRAFTED.contains("DRAFTED"));
-    assert!(told.contains("DRAFTED"));
-    told.replace("DRAFTED", DRAFTED)
+#[derive(Default)]
+pub(crate) struct Merged {
+    pub(crate) seen: Vec<u64>,
+    unseen: Vec<u64>,
+}
+
+impl Repo {
+    pub(crate) fn merged_runs(&self, db: &Connection, head: &str) -> Result<Merged> {
+        let sql = "WITH leads AS (SELECT run, body ->> '$.phase.monitoring' AS tip, body
+                FROM line WHERE kind = 'approval' AND state IN ('waiting', 'taken')
+                AND body ->> '$.phase.monitoring' IS NOT NULL)
+            SELECT json_array(tip, json_group_array(run)) FROM (
+                SELECT run, tip FROM leads UNION SELECT member.run, tip FROM leads,
+                    json_each(leads.body, '$.group') JOIN line AS member
+                    ON member.id = value ->> '$.row') GROUP BY tip";
+        let mut merged = Merged::default();
+        for (tip, runs) in rows::<(String, Vec<u64>)>(db, sql, [])? {
+            assert!(!runs.is_empty());
+            assert!(runs.iter().all(|id| *id > 0));
+            if self.has(&tip, head) {
+                merged.seen.extend(runs);
+            } else {
+                merged.unseen.extend(runs);
+            }
+        }
+        assert!(merged.seen.len() + merged.unseen.len() <= OPEN_MAX as usize);
+        Ok(merged)
+    }
+}
+
+impl Merged {
+    pub(crate) fn holding(&self, sql: &str) -> String {
+        let told = sql.replace("BEHIND", BEHIND).replace("HELD", HELD);
+        let told = told.replace("OPENED", OPENED).replace("RESERVED", RESERVED);
+        let told = told.replace("COLLECTED", COLLECTED);
+        assert!(!DRAFTED.contains("DRAFTED"));
+        assert!(told.contains("DRAFTED"));
+        told.replace("DRAFTED", DRAFTED)
+            .replace("VISIBLE", &json!(self.seen).to_string())
+            .replace("MISSING", &json!(self.unseen).to_string())
+    }
 }
 
 pub(crate) fn shelves(how: &str) -> String {
@@ -983,7 +1029,7 @@ impl Repo {
     }
 
     pub fn offered(&self, now_ms: u64) -> Result<Vec<Waiting>> {
-        let db = self.store().moment()?;
+        let db = self.moment("HEAD")?;
         let searches = crate::learning::searches(&db, None)?.searches;
         Ok(Self::queue(&db, now_ms, (false, true), Some(&searches), &[])?.offered)
     }

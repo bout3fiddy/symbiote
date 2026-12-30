@@ -189,19 +189,20 @@ impl Guidance {
         symbiote_core::pile::room(files_max, bugs).min(FILES_PER_REPAIR)
     }
     pub(crate) fn readable(&self, path: &str) -> bool {
-        self.selected(path)
-            || self.is_hardening(path)
-            || self.references.iter().any(|e| matches(path, e))
+        self.selected(path) || self.is_hardening(path) || self.referenced(path)
     }
-    pub(crate) fn can_read(&self, path: &str) -> bool {
+    pub(crate) fn allows_document(&self, path: &str) -> bool {
+        self.permits(path) || self.referenced(path)
+    }
+    pub(crate) fn referenced(&self, path: &str) -> bool {
         assert!(!path.is_empty());
         let nearest = |rules: &[String]| {
             let named = rules.iter().filter(|rule| matches(path, rule));
             named.map(|rule| rule.trim_end_matches('/').len()).max()
         };
-        let is_read = nearest(&self.references) >= nearest(&self.exclude);
-        assert!(is_read || !self.permits(path));
-        is_read
+        let reference = nearest(&self.references);
+        assert!(reference.is_none_or(|length| length <= path.len()));
+        reference.is_some() && reference >= nearest(&self.exclude)
     }
     pub(crate) fn permits(&self, path: &str) -> bool {
         !self.exclude.iter().any(|e| matches(path, e))

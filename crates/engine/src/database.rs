@@ -33,7 +33,10 @@ impl<'a> std::ops::Deref for Saving<'a> {
     }
 }
 
-pub(crate) struct Reader(Option<Connection>);
+pub(crate) struct Reader {
+    db: Option<Connection>,
+    pub(crate) merged: crate::line::Merged,
+}
 
 pub(crate) struct Mark(Connection, u64);
 
@@ -97,7 +100,7 @@ impl Reader {
         params: impl Params,
         visit: impl FnMut(T) -> Result<()>,
     ) -> Result<()> {
-        self.0
+        self.db
             .as_ref()
             .map_or(Ok(()), |db| scan(db, sql, params, visit))
     }
@@ -107,7 +110,7 @@ impl Reader {
         sql: &str,
         params: impl Params,
     ) -> Result<Vec<T>> {
-        let db = self.0.as_ref();
+        let db = self.db.as_ref();
         db.map_or(Ok(vec![]), |db| rows(db, sql, params))
     }
 }
@@ -183,15 +186,10 @@ impl Database {
     }
 
     pub(crate) fn reader(&self) -> Result<Reader> {
-        self.saved().map(Reader)
-    }
-
-    pub(crate) fn moment(&self) -> Result<Reader> {
-        let db = self.saved()?;
-        assert!(db.iter().all(|db| db.is_autocommit()));
-        db.iter().try_for_each(|db| db.execute_batch("BEGIN"))?;
-        assert!(db.iter().all(|db| !db.is_autocommit()));
-        Ok(Reader(db))
+        Ok(Reader {
+            db: self.saved()?,
+            merged: Default::default(),
+        })
     }
 
     pub fn read<T: DeserializeOwned>(&self, sql: &str, params: impl Params) -> Result<Vec<T>> {
@@ -249,6 +247,18 @@ pub(crate) fn store(state_dir: &Path) -> Database {
 }
 
 impl Repo {
+    pub(crate) fn moment(&self, head: &str) -> Result<Reader> {
+        assert!(head == "HEAD" || crate::git::object_id(head));
+        let mut reader = self.store().reader()?;
+        if let Some(db) = &reader.db {
+            assert!(db.is_autocommit());
+            db.execute_batch("BEGIN")?;
+            reader.merged = self.merged_runs(db, head)?;
+            assert!(!db.is_autocommit());
+        }
+        Ok(reader)
+    }
+
     pub fn store(&self) -> Database {
         store(&self.state_dir)
     }

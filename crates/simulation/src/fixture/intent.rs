@@ -393,7 +393,7 @@ fn walked() -> Result<()> {
 fn in_reach() -> Result<()> {
     let dir = tempdir()?;
     let repo = project(dir.path())?;
-    let policy = json!({"max_files":6,"include":["src"],
+    let policy = json!({"max_files":6,"include":["src"],"retain_regression":true,
         "references":["formal","src/simulation/","src"],
         "exclude":["formal","src/docs/","src/simulation","site"]});
     let kept = repo.root.join(".git/policy.json");
@@ -406,11 +406,15 @@ fn in_reach() -> Result<()> {
         ("src/simulation/notes.md", TEXT),
         ("src/simulation/world.ts", code),
         ("src/docs/hidden.md", TEXT),
+        ("src/docs/hidden.test.ts", code),
         ("site/index.md", TEXT),
     ] {
         commit(&repo, path, Some(text))?;
     }
-    let found = repo.discover(None)?.documents();
+    let inventory = repo.discover(None)?;
+    let found = inventory.documents();
+    let plan = repo.plan_for_target(inventory, Runtime::Bun, "src/limit.ts", None, None)?;
+    cited(&repo, &plan)?;
     let read: Vec<_> = found.keys().map(String::as_str).collect();
     let open = [GUIDE, SPEC, "formal/notes.md", "src/simulation/notes.md"];
     assert_eq!(read, open);
@@ -442,6 +446,31 @@ fn in_reach() -> Result<()> {
     };
     let paths: Vec<_> = place.files.iter().map(|file| &*file.path).collect();
     assert_eq!(paths, ["src/limit.ts"]);
+    Ok(())
+}
+
+fn cited(repo: &Repo, plan: &Plan) -> Result<()> {
+    let case = sample(Runtime::Bun);
+    let Step::Repair(mut proof) = desk::proven(case) else {
+        unreachable!()
+    };
+    proof.claim.fix = Some("src/docs/hidden.md:1 src/simulation/world.ts:1".into());
+    let mut team = Team {
+        sandbox: Disposable::new(case)?,
+        model: writer(|_, _, _| {
+            edits(&[["src/limit.ts", "clampToMaximum", "clampToMaximum as limit"]])
+        }),
+    };
+    let snapshot = repo.snapshot(plan)?;
+    team.execute(&Step::Repair(proof), plan, &snapshot, &mut Sheet::default())?;
+    let request = merge_payload(&team.model.asked[0].1)?;
+    let places = request["places"].as_array().context("missing citations")?;
+    assert_eq!(places.len(), 1, "{places:?}");
+    assert_eq!(places[0]["path"], "src/simulation/world.ts");
+    let hidden = |path: &String| path.starts_with("src/docs/");
+    assert!(!plan.context.iter().any(hidden));
+    assert!(!plan.hardening.contains_key("src/docs/hidden.test.ts"));
+    assert!(!plan.editable.contains_key("src/simulation/world.ts"));
     Ok(())
 }
 

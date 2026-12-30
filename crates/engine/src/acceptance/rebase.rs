@@ -287,10 +287,10 @@ impl Repo {
     ) -> Result<bool> {
         assert!(ticket.id > 0);
         if action == Action::Review {
-            return Ok(can_ask && (pushed || Self::seats(&self.store().moment()?)?.has(action)));
+            return Ok(can_ask && (pushed || Self::seats(&self.moment("HEAD")?)?.has(action)));
         }
         assert!(matches!(action, Action::Prove | Action::Verify));
-        if Self::seats(&self.store().moment()?)?.has(action) {
+        if Self::seats(&self.moment("HEAD")?)?.has(action) {
             return Ok(true);
         }
         let Some(bug) = ticket.bug else {

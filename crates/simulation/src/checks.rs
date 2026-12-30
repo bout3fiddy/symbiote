@@ -3,7 +3,6 @@ use serde_json::{Value, json};
 
 pub(super) fn replay() -> Result<()> {
     advisory_sweep()?;
-    symbol_sweep()?;
     credential_store_sweep()?;
     assert!(symbiote_core::model_family("glm-5.3") == "glm");
     assert!(symbiote_core::model_family("glm-5.3-flash") == "glm");
@@ -427,15 +426,6 @@ fn notices(package: &symbiote_core::advisory::LockedPackage) -> Result<()> {
         let report: Report = serde_json::from_value(report)?;
         assert_eq!(report.about(package).is_some(), is_kept, "{key}");
     }
-    Ok(())
-}
-
-fn symbol_sweep() -> Result<()> {
-    use symbiote_engine::normalized_text;
-    assert!(
-        normalized_text("  a()\n\n    b()\n") == normalized_text("a()\nb()\n"),
-        "normalized_text failed"
-    );
     Ok(())
 }
 

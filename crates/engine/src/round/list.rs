@@ -53,12 +53,13 @@ pub struct Piles {
 impl Repo {
     pub fn piles(&self) -> Result<Piles> {
         let now = now_ms()?;
-        let db = self.store().moment()?;
+        let db = self.moment("HEAD")?;
+        let merged = &db.merged;
         let show = format!("{ACTIVE}, {SHOW} {BUGS}");
-        let ready = db.read::<Collected>(&line::holding(&show), [])?;
+        let ready = db.read::<Collected>(&merged.holding(&show), [])?;
         let sql = format!("{ACTIVE} SELECT json_array(lead, own) FROM active ORDER BY lead <> own");
         let mut chunks = BTreeMap::new();
-        for (lead, run) in db.read::<(u64, u64)>(&line::holding(&sql), [])? {
+        for (lead, run) in db.read::<(u64, u64)>(&merged.holding(&sql), [])? {
             chunks.entry(lead).or_insert_with(Vec::new).push(run);
         }
         assert!(chunks.iter().all(|(lead, runs)| runs[0] == *lead));
@@ -81,6 +82,8 @@ impl Repo {
         })
     }
 }
+
+type Checked = BTreeMap<u64, (Base, Basis)>;
 
 pub(super) struct Pruned {
     step: Step,
@@ -121,15 +124,6 @@ fn context_bytes(proof: &Proof, rule: &Basis) -> usize {
     assert!(!proof.failure.is_empty());
     let content = json!([proof, rule.request.to_string()]).to_string();
     json!(content).to_string().len() + crate::PAGE_BYTES + crate::PLACES_BYTES_MAX
-}
-
-fn pile_of(db: &rusqlite::Connection, run: u64, now_ms: u64) -> Result<Pile> {
-    assert!(run > 0);
-    let show = format!("{ACTIVE}, {SHOW} {BUGS}");
-    let all = rows(db, &line::holding(&show), [])?;
-    let mut piles = Pile::all(all, now_ms).into_iter();
-    let own = piles.find(|pile| pile.bugs.iter().any(|bug| bug.run == run));
-    own.context("missing pile")
 }
 
 fn waiting(db: &Saving<'_>, run: u64) -> Result<Option<(Trace, Row, Next)>> {
@@ -540,42 +534,63 @@ impl Round {
         Ok(())
     }
 
+    fn ready(
+        &self,
+        db: &rusqlite::Connection,
+        merged: &line::Merged,
+        only_requested: bool,
+        now: u64,
+    ) -> Result<Option<(Vec<Collected>, PileKey)>> {
+        let id = self.ticket.id;
+        assert!(id > 0);
+        let mut ready = rows::<Collected>(db, &merged.holding(&format!("{READY} {BUGS}")), [])?;
+        ready.retain(|row| self.plan.editable.contains_key(&row.target));
+        ready.retain(|row| !only_requested || row.is_asked || row.run == id);
+        if !ready.iter().any(|row| row.run == id) {
+            return Ok(None);
+        }
+        let show = format!("{ACTIVE}, {SHOW} {BUGS}");
+        let all = rows(db, &merged.holding(&show), [])?;
+        let mut piles = Pile::all(all, now).into_iter();
+        let own = piles.find(|pile| pile.bugs.iter().any(|bug| bug.run == id));
+        let pile = own.context("missing pile")?;
+        ready.retain(|row| pile.bugs.iter().any(|bug| bug.run == row.run));
+        assert!(ready.iter().any(|row| row.run == id));
+        assert!(ready.len() <= pile.bugs.len());
+        Ok(Some((ready, pile.key())))
+    }
+
     pub(super) fn compared(
         &self,
         repo: &Repo,
         only_requested: bool,
         models: &[&str],
-    ) -> Result<BTreeMap<u64, (Base, Basis)>> {
+    ) -> Result<(line::Merged, Checked)> {
         let (id, base) = (self.ticket.id, &self.ticket.base);
-        let mut checked = BTreeMap::new();
         let Step::Repair(proof) = &self.next.step else {
-            return Ok(checked);
+            return Ok(Default::default());
         };
         if !proof.rest.is_empty() || !proof.is_plain() {
-            return Ok(checked);
+            return Ok(Default::default());
         }
         let db = repo.store().open()?;
-        let mut ready = rows::<Collected>(&db, &line::holding(&format!("{READY} {BUGS}")), [])?;
-        ready.retain(|row| self.plan.editable.contains_key(&row.target));
-        ready.retain(|row| !only_requested || row.is_asked || row.run == id);
-        if !ready.iter().any(|row| row.run == id) {
-            return Ok(checked);
-        }
-        let pile = pile_of(&db, id, now_ms()?)?;
-        ready.retain(|row| pile.bugs.iter().any(|bug| bug.run == row.run));
-        let unseen = repo.unseen_files()?;
+        let merged = repo.merged_runs(&db, "HEAD")?;
+        let Some((ready, _)) = self.ready(&db, &merged, only_requested, now_ms()?)? else {
+            return Ok(Default::default());
+        };
+        let mut checked = Checked::new();
         let mut kin = vec![];
         for run in chunk(&ready, id) {
             let mut trace = journal::trace(&db, run)?.context("missing trace")?;
             let target = &trace.run.target;
             let joins = || repo.can_join(&self.plan, target, run).unwrap_or(false);
-            if run != id && (unseen.contains(target) || !joins()) {
+            if run != id && (!trace.matches_rules(&self.plan.file_rules) || !joins()) {
                 continue;
             }
             let bug = trace.run.bug.context("a proof without a bug")?;
             let Some(rule) = repo.rule_for(&self.plan, bug, false)? else {
                 if run == id {
-                    return Ok(BTreeMap::new());
+                    return Ok(Default::default());
                 }
                 continue;
             };
@@ -592,27 +607,23 @@ impl Round {
         }
         ensure!(checked.contains_key(&id), "the lead rule changed");
         assert!(checked.len() <= LISTED_MAX);
-        Ok(checked)
+        Ok((merged, checked))
     }
 
     pub(super) fn gather(
         &mut self,
+        merged: &line::Merged,
         db: &Saving<'_>,
-        (checked, only_requested): (&BTreeMap<u64, (Base, Basis)>, bool),
+        (checked, only_requested): (&Checked, bool),
     ) -> Result<Option<(Left, PileKey)>> {
         let (id, base) = (self.ticket.id, &self.ticket.base);
         if checked.is_empty() {
             return Ok(None);
         }
-        let mut ready = rows::<Collected>(db, &line::holding(&format!("{READY} {BUGS}")), [])?;
-        ready.retain(|row| self.plan.editable.contains_key(&row.target));
-        ready.retain(|row| !only_requested || row.is_asked || row.run == id);
-        if !ready.iter().any(|row| row.run == id) {
-            return Ok(None);
-        }
         let now = now_ms()?;
-        let pile = pile_of(db, id, now)?;
-        ready.retain(|row| pile.bugs.iter().any(|bug| bug.run == row.run));
+        let Some((ready, key)) = self.ready(db, merged, only_requested, now)? else {
+            return Ok(None);
+        };
         let Step::Repair(lead) = &mut self.next.step else {
             unreachable!()
         };
@@ -645,7 +656,7 @@ impl Round {
             .chain(rest.iter().map(|one| one.run))
             .collect();
         self.next.attempts.proves_again |= is_older;
-        Ok(Some((Left::of(&ready, &runs, now), pile.key())))
+        Ok(Some((Left::of(&ready, &runs, now), key)))
     }
 
     pub(super) fn part(&self, db: &Saving<'_>, cut: &Cut) -> Result<()> {

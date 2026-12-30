@@ -302,14 +302,16 @@ impl<'a> Controller<'a> {
         let (next, row) = self.repo.begun(id)?;
         let known = held.remove(&id).flatten();
         assert!(known.iter().all(|round| round.ticket.id == id));
-        if let Some(mut round) = known.filter(|round| json!(round.next) == next) {
-            round.row = row;
-            return round.begin(self, rank, hunters);
-        }
         let run = self.repo.trace(id)?.context("missing trace")?;
         assert!(!run.is_pending());
         assert_eq!(run.run.id, id);
-        let (plan, snapshot, next) = match self.again(&run, next) {
+        let current = run.matches_rules(&self.repo.file_rules()?);
+        if current && let Some(mut round) = known.filter(|round| json!(round.next) == next) {
+            round.row = row;
+            return round.begin(self, rank, hunters);
+        }
+        let resume = current.then_some(next).context("file rules changed");
+        let (plan, snapshot, next) = match resume.and_then(|next| self.again(&run, next)) {
             Ok(rebuilt) => rebuilt,
             Err(error) => {
                 eprintln!("Run {id} can't go on: {error:#}");
@@ -419,7 +421,7 @@ impl<'a> Controller<'a> {
         let (now_ms, options) = (now_ms()?, &self.options);
         let (only_requested, is_fast) = (options.only_requested, options.turn.is_none());
         let which = (only_requested, is_fast);
-        let db = self.repo.store().moment()?;
+        let db = self.repo.moment("HEAD")?;
         let mut look = Look {
             line: Repo::queue(&db, now_ms, which, None, &[])?,
             paused: Repo::paused(&db, now_ms, which)?,
@@ -438,15 +440,6 @@ impl<'a> Controller<'a> {
                 return Ok(look);
             }
         }
-        let unseen = self.repo.unseen_files()?;
-        let is_unseen = |run| {
-            let run = self.repo.trace(run).ok().flatten();
-            run.is_some_and(|run| unseen.contains(&run.run.target))
-        };
-        let is_old = |row: &Waiting| row.step == Action::Repair && row.run.is_some_and(is_unseen);
-        look.line
-            .offered
-            .retain(|row| unseen.is_empty() || !is_old(row));
         assert!(options.can_ask || !look.can_hunt);
         Ok(look)
     }
@@ -917,7 +910,7 @@ impl Round {
         assert!(id > 0);
         assert_eq!(self.next.step.action(), Some(action));
         let only_requested = controller.options.only_requested;
-        let mut checked = self.compared(repo, only_requested, models)?;
+        let (merged, mut checked) = self.compared(repo, only_requested, models)?;
         let rest = self.next.step.rest();
         let gathering = action == Action::Repair && (checked.len() > 1 || !rest.is_empty());
         let companions = if is_moved || gathering || action == Action::Publish {
@@ -933,7 +926,7 @@ impl Round {
             if repo.is_paused()? {
                 return Ok(false);
             }
-            let left = self.gather(db, (&checked, only_requested))?;
+            let left = self.gather(&merged, db, (&checked, only_requested))?;
             self.claim(db)?;
             self.drop_row(db, Outcome::Stale, false)?;
             let is_list = !self.next.step.rest().is_empty();

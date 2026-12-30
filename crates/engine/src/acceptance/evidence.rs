@@ -106,7 +106,7 @@ fn verify_update(trace: &Trace) -> Result<()> {
     Ok(())
 }
 
-pub(crate) fn bugs(info: &Value) -> usize {
+fn bugs(info: &Value) -> usize {
     let parts = info["evidence"]["candidate"]["edit"]["parts"].as_array();
     let bugs = parts.map_or(1, |parts| parts.len().max(1));
     assert!(bugs > 0);
@@ -114,7 +114,7 @@ pub(crate) fn bugs(info: &Value) -> usize {
     bugs
 }
 
-pub(crate) fn update_scope(
+fn update_scope(
     info: &Value,
     guidance: &crate::Guidance,
     changed: &[String],
@@ -290,7 +290,7 @@ impl Repo {
         bail!("circular stack")
     }
 
-    fn gather(&self, trace: Trace, inventory: &crate::Inventory) -> Result<Bundle> {
+    pub(crate) fn gather(&self, trace: Trace, inventory: &crate::Inventory) -> Result<Bundle> {
         let mut info = self.inspect(trace.run.id, true)?;
         validate(
             self,
@@ -307,12 +307,13 @@ impl Repo {
         let base = &ticket.base.head;
         let commit = &ticket.proposal.as_ref().context("missing proposal")?.commit;
         let mut paths = trace.changed;
-        paths.sort();
+        paths.sort_unstable();
         let actual = self.git(&["diff", "--no-renames", "--name-only", "-z", base, commit])?;
-        ensure!(
-            actual == format!("{}\0", paths.join("\0")),
-            "changed file set"
-        );
+        let mut actual: Vec<_> = actual.split_terminator('\0').collect();
+        actual.sort_unstable();
+        ensure!(actual == paths, "changed file set");
+        assert!(paths.windows(2).all(|two| two[0] < two[1]));
+        assert!(paths.iter().all(|path| !path.is_empty()));
         let scope = inventory.path_scope(runtime);
         let is_update = !info["evidence"]["candidate"]["proof"]["update"].is_null();
         let mut files = Vec::with_capacity(paths.len());
@@ -324,7 +325,7 @@ impl Repo {
             let most = [FILE_BYTES_MAX, LOCK_BYTES_MAX][usize::from(is_update)];
             files.push(self.bundle_file(path, (base, commit), (is, most), &tests)?);
         }
-        assert_eq!(files.len(), actual.split_terminator('\0').count());
+        assert_eq!(files.len(), actual.len());
         assert!(!files.is_empty());
         Ok(Bundle {
             edit: serde_json::from_value(info["evidence"]["candidate"]["edit"].take())?,
@@ -348,8 +349,8 @@ impl Repo {
         let base = &ticket.base.head;
         let commit = &proposal.commit;
         ensure!(
-            super::sha(commit)
-                && super::sha(base)
+            crate::git::object_id(commit)
+                && crate::git::object_id(base)
                 && proposal.branch == format!("symbiote/{id}-{}", &commit[..12]),
             "invalid proposal identity"
         );

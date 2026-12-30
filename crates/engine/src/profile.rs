@@ -123,6 +123,15 @@ pub(crate) fn valid_arglist(args: &[String]) -> bool {
 }
 
 impl Config {
+    pub(crate) fn file_rules(&self, g: &crate::Guidance) -> Result<String> {
+        use sha2::{Digest, Sha256};
+        assert!(g.max_files > 0);
+        assert!(self.extensions.is_none() || self.runtime == Some(Runtime::Custom));
+        let paths = (&g.include, &g.references, &g.exclude, &g.hardening_paths);
+        let scope = (self.runtime, &self.extensions, paths);
+        Ok(format!("{:x}", Sha256::digest(serde_json::to_vec(&scope)?)))
+    }
+
     pub fn validate(&self) -> Result<()> {
         if let Some(policy) = &self.guidance {
             policy.validate()?;

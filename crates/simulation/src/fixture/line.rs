@@ -706,11 +706,20 @@ fn held_up() -> Result<()> {
         "an update of a file someone holds"
     );
     assert_eq!(offered(Kind::Files)?, 1, "held finds stop the searches");
-    let merged = "UPDATE line SET body = json_set(body, '$.merged_nr', 1)
-        WHERE kind = 'approval'";
-    assert_eq!(queue.0.write(merged, [])?, 1);
-    assert_eq!(offered(Kind::Bug)?, free + 19, "a merged fix holds a file");
+    let tip = queue
+        .0
+        .git(&["commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", "merged"])?;
+    let merged = "UPDATE line SET body = json_set(body, '$.merged_nr', 1,
+        '$.phase', json_object('monitoring', ?1)) WHERE kind = 'approval'";
+    assert_eq!(queue.0.write(merged, [&tip])?, 1);
+    assert_eq!(offered(Kind::Bug)?, free, "released before checkout");
+    queue.0.git(&["merge", "-q", "--ff-only", &tip])?;
+    assert_eq!(offered(Kind::Bug)?, free + 19, "a visible fix holds a file");
     assert_eq!(offered(Kind::Files)?, 1, "a backlog hid a search");
+    waiting_updates(&queue)
+}
+
+fn waiting_updates(queue: &Queue) -> Result<()> {
     let pair = "UPDATE line SET body = json_set(body, '$.update.lockfile', 'c.lock')
         WHERE body ->> '$.update.manifest' = 'a.ts'";
     assert_eq!(queue.0.write(pair, [])?, 9);

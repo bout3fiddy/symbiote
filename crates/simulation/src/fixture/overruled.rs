@@ -91,10 +91,8 @@ fn rewritten() -> Result<()> {
     let (repo, bug) = start(dir.path())?;
     switch_on(&repo)?;
     let told = say(&repo, WORDS, None, &[NAMED])?;
-    assert_eq!(
-        (&told["id"], &told["state"]),
-        (&json!(bug), &json!("waiting"))
-    );
+    assert_eq!(told["id"], bug);
+    assert_eq!(told["state"], "waiting");
     assert_eq!(three(&repo, bug)?, [None, None, Some(Outcome::Written)]);
     let new = "expect(clampToMaximum(20, 10)).toBe(10)";
     let idle = rewrite("expect(clampToMaximum(10, 10)).toBe(10)", &[]);
@@ -120,6 +118,23 @@ fn rewritten() -> Result<()> {
     assert!(repo.review(run).is_err(), "merged without the owner's word");
     say(&repo, WORDS, None, &[NAMED])?;
     say(&repo, "It has to be soon.", None, &[])?;
+    let policy = repo.root.join(".git/policy.json");
+    fs::write(
+        &policy,
+        r#"{"retain_regression":true,"exclude":["range.test.ts"]}"#,
+    )?;
+    repo.policy(Some(&policy))?;
+    let review = repo.review(run).expect_err("sent an extra test");
+    let local = repo.land_run(run).expect_err("landed an extra test");
+    for error in [review, local] {
+        assert!(
+            format!("{error:#}").contains("hardening edit weakened"),
+            "{error:#}"
+        );
+    }
+    switch_on(&repo)?;
+    fs::write(repo.root.join(".git/order"), "range.ts\n")?;
+    repo.git(&["config", "diff.orderFile", ".git/order"])?;
     repo.review(run)?;
     assert_eq!(repo.land_run(run)?.outcome, Outcome::Landed);
     let kept = repo.git(&["show", &format!("HEAD:{TEST}")])?;

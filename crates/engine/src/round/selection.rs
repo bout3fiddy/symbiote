@@ -38,9 +38,10 @@ pub(super) struct Known {
 }
 
 impl Known {
-    fn new(repo: &Repo, bug: &Bug, fingerprint: &str) -> Result<Option<Self>> {
+    fn new(repo: &Repo, bug: &Bug, fingerprint: &str, rules: &str) -> Result<Option<Self>> {
         let db = repo.store().open()?;
         let (mut runs, mut finders) = bugs::related(&db, None, Some(fingerprint))?;
+        runs.retain(|run| run.matches_rules(rules));
         runs.retain(|run| run.fingerprint.as_deref() == Some(fingerprint));
         if !runs.iter().any(Trace::is_reproduced) {
             return Ok(None);
@@ -243,7 +244,7 @@ impl Selection {
         } else {
             &[]
         };
-        let db = repo.store().moment()?;
+        let db = repo.moment(&ground.inventory.base.head)?;
         let line = Repo::queue(&db, now_ms()?, which, Some(searches), more)?;
         drop(db);
         let mut offered = line.offered;
@@ -464,7 +465,7 @@ impl Selection {
         }
         repo.rest_on(&mut plan, &repo.above(row.id)?)?;
         assert_eq!(plan.target, target);
-        self.known = Known::new(repo, bug, key)?;
+        self.known = Known::new(repo, bug, key, &plan.file_rules)?;
         self.hunt = bug.hunt;
         self.finder.clone_from(&bug.finder);
         self.bug = Some(row.id);

@@ -5,7 +5,6 @@ pub(crate) mod planning;
 mod snapshot;
 
 pub(crate) use documents::{CONFIGURATION, SPEC};
-pub use patch::normalized_text;
 pub(crate) use patch::{lines_changed, places, replace, skips};
 use paths::{
     context_paths, local_imports, matches_source_stem, safe_path, secret_path, secret_paths,
@@ -78,6 +77,7 @@ const SHOWN: &str = "a test the project already had shows the bug";
 
 #[derive(Clone)]
 pub struct Plan {
+    pub(crate) file_rules: String,
     pub project: String,
     pub(crate) blocked: std::collections::BTreeMap<String, u64>,
     pub advice: Advice,
@@ -160,10 +160,7 @@ fn entry(line: &[u8]) -> Result<Option<File>> {
         return Ok(None);
     }
     let oid = fields.next().context("missing blob")?;
-    ensure!(
-        matches!(oid.len(), 40 | 64) && oid.bytes().all(|c| c.is_ascii_hexdigit()),
-        "invalid object id"
-    );
+    ensure!(crate::git::object_id(oid), "invalid object id");
     let file = File {
         mode: mode.to_owned(),
         oid: oid.to_owned(),
@@ -370,12 +367,39 @@ impl Repo {
     }
 
     pub(crate) fn proposal_inventory(&self, trace: &crate::Trace) -> Result<Inventory> {
+        ensure!(trace.run.proposal.is_some(), "missing proposal");
         let mut inventory = self.discover(trace.runtime)?;
         let exists = |path: &str| inventory.files.iter().any(|file| file.path == path);
         inventory.config.saved_test(trace, exists);
         assert!(trace.run.id > 0);
-        assert!(trace.run.proposal.is_some());
+        assert!(inventory.files.len() <= FILES_MAX);
         Ok(inventory)
+    }
+
+    fn settings(&self, file: Option<&File>) -> Result<(Config, Guidance)> {
+        let config: Config = if let Some(file) = file {
+            assert_eq!(file.path, ".symbiote.json");
+            assert!(crate::git::object_id(&file.oid));
+            let data = self.bytes(&["cat-file", "blob", &file.oid], vec![], MANIFEST_BYTES_MAX)?;
+            serde_json::from_slice(&data).context("invalid .symbiote.json")?
+        } else {
+            Config::default()
+        };
+        config.validate()?;
+        let guidance = self.guidance(config.guidance.as_ref())?;
+        Ok((config, guidance))
+    }
+
+    pub(crate) fn file_rules(&self) -> Result<String> {
+        let line = self.git(&["ls-tree", "-l", "HEAD", "--", ".symbiote.json"])?;
+        assert!(line.lines().count() <= 1);
+        let file = if line.is_empty() {
+            None
+        } else {
+            entry(line.as_bytes())?
+        };
+        let (config, guidance) = self.settings(file.as_ref())?;
+        config.file_rules(&guidance)
     }
 
     pub fn discover_base(&self, base: Base, selected: Option<Runtime>) -> Result<Inventory> {
@@ -408,13 +432,7 @@ impl Repo {
             && has("crates/providers/Cargo.toml")
             && has("Cargo.toml")
             && String::from_utf8_lossy(&manifest("Cargo.toml")?).contains("symbiote-engine");
-        let mut config: Config = if has(".symbiote.json") {
-            serde_json::from_slice(&manifest(".symbiote.json")?)
-                .context("invalid .symbiote.json")?
-        } else {
-            Config::default()
-        };
-        config.validate()?;
+        let (mut config, mut guidance) = self.settings(get(".symbiote.json"))?;
         ensure!(
             selected.is_none() || config.runtime.is_none() || selected == config.runtime,
             "--runtime conflicts with .symbiote.json"
@@ -426,7 +444,6 @@ impl Repo {
         } else {
             serde_json::Value::Null
         };
-        let mut guidance = self.guidance(config.guidance.as_ref())?;
         guidance.proposals_only |= is_harness;
         let count = |rt| {
             files
@@ -492,10 +509,10 @@ impl Repo {
             Action::Hunt => step == Action::Hunt,
             action => !action.is_front(),
         };
-        let mut out = BTreeSet::new();
+        let db = self.moment(head)?;
         let working = self.working()?.into_iter();
         let working = working.filter(|run| is_held(run.action)).map(|run| run.id);
-        let mut paused = Self::paused(&self.store().reader()?, i64::MAX as u64, (false, true))?;
+        let mut paused = Self::paused(&db, i64::MAX as u64, (false, true))?;
         paused.retain(|(_, step, ..)| {
             step.is_some_and(|step| step == Action::Hunt || !is_held(step))
         });
@@ -503,34 +520,21 @@ impl Repo {
         let sql = "SELECT json_quote(id) FROM unfinished UNION SELECT json_quote(run) FROM line
             WHERE state = 'waiting' AND kind IN ('proof', 'fix') AND run IS NOT NULL
                 AND NOT COLLECTED AND (?1 OR body ->> '$.attempts.held' IS NULL)";
-        let cut_off = self
-            .read::<u64>(
-                &crate::line::holding(sql),
-                [step == Action::Hunt && !is_asked],
-            )?
+        let cut_off = db
+            .read::<u64>(&db.merged.holding(sql), [step == Action::Hunt && !is_asked])?
             .into_iter();
         let cut_off = cut_off.filter(|id| !is_free(id));
-        let approved = self.approvals()?.into_iter().filter_map(|row| row.run);
-        let merged = self.merged_runs(head)?;
-        let approved = approved.filter(|run| !merged.contains(run));
-        let open: Vec<u64> = approved.chain(cut_off).chain(working).collect();
+        let open: Vec<_> = cut_off.chain(working).collect();
+        let listed = "WITH OPENED, busy (lead) AS (
+                SELECT value FROM json_each(?1)
+                UNION SELECT lead FROM open WHERE kind = 'approval' AND NOT is_free),
+            RESERVED SELECT json_quote(path) FROM reserved";
+        let out: BTreeSet<_> = db
+            .read::<String>(&db.merged.holding(listed), [serde_json::to_string(&open)?])?
+            .into_iter()
+            .collect();
         assert!(open.iter().all(|id| *id > 0));
-        for id in &open {
-            if let Ok(Some(trace)) = self.trace(*id) {
-                out.insert(trace.run.target);
-                for path in trace.changed {
-                    out.insert(path);
-                }
-            }
-        }
-        let listed = "WITH HELD SELECT json_quote(path) FROM carried
-            WHERE lead IN (SELECT value FROM json_each(?1))";
-        out.extend(self.read::<String>(
-            &crate::line::holding(listed),
-            [serde_json::to_string(&open)?],
-        )?);
-        assert!(out.len() <= open.len() * (crate::learning::FILES_PER_REPAIR + LISTED_MAX + 1));
-        assert!(!open.is_empty() || out.is_empty());
+        assert!(out.iter().all(|path| !path.is_empty()));
         Ok(out)
     }
 

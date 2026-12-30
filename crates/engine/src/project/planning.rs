@@ -97,6 +97,9 @@ impl Repo {
                 .for_each(|update| plan.for_update(update));
             plan
         } else {
+            if let Some(path) = claim.and_then(|claim| claim.existing.as_deref()) {
+                ensure!(inventory.guidance.readable(path), "changed test scope");
+            }
             let added = |path: &&String| {
                 inventory.is_test_path(runtime, path)
                     && inventory.files.iter().all(|file| file.path != **path)
@@ -261,8 +264,7 @@ impl<'a> Planning<'a> {
         let (base, guidance) = (&self.inventory.base, &self.inventory.guidance);
         let (files, config) = (&self.inventory.files, &self.inventory.config);
         let is_asked = |file: &&&File| request.target.is_none_or(|path| file.path == path);
-        let target = targets.iter().find(is_asked);
-        let target = target.context("target not eligible at revision")?;
+        let target = targets.iter().find(is_asked).context("ineligible target")?;
         let primary = &target.path;
         let hunter = match request.model {
             None if !pool.is_empty() => standings.pick(Action::Hunt, Seat::Trial, pool, &[]),
@@ -285,6 +287,7 @@ impl<'a> Planning<'a> {
         let own = self.inventory.own_test(&recipe, primary);
         let hardening = self.hardening(&editable, own.as_ref())?;
         Ok(Plan {
+            file_rules: config.file_rules(guidance)?,
             project: repo.project(),
             change_diff: excerpt(repo, &base.head, primary),
             area_focus: guidance.area_focus(primary),

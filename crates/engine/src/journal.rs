@@ -1053,12 +1053,23 @@ impl Trace {
         self.fingerprint = Some(key);
     }
 
+    pub(crate) fn matches_rules(&self, rules: &str) -> bool {
+        assert_eq!(rules.len(), 64);
+        assert!(self.run.id > 0);
+        let saved = self.knobs.as_ref();
+        let saved = saved.and_then(|knobs| knobs["file_rules"].as_str());
+        saved.is_none_or(|saved| saved == rules)
+    }
+
     pub(crate) fn planned(&mut self, plan: &Plan) {
         assert_eq!(plan.base, self.run.base);
         assert_eq!(plan.target, self.run.target);
         self.runtime = Some(plan.recipe.runtime);
         self.lens = Some(plan.lens);
-        self.knobs = Some(json!(symbiote_core::knobs::KNOBS));
+        let mut knobs = json!(symbiote_core::knobs::KNOBS);
+        knobs["file_rules"] = json!(plan.file_rules);
+        self.knobs = Some(knobs);
+        assert!(self.matches_rules(&plan.file_rules));
         let is_code = plan.editable.contains_key(&plan.target);
         self.advice = is_code.then(|| plan.advice.clone());
         self.companions = plan.companions.iter().map(|f| f.path.clone()).collect();
@@ -1405,9 +1416,9 @@ impl Repo {
         db.map_or(Ok(None), |db| trace(&db, id))
     }
 
-    pub(crate) fn window(&self, last: u64) -> Result<Window> {
+    pub(crate) fn window(&self, head: &str, last: u64) -> Result<Window> {
         ensure!((1..=WINDOW_MAX).contains(&last), "invalid window");
-        let db = self.store().moment()?;
+        let db = self.moment(head)?;
         let heads: Vec<Trace> = db.read(HEADS, [last])?;
         heads
             .iter()

@@ -52,27 +52,22 @@ pub(super) fn context_paths(
                 | "pyproject.toml"
         )
     };
-    let is_explicit_ref = |p: &str| {
-        guidance.references.iter().any(|r| {
-            let name = r.trim_end_matches('/');
-            p == name
-                || p.strip_prefix(name)
-                    .is_some_and(|rest| rest.starts_with('/'))
-        })
+    let supported = |path: &str| {
+        config.accepts(runtime, path)
+            || config.is_test(runtime, path)
+            || path.ends_with(".tla")
+            || path.ends_with(".cfg")
     };
     let paths: Vec<_> = files
         .iter()
         .filter(|f| {
+            let path = &f.path;
             f.bytes <= SOURCE_BYTES_MAX
-                && !f.path.split('/').any(|p| p.starts_with('.'))
-                && ((guidance.readable(&f.path)
-                    && (config.accepts(runtime, &f.path)
-                        || config.is_test(runtime, &f.path)
-                        || guidance.is_hardening(&f.path)
-                        || f.path.ends_with(".tla")
-                        || f.path.ends_with(".cfg")))
-                    || is_explicit_ref(&f.path)
-                    || (guidance.permits(&f.path) && is_doc_or_manifest(&f.path)))
+                && !path.split('/').any(|p| p.starts_with('.'))
+                && (guidance.is_hardening(path)
+                    || guidance.referenced(path)
+                    || is_doc_or_manifest(path) && guidance.permits(path)
+                    || guidance.selected(path) && supported(path))
         })
         .map(|f| f.path.clone())
         .collect();

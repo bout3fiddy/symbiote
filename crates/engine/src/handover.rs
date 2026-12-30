@@ -1,8 +1,8 @@
-use crate::acceptance::{Receipt, approval, bugs, close, sha, update_scope, validate};
+use crate::acceptance::{Receipt, approval, close, sha, validate};
 use crate::database::{Saving, rows};
 use crate::line::{self, Progress, Row};
 use crate::state::finish;
-use crate::{Inventory, Record, Repo, Ticket, journal};
+use crate::{Record, Repo, journal};
 use anyhow::{Context, Result, ensure};
 use rusqlite::Connection;
 use serde_json::{Value, json};
@@ -78,17 +78,25 @@ impl Repo {
             "automatic GitHub delivery requires the configured checks"
         );
         self.idle()?;
-        let inventory = self.discover(None)?;
+        let trace = self.trace(id)?.context("missing trace")?;
+        let inventory = self.proposal_inventory(&trace)?;
         ensure!(
             !inventory.guidance.proposals_only,
             "policy requires proposals only"
         );
-        let ticket = self.land_ticket(id, &inventory)?;
+        ensure!(trace.clean_suite(), "clean project checks required to land");
+        let ticket = self.gather(trace, &inventory)?.ticket;
         assert_eq!(ticket.id, id);
         let commit = &ticket.proposal.as_ref().context("missing proposal")?.commit;
-        let is_ahead = self.base()?.head != *commit;
+        let current = self.base()?;
+        let is_ahead = current.head != *commit;
         if is_ahead {
-            self.can_land(&ticket.base, commit)?;
+            ensure!(
+                current == ticket.base,
+                "base changed, leaving the proposal on its branch"
+            );
+            ensure!(self.clean()?, "checkout has local changes");
+            ensure!(self.upstream_current()?, "remote branch changed");
         }
         let now_ms = crate::now_ms()?;
         let row = self.change(|db| line::take(db, waiting(db, id)?.id, id, now_ms))?;
@@ -111,32 +119,6 @@ impl Repo {
         line::done(db, fix, Outcome::Landed)?;
         assert_eq!(run.id, id);
         finish(db, run, Outcome::Landed)
-    }
-
-    fn land_ticket(&self, id: u64, inventory: &Inventory) -> Result<Ticket> {
-        let run = self.trace(id)?.context("missing trace")?;
-        assert_eq!(run.run.id, id);
-        let info = self.inspect(id, true)?;
-        validate(
-            self,
-            &run,
-            &info["evidence"]["candidate"],
-            &self.finders(&run)?,
-        )?;
-        assert!(run.run.proposal.is_some());
-        ensure!(run.clean_suite(), "clean project checks required to land");
-        let guidance = &inventory.guidance;
-        let runtime = run.runtime.context("missing runtime")?;
-        let tests = self.overruled_for(&run.run)?;
-        let is_allowed = |path: &String| {
-            let is_named = tests.iter().any(|test| test.path == *path);
-            is_named || guidance.selected(path) || inventory.takes_checks(runtime, path)
-        };
-        let is_few = (1..=guidance.fix_files_max(bugs(&info))).contains(&run.changed.len());
-        let is_in = update_scope(&info, guidance, &run.changed)?
-            .unwrap_or_else(|| is_few && run.changed.iter().all(is_allowed));
-        ensure!(is_in, "repair outside current policy");
-        Ok(run.run)
     }
 
     pub fn latest_approval(&self) -> Result<Option<u64>> {
