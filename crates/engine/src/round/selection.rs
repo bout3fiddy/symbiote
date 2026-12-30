@@ -426,6 +426,13 @@ impl Selection {
             pool: &[],
         })?;
         plan.take_back(bug.undo.clone());
+        if runs
+            .last()
+            .is_some_and(|run| run.outcome == Some(Outcome::Stale))
+            && repo.rule_for(&plan, row.id)?.is_none()
+        {
+            return Ok(());
+        }
         repo.rest_on(&mut plan, &repo.above(row.id)?)?;
         assert_eq!(plan.target, target);
         self.known = Known::new(repo, bug, key)?;

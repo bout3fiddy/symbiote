@@ -732,6 +732,7 @@ impl Round {
             return self.finish(controller).map(Some);
         }
         let is_moved = self.renew(controller, can_ask)?;
+        let is_moved = self.prune(controller.repo)? || is_moved;
         if matches!(self.next.step, Step::Stop(_)) {
             return self.finish(controller).map(Some);
         }
@@ -762,7 +763,7 @@ impl Round {
             self.drop_row(db, Outcome::Stale, false)?;
             let is_list = !self.next.step.rest().is_empty();
             journal::update(db, id, |trace| {
-                if let Some(base) = checked.get(&id) {
+                if let Some((base, _)) = checked.get(&id) {
                     ensure!(&trace.run.base == base, "the lead proof moved");
                 }
                 trace.left = left.or(trace.left.take());
@@ -816,7 +817,6 @@ impl Round {
             sheet.baseline_before = repo.baseline(&self.plan)?;
             sheet.known = repo.known_on(&self.plan)?;
         }
-        self.plan.others = repo.rules_of(step.rest())?;
         sheet.fast = controller.repo.automatic()?;
         if matches!(step, Step::Repair(_) | Step::Review(_)) {
             repo.remind(&run, &mut sheet)?;

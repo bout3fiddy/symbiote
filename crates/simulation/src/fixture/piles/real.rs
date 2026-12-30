@@ -294,7 +294,7 @@ impl<W: Workers> Workers for Watch<W> {
     }
 }
 
-fn under_rule(repo: &Repo) -> Result<()> {
+pub(super) fn under_rule(repo: &Repo) -> Result<()> {
     let place = json!({"path": "range.ts", "oid": "0", "why": "It counts."});
     for (kind, parent, body) in [
         (

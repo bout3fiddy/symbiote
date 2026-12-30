@@ -376,11 +376,49 @@ impl Round {
         Ok(moved.contains(&self.ticket.target))
     }
 
+    pub(super) fn prune(&mut self, repo: &Repo) -> Result<bool> {
+        let step = &self.next.step;
+        if !matches!(step, Step::Repair(_))
+            && (step.rest().is_empty() || !matches!(step, Step::Verify(_) | Step::Review(_)))
+        {
+            return Ok(false);
+        }
+        if let Some(bug) = self.ticket.bug
+            && self.plan.update.is_none()
+            && repo.rule_for(&self.plan, bug)?.is_none()
+        {
+            self.next.step = Step::Stop(Outcome::Stale);
+            return Ok(true);
+        }
+        let gone = repo.rules_of(&mut self.plan, step.rest())?;
+        if gone.is_empty() {
+            return Ok(false);
+        }
+        assert!(gone[0] > 0);
+        self.next.step = match step {
+            Step::Repair(proof) => Step::Repair(proof.without(&gone).expect("lead remains")),
+            Step::Verify(whole) | Step::Review(whole) => {
+                let left = whole.part(&gone);
+                if let Some(left) =
+                    left.filter(|left| self.snapshot.kept_tests(&self.plan, &left.edit).is_ok())
+                {
+                    Step::Verify(left)
+                } else {
+                    self.next.attempts.part(whole, &without(whole, &gone));
+                    Step::Repair(whole.proof.without(&gone).expect("lead remains"))
+                }
+            }
+            _ => unreachable!(),
+        };
+        assert_eq!(self.next.step.rest().len(), self.plan.others.len());
+        Ok(true)
+    }
+
     pub(super) fn compared(
         &self,
         repo: &Repo,
         only_requested: bool,
-    ) -> Result<BTreeMap<u64, Base>> {
+    ) -> Result<BTreeMap<u64, (Base, Basis)>> {
         let (id, base) = (self.ticket.id, &self.ticket.base);
         let mut checked = BTreeMap::new();
         let Step::Repair(proof) = &self.next.step else {
@@ -398,6 +436,10 @@ impl Round {
         }
         for run in pile(&ready, id) {
             let mut trace = journal::trace(&db, run)?.context("missing trace")?;
+            let bug = trace.run.bug.context("a proof without a bug")?;
+            let Some(rule) = repo.rule_for(&self.plan, bug)? else {
+                continue;
+            };
             let earlier = std::mem::replace(&mut trace.run.base, base.clone());
             if run == id
                 || earlier == *base
@@ -405,10 +447,10 @@ impl Round {
                     .moved(&trace, &earlier.head)
                     .is_ok_and(|m| m.is_empty())
             {
-                checked.insert(run, earlier);
+                checked.insert(run, (earlier, rule));
             }
         }
-        assert!(checked.contains_key(&id));
+        ensure!(checked.contains_key(&id), "the lead rule changed");
         assert!(checked.len() <= LISTED_MAX);
         Ok(checked)
     }
@@ -416,7 +458,7 @@ impl Round {
     pub(super) fn gather(
         &mut self,
         db: &Saving<'_>,
-        (checked, only_requested): (&BTreeMap<u64, Base>, bool),
+        (checked, only_requested): (&BTreeMap<u64, (Base, Basis)>, bool),
     ) -> Result<Option<Left>> {
         let (id, base) = (self.ticket.id, &self.ticket.base);
         if checked.is_empty() {
@@ -433,14 +475,17 @@ impl Round {
             let Some((trace, _, next)) = waiting(db, run)? else {
                 continue;
             };
-            if checked.get(&run) == Some(&trace.run.base)
+            if let Some((earlier, rule)) = checked.get(&run)
+                && earlier == &trace.run.base
                 && let Step::Repair(proof) = next.step
             {
+                self.plan.others.push(rule.clone());
                 let target = trace.run.target;
                 rest.push(Listed { run, target, proof });
                 is_older |= trace.run.base != *base;
             }
         }
+        assert_eq!(rest.len(), self.plan.others.len());
         assert!(rest.len() < LISTED_MAX);
         assert!(!is_older || !rest.is_empty());
         assert!(rest.iter().all(|one| one.run != id));

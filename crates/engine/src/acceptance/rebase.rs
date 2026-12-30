@@ -51,10 +51,22 @@ impl Repo {
             self.base()?.head == current,
             "the default branch moved again"
         );
-        let Some(rebase) = rebase else {
+        let Some(mut rebase) = rebase else {
             return Ok(false);
         };
-        rebase.publish(self, fix, &trace, None)?;
+        let gone = self.rules_of(&mut rebase.plan, &rebase.candidate.proof.rest)?;
+        if gone.is_empty() {
+            rebase.publish(self, fix, &trace, None)?;
+        } else {
+            let Some(left) = self.prepare_rebase(&trace, &gone)? else {
+                return Ok(false);
+            };
+            let parts: Vec<_> = gone
+                .into_iter()
+                .map(|nr| (nr, "Rule changed".into()))
+                .collect();
+            left.publish(self, fix, &trace, Some((&rebase.candidate, &parts)))?;
+        }
         assert_eq!(fix.job.base, current);
         Ok(true)
     }
@@ -192,6 +204,9 @@ impl Repo {
     pub(super) fn recheck_step(&self, trace: &Trace, job: &Approval) -> Result<Option<Step>> {
         assert!(job.matches_run(&trace.run));
         assert!(!job.is_merged());
+        if !job.parts.is_empty() {
+            return Ok(Some(Step::Stop(Outcome::Rejected)));
+        }
         let earlier = job.proven_on.as_deref().context("nothing to prove again")?;
         assert!(job.split || earlier != job.base);
         let (mut fix, _) = self.sealed(trace)?;
@@ -313,6 +328,12 @@ impl Repo {
         let Ok(mut plan) = self.plan_for_run(full_inv, trace, claim, None) else {
             return Ok(None);
         };
+        if !candidate.proof.rest.is_empty()
+            && let Some(bug) = trace.run.bug
+            && self.rule_for(&plan, bug)?.is_none()
+        {
+            return Ok(None);
+        }
         assert_eq!(plan.recipe.runtime, runtime);
         assert!(!plan.proposals_only);
         let snapshot = match self.snapshot(&plan) {
@@ -412,7 +433,14 @@ impl Claimed {
         let same = rebase.filter(|rebase| rebase.tree == self.job.tree);
         let mut same = same.context(Unfit(self.id))?;
         if matches!(step, Step::Review(_)) {
-            same.plan.others = repo.rules_of(step.rest())?;
+            let gone = repo.rules_of(&mut same.plan, step.rest())?;
+            if !gone.is_empty() {
+                self.job.parts = gone
+                    .into_iter()
+                    .map(|nr| (nr, "Rule changed".into()))
+                    .collect();
+                return self.save(repo, |_| Ok(()));
+            }
             same.plan
                 .standings
                 .pressed(step.severity().need(workers.need()));

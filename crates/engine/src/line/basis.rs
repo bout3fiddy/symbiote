@@ -285,25 +285,10 @@ impl Repo {
             return Ok(true);
         }
         let request = json!(self.told_of(&rows[usize::from(step == Step::Find)..], all)?);
-        let source = request["source"].as_str().map(str::to_owned);
-        let source = source.filter(|path| plan.documents.contains_key(path));
-        let version = source.as_ref().map(|path| plan.documents[path].as_str());
-        let text = version.map(|version| self.document(version)).transpose()?;
-        let is_now = |one: &Row| match (&one.body, &text) {
-            (Body::Project(document), _) => one.id != row.id || version == Some(&document.oid),
-            (_, Some(text)) => one.is_said(text),
-            (_, None) => true,
-        };
-        if !rows.iter().all(is_now) {
+        let Some(mut basis) = self.basis_on(plan, rows, request)? else {
             return Ok(false);
-        }
-        let text = text.unwrap_or_default();
-        let mut basis = Basis {
-            rows: vec![row.clone()],
-            source,
-            request,
-            ..Basis::default()
         };
+        let text = std::mem::take(&mut basis.text);
         if basis.request["report"].is_string() || basis.request["automated"].is_object() {
             plan.advice.open_findings.clear();
         }
@@ -332,22 +317,94 @@ impl Repo {
         Ok(true)
     }
 
-    pub(crate) fn rules_of(&self, rest: &[Listed]) -> Result<Vec<Basis>> {
-        assert!(rest.len() < LISTED_MAX);
-        let each = rest.iter().map(|one| {
-            let run = self.trace(one.run)?.context("missing trace")?;
-            assert!(run.run.row.is_none());
-            let rows = self.above(run.run.bug.context("a proof without a bug")?)?;
-            let request = self.told_of(&rows, &rows)?;
-            Ok(Basis {
-                request: match request.is_empty() {
-                    true => Value::Null,
-                    false => Value::Object(request),
-                },
+    fn basis_on(&self, plan: &Plan, rows: &[Row], request: Value) -> Result<Option<Basis>> {
+        assert!(!rows.is_empty());
+        assert!(rows.len() <= ABOVE_MAX);
+        let row = &rows[0];
+        let source = request["source"].as_str().map(str::to_owned);
+        let source = source.filter(|path| plan.documents.contains_key(path));
+        let version = source.as_ref().map(|path| plan.documents[path].as_str());
+        let text = version.map(|version| self.document(version)).transpose()?;
+        let is_now = |one: &Row| match (&one.body, &text) {
+            (Body::Project(document), _) => one.id != row.id || version == Some(&document.oid),
+            (_, Some(text)) => one.is_said(text),
+            (_, None) => true,
+        };
+        if !rows.iter().all(is_now) {
+            return Ok(None);
+        }
+        Ok(Some(Basis {
+            rows: vec![row.clone()],
+            source,
+            request,
+            text: text.unwrap_or_default(),
+            ..Basis::default()
+        }))
+    }
+
+    pub(crate) fn rule_for(&self, plan: &Plan, bug: u64) -> Result<Option<Basis>> {
+        let all = self.above(bug)?;
+        assert_eq!(all[0].id, bug);
+        assert!(all[0].bug().is_ok());
+        let gone = |one: &Row| {
+            matches!(one.body, Body::Invariant(_))
+                && matches!(
+                    one.outcome,
+                    Some(Disputed | Outcome::Declined | Outcome::Stale | Outcome::Duplicate)
+                )
+        };
+        let rows = resting(&all);
+        if rows.iter().any(gone) {
+            return Ok(None);
+        }
+        if standing(&all).is_some() {
+            return Ok(Some(Basis::default()));
+        }
+        let request = self.told_of(&all, &all)?;
+        let request = (!request.is_empty()).then_some(Value::Object(request));
+        let request = request.unwrap_or_default();
+        let Some(row) = rows.first() else {
+            return Ok(Some(Basis {
+                request,
                 ..Basis::default()
-            })
-        });
-        each.collect()
+            }));
+        };
+        if is_whole(row) {
+            return self.whole(plan, row);
+        }
+        let Some(mut basis) = self.basis_on(plan, rows, request)? else {
+            return Ok(None);
+        };
+        if basis.source.is_none()
+            && basis.request["source"].is_string()
+            && !rows.iter().all(|row| row.is_said(""))
+        {
+            return Ok(None);
+        }
+        if let Some(said) = rows
+            .iter()
+            .find(|row| matches!(row.body, Body::Behaviour(_)))
+        {
+            basis.request["passage"] = json!(passage(said, basis.text));
+        }
+        basis.text = String::new();
+        Ok(Some(basis))
+    }
+
+    pub(crate) fn rules_of(&self, plan: &mut Plan, rest: &[Listed]) -> Result<Vec<usize>> {
+        assert!(rest.len() < LISTED_MAX);
+        plan.others.clear();
+        let mut gone = vec![];
+        for (one, nr) in rest.iter().zip(1..) {
+            let run = self.trace(one.run)?.context("missing trace")?;
+            let bug = run.run.bug.context("a proof without a bug")?;
+            match self.rule_for(plan, bug)? {
+                Some(basis) => plan.others.push(basis),
+                None => gone.push(nr),
+            }
+        }
+        assert_eq!(plan.others.len() + gone.len(), rest.len());
+        Ok(gone)
     }
 
     fn told_of(&self, rows: &[Row], all: &[Row]) -> Result<Map<String, Value>> {

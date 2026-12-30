@@ -73,6 +73,7 @@ pub(super) fn replay() -> Result<()> {
         returned,
         beside,
         gone_before,
+        changed_rule,
         earlier_draft,
         cut_at_each_save,
         clock,
@@ -281,11 +282,15 @@ impl Workers for Hands {
     fn execute(
         &mut self,
         step: &Step,
-        _: &Plan,
+        plan: &Plan,
         snapshot: &Snapshot,
         sheet: &mut Sheet,
     ) -> Result<Reply> {
         let titles = match step {
+            Step::Read | Step::Derive | Step::Find => {
+                let basis = plan.basis.as_ref().context("missing request")?;
+                return Ok(Reply::Rows(vec![(basis.rows[0].id, vec![])]));
+            }
             Step::Publish(_) => bail!("published by hand"),
             step => told(step),
         };
@@ -1258,6 +1263,68 @@ fn beside() -> Result<()> {
     wake(&repo)?;
     let left = repo.unfinished()?.into_iter().map(|run| run.id);
     assert!(left.eq(started), "lost a draft or let another pass it");
+    Ok(())
+}
+
+fn changed_rule() -> Result<()> {
+    for mode in ["removed", "declined", "kept", "after"] {
+        let dir = tempdir()?;
+        let repo = project(dir.path(), SOURCE, &[])?;
+        let quote = "Each number is ten.";
+        commit(&repo, "README.md", Some(quote))?;
+        let behaviour = repo.add_row(&Draft {
+            words: quote.into(),
+            parent: None,
+            added_by: MODELS[0].into(),
+            run: None,
+            body: Body::promise("README.md".into(), quote.into()),
+        })?;
+        let done = "UPDATE line SET state='done', outcome='written' WHERE id=?1";
+        assert_eq!(repo.write(done, [behaviour])?, 1);
+        real::under_rule(&repo)?;
+        let link = "UPDATE line SET parent=?1 WHERE kind='invariant' AND words=?2";
+        assert_eq!(repo.write(link, (behaviour, quote))?, 1);
+        tell(&repo, SOURCE, &ordinary())?;
+        let attach = "UPDATE line SET parent=(SELECT id FROM line WHERE kind='files' AND words=?1)
+            WHERE kind='bug' AND words='two'";
+        assert_eq!(repo.write(attach, [quote])?, 1);
+        prove(&repo, &mut Hands::default(), 3)?;
+        let change = || commit(&repo, "README.md", Some("No limit."));
+        match mode {
+            "removed" => change()?,
+            "declined" => {
+                let sql = "UPDATE line SET outcome='declined' WHERE kind='invariant' AND words=?1";
+                assert_eq!(repo.write(sql, [quote])?, 1);
+            }
+            "kept" => commit(&repo, "README.md", Some(&format!("Limits\n{quote}")))?,
+            _ => {}
+        }
+        let mut hands = Hands::default();
+        let mut after = mode == "after";
+        drive_with(&repo, &mut hands, |hands| {
+            if after && hands.drafts == 1 {
+                after = false;
+                change()?;
+            }
+            Ok(())
+        })?;
+        let count = if mode == "kept" { 3 } else { 2 };
+        let mut due = round_of(count);
+        if mode == "after" {
+            due.insert(0, (Repair, 3));
+        }
+        assert_eq!(work_seen(&hands), due, "{mode}");
+        let bugs = listed(&repo, Kind::Bug)?;
+        for bug in bugs {
+            let lands = mode == "kept" || bug.words != "two";
+            assert_eq!(
+                bug.outcome == Some(Outcome::Landed),
+                lands,
+                "{mode}: {}",
+                bug.words
+            );
+        }
+    }
     Ok(())
 }
 
