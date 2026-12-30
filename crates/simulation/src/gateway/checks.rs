@@ -43,6 +43,9 @@ pub(crate) fn replay() -> Result<()> {
     Ok(())
 }
 
+const UNREADABLE: &str = "unreadable";
+const WIDE_JOBS: usize = 60;
+
 fn attempts() -> Result<()> {
     for (history, rerun, confirmed) in [
         (vec!["test"], true, false),
@@ -52,14 +55,20 @@ fn attempts() -> Result<()> {
         (vec!["test", "", "test"], false, true),
         (vec!["build", "test"], true, false),
         (vec!["", "build", "", "test"], false, false),
+        (vec![UNREADABLE, "test"], true, false),
     ] {
         let attempt = history.len();
         let jobs = history
             .iter()
             .enumerate()
-            .map(|(i, name)| {
-                json!({"head_sha":HEAD, "name":name, "run_attempt":i+1,
-                "conclusion":if name.is_empty() {"cancelled"} else {"failure"}})
+            .flat_map(|(i, name)| {
+                let job = json!({"head_sha":HEAD, "name":name, "run_attempt":i+1,
+                "conclusion":if name.is_empty() {"cancelled"} else {"failure"}});
+                let mut wide = vec![job; WIDE_JOBS];
+                wide[1..]
+                    .iter_mut()
+                    .for_each(|job| job["conclusion"] = json!("success"));
+                wide
             })
             .collect::<Vec<_>>();
         let (mut retry, asked) = host(move |ask| {
@@ -72,7 +81,12 @@ fn attempts() -> Result<()> {
                     }]}),
                 );
             }
-            if ask.contains("/actions/runs/12/jobs?filter=all") {
+            if let Some((_, rest)) = ask.split_once("/actions/runs/12/attempts/") {
+                let own = |job: &&Value| rest.starts_with(&format!("{}/", job["run_attempt"]));
+                let jobs: Vec<_> = jobs.iter().filter(own).collect();
+                if jobs.iter().any(|job| job["name"] == UNREADABLE) {
+                    return (503, Value::Null);
+                }
                 return (200, json!({"total_count":jobs.len(),"jobs":jobs}));
             }
             (202, Value::Null)
@@ -209,14 +223,14 @@ pub(crate) fn parked(
                 json!({"total_count":jobs.len(),"check_runs":jobs})
             }
             "/actions/runs" if mixed || unavailable => json!({"workflow_runs":[{
-                "id":12,"head_sha":main,"status":"completed","conclusion":"failure","run_attempt":2
+                "id":12,"head_sha":main,"status":"completed","conclusion":"failure",
+                "run_attempt":2 + 2 * u8::from(unavailable)
             }]}),
             _ if path.ends_with("/jobs") && unavailable => return (503, Value::Null),
             _ if path.ends_with("/jobs") => repeated(&main, "tests"),
             "/actions/runs" => json!({"workflow_runs":[]}),
             _ if path.ends_with("/logs") => {
-                let lost = update == 2;
-                return (if lost { 503 } else { 302 }, Value::Null);
+                return (if update == 2 { 503 } else { 302 }, Value::Null);
             }
             _ => {
                 assert_eq!(ask, format!("GET {ELSEWHERE}"));

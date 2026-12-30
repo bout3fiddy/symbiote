@@ -298,15 +298,14 @@ impl Github {
     ) -> Result<[BTreeSet<String>; 2]> {
         assert!(attempt > 1);
         assert_eq!(head.len(), SHA_BYTES);
-        let path = format!("actions/runs/{id}/jobs?filter=all&per_page={PAGE_MAX}");
         let mut failed = [BTreeSet::new(), BTreeSet::new()];
-        for job in page(&self.get(policy, &path)?, "jobs")? {
-            if job["head_sha"] != head || job["conclusion"] != "failure" {
-                continue;
+        for n in 1..=attempt {
+            let path = format!("actions/runs/{id}/attempts/{n}/jobs?per_page={PAGE_MAX}");
+            for job in page(&self.get(policy, &path)?, "jobs")? {
+                if job["head_sha"] == head && job["conclusion"] == "failure" {
+                    failed[usize::from(n == attempt)].insert(field(job, "name")?.to_owned());
+                }
             }
-            let n = job["run_attempt"].as_u64().context("missing job attempt")?;
-            ensure!((1..=attempt).contains(&n), "unexpected job attempt");
-            failed[usize::from(n == attempt)].insert(field(job, "name")?.to_owned());
         }
         Ok(failed)
     }
@@ -589,17 +588,17 @@ impl Remote for Github {
             let attempts = attempts.context("missing attempt")?;
             let id = run["id"].as_u64().context("missing run id")?;
             if attempts > 1 && run["conclusion"] == "failure" {
-                let [earlier, current] = match self.failures(p, head, id, attempts) {
-                    Ok(jobs) => jobs,
+                match self.failures(p, head, id, attempts) {
+                    Ok([earlier, current]) => {
+                        failed.extend(current.intersection(&earlier).cloned());
+                        if current.is_subset(&earlier) {
+                            continue;
+                        }
+                    }
                     Err(error) => {
                         self.incomplete = true;
                         eprintln!("Could not confirm repeated job failures: {error:#}");
-                        continue;
                     }
-                };
-                failed.extend(current.intersection(&earlier).cloned());
-                if current.is_subset(&earlier) {
-                    continue;
                 }
             }
             if !may_rerun(attempts) {
