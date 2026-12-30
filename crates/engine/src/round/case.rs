@@ -12,7 +12,7 @@ const PATCH_BYTES_MAX: usize = 8 * 1024;
 const SAVED: &str = "SELECT body -> '$.attempts.failures' FROM line
     WHERE run = ?1 AND kind IN ('proof', 'fix')
         AND json_array_length(body, '$.attempts.failures') > 0
-    ORDER BY json_array_length(body, '$.attempts.failures') DESC, id DESC LIMIT 1";
+    ORDER BY id DESC LIMIT 1";
 const KEEP: &str = "UPDATE line SET body = json_set(body, '$.attempts.failures', json(?2))
     WHERE id = (SELECT max(id) FROM line WHERE run = ?1 AND kind IN ('proof', 'fix'))";
 const OVER: &str = "UPDATE line SET body = json_remove(body, '$.attempts.failures')
@@ -100,7 +100,7 @@ impl Case {
         let bare = Shown::default();
         let is_known = |one: &Tried| one.why == why && [&shown, &bare].contains(&&one.shown);
         let is_told = |one: &Tried| one.why == why && shown == bare;
-        let known = self.0.iter().position(|one| is_known(one) || is_told(one));
+        let known = self.0.iter().rposition(|one| is_known(one) || is_told(one));
         let known = known.map(|at| self.0.remove(at).shown);
         self.0.push(Tried {
             why: why.clone(),
@@ -122,15 +122,17 @@ impl Case {
         assert!(correction.is_object());
         assert!(!self.0.is_empty());
         let mut told = self.0.clone();
-        let is_there = correction["prior"]["replace_patch"].is_object();
-        if let Some(last) = told.last_mut().filter(|_| is_there) {
+        if let Some(last) = told.last_mut()
+            && let Ok(edit) = Edit::deserialize(&correction["prior"]["replace_patch"])
+            && last.shown.patch == patch(&edit)
+        {
             last.shown.patch.clear();
         }
         correction["earlier_failures"] = json!(told);
         assert!(correction["earlier_failures"].is_array());
     }
 
-    pub(super) fn tests(&self) -> Vec<String> {
+    pub(crate) fn tests(&self) -> Vec<String> {
         let mut told: Vec<String> = vec![];
         let mut room = TESTS_BYTES_MAX;
         for test in self.0.iter().rev().flat_map(|one| &one.shown.tests) {
@@ -145,7 +147,7 @@ impl Case {
         told
     }
 
-    pub(super) fn saved(db: &Connection, run: u64) -> Result<Option<Self>> {
+    pub(crate) fn saved(db: &Connection, run: u64) -> Result<Option<Self>> {
         assert!(run > 0);
         let own = rows::<Self>(db, SAVED, [run])?.pop();
         assert!(own.as_ref().is_none_or(|own| !own.0.is_empty()));
@@ -183,14 +185,19 @@ impl Case {
 }
 
 pub(super) fn patch(edit: &Edit) -> String {
-    let told = edit.edits.iter().map(changed).collect::<String>();
+    let mut room = PATCH_BYTES_MAX / 2;
+    let told = edit
+        .edits
+        .iter()
+        .map(|one| changed(one, &mut room))
+        .collect::<String>();
     assert_eq!(told.is_empty(), edit.edits.is_empty());
     let told = clipped(&told, PATCH_BYTES_MAX);
     assert!(told.len() <= PATCH_BYTES_MAX);
     told.to_owned()
 }
 
-fn changed(edit: &FileEdit) -> String {
+fn changed(edit: &FileEdit, room: &mut usize) -> String {
     let [before, after] = [&edit.before, &edit.after].map(|text| Vec::from_iter(text.lines()));
     let is_same = |(one, other): &(&&str, &&str)| one == other;
     let head = before.iter().zip(&after).take_while(is_same).count();
@@ -204,5 +211,13 @@ fn changed(edit: &FileEdit) -> String {
         own.map(|line| format!("{mark}{line}\n"))
             .collect::<String>()
     };
-    format!("{}\n{}{}", edit.path, cut('-', &before), cut('+', &after))
+    let removed = cut('-', &before);
+    let shown = clipped(&removed, *room);
+    *room -= shown.len();
+    let newline = if shown.len() < removed.len() {
+        "\n"
+    } else {
+        ""
+    };
+    format!("{}\n{shown}{newline}{}", edit.path, cut('+', &after))
 }

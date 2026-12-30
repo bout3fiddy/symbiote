@@ -422,14 +422,17 @@ impl Claimed {
 }
 
 impl Rebase {
-    fn review_sheet(&self, trace: &Trace, writers: &[String], step: &Step) -> Sheet {
+    fn review_sheet(&self, repo: &Repo, trace: &Trace, step: &Step) -> Result<Sheet> {
         assert!(trace.run.proposal.is_some());
+        let writers = repo.writers(trace)?;
         assert!(!writers.is_empty());
-        Sheet {
-            exclude_models: [&self.finders, writers].concat(),
+        let case = Case::saved(&repo.store().open()?, trace.run.id)?;
+        Ok(Sheet {
+            tests: case.unwrap_or_default().tests(),
+            exclude_models: [&self.finders[..], &writers].concat(),
             asks_twice: step.asks_twice(trace.run.bug),
             ..Default::default()
-        }
+        })
     }
 
     fn attempt(
@@ -448,7 +451,7 @@ impl Rebase {
         assert!(moved.job.proven_on.is_some());
         assert_eq!(moved.job.left.id, run.id);
         let mut sheet = match action {
-            Action::Review => self.review_sheet(trace, &repo.writers(trace)?, &step),
+            Action::Review => self.review_sheet(repo, trace, &step)?,
             _ => Sheet::default(),
         };
         if action == Action::Verify {

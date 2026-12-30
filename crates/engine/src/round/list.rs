@@ -123,6 +123,10 @@ fn put_back(db: &Saving<'_>, (run, row): (&Trace, u64), next: &Next) -> Result<(
     assert!(run.outcome.is_none());
     assert!(next.step.rest().iter().all(|one| one.run != run.run.id));
     journal::save(db, run)?;
+    line::hold(db, row, 0)?;
+    let row = line::take(db, row, run.run.id, now_ms()?)?;
+    let kind = next.step.kind().context("a list without a next step")?;
+    hand(db, &run.run, (next, kind), Some(row))?;
     let is_repair = matches!(next.step, Step::Repair(_));
     if is_repair
         && (next.attempts.retries.repairs >= next.step.severity().rounds()
@@ -131,10 +135,6 @@ fn put_back(db: &Saving<'_>, (run, row): (&Trace, u64), next: &Next) -> Result<(
         let end = [Outcome::NoRepair, Outcome::Rejected][usize::from(run.is_just_refused())];
         return state::end(db, run.run.clone(), end).map(drop);
     }
-    line::hold(db, row, 0)?;
-    let row = line::take(db, row, run.run.id, now_ms()?)?;
-    let kind = next.step.kind().context("a list without a next step")?;
-    hand(db, &run.run, (next, kind), Some(row))?;
     evidence(db, &run.run, &next.step)
 }
 

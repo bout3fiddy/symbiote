@@ -27,6 +27,7 @@ struct Hands {
     refusals: usize,
     unreal: Option<Reply>,
     is_tangled: bool,
+    replaces_file: bool,
     is_red: bool,
     fails_first: bool,
     draft_nano_usd: Option<u64>,
@@ -72,6 +73,7 @@ pub(super) fn replay() -> Result<()> {
         returned,
         beside,
         gone_before,
+        earlier_draft,
         cut_at_each_save,
         clock,
         arriving,
@@ -169,7 +171,11 @@ impl Hands {
         let edit = |title: &String| {
             Ok::<_, anyhow::Error>(FileEdit {
                 path: "range.ts".into(),
-                before: line(source, title)?,
+                before: if self.replaces_file {
+                    source.into()
+                } else {
+                    line(source, title)?
+                },
                 after: format!("export const {title} = {}0\n", self.drafts),
             })
         };
@@ -958,7 +964,8 @@ fn each_spent() -> Result<()> {
             json_set(record, '$.meter.estimated_nano_usd', 1000000000)
         WHERE record ->> '$.action' = 'prove'
             AND run = (SELECT id FROM run WHERE record ->> '$.title' = 'two')";
-    for (fails_first, is_dear) in [(true, false), (false, true), (false, false)] {
+    let cases = [(true, false), (false, true), (false, false), (true, false)];
+    for (at, (fails_first, is_dear)) in cases.into_iter().enumerate() {
         let dir = tempdir()?;
         let bugs = [("one", Severity::Medium), ("two", Severity::Low)];
         let repo = proven(dir.path(), &bugs)?;
@@ -969,7 +976,31 @@ fn each_spent() -> Result<()> {
             fails_first,
             ..picky(&["two"], 1)
         };
-        drive(&repo, &mut hands)?;
+        let old = at == cases.len() - 1;
+        let mut changed = false;
+        drive_with(&repo, &mut hands, |_| {
+            if old && !changed {
+                let sql = "UPDATE line SET body = json_set(body, '$.attempts.failures', ?1 -> '$')
+                    WHERE kind = 'proof' AND run IN
+                        (SELECT id FROM run WHERE record ->> '$.outcome' = 'rejected')";
+                changed = repo.write(sql, [json!(["old check"]).to_string()])? > 0;
+            }
+            Ok(())
+        })?;
+        assert_eq!(old, changed);
+        if fails_first {
+            let case = hands.told.last().context("lost refusal")?;
+            assert!(case.to_string().contains(WHY), "{case}");
+            if old {
+                assert_eq!(case[1], WHY);
+            } else {
+                assert_eq!(case[1]["tests"][0], "two in draft 2", "{case}");
+                assert_eq!(
+                    hands.shown.last().context("lost test")?,
+                    &["two in draft 2"]
+                );
+            }
+        }
         let failed = [(Repair, 2), (Verify, 2)];
         let failed: Seen = failed.into_iter().filter(|_| fails_first).collect();
         let more = match is_dear {
@@ -1227,6 +1258,37 @@ fn beside() -> Result<()> {
     wake(&repo)?;
     let left = repo.unfinished()?.into_iter().map(|run| run.id);
     assert!(left.eq(started), "lost a draft or let another pass it");
+    Ok(())
+}
+
+fn earlier_draft() -> Result<()> {
+    let dir = tempdir()?;
+    let repo = project(dir.path(), SOURCE, &[])?;
+    let long = format!("{SOURCE}export const old = '{}'\n", "x".repeat(12000));
+    commit(&repo, "range.ts", Some(&long))?;
+    tell(&repo, &long, &[("one", Severity::High)])?;
+    prove(&repo, &mut Hands::default(), 1)?;
+    let mut hands = Hands {
+        replaces_file: true,
+        is_hard: true,
+        ..picky(&["one"], 2)
+    };
+    let mut changed = false;
+    drive_with(&repo, &mut hands, |hands| {
+        if hands.shown.len() == 1 && !changed {
+            let sql = "UPDATE line SET body = json_set(body,
+                '$.attempts.correction.prior.replace_patch.edits[0].after', 'later draft')
+                WHERE kind='proof' AND state='waiting'";
+            changed = repo.write(sql, [])? == 1;
+        }
+        Ok(())
+    })?;
+    assert!(changed);
+    let first = &hands.told[0][0]["patch"];
+    assert!(
+        first.to_string().contains("+export const one = 10"),
+        "{first}"
+    );
     Ok(())
 }
 

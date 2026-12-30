@@ -140,6 +140,12 @@ fn proposed(root: &Path, case: Sample, mode: Change) -> Result<(Repo, u64)> {
         Ok(vec![proposal(&repo, case, mode)?.ticket.id])
     })?;
     assert_eq!(ids.len(), 1);
+    if mode == Change::Overlap {
+        let sql = "UPDATE line SET body = json_set(body, '$.attempts.failures', json(?2))
+                WHERE run = ?1 AND kind = 'fix'";
+        let shown = json!([{"why":"old refusal","tests":["earlier test"]}]);
+        assert!(repo.write(sql, (ids[0], shown.to_string()))? > 0);
+    }
     Ok((repo, ids[0]))
 }
 
@@ -213,6 +219,7 @@ fn moved_base(case: Sample) -> Result<()> {
             settled = deliver(&repo, id, &mut host, &mut rebaser)?;
         }
         assert_eq!(rebaser.verify_calls, 1);
+        assert_eq!(rebaser.tests == ["earlier test"], mode == Change::Overlap);
         if mode == Change::Disjoint {
             assert_eq!(verifier_calls(&repo)?, 1);
             let why = "No test of its own: the policy asks for none.";
@@ -467,6 +474,7 @@ struct RebaseProbe {
     verify_fast: Option<bool>,
     verify_calls: u32,
     excluded: Vec<String>,
+    tests: Vec<String>,
 }
 
 impl RebaseProbe {
@@ -485,6 +493,7 @@ impl RebaseProbe {
             verify_calls: 0,
             verify_fast: None,
             excluded: vec![],
+            tests: vec![],
         })
     }
 }
@@ -513,6 +522,7 @@ impl Workers for RebaseProbe {
             assert_eq!(self.need(), script::NEED, "lost on its way");
             check_need(plan, step.severity().need(script::NEED));
             self.excluded.clone_from(&sheet.exclude_models);
+            self.tests.clone_from(&sheet.tests);
         }
         let reply = self.inner.execute(step, plan, snapshot, sheet)?;
         Ok(twisted::reply(&mut self.twist, reply, &mut sheet.meter))

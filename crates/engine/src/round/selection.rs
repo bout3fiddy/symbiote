@@ -52,7 +52,13 @@ impl Known {
         let (mut patch, mut refused) = (None, Vec::new());
         for run in &runs {
             let own = Case::saved(&db, run.run.id)?;
-            let known = own.as_ref().map_or(0, |_| run.stages.len());
+            let known = own.as_ref().map_or(0, |_| {
+                run.stages
+                    .iter()
+                    .rposition(journal::Stage::is_done)
+                    .filter(|&at| run.stages[at].is_refusal())
+                    .unwrap_or(run.stages.len())
+            });
             case = own.unwrap_or(case);
             let last = run.stages.last().and_then(|s| s.meter.summary.as_ref());
             let end = match run.outcome {
