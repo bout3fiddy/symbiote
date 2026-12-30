@@ -69,7 +69,7 @@ export function stops_at({ waits, stays }: Pick<Log, 'waits' | 'stays'>, at: num
   return stops.map((action) => ({ action, waiting: waiting.filter((each) => each.action === action), working: working.filter((each) => each.action === action).map(({ run }) => run) }))
 }
 
-export type Box = { id: number; file: string; waits: Wait[]; rule?: number | undefined; leaves_ms?: number | undefined }
+export type Box = { id: number; file: string; waits: Wait[]; rule?: number | undefined }
 export const box_most = 3
 
 const box_of = (file: string, waits: Wait[]): Box => ({ id: Math.min(...waits.map(({ row }) => row.id)), file, waits })
@@ -78,10 +78,10 @@ const stacked = (waits: Wait[]) => Array.from({ length: Math.ceil(waits.length /
 
 export function boxes_of(waits: Wait[], known: Yard['piles']): Box[] {
   const by_id = new Map(waits.map((wait) => [wait.row.id, wait]))
-  const boxes = (known?.piles ?? []).flatMap(({ tie, rule, leaves_ms, bugs }): Box[] => {
+  const boxes = (known?.piles ?? []).flatMap(({ tie, rule, bugs }): Box[] => {
     const own = bugs.flatMap((id) => by_id.get(id) ?? [])
     for (const { row } of own) by_id.delete(row.id)
-    return stacked(own).map((part) => ({ ...box_of(part[0]!.file, part), rule: tie === 'rule' ? rule ?? undefined : undefined, leaves_ms: leaves_ms ?? undefined }))
+    return stacked(own).map((part) => ({ ...box_of(part[0]!.file, part), rule: tie === 'rule' ? rule ?? undefined : undefined }))
   })
   const files = new Map<string, Wait[]>()
   for (const wait of by_id.values()) {
