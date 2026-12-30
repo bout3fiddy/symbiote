@@ -110,8 +110,13 @@ impl Collected {
     pub fn waits(&self, rows: &[Self], coming: &[Self], now_ms: u64) -> bool {
         assert!(!rows.is_empty());
         assert!(self.bug > 0);
-        coming.iter().any(|other| self.matches(other))
-            && Left::of(rows, &pile(rows, self.run), now_ms).why == Why::Early
+        if coming.is_empty() {
+            return false;
+        }
+        let runs = pile(rows, self.run);
+        let joins = |row: &Self| coming.iter().any(|other| row.matches(other));
+        rows.iter().any(|row| runs.contains(&row.run) && joins(row))
+            && Left::of(rows, &runs, now_ms).why == Why::Early
     }
 
     fn folder(&self) -> Option<&str> {
@@ -129,15 +134,17 @@ impl Pile {
         let why = Left::of(&bugs, &runs, now_ms).why;
         let waits = bugs[0].waits(&bugs, coming, now_ms);
         let due = bugs.iter().map(Collected::leaves_ms).min();
-        let tie = match &bugs[1..] {
-            [] => Tie::Alone,
-            rest if rest.iter().all(|bug| bug.target == bugs[0].target) => Tie::File,
+        let across = bugs.iter().find(|bug| bug.target != bugs[0].target);
+        let tie = match (bugs.len(), across) {
+            (1, _) => Tie::Alone,
+            (_, None) => Tie::File,
             _ => Tie::Rule,
         };
-        assert!(tie != Tie::Rule || bugs[0].rule.is_some());
+        let rule = across.unwrap_or(&bugs[0]).rule;
+        assert!(tie != Tie::Rule || rule.is_some());
         Self {
             tie,
-            rule: bugs[0].rule,
+            rule,
             why,
             leaves_ms: due.filter(|_| waits).unwrap_or(now_ms),
             bugs,
@@ -179,11 +186,30 @@ pub fn pile(rows: &[Collected], first: u64) -> Vec<u64> {
         return vec![first];
     };
     let mut others: Vec<_> = rows.iter().filter(|row| own.matches(row)).collect();
-    let near = |row: &Collected| row.target == own.target;
-    others.sort_by_key(|row| (!near(row), Reverse(row.harm), row.since_ms, row.run));
+    let order = |row: &&Collected| {
+        (
+            row.target != own.target,
+            Reverse(row.harm),
+            row.since_ms,
+            row.run,
+        )
+    };
+    others.sort_by_key(order);
+    if let [second] = others.as_slice() {
+        let more = rows
+            .iter()
+            .filter(|row| row.run != first && second.matches(row));
+        if let Some(third) = more.min_by_key(order) {
+            assert!(!own.matches(third));
+            assert_ne!(second.run, third.run);
+            others.push(third);
+        }
+    }
     let runs = [first].into_iter().chain(others.iter().map(|row| row.run));
     let runs: Vec<_> = runs.take(LISTED_MAX).collect();
     assert!(!runs.is_empty() && runs.len() <= LISTED_MAX);
+    assert_eq!(runs[0], first);
+    assert!(runs[1..].iter().all(|run| *run != first));
     runs
 }
 

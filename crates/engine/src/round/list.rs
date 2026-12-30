@@ -12,8 +12,8 @@ const READY: &str = "WITH HELD, own AS (
 const COMING: &str = "WITH own AS (
     SELECT run, record AS body FROM next WHERE run IN (
         SELECT id FROM working WHERE action = 'prove')
-    UNION ALL SELECT run, body FROM line WHERE kind = 'proof' AND state = 'taken'
-        AND run IN (SELECT id FROM working WHERE action = 'judge') AND NOT DRAFTED)";
+    UNION ALL SELECT run, body FROM line WHERE kind = 'proof' AND state IN ('waiting', 'taken')
+        AND json_type(body, '$.step.judge') = 'object' AND NOT DRAFTED)";
 const BUGS: &str = "SELECT json_object('run', own.run, 'bug', bug.id,
         'scope', concat_ws(' ', run.record ->> '$.runtime', run.record ->> '$.run.base.branch'),
         'target', run.record ->> '$.run.target', 'harm', coalesce(bug.harm, 'medium'),

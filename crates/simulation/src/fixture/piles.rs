@@ -66,6 +66,7 @@ pub(super) fn replay() -> Result<()> {
         kept_case,
         critical_alone,
         by_severity,
+        shared_rule,
         returned,
         beside,
         gone_before,
@@ -1089,6 +1090,41 @@ fn by_severity() -> Result<()> {
     Ok(())
 }
 
+fn shared_rule() -> Result<()> {
+    use symbiote_core::pile::{Collected, Pile, pile};
+    let row = |run, file: &str, rule| Collected {
+        bug: run,
+        run,
+        scope: "main".into(),
+        target: file.into(),
+        rule: Some(rule),
+        harm: Severity::Medium,
+        since_ms: run,
+        is_urgent: false,
+        is_asked: false,
+    };
+    let rows = [
+        row(1, "one.ts", 1),
+        row(2, "one.ts", 2),
+        row(3, "two.ts", 2),
+    ];
+    let ready = &rows[..2];
+    let coming = &rows[2..];
+    assert!(ready.iter().all(|row| row.waits(ready, coming, 4)));
+    assert!(Pile::all(ready.to_vec(), coming, 4)[0].leaves_ms > 4);
+    for row in &rows {
+        assert_eq!(pile(&rows, row.run).len(), 3);
+    }
+    for lead in [1, 2, 3] {
+        let mut ready = rows.to_vec();
+        ready[lead - 1].since_ms = 0;
+        let shown = Pile::all(ready, &[], 4);
+        assert_eq!(shown.len(), 1);
+        assert_eq!(shown[0].rule, Some(2));
+    }
+    Ok(())
+}
+
 fn returned() -> Result<()> {
     let dir = tempdir()?;
     let repo = proven(dir.path(), &[("one", Severity::Medium)])?;
@@ -1302,7 +1338,14 @@ fn arriving() -> Result<()> {
             controller.options.waits = true;
             let next = controller.pick(&mut Held::new(), MODELS)?;
             assert!(next.is_none(), "started a writer during {step:?}");
+            let task_run = task.run;
             let _ = controller.work(task, &mut hands)?;
+            if step == Prove {
+                assert!(repo.working()?.is_empty());
+                assert_eq!(repo.piles()?.piles[0].leaves_ms, shown[0].leaves_ms);
+                let mut held = Held::from([(task_run, None)]);
+                assert!(controller.pick(&mut held, MODELS)?.is_none());
+            }
         }
         if why == Why::Early {
             assert_eq!(hands.judged, 1);
