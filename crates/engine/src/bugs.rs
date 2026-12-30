@@ -14,11 +14,10 @@ const REFUSALS_MAX: usize = 8;
 const FINDER: &str = "SELECT above.record FROM line JOIN line AS above ON above.id = line.parent
     WHERE line.id = ?1 AND above.state = 'taken'
         AND (above.kind = 'bug' OR above.run = line.body ->> '$.hunt')";
-const KNOWN: &str = "SELECT count(*) > 0 FROM line WHERE kind = 'bug' AND same = ?1
-    AND (state <> 'done' OR body ->> '$.hunt' = ?2
-        OR ?3 AND outcome IN ('no_repair', 'regression', 'rejected')
-            AND body ->> '$.claim' IS NOT NULL
-            AND id = (SELECT max(id) FROM line WHERE kind = 'bug' AND same = ?1))";
+const KNOWN: &str = "SELECT count(*) > 0, count(until_ms) > 0
+    FROM line LEFT JOIN resting ON bug = id WHERE kind = 'bug' AND same = ?1
+        AND (state <> 'done' OR body ->> '$.hunt' = ?2
+            OR until_ms IS NOT NULL OR ?3 AND bug IS NOT NULL)";
 const HUNT_BATCH_MAX: usize = 64;
 const HUNTS: &str = "WITH wanted AS (
         SELECT body ->> '$.hunt' AS hunt, json_group_array(id) AS bugs FROM line
@@ -86,7 +85,11 @@ fn hunt_shares(db: &Connection, bugs: &[u64]) -> Result<BTreeMap<u64, u64>> {
     Ok(shares)
 }
 
-pub(crate) fn tried(db: &Connection, bug: u64, runs: &[Trace]) -> Result<Vec<Tried>> {
+pub(crate) fn tried(db: &Connection, row: &Row, runs: &[Trace]) -> Result<Vec<Tried>> {
+    assert!(matches!(row.body, Body::Bug(_)));
+    let bug = row.id;
+    let start = runs.len().saturating_sub(row.tries.max(1) as usize);
+    let runs = &runs[start..];
     assert!(runs.iter().all(|run| run.run.bug == Some(bug)));
     assert!(runs.is_sorted_by_key(|run| run.run.id));
     let tried = runs.iter().map(|run| Tried {
@@ -98,7 +101,9 @@ pub(crate) fn tried(db: &Connection, bug: u64, runs: &[Trace]) -> Result<Vec<Tri
     });
     let mut tried = Vec::from_iter(tried);
     assert_eq!(tried.len(), runs.len());
-    if let Some(first) = tried.first_mut() {
+    if start == 0
+        && let Some(first) = tried.first_mut()
+    {
         let share = hunt_shares(db, &[bug])?.remove(&bug).unwrap_or_default();
         first.nano_usd = first.nano_usd.saturating_add(share);
     }
@@ -115,19 +120,22 @@ pub(crate) fn settle(db: &Saving<'_>, bug: u64, run: u64) -> Result<()> {
         return Ok(());
     }
     let known = row.bug()?;
-    if !is_taken && known.rest_until_ms.is_some() {
+    let severity = known.severity().unwrap_or_default();
+    let is_update = known.update.is_some();
+    let may_rest =
+        !is_update && known.claim.is_some() && row.added_by != AGENT && severity >= Severity::High;
+    if !is_taken && (may_rest || known.rest_until_ms.is_some()) {
         return Ok(());
     }
     let runs = runs_on(db, bug)?;
     let last = runs.last().and_then(Trace::verdict);
-    let severity = known.severity().unwrap_or_default();
-    let is_update = known.update.is_some();
-    if !is_update
-        && known.claim.is_some()
-        && row.added_by != AGENT
-        && severity >= Severity::High
-        && let Some(end) = last.filter(|end| rests(*end))
-    {
+    if may_rest && last == Some(Outcome::Interrupted) {
+        return line::uncount(db, &row);
+    }
+    if may_rest && last == Some(Outcome::Stale) {
+        return line::put_back(db, &row, 0);
+    }
+    if may_rest && let Some(end) = last.filter(|end| rests(*end)) {
         let finished = runs
             .last()
             .and_then(|run| run.finished_ms)
@@ -138,7 +146,7 @@ pub(crate) fn settle(db: &Saving<'_>, bug: u64, run: u64) -> Result<()> {
     if is_update && !is_taken && last == Some(Outcome::Stale) {
         return Ok(());
     }
-    let tried = tried(db, bug, &runs)?;
+    let tried = tried(db, &row, &runs)?;
     let is_over =
         |&end: &Outcome| is_update && !matches!(end, Outcome::Ready | Outcome::Interrupted);
     let end = last
@@ -211,7 +219,8 @@ pub(crate) fn list(
     let report = basis.and_then(|basis| basis.request["report"].as_str());
     assert!(report.is_none_or(|words| !words.is_empty()));
     let asked = (draft.same(), hunt, hunt.is_some() && report.is_none());
-    let is_known: bool = db.query_row(KNOWN, asked, |row| row.get(0))?;
+    let (is_known, at_rest): (bool, bool) =
+        db.query_row(&line::resting(KNOWN), asked, |r| Ok((r.get(0)?, r.get(1)?)))?;
     if !is_known {
         let id = line::add(db, &draft)?;
         if let Some(run) = hunt.filter(|_| symbiote_core::bug::finder_turn(id)) {
@@ -221,7 +230,7 @@ pub(crate) fn list(
         }
         return Ok((Reply::Listed, Some(id)));
     }
-    let Some(words) = report else {
+    let Some(words) = report.filter(|_| !at_rest) else {
         return Ok((Reply::KnownFinding, None));
     };
     if parent.is_none() {

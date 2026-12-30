@@ -44,6 +44,7 @@ pub(super) fn interrupted_replay() -> Result<()> {
         paused,
         paused_at_once,
         let_go,
+        after_rest,
         missed,
         held_file,
         sleeping,
@@ -356,6 +357,31 @@ fn paused_at_once(case: Sample) -> Result<()> {
         pause.join().expect("no answer")
     })?;
     assert_eq!(at_work, [1], "hid a step that began while it answered");
+    Ok(())
+}
+
+fn after_rest(case: Sample) -> Result<()> {
+    let dir = tempdir()?;
+    let repo = init(dir.path(), case)?;
+    let id = repo.add_row(&found(case, None)?.draft())?;
+    for take in 1..=3 {
+        let mut crew = hunt::Crew::new(&[], "no edit");
+        crew.severity = Some(Severity::High);
+        assert_eq!(hunt::work_as(&repo, crew)?.0, Outcome::NoRepair);
+        assert_eq!(oldest(&repo)?.takes, take);
+        let due = "UPDATE line SET body = json_set(body, '$.rest_until_ms', 1) WHERE id = ?1";
+        assert_eq!(repo.write(due, [id])?, 1);
+    }
+    let attempts = repo.case_file(id)?["attempts"].clone();
+    assert!(attempts.as_array().is_some_and(|a| !a.is_empty()));
+    for _ in 0..3 {
+        stopped(&repo, case, Action::Repair, End::Error, None)?.context("no run")?;
+        wake(&repo)?;
+    }
+    let row = oldest(&repo)?;
+    assert_eq!((row.state, row.takes), (Progress::Waiting, 3));
+    assert_eq!(repo.case_file(id)?["attempts"], attempts);
+    assert_eq!(hunt::work(&repo, &[], "supported")?.0, Outcome::Ready);
     Ok(())
 }
 

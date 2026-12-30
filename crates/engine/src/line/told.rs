@@ -23,11 +23,13 @@ const SAID: &str = "SELECT json_quote(id) FROM line WHERE kind = 'invariant' AND
 const RETRIED: &str = "UPDATE line SET state = 'waiting', outcome = NULL, tries = 0,
         body = json_set(body, '$.wrong', NULL)
     WHERE id = ?1 AND kind = 'invariant' AND outcome = 'disputed'";
-const KNOWN: &str = "SELECT record FROM line
-    WHERE kind = 'bug' AND (state <> 'done' OR ?3 AND outcome = 'landed' AND parent IS NULL)
+const KNOWN: &str = "SELECT json_quote(id) FROM line LEFT JOIN resting ON bug = id
+    WHERE kind = 'bug' AND (state <> 'done' OR until_ms IS NOT NULL
+            OR ?3 AND outcome = 'landed' AND parent IS NULL)
         AND (body ->> '$.claim.probe' = ?2
             OR instr(char(10) || words || char(10), char(10) || ?1 || char(10)))
-    ORDER BY state = 'done', coalesce(body ->> '$.claim.probe' = ?2, 0) DESC, id LIMIT 1";
+    ORDER BY state = 'done' AND until_ms IS NULL,
+        coalesce(body ->> '$.claim.probe' = ?2, 0) DESC, id LIMIT 1";
 const FOUND: &str = "SELECT json_quote(bug.id) FROM line JOIN line AS bug ON bug.parent = line.id
     WHERE line.parent = ?1 AND line.kind = 'files' AND bug.kind = 'bug' AND bug.state <> 'done'";
 const DISPUTED: &str = "SELECT bug.record FROM line JOIN line AS bug ON bug.parent = line.id
@@ -330,10 +332,16 @@ fn known(
     is_fixed_too: bool,
 ) -> Result<Option<Row>> {
     let test = given.claim.as_ref().map(|claim| &claim.probe);
-    let known = rows::<Row>(db, KNOWN, (words, test, is_fixed_too))?.pop();
     assert!(words.is_some() || test.is_some());
-    assert!(is_fixed_too || known.iter().all(|row| row.outcome.is_none()));
-    Ok(known)
+    let asked = (words, test, is_fixed_too);
+    let Some(id) = rows::<u64>(db, &resting(KNOWN), asked)?.pop() else {
+        return Ok(None);
+    };
+    let wake = changes::wake("until_ms IS NOT NULL AND (bug = ?1 OR report_id = ?1)");
+    db.execute(&wake, [id])?;
+    let known = row(db, id)?;
+    assert!(is_fixed_too || known.outcome.is_none());
+    Ok(Some(known))
 }
 
 fn prove(db: &Saving<'_>, row: &Row, given: &Bug) -> Result<u64> {

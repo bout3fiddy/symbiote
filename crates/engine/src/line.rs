@@ -12,7 +12,7 @@ use crate::{Overruled, Repo, Runtime, Undo, journal::PROOF_BYTES_MAX};
 use anyhow::{Context, Result, bail, ensure};
 pub(crate) use basis::{missed, put_off, standing, untried, write_down};
 use changes::look_again;
-pub(crate) use changes::refuse_files;
+pub(crate) use changes::{refuse_files, resting};
 pub(crate) use looks::{answer, decline, look_at, looked, note_read, refuse, settle};
 pub(crate) use rule::leave_behind;
 use rusqlite::{Connection, OptionalExtension};
@@ -801,6 +801,14 @@ pub(crate) fn rest_bug(db: &Saving<'_>, row: &Row, end: Outcome, finished_ms: u6
     let ended = db.execute(rest, (row.id, json!(end).as_str(), until))?;
     unused(db, row.id)?;
     changed(ended, row.id)
+}
+
+pub(crate) fn uncount(db: &Saving<'_>, row: &Row) -> Result<()> {
+    assert_eq!(row.state, Progress::Taken);
+    assert!(row.takes >= row.tries && row.tries > 0);
+    let sql = "UPDATE line SET state = 'waiting', tries = tries - 1, takes = takes - 1
+        WHERE id = ?1 AND state = 'taken' AND takes = ?2";
+    changed(db.execute(sql, (row.id, row.takes))?, row.id)
 }
 
 pub fn put_back(db: &Saving<'_>, row: &Row, after_ms: u64) -> Result<()> {

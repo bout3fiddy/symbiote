@@ -26,6 +26,8 @@ pub(super) fn replay() -> Result<()> {
         missed,
         unplaced,
         answered,
+        resting,
+        rediscovered,
         known,
         by_command,
         once_only,
@@ -390,6 +392,52 @@ fn answered() -> Result<()> {
         Ok(())
     })
     .map(drop)
+}
+
+fn rediscovered() -> Result<()> {
+    let dir = tempdir()?;
+    let case = sample(Runtime::Bun);
+    let repo = start(dir.path(), case)?;
+    let draft = found(case, Some(DEEPSEEK))?.draft();
+    let id = repo.add_row(&draft)?;
+    let mut crew = hunt::Crew::new(&[], "no edit");
+    crew.severity = Some(symbiote_core::Severity::High);
+    assert_eq!(hunt::work_as(&repo, crew)?.0, Outcome::NoRepair);
+    let before = repo.above(id)?;
+    let attempts = repo.case_file(id)?["attempts"].clone();
+    report(&repo, WORDS, None, None)?;
+    let (end, actions, _) = search(&repo, || Reporter::new(&repo, case))?;
+    assert_eq!((end, actions), (Outcome::Duplicate, vec![Action::Hunt]));
+    assert_eq!(repo.above(id)?, before);
+    let again = report(&repo, WORDS, Some(case.path), Some(case.probe.into()))?;
+    assert_eq!(again["id"], id);
+    assert_eq!(repo.offered(now_ms()?)?[0].id, id);
+    assert_eq!(repo.above(id)?[0].takes, 1);
+    assert_eq!(repo.case_file(id)?["attempts"], attempts);
+    Ok(())
+}
+
+fn resting() -> Result<()> {
+    let dir = tempdir()?;
+    let case = sample(Runtime::Bun);
+    let repo = start(dir.path(), case)?;
+    let parent = report(&repo, WORDS, None, None)?;
+    assert_eq!(round(&repo, Reporter::new(&repo, case))?.1, [Action::Find]);
+    let mut crew = hunt::Crew::new(&[hunt::found("upper bound", case.probe)], "no edit");
+    crew.severity = Some(symbiote_core::Severity::High);
+    assert_eq!(hunt::work_as(&repo, crew)?.0, Outcome::NoRepair);
+    let child = repo.rows(Some(Kind::Bug), None)?.remove(0);
+    assert!(child.bug()?.rest_until_ms.is_some());
+    assert_eq!(reports(&repo, None)?[0]["state"], "waiting");
+    let repeated = report(&repo, WORDS, None, None)?;
+    assert_eq!(repeated["id"], parent["id"]);
+    assert_eq!(repo.offered(now_ms()?)?[0].id, child.id);
+    assert_eq!(round(&repo, Reporter::new(&repo, case))?.0, Outcome::Ready);
+    assert_eq!(repo.land_run(repo.last_run()?)?.outcome, Outcome::Landed);
+    let answered = &reports(&repo, None)?[0];
+    assert_eq!(answered["id"], parent["id"]);
+    assert_eq!(answered["state"], "landed");
+    Ok(())
 }
 
 fn known() -> Result<()> {

@@ -28,23 +28,7 @@ pub(super) const SPARES: &str = "SELECT place.id FROM place
 const GIVEN_UP: &str =
     "SELECT json_quote(id) FROM line WHERE outcome = 'interrupted' AND takes < ?1
     AND kind IN ('project', 'behaviour', 'invariant') ORDER BY run, id LIMIT 1";
-const RESTED: &str = "WITH resting AS (
-    SELECT line.id AS bug, run.record ->> '$.finished_ms' AS finished,
-        CASE WHEN harm IN ('high', 'critical') AND added_by <> 'agent'
-            THEN coalesce(body ->> '$.rest_until_ms', (run.record ->> '$.finished_ms') + ?2 * takes)
-        END AS until_ms
-    FROM line JOIN run ON run.id = line.run
-    WHERE kind = 'bug' AND state = 'done' AND tries >= 0
-        AND outcome IN ('no_repair', 'regression', 'rejected')
-        AND body ->> '$.claim' IS NOT NULL AND body ->> '$.update' IS NULL
-        AND run.record ->> '$.feedback' IS NOT 'false-positive'
-        AND NOT EXISTS (SELECT 1 FROM line AS later
-            WHERE later.kind = 'bug' AND later.same = line.same AND later.id > line.id)
-    ) UPDATE OR IGNORE line
-    SET state = 'waiting', outcome = NULL, tries = 0, after_ms = 0,
-        body = iif(until_ms IS NULL, body, json_set(body, '$.rest_until_ms', until_ms))
-    FROM resting WHERE id = bug
-        AND coalesce(until_ms, finished + (?2 << min(max(takes, 3), 16) - 1)) <= ?1";
+const RESTED: &str = "coalesce(until_ms, finished + (?2 << min(max(takes, 3), 16) - 1)) <= ?1";
 const RESTING: &str = "SELECT count(*) FILTER (WHERE line.state = 'done'
         AND (line.outcome = 'declined'
             OR run.record ->> '$.feedback' <> 'useful'
@@ -110,6 +94,41 @@ struct Due {
     lost: BTreeSet<u64>,
     gone: Vec<u64>,
     looks: Vec<(Option<u64>, Draft)>,
+}
+
+pub(crate) fn resting(sql: &str) -> String {
+    assert!(sql.starts_with("SELECT ") || sql.starts_with("UPDATE "));
+    assert!(sql.contains("resting"));
+    format!(
+        "WITH resting AS (
+    SELECT line.id AS bug, run.record ->> '$.finished_ms' AS finished,
+        CASE WHEN harm IN ('high', 'critical') AND added_by <> 'agent'
+            THEN coalesce(body ->> '$.rest_until_ms',
+                (run.record ->> '$.finished_ms') + {DAY_MS} * takes)
+        END AS until_ms,
+        (SELECT report.id FROM line AS above JOIN line AS report ON report.id =
+            iif(above.kind = 'files', above.parent, above.id)
+            WHERE above.id = line.parent AND report.kind = 'bug' AND report.state = 'taken'
+        ) AS report_id
+    FROM line JOIN run ON run.id = line.run
+    WHERE kind = 'bug' AND state = 'done' AND tries >= 0
+        AND outcome IN ('no_repair', 'regression', 'rejected')
+        AND body ->> '$.claim' IS NOT NULL AND body ->> '$.update' IS NULL
+        AND run.record ->> '$.feedback' IS NOT 'false-positive'
+        AND NOT EXISTS (SELECT 1 FROM line AS later
+            WHERE later.kind = 'bug' AND later.same = line.same AND later.id > line.id)
+    ) {sql}"
+    )
+}
+
+pub(super) fn wake(condition: &str) -> String {
+    assert!(condition.contains("until_ms"));
+    resting(&format!(
+        "UPDATE OR IGNORE line
+    SET state = 'waiting', outcome = NULL, tries = 0, after_ms = 0,
+        body = iif(until_ms IS NULL, body, json_set(body, '$.rest_until_ms', until_ms))
+    FROM resting WHERE id = bug AND {condition}"
+    ))
 }
 
 fn waiting(
@@ -187,7 +206,7 @@ impl Repo {
         self.change(|db| {
             whole::retire_actions(db)?;
             db.execute(&shelved(UNCOVERED), [])?;
-            Ok(db.execute(RESTED, (now, DAY_MS))?)
+            Ok(db.execute(&wake(RESTED), (now, DAY_MS))?)
         })?;
         let rules = self.standing()?;
         let files = inventory.versions();

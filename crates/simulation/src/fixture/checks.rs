@@ -89,6 +89,19 @@ fn unfixable() -> Result<()> {
     let later = format!("{}export const later = 1\n", case.source);
     intent::commit(&repo, case.path, Some(&later))?;
     assert!(is_due()?, "never looks at that test again");
+    intent::commit(
+        &repo,
+        "range.test.ts",
+        Some(&RANGE_TEST.replace("12", "13")),
+    )?;
+    assert!(is_due()?);
+    let mut crew = hunt::Crew::new(&[], "no edit");
+    crew.severity = Some(symbiote_core::Severity::High);
+    assert_eq!(hunt::work_as(&repo, crew)?.0, Outcome::NoRepair);
+    let known = repo.rows(Some(Kind::Bug), None)?;
+    assert!(known[0].bug()?.rest_until_ms.is_some());
+    intent::commit(&repo, case.path, Some(case.source))?;
+    assert!(!is_due()?, "a changed target bypassed the rest");
     Ok(())
 }
 

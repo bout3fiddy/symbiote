@@ -721,11 +721,9 @@ fn is_overspent(db: &rusqlite::Connection, run: u64, next: &Step) -> Result<bool
     for (run, proof) in [(run, proof)].into_iter().chain(rest) {
         let run = journal::trace(db, run)?.context("missing trace")?;
         let bug = run.run.bug.context("repair without a bug")?;
-        let runs = bugs::tried(db, bug, &bugs::runs_on(db, bug)?)?;
+        let runs = bugs::tried(db, &line::row(db, bug)?, &bugs::runs_on(db, bug)?)?;
         assert!(runs.iter().rev().skip(1).all(|run| run.outcome.is_some()));
-        let tries = line::row(db, bug)?.tries as usize;
-        let since_rest = &runs[runs.len().saturating_sub(tries.max(1))..];
-        spent += nano_usd(since_rest);
+        spent += nano_usd(&runs);
         limit += proof.claim.severity.unwrap_or_default().limit_nano_usd();
     }
     assert!(limit > 0);
