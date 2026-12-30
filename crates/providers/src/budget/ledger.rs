@@ -92,19 +92,33 @@ pub fn due(home: &Path) -> Result<Vec<Sent>> {
 }
 
 pub fn spent_today(home: &Path, project: &str) -> Result<f64> {
+    let (total, paid) = project_today(home, project)?;
+    assert!(total >= paid);
+    assert!(paid >= 0.0);
+    Ok(total)
+}
+
+pub fn project_today(home: &Path, project: &str) -> Result<(f64, f64)> {
     let now = now_ms()?;
     let start = now - now % DAY_MS;
     assert!(!project.is_empty());
     assert!(start.is_multiple_of(DAY_MS));
     assert!(start <= now && now < start + DAY_MS);
-    let sql = "SELECT json_quote(coalesce(sum(coalesce(nano_usd, ?4)), 0))
+    let sql = "SELECT json_array(coalesce(sum(coalesce(nano_usd, ?4)), 0),
+            (SELECT count(*) FROM request INDEXED BY request_open
+             WHERE project = ?1 AND charge IS NULL))
         FROM request INDEXED BY request_day
         WHERE project = ?1 AND at_ms >= ?2 AND at_ms < ?3
-          AND (charge IS NOT NULL OR closes_ms > ?5) AND charge IS NOT '\"refused\"'";
-    let params = (project, start, start + DAY_MS, HOLD_NANO_USD, now);
-    let total = store(home).read::<u64>(sql, params)?;
+          AND charge IS NOT NULL AND charge IS NOT '\"refused\"'";
+    let params = (project, start, start + DAY_MS, HOLD_NANO_USD);
+    let mut total = store(home).read::<(u64, u64)>(sql, params)?;
     assert!(total.len() <= 1);
-    Ok(*total.first().context("missing request ledger")? as f64 / 1e9)
+    let (paid, open) = total.pop().context("missing request ledger")?;
+    assert!(open <= OPEN_MAX as u64);
+    Ok((
+        (paid + open * HOLD_NANO_USD) as f64 / 1e9,
+        paid as f64 / 1e9,
+    ))
 }
 
 pub(crate) fn keys(home: &Path) -> Result<Vec<String>> {

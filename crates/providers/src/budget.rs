@@ -2,7 +2,7 @@ mod ledger;
 
 use crate::sandbox::{Availability, Capacity};
 use anyhow::{Result, ensure};
-pub use ledger::{Accounts, due, index_days, spent_today, store};
+pub use ledger::{Accounts, due, index_days, project_today, spent_today, store};
 pub(crate) use ledger::{Books, keys};
 use serde_json::{Value, json};
 use std::collections::BTreeSet;

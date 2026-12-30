@@ -185,6 +185,7 @@ struct Flight {
     delivery: bool,
     is_due: bool,
     is_spent: bool,
+    is_reserved: bool,
     last_look: Instant,
 }
 
@@ -237,6 +238,7 @@ impl<H: Host> Pool<'_, H> {
             delivery: active,
             is_due: true,
             is_spent: false,
+            is_reserved: false,
             last_look: Instant::now(),
         };
         let result = self.execute(watch, &mut flight);
@@ -270,6 +272,9 @@ impl<H: Host> Pool<'_, H> {
             if flight.is_spent {
                 let left_ms = DAY_MS - now_ms()? % DAY_MS;
                 wait = wait.min(left_ms.div_ceil(1000));
+                if flight.is_reserved {
+                    wait = wait.min(symbiote_core::request::LISTED_MS.div_ceil(1000));
+                }
             }
             ("daily_limit", Some(wait.min(REMOTE_WAKE_SECS)))
         } else {
@@ -405,8 +410,10 @@ impl<H: Host> Pool<'_, H> {
         self.control(|control| {
             control.options.can_ask = places.asking < width;
             if let Some(limit) = settings.usd_per_day {
-                let used = symbiote_providers::budget::spent_today(&settings.home, &project)?;
+                let (used, paid) =
+                    symbiote_providers::budget::project_today(&settings.home, &project)?;
                 flight.is_spent = used >= limit;
+                flight.is_reserved = flight.is_spent && paid < limit;
                 places.share = self.pace.project_width(width, limit);
                 control.options.only_requested = flight.is_spent || places.is_over_share();
             }

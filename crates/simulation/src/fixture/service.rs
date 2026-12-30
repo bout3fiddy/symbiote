@@ -654,7 +654,7 @@ fn daily_spending(case: Sample) -> Result<()> {
     let pace = Pace::acquire_in(home, None)?;
     let send = |from: &Origin| pace.send("any", Some(from))?.ok().context("held back");
     pace.settle(&send(&origin)?, &Charge::Refused)?;
-    let _open = send(&origin)?;
+    let open = send(&origin)?;
     let _other = send(&Origin {
         project: "elsewhere".into(),
         ..origin.clone()
@@ -689,17 +689,23 @@ fn daily_spending(case: Sample) -> Result<()> {
     assert_eq!(repo.inspect(3, false)?["run"]["row"], again["id"]);
     attach(None, 4)?;
     crate::pace::pass(home, DAY_MS)?;
+    assert_eq!(spent_today(home, &repo.project())?, HUNT_USD);
+    pace.settle(&open, &Charge::Refused)?;
     attach(limit, 5)?;
     assert_eq!(spent_today(home, &repo.project())?, 1e-9);
     let from = Origin { run: 5, ..origin };
-    let _lost = send(&from)?;
+    let lost = send(&from)?;
     let late = send(&from)?;
     attach(limit, 5)?;
     let expire = "UPDATE request SET closes_ms = at_ms WHERE run = 5 AND charge IS NULL";
     assert_eq!(store(home).change(|db| Ok(db.execute(expire, [])?))?, 2);
-    assert_eq!(spent_today(home, &repo.project())?, 1e-9);
-    attach(limit, 6)?;
+    assert_eq!(spent_today(home, &repo.project())?, 0.500000001);
+    attach(limit, 5)?;
     pace.settle(&late, &Charge::Answered(10_000_000))?;
+    assert_eq!(spent_today(home, &repo.project())?, 0.260000001);
+    attach(limit, 5)?;
+    pace.settle(&lost, &Charge::Refused)?;
+    attach(limit, 6)?;
     assert_eq!(spent_today(home, &repo.project())?, 0.010000002);
     Ok(())
 }
@@ -730,6 +736,9 @@ fn spending_round(
     };
     let mark = heard.try_iter().find(|notice| notice["event"] == event);
     let mark = mark.context("wrong rest")?;
+    if before == last {
+        assert!(mark["wait_secs"].as_u64().is_some_and(|secs| secs <= 5));
+    }
     assert_eq!(mark["usd_per_day"], json!(usd_per_day));
     assert_eq!(mark["places"], json!(symbiote_engine::places()?));
     Ok(())
