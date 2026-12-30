@@ -313,12 +313,45 @@ impl Round {
         Ok(moved.contains(&self.ticket.target))
     }
 
-    pub(super) fn gather(&mut self, db: &Saving<'_>, repo: &Repo) -> Result<Option<Left>> {
+    pub(super) fn compared(&self, repo: &Repo) -> Result<BTreeMap<u64, Base>> {
         let (id, base) = (self.ticket.id, &self.ticket.base);
+        let mut checked = BTreeMap::new();
         let Step::Repair(proof) = &self.next.step else {
-            return Ok(None);
+            return Ok(checked);
         };
         if !proof.rest.is_empty() || !proof.is_plain() {
+            return Ok(checked);
+        }
+        let db = repo.store().open()?;
+        let mut ready = rows::<Collected>(&db, &line::holding(READY), [])?;
+        ready.retain(|row| self.plan.editable.contains_key(&row.target));
+        if !ready.iter().any(|row| row.run == id) {
+            return Ok(checked);
+        }
+        for run in pile(&ready, id) {
+            let mut trace = journal::trace(&db, run)?.context("missing trace")?;
+            let earlier = std::mem::replace(&mut trace.run.base, base.clone());
+            if run == id
+                || earlier == *base
+                || repo
+                    .moved(&trace, &earlier.head)
+                    .is_ok_and(|m| m.is_empty())
+            {
+                checked.insert(run, earlier);
+            }
+        }
+        assert!(checked.contains_key(&id));
+        assert!(checked.len() <= LISTED_MAX);
+        Ok(checked)
+    }
+
+    pub(super) fn gather(
+        &mut self,
+        db: &Saving<'_>,
+        checked: &BTreeMap<u64, Base>,
+    ) -> Result<Option<Left>> {
+        let (id, base) = (self.ticket.id, &self.ticket.base);
+        if checked.is_empty() {
             return Ok(None);
         }
         let mut ready = rows::<Collected>(db, &line::holding(READY), [])?;
@@ -327,20 +360,16 @@ impl Round {
             return Ok(None);
         }
         let (mut rest, mut is_older) = (vec![], false);
-        for run in pile(&ready, id) {
-            let Some((mut trace, _, next)) = waiting(db, run)?.filter(|_| run != id) else {
+        for run in pile(&ready, id).into_iter().skip(1) {
+            let Some((trace, _, next)) = waiting(db, run)? else {
                 continue;
             };
-            let earlier = std::mem::replace(&mut trace.run.base, base.clone());
-            let is_same = earlier.head == base.head;
-            let is_kept = || {
-                repo.moved(&trace, &earlier.head)
-                    .is_ok_and(|m| m.is_empty())
-            };
-            if let (true, Step::Repair(proof)) = (is_same || is_kept(), next.step) {
-                let target = trace.run.target.clone();
+            if checked.get(&run) == Some(&trace.run.base)
+                && let Step::Repair(proof) = next.step
+            {
+                let target = trace.run.target;
                 rest.push(Listed { run, target, proof });
-                is_older |= !is_same;
+                is_older |= trace.run.base != *base;
             }
         }
         assert!(rest.len() < LISTED_MAX);

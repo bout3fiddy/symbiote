@@ -48,6 +48,7 @@ pub(super) fn replay() -> Result<()> {
         || moved_after_refusal("range.ts"),
         || moved_after_refusal("other.ts"),
         older_companion,
+        changed_during_diff,
         red_without,
         removed_twice,
         read_before,
@@ -308,7 +309,7 @@ fn proven(root: &Path, bugs: &[(&str, Severity)]) -> Result<Repo> {
     Ok(repo)
 }
 
-fn prove(repo: &Repo, workers: &mut impl Workers, count: usize) -> Result<()> {
+fn prove(repo: &Repo, workers: &mut impl Workers, count: usize) -> Result<Held> {
     assert!(count > 0);
     let mut held = Held::new();
     let mut controller = Controller {
@@ -324,7 +325,7 @@ fn prove(repo: &Repo, workers: &mut impl Workers, count: usize) -> Result<()> {
         let ready = repo.read::<u64>(sql, [])?;
         if ready.len() == count {
             assert_eq!(repo.read::<u64>(drafts, [])?, before, "drafted on the way");
-            return Ok(());
+            return Ok(held);
         }
         held.extend(ready.into_iter().map(|run| (run, None)));
         let task = controller.pick(&mut held, MODELS)?;
@@ -333,9 +334,7 @@ fn prove(repo: &Repo, workers: &mut impl Workers, count: usize) -> Result<()> {
         let ControlFlow::Continue(round) = controller.work(task, workers)? else {
             bail!("ended before its repair")
         };
-        if !repo.read::<u64>(sql, [])?.contains(&run) {
-            held.insert(run, Some(round));
-        }
+        held.insert(run, Some(round));
     }
     bail!("never proven")
 }
@@ -622,6 +621,51 @@ fn older_companion() -> Result<()> {
         all_landed(&repo)?;
     }
     Ok(())
+}
+
+fn changed_during_diff() -> Result<()> {
+    let dir = tempdir()?;
+    let repo = proven(dir.path(), &[("two", Severity::Medium)])?;
+    commit(&repo, "other.ts", Some("export const other = 1\n"))?;
+    let middle = repo.base()?.head;
+    commit(&repo, "other.ts", Some("export const other = 2\n"))?;
+    tell(&repo, SOURCE, &[("one", Severity::High)])?;
+    let mut held = prove(&repo, &mut Hands::default(), 2)?;
+    let mut controller = Controller {
+        repo: &repo,
+        options: hunting(0),
+        emit: &mut |_| {},
+    };
+    let order = ".git/order";
+    let mut pipe = Command::new("mkfifo");
+    process::run(pipe.current_dir(dir.path()).arg(order), vec![], 128, 5)?;
+    repo.git(&["config", "diff.orderFile", order])?;
+    let move_proof = r#"import os, sqlite3, sys
+with open(".git/order", "w"):
+    os.unlink(".git/order")
+    open(".git/order", "w").close()
+    db = sqlite3.connect(".git/symbiote/symbiote.db", timeout=1)
+    sql = "UPDATE run SET record = json_set(record, '$.run.base.head', ?) WHERE id = 1"
+    assert db.execute(sql, [sys.argv[1]]).rowcount == 1
+    db.commit()"#;
+    std::thread::scope(|scope| {
+        let writer = scope.spawn(|| {
+            let mut cmd = Command::new("python3");
+            let cmd = cmd
+                .current_dir(dir.path())
+                .args(["-c", move_proof, &middle]);
+            process::run(cmd, vec![], 128, 15)
+        });
+        let picked = controller.pick(&mut held, MODELS);
+        assert!(writer.join().expect("writer stopped")?.is_empty());
+        assert_eq!(picked?.context("no repair")?.run, 2);
+        assert_eq!(
+            left(&repo)?[0].waited.len(),
+            1,
+            "used the earlier comparison"
+        );
+        Ok(())
+    })
 }
 
 fn removed_twice() -> Result<()> {

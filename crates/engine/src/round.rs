@@ -736,15 +736,19 @@ impl Round {
         let (repo, id) = (controller.repo, self.ticket.id);
         assert!(id > 0);
         assert_eq!(self.next.step.action(), Some(action));
+        let checked = self.compared(repo)?;
         let is_begun = repo.change(|db| {
             if repo.is_paused()? {
                 return Ok(false);
             }
-            let left = self.gather(db, repo)?;
+            let left = self.gather(db, &checked)?;
             self.claim(db)?;
             self.drop_row(db, Outcome::Stale, false)?;
             let is_list = !self.next.step.rest().is_empty();
             journal::update(db, id, |trace| {
+                if let Some(base) = checked.get(&id) {
+                    ensure!(&trace.run.base == base, "the lead proof moved");
+                }
                 trace.left = left.or(trace.left.take());
                 if is_moved || action == Action::Repair && is_list {
                     self.renewed(db, trace)?;
