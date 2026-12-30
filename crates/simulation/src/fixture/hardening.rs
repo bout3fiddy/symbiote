@@ -354,14 +354,14 @@ fn shelf(case: Sample) -> Result<()> {
     fs::write(snapshot.path().join(RUNNER), "")?;
     let mut compiled = plan.clone();
     compiled.recipe.build = vec![vec!["build".into()]];
-    let mut alone = plan.clone();
-    alone.recipe = plan.recipe.patient();
-    for (plan, most) in [(&plan, 2), (&compiled, 1), (&alone, 1)] {
+    let mut patient = plan.clone();
+    patient.recipe = plan.recipe.patient();
+    for (plan, most) in [(&plan, 3), (&compiled, 1), (&patient, 3)] {
         WANTED.store(most, Ordering::SeqCst);
         MOST.store(0, Ordering::SeqCst);
         let check = || Local(&Shelf).run(plan, snapshot.path()).map(|_| ());
         std::thread::scope(|all| {
-            let checks = [(); 3].map(|_| all.spawn(check));
+            let checks = [(); 4].map(|_| all.spawn(check));
             let others = checks.into_iter().chain([all.spawn(other)]);
             let mut ended = others.map(|one| one.join());
             ended.try_for_each(|one| one.expect("a worker beside others"))

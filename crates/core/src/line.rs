@@ -23,7 +23,7 @@ pub const STANDING: [(Lens, &str); 2] = [
 const RESTS_MS: [u64; 2] = [600_000, 2_400_000];
 const TABLE_PLACES: usize = 8;
 const SHARES: usize = 1_000;
-pub const CHECK_TURNS: usize = 2;
+pub const CHECK_TURNS: usize = 3;
 const PLACES: [(Kind, usize); 8] = [
     (Kind::Approval, usize::MAX),
     (Kind::Fix, 12),
