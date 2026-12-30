@@ -573,8 +573,8 @@ impl Conversation {
         assert!(self.tried.len() <= SPARES_MAX);
         let mut speakers = self
             .messages
-            .split(|msg| matches!(msg, Message::User(s) if s == TAKE_OVER));
-        let writers = self.tried.iter().chain([&self.model]);
+            .rsplit(|msg| matches!(msg, Message::User(s) if s == TAKE_OVER));
+        let writers = self.tried.iter().chain([&self.model]).rev();
         for (writer, messages) in writers.zip(&mut speakers) {
             if messages
                 .iter()
