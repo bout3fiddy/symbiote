@@ -1,7 +1,8 @@
-use crate::{Severity, knobs::Effort, pace};
+use crate::{Severity, bug::NANO_USD_MAX, knobs::Effort, pace};
 
 pub const EPISODES_MAX: usize = 4096;
 const TURNS_MAX: usize = 64;
+pub const UNTRIED: f64 = Severity::Medium.quarters() as f64 * 1e9 / NANO_USD_MAX as f64;
 const PLACE_USD_HOUR: f64 = pace::USD_HOUR / pace::AT_ONCE as f64;
 
 #[derive(Clone, Debug, Default)]
@@ -42,16 +43,22 @@ pub(super) struct Mean {
     pub(super) weight: f64,
 }
 
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Books {
     pub lambda: f64,
     pub harm: Severity,
     rounds: Vec<Mean>,
 }
 
+impl Default for Books {
+    fn default() -> Self {
+        Self::new(&[], Severity::default())
+    }
+}
+
 pub fn score(chance: f64, harm: Severity, lambda: f64, cost: f64) -> f64 {
     assert!((0.0..=1.0).contains(&chance));
-    assert!(lambda.is_finite() && lambda >= 0.0);
+    assert!(lambda.is_finite() && lambda > 0.0);
     assert!(cost.is_finite() && cost >= 0.0);
     chance * harm.quarters() as f64 - lambda * cost
 }
@@ -86,7 +93,11 @@ impl Books {
         }
         let mut books = Self {
             harm,
-            lambda: if spent > 0.0 { landed / spent } else { 0.0 },
+            lambda: if landed > 0.0 && spent > 0.0 {
+                landed / spent
+            } else {
+                UNTRIED
+            },
             rounds: Vec::new(),
         };
         for run in runs {
@@ -97,7 +108,7 @@ impl Books {
                 books.rounds[round].add(left, run.weight);
             }
         }
-        assert!(books.lambda.is_finite() && books.lambda >= 0.0);
+        assert!(books.lambda.is_finite() && books.lambda > 0.0);
         books
     }
 

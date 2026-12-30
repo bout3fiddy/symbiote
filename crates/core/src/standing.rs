@@ -1,7 +1,7 @@
 use crate::{
     Action, Severity,
     ballot::MAJORITY,
-    economy::{price, score},
+    economy::{UNTRIED, price, score},
     model_family,
 };
 use serde::Serialize;
@@ -214,7 +214,7 @@ impl Standings {
 
     pub fn priced(&mut self, lambda: f64, harm: Severity) {
         assert!(lambda.is_finite());
-        assert!(lambda >= 0.0);
+        assert!(lambda > 0.0);
         self.points_per_usd = Some(lambda);
         self.harm = harm;
     }
@@ -383,9 +383,7 @@ impl Standings {
         let usual_usd = all.cost(self.need) / (all.answers + 1.0);
         let usd = (own.cost(self.need) + usual_usd) / (own.answers + 1.0);
         let unit = self.harm.quarters() as f64 / 2.0;
-        let lambda = self.points_per_usd.unwrap_or_else(|| {
-            self.harm.quarters() as f64 * 1e9 / self.harm.limit_nano_usd() as f64
-        });
+        let lambda = self.points_per_usd.unwrap_or(UNTRIED);
         let worth = score(quality / 2.0, self.harm, lambda, usd);
         let doubt = DOUBT * ((all.count() + 2.0).ln() / (own.count() + 1.0)).sqrt();
         assert!(worth.is_finite());

@@ -48,6 +48,7 @@ pub(super) fn replay(seed: u64) {
     newcomers();
     rescued();
     dear();
+    untried();
     effort(&mut random);
 }
 
@@ -293,6 +294,24 @@ fn dear() {
     assert!(firsts(&runs) <= dear, "a dear writer with little left");
     runs.iter_mut().for_each(|run| run.turns[0].cost /= 16.0);
     assert!(firsts(&runs) > dear, "saved what was to be used");
+}
+
+fn untried() {
+    let lost = Episode {
+        id: 1,
+        weight: 1.0,
+        points: 0,
+        is_landed: false,
+        spent: 3.0,
+        turns: vec![Turn {
+            writer: "ash".to_owned(),
+            cost: 3.0,
+            ..Turn::default()
+        }],
+    };
+    let books = Books::new(std::slice::from_ref(&lost), UNIT);
+    assert!(books.left(&lost, 0) < 0.0, "money was free before a fix");
+    assert_eq!(Books::default().lambda, books.lambda);
 }
 
 fn effort(random: &mut Stream) {
