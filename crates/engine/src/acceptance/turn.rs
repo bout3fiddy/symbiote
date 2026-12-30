@@ -55,7 +55,7 @@ fn in_turn(open: &[Row], own: Option<u64>) -> Vec<Open> {
             priority: Priority::default(),
             is_taken: row.state == Progress::Taken,
             is_apart: is_apart(row, job),
-            sent_ms: job.sent_ms,
+            sent_ms: matches!(job.phase, Phase::Checking(_)).then_some(job.sent_ms),
             after_ms: row.after_ms,
         })
     };
@@ -149,13 +149,14 @@ impl Main {
             return Ok(remote.checks(policy, &policy.branch, base)? != Gate::Passed);
         }
         let gate = repo.main_checks(remote, policy, base)?;
-        if gate == Gate::Failed && !is_moved {
+        let waits = gate == Gate::Failed || gate == Gate::Running && !is_ours;
+        if waits && !is_moved {
             fix.job.blocked_ms.get_or_insert(crate::now_ms()?);
-            if newest.is_none() {
+            if newest.is_none() && gate == Gate::Failed {
                 remote.rerun(policy, base)?;
             }
         }
-        Ok(gate == Gate::Failed || gate == Gate::Running && !is_ours)
+        Ok(waits)
     }
 }
 

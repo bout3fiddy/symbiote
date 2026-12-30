@@ -640,6 +640,7 @@ fn everywhere() -> Result<()> {
 }
 
 pub(in super::super) fn replay() -> Result<()> {
+    broken_after_move()?;
     moved("other.ts", |_| "export const extra = 1\n".into(), "landed")?;
     moved(
         "bun.lock",
@@ -679,6 +680,35 @@ pub(in super::super) fn replay() -> Result<()> {
     installed_anew()?;
     broken_before()?;
     compared()
+}
+
+fn broken_after_move() -> Result<()> {
+    let dir = tempdir()?;
+    let repo = project(dir.path(), PLAIN)?;
+    crate::delivery::preflight(&repo)?;
+    listed(&repo)?;
+    let run = worked(&repo, Says::Yes, &[CURED])?;
+    assert_eq!(run.outcome, Outcome::Ready);
+    let id = run.ticket.id;
+    fs::write(repo.root.join(".symbiote.json"), TYPED)?;
+    repo.git(&["add", "-f", ".symbiote.json"])?;
+    intent::commit(&repo, "types.ts", Some("process.exit(1)\n"))?;
+    let mut host = MemHost::at(repo.base()?.head);
+    host.red = true;
+    for _ in 0..2 {
+        let held = sent(&repo, id, &mut host)?;
+        assert!(held["pending"]["blocked_ms"].is_number(), "{held}");
+        assert_eq!(held["pending"]["tries"], 0);
+        assert!(host.merged.is_empty());
+    }
+    let prior = repo.inspect(id, false)?["prior_attempts"].clone();
+    assert_eq!(prior[0]["result"], "checks_failed");
+    assert_eq!(prior.as_array().map(Vec::len), Some(1));
+    intent::commit(&repo, "types.ts", Some("process.exit(0)\n"))?;
+    let mut clean = MemHost::at(repo.base()?.head);
+    assert_eq!(sent(&repo, id, &mut clean)?["outcome"], "landed");
+    assert_eq!(clean.merged.len(), 1);
+    Ok(())
 }
 
 fn broken_before() -> Result<()> {

@@ -45,8 +45,7 @@ const ATTEMPTS_MAX: u64 = 4;
 const LOOK_MS: u64 = 5_000;
 const LINE_LOOK_MS: u64 = 30_000;
 const PUSHED_MAX: usize = 3;
-const START_MS_MAX: u64 = 600_000;
-const CHECK_MS_MAX: u64 = START_MS_MAX;
+const CHECK_MS_MAX: u64 = 600_000;
 pub const LEASE_MS: u64 = 2 * HOUR_MS;
 pub const TRIES_MAX: u32 = 5;
 pub const GROUP_MAX: usize = 3;
@@ -66,7 +65,7 @@ pub struct Open {
     pub priority: Priority,
     pub is_taken: bool,
     pub is_apart: bool,
-    pub sent_ms: u64,
+    pub sent_ms: Option<u64>,
     pub after_ms: u64,
 }
 
@@ -74,6 +73,13 @@ pub struct Open {
 pub struct Priority {
     pub harm: Reverse<Severity>,
     since_ms: u64,
+}
+
+impl Open {
+    fn in_flight(&self, now_ms: u64) -> bool {
+        assert!(self.id > 0);
+        self.place == Place::InFlight && self.sent_ms.is_none_or(|sent| !overdue(sent, now_ms))
+    }
 }
 
 impl Priority {
@@ -101,32 +107,26 @@ pub fn turns(open: &[Open], now_ms: u64) -> impl Iterator<Item = &Open> {
     };
     const { assert!(PUSHED_MAX > 1) };
     assert!(open.is_sorted_by(|one, next| one.id < next.id));
-    let is_away = |fix: &Open| fix.is_taken || fix.place == Place::InFlight;
-    let is_checked = |fix: &Open| now_ms.saturating_sub(fix.sent_ms) > CHECK_MS_MAX;
-    let is_pushed = |fix: &&Open| merged_nr(fix).is_none() && is_away(fix);
-    let is_over = |fix: &&Open| fix.is_apart && is_checked(fix);
-    let pushed = open.iter().filter(is_pushed).filter(|fix| !is_over(fix));
-    let pushed = pushed.count();
+    let pushed = open.iter().filter(|fix| fix.in_flight(now_ms)).count();
     let ours = open.iter().filter(|fix| !fix.is_apart);
     let merged = ours.clone().filter(move |fix| merged_nr(fix).is_some());
     let ahead = ours.filter(move |fix| merged_nr(fix).is_none());
-    let is_near = move |fix: &Open| fix.after_ms <= now_ms.saturating_add(LOOK_MS);
-    let is_flying =
-        move |fix: &Open| fix.place == Place::InFlight && is_near(fix) && !is_checked(fix);
-    let has_room = !ahead.clone().any(|fix| fix.is_taken || is_flying(fix));
-    let has_room = has_room && pushed < PUSHED_MAX;
-    let ahead = ahead.filter(move |fix| has_room || is_away(fix) || fix.place == Place::Parked);
+    let is_near = |fix: &Open| fix.after_ms <= now_ms.saturating_add(LOOK_MS);
+    let busy = ahead
+        .clone()
+        .any(|fix| fix.is_taken || fix.in_flight(now_ms) && is_near(fix));
+    let has_room = !busy && pushed < PUSHED_MAX;
+    let ahead = ahead.filter(move |fix| has_room || fix.is_taken || fix.place != Place::InLine);
     merged.max_by_key(merged_nr).into_iter().chain(ahead)
 }
 
 pub fn due(open: &[Open], now_ms: u64) -> Option<u64> {
     let is_due = |fix: &&Open| !fix.is_taken && fix.after_ms <= now_ms;
-    let far = |fix: &Open| match fix.place {
-        Place::Merged(_) => 0,
-        Place::InFlight | Place::Parked => 1,
-        Place::InLine => 2,
+    let order = |fix: &&Open| {
+        let Priority { harm, since_ms } = fix.priority;
+        let pending = !matches!(fix.place, Place::Merged(_));
+        (pending, harm, fix.place == Place::InLine, since_ms, fix.id)
     };
-    let order = |fix: &&Open| (far(fix), fix.priority, fix.id);
     let due = turns(open, now_ms).filter(is_due).min_by_key(order)?;
     assert!(due.id > 0);
     assert!(due.after_ms <= now_ms);
@@ -142,20 +142,15 @@ pub fn rest_ms(done: Option<(Next, Gate)>) -> u64 {
     }
 }
 
-pub fn is_lost(gate: Gate, sent_ms: u64, now_ms: u64) -> bool {
-    const { assert!(START_MS_MAX > LINE_LOOK_MS) };
-    assert!(now_ms > 0);
-    gate == Gate::Missing && now_ms.saturating_sub(sent_ms) > START_MS_MAX
+pub fn overdue(sent_ms: u64, now_ms: u64) -> bool {
+    const { assert!(CHECK_MS_MAX > LINE_LOOK_MS) };
+    now_ms.saturating_sub(sent_ms) > CHECK_MS_MAX
 }
 
-pub fn waiting_on_main(since_ms: u64, now_ms: u64) -> Next {
-    const { assert!(LEASE_MS > START_MS_MAX) };
+pub fn withdraw(since_ms: u64, now_ms: u64) -> bool {
+    const { assert!(LEASE_MS > CHECK_MS_MAX) };
     assert!(now_ms > 0);
-    if now_ms.saturating_sub(since_ms) >= LEASE_MS {
-        Next::Stale
-    } else {
-        Next::Wait
-    }
+    now_ms.saturating_sub(since_ms) >= LEASE_MS
 }
 
 pub fn recheck(

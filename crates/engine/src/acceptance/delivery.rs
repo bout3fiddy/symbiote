@@ -1,6 +1,6 @@
 use super::shared::still_free;
 use super::*;
-use symbiote_core::accept::{Next, is_lost, is_refused, waiting_on_main};
+use symbiote_core::accept::{Next, is_refused, overdue, withdraw};
 use symbiote_core::{Severity, Step as Check};
 
 const SETTLED_MAX: usize = 8;
@@ -119,9 +119,25 @@ impl Repo {
         assert!(observed.next != Next::Rebase || !fix.job.is_merged());
         let is_sent = matches!(fix.job.phase, Phase::Checking(_));
         let is_due = observed.settling(&fix.job);
-        let is_late = is_due && is_lost(observed.gate, fix.job.sent_ms, crate::now_ms()?);
+        let is_late =
+            is_due && observed.gate == Gate::Missing && overdue(fix.job.sent_ms, crate::now_ms()?);
+        let absent = observed.next == Next::Stale && observed.branch.is_none();
+        let unproven = fix.job.proven_on.is_some();
+        let waiting = observed.next == Next::Wait
+            || unproven && matches!(observed.next, Next::Merge | Next::Reject);
+        let parked = fix.job.blocked_ms.is_some() && (waiting || absent);
+        if is_late || parked {
+            if main.excuses(self, fix, remote, &observed.current)? {
+                return self.wait_for_main(fix, remote);
+            }
+            fix.job.blocked_ms = None;
+            if absent {
+                fix.job.unpublish();
+                return Ok(Step::Rests(Next::Retry, observed.gate));
+            }
+        }
         let is_open = is_due || is_sent && matches!(observed.next, Next::Rebase | Next::Reject);
-        if is_open && fix.job.proven_on.is_some() {
+        if is_open && unproven {
             assert!(!is_due || observed.current == fix.job.base);
             let trace = self.trace(fix.id)?.context("missing trace")?;
             match self.recheck_step(&trace, &fix.job) {
@@ -140,47 +156,47 @@ impl Repo {
         }
         if is_late {
             if fix.job.republished {
-                return self.expire(fix, remote, Gate::Missing);
+                return self.expire(fix, remote);
             }
             fix.job.republished = true;
             fix.job.unpublish();
             return Ok(Step::Rests(Next::Retry, observed.gate));
         }
-        let unproven = fix.job.proven_on.is_some();
-        if is_due && (unproven || observed.next == Next::Wait) {
-            if fix.job.blocked_ms.is_some() && main.excuses(self, fix, remote, &observed.current)? {
-                return self.wait_for_main(fix, remote);
-            }
-            fix.job.blocked_ms = None;
-            if unproven {
-                return Ok(Step::Rests(Next::Wait, observed.gate));
-            }
+        if is_due && fix.job.proven_on.is_some() {
+            return Ok(Step::Rests(Next::Wait, observed.gate));
         }
         if observed.next == Next::Rebase {
-            let current = &observed.current;
-            if is_sent
-                && fix.job.blocked_ms.is_none()
-                && observed.own == Gate::Failed
-                && let ended @ Step::Ended(_) = self.settle_failure(fix, &main, remote, current)?
-            {
-                return Ok(ended);
-            }
-            let is_displaced = fix.job.phase.sha().is_some();
-            let is_red = observed.own == Gate::Failed;
-            let stays_alone = is_red || fix.job.refused.is_some();
-            if is_displaced {
-                self.release(fix, is_red, true)?;
-            }
-            fix.job.clear_branch(remote)?;
-            if is_displaced && !stays_alone {
-                fix.job.refused = None;
-            }
-            return self.advance_rebase(fix, observed);
+            return self.advance_rebase(fix, &main, remote, observed);
         }
         self.advance_delivery(fix, &main, remote, observed)
     }
 
-    fn advance_rebase(&self, fix: &mut Claimed, observed: Observation) -> Result<Step> {
+    fn advance_rebase(
+        &self,
+        fix: &mut Claimed,
+        main: &Main,
+        remote: &mut impl Remote,
+        observed: Observation,
+    ) -> Result<Step> {
+        let is_sent = matches!(fix.job.phase, Phase::Checking(_));
+        let current = &observed.current;
+        if is_sent
+            && fix.job.blocked_ms.is_none()
+            && observed.own == Gate::Failed
+            && let ended @ Step::Ended(_) = self.settle_failure(fix, main, remote, current)?
+        {
+            return Ok(ended);
+        }
+        let is_displaced = fix.job.phase.sha().is_some();
+        let is_red = observed.own == Gate::Failed;
+        let stays_alone = is_red || fix.job.refused.is_some();
+        if is_displaced {
+            self.release(fix, is_red, true)?;
+        }
+        fix.job.clear_branch(remote)?;
+        if is_displaced && !stays_alone {
+            fix.job.refused = None;
+        }
         let Observation { current, gate, .. } = observed;
         assert_ne!(fix.job.base, current);
         assert!(!fix.job.is_merged());
@@ -209,7 +225,10 @@ impl Repo {
             Phase::Monitoring(head) => remote.checks(policy, &policy.branch, head)?,
             _ => Gate::Missing,
         };
-        if own == Gate::Running && job.blocked_ms.is_none() {
+        if own == Gate::Running
+            && job.blocked_ms.is_none()
+            && (job.is_merged() || !overdue(job.sent_ms, crate::now_ms()?))
+        {
             return Ok(Observation::waiting(job));
         }
         let current = remote.current(policy)?;
@@ -467,17 +486,17 @@ impl Repo {
         assert!(!fix.job.is_merged());
         assert!(matches!(fix.job.phase, Phase::Checking(_)));
         if let Some(since) = fix.job.blocked_ms
-            && waiting_on_main(since, crate::now_ms()?) == Next::Stale
+            && withdraw(since, crate::now_ms()?)
         {
-            return self.expire(fix, remote, Gate::Failed);
+            fix.job.clear_branch(remote)?;
         }
         Ok(Step::Rests(Next::Wait, Gate::Failed))
     }
 
-    fn expire(&self, fix: &Claimed, remote: &mut impl Remote, gate: Gate) -> Result<Step> {
+    fn expire(&self, fix: &Claimed, remote: &mut impl Remote) -> Result<Step> {
         assert!(matches!(fix.job.phase, Phase::Checking(_)));
-        assert!(matches!(gate, Gate::Failed | Gate::Missing));
-        let receipt = fix.job.receipt(Outcome::Stale, gate, None)?;
+        assert!(fix.job.republished);
+        let receipt = fix.job.receipt(Outcome::Stale, Gate::Missing, None)?;
         let mut ended = vec![(fix.row.clone(), receipt.clone())];
         for rider in fix.job.riders() {
             ended.push((self.row(rider.row)?, receipt.clone()));

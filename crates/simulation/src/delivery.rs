@@ -52,7 +52,7 @@ fn in_turn() {
         priority: Default::default(),
         is_taken: false,
         is_apart: false,
-        sent_ms: 0,
+        sent_ms: Some(0),
         after_ms: 0,
     };
     let open: Vec<_> = open.into_iter().enumerate().map(place).collect();
@@ -112,7 +112,7 @@ fn beside() {
         priority: Default::default(),
         is_taken: is_apart,
         is_apart,
-        sent_ms: 0,
+        sent_ms: Some(0),
         after_ms: 0,
     };
     for apart in 0..=4 {
@@ -128,7 +128,10 @@ fn beside() {
             let has_room = flying == 0 && apart < 3;
             assert_eq!(ids.contains(&9), has_room, "{apart} beside {flying}");
             let later = turns(&open, HOUR_MS).any(|fix| fix.id == 9);
-            assert_eq!(later, flying < 3, "{apart} hold on after their check");
+            assert!(
+                later,
+                "{apart} apart and {flying} in flight held on too long"
+            );
             for fix in open.iter_mut().filter(|fix| fix.id < 9) {
                 (fix.is_taken, fix.is_apart, fix.after_ms) = (false, false, 60_000);
             }

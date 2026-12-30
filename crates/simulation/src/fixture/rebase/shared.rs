@@ -628,7 +628,7 @@ fn cut(mut pair: Pair, is_behind: bool, saves: u64, lost: u32) -> Result<(bool, 
     Ok((is_cut, fuse::left(&pair.run.repo.store())?))
 }
 
-const RATE: &str = "UPDATE line SET body = json_set(body, '$.harm', ?2), added_ms = ?3
+pub(super) const RATE: &str = "UPDATE line SET body = json_set(body, '$.harm', ?2), added_ms = ?3
     FROM run WHERE run.id = ?1 AND line.id = run.record ->> '$.run.bug'";
 
 pub(super) fn severity(case: Sample) -> Result<()> {
