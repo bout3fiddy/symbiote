@@ -28,6 +28,7 @@ struct Hands {
     is_tangled: bool,
     is_red: bool,
     fails_first: bool,
+    never_fits: bool,
     is_mended: bool,
     is_split: bool,
     is_hard: bool,
@@ -51,6 +52,7 @@ pub(super) fn replay() -> Result<()> {
         inseparable,
         all_refused,
         spent,
+        spent_together,
         critical_alone,
         gone_before,
         cut_at_each_save,
@@ -215,7 +217,8 @@ impl Workers for Hands {
             Step::Repair(_) => self.draft(&titles, &snapshot.source, sheet)?,
             Step::Verify(fix) => {
                 self.proves_again |= sheet.proves_again;
-                let is_red = std::mem::take(&mut self.fails_first)
+                let is_red = self.never_fits
+                    || std::mem::take(&mut self.fails_first)
                     || fix.is_read && std::mem::take(&mut self.is_red);
                 if is_red {
                     sheet.correction = Some(json!({"check_diagnostic": WHY}));
@@ -624,6 +627,23 @@ fn spent() -> Result<()> {
         let is_over = matches!(end, Outcome::Rejected | Outcome::NoRepair);
         assert!(is_over, "{}: {end:?}", bug.words);
     }
+    Ok(())
+}
+
+fn spent_together() -> Result<()> {
+    let dir = tempdir()?;
+    let bugs = [("one", Severity::Low), ("two", Severity::Low)];
+    let repo = proven(dir.path(), &bugs)?;
+    let mut hands = Hands {
+        never_fits: true,
+        ..Hands::default()
+    };
+    drive(&repo, &mut hands)?;
+    let lists = hands.seen.iter().filter(|seen| **seen == (Repair, 2));
+    assert_eq!(lists.count(), 2);
+    paid(&repo, &hands)?;
+    let due = [DRAFT_NANO_USD, 3 * DRAFT_NANO_USD];
+    assert_eq!(costs(&repo)?[..2], due, "one bug paid for both");
     Ok(())
 }
 

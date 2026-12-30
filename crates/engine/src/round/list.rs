@@ -90,6 +90,17 @@ fn waiting(db: &Saving<'_>, run: u64) -> Result<Option<(Trace, Row, Next)>> {
     Ok(Some((trace, row, next)))
 }
 
+fn put_back(db: &Saving<'_>, (run, row): (&Trace, u64), next: &Next) -> Result<()> {
+    assert!(run.outcome.is_none());
+    assert!(next.step.rest().iter().all(|one| one.run != run.run.id));
+    journal::save(db, run)?;
+    line::hold(db, row, 0)?;
+    let row = line::take(db, row, run.run.id, now_ms()?)?;
+    let kind = next.step.kind().context("a list without a next step")?;
+    hand(db, &run.run, (next, kind), Some(row))?;
+    evidence(db, &run.run, &next.step)
+}
+
 impl Cut {
     pub(super) fn of(
         round: &Round,
@@ -363,17 +374,34 @@ impl Round {
             } else {
                 self.lead(cut, (&mut run, &host), &mut next)?;
             }
-            journal::save(db, &run)?;
-            line::hold(db, row.id, 0)?;
-            let row = line::take(db, row.id, one.run, now_ms()?)?;
-            let kind = next.step.kind().context("a list without a next step")?;
-            hand(db, &run.run, (&next, kind), Some(row))?;
-            evidence(db, &run.run, &next.step)?;
+            put_back(db, (&run, row.id), &next)?;
         }
         assert!(shares < count);
         let own = stages.len();
         journal::update(db, self.ticket.id, |run| {
             run.shared(own, shares, count);
+            Ok(())
+        })
+    }
+
+    pub(super) fn spent(&self, db: &Saving<'_>, rest: &[Listed]) -> Result<()> {
+        assert!((1..LISTED_MAX).contains(&rest.len()));
+        let host = journal::trace(db, self.ticket.id)?.context("missing trace")?;
+        let (stages, count) = (own_stages(&host)?, rest.len() + 1);
+        let mut shares = 0;
+        for one in rest {
+            let Some((mut run, row, mut next)) = waiting(db, one.run)? else {
+                continue;
+            };
+            run.share(stages, None, (1, count), |_| ());
+            next.attempts.proves_again |= run.run.base != host.run.base;
+            run.run.base.clone_from(&host.run.base);
+            put_back(db, (&run, row.id), &next)?;
+            shares += 1;
+        }
+        assert!(shares < count);
+        journal::update(db, self.ticket.id, |run| {
+            run.shared(stages.len(), shares, count);
             Ok(())
         })
     }

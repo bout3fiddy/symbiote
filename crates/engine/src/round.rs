@@ -992,10 +992,15 @@ impl Round {
             state::observed(db, &self.plan.key(), &[])?;
         }
         let is_hunt = matches!(step, Step::Baseline | Step::Hunt);
+        let is_whole = !matches!(reply, Reply::Parted { .. } | Reply::Publish { .. });
+        let rest = step.rest().to_vec();
         let next = step.advance(reply);
         let mut next = next.map_err(|_| anyhow::anyhow!("reply belongs to another stage"))?;
         if is_hunt {
             next = self.hunt_on(db, next)?;
+        }
+        if is_whole && matches!(next, Step::Stop(_)) && !rest.is_empty() {
+            self.spent(db, &rest)?;
         }
         let is_ready = matches!(next, Step::Stop(Outcome::Ready));
         assert_eq!(is_ready, self.ticket.proposal.is_some());
