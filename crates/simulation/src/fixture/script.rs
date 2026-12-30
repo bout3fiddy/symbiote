@@ -238,6 +238,7 @@ impl Sandbox for Disposable {
             "third.ts",
             "helper.ts",
             "inner/deep.ts",
+            "inner/clamp.py",
             "spec/invariant.txt",
             "check_spec.py",
             "sim_runner.py",

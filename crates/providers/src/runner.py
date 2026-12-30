@@ -416,9 +416,9 @@ def existing_verdict(runtime, title, code, text):
     return {"code": 2, "output": ""}
 
 
-def replay():
+def replay(args):
     with tempfile.TemporaryFile() as output:
-        code = ended(RECIPE["probe_command"], PROBE_SECS, output)
+        code = ended(args, PROBE_SECS, output)
         output.seek(0)
         data = output.read(OUTPUT_BYTES_MAX + 1)
         if len(data) > OUTPUT_BYTES_MAX:
@@ -451,14 +451,17 @@ def probe_checked(path):
 
 
 def probe_runs(text, count, guard=None):
-    if isinstance(text, dict):
+    if isinstance(text, dict) and "title" in text:
         probes = []
         for index in range(count):
             res = measured("probe", index, lambda: replay_existing(text))
             probes.append(res)
             unchanged()
         return probes
-    path = Path(RECIPE["probe_path"])
+    if isinstance(text, dict):
+        path, args, text = Path(text["path"]), text["command"], text["probe"]
+    else:
+        path, args = Path(RECIPE["probe_path"]), RECIPE["probe_command"]
     if RECIPE["runtime"] == "python":
         try:
             tree = ast.parse(text)
@@ -476,7 +479,7 @@ def probe_runs(text, count, guard=None):
     probes = []
     for index in range(count):
         res = measured("probe" if guard is None else "guard",
-                       index if guard is None else guard, replay)
+                       index if guard is None else guard, lambda: replay(args))
         probes.append(res)
         unchanged()
         if source_bytes(path) != text.encode():

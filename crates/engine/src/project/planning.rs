@@ -104,14 +104,35 @@ impl Repo {
         ensure!(is_so || run.run.bug.is_some(), "the document has changed");
         plan.take_back(run.run.undo.clone());
         claim.into_iter().for_each(|claim| plan.keep_to(claim));
-        let told = self.told_probe(run.run.id)?;
-        let is_own = |path: &String| plan.files.iter().all(|file| file.path != *path);
-        if let Some(path) = told.filter(is_own) {
-            plan.recipe.rename_probe(path);
-        }
+        self.restore_probe(&mut plan.recipe, run.run.id, &plan.files)?;
         assert_eq!(plan.target, run.run.target);
         assert_eq!(plan.undo, run.run.undo);
         Ok(plan)
+    }
+
+    fn restore_probe(&self, recipe: &mut Recipe, run: u64, files: &[File]) -> Result<()> {
+        let folder = Path::new(&recipe.probe_path).parent();
+        let is_own = |path: &String| {
+            Path::new(path).parent() == folder && files.iter().all(|file| file.path != *path)
+        };
+        if let Some(path) = self.told_probe(run)?.filter(is_own) {
+            ensure!(safe_path(&path), "invalid saved probe path");
+            recipe.rename_probe(path);
+        }
+        assert!(!recipe.probe_command.is_empty());
+        assert!(!recipe.probe_path.is_empty());
+        Ok(())
+    }
+}
+
+impl Snapshot {
+    pub(crate) fn listed_recipe(&self, plan: &Plan, target: &str, run: u64) -> Result<Recipe> {
+        ensure!(plan.editable.contains_key(target), "missing probe target");
+        let mut recipe = plan.beside(Some(target))?;
+        self.repo.restore_probe(&mut recipe, run, &plan.files)?;
+        assert_eq!(recipe.runtime, plan.recipe.runtime);
+        assert_ne!(recipe.probe_path, target);
+        Ok(recipe)
     }
 }
 
@@ -227,8 +248,7 @@ impl<'a> Planning<'a> {
         let signal = history.signals.get(primary).cloned();
         let mut advice = guidance.explain(primary, signal.unwrap_or_default());
         let companions = self.companions(history, primary, targets, &mut advice);
-        let paths: Vec<_> = files.iter().map(|f| f.path.as_str()).collect();
-        let recipe = config.recipe(runtime, primary, &self.inventory.package, &paths)?;
+        let recipe = config.for_source(runtime, primary, &self.inventory.package, files)?;
         let guards = self.repo.guards(history, &[primary], runtime, base)?;
         let focus = Focus {
             primary,
@@ -257,6 +277,7 @@ impl<'a> Planning<'a> {
             blocked: history.blocked.clone(),
             proposals_only: guidance.proposals_only,
             guards,
+            replays: BTreeMap::new(),
             advice,
             companions,
             base: base.clone(),

@@ -24,6 +24,8 @@ pub(super) fn replay() -> Result<()> {
     assert_eq!(landed.outcome, Outcome::Landed);
     let plan = repo.plan(repo.discover(None)?, case.runtime)?;
     assert_eq!(plan.guards.len(), 1, "the test of an older run is lost");
+    packages(&repo, case)?;
+    project_checks()?;
     beside(&repo, case)?;
     let ranked = plan.standings.rows().next();
     assert!(ranked.is_none(), "an older run is ranked: {ranked:?}");
@@ -140,6 +142,171 @@ fn outlived(at: Checkout<'_>, fix: &Step) -> Result<()> {
     }
     let halved = look(at, fix, (&[BROKEN; 2], &[BROKEN]));
     assert!(halved.is_err(), "a test before the fix is missing");
+    Ok(())
+}
+
+fn pair(target: &str) -> Proof {
+    let proof = |value| Proof {
+        claim: Claim {
+            title: format!("was {value}"),
+            probe: "from clamp import value\nassert value == 1, value".into(),
+            ..Claim::default()
+        },
+        failure: format!("AssertionError: {value}"),
+        judge_reasons: vec![],
+        update: None,
+        rest: vec![],
+    };
+    let mut lead = proof(2);
+    lead.rest.push(Listed {
+        run: 2,
+        target: target.into(),
+        proof: proof(3),
+    });
+    assert_eq!(lead.rest.len(), 1);
+    assert_ne!(lead.failure, lead.rest[0].proof.failure);
+    lead
+}
+
+fn survivor(mut pair: Candidate, inner: &str) -> Result<Step> {
+    let mut refused = pair.proof.rest[0].clone();
+    refused.run += 1;
+    refused.target = inner.into();
+    pair.proof.rest.insert(0, refused);
+    let mut part = pair.edit.parts[0].clone();
+    part.pieces = vec![pair.edit.edits.len()];
+    pair.edit.parts.insert(1, part);
+    let mut piece = pair.edit.edits[0].clone();
+    piece.before = "limit = 4".into();
+    piece.after = "limit = 5".into();
+    pair.edit.edits.push(piece);
+    assert!(pair.edit.is_split(3));
+    let saved = serde_json::to_string(&pair.part(&[1]).context("no survivor")?)?;
+    let left: Candidate = serde_json::from_str(&saved)?;
+    assert!(left.edit.is_split(2));
+    assert_eq!(left.proof.rest[0].run, 2);
+    Ok(Step::Verify(left))
+}
+
+fn packages(source: &Repo, case: Sample) -> Result<()> {
+    let dir = tempdir()?;
+    let repo = rebase::duplicate(&source.root, dir.path())?;
+    let inner = "inner/clamp.py";
+    intent::commit(&repo, inner, Some("value = 2\nlimit = 4\n"))?;
+    let fixed = case.source.replace(case.before, case.after);
+    intent::commit(&repo, case.path, Some(&(fixed + "value = 3\n")))?;
+    let check = |value, breaks, proves_again| -> Result<_> {
+        let repo = Repo::open(&repo.root)?;
+        let found = repo.discover(None)?;
+        let plan = repo.plan_for_target(found, case.runtime, inner, None, None)?;
+        let snapshot = repo.snapshot(&plan)?;
+        let mut changes = vec![
+            [inner, "value = 2", "value = 1"],
+            [case.path, "value = 3", value],
+        ];
+        if breaks {
+            changes.push([case.path, case.after, case.before]);
+        }
+        let mut edit = whole(snapshot.path(), edits(&changes))?;
+        edit.parts = vec![vec![0], (1..changes.len()).collect()]
+            .into_iter()
+            .map(|pieces| symbiote_core::pile::Part {
+                pieces,
+                test: None,
+                invariant: None,
+            })
+            .collect();
+        let fix = Candidate {
+            proof: pair(case.path),
+            edit,
+        };
+        let step = match proves_again {
+            true => survivor(fix, inner)?,
+            false => Step::Verify(fix),
+        };
+        let mut sheet = Sheet {
+            proves_again,
+            ..Sheet::default()
+        };
+        let mut sandbox = Disposable::new(case)?;
+        let seen = check_sandbox(&mut sandbox, &step, &plan, &snapshot, &mut sheet)?;
+        Ok((seen.repair_failed(), sheet))
+    };
+    let (missed, wrong) = check("value = 4", false, false)?;
+    let (broke, back) = check("value = 1", true, false)?;
+    assert_eq!(
+        (missed, broke),
+        (true, true),
+        "accepted wrong import or regression"
+    );
+    assert!(
+        wrong.correction.context("no failure")?["check_diagnostic"]
+            .as_str()
+            .context("no diagnosis")?
+            .contains("bug 1")
+    );
+    let guard = &back.correction.context("no regression")?["failed_guard"];
+    assert_eq!(guard["path"], "clamp_symbiote.py");
+    assert_eq!(guard["command"], "python3 ./clamp_symbiote.py");
+    assert!(back.meter.guards.values().eq(["failed"]));
+    intent::commit(&repo, "NOTICE", Some("moved"))?;
+    let (failed, good) = check("value = 1", false, true)?;
+    assert!(!failed, "{:?}", good.correction);
+    assert!(good.refused.is_empty());
+    assert!(good.meter.guards.values().eq(["pass"]));
+    assert_eq!(good.passed.len(), 1);
+    Ok(())
+}
+
+fn project_checks() -> Result<()> {
+    let dir = tempdir()?;
+    let zig = sample(Runtime::Zig);
+    let case = Sample {
+        path: "left.zig",
+        manifest: "inner/right.zig",
+        metadata: zig.source,
+        ..zig
+    };
+    fs::create_dir(dir.path().join("inner"))?;
+    let repo = init(dir.path(), case)?;
+    let policy = repo.root.join(".git/policy.json");
+    fs::write(&policy, r#"{"max_files":2}"#)?;
+    repo.policy(Some(&policy))?;
+    let mut sandbox = Disposable::new(case)?;
+    let bin = sandbox.cache.path().join("bin");
+    fs::create_dir(&bin)?;
+    std::os::unix::fs::symlink("/usr/bin/true", bin.join("zig"))?;
+    let pass = "1/1 test.symbiote_probe...OK\nAll 1 tests passed.\n";
+    for (fast, shared) in [(false, false), (true, false), (true, true)] {
+        if shared {
+            intent::commit(&repo, "build.zig", Some(""))?;
+            intent::commit(&repo, "left_test.zig", Some(zig.source))?;
+        }
+        let found = repo.discover(Some(case.runtime))?;
+        let mut plan = repo.plan_for_target(found, case.runtime, case.path, None, None)?;
+        let snapshot = repo.snapshot(&plan)?;
+        let changes = [case.path, case.manifest].map(|path| [path, case.before, case.after]);
+        let mut proof = pair(case.manifest).alone();
+        proof.claim.probe = case.probe.into();
+        let step = Step::Verify(Candidate {
+            proof,
+            edit: whole(snapshot.path(), edits(&changes))?,
+        });
+        plan.recipe.probe_command = vec!["printf".into(), pass.into()];
+        let mut sheet = Sheet {
+            fast,
+            ..Sheet::default()
+        };
+        let reply = check_sandbox(&mut sandbox, &step, &plan, &snapshot, &mut sheet)?;
+        assert!(!reply.repair_failed(), "{:?}", sheet.correction);
+        let due = match shared {
+            true => ["zig build test", "zig test ./left_test.zig"],
+            false => ["zig test ./left.zig", "zig test ./inner/right.zig"],
+        };
+        assert_eq!(sheet.passed, due);
+        let checks = sheet.meter.checks.iter().filter(|one| one.phase == "check");
+        assert!(checks.map(|one| one.index).eq([0, 1]));
+    }
     Ok(())
 }
 

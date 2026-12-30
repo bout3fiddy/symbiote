@@ -686,14 +686,22 @@ impl Repo {
 }
 
 impl crate::Snapshot {
-    pub fn guarded(&self, plan: &crate::Plan, paths: &[&str]) -> Result<crate::Plan> {
+    pub fn guarded(
+        &self,
+        plan: &crate::Plan,
+        listed: &[symbiote_core::pile::Listed],
+        patches: &[crate::Patch],
+    ) -> Result<crate::Plan> {
         let mut plan = plan.clone();
-        let folder = Path::new(&plan.target).parent();
         let mut beside = vec![];
-        for path in paths {
-            let is_near = *path != plan.target && Path::new(path).parent() == folder;
-            if is_near && !beside.contains(path) {
-                beside.push(*path);
+        for one in listed {
+            let recipe = self.listed_recipe(&plan, &one.target, one.run)?;
+            plan.replays.insert(one.run, recipe);
+        }
+        let targets = listed.iter().map(|one| &one.target);
+        for path in targets.chain(patches.iter().map(|patch| &patch.path)) {
+            if *path != plan.target && plan.editable.contains_key(path) && !beside.contains(path) {
+                beside.push(path.clone());
             }
         }
         if beside.is_empty() || plan.undo.is_some() {
@@ -708,10 +716,25 @@ impl crate::Snapshot {
         let runtime = plan.recipe.runtime;
         let mut files = vec![];
         for path in beside {
-            files.push(self.repo.guards(&history, &[path], runtime, &plan.base)?);
+            let recipe = plan.beside(Some(&path))?;
+            for command in &recipe.checks {
+                if !plan.recipe.checks.contains(command) {
+                    plan.recipe.checks.push(command.clone());
+                }
+            }
+            let guards = self.repo.guards(&history, &[&path], runtime, &plan.base)?;
+            files.push((recipe, guards));
         }
-        let turns = (0..GUARDS_MAX).flat_map(|nr| files.iter().filter_map(move |own| own.get(nr)));
-        plan.guards.extend(turns.take(GUARDS_MAX).cloned());
+        let turns = (0..GUARDS_MAX).flat_map(|nr| {
+            files
+                .iter()
+                .filter_map(move |(recipe, guards)| Some((recipe, guards.get(nr)?)))
+        });
+        for (recipe, guard) in turns.take(GUARDS_MAX) {
+            plan.guards.push(guard.clone());
+            plan.replays.insert(guard.0, recipe.clone());
+        }
+        assert!(plan.guards.len() <= GUARDS_ALL_MAX);
         assert!(plan.guards.iter().all(|(run, _)| *run > 0));
         Ok(plan)
     }

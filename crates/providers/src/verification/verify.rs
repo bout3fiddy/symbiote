@@ -1,6 +1,7 @@
 use super::{
-    NEIGHBORS_MAX, ResultSet, Sandbox, TIMINGS_MAX, apply_candidate, apply_patches,
-    hardening_commands, hashes, proofs, quick, restore_files, restore_snapshot, run_once,
+    NEIGHBORS_MAX, ResultSet, Sandbox, TIMING_SLOTS_MAX, TIMINGS_MAX, apply_candidate,
+    apply_patches, hardening_commands, hashes, proofs, quick, restore_files, restore_snapshot,
+    run_once,
 };
 use crate::Probe;
 use crate::inference::shown;
@@ -8,6 +9,7 @@ use crate::sandbox::Unavailable;
 use anyhow::{Context, Result, bail, ensure};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
+use std::path::Path;
 use std::time::Instant;
 use symbiote_core::{Candidate, Claim, Observation, Proof};
 use symbiote_core::{REPLAYS, Reply, Step, reproduced};
@@ -21,13 +23,13 @@ const IDLE: &str = "hardening edit did not fail when production edit was reverte
 
 #[derive(Default)]
 struct Guards<'a> {
-    broken: Option<(&'a Claim, String)>,
-    silent: Option<(&'a Claim, String)>,
+    broken: Option<(&'a Claim, &'a Recipe, String)>,
+    silent: Option<(&'a Claim, &'a Recipe, String)>,
 }
 
 impl Guards<'_> {
-    fn failed(&self, recipe: &Recipe) -> Option<Value> {
-        let (claim, output) = self.broken.as_ref().or(self.silent.as_ref())?;
+    fn failed(&self) -> Option<Value> {
+        let (claim, recipe, output) = self.broken.as_ref().or(self.silent.as_ref())?;
         assert!(!claim.probe.is_empty());
         assert!(!recipe.probe_path.is_empty());
         let command = shown(&recipe.probe_command);
@@ -63,7 +65,6 @@ fn checked(
         _ => None,
     };
     let step = update.map_or(step, |_| &Step::Baseline);
-    let is_fast = matches!(step, Step::Verify(_)) && sheet.fast;
     let (mut hardening, tests, is_split) = match step {
         Step::Verify(fix) => (
             snapshot.patched(plan, &fix.edit).context("invalid edit")?,
@@ -72,32 +73,31 @@ fn checked(
         ),
         _ => (Vec::new(), Ok(Vec::new()), false),
     };
-    let targets = step.rest().iter().map(|one| &*one.target);
-    let paths = targets.chain(hardening.iter().map(|patch| &*patch.path));
-    let plan = &snapshot.guarded(plan, &Vec::from_iter(paths))?;
+    let guarded = snapshot.guarded(plan, step.rest(), &hardening)?;
+    let combined = guarded.recipe.checks != plan.recipe.checks;
+    let is_fast = matches!(step, Step::Verify(_)) && sheet.fast;
+    let plan = &guarded;
     hardening.retain(|Patch { path, .. }| {
         plan.hardening.contains_key(path) && !plan.closed.contains(path)
     });
     assert!(hardening.is_empty() || matches!(step, Step::Verify(_)));
     assert!(hardening.len() <= plan.hardening.len());
-    let rest = step.rest().iter().map(|one| &one.proof.claim);
-    let extra: Vec<_> = rest.chain(tests.iter().flatten()).collect();
+    let rest = step
+        .rest()
+        .iter()
+        .map(|one| (&one.proof.claim, plan.replay_recipe(one.run)));
+    let kept = tests.iter().flatten().map(|test| (test, &plan.recipe));
+    let extra: Vec<_> = rest.chain(kept).collect();
     let options = Checks {
         extra: if is_split { &extra } else { &[] },
         hardening: !hardening.is_empty(),
+        combined,
         is_fast,
     };
     let mut verdict = steady(sandbox, step, (plan, snapshot), options, sheet)?;
     sheet.meter.checks = std::mem::take(&mut verdict.timings);
     assert!(sheet.meter.checks.len() <= TIMINGS_MAX);
-    let is_held = |probe: &Probe| probe.observe(plan.recipe.runtime) == Observation::Pass;
-    let is_fix = matches!(step, Step::Verify(_)) && plan.undo.is_none();
-    let before = if is_fix && !verdict.guards.iter().all(is_held) {
-        run(sandbox, &Step::Baseline, plan, snapshot, Checks::default())?.guards
-    } else {
-        Vec::new()
-    };
-    let guards = guard_results(plan, step, (&mut verdict, &before), sheet)?;
+    let guards = guard_results(sandbox, (plan, snapshot), step, &mut verdict, sheet)?;
     if let Some(fix) = update {
         return installed(sandbox, verdict, (plan, snapshot), fix, sheet);
     }
@@ -113,7 +113,7 @@ fn checked(
                 tests,
                 is_split,
             };
-            context.finish(sandbox, verdict, guards, is_fast, sheet)
+            context.finish(sandbox, verdict, guards, !(is_fast || combined), sheet)
         }
         _ => bail!("unsupported sandbox action"),
     }
@@ -161,7 +161,7 @@ fn steady(
     };
     assert!(at < first.ran.len());
     assert!(sheet.shared.is_none());
-    let (is_fast, commands) = (options.is_fast, first.ran.clone());
+    let (is_fast, commands) = (options.is_fast || options.combined, first.ran.clone());
     let command = shown(&commands[at]);
     if first.suite_only_fail && !is_fast {
         let known = sheet.known.get(&command);
@@ -255,9 +255,8 @@ pub(crate) fn commands(
     is_fast: bool,
 ) -> Vec<Vec<String>> {
     let checks = Checks {
-        extra: &[],
-        hardening: false,
         is_fast,
+        ..Checks::default()
     };
     let existing = claim.is_some_and(|claim| claim.existing.is_some());
     let paths = std::slice::from_ref(&plan.target);
@@ -269,7 +268,8 @@ pub(crate) fn commands(
 
 #[derive(Clone, Copy, Default)]
 struct Checks<'a> {
-    extra: &'a [&'a Claim],
+    extra: &'a [(&'a Claim, &'a Recipe)],
+    combined: bool,
     hardening: bool,
     is_fast: bool,
 }
@@ -293,7 +293,16 @@ impl Checks<'_> {
             assert!(!existing || neighbors.is_empty());
             let is_only = recipe.checks.len() == 1;
             let count = usize::from(!is_only || neighbors.is_empty());
-            recipe.checks.truncate(count);
+            let folder = Path::new(&recipe.probe_path).parent();
+            let local = |own: &Recipe| Path::new(&own.probe_path).parent() == folder;
+            let mut sources = paths
+                .iter()
+                .filter(|path| plan.editable.contains_key(*path));
+            let here = Path::new(&plan.target).parent();
+            let nearby = sources.all(|path| Path::new(path).parent() == here);
+            if nearby && !self.combined && self.extra.iter().all(|(_, own)| local(own)) {
+                recipe.checks.truncate(count);
+            }
             if !neighbors.is_empty() {
                 let refs: Vec<_> = neighbors.iter().map(String::as_str).collect();
                 for command in hardening_commands(plan, &refs) {
@@ -324,6 +333,12 @@ impl Checks<'_> {
     }
 }
 
+fn probe_case(claim: &Claim, recipe: &Recipe) -> Value {
+    assert!(claim.existing.is_none());
+    assert!(!recipe.probe_command.is_empty());
+    json!({"probe":claim.probe, "path":recipe.probe_path, "command":recipe.probe_command})
+}
+
 fn configuration(
     plan: &Plan,
     snapshot: &Snapshot,
@@ -343,20 +358,26 @@ fn configuration(
     }
     let is_proving = matches!(step, Step::Prove(_));
     let guards = plan.guards.iter().filter(|_| !is_proving);
+    let guards = guards.map(|(run, claim)| probe_case(claim, plan.replay_recipe(*run)));
     let recipe = options.recipe(plan, snapshot, paths, existing.is_some());
+    ensure!(
+        recipe.checks.len() <= TIMING_SLOTS_MAX
+            && recipe.checks.len() + plan.guards.len() + REPLAYS <= TIMINGS_MAX,
+        "too many project checks"
+    );
     assert_eq!(
         expected.len(),
         paths.len() + usize::from(existing.is_some())
     );
     let mut extra = Vec::with_capacity(options.extra.len());
-    for claim in options.extra {
+    for &(claim, own) in options.extra {
         let case = match super::existing_test(plan, snapshot, Some(claim))? {
             Some(test) => {
                 let hash = format!("{:x}", Sha256::digest(&claim.probe));
                 expected.insert(test.path.to_owned(), hash);
                 json!(test)
             }
-            None => json!(claim.probe),
+            None => probe_case(claim, own),
         };
         extra.push(case);
     }
@@ -365,7 +386,7 @@ fn configuration(
         "expected": expected,
         "existing": existing,
         "extra": extra,
-        "guards": guards.map(|(_, claim)| &claim.probe).collect::<Vec<_>>(),
+        "guards": guards.collect::<Vec<_>>(),
         "recipe": recipe,
         "suite": matches!(step, Step::Verify(_)) || plan.installed.is_some(),
         "replays": REPLAYS,
@@ -392,10 +413,12 @@ fn told_of(proof: &Proof, nr: usize, told: String) -> String {
 fn observed(
     sandbox: &mut impl Sandbox,
     (plan, snapshot): (&Plan, &Snapshot),
-    tests: &[&Claim],
+    tests: &[(&Claim, &Recipe)],
     patches: Vec<Patch>,
 ) -> Result<Vec<[Observation; REPLAYS]>> {
-    let (&first, rest) = tests.split_first().context("missing probe")?;
+    let (&(first, recipe), rest) = tests.split_first().context("missing probe")?;
+    assert_eq!(recipe.probe_path, plan.recipe.probe_path);
+    assert_eq!(recipe.probe_command, plan.recipe.probe_command);
     let step = Step::Prove(first.clone());
     let target = std::slice::from_ref(&plan.target);
     let originals = match patches.is_empty() {
@@ -413,7 +436,7 @@ fn observed(
     ensure!(ran.checks, "sandbox preparation failed");
     let mut seen = vec![ran.observations(first, plan)?];
     assert_eq!(ran.extra.len(), rest.len());
-    for (probes, test) in ran.extra.into_iter().zip(rest) {
+    for (probes, (test, _)) in ran.extra.into_iter().zip(rest) {
         seen.push(super::observations(probes, test, plan));
     }
     assert_eq!(seen.len(), tests.len());
@@ -429,11 +452,17 @@ fn lost_proof(
     assert!(sheet.proves_again && !sheet.is_gone);
     assert!(sheet.shared.is_none());
     let mut lost = vec![];
-    let tests: Vec<_> = proofs(proof).map(|own| &own.claim).collect();
+    let rest = proof
+        .rest
+        .iter()
+        .map(|one| (&one.proof.claim, plan.replay_recipe(one.run)));
+    let tests: Vec<_> = std::iter::once((&proof.claim, &plan.recipe))
+        .chain(rest)
+        .collect();
     let all = observed(sandbox, (plan, snapshot), &tests, vec![])?;
-    for (nr, seen) in all.into_iter().enumerate() {
+    for (nr, (seen, own)) in all.into_iter().zip(proofs(proof)).enumerate() {
         let failure = reproduced(&seen);
-        if failure == Some(&known_failure((plan, snapshot), proof, nr)?) {
+        if failure == Some(&own.failure) {
             continue;
         }
         let has_passed = seen.iter().all(|one| *one == Observation::Pass);
@@ -468,18 +497,6 @@ fn with_lost(
     Ok((!told.is_empty()).then(|| told.join("\n")))
 }
 
-fn known_failure((plan, snapshot): (&Plan, &Snapshot), proof: &Proof, nr: usize) -> Result<String> {
-    assert!(nr <= proof.rest.len());
-    let Some(one) = nr.checked_sub(1).map(|at| &proof.rest[at]) else {
-        return Ok(proof.failure.clone());
-    };
-    let earlier = plan.beside(Some(&one.target))?.probe_path;
-    let paths = [&earlier, &snapshot.probe_path];
-    let [earlier, now] = paths.map(|path| path.rsplit('/').next().unwrap_or(path));
-    assert!(!earlier.is_empty() && !now.is_empty());
-    Ok(one.proof.failure.replace(earlier, now))
-}
-
 fn fault_of(seen: &[Observation; REPLAYS], is_fixed: bool) -> Option<String> {
     if !is_fixed && reproduced(seen).is_some() {
         return None;
@@ -501,11 +518,19 @@ fn fault_of(seen: &[Observation; REPLAYS], is_fixed: bool) -> Option<String> {
 }
 
 fn guard_results<'a>(
-    plan: &'a Plan,
+    sandbox: &mut impl Sandbox,
+    (plan, snapshot): (&'a Plan, &Snapshot),
     step: &Step,
-    (verdict, before): (&mut ResultSet, &[Probe]),
+    verdict: &mut ResultSet,
     sheet: &mut Sheet,
 ) -> Result<Guards<'a>> {
+    let is_held = |probe: &Probe| probe.observe(plan.recipe.runtime) == Observation::Pass;
+    let is_fix = matches!(step, Step::Verify(_)) && plan.undo.is_none();
+    let before = if is_fix && !verdict.guards.iter().all(is_held) {
+        run(sandbox, &Step::Baseline, plan, snapshot, Checks::default())?.guards
+    } else {
+        Vec::new()
+    };
     let is_ready = verdict.checks || verdict.suite_only_fail;
     let is_due = is_ready && !matches!(step, Step::Prove(_));
     ensure!(
@@ -519,25 +544,30 @@ fn guard_results<'a>(
     let mut guards = Guards::default();
     let replays = plan.guards.iter().zip(std::mem::take(&mut verdict.guards));
     for (at, ((id, claim), probe)) in replays.enumerate() {
-        let earlier = before.get(at).map(|old| old.observe(plan.recipe.runtime));
-        let seen = probe.observe(plan.recipe.runtime);
+        let recipe = plan.replay_recipe(*id);
+        let earlier = before.get(at).map(|old| old.observe(recipe.runtime));
+        let seen = probe.observe(recipe.runtime);
         let is_known = matches!(seen, Observation::Assertion(_)) && earlier.as_ref() == Some(&seen);
         let label = match seen {
             Observation::Pass => "pass",
             _ if is_known => STALE,
             Observation::Assertion(_) => {
-                guards.broken.get_or_insert((claim, probe.diagnostic()));
+                guards
+                    .broken
+                    .get_or_insert((claim, recipe, probe.diagnostic()));
                 "failed"
             }
             Observation::Other => {
-                guards.silent.get_or_insert((claim, probe.diagnostic()));
+                guards
+                    .silent
+                    .get_or_insert((claim, recipe, probe.diagnostic()));
                 "invalid"
             }
         };
         sheet.meter.guards.insert(*id, label.to_owned());
     }
     assert!(verdict.guards.is_empty());
-    let failed = guards.failed(&plan.recipe);
+    let failed = guards.failed();
     assert!(is_due || failed.is_none());
     let labels = &sheet.meter.guards;
     assert!(!is_due || plan.guards.iter().all(|(id, _)| labels.contains_key(id)));
@@ -551,7 +581,7 @@ fn baseline(verdict: &ResultSet, guards: &Guards<'_>) -> Result<Reply> {
     ensure!(verdict.checks, "sandbox preparation failed");
     ensure!(verdict.probes.is_empty(), "unexpected probe");
     let broken = guards.broken.as_ref();
-    let reply = broken.map(|(claim, _)| Reply::Recurrence((*claim).clone()));
+    let reply = broken.map(|(claim, ..)| Reply::Recurrence((*claim).clone()));
     Ok(reply.unwrap_or(Reply::Baseline))
 }
 
@@ -603,7 +633,7 @@ impl Verification<'_> {
         sandbox: &mut impl Sandbox,
         mut verdict: ResultSet,
         guards: Guards<'_>,
-        is_fast: bool,
+        can_compare: bool,
         sheet: &mut Sheet,
     ) -> Result<Reply> {
         let (plan, snapshot, candidate) = (self.plan, self.snapshot, self.candidate);
@@ -613,10 +643,10 @@ impl Verification<'_> {
         let probe_output = probe_output.map(|output| told_of(&candidate.proof, 0, output));
         let probes = verdict.observations(&candidate.proof.claim, plan)?;
         let passed = probes.iter().all(|p| *p == Observation::Pass);
-        let failed_guard = guards.failed(&plan.recipe);
+        let failed_guard = guards.failed();
         let mut checks = verdict.checks && failed_guard.is_none();
         let is_open = !checks && failed_guard.is_none() && passed;
-        if is_open && verdict.suite_only_fail && !is_fast && sheet.shared.is_none() {
+        if is_open && verdict.suite_only_fail && can_compare && sheet.shared.is_none() {
             checks = verdict.confirm(sandbox, plan, snapshot, candidate, sheet)?;
         }
         if checks && passed {
@@ -706,11 +736,11 @@ impl Verification<'_> {
         let broken = broken
             .into_iter()
             .filter(|patch| plan.hardening.contains_key(&patch.path));
-        let tests: Vec<_> = tests.iter().collect();
+        let tests: Vec<_> = tests.iter().map(|test| (test, &plan.recipe)).collect();
         assert_eq!(tests.len(), after.len());
         let before = observed(sandbox, (plan, snapshot), &tests, broken.collect())?;
         assert_eq!(before.len(), tests.len());
-        for ((test, before), probes) in tests.into_iter().zip(before).zip(after) {
+        for (((test, _), before), probes) in tests.into_iter().zip(before).zip(after) {
             let after = super::observations(probes, test, plan);
             let why = fault_of(&before, false).or_else(|| fault_of(&after, true));
             if let Some(why) = why {

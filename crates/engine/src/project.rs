@@ -83,6 +83,7 @@ pub struct Plan {
     pub advice: Advice,
     pub proposals_only: bool,
     pub guards: Vec<(u64, symbiote_core::Claim)>,
+    pub(crate) replays: std::collections::BTreeMap<u64, Recipe>,
     pub companions: Vec<Source>,
     pub context: Vec<String>,
     pub missed_tests: Vec<String>,
@@ -223,6 +224,22 @@ pub struct Inventory {
     files: Vec<File>,
 }
 
+impl Config {
+    fn for_source(
+        &self,
+        runtime: Runtime,
+        target: &str,
+        package: &serde_json::Value,
+        files: &[File],
+    ) -> Result<Recipe> {
+        assert!(files.len() <= FILES_MAX);
+        let paths: Vec<_> = files.iter().map(|file| file.path.as_str()).collect();
+        let recipe = self.recipe(runtime, target, package, &paths)?;
+        assert_eq!(recipe.runtime, runtime);
+        Ok(recipe)
+    }
+}
+
 impl Plan {
     pub(crate) fn install(
         &mut self,
@@ -284,6 +301,13 @@ impl Plan {
         room(files_max, bugs).min(crate::learning::FILES_PER_REPAIR)
     }
 
+    pub fn replay_recipe(&self, run: u64) -> &Recipe {
+        assert!(run > 0);
+        let recipe = self.replays.get(&run).unwrap_or(&self.recipe);
+        assert_eq!(recipe.runtime, self.recipe.runtime);
+        recipe
+    }
+
     pub fn beside(&self, target: Option<&str>) -> Result<Recipe> {
         assert!(self.editable.contains_key(&self.target));
         let is_other = |path: &&str| *path != self.target && self.editable.contains_key(*path);
@@ -291,10 +315,7 @@ impl Plan {
             return Ok(self.recipe.clone());
         };
         let (config, package) = &self.config;
-        let paths: Vec<_> = self.files.iter().map(|file| file.path.as_str()).collect();
-        let recipe = config.recipe(self.recipe.runtime, target, package, &paths)?;
-        assert_eq!(recipe.runtime, self.recipe.runtime);
-        Ok(recipe)
+        config.for_source(self.recipe.runtime, target, package, &self.files)
     }
 
     pub fn spare_test(&mut self, is_so: bool, why: &'static str) {
