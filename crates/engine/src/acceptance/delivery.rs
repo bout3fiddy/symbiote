@@ -170,8 +170,9 @@ impl Repo {
     fn discard(&self, fix: &mut Claimed, remote: &mut impl Remote) -> Result<Step> {
         assert!(fix.job.on.is_some());
         assert!(!fix.job.is_merged());
+        let is_lone = fix.job.riders().is_empty();
         self.release(fix, false, false)?;
-        if fix.job.clear_branch(remote)? {
+        if fix.job.clear_branch(remote)? && !is_lone {
             fix.job.refused = None;
         }
         Ok(Step::Rests(Next::Rebase, Gate::Missing))

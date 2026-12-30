@@ -103,7 +103,7 @@ impl Repo {
         };
         assert_ne!(row.id, fix.row.id);
         assert_eq!(fix.job.phase, Phase::Preparing);
-        if job.policy != fix.job.policy || fix.job.refused.is_some() {
+        if job.policy != fix.job.policy {
             return Ok(false);
         }
         if job.parent() != &fix.job.base {

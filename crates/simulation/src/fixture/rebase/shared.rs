@@ -705,6 +705,7 @@ enum Ahead {
     Restart,
     Upgrade,
     Group,
+    Alone,
 }
 
 fn successors(case: Sample) -> Result<()> {
@@ -722,6 +723,7 @@ fn successors(case: Sample) -> Result<()> {
         Restart,
         Upgrade,
         Group,
+        Alone,
     ];
     abreast(&events, |&event| {
         successor(case, event).with_context(|| format!("checking ahead, {event:?}"))
@@ -752,6 +754,11 @@ fn successor(case: Sample, event: Ahead) -> Result<()> {
     assert_eq!(repo.write(wake, [next])?, 1);
     if event == Ahead::Group {
         assert_eq!(repo.write(wake, [pair.ids[2]])?, 1);
+    }
+    if event == Ahead::Alone {
+        let refused = "UPDATE line SET body = json_set(body, '$.refused', ?2, '$.tries', 1)
+            WHERE kind = 'approval' AND run = ?1";
+        assert_eq!(repo.write(refused, (next, format!("{next:040x}")))?, 1);
     }
     if event == Ahead::Upgrade {
         let saved = "UPDATE line SET body = json_remove(body, '$.on', '$.group', '$.blocked_ms')
@@ -819,6 +826,7 @@ fn finish_ahead(mut pair: Pair, event: Ahead, head: &str, tip: &str) -> Result<(
         let backed = pair.step(next)?;
         assert_eq!(backed["pending"]["tries"], 0);
         assert_eq!(backed["pending"]["phase"], "preparing");
+        assert!(backed["pending"]["refused"].is_string(), "may ride again");
         for _ in 0..3 {
             if pair.run.host.main == before {
                 pair.step(next)?;
