@@ -272,6 +272,9 @@ fn observations(probes: &[Observation; symbiote_core::REPLAYS]) -> Vec<String> {
 }
 
 pub(crate) fn category(error: &anyhow::Error) -> String {
+    if error.is::<crate::Young>() {
+        return "release_age".to_string();
+    }
     if error.is::<crate::StreamFailure>() {
         return "silent_stream".to_string();
     }

@@ -57,7 +57,7 @@ fn listed(repo: &Repo) -> Result<u64> {
     let row = rows.first().context("no row")?;
     let claim = row.bug()?.claim.as_ref().context("no claim")?;
     assert_eq!(claim.title, "Update zod to 4.6.6");
-    assert!(claim.severity >= Some(Severity::Low));
+    assert_eq!(claim.severity, Some(Severity::High));
     Ok(row.id)
 }
 
@@ -384,6 +384,64 @@ fn waits(variant: &'static str) -> Result<()> {
 
 const LATER: Hole = ("GHSA-zod", "4.0.0", "4.6.7");
 
+fn recent() -> Result<()> {
+    use symbiote_core::pace::HOUR_MS;
+    let closed = ("MAL-urgent", "4.0.0", "4.6.6");
+    let urgent = [CURED, closed];
+    let remaining = [CURED, ("MAL-urgent", "3.0.0", "4.6.6")];
+    let open = [CURED, ("MAL-urgent", "4.0.0", UNFIXED)];
+    for (name, holes) in [
+        ("recent", &[CURED][..]),
+        ("recent", &open),
+        ("recent", &remaining),
+        ("recent-along", &urgent),
+    ] {
+        let dir = tempdir()?;
+        let repo = project(dir.path(), variant(name))?;
+        let row = listed(&repo)?;
+        let run = worked(&repo, Says::Yes, holes)?;
+        assert_eq!(run.outcome, Outcome::Interrupted);
+        let until = repo.above(row)?[0].after_ms;
+        assert!((69 * HOUR_MS..=70 * HOUR_MS).contains(&(until - now_ms()?)));
+        assert_eq!(again(&repo, &[])?[0].after_ms, until);
+    }
+    let dir = tempdir()?;
+    let repo = project(dir.path(), variant("recent"))?;
+    listed(&repo)?;
+    let unrelated = [CURED, closed, ("MAL-other", "3.0.0", "4.0.0")];
+    assert_eq!(
+        worked(&repo, Says::Yes, &unrelated)?.outcome,
+        Outcome::Ready
+    );
+    let dir = tempdir()?;
+    let repo = project(dir.path(), PLAIN)?;
+    listed(&repo)?;
+    assert_eq!(
+        worked(&repo, Says::Yes, &remaining)?.outcome,
+        Outcome::Ready
+    );
+    let dir = tempdir()?;
+    let repo = project(dir.path(), variant("recent"))?;
+    let row = looked(&repo, &urgent)?.swap_remove(0);
+    assert_eq!(
+        row.bug()?.claim.as_ref().context("no claim")?.severity,
+        Some(Severity::Critical)
+    );
+    let held = worked(&repo, Says::Yes, &open)?;
+    assert_eq!(held.outcome, Outcome::Interrupted);
+    let until = repo.above(row.id)?[0].after_ms;
+    assert!(until > now_ms()?);
+    assert_eq!(again(&repo, &[])?[0].after_ms, until);
+    let old = "UPDATE stage SET record = json_set(record, '$.meter.reason', 'operation_failed')
+        WHERE run = ?1 AND record ->> '$.action' = 'prove'";
+    assert_eq!(repo.write(old, [held.ticket.id])?, 1);
+    let repo = Repo::open(dir.path())?;
+    let retry = again(&repo, &[])?.swap_remove(0);
+    assert_eq!((retry.id, retry.after_ms), (row.id, 0));
+    assert_eq!(worked(&repo, Says::Yes, &urgent)?.outcome, Outcome::Ready);
+    Ok(())
+}
+
 fn scheduled() -> Result<()> {
     use symbiote_engine::advisory::scan;
     use symbiote_service::{LOOK_AGAIN_MS, Look};
@@ -700,6 +758,7 @@ pub(in super::super) fn replay() -> Result<()> {
         || old_update(&project(tempdir()?.path(), PLAIN)?),
         || shared_lock(&project(tempdir()?.path(), variant("young"))?),
         retired,
+        recent,
         scheduled,
         survivors,
         refusal_kept,

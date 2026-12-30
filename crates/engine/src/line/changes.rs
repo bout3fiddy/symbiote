@@ -57,6 +57,10 @@ const RESTING: &str = "SELECT count(*) FILTER (WHERE line.state = 'done'
                 AND line.body ->> '$.update.from' = ?1 ->> '$.from'
                 AND line.body ->> '$.update.lock' = ?1 ->> '$.lock'), 0),
         coalesce(max(line.after_ms) FILTER (WHERE line.after_ms > ?2
+            AND NOT (?4 AND line.misses = 0 AND run.record ->> '$.outcome' IS 'interrupted'
+                AND EXISTS (SELECT 1 FROM stage WHERE stage.run = line.run
+                    AND stage.record ->> '$.action' = 'prove'
+                    AND stage.record ->> '$.meter.reason' = 'operation_failed'))
             AND line.body ->> '$.update.from' = ?1 ->> '$.from'), 0)
     FROM line LEFT JOIN run ON run.id = line.run
     WHERE line.kind = 'bug' AND line.body ->> '$.update.package' = ?1 ->> '$.package'
@@ -103,11 +107,12 @@ struct Due {
 
 fn waiting(
     db: &Connection,
-    update: &Update,
+    (update, severity): (&Update, Option<Severity>),
     now_ms: u64,
     schedule: &mut Schedule,
 ) -> Result<Option<u64>> {
-    let asked = (json!(update).to_string(), now_ms, DAY_MS);
+    let urgent = severity == Some(Severity::Critical);
+    let asked = (json!(update).to_string(), now_ms, DAY_MS, urgent);
     let (blocked, retry, after): (bool, u64, u64) = db.query_row(RESTING, asked, |row| {
         Ok((row.get(0)?, row.get(1)?, row.get(2)?))
     })?;
@@ -138,8 +143,9 @@ impl Repo {
                 };
                 let update = bug.update.as_deref().context("missing update")?;
                 let key = draft.same();
-                if let Some(after) = waiting(db, update, now, &mut schedule)? {
-                    let rank = (after, Reverse(bug.severity()));
+                let severity = bug.severity();
+                if let Some(after) = waiting(db, (update, severity), now, &mut schedule)? {
+                    let rank = (after, Reverse(severity));
                     if open.get(&key).is_none_or(|(best, _, _)| rank < *best) {
                         open.insert(key, (rank, draft, update));
                     }

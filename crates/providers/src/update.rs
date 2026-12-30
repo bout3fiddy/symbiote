@@ -2,7 +2,7 @@ use crate::machine;
 use crate::sandbox::Sandbox;
 use anyhow::{Context, Result};
 use symbiote_core::advisory::{AdvisoryRecord, LockedPackage};
-use symbiote_core::{Candidate, Claim, Proof, Reply, Update};
+use symbiote_core::{Candidate, Claim, Proof, Reply, Severity, Update};
 use symbiote_engine::advisory::{AdvisorySource, RELEASE_AGE_SECS, Resolved};
 use symbiote_engine::{Base, Plan, Snapshot, Young, now_ms};
 use time::OffsetDateTime;
@@ -46,12 +46,6 @@ fn judged(
     update: &Update,
     source: &mut impl AdvisorySource,
 ) -> Result<Result<Resolved, String>> {
-    let published = OffsetDateTime::parse(&resolved.change.published, &Rfc3339)?;
-    let old_ms = published.unix_timestamp().max(0) as u64 + RELEASE_AGE_SECS;
-    let old_ms = old_ms * 1000;
-    if now_ms()? < old_ms {
-        return Err(Young(old_ms).into());
-    }
     let (gone, come) = (&resolved.gone, &resolved.come);
     let holes = source.fetch(&[&gone[..], &come[..]].concat())?;
     let is_in = |all: &[LockedPackage], hole: &AdvisoryRecord| {
@@ -63,6 +57,38 @@ fn judged(
         let mut held = held.iter();
         held.any(|hole| hole.package == package && hole.id == id)
     };
+    let deadline = |date: &str| -> Result<u64> {
+        let time = OffsetDateTime::parse(date, &Rfc3339)?;
+        Ok((time.unix_timestamp().max(0) as u64 + RELEASE_AGE_SECS) * 1000)
+    };
+    let until = deadline(&resolved.change.published)?;
+    let now = now_ms()?;
+    if now < until {
+        let candidates = old.iter().copied().filter(|hole| {
+            hole.severity == Severity::Critical
+                && is_in(gone, hole)
+                && !has(&new, &hole.package, &hole.id)
+        });
+        let mut critical: Vec<_> = candidates.collect();
+        let copies = resolved.locked.iter().filter(|one| {
+            critical.iter().any(|hole| hole.package == one.name) && !come.contains(one)
+        });
+        let copies: Vec<_> = copies.cloned().collect();
+        if !copies.is_empty() {
+            let kept = source.fetch(&copies)?;
+            let kept: Vec<_> = kept.iter().collect();
+            critical.retain(|hole| !has(&kept, &hole.package, &hole.id));
+        }
+        if critical.is_empty() {
+            return Err(Young(until).into());
+        }
+        let other = resolved.other_published.as_deref();
+        if let Some(other) = other.map(deadline).transpose()?
+            && now < other
+        {
+            return Err(Young(other).into());
+        }
+    }
     if let Some(hole) = new.iter().find(|hole| !has(&old, &hole.package, &hole.id)) {
         let (id, package) = (&hole.id, &hole.package);
         return Ok(Err(format!("the update brings in {id} in {package}")));

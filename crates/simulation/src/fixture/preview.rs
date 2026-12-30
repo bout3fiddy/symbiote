@@ -26,7 +26,8 @@ impl Machine for Registry {
         };
         let folder = FOLDERS.project(name);
         let manifest = fixture_text(folder.join("package.json"))?;
-        let variant = serde_json::from_str::<Value>(&manifest)?["name"].clone();
+        let data: Value = serde_json::from_str(&manifest)?;
+        let variant = &data["name"];
         let lock = fixture_text(folder.join("bun.lock"))?;
         if command.ends_with(".symbiote-resolve.py") {
             assert!(!folder.join("clamp.ts").exists(), "resolved beside code");
@@ -37,7 +38,10 @@ impl Machine for Registry {
             assert_eq!(has_patch, is_patched, "resolved without its patch");
             let asked = String::from_utf8(input)?;
             assert!(asked.contains(NPM), "not asked of the default registry");
-            return Ok(resolved(&variant, [&manifest, &lock]));
+            let age = symbiote_engine::advisory::RELEASE_AGE_SECS;
+            assert!(asked.contains(&format!("--minimum-release-age={age}")));
+            assert!(asked.contains("--minimum-release-age-excludes=zod"));
+            return Ok(resolved(&data, [&manifest, &lock]));
         }
         let script = String::from_utf8(input)?;
         let is_own = variant == "own-setup";
@@ -104,7 +108,8 @@ fn said(code: i32, text: String) -> Ran {
     }
 }
 
-fn resolved(variant: &Value, [manifest, lock]: [&str; 2]) -> Ran {
+fn resolved(data: &Value, [manifest, lock]: [&str; 2]) -> Ran {
+    let variant = &data["name"];
     let held = match variant.as_str() {
         Some("foreign") => "https://elsewhere",
         _ => NPM,
@@ -112,6 +117,7 @@ fn resolved(variant: &Value, [manifest, lock]: [&str; 2]) -> Ran {
     let tarball = format!("{held}/zod/-/zod-4.6.6.tgz");
     let published = match variant.as_str() {
         Some("young") => "2999-01-01T00:00:00Z",
+        Some("recent") => data["published"].as_str().expect("a recent release"),
         _ => "2026-01-01T00:00:00Z",
     };
     let moved = lock
@@ -133,7 +139,7 @@ fn resolved(variant: &Value, [manifest, lock]: [&str; 2]) -> Ran {
             .replace(r#""a/zod": ["zod@4.3.6", "", {}, "sha512-old"],"#, "")
             .replace(r#""zod":"4.3.6""#, r#""zod":"4.6.6""#),
         Some("held" | "held-empty") => moved.replacen(PACKAGES, &forced, 1),
-        Some("along") => moved
+        Some("along" | "recent-along") => moved
             .replace("left@1.0.0", "left@1.1.0")
             .replace("sha512-left", "sha512-moved"),
         Some("churn") => moved.replace("left@1.0.0", "left@1.1.0"),
@@ -147,8 +153,11 @@ fn resolved(variant: &Value, [manifest, lock]: [&str; 2]) -> Ran {
     let release =
         |integrity| json!({"integrity": integrity, "tarball": tarball, "published": published});
     let mut releases = json!({"zod@4.6.6": release("sha512-new")});
-    if variant == "along" {
+    if variant == "along" || variant == "recent-along" {
         releases["left@1.1.0"] = release("sha512-moved");
+        if variant == "recent-along" {
+            releases["left@1.1.0"]["published"] = data["published"].clone();
+        }
     }
     said(0, format!("{releases}\n{text}"))
 }
@@ -176,7 +185,8 @@ impl AdvisorySource for Known {
                         .chain((!is_open).then_some(end)),
                 );
                 let ranges = json!([{"type": "SEMVER", "events": events}]);
-                let report = json!({"id": id, "affected": [{"package": named,
+                let report = json!({"id": id, "database_specific": {"severity": "high"},
+                    "affected": [{"package": named,
                     "ranges": ranges}]});
                 let report: Report = serde_json::from_value(report)?;
                 let is_hit = order("npm", &package.version, from).is_ge()
@@ -315,7 +325,16 @@ fn project(root: &Path, case: Case) -> Result<Repo> {
     let is_nested = !folder.is_empty();
     let own = if is_nested { "" } else { &declared };
     let comma = if is_nested { "" } else { "," };
-    let manifest = format!(r#"{{"name":"{variant}"{comma}{own}{forced}}}"#);
+    let published = if variant.starts_with("recent") {
+        let sql = "SELECT strftime('%Y-%m-%dT%H:%M:%SZ', 'now', '-2 hours')";
+        let time: String = repo
+            .store()
+            .change(|db| Ok(db.query_row(sql, [], |row| row.get(0))?))?;
+        format!(r#","published":"{time}""#)
+    } else {
+        String::new()
+    };
+    let manifest = format!(r#"{{"name":"{variant}"{comma}{own}{forced}{published}}}"#);
     let mut workspaces = format!(r#""":{{"name":"{variant}"{comma}{own}}}"#);
     if matches!(variant, "beside" | "patched") {
         beside(root)?;

@@ -288,9 +288,11 @@ struct Release {
 #[derive(Clone, Debug)]
 pub struct Resolved {
     pub change: Change,
+    pub other_published: Option<String>,
     pub edit: Edit,
     pub gone: Vec<LockedPackage>,
     pub come: Vec<LockedPackage>,
+    pub locked: Vec<LockedPackage>,
 }
 
 pub struct Resolution {
@@ -469,7 +471,7 @@ impl Resolution {
         expected["packages"] = after["packages"].clone();
         ensure!(expected == after, PACKAGES_ONLY);
         ensure!(now.iter().any(|one| is_own(one, &update.to)), NOT_RELEASE);
-        let published = self.published((&after, &now), &releases)?;
+        let (published, other_published) = self.published((&after, &now), &releases)?;
         let new = [&self.manifest[..], resolved];
         let mut edits = vec![];
         for (at, path) in [&update.manifest, &update.lockfile].into_iter().enumerate() {
@@ -493,9 +495,11 @@ impl Resolution {
         };
         Ok(Some(Resolved {
             change,
+            other_published,
             edit,
             gone,
             come,
+            locked: now,
         }))
     }
 
@@ -515,11 +519,12 @@ impl Resolution {
         &self,
         (after, now): (&Value, &[LockedPackage]),
         releases: &BTreeMap<String, Release>,
-    ) -> Result<String> {
+    ) -> Result<(String, Option<String>)> {
         let spec = |one: &LockedPackage| format!("{}@{}", one.name, one.version);
         let known: BTreeSet<_> = now.iter().map(spec).collect();
         let own = format!("{}@{}", self.update.package, self.update.to);
-        let mut newest = &releases.get(&own).context(NOT_RELEASE)?.published;
+        let published = &releases.get(&own).context(NOT_RELEASE)?.published;
+        let mut other = None;
         let held = after["packages"].as_object().context("no packages")?;
         for (at, entry) in held {
             if self.lock["packages"][at] == *entry && entry[0] != *own {
@@ -532,10 +537,13 @@ impl Resolution {
             let due = json!([entry[0], "", entry[2], release.integrity]);
             let is_release = path.is_some_and(|at| at.starts_with('/')) && entry[2].is_object();
             ensure!(is_release && *entry == due, NOT_RELEASE);
-            newest = newest.max(&release.published);
+            if entry[0] != *own {
+                other = other.max(Some(&release.published));
+            }
         }
+        let newest = published.max(other.unwrap_or(published));
         assert!(!releases.is_empty());
         assert!(releases.values().any(|one| one.published == *newest));
-        Ok(newest.to_owned())
+        Ok((newest.clone(), other.cloned()))
     }
 }
