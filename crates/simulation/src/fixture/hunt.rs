@@ -1095,6 +1095,7 @@ fn three_others() -> Result<()> {
         assert!(models.insert(call.model.clone()), "asked somebody twice");
         let prompt = call.messages.replace('\\', "");
         assert!(prompt.contains("Reproduce only the behavior in request.report"));
+        assert!(prompt.contains("Among defects that meet the objective"));
         assert!(prompt.contains(r#"breaks_invariant":true"#));
         assert!(!prompt.contains("you may report that one instead"));
     }
