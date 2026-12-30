@@ -411,6 +411,7 @@ impl Claimed {
         let same = rebase.filter(|rebase| rebase.tree == self.job.tree);
         let mut same = same.context(Unfit(self.id))?;
         if matches!(step, Step::Review(_)) {
+            same.plan.others = repo.rules_of(step.rest())?;
             same.plan
                 .standings
                 .pressed(step.severity().need(workers.need()));

@@ -106,6 +106,7 @@ pub struct Plan {
     pub mode: String,
     pub undo: Option<crate::Undo>,
     pub basis: Option<Basis>,
+    pub others: Vec<Basis>,
     pub overruled: Vec<crate::Overruled>,
     pub closed: BTreeSet<String>,
     pub installed: Option<Installed>,
@@ -510,9 +511,17 @@ impl Basis {
 }
 
 impl Plan {
-    pub fn can_disagree(&self, path: &str) -> bool {
+    pub fn rule_of(&self, nr: usize) -> Option<&Basis> {
+        assert!(nr <= symbiote_core::pile::LISTED_MAX);
+        assert!(self.others.len() < symbiote_core::pile::LISTED_MAX);
+        let own = nr.checked_sub(1).map(|at| self.others.get(at));
+        let own = own.map_or(self.basis.as_ref(), |other| other);
+        own.filter(|basis| nr == 0 || basis.request.is_object())
+    }
+
+    pub fn can_disagree(&self, basis: &Basis, path: &str) -> bool {
         assert!(!self.documents.contains_key(""));
-        let own = self.basis.iter().flat_map(Basis::sources);
+        let own = basis.sources();
         let is_known = self.context.iter().any(|known| known == path);
         let is_test = is_known && self.recipe.is_test(path);
         (self.documents.contains_key(path) || is_test) && !own.into_iter().any(|own| own == path)

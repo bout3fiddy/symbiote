@@ -271,6 +271,7 @@ impl<'a> Planning<'a> {
             mode: target.mode.clone(),
             undo: None,
             basis: None,
+            others: Vec::new(),
             overruled: Vec::new(),
             closed: BTreeSet::new(),
             installed: None,

@@ -629,6 +629,7 @@ fn differs(own: &[&Value], rule: &Row, from: (&Plan, &Snapshot)) -> Option<Check
     let said = own.iter().find(|one| one["differs"].is_string());
     let said = said.filter(|_| has_formula && !has_files)?;
     let quotes = (&*rule.words, &said["quotes"]);
+    let from = (from.0, from.1, from.0.basis.as_ref());
     let why = match quoted(from, quotes, (false, said["differs"].as_str()?)) {
         Ok(why) => clean_summary(Some(why))?,
         Err(why) => return Some((vec![], vec![why.into()], None)),

@@ -290,8 +290,12 @@ impl Cut {
         match (&self.whole, is_refused) {
             (Step::Repair(_), _) => ["proposed", "no_valid_edit"][usize::from(is_refused)],
             (Step::Verify(_), _) => ["parted", "checks_failed"][usize::from(is_refused)],
-            (_, true) if self.unreal(nr) == Some(&Reply::InvalidProbe) => "invalid_probe",
-            (_, true) => "rejected",
+            (_, true) => match self.unreal(nr) {
+                Some(Reply::InvalidProbe) => "invalid_probe",
+                Some(Reply::WrongInvariant) => "wrong_invariant",
+                Some(Reply::SourcesDisagree) => "sources_disagree",
+                _ => "rejected",
+            },
             (_, false) => ["parted", "approved"][usize::from(fits)],
         }
     }

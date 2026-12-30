@@ -267,23 +267,9 @@ fn message(step: &Step, plan: &Plan, system: &str, evidence: Value, sheet: &mut 
     });
     let undo = plan.undo.iter();
     let undo = undo.map(|_| format!("{TESTED}\n{}", plan.target));
-    let basis = plan.basis.iter().map(|basis| {
-        let told = premise(&basis.request);
-        let mut request = basis.request.clone();
-        let is_mend = matches!(step, Step::Hunt) && !stage["correction"].is_null();
-        if is_mend || matches!(step, Step::Judge(_) | Step::Review(_)) {
-            request.as_object_mut().expect("a request").remove("harm");
-        }
-        if plan.overruled.is_empty() {
-            return format!("{told}\n{request}");
-        }
-        request["overruled"] = json!(plan.overruled);
-        format!("{OVERRULED}{told}\n{request}")
-    });
-    let asked: Vec<_> = undo.chain(basis).collect();
-    let is_asked = plan.undo.is_some() || plan.basis.is_some();
-    assert_eq!(asked.is_empty(), !is_asked);
-    if is_asked {
+    let is_mend = matches!(step, Step::Hunt) && !stage["correction"].is_null();
+    let asked: Vec<_> = undo.chain(rules(step, plan, is_mend)).collect();
+    if !asked.is_empty() {
         stage["request"] = json!(asked.join("\n\n"));
     }
     if let Step::Repair(proof) = step {
@@ -312,6 +298,42 @@ fn message(step: &Step, plan: &Plan, system: &str, evidence: Value, sheet: &mut 
     assert_eq!(stage["evidence"].is_null(), matches!(step, Step::Hunt));
     assert!(sheet.correction.is_none());
     stage
+}
+
+fn rules(step: &Step, plan: &Plan, is_mend: bool) -> Vec<String> {
+    let bugs = step.rest().len() + 1;
+    let is_check = is_mend || matches!(step, Step::Judge(_) | Step::Review(_));
+    let mut rules = Vec::<(Vec<usize>, Value)>::new();
+    for nr in 0..bugs {
+        let Some(basis) = plan.rule_of(nr) else {
+            continue;
+        };
+        let mut request = basis.request.clone();
+        if let Some(own) = request.as_object_mut().filter(|_| is_check) {
+            own.remove("harm");
+        }
+        if nr == 0 && !plan.overruled.is_empty() {
+            request["overruled"] = json!(plan.overruled);
+        }
+        match rules.iter_mut().find(|(_, known)| *known == request) {
+            Some((own, _)) => own.push(nr),
+            None => rules.push((vec![nr], request)),
+        }
+    }
+    assert!(rules.len() <= bugs);
+    assert!(plan.basis.is_none() || !rules.is_empty());
+    let mut said = vec![];
+    let rules = rules.into_iter().map(|(own, mut request)| {
+        let overruled = ["", OVERRULED][usize::from(request["overruled"].is_array())];
+        let premise = premise(&request);
+        let told = if said.contains(&premise) { "" } else { premise };
+        said.push(premise);
+        if bugs > 1 {
+            request["bugs"] = json!(own);
+        }
+        format!("{overruled}{told}\n{request}")
+    });
+    rules.collect()
 }
 
 pub(super) fn read_source(snapshot: &Snapshot, path: &str) -> Result<String> {

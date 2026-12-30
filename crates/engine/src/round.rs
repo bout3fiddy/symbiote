@@ -811,6 +811,7 @@ impl Round {
             sheet.baseline_before = repo.baseline(&self.plan)?;
             sheet.known = repo.known_on(&self.plan)?;
         }
+        self.plan.others = repo.rules_of(step.rest())?;
         sheet.fast = controller.repo.automatic()?;
         if matches!(step, Step::Repair(_) | Step::Review(_)) {
             repo.remind(&run, &mut sheet)?;

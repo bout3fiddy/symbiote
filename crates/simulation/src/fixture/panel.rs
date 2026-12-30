@@ -31,6 +31,7 @@ pub(super) fn efficiency_pool_and_panel_replay() -> Result<()> {
     let known = plan.standings.clone();
     disputed(&mut plan, &snap)?;
     together(&mut plan, &snap)?;
+    ruled(&mut plan, &snap)?;
     crowded(&mut plan, &snap)?;
     for cut_off in 1..=3 {
         ordered(&repo, &mut plan, &snap, cut_off)?;
@@ -422,10 +423,22 @@ fn disputed(plan: &mut Plan, snap: &Snapshot) -> Result<()> {
     Ok(())
 }
 
+const RULED: [[&str; 2]; 2] = [
+    [
+        "The first limit holds always",
+        "The first limit holds only by day",
+    ],
+    [
+        "The second limit holds always",
+        "The second limit holds only by night",
+    ],
+];
+
 struct Listing {
     reason: &'static str,
     says: [(&'static str, &'static [usize]); 2],
     mistake: Option<&'static str>,
+    has_rules: bool,
     asked: Vec<String>,
 }
 
@@ -440,7 +453,9 @@ impl Model for Listing {
             assert!(!stage["evidence"].to_string().contains("severity"));
             let changes = request.to_string().contains("Compare the whole patch");
             let messages = request["messages"].as_array().context("missing messages")?;
-            if let Some(last) = messages.last().filter(|_| messages.len() > 3) {
+            let is_again = request.to_string().contains("only wrong with quotes");
+            let is_late = messages.len() > 3 && !is_again;
+            if let Some(last) = messages.last().filter(|_| is_late) {
                 let retry = last["content"].as_str().context("missing correction")?;
                 assert_eq!(retry.contains("only the responsible"), changes);
                 assert_eq!(retry.contains("one verdict per bug"), !changes);
@@ -449,6 +464,13 @@ impl Model for Listing {
                 "spare" => ![ERGO, GLM].contains(&&*voter),
                 who => who == voter,
             };
+            if self.has_rules {
+                let told = merge_payload(&request)?["request"].clone();
+                let told = told.as_str().context("no rules")?;
+                assert_eq!(told.matches("one invariant that must hold").count(), 1);
+                assert!((0..2).all(|nr| told.contains(&format!("\"bugs\":[{nr}]"))));
+            }
+            let source = [RULED[0][1], RULED[1][1]][usize::from(is_again)];
             let says = self.says.iter().find(is_own);
             let says = says.map_or(&[][..], |(_, says)| says);
             let answers = changes == (self.reason == "regression");
@@ -474,7 +496,7 @@ impl Model for Listing {
                 let ways = json!([{"way": "x", "where": "a.ts:1", "closed": false}]);
                 let mut own = match answers && says.contains(&nr) {
                     true => json!({"approve": false, "reason": self.reason, "summary": "x",
-                        "ways": ways}),
+                        "ways": ways, "quotes": {"rule": RULED[1][0], "source": source}}),
                     false => yes.clone(),
                 };
                 own["nr"] = json!(nr + usize::from(mistake.is_some() && nr == 0));
@@ -535,6 +557,7 @@ fn together(plan: &mut Plan, snap: &Snapshot) -> Result<()> {
             reason,
             says: [(GLM, says[0]), ("spare", says[1])],
             mistake,
+            has_rules: false,
             asked: vec![],
         };
         let sandbox = Disposable::new(sample(Runtime::Bun))?;
@@ -572,6 +595,42 @@ fn together(plan: &mut Plan, snap: &Snapshot) -> Result<()> {
         };
         assert!(sheet.unreal == unreal, "{case}: {:?}", sheet.unreal);
     }
+    Ok(())
+}
+
+fn ruled(plan: &mut Plan, snap: &Snapshot) -> Result<()> {
+    let review = listed_as(plan, snap, 2)?;
+    let rules = RULED.map(|[rule, passage]| symbiote_engine::Basis {
+        request: json!({"invariant": rule, "passage": passage}),
+        ..Default::default()
+    });
+    let [own, other] = rules;
+    (plan.basis, plan.others) = (Some(own), vec![other]);
+    let model = Listing {
+        reason: "wrong_invariant",
+        says: [(GLM, &[1]), ("spare", &[1])],
+        mistake: None,
+        has_rules: true,
+        asked: vec![],
+    };
+    let sandbox = Disposable::new(sample(Runtime::Bun))?;
+    let mut team = Team { model, sandbox };
+    let mut sheet = Sheet::default();
+    let reply = team.execute(&review, plan, snap, &mut sheet)?;
+    (plan.basis, plan.others) = (None, vec![]);
+    let due = Reply::Parted {
+        refused: vec![1],
+        fits: false,
+    };
+    assert!(reply == due);
+    assert!(sheet.unreal == [(1, Reply::WrongInvariant)]);
+    assert_eq!(
+        team.model.asked.len(),
+        7,
+        "held against another bug's source"
+    );
+    let why = &sheet.refused[0].2;
+    assert!(why.contains(RULED[1][1]), "{why}");
     Ok(())
 }
 

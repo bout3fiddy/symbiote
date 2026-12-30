@@ -9,6 +9,7 @@ use crate::{Plan, Ticket, bugs};
 use serde_json::{Map, Value};
 use symbiote_core::intent::{Entry, Filing, INVARIANTS_MAX, NewBook, definition, plain, says};
 use symbiote_core::line::{LOOKS_MAX, STANDING, due_again};
+use symbiote_core::pile::{LISTED_MAX, Listed};
 use symbiote_core::{Lens, Outcome::Disputed, Step, clipped};
 
 pub(super) const KNOWN_BYTES_MAX: [usize; 2] = [24 * 1024, 48 * 1024];
@@ -329,6 +330,24 @@ impl Repo {
         plan.basis = Some(basis);
         assert!(!plan.target.is_empty());
         Ok(true)
+    }
+
+    pub(crate) fn rules_of(&self, rest: &[Listed]) -> Result<Vec<Basis>> {
+        assert!(rest.len() < LISTED_MAX);
+        let each = rest.iter().map(|one| {
+            let run = self.trace(one.run)?.context("missing trace")?;
+            assert!(run.run.row.is_none());
+            let rows = self.above(run.run.bug.context("a proof without a bug")?)?;
+            let request = self.told_of(&rows, &rows)?;
+            Ok(Basis {
+                request: match request.is_empty() {
+                    true => Value::Null,
+                    false => Value::Object(request),
+                },
+                ..Basis::default()
+            })
+        });
+        each.collect()
     }
 
     fn told_of(&self, rows: &[Row], all: &[Row]) -> Result<Map<String, Value>> {

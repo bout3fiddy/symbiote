@@ -121,7 +121,7 @@ pub(super) fn evaluate(
         (stage, prompts),
         (&mut ballots, sheet),
     )?;
-    conclude(ballots, step, rule_of(task).is_some(), sheet)
+    conclude(ballots, step, |nr| rule_of(task, nr).is_some(), sheet)
 }
 
 type Seated<'a> = (&'a str, &'a str, bool);
@@ -423,7 +423,7 @@ fn mark_votes(ballots: &[Ballot], step: &Step, meter: &mut Meter) {
 fn conclude(
     mut ballots: Vec<Ballot>,
     step: &Step,
-    has_rule: bool,
+    has_rule: impl Fn(usize) -> bool,
     sheet: &mut Sheet,
 ) -> Result<Reply> {
     mark_votes(&ballots, step, &mut sheet.meter);
@@ -431,8 +431,10 @@ fn conclude(
     assert!((1..=LISTED_MAX).contains(&count));
     let mut refused = vec![];
     let known = |nr, reply| match reply {
-        Reply::WrongInvariant | Reply::SourcesDisagree if nr > 0 => Reply::Review(false),
-        Reply::WrongInvariant | Reply::SourcesDisagree if !has_rule => Reply::Judge(false),
+        Reply::WrongInvariant | Reply::SourcesDisagree if !has_rule(nr) => match nr {
+            0 => Reply::Judge(false),
+            _ => Reply::Review(false),
+        },
         reply => reply,
     };
     for (nr, ballot) in ballots.iter_mut().enumerate() {
@@ -764,10 +766,10 @@ fn begun(task: Exchange<'_>) -> Result<Vec<(String, String)>> {
     Ok(voters)
 }
 
-fn rule_of(task: Exchange<'_>) -> Option<&str> {
-    let request = &task.plan.basis.as_ref()?.request;
+fn rule_of(task: Exchange<'_>, nr: usize) -> Option<&str> {
+    let request = &task.plan.rule_of(nr)?.request;
     let is_told = !request["report"].is_null() || !request["person"].is_null();
-    let is_told = is_told || !task.plan.overruled.is_empty();
+    let is_told = is_told || nr == 0 && !task.plan.overruled.is_empty();
     let rule = request["invariant"].as_str().filter(|_| !is_told);
     assert!(request.is_object());
     assert!(rule.is_none_or(|rule| !rule.is_empty()));
@@ -789,17 +791,17 @@ fn sources(basis: &Basis, snapshot: &Snapshot) -> Vec<String> {
 }
 
 pub(super) fn quoted(
-    (plan, snapshot): (&Plan, &Snapshot),
+    (plan, snapshot, basis): (&Plan, &Snapshot, Option<&Basis>),
     (rule, quotes): (&str, &Value),
     (is_other, why): (bool, &str),
 ) -> Result<String, &'static str> {
-    let basis = plan.basis.as_ref().ok_or(UNQUOTED)?;
+    let basis = basis.ok_or(UNQUOTED)?;
     let Quotes {
         rule: words,
         source,
         path,
     } = Quotes::deserialize(quotes).map_err(|_| UNQUOTED)?;
-    let path = path.filter(|path| is_other && plan.can_disagree(path));
+    let path = path.filter(|path| is_other && plan.can_disagree(basis, path));
     let other = path
         .iter()
         .filter_map(|path| read_source(snapshot, path).ok());
@@ -821,16 +823,18 @@ pub(super) fn quoted(
     ))
 }
 
-fn with_quotes(task: Exchange<'_>, mut vote: Value) -> Result<Value, &'static str> {
+fn with_quotes(task: Exchange<'_>, nr: usize, mut vote: Value) -> Result<Value, &'static str> {
     let is_other = vote["reason"] == "sources_disagree";
-    if let Some(rule) = rule_of(task).filter(|_| is_other || vote["reason"] == "wrong_invariant") {
-        let basis = task.plan.basis.as_ref();
+    if let Some(rule) =
+        rule_of(task, nr).filter(|_| is_other || vote["reason"] == "wrong_invariant")
+    {
+        let basis = task.plan.rule_of(nr);
         if basis.is_some_and(|basis| basis.request["starts"].is_array()) {
             vote["reason"] = json!("wrong_invariant");
             return Ok(vote);
         }
         let why = vote["summary"].as_str().unwrap_or_default();
-        let from = (task.plan, task.snapshot);
+        let from = (task.plan, task.snapshot, basis);
         let why = quoted(from, (rule, &vote["quotes"]), (is_other, why))?;
         assert!(!why.is_empty());
         vote["summary"] = json!(why);
@@ -839,14 +843,28 @@ fn with_quotes(task: Exchange<'_>, mut vote: Value) -> Result<Value, &'static st
     Ok(vote)
 }
 
-fn lead_quotes(task: Exchange<'_>, mut said: Value) -> Result<Value, &'static str> {
+fn each_quoted(task: Exchange<'_>, count: usize, mut said: Value) -> Result<Value, &'static str> {
     assert!(!task.who.is_empty());
+    assert!((1..=LISTED_MAX).contains(&count));
+    let is_nr = |nr: &u64| *nr < count as u64;
     let bugs = said.get_mut("bugs").and_then(Value::as_array_mut);
-    for own in bugs.into_iter().flatten().filter(|own| own["nr"] == 0) {
-        *own = with_quotes(task, own.take())?;
-        assert!(own.is_object());
+    let bugs = bugs.map_or(&mut [][..], Vec::as_mut_slice);
+    for own in bugs.iter_mut().filter(|own| own.is_object()) {
+        if let Some(nr) = own["nr"].as_u64().filter(is_nr) {
+            *own = with_quotes(task, nr as usize, own.take())?;
+        }
     }
-    Ok(said)
+    let named = bugs.iter().filter_map(Value::as_u64).filter(is_nr);
+    let mut named: Vec<_> = named.collect();
+    if named.is_empty() {
+        named.extend(0..count as u64);
+    }
+    let mut told = None;
+    for nr in named {
+        let own = with_quotes(task, nr as usize, said.clone())?;
+        told = told.or(Some(own).filter(|own| *own != said));
+    }
+    Ok(told.unwrap_or(said))
 }
 
 fn vote(
@@ -883,11 +901,8 @@ fn vote(
         let mut each = each.into_iter().flatten();
         let is_refused = said["approve"] == false || each.any(|own| own["approve"] == false);
         left = (is_told && is_refused).then(|| desk.look()).flatten();
-        let mut said = with_quotes(task, said);
-        if count > 1 {
-            said = said.and_then(|said| lead_quotes(task, said));
-        }
-        Ok(said.and_then(|said| is_clear(&said).then_some(said).ok_or(retry)))
+        Ok(each_quoted(task, count, said)
+            .and_then(|said| is_clear(&said).then_some(said).ok_or(retry)))
     });
     let mut calls = local.meter.calls.iter();
     assert!(calls.all(|call| call.model.as_deref() == Some(voter)));
