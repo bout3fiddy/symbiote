@@ -30,23 +30,29 @@ pub struct Pace {
 }
 
 impl Pace {
-    pub fn acquire(capacity: impl Capacity + 'static) -> Result<Self> {
-        Self::acquire_in(&storage_home()?, Some(Box::new(capacity)))
-    }
-
     pub fn inference() -> Result<Self> {
         Self::acquire_in(&storage_home()?, None)
     }
 
     pub fn acquire_in(home: &Path, capacity: Option<Box<dyn Capacity>>) -> Result<Self> {
+        Self::acquire_for(home, capacity, |_| true)
+    }
+
+    pub fn acquire_for(
+        home: &Path,
+        capacity: Option<Box<dyn Capacity>>,
+        local: impl Fn(&str) -> bool,
+    ) -> Result<Self> {
         let sandbox = if let Some(source) = capacity {
             let report = Availability::observe(source.as_ref())?;
             Some(SandboxBudget { source, report })
         } else {
             None
         };
-        let (accounts, now) =
+        let (mut accounts, now) =
             ledger::change(home, |books| Ok((books.accounts.clone(), books.now)))?;
+        accounts.retain(|key, _| local(key));
+        ensure!(!accounts.is_empty(), "no configured key available here");
         let wait_ms = if let Some(budget) = &sandbox {
             let wait = budget.report.wait_ms(&accounts, now);
             if wait == 0 {
@@ -89,8 +95,10 @@ impl Pace {
     fn bounded_width(&self, accounts: &Accounts) -> usize {
         assert!(self.room <= WORKERS_MAX);
         assert!(self.room == 0 || self.sandbox.is_some());
-        let ready = accounts
-            .values()
+        let ready = self
+            .accounts
+            .keys()
+            .filter_map(|key| accounts.get(key))
             .map(|account| account.ready(account.jar.at_ms));
         let width = ready.sum::<usize>().min(self.room);
         assert!(width <= WORKERS_MAX);
@@ -122,12 +130,15 @@ impl Pace {
 
     pub fn need(&self) -> Result<f64> {
         self.change(|books| {
-            let accounts = books.accounts.values();
+            let accounts = self
+                .accounts
+                .keys()
+                .filter_map(|key| books.accounts.get(key));
             let (left, cap) = accounts.fold((0.0, 0.0), |(left, cap), account| {
                 let own = account.jar.left_usd.min(account.day_left_usd());
                 (left + own.max(0.0), cap + account.jar.cap_usd)
             });
-            assert!(cap > 0.0);
+            ensure!(cap > 0.0, "no configured key available here");
             assert!(left >= 0.0);
             assert!(left <= cap);
             let need = 1.0 - 2.0 * left / cap;
@@ -143,13 +154,26 @@ impl Pace {
     pub fn send(&self, model: &str, origin: Option<&Origin>) -> Result<Result<Sent, u64>> {
         assert!(!model.is_empty());
         assert!(origin.is_none_or(|from| from.run > 0));
-        self.change(|books| books.send(model, origin, false))
+        self.reserve(model, origin, false, |_| true)
     }
 
     pub fn stay(&self, model: &str, origin: Option<&Origin>) -> Result<Result<Sent, u64>> {
         assert!(!model.is_empty());
         assert!(origin.is_none_or(|from| from.run > 0));
-        self.change(|books| books.send(model, origin, true))
+        self.reserve(model, origin, true, |_| true)
+    }
+
+    pub(crate) fn reserve(
+        &self,
+        model: &str,
+        origin: Option<&Origin>,
+        patient: bool,
+        available: impl Fn(&str) -> bool,
+    ) -> Result<Result<Sent, u64>> {
+        assert!(!model.is_empty());
+        assert!(origin.is_none_or(|from| from.run > 0));
+        let local = |key: &str| self.accounts.contains_key(key) && available(key);
+        self.change(|books| books.send(model, origin, patient, local))
     }
 
     pub fn settle(&self, sent: &Sent, charge: &Charge) -> Result<()> {
@@ -166,7 +190,7 @@ impl Pace {
                 assert_eq!(account.last_refusal, Some(kind));
                 assert!(account.retry_ms >= books.now);
             }
-            books.wait_ms()
+            books.wait_ms(&self.accounts)
         })
     }
 

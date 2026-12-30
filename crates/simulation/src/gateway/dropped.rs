@@ -127,11 +127,6 @@ fn without_value() -> Result<()> {
     let mut model = Boundless::at(&api, keys, &pace, || false);
     let origin = origin();
     let profile = resolve(GLM).context("missing model")?;
-    let (answer, spent) = ask(&mut model, profile, &origin);
-    let error = answer.err().context("sent without a key")?;
-    let fault = error.downcast_ref::<Fault>();
-    assert_eq!(fault, Some(&Fault::RateLimited(1)));
-    assert!(spent.is_none());
     thread::scope(|scope| {
         let server = scope.spawn(|| -> Result<()> {
             let (mut stream, _) = listener.accept()?;
@@ -141,6 +136,9 @@ fn without_value() -> Result<()> {
         let (answer, _) = ask(&mut model, profile, &origin);
         server.join().expect("the provider stopped")?;
         let usage = answer.context("one missing key stops the other")?.usage;
+        let shared = Pace::acquire_in(dir.path(), None)?;
+        assert_eq!(shared.accounts()[MODEL_KEY].retry_ms, 0);
+        assert_eq!(shared.accounts()[MODEL_KEY].today.refusals, 0);
         assert_eq!(usage.estimated_nano_usd, Some(price(profile)?));
         Ok(())
     })

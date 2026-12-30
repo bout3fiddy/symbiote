@@ -1,4 +1,5 @@
 use crate::advisory::{self, osv::Osv};
+pub use crate::boundless::settle_due;
 use crate::boundless::{Boundless, keys};
 use crate::budget::{self, Pace};
 use crate::machine::{self, Machine, Vm};
@@ -28,23 +29,21 @@ pub fn workers(pace: &Pace, stop: fn() -> bool) -> Result<impl Workers + '_> {
     Ok(Updating { team, source: Osv })
 }
 
-pub fn settle_due(due: Vec<symbiote_core::request::Sent>, stop: fn() -> bool) -> Result<bool> {
-    assert!(!due.is_empty());
-    assert!(due.len() <= symbiote_core::request::OPEN_MAX);
-    let pace = Pace::inference()?;
-    Boundless::from_env(&pace, stop)?.settle_due(due)
-}
-
 pub fn tidy(project: &str) -> Result<()> {
     machine::tidy(&Vm, project, None)
 }
 
 pub fn pace() -> Result<Pace> {
-    Pace::acquire(LOCAL)
+    let local = keys(false)?;
+    Pace::acquire_for(
+        &symbiote_engine::storage_home()?,
+        Some(Box::new(LOCAL)),
+        |key| local.contains_key(key),
+    )
 }
 
 pub fn login() -> Result<()> {
-    keys()?;
+    keys(true)?;
     LOCAL.available().map(drop)
 }
 

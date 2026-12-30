@@ -111,7 +111,7 @@ impl Call {
     }
 }
 
-pub(crate) fn keys() -> Result<Keys> {
+pub(crate) fn keys(warn: bool) -> Result<Keys> {
     let names = budget::keys(&storage_home()?)?;
     let mut keys = Keys::new();
     assert!(!names.is_empty());
@@ -121,7 +121,7 @@ pub(crate) fn keys() -> Result<Keys> {
             (1..=KEY_BYTES_MAX).contains(&key.len()) && key.bytes().all(|b| b.is_ascii_graphic());
         if is_key && !keys.values().any(|known| *known == key) {
             keys.insert(name.clone(), key);
-        } else {
+        } else if warn {
             eprintln!("{name} holds no key of its own, so nothing is sent with it");
         }
     }
@@ -131,10 +131,24 @@ pub(crate) fn keys() -> Result<Keys> {
     Ok(keys)
 }
 
+pub fn settle_due(due: Vec<Sent>, stop: fn() -> bool) -> Result<bool> {
+    assert!(!due.is_empty());
+    assert!(due.len() <= symbiote_core::request::OPEN_MAX);
+    let local = keys(false)?;
+    let now = symbiote_engine::now_ms()?;
+    let available =
+        |sent: &Sent| local.contains_key(&sent.key) || sent.reconcile(None, &[], now).is_some();
+    if !due.iter().any(available) {
+        return Ok(false);
+    }
+    let pace = Pace::inference()?;
+    Boundless::at(API, local, &pace, stop).settle_due(due)
+}
+
 impl<'a> Boundless<'a> {
     pub fn from_env(pace: &'a Pace, stop: fn() -> bool) -> Result<Self> {
         assert!(API.starts_with("https://"));
-        Ok(Self::at(API, keys()?, pace, stop))
+        Ok(Self::at(API, keys(false)?, pace, stop))
     }
 
     pub fn at(api: &str, keys: Keys, pace: &'a Pace, stop: fn() -> bool) -> Self {
@@ -181,11 +195,10 @@ impl<'a> Boundless<'a> {
             if self.cancelled() {
                 return Err(BudgetStop::CANCELLED.into());
             }
-            let sent = if waited_secs < STAY_SECS_MAX {
-                self.pace.stay(model, origin)
-            } else {
-                self.pace.send(model, origin)
-            };
+            let patient = waited_secs < STAY_SECS_MAX;
+            let sent = self
+                .pace
+                .reserve(model, origin, patient, |key| self.keys.contains_key(key));
             let secs = match sent? {
                 Ok(sent) => return Ok(sent),
                 Err(wait_ms) => wait_ms.div_ceil(1000),
@@ -260,12 +273,7 @@ impl<'a> Boundless<'a> {
         let sent = self.reserve(request.profile.id, request.origin)?;
         assert_eq!(sent.model, request.profile.id);
         assert!(sent.charge.is_none());
-        let Some(bearer) = self.bearer(&sent) else {
-            let free_ms = self.pace.refused(&sent, Refusal::Other, CLOSED_SECS)?;
-            let seconds = free_ms.div_ceil(1000).max(1);
-            let error = anyhow::Error::new(BudgetStop("a key without a value"));
-            return Err(error.context(Fault::RateLimited(seconds)));
-        };
+        let bearer = self.bearer(&sent).expect("reserved an unavailable key");
         let mut call = Call::new(request.profile, sent.id, &payload, asked);
         let error = match self.post(&payload, &call, &bearer) {
             Err(error) => error,
@@ -339,7 +347,7 @@ impl<'a> Boundless<'a> {
         Ok(anyhow::anyhow!("Boundless HTTP {code}{details}").context(fault))
     }
 
-    pub(crate) fn settle_due(&self, due: Vec<Sent>) -> Result<bool> {
+    fn settle_due(&self, due: Vec<Sent>) -> Result<bool> {
         let mut paid = false;
         for sent in due {
             if self.cancelled() {
@@ -347,7 +355,14 @@ impl<'a> Boundless<'a> {
             }
             assert!(sent.id > 0);
             assert!(sent.charge.is_none());
-            paid |= self.look_up(&sent)?.is_some();
+            if self.keys.contains_key(&sent.key) {
+                paid |= self.look_up(&sent)?.is_some();
+            } else if sent
+                .reconcile(None, &[], symbiote_engine::now_ms()?)
+                .is_some()
+            {
+                self.pace.claim(&sent, None)?;
+            }
         }
         Ok(paid)
     }

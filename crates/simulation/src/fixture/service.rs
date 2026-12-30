@@ -624,7 +624,32 @@ fn held_call(lost: bool) -> Result<()> {
     })
 }
 
+fn local_keys() -> Result<()> {
+    let dir = tempdir()?;
+    let home = dir.path();
+    let budget = r#"{"BOUNDLESS_API_KEY":{},"BOUNDLESS_API_KEY_B":{"requests_at_once":1}}"#;
+    fs::write(home.join("budget.json"), budget)?;
+    let local = |second| {
+        Pace::acquire_for(home, Some(Box::new(Offer::Free)), |key| {
+            key.ends_with("_B") == second
+        })
+    };
+    let (first, second) = (local(false)?, local(true)?);
+    assert_eq!(second.width(), 1);
+    assert_eq!(second.live_width()?, 1);
+    let sent = second.send("any", None)?.ok().context("held back")?;
+    assert!(sent.key.ends_with("_B"));
+    second.refused(&sent, symbiote_core::pace::Refusal::Other, 60)?;
+    assert_eq!(second.live_width()?, 0);
+    assert_eq!(local(true)?.width(), 0);
+    assert_eq!(first.live_width()?, 2);
+    let next = first.send("any", None)?.ok().context("held back")?;
+    assert_ne!(next.key, sent.key);
+    first.settle(&next, &Charge::Refused)
+}
+
 pub(super) fn project_spending() -> Result<()> {
+    local_keys()?;
     held_call(true)?;
     held_call(false)?;
     let dir = tempdir()?;
