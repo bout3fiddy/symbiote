@@ -8,8 +8,8 @@ import { api, to_inside, to_run, to_view } from '../links'
 import { Choice, Code, Empty, Key, Lines, Piles, Row, State, Words } from '../parts'
 import type { Run } from '../store'
 import { useAnswer, useAnswers } from '../store'
-import type { Told } from '../story'
-import { cites_of, fix_lines, pieces_of, place, proof_of, test_lines, verdict } from '../story'
+import type { Line, Told } from '../story'
+import { cites_of, fix_lines, is_test, pieces_of, place, proof_of, test_lines, verdict } from '../story'
 import { short } from '../text'
 import { Wide } from '../whole'
 import { Groups } from './groups'
@@ -22,7 +22,7 @@ export type Past = { path: string; days: { day: string; lines: number; branches:
 
 export const use_past = (path: string) => useAnswer<Past>(path ? api('file', `path=${encodeURIComponent(path)}`) : '')
 export const use_told = (run: Run | undefined) => useAnswer<Told>(run ? api('run', `id=${run.id}&at=${run.finished_ms ?? `${run.steps.length}-${run.steps.at(-1)?.result}`}`) : '')
-const cited_most = 5
+const [cited_most, files_most] = [5, 4]
 export function use_cites(facts: Facts, path: string, bugs: { id: number }[]): { at: { bug: number; from: number; to: number }[]; is_moved: boolean } | undefined {
   const file = facts.by_path.get(path)
   const runs = bugs.slice(0, cited_most).flatMap(({ id }) => {
@@ -112,10 +112,11 @@ export function CodeOf({ run, told, view }: { run: Run; told: Told; view: string
   const { proof, edit } = proof_of(told)
   const head = told.run.run.base.head
   const cites = useMemo(() => cites_of(told.run.run.target, proof.claim ?? {}), [told])
-  const file = cites.find((c) => c.file === run.home)?.file ?? cites[0]?.file ?? run.home
+  const named = [...new Set(cites.map(({ file }) => file))].filter((file) => !is_test(file)).sort((a, b) => Number(b === run.home) - Number(a === run.home)).slice(0, files_most)
+  const files = named.length ? named : [run.home]
   const from = (path: string) => api('source', `head=${head}&path=${encodeURIComponent(path)}`)
   const homes = [...new Set([...(edit ? pieces_of(edit).flatMap((each) => each.path ?? []) : []), ...(told.run.changed ?? []), run.home, run.file])].slice(0, 8)
-  const here = useAnswer<{ text: string }>(view === 'The code' ? from(file) : '')
+  const here = useAnswers<{ text: string }>(view === 'The code' ? files.map(from) : [])
   const sources = useAnswers<{ text: string }>(view === 'The fix' && edit ? homes.map(from) : [])
   if (view === 'The test') {
     const probe = proof.claim?.probe ?? proof.probe
@@ -132,10 +133,13 @@ export function CodeOf({ run, told, view }: { run: Run; told: Told; view: string
   if (view === 'The fix') {
     if (!edit) return <Empty title="No fix yet" body="" />
     if (sources === undefined) return <div class="wait" />
-    return <Code says={[{ tone: 'cut', word: 'Taken out' }, { tone: 'add', word: 'Added' }]} lines={fix_lines(edit, new Map(homes.map((path, k) => [path, sources[k]?.text ?? ''])))} />
+    return <Code says={[{ tone: 'cut', word: 'Taken out' }, { tone: 'add', word: 'Added' }]} lines={[...(edit.invariant ? [{ n: null, text: edit.invariant, tone: 'right' }] : []), ...fix_lines(edit, new Map(homes.map((path, k) => [path, sources[k]?.text ?? ''])))]} />
   }
   if (here === undefined) return <div class="wait" />
-  const lines = here ? place(here.text, cites.filter((each) => each.file === file), file) : []
+  const lines = files.flatMap((file, k): Line[] => {
+    const rows = here[k] ? place(here[k]!.text, cites.filter((each) => each.file === file), file) : []
+    return rows.length ? [{ n: null, text: file, tone: 'file' }, ...rows] : []
+  })
   if (lines.length === 0) return <Empty title="No line named" body="" />
-  return <Code says={[{ tone: 'mark', word: 'Where the bug is' }]} lines={[{ n: null, text: file, tone: 'file' }, ...lines]} />
+  return <Code says={[{ tone: 'mark', word: 'Where the bug is' }]} lines={lines} />
 }

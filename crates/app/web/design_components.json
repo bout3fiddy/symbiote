@@ -304,10 +304,11 @@
       "about": "Lines of code in colour. Orange behind a line means trouble or taken out, green means added or right, and blue is what an agent has open.",
       "file": "parts/code.tsx",
       "uses": [
+        "Agent",
         "Words"
       ],
       "paper": "CaF",
-      "sent": "2225664070765100027"
+      "sent": "14602900043720017069"
     },
     {
       "name": "Prose",

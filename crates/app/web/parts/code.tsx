@@ -1,9 +1,12 @@
+import Agent from './agent'
 import Words from './words'
 
 const ink: Record<string, string> = { '': 'var(--color-ink)', word: 'var(--color-code-word)', string: 'var(--color-code-string)', value: 'var(--color-code-value)', call: 'var(--color-code-call)', remark: 'var(--color-code-remark)' }
 const edge: Record<string, string> = { turn: 'var(--color-iron)', now: 'var(--color-work)', mark: 'var(--color-bug)', cut: 'var(--color-bug)', add: 'var(--color-good-text)', good: 'var(--color-good-text)' }
 const wash: Record<string, string> = { turn: 'var(--color-wash)', now: 'var(--color-work-wash)', mark: 'var(--color-bug-soft)', cut: 'var(--color-bug-soft)', add: 'var(--color-good-soft)', good: 'var(--color-good-soft)' }
 const hot: Record<string, string> = { cut: 'var(--color-bug-mid)', add: 'var(--color-good-mid)' }
+const note: Record<string, string> = { wrong: 'mark', right: 'add' }
+const who: Record<string, string> = { wrong: 'Check', right: 'Repair' }
 const sign: Record<string, string> = { cut: '-', add: '+' }
 
 type Bit = { text: string; kind: string; hot?: boolean }
@@ -20,6 +23,7 @@ export default function Code({
   lines = [
     { n: null, text: 'src/server/store.ts', tone: 'file' },
     { n: 118, text: '', tone: '', bits: [{ text: 'const', kind: 'word' }, { text: ' kept = ', kind: '' }, { text: 'await', kind: 'word' }, { text: ' store.', kind: '' }, { text: 'read', kind: 'call' }, { text: '(id)', kind: '' }] },
+    { n: null, text: 'Writes over a change that another tab saved in between.', tone: 'wrong' },
     { n: null, text: '', tone: 'cut', bits: [{ text: 'await', kind: 'word' }, { text: ' store.', kind: '' }, { text: 'write', kind: 'call' }, { text: '(id, body)', kind: '' }] },
     { n: 119, text: '', tone: 'add', bits: [{ text: 'await', kind: 'word' }, { text: ' store.', kind: '' }, { text: 'write', kind: 'call' }, { text: '(id, body', kind: '' }, { text: ', { after: kept.version }', kind: '', hot: true }, { text: ')', kind: '' }] },
     { n: 120, text: '', tone: '', bits: [{ text: 'log', kind: 'call' }, { text: '(', kind: '' }, { text: "'saved'", kind: 'string' }, { text: ', ', kind: '' }, { text: '1', kind: 'value' }, { text: ') ', kind: '' }, { text: '// newest wins', kind: 'remark' }] },
@@ -43,6 +47,16 @@ export default function Code({
       )}
       <div layer-name="Lines" style={{ display: 'flex', flexDirection: 'column', backgroundColor: 'var(--color-paper)', border: 'var(--spacing-hair) solid var(--color-line)', paddingTop: 'var(--spacing-xs)', paddingBottom: 'var(--spacing-xs)' }}>
         {lines.map((l, k) =>
+          note[l.tone] ? (
+            <div key={k} layer-name="Reason" style={{ display: 'flex', alignItems: 'flex-start', gap: 32, boxSizing: 'border-box', padding: 'var(--spacing-m)' }}>
+              <span style={{ display: 'flex', flexShrink: 0, paddingTop: 4 }}><Agent size={36} does={who[l.tone]!} wears={who[l.tone]!} seed={k} /></span>
+              <span layer-name="Bubble" style={{ position: 'relative', display: 'block', minWidth: 0, maxWidth: '72ch', boxSizing: 'border-box', padding: '10px 14px', border: `2px solid ${edge[note[l.tone]!]}`, backgroundColor: 'var(--color-sheet)' }}>
+                <span style={{ position: 'absolute', left: -8, top: 14, width: 6, height: 18, backgroundColor: edge[note[l.tone]!] }} />
+                <span style={{ position: 'absolute', left: -14, top: 20, width: 6, height: 6, backgroundColor: edge[note[l.tone]!] }} />
+                <Words>{l.text}</Words>
+              </span>
+            </div>
+          ) :
           l.tone === 'file' || l.tone === 'gap' ? (
             <div key={k} style={{ display: 'flex', paddingLeft: 'var(--spacing-m)', paddingRight: 'var(--spacing-m)', paddingTop: 'var(--spacing-s)', paddingBottom: 'var(--spacing-s)' }}>
               <Words kind="small" firm={l.tone === 'file'} tone={l.tone === 'file' ? 'ink' : 'quiet'}>{l.tone === 'gap' ? 'Lines left out' : l.text}</Words>

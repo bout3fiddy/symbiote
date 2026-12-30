@@ -3,7 +3,7 @@ import type { Bit } from './colours'
 import { coloured, heated, later } from './colours'
 import type { Run, Step } from './store'
 import type { Block } from './text'
-import { blocks_of, told as prose } from './text'
+import { blocks_of, short, told as prose } from './text'
 
 export type Proof = { claim?: Claim; failure?: string; probe?: string }
 export type Claim = { title?: string; claim?: string; evidence?: string; probe?: string }
@@ -92,16 +92,35 @@ export function event(run: Run, step: Step, k: number, told: Told | null): { tit
   return { title: `${name} did not finish`, body: prose(why ?? said), tone: 'dim' }
 }
 
-export type Cite = { file: string; line: number; end: number }
+export type Cite = { file: string; line: number; end: number; why?: string }
+
+const why_most = 260
+
+function why_of(sentence: string): string {
+  const bare = sentence.trim().replace(/^(?:[\w-]+\/)+[\w.-]+\.\w+(?::\d+(?:[-–]\d+)?)?:?\s+/, '')
+  const named = /^(?:[a-z]+s|then|only|never) /.test(bare) && bare !== sentence.trim() ? `This ${bare}` : bare
+  const said = short(named.replace(/(?:[\w-]+\/)+([\w.-]+\.\w+)/g, '$1').replace(/;$/, ''), why_most)
+  return /^[a-z]+[ ,]/.test(said) ? said.slice(0, 1).toUpperCase() + said.slice(1) : said
+}
+
+export const is_test = (file: string) => /(?:^|[/._-])(?:tests?|spec)(?:[/._-]|$)/.test(file)
 
 export function cites_of(target: string, claim: Claim): Cite[] {
-  const words = `${claim.evidence ?? ''} ${claim.claim ?? ''}`
+  const evidence = claim.evidence ?? ''
+  const words = `${evidence} ${claim.claim ?? ''}`
+  const starts = [0, ...[...evidence.matchAll(/[.;!?]\s+(?=[A-Z`]|[\w-]+\/)/g)].map((m) => m.index + m[0].length)]
+  const told = new Set<number>()
   const found: Cite[] = []
+  const seen = [target, ...[...words.matchAll(/(?:[\w-]+\/)+[\w.-]+\.\w+/g)].map(([path]) => path)]
   let file = target
-  for (const m of words.matchAll(/((?:[\w-]+\/)+[\w.-]+\.\w+)(?::(\d+)(?:[-–](\d+))?)?|(?:^|[\s,(])(?:lines? |:)(\d{1,5})(?:[-–](\d{1,5}))?/g)) {
-    if (m[1]) file = m[1]
-    const line = Number(m[2] ?? m[4])
-    if (line > 0) found.push({ file, line, end: Math.max(line, Number(m[3] ?? m[5]) || line) })
+  for (const m of words.matchAll(/((?:[\w-]+\/)*[\w.-]+\.(?:tsx?|jsx?|mjs|cjs|json|css|html|md|py|rs|go|zig|sh|sql|toml|ya?ml|swift|java|kt|rb|c|h|cc|cpp|hpp|cs|php)\b)(?::(\d+)(?:[-–](\d+))?)?|(?:^|[\s,(])(?:lines? |:)(\d{1,5})(?:[-–](\d{1,5}))?/g)) {
+    if (m[1]) file = m[1].includes('/') ? m[1] : seen.find((path) => base(path) === m[1]) ?? ''
+    const line = file ? Number(m[2] ?? m[4]) : 0
+    if (!(line > 0)) continue
+    const nr = m.index < evidence.length ? starts.findLastIndex((at) => at <= m.index) : -1
+    const why = nr >= 0 && !told.has(nr) && !is_test(file) ? why_of(evidence.slice(starts[nr], starts[nr + 1])) : ''
+    if (why) told.add(nr)
+    found.push({ file, line, end: Math.max(line, Number(m[3] ?? m[5]) || line), ...(why ? { why } : {}) })
   }
   return found
 }
@@ -117,19 +136,27 @@ export function place(text: string, cites: Cite[], path: string, most = 12): Lin
   const lines = coloured(text, path)
   const marked = new Set<number>()
   const shown = new Set<number>()
+  const whys = new Map<number, string[]>()
   for (const c of cites) {
     const end = Math.min(c.end, c.line + most)
+    if (c.why) whys.set(c.line, [...(whys.get(c.line) ?? []), c.why])
     for (let n = c.line; n <= end; n += 1) marked.add(n)
     for (let n = c.line - 3; n <= end + 3; n += 1) shown.add(n)
   }
-  const rows: Line[] = []
+  const parts: Line[][] = []
   let last = 0
+  let count = 0
   for (const n of [...shown].filter((each) => each > 0 && each <= lines.length).sort((a, b) => a - b)) {
-    if (rows.length >= rows_max) break
-    if (last && n > last + 1) rows.push({ n: null, text: '', tone: 'gap' })
+    if (count >= rows_max) break
+    if (n > last + 1 || !parts.length) parts.push([])
+    const rows = parts.at(-1)!
+    for (const text of whys.get(n) ?? []) rows.push({ n: null, text, tone: 'wrong' })
     rows.push({ n, text: '', bits: lines[n - 1]!, tone: marked.has(n) && lines[n - 1]!.some((bit) => bit.text.trim()) ? 'mark' : '' })
     last = n
+    count += 1
   }
+  const is_told = (rows: Line[]) => rows.some(({ tone }) => tone === 'wrong')
+  const rows = parts.sort((a, b) => Number(is_told(b)) - Number(is_told(a))).flatMap((each, k): Line[] => (k ? [{ n: null, text: '', tone: 'gap' }, ...each] : each))
   return level(rows)
 }
 
@@ -220,7 +247,7 @@ export function fix_lines(edit: Edit, sources: Map<string, string>): Line[] {
   const texts = new Map(sources)
   const placed = pieces_of(edit).map((piece) => ({ before: piece.before ?? '', after: piece.after ?? '', file: piece.path ?? [...sources].find(([, text]) => piece.before && text.includes(piece.before))?.[0] ?? '' }))
   const rows: Line[] = []
-  for (const file of new Set(placed.map((each) => each.file))) {
+  for (const file of [...new Set(placed.map((each) => each.file))].sort((a, b) => Number(is_test(a)) - Number(is_test(b)))) {
     rows.push({ n: null, text: file || 'New code', tone: 'file' })
     placed.filter((each) => each.file === file).forEach(({ before, after }, turn) => {
       const known = texts.get(file) ?? ''
