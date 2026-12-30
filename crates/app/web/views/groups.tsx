@@ -35,7 +35,7 @@ function BugLines({ rows, page_of }: { rows: BugRow[]; page_of: Map<number, numb
     <>
       {shown.map((row) => {
         const title = row.title || 'Not read yet'
-        return <a key={row.id} class="tied-bug" {...(link(row) ? { href: link(row) } : {})} title={title}><Passenger size={14} harm={severity_of(row.harm)} seed={row.id} /><Words kind="small" cut>{title}</Words></a>
+        return <a key={row.id} class="tied-bug" {...(link(row) ? { href: link(row) } : {})} title={title}><Passenger size={14} harm={severity_of(row.harm)} seed={row.id} /><Words kind="small">{title}</Words></a>
       })}
       {more > 0 && <button class="more" onClick={() => show(true)}><Words kind="small" firm>{`+${more}`}</Words></button>}
     </>
