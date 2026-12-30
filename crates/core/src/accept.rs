@@ -1,7 +1,35 @@
 use crate::{Action, Candidate, Outcome, Severity, Step, pace::HOUR_MS, schedule::ordinary_turn};
 use serde::{Deserialize, Serialize};
 use std::cmp::Reverse;
+use std::collections::{BTreeMap, BTreeSet};
 
+#[derive(Default)]
+pub struct Refusal {
+    pub tests: Vec<String>,
+    pub text: String,
+}
+
+#[derive(Default)]
+pub struct Checks {
+    pub passed: BTreeSet<String>,
+    pub failed: BTreeMap<String, Refusal>,
+}
+
+impl Checks {
+    pub fn regressions<'a>(&'a self, before: &Self) -> Vec<(&'a String, &'a Refusal)> {
+        let new = |&(name, failure): &(&String, &Refusal)| {
+            if let Some(old) = before.failed.get(name) {
+                return !old.tests.is_empty()
+                    && failure.tests.iter().any(|t| !old.tests.contains(t));
+            }
+            before.passed.contains(name)
+        };
+        let found = self.failed.iter().filter(new).collect::<Vec<_>>();
+        assert!(found.len() <= self.failed.len());
+        assert!(found.iter().all(|(name, _)| !name.is_empty()));
+        found
+    }
+}
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Gate {
@@ -64,6 +92,7 @@ pub struct Open {
     pub id: u64,
     pub place: Place,
     pub priority: Priority,
+    pub retry: bool,
     pub is_taken: bool,
     pub is_apart: bool,
     pub sent_ms: Option<u64>,
@@ -177,7 +206,7 @@ pub fn due_in_order(open: &[Open], now_ms: u64) -> Vec<&Open> {
             matches!(fix.place, Place::Checking | Place::Successor) && fix.in_flight(now_ms);
         let leading = checking && fix.place == Place::Checking;
         (
-            pending, !leading, !critical, !checking, harm, !fresh, since_ms, fix.id,
+            pending, fix.retry, !leading, !critical, !checking, harm, !fresh, since_ms, fix.id,
         )
     };
     let mut due: Vec<_> = turns(open, now_ms).filter(is_due).collect();
@@ -351,5 +380,42 @@ impl Phase {
             Wait | Stale => {}
         }
         next
+    }
+}
+
+impl Refusal {
+    pub fn mentions(&self, name: &str) -> bool {
+        let word = |c: char| c.is_alphanumeric() || c == '_';
+        let has = |line: &str| {
+            line.match_indices(name).any(|(at, _)| {
+                let left = line[..at].chars().next_back();
+                let right = line[at + name.len()..].chars().next();
+                !left.is_some_and(word) && !right.is_some_and(word)
+            })
+        };
+        !name.is_empty() && (has(&self.text) || self.tests.iter().any(|test| has(test)))
+    }
+}
+impl Refusal {
+    pub fn partition(&self, whole: &Candidate, mut named: Vec<usize>) -> Vec<(usize, String)> {
+        let edit = &whole.edit;
+        let count = whole.proof.rest.len() + 1;
+        assert!(count > 1);
+        assert!(named.iter().all(|nr| *nr < count));
+        let mut paths = vec![];
+        for (nr, part) in edit.parts.iter().enumerate() {
+            if part.test.as_deref().is_some_and(|test| self.mentions(test)) {
+                named.push(nr);
+            } else if part
+                .pieces
+                .iter()
+                .filter_map(|&at| edit.edits.get(at))
+                .any(|e| self.mentions(&e.path))
+            {
+                paths.push(nr);
+            }
+        }
+        let apart = partition(count, &named, &paths);
+        apart.into_iter().map(|nr| (nr, String::new())).collect()
     }
 }

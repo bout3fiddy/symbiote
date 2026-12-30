@@ -71,6 +71,7 @@ fn in_turn(open: &[Row], own: Option<u64>) -> Vec<Open> {
                 _ => job.phase.place(job.merged_nr),
             },
             priority: Priority::default(),
+            retry: job.tries > 0 || job.batch.is_some() || job.blocked_ms.is_some(),
             is_taken: row.state == Progress::Taken,
             is_apart: is_apart(row, job),
             sent_ms: matches!(job.phase, Phase::Checking(_)).then_some(job.sent_ms),
@@ -154,20 +155,19 @@ impl Main {
         nr
     }
 
-    pub(super) fn excuses(
+    pub(super) fn waits(
         &self,
-        repo: &Repo,
         fix: &mut Claimed,
         remote: &mut impl Remote,
         current: &str,
+        gate: Gate,
     ) -> Result<bool> {
         assert!(!fix.job.is_merged());
         let (policy, base) = (&fix.policy, fix.job.parent());
         assert_ne!(fix.job.phase.sha(), Some(&**base));
         if current != base {
-            return Ok(remote.checks(policy, &policy.branch, base)? != Gate::Passed);
+            return Ok(gate != Gate::Passed);
         }
-        let gate = repo.main_checks(remote, policy, base)?;
         let waits = matches!(gate, Gate::Failed | Gate::Running);
         if waits {
             fix.job.blocked_ms.get_or_insert(crate::now_ms()?);
@@ -180,6 +180,19 @@ impl Main {
 }
 
 impl Claimed {
+    pub(super) fn waiting(row: &Row) -> Result<Self> {
+        assert_eq!(row.state, Progress::Waiting);
+        assert!(row.outcome.is_none());
+        let job = row.approval()?;
+        Ok(Self {
+            id: row.run.context("missing run")?,
+            policy: job.policy.clone().context("missing policy")?,
+            job: job.clone(),
+            row: row.clone(),
+            ahead: None,
+        })
+    }
+
     pub(super) fn changed(&self) -> Row {
         assert_eq!(self.row.run, Some(self.id));
         assert_eq!(self.job.policy.as_ref(), Some(&self.policy));
@@ -336,9 +349,11 @@ impl Repo {
         let row = |id| &open[open.binary_search_by_key(&id, |r| r.id).expect("open fix")];
         let mut next = row(first.id);
         assert!(next.after_ms <= now_ms && !held.contains(&next.id));
-        let peers = due
-            .iter()
-            .take_while(|f| f.place == Place::InLine && f.priority.harm == first.priority.harm);
+        let peers = due.iter().take_while(|f| {
+            f.place == Place::InLine
+                && f.retry == first.retry
+                && f.priority.harm == first.priority.harm
+        });
         if peers.clone().nth(1).is_some() {
             let now = crate::now_ms()?;
             for fix in peers {
@@ -371,6 +386,9 @@ impl Repo {
         }
         let head = position(&fixes, now_ms);
         assert_ne!(head, Some(row.id));
+        if !selected.retry && fixes.iter().any(|fix| Some(fix.id) == head && fix.retry) {
+            return Ok(None);
+        }
         Ok(open.into_iter().find(|row| Some(row.id) == head))
     }
 

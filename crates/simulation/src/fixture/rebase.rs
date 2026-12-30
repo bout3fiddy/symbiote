@@ -753,6 +753,7 @@ pub(super) struct MemHost {
     chain: BTreeMap<String, (String, String)>,
     pub(super) red: bool,
     told: BTreeMap<String, Gate>,
+    faults: BTreeMap<String, Vec<(&'static str, &'static str)>>,
     checked: Vec<String>,
     pub(super) main_running: bool,
     branch_running: bool,
@@ -767,6 +768,7 @@ pub(super) struct MemHost {
     rerun: Option<String>,
     reruns: u32,
     merges: u32,
+    cancelled: Vec<String>,
     deletes: u32,
     pub(super) kept: u32,
     frail: Option<Repo>,
@@ -939,18 +941,39 @@ impl symbiote_engine::acceptance::Remote for &mut MemHost {
         self.failures = self.failures.saturating_sub(allowed.into());
         Ok(allowed)
     }
-    fn failure(
+    fn results(
         &mut self,
-        _: &symbiote_engine::acceptance::Policy,
-        name: &str,
+        policy: &symbiote_engine::acceptance::Policy,
+        branch: &str,
         head: &str,
-    ) -> Result<symbiote_engine::acceptance::Refusal> {
-        let open = Some((name.to_owned(), head.to_owned()));
-        let known = self.others.get(name).is_some_and(|tip| tip == head);
+    ) -> Result<symbiote_core::accept::Checks> {
+        assert!(branch == policy.branch || branch.starts_with("symbiote/"));
+        let mut results = symbiote_core::accept::Checks::default();
+        for name in ["platform", "integration"] {
+            results.passed.insert(name.to_owned());
+        }
+        for &(name, log) in self.faults.get(head).into_iter().flatten() {
+            assert!(results.passed.remove(name));
+            let failure = symbiote_core::accept::Refusal {
+                text: log.into(),
+                tests: log
+                    .strip_prefix("(fail) ")
+                    .map(String::from)
+                    .into_iter()
+                    .collect(),
+            };
+            assert!(results.failed.insert(name.into(), failure).is_none());
+        }
+        if branch == policy.branch || !results.failed.is_empty() {
+            return Ok(results);
+        }
+        let open = Some((branch.to_owned(), head.to_owned()));
+        let known = self.others.get(branch).is_some_and(|tip| tip == head);
         assert!(known || self.branch == open, "asked about another fix");
         self.lost_writes += u32::from(self.lost_writes == LOG);
         self.lose(SILENCE)?;
-        Ok(symbiote_engine::acceptance::Refusal {
+        let (name, text) = REFUSAL.split_once(":\n").context("missing check name")?;
+        let failure = symbiote_engine::acceptance::Refusal {
             tests: match self.naming {
                 Naming::Member(test) => vec![test.into()],
                 Naming::Same => vec!["short lines".into()],
@@ -959,9 +982,22 @@ impl symbiote_engine::acceptance::Remote for &mut MemHost {
             },
             text: match self.naming {
                 Naming::Member(test) => format!("(fail) {test}"),
-                _ => REFUSAL.into(),
+                _ => text.into(),
             },
-        })
+        };
+        results.failed.insert(name.into(), failure);
+        Ok(results)
+    }
+    fn cancel(
+        &mut self,
+        _: &symbiote_engine::acceptance::Policy,
+        name: &str,
+        head: &str,
+    ) -> Result<()> {
+        assert!(name.starts_with("symbiote/"));
+        assert!(!head.is_empty());
+        self.cancelled.push(head.to_owned());
+        Ok(())
     }
     fn delete_branch(&mut self, _: &symbiote_engine::acceptance::Policy, name: &str) -> Result<()> {
         self.lose(4)?;

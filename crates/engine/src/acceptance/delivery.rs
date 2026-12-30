@@ -12,6 +12,7 @@ enum Failure {
     Recheck(Outcome),
     Local(String),
     Remote(Refusal),
+    Regression(Refusal),
 }
 
 struct Observation {
@@ -70,7 +71,12 @@ impl Repo {
         let is_known = fix.job.matches_run(&trace.run);
         let settled = matches!(fix.job.phase, Phase::Monitoring(_) | Phase::Merging(_));
         if !(settled || trace.can_be_sent() && is_known) {
-            return self.close::<R>(fix, None, Gate::Missing, Failure::Stale);
+            let mut remote = if fix.job.phase.sha().is_some() {
+                open()?
+            } else {
+                None
+            };
+            return self.close(fix, remote.as_mut(), Gate::Missing, Failure::Stale);
         }
         ensure!(is_known, "pending identity mismatch");
         let Some(mut remote) = open()? else {
@@ -94,16 +100,19 @@ impl Repo {
         assert!(!fix.job.is_merged());
         let previous = fix.job.clone();
         let retry = matches!(failure, Failure::Remote(_));
-        let send_back = retry || matches!(failure, Failure::Displaced);
+        let send_back = matches!(
+            failure,
+            Failure::Remote(_) | Failure::Regression(_) | Failure::Displaced
+        );
         let stale = matches!(failure, Failure::Stale);
         let outcome = match failure {
-            Failure::Remote(_) => Outcome::Rejected,
+            Failure::Remote(_) | Failure::Regression(_) => Outcome::Rejected,
             Failure::Recheck(end) => end,
             _ => Outcome::Stale,
         };
         assert_ne!(outcome, Outcome::Landed);
         let told = match failure {
-            Failure::Remote(told) => told,
+            Failure::Remote(told) | Failure::Regression(told) => told,
             Failure::Local(text) => Refusal {
                 text,
                 tests: vec![],
@@ -156,7 +165,25 @@ impl Repo {
         {
             return self.discard(fix, remote);
         }
+        if matches!(fix.job.phase, Phase::Checking(_))
+            && fix.job.proven_on.is_none()
+            && self.green_head(fix, &main, remote)?
+        {
+            return Ok(Step::Rests(Next::Merge, Gate::Passed));
+        }
         let observed = self.observe(fix, remote)?;
+        self.advance(fix, &main, remote, observed)
+    }
+
+    fn advance(
+        &self,
+        fix: &mut Claimed,
+        main: &Main,
+        remote: &mut impl Remote,
+        observed: Observation,
+    ) -> Result<Step> {
+        assert_eq!(fix.row.state, Progress::Taken);
+        assert!(observed.next != Next::Merge || observed.gate == Gate::Passed);
         if fix.job.on.is_some() && observed.next == Next::Rebase {
             return self.discard(fix, remote);
         }
@@ -167,18 +194,14 @@ impl Repo {
             is_due && observed.gate == Gate::Missing && overdue(fix.job.sent_ms, crate::now_ms()?);
         let absent = observed.next == Next::Stale && observed.branch.is_none();
         let unproven = fix.job.proven_on.is_some();
-        let waiting = observed.next == Next::Wait
-            || unproven && matches!(observed.next, Next::Merge | Next::Reject);
+        let waiting = observed.next == Next::Wait || unproven && observed.next == Next::Merge;
         let parked = fix.job.blocked_ms.is_some() && (waiting || absent);
         if is_late || parked {
-            if main.excuses(self, fix, remote, &observed.current)? {
+            let (gate, _) = self.main_checks(remote, &fix.policy, fix.job.parent())?;
+            if main.waits(fix, remote, &observed.current, gate)? {
                 return self.wait_for_main(fix, remote);
             }
             fix.job.blocked_ms = None;
-            if absent {
-                fix.job.unpublish();
-                return Ok(Step::Rests(Next::Retry, observed.gate));
-            }
         }
         let is_open = is_due
             || fix.job.phase == Phase::Preparing
@@ -196,17 +219,18 @@ impl Repo {
                 _ => {}
             }
         }
-        if is_late {
-            fix.job.unpublish();
+        if is_late || parked && absent {
+            self.release(fix, false, false)?;
+            fix.job.clear_branch(remote)?;
             return Ok(Step::Rests(Next::Retry, observed.gate));
         }
         if is_due && fix.job.proven_on.is_some() {
             return Ok(Step::Rests(Next::Wait, observed.gate));
         }
         if observed.next == Next::Rebase {
-            return self.advance_rebase(fix, &main, remote, observed);
+            return self.advance_rebase(fix, main, remote, observed);
         }
-        self.advance_delivery(fix, &main, remote, observed)
+        self.advance_delivery(fix, main, remote, observed)
     }
 
     fn discard(&self, fix: &mut Claimed, remote: &mut impl Remote) -> Result<Step> {
@@ -254,7 +278,6 @@ impl Repo {
         let current = &observed.current;
         if is_red
             && fix.job.riders().is_empty()
-            && fix.job.blocked_ms.is_none()
             && let step @ (Step::Ended(_) | Step::Rests(Next::Rebase, _)) =
                 self.settle_failure(fix, main, remote, current)?
         {
@@ -284,7 +307,10 @@ impl Repo {
         assert_eq!(bundle.ticket.id, id);
         assert!(bundle.ticket.proposal.is_some());
         ensure!(
-            bundle.allowed && Some(self.binding()?) == job.policy && bundle.tree == job.tree,
+            bundle.allowed
+                && job.matches_run(&bundle.ticket)
+                && Some(self.binding()?) == job.policy
+                && bundle.tree == job.tree,
             "policy or tree changed"
         );
         Ok(bundle)
@@ -380,11 +406,11 @@ impl Repo {
                 let head = observed.branch.context("missing branch")?;
                 fix.job.phase = Phase::Checking(head);
             }
-            Next::Merge => {
-                let head = observed.branch.context("missing candidate")?;
-                self.merge_candidate(fix, main, remote, head)?;
+            Next::Merge => self.merge_candidate(fix, main, remote, &mut [])?,
+            Next::Monitor => {
+                let _ = fix.job.clear_branch(remote);
+                self.record_merge(fix, main, &mut [])?;
             }
-            Next::Monitor => self.record_merge(fix, main)?,
             Next::Learn => return self.settle_landing(fix, main, remote, observed),
             Next::Reject => return self.settle_failure(fix, main, remote, &observed.current),
             Next::Stale if fix.job.is_merged() => {
@@ -399,7 +425,10 @@ impl Repo {
             }
             Next::Retry => match &fix.job.phase {
                 Phase::Merging(head) => fix.job.phase = Phase::Checking(head.clone()),
-                _ => self.release(fix, true, false)?,
+                _ => {
+                    self.release(fix, true, false)?;
+                    fix.job.clear_branch(remote)?;
+                }
             },
             Next::Wait if fix.job.is_merged() && gate == Gate::Missing => {
                 remote.rerun(&fix.policy, &observed.current)?;
@@ -472,7 +501,7 @@ impl Repo {
             let is_kept = head == current || remote.contains(policy, head, current)?;
             let mut receipt = job.receipt(Outcome::Landed, gate, Some(own))?;
             if receipt.is_red_after() {
-                let before = self.main_checks(remote, policy, job.parent())?;
+                let (before, _) = self.main_checks(remote, policy, job.parent())?;
                 if [own, before].contains(&Gate::Running) {
                     return Ok(None);
                 }
@@ -547,21 +576,21 @@ impl Repo {
         remote: &mut impl Remote,
         policy: &Policy,
         base: &str,
-    ) -> Result<Gate> {
+    ) -> Result<(Gate, String)> {
         let mut at = base.to_owned();
         assert!(!policy.branch.is_empty());
         for _ in 0..SETTLED_MAX {
             assert!(sha(&at));
             let gate = remote.checks(policy, &policy.branch, &at)?;
             if gate != Gate::Missing {
-                return Ok(gate);
+                return Ok((gate, at));
             }
             match self.git(&["rev-parse", "--verify", &format!("{at}^")]) {
                 Ok(before) => at = before,
                 Err(_) => break,
             }
         }
-        Ok(Gate::Missing)
+        Ok((Gate::Missing, at))
     }
 
     fn wait_for_main(&self, fix: &Claimed, remote: &mut impl Remote) -> Result<Step> {
@@ -583,16 +612,44 @@ impl Repo {
         current: &str,
     ) -> Result<Step> {
         assert!(matches!(fix.job.phase, Phase::Checking(_)));
-        if main.excuses(self, fix, remote, current)? {
-            return self.wait_for_main(fix, remote);
-        }
         let head = fix.job.phase.sha().context("missing checked revision")?;
         assert_ne!(head, fix.job.parent());
-        let told = remote.failure(&fix.policy, &fix.job.branch, head);
-        if told.is_err() {
-            remote.current(&fix.policy)?;
+        let policy = &fix.policy;
+        let results = remote.results(policy, &fix.job.branch, head)?;
+        let parent = fix.job.parent();
+        let (gate, base) = self.main_checks(remote, policy, parent)?;
+        let before = if results.failed.is_empty() || gate == Gate::Missing {
+            Checks::default()
+        } else {
+            remote.results(policy, &policy.branch, &base)?
+        };
+        let mut failures = results.regressions(&before);
+        let retry = failures.is_empty();
+        if retry {
+            let gate = if base == *parent || current == parent {
+                gate
+            } else {
+                Gate::Missing
+            };
+            if fix.job.blocked_ms.is_some() && current != parent
+                || main.waits(fix, remote, current, gate)?
+            {
+                return self.wait_for_main(fix, remote);
+            }
+            failures.extend(&results.failed);
         }
-        let failed = Failure::Remote(told.unwrap_or_default());
+        let mut told = Refusal::default();
+        for (name, why) in failures {
+            assert!(!name.is_empty());
+            told.tests.extend_from_slice(&why.tests);
+            told.text += &format!("{name}:\n{}\n\n", why.text);
+        }
+        told.text.truncate(told.text.trim_end().len());
+        let failed = if retry {
+            Failure::Remote(told)
+        } else {
+            Failure::Regression(told)
+        };
         self.close(fix, Some(remote), Gate::Failed, failed)
     }
 
@@ -680,16 +737,88 @@ impl Repo {
         Ok(true)
     }
 
-    fn record_merge(&self, fix: &mut Claimed, main: &Main) -> Result<()> {
-        let head = fix.job.landed(main)?;
+    fn green_head(&self, fix: &mut Claimed, main: &Main, remote: &mut impl Remote) -> Result<bool> {
+        assert!(matches!(fix.job.phase, Phase::Checking(_)));
+        assert!(fix.job.proven_on.is_none());
+        let open = self.deliveries()?;
+        let mut above: Vec<Claimed> = vec![];
+        for _ in 0..open.len() {
+            let last = above.last().unwrap_or(fix);
+            let follows = |row: &&Row| {
+                row.state == Progress::Waiting
+                    && row.approval().is_ok_and(|job| {
+                        job.policy == fix.job.policy
+                            && job.proven_on.is_none()
+                            && matches!(job.phase, Phase::Checking(_) | Phase::Publishing(_))
+                            && job
+                                .on
+                                .as_ref()
+                                .is_some_and(|on| on.matches(last.row.id, &last.job))
+                    })
+            };
+            let Some(row) = open.iter().find(follows) else {
+                break;
+            };
+            assert_ne!(row.id, last.row.id);
+            above.push(Claimed::waiting(row)?);
+        }
+        for at in (0..above.len()).rev() {
+            let tip = &mut above[at];
+            let head = tip.job.phase.sha().context("missing tip")?.to_owned();
+            if remote.checks(&tip.policy, &tip.job.branch, &head)? != Gate::Passed {
+                continue;
+            }
+            if remote.current(&fix.policy)? != *fix.job.parent() {
+                return Ok(false);
+            }
+            if fix.job.on.is_some() {
+                self.follow_main(fix.job.parent())?;
+            }
+            tip.job.phase = Phase::Checking(head);
+            if self.refusal(tip)?.is_some() {
+                continue;
+            }
+            assert!(tip.job.proven_on.is_none());
+            match self.merge_candidate(fix, main, remote, &mut above[..=at]) {
+                Err(error) if error.is::<Unfit>() => continue,
+                result => return result.map(|_| fix.job.is_merged()),
+            }
+        }
+        Ok(false)
+    }
+
+    fn record_merge(&self, fix: &mut Claimed, main: &Main, above: &mut [Claimed]) -> Result<()> {
+        let nr = main.next_nr();
+        let mut head = fix.job.landed(nr)?;
         assert_ne!(head, *fix.job.parent());
+        for (index, next) in above.iter_mut().enumerate() {
+            assert_eq!(next.job.parent(), &head);
+            head = next.job.landed(nr + index as u32 + 1)?;
+        }
         let wake = "UPDATE line SET after_ms = 0, body = json_set(body, '$.sent_ms', ?2)
             WHERE kind = 'approval' AND state = 'waiting' AND body ->> '$.on.sha' = ?1";
         fix.save(self, |db| {
+            Self::save_above(db, above)?;
             let count = db.execute(wake, (head, crate::now_ms()?))?;
             assert!(count <= OPEN_MAX as usize);
             Ok(())
         })
+    }
+
+    fn save_above(db: &Saving<'_>, above: &mut [Claimed]) -> Result<()> {
+        assert!(above.len() < OPEN_MAX as usize);
+        for next in above {
+            assert_eq!(next.row.state, Progress::Waiting);
+            assert!(next.job.on.is_some());
+            assert_eq!(next.job.phase.sha(), next.row.approval()?.phase.sha());
+            ensure!(
+                line::row(db, next.row.id)? == next.row,
+                "a successor went on"
+            );
+            shared::rewrite(db, next.row.id, &next.job)?;
+            next.row = next.changed();
+        }
+        Ok(())
     }
 
     fn merge_candidate(
@@ -697,26 +826,45 @@ impl Repo {
         fix: &mut Claimed,
         main: &Main,
         remote: &mut impl Remote,
-        head: String,
+        above: &mut [Claimed],
     ) -> Result<()> {
-        assert_eq!(fix.job.phase, Phase::Checking(head.clone()));
+        let tip = above.last().unwrap_or(fix);
+        let head = tip.job.phase.sha().context("missing candidate")?.to_owned();
+        assert_eq!(tip.job.phase, Phase::Checking(head.clone()));
         assert_ne!(head, *fix.job.parent());
-        assert_eq!(fix.job.verified_tree.as_ref(), Some(fix.job.checked_tree()));
-        assert!(fix.job.proven_on.is_none());
-        self.verify_links(fix, remote, &head)?;
-        self.write_allowed(fix.id, &fix.job)?;
+        assert_eq!(tip.job.verified_tree.as_ref(), Some(tip.job.checked_tree()));
+        for one in std::iter::once(&*fix).chain(above.iter()) {
+            assert!(one.job.proven_on.is_none());
+            let sha = one.job.phase.sha().context("missing candidate")?;
+            self.verify_links(one, remote, sha)?;
+            if remote.branch(&one.policy, &one.job.branch)?.as_deref() != Some(sha) {
+                return Ok(());
+            }
+        }
         ensure!(
-            remote.current(&fix.policy)? == *fix.job.parent()
-                && remote.branch(&fix.policy, &fix.job.branch)?.as_ref() == Some(&head),
+            remote.current(&fix.policy)? == *fix.job.parent(),
             "remote moved"
         );
-        fix.job.blocked_ms = None;
-        fix.job.phase = Phase::Merging(head.clone());
-        let (id, passed) = (fix.id, fix.job.recovered(vec![]));
-        fix.save(self, |db| journal::flaked(db, id, passed))?;
+        for one in std::iter::once(&mut *fix).chain(above.iter_mut()) {
+            one.job.blocked_ms = None;
+            let sha = one.job.phase.sha().context("missing candidate")?.to_owned();
+            one.job.phase = Phase::Merging(sha);
+        }
+        let tip = above.last_mut().unwrap_or(fix);
+        let (id, passed) = (tip.id, tip.job.recovered(vec![]));
+        fix.save(self, |db| {
+            Self::save_above(db, above)?;
+            journal::flaked(db, id, passed)
+        })?;
         assert_eq!(fix.row.approval()?.phase, fix.job.phase);
         if remote.merge(&fix.policy, &head)? == Merge::Refused {
-            fix.job.phase = Phase::Checking(head);
+            for one in std::iter::once(&mut *fix).chain(above.iter_mut()) {
+                let sha = one.job.phase.sha().context("missing candidate")?.to_owned();
+                one.job.phase = Phase::Checking(sha);
+            }
+            if !above.is_empty() {
+                return fix.save(self, |db| Self::save_above(db, above));
+            }
             if remote.current(&fix.policy)? != *fix.job.parent() {
                 return Ok(());
             }
@@ -728,8 +876,11 @@ impl Repo {
             fix.save(self, |_| Ok(()))?;
             bail!("GitHub refused the merge, review permissions and required checks or refuse it");
         }
-        self.record_merge(fix, main)?;
-        let _ = fix.job.clear_branch(remote);
+        for one in std::iter::once(&*fix).chain(above.iter()).take(above.len()) {
+            let _ = one.job.clear_branch(remote);
+        }
+        self.record_merge(fix, main, above)?;
+        let _ = above.last().unwrap_or(fix).job.clear_branch(remote);
         Ok(())
     }
 }

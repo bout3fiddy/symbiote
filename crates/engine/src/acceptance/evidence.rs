@@ -260,16 +260,34 @@ impl Repo {
         let inventory = self.proposal_inventory(&trace)?;
         let mut expected = trace.run.base.clone();
         if let Some(on) = on {
-            expected.head.clone_from(&on.sha);
-            let tree = self.git(&["rev-parse", &format!("{}^{{tree}}", on.sha)])?;
-            ensure!(tree == on.tree, "another parent tree");
+            expected.head = self.stack_base(on.clone())?;
             ensure!(
-                self.moved(&trace, &tree)?.is_empty(),
+                self.moved(&trace, &on.tree)?.is_empty(),
                 "the preceding fix overlaps"
             );
         }
         ensure!(inventory.base == expected, "stale base");
         self.gather(trace, &inventory).context(super::Unfit(id))
+    }
+
+    fn stack_base(&self, mut link: super::Member) -> Result<String> {
+        for _ in 0..super::OPEN_MAX {
+            let parent = self.row(link.row)?;
+            let job = parent.approval()?;
+            ensure!(link.matches(parent.id, job), "another parent tree");
+            if job.is_merged() {
+                let tree = self.git(&["rev-parse", &format!("{}^{{tree}}", link.sha)])?;
+                ensure!(tree == link.tree, "another parent tree");
+                return Ok(link.sha);
+            }
+            assert!(job.phase.sha().is_some());
+            let Some(on) = &job.on else {
+                return Ok(job.base.clone());
+            };
+            assert_ne!(on.row, parent.id);
+            link.clone_from(on);
+        }
+        bail!("circular stack")
     }
 
     fn gather(&self, trace: Trace, inventory: &crate::Inventory) -> Result<Bundle> {

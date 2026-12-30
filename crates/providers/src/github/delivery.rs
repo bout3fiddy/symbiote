@@ -6,7 +6,7 @@ use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
 use symbiote_core::accept::{Gate, Merge, may_rerun};
-use symbiote_engine::acceptance::{Bundle, Policy, Refusal, Remote, SignIn};
+use symbiote_engine::acceptance::{Bundle, Checks, Policy, Refusal, Remote, SignIn};
 
 const SUITES_MAX: usize = 8;
 const FAILED_JOBS_MAX: usize = 3;
@@ -98,11 +98,6 @@ fn matches_commit(commit: &Value, tree: &str, base: &str) -> Result<()> {
     Ok(())
 }
 
-fn failed(list: &Value) -> impl Iterator<Item = &Value> {
-    let failed = |item: &&Value| item["conclusion"] == "failure";
-    list.as_array().into_iter().flatten().filter(failed)
-}
-
 fn plain(line: &str) -> String {
     let mut parts = line.split('\u{1b}');
     let mut text = parts.next().unwrap_or_default().to_owned();
@@ -160,7 +155,10 @@ pub fn symptoms(log: &str) -> [Vec<String>; 2] {
 }
 
 fn page<'a>(v: &'a Value, name: &str) -> Result<&'a [Value]> {
-    assert!(matches!(name, "check_runs" | "check_suites"));
+    assert!(matches!(
+        name,
+        "check_runs" | "check_suites" | "workflow_runs"
+    ));
     let list = v[name].as_array().context("missing GitHub check list")?;
     ensure!(
         list.len() <= PAGE_MAX && v["total_count"] == list.len(),
@@ -206,6 +204,46 @@ impl Github {
                 .header("Authorization", format!("Bearer {}", self.token))
                 .call(),
         )
+    }
+
+    fn suites(&self, p: &Policy, head: &str) -> Result<Value> {
+        revision(head)?;
+        let data = self.get(
+            p,
+            &format!(
+                "commits/{head}/check-suites?app_id={}&per_page={PAGE_MAX}",
+                p.app_id
+            ),
+        )?;
+        let all = page(&data, "check_suites")?;
+        ensure!(all.len() <= SUITES_MAX, "too many check suites");
+        assert!(all.len() <= PAGE_MAX);
+        assert!(p.app_id > 0);
+        Ok(data)
+    }
+
+    fn jobs(&self, p: &Policy, head: &str, suite: &Value) -> Result<Value> {
+        let id = suite["id"].as_u64().context("missing suite id")?;
+        let data = self.get(
+            p,
+            &format!("check-suites/{id}/check-runs?filter=latest&per_page={PAGE_MAX}"),
+        )?;
+        let jobs = page(&data, "check_runs")?;
+        ensure!(
+            suite["latest_check_runs_count"] == jobs.len(),
+            "check list changed"
+        );
+        for job in jobs {
+            ensure!(
+                job["head_sha"] == head
+                    && job["app"]["id"] == p.app_id
+                    && job["check_suite"]["id"] == id,
+                "unexpected check source"
+            );
+        }
+        assert!(jobs.len() <= PAGE_MAX);
+        assert_eq!(suite["head_sha"], head);
+        Ok(data)
     }
 
     fn log(&self, policy: &Policy, job: u64) -> Result<String> {
@@ -367,15 +405,8 @@ impl Remote for Github {
             p.validate()?;
             return Ok(Gate::Passed);
         }
-        let data = self.get(
-            p,
-            &format!(
-                "commits/{head}/check-suites?app_id={}&per_page={PAGE_MAX}",
-                p.app_id
-            ),
-        )?;
-        let all = page(&data, "check_suites")?;
-        ensure!(all.len() <= SUITES_MAX, "too many check suites");
+        let suites = self.suites(p, head)?;
+        let all = page(&suites, "check_suites")?;
         assert!(!required.is_empty());
         assert!(required.len() <= PAGE_MAX);
         assert!(p.app_id > 0);
@@ -391,23 +422,9 @@ impl Remote for Github {
                 Gate::Passed => {}
                 gate => return Ok(gate),
             }
-            let id = suite["id"].as_u64().context("missing suite id")?;
-            let data = self.get(
-                p,
-                &format!("check-suites/{id}/check-runs?filter=latest&per_page={PAGE_MAX}"),
-            )?;
+            let data = self.jobs(p, head, suite)?;
             let jobs = page(&data, "check_runs")?;
-            ensure!(
-                suite["latest_check_runs_count"] == jobs.len(),
-                "check list changed"
-            );
             for job in jobs {
-                ensure!(
-                    job["head_sha"] == head
-                        && job["app"]["id"] == p.app_id
-                        && job["check_suite"]["id"] == id,
-                    "unexpected check source"
-                );
                 if job["status"] != "completed" {
                     return Ok(Gate::Running);
                 }
@@ -497,23 +514,79 @@ impl Remote for Github {
         Ok(false)
     }
 
-    fn failure(&mut self, p: &Policy, branch: &str, head: &str) -> Result<Refusal> {
-        revision(head)?;
-        candidate_ref(p, branch)?;
-        let query = format!("actions/runs?head_sha={head}&branch={branch}&per_page={SUITES_MAX}");
-        let mut told = Refusal::default();
-        for run in failed(&self.get(p, &query)?["workflow_runs"]) {
-            let id = run["id"].as_u64().context("missing run id")?;
-            let jobs = format!("actions/runs/{id}/jobs?filter=latest&per_page={PAGE_MAX}");
-            for job in failed(&self.get(p, &jobs)?["jobs"]).take(FAILED_JOBS_MAX) {
-                let log = self.log(p, job["id"].as_u64().context("missing job id")?)?;
-                let [lines, tests] = symptoms(&log);
-                told.tests.extend(tests);
-                told.text += &format!("{}:\n{}\n\n", field(job, "name")?, lines.join("\n"));
+    fn results(&mut self, p: &Policy, branch: &str, head: &str) -> Result<Checks> {
+        let data = self.suites(p, head)?;
+        let suites = page(&data, "check_suites")?;
+        let mut results = Checks::default();
+        for suite in suites.iter().filter(|s| s["head_branch"] == branch) {
+            ensure!(
+                suite["head_sha"] == head && suite["app"]["id"] == p.app_id,
+                "unexpected check suite"
+            );
+            let data = self.jobs(p, head, suite)?;
+            let mut read = 0;
+            for job in page(&data, "check_runs")? {
+                let name = field(job, "name")?;
+                if name.trim().is_empty() || job["status"] != "completed" {
+                    continue;
+                }
+                if job["conclusion"] == "success" {
+                    results.passed.insert(name.to_owned());
+                    continue;
+                }
+                if job["conclusion"] != "failure" {
+                    continue;
+                }
+                let id = job["id"]
+                    .as_u64()
+                    .filter(|id| *id > 0)
+                    .context("missing job id")?;
+                let summary = job["output"]["summary"].as_str();
+                let log = (read < FAILED_JOBS_MAX)
+                    .then(|| self.log(p, id).ok())
+                    .flatten();
+                read += 1;
+                let log = log.as_deref().or(summary).unwrap_or_default();
+                let [lines, tests] = symptoms(log);
+                let tail = log.lines().rev().take(SYMPTOMS_MAX).map(plain);
+                let mut tail: Vec<_> = tail.collect();
+                tail.reverse();
+                let text = [lines, tail].concat().join("\n");
+                results.failed.insert(name.into(), Refusal { text, tests });
             }
         }
-        told.text.truncate(told.text.trim_end().len());
-        Ok(told)
+        assert!(results.failed.len() <= SUITES_MAX * PAGE_MAX);
+        assert!(results.passed.len() <= SUITES_MAX * PAGE_MAX);
+        Ok(results)
+    }
+
+    fn cancel(&mut self, p: &Policy, branch: &str, head: &str) -> Result<()> {
+        candidate_ref(p, branch)?;
+        revision(head)?;
+        assert_ne!(branch, p.branch);
+        let query = format!("actions/runs?head_sha={head}&branch={branch}&per_page={PAGE_MAX}");
+        let data = self.get(p, &query)?;
+        for run in page(&data, "workflow_runs")? {
+            if run["head_sha"] != head
+                || run["head_branch"] != branch
+                || run["status"] == "completed"
+            {
+                continue;
+            }
+            let id = run["id"].as_u64().context("missing run id")?;
+            assert!(id > 0);
+            let url = endpoint(p, &format!("actions/runs/{id}/cancel"))?;
+            let result = self
+                .api
+                .0
+                .post(url)
+                .header("Authorization", format!("Bearer {}", self.token))
+                .send_empty();
+            if !matches!(result, Err(ureq::Error::StatusCode(409))) {
+                result?;
+            }
+        }
+        Ok(())
     }
 
     fn delete_branch(&mut self, p: &Policy, branch: &str) -> Result<()> {

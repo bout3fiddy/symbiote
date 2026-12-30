@@ -16,6 +16,14 @@ pub(super) struct Member {
     pub(super) tree: String,
 }
 
+impl Member {
+    pub(super) fn matches(&self, row: u64, job: &Approval) -> bool {
+        assert!(row > 0);
+        assert!(sha(&self.sha));
+        self.row == row && job.phase.sha() == Some(&self.sha) && job.checked_tree() == &self.tree
+    }
+}
+
 impl Approval {
     pub(super) fn riders(&self) -> &[Member] {
         assert!(self.group.len() != 1 || self.on.is_some());
@@ -292,13 +300,7 @@ impl Repo {
         if !self.is_tested(&trace)? || moved && !self.keeps_proof(&trace, &lead.base)? {
             return Ok(row.clone());
         }
-        let mut fix = Claimed {
-            ahead: None,
-            id,
-            policy: job.policy.clone().context("missing policy")?,
-            job: job.clone(),
-            row: row.clone(),
-        };
+        let mut fix = Claimed::waiting(row)?;
         if job.proven_on.is_some() {
             let Some(Check::Publish(proven)) = self.recheck_step(&trace, job)? else {
                 return Ok(row.clone());
@@ -411,6 +413,7 @@ impl Repo {
         let (policy, job) = (&fix.policy, &fix.job);
         assert_eq!(job.phase.sha(), Some(head));
         if job.group.is_empty() {
+            self.write_allowed(fix.id, job)?;
             return remote.verify(policy, head, &job.tree, &job.base);
         }
         self.revalidate(fix).context(Unfit(fix.id))?;
@@ -508,19 +511,5 @@ impl Repo {
         })?;
         assert_eq!(fix.job.phase, Phase::Preparing);
         Ok(())
-    }
-}
-
-impl Refusal {
-    pub(super) fn mentions(&self, name: &str) -> bool {
-        let word = |c: char| c.is_alphanumeric() || c == '_';
-        let has = |line: &str| {
-            line.match_indices(name).any(|(at, _)| {
-                let left = line[..at].chars().next_back();
-                let right = line[at + name.len()..].chars().next();
-                !left.is_some_and(word) && !right.is_some_and(word)
-            })
-        };
-        !name.is_empty() && (has(&self.text) || self.tests.iter().any(|test| has(test)))
     }
 }

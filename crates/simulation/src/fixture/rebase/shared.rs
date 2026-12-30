@@ -221,11 +221,9 @@ impl Pair {
     pub(super) fn refuse(&mut self, nr: usize) -> Result<()> {
         let row = self.row(nr)?;
         let host = &mut self.run.host;
-        let open = || match nr {
-            0 => Ok(host),
-            _ => bail!("signed in for a rider"),
-        };
-        self.run.repo.refuse(row, ("not this", false), open)?;
+        self.run
+            .repo
+            .refuse(row, ("not this", false), || Ok(host))?;
         Ok(())
     }
 }
@@ -239,7 +237,10 @@ fn strike(pair: &mut Pair, event: Event, tip: &str) -> Result<()> {
             pair.run.host.told.insert(tip.to_owned(), Gate::Failed);
         }
         Event::RedMain => pair.run.host.denied = true,
-        Event::RiderRefused => pair.refuse(1)?,
+        Event::RiderRefused => {
+            pair.refuse(1)?;
+            assert!(pair.run.host.cancelled.iter().any(|sha| sha == tip));
+        }
         Event::LeadRefused => pair.refuse(0)?,
         Event::Pushed => move_main(&mut pair.run, "notes.md", "someone else\n")?,
         Event::PartMerged => {
@@ -711,7 +712,8 @@ fn oldest(case: Sample) -> Result<()> {
     assert_eq!(run.repo.write(RATE, (high, "high", now - 1))?, 1);
     run.host.naming = Naming::Each;
     for remaining in (1..=3).rev() {
-        assert_eq!(run.repo.due_delivery(now, &|_| false)?, Some(high));
+        let due = if remaining == 3 { high } else { low };
+        assert_eq!(run.repo.due_delivery(now, &|_| false)?, Some(due));
         run.step(high)?;
         run.host.failures = remaining;
         let retry = run.step(high)?;
@@ -719,10 +721,10 @@ fn oldest(case: Sample) -> Result<()> {
     }
     let repo = Repo::open(dir.path())?;
     let due = |when| repo.due_delivery(when, &|_| false);
-    assert_eq!(due(now - 1)?, Some(high), "promoted too soon");
+    assert_eq!(due(now - 1)?, Some(low), "a retry went first");
     assert_eq!(due(now)?, Some(low), "a small fix starved");
     assert_eq!(repo.write(RATE, (high, "critical", now))?, 1);
-    assert_eq!(due(now)?, Some(high), "critical lost the fourth turn");
+    assert_eq!(due(now)?, Some(low), "a critical retry went first");
     run.step(high)?;
     run.host.failures = 4;
     assert_eq!(run.step(high)?["pending"]["tries"], 4);
@@ -733,6 +735,9 @@ fn oldest(case: Sample) -> Result<()> {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum Ahead {
+    Green(Gate),
+    Retrying,
+    Regression(bool),
     Passed,
     Failed,
     Withdrawn,
@@ -752,6 +757,12 @@ enum Ahead {
 fn successors(case: Sample) -> Result<()> {
     use Ahead::*;
     let events = [
+        Green(Gate::Missing),
+        Retrying,
+        Green(Gate::Running),
+        Green(Gate::Failed),
+        Regression(false),
+        Regression(true),
         Passed,
         Failed,
         Withdrawn,
@@ -776,10 +787,13 @@ fn successors(case: Sample) -> Result<()> {
 fn successor(case: Sample, event: Ahead) -> Result<()> {
     let dir = tempdir()?;
     let mut samples = vec![another(case, "other"), case];
-    if matches!(
-        event,
-        Ahead::Critical | Ahead::UrgentAfterMerge | Ahead::Group | Ahead::Chain
-    ) {
+    let group = matches!(event, Ahead::Group | Ahead::Green(Gate::Running));
+    if group
+        || matches!(
+            event,
+            Ahead::Critical | Ahead::UrgentAfterMerge | Ahead::Chain
+        )
+    {
         samples.insert(1, another(case, "third"));
     }
     let (run, ids) = queue(dir.path(), &samples)?;
@@ -794,13 +808,14 @@ fn successor(case: Sample, event: Ahead) -> Result<()> {
     let repo = &pair.run.repo;
     let wake = "UPDATE line SET after_ms = 0 WHERE kind = 'approval' AND run = ?1";
     assert_eq!(repo.write(wake, [next])?, 1);
-    if event == Ahead::Group {
+    if group {
         assert_eq!(repo.write(wake, [pair.ids[2]])?, 1);
     }
-    if event == Ahead::Alone {
+    if matches!(event, Ahead::Alone | Ahead::Retrying) {
         let refused = "UPDATE line SET body = json_set(body, '$.refused', ?2, '$.tries', 1)
             WHERE kind = 'approval' AND run = ?1";
-        assert_eq!(repo.write(refused, (next, format!("{next:040x}")))?, 1);
+        let retry = if event == Ahead::Alone { next } else { first };
+        assert_eq!(repo.write(refused, (retry, format!("{retry:040x}")))?, 1);
     }
     if event == Ahead::Upgrade {
         let saved = "UPDATE line SET body = json_remove(body, '$.on', '$.group', '$.blocked_ms')
@@ -816,7 +831,12 @@ fn successor(case: Sample, event: Ahead) -> Result<()> {
     let tip = sent["pending"]["phase"]["checking"]
         .as_str()
         .context("not checked")?;
-    let parent = if event == Ahead::Group { "^^" } else { "^" };
+    if event == Ahead::Retrying {
+        assert_eq!(host.parent, base, "fresh fix stacked on a failure");
+        assert!(sent["pending"]["on"].is_null());
+        return Ok(());
+    }
+    let parent = if group { "^^" } else { "^" };
     assert_eq!(repo.git(&["rev-parse", &format!("{tip}{parent}")])?, head);
     assert_eq!(host.published.len(), 2);
     assert_eq!(host.main, base);
@@ -832,22 +852,56 @@ fn successor(case: Sample, event: Ahead) -> Result<()> {
         pair.run.repo = Repo::open(dir.path())?;
         assert!(pair.run.repo.recover_workers()?.is_empty());
     }
-    let run = &mut pair.run;
-    let early = run.repo.accept_with(next, now, || Ok(Some(&mut run.host)));
-    assert!(early.is_err(), "passed its predecessor");
-    assert_eq!(pair.run.host.merges, 0);
     finish_ahead(pair, event, &head, tip)
 }
 
 fn finish_ahead(mut pair: Pair, event: Ahead, head: &str, tip: &str) -> Result<()> {
-    let (first, next) = (pair.ids[0], pair.ids[1]);
-    let stuck = matches!(event, Ahead::Stuck | Ahead::Refused);
+    let run = &mut pair.run;
+    let now = symbiote_engine::now_ms()?;
+    let early = run
+        .repo
+        .accept_with(pair.ids[1], now, || Ok(Some(&mut run.host)));
+    assert!(early.is_err(), "passed its predecessor");
+    assert_eq!(run.host.merges, 0);
+    if let Ahead::Green(gate) = event {
+        let first = pair.ids[0];
+        pair.run.host.told.insert(head.into(), gate);
+        if gate == Gate::Missing {
+            pair.run.host.lost_writes = MERGE_ANSWER;
+            assert!(pair.step(first).is_err());
+            pair.run.host.lost_writes = 0;
+        } else {
+            pair.step(first)?;
+        }
+        assert!(!pair.run.host.checked.iter().any(|sha| sha == head));
+        assert_eq!(pair.run.host.main, tip, "green above {gate:?}");
+        pair.settle()?;
+        assert_eq!(pair.run.host.merges, 1);
+        assert_eq!(pair.delivery(0)?["merged"], head);
+        assert_eq!(pair.delivery(1)?["merged"], tip);
+        if pair.ids.len() == 3 {
+            assert_eq!(pair.delivery(2)?["outcome"], "landed");
+        }
+        return Ok(());
+    }
+    if !matches!(event, Ahead::Slow | Ahead::Chain | Ahead::Critical) {
+        pair.run.host.told.insert(tip.into(), Gate::Running);
+    }
+    if let Ahead::Regression(same) = event {
+        return regression(pair, head, same);
+    }
     if matches!(
         event,
         Ahead::Critical | Ahead::UrgentAfterMerge | Ahead::Chain
     ) {
         return preempt(pair, head, tip, event);
     }
+    check_lower(pair, event, head, tip)
+}
+
+fn check_lower(mut pair: Pair, event: Ahead, head: &str, tip: &str) -> Result<()> {
+    let (first, next) = (pair.ids[0], pair.ids[1]);
+    let stuck = matches!(event, Ahead::Stuck | Ahead::Refused);
     if matches!(event, Ahead::Failed | Ahead::Withdrawn) {
         if event == Ahead::Failed {
             pair.run.host.told.insert(head.to_owned(), Gate::Failed);
@@ -865,11 +919,20 @@ fn finish_ahead(mut pair: Pair, event: Ahead, head: &str, tip: &str) -> Result<(
             move_main(&mut pair.run, "notes.md", "another change")?;
         }
     }
+    if event != Ahead::Slow {
+        pair.run.host.told.remove(tip);
+    }
     let before = pair.run.host.main.clone();
     if stuck || matches!(event, Ahead::Failed | Ahead::Withdrawn | Ahead::Moved) {
         pair.run.host.told.insert(tip.to_owned(), Gate::Failed);
         let backed = pair.step(next)?;
         assert_eq!(backed["pending"]["tries"], 0);
+        if event == Ahead::Withdrawn {
+            assert!(
+                pair.run.host.cancelled.iter().any(|sha| sha == tip),
+                "did not cancel"
+            );
+        }
         assert_eq!(backed["pending"]["phase"], "preparing");
         assert!(backed["pending"]["refused"].is_string(), "may ride again");
         for _ in 0..3 {
@@ -903,6 +966,31 @@ fn finish_ahead(mut pair: Pair, event: Ahead, head: &str, tip: &str) -> Result<(
     Ok(())
 }
 
+fn regression(mut pair: Pair, head: &str, same: bool) -> Result<()> {
+    let host = &mut pair.run.host;
+    let base = host.main.clone();
+    host.told.insert(base.clone(), Gate::Failed);
+    let job = if same { "integration" } else { "platform" };
+    host.faults
+        .insert(base, vec![(job, "(fail) slow benchmark")]);
+    host.faults
+        .insert(head.into(), vec![("integration", "(fail) short lines")]);
+    host.told.insert(head.into(), Gate::Failed);
+    let first = pair.ids[0];
+    let ended = pair.step(first)?;
+    assert_eq!(
+        ended["outcome"], "rejected",
+        "blamed main for another failure"
+    );
+    assert!(
+        pair.run.repo.inspect(first, false)?["stages"]
+            .to_string()
+            .contains("short lines")
+    );
+    assert_eq!(pair.run.host.published.len(), 2);
+    Ok(())
+}
+
 fn expire(pair: &mut Pair, head: &str, event: Ahead) -> Result<()> {
     let (first, next) = (pair.ids[0], pair.ids[1]);
     pair.run.repo.wake_deliveries()?;
@@ -929,6 +1017,7 @@ fn preempt(mut pair: Pair, head: &str, tip: &str, event: Ahead) -> Result<()> {
         pair.step(pair.ids[0])?;
         assert_eq!(pair.run.host.main, head);
     }
+    pair.run.host.told.remove(tip);
     let (repo, host) = (&pair.run.repo, &mut pair.run.host);
     let id = pair.ids[2];
     let now = symbiote_engine::now_ms()?;
@@ -1029,7 +1118,7 @@ fn check_dozen(mut pair: Pair, root: &Path, name: Option<&'static str>) -> Resul
             let last = trace["stages"].as_array().and_then(|stages| stages.last());
             assert_eq!(
                 last.context("no failure")?["meter"]["summary"],
-                "(fail) other2 clamp"
+                "unit:\n(fail) other2 clamp"
             );
         } else {
             assert_eq!(receipt["outcome"], "landed");

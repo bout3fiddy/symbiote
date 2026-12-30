@@ -559,30 +559,6 @@ impl Repo {
     }
 }
 
-impl Refusal {
-    fn partition(&self, whole: &Candidate, mut named: Vec<usize>) -> Parts {
-        let edit = &whole.edit;
-        let count = whole.proof.rest.len() + 1;
-        assert!(count > 1);
-        assert!(named.iter().all(|nr| *nr < count));
-        let mut paths = vec![];
-        for (nr, part) in edit.parts.iter().enumerate() {
-            if part.test.as_deref().is_some_and(|test| self.mentions(test)) {
-                named.push(nr);
-            } else if part
-                .pieces
-                .iter()
-                .filter_map(|&at| edit.edits.get(at))
-                .any(|e| self.mentions(&e.path))
-            {
-                paths.push(nr);
-            }
-        }
-        let apart = symbiote_core::accept::partition(count, &named, &paths);
-        apart.into_iter().map(|nr| (nr, String::new())).collect()
-    }
-}
-
 impl Recheck {
     pub fn run(self, repo: &Repo, workers: &mut impl Workers) -> Result<Result<()>> {
         let mut fix = self.fix;

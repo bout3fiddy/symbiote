@@ -151,11 +151,7 @@ pub enum Approved {
     Made(Box<Approval>),
 }
 
-#[derive(Default)]
-pub struct Refusal {
-    pub tests: Vec<String>,
-    pub text: String,
-}
+pub use symbiote_core::accept::{Checks, Refusal};
 
 #[derive(Debug)]
 pub struct Paused;
@@ -195,7 +191,7 @@ impl Approval {
         is_merged
     }
 
-    fn landed(&mut self, main: &Main) -> Result<String> {
+    fn landed(&mut self, nr: u32) -> Result<String> {
         assert!(!self.is_merged());
         let head = self
             .phase
@@ -204,7 +200,7 @@ impl Approval {
             .to_owned();
         self.blocked_ms = None;
         self.phase = Phase::Monitoring(head.clone());
-        self.merged_nr = Some(main.next_nr());
+        self.merged_nr = Some(nr);
         assert_ne!(self.merged_nr, Some(0));
         Ok(head)
     }
@@ -248,6 +244,9 @@ impl Approval {
         let own = self.phase.sha().or(refused);
         assert!(self.branch.starts_with("symbiote/"));
         assert_ne!(own, Some(&*self.base));
+        if let Some(head) = own.filter(|_| !self.is_merged()) {
+            remote.cancel(policy, &self.branch, head)?;
+        }
         let open = remote.branch(policy, &self.branch)?;
         let is_own = open.is_some() && open.as_deref() == own;
         if is_own {
@@ -432,8 +431,11 @@ pub trait Remote {
     fn rerun(&mut self, _policy: &Policy, _head: &str) -> Result<bool> {
         Ok(false)
     }
-    fn failure(&mut self, _: &Policy, _branch: &str, _head: &str) -> Result<Refusal> {
-        Ok(Refusal::default())
+    fn results(&mut self, _: &Policy, _branch: &str, _head: &str) -> Result<Checks> {
+        Ok(Checks::default())
+    }
+    fn cancel(&mut self, _: &Policy, _branch: &str, _head: &str) -> Result<()> {
+        Ok(())
     }
     fn delete_branch(&mut self, _policy: &Policy, _branch: &str) -> Result<()> {
         Ok(())

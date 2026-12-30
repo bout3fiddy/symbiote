@@ -120,26 +120,36 @@ impl Repo {
         open: impl FnOnce() -> Result<R>,
     ) -> Result<()> {
         assert!(matches!(outcome, Outcome::Rejected | Outcome::Declined));
-        let is_sent = |fix: &Row| fix.approval().map(|job| job.phase.sha().is_some());
-        let remote = match (is_sent(&fix)?, &fix.approval()?.refused) {
-            (true, _) => Some(open()?),
-            (false, Some(_)) => open().ok(),
-            _ => None,
-        };
-        let fix = self.row(fix.id)?;
-        let is_same = fix.outcome.is_none() && (remote.is_some() || !is_sent(&fix)?);
-        let job = fix.approval()?.clone();
+        let carrier = self.deliveries()?.into_iter().find(|row| {
+            row.approval()
+                .is_ok_and(|job| job.riders().iter().any(|r| r.row == fix.id))
+        });
+        let owner = carrier.as_ref().unwrap_or(&fix);
+        let branch = owner.approval()?;
         ensure!(
-            is_same && !matches!(job.phase, Phase::Monitoring(_) | Phase::Merging(_)),
+            !matches!(branch.phase, Phase::Monitoring(_) | Phase::Merging(_)),
             "it is being merged, try again soon"
         );
-        assert!(job.phase.sha().is_none() || job.policy.is_some());
-        if let Some(mut remote) = remote {
-            let cleared = job.clear_branch(&mut remote);
-            if job.phase.sha().is_some() {
-                cleared?;
-            }
+        assert!(branch.phase.sha().is_none() || branch.policy.is_some());
+        if branch.phase.sha().is_some() {
+            let mut remote = open()?;
+            let latest = self.row(owner.id)?;
+            ensure!(
+                latest.outcome.is_none() && latest.approval()? == branch,
+                "the delivery went on"
+            );
+            branch.clear_branch(&mut remote)?;
+        } else if branch.refused.is_some()
+            && let Ok(mut remote) = open()
+        {
+            let _ = branch.clear_branch(&mut remote);
         }
+        let job = fix.approval()?;
+        let latest = self.row(fix.id)?;
+        ensure!(
+            latest.outcome.is_none() && latest.approval()? == job,
+            "the delivery went on"
+        );
         let repository = self.root.display().to_string();
         let receipt = Receipt {
             repository: job
@@ -155,7 +165,7 @@ impl Repo {
             shared: false,
             is_sent_back: false,
         };
-        self.end(&[(fix, receipt)], Some(why), vec![]).map(drop)
+        self.end(&[(latest, receipt)], Some(why), vec![]).map(drop)
     }
 
     pub fn redo(&self, id: u64) -> Result<Row> {

@@ -150,7 +150,11 @@ fn failed(case: Sample, again: bool) -> Result<()> {
     assert_eq!(run.step(first)?["pending"]["tries"], 1);
     assert!(run.host.branch.is_none(), "left its branch behind");
     assert_eq!(due(&run.repo, 0)?, Some(second), "held up the line");
-    assert_eq!(due(&run.repo, LATER_MS)?, Some(first), "lost age on retry");
+    assert_eq!(
+        due(&run.repo, LATER_MS)?,
+        Some(second),
+        "a retry went under an untouched fix"
+    );
     run.host.failures = 0;
     run.step(second)?;
     if again {
