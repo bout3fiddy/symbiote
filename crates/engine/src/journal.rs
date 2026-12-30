@@ -1182,7 +1182,8 @@ pub(crate) fn separate(stages: &mut Value, pile: bool) -> Vec<Value> {
     notes
 }
 
-const HEADS: &str = "SELECT concat('{\"stages\":[],', substr(json_remove(record, '$.advice'), 2))
+const HEADS: &str = "SELECT concat('{\"stages\":[],\"prior_attempts\":[],',
+    substr(json_remove(record, '$.advice'), 2))
     FROM run WHERE id > (SELECT max(id) FROM run) - ?1 ORDER BY id DESC";
 const STAGES: &str = "SELECT concat('[', id, ',[', (
         SELECT group_concat(record)
@@ -1233,8 +1234,7 @@ impl Window {
         self.db
             .scan(STAGES, [self.last], |(id, steps, prior): Steps| {
                 let mut trace = heads.next().expect("one header per run");
-                let is_head = trace.stages.is_empty() && trace.prior_attempts.is_empty();
-                ensure!(id == trace.run.id && is_head, "wrong trace id or version");
+                ensure!(id == trace.run.id, "wrong trace id or version");
                 (trace.stages, trace.prior_attempts) = (steps, prior);
                 trace.validate_stages()?;
                 visit(trace);
