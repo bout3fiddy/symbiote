@@ -15,6 +15,7 @@ THE DIFFERENCES (FIRST THIS LIST, THEN THE VOTE):
 
 THE VOTE:
 - Reject if at least one route is worse and you can name its steps and its lines. The reason is "regression".
+- Before you reject, follow the same steps in the code without the patch. If they fail there too, nothing got worse there, and it is no reason to reject.
 - If all routes are the same or better, approve. Do not reject for a neighboring case that the patch leaves as it was, for style, or for a doubt you could not trace.
 - If the claim itself is wrong because the code was right, reject with reason "wrong_behavior" and cite the file:line that proves it. If request is about one invariant, and that invariant is the mistake or two sources disagree, as request describes it, the reason is "wrong_invariant" or "sources_disagree" instead. If no correct fix could make the probe pass, the reason is "invalid_probe".
 
