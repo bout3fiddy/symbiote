@@ -198,6 +198,7 @@ fn waits(id: u64, is_again: bool, harm: Severity) -> Waiting {
         security: false,
         is_again,
         is_urgent: false,
+        rest_until_ms: None,
         harm: Some(harm),
     }
 }

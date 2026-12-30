@@ -101,22 +101,43 @@ pub struct Waiting {
     pub is_again: bool,
     pub is_urgent: bool,
     pub harm: Option<Severity>,
+    pub rest_until_ms: Option<u64>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
-pub struct Order(Reverse<Severity>, u64, Reverse<Action>);
+pub struct Order((Reverse<Severity>, bool), u64, Reverse<Action>);
+
+impl Severity {
+    pub fn repair_order(self, rest_until_ms: Option<u64>) -> (Reverse<Self>, bool) {
+        (Reverse(self), rest_until_ms.is_some())
+    }
+}
 
 impl Order {
-    pub fn new(step: Action, harm: Option<Severity>, since: u64, turn: Option<u64>) -> Self {
+    pub fn new(
+        step: Action,
+        harm: Option<Severity>,
+        rest_until_ms: Option<u64>,
+        since: u64,
+        turn: Option<u64>,
+    ) -> Self {
         if step < Action::Prove {
-            return Self(Reverse(Severity::Medium), u64::MAX, Reverse(Action::Prove));
+            return Self(
+                Severity::Medium.repair_order(None),
+                u64::MAX,
+                Reverse(Action::Prove),
+            );
         }
         let harm = harm.unwrap_or_default().max(Severity::Medium);
         let band = Priority::on_turn(harm, since, turn).harm;
         let old = turn.is_some_and(|now| Priority::overdue(since, now));
         assert!(band.0 >= harm);
         assert!(!old || band.0 >= Severity::High);
-        Self(band, if old { since } else { u64::MAX }, Reverse(step))
+        Self(
+            band.0.repair_order(rest_until_ms),
+            if old { since } else { u64::MAX },
+            Reverse(step),
+        )
     }
 }
 
@@ -124,7 +145,13 @@ impl Waiting {
     pub fn order(&self, turn: Option<u64>) -> Order {
         assert!(self.id > 0);
         assert!(self.kind != Kind::Bug || self.step == Action::Prove);
-        Order::new(self.step, self.harm, self.added_ms, turn)
+        Order::new(
+            self.step,
+            self.harm,
+            self.rest_until_ms,
+            self.added_ms,
+            turn,
+        )
     }
 
     pub fn automatic(&self) -> bool {

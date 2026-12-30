@@ -67,7 +67,7 @@ const TAKE: &str =
             AND outcome IN ('disputed', 'stale', 'duplicate', 'declined'))) RETURNING record";
 const DONE: &str = "UPDATE line SET state = 'done', outcome = ?3,
         body = json_remove(body, '$.attempts.passed', '$.attempts.failures',
-            '$.group', '$.on', '$.reading')
+            '$.group', '$.on', '$.reading', '$.rest_until_ms')
     WHERE id = ?1 AND state = 'taken' AND takes = ?2";
 const PUT_BACK: &str = "UPDATE line SET state = 'waiting', after_ms = ?3, tries = ?4
     WHERE id = ?1 AND state = 'taken' AND takes = ?2";
@@ -89,7 +89,8 @@ const CLOSE: &str = "UPDATE line SET state = 'done', outcome = ?2,
         body = json_remove(body, '$.attempts.passed')
     WHERE run = ?1 AND kind IN ('proof', 'fix') AND state IN ('waiting', 'taken')";
 const WITHDRAW: &str = "UPDATE line SET state = 'done', outcome = ?2,
-        body = json_remove(body, '$.attempts.passed', '$.group', '$.on', '$.reading')
+        body = json_remove(body, '$.attempts.passed', '$.group', '$.on', '$.reading',
+            '$.rest_until_ms')
     WHERE id = ?1 AND state = 'waiting'";
 const DUE: &str = "kind = 'approval' AND state IN ('waiting', 'taken')
         AND run IS NOT NULL AND body ->> '$.merged_nr' IS NULL
@@ -97,7 +98,7 @@ const DUE: &str = "kind = 'approval' AND state IN ('waiting', 'taken')
         AND state = 'waiting' AND after_ms <= ?1 AND (kind <> 'fix' OR run IS NOT NULL)
     OR id IN (SELECT value FROM json_each(?3))";
 const UP: &str = "up (id, asked, is_idle, is_wide, is_guess, security, is_urgent,
-        harm, unproved, bug_ms, target, parent) AS (
+        harm, unproved, bug_ms, rest_until_ms, target, parent) AS (
         SELECT id, CASE added_by WHEN 'agent' THEN 1 + (kind = 'bug')
                 WHEN 'symbiote' THEN iif(kind = 'files', NULL, 0) ELSE 0 END, added_by = 'idle',
             iif(kind = 'invariant', body ->> '$.spans' IS NOT NULL, 0),
@@ -108,7 +109,8 @@ const UP: &str = "up (id, asked, is_idle, is_wide, is_guess, security, is_urgent
             iif(kind IN ('bug', 'invariant'), harm, NULL),
             kind = 'bug' AND body ->> '$.harm' IS NULL
                 OR kind = 'proof' AND json_type(body, '$.step.repair') IS NULL,
-            iif(kind = 'bug', added_ms, NULL), iif(kind = 'bug', body ->> '$.target', NULL), parent
+            iif(kind = 'bug', added_ms, NULL), iif(kind = 'bug', body ->> '$.rest_until_ms', NULL),
+            iif(kind = 'bug', body ->> '$.target', NULL), parent
         FROM line
         WHERE STARTS_HERE
         UNION ALL
@@ -125,6 +127,7 @@ const UP: &str = "up (id, asked, is_idle, is_wide, is_guess, security, is_urgent
                 THEN line.harm ELSE coalesce(up.harm, line.harm) END,
             unproved AND (line.kind != 'bug' OR body ->> '$.harm' IS NULL),
             coalesce(bug_ms, iif(line.kind = 'bug', added_ms, NULL)),
+            coalesce(rest_until_ms, iif(line.kind = 'bug', body ->> '$.rest_until_ms', NULL)),
             coalesce(target, iif(line.kind = 'bug', body ->> '$.target', NULL)), line.parent
         FROM up JOIN line ON line.id = up.parent
     )";
@@ -220,7 +223,7 @@ const OFFERED: &str = "SELECT json_array(json_array(
         iif(security, json('true'), json('false')),
         iif(is_guess AND kind IN ('behaviour', 'invariant', 'files')
             OR kind = 'files' AND added_by = 'symbiote', json('true'), json('false')),
-        iif(is_urgent, json('true'), json('false')), up.harm), up.target,
+        iif(is_urgent, json('true'), json('false')), up.harm, up.rest_until_ms), up.target,
         CASE WHEN kind = 'proof' AND DRAFTED THEN 1
             WHEN kind = 'bug' AND run IS NOT NULL THEN EXISTS (
                 SELECT 1 FROM run WHERE id = line.run AND record ->> '$.run.proposal' IS NOT NULL)
@@ -340,6 +343,8 @@ pub struct Find {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Bug {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rest_until_ms: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reading: Option<Box<Value>>,
     pub target: Option<String>,
@@ -782,6 +787,17 @@ pub fn done(db: &Saving<'_>, row: &Row, outcome: Outcome) -> Result<()> {
     assert_ne!(outcome, Outcome::Ready);
     let outcome = json!(outcome);
     let ended = db.execute(DONE, (row.id, row.takes, outcome.as_str()))?;
+    unused(db, row.id)?;
+    changed(ended, row.id)
+}
+
+pub(crate) fn rest_bug(db: &Saving<'_>, row: &Row, end: Outcome, finished_ms: u64) -> Result<()> {
+    assert!(matches!(row.body, Body::Bug(_)));
+    assert!(symbiote_core::bug::rests(end));
+    let until = finished_ms + DAY_MS * u64::from(row.takes);
+    let rest = "UPDATE line SET state = 'done', outcome = ?2,
+        body = json_set(body, '$.rest_until_ms', ?3) WHERE id = ?1";
+    let ended = db.execute(rest, (row.id, json!(end).as_str(), until))?;
     unused(db, row.id)?;
     changed(ended, row.id)
 }

@@ -24,6 +24,7 @@ pub(super) const BUGS: &str = "SELECT json_object('run', own.run, 'bug', bug.id,
         'rule', (SELECT rule.id FROM line AS rule
             WHERE rule.id = files.parent AND rule.kind = 'invariant'
                 AND rule.added_by <> 'symbiote'),
+        'rest_until_ms', bug.body ->> '$.rest_until_ms',
         'since_ms', coalesce((SELECT min(added_ms) FROM line
             WHERE parent = bug.id AND kind = 'proof'), bug.added_ms),
         'is_urgent', json(iif(bug.harm IS 'critical', 'true', 'false')),

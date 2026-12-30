@@ -201,19 +201,19 @@ impl Repo {
                         WHEN asked = 1 THEN 'asked'
                         WHEN run.record ->> '$.run.bug' IS NOT NULL THEN 'proven'
                         ELSE 'own' END, iif(run.record ->> '$.run.bug' IS NULL, NULL, up.harm),
-                    coalesce(up.bug_ms, run.record ->> '$.started_ms'),
+                    coalesce(up.bug_ms, run.record ->> '$.started_ms'), up.rest_until_ms,
                     iif(run.record ->> '$.run.bug' IS NULL, 0, coalesce(is_urgent, 0)))
                 FROM unfinished JOIN run USING (id) LEFT JOIN up ON up.parent IS NULL
                     AND up.id = coalesce(run.record ->> '$.run.bug', run.record ->> '$.run.row')
                 WHERE after_ms <= ?1 AND (NOT ?2 OR asked IN (1, 2)) ORDER BY run.id",
         );
-        type Saved = (u64, Value, Rank, Option<Severity>, u64, u8);
+        type Saved = (u64, Value, Rank, Option<Severity>, u64, Option<u64>, u8);
         let paused = db.read::<Saved>(&sql, (now_ms, only_requested))?;
         let ordinary_ms = (!is_fast).then_some(now_ms);
         assert!(paused.iter().all(|(run, ..)| *run > 0));
         let paused = paused
             .into_iter()
-            .filter_map(|(run, next, rank, harm, since, urgent)| {
+            .filter_map(|(run, next, rank, harm, since, rest, urgent)| {
                 let next = serde_json::from_value::<Step>(next).ok();
                 let claimed = next.as_ref().and_then(Step::claim).and_then(|c| c.severity);
                 let urgent = urgent > 0 || harm.is_none() && claimed == Some(Severity::Critical);
@@ -224,7 +224,7 @@ impl Repo {
                 let step = next.and_then(|step| step.action());
                 let order = step
                     .filter(|step| *step >= Action::Prove)
-                    .map(|step| Order::new(step, harm, since, ordinary_ms));
+                    .map(|step| Order::new(step, harm, rest, since, ordinary_ms));
                 Some((run, step, rank.with_urgent(is_fast && urgent), order))
             });
         let paused = Vec::from_iter(paused);

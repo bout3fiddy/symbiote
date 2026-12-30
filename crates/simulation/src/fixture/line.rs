@@ -73,6 +73,7 @@ fn waiting(id: u64, kind: Kind) -> Waiting {
         security: false,
         is_again: false,
         is_urgent: false,
+        rest_until_ms: None,
         harm: None,
     }
 }
@@ -1099,6 +1100,18 @@ fn oldest() {
         };
         assert_eq!(next(high), small.id, "{kind:?}");
         assert_eq!(next(fresh), fresh.id, "{kind:?}");
+        let back = Waiting {
+            id: 3,
+            rest_until_ms: Some(1),
+            ..fresh
+        };
+        let high = Waiting { id: 1, ..high };
+        let later = Waiting {
+            id: 4,
+            harm: Some(High),
+            ..back
+        };
+        assert_eq!(ids(vec![later, back, high, fresh], &[]), [2, 3, 1, 4]);
     }
 }
 
@@ -1146,14 +1159,21 @@ pub(super) fn severity() -> Result<()> {
         let saved = repo.above(id)?;
         assert_eq!(saved[0].bug()?.harm, Some(harm));
         assert_eq!(saved[0].bug()?.claim, old[0].bug()?.claim);
-        assert!(saved[0].outcome.is_none());
+        let rest = saved[0].bug()?.rest_until_ms;
+        assert_eq!(rest.is_some(), harm >= High);
+        assert_eq!(saved[0].outcome, rest.map(|_| Outcome::NoRepair));
         let proof = json!(repo.rows(Some(Kind::Proof), None)?[0]);
         let approved = &proof["body"]["attempts"]["approved_proof"];
         assert_eq!(approved["claim"]["severity"], json!(harm));
         let retries = &proof["body"]["attempts"]["retries"];
         let saved: symbiote_core::Retries = serde_json::from_value(retries.clone())?;
         assert_eq!(usize::from(saved.repairs), drafts);
-        assert_eq!(offered()?[0].harm, Some(harm));
+        if let Some(until) = rest {
+            assert!(until > symbiote_engine::now_ms()? + HOUR_MS);
+            assert!(offered()?.iter().all(|row| row.id != id));
+        } else {
+            assert_eq!(offered()?[0].harm, Some(harm));
+        }
         if harm == Low {
             reused(&repo, id)?;
         }

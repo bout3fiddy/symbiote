@@ -204,6 +204,7 @@ pub(crate) fn store(state_dir: &Path) -> Database {
     Database {
         indexes: "CREATE INDEX IF NOT EXISTS line_hunt ON line (body ->> '$.hunt')
             WHERE kind = 'bug';
+            CREATE INDEX IF NOT EXISTS line_previous ON line (same) WHERE kind = 'bug';
             CREATE INDEX IF NOT EXISTS automatic_search ON run (id)
             WHERE record ->> '$.run.search.after' IS NOT NULL;
             CREATE INDEX IF NOT EXISTS run_account ON run

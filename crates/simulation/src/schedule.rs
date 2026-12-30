@@ -192,6 +192,7 @@ pub(super) fn piles() {
         target: target.into(),
         rule,
         harm,
+        rest_until_ms: None,
         since_ms: run,
         is_urgent: harm == Severity::Critical,
         is_asked: false,
@@ -208,28 +209,27 @@ pub(super) fn piles() {
         row(9, "a/three.ts", Some(7), Severity::Medium),
     ];
     for (first, due) in [
-        (1, vec![1, 3, 2, 4, 9]),
-        (2, vec![2, 3, 1, 4, 9]),
-        (3, vec![3, 2, 1, 4, 9]),
+        (1, vec![1, 3, 4, 2, 9]),
+        (2, vec![2, 3, 4, 9, 1]),
+        (3, vec![3, 4, 2, 9, 1]),
         (4, vec![4, 5, 9, 1]),
         (5, vec![5, 4, 9, 1]),
         (6, vec![6]),
         (7, vec![7, 8]),
         (10, vec![10]),
     ] {
-        let found = chunk(&rows, first);
-        assert_eq!(found, due, "the list of {first}");
-        assert!(found.len() <= LISTED_MAX);
+        assert_eq!(chunk(&rows, first), due, "the list of {first}");
+        assert!(due.len() <= LISTED_MAX);
     }
     let mut apart = rows.to_vec();
     apart[1].scope = "two".into();
     assert_eq!(chunk(&apart, 1), [1, 3, 4, 9], "piled across branches");
     let mut many = rows.to_vec();
     many.extend((10..=15).map(|id| row(id, "a/four.ts", None, Severity::Low)));
-    assert_eq!(chunk(&many, 1), [1, 3, 2, 4, 9, 10, 11, 12]);
+    assert_eq!(chunk(&many, 1), [1, 3, 4, 2, 9, 10, 11, 12]);
     assert_eq!(Left::of(&many, &chunk(&many, 1), 15).why, Why::Full);
     many.push(row(16, "a/two.ts", None, Severity::Low));
-    assert_eq!(chunk(&many, 1), [1, 3, 2, 4, 9, 16, 10, 11]);
+    assert_eq!(chunk(&many, 1), [1, 3, 4, 2, 9, 16, 10, 11]);
     let minutes = |count: u64| count * 60_000;
     for (first, now_ms, due) in [
         (1, 9, Why::Early),

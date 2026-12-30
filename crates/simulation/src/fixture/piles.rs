@@ -87,6 +87,7 @@ pub(super) fn replay() -> Result<()> {
         kept_case,
         || shared_case(false),
         || shared_case(true),
+        fresh_first,
         critical_leads,
         by_severity,
         old_proof,
@@ -1605,6 +1606,11 @@ fn kept_case() -> Result<()> {
             Ok(())
         })?;
         assert!(was_older);
+        assert_eq!(hands.drafts, usize::from(Severity::High.rounds()));
+        let due = "UPDATE line SET body = json_set(body, '$.rest_until_ms', 1)
+            WHERE kind = 'bug' AND body ->> '$.rest_until_ms' IS NOT NULL";
+        assert_eq!(repo.write(due, [])?, 1);
+        drive(&repo, &mut hands)?;
         let runs = repo.read::<u64>("SELECT json_quote(id) FROM run", [])?;
         assert_eq!((runs.len(), hands.drafts), (2, 6), "not a second round");
         assert_eq!(hands.shown.len(), hands.drafts);
@@ -1626,6 +1632,24 @@ fn kept_case() -> Result<()> {
         all_landed(&repo)?;
         assert_eq!(repo.read::<u64>(count, [])?, [0], "kept after it landed");
     }
+    Ok(())
+}
+
+fn fresh_first() -> Result<()> {
+    let dir = tempdir()?;
+    let repo = proven(dir.path(), &TITLES.map(|name| (name, Severity::High)))?;
+    let old = "UPDATE line SET body = json_set(body, '$.rest_until_ms', 1), added_ms = 1
+        WHERE kind = 'bug' AND words <> 'three'";
+    assert_eq!(repo.write(old, [])?, 2);
+    let pile = repo.piles()?.piles.remove(0);
+    assert_eq!(pile.bugs.len(), 3);
+    assert_eq!(repo.inspect(pile.bugs[0].run, false)?["title"], "three");
+    let mut emit = |_| {};
+    let mut controller = super::intent::controller(&repo, &mut emit);
+    let task = controller
+        .pick(&mut Held::new(), MODELS)?
+        .context("no repair")?;
+    assert_eq!(repo.inspect(task.run, false)?["title"], "three");
     Ok(())
 }
 
@@ -2319,8 +2343,9 @@ fn spoken_for() -> Result<()> {
         .iter()
         .map(|pile| (pile.tie, pile.bugs.len()))
         .collect();
-    assert_eq!(shown, [(Tie::Rule, 2), (Tie::Folder, 2)]);
-    assert_eq!(first(&repo)?, (Repair, 2), "took a bug of another pile");
+    assert_eq!(shown, [(Tie::Folder, 3), (Tie::Alone, 1)]);
+    assert_eq!(piles[0].bugs[0].harm, Severity::High);
+    assert_eq!(first(&repo)?, (Repair, 3), "took a bug of another pile");
     Ok(())
 }
 

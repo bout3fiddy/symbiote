@@ -6,9 +6,9 @@ use anyhow::{Context, Result, ensure};
 use rusqlite::Connection;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
-use symbiote_core::bug::{Tried, closes, is_miss};
+use symbiote_core::bug::{Tried, closes, is_miss, rests};
 use symbiote_core::line::LOOKS_MAX;
-use symbiote_core::{Outcome, Reply};
+use symbiote_core::{Outcome, Reply, Severity};
 
 const REFUSALS_MAX: usize = 8;
 const FINDER: &str = "SELECT above.record FROM line JOIN line AS above ON above.id = line.parent
@@ -114,14 +114,31 @@ pub(crate) fn settle(db: &Saving<'_>, bug: u64, run: u64) -> Result<()> {
     if row.state == Progress::Done || is_taken && row.run != Some(run) {
         return Ok(());
     }
-    let mut runs = runs_on(db, bug)?;
-    let tried = tried(db, bug, &runs)?;
-    let last = tried.last().and_then(|run| run.outcome);
-    let severity = row.bug()?.severity().unwrap_or_default();
-    let is_update = row.bug()?.update.is_some();
+    let known = row.bug()?;
+    if !is_taken && known.rest_until_ms.is_some() {
+        return Ok(());
+    }
+    let runs = runs_on(db, bug)?;
+    let last = runs.last().and_then(Trace::verdict);
+    let severity = known.severity().unwrap_or_default();
+    let is_update = known.update.is_some();
+    if !is_update
+        && known.claim.is_some()
+        && row.added_by != AGENT
+        && severity >= Severity::High
+        && let Some(end) = last.filter(|end| rests(*end))
+    {
+        let finished = runs
+            .last()
+            .and_then(|run| run.finished_ms)
+            .context("unfinished run")?;
+        line::rest_bug(db, &row, end, finished)?;
+        return answer(db, bug);
+    }
     if is_update && !is_taken && last == Some(Outcome::Stale) {
         return Ok(());
     }
+    let tried = tried(db, bug, &runs)?;
     let is_over =
         |&end: &Outcome| is_update && !matches!(end, Outcome::Ready | Outcome::Interrupted);
     let end = last
@@ -148,15 +165,12 @@ pub(crate) fn settle(db: &Saving<'_>, bug: u64, run: u64) -> Result<()> {
     if end == Outcome::Landed {
         line::leave_behind(db, &row, run)?;
     }
-    let Some(files) = rows::<Row>(db, FINDER, [bug])?.pop() else {
-        return Ok(());
-    };
-    assert_eq!(files.state, Progress::Taken);
-    if let Some(run) = runs.pop().filter(Trace::is_invariant_wrong) {
-        return line::decline(db, &files, run.last_word());
+    if let Some(last) = runs.last().filter(|run| run.is_invariant_wrong())
+        && let Some(files) = rows::<Row>(db, FINDER, [bug])?.pop()
+    {
+        return line::decline(db, &files, last.last_word());
     }
-    let end = line::answer(db, &files)?;
-    end.map_or(Ok(()), |end| line::looked(db, &files, end, true))
+    answer(db, bug)
 }
 
 pub(crate) fn withdraw(db: &Saving<'_>, bug: u64, end: Outcome) -> Result<()> {

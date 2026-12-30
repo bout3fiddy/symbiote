@@ -28,16 +28,23 @@ pub(super) const SPARES: &str = "SELECT place.id FROM place
 const GIVEN_UP: &str =
     "SELECT json_quote(id) FROM line WHERE outcome = 'interrupted' AND takes < ?1
     AND kind IN ('project', 'behaviour', 'invariant') ORDER BY run, id LIMIT 1";
-const RESTED: &str = "UPDATE OR IGNORE line
-    SET state = 'waiting', outcome = NULL, tries = 0, after_ms = 0
-    WHERE kind = 'bug' AND state = 'done'
+const RESTED: &str = "WITH resting AS (
+    SELECT line.id AS bug, run.record ->> '$.finished_ms' AS finished,
+        CASE WHEN harm IN ('high', 'critical') AND added_by <> 'agent'
+            THEN coalesce(body ->> '$.rest_until_ms', (run.record ->> '$.finished_ms') + ?2 * takes)
+        END AS until_ms
+    FROM line JOIN run ON run.id = line.run
+    WHERE kind = 'bug' AND state = 'done' AND tries >= 0
         AND outcome IN ('no_repair', 'regression', 'rejected')
         AND body ->> '$.claim' IS NOT NULL AND body ->> '$.update' IS NULL
-        AND EXISTS (SELECT 1 FROM run
-            WHERE id = line.run AND record ->> '$.feedback' IS NOT 'false-positive'
-                AND record ->> '$.finished_ms' + (?2 << min(max(takes, 3), 16) - 1) <= ?1)
+        AND run.record ->> '$.feedback' IS NOT 'false-positive'
         AND NOT EXISTS (SELECT 1 FROM line AS later
-            WHERE later.kind = 'bug' AND later.same = line.same AND later.id > line.id)";
+            WHERE later.kind = 'bug' AND later.same = line.same AND later.id > line.id)
+    ) UPDATE OR IGNORE line
+    SET state = 'waiting', outcome = NULL, tries = 0, after_ms = 0,
+        body = iif(until_ms IS NULL, body, json_set(body, '$.rest_until_ms', until_ms))
+    FROM resting WHERE id = bug
+        AND coalesce(until_ms, finished + (?2 << min(max(takes, 3), 16) - 1)) <= ?1";
 const RESTING: &str = "SELECT count(*) FILTER (WHERE line.state = 'done'
         AND (line.outcome = 'declined'
             OR run.record ->> '$.feedback' <> 'useful'

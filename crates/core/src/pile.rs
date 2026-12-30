@@ -49,6 +49,8 @@ pub struct Collected {
     pub target: String,
     pub rule: Option<u64>,
     pub harm: Severity,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rest_until_ms: Option<u64>,
     pub since_ms: u64,
     pub is_urgent: bool,
     pub is_asked: bool,
@@ -90,6 +92,10 @@ pub struct Pile {
 }
 
 impl Collected {
+    fn order(&self) -> (Reverse<Severity>, bool) {
+        self.harm.repair_order(self.rest_until_ms)
+    }
+
     fn leaves_ms(&self) -> u64 {
         assert!(self.run > 0);
         assert!(!self.target.is_empty());
@@ -164,7 +170,7 @@ impl Pile {
     pub fn all(rows: Vec<Collected>, now_ms: u64) -> Vec<Self> {
         let mut firsts: Vec<_> = rows
             .iter()
-            .map(|row| (row.harm != Severity::Critical, row.leaves_ms(), row.run))
+            .map(|row| (row.order(), row.leaves_ms(), row.run))
             .collect();
         firsts.sort_unstable();
         let count = rows.len();
@@ -216,7 +222,7 @@ fn tied<'a>(own: &Collected, rows: impl Iterator<Item = &'a Collected>) -> Vec<u
     for row in rows {
         let tie = own.tie(row);
         if tie != Tie::Alone {
-            let rank = (tie, Reverse(row.harm), row.since_ms, row.run);
+            let rank = (tie, row.order(), row.since_ms, row.run);
             let best = files.entry(&row.target).or_insert(rank);
             *best = rank.min(*best);
             others.push((rank, row));
@@ -236,7 +242,7 @@ fn tied<'a>(own: &Collected, rows: impl Iterator<Item = &'a Collected>) -> Vec<u
             }
         });
     }
-    others.sort_unstable_by_key(|(rank, row)| (rank.0, files[&row.target], *rank));
+    others.sort_unstable_by_key(|(rank, row)| (rank.1, rank.0, files[&row.target], *rank));
     assert!(others.iter().all(|(rank, _)| rank.3 != own.run));
     others.into_iter().map(|(rank, _)| rank.3).collect()
 }
