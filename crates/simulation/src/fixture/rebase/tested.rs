@@ -23,7 +23,7 @@ pub(super) fn replay(case: Sample) -> Result<()> {
         (Change::Disjoint, false, true),
         (Change::Overlap, false, true),
         (Change::Overlap, true, false),
-        (Change::Conflict, false, false),
+        (Change::Conflict, false, true),
     ] {
         overtaken(case, change, is_elsewhere, is_renewed)
             .with_context(|| format!("{change:?} before the check, {is_elsewhere}"))?;
@@ -252,7 +252,25 @@ fn overtaken(case: Sample, change: Change, is_elsewhere: bool, is_renewed: bool)
     let before = repo.base()?.head;
     advance(&repo, case, change)?;
     let main = repo.base()?.head;
-    let run = finished(&repo, &mut team)?;
+    let run = if change == Change::Conflict {
+        let moved = Sample {
+            before: "n > limit",
+            after: "n < limit",
+            ..case
+        };
+        let mut writer = redone::team(moved, own_test(moved), false)?;
+        let task = controller(&repo).pick(&mut Held::new(), writer.models())?;
+        let task = task.context("missing replacement")?;
+        assert_eq!(repo.working()?[0].action, Action::Repair);
+        let proof = repo.rows(Some(Kind::Proof), None)?.remove(0);
+        let saved = json!(proof)["body"]["attempts"].clone();
+        assert_eq!(saved["retries"]["repairs"], 0);
+        assert!(saved["correction"]["patch_error"].is_string());
+        assert!(controller(&repo).work(task, &mut writer)?.is_continue());
+        finished(&repo, &mut writer)?
+    } else {
+        finished(&repo, &mut team)?
+    };
     assert_eq!(run.outcome, Outcome::Ready);
     let base = [&before, &main][usize::from(is_renewed)];
     assert_eq!(&run.ticket.base.head, base, "checked on the wrong version");
@@ -275,7 +293,7 @@ fn overtaken(case: Sample, change: Change, is_elsewhere: bool, is_renewed: bool)
     Ok(())
 }
 
-fn with_tests(case: Sample) -> Sample {
+pub(super) fn with_tests(case: Sample) -> Sample {
     Sample {
         metadata: r#"{"packageManager":"bun@1.3.5","scripts":{"test":"bun test"}}"#,
         ..case
@@ -458,7 +476,7 @@ fn moved(case: Sample, change: Change, failures: u32, (end, paid): (&str, u32)) 
     assert_eq!(settled, (end.to_owned(), 0));
     assert_eq!(host.merges, u32::from(end == "landed"));
     let checks = (probe.dispatches, probe.verify_calls);
-    assert_eq!(checks, (paid, 0), "repeated what the project's checks run");
+    assert_eq!(checks, (3 * paid, paid), "missed a change to the source");
     let pushed_on = &repo.inspect(id, false)?["run"]["base"]["head"];
     assert_eq!(*pushed_on, main, "never moved to the newer main");
     Ok(())

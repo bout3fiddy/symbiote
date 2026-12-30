@@ -178,11 +178,7 @@ impl Repo {
             .next()
             .is_some_and(|s| Some(s.action) == last.map(|l| l.0));
         assert!(!trace.changed.is_empty());
-        let moved = self.moved(trace, earlier)?;
-        let runtime = trace.runtime.context("missing runtime")?;
-        let is_test_touched = moved.iter().any(|path| runtime.is_test(path));
-        assert!(!is_test_touched || !moved.is_empty());
-        let touched = (!moved.is_empty(), is_test_touched);
+        let touched = !self.moved(trace, earlier)?.is_empty();
         let Some(step) = recheck(fix, last, touched, failed_guard, repeated) else {
             return Ok(None);
         };

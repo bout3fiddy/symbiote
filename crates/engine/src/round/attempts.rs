@@ -1,7 +1,7 @@
 use super::*;
 use crate::normalized_text;
 use std::collections::BTreeSet;
-use symbiote_core::{Edit, Retries, clipped};
+use symbiote_core::{Retries, clipped};
 
 const FAILURES_MAX: usize = 8;
 
@@ -256,12 +256,6 @@ impl Attempts {
         assert!(self.author.is_none());
         assert!(self.approved_proof.is_some());
         (self.author, self.correction) = (author.cloned(), None);
-    }
-
-    pub(super) fn prior(&self) -> Option<Edit> {
-        assert!(self.correction.as_ref().is_none_or(Value::is_object));
-        let prior = &self.correction.as_ref()?["prior"]["replace_patch"];
-        serde_json::from_value(prior.clone()).ok()
     }
 
     pub(super) fn prepare_repair(&mut self, proof: &mut Proof) {

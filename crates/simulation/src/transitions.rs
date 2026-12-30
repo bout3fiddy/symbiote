@@ -54,10 +54,10 @@ fn rechecks() {
     let tests = [None, Some(""), Some("limit test")];
     let lists = [None, Some(None), Some(Some("own test"))];
     let ways = tests.into_iter().flat_map(|test| {
-        let moves = [(false, false), (true, false), (true, true)];
+        let moves = [false, true];
         moves.map(|moved| lists.map(|list| (moved, test, list)))
     });
-    for ((is_touched, is_test_touched), test, list) in ways.flatten() {
+    for (is_touched, test, list) in ways.flatten() {
         let test = test.map(str::to_owned);
         let part = |test: Option<String>| Part {
             pieces: vec![0],
@@ -82,9 +82,9 @@ fn rechecks() {
             true => Step::Review(fix.clone()),
             false => Step::Publish(fix.clone()),
         };
-        let is_kept = list.is_none_or(|own| own.is_some() && !is_touched);
+        let is_kept = list.is_none_or(|own| own.is_some());
         let first = match test.as_deref() {
-            Some("limit test") if !is_test_touched && is_kept => checked.clone(),
+            Some("limit test") if !is_touched && is_kept => checked.clone(),
             _ => Step::Prove(claim.clone()),
         };
         for (done, next) in [
@@ -96,11 +96,10 @@ fn rechecks() {
             (Some((Review, true)), Step::Publish(fix.clone())),
             (Some((Review, false)), Step::Stop(Outcome::Rejected)),
         ] {
-            let moved = (is_touched, is_test_touched);
-            let told = Step::after_recheck(fix.clone(), done, moved);
+            let told = Step::after_recheck(fix.clone(), done, is_touched);
             assert_eq!(
                 told, next,
-                "{done:?}, touched: {moved:?}, {test:?}, {list:?}"
+                "{done:?}, touched: {is_touched:?}, {test:?}, {list:?}"
             );
         }
     }

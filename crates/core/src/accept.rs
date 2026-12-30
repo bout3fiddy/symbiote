@@ -156,7 +156,7 @@ pub fn withdraw(since_ms: u64, now_ms: u64) -> bool {
 pub fn recheck(
     fix: Candidate,
     last: Option<(Action, Option<bool>)>,
-    moved: (bool, bool),
+    moved: bool,
     failed_guard: bool,
     repeated: bool,
 ) -> Option<Step> {

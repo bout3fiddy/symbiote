@@ -77,6 +77,40 @@ pub(super) fn check_reopened(repo: &Repo, id: u64) -> Result<()> {
     Ok(())
 }
 
+pub(super) fn displaced(repo: &Repo, case: Sample, id: u64) -> Result<()> {
+    let moved = Sample {
+        before: "n > limit",
+        after: "n < limit",
+        ..case
+    };
+    let bug = repo.inspect(id, false)?["run"]["bug"].clone();
+    assert!(bug.is_number());
+    for (now, next) in [(moved, case), (case, moved), (moved, case)] {
+        let run = redone::round(repo, now, now.fix(), false)?;
+        assert_eq!(run.ticket.base, repo.base()?);
+        assert_eq!(json!(run.ticket.bug), bug, "lost the bug after a move");
+        if now == case {
+            advance(repo, case, Change::Conflict)?;
+        } else {
+            intent::commit(repo, next.path, Some(next.source))?;
+        }
+        let mut probe = RebaseProbe::new(now, Verdict::Approve)?;
+        assert_eq!(
+            super::settle(repo, run.ticket.id, &mut probe)?,
+            ("stale".into(), 0)
+        );
+        check_reopened(repo, run.ticket.id)?;
+    }
+    let run = redone::round(repo, case, case.fix(), false)?;
+    assert_eq!(json!(run.ticket.bug), bug);
+    let mut probe = RebaseProbe::new(case, Verdict::Approve)?;
+    assert_eq!(
+        super::settle(repo, run.ticket.id, &mut probe)?,
+        ("landed".into(), 1)
+    );
+    Ok(())
+}
+
 pub(super) fn told_why(repo: &Repo, case: Sample) -> Result<()> {
     let mut team = Team {
         model: Heeder {

@@ -170,17 +170,18 @@ fn moved_base(case: Sample) -> Result<()> {
             return reopened::red_main(&repo, id, case);
         }
         let moved_head = repo.base()?.head;
-        let mut host = MemHost {
-            main: moved_head.clone(),
-            ..Default::default()
-        };
+        let mut host = MemHost::at(moved_head.clone());
         let mut rebaser = RebaseProbe::new(case, mode.verdict())?;
         let first = deliver(&repo, id, &mut host, &mut rebaser)?;
         let is_moot = matches!(mode, Change::AlreadyFixed | Change::Conflict);
         if is_moot || mode.rule().is_some() {
             assert!(first["outcome"] == "stale");
             assert!(host.merges == 0, "{mode:?} should close stale: {first}");
-            return reopened::check_reopened(&repo, id);
+            reopened::check_reopened(&repo, id)?;
+            if mode == Change::Conflict {
+                reopened::displaced(&repo, case, id)?;
+            }
+            return Ok(());
         }
         assert_eq!(first["pending"]["base"], moved_head, "{mode:?}: {first}");
         assert_eq!(first["pending"]["phase"], "preparing");

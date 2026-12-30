@@ -119,9 +119,13 @@ pub fn closes(is_reported: bool, runs: &[Tried], harm: Severity) -> Option<Outco
     };
     assert!(!runs.is_empty());
     assert!(!is_settled || !is_reported || !is_miss(last));
-    let rounds = runs.iter().filter(|run| !run.is_refused).count();
+    let moved = |run: &Tried| run.is_sent_back && run.outcome == Some(Outcome::Stale);
+    let rounds = runs
+        .iter()
+        .filter(|run| !run.is_refused && !moved(run))
+        .count();
     assert!(rounds <= runs.len());
-    let extra = usize::from(runs.iter().any(|run| run.is_sent_back));
+    let extra = usize::from(runs.iter().any(|run| run.is_sent_back && !moved(run)));
     let refusals: usize = runs.iter().map(|run| run.refusals).sum();
     let is_sent_back = runs.last().is_some_and(|run| run.is_sent_back);
     let is_given_up = rounds >= usize::from(harm.rounds()) + extra

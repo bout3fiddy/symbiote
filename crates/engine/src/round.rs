@@ -656,21 +656,11 @@ impl Round {
             Err(why) if is_held => return Err(why),
             _ => return Ok(false),
         };
-        let fits = match &self.next.step {
-            Step::Verify(fix) => snapshot.kept_tests(&plan, &fix.edit).map(drop),
-            _ => self
-                .next
-                .attempts
-                .prior()
-                .map_or(Ok(()), |edit| snapshot.try_patched(&plan, &edit).map(drop)),
-        };
-        match (fits, &self.next.step) {
-            (Ok(()), _) => {}
-            (Err(why), Step::Verify(fix)) if is_held => {
-                self.next.attempts.untested(fix, &why);
-                self.next.step = self.next.step.clone().untested();
-            }
-            _ => return Ok(false),
+        if let Step::Verify(fix) = &self.next.step
+            && let Err(why) = snapshot.kept_tests(&plan, &fix.edit)
+        {
+            self.next.attempts.untested(fix, &why);
+            self.next.step = self.next.step.clone().untested();
         }
         let is_kept = plan.kept_test.is_ok();
         self.next.attempts.is_renewed |= is_kept;

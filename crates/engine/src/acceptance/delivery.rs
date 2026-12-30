@@ -215,7 +215,11 @@ impl Repo {
         assert_ne!(fix.job.base, current);
         assert!(!fix.job.is_merged());
         if !self.rebase_delivery(fix, &current)? {
-            return self.close(fix, Outcome::Stale, gate, None);
+            assert!(fix.job.group.is_empty());
+            let mut receipt = fix.job.receipt(Outcome::Stale, gate, None)?;
+            receipt.is_sent_back = true;
+            let ended = self.end(&[(fix.row.clone(), receipt)], None, vec![])?;
+            return Ok(Step::Ended(ended));
         }
         assert_eq!(fix.job.phase, Phase::Preparing);
         Ok(Step::Rests(Next::Rebase, gate))
