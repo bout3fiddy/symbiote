@@ -1,3 +1,4 @@
+import { still } from './still'
 import type { Atlas, BugRow, Code, End, File, Run, Step, Yard } from './store'
 
 export type BugKind = NonNullable<End['bug']>[0]
@@ -207,7 +208,7 @@ export function facts_of(yard: Yard): Facts {
   const every = [...yard.runs.values()].sort((a, b) => a.id - b.id)
   const runs = every.filter((r) => !is_early(r))
   const bugs = bugs_of(runs, yard)
-  const files = yard.code ? rate(yard.code, yard.map, runs, bugs, yard.active) : []
+  const files = yard.code ? still(yard.project, rate(yard.code, yard.map, runs, bugs, yard.active)) : []
   const sizes = new Map<string, number>()
   for (const f of files) sizes.set(f.area, (sizes.get(f.area) ?? 0) + f.lines)
   const falling = [...sizes].sort((a, b) => a[1] - b[1]).map(([name]) => name)

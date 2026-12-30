@@ -5,6 +5,7 @@ import { base } from './facts'
 import type { Shown } from './care'
 import { Area, Diagram } from './parts'
 import { plan_of } from './plan'
+import { planned, size_in } from './still'
 
 export function Wide({ children }: { children: (wide: number) => ComponentChildren }) {
   const box = useRef<HTMLDivElement>(null)
@@ -23,7 +24,7 @@ export type Held = Map<string, { bugs: number; files: { id: string; name: string
 
 export function files_in(facts: Facts, area: string) {
   const state = (f: Rated) => (f.state === 'fixed' ? 'checked' : f.state)
-  return facts.files.filter((f) => f.area === area).map((f) => ({ id: f.path, name: base(f.path), size: Math.max(16, f.lines), state: state(f) }))
+  return facts.files.filter((f) => f.area === area).map((f) => ({ id: f.path, name: base(f.path), size: size_in(facts.yard.project, f), state: state(f) }))
 }
 
 type Spot = { name: string; x: number; y: number; w: number; h: number }
@@ -47,7 +48,7 @@ export function Ground({ facts, shown, wide, tall, worst }: { facts: Facts; show
     <div class="ground" style={{ height: tall }}>
       {split(facts.stations, 0, 0, wide + between, tall + between).map(({ name, x, y, w, h }) => (
         <div key={name} class="plot" style={{ left: x, top: y }}>
-          <Area small={small} worst={worst} name={name} bugs={facts.stations.find((s) => s.name === name)!.open} files={shown.filter(({ file }) => file.area === name).map(({ file, state }) => ({ id: file.path, name: base(file.path), size: Math.max(16, file.lines), state }))} wide={Math.floor(w - between)} tall={Math.floor(h - between)} />
+          <Area small={small} worst={worst} name={name} bugs={facts.stations.find((s) => s.name === name)!.open} files={shown.filter(({ file }) => file.area === name).map(({ file, state }) => ({ id: file.path, name: base(file.path), size: size_in(facts.yard.project, file), state }))} wide={Math.floor(w - between)} tall={Math.floor(h - between)} />
         </div>
       ))}
     </div>
@@ -57,7 +58,7 @@ export function Ground({ facts, shown, wide, tall, worst }: { facts: Facts; show
 export function Whole({ facts, wide, chosen = '', lit = [], held }: { facts: Facts; wide: number; chosen?: string; lit?: string[]; held?: Held }) {
   const narrow = wide < 660
   const tall = wide < 900 ? 620 : 600
-  const plan = useMemo(() => (narrow ? null : plan_of(facts.stations, facts.uses, wide, tall)), [facts.yard.map, wide])
+  const plan = useMemo(() => (narrow ? null : planned(facts.yard.project, `${wide} ${facts.stations.map(({ name }) => name).sort().join()}`, () => plan_of(facts.stations, facts.uses, wide, tall))), [facts.stations, wide])
   const shown = useMemo<Held>(() => held ?? new Map(facts.stations.map((s) => [s.name, { bugs: s.open, files: files_in(facts, s.name) }])), [facts, held])
   if (!plan) {
     const size = Math.floor((wide - 12) / 3)
