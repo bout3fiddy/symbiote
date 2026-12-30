@@ -1,7 +1,7 @@
 use crate::{Repo, Search, Trace, journal::WINDOW_MAX};
 use anyhow::Result;
 use symbiote_core::{
-    Action, Feedback,
+    Action,
     share::{Earnings, Look, Share},
 };
 
@@ -23,28 +23,10 @@ impl Trace {
                 }
             }
         }
-        let proved = self
-            .stages
-            .iter()
-            .any(|s| s.action == Action::Prove && s.result == "reproduced");
-        let judge = self
-            .stages
-            .iter()
-            .find(|s| s.action == Action::Judge && s.result == "approved");
-        let valid =
-            proved && self.run.bug.is_some() && self.feedback != Some(Feedback::FalsePositive);
-        let confirmed = judge.filter(|_| valid).and_then(|s| {
-            Some((
-                s.started_ms.saturating_add(s.duration_ms?),
-                s.meter.severity?,
-            ))
-        });
-        assert!(confirmed.is_none() || proved);
-        assert!(confirmed.is_none() || self.run.bug.is_some());
         Look {
             total,
             bills,
-            confirmed,
+            confirmed: self.confirmed(),
         }
     }
 }

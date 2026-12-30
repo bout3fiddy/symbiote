@@ -211,18 +211,22 @@ impl Repo {
         let paused = db.read::<Saved>(&sql, (now_ms, only_requested))?;
         let ordinary_ms = (!is_fast).then_some(now_ms);
         assert!(paused.iter().all(|(run, ..)| *run > 0));
-        let step = |step| serde_json::from_value::<Step>(step).ok()?.action();
-        let paused = paused.into_iter();
-        let paused = paused.filter(|(_, _, _, harm, _, urgent)| {
-            is_fast || *urgent == 0 || *harm != Some(Severity::Critical)
-        });
-        let paused = paused.map(|(run, next, rank, harm, since, is_urgent)| {
-            let step = step(next);
-            let order = step
-                .filter(|step| *step >= Action::Prove)
-                .map(|step| Order::new(step, harm, since, ordinary_ms));
-            (run, step, rank.with_urgent(is_fast && is_urgent > 0), order)
-        });
+        let paused = paused
+            .into_iter()
+            .filter_map(|(run, next, rank, harm, since, urgent)| {
+                let next = serde_json::from_value::<Step>(next).ok();
+                let claimed = next.as_ref().and_then(Step::claim).and_then(|c| c.severity);
+                let urgent = urgent > 0 || harm.is_none() && claimed == Some(Severity::Critical);
+                let harm = harm.or(claimed);
+                if !is_fast && urgent && harm == Some(Severity::Critical) {
+                    return None;
+                }
+                let step = next.and_then(|step| step.action());
+                let order = step
+                    .filter(|step| *step >= Action::Prove)
+                    .map(|step| Order::new(step, harm, since, ordinary_ms));
+                Some((run, step, rank.with_urgent(is_fast && urgent), order))
+            });
         let paused = Vec::from_iter(paused);
         assert!(is_fast || paused.iter().all(|(_, _, rank, _)| *rank != Rank::Urgent));
         Ok(paused)

@@ -276,6 +276,10 @@ impl search::Results {
         traces: &[Trace],
         now_ms: u64,
     ) -> Vec<(String, Option<symbiote_core::Severity>, f64)> {
+        let grades: BTreeMap<_, _> = traces
+            .iter()
+            .filter_map(|run| Some((run.run.id, run.confirmed()?.1)))
+            .collect();
         let looks: Vec<_> = traces
             .iter()
             .filter_map(|run| {
@@ -287,7 +291,8 @@ impl search::Results {
                     return None;
                 }
                 let when = now_ms.saturating_sub(hunt.started_ms);
-                let confirmed = self.totals.get(&run.run.id)?.confirmed;
+                let judges = &self.totals.get(&run.run.id)?.judges;
+                let confirmed = judges.iter().filter_map(|id| grades.get(id)).copied().max();
                 Some((hunt.meter.model.clone()?, confirmed, weight(when)))
             })
             .collect();

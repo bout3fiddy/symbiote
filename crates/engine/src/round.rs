@@ -1388,13 +1388,15 @@ impl Round {
             let model = sheet.meter.model.as_deref().unwrap_or(line::SYMBIOTE);
             return line::write_down(db, (&self.ticket, &self.plan), answers, model);
         }
-        if let Some(files) = sheet.read.take() {
-            line::note_read(db, &self.ticket, files)?;
-        }
-        let (Some(_), None, Reply::Hunt(Some(claim)) | Reply::Recurrence(claim)) =
-            (self.ticket.row, self.ticket.bug, &*reply)
-        else {
+        let (Some(_), None) = (self.ticket.row, self.ticket.bug) else {
             return Ok(());
+        };
+        let claim = match &*reply {
+            Reply::Hunt(Some(claim)) | Reply::Recurrence(claim) => claim,
+            Reply::Hunt(None) if !sheet.meter.calls.is_empty() => {
+                return line::note_read(db, &self.ticket, &self.plan);
+            }
+            _ => return Ok(()),
         };
         assert!(self.ticket.proposal.is_none());
         let bug = self.finding(claim, sheet.target.take(), sheet.meter.model.clone());

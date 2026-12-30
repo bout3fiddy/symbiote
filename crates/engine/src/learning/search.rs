@@ -1,8 +1,8 @@
-use crate::{database::Reader, journal::WINDOW_MAX, state::Search};
+use crate::{Trace, database::Reader, journal::WINDOW_MAX, state::Search};
 use anyhow::Result;
 use serde::Deserialize;
 use std::collections::{BTreeMap, BTreeSet};
-use symbiote_core::{Feedback, Severity, economy::Searches};
+use symbiote_core::{Action, Feedback, Severity, economy::Searches};
 
 const RESULTS: &str = "WITH recent AS (
         SELECT max(id) - ?1 AS oldest FROM run
@@ -28,8 +28,7 @@ const RESULTS: &str = "WITH recent AS (
             json_array(rule.id, rule.harm, place.body -> '$.files')),
         coalesce(r.record ->> '$.run.hunt', bug.body ->> '$.hunt', r.id),
         r.record ->> '$.run.bug', r.record ->> '$.feedback',
-        CASE WHEN proved AND approved THEN coalesce(t.harm, bug.harm) END, coalesce(cost, 0),
-        CASE WHEN proved THEN t.harm END)
+        CASE WHEN proved AND approved THEN coalesce(t.harm, bug.harm) END, coalesce(cost, 0))
     FROM run r LEFT JOIN totals t ON t.run = r.id
     LEFT JOIN line bug ON bug.id = r.record ->> '$.run.bug'
     LEFT JOIN line place ON place.id = r.record ->> '$.run.row' AND place.kind = 'files'
@@ -54,13 +53,12 @@ struct ResultRow {
     feedback: Option<Feedback>,
     harm: Option<Severity>,
     cost: u64,
-    confirmed: Option<Severity>,
 }
 
 #[derive(Default)]
 pub(super) struct Total {
     pub(super) serious: u32,
-    pub(super) confirmed: Option<Severity>,
+    pub(super) judges: Vec<u64>,
     pub(super) cost: u64,
 }
 
@@ -69,6 +67,24 @@ pub(crate) struct Results {
     pub(crate) searches: Searches,
     pub(super) totals: BTreeMap<u64, Total>,
     pub(super) judged: BTreeSet<u64>,
+}
+
+impl Trace {
+    pub(super) fn confirmed(&self) -> Option<(u64, Severity)> {
+        self.run.bug?;
+        let proved = self.stages.iter().any(|s| {
+            s.action == Action::Prove && s.result == "reproduced" && s.duration_ms.is_some()
+        });
+        if !proved || self.feedback == Some(Feedback::FalsePositive) {
+            return None;
+        }
+        let judge = self
+            .stages
+            .iter()
+            .find(|s| s.action == Action::Judge && s.result == "approved")?;
+        let when = judge.started_ms.saturating_add(judge.duration_ms?);
+        Some((when, judge.meter.severity?))
+    }
 }
 
 pub(crate) fn searches(db: &Reader, branch: Option<&str>) -> Result<Results> {
@@ -85,7 +101,7 @@ pub(crate) fn searches(db: &Reader, branch: Option<&str>) -> Result<Results> {
         if let (Some(bug), Some(harm)) = (row.bug, row.harm)
             && results.judged.insert(bug)
         {
-            total.confirmed = total.confirmed.max(row.confirmed);
+            total.judges.push(row.id);
             if harm >= Severity::High {
                 total.serious += (harm.worth() / Severity::High.worth()) as u32;
             }

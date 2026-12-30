@@ -41,8 +41,6 @@ pub struct Sheet {
     pub target: Option<String>,
     #[serde(skip)]
     pub is_other: bool,
-    #[serde(skip)]
-    pub read: Option<usize>,
     pub judge_summaries: Vec<String>,
     pub fast: bool,
     #[serde(skip)]

@@ -110,8 +110,9 @@ pub(crate) fn look_at(db: &Saving<'_>, row: Row, plan: &Plan) -> Result<()> {
     Ok(())
 }
 
-pub(crate) fn note_read(db: &Saving<'_>, ticket: &Ticket, files: usize) -> Result<()> {
-    assert!(ticket.bug.is_none());
+pub(crate) fn note_read(db: &Saving<'_>, ticket: &Ticket, plan: &Plan) -> Result<()> {
+    let files = 1 + plan.basis.as_ref().map_or(0, |_| plan.companions.len());
+    assert!(ticket.row.is_some() && ticket.bug.is_none());
     assert!(files <= PLACES_MAX);
     db.execute(READ, (ticket.row, ticket.id, files))?;
     Ok(())

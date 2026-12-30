@@ -210,10 +210,6 @@ fn hunt(
     if is_mend || reported || automated {
         sheet.over.push(task.who.to_owned());
     }
-    if found.is_none() && !is_mend && task.plan.undo.is_none() {
-        let count = task.snapshot.companions.len();
-        sheet.read = Some(1 + basis.map_or(0, |_| count));
-    }
     let (target, mut claim) = found.unzip();
     if let Some(claim) = &mut claim {
         let call = sheet.meter.calls.last_mut().expect("a finding has a model");

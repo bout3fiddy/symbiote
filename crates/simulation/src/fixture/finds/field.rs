@@ -130,7 +130,18 @@ pub(super) fn empty() -> Result<()> {
     charge(&repo, 1, now_ms()? - 1000, 1000, "dry")?;
     charge(&repo, 2, now_ms()? - 900, 1, "approved")?;
     let path = format!("fresh/{}", case.path);
-    commit(&repo, &path, Some(case.source))?;
+    fs::write(repo.state_dir.join("policy.json"), r#"{"max_files":13}"#)?;
+    for batch in 0..2 {
+        for nr in 0..6 {
+            let name = format!("z{batch}{nr}{}", case.path);
+            fs::write(dir.path().join(name), case.source)?;
+        }
+        repo.git(&["add", "."])?;
+        let text = format!("{}{}", case.source, "\n".repeat(batch));
+        commit(&repo, &path, Some(&text))?;
+    }
+    let plan = repo.plan(repo.discover(None)?, case.runtime)?;
+    assert_eq!(plan.companions.len(), 12);
     let read = json!({"command":format!("cat {path}")});
     let mut report = found("not run", case.probe);
     report["finding"]["kind"] = json!("bug");
@@ -145,7 +156,6 @@ pub(super) fn empty() -> Result<()> {
     assert!(crew.model.hunts.is_empty());
     assert_eq!(crew.model.asked[0].model, KIMI);
     assert!(listed(&repo, Kind::Bug)?.is_empty());
-    let plan = repo.plan(repo.discover(None)?, case.runtime)?;
     let map = repo.search_map(&plan)?;
     let row = map
         .lines()
@@ -193,11 +203,15 @@ pub(super) fn entrance(proves: bool) -> Result<()> {
     assert!(listed(&repo, Kind::Bug)?.is_empty(), "listed before proof");
     held.clear();
     let repo = Repo::open(dir.path())?;
+    let mut other = resume::found(case, None)?;
+    other.target = Some(format!("other/{}", case.path));
+    other.harm = Some(Severity::High);
+    repo.add_row(&other.draft())?;
     let proof = pick(&repo, &mut held, &crew)?;
-    assert_eq!(proof.run, id);
+    assert_eq!(proof.run, id, "a critical proof waited behind a high one");
     assert_eq!(repo.working()?[0].action, Action::Prove);
     let end = act(&repo, &mut held, proof, &mut crew)?;
-    assert_eq!(listed(&repo, Kind::Bug)?.len(), usize::from(proves));
+    assert_eq!(listed(&repo, Kind::Bug)?.len(), 1 + usize::from(proves));
     if !proves {
         assert_eq!(end, Some(Outcome::Unproven));
         return Ok(());
@@ -208,10 +222,19 @@ pub(super) fn entrance(proves: bool) -> Result<()> {
     assert!(!map.contains("upper bound"));
     held.clear();
     let judge = pick(&repo, &mut held, &crew)?;
+    assert_eq!(
+        judge.run, id,
+        "a critical judgment waited behind a high proof"
+    );
     assert_eq!(repo.working()?[0].action, Action::Judge);
     assert_eq!(finish(&repo, &mut held, judge, &mut crew)?, Outcome::Ready);
     let writer = crew.model.asked.iter().find(|call| call.step == "repair");
     assert!(!writer.context("no writer")?.messages.contains("changes="));
+    credit(&repo, id)?;
+    landed(&repo, 1)
+}
+
+fn credit(repo: &Repo, id: u64) -> Result<()> {
     let now = now_ms()?;
     let money = repo.portion(&GRANTS[0], now, &|at| {
         assert_eq!(at, now, "read the ledger again for a saved look");
@@ -219,7 +242,8 @@ pub(super) fn entrance(proves: bool) -> Result<()> {
     })?;
     assert_eq!(money.percent, 10);
     repo.feedback(id, symbiote_core::Feedback::FalsePositive)?;
-    assert_eq!(portion(&repo, now)?.0, 5);
+    assert_eq!(portion(repo, now)?.0, 5);
     repo.feedback(id, symbiote_core::Feedback::Useful)?;
-    landed(&repo, 0)
+    assert_eq!(portion(repo, now)?.0, 10);
+    Ok(())
 }
