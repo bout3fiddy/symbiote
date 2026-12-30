@@ -293,11 +293,7 @@ fn said<'a>(
             let (left, tail) = line.split_at(at + name.len());
             let matches = |p: &str| !p.trim_end_matches("./").ends_with(path_char);
             let exact = |path: &&str| left.strip_suffix(path).is_some_and(matches);
-            let drive = left.rsplit_once(":/").is_some_and(|(drive, p)| {
-                drive.ends_with(|c: char| c.is_ascii_alphabetic())
-                    && std::path::Path::new(p).ends_with(names[0])
-            });
-            if tail.starts_with(path_char) || !(names.iter().any(exact) || drive) {
+            if tail.starts_with(path_char) || !names.iter().any(exact) {
                 continue;
             }
             let forms = [":", " (lines ", " (line "];
@@ -346,6 +342,7 @@ impl Repo {
             && !fix.edit.edits.is_empty()
             && !fix.proof.failure.is_empty()
             && fix.proof.rest.len() + 1 == chunk.len()
+            && fix.proof.rest.iter().all(|one| one.proof.rest.is_empty())
             && (fix.edit.parts.is_empty() && chunk.len() == 1 || fix.edit.is_split(chunk.len()))
         {
             let own = fix.of(nr);

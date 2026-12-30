@@ -11,7 +11,7 @@ const FAR: &str = "import { late } from \"./other\"\n\
     export const three = 3\n";
 const OLD: &str = "See other.ts:1. other/range.ts:20 is unrelated. range.ts:19,21 are nearby. \
     Values in range.ts fall short. range.ts:2 starts too low. \
-    In C:\\my files\\range.ts (lines 10-11) the value falls short.";
+    In .\\range.ts (lines 10-11) the value falls short.";
 const NEW: &str = "range.ts reaches ten. range.ts:6 reaches ten. range.ts:15 now adds nine. \
     Strange.ts:24 is unrelated.";
 const DUE: usize = 10;
@@ -714,7 +714,7 @@ fn moved(source: &Repo, gone: Option<&str>) -> Result<()> {
                         Some("range.ts:6 reaches ten."),
                     ),
                     "two" => (
-                        "In C:\\my files\\range.ts (lines 10-11) the value falls short.",
+                        "In .\\range.ts (lines 10-11) the value falls short.",
                         Some("range.ts:15 now adds nine."),
                     ),
                     _ => ("Values in range.ts fall short.", None),
