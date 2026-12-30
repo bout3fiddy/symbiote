@@ -14,7 +14,6 @@ use symbiote_core::line::{Rank, Waiting};
 const PATCH_BYTES_MAX: usize = 32 * 1024;
 const EDIT: &str = "SELECT proof -> '$.candidate.edit' FROM run
     WHERE id = ?1 AND proof -> '$.candidate.edit' IS NOT NULL";
-const STALE: &str = "The earlier patch has not been confirmed on this revision.";
 const REFUSED: &str = "The earlier patch was refused by a later review or check.";
 
 #[derive(Default)]
@@ -62,10 +61,13 @@ impl Known {
             case = own.unwrap_or(case);
             let last = run.stages.last().and_then(|s| s.meter.summary.as_ref());
             let end = match run.outcome {
-                Some(Outcome::Stale) if last.is_none() && run.run.proposal.is_some() => Some(STALE),
+                Some(Outcome::Stale) if last.is_none() && run.run.proposal.is_some() => {
+                    Some(list::STALE)
+                }
                 Some(Outcome::Rejected) if last.is_none() => Some(REFUSED),
                 _ => None,
             };
+            let end = run.refusal().map(String::as_str).or(end);
             for why in run.objections(known).map(String::as_str).chain(end) {
                 case.remember(why, Shown::default());
             }

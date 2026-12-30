@@ -104,7 +104,7 @@ fn delivered(case: Sample, line: Option<&str>) -> Result<()> {
     let mut probe = RebaseProbe::new(case, Verdict::Full)?;
     let (end, _) = follow(&repo, id, &mut host, &mut probe)?;
     if line.is_none_or(|line| line == case.after) {
-        assert_eq!(probe.inner.model.reviews > 0, line.is_some());
+        assert_eq!(probe.inner.model.reviews, 0);
         assert_eq!((&*end, host.merges), ("landed", 1));
         repo.git(&["reset", "-q", "--hard", &host.main])?;
         return only_its_test(&repo, &main);

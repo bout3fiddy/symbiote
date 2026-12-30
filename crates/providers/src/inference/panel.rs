@@ -18,7 +18,6 @@ const OPEN: &str = "review_open";
 const REGRESSION: &str = "review_regression";
 const STILL: &str = "review_still";
 const LAST: &str = "review_last";
-const MOVED: &str = "+moved";
 const QUOTE_CHARS_MIN: usize = 12;
 const EVIDENCE_BYTES_MAX: usize = 8 * 1024;
 const UNQUOTED: &str = "An invariant is only wrong with quotes: rule, words of the invariant, and \
@@ -90,9 +89,9 @@ pub(super) fn evaluate(
     let two = is_review.then(|| voters.pick(Seat::Trial, STILL));
     let two = two.map(|two| two.expect("a second voter"));
     assert!(two.is_none_or(|two| model_family(two) != model_family(one)));
-    let is_new = is_review && task.plan.update.is_none() && sheet.landed.is_none();
+    let is_new = is_review && task.plan.update.is_none();
     let asked = is_new.then(|| [CHANGES, OPEN].map(|role| listed(stage.clone(), role)));
-    let whole = (is_new || sheet.landed.is_some()).then(|| listed(stage.clone(), LAST));
+    let whole = is_new.then(|| listed(stage.clone(), LAST));
     let stage = whole.as_ref().unwrap_or(stage);
     let pair = asked.as_ref().map_or([stage; 2], |pair| pair.each_ref());
     let both = is_new && step.asks_twice(None);
@@ -150,12 +149,7 @@ fn named(who: &str, voter: &str, stage: &Value) -> String {
     assert!(!voter.is_empty() && !voter.contains(' '));
     let list: String = runs(stage).map(|run| format!("+{run}")).collect();
     assert_eq!(list.is_empty(), count(stage) == 1);
-    let moved = if stage["landed"].is_string() {
-        MOVED
-    } else {
-        ""
-    };
-    format!("{who}{list}{moved} {voter}")
+    format!("{who}{list} {voter}")
 }
 
 fn begins(
@@ -381,12 +375,7 @@ fn listed(mut stage: Value, question: &str) -> Value {
         stage["instructions"] = json!(told);
         return stage;
     }
-    let list = if stage["landed"].is_string() {
-        "Bug 0 is evidence.proof.claim. Bug n is evidence.proof.rest[n-1].proof.claim. \
-         evidence.edit.parts[n] names its edits. Refuse only the parts that cause the regression.\n"
-    } else {
-        include_str!("../../prompts/review_list.txt")
-    };
+    let list = include_str!("../../prompts/review_list.txt");
     let form = match question {
         CHANGES => CHANGES_LIST,
         _ => include_str!("../../prompts/review_list_each.txt"),
@@ -661,28 +650,11 @@ impl Opinion {
         let count = count(stage);
         assert!((1..=LISTED_MAX).contains(&count));
         assert!(matches!(question, CHANGES | OPEN | LAST) || count == 1);
-        let moved = stage["landed"].is_string();
-        let read = |nr, own| {
-            if moved {
-                let retry = "Approve with supported and no worse route, or refuse with regression.";
-                let vote = Self::read(own, MOVED).ok_or(retry)?;
-                let is_clean = match &vote.differences {
-                    Value::Null => true,
-                    Value::Array(routes) => routes.iter().all(|route| route["worse"] == false),
-                    _ => false,
-                };
-                return match vote.vote.reason {
-                    Some(Reason::Supported) if is_clean => Ok(Some(vote)),
-                    Some(Reason::Regression) => Ok(Some(vote)),
-                    _ => Err(retry),
-                };
-            }
-            with_quotes(task, nr, own).map(|vote| Self::read(vote, question))
-        };
+        let read = |nr, own| with_quotes(task, nr, own).map(|vote| Self::read(vote, question));
         if count == 1 {
             return Ok(read(0, said)?.map(|own| vec![own]));
         }
-        let changes = question == CHANGES && !moved;
+        let changes = question == CHANGES;
         let retry = if changes { CHANGES_LIST } else { EACH_RETRY };
         let bugs = match &said["bugs"] {
             Value::Null if saved => &[][..],
@@ -835,9 +807,6 @@ fn begun(task: Exchange<'_>, sheet: &mut Sheet) -> Result<Vec<(String, String)>>
     assert!(!task.who.is_empty());
     let voters = known.filter_map(|who| {
         let (job, voter) = who.split_once(' ')?;
-        if job.ends_with(MOVED) != sheet.landed.is_some() {
-            return None;
-        }
         let job = job.split('+').next()?;
         let job = match job {
             OPEN => {
@@ -932,7 +901,6 @@ fn with_quotes(task: Exchange<'_>, nr: usize, mut vote: Value) -> Result<Value, 
 
 pub(super) fn tests(task: &Exchange<'_>, diff: &str) -> BTreeMap<usize, String> {
     let (question, _) = task.who.split_once(' ').expect("review voter");
-    let question = question.strip_suffix(MOVED).unwrap_or(question);
     let count = question.split('+').count();
     assert!((1..=LISTED_MAX).contains(&count));
     let probe = &task.snapshot.probe_path;

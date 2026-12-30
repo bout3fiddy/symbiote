@@ -41,8 +41,7 @@ pub(super) fn replay(case: Sample) -> Result<()> {
             "{finder} had a hand in it"
         );
         assert_eq!(host.merges, u32::from(kin < 2));
-        let is_told = probe.excluded.iter().any(|model| model == finder);
-        assert_eq!(is_told, kin < 2, "asked without naming its finder");
+        assert_eq!(probe.inner.model.reviews, 0);
         Ok(())
     })
     .map(drop)

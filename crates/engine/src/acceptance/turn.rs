@@ -16,7 +16,6 @@ pub(super) struct Claimed {
     pub(super) job: Approval,
     pub(super) row: Row,
     pub(super) ahead: Option<Row>,
-    pub(super) displaced: Option<Approval>,
 }
 
 pub(super) enum Step {
@@ -358,39 +357,21 @@ impl Repo {
         Ok(next.run)
     }
 
-    fn ahead(db: &Saving<'_>, row: &Row, now_ms: u64) -> Result<(Option<Row>, Option<Approval>)> {
+    fn ahead(db: &Saving<'_>, row: &Row, now_ms: u64) -> Result<Option<Row>> {
         let open = open_approvals(db, None)?;
         let mut fixes = available(&open, row.id, now_ms);
         let fresh = row.approval()?.phase == Phase::Preparing;
-        if fresh
-            && fixes
-                .iter()
-                .any(|fix| matches!(fix.place, Place::Following(_) | Place::Successor))
-        {
+        if fresh {
             Self::prioritize(db, &open, &mut fixes, now_ms)?;
         }
         let allowed = turns(&fixes, now_ms).find(|fix| fix.id == row.id);
         let selected = allowed.context("another proposal is pending")?;
-        if !fresh {
-            return Ok((None, None));
+        if !fresh || selected.priority.harm.0 == Severity::Critical {
+            return Ok(None);
         }
-        let (head, replace) = position(&fixes, now_ms, selected.priority);
-        let displaced = if let Some(id) = replace {
-            let displaced = line::row(db, id)?;
-            ensure!(
-                displaced.state == Progress::Waiting,
-                "the successor went on"
-            );
-            let mut job = displaced.approval()?.clone();
-            assert!(job.on.is_some());
-            job.unpublish();
-            rewrite(db, id, &job)?;
-            Some(job)
-        } else {
-            None
-        };
+        let head = position(&fixes, now_ms);
         assert_ne!(head, Some(row.id));
-        Ok((open.into_iter().find(|row| Some(row.id) == head), displaced))
+        Ok(open.into_iter().find(|row| Some(row.id) == head))
     }
 
     pub(super) fn claim(&self, run: &Ticket, now_ms: u64, check: Option<&Row>) -> Result<Claimed> {
@@ -402,7 +383,7 @@ impl Repo {
             self.write_allowed(run.id, &job)?;
             fresh = Some(Body::Approval(Approved::Made(Box::new(job))));
         }
-        let (row, policy, (ahead, displaced)) = self.change(|db| {
+        let (row, policy, ahead) = self.change(|db| {
             let id = match (approval(db, run.id)?, &fresh) {
                 (Some(row), _) if check.is_none_or(|old| *old == row) => row.id,
                 (Some(_), _) => bail!("delivery went on"),
@@ -417,7 +398,7 @@ impl Repo {
             let ahead = if check.is_some() {
                 let held = carried(&open_approvals(db, None)?);
                 ensure!(!held.contains(&id), "already riding");
-                (None, None)
+                None
             } else {
                 Self::ahead(db, &row, now_ms)?
             };
@@ -439,7 +420,6 @@ impl Repo {
         Ok(Claimed {
             id: run.id,
             ahead,
-            displaced,
             policy: job.policy.clone().context("missing policy")?,
             job,
             row,
@@ -457,7 +437,9 @@ impl Repo {
         if step.is_ok() {
             fix.row = fix.changed();
         }
-        let after_ms = crate::now_ms()? + rest_ms(done);
+        let now = crate::now_ms()?;
+        let again = matches!(step, Ok(Step::Reruns)) && fix.job.batch.is_some();
+        let after_ms = if again { now } else { now + rest_ms(done) };
         let after_ms = after_ms.max(fix.row.approval()?.left.after_ms);
         assert!(after_ms > 0);
         assert!(!matches!(step, Ok(Step::Ended(_))));
@@ -509,7 +491,7 @@ impl Repo {
                     Progress::Taken => line::done(db, row, receipt.outcome)?,
                     _ => line::withdraw(db, row.id, receipt.outcome)?,
                 }
-                close(db, run, receipt)?;
+                close(db, row, receipt)?;
             }
             journal::flaked(db, id, passed)?;
             told.map_or(Ok(()), |told| journal::explain(db, id, told))

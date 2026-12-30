@@ -7,7 +7,7 @@ mod turn;
 pub use evidence::Bundle;
 pub(crate) use evidence::{bugs, seal, update_scope, validate};
 pub use rebase::Recheck;
-use shared::{Member, SCAN_MAX, carried};
+use shared::{MEMBERS_MAX, Member, carried};
 pub(crate) use turn::approval;
 use turn::{Claimed, Main, Step};
 
@@ -116,6 +116,8 @@ pub struct Approval {
     proven_on: Option<String>,
     rechecked_after: u64,
     failure: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    changed_proofs: Vec<(usize, String)>,
     #[serde(default)]
     left: Unfinished,
     verified_tree: Option<String>,
@@ -131,6 +133,8 @@ pub struct Approval {
     blocked_ms: Option<u64>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     group: Vec<Member>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    batch: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     on: Option<Member>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -271,6 +275,7 @@ impl Approval {
             proven_on: None,
             rechecked_after: 0,
             failure: None,
+            changed_proofs: vec![],
             left: Unfinished {
                 id: run.id,
                 ..Unfinished::default()
@@ -284,6 +289,7 @@ impl Approval {
             sent_ms: 0,
             blocked_ms: None,
             group: vec![],
+            batch: None,
             on: None,
             parts: vec![],
             split: false,
@@ -306,7 +312,7 @@ impl Approval {
                 && on.sha != self.base
                 && self.phase.sha() != Some(&on.sha)
         }) && (self.group.len() != 1 || self.on.is_some())
-            && self.group.len() <= SCAN_MAX
+            && self.group.len() <= MEMBERS_MAX
             && self.group.iter().all(is_whole)
             && self.group.last().is_none_or(is_tip)
     }
@@ -340,6 +346,7 @@ impl Approval {
                 && head.is_none_or(|head| sha(head) && head != self.base)
                 && self.branch == format!("symbiote/{run}-{}", &self.commit[..12])
                 && (self.blocked_ms.is_none() || matches!(self.phase, Phase::Checking(_)))
+                && self.batch != Some(0)
                 && self.holds_group(),
             "invalid delivery"
         );
@@ -604,14 +611,30 @@ impl Repo {
     }
 }
 
-pub(crate) fn close(db: &Saving<'_>, id: u64, receipt: &Receipt) -> Result<Record> {
+pub(crate) fn close(db: &Saving<'_>, row: &Row, receipt: &Receipt) -> Result<Record> {
     assert_eq!(receipt.merged.is_some(), receipt.outcome == Outcome::Landed);
-    let run = journal::trace(db, id)?.context("missing trace")?.run;
-    journal::update(db, id, |trace| {
-        trace.delivery = Some(receipt.clone());
-        Ok(())
-    })?;
-    let record = crate::state::finish(db, run, receipt.outcome)?;
+    let id = row.run.context("missing run")?;
+    let job = row.approval()?;
+    let mut trace = journal::trace(db, id)?.context("missing trace")?;
+    if receipt.outcome != Outcome::Landed
+        && let Some(mut whole) = rows(db, crate::round::list::CHUNK, [id])?.pop()
+    {
+        job.refresh_proofs(&mut whole)?;
+        let stale = (receipt.outcome == Outcome::Stale).then_some(crate::round::list::STALE);
+        let parts = if let Some(why) = receipt.note.as_deref().or(stale) {
+            (0..=whole.proof.rest.len())
+                .map(|nr| (nr, why.to_owned()))
+                .collect()
+        } else {
+            let mut parts = job.parts.clone();
+            parts.push((0, String::new()));
+            parts
+        };
+        crate::round::list::split(db, &mut trace, &whole, &parts, Some(job.rechecked_after))?;
+    }
+    trace.delivery = Some(receipt.clone());
+    journal::save(db, &trace)?;
+    let record = crate::state::finish(db, trace.run, receipt.outcome)?;
     assert_eq!(record.ticket.id, id);
     Ok(record)
 }

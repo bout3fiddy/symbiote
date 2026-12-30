@@ -248,9 +248,11 @@ impl Attempts {
         assert!(self.retries.repairs <= symbiote_core::REPAIRS_MAX);
     }
 
-    pub(super) fn takes_over(&mut self, author: Option<&String>) {
+    pub(super) fn takes_over(&mut self, author: Option<&String>, proof: &Proof) {
         assert!(author.is_none_or(|model| !model.is_empty()));
-        assert!(self.approved_proof.is_some());
+        let approved = self.approved_proof.as_mut().expect("a proven bug");
+        assert_eq!(approved.claim, proof.claim);
+        approved.failure.clone_from(&proof.failure);
         (self.author, self.correction) = (author.cloned(), None);
     }
 

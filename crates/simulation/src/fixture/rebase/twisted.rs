@@ -76,6 +76,10 @@ pub(super) fn replay(case: Sample) -> Result<()> {
         let settled = follow(&repo, id, &mut host, &mut probe)?;
         assert_eq!(settled, (end.to_owned(), errors), "{twist:?}");
         assert_eq!(probe.verify_calls, verified, "{twist:?}");
+        if twist == Twist::Reworded {
+            assert_eq!(probe.dispatches, 3, "changed proof needs one review");
+            assert_eq!(probe.inner.model.reviews, 2);
+        }
         assert_eq!(host.merges, u32::from(end == "landed"), "{twist:?}");
         if twist == Twist::Past {
             assert_eq!(probe.dispatches, 2);

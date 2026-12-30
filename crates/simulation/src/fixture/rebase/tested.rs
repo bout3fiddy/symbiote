@@ -165,10 +165,7 @@ fn check_seats(case: Sample) -> Result<()> {
     }
     hold(turns + 2, Action::Prove)?;
     assert_eq!((probe.dispatches, probe.verify_calls), (2, 1));
-    assert!(
-        repo.is_recheck_due(ANY_TIME),
-        "review waited for a check seat"
-    );
+    assert!(!repo.is_recheck_due(ANY_TIME));
     Ok(())
 }
 
@@ -232,11 +229,7 @@ fn beside(case: Sample) -> Result<()> {
     assert!(controller.work(free, &mut probe)?.is_break());
     assert_eq!((probe.dispatches, probe.verify_calls), (2, 1));
     held.remove(&id);
-    let paid = controller.pick(&mut held, models)?;
-    assert!(paid.is_none(), "a review without money");
-    controller.options.can_ask = true;
-    let paid = controller.pick(&mut held, models)?;
-    assert_eq!(paid.map(|paid| paid.run), Some(id), "no review at all");
+    assert!(!repo.is_recheck_due(ANY_TIME));
     Ok(())
 }
 
@@ -266,7 +259,7 @@ fn outrun(case: Sample, is_paused: bool) -> Result<()> {
     waited(&repo)?;
     let settled = follow(&repo, id, &mut host, &mut probe)?;
     assert_eq!(settled, ("landed".to_owned(), 0), "lost to a newer main");
-    assert_eq!((probe.dispatches, host.merges), (3, 1));
+    assert_eq!((probe.dispatches, host.merges), (2, 1));
     Ok(())
 }
 
@@ -590,7 +583,7 @@ fn moved(case: Sample, change: Change, failures: u32, (end, paid): (&str, u32)) 
     assert_eq!(settled, (end.to_owned(), 0));
     assert_eq!(host.merges, u32::from(end == "landed"));
     let checks = (probe.dispatches, probe.verify_calls);
-    assert_eq!(checks, (3 * paid, paid), "missed a change to the source");
+    assert_eq!(checks, (2 * paid, paid), "missed a change to the source");
     let pushed_on = &repo.inspect(id, false)?["run"]["base"]["head"];
     assert_eq!(*pushed_on, main, "never moved to the newer main");
     Ok(())

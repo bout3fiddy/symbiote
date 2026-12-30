@@ -2195,7 +2195,8 @@ fn moved_neighbor(source: &Repo, change: &str) -> Result<()> {
     hands.seen.clear();
     let end = rebase::settle(&repo, id, &mut hands)?;
     assert_eq!(end, ("landed".to_owned(), 1));
-    assert!(hands.seen.contains(&(Review, if apart { 1 } else { 2 })));
+    assert!(hands.seen.contains(&(Verify, if apart { 1 } else { 2 })));
+    assert_eq!(hands.seen.iter().any(|(step, _)| *step == Review), apart);
     assert_eq!(known()?, !apart);
     assert_eq!(repo.inspect(id, false)?["changed"], json!(["range.ts"]));
     Ok(())

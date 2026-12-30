@@ -372,6 +372,41 @@ fn narrowed(
     })
 }
 
+impl Patch {
+    pub(crate) fn spans(&self, source: &str, edit: &Edit) -> Result<Vec<Range<usize>>> {
+        assert!(!self.path.is_empty());
+        let changes = edit
+            .edits
+            .iter()
+            .filter(|e| e.path == self.path && !e.before.is_empty());
+        let mut spans = vec![];
+        for change in changes {
+            let mut found = places(source, &change.before);
+            let start = found.next().context("edit depends on another change")?;
+            ensure!(found.next().is_none(), "ambiguous original range");
+            spans.push(start..start + change.before.len());
+        }
+        assert!(spans.iter().all(|span| span.end <= source.len()));
+        Ok(spans)
+    }
+
+    pub(crate) fn apply(&mut self, change: &FileEdit, hardening: bool) -> Result<(), String> {
+        let path = &self.path;
+        assert_eq!(*path, change.path);
+        let is_last = is_closing(&change.before) && self.contents.ends_with(&change.before);
+        self.contents = if is_last && hardening {
+            append(change, &self.contents)
+        } else {
+            replace(path, &self.contents, &change.before, &change.after)?
+        };
+        if self.contents.trim().is_empty() || self.contents.len() > SOURCE_BYTES_MAX {
+            return Err(format!("resulting source empty or oversized for {path}"));
+        }
+        assert!(!self.contents.is_empty());
+        Ok(())
+    }
+}
+
 impl Edits {
     fn apply(&mut self, snapshot: &Snapshot, plan: &Plan, change: &FileEdit) -> Result<(), String> {
         let path = &change.path;
@@ -402,17 +437,7 @@ impl Edits {
         assert_eq!(self.files.len(), self.originals.len());
         let file = self.files.iter_mut().find(|file| file.path == *path);
         let file = file.expect("an opened file");
-        let is_last = is_closing(&change.before) && file.contents.ends_with(&change.before);
-        file.contents = if is_last && plan.hardening.contains_key(path) {
-            append(change, &file.contents)
-        } else {
-            replace(path, &file.contents, &change.before, &change.after)?
-        };
-        if file.contents.trim().is_empty() || file.contents.len() > SOURCE_BYTES_MAX {
-            return Err(format!("resulting source empty or oversized for {path}"));
-        }
-        assert!(!file.contents.is_empty());
-        Ok(())
+        file.apply(change, plan.hardening.contains_key(path))
     }
 
     fn validate(&self, plan: &Plan, bugs: usize) -> Result<(), String> {

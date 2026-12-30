@@ -37,7 +37,8 @@ pub(super) const BUGS: &str = "SELECT json_object('run', own.run, 'bug', bug.id,
         AND bug.body ->> '$.update' IS NULL AND bug.body ->> '$.undo' IS NULL
         AND NOT EXISTS (SELECT 1 FROM line AS given WHERE given.kind = 'fix'
             AND given.parent = bug.id AND given.run IS NULL AND given.state = 'waiting')";
-const LANDED: &str = "SELECT proof -> '$.candidate' FROM run
+pub(crate) const STALE: &str = "The earlier patch has not been confirmed on this revision.";
+pub(crate) const CHUNK: &str = "SELECT proof -> '$.candidate' FROM run
     WHERE id = ?1 AND json_array_length(proof, '$.candidate.proof.rest') > 0";
 
 #[derive(Clone, Debug, Serialize)]
@@ -305,7 +306,10 @@ impl Cut {
 
     fn why(&self, nr: usize) -> Vec<&str> {
         assert!(self.refused.contains(&nr));
-        let own = self.told.iter().filter(|(at, ..)| *at == nr);
+        let own = self
+            .told
+            .iter()
+            .filter(|(at, _, why)| *at == nr && !why.is_empty());
         let why: Vec<_> = own.map(|(_, _, why)| &**why).collect();
         assert!(why.len() <= self.told.len());
         why
@@ -379,8 +383,14 @@ impl Cut {
         }
     }
 
-    fn give_back(&self, nr: usize, attempts: &mut Attempts, saved: bool) {
+    fn give_back(&self, nr: usize, next: &mut Next, saved: bool) {
         assert!(self.refused.contains(&nr));
+        let attempts = &mut next.attempts;
+        if saved {
+            let proof = &self.whole.rest()[nr - 1].proof;
+            attempts.takes_over(None, proof);
+            next.step = Step::Repair(proof.clone());
+        }
         let mut shown = self.shown.get(&nr).cloned().unwrap_or_default();
         let (own, key) = match &self.whole {
             Step::Review(whole) | Step::Verify(whole) => {
@@ -648,7 +658,7 @@ impl Round {
                 .snapshot
                 .changed(&patches.context("an edit that fits")?);
         }
-        let (own, shares, count) = cut.distribute(db, &mut host, false)?;
+        let (own, shares, count) = cut.distribute(db, &mut host, (false, false))?;
         host.changed = changed;
         host.shared(own, shares, count);
         journal::save(db, &host)
@@ -689,7 +699,7 @@ impl Cut {
         &self,
         db: &Saving<'_>,
         host: &mut Trace,
-        is_late: bool,
+        (is_late, separate): (bool, bool),
     ) -> Result<(usize, usize, usize)> {
         let action = self.whole.action().context("missing split step")?;
         let left = head::departure(db, host, self.whole.rest(), action)?;
@@ -702,7 +712,7 @@ impl Cut {
         let mut shares = 0;
         for (one, nr) in self.whole.rest().iter().zip(1..) {
             let is_refused = self.refused.contains(&nr);
-            let due = is_refused || self.leads(nr);
+            let due = is_refused && !separate || self.leads(nr);
             let Some((mut run, row, mut next)) = waiting(db, one.run)?.filter(|_| due) else {
                 continue;
             };
@@ -719,7 +729,7 @@ impl Cut {
             };
             let saved = host.run.proposal.is_some();
             let marked = if saved {
-                run.share(stages, None, (own, count), |_| ());
+                run.share(stages, None, (own, count), |meter| self.mark(nr, meter));
                 late.map_or(&[][..], std::slice::from_ref)
             } else {
                 stages
@@ -744,9 +754,9 @@ impl Cut {
             next.attempts.drafted(failed);
             if !is_refused {
                 next.attempts.proves_again |= self.proves_again;
-                self.lead(&mut run, host, &mut next)?;
-            } else if !marked.is_empty() {
-                self.give_back(nr, &mut next.attempts, saved);
+                self.lead(&mut run, host, &mut next, one)?;
+            } else {
+                self.give_back(nr, &mut next, saved);
             }
             put_back(db, (&run, row.id), &next)?;
         }
@@ -756,7 +766,8 @@ impl Cut {
         Ok((last, shares, count))
     }
 
-    fn lead(&self, run: &mut Trace, host: &Trace, next: &mut Next) -> Result<()> {
+    fn lead(&self, run: &mut Trace, host: &Trace, next: &mut Next, one: &Listed) -> Result<()> {
+        assert_eq!(run.run.id, one.run);
         assert_ne!(run.run.id, host.run.id);
         assert!(self.refused.contains(&0));
         run.changed.clone_from(&host.changed);
@@ -770,7 +781,7 @@ impl Cut {
             .meter
             .model
             .as_ref();
-        next.attempts.takes_over(author);
+        next.attempts.takes_over(author, &one.proof);
         if self.is_parted() {
             self.part(&mut next.attempts);
         }
@@ -796,10 +807,17 @@ pub(crate) fn split(
     host: &mut Trace,
     whole: &Candidate,
     told: &[(usize, String)],
-    after: u64,
+    after: Option<u64>,
 ) -> Result<()> {
-    let refused: BTreeSet<_> = told.iter().map(|(nr, _)| *nr).collect();
-    let refused = Vec::from_iter(refused);
+    let parts: BTreeSet<_> = told.iter().map(|(nr, _)| *nr).collect();
+    let separate = after.is_none();
+    let refused = if separate {
+        (0..=whole.proof.rest.len())
+            .filter(|nr| !parts.contains(nr))
+            .collect()
+    } else {
+        Vec::from_iter(parts)
+    };
     assert!(!refused.is_empty());
     assert!(refused.iter().all(|nr| *nr <= whole.proof.rest.len()));
     let cut = Cut {
@@ -821,8 +839,9 @@ pub(crate) fn split(
     let late = host
         .prior_attempts
         .last()
-        .is_some_and(|s| s.started_ms > after && s.is_refusal());
-    let (last, shares, count) = cut.distribute(db, host, late)?;
+        .is_some_and(|s| after.is_some_and(|at| s.started_ms > at) && s.is_refusal());
+    let (last, shares, count) = cut.distribute(db, host, (late, separate))?;
+    ensure!(!separate || shares > 0, "missing split repair");
     if late {
         host.prior_attempts
             .last_mut()
@@ -835,7 +854,7 @@ pub(crate) fn split(
 
 pub(crate) fn land(db: &Saving<'_>, id: u64) -> Result<()> {
     assert!(id > 0);
-    let Some(whole) = rows::<Candidate>(db, LANDED, [id])?.pop() else {
+    let Some(whole) = rows::<Candidate>(db, CHUNK, [id])?.pop() else {
         return Ok(());
     };
     let host = journal::trace(db, id)?.context("missing trace")?;

@@ -1,9 +1,0 @@
-This patch was reviewed and approved on an earlier main. Its approach, completeness and effects there are settled. Do not judge them again. Since then the changes in "landed" went into the same files. On the new main the test fails without the patch and passes with it. The checks that ran passed. Your copy has both changes. HEAD~1 has only what landed.
-
-What breaks when the two changes meet? Find every place they share state, a condition, an order, a limit, a name or a caller. Look for one relying on what the other changed, or something now done twice or left undone. Follow each route to the end with both changes in. If voters disagree, check their steps and lines yourself.
-
-Reject only if you can show a route that goes wrong with both changes and went right with one alone. Give the steps and lines, with reason "regression". Otherwise approve and name the riskiest route you checked.
-
-Rate the original bug. {grades}
-Return raw JSON only. Leave "differences" empty on approval.
-{"differences":[{"where":"file:line","who":"steps","before":"which change alone and its result","after":"result with both","worse":true}],"approve":true|false,"severity":"critical|high|medium|low","reason":"supported|regression","summary":"at most 600 characters"}

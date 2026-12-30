@@ -244,6 +244,8 @@ fn suite_held(verify: &crate::Meter) -> bool {
 }
 
 pub struct Bundle {
+    pub(super) edit: symbiote_core::Edit,
+    pub(super) runtime: crate::Runtime,
     pub ticket: Ticket,
     pub tree: String,
     pub base_tree: String,
@@ -271,7 +273,7 @@ impl Repo {
     }
 
     fn gather(&self, trace: Trace, inventory: &crate::Inventory) -> Result<Bundle> {
-        let info = self.inspect(trace.run.id, true)?;
+        let mut info = self.inspect(trace.run.id, true)?;
         validate(
             self,
             &trace,
@@ -307,6 +309,8 @@ impl Repo {
         assert_eq!(files.len(), actual.split_terminator('\0').count());
         assert!(!files.is_empty());
         Ok(Bundle {
+            edit: serde_json::from_value(info["evidence"]["candidate"]["edit"].take())?,
+            runtime,
             tree: self.git(&["rev-parse", "--verify", &format!("{commit}^{{tree}}")])?,
             base_tree: self.git(&["rev-parse", "--verify", &format!("{base}^{{tree}}")])?,
             ticket,

@@ -34,7 +34,7 @@ const LOG: u32 = 6;
 const SILENCE: u32 = 7;
 const OUTAGE: u32 = 8;
 const ANY_TIME: u64 = u64::MAX >> 1;
-const REFUSAL: &str = "unit:\n(fail) short lines\nat /ci/work/other.test.ts:4:1";
+const REFUSAL: &str = "unit:\n(fail) short lines\nat /ci/work/unrelated.test.ts:4:1";
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum Change {
@@ -63,7 +63,8 @@ pub(super) const SCENES: [Scene; 28] = [
     ("patient host", || patient::replay(bun())),
     ("moved base", || {
         saved_python_test()?;
-        large_diff(bun())?;
+        moved_approval(bun(), false)?;
+        moved_approval(bun(), true)?;
         moved_base(bun())
     }),
     ("own test after a move", || tested::replay(bun())),
@@ -78,7 +79,12 @@ pub(super) const SCENES: [Scene; 28] = [
     ("fix checked apart", || apart::replay(bun())),
     ("lost check", || lost::replay(bun())),
     ("queued fixes", || queued::replay(bun())),
-    ("shared check", || shared::replay(bun())),
+    ("shared check", || {
+        for name in [None, Some("other2.ts"), Some("other2 clamp")] {
+            shared::dozen(bun(), name)?;
+        }
+        shared::replay(bun())
+    }),
     ("severity in a shared check", || shared::severity(bun())),
     ("shared check behind", || shared::every_save(bun(), true)),
     ("shared check on a real server", stacked::replay),
@@ -144,12 +150,6 @@ fn proposed(root: &Path, case: Sample, mode: Change) -> Result<(Repo, u64)> {
         Ok(vec![proposal(&repo, case, mode)?.ticket.id])
     })?;
     assert_eq!(ids.len(), 1);
-    if mode == Change::Overlap {
-        let sql = "UPDATE line SET body = json_set(body, '$.attempts.failures', json(?2))
-                WHERE run = ?1 AND kind = 'fix'";
-        let shown = json!([{"why":"old refusal","tests":["earlier test"]}]);
-        assert!(repo.write(sql, (ids[0], shown.to_string()))? > 0);
-    }
     Ok((repo, ids[0]))
 }
 
@@ -208,18 +208,41 @@ if Path('test_clamp.py').is_file():
     Ok(())
 }
 
-fn large_diff(case: Sample) -> Result<()> {
+pub(super) fn require_review(repo: &Repo, id: u64) -> Result<()> {
+    let split = "UPDATE line SET body = json_set(body, '$.split', json('true'))
+        WHERE kind = 'approval' AND run = ?1";
+    assert_eq!(repo.write(split, [id])?, 1);
+    Ok(())
+}
+
+fn moved_approval(case: Sample, restart: bool) -> Result<()> {
     let dir = tempdir()?;
     let (repo, id) = proposed(dir.path(), case, Change::Overlap)?;
-    let large = format!(
-        "{}export const text = '{}'\n",
-        case.source,
-        "x".repeat(12 * 1024)
+    advance(&repo, case, Change::Overlap)?;
+    let mut host = MemHost::at(repo.base()?.head);
+    let mut probe = RebaseProbe::new(case, Verdict::Approve)?;
+    for _ in 0..2 {
+        repo.accept(id, || Ok(&mut host))?;
+    }
+    for _ in 0..2 {
+        let fix = repo.take_recheck(ANY_TIME, false, &|_| false);
+        fix.context("missing proof or verification")?
+            .run(&repo, &mut probe)??;
+    }
+    assert_eq!(host.merges, 0);
+    let repo = if restart {
+        let repo = Repo::open(dir.path())?;
+        assert!(repo.recover_workers()?.is_empty());
+        repo
+    } else {
+        repo
+    };
+    assert!(!repo.is_recheck_due(ANY_TIME), "another review");
+    assert_eq!(follow(&repo, id, &mut host, &mut probe)?.0, "landed");
+    assert_eq!(
+        (probe.dispatches, probe.verify_calls, host.merges),
+        (2, 1, 1)
     );
-    intent::commit(&repo, case.path, Some(&large))?;
-    let mut probe = RebaseProbe::new(case, Verdict::Full)?;
-    assert_eq!(settle(&repo, id, &mut probe)?, ("landed".into(), 1));
-    assert_eq!(probe.inner.model.reviews, 2);
     Ok(())
 }
 
@@ -248,6 +271,9 @@ fn moved_base(case: Sample) -> Result<()> {
         }
         assert_eq!(first["pending"]["base"], moved_head, "{mode:?}: {first}");
         assert_eq!(first["pending"]["phase"], "preparing");
+        if mode == Change::RejectedReview {
+            require_review(&repo, id)?;
+        }
         deliver(&repo, id, &mut host, &mut rebaser)?;
         assert!(host.branch.is_some());
         assert_eq!(rebaser.dispatches, 0, "checked again before the push");
@@ -263,7 +289,7 @@ fn moved_base(case: Sample) -> Result<()> {
             check_refused(&repo, id, mode, &settled, (&rebaser, &host))?;
         }
         if mode != Change::Moot {
-            assert_eq!(rebaser.verify_fast, Some(true));
+            assert_eq!(rebaser.verify_fast, Some(mode != Change::RejectedReview));
             check_history(&repo, id, mode, &original, rebaser.inner.model.reviews)?;
         }
         if refused {
@@ -276,7 +302,6 @@ fn moved_base(case: Sample) -> Result<()> {
             settled = deliver(&repo, id, &mut host, &mut rebaser)?;
         }
         assert_eq!(rebaser.verify_calls, 1);
-        assert_eq!(rebaser.tests == ["earlier test"], mode == Change::Overlap);
         assert!(settled["outcome"] == "landed");
         if mode == Change::Overlap {
             assert_eq!(intent::quarters(&repo, "review")?, [0, 8, 0]);
@@ -349,7 +374,7 @@ fn check_history(
     original: &Value,
     reviews: usize,
 ) -> Result<()> {
-    let repeated_review = matches!(mode, Change::Overlap | Change::RejectedReview);
+    let repeated_review = mode == Change::RejectedReview;
     assert_eq!(reviews, if repeated_review { 2 } else { 0 });
     let trace = repo.inspect(id, false)?;
     let history = trace["prior_attempts"]
@@ -495,9 +520,7 @@ fn advance(repo: &Repo, case: Sample, mode: Change) -> Result<()> {
 
 #[derive(Clone, Copy)]
 enum Verdict {
-    Together(bool),
     Full,
-    Resumed,
     Approve,
     Reject,
     Interrupted,
@@ -522,7 +545,6 @@ impl Change {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum Twist {
-    EarlierReview,
     Late,
     Dirty,
     Guard,
@@ -538,8 +560,6 @@ struct RebaseProbe {
     inner: Team<ReviewCounter, Disposable>,
     verify_fast: Option<bool>,
     verify_calls: u32,
-    excluded: Vec<String>,
-    tests: Vec<String>,
 }
 
 impl RebaseProbe {
@@ -557,8 +577,6 @@ impl RebaseProbe {
             dispatches: 0,
             verify_calls: 0,
             verify_fast: None,
-            excluded: vec![],
-            tests: vec![],
         })
     }
 }
@@ -586,15 +604,6 @@ impl Workers for RebaseProbe {
         if matches!(step, Step::Review(_)) {
             assert_eq!(self.need(), script::NEED, "lost on its way");
             check_need(plan, step.severity().need(script::NEED));
-            self.excluded.clone_from(&sheet.exclude_models);
-            self.tests.clone_from(&sheet.tests);
-            if matches!(self.inner.model.verdict, Verdict::Together(_)) {
-                assert!(step.asks_twice(None));
-            }
-            if self.twist == Some(Twist::EarlierReview) {
-                assert!(sheet.landed.take().is_some());
-                self.twist = None;
-            }
         }
         let reply = self.inner.execute(step, plan, snapshot, sheet)?;
         Ok(twisted::reply(&mut self.twist, reply, &mut sheet.meter))
@@ -638,7 +647,7 @@ pub(super) fn settle(repo: &Repo, id: u64, workers: &mut impl Workers) -> Result
     Ok((end, host.merges))
 }
 
-fn follow(
+pub(super) fn follow(
     repo: &Repo,
     id: u64,
     host: &mut MemHost,
@@ -700,16 +709,12 @@ impl Model for ReviewCounter {
             assert!(self.reviews <= 1 + interrupted::CUT_OFFS as usize);
             let yes = json!({"approve":true,"reason":"supported"});
             match self.verdict {
-                Verdict::Full | Verdict::Resumed => {
-                    let moved = matches!(self.verdict, Verdict::Resumed);
+                Verdict::Full => {
                     let payload = merge_payload(&q)?;
                     let told = payload["instructions"].as_str().context("missing prompt")?;
-                    assert_eq!(payload["landed"].is_string(), moved);
-                    assert_eq!(told.contains("approved on an earlier main"), moved);
-                    assert_ne!(told.contains("CLAIM CHECK"), moved);
+                    assert!(told.contains("CLAIM CHECK"));
                     Ok(response(yes))
                 }
-                Verdict::Together(clash) => freed::vote(merge_payload(&q)?, self.reviews, clash),
                 Verdict::Reject => Ok(response(
                     json!({"approve":false,"reason":"regression","summary":"too narrow",
                         "differences":[{"who":"one more","where":"range.ts:1","worse":true}]}),
@@ -727,6 +732,7 @@ impl Model for ReviewCounter {
 
 #[derive(Clone, Copy, Default)]
 enum Naming {
+    Member(&'static str),
     #[default]
     Same,
     Each,
@@ -768,6 +774,11 @@ pub(super) struct MemHost {
 }
 
 impl MemHost {
+    pub(super) fn fail(&mut self, test: &'static str) {
+        self.naming = Naming::Member(test);
+        self.told.insert(self.candidate.clone(), Gate::Failed);
+    }
+
     pub(super) fn at(main: String) -> Self {
         Self {
             main,
@@ -941,11 +952,15 @@ impl symbiote_engine::acceptance::Remote for &mut MemHost {
         self.lose(SILENCE)?;
         Ok(symbiote_engine::acceptance::Refusal {
             tests: match self.naming {
+                Naming::Member(test) => vec![test.into()],
                 Naming::Same => vec!["short lines".into()],
                 Naming::Each => vec![format!("slow {}", self.failures)],
                 Naming::Nothing => vec![],
             },
-            text: REFUSAL.into(),
+            text: match self.naming {
+                Naming::Member(test) => format!("(fail) {test}"),
+                _ => REFUSAL.into(),
+            },
         })
     }
     fn delete_branch(&mut self, _: &symbiote_engine::acceptance::Policy, name: &str) -> Result<()> {

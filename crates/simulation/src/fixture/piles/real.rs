@@ -35,6 +35,7 @@ struct Voice {
     ran_neighbor: bool,
     drafted: Vec<usize>,
     votes: Vec<(bool, usize)>,
+    reviewed: Vec<String>,
     cases: Vec<Value>,
 }
 
@@ -46,8 +47,10 @@ pub(super) fn replay() -> Result<()> {
     takeover(&repo, true)?;
     unseen(&repo)?;
     isolated(&repo)?;
-    apart(&repo, false).context("main moved the file of a listed bug")?;
-    apart(&repo, true).context("a single survivor with a test")?;
+    let ways = ["same", "changed", "early", "local", "remote", "promoted"];
+    abreast(&ways, |way| {
+        apart(&repo, way).with_context(|| format!("listed bug: {way}"))
+    })?;
     earlier(&repo).context("an earlier repair in the file of a listed bug")?;
     for shift in 1..TITLES.len() {
         let dir = tempdir()?;
@@ -64,6 +67,7 @@ pub(super) fn replay() -> Result<()> {
     tell(&repo, FAR, &ordinary())?;
     prove(&repo, &mut team(vec![])?, TITLES.len())?;
     kept(&repo)?;
+    abreast(&["refuse", "done", "stale"], |way| returned(&repo, way))?;
     type Play = (Vec<(usize, Quirk)>, Option<&'static str>, &'static [usize]);
     let plays: [Play; 8] = [
         (vec![(1, Wrong("two"))], None, &[3, 1]),
@@ -194,6 +198,57 @@ fn kept(source: &Repo) -> Result<()> {
     assert_eq!(trips(vec![(1, Quirk::Kept)], &[3])?, 2);
     let changing = vec![(1, Quirk::Changing)];
     assert_eq!(trips(changing, &[3])?, 4, "accepted different failures");
+    Ok(())
+}
+
+fn returned(source: &Repo, way: &str) -> Result<()> {
+    let dir = tempdir()?;
+    let repo = duplicate(&source.root, dir.path())?;
+    if way != "done" {
+        crate::delivery::preflight(&repo)?;
+    }
+    hardening::switch_on(&repo)?;
+    let shared = [(1, Quirk::Kept), (1, Worse(None)), (2, Quirk::Kept)];
+    let (run, mut team) = ready(&repo, shared.to_vec(), &[3, 3])?;
+    let mut host = rebase::MemHost::at(repo.base()?.head);
+    if way != "done" {
+        repo.accept(run, || Ok(&mut host))?;
+    }
+    let why = if way == "stale" {
+        let sql = "UPDATE run SET record = json_set(record, '$.changed', json_array('other.ts'))
+            WHERE id = ?1";
+        assert_eq!(repo.write(sql, [run])?, 1);
+        assert_eq!(rebase::follow(&repo, run, &mut host, &mut team)?.0, "stale");
+        "not been confirmed"
+    } else {
+        let why = "The shared test covers the wrong limit.";
+        if way == "done" {
+            repo.done(run, None, None, Some(why))?;
+        } else {
+            let approval = repo.approvals()?.pop().context("missing approval")?;
+            repo.refuse(approval.id, (why, false), || Ok(&mut host))?;
+        }
+        why
+    };
+    assert!(repo.approvals()?.is_empty() && host.merged.is_empty());
+    let waiting = "SELECT body FROM line WHERE kind = 'proof' AND state = 'waiting'";
+    let riders = repo.read::<Value>(waiting, [])?;
+    assert_eq!(riders.len(), 2, "a rider retained the refused patch");
+    for rider in riders {
+        assert!(rider["step"]["repair"].is_object());
+        assert!(rider["attempts"]["failures"].to_string().contains(why));
+    }
+    fs::remove_file(repo.state_dir.join("policy.json"))?;
+    team.model.reviewed.clear();
+    team.model.cases.clear();
+    finish(&repo, &mut team)?;
+    all_landed(&repo)?;
+    for title in TITLES {
+        assert!(team.model.reviewed.iter().any(|name| name == title));
+    }
+    for case in &team.model.cases {
+        assert!(case.to_string().contains(why), "{case}");
+    }
     Ok(())
 }
 
@@ -339,7 +394,6 @@ impl<W: Workers> Workers for Watch<W> {
             self.2 += 1;
         }
         if matches!(step, Step::Review(_)) {
-            assert_eq!(sheet.landed.is_some(), self.2 == 0);
             let is_out = |model: &String| model == QWEN;
             self.1.push(sheet.exclude_models.iter().any(is_out));
         }
@@ -380,7 +434,8 @@ fn tell_apart(repo: &Repo, bugs: &[(&str, Severity)]) -> Result<()> {
     Ok(())
 }
 
-fn apart(source: &Repo, split: bool) -> Result<()> {
+fn apart(source: &Repo, way: &str) -> Result<()> {
+    let split = matches!(way, "early" | "local" | "remote" | "promoted");
     let dir = tempdir()?;
     let repo = duplicate(&source.root, dir.path())?;
     let earlier = "import { test } from 'bun:test'; test('earlier', () => {})\n";
@@ -390,40 +445,92 @@ fn apart(source: &Repo, split: bool) -> Result<()> {
     under_rule(&repo)?;
     tell_apart(&repo, &ordinary()[..2])?;
     prove(&repo, &mut team(vec![])?, 2)?;
-    crate::delivery::preflight(&repo)?;
+    rebase::counted_preflight(&repo)?;
     let quirks = if split {
         hardening::switch_on(&repo)?;
-        retry_split(&repo, "gather")?;
-        retry_split(&repo, "gather companions")?;
+        if way == "remote" {
+            retry_split(&repo, "gather")?;
+            retry_split(&repo, "gather companions")?;
+        }
         vec![(1, Quirk::Kept)]
     } else {
         vec![]
     };
-    let (run, mut team) = ready(&repo, quirks, &[2])?;
+    let (run, team) = ready(&repo, quirks, &[2])?;
     assert!(team.model.ran_neighbor);
+    let fix = &repo.inspect(run, true)?["evidence"]["candidate"];
+    let whole: symbiote_core::Candidate = serde_json::from_value(fix.clone())?;
+    let mut text = late(None) + "export const more = 1\n";
+    if matches!(way, "changed" | "promoted") {
+        text = text.replace("two: 0", "two: 734");
+    }
+    commit(&repo, "other.ts", Some(&text))?;
+    let mut watch = Watch(team, vec![], 0);
+    let mut host = rebase::MemHost::at(repo.base()?.head);
     if split {
-        let fix = &repo.inspect(run, true)?["evidence"]["candidate"];
-        let whole: symbiote_core::Candidate = serde_json::from_value(fix.clone())?;
         let left = whole.part(&[1]).context("shared test pieces")?;
         assert!(left.edit.is_tested());
         assert_eq!(left.edit.edits.len(), 2);
-        team.model.quirks.extend([(1, Open("two")); 2]);
+        challenge(&repo, run, &mut host, &mut watch, way)?;
     }
-    commit(
-        &repo,
-        "other.ts",
-        Some(&(late(None) + "export const more = 1\n")),
-    )?;
+    let settled = rebase::follow(&repo, run, &mut host, &mut watch)?;
+    assert_eq!(settled, ("landed".to_owned(), 0), "{way}");
+    assert_eq!(watch.2, usize::from(split), "skipped the surviving patch");
+    let reviews = usize::from(way != "same") + usize::from(way == "promoted");
+    assert_eq!(watch.1.len(), reviews, "{way}");
+    if way == "changed" {
+        let fix = &repo.inspect(run, true)?["evidence"]["candidate"];
+        let failure = &fix["proof"]["rest"][0]["proof"]["failure"];
+        assert!(failure.to_string().contains("736"));
+    }
     if split {
+        let sql = "SELECT body FROM line WHERE kind = 'fix' AND state = 'waiting' AND run = ?1";
+        let aside = repo.read::<Value>(sql, [whole.proof.rest[0].run])?;
+        assert_eq!(aside.len(), 1);
+        assert_eq!(aside[0]["step"]["verify"]["edit"]["test"], "two is ten");
+        assert_eq!(aside[0]["attempts"]["failures"], json!([]));
+        repo.git(&["merge", "-q", "--ff-only", &host.merged[0]])?;
+        let next = super::super::intent::controller(&repo, &mut |_| {}).round(&mut watch.0)?;
+        let other = next.context("missing isolated fix")?.ticket.id;
+        assert_eq!(other, whole.proof.rest[0].run);
+        assert_eq!(watch.0.model.drafted, [2]);
+        let settled = rebase::follow(&repo, other, &mut host, &mut watch.0)?;
+        assert_eq!(settled, ("landed".to_owned(), 0), "{way}");
+        assert_eq!(host.merged.len(), 2);
+    }
+    Ok(())
+}
+
+fn challenge(
+    repo: &Repo,
+    run: u64,
+    host: &mut rebase::MemHost,
+    watch: &mut impl Workers,
+    way: &str,
+) -> Result<()> {
+    if way == "remote" {
         abreast(&["once", "twice", "companions"], |why| {
-            retry_split(&repo, why)
+            retry_split(repo, why)
         })?;
     }
-    let mut watch = Watch(team, vec![], 0);
-    let settled = rebase::settle(&repo, run, &mut watch)?;
-    assert_eq!(settled, ("landed".to_owned(), 1));
-    assert_eq!(watch.2, usize::from(split), "skipped the surviving patch");
-    assert!(!watch.1.is_empty(), "passed over the file of a listed bug");
+    for _ in 0..2 {
+        repo.accept(run, || Ok(&mut *host))?;
+    }
+    if matches!(way, "local" | "promoted") {
+        let path = repo.state_dir.join("reject-verify");
+        fs::write(&path, "1")?;
+        rebase::deliver(repo, run, host, watch)?;
+        fs::remove_file(path)?;
+    } else {
+        host.fail("two is ten");
+        if way == "remote" {
+            return Ok(());
+        }
+        assert_eq!(way, "early");
+        repo.accept(run, || Ok(host))?;
+    }
+    let waiting = "SELECT body FROM line WHERE kind = 'fix' AND state = 'waiting'";
+    assert_eq!(repo.read::<Value>(waiting, [])?.len(), 1, "{way}");
     Ok(())
 }
 
@@ -473,21 +580,23 @@ fn moved(source: &Repo, gone: Option<&str>) -> Result<()> {
         gone => ("other.ts", late(gone)),
     };
     commit(&repo, path, Some(&(text + "export const more = 1\n")))?;
-    let due = [("landed", 1), ("stale", 0)][usize::from(gone.is_some())];
+    let lead_gone = gone == Some("one");
+    let due = [("landed", 1), ("stale", 0)][usize::from(lead_gone)];
     let finder = "UPDATE line SET body = json_set(body, '$.finder', ?1)
         WHERE kind = 'bug' AND words = 'two'";
     assert_eq!(repo.write(finder, [QWEN])?, 1);
     let mut watch = Watch(team, vec![], 0);
     let (end, merges) = rebase::settle(&repo, run, &mut watch)?;
     assert_eq!((&*end, merges), due);
-    assert_eq!(watch.1, vec![true; merges as usize], "a finder may approve");
+    assert_eq!(watch.1.len(), usize::from(gone == Some("two")));
     let bugs = listed(&repo, Kind::Bug)?;
     assert_eq!(bugs.len(), TITLES.len());
     let merged = &repo.inspect(run, false)?["delivery"]["merged"];
-    assert_eq!(merged.is_string(), gone.is_none());
+    assert_eq!(merged.is_string(), !lead_gone);
     for bug in bugs {
-        assert_eq!(bug.outcome == Some(Outcome::Landed), gone.is_none());
-        if gone.is_none() {
+        let lands = !lead_gone && Some(bug.words.as_str()) != gone;
+        assert_eq!(bug.outcome == Some(Outcome::Landed), lands, "{}", bug.words);
+        if lands {
             let own = repo.inspect(bug.run.context("no run")?, false)?;
             assert_eq!(own["delivery"]["merged"], *merged, "{}", bug.words);
         }
@@ -547,7 +656,12 @@ esac
 }
 
 fn move_before_split(repo: &Repo, run: u64, team: &mut impl Workers, out: &str) -> Result<()> {
+    if out == "one" {
+        let changed = late(None).replace("two: 0", "two: 734");
+        commit(repo, "other.ts", Some(&changed))?;
+    }
     if out == "two" {
+        rebase::require_review(repo, run)?;
         let mut host = rebase::MemHost::at(repo.base()?.head);
         for _ in 0..2 {
             repo.accept(run, || Ok(&mut host))?;
@@ -584,7 +698,7 @@ fn parted(source: &Repo, out: &'static str) -> Result<()> {
         assert_eq!(repo.write(close, [])?, 1);
         retry_split(&repo, "moved again")?;
     } else {
-        team.model.quirks.extend([(1, Open(out)); 2]);
+        team.model.quirks.push((1, Open(out)));
     }
     move_before_split(&repo, run, &mut team, out)?;
     let (end, merges) = rebase::settle(&repo, run, &mut team)?;
@@ -598,23 +712,21 @@ fn parted(source: &Repo, out: &'static str) -> Result<()> {
             return Ok(());
         }
     }
-    let landed = |title: &str| {
-        let bugs = listed(&repo, Kind::Bug)?;
-        let own = bugs.iter().find(|bug| bug.words == title);
-        let own = own.context("no such bug")?.outcome;
-        Ok::<_, anyhow::Error>(own == Some(Outcome::Landed))
-    };
-    for title in TITLES {
-        assert_eq!(landed(title)?, !is_lead && title != out, "{title}");
+    for bug in listed(&repo, Kind::Bug)? {
+        let expected = !is_lead && bug.words != out;
+        assert_eq!(bug.outcome == Some(Outcome::Landed), expected);
     }
     assert_eq!(team.model.drafted, [3]);
-    fs::remove_file(repo.state_dir.join("github.json"))?;
-    for _ in 0..ROUNDS_MAX {
-        drive_with(&repo, &mut team, |_| Ok(()))?;
-        wake(&repo)?;
+    finish(&repo, &mut team)?;
+    for bug in listed(&repo, Kind::Bug)? {
+        assert_eq!(bug.outcome, Some(Outcome::Landed), "{}", bug.words);
     }
-    for title in TITLES {
-        assert!(landed(title)?, "{title} was left out");
+    if is_lead {
+        let proof = &repo.inspect(run, true)?["evidence"]["candidate"]["proof"];
+        let rider = proof["rest"][0]["run"].as_u64().context("missing rider")?;
+        let fix = &repo.inspect(rider, true)?["evidence"]["candidate"];
+        assert!(fix["proof"]["failure"].to_string().contains("736"));
+        assert_eq!(repo.inspect(rider, false)?["outcome"], "landed");
     }
     assert_eq!(team.model.drafted, [3, 1], "an approved part was lost");
     let own = team.model.cases.last().context("no correction")?;
@@ -629,6 +741,17 @@ fn parted(source: &Repo, out: &'static str) -> Result<()> {
     for title in TITLES.iter().filter(|_| is_lead) {
         let is_there = patch.contains(&format!("-export const {title} "));
         assert_eq!(is_there, *title == out, "{patch}");
+    }
+    Ok(())
+}
+
+fn finish(repo: &Repo, team: &mut impl Workers) -> Result<()> {
+    if repo.automatic()? {
+        fs::remove_file(repo.state_dir.join("github.json"))?;
+    }
+    for _ in 0..ROUNDS_MAX {
+        drive_with(repo, team, |_| Ok(()))?;
+        wake(repo)?;
     }
     Ok(())
 }
@@ -701,19 +824,13 @@ impl Model for Voice {
                 return Ok(response(json!({"invariants":[],"why":"Nothing new."})));
             }
             let titles = titles(&evidence["proof"])?;
-            if payload["landed"].is_string() {
-                assert!(told.contains("approved on an earlier main"));
-                assert!(told.contains("one entry for every number"));
-                assert!(titles.len() > 1);
-                return self.vote(&titles, true, true).map(response);
-            }
             assert!(told.contains("RAW PROPOSED"), "another question: {told}");
             let is_open = told.contains("still happen with this patch?");
             assert!(
                 is_open || told.contains("works less well with it?"),
                 "a third voter"
             );
-            self.vote(&titles, is_open, false).map(response)
+            self.vote(&titles, is_open).map(response)
         })
     }
 }
@@ -806,12 +923,13 @@ impl Voice {
         json!({"edits":all,"bugs":bugs})
     }
 
-    fn vote(&mut self, titles: &[String], is_open: bool, moved: bool) -> Result<Value> {
+    fn vote(&mut self, titles: &[String], is_open: bool) -> Result<Value> {
         assert!(!self.drafted.is_empty());
         if self.votes.len() == 1 && self.takes(|quirk| quirk == Cut).is_some() {
             return Err(Unavailable("cut").into());
         }
         self.votes.push((is_open, titles.len()));
+        self.reviewed.extend_from_slice(titles);
         let is_refusal = |quirk| match is_open {
             true => matches!(quirk, Open(_)),
             false => matches!(quirk, Worse(_)),
@@ -823,7 +941,7 @@ impl Voice {
         let mut out: Vec<_> = out.map(|(nr, _)| nr).collect();
         assert_eq!(out.is_empty(), matches!(refusal, None | Some(Worse(None))));
         let yes = json!({"approve":true,"reason":"supported"});
-        let no = if !is_open || moved {
+        let no = if !is_open {
             let told = json!({"where":"range.ts:1","who":"a second limit","before":"1","after":"2",
                 "worse":true});
             json!({"differences":[told],"approve":false,"reason":"regression","summary":WHY})

@@ -311,7 +311,6 @@ fn reviewed(place: (&Plan, &Snapshot), case: Sample) -> Result<()> {
     let judge = Step::Judge(proof.clone());
     let step = Step::Review(Candidate { proof, edit });
     read_tests(&step, place, case)?;
-    moved_reviews(&step, place)?;
     let says = [look, yes.clone(), yes.clone()];
     let (reply, heard, _) = talk(&step, place, &says, Watched::new(None));
     assert_eq!(reply?, Reply::Review(true));
@@ -354,54 +353,6 @@ fn reviewed(place: (&Plan, &Snapshot), case: Sample) -> Result<()> {
     assert_eq!(reply?, Reply::Judge(false));
     assert!(sheet.correction.is_some(), "no word for the hunter");
     assert!(sheet.shown.is_empty(), "{:?}", sheet.shown);
-    Ok(())
-}
-
-fn moved_reviews(step: &Step, place: (&Plan, &Snapshot)) -> Result<()> {
-    for count in [1, 3] {
-        let mut step = step.clone();
-        let mut test = "own.test.ts".to_owned();
-        if count > 1 {
-            step = super::panel::list(place.0, step, count);
-            test = format!("{}.2", place.1.probe_path);
-        }
-        let vote = |reason: &str| {
-            let yes = reason == "supported";
-            let mut own = json!({"approve":yes,"reason":reason,"summary":"range.ts:1"});
-            if let "torn" | "odd" = reason {
-                let route = json!({"where":"range.ts:1","worse":true});
-                own = json!({"approve":true,"reason":"supported","summary":"range.ts:1"});
-                own["differences"] = [json!([route]), route][usize::from(reason == "odd")].clone();
-            }
-            if count == 1 {
-                return own;
-            }
-            let mut bugs = vec![own; count];
-            for (nr, bug) in bugs.iter_mut().enumerate() {
-                bug["nr"] = json!(nr);
-            }
-            json!({"bugs":bugs})
-        };
-        let says = [
-            json!([format!("echo mine >{test}")]),
-            vote("overfit"),
-            vote("torn"),
-            vote("regression"),
-            vote("odd"),
-            vote("supported"),
-            vote("regression"),
-        ];
-        let sheet = Sheet {
-            landed: Some("+export const changed = 1".into()),
-            ..Sheet::default()
-        };
-        let (reply, heard, sheet) = talk_on(sheet, &step, place, &says, Watched::new(None));
-        assert_eq!(reply?, Reply::Review(false));
-        assert_eq!(heard.len(), says.len());
-        assert!(heard[3].concat().contains("regression"));
-        assert!(heard[6].concat().contains("dispute"));
-        assert!(sheet.shown[&(count - 1)].tests.concat().contains("+mine"));
-    }
     Ok(())
 }
 

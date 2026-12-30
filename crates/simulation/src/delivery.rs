@@ -125,7 +125,7 @@ fn beside() {
             open.push(fix(9, Place::InLine, false));
             let ids = Vec::from_iter(turns(&open, 0).map(|fix| fix.id));
             assert!(ids.iter().all(|id| *id > 4), "two hands on one fix");
-            let has_room = flying == 0 && apart < 3;
+            let has_room = flying == 0;
             assert_eq!(ids.contains(&9), has_room, "{apart} beside {flying}");
             let later = turns(&open, HOUR_MS).any(|fix| fix.id == 9);
             assert!(
@@ -136,7 +136,7 @@ fn beside() {
                 (fix.is_taken, fix.is_apart, fix.after_ms) = (false, false, 60_000);
             }
             let is_offered = turns(&open, 0).any(|fix| fix.id == 9);
-            assert_eq!(is_offered, apart + flying < 3, "forgot those at rest");
+            assert!(is_offered, "a resting check held up the line");
         }
     }
 }

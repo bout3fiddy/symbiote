@@ -40,7 +40,7 @@ pub(super) fn red_main(repo: &Repo, id: u64, case: Sample) -> Result<()> {
     host.main = repo.base()?.head;
     host.red = false;
     let probe = settle(repo, id, case, &mut host)?;
-    assert_eq!(probe.inner.model.reviews, 2);
+    assert_eq!(probe.inner.model.reviews, 0);
     Ok(())
 }
 

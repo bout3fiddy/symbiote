@@ -105,7 +105,7 @@ fn flaky(
     assert_eq!(host.reruns, reruns, "held up the line");
     let flaky = match naming {
         _ if merged => 0,
-        Naming::Same => usize::from(known || passes),
+        Naming::Same | Naming::Member(_) => usize::from(known || passes),
         Naming::Each => 4,
         Naming::Nothing => 0,
     };
@@ -146,6 +146,7 @@ fn sent_back(case: Sample, is_moved: bool) -> Result<()> {
         let earlier = intent::quarters(&repo, "review")?;
         let verdict = if is_moved {
             advance(&repo, case, Change::RejectedReview)?;
+            require_review(&repo, id)?;
             Verdict::Reject
         } else {
             Verdict::Approve
@@ -180,7 +181,7 @@ fn mended(case: Sample) -> Result<()> {
             "range.test.ts",
             "import { test } from 'bun:test'\ntest('loads', () => import('./range'))\n",
         ),
-        ("other.test.ts", WIDE_RULE),
+        ("unrelated.test.ts", WIDE_RULE),
     ] {
         fs::write(repo.root.join(name), text)?;
         repo.git(&["add", name])?;

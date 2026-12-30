@@ -484,6 +484,15 @@ fn lost_proof(
         }
         let failure = reproduced(&seen);
         if failure == Some(&known_failure(plan, proof, nr)?) {
+            if nr == 0 {
+                sheet.reproved = Some(seen);
+            }
+            continue;
+        }
+        if nr > 0
+            && let (Some(why), Some(changed)) = (failure, &mut sheet.changed_proofs)
+        {
+            changed.push((nr - 1, why.to_owned()));
             continue;
         }
         let has_passed = seen.iter().all(|one| *one == Observation::Pass);

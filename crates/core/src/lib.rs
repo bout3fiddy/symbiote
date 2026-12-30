@@ -560,7 +560,6 @@ impl Step {
             None if is_due && is_update => Self::Verify(known),
             None if is_due => Self::Prove(known.proof.claim),
             Some((Prove, true)) => Self::Verify(known),
-            Some((Verify, true)) if is_touched => Self::Review(known),
             None | Some((Verify | Review, true)) => Self::Publish(known),
             Some((Review, false)) => Self::Stop(Outcome::Rejected),
             Some((last, is_good)) => {

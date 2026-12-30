@@ -988,6 +988,15 @@ impl Trace {
         };
         assert!(!label.is_empty());
         assert_ne!(label, "pending");
+        if self.run.proposal.is_none()
+            && let Some(probes) = sheet.reproved
+        {
+            assert!(symbiote_core::reproduced(&probes).is_some());
+            let proof = self.stages.iter_mut().rfind(|s| s.action == Action::Prove);
+            if let Some(proof) = proof.filter(|s| s.result == "reproduced") {
+                proof.meter.replays = observations(&probes);
+            }
+        }
         (label, sheet.meter)
     }
 

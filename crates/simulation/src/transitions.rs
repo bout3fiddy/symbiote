@@ -78,10 +78,7 @@ fn rechecks() {
             proof: proof.clone(),
         }));
         let fix = Candidate { proof, edit };
-        let checked = match is_touched {
-            true => Step::Review(fix.clone()),
-            false => Step::Publish(fix.clone()),
-        };
+        let checked = Step::Publish(fix.clone());
         let is_kept = list.is_none_or(|own| own.is_some());
         let first = match test.as_deref() {
             Some("limit test") if !is_touched && is_kept => checked.clone(),

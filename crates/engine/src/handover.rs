@@ -169,8 +169,13 @@ impl Repo {
         ensure!(merged.is_some() || told, "say why it was turned down");
         let outcome = if merged.is_some() {
             Outcome::Landed
-        } else {
+        } else if self
+            .read::<Value>(crate::round::list::CHUNK, [id])?
+            .is_empty()
+        {
             Outcome::Declined
+        } else {
+            Outcome::Rejected
         };
         let receipt = Receipt {
             repository: self.root.display().to_string(),
@@ -186,7 +191,7 @@ impl Repo {
         let record = self.change(|db| {
             let row = answers(db, id, claim)?;
             line::withdraw(db, row.id, outcome)?;
-            close(db, id, &receipt)
+            close(db, &row, &receipt)
         })?;
         assert!(record.ticket.proposal.is_some());
         assert_eq!(record.outcome, outcome);

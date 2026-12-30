@@ -42,14 +42,11 @@ pub enum Merge {
 }
 
 const ATTEMPTS_MAX: u64 = 4;
-const LOOK_MS: u64 = 5_000;
-const LINE_LOOK_MS: u64 = 30_000;
-const PUSHED_MAX: usize = 3;
-const SUCCESSORS_MAX: usize = 1;
+const POLL_MS: u64 = 5_000;
+const BACKOFF_MS: u64 = 30_000;
 const CHECK_MS_MAX: u64 = 600_000;
 pub const LEASE_MS: u64 = 2 * HOUR_MS;
 pub const TRIES_MAX: u32 = 5;
-pub const GROUP_MAX: usize = 3;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Place {
@@ -114,37 +111,24 @@ impl Priority {
     }
 }
 
-pub fn position(open: &[Open], now_ms: u64, priority: Priority) -> (Option<u64>, Option<u64>) {
-    const { assert!(SUCCESSORS_MAX > 0) };
-    const { assert!(SUCCESSORS_MAX < PUSHED_MAX) };
+pub fn position(open: &[Open], now_ms: u64) -> Option<u64> {
+    assert!(open.len() <= crate::line::OPEN_MAX as usize);
     let active = |fix: &&Open| {
-        fix.in_flight(now_ms) && !fix.is_apart && fix.after_ms <= now_ms.saturating_add(LOOK_MS)
+        fix.in_flight(now_ms) && !fix.is_apart && fix.after_ms <= now_ms.saturating_add(POLL_MS)
     };
     let flying = open.iter().filter(active);
-    let first = flying
+    let mut head = flying
         .clone()
-        .find(|fix| matches!(fix.place, Place::Checking | Place::Successor));
-    let Some(mut head) = first else {
-        return (None, None);
-    };
-    let yields = |fix: &Open| {
-        priority.harm.0 == Severity::Critical && fix.priority.harm.0 != Severity::Critical
-    };
-    if head.place == Place::Successor && yields(head) {
-        return (None, Some(head.id));
-    }
-    for _ in 0..SUCCESSORS_MAX {
+        .find(|fix| matches!(fix.place, Place::Checking | Place::Successor))?;
+    for _ in 0..open.len() {
         let next = flying
             .clone()
             .find(|fix| fix.place == Place::Following(head.id));
         let Some(next) = next else { break };
         assert_ne!(head.id, next.id);
-        if yields(next) {
-            return (Some(head.id), Some(next.id));
-        }
         head = next;
     }
-    (Some(head.id), None)
+    Some(head.id)
 }
 
 pub fn turns(open: &[Open], now_ms: u64) -> impl Iterator<Item = &Open> {
@@ -152,36 +136,26 @@ pub fn turns(open: &[Open], now_ms: u64) -> impl Iterator<Item = &Open> {
         Place::Merged(nr) => Some(nr),
         _ => None,
     };
-    const { assert!(PUSHED_MAX > 1) };
     assert!(open.is_sorted_by(|one, next| one.id < next.id));
-    let pushed = open.iter().filter(|fix| fix.in_flight(now_ms)).count();
     let ours = open.iter().filter(|fix| !fix.is_apart);
     let merged = ours.clone().filter(move |fix| merged_nr(fix).is_some());
     let ahead = ours.filter(move |fix| merged_nr(fix).is_none());
-    let is_near = |fix: &Open| fix.after_ms <= now_ms.saturating_add(LOOK_MS);
+    let is_near = |fix: &Open| fix.after_ms <= now_ms.saturating_add(POLL_MS);
     let busy = ahead.clone().any(|fix| fix.is_taken);
     let near = ahead
         .clone()
         .filter(|fix| fix.in_flight(now_ms) && is_near(fix));
-    let followers = ahead
-        .clone()
-        .filter(|fix| matches!(fix.place, Place::Following(_)) && fix.in_flight(now_ms));
-    let room = followers.clone().count() < SUCCESSORS_MAX;
-    let displace = followers
-        .clone()
-        .all(|fix| fix.priority.harm.0 != Severity::Critical);
     let blocked = near.clone().any(|fix| fix.place == Place::InFlight);
     let heads = near
         .filter(|fix| matches!(fix.place, Place::Checking | Place::Successor))
         .count();
-    assert!(heads <= pushed);
-    let has_room = !busy && !blocked && heads <= 1 && pushed < PUSHED_MAX;
+    assert!(heads <= open.len());
     let ahead = ahead.filter(move |fix| match fix.place {
         Place::Following(id) => open
             .binary_search_by_key(&id, |one| one.id)
             .is_ok_and(|at| !open[at].in_flight(now_ms)),
         Place::InLine if !fix.is_taken => {
-            has_room && (room || displace && fix.priority.harm.0 == Severity::Critical)
+            !busy && (fix.priority.harm.0 == Severity::Critical || !blocked && heads <= 1)
         }
         _ => true,
     });
@@ -198,7 +172,7 @@ pub fn due_in_order(open: &[Open], now_ms: u64) -> Vec<&Open> {
         let Priority { harm, since_ms } = fix.priority;
         let pending = !matches!(fix.place, Place::Merged(_));
         let fresh = fix.place == Place::InLine;
-        let critical = fresh && harm.0 == Severity::Critical;
+        let critical = harm.0 == Severity::Critical;
         let checking =
             matches!(fix.place, Place::Checking | Place::Successor) && fix.in_flight(now_ms);
         let leading = checking && fix.place == Place::Checking;
@@ -214,16 +188,16 @@ pub fn due_in_order(open: &[Open], now_ms: u64) -> Vec<&Open> {
 }
 
 pub fn rest_ms(done: Option<(Next, Gate)>) -> u64 {
-    const { assert!(0 < LOOK_MS && LOOK_MS < LINE_LOOK_MS) };
+    const { assert!(0 < POLL_MS && POLL_MS < BACKOFF_MS) };
     match done {
         Some((Next::Rebase, _)) => 0,
-        None | Some((Next::Wait, Gate::Failed | Gate::Passed)) => LINE_LOOK_MS,
-        _ => LOOK_MS,
+        None | Some((Next::Wait, Gate::Failed | Gate::Passed)) => BACKOFF_MS,
+        _ => POLL_MS,
     }
 }
 
 pub fn overdue(sent_ms: u64, now_ms: u64) -> bool {
-    const { assert!(CHECK_MS_MAX > LINE_LOOK_MS) };
+    const { assert!(CHECK_MS_MAX > BACKOFF_MS) };
     now_ms.saturating_sub(sent_ms) > CHECK_MS_MAX
 }
 
@@ -237,6 +211,7 @@ pub fn recheck(
     fix: Candidate,
     last: Option<(Action, Option<bool>)>,
     moved: bool,
+    needs_review: bool,
     failed_guard: bool,
     repeated: bool,
 ) -> Option<Step> {
@@ -245,6 +220,7 @@ pub fn recheck(
         return Some(Step::Stop(Outcome::Rejected));
     }
     let step = match last {
+        Some((Action::Verify, Some(true))) if needs_review => Step::Review(fix),
         Some((_, None)) if repeated => return None,
         Some((Action::Verify, None)) => Step::Verify(fix),
         Some((action, None)) => {
@@ -255,6 +231,20 @@ pub fn recheck(
         None => Step::after_recheck(fix, None, moved),
     };
     Some(step)
+}
+
+pub fn partition(count: usize, tests: &[usize], files: &[usize]) -> Vec<usize> {
+    let named = if tests.is_empty() { files } else { tests };
+    assert!((2..=crate::line::OPEN_MAX as usize).contains(&count));
+    assert!(named.iter().all(|nr| *nr < count));
+    let apart = match named {
+        [0] => (1..count).collect(),
+        [one] => vec![*one],
+        _ => (1..=count / 2).collect(),
+    };
+    assert!((1..count).contains(&apart.len()));
+    assert!(!apart.contains(&0));
+    apart
 }
 
 pub fn may_rerun(attempts: u64) -> bool {

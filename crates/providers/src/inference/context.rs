@@ -289,21 +289,14 @@ fn message(step: &Step, plan: &Plan, system: &str, evidence: Value, sheet: &mut 
         "correction": sheet.correction.take(),
     });
     cases(&mut stage, step, plan, sheet);
-    if let Some(diff) = &sheet.landed {
-        assert!(matches!(step, Step::Review(_)));
-        assert!(plan.update.is_none());
-        stage["landed"] = json!(diff);
-        stage["instructions"] = json!(include_str!("../../prompts/review_moved.txt"));
-    } else {
-        let undo = plan
-            .undo
-            .iter()
-            .map(|_| format!("{TESTED}\n{}", plan.target));
-        let is_mend = matches!(step, Step::Hunt) && !stage["correction"].is_null();
-        let asked: Vec<_> = undo.chain(rules(step, plan, is_mend)).collect();
-        if !asked.is_empty() {
-            stage["request"] = json!(asked.join("\n\n"));
-        }
+    let undo = plan
+        .undo
+        .iter()
+        .map(|_| format!("{TESTED}\n{}", plan.target));
+    let is_mend = matches!(step, Step::Hunt) && !stage["correction"].is_null();
+    let asked: Vec<_> = undo.chain(rules(step, plan, is_mend)).collect();
+    if !asked.is_empty() {
+        stage["request"] = json!(asked.join("\n\n"));
     }
     if let Step::Repair(proof) = step {
         if let Ok(path) = &plan.kept_test {

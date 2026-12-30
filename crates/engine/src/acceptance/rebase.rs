@@ -31,6 +31,17 @@ pub struct Recheck {
 pub(super) type Changes = BTreeMap<[String; 2], Result<String>>;
 
 impl Approval {
+    pub(super) fn refresh_proofs(&self, fix: &mut Candidate) -> Result<()> {
+        assert!(!self.is_merged() || self.changed_proofs.is_empty());
+        let rest = &mut fix.proof.rest;
+        for (at, failure) in &self.changed_proofs {
+            let one = rest.get_mut(*at).context("missing listed proof")?;
+            assert!(!failure.is_empty());
+            one.proof.failure.clone_from(failure);
+        }
+        Ok(())
+    }
+
     pub(super) fn can_recheck_early(&self, now_ms: u64) -> bool {
         assert_eq!(self.phase, Phase::Preparing);
         assert!(self.left.id > 0);
@@ -147,43 +158,39 @@ impl Repo {
         let Some(rebase) = rebase else {
             return Ok(false);
         };
-        rebase.publish(self, fix, &trace)?;
+        rebase.publish(self, fix, &trace, false)?;
         assert_eq!(fix.job.base, current);
         Ok(true)
     }
 
-    pub(super) fn part_delivery(
-        &self,
-        fix: &mut Claimed,
-        remote: &mut impl Remote,
-        trace: &Trace,
-    ) -> Result<Option<Outcome>> {
-        let parts = std::mem::take(&mut fix.job.parts);
-        assert!(!parts.is_empty() && fix.job.group.is_empty());
-        let is_refused = parts.iter().any(|(nr, _)| *nr == 0);
-        let left = match is_refused {
-            true => None,
-            false => self.prepare_rebase(trace, parts.clone())?,
+    pub(super) fn part_delivery(&self, fix: &mut Claimed, told: &Refusal) -> Result<bool> {
+        assert!(fix.job.riders().is_empty());
+        assert!(!fix.job.is_merged());
+        let Some(whole) = self.read(crate::round::list::CHUNK, [fix.id])?.pop() else {
+            return Ok(false);
         };
-        let Some(left) = left else {
-            let (whole, _) = self.sealed(trace)?;
-            let after = fix.job.rechecked_after;
-            fix.save(self, |db| {
-                record(db, &trace.run, &whole, |t| {
-                    split(db, t, &whole, &parts, after)
-                })
-            })?;
-            return Ok(Some(
-                [Outcome::Stale, Outcome::Rejected][usize::from(is_refused)],
-            ));
+        let trace = self.trace(fix.id)?.context("missing trace")?;
+        let last = trace.last_recheck(fix.job.rechecked_after);
+        let mut parts = std::mem::take(&mut fix.job.parts);
+        let separate =
+            parts.is_empty() || matches!(last, Some((Action::Verify, Some(false) | None)));
+        if separate {
+            let named = parts.iter().map(|(nr, _)| *nr).collect();
+            parts = told.partition(&whole, named);
+        } else if parts.iter().any(|(nr, _)| *nr == 0) {
+            return Ok(false);
+        }
+        let Some(left) = self.prepare_rebase(&trace, parts)? else {
+            return Ok(false);
         };
-        let previous = fix.job.clone();
         fix.job.unpublish();
         fix.job.refused = None;
-        left.publish(self, fix, trace)?;
-        let _ = previous.clear_branch(remote);
-        assert!(fix.job.proven_on.is_some());
-        Ok(None)
+        if separate {
+            fix.job.batch = Some(fix.row.id);
+        }
+        left.publish(self, fix, &trace, separate)?;
+        assert!(fix.job.split && fix.job.proven_on.is_some());
+        Ok(true)
     }
 
     pub fn is_recheck_due(&self, now_ms: u64) -> bool {
@@ -369,9 +376,12 @@ impl Repo {
         let proof = |s: &&Stage| s.started_ms > after && s.action == Action::Prove && s.is_done();
         let proof = trace.prior_attempts.iter().rfind(proof);
         let proof = proof.filter(|stage| stage.result == "reproduced");
+        job.refresh_proofs(&mut fix)?;
+        let mut review = job.split || !job.changed_proofs.is_empty();
         match (&job.failure, proof) {
             (None, None) => {}
             (Some(failure), Some(proof)) if has_shown(&proof.meter, failure) => {
+                review |= *failure != fix.proof.failure;
                 fix.proof.failure.clone_from(failure);
             }
             _ => return Err(Unfit(trace.run.id).into()),
@@ -398,7 +408,7 @@ impl Repo {
         let is_checked = job.policy.as_ref().is_some_and(has_checks);
         let step = match last {
             None if fix.proof.update.is_some() && !is_checked => Some(Step::Verify(fix)),
-            _ => recheck(fix, last, touched, failed_guard, repeated),
+            _ => recheck(fix, last, touched, review, failed_guard, repeated),
         };
         let Some(step) = step else {
             return Ok(None);
@@ -422,6 +432,7 @@ impl Repo {
         assert!(after > 0);
         fix.job.proven_on = None;
         fix.job.split = false;
+        fix.job.changed_proofs.clear();
         fix.save(self, |db| {
             record(db, &trace.run, proven, |t| {
                 replace_evidence(t, after);
@@ -471,36 +482,7 @@ impl Repo {
         Ok(moved)
     }
 
-    fn landed_diff(&self, trace: &Trace, job: &Approval) -> Option<String> {
-        let earlier = job.proven_on.as_deref()?;
-        assert!(job.matches_run(&trace.run));
-        assert!(sha(earlier));
-        let paths = self.moved(trace, earlier).ok()?;
-        if paths.is_empty() {
-            return None;
-        }
-        let mut args = vec![
-            "--literal-pathspecs",
-            "diff",
-            "--no-renames",
-            "--no-textconv",
-            "--no-ext-diff",
-            "--no-color",
-            "--text",
-            earlier,
-            &job.base,
-            "--",
-        ];
-        args.extend(paths.iter().map(String::as_str));
-        let bytes = self
-            .bytes(&args, vec![], crate::project::CHANGE_DIFF_BYTES_MAX)
-            .ok()?;
-        String::from_utf8(bytes)
-            .ok()
-            .filter(|diff| !diff.is_empty())
-    }
-
-    fn sealed(&self, trace: &Trace) -> Result<(Candidate, Vec<String>)> {
+    pub(super) fn sealed(&self, trace: &Trace) -> Result<(Candidate, Vec<String>)> {
         let sql = "SELECT proof -> '$.candidate' FROM run WHERE id = ?1 AND proof IS NOT NULL";
         let known = self
             .read::<Value>(sql, [trace.run.id])?
@@ -586,6 +568,30 @@ impl Repo {
             tree,
             finders,
         }))
+    }
+}
+
+impl Refusal {
+    fn partition(&self, whole: &Candidate, mut named: Vec<usize>) -> Parts {
+        let edit = &whole.edit;
+        let count = whole.proof.rest.len() + 1;
+        assert!(count > 1);
+        assert!(named.iter().all(|nr| *nr < count));
+        let mut paths = vec![];
+        for (nr, part) in edit.parts.iter().enumerate() {
+            if part.test.as_deref().is_some_and(|test| self.mentions(test)) {
+                named.push(nr);
+            } else if part
+                .pieces
+                .iter()
+                .filter_map(|&at| edit.edits.get(at))
+                .any(|e| self.mentions(&e.path))
+            {
+                paths.push(nr);
+            }
+        }
+        let apart = symbiote_core::accept::partition(count, &named, &paths);
+        apart.into_iter().map(|nr| (nr, String::new())).collect()
     }
 }
 
@@ -678,10 +684,12 @@ impl Rebase {
         job: &Approval,
     ) -> Result<Sheet> {
         assert!(trace.run.proposal.is_some());
+        assert_eq!(trace.run.id, job.left.id);
         if matches!(step, Step::Verify(_)) {
             return Ok(Sheet {
                 fast: !job.split,
                 proves_again: !step.rest().is_empty(),
+                changed_proofs: Some(vec![]),
                 known: repo.known_on(&self.plan)?,
                 ..Default::default()
             });
@@ -692,12 +700,7 @@ impl Rebase {
         let writers = repo.authors(trace, step.rest())?;
         assert!(!writers.is_empty());
         let case = Case::saved(&repo.store().open()?, trace.run.id)?;
-        let landed = match (job.split, &self.candidate.proof.update, &self.plan.undo) {
-            (false, None, None) => repo.landed_diff(trace, job),
-            _ => None,
-        };
         Ok(Sheet {
-            landed,
             tests: case.unwrap_or_default().tests(),
             exclude_models: [&self.finders[..], &writers].concat(),
             writers,
@@ -738,11 +741,10 @@ impl Rebase {
         assert!(!sheet.fast || sheet.baseline_observed.is_none() || self.plan.installed.is_some());
         reading.observe(&self.plan, &self.snapshot, &sheet);
         let refused = std::mem::take(&mut sheet.refused).into_iter();
-        let refused = refused.filter(|_| action == Action::Review);
+        let refused = refused.filter(|_| action == Action::Review || !step.rest().is_empty());
         moved.job.parts = refused.map(|(nr, _, why)| (nr, why)).collect();
         let reply = reply.and_then(|reply| settled(reply, &sheet.meter));
-        let failure = reply.as_ref().err();
-        let lost = failure.map(BudgetStop::cut_off);
+        let lost = reply.as_ref().err().map(BudgetStop::cut_off);
         let job = &mut moved.job;
         job.left = job.left.tried(lost.transpose()?, sheet.meter.is_idle());
         if sheet.shared.is_some() && reply.is_ok() && matches!(job.phase, Phase::Checking(_)) {
@@ -750,6 +752,8 @@ impl Rebase {
         }
         if let Ok(Reply::Prove(probes)) = &reply {
             job.failure = reproduced(probes).map(str::to_owned);
+        } else if matches!(reply, Ok(Reply::Verify { checks: true, .. })) {
+            job.changed_proofs = sheet.changed_proofs.take().unwrap_or_default();
         }
         let told = match &reply {
             Ok(Reply::Review(false)) => refusals(run.id, &step, &moved.job.parts, &sheet),
@@ -773,7 +777,7 @@ impl Rebase {
         Ok(())
     }
 
-    fn publish(self, repo: &Repo, fix: &mut Claimed, trace: &Trace) -> Result<()> {
+    fn publish(mut self, repo: &Repo, fix: &mut Claimed, trace: &Trace, apart: bool) -> Result<()> {
         let (id, job) = (fix.id, &mut fix.job);
         assert_eq!(id, trace.run.id);
         assert_eq!(trace.run.target, self.plan.target);
@@ -791,6 +795,9 @@ impl Rebase {
             branch: branch.clone(),
             commit: commit.clone(),
         });
+        if let Some((whole, _)) = &mut self.cut {
+            job.refresh_proofs(whole)?;
+        }
         let after = job.rechecked_after;
         let last = trace.last_recheck(after);
         let rest = &self.candidate.proof.rest;
@@ -810,6 +817,7 @@ impl Rebase {
         if !keep {
             job.rechecked_after = trace.latest();
             job.failure = None;
+            job.changed_proofs.clear();
             job.left = job.left.tried(None, false);
         }
         assert!(job.rechecked_after > 0);
@@ -822,7 +830,7 @@ impl Rebase {
         fix.save(repo, |db| {
             record(db, &ticket, &self.candidate, |t| {
                 if let Some((whole, parts)) = &self.cut {
-                    split(db, t, whole, parts, after)?;
+                    split(db, t, whole, parts, (!apart).then_some(after))?;
                 }
                 t.changed.clone_from(&self.paths);
                 companions.save(db, t, rest)

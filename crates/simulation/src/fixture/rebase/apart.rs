@@ -1,40 +1,5 @@
-use super::queued::{another, propose};
+use super::queued::another;
 use super::*;
-
-struct Overtaken<'a> {
-    repo: &'a Repo,
-    probe: RebaseProbe,
-    next: (u64, MemHost),
-    is_red: bool,
-}
-
-impl Workers for Overtaken<'_> {
-    fn need(&self) -> f64 {
-        self.probe.need()
-    }
-
-    fn execute(
-        &mut self,
-        step: &Step,
-        plan: &Plan,
-        snapshot: &Snapshot,
-        sheet: &mut symbiote_engine::Sheet,
-    ) -> Result<Reply> {
-        let (id, host) = &mut self.next;
-        if matches!(step, Step::Review(_)) && !self.is_red {
-            assert_eq!(host.merges, 0, "checked twice for one move");
-            for _ in 0..SETTLE_STEPS_MAX {
-                if host.merges == 0 {
-                    self.repo
-                        .accept_with(*id, ANY_TIME, || Ok(Some(&mut *host)))?;
-                }
-            }
-            assert_eq!(host.merges, 1, "waited for another fix's re-check");
-            self.repo.git(&["reset", "--hard", &host.main])?;
-        }
-        self.probe.execute(step, plan, snapshot, sheet)
-    }
-}
 
 pub(super) fn replay(case: Sample) -> Result<()> {
     red_main(case)?;
@@ -42,69 +7,6 @@ pub(super) fn replay(case: Sample) -> Result<()> {
     dropped(case, true)?;
     waiting(case, false)?;
     waiting(case, true)?;
-    let lives = [
-        (Verdict::Approve, false, "landed"),
-        (Verdict::Reject, false, "rejected"),
-        (Verdict::Reject, true, "rejected"),
-    ];
-    abreast(&lives, |&(verdict, is_red, end)| {
-        let dir = tempdir()?;
-        let other = another(case, "other");
-        let (repo, id) = proposed(dir.path(), case, Change::Overlap)?;
-        fs::write(repo.root.join(other.path), other.source)?;
-        repo.git(&["add", other.path])?;
-        advance(&repo, case, Change::Overlap)?;
-        let next = propose(&repo, other)?;
-        let host = || {
-            Ok::<_, anyhow::Error>(MemHost {
-                main: repo.base()?.head,
-                ..Default::default()
-            })
-        };
-        let mut own = host()?;
-        own.red = is_red;
-        let mut team = Overtaken {
-            repo: &repo,
-            probe: RebaseProbe::new(case, verdict)?,
-            next: (next, host()?),
-            is_red,
-        };
-        let mut told = Value::Null;
-        for _ in 0..SETTLE_STEPS_MAX {
-            if let Some(fix) = repo.take_recheck(ANY_TIME, true, &|_| false) {
-                fix.run(&repo, &mut team)??;
-                own.main.clone_from(&team.next.1.main);
-            } else if told["outcome"].is_null() {
-                told = repo.accept_with(id, ANY_TIME, || Ok(Some(&mut own)))?;
-            }
-        }
-        assert_eq!(told["outcome"], end, "lost what the re-check said");
-        assert_eq!(team.next.1.merges, u32::from(!is_red));
-        assert_eq!(own.merges, u32::from(end == "landed"));
-        if !is_red && end == "rejected" {
-            assert!(own.published.is_empty(), "sent a refused fix");
-            assert_ne!(repo.inspect(id, false)?["run"]["base"]["head"], own.main);
-        }
-        assert_eq!(
-            team.probe.dispatches, 3,
-            "repeated a check after a separate change"
-        );
-        Ok(())
-    })
-    .map(drop)
-}
-
-fn full_reviews(repo: &Repo, case: Sample) -> Result<()> {
-    assert!(repo.is_recheck_due(ANY_TIME));
-    assert!(repo.take_recheck(ANY_TIME, false, &|_| false).is_none());
-    for nr in 0..symbiote_core::schedule::WORKERS_MAX {
-        let mut bug = resume::found(case, None)?;
-        bug.target = Some(format!("source{nr}.ts"));
-        intent::hold(repo, repo.add_row(&bug.draft())?, Action::Review)?;
-    }
-    assert!(!repo.is_recheck_due(ANY_TIME), "review skipped its turn");
-    let end = "UPDATE stage SET record = json_set(record, '$.duration_ms', 1) WHERE run > 90";
-    assert!(repo.write(end, [])? > 0);
     Ok(())
 }
 
@@ -135,7 +37,7 @@ fn waiting(case: Sample, touched: bool) -> Result<()> {
             WHERE kind = 'approval' AND run = ?1";
         assert_eq!(repo.write(alone, (first, format!("{first:040x}")))?, 1);
     }
-    let checks = if touched { 4 } else { 3 };
+    let checks = if touched { 3 } else { 2 };
     for nr in 1..=checks {
         let fix = repo.take_recheck(ANY_TIME, true, &|_| false);
         let fix = fix.with_context(|| format!("no check while waiting at {nr}"))?;
@@ -156,9 +58,6 @@ fn waiting(case: Sample, touched: bool) -> Result<()> {
         }
         if nr + 1 == checks {
             assert_eq!(run.host.merges, 0);
-            if !touched {
-                full_reviews(repo, case)?;
-            }
             repo.accept(ready, || Ok(&mut run.host))?;
             assert_eq!(run.host.merges, 1);
             repo.git(&["reset", "-q", "--hard", &run.host.main])?;
@@ -248,7 +147,8 @@ fn dropped(case: Sample, many: bool) -> Result<()> {
     let full = "UPDATE line SET body = body
         WHERE kind = 'approval' AND run = ?1 AND body ->> '$.split'";
     assert_eq!(repo.write(full, [id])?, usize::from(many));
-    for nr in 1..=3 {
+    let checks = if many { 3 } else { 2 };
+    for nr in 1..=checks {
         if many {
             repo.accept(id, || Ok(&mut run.host))?;
         }
@@ -256,7 +156,7 @@ fn dropped(case: Sample, many: bool) -> Result<()> {
         fix.with_context(|| format!("landed without check {nr}"))?
             .run(repo, &mut run.probe)??;
     }
-    assert_eq!(run.probe.dispatches, 3);
+    assert_eq!(run.probe.dispatches, checks);
     assert_eq!(run.host.merges, 0);
     repo.accept(id, || Ok(&mut run.host))?;
     assert_eq!(run.host.published.len(), 1);

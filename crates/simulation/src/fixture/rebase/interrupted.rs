@@ -46,7 +46,7 @@ fn cut_in_review(repo: &Repo, case: Sample, id: u64, old: bool) -> Result<(MemHo
         ..Default::default()
     };
     let mut probe = RebaseProbe::new(case, Verdict::Interrupted)?;
-    probe.twist = old.then_some(Twist::EarlierReview);
+    require_review(repo, id)?;
     for _ in 0..2 {
         deliver(repo, id, &mut host, &mut probe)?;
     }
@@ -59,6 +59,10 @@ fn cut_in_review(repo: &Repo, case: Sample, id: u64, old: bool) -> Result<(MemHo
         None,
         "looks before it may ask"
     );
+    if old {
+        let sql = "UPDATE line SET body = json_remove(body, '$.split') WHERE kind='approval'";
+        assert_eq!(repo.write(sql, [])?, 1);
+    }
     probe.inner.model.verdict = Verdict::Approve;
     assert_eq!(waited(repo)?, 1);
     Ok((host, probe))
@@ -100,20 +104,23 @@ fn restarted(case: Sample, old: bool) -> Result<()> {
     let dir = tempdir()?;
     let (repo, id) = proposed(dir.path(), case, Change::Overlap)?;
     let (mut host, mut probe) = cut_in_review(&repo, case, id, old)?;
-    probe.inner.model.verdict = Verdict::Resumed;
+    probe.inner.model.verdict = Verdict::Full;
     for _ in 0..CUT_OFFS {
         assert!(Repo::open(&repo.root)?.recover_workers()?.is_empty());
     }
     for is_paused in [true, false] {
         assert!(repo.pause(is_paused)?.is_empty());
         deliver(&repo, id, &mut host, &mut probe)?;
-        let done = u32::from(!is_paused);
-        assert_eq!((probe.dispatches, host.merges), (3 + done, done));
+        let done = u32::from(!is_paused || old);
+        assert_eq!(
+            (probe.dispatches, host.merges),
+            (3 + done * u32::from(!old), done)
+        );
     }
     let settled = follow(&repo, id, &mut host, &mut probe)?;
     assert_eq!(settled, ("landed".to_owned(), 0), "a restart cost a fix");
-    assert_eq!((probe.dispatches, host.merges), (4, 1));
-    assert_eq!(probe.inner.model.reviews, 3 + usize::from(old));
+    assert_eq!((probe.dispatches, host.merges), (4 - u32::from(old), 1));
+    assert_eq!(probe.inner.model.reviews, 3 - usize::from(old));
     Ok(())
 }
 
@@ -124,7 +131,7 @@ fn moved_again(case: Sample) -> Result<()> {
     host.main = repo.base()?.head;
     let settled = follow(&repo, id, &mut host, &mut probe)?;
     assert_eq!(settled, ("landed".to_owned(), 0));
-    assert_eq!((probe.dispatches, host.merges), (4, 1));
+    assert_eq!((probe.dispatches, host.merges), (6, 1));
     Ok(())
 }
 
@@ -272,6 +279,7 @@ fn lost(case: Sample) -> Result<()> {
         main: repo.base()?.head,
         ..Default::default()
     };
+    require_review(&repo, id)?;
     let mut probe = RebaseProbe::new(case, Verdict::Interrupted)?;
     let mut step = || deliver(&repo, id, &mut host, &mut probe);
     for _ in 0..2 {
@@ -292,7 +300,7 @@ fn lost(case: Sample) -> Result<()> {
         2 + CUT_OFFS,
         "a finished step was repeated"
     );
-    assert_eq!(probe.verify_fast, Some(true));
+    assert_eq!(probe.verify_fast, Some(false));
     assert_eq!(probe.inner.model.reviews, 1 + CUT_OFFS as usize);
     let stopped = repo.inspect(id, false)?;
     assert_eq!(stopped["stages"], original["stages"]);

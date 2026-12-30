@@ -592,22 +592,13 @@ fn landed(run: &Burst, event: Event, ids: &[u64], links: &[String]) -> Result<()
     }
     let merges = match event {
         Event::Touched => {
-            assert_eq!(run.probe.dispatches, 3, "the rider must finish its check");
-            let trace = run.repo.inspect(ids[2], false)?;
-            let review = |key: &str| {
-                trace[key]
-                    .as_array()?
-                    .iter()
-                    .rfind(|stage| stage["action"] == "review")?["started_ms"]
-                    .as_u64()
-            };
-            let latest = review("stages").context("missing review")?;
-            assert!(latest > review("prior_attempts").context("missing earlier review")?);
+            assert_eq!(run.probe.dispatches, 2, "the rider must finish its check");
+            assert_eq!(run.probe.inner.model.reviews, 0);
             assert!(receipts.iter().all(|receipt| receipt["shared"] == true));
             1
         }
         Event::FirstRed => 2,
-        Event::RedCheck => 4,
+        Event::RedCheck => 2,
         Event::LostWhole => 0,
         Event::RedMoved | Event::RedUnsure | Event::Unmade => 3,
         _ => 1,
@@ -707,7 +698,7 @@ pub(super) fn severity(case: Sample) -> Result<()> {
         JOIN line AS rider ON rider.id = value ->> '$.row'
         WHERE lead.kind = 'approval' AND lead.run = ?1 ORDER BY key";
     let stack = run.repo.read::<u64>(order, [lead])?;
-    assert_eq!(stack, [ids[1], ids[0], lead], "a small rider went first");
+    assert!(stack.is_empty(), "critical waited for a group");
     Ok(())
 }
 
@@ -748,6 +739,7 @@ enum Ahead {
     Moved,
     Critical,
     UrgentAfterMerge,
+    Chain,
     Slow,
     Stuck,
     Refused,
@@ -766,6 +758,7 @@ fn successors(case: Sample) -> Result<()> {
         Moved,
         Critical,
         UrgentAfterMerge,
+        Chain,
         Slow,
         Stuck,
         Refused,
@@ -785,7 +778,7 @@ fn successor(case: Sample, event: Ahead) -> Result<()> {
     let mut samples = vec![another(case, "other"), case];
     if matches!(
         event,
-        Ahead::Critical | Ahead::UrgentAfterMerge | Ahead::Group
+        Ahead::Critical | Ahead::UrgentAfterMerge | Ahead::Group | Ahead::Chain
     ) {
         samples.insert(1, another(case, "third"));
     }
@@ -849,8 +842,11 @@ fn successor(case: Sample, event: Ahead) -> Result<()> {
 fn finish_ahead(mut pair: Pair, event: Ahead, head: &str, tip: &str) -> Result<()> {
     let (first, next) = (pair.ids[0], pair.ids[1]);
     let stuck = matches!(event, Ahead::Stuck | Ahead::Refused);
-    if event == Ahead::Critical {
-        preempt(&mut pair, head, false)?;
+    if matches!(
+        event,
+        Ahead::Critical | Ahead::UrgentAfterMerge | Ahead::Chain
+    ) {
+        return preempt(pair, head, tip, event);
     }
     if matches!(event, Ahead::Failed | Ahead::Withdrawn) {
         if event == Ahead::Failed {
@@ -886,28 +882,20 @@ fn finish_ahead(mut pair: Pair, event: Ahead, head: &str, tip: &str) -> Result<(
         assert_eq!(pair.run.probe.dispatches, 0);
         assert_eq!(pair.run.repo.git(&["rev-parse", "HEAD^"])?, before);
     } else {
-        if event == Ahead::UrgentAfterMerge {
-            preempt(&mut pair, head, true)?;
-        }
-        let urgent = matches!(event, Ahead::Critical | Ahead::UrgentAfterMerge);
-        let second = pair.ids[1 + usize::from(urgent)];
         let expected = pair.run.host.candidate.clone();
         if matches!(event, Ahead::Restart | Ahead::Slow) {
             assert_eq!(pair.step(next)?["pending"]["phase"]["checking"], tip);
             pair.run.host.told.insert(tip.into(), Gate::Passed);
-        } else if !urgent {
+        } else {
             let repo = &pair.run.repo;
             assert_eq!(
                 repo.due_delivery(symbiote_engine::now_ms()?, &|_| false)?,
                 Some(next)
             );
         }
-        pair.step(second)?;
+        pair.step(next)?;
         assert_eq!(pair.run.host.main, expected);
-        assert_eq!(
-            pair.run.host.published.len(),
-            2 + usize::from(next != second)
-        );
+        assert_eq!(pair.run.host.published.len(), 2);
     }
     pair.settle()?;
     assert!(pair.run.host.branch.is_none());
@@ -934,22 +922,119 @@ fn expire(pair: &mut Pair, head: &str, event: Ahead) -> Result<()> {
     Ok(())
 }
 
-fn preempt(pair: &mut Pair, head: &str, landed: bool) -> Result<()> {
+fn preempt(mut pair: Pair, head: &str, tip: &str, event: Ahead) -> Result<()> {
+    let landed = event == Ahead::UrgentAfterMerge;
+    if landed {
+        pair.run.host.told.insert(head.to_owned(), Gate::Passed);
+        pair.step(pair.ids[0])?;
+        assert_eq!(pair.run.host.main, head);
+    }
     let (repo, host) = (&pair.run.repo, &mut pair.run.host);
     let id = pair.ids[2];
     let now = symbiote_engine::now_ms()?;
     let wake = "UPDATE line SET after_ms = 0 WHERE kind = 'approval' AND run = ?1";
     assert_eq!(repo.write(wake, [id])?, 1);
-    assert_eq!(repo.due_delivery(now, &|_| false)?.is_none(), !landed);
-    assert_eq!(repo.write(RATE, (id, "critical", now))?, 1);
-    assert_eq!(repo.due_delivery(now, &|_| false)?, Some(id));
-    repo.accept_with(id, now, || Ok(Some(&mut *host)))?;
-    if landed {
-        let now = symbiote_engine::now_ms()?;
+    let next = if landed { pair.ids[1] } else { id };
+    assert_eq!(repo.due_delivery(now, &|_| false)?, Some(next));
+    if event == Ahead::Chain {
         repo.accept_with(id, now, || Ok(Some(&mut *host)))?;
+        assert_eq!(host.parent, tip);
+        assert_eq!(host.merges, 0);
+    } else {
+        assert_eq!(repo.write(RATE, (id, "critical", now))?, 1);
+        assert_eq!(repo.due_delivery(now, &|_| false)?, Some(id));
+        repo.accept_with(id, now, || Ok(Some(&mut *host)))?;
+        if landed {
+            let now = symbiote_engine::now_ms()?;
+            repo.accept_with(id, now, || Ok(Some(&mut *host)))?;
+        }
+        assert_eq!(host.parent, host.main);
+        let expected = host.candidate.clone();
+        pair.step(id)?;
+        assert_eq!(pair.run.host.main, expected);
     }
-    assert_eq!(host.parent, head);
-    assert_eq!(host.published.len(), 3);
-    assert_eq!(host.others.len(), usize::from(!landed));
+    assert_eq!(pair.run.host.published.len(), 3);
+    pair.run.host.told.insert(head.to_owned(), Gate::Passed);
+    pair.settle()?;
+    for nr in 0..3 {
+        assert_eq!(pair.delivery(nr)?["outcome"], "landed");
+    }
+    Ok(())
+}
+
+pub(super) fn dozen(case: Sample, name: Option<&'static str>) -> Result<()> {
+    let dir = tempdir()?;
+    let case = tested::with_tests(case);
+    let (repo, ids) = prepared(dir.path(), "dozen", |root| {
+        let repo = init(root, case)?;
+        let other = another(case, "other");
+        let samples = (1..=11).map(|nr| {
+            let name = format!("other{nr}");
+            Sample {
+                path: format!("{name}.ts").leak(),
+                source: other.source.replace("other", &name).leak(),
+                probe: other.probe.replace("other", &name).leak(),
+                ..other
+            }
+        });
+        let mut samples: Vec<_> = samples.collect();
+        fill(&repo, &samples)?;
+        switch_on(&repo)?;
+        samples.push(case);
+        samples
+            .into_iter()
+            .map(|one| {
+                repo.add_row(&resume::found(one, None)?.draft())?;
+                tested(&repo, one)
+            })
+            .collect()
+    })?;
+    let mut pair = Pair {
+        run: burst(repo, case)?,
+        ids,
+    };
+    pair.push()?;
+    assert_eq!(stack_of(&pair.run, pair.ids[0])?.len(), 12);
+    check_dozen(pair, dir.path(), name)
+}
+
+fn check_dozen(mut pair: Pair, root: &Path, name: Option<&'static str>) -> Result<()> {
+    assert_eq!(pair.ids.len(), 12);
+    let bad = name == Some("other2 clamp");
+    if let Some(name) = name {
+        pair.run.host.fail(name);
+        pair.step(pair.ids[0])?;
+        pair.run.repo = Repo::open(root)?;
+        pair.run.repo.recover_workers()?;
+        let suspect = pair.ids[1];
+        for _ in 0..=usize::from(bad) {
+            let sent = pair.step(suspect)?;
+            assert!(sent["pending"]["phase"]["checking"].is_string());
+            assert!(sent["pending"]["group"].is_null());
+            if bad {
+                pair.run.host.fail(name);
+                pair.step(suspect)?;
+            }
+        }
+    }
+    pair.settle()?;
+    assert_eq!(pair.run.host.merges, 1 + u32::from(name.is_some() && !bad));
+    assert_eq!(pair.run.host.merged.len(), 12 - usize::from(bad));
+    for nr in 0..12 {
+        let receipt = pair.delivery(nr)?;
+        if bad && nr == 1 {
+            assert_eq!(receipt["outcome"], "rejected");
+            assert_eq!(receipt["is_sent_back"], true);
+            let trace = pair.run.repo.inspect(pair.ids[nr], false)?;
+            let last = trace["stages"].as_array().and_then(|stages| stages.last());
+            assert_eq!(
+                last.context("no failure")?["meter"]["summary"],
+                "(fail) other2 clamp"
+            );
+        } else {
+            assert_eq!(receipt["outcome"], "landed");
+            assert_eq!(receipt["shared"] == true, name.is_none() || nr != 1);
+        }
+    }
     Ok(())
 }

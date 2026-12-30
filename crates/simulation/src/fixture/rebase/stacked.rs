@@ -189,6 +189,7 @@ fn lands(server: Server) -> Result<()> {
         Server::Protects => (4, FIXES, 3),
         Server::TakesOne => (4, 0, 0),
         Server::Dislikes => (4, 1, 1),
+        Server::Breaks(1) => (1, 0, 0),
         Server::Breaks(_) => (2, 0, 0),
     };
     assert_eq!((pushes, left, errors), expected, "{:?}", run.pushes()?);
