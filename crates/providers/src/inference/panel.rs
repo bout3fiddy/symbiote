@@ -657,7 +657,10 @@ impl Opinion {
         } else {
             EACH_RETRY
         };
-        let bugs = said["bugs"].as_array().ok_or(retry)?;
+        let bugs = match &said["bugs"] {
+            Value::Null if saved => &[][..],
+            bugs => bugs.as_array().ok_or(retry)?,
+        };
         let mut votes = Vec::with_capacity(count);
         if question == CHANGES {
             let named = |nr: usize| bugs.iter().any(|own| *own == nr);

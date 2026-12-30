@@ -188,8 +188,8 @@ impl Repo {
             body = json_set(json_remove(body, '$.group', '$.on'),
                 '$.policy', NULL, '$.phase', 'preparing')
             WHERE kind = 'approval' AND run = ?1 AND state = 'waiting'
-                AND body ->> '$.policy' IS NOT NULL AND coalesce(
-                    body ->> '$.phase.publishing', body ->> '$.phase.merging') IS NOT NULL";
+                AND body ->> '$.policy' IS NOT NULL AND body ->> '$.proven_on' IS NULL AND
+                coalesce(body ->> '$.phase.publishing', body ->> '$.phase.merging') IS NOT NULL";
         self.change(|db| {
             ensure!(db.execute(sql, [run])? == 1, "the delivery went on");
             let row = crate::acceptance::approval(db, run)?.context("missing approval")?;
