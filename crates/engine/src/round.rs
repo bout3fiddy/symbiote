@@ -717,7 +717,7 @@ impl Round {
             }
             let left = self.gather(db, repo)?;
             self.claim(db)?;
-            self.drop_row(db, Outcome::Stale)?;
+            self.drop_row(db, Outcome::Stale, false)?;
             let is_list = !self.next.step.rest().is_empty();
             journal::update(db, id, |trace| {
                 trace.left = left.or(trace.left.take());
@@ -916,7 +916,7 @@ impl Round {
         let cut = Cut::of(self, (&mut step, &mut reply), &mut sheet);
         let is_parted = matches!(reply, Reply::Parted { fits: false, .. });
         let refused = match step {
-            _ if is_parted => Outcome::Stale,
+            _ if matches!(reply, Reply::Parted { .. }) => Outcome::Stale,
             Step::Judge(_) => Outcome::Unproven,
             Step::Review(_) => Outcome::Rejected,
             _ => Outcome::Regression,
@@ -947,23 +947,25 @@ impl Round {
             evidence(db, &self.ticket, &self.next.step)?;
         }
         talk::keep(db, self.ticket.id, &self.next.step)?;
-        self.hand_on(db, refused)?;
+        let is_less = is_cut && matches!(self.next.step, Step::Verify(_));
+        self.hand_on(db, refused, is_less)?;
         let is_judged = matches!(self.next.step, Step::Judge(_));
         assert!(!is_judged || self.row.is_some());
         let approval = self.next.attempts.approval.take_if(|_| is_judged);
         Ok(approval.map(|sheet| (Reply::Judge(true), sheet)))
     }
 
-    fn drop_row(&mut self, db: &Saving<'_>, end: Outcome) -> Result<()> {
+    fn drop_row(&mut self, db: &Saving<'_>, end: Outcome, is_cut: bool) -> Result<()> {
         let kind = match &self.next.step {
             Step::Hunt => Kind::Bug,
             step => step.kind().unwrap_or(Kind::Fix),
         };
         assert!(self.row.iter().all(|row| row.run == Some(self.ticket.id)));
-        if let Some(fix) = self.row.take_if(|row| row.body.kind() > kind) {
+        let is_out = |own: Kind| own > kind || is_cut && own == Kind::Fix;
+        if let Some(fix) = self.row.take_if(|row| is_out(row.body.kind())) {
             line::done(db, &fix, end)?;
             self.row = line::open(db, self.ticket.id)?;
-            if end == Outcome::Stale {
+            if end == Outcome::Stale && kind < Kind::Fix {
                 let proof = self.row.as_mut().context("missing proof")?;
                 assert_eq!(proof.body.kind(), Kind::Proof);
                 proof.body = Body::Proof(json!(self.next));
@@ -974,8 +976,8 @@ impl Round {
         Ok(())
     }
 
-    fn hand_on(&mut self, db: &Saving<'_>, refused: Outcome) -> Result<()> {
-        self.drop_row(db, refused)?;
+    fn hand_on(&mut self, db: &Saving<'_>, refused: Outcome, is_cut: bool) -> Result<()> {
+        self.drop_row(db, refused, is_cut)?;
         let above = self.row.take();
         let kind = above.as_ref().map(|row| row.body.kind());
         let Some(kind) = self.next.step.kind().or(kind) else {
@@ -1006,6 +1008,9 @@ impl Round {
         }
         let is_published = matches!(step, Step::Publish(_));
         assert_eq!(self.ticket.proposal.is_some(), is_published);
+        let sealed = is_published.then(|| bill::candidate(db, self.ticket.id));
+        let sealed = sealed.transpose()?;
+        assert!(sealed.iter().all(|known| known["proof"].is_object()));
         journal::update(db, self.ticket.id, |trace| {
             trace.run.clone_from(&self.ticket);
             if !trace.is_pending() {
@@ -1016,8 +1021,12 @@ impl Round {
             if let Some(changed) = changed {
                 trace.changed = changed;
             }
-            if let Step::Publish(fix) = step {
-                trace.seal = Some(acceptance::seal(&self.ticket, fix, trace)?);
+            if let (Step::Publish(fix), Some(known)) = (step, &sealed) {
+                ensure!(
+                    Candidate::deserialize(known)? == *fix,
+                    "another fix was saved"
+                );
+                trace.seal = Some(acceptance::seal(&self.ticket, known, trace)?);
             }
             Ok(())
         })

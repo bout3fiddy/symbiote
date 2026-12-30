@@ -66,11 +66,17 @@ impl Trace {
             return Ok(None);
         };
         assert!(!seal.is_empty());
-        let candidate = rows::<Value>(db, PROOF, [self.run.id])?.pop();
-        let candidate = candidate.context("missing candidate")?;
-        assert!(candidate.is_object());
+        let candidate = candidate(db, self.run.id)?;
         acceptance::seal(&self.run, &candidate, self).map(Some)
     }
+}
+
+pub(crate) fn candidate(db: &Saving<'_>, run: u64) -> Result<Value> {
+    assert!(run > 0);
+    let known = rows::<Value>(db, PROOF, [run])?.pop();
+    let known = known.context("missing candidate")?;
+    assert!(known.is_object());
+    Ok(known)
 }
 
 impl Repo {

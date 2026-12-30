@@ -51,6 +51,7 @@ pub(super) fn replay() -> Result<()> {
         red_without,
         removed_twice,
         read_before,
+        verified_before,
         inseparable,
         all_refused,
         unreal,
@@ -537,10 +538,31 @@ fn read_before() -> Result<()> {
     let mut hands = picky(&["one"], 1);
     let mut is_old = false;
     drive_with(&repo, &mut hands, |_| {
-        is_old |= as_before(&repo)?;
+        is_old = is_old || as_before(&repo)?;
         Ok(())
     })?;
     assert!(is_old, "no list was ready");
+    all_landed(&repo)
+}
+
+fn verified_before() -> Result<()> {
+    let dir = tempdir()?;
+    let repo = proven(dir.path(), &ordinary())?;
+    let mut hands = picky(&["one"], 1);
+    let mut old = 0;
+    drive_with(&repo, &mut hands, |hands| {
+        if old > 0 || hands.seen.last() != Some(&(Review, 3)) {
+            return Ok(());
+        }
+        let rows = "UPDATE line SET body = json_set(body, '$.step.verify.is_read', json('true'))
+            WHERE kind = 'fix' AND state <> 'done' AND body -> '$.step.verify' IS NOT NULL";
+        let kept = "UPDATE run SET proof = json_set(proof, '$.candidate.is_read', json('true'))
+            WHERE json_array_length(proof, '$.candidate.proof.rest') = 1";
+        old = repo.write(rows, [])?;
+        assert_eq!(repo.write(kept, [])?, old);
+        Ok(())
+    })?;
+    assert_eq!(old, 1);
     all_landed(&repo)
 }
 
@@ -607,7 +629,25 @@ fn removed_twice() -> Result<()> {
         is_mended: true,
         ..picky(&["three"], usize::MAX)
     };
-    drive(&repo, &mut hands)?;
+    let mut read = vec![];
+    drive_with(&repo, &mut hands, |hands| {
+        let is_new = [(Verify, 3), (Review, 3)].get(read.len()) == hands.seen.last();
+        if !is_new {
+            return Ok(());
+        }
+        let open = "SELECT json_quote(max(id)) FROM line
+            WHERE kind = 'fix' AND state <> 'done'";
+        read.extend(repo.read::<u64>(open, [])?);
+        assert!(
+            read.is_sorted_by(|one, next| one < next),
+            "a cut in one row"
+        );
+        if hands.seen.last() == Some(&(Review, 3)) {
+            super::told::approve(&repo, &json!({"id": read[1], "words": ""}))?;
+        }
+        Ok(())
+    })?;
+    assert_eq!(read.len(), 2);
     let due = [round_of(3), vec![(Verify, 2), (Verify, 1), (Review, 1)]].concat();
     let seen = work_seen(&hands);
     assert!(seen.starts_with(&due), "landed unread: {seen:?}");
