@@ -794,6 +794,7 @@ pub fn done(db: &Saving<'_>, row: &Row, outcome: Outcome) -> Result<()> {
 pub(crate) fn rest_bug(db: &Saving<'_>, row: &Row, end: Outcome, finished_ms: u64) -> Result<()> {
     assert!(matches!(row.body, Body::Bug(_)));
     assert!(symbiote_core::bug::rests(end));
+    assert!(finished_ms > 0);
     let until = finished_ms + DAY_MS * u64::from(row.takes);
     let rest = "UPDATE line SET state = 'done', outcome = ?2,
         body = json_set(body, '$.rest_until_ms', ?3) WHERE id = ?1";
