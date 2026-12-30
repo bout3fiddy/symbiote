@@ -660,9 +660,7 @@ impl Verification<'_> {
         }
         let after = extra.drain(proof.rest.len()..);
         let fault = self.kept_test_fault(sandbox, after)?;
-        let is_due =
-            sheet.proves_again && (is_list || self.plan.kept_test.is_err() || fault.is_some());
-        let lost = match is_due {
+        let lost = match sheet.proves_again {
             true => lost_proof(sandbox, (self.plan, self.snapshot), proof, sheet)?,
             false => None,
         };

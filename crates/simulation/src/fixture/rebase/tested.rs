@@ -11,6 +11,7 @@ pub(super) fn replay(case: Sample) -> Result<()> {
     outrun(case, false).context("main moved before the work began")?;
     outrun(case, true).context("a pause before the work began")?;
     let case = with_tests(case);
+    mended(case)?;
     for (change, failures, end, paid) in [
         (Change::Disjoint, 0, "landed", 0),
         (Change::Disjoint, 2, "rejected", 0),
@@ -35,6 +36,34 @@ pub(super) fn replay(case: Sample) -> Result<()> {
     for (theirs, end) in [(beside, "landed"), (skipped, "stale")] {
         joined(case, [head, &theirs], end).with_context(|| format!("own test beside {theirs}"))?;
     }
+    Ok(())
+}
+
+fn mended(case: Sample) -> Result<()> {
+    let dir = tempdir()?;
+    let other = Sample {
+        probe: "import { test, expect } from 'bun:test'\nimport { clampToMaximum } from './range'\n\
+            test('limit', () => expect(clampToMaximum(20, 10)).toBe(10))\n",
+        ..case
+    };
+    let (repo, mut team) = drafted(case, dir.path(), own_test(other))?;
+    let source = case
+        .source
+        .replace("Math.max", "limit === 9 ? Math.min(n, limit) : Math.max");
+    commit(&repo, case.path, Some(&source))?;
+    let run = finished(&repo, &mut team)?;
+    assert_eq!(run.outcome, Outcome::Stale, "credited a different failure");
+    assert_eq!(run.ticket.base, repo.base()?);
+    let shown = repo.inspect(run.ticket.id, false)?;
+    let stages = shown["stages"].as_array().context("missing stages")?;
+    assert_eq!(stages.last().context("missing check")?["action"], "verify");
+    let mut ctl = controller(&repo);
+    ctl.options.can_ask = false;
+    let end = ctl.round(&mut team)?.context("missing final proof")?;
+    assert_eq!(end.ticket.bug, run.ticket.bug);
+    assert_eq!(end.outcome, Outcome::Unproven);
+    assert!(open_bugs(&repo, true)?.is_empty());
+    assert!(repo.deliveries()?.is_empty());
     Ok(())
 }
 
@@ -434,10 +463,14 @@ fn finished(repo: &Repo, team: &mut impl Workers) -> Result<Record> {
 }
 
 fn written(case: Sample, root: &Path) -> Result<(Repo, impl Workers + use<>)> {
+    drafted(case, root, own_test(case))
+}
+
+fn drafted(case: Sample, root: &Path, edit: Value) -> Result<(Repo, impl Workers + use<>)> {
     let repo = init(root, case)?;
     switch_on(&repo)?;
     crate::delivery::preflight(&repo)?;
-    let mut team = redone::team(case, own_test(case), false)?;
+    let mut team = redone::team(case, edit, false)?;
     for _ in 0..STEPS_MAX {
         if !repo.rows(Some(Kind::Fix), None)?.is_empty() {
             return Ok((repo, team));
