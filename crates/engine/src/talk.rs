@@ -73,8 +73,16 @@ impl Origin {
     pub fn save(&self, who: &str, talk: &impl Serialize) -> Result<()> {
         assert!(!who.is_empty());
         let record = database::record(talk, TALK_BYTES_MAX)?;
-        let row = (self.run, who, &self.step, record);
-        let saved = self.store().change(|db| Ok(db.execute(SAVED, row)?))?;
+        let row = (self.run, who, &self.step, &record);
+        let save = || self.store().change(|db| Ok(db.execute(SAVED, row)?));
+        let saved = save().or_else(|error| {
+            let cause = error.downcast_ref::<rusqlite::Error>();
+            let code = cause.and_then(rusqlite::Error::sqlite_error_code);
+            match code {
+                Some(rusqlite::ErrorCode::DatabaseBusy) => save(),
+                _ => Err(error),
+            }
+        })?;
         assert_eq!(saved, 1);
         Ok(())
     }

@@ -165,13 +165,44 @@ impl<W: Workers> Workers for Dropped<'_, W> {
     }
 }
 
+struct Busy<'a>(&'a Repo, script::Script);
+
+impl Model for Busy<'_> {
+    fn need(&self) -> f64 {
+        self.1.need()
+    }
+
+    fn complete(&mut self, input: Request<'_>) -> Result<Response> {
+        if self.1.calls != 2 {
+            return self.1.complete(input);
+        }
+        let (locked, wait) = std::sync::mpsc::sync_channel(1);
+        std::thread::scope(|scope| {
+            let writer = scope.spawn(|| {
+                self.0.store().change(|_| {
+                    locked.send(())?;
+                    std::thread::sleep(Duration::from_secs(11));
+                    Ok(())
+                })
+            });
+            wait.recv_timeout(Duration::from_secs(5))?;
+            let reply = self.1.complete(input);
+            writer.join().expect("writer stopped")?;
+            reply
+        })
+    }
+}
+
 fn answered(case: Sample) -> Result<()> {
     let dir = tempdir()?;
     let repo = init(dir.path(), case)?;
-    let mut team = script::script(case)?;
+    let mut team = Team {
+        model: Busy(&repo, script::Script::new(case)),
+        sandbox: Disposable::new(case)?,
+    };
     let first = round(&repo, &mut Dropped(&mut team), true)?.context("missing round")?;
     assert_eq!(first.outcome, Outcome::Interrupted);
-    assert_eq!(team.model.calls, 3, "no answer to keep");
+    assert_eq!(team.model.1.calls, 3, "no answer to keep");
     intent::commit(&repo, "notes.md", Some("Something else.\n"))?;
     let sql = "UPDATE line SET after_ms = 0 WHERE kind = 'proof' AND state = 'waiting'";
     assert_eq!(repo.write(sql, [])?, 1, "no waiting repair");
@@ -179,7 +210,7 @@ fn answered(case: Sample) -> Result<()> {
     let id = first.ticket.id;
     assert_eq!((last.ticket.id, last.outcome), (id, Outcome::Ready));
     assert_eq!(last.ticket.base, repo.base()?, "checked on an old main");
-    assert_eq!(team.model.calls, 5, "paid twice for one draft");
+    assert_eq!(team.model.1.calls, 5, "paid twice for one draft");
     Ok(())
 }
 
