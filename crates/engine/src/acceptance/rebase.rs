@@ -174,11 +174,17 @@ impl Repo {
         let failed_guard = latest.is_some_and(|s| {
             s.action == Action::Verify && s.meter.guards.values().any(|label| label == "failed")
         });
-        let repeated = attempts
-            .next()
-            .is_some_and(|s| Some(s.action) == last.map(|l| l.0));
+        let previous = attempts.next();
+        let repeated = previous.is_some_and(|s| Some(s.action) == last.map(|l| l.0));
         assert!(!trace.changed.is_empty());
         let touched = !self.moved(trace, earlier)?.is_empty();
+        let proven = proof.is_some() || fix.proof.update.is_some();
+        let verified = previous.is_some_and(|s| s.action == Action::Verify && s.result == "passed");
+        let last = match last {
+            Some((Action::Review, Some(true))) if touched && !(proven && verified) => None,
+            Some((Action::Verify, Some(true))) if touched && !proven => None,
+            _ => last,
+        };
         let Some(step) = recheck(fix, last, touched, failed_guard, repeated) else {
             return Ok(None);
         };

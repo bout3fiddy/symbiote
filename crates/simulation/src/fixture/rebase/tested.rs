@@ -505,6 +505,18 @@ fn moved(case: Sample, change: Change, failures: u32, (end, paid): (&str, u32)) 
         ..Default::default()
     };
     let mut probe = RebaseProbe::new(case, Verdict::Approve)?;
+    if change == Change::Overlap {
+        for _ in 0..2 {
+            deliver(&repo, id, &mut host, &mut probe)?;
+        }
+        let approved = "INSERT INTO attempt SELECT run, 0,
+            json_set(record, '$.started_ms', (SELECT max(record ->> '$.started_ms') + 1
+                FROM stage WHERE run = ?1))
+            FROM stage WHERE run = ?1 AND record ->> '$.action' = 'review'";
+        assert_eq!(repo.write(approved, [id])?, 1);
+        assert_eq!(probe.dispatches, 0);
+    }
+    let repo = Repo::open(&repo.root)?;
     let settled = follow(&repo, id, &mut host, &mut probe)?;
     assert_eq!(settled, (end.to_owned(), 0));
     assert_eq!(host.merges, u32::from(end == "landed"));
