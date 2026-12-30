@@ -644,6 +644,7 @@ pub(super) struct MemHost {
     main: String,
     real: Option<Repo>,
     branch: Option<(String, String)>,
+    others: BTreeMap<String, String>,
     published: Vec<String>,
     pub(super) merged: Vec<String>,
     candidate: String,
@@ -721,7 +722,11 @@ impl symbiote_engine::acceptance::Remote for &mut MemHost {
         name: &str,
         head: &str,
     ) -> Result<()> {
-        assert!(self.branch.is_none());
+        assert!(!self.others.contains_key(name));
+        if let Some((old, tip)) = self.branch.take() {
+            assert_ne!(old, name);
+            assert!(self.others.insert(old, tip).is_none());
+        }
         assert_eq!(self.candidate, head, "published below the tip");
         let made = Some((name.to_owned(), head.to_owned()));
         if self.lost_writes == 3 {
@@ -744,7 +749,7 @@ impl symbiote_engine::acceptance::Remote for &mut MemHost {
         let found = self.branch.as_ref().filter(|(open, _)| open == name);
         let found = found.map(|(_, head)| head.clone());
         self.branch = self.late.take().or(self.branch.take());
-        Ok(found)
+        Ok(found.or_else(|| self.others.get(name).cloned()))
     }
     fn checks(
         &mut self,
@@ -799,7 +804,11 @@ impl symbiote_engine::acceptance::Remote for &mut MemHost {
     ) -> Result<symbiote_core::accept::Merge> {
         self.lose(1)?;
         assert_eq!(self.passed.as_deref(), Some(head), "pushed unchecked");
-        assert_eq!(self.candidate, head, "pushed another commit");
+        let sent = self.branch.as_ref().is_some_and(|(_, sha)| sha == head);
+        assert!(
+            sent || self.others.values().any(|sha| sha == head),
+            "pushed another commit"
+        );
         let mut at = head;
         while at != self.main {
             let link = self.chain.get(at);
@@ -825,7 +834,8 @@ impl symbiote_engine::acceptance::Remote for &mut MemHost {
         head: &str,
     ) -> Result<symbiote_engine::acceptance::Refusal> {
         let open = Some((name.to_owned(), head.to_owned()));
-        assert_eq!(self.branch, open, "asked about another fix");
+        let known = self.others.get(name).is_some_and(|tip| tip == head);
+        assert!(known || self.branch == open, "asked about another fix");
         self.lost_writes += u32::from(self.lost_writes == LOG);
         self.lose(SILENCE)?;
         Ok(symbiote_engine::acceptance::Refusal {
@@ -842,6 +852,10 @@ impl symbiote_engine::acceptance::Remote for &mut MemHost {
         let is_kept = self.kept > 0;
         self.kept -= u32::from(is_kept);
         self.branch.take_if(|(open, _)| !is_kept && open == name);
+        if !is_kept {
+            self.others.remove(name);
+            self.branch = self.branch.take().or_else(|| self.others.pop_first());
+        }
         self.deletes += 1;
         let dies = self.real.as_ref().filter(|_| self.lost_writes == OUTAGE);
         dies.map_or(Ok(()), |repo| fuse::refuel(&repo.store(), 0))

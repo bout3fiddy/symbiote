@@ -185,7 +185,8 @@ impl Repo {
     pub fn manual_delivery(&self, run: u64) -> Result<()> {
         assert!(run > 0);
         let sql = "UPDATE line SET after_ms = 0,
-            body = json_set(json_remove(body, '$.group'), '$.policy', NULL, '$.phase', 'preparing')
+            body = json_set(json_remove(body, '$.group', '$.on'),
+                '$.policy', NULL, '$.phase', 'preparing')
             WHERE kind = 'approval' AND run = ?1 AND state = 'waiting'
                 AND body ->> '$.policy' IS NOT NULL AND coalesce(
                     body ->> '$.phase.publishing', body ->> '$.phase.merging') IS NOT NULL";

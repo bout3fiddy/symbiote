@@ -244,11 +244,21 @@ pub struct Bundle {
 }
 
 impl Repo {
-    pub(super) fn bundle(&self, id: u64) -> Result<Bundle> {
+    pub(super) fn bundle(&self, id: u64, on: Option<&super::Member>) -> Result<Bundle> {
         let trace = self.trace(id)?.context("unknown run")?;
         assert_eq!(trace.run.id, id);
         let inventory = self.discover(trace.runtime)?;
-        ensure!(inventory.base == trace.run.base, "stale base");
+        let mut expected = trace.run.base.clone();
+        if let Some(on) = on {
+            expected.head.clone_from(&on.sha);
+            let tree = self.git(&["rev-parse", &format!("{}^{{tree}}", on.sha)])?;
+            ensure!(tree == on.tree, "another parent tree");
+            ensure!(
+                self.moved(&trace, &tree)?.is_empty(),
+                "the preceding fix overlaps"
+            );
+        }
+        ensure!(inventory.base == expected, "stale base");
         self.gather(trace, &inventory).context(super::Unfit(id))
     }
 

@@ -630,6 +630,7 @@ pub(super) const RATE: &str = "UPDATE line SET body = json_set(body, '$.harm', ?
 
 pub(super) fn severity(case: Sample) -> Result<()> {
     oldest(case)?;
+    successors(case)?;
     let dir = tempdir()?;
     let (mut run, ids) = many(dir.path(), case, Event::Passes)?;
     let repo = &run.repo;
@@ -687,5 +688,183 @@ fn oldest(case: Sample) -> Result<()> {
     assert_eq!(run.step(high)?["pending"]["tries"], 4);
     assert_eq!(repo.write(RATE, (high, "high", now))?, 1);
     assert_eq!(due(now)?, Some(low), "critical consumed the oldest turn");
+    Ok(())
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Ahead {
+    Passed,
+    Failed,
+    Withdrawn,
+    Moved,
+    Critical,
+    UrgentAfterMerge,
+    Slow,
+    Restart,
+    Upgrade,
+    Group,
+}
+
+fn successors(case: Sample) -> Result<()> {
+    use Ahead::*;
+    let events = [
+        Passed,
+        Failed,
+        Withdrawn,
+        Moved,
+        Critical,
+        UrgentAfterMerge,
+        Slow,
+        Restart,
+        Upgrade,
+        Group,
+    ];
+    abreast(&events, |&event| {
+        successor(case, event).with_context(|| format!("checking ahead, {event:?}"))
+    })
+    .map(drop)
+}
+
+fn successor(case: Sample, event: Ahead) -> Result<()> {
+    let dir = tempdir()?;
+    let mut samples = vec![another(case, "other"), case];
+    if matches!(
+        event,
+        Ahead::Critical | Ahead::UrgentAfterMerge | Ahead::Group
+    ) {
+        samples.insert(1, another(case, "third"));
+    }
+    let (run, ids) = queue(dir.path(), &samples)?;
+    let (first, next) = (ids[0], ids[1]);
+    let mut pair = Pair { run, ids };
+    let repo = &pair.run.repo;
+    let hold = "UPDATE line SET after_ms = ?1 WHERE kind = 'approval' AND run <> ?2";
+    assert!(repo.write(hold, (ANY_TIME, first))? > 0);
+    let base = pair.run.host.main.clone();
+    let head = pair.push()?;
+    pair.run.host.told.insert(head.clone(), Gate::Running);
+    let repo = &pair.run.repo;
+    let wake = "UPDATE line SET after_ms = 0 WHERE kind = 'approval' AND run = ?1";
+    assert_eq!(repo.write(wake, [next])?, 1);
+    if event == Ahead::Group {
+        assert_eq!(repo.write(wake, [pair.ids[2]])?, 1);
+    }
+    if event == Ahead::Upgrade {
+        let saved = "UPDATE line SET body = json_remove(body, '$.on', '$.group', '$.blocked_ms')
+            WHERE kind = 'approval'";
+        assert_eq!(repo.write(saved, [])?, 2);
+        pair.run.repo = Repo::open(dir.path())?;
+    }
+    let repo = &pair.run.repo;
+    let now = symbiote_engine::now_ms()?;
+    assert_eq!(repo.due_delivery(now, &|_| false)?, Some(next), "{event:?}");
+    let host = &mut pair.run.host;
+    let sent = repo.accept_with(next, now, || Ok(Some(&mut *host)))?;
+    let tip = sent["pending"]["phase"]["checking"]
+        .as_str()
+        .context("not checked")?;
+    let parent = if event == Ahead::Group { "^^" } else { "^" };
+    assert_eq!(repo.git(&["rev-parse", &format!("{tip}{parent}")])?, head);
+    assert_eq!(host.published.len(), 2);
+    assert_eq!(host.main, base);
+    if event == Ahead::Slow {
+        let age = "UPDATE line SET body = json_set(body, '$.sent_ms', 1) WHERE kind = 'approval'";
+        assert_eq!(repo.write(age, [])?, 2);
+        host.told.insert(tip.to_owned(), Gate::Missing);
+    }
+    if event == Ahead::Restart {
+        let lost = "UPDATE line SET state = 'taken', body = json_set(body, '$.phase',
+            json_object('publishing', body ->> '$.phase.checking'))
+            WHERE kind = 'approval' AND run = ?1";
+        assert_eq!(repo.write(lost, [next])?, 1);
+        pair.run.repo = Repo::open(dir.path())?;
+        assert!(pair.run.repo.recover_workers()?.is_empty());
+    }
+    assert!(pair.step(next).is_err(), "passed its predecessor");
+    assert_eq!(pair.run.host.merges, 0);
+    finish_ahead(pair, event, &head, tip)
+}
+
+fn finish_ahead(mut pair: Pair, event: Ahead, head: &str, tip: &str) -> Result<()> {
+    let (first, next) = (pair.ids[0], pair.ids[1]);
+    if event == Ahead::Critical {
+        preempt(&mut pair, head, false)?;
+    }
+    if matches!(event, Ahead::Failed | Ahead::Withdrawn) {
+        if event == Ahead::Failed {
+            pair.run.host.told.insert(head.to_owned(), Gate::Failed);
+            assert_eq!(pair.step(first)?["pending"]["tries"], 1);
+        } else {
+            pair.refuse(0)?;
+        }
+    } else {
+        pair.run.host.told.insert(head.to_owned(), Gate::Passed);
+        pair.step(first)?;
+        assert_eq!(pair.run.host.main, head);
+        if event == Ahead::Moved {
+            move_main(&mut pair.run, "notes.md", "another change")?;
+        }
+    }
+    let before = pair.run.host.main.clone();
+    if matches!(event, Ahead::Failed | Ahead::Withdrawn | Ahead::Moved) {
+        pair.run.host.told.insert(tip.to_owned(), Gate::Failed);
+        let backed = pair.step(next)?;
+        assert_eq!(backed["pending"]["tries"], 0);
+        assert_eq!(backed["pending"]["phase"], "preparing");
+        for _ in 0..3 {
+            if pair.run.host.main == before {
+                pair.step(next)?;
+            }
+        }
+        assert_eq!(pair.run.host.published.len(), 3);
+        assert_ne!(pair.run.host.main, tip);
+        assert_eq!(pair.run.repo.git(&["rev-parse", "HEAD^"])?, before);
+    } else {
+        if event == Ahead::UrgentAfterMerge {
+            preempt(&mut pair, head, true)?;
+        }
+        let urgent = matches!(event, Ahead::Critical | Ahead::UrgentAfterMerge);
+        let second = pair.ids[1 + usize::from(urgent)];
+        let expected = pair.run.host.candidate.clone();
+        if matches!(event, Ahead::Restart | Ahead::Slow) {
+            assert_eq!(pair.step(next)?["pending"]["phase"]["checking"], tip);
+            pair.run.host.told.insert(tip.into(), Gate::Passed);
+        } else if !urgent {
+            let repo = &pair.run.repo;
+            assert_eq!(
+                repo.due_delivery(symbiote_engine::now_ms()?, &|_| false)?,
+                Some(next)
+            );
+        }
+        pair.step(second)?;
+        assert_eq!(pair.run.host.main, expected);
+        assert_eq!(
+            pair.run.host.published.len(),
+            2 + usize::from(next != second)
+        );
+    }
+    pair.settle()?;
+    assert!(pair.run.host.branch.is_none());
+    assert_eq!(pair.delivery(1)?["outcome"], "landed");
+    Ok(())
+}
+
+fn preempt(pair: &mut Pair, head: &str, landed: bool) -> Result<()> {
+    let (repo, host) = (&pair.run.repo, &mut pair.run.host);
+    let id = pair.ids[2];
+    let now = symbiote_engine::now_ms()?;
+    let wake = "UPDATE line SET after_ms = 0 WHERE kind = 'approval' AND run = ?1";
+    assert_eq!(repo.write(wake, [id])?, 1);
+    assert_eq!(repo.due_delivery(now, &|_| false)?.is_none(), !landed);
+    assert_eq!(repo.write(RATE, (id, "critical", now))?, 1);
+    assert_eq!(repo.due_delivery(now, &|_| false)?, Some(id));
+    repo.accept_with(id, now, || Ok(Some(&mut *host)))?;
+    if landed {
+        let now = symbiote_engine::now_ms()?;
+        repo.accept_with(id, now, || Ok(Some(&mut *host)))?;
+    }
+    assert_eq!(host.parent, head);
+    assert_eq!(host.published.len(), 3);
+    assert_eq!(host.others.len(), usize::from(!landed));
     Ok(())
 }

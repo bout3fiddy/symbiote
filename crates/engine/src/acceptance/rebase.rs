@@ -146,7 +146,7 @@ impl Repo {
         }
         let mut ready: Vec<_> = open.iter().filter(is_due).collect();
         if ready.len() > 1 {
-            let order = self.delivery_order(now_ms)?;
+            let order = Self::delivery_order(&self.store().open()?, now_ms)?;
             ready.sort_by_key(|row| (order(row.id), row.id));
         }
         for row in ready {

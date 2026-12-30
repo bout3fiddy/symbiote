@@ -115,7 +115,7 @@ fn at_once(case: Sample) -> Result<()> {
         assert!(!format!("{refused:#}").contains("asked"), "{refused:#}");
         Ok(host)
     })?;
-    assert_eq!(due(&run.repo, 0)?, None, "two checks at once");
+    assert_eq!(due(&run.repo, 0)?, Some(second), "no turn beside the first");
     assert_eq!(due(&run.repo, SOON_MS)?, Some(first));
     both_land(&mut run, [first, second])
 }
@@ -271,7 +271,7 @@ fn away(case: Sample) -> Result<()> {
     let dir = tempdir()?;
     let (mut run, [first, second]) = two(dir.path(), case)?;
     run.step(first)?;
-    assert_eq!(due(&run.repo, 0)?, None, "two checks at once");
+    assert_eq!(due(&run.repo, 0)?, Some(second), "no turn beside the first");
     let seen = std::mem::replace(&mut run.host.main, "d".repeat(40));
     assert!(run.step(first).is_err(), "built on a main it can't see");
     let phase = &run.repo.deliveries()?[0].approval()?.phase.clone();

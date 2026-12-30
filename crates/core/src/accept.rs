@@ -45,6 +45,7 @@ const ATTEMPTS_MAX: u64 = 4;
 const LOOK_MS: u64 = 5_000;
 const LINE_LOOK_MS: u64 = 30_000;
 const PUSHED_MAX: usize = 3;
+const SUCCESSORS_MAX: usize = 1;
 const CHECK_MS_MAX: u64 = 600_000;
 pub const LEASE_MS: u64 = 2 * HOUR_MS;
 pub const TRIES_MAX: u32 = 5;
@@ -55,6 +56,9 @@ pub enum Place {
     InLine,
     Parked,
     InFlight,
+    Checking,
+    Successor,
+    Following(u64),
     Merged(u32),
 }
 
@@ -78,7 +82,10 @@ pub struct Priority {
 impl Open {
     fn in_flight(&self, now_ms: u64) -> bool {
         assert!(self.id > 0);
-        self.place == Place::InFlight && self.sent_ms.is_none_or(|sent| !overdue(sent, now_ms))
+        matches!(
+            self.place,
+            Place::InFlight | Place::Checking | Place::Successor | Place::Following(_)
+        ) && self.sent_ms.is_none_or(|sent| !overdue(sent, now_ms))
     }
 }
 
@@ -103,6 +110,38 @@ impl Priority {
     }
 }
 
+pub fn position(open: &[Open], now_ms: u64, priority: Priority) -> (Option<u64>, Option<u64>) {
+    const { assert!(SUCCESSORS_MAX < PUSHED_MAX) };
+    let active = |fix: &&Open| {
+        fix.in_flight(now_ms) && !fix.is_apart && fix.after_ms <= now_ms.saturating_add(LOOK_MS)
+    };
+    let flying = open.iter().filter(active);
+    let first = flying
+        .clone()
+        .find(|fix| matches!(fix.place, Place::Checking | Place::Successor));
+    let Some(mut head) = first else {
+        return (None, None);
+    };
+    let yields = |fix: &Open| {
+        priority.harm.0 == Severity::Critical && fix.priority.harm.0 != Severity::Critical
+    };
+    if head.place == Place::Successor && yields(head) {
+        return (None, Some(head.id));
+    }
+    for _ in 0..SUCCESSORS_MAX {
+        let next = flying
+            .clone()
+            .find(|fix| fix.place == Place::Following(head.id));
+        let Some(next) = next else { break };
+        assert_ne!(head.id, next.id);
+        if yields(next) {
+            return (Some(head.id), Some(next.id));
+        }
+        head = next;
+    }
+    (Some(head.id), None)
+}
+
 pub fn turns(open: &[Open], now_ms: u64) -> impl Iterator<Item = &Open> {
     let merged_nr = |fix: &&Open| match fix.place {
         Place::Merged(nr) => Some(nr),
@@ -115,11 +154,29 @@ pub fn turns(open: &[Open], now_ms: u64) -> impl Iterator<Item = &Open> {
     let merged = ours.clone().filter(move |fix| merged_nr(fix).is_some());
     let ahead = ours.filter(move |fix| merged_nr(fix).is_none());
     let is_near = |fix: &Open| fix.after_ms <= now_ms.saturating_add(LOOK_MS);
-    let busy = ahead
+    let busy = ahead.clone().any(|fix| fix.is_taken);
+    let near = ahead
         .clone()
-        .any(|fix| fix.is_taken || fix.in_flight(now_ms) && is_near(fix));
-    let has_room = !busy && pushed < PUSHED_MAX;
-    let ahead = ahead.filter(move |fix| has_room || fix.is_taken || fix.place != Place::InLine);
+        .filter(|fix| fix.in_flight(now_ms) && is_near(fix));
+    let followers = ahead
+        .clone()
+        .filter(|fix| matches!(fix.place, Place::Following(_)) && fix.in_flight(now_ms));
+    let room = followers.clone().count() < SUCCESSORS_MAX;
+    let displace = followers
+        .clone()
+        .all(|fix| fix.priority.harm.0 != Severity::Critical);
+    let blocked = near.clone().any(|fix| fix.place == Place::InFlight);
+    let heads = near
+        .filter(|fix| matches!(fix.place, Place::Checking | Place::Successor))
+        .count();
+    let has_room = !busy && !blocked && heads <= 1 && pushed < PUSHED_MAX;
+    let ahead = ahead.filter(move |fix| match fix.place {
+        Place::Following(_) => false,
+        Place::InLine if !fix.is_taken => {
+            has_room && (room || displace && fix.priority.harm.0 == Severity::Critical)
+        }
+        _ => true,
+    });
     merged.max_by_key(merged_nr).into_iter().chain(ahead)
 }
 
@@ -128,7 +185,13 @@ pub fn due(open: &[Open], now_ms: u64) -> Option<u64> {
     let order = |fix: &&Open| {
         let Priority { harm, since_ms } = fix.priority;
         let pending = !matches!(fix.place, Place::Merged(_));
-        (pending, harm, fix.place != Place::InLine, since_ms, fix.id)
+        let fresh = fix.place == Place::InLine;
+        let critical = fresh && harm.0 == Severity::Critical;
+        let checking =
+            matches!(fix.place, Place::Checking | Place::Successor) && fix.in_flight(now_ms);
+        (
+            pending, !critical, !checking, harm, !fresh, since_ms, fix.id,
+        )
     };
     let due = turns(open, now_ms).filter(is_due).min_by_key(order)?;
     assert!(due.id > 0);

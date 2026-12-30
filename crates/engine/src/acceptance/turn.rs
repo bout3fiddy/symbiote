@@ -2,7 +2,7 @@ use super::shared::rewrite;
 use super::*;
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
-use symbiote_core::accept::{Next, Open, Place, Priority, due, rest_ms, turns};
+use symbiote_core::accept::{Next, Open, Place, Priority, due, position, rest_ms, turns};
 use symbiote_core::{Severity, pile::LISTED_MAX};
 
 const APPROVALS: &str = "SELECT record FROM line WHERE kind = 'approval' AND state <> 'done'
@@ -15,6 +15,8 @@ pub(super) struct Claimed {
     pub(super) policy: Policy,
     pub(super) job: Approval,
     pub(super) row: Row,
+    pub(super) ahead: Option<Row>,
+    pub(super) displaced: Option<Approval>,
 }
 
 pub(super) enum Step {
@@ -44,13 +46,30 @@ fn in_turn(open: &[Row], own: Option<u64>) -> Vec<Open> {
     let is_apart = |row: &Row, job: &Approval| {
         row.state == Progress::Taken && job.proven_on.is_some() && own != Some(row.id)
     };
+    let waiting = |on: &Member| {
+        let at = open.binary_search_by_key(&on.row, |row| row.id).ok()?;
+        let job = open[at].approval().ok()?;
+        let checking = !job.is_merged() && job.blocked_ms.is_none();
+        (checking && job.phase.sha() == Some(&on.sha)).then_some(on.row)
+    };
     let fix = |row: &Row| {
         let job = row.approval().ok().filter(|job| job.policy.is_some())?;
         (!held.contains(&row.id)).then(|| Open {
             id: row.id,
-            place: match job.blocked_ms {
-                Some(_) => Place::Parked,
-                None => job.phase.place(job.merged_nr),
+            place: match (job.blocked_ms, job.on.as_ref().and_then(waiting)) {
+                (Some(_), _) => Place::Parked,
+                (_, Some(id)) if !job.is_merged() => Place::Following(id),
+                _ if matches!(job.phase, Phase::Checking(_))
+                    && job.proven_on.is_none()
+                    && job.policy.as_ref().is_some_and(|p| !p.checks.is_empty()) =>
+                {
+                    if job.on.is_some() {
+                        Place::Successor
+                    } else {
+                        Place::Checking
+                    }
+                }
+                _ => job.phase.place(job.merged_nr),
             },
             priority: Priority::default(),
             is_taken: row.state == Progress::Taken,
@@ -66,13 +85,18 @@ fn in_turn(open: &[Row], own: Option<u64>) -> Vec<Open> {
 }
 
 pub(super) fn is_next(open: &[Row], id: u64, now_ms: u64) -> bool {
+    let fixes = available(open, id, now_ms);
+    turns(&fixes, now_ms).any(|fix| fix.id == id)
+}
+
+fn available(open: &[Row], id: u64, now_ms: u64) -> Vec<Open> {
     let mut fixes = in_turn(open, Some(id));
     assert!(open.iter().any(|row| row.id == id));
     assert!(now_ms > 0);
     for fix in fixes.iter_mut().filter(|fix| fix.id == id) {
         (fix.is_taken, fix.after_ms) = (false, 0);
     }
-    turns(&fixes, now_ms).any(|fix| fix.id == id)
+    fixes
 }
 
 pub(crate) fn approval(db: &Connection, run: u64) -> Result<Option<Row>> {
@@ -139,7 +163,7 @@ impl Main {
         current: &str,
     ) -> Result<bool> {
         assert!(!fix.job.is_merged());
-        let (policy, base) = (&fix.policy, &fix.job.base);
+        let (policy, base) = (&fix.policy, fix.job.parent());
         assert_ne!(fix.job.phase.sha(), Some(&**base));
         if current != base {
             return Ok(remote.checks(policy, &policy.branch, base)? != Gate::Passed);
@@ -149,7 +173,7 @@ impl Main {
         if waits {
             fix.job.blocked_ms.get_or_insert(crate::now_ms()?);
             if self.merged.is_empty() && gate == Gate::Failed {
-                remote.rerun(policy, base)?;
+                remote.rerun(policy, current)?;
             }
         }
         Ok(waits)
@@ -237,7 +261,10 @@ impl Repo {
         Ok(open)
     }
 
-    pub(super) fn delivery_order(&self, now_ms: u64) -> Result<impl Fn(u64) -> Priority> {
+    pub(super) fn delivery_order(
+        db: &Connection,
+        now_ms: u64,
+    ) -> Result<impl Fn(u64) -> Priority + use<>> {
         let sql = "WITH open AS (SELECT id, run, added_ms FROM line
                 WHERE kind = 'approval' AND state <> 'done'),
             members(id, member, approved) AS (
@@ -251,13 +278,12 @@ impl Repo {
                 coalesce(b.added_ms, m.approved))
             FROM members m JOIN run r ON r.id = m.member
             LEFT JOIN line b ON b.id = r.record ->> '$.run.bug'";
-        let db = self.store().open()?;
         let starts = if db.table_exists(None, "delivery_starts")? {
             db.query_row("SELECT starts FROM delivery_starts", [], |row| row.get(0))?
         } else {
             0
         };
-        let bugs = rows::<(u64, Severity, u64)>(&db, sql, [])?;
+        let bugs = rows::<(u64, Severity, u64)>(db, sql, [])?;
         assert!(bugs.len() <= OPEN_MAX as usize * LISTED_MAX);
         let mut order = BTreeMap::<u64, Priority>::new();
         for (id, harm, since) in bugs {
@@ -269,16 +295,28 @@ impl Repo {
         Ok(move |id| order.get(&id).copied().unwrap_or_default())
     }
 
+    fn prioritize(db: &Connection, open: &[Row], fixes: &mut [Open], now_ms: u64) -> Result<()> {
+        assert!(fixes.len() <= open.len());
+        let order = Self::delivery_order(db, now_ms)?;
+        for fix in fixes {
+            let at = open
+                .binary_search_by_key(&fix.id, |row| row.id)
+                .expect("open fix");
+            let job = open[at].approval()?;
+            assert!(job.policy.is_some());
+            let ranks = job.riders().iter().map(|rider| order(rider.row));
+            fix.priority = ranks.fold(order(fix.id), Priority::min);
+        }
+        Ok(())
+    }
+
     pub fn due_delivery(&self, now_ms: u64, is_out: &impl Fn(&u64) -> bool) -> Result<Option<u64>> {
         let open = self.deliveries()?;
         let mut fixes = in_turn(&open, None);
         let is_held = |row: &&Row| row.run.as_ref().is_some_and(is_out);
         let held: BTreeSet<_> = open.iter().filter(is_held).map(|row| row.id).collect();
         if fixes.len() > 1 {
-            let order = self.delivery_order(now_ms)?;
-            for fix in &mut fixes {
-                fix.priority = order(fix.id);
-            }
+            Self::prioritize(&self.store().open()?, &open, &mut fixes, now_ms)?;
         }
         for fix in &mut fixes {
             fix.is_taken |= held.contains(&fix.id);
@@ -290,6 +328,41 @@ impl Repo {
         Ok(next.and_then(|row| row.run))
     }
 
+    fn ahead(db: &Saving<'_>, row: &Row, now_ms: u64) -> Result<(Option<Row>, Option<Approval>)> {
+        let open = open_approvals(db, None)?;
+        let mut fixes = available(&open, row.id, now_ms);
+        let fresh = row.approval()?.phase == Phase::Preparing;
+        if fresh
+            && fixes
+                .iter()
+                .any(|fix| matches!(fix.place, Place::Following(_) | Place::Successor))
+        {
+            Self::prioritize(db, &open, &mut fixes, now_ms)?;
+        }
+        let allowed = turns(&fixes, now_ms).find(|fix| fix.id == row.id);
+        let selected = allowed.context("another proposal is pending")?;
+        if !fresh {
+            return Ok((None, None));
+        }
+        let (head, replace) = position(&fixes, now_ms, selected.priority);
+        let displaced = if let Some(id) = replace {
+            let displaced = line::row(db, id)?;
+            ensure!(
+                displaced.state == Progress::Waiting,
+                "the successor went on"
+            );
+            let mut job = displaced.approval()?.clone();
+            assert!(job.on.is_some());
+            job.unpublish();
+            rewrite(db, id, &job)?;
+            Some(job)
+        } else {
+            None
+        };
+        assert_ne!(head, Some(row.id));
+        Ok((open.into_iter().find(|row| Some(row.id) == head), displaced))
+    }
+
     pub(super) fn claim(&self, run: &Ticket, now_ms: u64, until_ms: u64) -> Result<Claimed> {
         assert!(now_ms <= until_ms);
         let known = approval(&self.store().open()?, run.id)?;
@@ -299,7 +372,7 @@ impl Repo {
             self.write_allowed(run.id, &job)?;
             fresh = Some(Body::Approval(Approved::Made(Box::new(job))));
         }
-        let (row, policy) = self.change(|db| {
+        let (row, policy, (ahead, displaced)) = self.change(|db| {
             let id = match (approval(db, run.id)?, &fresh) {
                 (Some(row), _) => row.id,
                 (None, Some(body)) => add(db, run, body.clone())?,
@@ -310,15 +383,14 @@ impl Repo {
                 row.body = body;
                 line::write(db, &row, None)?;
             }
-            let is_next = is_next(&open_approvals(db, None)?, row.id, now_ms);
-            ensure!(is_next, "another proposal is pending");
+            let ahead = Self::ahead(db, &row, now_ms)?;
             let job = row.approval()?;
             let is_sent = matches!(job.phase, Phase::Merging(_) | Phase::Monitoring(_));
             let policy = match is_sent {
                 true => job.policy.clone(),
                 false => Some(self.binding()?),
             };
-            Ok((row, policy))
+            Ok((row, policy, ahead))
         })?;
         let mut job = row.approval()?.clone();
         if job.policy != policy {
@@ -328,6 +400,8 @@ impl Repo {
         assert!(row.state == Progress::Taken && row.takes > 0);
         Ok(Claimed {
             id: run.id,
+            ahead,
+            displaced,
             policy: job.policy.clone().context("missing policy")?,
             job,
             row,

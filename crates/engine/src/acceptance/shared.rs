@@ -18,7 +18,7 @@ pub(super) struct Member {
 
 impl Approval {
     pub(super) fn riders(&self) -> &[Member] {
-        assert_ne!(self.group.len(), 1);
+        assert!(self.group.len() != 1 || self.on.is_some());
         assert!(self.group.len() <= SCAN_MAX);
         &self.group[..self.group.len().saturating_sub(1)]
     }
@@ -28,6 +28,13 @@ impl Approval {
         assert!(sha(tree));
         assert!(self.group.is_empty() || self.phase.sha().is_some());
         tree
+    }
+
+    pub(super) fn parent(&self) -> &String {
+        let base = self.on.as_ref().map_or(&self.base, |on| &on.sha);
+        assert!(sha(base));
+        assert_ne!(self.phase.sha(), Some(base.as_str()));
+        base
     }
 
     fn may_share(&self) -> bool {
@@ -86,6 +93,42 @@ fn is_apart(one: &Trace, other: &Trace) -> bool {
 }
 
 impl Repo {
+    pub(super) fn may_follow(&self, fix: &mut Claimed) -> Result<bool> {
+        let Some(row) = &fix.ahead else {
+            return Ok(true);
+        };
+        let job = row.approval()?;
+        let Phase::Checking(head) = &job.phase else {
+            bail!("the preceding check went on")
+        };
+        assert_ne!(row.id, fix.row.id);
+        assert_eq!(fix.job.phase, Phase::Preparing);
+        if job.policy != fix.job.policy || fix.job.refused.is_some() {
+            return Ok(false);
+        }
+        if job.parent() != &fix.job.base {
+            let Some(on) = &job.on else { return Ok(false) };
+            let earlier = self.row(on.row)?;
+            if job.base != fix.job.base || earlier.approval()?.phase.sha() != Some(&on.sha) {
+                return Ok(false);
+            }
+        }
+        let trace = self.trace(fix.id)?.context("missing trace")?;
+        let tree = job.checked_tree();
+        if self.is_update(&trace)?
+            || !self.is_proven(&trace, &fix.job)?
+            || !self.moved(&trace, tree)?.is_empty()
+        {
+            return Ok(false);
+        }
+        fix.job.on = Some(Member {
+            row: row.id,
+            sha: head.clone(),
+            tree: tree.clone(),
+        });
+        Ok(true)
+    }
+
     pub(super) fn stage_group(
         &self,
         fix: &Claimed,
@@ -96,13 +139,14 @@ impl Repo {
         let (rows, mut bundles): (Vec<Row>, Vec<Bundle>) =
             self.riders(fix, order)?.into_iter().unzip();
         bundles.push(lead);
-        self.stack(&mut bundles)?;
-        let mut head = fix.job.base.clone();
+        self.stack(&mut bundles, fix.job.on.as_ref())?;
+        let mut head = fix.job.parent().clone();
         let mut group = vec![];
         for (row, bundle) in rows.iter().chain([&fix.row]).zip(&bundles) {
-            head = remote.stage(&fix.policy, bundle, &head)?;
+            let parent = head;
+            head = remote.stage(&fix.policy, bundle, &parent)?;
             ensure!(
-                sha(&head) && head != fix.job.base,
+                sha(&head) && head != fix.job.base && head != parent,
                 "invalid staged revision"
             );
             group.push(Member {
@@ -113,7 +157,7 @@ impl Repo {
         }
         assert_eq!(group.len(), rows.len() + 1);
         assert_eq!(group.last().map(|member| &member.sha), Some(&head));
-        if rows.is_empty() {
+        if rows.is_empty() && fix.job.on.is_none() {
             group.clear();
         }
         Ok((head, group, rows))
@@ -180,7 +224,16 @@ impl Repo {
         if !self.is_proven(&trace, job)? {
             return Ok(None);
         }
-        Ok(Some((self.write_allowed(id, job)?, trace)))
+        if let Some(on) = &lead.on
+            && !self.moved(&trace, &on.tree)?.is_empty()
+        {
+            return Ok(None);
+        }
+        let mut job = job.clone();
+        if lead.phase != Phase::Preparing {
+            job.on.clone_from(&lead.on);
+        }
+        Ok(Some((self.write_allowed(id, &job)?, trace)))
     }
 
     fn may_join(&self, id: u64, job: &Approval, with: &[Trace]) -> Result<Option<Trace>> {
@@ -220,6 +273,8 @@ impl Repo {
             return Ok(row.clone());
         }
         let mut fix = Claimed {
+            ahead: None,
+            displaced: None,
             id,
             policy: job.policy.clone().context("missing policy")?,
             job: job.clone(),
@@ -229,9 +284,9 @@ impl Repo {
         Ok(fix.row)
     }
 
-    fn stack(&self, bundles: &mut [Bundle]) -> Result<()> {
+    fn stack(&self, bundles: &mut [Bundle], on: Option<&Member>) -> Result<()> {
         assert!((1..=SCAN_MAX).contains(&bundles.len()));
-        let mut under = bundles[0].base_tree.clone();
+        let mut under = on.map_or(&bundles[0].base_tree, |on| &on.tree).clone();
         for bundle in bundles {
             if bundle.base_tree != under {
                 bundle.tree = self.stage_tree(&under, &bundle.files)?;
@@ -255,7 +310,7 @@ impl Repo {
             return remote.verify(policy, head, &job.tree, &job.base);
         }
         self.revalidate(fix).context(Unfit(fix.id))?;
-        let mut parent = &job.base;
+        let mut parent = job.parent();
         for member in &job.group {
             remote.verify(policy, &member.sha, &member.tree, parent)?;
             parent = &member.sha;
@@ -271,7 +326,7 @@ impl Repo {
             bundles.push(found.context("a rider changed")?.0);
         }
         bundles.push(self.write_allowed(fix.id, &fix.job)?);
-        self.stack(&mut bundles)?;
+        self.stack(&mut bundles, fix.job.on.as_ref())?;
         assert_eq!(bundles.len(), fix.job.group.len());
         let mut both = bundles.iter().zip(&fix.job.group);
         ensure!(

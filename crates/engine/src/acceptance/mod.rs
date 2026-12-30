@@ -130,6 +130,8 @@ pub struct Approval {
     blocked_ms: Option<u64>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     group: Vec<Member>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    on: Option<Member>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     parts: Vec<(usize, String)>,
     pub phase: Phase,
@@ -186,14 +188,18 @@ impl Approval {
         is_merged
     }
 
-    fn landed(&mut self, main: &Main) -> Result<()> {
+    fn landed(&mut self, main: &Main) -> Result<String> {
         assert!(!self.is_merged());
-        let head = self.phase.sha().context("missing merged revision")?;
+        let head = self
+            .phase
+            .sha()
+            .context("missing merged revision")?
+            .to_owned();
         self.blocked_ms = None;
-        self.phase = Phase::Monitoring(head.into());
+        self.phase = Phase::Monitoring(head.clone());
         self.merged_nr = Some(main.next_nr());
         assert_ne!(self.merged_nr, Some(0));
-        Ok(())
+        Ok(head)
     }
 
     fn receipt(&self, outcome: Outcome, gate: Gate, own: Option<Gate>) -> Result<Receipt> {
@@ -204,7 +210,7 @@ impl Approval {
         Ok(Receipt {
             repository: policy.repository.clone(),
             merged: merged.map(str::to_owned),
-            shared: !self.group.is_empty(),
+            shared: !self.riders().is_empty(),
             is_sent_back: false,
             gate,
             own,
@@ -225,6 +231,7 @@ impl Approval {
         assert_ne!(self.refused.as_ref(), Some(&self.base));
         self.blocked_ms = None;
         self.group.clear();
+        self.on = None;
         self.phase = Phase::Preparing;
     }
 
@@ -274,6 +281,7 @@ impl Approval {
             sent_ms: 0,
             blocked_ms: None,
             group: vec![],
+            on: None,
             parts: vec![],
             phase: Phase::Preparing,
         };
@@ -288,7 +296,12 @@ impl Approval {
         let is_whole = |member: &Member| member.row > 0 && sha(&member.sha) && sha(&member.tree);
         let is_tip = |lead: &Member| self.phase.sha() == Some(&lead.sha);
         assert!(self.group.len() <= OPEN_MAX as usize);
-        self.group.len() != 1
+        self.on.as_ref().is_none_or(|on| {
+            is_whole(on)
+                && !self.group.is_empty()
+                && on.sha != self.base
+                && self.phase.sha() != Some(&on.sha)
+        }) && (self.group.len() != 1 || self.on.is_some())
             && self.group.len() <= SCAN_MAX
             && self.group.iter().all(is_whole)
             && self.group.last().is_none_or(is_tip)
@@ -296,8 +309,8 @@ impl Approval {
 
     fn recovered(&mut self, failed: Vec<String>) -> Vec<String> {
         assert!(!self.is_merged());
-        let is_here = self.failed_on.as_ref() == Some(&self.base);
-        self.failed_on = (!failed.is_empty()).then(|| self.base.clone());
+        let is_here = self.failed_on.as_ref() == Some(self.parent());
+        self.failed_on = (!failed.is_empty()).then(|| self.parent().clone());
         let mut passed = std::mem::replace(&mut self.failed, failed);
         passed.retain(|test| is_here && !self.failed.contains(test));
         assert!(passed.iter().all(|test| !test.is_empty()));
@@ -575,7 +588,7 @@ impl Repo {
         if let Some(row) = pending.filter(Row::is_delivered) {
             return Ok(json!({"id":id,"pending":row.approval()?}));
         }
-        let bundle = self.bundle(id)?;
+        let bundle = self.bundle(id, None)?;
         assert_eq!(bundle.ticket.id, id);
         assert!(bundle.ticket.proposal.is_some());
         Ok(json!({
