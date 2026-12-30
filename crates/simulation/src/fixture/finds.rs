@@ -21,6 +21,7 @@ pub(super) fn replay() -> Result<()> {
         field::areas,
         field::money,
         field::empty,
+        field::blocked,
         || field::entrance(true),
         || field::entrance(false),
         || three_finds(false),

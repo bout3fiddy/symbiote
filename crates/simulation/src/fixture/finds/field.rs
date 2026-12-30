@@ -165,13 +165,21 @@ pub(super) fn empty() -> Result<()> {
     Ok(())
 }
 
-fn blocked(repo: &Repo, path: &str, crew: &Hunters) -> Result<()> {
-    commit(repo, path, Some("taken"))?;
-    let error = funded(repo, &mut Held::new(), crew).err();
-    let error = error.context("searched over a file of the probe's name")?;
-    assert_eq!(error.to_string(), "no funded search");
-    assert_eq!(repo.hunts_today()?, 0);
-    commit(repo, path, None)
+pub(super) fn blocked() -> Result<()> {
+    let dir = tempdir()?;
+    let case = sample(Runtime::Bun);
+    let repo = init(dir.path(), case)?;
+    charge(&repo, 1, now_ms()? - 1000, 1000, "dry")?;
+    commit(&repo, &format!("other/{}", case.path), Some(case.source))?;
+    let plan = repo.plan(repo.discover(None)?, case.runtime)?;
+    commit(&repo, &plan.recipe.probe_path, Some("taken"))?;
+    let crew = team(&[nothing()], "supported")?;
+    let task = funded(&repo, &mut Held::new(), &crew)?;
+    assert_eq!(repo.working()?[0].action, Action::Hunt);
+    let run = repo.inspect(task.run, false)?;
+    assert_ne!(run["run"]["search"], "map", "{run}");
+    assert!(run["run"]["row"].is_u64(), "{run}");
+    Ok(())
 }
 
 pub(super) fn entrance(proves: bool) -> Result<()> {
@@ -203,7 +211,6 @@ pub(super) fn entrance(proves: bool) -> Result<()> {
     let mut crew = team(&asks, "supported")?;
     crew.model.severity = Some(Severity::Critical);
     let mut held = Held::new();
-    blocked(&repo, path, &crew)?;
     let task = funded(&repo, &mut held, &crew)?;
     let id = task.run;
     assert_eq!(act(&repo, &mut held, task, &mut crew)?, None);
