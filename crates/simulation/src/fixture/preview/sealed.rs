@@ -735,6 +735,11 @@ fn broken_before() -> Result<()> {
     assert_eq!(fix.state, Progress::Waiting);
     assert!(fix.after_ms > now_ms()?);
     intent::commit(&repo, "types.ts", Some("process.exit(0)\n"))?;
+    controller.options.only_requested = true;
+    assert!(controller.pick(&mut Held::new(), &[])?.is_none());
+    assert_eq!(repo.above(row)?[0].state, Progress::Waiting);
+    repo.feedback(run.ticket.id, symbiote_core::Feedback::Useful)?;
+    assert_eq!(repo.above(row)?[0].state, Progress::Waiting, "closed again");
     let fresh = worked(&repo, Says::Yes, &[CURED])?;
     assert_eq!(fresh.outcome, Outcome::Ready);
     assert_eq!(fresh.ticket.bug, Some(row));

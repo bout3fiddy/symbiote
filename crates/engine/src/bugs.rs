@@ -118,6 +118,9 @@ pub(crate) fn settle(db: &Saving<'_>, bug: u64, run: u64) -> Result<()> {
     let last = tried.last().and_then(|run| run.outcome);
     let severity = row.bug()?.severity().unwrap_or_default();
     let is_update = row.bug()?.update.is_some();
+    if is_update && !is_taken && last == Some(Outcome::Stale) {
+        return Ok(());
+    }
     let is_over =
         |&end: &Outcome| is_update && !matches!(end, Outcome::Ready | Outcome::Interrupted);
     let end = last
