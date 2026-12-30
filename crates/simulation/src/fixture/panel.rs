@@ -762,7 +762,8 @@ fn paused(repo: &Repo, plan: &mut Plan, snap: &Snapshot) -> Result<()> {
     plan.standings = Default::default();
     let replied = "UPDATE talk SET record = json_remove(json_set(record, '$.answer', NULL,
             '$.reply', json_object('text', record ->> '$.answer', 'calls', json_array(),
-                'finish', 'Stop', 'usage', json_object())), '$.messages[#-1]')
+                'finish', 'Stop', 'usage', json_object('stalled', json('false')))),
+            '$.messages[#-1]')
         WHERE run = ?1 AND who LIKE '%' || ?2";
     for (run, first, harm, due) in [
         (10, "half", Some(Severity::Critical), true),

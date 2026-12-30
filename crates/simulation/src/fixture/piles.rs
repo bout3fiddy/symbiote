@@ -803,7 +803,7 @@ fn unreal() -> Result<()> {
 
 fn spent() -> Result<()> {
     let bugs = [("one", Severity::Low), ("two", Severity::Medium)];
-    let limit = Severity::Low.limit_nano_usd() + Severity::Medium.limit_nano_usd();
+    let limit = bugs.len() as u64 * Severity::Medium.limit_nano_usd();
     for (cost, retry) in [(limit - 1, round_of(2)), (limit, vec![])] {
         let dir = tempdir()?;
         let repo = proven(dir.path(), &bugs)?;
