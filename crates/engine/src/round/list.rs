@@ -155,7 +155,7 @@ pub(super) fn drafts(stages: &[journal::Stage]) -> usize {
     count
 }
 
-fn put_back(db: &Saving<'_>, (run, row): (&Trace, u64), next: &Next) -> Result<()> {
+fn put_back(db: &Saving<'_>, (run, row): (&Trace, u64), next: &Next, rejected: bool) -> Result<()> {
     assert!(run.outcome.is_none());
     assert!(next.step.rest().iter().all(|one| one.run != run.run.id));
     journal::save(db, run)?;
@@ -168,7 +168,7 @@ fn put_back(db: &Saving<'_>, (run, row): (&Trace, u64), next: &Next) -> Result<(
         && (next.attempts.retries.repairs >= next.step.severity().rounds()
             || is_overspent(db, run.run.id, &next.step)?)
     {
-        let end = [Outcome::NoRepair, Outcome::Rejected][usize::from(run.is_just_refused())];
+        let end = [Outcome::NoRepair, Outcome::Rejected][usize::from(rejected)];
         return state::end(db, run.run.clone(), end).map(drop);
     }
     evidence(db, &run.run, &next.step)
@@ -665,7 +665,7 @@ impl Round {
         journal::save(db, &host)
     }
 
-    pub(super) fn spent(&self, db: &Saving<'_>, rest: &[Listed]) -> Result<()> {
+    pub(super) fn spent(&self, db: &Saving<'_>, rest: &[Listed], rejected: bool) -> Result<()> {
         assert!((1..LISTED_MAX).contains(&rest.len()));
         let host = journal::trace(db, self.ticket.id)?.context("missing trace")?;
         let (stages, count) = (own_stages(&host)?, rest.len() + 1);
@@ -683,7 +683,7 @@ impl Round {
             next.attempts.drafted(drafts(stages));
             next.attempts.proves_again |= run.run.base != host.run.base;
             run.run.base.clone_from(&host.run.base);
-            put_back(db, (&run, row.id), &next)?;
+            put_back(db, (&run, row.id), &next, rejected)?;
             shares += 1;
         }
         assert!(shares < count);
@@ -724,25 +724,20 @@ impl Cut {
                 run.pile.clone_from(&host.pile);
             }
             run.tested_on.clone_from(&host.tested_on);
-            let own = match is_refused {
-                true => 1,
-                false => count - self.refused.len(),
-            };
+            let own = [count - self.refused.len(), 1][usize::from(is_refused)];
             let saved = host.run.proposal.is_some();
+            let mark = |meter: &mut Meter| self.mark(nr, meter);
             let marked = if saved {
-                run.share(stages, None, (own, count), |meter| self.mark(nr, meter));
+                run.share(stages, None, (own, count), mark);
                 late.map_or(&[][..], std::slice::from_ref)
             } else {
                 stages
             };
-            let label = if saved && !is_refused {
-                "parted"
-            } else {
-                self.label(nr)
+            let label = match (saved, is_refused) {
+                (true, false) => "parted",
+                _ => self.label(nr),
             };
-            run.share(marked, Some(label), (own, count), |meter| {
-                self.mark(nr, meter);
-            });
+            run.share(marked, Some(label), (own, count), mark);
             shares += own;
             next.attempts.proves_again |= saved || run.run.base != host.run.base;
             run.run.base.clone_from(&host.run.base);
@@ -759,7 +754,10 @@ impl Cut {
             } else {
                 self.give_back(nr, &mut next, saved);
             }
-            put_back(db, (&run, row.id), &next)?;
+            let end = host.delivery.as_ref().map(|r| r.outcome);
+            let review = matches!(self.whole, Step::Review(_));
+            let rejected = is_refused && end.map_or(review, |e| e == Outcome::Rejected);
+            put_back(db, (&run, row.id), &next, rejected)?;
         }
         assert!(shares < count);
         let last = stages.len() + usize::from(host.run.proposal.is_some());
@@ -853,6 +851,10 @@ pub(crate) fn split(
         },
         refused,
     };
+    if let Some(why) = host.refusal() {
+        let own = [(host.run.id, 0, why.clone())];
+        Case::keep(db, &cut.whole, &own, &mut BTreeMap::new())?;
+    }
     let late = after.is_some_and(|at| refused_since(host, at));
     let (last, shares, count) = cut.distribute(db, host, (late, separate))?;
     ensure!(!separate || shares > 0, "missing split repair");
@@ -866,8 +868,9 @@ pub(crate) fn split(
     Ok(())
 }
 
-pub(crate) fn land(db: &Saving<'_>, id: u64) -> Result<()> {
+pub(crate) fn finish(db: &Saving<'_>, id: u64, outcome: Outcome) -> Result<()> {
     assert!(id > 0);
+    assert!(matches!(outcome, Outcome::Landed | Outcome::Interrupted));
     let Some(whole) = rows::<Candidate>(db, CHUNK, [id])?.pop() else {
         return Ok(());
     };
@@ -882,15 +885,19 @@ pub(crate) fn land(db: &Saving<'_>, id: u64) -> Result<()> {
         };
         run.share(stages, None, (1, rest.len() + 1), |_| ());
         run.run.base.clone_from(&host.run.base);
-        run.landed_under = Some(id);
+        if outcome == Outcome::Landed {
+            run.landed_under = Some(id);
+            run.run.proposal.clone_from(&host.run.proposal);
+        } else {
+            Reading::copy(db, &host, &run)?;
+        }
         run.tested_on.clone_from(&host.tested_on);
-        run.run.proposal.clone_from(&host.run.proposal);
         run.changed.clone_from(&host.changed);
         run.delivery.clone_from(&host.delivery);
         journal::save(db, &run)?;
         let proof = json!({"run": run.run, "candidate": whole.of(nr)});
         journal::prove(db, one.run, &proof)?;
-        state::end(db, run.run, Outcome::Landed)?;
+        state::end(db, run.run, outcome)?;
         shares += 1;
     }
     journal::update(db, id, |run| {

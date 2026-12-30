@@ -1296,6 +1296,42 @@ fn removed_twice() -> Result<()> {
     Ok(())
 }
 
+pub(super) fn project_refusal(late: bool) -> Result<()> {
+    let dir = tempdir()?;
+    let bugs = [("one", Severity::Low), ("two", Severity::Low)];
+    let repo = proven(dir.path(), &bugs)?;
+    if !late {
+        rebase::counted_preflight(&repo)?;
+        fs::write(repo.state_dir.join("reject-verify"), "1")?;
+    }
+    let mut hands = Hands {
+        fails_first: true,
+        ..Hands::default()
+    };
+    let mut emit = |_| {};
+    let mut ctl = intent::controller(&repo, &mut emit);
+    let run = ctl.round(&mut hands)?.context("missing shared fix")?;
+    let why = "1.99 of 2 assertions";
+    if late {
+        assert_eq!(run.outcome, Outcome::Ready);
+        repo.done(run.ticket.id, None, None, Some(why))?;
+    } else {
+        assert_eq!(work_seen(&hands), [(Repair, 2), (Verify, 2)].repeat(2));
+        assert_eq!(rebase::verifier_calls(&repo)?, 1);
+    }
+    let sql = "SELECT json_quote(record ->> '$.outcome') FROM run
+        WHERE record ->> '$.run.bug' IS NOT NULL";
+    assert_eq!(repo.read::<Outcome>(sql, [])?, [Outcome::Rejected; 2]);
+    for bug in listed(&repo, Kind::Bug)? {
+        assert!(
+            repo.case_file(bug.id)?.to_string().contains(why),
+            "{}",
+            bug.words
+        );
+    }
+    Ok(())
+}
+
 fn all_refused() -> Result<()> {
     for is_split in [false, true] {
         let dir = tempdir()?;

@@ -70,11 +70,12 @@ fn renewed(case: Sample, is_merged: bool) -> Result<()> {
     let known = repo.accept(id, || Ok(&mut host))?["pending"]["policy"].clone();
     let is_new = known["checks"] == json!(["all tests"]);
     assert_eq!(is_new, !is_merged, "judged by another policy");
-    assert_eq!(verifier_calls(&repo)?, 1 + usize::from(is_new));
+    assert_eq!(verifier_calls(&repo)?, 1);
     (host.branch_running, host.main_running) = (false, false);
     let mut idle = RebaseProbe::new(case, Verdict::Approve)?;
     let settled = follow(&repo, id, &mut host, &mut idle)?;
     assert_eq!(settled, ("landed".to_owned(), 0), "held by its old policy");
+    assert_eq!(verifier_calls(&repo)?, 1);
     Ok(())
 }
 

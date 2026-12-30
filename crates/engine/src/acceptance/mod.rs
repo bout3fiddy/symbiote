@@ -4,6 +4,7 @@ mod rebase;
 mod reopen;
 mod shared;
 mod turn;
+mod verification;
 pub use evidence::Bundle;
 pub(crate) use evidence::{bugs, seal, update_scope, validate};
 pub use rebase::Recheck;
@@ -19,7 +20,6 @@ use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use std::process::Command;
 use symbiote_core::{
     Outcome,
     accept::{Gate, Merge, Phase, TRIES_MAX},
@@ -58,6 +58,38 @@ pub struct Policy {
     verifier_sha256: Option<String>,
     #[serde(default)]
     pub automatic: bool,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub enum Verified {
+    Refused,
+    Broken,
+    #[serde(untagged)]
+    Passed {
+        tree: String,
+        verifier: String,
+    },
+}
+
+impl Trace {
+    fn project_refusal(&self, after: u64) -> Option<&String> {
+        let meter = &self.rechecks(after).next()?.meter;
+        match meter.verified.as_deref()? {
+            Verified::Refused => meter.summary.as_ref(),
+            _ => None,
+        }
+    }
+
+    fn passed_tree(&self, policy: Option<&Policy>) -> Option<&String> {
+        let expected = policy?.verifier_sha256.as_ref()?;
+        assert_eq!(expected.len(), 64);
+        assert!(self.run.proposal.is_some());
+        let verified = self.final_verification()?.meter.verified.as_deref()?;
+        match verified {
+            Verified::Passed { tree, verifier } if verifier == expected => Some(tree),
+            _ => None,
+        }
+    }
 }
 
 impl Policy {
@@ -257,10 +289,12 @@ impl Approval {
         Ok(is_own || open.is_none())
     }
 
-    fn prepare(repo: &Repo, run: &Ticket, policy: Option<Policy>) -> Result<Self> {
+    fn prepare(repo: &Repo, trace: &Trace, policy: Option<Policy>) -> Result<Self> {
+        let run = &trace.run;
         let made = run.proposal.as_ref().context("missing proposal")?;
         let is_ours = policy.as_ref().is_none_or(|p| p.branch == run.base.branch);
         ensure!(is_ours && sha(&made.commit), "unexpected proposal identity");
+        let verified_tree = trace.passed_tree(policy.as_ref()).cloned();
         let approval = Self {
             policy,
             base: run.base.head.clone(),
@@ -279,7 +313,7 @@ impl Approval {
                 id: run.id,
                 ..Unfinished::default()
             },
-            verified_tree: None,
+            verified_tree,
             refused: None,
             tries: 0,
             failed: vec![],
@@ -484,12 +518,16 @@ impl Repo {
     pub(crate) fn approve(
         &self,
         db: &Saving<'_>,
-        run: &Ticket,
+        trace: &Trace,
         policy: Option<Policy>,
     ) -> Result<u64> {
-        let approval = Approval::prepare(self, run, policy)?;
+        let approval = Approval::prepare(self, trace, policy)?;
         assert!(!approval.is_merged());
-        let row = add(db, run, Body::Approval(Approved::Made(Box::new(approval))))?;
+        let row = add(
+            db,
+            &trace.run,
+            Body::Approval(Approved::Made(Box::new(approval))),
+        )?;
         assert!(row > 0);
         Ok(row)
     }
@@ -499,54 +537,16 @@ impl Repo {
     }
 
     pub(crate) fn delivery_policy(&self) -> Result<Option<Policy>> {
+        Ok(self.project_policy()?.filter(|policy| policy.automatic))
+    }
+
+    pub(crate) fn project_policy(&self) -> Result<Option<Policy>> {
         let file = self.state_dir.join("github.json");
+        assert!(file.is_absolute());
         if !file.try_exists()? && !file.is_symlink() {
             return Ok(None);
         }
-        Ok(Some(self.binding()?).filter(|policy| policy.automatic))
-    }
-
-    fn verify_project(&self, policy: &Policy, tree: &str) -> Result<Option<String>> {
-        let Some(expected) = &policy.verifier_sha256 else {
-            return Ok(None);
-        };
-        let path = self.state_dir.join("verify");
-        ensure!(
-            path.is_file() && !path.is_symlink() && sha(tree),
-            "missing local verifier or invalid tree"
-        );
-        let script = bounded(&path, POLICY_BYTES_MAX)?;
-        ensure!(
-            &format!("{:x}", Sha256::digest(&script)) == expected,
-            "local verifier changed"
-        );
-        let archive = self.bytes(
-            &["archive", "--format=tar", tree],
-            vec![],
-            ARCHIVE_BYTES_MAX,
-        )?;
-        assert!(archive.len() <= ARCHIVE_BYTES_MAX);
-        assert!(script.len() <= POLICY_BYTES_MAX);
-        let reply = crate::process::run(
-            Command::new("/bin/bash")
-                .env_clear()
-                .env("HOME", std::env::var_os("HOME").context("missing home")?)
-                .env("PATH", "/usr/bin:/bin")
-                .current_dir(&self.state_dir)
-                .args(["-c", &String::from_utf8(script)?, "verify", tree]),
-            archive,
-            POLICY_BYTES_MAX,
-            VERIFY_SECS_MAX,
-        )
-        .context("project verification failed")?;
-        let reply = String::from_utf8_lossy(&reply);
-        if reply == "verified\n" {
-            return Ok(None);
-        }
-        let reason = reply.strip_prefix("rejected\n").map(str::trim);
-        let reason = reason.context("incomplete project verification")?;
-        ensure!(!reason.is_empty(), "project verification gave no reason");
-        Ok(Some(reason.to_owned()))
+        self.binding().map(Some)
     }
 
     pub fn validate_project(&self) -> Result<Value> {
@@ -559,7 +559,7 @@ impl Repo {
         );
         let tree = self.git(&["rev-parse", "--verify", &format!("{}^{{tree}}", base.head)])?;
         assert!(sha(&tree));
-        if let Some(reason) = self.verify_project(&policy, &tree)? {
+        if let Some(reason) = self.verify_project(&policy, &tree, None)? {
             bail!("project verification failed: {reason}");
         }
         ensure!(base == self.base()?, "base moved");
@@ -639,7 +639,8 @@ pub(crate) fn close(db: &Saving<'_>, row: &Row, receipt: &Receipt) -> Result<Rec
     let id = row.run.context("missing run")?;
     let job = row.approval()?;
     let mut trace = journal::trace(db, id)?.context("missing trace")?;
-    if receipt.outcome != Outcome::Landed
+    trace.delivery = Some(receipt.clone());
+    if !matches!(receipt.outcome, Outcome::Landed | Outcome::Interrupted)
         && let Some(mut whole) = rows(db, crate::round::list::CHUNK, [id])?.pop()
     {
         if crate::round::list::refused_since(&trace, job.rechecked_after) {
@@ -657,7 +658,6 @@ pub(crate) fn close(db: &Saving<'_>, row: &Row, receipt: &Receipt) -> Result<Rec
         };
         crate::round::list::split(db, &mut trace, &whole, &parts, Some(job.rechecked_after))?;
     }
-    trace.delivery = Some(receipt.clone());
     journal::save(db, &trace)?;
     let record = crate::state::finish(db, trace.run, receipt.outcome)?;
     assert_eq!(record.ticket.id, id);

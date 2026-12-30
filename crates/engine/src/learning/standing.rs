@@ -93,7 +93,9 @@ fn drafted(later: &[Stage], fate: Fate) -> Truth {
         .take_while(|stage| stage.action != Action::Repair);
     let held = fate.proves(Action::Repair, true);
     let verdict = own.find_map(|stage| match (stage.action, &*stage.result) {
-        (Action::Verify, "checks_failed" | "probe_failed") => Some(Truth::Shown(false)),
+        (Action::Verify, "checks_failed" | "probe_failed" | "rejected") => {
+            Some(Truth::Shown(false))
+        }
         (Action::Review, "error" | "interrupted") => None,
         (Action::Review, "approved") => Some(held),
         (Action::Review, _) if stage.is_vetoed() && stage.votes("approved") > 0 => {

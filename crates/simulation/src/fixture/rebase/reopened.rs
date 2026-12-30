@@ -126,10 +126,11 @@ fn exhausted(repo: &Repo, id: u64, case: Sample) -> Result<()> {
     Ok(())
 }
 
-pub(super) fn told_why(repo: &Repo, case: Sample) -> Result<()> {
+pub(super) fn told_why(repo: &Repo, case: Sample, expected: &[&str]) -> Result<()> {
     let mut team = Team {
         model: Heeder {
             case,
+            expected,
             is_told: false,
         },
         sandbox: Disposable::new(case)?,
@@ -145,22 +146,23 @@ pub(super) fn told_why(repo: &Repo, case: Sample) -> Result<()> {
     Ok(())
 }
 
-struct Heeder {
+struct Heeder<'a> {
+    expected: &'a [&'a str],
     case: Sample,
     is_told: bool,
 }
 
-impl Model for Heeder {
+impl Model for Heeder<'_> {
     fn complete(&mut self, input: Request<'_>) -> Result<Response> {
         model::scripted(input, |q| {
             if self.is_told {
                 return Ok(response(json!({"approve":true,"reason":"supported"})));
             }
             let told = merge_payload(&q)?["correction"]["earlier_failures"].to_string();
-            self.is_told = told.contains("too narrow");
-            assert!(self.is_told, "the reviewer's words got lost: {told}");
-            assert!(told.contains("one more"), "what it found got lost: {told}");
-            assert!(told.contains(r#""patch":"#), "the patch got lost: {told}");
+            for detail in self.expected {
+                assert!(told.contains(detail), "lost {detail}: {told}");
+            }
+            self.is_told = true;
             Ok(response(self.case.fix()))
         })
     }

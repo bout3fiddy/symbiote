@@ -1042,6 +1042,19 @@ fn finish_ahead(mut pair: Pair, event: Ahead, head: &str, tip: &str) -> Result<(
     if let Ahead::Green(gate) = event {
         let first = pair.ids[0];
         pair.run.host.told.insert(head.into(), gate);
+        if gate == Gate::Running {
+            let file = pair.run.repo.state_dir.join("verify");
+            let script = fixture_bytes(&file)?;
+            pair.run.host.withdraw_verifier = Some(file.clone());
+            let result = pair.step(first);
+            assert!(!file.exists());
+            assert_eq!(
+                pair.run.host.merges, 0,
+                "landed without the sealed verifier"
+            );
+            assert!(result.is_err());
+            fs::write(file, script)?;
+        }
         if gate == Gate::Missing {
             pair.run.host.lost_writes = MERGE_ANSWER;
             assert!(pair.step(first).is_err());

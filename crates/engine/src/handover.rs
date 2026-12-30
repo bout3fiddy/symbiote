@@ -93,6 +93,7 @@ impl Repo {
         let now_ms = crate::now_ms()?;
         let row = self.change(|db| line::take(db, waiting(db, id)?.id, id, now_ms))?;
         assert!(row.takes > 0 && !row.is_delivered());
+        let _still = self.check_local(&row, commit)?;
         if is_ahead && let Err(error) = self.land(commit) {
             self.change(|db| line::put_back(db, &row, 0))?;
             return Err(error);
@@ -138,8 +139,16 @@ impl Repo {
         Ok(run.run)
     }
 
+    pub fn latest_approval(&self) -> Result<Option<u64>> {
+        let now = crate::now_ms()?;
+        let latest = self.approvals()?.into_iter().max_by_key(|row| row.run);
+        let due = latest.filter(|row| !row.is_delivered() && row.after_ms <= now);
+        assert!(due.as_ref().is_none_or(|row| row.run.is_some()));
+        Ok(due.and_then(|row| row.run))
+    }
+
     pub fn land_latest(&self) -> Result<Option<Record>> {
-        let latest = self.approvals()?.iter().filter_map(|row| row.run).max();
+        let latest = self.latest_approval()?;
         assert_ne!(latest, Some(0));
         let landed = latest.map(|id| self.land_run(id)).transpose()?;
         assert_eq!(landed.as_ref().map(|run| run.ticket.id), latest);
@@ -153,12 +162,13 @@ impl Repo {
         merged: Option<&str>,
         why: Option<&str>,
     ) -> Result<Record> {
-        self.change(|db| answers(db, id, claim))?;
+        let row = self.change(|db| answers(db, id, claim))?;
         if let Some(commit) = merged {
             ensure!(sha(commit), "expected a full commit id");
             self.refresh()?;
             self.git(&["merge-base", "--is-ancestor", commit, "HEAD"])
                 .context("that commit is not on the branch yet")?;
+            self.check_local(&row, commit)?;
         }
         let note = why.map(|why| clipped(why.trim(), NOTE_BYTES_MAX).to_owned());
         assert!(
@@ -177,7 +187,26 @@ impl Repo {
         } else {
             Outcome::Rejected
         };
-        let receipt = Receipt {
+        let receipt = self.local_receipt(outcome, merged, note);
+        let record = self.change(|db| {
+            let row = answers(db, id, claim)?;
+            line::withdraw(db, row.id, outcome)?;
+            close(db, &row, &receipt)
+        })?;
+        assert!(record.ticket.proposal.is_some());
+        assert_eq!(record.outcome, outcome);
+        Ok(record)
+    }
+
+    pub(crate) fn local_receipt(
+        &self,
+        outcome: Outcome,
+        merged: Option<&str>,
+        note: Option<String>,
+    ) -> Receipt {
+        assert_eq!(merged.is_some(), outcome == Outcome::Landed);
+        assert!(merged.is_none_or(sha));
+        Receipt {
             repository: self.root.display().to_string(),
             merged: merged.map(str::to_owned),
             gate: Gate::Missing,
@@ -187,14 +216,6 @@ impl Repo {
             shared: false,
             is_sent_back: false,
             note,
-        };
-        let record = self.change(|db| {
-            let row = answers(db, id, claim)?;
-            line::withdraw(db, row.id, outcome)?;
-            close(db, &row, &receipt)
-        })?;
-        assert!(record.ticket.proposal.is_some());
-        assert_eq!(record.outcome, outcome);
-        Ok(record)
+        }
     }
 }

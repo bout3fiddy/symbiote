@@ -398,7 +398,8 @@ impl Repo {
         let known = approval(&self.store().open()?, run.id)?;
         let mut fresh = None;
         if check.is_none() && !known.is_some_and(|row| row.is_delivered()) {
-            let job = Approval::prepare(self, run, Some(self.binding()?))?;
+            let trace = self.trace(run.id)?.context("missing trace")?;
+            let job = Approval::prepare(self, &trace, Some(self.binding()?))?;
             self.write_allowed(run.id, &job)?;
             fresh = Some(Body::Approval(Approved::Made(Box::new(job))));
         }
@@ -431,9 +432,11 @@ impl Repo {
             Ok((row, policy, ahead))
         })?;
         let mut job = row.approval()?.clone();
-        if job.policy != policy {
-            (job.policy, job.verified_tree) = (policy, None);
+        let verifier = |p: &Policy| p.verifier_sha256.clone();
+        if job.policy.as_ref().and_then(verifier) != policy.as_ref().and_then(verifier) {
+            job.verified_tree = None;
         }
+        job.policy = policy;
         assert_eq!(row.run, Some(run.id));
         assert!(row.state == Progress::Taken && row.takes > 0);
         Ok(Claimed {

@@ -1,6 +1,6 @@
 use super::{evidence::has_shown, turn::Claimed, turn::Step as Turn, turn::is_next, *};
 use crate::{
-    BudgetStop, Meter, Origin, Plan, Sheet, Snapshot, Trace, Workers,
+    BudgetStop, Origin, Plan, Sheet, Snapshot, Trace, Workers,
     journal::Stage,
     learning::FILES_PER_REPAIR,
     round::{case::Case, list::split},
@@ -354,15 +354,14 @@ impl Repo {
     ) -> Result<Option<Step>> {
         assert!(job.matches_run(&trace.run));
         assert!(!job.is_merged());
-        if !job.parts.is_empty() {
+        if !job.parts.is_empty() || trace.project_refusal(job.rechecked_after).is_some() {
             return Ok(Some(Step::Stop(Outcome::Rejected)));
         }
         let earlier = job.proven_on.as_deref().context("nothing to prove again")?;
         assert!(job.split || earlier != job.base);
         let (mut fix, _) = self.sealed(trace)?;
         let after = job.rechecked_after;
-        let proof = |s: &&Stage| s.started_ms > after && s.action == Action::Prove && s.is_done();
-        let proof = trace.prior_attempts.iter().rfind(proof);
+        let proof = trace.rechecks(after).find(|s| s.action == Action::Prove);
         let proof = proof.filter(|stage| stage.result == "reproduced");
         crate::round::list::refresh(&mut fix, &job.changed_proofs)?;
         let mut review = job.split || !job.changed_proofs.is_empty();
@@ -375,8 +374,7 @@ impl Repo {
             _ => return Err(Unfit(trace.run.id).into()),
         }
         let last = trace.last_recheck(after);
-        let fresh = |s: &&Stage| s.started_ms > after && s.action != Action::Hunt && s.is_done();
-        let mut attempts = trace.prior_attempts.iter().rev().filter(fresh);
+        let mut attempts = trace.rechecks(after);
         let latest = attempts.next();
         let failed_guard = latest.is_some_and(|s| {
             s.action == Action::Verify && s.meter.guards.values().any(|label| label == "failed")
@@ -403,7 +401,16 @@ impl Repo {
         };
         let is_ended = matches!(step, Step::Stop(_) | Step::Publish(_));
         if !is_ended && (trace.is_full() || job.left.is_given_up()) {
-            return Ok(Some(Step::Stop(Outcome::Stale)));
+            let last = trace
+                .prior_attempts
+                .last()
+                .and_then(|s| s.meter.verified.as_deref());
+            let end = if matches!(last, Some(Verified::Broken)) {
+                Outcome::Interrupted
+            } else {
+                Outcome::Stale
+            };
+            return Ok(Some(Step::Stop(end)));
         }
         Ok(Some(step))
     }
@@ -701,26 +708,28 @@ impl Rebase {
             })
         })?;
         assert!(sheet.origin.is_some());
-        let reply = workers.execute(&step, &self.plan, &self.snapshot, &mut sheet);
+        let task = (&step, &self.plan, &mut sheet);
+        let gate = (Some(&moved.policy), Some(&mut moved.job));
+        let reply = self.snapshot.execute(workers, task, gate);
         assert!(!sheet.fast || sheet.baseline_observed.is_none() || self.plan.installed.is_some());
         reading.observe(&self.plan, &self.snapshot, &sheet);
         let refused = std::mem::take(&mut sheet.refused).into_iter();
         let refused = refused.filter(|_| action == Action::Review || !step.rest().is_empty());
         moved.job.parts = refused.map(|(nr, _, why)| (nr, why)).collect();
-        let reply = reply.and_then(|reply| settled(reply, &sheet.meter));
         let lost = reply.as_ref().err().map(BudgetStop::cut_off);
         let job = &mut moved.job;
-        job.left = job.left.tried(lost.transpose()?, sheet.meter.is_idle());
+        let idle = sheet.meter.is_idle() && sheet.meter.verified.is_none();
+        job.left = job.left.tried(lost.transpose()?, idle);
         if sheet.shared.is_some() && reply.is_ok() && matches!(job.phase, Phase::Checking(_)) {
             job.blocked_ms = Some(crate::now_ms()?);
         }
         if let Ok(Reply::Prove(probes)) = &reply {
             job.failure = reproduced(probes).map(str::to_owned);
-        } else if matches!(reply, Ok(Reply::Verify { checks: true, .. })) {
-            job.changed_proofs = sheet.changed_proofs.take().unwrap_or_default();
         }
         let told = match &reply {
-            Ok(Reply::Review(false)) => refusals(run.id, &step, &moved.job.parts, &sheet),
+            Ok(Reply::Review(false)) if action == Action::Review => {
+                refusals(run.id, &step, &job.parts, &sheet)
+            }
             _ => vec![],
         };
         moved.save(repo, |db| {
@@ -784,7 +793,6 @@ impl Rebase {
         assert!(job.rechecked_after > 0);
         (job.commit, job.branch) = (commit, branch);
         job.tree.clone_from(&self.tree);
-        job.verified_tree = None;
         job.phase = Phase::Preparing;
         assert!(job.matches_run(&ticket));
         assert!(job.split || job.proven_on.as_ref() != Some(&job.base));
@@ -836,20 +844,6 @@ fn refusals(
     let told: Vec<_> = told.filter(|(.., why)| !why.is_empty()).collect();
     assert!(told.len() <= step.rest().len() + 1);
     told
-}
-
-fn settled(reply: Reply, meter: &Meter) -> Result<Reply> {
-    let (checks, probes) = match reply {
-        Reply::Verify { checks, probes } => (checks, probes),
-        Reply::Parted { .. } => return Ok(Reply::Review(false)),
-        reply => return Ok(reply),
-    };
-    let is_late = meter.checks.iter().any(|check| check.code == 124);
-    let is_clean = meter.clean_suite();
-    assert!(!is_late || !is_clean);
-    ensure!(!is_late, "rebase verification timed out");
-    let checks = checks && is_clean;
-    Ok(Reply::Verify { checks, probes })
 }
 
 fn replace_evidence(trace: &mut Trace, after: u64) {

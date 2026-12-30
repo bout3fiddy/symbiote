@@ -977,9 +977,8 @@ impl Round {
     ) -> Result<Turn> {
         let repo = controller.repo;
         let run = repo.trace(self.ticket.id)?.context("missing trace")?;
-        assert!(run.is_pending());
         let (step, mut finders) = (self.next.step.clone(), repo.finders(&run)?);
-        assert!(!matches!(step, Step::Stop(_)));
+        assert!(run.is_pending() && !matches!(step, Step::Stop(_)));
         let (mut members, mut writers) = (vec![], vec![]);
         for one in step.rest() {
             let member = repo.trace(one.run)?.context("missing trace")?;
@@ -997,7 +996,8 @@ impl Round {
         if matches!(step, Step::Verify(_)) {
             self.compare(repo, &run, &mut sheet)?;
         }
-        sheet.fast = controller.repo.automatic()?;
+        let policy = repo.project_policy()?;
+        sheet.fast = policy.as_ref().is_some_and(|p| p.automatic);
         if matches!(step, Step::Repair(_) | Step::Review(_)) {
             repo.remind(&run, &mut sheet)?;
         }
@@ -1020,11 +1020,11 @@ impl Round {
             (_, Some(row)) => self.snapshot.hand_in(&self.plan, row, &mut sheet),
             (Step::Publish(candidate), _) => self.publish(repo, candidate),
             (Step::Simulate(slice), _) => self.simulate(repo, workers, (&step, slice), &mut sheet),
-            _ => workers.execute(&step, &self.plan, &self.snapshot, &mut sheet),
-        });
-        let result = result.and_then(|reply| match &sheet.shared {
-            Some(command) => Err(anyhow::anyhow!("broken base: `{command}` fails there too")),
-            None => Ok(reply),
+            _ => {
+                let task = (&step, &self.plan, &mut sheet);
+                self.snapshot
+                    .execute(workers, task, (policy.as_ref(), None))
+            }
         });
         match result {
             Ok(reply) => self.record(repo, reply, sheet, given, reading)?,
@@ -1181,6 +1181,7 @@ impl Round {
             _ if matches!(reply, Reply::Parted { .. }) => Outcome::Stale,
             Step::Judge(_) => Outcome::Unproven,
             Step::Review(_) => Outcome::Rejected,
+            _ if reply == Reply::Review(false) => Outcome::Rejected,
             _ => Outcome::Regression,
         };
         let changed = self.changed(&step, &mut reply, &mut sheet);
@@ -1207,8 +1208,6 @@ impl Round {
         self.next.attempts.judge_anew(&self.next.step);
         if let Some(cut) = cut {
             cut.correct(is_parted, &mut self.next.attempts);
-        }
-        if is_cut {
             evidence(db, &self.ticket, &self.next.step)?;
         }
         talk::keep(db, self.ticket.id, &self.next.step)?;
@@ -1334,8 +1333,11 @@ impl Round {
                 .enter_proof(db, proof)?
                 .map_or(Step::Stop(Outcome::Duplicate), |_| next);
         }
-        if is_whole && matches!(next, Step::Stop(_)) && !rest.is_empty() {
-            self.spent(db, &rest)?;
+        if is_whole
+            && let Step::Stop(end) = next
+            && !rest.is_empty()
+        {
+            self.spent(db, &rest, end == Outcome::Rejected)?;
         }
         let is_ready = matches!(next, Step::Stop(Outcome::Ready));
         assert_eq!(is_ready, self.ticket.proposal.is_some());
@@ -1488,7 +1490,7 @@ impl Round {
         let is_approved = is_ready && (policy.is_none() || run.can_be_sent());
         let run = repo.change(|db| {
             if is_approved {
-                repo.approve(db, &self.ticket, policy)?;
+                repo.approve(db, &run, policy)?;
             }
             state::finish(db, self.ticket, outcome)
         })?;

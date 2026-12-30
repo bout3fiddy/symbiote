@@ -116,12 +116,15 @@ impl Repo {
         assert!(!fix.job.is_merged());
         let previous = fix.job.clone();
         let send_back = matches!(failure, Failure::Remote(..) | Failure::Displaced);
-        let stale = matches!(failure, Failure::Stale);
+        let can_split = !matches!(
+            failure,
+            Failure::Stale | Failure::Recheck(Outcome::Interrupted)
+        );
         let (outcome, told, regression) = match failure {
             Failure::Remote(told, new) => (Outcome::Rejected, told, Some(new)),
             Failure::Recheck(end) => (end, Refusal::default(), None),
             Failure::Local(text) => (
-                Outcome::Stale,
+                Outcome::Rejected,
                 Refusal {
                     text,
                     tests: vec![],
@@ -132,13 +135,13 @@ impl Repo {
         };
         assert_ne!(outcome, Outcome::Landed);
         let next = if !fix.job.riders().is_empty() {
-            if !stale && matches!(fix.job.phase, Phase::Checking(_)) {
+            if can_split && matches!(fix.job.phase, Phase::Checking(_)) {
                 self.divide(fix, &told)?
             } else {
                 self.release(fix, true, false)?;
                 Step::Rests(Next::Retry, gate)
             }
-        } else if !stale && self.part_delivery(fix, &told)? {
+        } else if can_split && self.part_delivery(fix, &told)? {
             Step::Rests(Next::Rebase, gate)
         } else {
             let passed = if let Some(regression) = regression {
@@ -150,6 +153,7 @@ impl Repo {
                 let mut receipt = fix.job.receipt(outcome, gate, None)?;
                 receipt.is_sent_back = send_back;
                 let why = Some(told.text.as_str()).filter(|s| !s.is_empty());
+                receipt.note = why.filter(|_| regression.is_none()).map(str::to_owned);
                 Step::Ended(self.end(&[(fix.row.clone(), receipt)], why, passed)?)
             } else {
                 Step::Reruns
@@ -232,7 +236,10 @@ impl Repo {
                 Some(Check::Stop(outcome))
                     if observed.next != Next::Rebase || outcome == Outcome::Rejected =>
                 {
-                    return self.close(fix, Some(remote), observed.gate, Failure::Recheck(outcome));
+                    let failure = trace
+                        .project_refusal(fix.job.rechecked_after)
+                        .map_or(Failure::Recheck(outcome), |why| Failure::Local(why.clone()));
+                    return self.close(fix, Some(remote), observed.gate, failure);
                 }
                 _ => {}
             }
@@ -410,9 +417,9 @@ impl Repo {
     ) -> Result<Step> {
         let (next, gate) = (observed.next, observed.gate);
         if observed.settling(&fix.job)
-            && let Some(reason) = self.refusal(fix)?
+            && let Some(failure) = self.refusal(fix)?
         {
-            return self.close(fix, Some(remote), gate, Failure::Local(reason));
+            return self.close(fix, Some(remote), gate, failure);
         }
         match next {
             Next::Publish => {
@@ -703,20 +710,26 @@ impl Repo {
         Ok(None)
     }
 
-    fn refusal(&self, fix: &mut Claimed) -> Result<Option<String>> {
+    fn refusal(&self, fix: &mut Claimed) -> Result<Option<Failure>> {
         assert!(matches!(fix.job.phase, Phase::Checking(_)));
-        let tree = fix.job.checked_tree().clone();
-        if fix.job.verified_tree.as_ref() == Some(&tree) {
-            return Ok(None);
+        let tree = fix.job.checked_tree();
+        let passed = fix.job.verified_tree.as_deref();
+        match self.verify_project(&fix.policy, tree, passed) {
+            Ok(Some(why)) => return Ok(Some(Failure::Local(why))),
+            Err(error) => {
+                fix.job.left = fix.job.left.cut_off(crate::BudgetStop::cut_off(&error)?);
+                if fix.job.left.is_given_up() {
+                    return Ok(Some(Failure::Recheck(Outcome::Interrupted)));
+                }
+                fix.save(self, |_| Ok(()))?;
+                return Err(error);
+            }
+            Ok(None) => {}
         }
-        let refused = self.verify_project(&fix.policy, &tree)?;
-        if refused.is_none() {
-            fix.job.verified_tree = Some(tree.clone());
-            fix.save(self, |_| Ok(()))?;
-        }
-        let is_verified = fix.job.verified_tree.as_ref() == Some(&tree);
-        assert_eq!(refused.is_none(), is_verified);
-        Ok(refused)
+        fix.job.verified_tree = Some(tree.clone());
+        fix.job.left = fix.job.left.tried(None, false);
+        assert_eq!(fix.job.verified_tree.as_ref(), Some(fix.job.checked_tree()));
+        Ok(None)
     }
 
     fn publish_candidate(&self, fix: &mut Claimed, remote: &mut impl Remote) -> Result<bool> {
@@ -885,6 +898,7 @@ impl Repo {
             remote.current(&fix.policy)? == *fix.job.parent(),
             "remote moved"
         );
+        self.confirm_pass(&tip.policy, tip.job.checked_tree())?;
         for one in std::iter::once(&mut *fix).chain(above.iter_mut()) {
             one.job.blocked_ms = None;
             let sha = one.job.phase.sha().context("missing candidate")?.to_owned();

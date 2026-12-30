@@ -362,7 +362,7 @@ pub fn reproduced(probes: &[Observation; REPLAYS]) -> Option<&str> {
 }
 
 fn verified(checks: bool, probes: &[Observation; REPLAYS]) -> bool {
-    checks && probes.iter().all(|probe| *probe == Observation::Pass)
+    probes.iter().all(|probe| *probe == Observation::Pass) && checks
 }
 
 impl Reply {
@@ -522,7 +522,7 @@ impl Step {
             (Verify(whole) | Review(whole), Reply::Parted { refused, fits }) => {
                 whole.without(&refused, fits)
             }
-            (Review(_), Reply::Review(false)) => Stop(Rejected),
+            (Verify(_) | Review(_), Reply::Review(false)) => Stop(Rejected),
             (Publish(_), Reply::Publish { .. }) => Stop(Ready),
             _ => return Err(WrongPhase),
         };
@@ -617,7 +617,11 @@ impl Retries {
             (Step::Verify(c), Reply::Verify { checks, probes }) if !verified(*checks, probes) => {
                 &c.proof
             }
-            (Step::Review(c), Reply::Review(false)) if c.proof.update.is_none() => &c.proof,
+            (Step::Verify(c) | Step::Review(c), Reply::Review(false))
+                if c.proof.update.is_none() =>
+            {
+                &c.proof
+            }
             _ => return None,
         };
         assert!(reply.repair_failed());

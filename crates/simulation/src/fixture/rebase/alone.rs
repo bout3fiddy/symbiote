@@ -92,6 +92,9 @@ fn strike(run: &mut Burst, event: Event, id: u64, sample: Sample) -> Result<()> 
         Event::Fails => run.host.failures = 2,
         Event::Gone => move_main(run, sample.path, &sound(sample))?,
         Event::Refused => {
+            let old = "UPDATE line SET body = json_set(body, '$.verified_tree', NULL)
+                WHERE kind = 'approval' AND run = ?1";
+            assert_eq!(run.repo.write(old, [id])?, 1);
             let refuse = run.repo.state_dir.join("reject-verify");
             fs::write(&refuse, "1")?;
             while fixes(&run.repo, false)?.first() == Some(&id) {

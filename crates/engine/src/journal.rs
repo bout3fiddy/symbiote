@@ -57,6 +57,8 @@ pub struct Meter {
     pub from_hunt: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub differential_pass: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub verified: Option<Box<crate::acceptance::Verified>>,
     pub model: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub instead_of: Option<String>,
@@ -580,11 +582,17 @@ impl Trace {
         Ok(begun)
     }
 
-    pub(crate) fn last_recheck(&self, after: u64) -> Option<(Action, Option<bool>)> {
+    pub(crate) fn rechecks(&self, after: u64) -> impl Iterator<Item = &Stage> {
         assert!(self.run.proposal.is_some());
-        let is_own = |s: &&Stage| s.started_ms > after && s.action != Action::Hunt;
-        let mut own = self.prior_attempts.iter().filter(is_own);
-        let last = own.rfind(|stage| stage.is_done())?;
+        assert!(self.prior_attempts.len() <= ATTEMPTS_MAX);
+        self.prior_attempts
+            .iter()
+            .rev()
+            .filter(move |s| s.started_ms > after && s.action != Action::Hunt && s.is_done())
+    }
+
+    pub(crate) fn last_recheck(&self, after: u64) -> Option<(Action, Option<bool>)> {
+        let last = self.rechecks(after).next()?;
         let is_shown = |replay: &String| replay.starts_with("assertion:");
         let is_told = last.meter.clean_suite() || last.meter.replays.iter().any(is_shown);
         let is_good = match (last.action, &*last.result) {

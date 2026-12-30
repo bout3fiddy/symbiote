@@ -25,7 +25,7 @@ const LATE_CALLS_MAX: usize = 5;
 const PATIENCE: Duration = Duration::from_secs(300);
 const POLL: Duration = Duration::from_millis(10);
 const POLLS_MAX: usize = 30_000;
-const WAITS: &str = "cat > /dev/null; touch begun
+pub(super) const WAITS: &str = "cat > /dev/null; touch begun
 for _ in $(seq 60000); do
     [ -e go ] && exec echo verified; sleep 0.01
 done
@@ -56,10 +56,7 @@ pub(super) fn replay() -> Result<()> {
     unattended(case).context("rounds without a code host")?;
     let activities: [Activity; 18] = [
         ("rounds with a code host", delivered),
-        (
-            "a long check of a delivery beside other work",
-            checked_beside,
-        ),
+        ("a long project check beside other work", checked_beside),
         (
             "switch during a request, a verification and a merge",
             switched,
@@ -525,14 +522,26 @@ fn settings(home: &Path) -> Settings {
 }
 
 fn attached(
-    (flag, stop): Stop,
+    stop: Stop,
     repo: &Arc<Repo>,
     is_down: bool,
     hunts_per_day: u32,
     act: impl FnOnce(&Loop<'_>) -> Result<()>,
 ) -> Result<()> {
+    attached_with(stop, repo, is_down, hunts_per_day, false, act)
+}
+
+fn attached_with(
+    (flag, stop): Stop,
+    repo: &Arc<Repo>,
+    is_down: bool,
+    hunts_per_day: u32,
+    auto_land: bool,
+    act: impl FnOnce(&Loop<'_>) -> Result<()>,
+) -> Result<()> {
     let home = tempdir()?;
     let settings = Settings {
+        auto_land,
         hunts_per_day,
         stop,
         ..settings(home.path())
@@ -1655,46 +1664,48 @@ fn overlap(seen: &Loop<'_>, next: &Loop<'_>) -> Result<()> {
 }
 
 fn checked_beside(case: Sample) -> Result<()> {
+    checked_while_working(case, true)?;
+    checked_while_working(case, false)
+}
+
+fn checked_while_working(case: Sample, local: bool) -> Result<()> {
     let dir = tempdir()?;
     let origin = init(dir.path(), case)?;
     add(&origin, "other.py", case.source)?;
     let connected = connected(&origin)?;
     let repo = Arc::new(connected.repo.clone());
+    if local {
+        rebase::project::local_policy(&repo)?;
+    }
+    let mut team = Team {
+        model: resume::AnyStage(case, "supported"),
+        sandbox: Checks(case),
+    };
+    let run = controller(&repo, &mut |_| {})
+        .round(&mut team)?
+        .context("no fix")?;
+    assert_eq!(run.outcome, Outcome::Ready);
+    let fix = run.ticket.id;
+    let path = [case.path, "other.py"][usize::from(run.ticket.target == case.path)];
     let (begun, go) = (repo.state_dir.join("begun"), repo.state_dir.join("go"));
     crate::delivery::check_with(&repo, [WAITS, WAITS_DIGEST])?;
-    attached(stop!(), &repo, true, 1, |seen| {
-        seen.until("sandbox_unavailable")?;
-        seen.switches.is_held.store(true, Ordering::Relaxed);
+    attached_with(stop!(), &repo, false, 1, local, |seen| {
         seen.switches.revision.store(1, Ordering::Relaxed);
         seen.switches.is_reachable.store(true, Ordering::Relaxed);
-        seen.switches.is_down.store(false, Ordering::Relaxed);
-        seen.wake()?;
-        let is_first = seen.until("reserved")?["path"] == case.path;
-        let path = [case.path, "other.py"][usize::from(is_first)];
-        let probe = Some(case.probe.to_owned());
-        report(&repo, "a limit is not kept", Some(path), probe)?;
-        idle::until("the check of the project", || begun.exists())?;
-        let fix = repo.last_run()?;
-        assert_eq!(fixes(&repo, false)?, [fix], "checks another run");
-        seen.switches.is_held.store(false, Ordering::Relaxed);
-        idle::until("the other work", || {
-            fixes(&repo, false).is_ok_and(|left| left.len() == 2)
-        })?;
-        std::thread::sleep(Duration::from_secs(1));
-        let last = repo.last_run()?;
-        report(&repo, "another limit", None, None)?;
-        while seen.until("dispatch")?["id"].as_u64() <= Some(last) {}
-        assert!(
-            fixes(&repo, false)?.contains(&fix),
-            "went on without the check"
-        );
+        seen.switches.holds_proof.store(true, Ordering::Relaxed);
+        idle::until("the check before the merge", || begun.exists())?;
+        let probe = format!("{}\nsecond = 1", case.probe);
+        let next = report(&repo, "a limit is off", Some(path), Some(probe))
+            .and_then(|_| seen.wake())
+            .and_then(|_| seen.until("dispatch"));
         fs::write(&go, "")?;
+        let next = next?;
+        assert_eq!(next["action"], "prove");
+        assert_ne!(next["id"], fix);
         idle::until("the merge", || {
-            fixes(&repo, false).is_ok_and(|left| !left.contains(&fix))
-        })?;
-        let fixed = origin.git(&["show", &format!("main:{path}")])?;
-        assert!(fixed.contains(case.after), "gave the fix up");
-        Ok(())
+            repo.inspect(fix, false)
+                .is_ok_and(|run| run["outcome"] == "landed")
+        })
     })
 }
 

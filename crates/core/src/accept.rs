@@ -212,6 +212,7 @@ pub fn due_in_order(open: &[Open], now_ms: u64) -> Vec<&Open> {
     let mut due: Vec<_> = turns(open, now_ms).filter(is_due).collect();
     due.sort_unstable_by_key(order);
     assert!(due.iter().all(|fix| fix.id > 0));
+    assert!(due.iter().all(|fix| !fix.is_taken));
     assert!(due.iter().all(|fix| fix.after_ms <= now_ms));
     due
 }

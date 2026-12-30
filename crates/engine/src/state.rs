@@ -422,8 +422,8 @@ pub(crate) fn leave(db: &Saving<'_>, id: u64, by: CutOff) -> Result<Record> {
 }
 
 pub(crate) fn finish(db: &Saving<'_>, ticket: Ticket, outcome: Outcome) -> Result<Record> {
-    if outcome == Outcome::Landed {
-        list::land(db, ticket.id)?;
+    if outcome == Outcome::Landed || outcome == Outcome::Interrupted && ticket.proposal.is_some() {
+        list::finish(db, ticket.id, outcome)?;
     }
     let record = end(db, ticket, outcome)?;
     assert_eq!(record.outcome, outcome);

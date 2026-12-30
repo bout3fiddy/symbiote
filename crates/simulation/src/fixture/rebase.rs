@@ -17,6 +17,7 @@ pub(super) mod interrupted;
 mod lost;
 mod once;
 mod patient;
+pub(super) mod project;
 mod queued;
 mod redone;
 mod reopened;
@@ -74,7 +75,7 @@ pub(super) const SCENES: [Scene; 28] = [
         "own test after a move with unreadable paths",
         tested::unreadable,
     ),
-    ("refused fix", || refused(bun(), false)),
+    ("refused fix", project::replay),
     ("refused fix after a move", || refused(bun(), true)),
     ("fix checked apart", || apart::replay(bun())),
     ("lost check", || lost::replay(bun())),
@@ -304,6 +305,7 @@ fn moved_base(case: Sample) -> Result<()> {
         assert_eq!(rebaser.verify_calls, 1);
         assert!(settled["outcome"] == "landed");
         if mode == Change::Overlap {
+            assert!(!repo.state_dir.join("verify-count").exists());
             assert_eq!(intent::quarters(&repo, "review")?, [0, 8, 0]);
         }
         assert!(host.merges == 1 && host.branch.is_none());
@@ -338,6 +340,10 @@ fn refused(case: Sample, moved: bool) -> Result<()> {
     let (repo, id) = proposed(dir.path(), case, Change::Disjoint)?;
     if moved {
         advance(&repo, case, Change::Disjoint)?;
+    } else {
+        let old = "UPDATE line SET body = json_set(body, '$.verified_tree', NULL)
+            WHERE kind = 'approval'";
+        assert_eq!(repo.write(old, [])?, 1);
     }
     for fault in ["fail-verify", "reject-verify"] {
         fs::write(repo.state_dir.join(fault), "1")?;
@@ -352,19 +358,26 @@ fn refused(case: Sample, moved: bool) -> Result<()> {
         step()?;
     }
     let calls = repo.state_dir.join("verify-count");
-    assert!(!calls.exists(), "verified before publishing");
+    assert_eq!(fixture_text(calls)?.lines().count(), 1);
     let fault = step().expect_err("failing project verifier");
     assert!(fault.to_string().contains("project verification failed"));
     fs::remove_file(repo.state_dir.join("fail-verify"))?;
-    assert_eq!(step()?["outcome"], "stale");
-    assert_eq!(verifier_calls(&repo)?, 2);
-    assert_eq!(rebaser.dispatches, if moved { 2 } else { 0 });
+    waited(&repo)?;
+    let settled = step()?;
+    assert_eq!(settled["outcome"], "rejected");
+    assert_eq!(settled["delivery"]["note"], "1.99 of 2 assertions");
+    assert_eq!(verifier_calls(&repo)?, 3);
+    assert_eq!(rebaser.dispatches, if moved { 3 } else { 0 });
     assert_eq!(host.merges, 0);
     assert!(host.branch.is_none());
     reopened::check_reopened(&repo, id)?;
-    let run = repo.inspect(id, false)?["stages"].to_string();
-    assert!(run.contains("\"summary\":\"1.99 of 2 assertions\""));
-    Ok(())
+    fs::remove_file(repo.state_dir.join("reject-verify"))?;
+    let case = Sample {
+        before: "Math.max(n, limit)",
+        after: "Math.min(limit, n)",
+        ..case
+    };
+    reopened::told_why(&repo, case, &["1.99 of 2 assertions"])
 }
 
 fn check_history(
@@ -404,7 +417,7 @@ fn check_history(
     }
     let report = repo.report(1)?;
     if mode == Change::Disjoint {
-        assert_eq!(verifier_calls(repo)?, 1);
+        assert_eq!(verifier_calls(repo)?, 2);
         let why = "No test of its own: the policy asks for none.";
         let said = trace["stages"].to_string();
         assert!(said.contains(why), "landed without a word: {said}");
@@ -418,7 +431,7 @@ fn check_history(
         if repeated_review { 2 } else { 1 }
     );
     if mode == Change::RejectedReview {
-        reopened::told_why(repo, bun())?;
+        reopened::told_why(repo, bun(), &["too narrow", "one more", r#""patch":"#])?;
     }
     Ok(())
 }
@@ -687,7 +700,7 @@ pub(super) fn counted_preflight(repo: &Repo) -> Result<()> {
     crate::delivery::check_with(repo, [SCRIPT, DIGEST])
 }
 
-fn verifier_calls(repo: &Repo) -> Result<usize> {
+pub(super) fn verifier_calls(repo: &Repo) -> Result<usize> {
     Ok(fixture_text(repo.state_dir.join("verify-count"))?
         .lines()
         .count())
@@ -769,6 +782,7 @@ pub(super) struct MemHost {
     reruns: u32,
     merges: u32,
     cancelled: Vec<String>,
+    withdraw_verifier: Option<PathBuf>,
     deletes: u32,
     pub(super) kept: u32,
     frail: Option<Repo>,
@@ -893,6 +907,9 @@ impl symbiote_engine::acceptance::Remote for &mut MemHost {
     ) -> Result<()> {
         let link = (tree.to_owned(), base.to_owned());
         ensure!(self.chain.get(head) == Some(&link), "no such commit");
+        if let Some(path) = self.withdraw_verifier.take() {
+            fs::remove_file(path)?;
+        }
         Ok(())
     }
     fn contains(

@@ -67,7 +67,7 @@ struct Service<'a, H> {
     switching: AtomicBool,
 }
 
-struct Watch<S: SignIn> {
+struct Watch<'a, S: SignIn> {
     signal: UnixDatagram,
     access: Login<S>,
     is_woken: bool,
@@ -80,6 +80,8 @@ struct Watch<S: SignIn> {
     held: Held,
     leaving: BTreeSet<u64>,
     sending: Option<u64>,
+    launch: delivery::Launch<'a, S>,
+    courier: Option<delivery::Courier<'a, S>>,
     words: Option<BTreeMap<u64, Lease>>,
 }
 
@@ -128,7 +130,7 @@ pub fn run<H: Host>(repo: &Repo, settings: &Settings, host: &H) -> Result<()> {
             scope.spawn(move || idle::keep(H::MACHINE, target, is_over));
             scope.spawn(move || look_out(target, || host.advisories(), wake, is_ready, is_over));
         }
-        let watched = catch_unwind(AssertUnwindSafe(|| service.watch(signal)));
+        let watched = catch_unwind(AssertUnwindSafe(|| service.watch(signal, scope)));
         is_over.store(true, Ordering::Relaxed);
         watched.unwrap_or_else(|panic| resume_unwind(panic))
     })
@@ -143,7 +145,11 @@ impl<H: Host> Service<'_, H> {
         self.host.settle_due(due)
     }
 
-    fn watch(&self, signal: UnixDatagram) -> Result<()> {
+    fn watch<'a>(
+        &'a self,
+        signal: UnixDatagram,
+        scope: &'a std::thread::Scope<'a, '_>,
+    ) -> Result<()> {
         let (leaving, sending) = self.repo.inherited()?;
         let mut watch = Watch {
             signal,
@@ -158,6 +164,13 @@ impl<H: Host> Service<'_, H> {
             held: Held::new(),
             leaving,
             sending,
+            launch: Box::new(move |due, mut access| {
+                scope.spawn(move || {
+                    let result = self.attempt(due, &mut access);
+                    (access, result)
+                })
+            }),
+            courier: None,
             words: None,
         };
         let others = watch.leaving.iter().map(|run| (*run, None));
@@ -193,7 +206,8 @@ impl<H: Host> Service<'_, H> {
                 self.sleep(&mut watch, delay_secs)?;
             }
         }
-        self.leave(&mut watch)
+        self.leave(&mut watch)?;
+        self.collect(&mut watch, true).map(drop)
     }
 
     fn leave(&self, watch: &mut Watch<H::Access>) -> Result<()> {
@@ -277,6 +291,9 @@ impl<H: Host> Service<'_, H> {
 
     fn recover(&self, watch: &mut Watch<H::Access>) -> Result<()> {
         self.follow(watch)?;
+        if watch.courier.is_some() {
+            return watch.recover(self.repo);
+        }
         assert_eq!(watch.out(), watch.leaving);
         assert!(watch.words.is_none());
         let pace = Pace::acquire_in(&self.settings.home, None)?;
@@ -309,7 +326,7 @@ fn failure_reason(error: &anyhow::Error) -> &'static str {
     }
 }
 
-impl<S: SignIn> Watch<S> {
+impl<S: SignIn> Watch<'_, S> {
     fn workers(&self, runs: &BTreeSet<u64>) -> usize {
         let sending = self.sending.is_some_and(|id| runs.contains(&id));
         assert!(!sending || !runs.is_empty());

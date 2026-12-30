@@ -383,7 +383,8 @@ fn local_checks(case: Sample) -> Result<()> {
         policy["verifier_sha256"] = digest;
         fs::write(file, serde_json::to_vec(&policy)?)?;
         if rejected {
-            fs::write(repo.state_dir.join("reject-verify"), "1")?;
+            let check = "cat >/dev/null; echo rejected; echo changed";
+            project::install(&repo, check)?;
         }
         let mut host = MemHost::at(repo.base()?.head);
         host.branch_running = true;

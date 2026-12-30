@@ -151,21 +151,10 @@ impl Repo {
             latest.outcome.is_none() && latest.approval()? == job,
             "the delivery went on"
         );
-        let repository = self.root.display().to_string();
-        let receipt = Receipt {
-            repository: job
-                .policy
-                .as_ref()
-                .map_or(repository, |p| p.repository.clone()),
-            merged: None,
-            gate: Gate::Missing,
-            own: None,
-            before: None,
-            outcome,
-            note: Some(why.to_owned()),
-            shared: false,
-            is_sent_back: false,
-        };
+        let mut receipt = self.local_receipt(outcome, None, Some(why.to_owned()));
+        if let Some(policy) = &job.policy {
+            receipt.repository.clone_from(&policy.repository);
+        }
         self.end(&[(latest, receipt)], Some(why), vec![])?;
         if !clear_first && let Some(remote) = remote.as_mut() {
             let _ = branch.clear_branch(remote);

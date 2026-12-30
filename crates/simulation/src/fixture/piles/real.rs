@@ -75,7 +75,9 @@ pub(super) fn replay() -> Result<()> {
     tell(&repo, FAR, &ordinary())?;
     prove(&repo, &mut team(vec![])?, TITLES.len())?;
     kept(&repo)?;
-    abreast(&["refuse", "done", "stale"], |way| returned(&repo, way))?;
+    abreast(&["refuse", "done", "stale", "broken"], |way| {
+        returned(&repo, way)
+    })?;
     type Play = (Vec<(usize, Quirk)>, Option<&'static str>, &'static [usize]);
     let plays: [Play; 8] = [
         (vec![(1, Wrong("two"))], None, &[3, 1]),
@@ -213,12 +215,17 @@ fn kept(source: &Repo) -> Result<()> {
 fn returned(source: &Repo, way: &str) -> Result<()> {
     let dir = tempdir()?;
     let repo = duplicate(&source.root, dir.path())?;
-    if way != "done" {
+    if way == "broken" {
+        rebase::counted_preflight(&repo)?;
+    } else if way != "done" {
         crate::delivery::preflight(&repo)?;
     }
     hardening::switch_on(&repo)?;
     let shared = [(1, Quirk::Kept), (1, Worse(None)), (2, Quirk::Kept)];
     let (run, mut team) = ready(&repo, shared.to_vec(), &[3, 3])?;
+    if way == "broken" {
+        return exhausted(&repo, run);
+    }
     let mut host = rebase::MemHost::at(repo.base()?.head);
     if way != "done" {
         repo.accept(run, || Ok(&mut host))?;
@@ -258,6 +265,26 @@ fn returned(source: &Repo, way: &str) -> Result<()> {
     for case in &team.model.cases {
         assert!(case.to_string().contains(why), "{case}");
     }
+    Ok(())
+}
+
+fn exhausted(repo: &Repo, run: u64) -> Result<()> {
+    let cases = "SELECT json_array(run.id, run.record -> '$.departed',
+        json_group_array(body -> '$.attempts.failures' ORDER BY line.id))
+        FROM run JOIN line ON line.run = run.id
+        WHERE json_array_length(body, '$.attempts.failures') > 0 GROUP BY run.id ORDER BY run.id";
+    let before = repo.read::<Value>(cases, [])?;
+    assert_eq!(before.len(), TITLES.len());
+    rebase::project::exhaust(repo, run)?;
+    let sql = "SELECT record FROM run WHERE record ->> '$.run.bug' IS NOT NULL";
+    let runs = repo.read::<Value>(sql, [])?;
+    assert_eq!(runs.len(), TITLES.len());
+    for member in runs {
+        assert_eq!(member["outcome"], "interrupted");
+        assert_eq!(member["delivery"]["note"], Value::Null);
+        assert!(member["landed_under"].is_null());
+    }
+    assert_eq!(repo.read::<Value>(cases, [])?, before);
     Ok(())
 }
 
@@ -487,8 +514,7 @@ fn apart(source: &Repo, way: &str) -> Result<()> {
     let settled = rebase::follow(&repo, run, &mut host, &mut watch)?;
     assert_eq!(settled, ("landed".to_owned(), 0), "{way}");
     assert_eq!(watch.2, usize::from(split), "skipped the surviving patch");
-    let reviews = usize::from(way != "same") + usize::from(way == "promoted");
-    assert_eq!(watch.1.len(), reviews, "{way}");
+    assert_eq!(watch.1.len(), usize::from(way != "same"), "{way}");
     if way == "changed" {
         let fix = &repo.inspect(run, true)?["evidence"]["candidate"];
         let failure = &fix["proof"]["rest"][0]["proof"]["failure"];
@@ -502,10 +528,11 @@ fn apart(source: &Repo, way: &str) -> Result<()> {
         assert_eq!(aside[0]["attempts"]["failures"], json!([]));
         repo.git(&["merge", "-q", "--ff-only", &host.merged[0]])?;
         let next = super::super::intent::controller(&repo, &mut |_| {}).round(&mut watch.0)?;
-        let other = next.context("missing isolated fix")?.ticket.id;
-        assert_eq!(other, whole.proof.rest[0].run);
+        let other = next.context("missing isolated fix")?;
+        assert_eq!(other.outcome, Outcome::Ready, "{way}");
+        assert_eq!(other.ticket.id, whole.proof.rest[0].run);
         assert_eq!(watch.0.model.drafted, [2]);
-        let settled = rebase::follow(&repo, other, &mut host, &mut watch.0)?;
+        let settled = rebase::follow(&repo, other.ticket.id, &mut host, &mut watch.0)?;
         assert_eq!(settled, ("landed".to_owned(), 0), "{way}");
         assert_eq!(host.merged.len(), 2);
         let reviewed = watch.0.model.reviewed.iter().any(|name| name == "two");

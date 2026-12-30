@@ -286,11 +286,9 @@ impl Backoff {
 }
 
 pub const DELIVERY_WAIT_SECS: u64 = 5;
-pub const DELIVERY_STEPS_MAX: usize = 4;
 pub const REMOTE_WAKE_SECS: u64 = 300;
 
 const _: () = {
-    assert!(DELIVERY_STEPS_MAX > 0);
     assert!(DELIVERY_WAIT_SECS > 0);
     assert!(DELIVERY_WAIT_SECS < REMOTE_WAKE_SECS);
     assert!(REMOTE_WAKE_SECS <= RETRY_SECS_MAX);

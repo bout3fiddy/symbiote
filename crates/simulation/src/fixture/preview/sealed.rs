@@ -206,8 +206,12 @@ fn turned_down(case: Case, says: Says, end: Outcome, due: &[&str]) -> Result<()>
     let dir = tempdir()?;
     let repo = project(dir.path(), case)?;
     let row = listed(&repo)?;
+    if end == Outcome::Regression {
+        counted_preflight(&repo)?;
+    }
     let run = worked(&repo, says, &[CURED])?;
     assert_eq!(run.outcome, end, "{}", case.variant);
+    assert!(!repo.state_dir.join("verify-count").exists());
     assert_eq!(stages(&repo, run.ticket.id)?, due, "handed to a writer");
     assert!(repo.approvals()?.is_empty());
     assert_eq!(repo.above(row)?[0].outcome, Some(end), "left to try again");
@@ -659,6 +663,9 @@ fn moved(file: &str, change: fn(&str) -> String, end: &str) -> Result<()> {
     let before = checks()?;
     let told = sent(&repo, run.ticket.id, &mut host)?;
     assert_eq!(told["outcome"], end, "{file}: {told}");
+    if is_local {
+        assert_eq!(crate::fixture::rebase::verifier_calls(&repo)?, 2);
+    }
     let is_again = !looked(&repo, &[CURED])?.is_empty();
     assert_eq!(is_again, end == "stale", "{file}");
     assert!(
