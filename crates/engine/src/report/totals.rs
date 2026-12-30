@@ -367,17 +367,12 @@ impl Errors {
             self.failed_duration_ms = self
                 .failed_duration_ms
                 .saturating_add(step.duration_ms.unwrap_or_default());
-            let completed_calls = if step.meter.calls.is_empty() {
-                usize::from(step.meter.input_tokens.is_some())
-            } else {
-                step.meter
-                    .calls
-                    .iter()
-                    .filter(own)
-                    .filter(|c| c.input_tokens.is_some())
-                    .count()
+            let meter = &step.meter;
+            let completed = match &meter.calls[..] {
+                [] => meter.input_tokens.is_some(),
+                calls => calls.iter().filter(own).any(|c| c.input_tokens.is_some()),
             };
-            if completed_calls == 0 {
+            if !completed {
                 self.no_call_errors += 1;
             }
             match step.meter.reason.as_deref() {

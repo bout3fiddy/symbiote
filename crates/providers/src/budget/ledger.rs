@@ -69,7 +69,6 @@ impl Limit {
 
 pub(crate) struct Books<'a> {
     db: &'a Saving<'a>,
-    limits: Limits,
     pub(crate) accounts: Accounts,
     pub(crate) now: u64,
 }
@@ -242,12 +241,8 @@ impl<'a> Books<'a> {
             assert_eq!(account.flights as usize, limit.at_once());
             accounts.insert(key.clone(), account);
         }
-        Ok(Self {
-            db,
-            limits,
-            accounts,
-            now,
-        })
+        assert_eq!(accounts.len(), limits.len());
+        Ok(Self { db, accounts, now })
     }
 
     fn save(&self, key: &str, account: &Account) -> Result<()> {
@@ -280,7 +275,6 @@ impl<'a> Books<'a> {
             WHERE charge IS NULL AND next_ms IS NULL AND closes_ms > ?1";
         let flying: Vec<String> = rows(self.db, sql, [self.now])?;
         assert!(flying.len() <= OPEN_MAX);
-        assert_eq!(self.accounts.len(), self.limits.len());
         let last = last.filter(|last| local(&last.key));
         let own = last.as_ref().filter(|last| is_patient && !last.is_refused);
         let own = own.filter(|last| {
@@ -289,7 +283,7 @@ impl<'a> Books<'a> {
         });
         let available = self.accounts.iter().filter(|(key, _)| local(key));
         let ways = available.map(|(key, account)| {
-            let at_once = self.limits[key].at_once();
+            let at_once = account.flights as usize;
             let sent = count(&flying, key) as usize;
             let full_ms = if sent < at_once { 0 } else { BLOCKED_MS };
             let wait_ms = account.call_wait_ms(self.now).max(full_ms);
@@ -300,7 +294,6 @@ impl<'a> Books<'a> {
             (is_left, wait_ms, account.resting, is_strange, share, key)
         });
         let (_, wait_ms, .., key) = ways.min().context("no key")?;
-        assert!(self.limits.contains_key(key));
         assert!(wait_ms >= self.accounts[key].call_wait_ms(self.now));
         Ok((wait_ms, key.clone()))
     }
