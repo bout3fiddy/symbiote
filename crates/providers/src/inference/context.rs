@@ -263,6 +263,9 @@ fn message(step: &Step, plan: &Plan, system: &str, evidence: Value, sheet: &mut 
         "evidence": evidence,
         "correction": sheet.correction.take(),
     });
+    if !sheet.cases.is_empty() {
+        stage["cases"] = json!(sheet.cases);
+    }
     if let Some(diff) = &sheet.landed {
         assert!(matches!(step, Step::Review(_)));
         assert!(plan.update.is_none());

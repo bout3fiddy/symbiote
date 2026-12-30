@@ -220,6 +220,16 @@ pub struct Trace {
     pub flaky: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub left: Option<symbiote_core::pile::Left>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pile: Option<symbiote_core::pile::PileKey>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) departed: Vec<crate::round::head::Departure>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) landed_under: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) proof_on: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) tested_on: Option<String>,
 }
 
 pub fn now() -> Result<u64> {
@@ -585,8 +595,19 @@ impl Trace {
         Some((last.action, is_good))
     }
 
+    fn checked_on(&mut self, action: Action, head: String) {
+        assert!(!head.is_empty());
+        assert!(self.run.id > 0);
+        match action {
+            Action::Prove => self.proof_on = Some(head),
+            Action::Verify => self.tested_on = Some(head),
+            _ => {}
+        }
+    }
+
     pub(crate) fn rechecked(
         &mut self,
+        head: &str,
         sheet: Sheet,
         reply: Result<&Reply, &anyhow::Error>,
     ) -> Result<()> {
@@ -594,7 +615,12 @@ impl Trace {
         let (label, meter) = self.told(sheet, reply);
         let open = self.open_late().context("missing re-check")?;
         assert_ne!(open.action, Action::Repair);
-        open.measure(label, meter)
+        let action = open.action;
+        open.measure(label, meter)?;
+        if reply.is_ok() {
+            self.checked_on(action, head.into());
+        }
+        Ok(())
     }
 
     pub(crate) fn final_verification(&self) -> Option<&Stage> {
@@ -894,6 +920,11 @@ impl Trace {
             delivery: None,
             flaky: vec![],
             left: None,
+            pile: None,
+            departed: vec![],
+            landed_under: None,
+            proof_on: None,
+            tested_on: None,
         })
     }
 
@@ -928,6 +959,10 @@ impl Trace {
         let (label, meter) = self.told(sheet, reply);
         let last = self.stages.last_mut().context("missing stage")?;
         last.measure(label, meter)?;
+        let action = last.action;
+        if reply.is_ok() {
+            self.checked_on(action, self.run.base.head.clone());
+        }
         assert!(!self.is_pending());
         Ok(())
     }

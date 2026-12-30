@@ -1,0 +1,255 @@
+use super::*;
+use database::rows;
+use rusqlite::Connection;
+use symbiote_core::FindingKind;
+use symbiote_core::pile::{Collected, LISTED_MAX, Pile, PileKey};
+
+const MEMBERS: &str = "SELECT json_quote(record ->> '$.run.bug')
+    FROM json_each(?1) JOIN run ON run.id = value ORDER BY key";
+const REST: &str = "SELECT json_quote(value ->> '$.run') FROM run,
+    json_each(coalesce(proof -> '$.candidate.proof.rest', proof -> '$.proof.rest'))
+    WHERE run.id = ?1 ORDER BY key";
+
+#[derive(Debug, Serialize, Deserialize)]
+pub(crate) struct Departure {
+    lead: u64,
+    bugs: Vec<u64>,
+    pile: Option<PileKey>,
+    step: Action,
+    at: u64,
+    reason: String,
+}
+
+pub(super) fn departure(
+    db: &Connection,
+    run: &Trace,
+    rest: &[symbiote_core::pile::Listed],
+    step: Action,
+) -> Result<impl Fn(&str) -> Departure + use<>> {
+    let (lead, at, pile) = (run.run.id, run.latest(), run.pile.clone());
+    let ids = [lead].into_iter().chain(rest.iter().map(|one| one.run));
+    let bugs = members(db, &Vec::from_iter(ids))?;
+    assert_eq!(bugs.first().copied(), run.run.bug);
+    assert!(bugs.len() > 1);
+    Ok(move |reason: &str| Departure {
+        lead,
+        step,
+        at,
+        bugs: bugs.clone(),
+        pile: pile.clone(),
+        reason: reason.into(),
+    })
+}
+
+fn members(db: &Connection, ids: &[u64]) -> Result<Vec<u64>> {
+    assert!((1..=LISTED_MAX).contains(&ids.len()));
+    let bugs = rows::<u64>(db, MEMBERS, [json!(ids).to_string()])?;
+    ensure!(bugs.len() == ids.len(), "missing chunk member");
+    assert!(bugs.iter().all(|id| *id > 0));
+    Ok(bugs)
+}
+
+#[derive(Default)]
+struct Chunk<'a> {
+    lead: Option<&'a Trace>,
+    bugs: Vec<u64>,
+    pile: Option<PileKey>,
+    waiting: usize,
+}
+
+impl<'a> Chunk<'a> {
+    fn read(db: &Connection, run: &'a Trace, ids: &[u64]) -> Result<Self> {
+        let bugs = members(db, ids)?;
+        assert_eq!(bugs.first().copied(), run.run.bug);
+        let ready = line::holding(&format!("{} {}", list::READY, list::BUGS));
+        let ready = rows::<Collected>(db, &ready, [])?;
+        let pile = if ready.iter().any(|row| row.run == run.run.id) {
+            Pile::all(ready.clone(), now_ms()?)
+                .iter()
+                .find(|p| p.bugs.iter().any(|b| b.run == run.run.id))
+                .map(Pile::key)
+        } else {
+            run.pile.clone()
+        };
+        let runtime = json!(run.runtime);
+        let scope = format!("{} {}", runtime.as_str().unwrap_or(""), run.run.base.branch);
+        let waiting = ready
+            .iter()
+            .filter(|row| row.scope == scope && pile.as_ref().is_some_and(|key| key.includes(row)))
+            .count();
+        assert!(waiting == 0 || pile.is_some());
+        Ok(Self {
+            lead: Some(run),
+            bugs,
+            pile,
+            waiting,
+        })
+    }
+
+    fn head(&self, db: &Connection, id: u64, writer: bool) -> Result<Value> {
+        let above = rows::<Row>(db, line::ABOVE, (id, line::ABOVE_MAX as u32))?;
+        let row = above.first().context("missing bug")?;
+        let bug = row.bug()?;
+        let runs = crate::bugs::runs_on(db, id)?;
+        let last = runs.last();
+        let target = last.map(|r| &r.run.target).or(bug.target.as_ref());
+        let mut files = BTreeSet::from_iter(target);
+        if let Some(update) = &bug.update {
+            files = BTreeSet::from_iter(update.paths());
+        } else if let Some(run) = last {
+            files.extend(run.companions.iter().chain(&run.changed));
+            files.extend(self.lead.iter().flat_map(|host| &host.changed));
+        }
+        let source = match () {
+            _ if bug.update.is_some() => "advisory",
+            _ if above.iter().any(|r| r.report().is_some()) => "person",
+            _ if above.iter().any(|r| r.added_by == line::AGENT) => "agent",
+            _ => "hunt",
+        };
+        let security = bug.claim.as_ref().and_then(|c| c.kind) == Some(FindingKind::Security);
+        let lead = self.lead;
+        let previous = runs.iter().flat_map(|run| {
+            run.departed.iter().map(move |d| {
+                let mut item = json!(d);
+                let mut stages = run.stages.iter().chain(&run.prior_attempts);
+                if writer
+                    && let Some(s) = stages.find(|s| s.started_ms == d.at && s.action == d.step)
+                    && let Some(detail) = &s.meter.summary
+                {
+                    item["detail"] = json!(detail);
+                }
+                item
+            })
+        });
+        let mut head = json!({
+            "row":id, "title":bug.claim.as_ref().map_or(&row.words, |c| &c.title),
+            "security":security, "advisory":bug.update.is_some(),
+            "source":source, "target":target, "files":files, "pile":self.pile,
+            "waiting":self.waiting, "lead":lead.map(|r| r.run.id), "chunk":self.bugs,
+            "previous":Vec::from_iter(previous), "tries":row.tries, "outcome":row.outcome,
+        });
+        if writer {
+            head["harm"] = json!(bug.severity());
+        }
+        history(&mut head, lead, &runs, id, writer);
+        rules(db, &above, &mut head)?;
+        assert_eq!(row.id, id);
+        assert!(writer || head.get("writers").is_none());
+        Ok(head)
+    }
+}
+
+fn history(head: &mut Value, lead: Option<&Trace>, runs: &[Trace], id: u64, writer: bool) {
+    assert!(runs.iter().all(|r| r.run.bug == Some(id)));
+    let live = lead.filter(|r| r.run.bug != Some(id) && r.outcome != Some(Outcome::Landed));
+    let stages = runs.iter().flat_map(|r| &r.stages);
+    let draft = live.and_then(|r| r.stages.iter().rfind(|s| s.action == Action::Repair));
+    let written = stages
+        .chain(draft)
+        .filter(|s| s.action == Action::Repair && s.is_done());
+    head["drafts"] = json!(written.clone().count());
+    if writer {
+        head["writers"] = json!(Vec::from_iter(
+            written.filter_map(|s| s.meter.model.as_ref())
+        ));
+    }
+    let refused = runs
+        .iter()
+        .flat_map(|r| r.stages.iter().chain(&r.prior_attempts))
+        .filter(|s| s.is_refusal())
+        .flat_map(|s| s.meter.bills())
+        .filter(|m| m.reason.as_deref() == Some("rejected"))
+        .filter_map(Meter::writer);
+    head["refused_by"] = json!(BTreeSet::from_iter(refused));
+    let proof = runs.iter().rev().find_map(|r| r.proof_on.as_ref());
+    let tested = lead
+        .and_then(|r| r.tested_on.as_ref())
+        .or_else(|| runs.iter().rev().find_map(|r| r.tested_on.as_ref()));
+    head["proof_on"] = json!(proof);
+    head["tested_on"] = json!(tested);
+    assert!(head["drafts"].is_number());
+    assert!(lead.is_some() || runs.is_empty());
+}
+
+fn rules(db: &Connection, above: &[Row], head: &mut Value) -> Result<()> {
+    let mut rules = vec![];
+    for row in above.iter().skip(1) {
+        if let Body::Project(doc) = &row.body
+            && let Some(action) = &doc.action
+        {
+            head["action"] = json!(action);
+        }
+        let Body::Invariant(rule) = &row.body else {
+            continue;
+        };
+        if row.added_by == SYMBIOTE {
+            continue;
+        }
+        let mut entry = json!({"row":row.id,"words":row.words});
+        if rule.security {
+            head["security"] = json!(true);
+        }
+        let book = rule
+            .book
+            .or_else(|| (!rule.spans.is_empty()).then_some(row.id));
+        if let Some(id) = book {
+            let book = line::row(db, id)?;
+            if let Body::Invariant(info) = book.body {
+                let name = info.name.unwrap_or(book.words);
+                entry["book"] = json!({"row":id,"name":name});
+                if let Some(action) = info.action {
+                    entry["action"] = json!(action);
+                }
+            }
+        }
+        rules.push(entry);
+    }
+    assert!(rules.len() < above.len());
+    if !rules.is_empty() {
+        head["rules"] = json!(rules);
+    }
+    assert!(head["rules"].is_null() || head["rules"].is_array());
+    Ok(())
+}
+
+impl Repo {
+    pub fn case_head(&self, bug: u64) -> Result<Value> {
+        let db = self.store().open()?;
+        let db = db.unchecked_transaction()?;
+        let sql = "WITH HELD SELECT json_quote(coalesce(
+            (SELECT lead FROM carried WHERE own = run.id), record ->> '$.landed_under', id))
+            FROM run WHERE record ->> '$.run.bug' = ?1 ORDER BY id DESC LIMIT 1";
+        let Some(id) = rows::<u64>(&db, &line::holding(sql), [bug])?.pop() else {
+            let chunk = Chunk {
+                bugs: vec![bug],
+                ..Default::default()
+            };
+            return chunk.head(&db, bug, true);
+        };
+        let lead = journal::trace(&db, id)?.context("missing lead")?;
+        let mut ids = vec![id];
+        ids.extend(rows::<u64>(&db, REST, [id])?);
+        assert!(id > 0);
+        assert!(ids.len() <= LISTED_MAX);
+        Chunk::read(&db, &lead, &ids)?.head(&db, bug, true)
+    }
+
+    pub(crate) fn brief(&self, run: &Trace, step: &Step, sheet: &mut Sheet) -> Result<()> {
+        if run.run.bug.is_none() {
+            return Ok(());
+        }
+        let db = self.store().open()?;
+        let db = db.unchecked_transaction()?;
+        let ids = [run.run.id]
+            .into_iter()
+            .chain(step.rest().iter().map(|one| one.run));
+        let chunk = Chunk::read(&db, run, &Vec::from_iter(ids))?;
+        let writer = matches!(step, Step::Repair(_));
+        assert!(sheet.cases.is_empty());
+        for bug in &chunk.bugs {
+            sheet.cases.push(chunk.head(&db, *bug, writer)?);
+        }
+        assert_eq!(sheet.cases.len(), step.rest().len() + 1);
+        Ok(())
+    }
+}

@@ -17,6 +17,8 @@ pub struct Origin {
 pub struct Sheet {
     pub meter: Meter,
     pub correction: Option<Value>,
+    #[serde(skip)]
+    pub cases: Vec<Value>,
     pub exclude_models: Vec<String>,
     pub baseline_before: Option<Vec<[String; 2]>>,
     pub baseline_observed: Option<Vec<[String; 2]>>,

@@ -670,7 +670,7 @@ impl Claimed {
 }
 
 impl Rebase {
-    fn review_sheet(
+    fn check_sheet(
         &self,
         repo: &Repo,
         trace: &Trace,
@@ -678,6 +678,17 @@ impl Rebase {
         job: &Approval,
     ) -> Result<Sheet> {
         assert!(trace.run.proposal.is_some());
+        if matches!(step, Step::Verify(_)) {
+            return Ok(Sheet {
+                fast: !job.split,
+                proves_again: !step.rest().is_empty(),
+                known: repo.known_on(&self.plan)?,
+                ..Default::default()
+            });
+        }
+        if !matches!(step, Step::Review(_)) {
+            return Ok(Sheet::default());
+        }
         let writers = repo.writers(trace)?;
         assert!(!writers.is_empty());
         let case = Case::saved(&repo.store().open()?, trace.run.id)?;
@@ -706,18 +717,10 @@ impl Rebase {
         let action = action.context("nothing left to check")?;
         assert!(!matches!(action, Action::Judge | Action::Repair));
         assert_eq!(run.target, self.plan.target);
-        assert_eq!(moved.id, run.id);
+        assert_eq!((moved.id, moved.job.left.id), (run.id, run.id));
         assert!(moved.job.proven_on.is_some());
-        assert_eq!(moved.job.left.id, run.id);
-        let mut sheet = match action {
-            Action::Review => self.review_sheet(repo, trace, &step, &moved.job)?,
-            _ => Sheet::default(),
-        };
-        if action == Action::Verify {
-            sheet.fast = !moved.job.split;
-            sheet.proves_again = !step.rest().is_empty();
-            sheet.known = repo.known_on(&self.plan)?;
-        }
+        let mut sheet = self.check_sheet(repo, trace, &step, &moved.job)?;
+        repo.brief(trace, &step, &mut sheet)?;
         assert!(sheet.meter.is_idle());
         repo.change(|db| {
             ensure!(!repo.is_paused()?, "paused");
@@ -754,7 +757,9 @@ impl Rebase {
             crate::state::measured(db, &self.plan, &mut sheet)?;
             Case::keep(db, &step, &told, &mut sheet.shown)?;
             let over = std::mem::take(&mut sheet.over);
-            journal::update(db, run.id, |trace| trace.rechecked(sheet, reply.as_ref()))?;
+            journal::update(db, run.id, |trace| {
+                trace.rechecked(&self.plan.base.head, sheet, reply.as_ref())
+            })?;
             if reply.is_ok() {
                 talk::forget(db, run.id, "*")?;
             }

@@ -162,7 +162,7 @@ pub(super) fn saved_limits() -> Result<()> {
     let dir = tempdir()?;
     let repo = init(dir.path(), case)?;
     let other = Sample {
-        path: "other.ts",
+        path: "far/other.ts",
         ..case
     };
     intent::commit(&repo, other.path, Some(other.source))?;

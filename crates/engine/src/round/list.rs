@@ -3,11 +3,11 @@ use super::*;
 use crate::Shown;
 use database::rows;
 use std::collections::BTreeMap;
-use symbiote_core::pile::{Collected, LISTED_MAX, Left, Listed, Pile, chunk};
+use symbiote_core::pile::{Collected, LISTED_MAX, Left, Listed, Pile, PileKey, chunk};
 use symbiote_core::schedule::kept_for_finding;
 use symbiote_core::{Candidate, Stage};
 
-const READY: &str = "WITH HELD, own AS (
+pub(super) const READY: &str = "WITH HELD, own AS (
     SELECT run, body FROM line WHERE COLLECTED AND NOT (BEHIND))";
 const ACTIVE: &str = "WITH HELD, active AS (
     SELECT lead, own FROM carried WHERE NOT is_free
@@ -17,11 +17,12 @@ const ACTIVE: &str = "WITH HELD, active AS (
 const SHOW: &str = "own AS (
     SELECT run, body FROM line WHERE COLLECTED AND NOT (BEHIND)
     UNION SELECT own, '{}' FROM active)";
-const BUGS: &str = "SELECT json_object('run', own.run, 'bug', bug.id,
+pub(super) const BUGS: &str = "SELECT json_object('run', own.run, 'bug', bug.id,
         'scope', concat_ws(' ', run.record ->> '$.runtime', run.record ->> '$.run.base.branch'),
         'target', run.record ->> '$.run.target', 'harm', coalesce(bug.harm, 'medium'),
         'rule', (SELECT rule.id FROM line AS rule
-            WHERE rule.id = files.parent AND rule.added_by <> 'symbiote'),
+            WHERE rule.id = files.parent AND rule.kind = 'invariant'
+                AND rule.added_by <> 'symbiote'),
         'since_ms', coalesce((SELECT min(added_ms) FROM line
             WHERE parent = bug.id AND kind = 'proof'), bug.added_ms),
         'is_urgent', json(iif(bug.harm IS 'critical', 'true', 'false')),
@@ -77,6 +78,11 @@ impl Repo {
     }
 }
 
+pub(super) struct Pruned {
+    step: Step,
+    eligible: usize,
+}
+
 pub(super) struct Cut {
     whole: Step,
     proves_again: bool,
@@ -111,6 +117,15 @@ fn context_bytes(proof: &Proof, rule: &Basis) -> usize {
     assert!(!proof.failure.is_empty());
     let content = json!([proof, rule.request.to_string()]).to_string();
     json!(content).to_string().len() + crate::PAGE_BYTES + crate::PLACES_BYTES_MAX
+}
+
+fn pile_of(db: &rusqlite::Connection, run: u64, now_ms: u64) -> Result<Pile> {
+    assert!(run > 0);
+    let show = format!("{ACTIVE}, {SHOW} {BUGS}");
+    let all = rows(db, &line::holding(&show), [])?;
+    let mut piles = Pile::all(all, now_ms).into_iter();
+    let own = piles.find(|pile| pile.bugs.iter().any(|bug| bug.run == run));
+    own.context("missing pile")
 }
 
 fn waiting(db: &Saving<'_>, run: u64) -> Result<Option<(Trace, Row, Next)>> {
@@ -433,12 +448,12 @@ impl Round {
         Ok(fits)
     }
 
-    pub(super) fn prune(&mut self, repo: &Repo, models: &[&str]) -> Result<bool> {
+    pub(super) fn prune(&mut self, repo: &Repo, models: &[&str]) -> Result<Option<Pruned>> {
         let step = &self.next.step;
         if !matches!(step, Step::Repair(_))
             && (step.rest().is_empty() || !matches!(step, Step::Verify(_) | Step::Review(_)))
         {
-            return Ok(false);
+            return Ok(None);
         }
         if let Some(bug) = self.ticket.bug
             && self.plan.update.is_none()
@@ -447,7 +462,7 @@ impl Round {
                 .is_none()
         {
             self.next.step = Step::Stop(Outcome::Stale);
-            return Ok(true);
+            return Ok(None);
         }
         let mut rest = step.rest();
         if matches!(step, Step::Review(_)) {
@@ -463,10 +478,10 @@ impl Round {
         let mut gone = repo.rules_of(&mut self.plan, rest)?;
         gone.extend(rest.len() + 1..=step.rest().len());
         if gone.is_empty() {
-            return Ok(false);
+            return Ok(None);
         }
         assert!(gone[0] > 0);
-        self.next.step = match step {
+        let next = match step {
             Step::Repair(proof) => Step::Repair(proof.without(&gone).expect("lead remains")),
             Step::Verify(whole) | Step::Review(whole) => {
                 let left = whole.part(&gone);
@@ -481,8 +496,34 @@ impl Round {
             }
             _ => unreachable!(),
         };
-        assert_eq!(self.next.step.rest().len(), self.plan.others.len());
-        Ok(true)
+        assert_eq!(next.rest().len(), self.plan.others.len());
+        let eligible = rest.len();
+        let step = std::mem::replace(&mut self.next.step, next);
+        Ok(Some(Pruned { step, eligible }))
+    }
+
+    pub(super) fn removed(&self, db: &Saving<'_>, host: &Trace, old: Pruned) -> Result<()> {
+        let step = old.step.action().context("missing step")?;
+        let rest = old.step.rest();
+        let left = head::departure(db, host, rest, step)?;
+        let kept = self.next.step.rest();
+        assert_eq!(host.run.id, self.ticket.id);
+        assert!(old.eligible <= rest.len());
+        for (at, one) in rest.iter().enumerate() {
+            if kept.iter().any(|other| other.run == one.run) {
+                continue;
+            }
+            journal::update(db, one.run, |run| {
+                let reason = if at < old.eligible {
+                    "rule_or_files_changed"
+                } else {
+                    "not_enough_reviewers"
+                };
+                run.departed.push(left(reason));
+                Ok(())
+            })?;
+        }
+        Ok(())
     }
 
     pub(super) fn compared(
@@ -506,6 +547,8 @@ impl Round {
         if !ready.iter().any(|row| row.run == id) {
             return Ok(checked);
         }
+        let pile = pile_of(&db, id, now_ms()?)?;
+        ready.retain(|row| pile.bugs.iter().any(|bug| bug.run == row.run));
         let unseen = repo.unseen_files()?;
         let mut kin = vec![];
         for run in chunk(&ready, id) {
@@ -542,7 +585,7 @@ impl Round {
         &mut self,
         db: &Saving<'_>,
         (checked, only_requested): (&BTreeMap<u64, (Base, Basis)>, bool),
-    ) -> Result<Option<Left>> {
+    ) -> Result<Option<(Left, PileKey)>> {
         let (id, base) = (self.ticket.id, &self.ticket.base);
         if checked.is_empty() {
             return Ok(None);
@@ -553,6 +596,9 @@ impl Round {
         if !ready.iter().any(|row| row.run == id) {
             return Ok(None);
         }
+        let now = now_ms()?;
+        let pile = pile_of(db, id, now)?;
+        ready.retain(|row| pile.bugs.iter().any(|bug| bug.run == row.run));
         let Step::Repair(lead) = &mut self.next.step else {
             unreachable!()
         };
@@ -585,11 +631,12 @@ impl Round {
             .chain(rest.iter().map(|one| one.run))
             .collect();
         self.next.attempts.proves_again |= is_older;
-        Ok(Some(Left::of(&ready, &runs, now_ms()?)))
+        Ok(Some((Left::of(&ready, &runs, now), pile.key())))
     }
 
     pub(super) fn part(&self, db: &Saving<'_>, cut: &Cut) -> Result<()> {
         let mut host = journal::trace(db, self.ticket.id)?.context("missing trace")?;
+        let changed = host.changed.clone();
         if cut.refused.contains(&0)
             && let Reply::Repair(Some(edit)) = &cut.kept
         {
@@ -598,23 +645,26 @@ impl Round {
                 .snapshot
                 .changed(&patches.context("an edit that fits")?);
         }
-        let (own, shares, count) = cut.distribute(db, &host, None)?;
-        journal::update(db, self.ticket.id, |run| {
-            run.shared(own, shares, count);
-            Ok(())
-        })
+        let (own, shares, count) = cut.distribute(db, &mut host, false)?;
+        host.changed = changed;
+        host.shared(own, shares, count);
+        journal::save(db, &host)
     }
 
     pub(super) fn spent(&self, db: &Saving<'_>, rest: &[Listed]) -> Result<()> {
         assert!((1..LISTED_MAX).contains(&rest.len()));
         let host = journal::trace(db, self.ticket.id)?.context("missing trace")?;
         let (stages, count) = (own_stages(&host)?, rest.len() + 1);
+        let last = stages.last().context("missing draft")?;
+        let left = head::departure(db, &host, rest, last.action)?;
         let mut shares = 0;
         for one in rest {
             let Some((mut run, row, mut next)) = waiting(db, one.run)? else {
                 continue;
             };
+            run.departed.push(left(&last.result));
             run.share(stages, None, (1, count), |_| ());
+            run.tested_on.clone_from(&host.tested_on);
             next.attempts.drafted(drafts(stages));
             next.attempts.proves_again |= run.run.base != host.run.base;
             run.run.base.clone_from(&host.run.base);
@@ -623,6 +673,7 @@ impl Round {
         }
         assert!(shares < count);
         journal::update(db, self.ticket.id, |run| {
+            run.departed.push(left(&last.result));
             run.shared(stages.len(), shares, count);
             Ok(())
         })
@@ -633,9 +684,15 @@ impl Cut {
     fn distribute(
         &self,
         db: &Saving<'_>,
-        host: &Trace,
-        late: Option<&journal::Stage>,
+        host: &mut Trace,
+        is_late: bool,
     ) -> Result<(usize, usize, usize)> {
+        let action = self.whole.action().context("missing split step")?;
+        let left = head::departure(db, host, self.whole.rest(), action)?;
+        if self.refused.contains(&0) {
+            host.departed.push(left(self.label(0)));
+        }
+        let late = host.prior_attempts.last().filter(|_| is_late);
         let stages = own_stages(host)?;
         let count = self.whole.rest().len() + 1;
         let mut shares = 0;
@@ -645,6 +702,12 @@ impl Cut {
             let Some((mut run, row, mut next)) = waiting(db, one.run)?.filter(|_| due) else {
                 continue;
             };
+            if is_refused {
+                run.departed.push(left(self.label(nr)));
+            } else {
+                run.pile.clone_from(&host.pile);
+            }
+            run.tested_on.clone_from(&host.tested_on);
             let own = match is_refused {
                 true => 1,
                 false => count - self.refused.len(),
@@ -753,9 +816,9 @@ pub(crate) fn split(
     let late = host
         .prior_attempts
         .last()
-        .filter(|s| s.started_ms > after && s.is_refusal());
+        .is_some_and(|s| s.started_ms > after && s.is_refusal());
     let (last, shares, count) = cut.distribute(db, host, late)?;
-    if late.is_some() {
+    if late {
         host.prior_attempts
             .last_mut()
             .expect("a recheck")
@@ -781,6 +844,8 @@ pub(crate) fn land(db: &Saving<'_>, id: u64) -> Result<()> {
         };
         run.share(stages, None, (1, rest.len() + 1), |_| ());
         run.run.base.clone_from(&host.run.base);
+        run.landed_under = Some(id);
+        run.tested_on.clone_from(&host.tested_on);
         run.run.proposal.clone_from(&host.run.proposal);
         run.changed.clone_from(&host.changed);
         run.delivery.clone_from(&host.delivery);

@@ -36,7 +36,7 @@ pub(crate) const NO_MODELS: [&str; 3] = [AGENT, IDLE, SYMBIOTE];
 const WORDS_CHARS_MAX: usize = 2000;
 const ROW_BYTES_MAX: usize = PROOF_BYTES_MAX;
 const LISTED_MAX: usize = 100;
-const ABOVE_MAX: usize = 16;
+pub(crate) const ABOVE_MAX: usize = 16;
 const MARK_ROWS_MAX: usize = 256;
 pub(crate) const BOOKS: &str =
     "SELECT id, words, harm, outcome, body ->> '$.name' AS name, body ->> '$.action' AS action
@@ -235,7 +235,7 @@ const OFFERED: &str = "SELECT json_array(json_array(
         GROUP BY parent
     ) ON kind = 'files' AND looked = line.parent
     WHERE up.parent IS NULL AND (NOT ?2 OR asked IN (1, 2))";
-const ABOVE: &str = "WITH RECURSIVE up (id, kind, parent) AS (
+pub(crate) const ABOVE: &str = "WITH RECURSIVE up (id, kind, parent) AS (
         SELECT id, kind, parent FROM line WHERE id = ?1
         UNION ALL
         SELECT line.id, line.kind, line.parent FROM up JOIN line ON line.id = up.parent

@@ -659,6 +659,15 @@ impl Model for Voice {
                 return Ok(response(yes));
             }
             let evidence = &payload["evidence"];
+            if let Some(heads) = payload["cases"].as_array() {
+                let writer = evidence["bugs"].is_array() || evidence["claim"].is_object();
+                assert!(!heads.is_empty());
+                assert!(
+                    heads
+                        .iter()
+                        .all(|head| head.get("writers").is_some() == writer)
+                );
+            }
             self.ran_neighbor |= payload["passed"].to_string().contains("other.test.ts");
             if let Some(bugs) = evidence["bugs"].as_array() {
                 assert!(told.starts_with("Repair each entry in evidence.bugs in one patch"));

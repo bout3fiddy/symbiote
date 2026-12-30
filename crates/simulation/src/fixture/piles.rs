@@ -83,7 +83,7 @@ pub(super) fn replay() -> Result<()> {
         each_spent,
         asked_only,
         kept_case,
-        critical_alone,
+        critical_leads,
         by_severity,
         old_proof,
         returned,
@@ -97,6 +97,7 @@ pub(super) fn replay() -> Result<()> {
         places_taken,
         fixing,
         kin,
+        spoken_for,
         neighbors,
         drained,
         clock_after_restart,
@@ -376,6 +377,15 @@ impl Workers for Hands {
             step => told(step),
         };
         let action = step.action().context("no step")?;
+        if matches!(action, Action::Judge | Repair | Verify | Review) {
+            assert_eq!(sheet.cases.len(), titles.len());
+            for (head, title) in sheet.cases.iter().zip(&titles) {
+                assert_eq!(head["title"], *title);
+                assert_eq!(head["chunk"].as_array().map(Vec::len), Some(titles.len()));
+                assert_eq!(head.get("harm").is_some(), action == Repair, "{action:?}");
+                assert_eq!(head.get("writers").is_some(), action == Repair);
+            }
+        }
         self.seen.push((action, titles.len()));
         let wrong = MANY.lines().map(|line| format!("{line}\n"));
         let is_wrong = self.chunks
@@ -579,6 +589,7 @@ fn paid(repo: &Repo, hands: &Hands) -> Result<()> {
 
 fn costs(repo: &Repo) -> Result<Vec<u64>> {
     let sql = "SELECT json_quote(sum(record ->> '$.meter.estimated_nano_usd')) FROM stage
+        WHERE run IN (SELECT id FROM run WHERE record ->> '$.run.bug' IS NOT NULL)
         GROUP BY run ORDER BY run";
     let costs = repo.read::<u64>(sql, [])?;
     assert!(!costs.is_empty());
@@ -773,6 +784,14 @@ fn panel(late: bool) -> Result<()> {
         assert_eq!(hands.seen.last(), Some(&expected), "late={late}");
         held.insert(id, Some(round));
     }
+    let bugs = listed(&repo, Kind::Bug)?;
+    let head = repo.case_head(bugs[2].id)?;
+    let left = &head["previous"][0];
+    assert_eq!(
+        left["reason"].as_str(),
+        late.then_some("not_enough_reviewers")
+    );
+    assert_eq!(left["step"].as_str(), late.then_some("review"));
     drive(&repo, &mut hands)?;
     if !late {
         due.push((Verify, 2));
@@ -934,15 +953,47 @@ fn picky(refuses: &[&'static str], refusals: usize) -> Hands {
 fn rejections(repo: &Repo) -> Result<Vec<(String, u64)>> {
     let sql = "SELECT json_array(coalesce(run.record ->> '$.title', ''), count(stage.run)) FROM run
         LEFT JOIN stage ON stage.run = run.id AND stage.record ->> '$.result' = 'rejected'
-        GROUP BY run.id ORDER BY run.id";
+        WHERE run.record ->> '$.run.bug' IS NOT NULL GROUP BY run.id ORDER BY run.id";
     let told = repo.read::<(String, u64)>(sql, [])?;
     assert!(!told.is_empty());
     Ok(told)
 }
 
+fn with_book(root: &Path) -> Result<Repo> {
+    let repo = project(root, SOURCE, &[])?;
+    let book = repo.add_row(&Draft {
+        parent: None,
+        words: "Numbers".into(),
+        body: Body::rule(None, Severity::Medium, vec![]),
+        added_by: MODELS[0].into(),
+        run: None,
+    })?;
+    let put = "UPDATE line SET state='done', outcome='written',
+        body=json_set(body, '$.action','Count', '$.name','Numbers', '$.spans',
+            json_array(json_object('source','range.ts','words','export const one = 1')))
+        WHERE id=?1";
+    assert_eq!(repo.write(put, [book])?, 1);
+    real::under_rule(&repo)?;
+    let by = "UPDATE line SET added_by=?1 WHERE words='Each number is ten.'";
+    assert_eq!(repo.write(by, [MODELS[0]])?, 2);
+    let put = "UPDATE line SET body=json_set(body,'$.book',?1)
+        WHERE kind='invariant' AND words='Each number is ten.'";
+    assert_eq!(repo.write(put, [book])?, 1);
+    tell(&repo, SOURCE, &ordinary())?;
+    let link = "UPDATE line SET parent=(SELECT id FROM line WHERE kind='files'
+        AND words='Each number is ten.') WHERE kind='bug' AND words='two'";
+    assert_eq!(repo.write(link, [])?, 1);
+    prove(&repo, &mut Hands::default(), TITLES.len())?;
+    Ok(repo)
+}
+
 fn one_refused(title: &'static str) -> Result<()> {
     let dir = tempdir()?;
-    let repo = proven(dir.path(), &ordinary())?;
+    let repo = if title == "two" {
+        with_book(dir.path())?
+    } else {
+        proven(dir.path(), &ordinary())?
+    };
     let mut hands = picky(&[title], usize::MAX);
     drive(&repo, &mut hands)?;
     let due = [round_of(3), vec![(Verify, 2)], round_of(1)].concat();
@@ -962,11 +1013,40 @@ fn one_refused(title: &'static str) -> Result<()> {
     let left = left(&repo)?;
     assert_eq!((left.len(), left[0].why), (1, Why::Early), "{title}");
     let runs: Vec<_> = left[0].waited.iter().map(|(run, _)| *run).collect();
-    let all: Vec<_> = listed(&repo, Kind::Bug)?
-        .iter()
-        .filter_map(|bug| bug.run)
-        .collect();
+    let bugs = listed(&repo, Kind::Bug)?;
+    let all: Vec<_> = bugs.iter().filter_map(|bug| bug.run).collect();
     assert_eq!(runs, all, "who left with {title}");
+    let bug = bugs
+        .iter()
+        .find(|r| r.words == title)
+        .context("missing bug")?;
+    let head = repo.case_head(bug.id)?;
+    assert_eq!(head["chunk"], json!([bug.id]));
+    assert_eq!(head["harm"], "medium");
+    let single = json!({"tie":"alone","key":"range.ts"});
+    assert_eq!(head["pile"], single, "{title}");
+    assert_eq!(head["outcome"], "landed");
+    assert_eq!(head["previous"][0]["step"], "review");
+    assert_eq!(head["previous"][0]["reason"], "rejected");
+    assert_eq!(head["previous"][0]["detail"], WHY);
+    assert_eq!(
+        head["previous"][0]["bugs"].as_array().map(Vec::len),
+        Some(3)
+    );
+    assert_eq!(
+        head["previous"][0]["pile"],
+        json!({"tie":"file","key":"range.ts"})
+    );
+    assert_eq!(head["writers"], json!([MODELS[0], MODELS[0]]));
+    assert!(head["proof_on"].is_string() && head["tested_on"].is_string());
+    if title == "two" {
+        let rule = &head["rules"][0];
+        assert_eq!(rule["words"], "Each number is ten.");
+        assert_eq!(rule["book"]["name"], "Numbers");
+        assert_eq!(rule["action"], "Count");
+    } else {
+        assert!(head.get("rules").is_none() && head.get("action").is_none());
+    }
     let commits = repo.git(&["rev-list", "--count", "HEAD"])?;
     assert_eq!(commits, "3", "not two in one change");
     Ok(())
@@ -1092,12 +1172,12 @@ fn changed_during_diff() -> Result<()> {
     let repo = project(dir.path(), SOURCE, &[])?;
     search(&repo, MODELS[0], "range.ts", "two")?;
     prove(&repo, &mut Hands::default(), 1)?;
-    commit(&repo, "other.ts", Some("export const other = 1\n"))?;
+    commit(&repo, "far/other.ts", Some("export const other = 1\n"))?;
     let middle = repo.base()?.head;
-    commit(&repo, "other.ts", Some(SOURCE))?;
+    commit(&repo, "far/other.ts", Some(SOURCE))?;
     tell(&repo, SOURCE, &[("one", Severity::High)])?;
     let mut held = prove(&repo, &mut Hands::default(), 2)?;
-    search(&repo, MODELS[0], "other.ts", "three")?;
+    search(&repo, MODELS[0], "far/other.ts", "three")?;
     prove(&repo, &mut Hands::default(), 3)?;
     let piles = repo.piles()?.piles;
     assert_eq!(piles.len(), 2);
@@ -1432,20 +1512,20 @@ fn kept_case() -> Result<()> {
     Ok(())
 }
 
-fn critical_alone() -> Result<()> {
+fn critical_leads() -> Result<()> {
     let dir = tempdir()?;
     let bugs = [("one", Severity::Medium), ("two", Severity::Critical)];
     let repo = proven(dir.path(), &bugs)?;
+    let pile = repo.piles()?.piles.remove(0);
+    assert_eq!(pile.bugs[0].harm, Severity::Critical);
+    assert_eq!((pile.tie, pile.bugs.len()), (Tie::Alone, 1));
     let mut hands = Hands::default();
     drive(&repo, &mut hands)?;
     assert_eq!(work_seen(&hands), [round_of(1), round_of(1)].concat());
-    assert_eq!(hands.judged, 0, "judged again after main moved");
-    let proofs = hands.seen.iter().filter(|(action, _)| *action == Prove);
-    assert_eq!(proofs.count(), 1, "wrote on an old proof");
-    let ends = "SELECT json_array(record ->> '$.title', record ->> '$.outcome') FROM run
-        ORDER BY written DESC LIMIT 1";
-    let ends = repo.read::<(String, String)>(ends, [])?;
-    assert_eq!(ends, [("one".into(), "landed".into())], "critical waited");
+    let lead = repo.inspect(pile.bugs[0].run, false)?;
+    assert_eq!(lead["title"], "two");
+    assert_eq!(lead["pile"], json!({"tie":"alone","key":"range.ts"}));
+    assert_eq!(lead["left"]["why"], "urgent");
     all_landed(&repo)
 }
 
@@ -1550,6 +1630,19 @@ fn beside() -> Result<()> {
     let bugs = TITLES.map(|title| (title, Severity::Critical));
     let repo = project(dir.path(), SOURCE, &bugs)?;
     tell(&repo, SOURCE, &[("const", Severity::Critical)])?;
+    for title in TITLES {
+        let path = place(title);
+        if path != "range.ts" {
+            commit(&repo, &path, Some(SOURCE))?;
+        }
+        let sql = "UPDATE line SET body = json_set(body, '$.target', ?1)
+            WHERE words = ?2 AND kind = 'bug'";
+        assert_eq!(repo.write(sql, (&path, title))?, 1);
+    }
+    commit(&repo, "last.ts", Some(SOURCE))?;
+    let sql = "UPDATE line SET body = json_set(body, '$.target', 'last.ts')
+        WHERE words = 'const' AND kind = 'bug'";
+    assert_eq!(repo.write(sql, [])?, 1);
     prove(&repo, &mut Hands::default(), bugs.len() + 1)?;
     let mut emit = |_| {};
     let mut controller = super::intent::controller(&repo, &mut emit);
@@ -1746,16 +1839,15 @@ fn clock() -> Result<()> {
         (Medium, 2, Why::Early),
         (High, 2, Why::Early),
         (Medium, 3, Why::Early),
-        (Critical, 2, Why::Urgent),
+        (Critical, 1, Why::Urgent),
     ] {
         let dir = tempdir()?;
         let bugs = TITLES.map(|title| (title, harm));
         let repo = proven(dir.path(), &bugs[..count])?;
         tell(&repo, SOURCE, &[("const", Medium)])?;
-        let size = if harm == Critical { 1 } else { count };
-        assert_eq!(first(&repo)?, (Repair, size), "{count} {harm:?}");
+        assert_eq!(first(&repo)?, (Repair, count), "{count} {harm:?}");
         let left = left(&repo)?;
-        assert_eq!((left[0].waited.len(), left[0].why), (size, why));
+        assert_eq!((left[0].waited.len(), left[0].why), (count, why));
     }
     for count in 1..TITLES.len() {
         let dir = tempdir()?;
@@ -1976,7 +2068,8 @@ fn neighbors() -> Result<()> {
     for blocked in [None, Some("range.ts"), Some("other_symbiote.ts")] {
         let lead = blocked.unwrap_or("range.ts");
         let dir = tempdir()?;
-        let repo = project(dir.path(), SOURCE, &ordinary()[..2])?;
+        let bugs = [("one", Severity::High), ("two", Severity::Low)];
+        let repo = project(dir.path(), SOURCE, &bugs)?;
         commit(&repo, "other.ts", Some(SOURCE))?;
         let sql = "UPDATE line SET body = json_set(body, '$.target',
             iif(words = 'one', ?1, 'other.ts')) WHERE kind = 'bug'";
@@ -2007,6 +2100,10 @@ fn neighbors() -> Result<()> {
                 commit(&copy, "other_symbiote.test.ts", Some("export {}\n"))?;
                 let action = if gathered { Verify } else { Repair };
                 assert_eq!(first(&copy)?, (action, 1));
+                let bugs = listed(&copy, Kind::Bug)?;
+                let head = copy.case_head(bugs[1].id)?;
+                let why = head["previous"][0]["reason"].as_str();
+                assert_eq!(why, gathered.then_some("rule_or_files_changed"));
             }
         }
         assert_eq!(first(&repo)?, (Repair, if joins { 2 } else { 1 }));
@@ -2016,13 +2113,16 @@ fn neighbors() -> Result<()> {
 
 fn kin() -> Result<()> {
     for (rule_by, second, tie) in [
+        (MODELS[0], "far/other.ts", Tie::Rule),
         (MODELS[0], "other.ts", Tie::Rule),
         (SYMBIOTE, "other.ts", Tie::Folder),
         (SYMBIOTE, "range.ts", Tie::File),
     ] {
         let dir = tempdir()?;
         let repo = project(dir.path(), SOURCE, &[])?;
-        commit(&repo, "other.ts", Some(SOURCE))?;
+        if second != "range.ts" {
+            commit(&repo, second, Some(SOURCE))?;
+        }
         for (title, path) in [("one", "range.ts"), ("two", second)] {
             search(&repo, rule_by, path, title)?;
         }
@@ -2051,6 +2151,38 @@ fn kin() -> Result<()> {
         assert_eq!(shown.stages[&Repair], symbiote_core::Stage::Fix);
         assert!(shown.kept_for_finding < symbiote_engine::places()?);
     }
+    Ok(())
+}
+
+fn spoken_for() -> Result<()> {
+    let dir = tempdir()?;
+    let repo = project(dir.path(), SOURCE, &[])?;
+    for path in ["far/other.ts", "other.ts", "last.ts"] {
+        commit(&repo, path, Some(SOURCE))?;
+    }
+    for (title, path) in [("one", "range.ts"), ("two", "far/other.ts")] {
+        search(&repo, MODELS[0], path, title)?;
+    }
+    tell(
+        &repo,
+        SOURCE,
+        &["three", "const"].map(|title| (title, Severity::High)),
+    )?;
+    let sql = "UPDATE line SET body = json_set(body, '$.target',
+        iif(words = 'three', 'other.ts', 'last.ts'))
+        WHERE kind = 'bug' AND words IN ('three', 'const')";
+    assert_eq!(repo.write(sql, [])?, 2);
+    prove(&repo, &mut Hands::default(), 4)?;
+    let old = "UPDATE line SET added_ms = 1 WHERE kind = 'proof' AND parent IN
+        (SELECT id FROM line WHERE kind = 'bug' AND words IN ('one', 'two'))";
+    assert_eq!(repo.write(old, [])?, 2);
+    let piles = repo.piles()?.piles;
+    let shown: Vec<_> = piles
+        .iter()
+        .map(|pile| (pile.tie, pile.bugs.len()))
+        .collect();
+    assert_eq!(shown, [(Tie::Rule, 2), (Tie::Folder, 2)]);
+    assert_eq!(first(&repo)?, (Repair, 2), "took a bug of another pile");
     Ok(())
 }
 

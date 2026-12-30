@@ -99,17 +99,22 @@ impl Collected {
     fn tie(&self, other: &Self) -> Tie {
         assert!(self.run > 0);
         assert!(other.run > 0);
-        let urgent = |row: &Self| row.is_urgent || row.harm == Severity::Critical;
-        if self.run == other.run || self.scope != other.scope || urgent(self) || urgent(other) {
+        let is_apart = self.run == other.run || self.scope != other.scope;
+        if is_apart || self.goes_alone() || other.goes_alone() {
             return Tie::Alone;
         }
         match () {
             () if self.target == other.target => Tie::File,
-            () if self.folder() != other.folder() => Tie::Alone,
             () if self.rule.is_some() && self.rule == other.rule => Tie::Rule,
-            () if self.harm == other.harm && self.harm < Severity::High => Tie::Folder,
+            () if self.folder() == other.folder() => Tie::Folder,
             () => Tie::Alone,
         }
+    }
+
+    fn goes_alone(&self) -> bool {
+        assert!(self.run > 0);
+        assert!(self.bug > 0);
+        self.is_urgent || self.harm == Severity::Critical
     }
 
     fn folder(&self) -> Option<&str> {
@@ -120,14 +125,52 @@ impl Collected {
     }
 }
 
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(tag = "tie", content = "key", rename_all = "snake_case")]
+pub enum PileKey {
+    Alone(String),
+    File(String),
+    Rule(u64),
+    Folder(String),
+}
+
+impl PileKey {
+    pub fn includes(&self, row: &Collected) -> bool {
+        assert!(row.run > 0);
+        assert!(row.bug > 0);
+        let is_same = match self {
+            Self::Alone(_) => false,
+            Self::File(path) => *path == row.target,
+            Self::Rule(id) => Some(*id) == row.rule,
+            Self::Folder(path) => *path == row.folder().unwrap_or("."),
+        };
+        is_same && !row.goes_alone()
+    }
+}
+
 impl Pile {
+    pub fn key(&self) -> PileKey {
+        let first = &self.bugs[0];
+        assert!(!first.target.is_empty());
+        assert!(self.tie != Tie::Alone || self.bugs.len() == 1);
+        match self.tie {
+            Tie::Alone => PileKey::Alone(first.target.clone()),
+            Tie::File => PileKey::File(first.target.clone()),
+            Tie::Rule => PileKey::Rule(self.rule.expect("a common rule")),
+            Tie::Folder => PileKey::Folder(first.folder().unwrap_or(".").into()),
+        }
+    }
+
     pub fn all(rows: Vec<Collected>, now_ms: u64) -> Vec<Self> {
-        let mut firsts: Vec<_> = rows.iter().map(|row| (row.leaves_ms(), row.run)).collect();
+        let mut firsts: Vec<_> = rows
+            .iter()
+            .map(|row| (row.harm != Severity::Critical, row.leaves_ms(), row.run))
+            .collect();
         firsts.sort_unstable();
         let count = rows.len();
         let mut rows: BTreeMap<_, _> = rows.into_iter().map(|row| (row.run, row)).collect();
         let mut piles = vec![];
-        for (_, first) in firsts {
+        for (_, _, first) in firsts {
             let Some(lead) = rows.remove(&first) else {
                 continue;
             };
@@ -142,6 +185,12 @@ impl Pile {
                 .map(|bug| bugs[0].tie(bug))
                 .max()
                 .expect("a lead");
+            let different = bugs.iter().any(|bug| bug.rule != bugs[0].rule);
+            let tie = if different && tie == Tie::Rule {
+                Tie::Folder
+            } else {
+                tie
+            };
             let rule = bugs[0].rule.filter(|_| tie != Tie::Folder);
             let why = Why::of(&bugs, now_ms);
             piles.push(Self {
@@ -170,11 +219,24 @@ fn tied<'a>(own: &Collected, rows: impl Iterator<Item = &'a Collected>) -> Vec<u
             let rank = (tie, Reverse(row.harm), row.since_ms, row.run);
             let best = files.entry(&row.target).or_insert(rank);
             *best = rank.min(*best);
-            others.push((rank, &row.target));
+            others.push((rank, row));
         }
     }
-    others.sort_unstable_by_key(|(rank, path)| (rank.0, files[path], *rank));
     assert!(files.len() <= others.len());
+    let mixed = others
+        .iter()
+        .any(|(rank, row)| rank.0 == Tie::File && row.rule != own.rule);
+    let across = others.iter().any(|(_, row)| row.folder() != own.folder());
+    if across {
+        others.retain(|(_, row)| {
+            if mixed {
+                row.folder() == own.folder()
+            } else {
+                row.rule == own.rule
+            }
+        });
+    }
+    others.sort_unstable_by_key(|(rank, row)| (rank.0, files[&row.target], *rank));
     assert!(others.iter().all(|(rank, _)| rank.3 != own.run));
     others.into_iter().map(|(rank, _)| rank.3).collect()
 }

@@ -648,6 +648,9 @@ impl Conversation {
             if stage["passed"].is_array() {
                 told["passed"] = stage["passed"].clone();
             }
+            if let Some(cases) = stage.get("cases") {
+                told["cases"] = cases.clone();
+            }
             format!("{REVISED}\n{told}")
         } else if is_more {
             assert!(stage["evidence"].is_null());
@@ -659,6 +662,9 @@ impl Conversation {
                 all.drain(..all.len().saturating_sub(1));
             }
             self.case_bytes = case_bytes(&told, &Value::Null);
+            if let Some(cases) = stage.get("cases") {
+                told["cases"] = cases.clone();
+            }
             format!("{CORRECT}\n{told}")
         };
         self.messages.push(Message::User(next));

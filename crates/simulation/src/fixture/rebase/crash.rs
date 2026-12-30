@@ -401,7 +401,14 @@ impl Scene {
             let source = format!("unrelated = 1\n{}", self.case.source);
             fs::write(self.repo.root.join(self.case.path), source)?;
             let commit = ["-c", "commit.gpgSign=false", "commit", "-qam", "moved"];
-            self.repo.git(&commit)?;
+            let date = self.repo.git(&["show", "-s", "--format=%cI", "HEAD"])?;
+            let moved = std::process::Command::new("git")
+                .current_dir(&self.repo.root)
+                .env("GIT_AUTHOR_DATE", &date)
+                .env("GIT_COMMITTER_DATE", &date)
+                .args(commit)
+                .status()?;
+            ensure!(moved.success(), "main did not move");
             self.host.main = self.repo.base()?.head;
             self.is_moved = true;
         }

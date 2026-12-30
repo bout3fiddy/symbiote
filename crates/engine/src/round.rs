@@ -1,5 +1,6 @@
 mod attempts;
 pub(crate) mod case;
+pub(crate) mod head;
 pub(crate) mod list;
 pub(crate) mod next;
 mod selection;
@@ -277,7 +278,9 @@ impl<'a> Controller<'a> {
             Turn::Step(mut round) if matches!(round.next.step, Step::Publish(_)) => {
                 assert!(round.ticket.id > 0);
                 assert!(round.row.is_some());
-                if (self.options.stop)() || !round.enter(self, Action::Publish, false, &[])? {
+                if (self.options.stop)()
+                    || !round.enter(self, Action::Publish, (false, None), &[])?
+                {
                     Turn::Step(round)
                 } else {
                     round.run(self, workers)?
@@ -766,14 +769,14 @@ impl Round {
             return self.finish(controller).map(Some);
         }
         let is_moved = self.renew(controller, can_ask)?;
-        let is_moved = self.prune(controller.repo, models)? || is_moved;
+        let pruned = self.prune(controller.repo, models)?;
         if matches!(self.next.step, Step::Stop(_)) {
             return self.finish(controller).map(Some);
         }
         let Some(action) = is_open(&self.next.step) else {
             return Ok(None);
         };
-        let is_begun = self.enter(controller, action, is_moved, models)?;
+        let is_begun = self.enter(controller, action, (is_moved, pruned), models)?;
         Ok(is_begun.then_some(Turn::Step(self)))
     }
 
@@ -781,9 +784,10 @@ impl Round {
         &mut self,
         controller: &mut Controller<'_>,
         action: Action,
-        is_moved: bool,
+        (is_moved, pruned): (bool, Option<list::Pruned>),
         models: &[&str],
     ) -> Result<bool> {
+        let is_moved = is_moved || pruned.is_some();
         let (repo, id) = (controller.repo, self.ticket.id);
         assert!(id > 0);
         assert_eq!(self.next.step.action(), Some(action));
@@ -812,8 +816,17 @@ impl Round {
                 if let Some((base, _)) = checked.get(&id) {
                     ensure!(&trace.run.base == base, "the lead proof moved");
                 }
-                if is_list || !trace.has_draft() {
-                    trace.left = left.or(trace.left.take());
+                if let Some(old) = pruned {
+                    self.removed(db, trace, old)?;
+                }
+                if let Some((left, key)) = left {
+                    if is_list || !trace.has_draft() {
+                        trace.left = Some(left);
+                    }
+                    trace.pile = Some(key);
+                } else if action == Action::Repair && !trace.has_draft() {
+                    let path = self.ticket.target.clone();
+                    trace.pile = Some(symbiote_core::pile::PileKey::Alone(path));
                 }
                 if is_moved || action == Action::Repair && is_list {
                     self.renewed(db, trace)?;
@@ -856,6 +869,7 @@ impl Round {
         }
         let attempts = &mut self.next.attempts;
         let mut sheet = attempts.sheet(&step, finders);
+        repo.brief(&run, &step, &mut sheet)?;
         sheet.asks_twice = step.asks_twice(run.run.bug);
         if matches!(step, Step::Verify(_)) {
             sheet.baseline_before = repo.baseline(&self.plan)?;
