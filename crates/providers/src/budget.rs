@@ -187,7 +187,11 @@ impl Pace {
                 .keys()
                 .filter_map(|key| books.accounts.get(key));
             let (left, cap) = accounts.fold((0.0, 0.0), |(left, cap), account| {
-                let own = account.jar.left_usd.min(account.day_left_usd());
+                let own = if account.provider_paced {
+                    account.jar.left_usd
+                } else {
+                    account.jar.left_usd.min(account.day_left_usd())
+                };
                 (left + own.max(0.0), cap + account.jar.cap_usd)
             });
             ensure!(cap > 0.0, "no configured key available here");
@@ -380,6 +384,7 @@ fn total(accounts: &Accounts, now: u64) -> Value {
     json!({
         "flights":count(|one| one.flights as usize),"admissible":count(Account::width),
         "source":"local_rate_card",
+        "provider_paced_flights":count(|a| usize::from(a.provider_paced) * a.flights as usize),
         "estimated_left_usd":sum(|one| one.jar.left_usd),"cap_usd":sum(|one| one.jar.cap_usd),
         "refill_usd_per_hour":sum(|one| one.jar.hour_usd),"daily_limit_usd":sum(|one| one.day_usd),
         "left_today_usd":sum(|one| one.day_left_usd().max(0.0)),

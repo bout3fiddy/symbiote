@@ -251,10 +251,15 @@ impl<'a> Books<'a> {
         for (key, limit) in &limits {
             let mut account = saved(db, key)?.unwrap_or_else(|| Account::new(now));
             account.limit(limit.usd_per_day.unwrap_or(DAY_USD), limit.at_once());
+            let marker = home.join(format!("provider-paced-{key}"));
+            account.provider_paced = marker.try_exists()? && {
+                let info = marker.symlink_metadata()?;
+                info.is_file() && info.len() == 0
+            };
             ensure!(account.valid(), "invalid budget state");
             account.advance(now);
             assert!(account.valid());
-            assert!(account.resting || account.jar.left_usd >= RUN_USD);
+            assert!(account.resting || account.provider_paced || account.jar.left_usd >= RUN_USD);
             assert_eq!(account.flights as usize, limit.at_once());
             accounts.insert(key.clone(), account);
         }

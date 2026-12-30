@@ -218,6 +218,8 @@ pub struct Account {
     pub last_refusal: Option<Refusal>,
     #[serde(skip, default = "full_day")]
     pub day_usd: f64,
+    #[serde(skip)]
+    pub provider_paced: bool,
 }
 
 pub fn full_day() -> f64 {
@@ -234,6 +236,9 @@ impl Account {
     }
 
     pub fn width(&self) -> usize {
+        if self.provider_paced {
+            return self.flights as usize;
+        }
         let can_run = |runs: &u32| {
             let runs = f64::from(*runs);
             self.jar.left_usd >= RUN_USD.max(runs * STEP_USD)
@@ -317,6 +322,7 @@ impl Account {
             sandbox_resume_ms: 0,
             last_refusal: None,
             day_usd: USD_DAY,
+            provider_paced: false,
         };
         assert!(account.valid());
         assert!(account.width() > 0);
@@ -344,7 +350,7 @@ impl Account {
             };
         }
         self.jar.refill(now);
-        self.resting = !self.can_spend(RUN_USD);
+        self.resting = !self.provider_paced && !self.can_spend(RUN_USD);
         assert_eq!(self.resting, self.width() == 0);
     }
 
@@ -355,7 +361,7 @@ impl Account {
     fn wait_ms(&self, usd: f64, now: u64) -> u64 {
         assert!(usd > 0.0);
         let mut until = self.retry_ms.max(self.jar.at_ms);
-        if self.day_left_usd() < usd {
+        if !self.provider_paced && self.day_left_usd() < usd {
             let midnight = self.jar.at_ms.saturating_add(DAY_MS) / DAY_MS * DAY_MS;
             let reserved = self.day_usd - self.today.estimated_usd >= usd;
             let recheck = now.saturating_add(crate::request::LISTED_MS);
@@ -369,7 +375,8 @@ impl Account {
     }
 
     pub fn urgent_ready(&self, now: u64) -> bool {
-        let ready = self.day_left_usd() < RUN_USD
+        let ready = !self.provider_paced
+            && self.day_left_usd() < RUN_USD
             && self.can_spend(HUNT_USD)
             && self.call_wait_ms(now) == 0
             && self.sandbox_resume_ms <= now;
@@ -379,6 +386,9 @@ impl Account {
     }
 
     pub fn inference_wait_ms(&self, now: u64) -> u64 {
+        if self.provider_paced {
+            return self.call_wait_ms(now);
+        }
         let mut delay = self.wait_ms(RUN_USD, now).max(self.jar.refill_ms(RUN_USD));
         if delay > 0 && self.day_left_usd() < RUN_USD {
             let urgent = self.call_wait_ms(now).max(self.jar.refill_ms(HUNT_USD));

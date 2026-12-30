@@ -24,6 +24,7 @@ pub(crate) fn replay() -> Result<()> {
     damaged_ledger()?;
     ledger::replay()?;
     daily_limit()?;
+    provider_pacing()?;
     failed_refresh()?;
     monthly_rate();
     Ok(())
@@ -167,6 +168,44 @@ fn damaged_ledger() -> Result<()> {
     }
     let today = Pace::acquire_in(dir.path(), None)?.accounts()[MODEL_KEY].today;
     assert_eq!((today.estimated_usd, today.metered_calls), (0.5, 1));
+    Ok(())
+}
+
+fn provider_pacing() -> Result<()> {
+    use symbiote_core::pace::Refusal;
+    let dir = tempdir()?;
+    let home = dir.path();
+    let marker = home.join(format!("provider-paced-{MODEL_KEY}"));
+    let limits = json!({(MODEL_KEY): {"usd_per_day": 0.5, "requests_at_once": 2}});
+    fs::write(home.join("budget.json"), limits.to_string())?;
+    let now = DAY_MS + HOUR_MS;
+    let at = |ms| Pace::at(home, now + ms);
+    let send = |pace: &Pace| pace.send("any", None)?.ok().context("held back");
+    let pace = at(0)?;
+    let sent = send(&pace)?;
+    pace.settle(&sent, &Charge::Answered(4_000_000_000))?;
+    assert!(at(0)?.wait_ms > 0);
+    fs::write(&marker, "")?;
+    let ready = at(0)?;
+    assert_eq!(ready.accounts()[MODEL_KEY].ready(now), 2);
+    let first = send(&ready)?;
+    let second = send(&ready)?;
+    assert!(ready.send("any", None)?.is_err());
+    assert_eq!(ready.refused(&first, Refusal::Allowance, 17)?, 17_000);
+    ready.settle(&second, &Charge::Answered(100_000_000))?;
+    let paused = at(16_999)?;
+    assert_eq!(paused.wait_ms, 1);
+    assert_eq!(paused.send("any", None)?.unwrap_err(), 1);
+    let resumed = at(17_000)?;
+    let account = resumed.accounts()[MODEL_KEY];
+    assert_eq!(account.ready(now + 17_000), 2);
+    assert_eq!(account.today.metered_calls, 2);
+    assert_eq!(account.today.unconfirmed_calls, 0);
+    assert_eq!(account.today.estimated_usd, 4.1);
+    let sent = send(&resumed)?;
+    resumed.settle(&sent, &Charge::Answered(1))?;
+    fs::remove_file(marker)?;
+    assert!(at(17_001)?.wait_ms > 0);
     Ok(())
 }
 
