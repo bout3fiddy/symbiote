@@ -574,7 +574,8 @@ impl Conversation {
         let mut speakers = self
             .messages
             .split(|msg| matches!(msg, Message::User(s) if s == TAKE_OVER));
-        for (writer, messages) in self.tried.iter().zip(&mut speakers) {
+        let writers = self.tried.iter().chain([&self.model]);
+        for (writer, messages) in writers.zip(&mut speakers) {
             if messages
                 .iter()
                 .any(|msg| matches!(msg, Message::Tool { .. }))

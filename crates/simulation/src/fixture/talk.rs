@@ -7,6 +7,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
 use symbiote_engine::Origin;
+use symbiote_providers::catalog::MODELS;
 use symbiote_providers::machine::{Vm, kept};
 use symbiote_providers::sandbox::Local;
 
@@ -27,6 +28,10 @@ const SAVES: usize = 40;
 const TRIES: &str = "SELECT json(cut_offs) FROM next
     UNION ALL SELECT json(tries) FROM line WHERE state = 'waiting' AND run IS NOT NULL";
 const PAGES: &str = "SELECT json_quote(page_count * 4096) FROM pragma_page_count()";
+const AUTHORS: &str = "SELECT value -> '$.model' FROM stage, json_each(record, '$.meter.calls')
+    WHERE stage.rowid = (SELECT min(rowid) FROM stage
+        WHERE record ->> '$.action' = 'repair' AND record ->> '$.result' = 'proposed')
+        AND value ->> '$.reason' IS NOT 'provider_failure'";
 const TALKS: &str = "SELECT json_quote(who) FROM talk";
 
 struct Killed;
@@ -39,6 +44,7 @@ enum End {
     BeforeReply(usize),
     AfterReply(usize),
     Unanswered,
+    Gone(&'static str),
 }
 
 pub(super) fn replay() -> Result<()> {
@@ -58,6 +64,7 @@ pub(super) fn replay() -> Result<()> {
         Ok(())
     })?;
     unanswered()?;
+    gone_writer()?;
     another_base(&whole.asked)?;
     another_name(&whole)
 }
@@ -216,6 +223,10 @@ impl Model for Worker<'_> {
             let place = payload["probe_path"].as_str().context("no place")?;
             if self.end == End::Unanswered && !is_hunt(stage) && !is_vote(stage) {
                 ensure!(told.is_empty(), "the writer is unavailable");
+            }
+            if let End::Gone(id) = self.end {
+                let is_writer = !is_hunt(stage) && !is_vote(stage);
+                ensure!(!is_writer || request["model"] != id, "the writer is gone");
             }
             let answer = self.answer((stage, asked, place), &told)?;
             lives.votes += usize::from(answer["approve"].is_boolean());
@@ -440,7 +451,7 @@ impl Turn {
         match end {
             End::AtCall(at) | End::NoStart(at) => self.lives.calls < at,
             End::BeforeReply(at) | End::AfterReply(at) => self.lives.asked.len() < at,
-            End::Never | End::Unanswered => false,
+            End::Never | End::Unanswered | End::Gone(_) => false,
         }
     }
 
@@ -550,6 +561,32 @@ fn another_base(whole: &[String]) -> Result<()> {
     Ok(())
 }
 
+fn gone_writer() -> Result<()> {
+    for at in 1..=REQUESTS_MIN {
+        let dir = tempdir()?;
+        let root = dir.path();
+        let own = started(root, End::Never, "gone writer")?;
+        let lives = RefCell::new(Lives::default());
+        assert!(!live(root, &mut crew(&own, &lives, End::BeforeReply(at)))?);
+        let repo = Repo::open(root)?;
+        let worked = "SELECT record -> '$.model' FROM talk WHERE who = 'repair'
+            AND EXISTS (SELECT 1 FROM json_each(record, '$.messages')
+                WHERE value LIKE '{\"Tool\"%')";
+        let Some(writer) = repo.read::<String>(worked, [])?.pop() else {
+            continue;
+        };
+        let own_id = MODELS.iter().copied().find(|id| **id == writer);
+        let end = End::Gone(own_id.context("unknown writer")?);
+        assert!(live(root, &mut crew(&own, &lives, end))?);
+        assert!(
+            repo.read::<String>(AUTHORS, [])?.contains(&writer),
+            "lost a writer who left at {at}"
+        );
+        return Ok(());
+    }
+    bail!("no writer was cut off at work")
+}
+
 fn unanswered() -> Result<()> {
     let dir = tempdir()?;
     let own = started(dir.path(), End::Never, "unanswered repair")?;
@@ -569,10 +606,8 @@ fn unanswered() -> Result<()> {
     assert_eq!(repo.unfinished()?[0].cut_offs, 1, "no new work");
     let at = lives.borrow().asked.len();
     assert!(live(root, &mut crew(&own, &lives, End::Never))?);
-    let authors = "SELECT value -> '$.model' FROM stage, json_each(stage.record, '$.meter.calls')
-        WHERE stage.record ->> '$.action' = 'repair' AND stage.record ->> '$.result' = 'proposed'";
     assert!(
-        repo.read::<String>(authors, [])?.contains(&first),
+        repo.read::<String>(AUTHORS, [])?.contains(&first),
         "lost a writer"
     );
     let resumed = &lives.borrow().asked[at];
