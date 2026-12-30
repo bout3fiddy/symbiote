@@ -114,7 +114,7 @@ impl<W: Workers> Workers for OneFind<'_, W> {
         sheet: &mut Sheet,
     ) -> Result<Reply> {
         if matches!(step, Step::Judge(_) | Step::Repair(_) | Step::Review(_)) {
-            check_need(plan, step.severity().need(self.0.need()));
+            check_need(plan, self.0.need());
         }
         let reply = self.0.execute(step, plan, snapshot, sheet)?;
         if *step == Step::Hunt {

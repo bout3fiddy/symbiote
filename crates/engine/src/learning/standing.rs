@@ -128,7 +128,7 @@ impl Stage {
                 _ => return None,
             };
             let duration = call.duration_ms?;
-            cost = cost.saturating_add(call.estimated_nano_usd?);
+            cost = cost.saturating_add(call.charged()?);
             end = end.max(call.started_ms?.saturating_add(duration));
             let ms = duration.saturating_sub(call.wait_ms.unwrap_or(0));
             let total = work[question].get_or_insert(0_u64);
@@ -306,7 +306,7 @@ impl Trace {
                 Action::Repair if is_side_work => Action::Review,
                 action => action,
             };
-            let nano_usd = bill.estimated_nano_usd.unwrap_or_default();
+            let nano_usd = bill.charged().unwrap_or_default();
             standings.spent(job, model, nano_usd, weight);
             let is_cut_off = bill.reason.as_deref() == Some("interrupted");
             if job != Action::Hunt && !is_cut_off {

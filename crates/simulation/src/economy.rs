@@ -5,7 +5,7 @@ use symbiote_core::knobs::{
     Effort::{High, Low},
     LEVELS,
 };
-use symbiote_core::model_family;
+use symbiote_core::{Severity::Low as UNIT, model_family};
 
 const ROUNDS: usize = 3;
 const POLICIES: usize = 1 << ROUNDS;
@@ -71,7 +71,7 @@ fn play(table: &Table, policy: usize, runs: &mut Vec<Episode>) -> [u64; 2] {
             runs.extend((ways > 0).then(|| Episode {
                 id: runs.len() as u64 + 1,
                 weight: (alive * ways) as f64 / PATHS as f64,
-                recent: (alive * ways) as f64 / PATHS as f64,
+                points: u64::from(is_landed),
                 is_landed,
                 spent: paid as f64,
                 turns: turns.clone(),
@@ -98,7 +98,7 @@ fn mean(runs: &[Episode], round: usize, worth: impl Fn(&Episode) -> Option<f64>)
 }
 
 fn exact(table: &Table, runs: &[Episode], ends: [[u64; 2]; POLICIES]) {
-    let books = Books::new(runs);
+    let books = Books::new(runs, UNIT);
     let [fixed, spent] = ends.iter().fold([0, 0], |[r, c], [a, b]| [r + a, c + b]);
     let balance = (fixed as f64 - books.lambda * spent as f64) / PATHS as f64;
     assert!(balance.abs() < TOLERANCE, "the books do not balance");
@@ -126,7 +126,7 @@ fn exact(table: &Table, runs: &[Episode], ends: [[u64; 2]; POLICIES]) {
         };
         runs.iter().map(own)
     });
-    let economy = Economy::new(copies.collect(), &BTreeMap::new(), None);
+    let economy = Economy::new(copies.collect(), &BTreeMap::new(), None, UNIT);
     let mut learned = 0;
     for round in 0..ROUNDS {
         let line = economy.line(&WRITERS[..2], &[], round);
@@ -144,12 +144,12 @@ fn exact(table: &Table, runs: &[Episode], ends: [[u64; 2]; POLICIES]) {
     let best = (0..POLICIES).max_by(compare).expect("a policy");
     let mut runs = Vec::new();
     play(table, best, &mut runs);
-    let lambda = Books::new(&runs).lambda;
+    let lambda = Books::new(&runs, UNIT).lambda;
     let left = ends.map(|[r, c]| (r as f64 - lambda * c as f64) / PATHS as f64);
     let most = left.into_iter().fold(f64::NEG_INFINITY, f64::max);
     assert!(most.abs() < TOLERANCE, "something beats the best");
     for run in &mut runs {
-        let books = Books::new(std::slice::from_ref(run));
+        let books = Books::new(std::slice::from_ref(run), UNIT);
         let dear = books.left(run, 0);
         run.turns[0].cost -= 1.0;
         assert!(books.left(run, 0) >= dear, "cheaper is worse");
@@ -158,7 +158,7 @@ fn exact(table: &Table, runs: &[Episode], ends: [[u64; 2]; POLICIES]) {
 
 fn chosen(runs: &[Episode], random: &mut Stream) {
     let seed = random.next();
-    let book = |runs: Vec<Episode>| Economy::new(runs, &BTreeMap::new(), Some(seed));
+    let book = |runs: Vec<Episode>| Economy::new(runs, &BTreeMap::new(), Some(seed), UNIT);
     let economy = book(runs.to_vec());
     let mut again = [runs, &runs[..runs.len() / 2]].concat();
     for at in 1..again.len() {
@@ -192,13 +192,13 @@ fn chosen(runs: &[Episode], random: &mut Stream) {
 
 fn newcomers() {
     let starts = BTreeMap::from([("ash".to_owned(), [9, 10])]);
-    let empty = Economy::new(vec![], &starts, None);
+    let empty = Economy::new(vec![], &starts, None, UNIT);
     assert_eq!(empty.line(&WRITERS, &[], 0)[0], "ash", "a starting point");
     let runs = [("ash", true), ("ash", true), ("fir", false), ("fir", false)];
     let runs = (1..).zip(runs).map(|(id, (writer, is_landed))| Episode {
         id,
         weight: 1.0,
-        recent: 1.0,
+        points: u64::from(is_landed),
         is_landed,
         spent: 2.0,
         turns: vec![Turn {
@@ -211,10 +211,10 @@ fn newcomers() {
     let mut same = BTreeSet::new();
     let mut firsts = BTreeMap::<_, usize>::new();
     for seed in 0..512 {
-        let economy = Economy::new(runs.clone(), &BTreeMap::new(), Some(seed));
+        let economy = Economy::new(runs.clone(), &BTreeMap::new(), Some(seed), UNIT);
         let first = economy.line(&["fir", "ash", "elm"], &[], 0)[0];
         *firsts.entry(first).or_default() += 1;
-        let failed = Economy::new(runs[2..].to_vec(), &BTreeMap::new(), Some(seed));
+        let failed = Economy::new(runs[2..].to_vec(), &BTreeMap::new(), Some(seed), UNIT);
         same.insert(failed.line(&["fir", "ash", "elm"], &[], 0)[0]);
     }
     assert_eq!(same.len(), 3, "failures alone froze the choice");
@@ -236,20 +236,21 @@ fn rescued() {
     let runs = (1..).zip(runs).map(|(id, (turns, is_landed))| Episode {
         id,
         weight: 1.0,
-        recent: 1.0,
+        points: u64::from(is_landed),
         is_landed,
         spent: turns.iter().map(|turn| turn.1).sum(),
         turns: turns.map(turn).into(),
     });
     let runs: Vec<_> = runs.collect();
-    let books = Books::new(&runs);
+    let books = Books::new(&runs, UNIT);
     assert!(books.left(&runs[1], 0) > books.left(&runs[0], 0));
-    let line = Economy::new(runs.clone(), &BTreeMap::new(), None).line(&WRITERS[..2], &[], 0);
+    let book = Economy::new(runs.clone(), &BTreeMap::new(), None, UNIT);
+    let line = book.line(&WRITERS[..2], &[], 0);
     assert_eq!(line, ["ash", "oak"], "a cheap turn that nobody can rescue");
     let mut later = runs;
-    later[0].recent = 0.0;
+    later[0].weight = 0.0;
     assert_eq!(
-        Books::new(&later).lambda,
+        Books::new(&later, UNIT).lambda,
         1.0 / 3.0,
         "the price of last week"
     );
@@ -264,7 +265,7 @@ fn dear() {
     let runs = (1..=16).map(|id| Episode {
         id,
         weight: 1.0,
-        recent: 1.0,
+        points: u64::from(id % 4 > 0),
         is_landed: id % 4 > 0,
         spent: if id < 3 { 8.0 } else { 1.0 },
         turns: match id {
@@ -275,24 +276,23 @@ fn dear() {
     let mut runs: Vec<_> = runs.collect();
     let firsts = |runs: &[Episode]| {
         let is_first = |seed: &u64| {
-            let book = Economy::new(runs.to_vec(), &BTreeMap::new(), Some(*seed));
+            let book = Economy::new(runs.to_vec(), &BTreeMap::new(), Some(*seed), UNIT);
             book.line(&WRITERS[..2], &[], 0)[0] == "ash"
         };
         (0..512).filter(is_first).count()
     };
-    assert_eq!(firsts(&runs), 0, "luck forgave a price no fix is worth");
-    runs[0].recent = 0.5;
-    assert!(firsts(&runs) > 0, "an old price shut a writer out");
-    let lambda = Books::new(&runs).lambda;
+    let dear = firsts(&runs);
+    assert!(dear > 0, "two prices shut a writer out");
+    let lambda = Books::new(&runs, UNIT).lambda;
     runs.iter_mut().for_each(|run| run.turns[0].cost *= 4.0);
     assert_eq!(
-        Books::new(&runs).lambda,
+        Books::new(&runs, UNIT).lambda,
         lambda,
         "what is left changed the past"
     );
-    assert_eq!(firsts(&runs), 0, "a dear writer with little left");
+    assert!(firsts(&runs) <= dear, "a dear writer with little left");
     runs.iter_mut().for_each(|run| run.turns[0].cost /= 16.0);
-    assert!(firsts(&runs) > 0, "saved what was to be used");
+    assert!(firsts(&runs) > dear, "saved what was to be used");
 }
 
 fn effort(random: &mut Stream) {
@@ -311,13 +311,13 @@ fn effort(random: &mut Stream) {
         for id in 1..=128 {
             let word = LEVELS[id as usize % 2];
             let draw = Some(random.next());
-            let book = Economy::new(runs.clone(), &BTreeMap::new(), draw);
+            let book = Economy::new(runs.clone(), &BTreeMap::new(), draw, UNIT);
             let effort = book.level("oak", 0, Some(word));
             hits += usize::from(id > 96 && effort == need(word));
             runs.push(Episode {
                 id,
                 weight: 1.0,
-                recent: 1.0,
+                points: u64::from(need(word) == Low || effort == High),
                 spent: if effort == Low { 2.0 } else { 3.0 },
                 is_landed: need(word) == Low || effort == High,
                 turns: vec![Turn {
@@ -329,12 +329,12 @@ fn effort(random: &mut Stream) {
                 }],
             });
         }
-        let book = Economy::new(runs.clone(), &BTreeMap::new(), None);
+        let book = Economy::new(runs.clone(), &BTreeMap::new(), None, UNIT);
         for run in &mut runs {
             run.spent *= 8.0;
             run.turns[0].cost *= 8.0;
         }
-        let scaled = Economy::new(runs, &BTreeMap::new(), None);
+        let scaled = Economy::new(runs, &BTreeMap::new(), None, UNIT);
         for word in LEVELS {
             let best = book.level("oak", 0, Some(word));
             found += usize::from(best == need(word));

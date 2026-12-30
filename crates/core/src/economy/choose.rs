@@ -6,8 +6,6 @@ use crate::{
 };
 use std::collections::{BTreeMap, BTreeSet};
 
-const PRICED: f64 = 2.0;
-
 pub type Arm<'a> = (&'a str, Effort);
 type Key = (String, usize, Option<Effort>, Option<Effort>);
 
@@ -17,7 +15,6 @@ pub struct Economy {
     writers: BTreeMap<Key, Mean>,
     wins: BTreeMap<String, [[f64; 2]; 3]>,
     gains: Vec<(f64, f64)>,
-    prices: BTreeMap<(String, usize), Mean>,
     seed: Option<u64>,
 }
 
@@ -70,15 +67,24 @@ impl Economy {
         mut runs: Vec<Episode>,
         starts: &BTreeMap<String, [u8; 2]>,
         seed: Option<u64>,
+        harm: Severity,
     ) -> Self {
         runs.sort_by_key(|run| run.id);
         runs.dedup_by_key(|run| run.id);
-        let mut wins = BTreeMap::<String, [[f64; 2]; 3]>::new();
-        for run in &mut runs {
+        assert!(runs.is_sorted_by(|a, b| a.id < b.id));
+        let mut economy = Self {
+            books: Books::new(&runs, harm),
+            seed,
+            ..Self::default()
+        };
+        let mut mass = 0.0;
+        for run in &runs {
+            assert!((0.0..=1.0).contains(&run.weight));
+            let weight = run.weight * seed.map_or(1.0, |seed| luck(seed, run.id));
             for (at, round, turn) in run.rounds() {
-                let won = run.is_landed && at + 1 == run.turns.len();
+                let won = run.points > 0 && at + 1 == run.turns.len();
                 assert!(!turn.writer.is_empty());
-                let [first, refused, serious] = wins.entry(turn.writer.clone()).or_default();
+                let [first, retry, serious] = economy.wins.entry(turn.writer.clone()).or_default();
                 let record = |tally: &mut [f64; 2]| {
                     tally[0] += f64::from(won) * run.weight;
                     tally[1] += run.weight;
@@ -86,32 +92,15 @@ impl Economy {
                 if round == 0 {
                     record(first);
                 } else {
-                    record(refused);
+                    record(retry);
                     if turn.harm >= Severity::High {
                         record(serious);
                     }
                 }
-            }
-            assert!((0.0..=1.0).contains(&run.weight));
-            run.weight *= seed.map_or(1.0, |seed| luck(seed, run.id));
-        }
-        assert!(runs.is_sorted_by(|a, b| a.id < b.id));
-        let mut economy = Self {
-            books: Books::new(&runs),
-            wins,
-            seed,
-            ..Self::default()
-        };
-        let mut mass = 0.0;
-        for run in &runs {
-            for (at, round, turn) in run.rounds() {
                 let gain = economy.books.left(run, at) - economy.books.value(round);
                 let arm = (turn.writer.as_str(), turn.effort);
-                economy.credit(arm, (round, turn.word), gain, run.weight);
-                let price = (turn.writer.clone(), round);
-                let price = economy.prices.entry(price).or_default();
-                price.add(turn.cost, run.recent);
-                mass += run.weight;
+                economy.credit(arm, (round, turn.word), gain, weight);
+                mass += weight;
                 economy.gains.push((mass, gain));
             }
         }
@@ -119,7 +108,7 @@ impl Economy {
             assert!(right <= tries);
             let own = seed.map(|seed| spelled(seed, model));
             for at in 0..*tries {
-                let gain = f64::from(at < *right) - economy.books.value(0);
+                let gain = f64::from(at < *right) * harm.quarters() as f64 - economy.books.value(0);
                 let weight = own.map_or(1.0, |own| luck(own, u64::from(at)));
                 economy.credit((model, Effort::High), (0, None), gain, weight);
             }
@@ -168,17 +157,7 @@ impl Economy {
             gain = own.value;
         }
         assert!(gain.is_finite());
-        let most = self.most(model, round).filter(|_| level.is_none());
-        most.map_or(gain, |most| gain.min(most))
-    }
-
-    fn most(&self, model: &str, round: usize) -> Option<f64> {
-        let price = self.prices.get(&(model.into(), round));
-        let price = price.filter(|price| self.seed.is_some() && price.weight >= PRICED)?;
-        let most = 1.0 - self.books.lambda * price.value - self.books.value(round);
-        assert!(price.value >= 0.0);
-        assert!(most.is_finite());
-        Some(most)
+        gain
     }
 
     pub fn arms(&self) -> impl Iterator<Item = (Arm<'_>, usize, Option<Effort>)> {
@@ -244,11 +223,11 @@ impl Economy {
 
     pub fn rescue<'a>(&self, pool: &[&'a str], without: &[String]) -> Vec<&'a str> {
         self.ranked(pool, without, |model| {
-            let [first, refused, serious] = self.wins.get(model).copied().unwrap_or_default();
-            assert!(serious[1] <= refused[1]);
-            assert!(serious[0] <= refused[0]);
+            let [first, retry, serious] = self.wins.get(model).copied().unwrap_or_default();
+            assert!(serious[1] <= retry[1]);
+            assert!(serious[0] <= retry[0]);
             let [prior, _] = standing::chance(first, standing::PRIOR);
-            let [usual, _] = standing::chance(refused, prior);
+            let [usual, _] = standing::chance(retry, prior);
             let [win, variance] = standing::chance(serious, usual);
             assert!(variance >= 0.0);
             self.seed.map_or(win, |seed| {

@@ -1,4 +1,9 @@
-use crate::{Action, ballot::MAJORITY, bug::NANO_USD_MAX, economy::price, model_family};
+use crate::{
+    Action, Severity,
+    ballot::MAJORITY,
+    economy::{price, score},
+    model_family,
+};
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -6,16 +11,13 @@ const HALF_LIFE_MS: f64 = 7.0 * 86_400_000.0;
 pub(crate) const PRIOR: f64 = 0.5;
 const DOUBT: f64 = 0.25;
 const LUCK: f64 = 0.5;
-const USD_PER_MINUTE: f64 = 0.004;
-pub(crate) const NEED: f64 = 4.0;
-const VOTES: f64 = 2.0;
+const NEED: f64 = 4.0;
 
 const _: () = {
     assert!(HALF_LIFE_MS > 0.0);
     assert!(PRIOR > 0.0 && PRIOR < 1.0);
     assert!(DOUBT > 0.0 && DOUBT < PRIOR);
     assert!(LUCK > 0.0 && LUCK <= 1.0);
-    assert!(USD_PER_MINUTE > 0.0);
     assert!(NEED > 1.0);
 };
 
@@ -73,7 +75,8 @@ struct Reviews {
 pub struct Standings {
     reviews: BTreeMap<String, Reviews>,
     jobs: BTreeMap<Action, BTreeMap<String, Tally>>,
-    fixes_per_usd: f64,
+    points_per_usd: Option<f64>,
+    harm: Severity,
     need: f64,
 }
 
@@ -157,7 +160,7 @@ impl Tally {
 
     fn cost(&self, need: f64) -> f64 {
         assert!(self.usd >= 0.0 && self.minutes >= 0.0);
-        let cost = self.usd * pressure(need) + self.minutes * USD_PER_MINUTE;
+        let cost = price(self.usd * pressure(need), self.minutes);
         assert!(cost.is_finite());
         cost
     }
@@ -209,23 +212,16 @@ impl Standings {
         models.entry(model.to_owned()).or_default()
     }
 
-    pub fn priced(&mut self, fixes_per_usd: f64) {
-        assert!(fixes_per_usd.is_finite());
-        assert!(fixes_per_usd >= 0.0);
-        self.fixes_per_usd = fixes_per_usd;
+    pub fn priced(&mut self, lambda: f64, harm: Severity) {
+        assert!(lambda.is_finite());
+        assert!(lambda >= 0.0);
+        self.points_per_usd = Some(lambda);
+        self.harm = harm;
     }
 
     pub fn pressed(&mut self, need: f64) {
         assert!(pressure(need) <= NEED * NEED);
         self.need = need;
-    }
-
-    fn price(&self, usd: f64) -> f64 {
-        assert!(usd.is_finite() && usd >= 0.0);
-        let least = 1e9 / NANO_USD_MAX as f64;
-        let price = usd * self.fixes_per_usd.max(least);
-        assert!(price >= usd * least);
-        price
     }
 
     pub fn spent(&mut self, job: Action, model: &str, nano_usd: u64, weight: f64) {
@@ -386,12 +382,15 @@ impl Standings {
         let (quality, spread) = (stopped + passed, doubtful + unsure);
         let usual_usd = all.cost(self.need) / (all.answers + 1.0);
         let usd = (own.cost(self.need) + usual_usd) / (own.answers + 1.0);
-        let is_vote = matches!(job, Action::Judge | Action::Review);
-        let price = self.price(usd) * if is_vote { VOTES } else { 1.0 };
+        let unit = self.harm.quarters() as f64 / 2.0;
+        let lambda = self.points_per_usd.unwrap_or_else(|| {
+            self.harm.quarters() as f64 * 1e9 / self.harm.limit_nano_usd() as f64
+        });
+        let worth = score(quality / 2.0, self.harm, lambda, usd);
         let doubt = DOUBT * ((all.count() + 2.0).ln() / (own.count() + 1.0)).sqrt();
-        assert!(price.is_finite() && price >= 0.0);
+        assert!(worth.is_finite());
         assert!(doubt > 0.0 && spread > 0.0);
-        [quality - price, doubt, spread.sqrt()]
+        [worth, unit * doubt, unit * spread.sqrt()]
     }
 
     pub fn pick<'a>(

@@ -1,15 +1,15 @@
-use crate::{knobs::Effort, pace::USD_HOUR};
+use crate::{Severity, knobs::Effort, pace};
 
 pub const EPISODES_MAX: usize = 4096;
 const TURNS_MAX: usize = 64;
-const PLACE_USD_HOUR: f64 = USD_HOUR / 8.0;
+const PLACE_USD_HOUR: f64 = pace::USD_HOUR / pace::AT_ONCE as f64;
 
 #[derive(Clone, Debug, Default)]
 pub struct Turn {
     pub effort: Effort,
     pub word: Option<Effort>,
     pub writer: String,
-    pub harm: crate::Severity,
+    pub harm: Severity,
     pub cost: f64,
     pub stands_in: bool,
 }
@@ -18,7 +18,7 @@ pub struct Turn {
 pub struct Episode {
     pub id: u64,
     pub weight: f64,
-    pub recent: f64,
+    pub points: u64,
     pub is_landed: bool,
     pub spent: f64,
     pub turns: Vec<Turn>,
@@ -45,7 +45,15 @@ pub(super) struct Mean {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Books {
     pub lambda: f64,
+    pub harm: Severity,
     rounds: Vec<Mean>,
+}
+
+pub fn score(chance: f64, harm: Severity, lambda: f64, cost: f64) -> f64 {
+    assert!((0.0..=1.0).contains(&chance));
+    assert!(lambda.is_finite() && lambda >= 0.0);
+    assert!(cost.is_finite() && cost >= 0.0);
+    chance * harm.quarters() as f64 - lambda * cost
 }
 
 pub fn price(usd: f64, minutes: f64) -> f64 {
@@ -67,16 +75,17 @@ impl Mean {
 }
 
 impl Books {
-    pub fn new(runs: &[Episode]) -> Self {
+    pub fn new(runs: &[Episode], harm: Severity) -> Self {
         assert!(runs.len() <= EPISODES_MAX);
         let (mut landed, mut spent) = (0.0, 0.0);
         for run in runs {
             assert!(run.turns.len() <= TURNS_MAX);
-            assert!((0.0..=1.0).contains(&run.recent));
-            landed += run.recent * f64::from(run.is_landed);
-            spent += run.recent * run.spent;
+            assert!((0.0..=1.0).contains(&run.weight));
+            landed += run.weight * run.points as f64;
+            spent += run.weight * run.spent;
         }
         let mut books = Self {
+            harm,
             lambda: if spent > 0.0 { landed / spent } else { 0.0 },
             rounds: Vec::new(),
         };
@@ -95,7 +104,7 @@ impl Books {
     pub fn value(&self, round: usize) -> f64 {
         assert!(round <= TURNS_MAX);
         let value = self.rounds.get(round).map_or(0.0, |mean| mean.value);
-        assert!(value <= 1.0);
+        assert!(value <= self.harm.quarters() as f64);
         value
     }
 
@@ -103,6 +112,6 @@ impl Books {
         assert!(at < run.turns.len());
         let cost: f64 = run.turns[at..].iter().map(|turn| turn.cost).sum();
         assert!(cost >= 0.0);
-        f64::from(run.is_landed) - self.lambda * cost
+        score(f64::from(run.is_landed), self.harm, self.lambda, cost)
     }
 }

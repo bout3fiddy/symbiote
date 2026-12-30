@@ -246,14 +246,17 @@ fn check_standings(report: &Value) -> Result<()> {
             "{job}: a real bug counted as false"
         );
     }
-    let sum = |rows: &Value, key: &str| -> Result<f64> {
-        let rows = rows.as_object().context("missing rows")?;
-        Ok(rows.values().filter_map(|row| row[key].as_f64()).sum())
-    };
     let jobs = jobs.as_object().context("missing standings")?;
-    let billed = jobs.values().map(|models| sum(models, "usd"));
-    let billed: f64 = billed.sum::<Result<_>>()?;
-    let spent = sum(&report["models"], "estimated_usd")?;
+    let mut billed = 0.0;
+    for job in jobs.values() {
+        let models = job.as_object().context("missing rows")?;
+        for model in models.values() {
+            billed += model["usd"].as_f64().context("unpriced model")?;
+        }
+    }
+    let spent = report["north_star"]["total_usd"]
+        .as_f64()
+        .context("missing bill")?;
     assert!((billed - spent).abs() < 1e-9, "a call without a job");
     Ok(())
 }

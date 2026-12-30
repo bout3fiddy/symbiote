@@ -732,7 +732,9 @@ impl crate::Snapshot {
             learning: plan.advice.learning,
             ..Guidance::default()
         };
-        let history = self.repo.history(&policy, 0.0, Some(&plan.base))?;
+        let history = self
+            .repo
+            .history(&policy, Default::default(), Some(&plan.base))?;
         let runtime = plan.recipe.runtime;
         let mut files = vec![];
         for path in beside {

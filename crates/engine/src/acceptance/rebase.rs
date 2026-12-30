@@ -640,7 +640,8 @@ impl Claimed {
             }
             same.plan
                 .standings
-                .pressed(step.severity().need(workers.need()));
+                .priced(same.plan.economy.books.lambda, step.severity());
+            same.plan.standings.pressed(workers.need());
         }
         same.attempt(repo, self, (&trace, step), workers)
     }

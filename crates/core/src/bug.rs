@@ -43,13 +43,6 @@ impl Severity {
     pub const fn limit_nano_usd(self) -> u64 {
         NANO_USD_MAX * self.quarters() / Self::Medium.quarters()
     }
-
-    pub fn need(self, plan: f64) -> f64 {
-        assert!(plan.abs() <= 1.0);
-        let need = plan - self.worth().log(crate::standing::NEED);
-        assert!((-2.0..=2.0).contains(&need));
-        need
-    }
 }
 
 const _: () = {

@@ -345,10 +345,10 @@ fn resumed_cost() -> Result<()> {
     }
     let plan = repo.plan(repo.discover(None)?, Runtime::Bun)?;
     let books = plan.economy.books;
-    let total = price(0.058, 2.0);
-    assert!((books.lambda * total - 1.0).abs() < 1e-9);
-    assert!(books.value(0).abs() < 1e-9);
-    assert!((books.value(1) - price(0.018, 1.0) / total).abs() < 1e-9);
+    let total = 0.058;
+    assert!((books.lambda * total - 2.0).abs() < 1e-9);
+    assert!((books.value(0) + 2.0 * price(0.0, 2.0) / total).abs() < 1e-9);
+    assert!((books.value(1) - 2.0 * (0.018 - price(0.0, 1.0)) / total).abs() < 1e-9);
     let mut rows = plan.standings.rows();
     let lost = rows.find(|(job, model, ..)| (*job, *model) == (Action::Repair, MIMO));
     let lost = lost.context("missing failed repair")?.2;
@@ -375,7 +375,7 @@ fn review_prices() -> Result<()> {
     assert!(repo.write("DELETE FROM attempt", [])? > 0);
     let mut votes = repo.plan(repo.discover(None)?, Runtime::Bun)?.standings;
     let mut worth = |price| {
-        votes.priced(price);
+        votes.priced(price, Severity::default());
         [MIMO, QWEN, ERGO, KIMI, GLM].map(|model| {
             let mut rows = votes.rows();
             let own = rows.find(|(job, by, ..)| *job == Action::Review && *by == model);
@@ -972,6 +972,10 @@ fn rescue_score() -> Result<()> {
     assert_eq!(days[0]["points"], 8);
     let rate = days[0]["points_per_usd"].as_f64().context("missing rate")?;
     assert!((rate - 8.0 / 0.110).abs() < 1e-9);
+    let books = repo.plan(repo.discover(None)?, Runtime::Bun)?.economy.books;
+    assert!((rate - books.lambda).abs() < 1e-9);
+    let cost = symbiote_core::economy::price(0.039, 6.5 / 60_000.0);
+    assert!((books.value(1) - (1.0 - rate * cost)).abs() < 1e-9);
     repo.feedback(23, Feedback::FalsePositive)?;
     repo.feedback(24, Feedback::FalsePositive)?;
     assert_eq!(repo.report(5)?["north_star"]["points"], 0);
@@ -1020,13 +1024,12 @@ fn finished_last() -> Result<()> {
         anyhow::Ok(plan.economy.books.lambda)
     };
     let latest = price()?;
-    assert!(latest > 0.5, "discounted the last round to finish");
+    assert!(latest > 1.0, "discounted the last round to finish");
     let tie = "UPDATE run SET record = json_set(record, '$.finished_ms',
         (SELECT record ->> '$.finished_ms' FROM run WHERE id = 1)) WHERE id = 2";
     assert_eq!(repo.write(tie, [])?, 1);
     let tied = price()?;
-    assert!(tied < 0.5, "ignored the run number on a tie");
-    assert!((latest + tied - 1.0).abs() < 1e-9);
+    assert!((tied - 1.0).abs() < 1e-9, "a run number changed the price");
     Ok(())
 }
 
@@ -1044,15 +1047,16 @@ fn remembered() -> Result<()> {
             WHERE run = 1 AND record ->> '$.action' = 'judge'";
         assert_eq!(repo.write(sql, [harm])?, 1);
         let plan = repo.plan(repo.discover(None)?, Runtime::Bun)?;
-        let economy = plan.economy;
-        assert!(economy.books.lambda > 0.0);
-        let writer = economy.next(MODELS, &[], &[], 0);
-        let effort = economy.level(KIMI, 0, None);
-        let books = economy.books;
-        anyhow::Ok((books.lambda, books.value(0), books.value(1), writer, effort))
+        anyhow::Ok(plan.economy.books.lambda)
     };
-    assert_eq!(learned("low")?, learned("critical")?);
-    record(&repo, 2, 0, Outcome::Written, Value::Null)?;
+    let low = learned("low")?;
+    let critical = learned("critical")?;
+    assert!(low > 0.0);
+    assert!((critical - 16.0 * low).abs() < 1e-9, "{low} to {critical}");
+    let mut missed = stage("hunt", "error", &[(QWEN, None, 1)]);
+    missed["meter"]["calls"][0]["reported_usd"] = json!(0.1);
+    record(&repo, 2, 0, Outcome::NoFinding, json!([missed]))?;
+    assert!(learned("critical")? < critical / 2.0);
     let newer = "WITH RECURSIVE newer (id) AS (
             SELECT max(id) + 1 FROM run UNION ALL SELECT id + 1 FROM newer WHERE id < ?1
         ) INSERT INTO run
@@ -1304,32 +1308,31 @@ fn unanswered(
 pub(super) fn severity() {
     use symbiote_core::Severity::{High, Low};
     use symbiote_core::economy::{Economy, Episode, Turn};
-    use symbiote_core::standing::{Truth::Shown, pressure};
+    use symbiote_core::standing::Truth::Shown;
 
     let choose = |harm: symbiote_core::Severity, same: bool| {
-        let price = pressure(harm.need(0.0));
         let runs = (0..40).map(|nr| {
             let dear = nr % 2 == 0;
             let usd = if dear { 0.04 } else { 0.01 };
             Episode {
                 id: nr + 1,
                 weight: 1.0,
-                recent: 1.0,
+                points: u64::from(dear || nr % 4 == 1) * Severity::Medium.quarters(),
                 is_landed: dear || nr % 4 == 1,
                 spent: usd + 0.05,
                 turns: vec![Turn {
                     writer: if dear && !same { ERGO } else { KIMI }.into(),
                     effort: if dear { Effort::High } else { Effort::Low },
                     word: None,
-                    cost: usd * price,
+                    cost: usd,
                     ..Turn::default()
                 }],
             }
         });
-        let economy = Economy::new(runs.collect(), &Default::default(), None);
+        let economy = Economy::new(runs.collect(), &Default::default(), None, harm);
         let model = economy.next(&[ERGO, KIMI], &[], &[], 0);
         let level = economy.level(KIMI, 0, None);
-        assert!((economy.books.lambda - 30.0 / 3.0).abs() < 1e-9);
+        assert!((economy.books.lambda - 60.0 / 3.0).abs() < 1e-9);
         (model, level)
     };
     assert_eq!(choose(Low, false).0, Some(KIMI));
@@ -1345,9 +1348,8 @@ pub(super) fn severity() {
                 votes.spent(job, model, cost, 1.0);
             }
         }
-        votes.priced(1.0);
         let picks = [Low, High].map(|harm| {
-            votes.pressed(harm.need(0.0));
+            votes.priced(4.0, harm);
             votes.line(job, &[KIMI, ERGO], &[])[0]
         });
         assert_eq!(picks, [KIMI, ERGO], "{job:?}");

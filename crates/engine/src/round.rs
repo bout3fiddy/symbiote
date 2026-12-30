@@ -1029,7 +1029,7 @@ impl Round {
             repo.remind(&run, &mut sheet)?;
         }
         if matches!(step, Step::Judge(_) | Step::Repair(_) | Step::Review(_)) {
-            repo.rank(&mut self.plan, step.severity().need(workers.need()))?;
+            repo.rank(&mut self.plan, workers.need(), step.severity())?;
         }
         sheet.word = run.approved(Action::Judge).and_then(|judge| judge.effort);
         let nth = (&step, run.stages.len(), &self.plan);

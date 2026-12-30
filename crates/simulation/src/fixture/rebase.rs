@@ -616,7 +616,7 @@ impl Workers for RebaseProbe {
         }
         if matches!(step, Step::Review(_)) {
             assert_eq!(self.need(), script::NEED, "lost on its way");
-            check_need(plan, step.severity().need(script::NEED));
+            check_need(plan, script::NEED);
         }
         let reply = self.inner.execute(step, plan, snapshot, sheet)?;
         Ok(twisted::reply(&mut self.twist, reply, &mut sheet.meter))

@@ -1,6 +1,8 @@
 use super::*;
 use crate::{Trace, journal::Stage, learning::Proven};
 use serde::Deserialize;
+use symbiote_core::Severity;
+use symbiote_core::economy::Economy;
 use symbiote_core::knobs::{KNOBS, SOURCES};
 use symbiote_core::standing::{Standings, weight};
 
@@ -31,7 +33,7 @@ pub(super) struct Totals<'a> {
     usage: UsageTotals,
     errors: Errors,
     standings: [Standings; 2],
-    economy: symbiote_core::economy::Economy,
+    economy: Economy,
     known: Proven,
 }
 
@@ -91,19 +93,21 @@ impl<'a> Totals<'a> {
         };
         totals.enroll(runs)?;
         let mut episodes = crate::learning::Episodes::default();
-        for trace in runs.iter().rev() {
+        for trace in runs {
             episodes.record(trace, &totals.known, now, 0.0);
+        }
+        for trace in runs.iter().rev() {
             totals.record(trace, now);
             totals.rate(trace, now);
             totals.findings(trace);
             totals.score(trace);
         }
-        totals.economy = episodes.economy(&BTreeMap::new(), None);
+        totals.economy = Economy::new(episodes.runs, &BTreeMap::new(), None, Severity::default());
         let [all, recent] = &mut totals.standings;
         totals.known.rate(all, |_| 1.0);
         let weigh = |added_ms| weight(now.saturating_sub(added_ms));
         totals.known.rate(recent, weigh);
-        recent.priced(totals.economy.books.lambda);
+        recent.priced(totals.economy.books.lambda, Severity::default());
         let count = runs.len() as u64;
         assert!(totals.proposals <= count);
         assert!(totals.feedback.values().sum::<u64>() <= count);
@@ -384,13 +388,13 @@ impl<'a> Totals<'a> {
     fn standings(&self) -> Value {
         let [all, recent] = &self.standings;
         let books = &self.economy.books;
-        let (first, fix_usd) = (books.value(0), 1.0 / books.lambda.max(1e-9));
+        let first = books.value(0);
         let mut jobs = BTreeMap::<Action, BTreeMap<&str, Value>>::new();
         for ((job, model, tally, _), now) in all.rows().zip(recent.rows()) {
             assert_eq!((job, model), (now.0, now.1));
             let of = |kind: usize| json!({"tries":tally.tries[kind],"right":tally.right[kind]});
             let worth = match job {
-                Action::Repair => (first + self.economy.gain(model, 0, None, None)) * fix_usd,
+                Action::Repair => first + self.economy.gain(model, 0, None, None),
                 _ => now.3,
             };
             let row = json!({
@@ -410,7 +414,7 @@ impl<'a> Totals<'a> {
             .map(|(arm, round, word)| {
                 let worth = books.value(round) + self.economy.gain(arm.0, round, Some(arm.1), word);
                 json!({"model":arm.0,"effort":arm.1,"round":round,"word":word,
-                   "worth":worth / books.lambda.max(1e-9)})
+                   "worth":worth})
             })
             .collect();
         let elapsed = &self.elapsed;
@@ -569,8 +573,6 @@ impl Usage {
         assert!(self.priced_calls <= self.calls);
         assert_eq!(self.estimated_usd.is_some(), self.estimated_calls > 0);
         assert_eq!(self.known_usd.is_some(), self.priced_calls > 0);
-        m.reported_usd
-            .or_else(|| m.estimated_nano_usd.map(|n| n as f64 / 1e9))
-            .unwrap_or(0.0)
+        m.charged().unwrap_or_default() as f64 / 1e9
     }
 }

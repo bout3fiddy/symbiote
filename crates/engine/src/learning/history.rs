@@ -1,8 +1,8 @@
 use super::*;
 use crate::{Base, Trace, journal, state::Search};
 use serde_json::json;
-use symbiote_core::standing::weight;
-use symbiote_core::{Action, Feedback, HARNESS_EPOCH, Hunt, Lens, Outcome};
+use symbiote_core::{Action, Feedback, HARNESS_EPOCH, Hunt, Lens, Outcome, Severity};
+use symbiote_core::{economy::Economy, standing::weight};
 
 const REPORTED: &str = "WITH RECURSIVE below (id) AS (
         SELECT id FROM line WHERE kind = 'bug' AND added_by IN ('agent', 'idle')
@@ -16,14 +16,14 @@ const OPEN: &str = "SELECT json_array(body ->> '$.target', body ->> '$.claim.tit
     ) ORDER BY id DESC";
 
 impl Repo {
-    pub(crate) fn rank(&self, plan: &mut crate::Plan, need: f64) -> Result<()> {
+    pub(crate) fn rank(&self, plan: &mut crate::Plan, need: f64, harm: Severity) -> Result<()> {
         let policy = Guidance {
             learning: plan.advice.learning,
             starts: self.guidance(None)?.starts,
             ..Guidance::default()
         };
         assert!(need.is_finite());
-        let history = self.history(&policy, need, None)?;
+        let history = self.history(&policy, (need, harm), None)?;
         (plan.standings, plan.economy) = (history.standings, history.economy);
         plan.standings.pressed(need);
         assert!(policy.learning || plan.standings.rows().next().is_none());
@@ -33,7 +33,7 @@ impl Repo {
     pub(crate) fn history(
         &self,
         policy: &Guidance,
-        need: f64,
+        (need, harm): (f64, Severity),
         current: Option<&Base>,
     ) -> Result<History> {
         let mut history = History::default();
@@ -81,9 +81,10 @@ impl Repo {
         if let Some(results) = results {
             survey.finish(&mut history, results);
         }
-        let starts = policy.starts.get(&Action::Repair);
-        history.economy = episodes.economy(starts.unwrap_or(&BTreeMap::new()), Some(seed));
-        history.standings.priced(history.economy.books.lambda);
+        let empty = BTreeMap::new();
+        let starts = policy.starts.get(&Action::Repair).unwrap_or(&empty);
+        history.economy = Economy::new(episodes.runs, starts, Some(seed), harm);
+        history.standings.priced(history.economy.books.lambda, harm);
         let weigh = |added_ms| weight(now_ms.saturating_sub(added_ms));
         history.proven.rate(&mut history.standings, weigh);
         assert!(trace_count as u64 <= journal::WINDOW_MAX);

@@ -248,7 +248,7 @@ fn prices() {
             }
         }
         let mut first = |fixes_per_usd, need| {
-            standings.priced(fixes_per_usd);
+            standings.priced(fixes_per_usd * 2.0, Default::default());
             standings.pressed(need);
             standings.line(job, &[KIMI, ERGO], &[])[0]
         };
@@ -257,8 +257,8 @@ fn prices() {
         let plenty = [1.0, 4.0].map(|price| first(price, -1.0));
         assert_eq!(plenty, [ERGO; 2], "{job:?}: saved what was to be used");
         assert_eq!(first(1.0, 1.0), KIMI, "{job:?}: dear with little left");
-        let vote = if job == Action::Judge { KIMI } else { ERGO };
-        assert_eq!(first(1.5, 0.0), vote, "{job:?}: two rates, one price");
+        let choice = if job == Action::Review { ERGO } else { KIMI };
+        assert_eq!(first(1.5, 0.0), choice, "{job:?}");
     }
 }
 

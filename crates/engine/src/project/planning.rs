@@ -212,7 +212,9 @@ impl<'a> Planning<'a> {
         assert!(matches!(base.head.len(), 40 | 64));
         assert!(!base.branch.is_empty());
         let current = self.is_current.then_some(base);
-        once(&self.history, || self.repo.history(guidance, 0.0, current))
+        once(&self.history, || {
+            self.repo.history(guidance, Default::default(), current)
+        })
     }
 
     pub(crate) fn general(&self) -> Result<&Plan> {

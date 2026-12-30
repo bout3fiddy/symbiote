@@ -166,7 +166,7 @@ fn serious(
                 plan.standings.reviewed(model, None, 10_000_000, 1.0);
             }
             assert_eq!(plan.standings.review_first([ERGO, GLM]), Some(0));
-            plan.standings.pressed(Severity::Critical.need(0.0));
+            plan.standings.pressed(-1.0);
         }
         team.model.faults = Faults::Refuse(reason);
         team.model.parallel_used.store(0, Ordering::SeqCst);
