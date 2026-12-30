@@ -28,7 +28,8 @@ const RESULTS: &str = "WITH recent AS (
             json_array(rule.id, rule.harm, place.body -> '$.files')),
         coalesce(r.record ->> '$.run.hunt', bug.body ->> '$.hunt', r.id),
         r.record ->> '$.run.bug', r.record ->> '$.feedback',
-        CASE WHEN proved AND approved THEN coalesce(t.harm, bug.harm) END, coalesce(cost, 0))
+        CASE WHEN proved AND approved THEN coalesce(t.harm, bug.harm) END, coalesce(cost, 0),
+        CASE WHEN proved THEN t.harm END)
     FROM run r LEFT JOIN totals t ON t.run = r.id
     LEFT JOIN line bug ON bug.id = r.record ->> '$.run.bug'
     LEFT JOIN line place ON place.id = r.record ->> '$.run.row' AND place.kind = 'files'
@@ -53,11 +54,13 @@ struct ResultRow {
     feedback: Option<Feedback>,
     harm: Option<Severity>,
     cost: u64,
+    confirmed: Option<Severity>,
 }
 
 #[derive(Default)]
 pub(super) struct Total {
     pub(super) serious: u32,
+    pub(super) confirmed: Option<Severity>,
     pub(super) cost: u64,
 }
 
@@ -81,9 +84,11 @@ pub(crate) fn searches(db: &Reader, branch: Option<&str>) -> Result<Results> {
         total.cost = total.cost.saturating_add(row.cost);
         if let (Some(bug), Some(harm)) = (row.bug, row.harm)
             && results.judged.insert(bug)
-            && harm >= Severity::High
         {
-            total.serious += (harm.worth() / Severity::High.worth()) as u32;
+            total.confirmed = total.confirmed.max(row.confirmed);
+            if harm >= Severity::High {
+                total.serious += (harm.worth() / Severity::High.worth()) as u32;
+            }
         }
     }
     assert!(results.judged.len() <= rows.len());
@@ -95,7 +100,12 @@ pub(crate) fn searches(db: &Reader, branch: Option<&str>) -> Result<Results> {
             continue;
         }
         let (rule, harm, paths): (_, _, Vec<_>) = match (row.search, row.old) {
-            (Some(s), _) => (s.rule, s.harm, s.files.into_keys().collect()),
+            (
+                Some(Search::Files {
+                    rule, harm, files, ..
+                }),
+                _,
+            ) => (rule, harm, files.into_keys().collect()),
             (_, Some((rule, harm, files))) => {
                 (rule, harm, files.into_iter().map(|f| f.path).collect())
             }

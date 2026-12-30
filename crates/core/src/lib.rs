@@ -14,6 +14,7 @@ pub mod pile;
 mod policy;
 pub mod request;
 pub mod schedule;
+pub mod share;
 pub mod standing;
 pub use learning::*;
 pub use policy::*;

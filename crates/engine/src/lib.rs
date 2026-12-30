@@ -17,11 +17,13 @@ mod sheet;
 pub mod simulator;
 pub use bill::Bill;
 pub use journal::{Check, Meter, STALE, Trace};
+pub use learning::Grant;
 pub use learning::{CHECKS_MAX, GUARDS_ALL_MAX, Guidance, NEIGHBORS_MAX, bounded};
 pub use line::Bug;
 pub use round::list::Piles;
 pub use round::{Held, Round, Task, Unfinished, Working};
 pub use sheet::{Origin, Sheet, Shown};
+pub use state::Search;
 mod remote;
 pub use remote::{Access, Connection, attached, connect, storage_home};
 pub mod process;
@@ -172,6 +174,7 @@ pub struct Options<'a> {
     pub urgent_only: bool,
     pub only_requested: bool,
     pub turn: Option<symbiote_core::Stage>,
+    pub grants: &'a [Grant],
     pub hunts: Hunts,
     pub hunts_per_day: u32,
     pub runtime: Option<Runtime>,

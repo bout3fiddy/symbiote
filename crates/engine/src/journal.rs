@@ -828,8 +828,9 @@ impl Trace {
     pub(crate) fn has_listed(&self) -> bool {
         assert!(self.stages.len() <= STAGES_MAX);
         let is_find = |s: &Stage| s.action == Action::Hunt && s.result == "found";
-        let has_listed = self.run.bug.is_none() && self.stages.iter().any(is_find);
-        assert!(!has_listed || self.run.row.is_some());
+        let has_listed =
+            self.run.bug.is_none() && self.run.row.is_some() && self.stages.iter().any(is_find);
+        assert!(!has_listed || !self.stages.is_empty());
         has_listed
     }
 

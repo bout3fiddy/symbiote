@@ -179,7 +179,12 @@ pub(crate) fn answer(db: &Saving<'_>, bug: u64) -> Result<()> {
     })
 }
 
-pub(crate) fn list(db: &Saving<'_>, plan: &Plan, bug: Bug, parent: Option<u64>) -> Result<Reply> {
+pub(crate) fn list(
+    db: &Saving<'_>,
+    plan: &Plan,
+    bug: Bug,
+    parent: Option<u64>,
+) -> Result<(Reply, Option<u64>)> {
     assert!(bug.claim.is_some());
     assert!(bug.target.is_some());
     assert!(bug.hunt.is_some() || parent.is_none());
@@ -200,17 +205,17 @@ pub(crate) fn list(db: &Saving<'_>, plan: &Plan, bug: Bug, parent: Option<u64>) 
                 WHERE run = ?2 AND who = 'hunt'";
             assert!(db.execute(sql, (id, run))? <= 1);
         }
-        return Ok(Reply::Listed);
+        return Ok((Reply::Listed, Some(id)));
     }
     let Some(words) = report else {
-        return Ok(Reply::KnownFinding);
+        return Ok((Reply::KnownFinding, None));
     };
     if parent.is_none() {
-        return Ok(Reply::Hunt(None));
+        return Ok((Reply::Hunt(None), None));
     }
     (draft.words, draft.added_by) = (words.to_owned(), AGENT.to_owned());
     line::add(db, &draft)?;
-    Ok(Reply::KnownFinding)
+    Ok((Reply::KnownFinding, None))
 }
 
 impl Repo {

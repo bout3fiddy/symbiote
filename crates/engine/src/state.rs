@@ -41,12 +41,17 @@ pub struct Proposal {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct Search {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub after: Option<u64>,
-    pub rule: u64,
-    pub harm: Option<symbiote_core::Severity>,
-    pub files: BTreeMap<String, String>,
+#[serde(rename_all = "snake_case")]
+pub enum Search {
+    Map,
+    #[serde(untagged)]
+    Files {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        after: Option<u64>,
+        rule: u64,
+        harm: Option<symbiote_core::Severity>,
+        files: BTreeMap<String, String>,
+    },
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

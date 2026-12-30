@@ -32,7 +32,9 @@ pub(super) fn episodic_handoff_and_diff_replay() -> Result<()> {
         "phase 0 expected NoFinding"
     );
 
-    let rule = r0.ticket.search.context("no search")?.rule;
+    let Some(symbiote_engine::Search::Files { rule, .. }) = r0.ticket.search else {
+        bail!("no files");
+    };
     repo.mark(&[rule], Some(symbiote_core::Severity::Critical), None, None)?;
     touch_range(&repo, case)?;
     let r1 = run_once(&repo, 1, &mut team)?;

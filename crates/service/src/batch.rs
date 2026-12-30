@@ -489,6 +489,7 @@ impl<H: Host> Pool<'_, H> {
                 urgent_only: false,
                 only_requested: false,
                 turn: None,
+                grants: symbiote_providers::catalog::GRANTS,
                 hunts: Hunts::Follow,
                 hunts_per_day: settings.hunts_per_day,
                 runtime: settings.runtime,

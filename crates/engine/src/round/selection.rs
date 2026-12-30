@@ -167,7 +167,7 @@ fn list_failure(repo: &Repo, plan: &Plan) -> Result<bool> {
             }),
             ..Bug::default()
         };
-        let reply = repo.change(|db| bugs::list(db, &focused, bug, None))?;
+        let (reply, _) = repo.change(|db| bugs::list(db, &focused, bug, None))?;
         if matches!(reply, Reply::Listed) {
             return Ok(true);
         }
@@ -196,11 +196,33 @@ impl state::Search {
             None
         };
         assert!(after.is_none_or(|last| last >= next.id));
-        Ok(Self {
+        Ok(Self::Files {
             after,
             rule: row.parent.context("files of no rule")?,
             harm: next.harm,
             files: place.files.iter().map(version).collect::<Result<_>>()?,
+        })
+    }
+}
+
+impl Grant {
+    pub(super) fn select(&self, ground: &Planning<'_>, hunters: &[&str]) -> Result<Selection> {
+        use symbiote_core::standing::{Seat, Standings, Truth};
+        let mut rank = Standings::default();
+        rank.starts(Action::Hunt, self.prior.0, self.prior.1);
+        for (model, grade, weight) in &ground.history()?.looks {
+            let won = *grade == Some(self.share.reward);
+            rank.tried(Action::Hunt, model, Truth::Shown(won), won, *weight);
+        }
+        let model = rank
+            .pick(Action::Hunt, Seat::Known, hunters, &[])
+            .context("no hunter")?;
+        assert!(hunters.contains(&model));
+        assert!(ground.general()?.basis.is_none());
+        Ok(Selection {
+            search: Some(self.start.clone()),
+            finder: Some(model.into()),
+            ..Selection::default()
         })
     }
 }

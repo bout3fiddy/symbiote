@@ -5,6 +5,7 @@ mod intent;
 mod panel;
 mod places;
 
+use crate::model::Message;
 use crate::verification::proofs;
 use crate::{
     catalog::MODELS,
@@ -175,26 +176,35 @@ fn hunt(
         .pointer_mut("/correction/prior/repair_probe")
         .and_then(Value::as_object_mut)
         .and_then(|claim| claim.remove("severity"));
-    let done = task.checked(model, stage, sheet, |mut data, sheet, desk, _| {
-        if reported && data["finding"]["breaks_invariant"] == false {
-            data["finding"] = Value::Null;
-        }
-        if let Err(why) = take_probe(&mut data, is_mend, desk)? {
-            return Ok(Err(anyhow::anyhow!("invalid probe: {why}")));
-        }
-        let note = clean_summary(data["covered"].as_str().map(str::to_owned));
-        sheet.covered = note.or(sheet.covered.take());
-        let is_own = data["finding"]["breaks_invariant"].as_bool();
-        sheet.is_other = is_own == Some(false);
-        let found = lead(task.plan, data).and_then(|found| {
-            ensure!(
-                is_own.is_some() || is_mend || basis.is_none() || found.is_none(),
-                "invalid finding: breaks_invariant has to be true or false"
-            );
+    let mapped = context::map(task.plan).is_some();
+    let done = task.checked(
+        model,
+        stage,
+        sheet,
+        |mut data, sheet, desk, (_, messages)| {
+            if mapped && let Err(why) = witnessed(task.plan, &mut data, messages) {
+                return Ok(Err(why));
+            }
+            if reported && data["finding"]["breaks_invariant"] == false {
+                data["finding"] = Value::Null;
+            }
+            if let Err(why) = take_probe(&mut data, is_mend, desk)? {
+                return Ok(Err(anyhow::anyhow!("invalid probe: {why}")));
+            }
+            let note = clean_summary(data["covered"].as_str().map(str::to_owned));
+            sheet.covered = note.or(sheet.covered.take());
+            let is_own = data["finding"]["breaks_invariant"].as_bool();
+            sheet.is_other = is_own == Some(false);
+            let found = lead(task.plan, data).and_then(|found| {
+                ensure!(
+                    is_own.is_some() || is_mend || mapped || basis.is_none() || found.is_none(),
+                    "invalid finding: breaks_invariant has to be true or false"
+                );
+                Ok(found)
+            });
             Ok(found)
-        });
-        Ok(found)
-    })?;
+        },
+    )?;
     let found = done?;
     let automated = basis.is_some_and(|basis| basis.request["automated"].is_object());
     if is_mend || reported || automated {
@@ -213,6 +223,43 @@ fn hunt(
     sheet.target = target.filter(|path| *path != task.plan.target);
     assert!(sheet.target.is_none() || claim.is_some());
     Ok(claim)
+}
+
+fn witnessed(plan: &Plan, data: &mut Value, messages: &[Message]) -> Result<()> {
+    assert!(!messages.is_empty());
+    assert!(plan.basis.is_some());
+    if !data.get("finding").is_some_and(Value::is_null) {
+        let path = data["finding"]["target"].as_str();
+        let command = context::shown(&plan.beside(path)?.probe_command);
+        if !failed(messages, &command) || data["finding"]["kind"] != "bug" || path.is_none() {
+            anyhow::bail!(
+                "Report a functional bug with target after {command} fails, or return null"
+            );
+        }
+        if let Some(fields) = data["finding"].as_object_mut() {
+            fields.remove("probe");
+        }
+    }
+    Ok(())
+}
+
+fn failed(messages: &[Message], command: &str) -> bool {
+    assert!(!messages.is_empty());
+    assert!(!command.is_empty());
+    let Some(Message::Tool { id, content }) = messages.last() else {
+        return false;
+    };
+    let calls = messages.iter().rev().find_map(|message| match message {
+        Message::Calls { calls, .. } => Some(calls),
+        _ => None,
+    });
+    let tool = calls
+        .and_then(|calls| calls.last())
+        .filter(|call| call.id == *id);
+    let ran = tool.and_then(|call| crate::desk::asked(&call.arguments));
+    content.starts_with("exit ")
+        && !content.starts_with("exit 0")
+        && ran.is_some_and(|(ran, _)| ran.trim() == command)
 }
 
 fn take_probe(data: &mut Value, is_mend: bool, desk: &mut Desk<'_>) -> Result<Result<(), String>> {

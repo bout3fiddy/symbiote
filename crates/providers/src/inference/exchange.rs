@@ -18,6 +18,8 @@ use symbiote_core::dispatch::{
 use symbiote_core::{Edit, clipped};
 use symbiote_engine::{BudgetStop, Meter, Origin, Plan, Sheet, Snapshot, now_ms};
 
+type Past<'a> = (bool, &'a [Message]);
+
 const CONTEXT_WRAP_BYTES: usize = 880 * 1024;
 const TOOL_BATCH_MAX: usize = 8;
 const GRADES: &str = "Grade by impact alone, regardless of likelihood. Critical means irreversible \
@@ -286,7 +288,7 @@ impl<'a> Exchange<'a> {
         model: &mut M,
         stage: &Value,
         sheet: &mut Sheet,
-        check: impl FnMut(Value, &mut Sheet, &mut Desk<'_>, bool) -> Result<Result<T, E>>,
+        check: impl FnMut(Value, &mut Sheet, &mut Desk<'_>, Past<'_>) -> Result<Result<T, E>>,
     ) -> Result<Result<T, E>> {
         assert!(!self.id.is_empty());
         let mut desk = self.desk();
@@ -319,7 +321,7 @@ impl<'a> Exchange<'a> {
         stage: &Value,
         sheet: &mut Sheet,
         desk: &mut Desk<'_>,
-        mut check: impl FnMut(Value, &mut Sheet, &mut Desk<'_>, bool) -> Result<Result<T, E>>,
+        mut check: impl FnMut(Value, &mut Sheet, &mut Desk<'_>, Past<'_>) -> Result<Result<T, E>>,
     ) -> Result<Result<T, E>> {
         let mut chat = Conversation::begin(&self, stage, desk, model, sheet)?;
         sheet.meter.from_hunt = chat.from_hunt;
@@ -359,7 +361,7 @@ impl<'a> Exchange<'a> {
             if !is_known {
                 self.save(&chat)?;
             }
-            match check(data, sheet, desk, is_known || saved)? {
+            match check(data, sheet, desk, (is_known || saved, &chat.messages))? {
                 Ok(done) => {
                     chat.messages.push(Message::Assistant(draft));
                     chat.original.clone_from(&desk.original);

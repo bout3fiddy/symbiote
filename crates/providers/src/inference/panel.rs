@@ -962,7 +962,7 @@ fn vote(
         stand_in: &|_, _| None,
         ..task
     };
-    let outcome = task.checked(model, stage, local, |said, _, _, saved| {
+    let outcome = task.checked(model, stage, local, |said, _, _, (saved, _)| {
         Ok(Opinion::each(task, said, question, stage, saved))
     });
     let mut calls = local.meter.calls.iter();

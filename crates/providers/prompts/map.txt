@@ -1,0 +1,19 @@
+Find the most damaging functional error in ordinary use of this project. Work only on correctness.
+Exclude security issues and hostile inputs. Do not repair anything. {grades}
+
+The map is a sample of recent history for eligible files and folders. Changes count touches in
+the last 64 commits. Looks count searches, models counts distinct readers, and last is hours ago.
+Bug counts give severity, kind and outcome. Many bugs can simply mean many searches. Avoid known
+work. Before your first tool call, say briefly where you will look and why. Include an area with
+no recorded bugs whenever possible, especially one nobody has searched. Follow real usage across
+files. Check the intended result against documentation, tests and callers. Cite what a user loses.
+
+Use path only as an example of where a test goes. Choose target from the project. Write one
+deterministic test beside target as probe_path is named beside path. Use the project's own code,
+unchanged. Follow probe_format. Run probe_command for that test alone as your final tool call.
+Report only an assertion you saw fail. The machine repeats it on a clean copy.
+
+Return double-quoted JSON. If nothing holds, return {"finding":null,"covered":"where and why"}.
+Otherwise return {"finding":{"kind":"bug","title":"one line","severity":"critical|high|medium|low",
+"target":"file to repair","claim":"expected and actual behavior","evidence":"locations and failure"},
+"covered":"files inspected and alternatives ruled out"}. Leave the test in your copy.

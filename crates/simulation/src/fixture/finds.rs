@@ -1,3 +1,4 @@
+mod field;
 use super::hunt::{Crew, PASSING, files, found, nothing, one, told_otherwise, work};
 use super::intent::{commit, cut_off, ends, killed, listed, quarters, revive};
 use super::standings::{record, stage};
@@ -17,6 +18,11 @@ type Hunters = Team<Crew<'static>, Disposable>;
 
 pub(super) fn replay() -> Result<()> {
     parts(&[
+        field::areas,
+        field::money,
+        field::empty,
+        || field::entrance(true),
+        || field::entrance(false),
         || three_finds(false),
         || three_finds(true),
         separate_finders,

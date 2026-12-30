@@ -67,6 +67,7 @@ impl Repo {
         if current.is_some() {
             let results = searches(&db, Some(&base.branch))?;
             history.lens = history.proven.lens(&traces, &reported, &results, now_ms);
+            history.looks = results.looks(&traces, now_ms);
             history.searches = results.searches;
         }
         for trace in traces {
@@ -266,5 +267,32 @@ impl History {
         }
         assert!(advice.open_findings.len() <= OPEN_FINDINGS_MAX);
         assert!(advice.open_findings.len() <= self.open.len());
+    }
+}
+
+impl search::Results {
+    fn looks(
+        &self,
+        traces: &[Trace],
+        now_ms: u64,
+    ) -> Vec<(String, Option<symbiote_core::Severity>, f64)> {
+        let looks: Vec<_> = traces
+            .iter()
+            .filter_map(|run| {
+                let hunt = run
+                    .stages
+                    .iter()
+                    .find(|s| s.action == Action::Hunt && s.is_done())?;
+                if matches!(run.outcome, Some(Outcome::Interrupted | Outcome::Stale)) {
+                    return None;
+                }
+                let when = now_ms.saturating_sub(hunt.started_ms);
+                let confirmed = self.totals.get(&run.run.id)?.confirmed;
+                Some((hunt.meter.model.clone()?, confirmed, weight(when)))
+            })
+            .collect();
+        assert!(looks.len() <= traces.len());
+        assert!(looks.iter().all(|(_, _, weight)| *weight <= 1.0));
+        looks
     }
 }

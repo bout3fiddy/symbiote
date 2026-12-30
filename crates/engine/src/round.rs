@@ -196,6 +196,13 @@ impl<'a> Controller<'a> {
         assert!(is_fast || begun.is_none_or(|(_, rank, _)| rank != Rank::Urgent));
         let first = look.fresh(due);
         for rank in [Rank::Urgent, Rank::Report, Rank::Asked, Rank::Own] {
+            if rank == Rank::Own
+                && first.is_none_or(|first| first >= rank)
+                && due.is_none_or(|(_, r, _)| r >= rank)
+                && let Some(round) = self.funded(&look, hunters, ground)?
+            {
+                return Box::new(round).begin(self, rank, hunters);
+            }
             let open = due.is_none_or(|(_, old, order)| order.is_none() && old > rank);
             let open = open && (hunts_lead || !is_fast || rank != Rank::Own);
             if (first == Some(rank) || first.is_none() && open)
@@ -208,19 +215,71 @@ impl<'a> Controller<'a> {
             if self.options.checks == Some(true) || self.options.only_requested || !is_fast {
                 return Ok(None);
             }
-            let round = self.simulate(&look).unwrap_or_else(|error| {
-                eprintln!("Left the simulator out: {error:#}");
-                None
-            });
-            let round = match round {
-                None => self.start(&mut look, hunters, Rank::Quiet, tried, ground)?,
-                round => round,
-            };
-            return round.map_or(Ok(None), |round| {
-                Box::new(round).begin(self, Rank::Quiet, hunters)
-            });
+            return self.idle(look, hunters, tried, ground);
         };
         self.go_on(held, (id, rank), hunters, tried)
+    }
+
+    fn idle(
+        &mut self,
+        mut look: Look,
+        hunters: &[&str],
+        tried: &mut Option<Tried>,
+        ground: &mut Ground<'a>,
+    ) -> Result<Option<Turn>> {
+        assert!(!self.options.only_requested);
+        assert!(self.options.turn.is_none());
+        let round = self.simulate(&look).unwrap_or_else(|error| {
+            eprintln!("Left the simulator out: {error:#}");
+            None
+        });
+        let round = match round {
+            None => self.start(&mut look, hunters, Rank::Quiet, tried, ground)?,
+            round => round,
+        };
+        round.map_or(Ok(None), |round| {
+            Box::new(round).begin(self, Rank::Quiet, hunters)
+        })
+    }
+
+    fn funded(
+        &mut self,
+        look: &Look,
+        hunters: &[&str],
+        known: &mut Ground<'a>,
+    ) -> Result<Option<Round>> {
+        let options = &self.options;
+        if !look.can_hunt
+            || options.only_requested
+            || hunters.is_empty()
+            || options.turn == Some(Stage::Fix)
+            || !look.line.seats.has(Action::Hunt)
+        {
+            return Ok(None);
+        }
+        for grant in options.grants {
+            let sql = "SELECT json_quote(id) FROM run WHERE record ->> '$.outcome' IS NULL
+                AND record ->> '$.run.search' IS NOT NULL AND record -> '$.run.search' = ?1
+                AND record ->> '$.run.bug' IS NULL LIMIT 1";
+            let active = self
+                .repo
+                .read::<u64>(sql, [json!(grant.start).to_string()])?;
+            if !active.is_empty() {
+                continue;
+            }
+            let budget = self.repo.portion(grant, now_ms()?)?;
+            if budget.spent >= budget.limit {
+                continue;
+            }
+            let ground = self.ground(known)?;
+            let selection = grant.select(ground, hunters)?;
+            let mut plan = ground.general()?.clone();
+            plan.hunter_model.clone_from(&selection.finder);
+            assert!(plan.hunter_model.is_some());
+            assert!(selection.row.is_none());
+            return self.open(plan, Step::Hunt, selection).map(Some);
+        }
+        Ok(None)
     }
 
     fn go_on(
@@ -360,9 +419,7 @@ impl<'a> Controller<'a> {
             line: Repo::queue(&db, now_ms, which, None, &[])?,
             paused: Repo::paused(&db, now_ms, which)?,
             ordinary_ms: (!is_fast).then_some(now_ms),
-            can_hunt: options.can_ask
-                && options.hunts != Hunts::Wait
-                && Repo::hunts(&db, now_ms)? < options.hunts_per_day,
+            can_hunt: options.can_ask && Repo::hunts(&db, now_ms)? < options.hunts_per_day,
         };
         if let Some(checks) = options.checks {
             look.line
@@ -412,7 +469,11 @@ impl<'a> Controller<'a> {
         tried: &mut Option<Tried>,
         ground: &mut Ground<'a>,
     ) -> Result<Option<Round>> {
-        let (line, can_ask, can_hunt) = (&look.line, self.options.may_ask(rank), look.can_hunt);
+        let (line, can_ask, can_hunt) = (
+            &look.line,
+            self.options.may_ask(rank),
+            look.can_hunt && self.options.hunts != Hunts::Wait,
+        );
         assert!(can_ask || !can_hunt);
         let is_turn = rank == Rank::Quiet || rank == Rank::Own && self.options.turn.is_none();
         let is_open = can_ask && is_turn;
@@ -953,7 +1014,8 @@ impl Round {
             Step::Review(_) => repo.given(Kind::Approval, self.row.as_ref().map(|row| row.id))?,
             _ => None,
         };
-        let result = self.install(&step).and_then(|()| match (&step, &given) {
+        let ready = self.prepare(repo, &step);
+        let result = ready.and_then(|()| match (&step, &given) {
             (_, Some(row)) => self.snapshot.hand_in(&self.plan, row, &mut sheet),
             (Step::Publish(candidate), _) => self.publish(repo, candidate),
             (Step::Simulate(slice), _) => self.simulate(repo, workers, (&step, slice), &mut sheet),
@@ -976,7 +1038,14 @@ impl Round {
         }
     }
 
-    fn install(&mut self, step: &Step) -> Result<()> {
+    fn prepare(&mut self, repo: &Repo, step: &Step) -> Result<()> {
+        if let (Step::Hunt, Some(Search::Map), None) = (step, &self.ticket.search, self.ticket.bug)
+        {
+            self.plan.basis = Some(Basis {
+                request: json!({"map":repo.search_map(&self.plan)?}),
+                ..Basis::default()
+            });
+        }
         let (Step::Verify(fix) | Step::Review(fix) | Step::Publish(fix)) = step else {
             return Ok(());
         };
@@ -1020,6 +1089,23 @@ impl Round {
         Ok(Reply::Publish { branch, commit })
     }
 
+    fn focus(&mut self, repo: &Repo, sheet: &mut Sheet, claim: &Claim) -> Result<()> {
+        if let Some(target) = sheet.target.take() {
+            let runtime = self.plan.recipe.runtime;
+            let inventory = repo.discover_base(self.plan.base.clone(), Some(runtime))?;
+            let model = self.next.hunter.as_deref();
+            self.plan = repo.plan_for_target(inventory, runtime, &target, None, model)?;
+            self.snapshot = repo.snapshot(&self.plan)?;
+            self.ticket.target = target;
+        }
+        self.plan.basis = None;
+        self.plan.keep_to(claim);
+        self.ticket.finder.clone_from(&sheet.meter.model);
+        assert_eq!(self.plan.target, self.ticket.target);
+        assert_eq!(self.plan.base, self.ticket.base);
+        Ok(())
+    }
+
     fn record(
         &mut self,
         repo: &Repo,
@@ -1031,6 +1117,9 @@ impl Round {
         assert!(self.ticket.proposal.is_none());
         if let (Step::Simulate(slice), Reply::Simulate(verdict)) = (&self.next.step, &reply) {
             repo.sliced(&self.plan, slice, verdict)?;
+        }
+        if let (None, None, Reply::Hunt(Some(claim))) = (self.ticket.row, self.ticket.bug, &reply) {
+            self.focus(repo, &mut sheet, claim)?;
         }
         repo.recheck(&self.plan, &mut reply, &mut sheet)?;
         reading.observe(&self.plan, &self.snapshot, &sheet);
@@ -1090,7 +1179,10 @@ impl Round {
         let attempts = &mut self.next.attempts;
         attempts.observe(&step, &mut reply, &mut sheet, &self.plan);
         self.adopt(db, &mut reply, &mut sheet)?;
-        let revise = self.next.attempts.retry(&step, &reply, &sheet);
+        let revise = self
+            .ticket
+            .bug
+            .and_then(|_| self.next.attempts.retry(&step, &reply, &sheet));
         let is_partial = sheet.meter.differential_pass || sheet.fast;
         let over = std::mem::take(&mut sheet.over);
         self.note(db, (&step, &reply), sheet, changed)?;
@@ -1225,8 +1317,13 @@ impl Round {
         };
         let next = step.advance_reviewed(reply, approved);
         let mut next = next.map_err(|_| anyhow::anyhow!("reply belongs to another stage"))?;
-        if is_hunt {
+        if is_hunt && self.ticket.row.is_some() {
             next = self.hunt_on(db, next)?;
+        }
+        if let (None, Step::Judge(proof)) = (self.ticket.bug, &next) {
+            next = self
+                .enter_proof(db, proof)?
+                .map_or(Step::Stop(Outcome::Duplicate), |_| next);
         }
         if is_whole && matches!(next, Step::Stop(_)) && !rest.is_empty() {
             self.spent(db, &rest)?;
@@ -1238,6 +1335,36 @@ impl Round {
         }
         self.evidence(db, &next)?;
         Ok(next)
+    }
+
+    fn finding(&self, claim: &Claim, target: Option<String>, finder: Option<String>) -> Bug {
+        assert_eq!(self.ticket.target, self.plan.target);
+        assert!(self.ticket.bug.is_none());
+        Bug {
+            target: target.or_else(|| Some(self.plan.target.clone())),
+            runtime: Some(self.plan.recipe.runtime),
+            claim: Some(claim.clone()),
+            finder,
+            hunt: Some(self.ticket.id),
+            ..Bug::default()
+        }
+    }
+
+    fn enter_proof(&mut self, db: &Saving<'_>, proof: &Proof) -> Result<Option<u64>> {
+        assert!(self.ticket.bug.is_none());
+        assert!(!proof.failure.is_empty());
+        let id = self.ticket.id;
+        let bug = self.finding(&proof.claim, None, self.ticket.finder.clone());
+        let (_, Some(bug)) = bugs::list(db, &self.plan, bug, None)? else {
+            return Ok(None);
+        };
+        line::take(db, bug, id, now_ms()?)?;
+        self.ticket.bug = Some(bug);
+        journal::update(db, id, |trace| {
+            trace.run.clone_from(&self.ticket);
+            Ok(())
+        })?;
+        Ok(Some(bug))
     }
 
     fn hunt_on(&self, db: &Saving<'_>, next: Step) -> Result<Step> {
@@ -1261,25 +1388,16 @@ impl Round {
         if let Some(files) = sheet.read.take() {
             line::note_read(db, &self.ticket, files)?;
         }
-        let (None, Reply::Hunt(Some(claim)) | Reply::Recurrence(claim)) =
-            (self.ticket.bug, &*reply)
+        let (Some(_), None, Reply::Hunt(Some(claim)) | Reply::Recurrence(claim)) =
+            (self.ticket.row, self.ticket.bug, &*reply)
         else {
             return Ok(());
         };
-        assert!(self.ticket.row.is_some());
         assert!(self.ticket.proposal.is_none());
-        let target = sheet.target.take();
-        let bug = Bug {
-            target: target.or_else(|| Some(self.plan.target.clone())),
-            runtime: Some(self.plan.recipe.runtime),
-            claim: Some(claim.clone()),
-            finder: sheet.meter.model.clone(),
-            hunt: Some(self.ticket.id),
-            ..Bug::default()
-        };
+        let bug = self.finding(claim, sheet.target.take(), sheet.meter.model.clone());
         let parent = self.ticket.row.filter(|_| !sheet.is_other);
         sheet.meter.summary = Some(claim.title.clone());
-        match bugs::list(db, &self.plan, bug, parent)? {
+        match bugs::list(db, &self.plan, bug, parent)?.0 {
             Reply::Listed if matches!(reply, Reply::Recurrence(_)) => {}
             Reply::Listed => *reply = Reply::Listed,
             known => {

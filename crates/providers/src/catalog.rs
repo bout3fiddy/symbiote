@@ -12,6 +12,16 @@ pub const GLM_FLASH: &str = "glm-5.3-flash";
 
 pub const MODELS: &[&str] = &[ERGO, GLM, KIMI, DEEPSEEK, INKLING, QWEN, MIMO, GLM_FLASH];
 
+pub const GRANTS: &[symbiote_engine::Grant] = &[symbiote_engine::Grant {
+    start: symbiote_engine::Search::Map,
+    share: symbiote_core::share::Share {
+        floor: 5,
+        ceiling: 20,
+        reward: symbiote_core::Severity::Critical,
+    },
+    prior: (ERGO, [1, 1]),
+}];
+
 const RATE_NANO_USD_MAX: u64 = 4_000;
 const HUNDREDTHS_PER_NANO: u64 = 100;
 const _: () = {

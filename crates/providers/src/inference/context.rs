@@ -162,7 +162,18 @@ fn redact(proof: &mut Value, is_writer: bool) {
     }
 }
 
+pub(super) fn map(plan: &Plan) -> Option<&str> {
+    let basis = plan.basis.as_ref()?;
+    let map = basis.request["map"].as_str()?;
+    assert!(map.len() <= symbiote_engine::PLACES_BYTES_MAX);
+    assert!(basis.rows.is_empty());
+    Some(map)
+}
+
 fn hunting(plan: &Plan) -> String {
+    if map(plan).is_some() {
+        return include_str!("../../prompts/map.txt").into();
+    }
     let rules = include_str!("../../prompts/hunt.txt");
     let objective = match (&plan.basis, plan.lens) {
         (Some(basis), _) if basis.request["report"].is_string() => {
@@ -350,6 +361,9 @@ fn rules(step: &Step, plan: &Plan, is_mend: bool) -> Vec<String> {
     assert!(plan.basis.is_none() || !rules.is_empty());
     let mut said = vec![];
     let rules = rules.into_iter().map(|(own, mut request)| {
+        if let Some(map) = request["map"].as_str() {
+            return map.to_owned();
+        }
         let overruled = ["", OVERRULED][usize::from(request["overruled"].is_array())];
         let premise = premise(&request);
         let told = if said.contains(&premise) { "" } else { premise };
@@ -414,6 +428,9 @@ pub(crate) fn shown(command: &[String]) -> String {
 }
 
 fn guidance(step: &Step, plan: &Plan) -> Value {
+    if map(plan).is_some() {
+        return json!({"expectations":plan.advice.expectations});
+    }
     let mut told = json!(plan.advice);
     let used: &[&str] = match step {
         Step::Judge(_) => &["expectations", "fixed_here", "refuted_claims"],
@@ -496,6 +513,10 @@ fn focused(
     let nearby = (is_fast && !has_test).then(|| NEARBY.to_owned());
     let checks = checks.iter().map(|command| shown(command)).chain(nearby);
     let checks: Vec<_> = checks.collect();
+    if map(plan).is_some() {
+        return Ok(json!({"path":plan.target,"probe_path":probe_path,
+            "probe_command":shown(&probe_command),"checks":checks}));
+    }
     let source = page(&snapshot.source);
     assert!(source.len() <= snapshot.source.len());
     let mut focused = json!({
