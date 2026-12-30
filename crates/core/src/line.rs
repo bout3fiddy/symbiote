@@ -103,7 +103,7 @@ pub struct Waiting {
 
 impl Waiting {
     pub fn automatic(&self) -> bool {
-        self.rank == Rank::Own && !self.is_idle && self.kind == Kind::Files
+        self.kind == Kind::Files && self.takes_turn()
     }
 
     pub fn is_urgent(&self) -> bool {
@@ -285,28 +285,15 @@ pub fn is_quiet(waiting: &[Waiting], seats: &Seats) -> bool {
 
 fn check_marks(waiting: &[Waiting]) {
     assert!(waiting.iter().all(|row| row.id > 0));
-    assert!(
-        waiting
-            .iter()
-            .all(|row| row.looks == 0 || row.kind == Kind::Files)
-    );
-    assert!(
-        waiting
-            .iter()
-            .all(|row| !row.is_again || row.kind <= Kind::Files)
-    );
-    let is_kind = |is_so: bool, row: &Waiting, kind| !is_so || row.kind == kind;
-    assert!(waiting.iter().all(|row| is_kind(
-        row.after.is_some() || row.is_spare,
-        row,
-        Kind::Files
-    )));
+    let looked = |row: &Waiting| row.looks == 0 || row.kind == Kind::Files;
+    let again = |row: &Waiting| !row.is_again || row.kind <= Kind::Files;
+    let own = |row: &Waiting| row.after.is_none() && !row.is_spare || row.kind == Kind::Files;
     let may_wait = [Kind::Bug, Kind::Proof, Kind::Behaviour];
-    assert!(
-        waiting
-            .iter()
-            .all(|row| !row.is_behind || may_wait.contains(&row.kind))
-    );
+    let behind = |row: &Waiting| !row.is_behind || may_wait.contains(&row.kind);
+    assert!(waiting.iter().all(looked));
+    assert!(waiting.iter().all(again));
+    assert!(waiting.iter().all(own));
+    assert!(waiting.iter().all(behind));
 }
 
 #[derive(Debug, Default)]

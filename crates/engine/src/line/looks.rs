@@ -274,19 +274,6 @@ fn best(is_bug: bool, ends: Vec<Option<Outcome>>) -> (Option<Outcome>, bool) {
     (end, is_open)
 }
 
-fn passed_by(db: &Saving<'_>, ticket: &Ticket) -> Result<()> {
-    let row = taken(db, ticket)?.context("another run has the row")?;
-    assert!(matches!(row.body, Body::Files(_)));
-    assert_eq!(row.run, Some(ticket.id));
-    let before: u32 = db.query_row(PASSED_BY, (row.id, ticket.id), |row| row.get(0))?;
-    let is_told = report(db, &row)?.is_some();
-    if before > 0 && !is_told || tries(db, &row)?[0] >= LOOKS_MAX {
-        close(db, &row, Outcome::Interrupted)
-    } else {
-        put_back(db, &row, 0)
-    }
-}
-
 pub(crate) fn settle(db: &Saving<'_>, ticket: &Ticket, end: Outcome) -> Result<()> {
     assert!(ticket.row.is_some());
     assert!(ticket.bug.is_none());
@@ -305,7 +292,14 @@ pub(crate) fn settle(db: &Saving<'_>, ticket: &Ticket, end: Outcome) -> Result<(
         return end.map_or(Ok(()), |end| looked(db, &row, end, true));
     }
     if !finds.is_empty() {
-        return passed_by(db, ticket);
+        assert!(matches!(row.body, Body::Files(_)));
+        assert_eq!(row.run, Some(ticket.id));
+        let before: u32 = db.query_row(PASSED_BY, (row.id, ticket.id), |row| row.get(0))?;
+        let is_told = report(db, &row)?.is_some();
+        if before > 0 && !is_told || tries(db, &row)?[0] >= LOOKS_MAX {
+            return close(db, &row, Outcome::Interrupted);
+        }
+        return put_back(db, &row, 0);
     }
     if end == Outcome::Interrupted {
         return rest(db, ticket);

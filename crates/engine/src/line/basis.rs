@@ -12,7 +12,7 @@ use symbiote_core::line::{LOOKS_MAX, STANDING, due_again};
 use symbiote_core::pile::{LISTED_MAX, Listed};
 use symbiote_core::{Lens, Outcome::Disputed, Step, clipped};
 
-pub(super) const KNOWN_BYTES_MAX: [usize; 2] = [24 * 1024, 48 * 1024];
+const KNOWN_BYTES_MAX: [usize; 2] = [24 * 1024, 48 * 1024];
 pub(super) const KNOWN_MAX: u32 = 1024;
 const RULES_MAX: u32 = 4;
 const HINTS_MAX: usize = 3;
@@ -424,7 +424,7 @@ impl Repo {
         let (text, request) = (&basis.text, &mut basis.request);
         match step {
             Step::Read => {
-                let known = self.known(Kind::Behaviour, source, KNOWN_BYTES_MAX[0])?;
+                let known = self.known(Kind::Behaviour, source)?;
                 request["known"] = json!(known);
             }
             Step::Derive if matches!(row.body, Body::Project(_)) => {
@@ -439,7 +439,7 @@ impl Repo {
                 }
             }
             Step::Derive => {
-                let known = self.known(Kind::Invariant, source, KNOWN_BYTES_MAX[1])?;
+                let known = self.known(Kind::Invariant, source)?;
                 request["known"] = json!(known);
                 let others = self.read::<String>(SIBLINGS, (row.id, SIBLINGS_MAX))?;
                 request["others"] = json!(others);
@@ -540,13 +540,9 @@ impl Repo {
         Ok(books)
     }
 
-    pub(super) fn known(
-        &self,
-        kind: Kind,
-        source: Option<&str>,
-        bytes_max: usize,
-    ) -> Result<Vec<String>> {
-        assert!(bytes_max <= KNOWN_BYTES_MAX[1]);
+    pub(super) fn known(&self, kind: Kind, source: Option<&str>) -> Result<Vec<String>> {
+        assert!(matches!(kind, Kind::Behaviour | Kind::Invariant));
+        let bytes_max = KNOWN_BYTES_MAX[usize::from(kind == Kind::Invariant)];
         let kind = json!(kind);
         let known = self.read::<String>(KNOWN, (kind.as_str(), source, KNOWN_MAX))?;
         assert!(known.len() <= KNOWN_MAX as usize);

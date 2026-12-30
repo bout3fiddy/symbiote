@@ -1,4 +1,4 @@
-use super::basis::{KNOWN_BYTES_MAX, KNOWN_MAX, fitting, shelved};
+use super::basis::{KNOWN_MAX, fitting, shelved};
 use super::documents::renew;
 use super::*;
 use crate::Plan;
@@ -136,7 +136,7 @@ impl Repo {
         if books > 0 {
             return Ok(None);
         }
-        let known = self.known(Kind::Behaviour, None, KNOWN_BYTES_MAX[0])?;
+        let known = self.known(Kind::Behaviour, None)?;
         assert!(known.len() <= KNOWN_MAX as usize);
         Ok(Some(Basis {
             rows: vec![row.clone()],
