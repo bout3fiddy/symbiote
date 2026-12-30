@@ -641,6 +641,10 @@ fn no_bloat() -> Result<()> {
     team.tidy(&project, run)?;
     assert!(of_another.exists(), "took the copy of another run");
     symbiote_providers::machine::tidy(&FOLDERS, &project, None)?;
+    assert!(of_another.exists(), "lost an unfinished copy on restart");
+    let ended = "DELETE FROM run WHERE id = ?1";
+    assert_eq!(repo.write(ended, [run + 1])?, 1);
+    symbiote_providers::machine::tidy(&FOLDERS, &project, None)?;
     assert!(!of_another.exists(), "left a copy behind");
     assert_eq!(talks(&own), 1, "took the copy of an open run");
     let end = "UPDATE run SET record = json_set(record, '$.outcome', 'interrupted') WHERE id = ?1";

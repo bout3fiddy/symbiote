@@ -271,7 +271,7 @@ impl Machine for Shelf {
         if let ["discard", name] = args {
             NAMES.with_borrow_mut(|names| {
                 assert!(names.iter().all(|one| one.starts_with("talk-")));
-                assert_eq!(names.pop().as_deref(), Some(*name));
+                assert_eq!(names.extract_if(.., |one| one == name).count(), 1);
             });
             FREE_GB.set(10);
             return FOLDERS.call(&["drop", name], input, kept, secs);
@@ -419,7 +419,7 @@ pub(super) fn full_disk() -> Result<()> {
     let (run, actions) = resume::next_round(&repo, case, "supported")?;
     assert_eq!((run.ticket.id, run.outcome), (1, Outcome::Ready));
     assert_eq!(actions.first(), Some(&Action::Prove));
-    desk::evicted()
+    desk::kept_on_disk()
 }
 
 fn caches() -> Result<()> {
@@ -451,7 +451,7 @@ fn caches() -> Result<()> {
         old.into(),
         "temp-in-use".into(),
     ]);
-    assert!(make_room(&Shelf)?);
+    assert!(make_room(&Shelf, None)?);
     assert_eq!(NAMES.take(), [new, old, "temp-in-use"]);
     for name in [new, old] {
         let root = FOLDERS.project(name);
@@ -471,13 +471,13 @@ fn caches() -> Result<()> {
     Ok(())
 }
 
-pub(super) fn evict(name: &str) -> Result<()> {
+pub(super) fn evict(repo: &Repo, name: &str) -> Result<()> {
     assert!(FOLDERS.project(name).exists());
     fs::create_dir_all(FOLDERS.project(NEWEST))?;
     FREE_GB.set(3);
     NAMES.set(vec![NEWEST.into(), name.into(), "temp-in-use".into()]);
     assert!(
-        !make_room(&Shelf)?,
+        !make_room(&Shelf, Some(&repo.project()))?,
         "discarded while another copy was in use"
     );
     assert!(FOLDERS.project(name).exists());
@@ -485,10 +485,31 @@ pub(super) fn evict(name: &str) -> Result<()> {
         NAMES.with_borrow_mut(Vec::pop).as_deref(),
         Some("temp-in-use")
     );
-    assert!(make_room(&Shelf)?);
+    let done = "INSERT INTO run (id, record, written)
+        SELECT ?1, json_set(record, '$.outcome', 'interrupted'), -?1 FROM run WHERE id = 1";
+    let [closed, saved] = [2, 3].map(|id| name.replacen("-1-", &format!("-{id}-"), 1));
+    for (id, copy) in [(3, &saved), (2, &closed)] {
+        assert_eq!(repo.write(done, [id])?, 1);
+        fs::create_dir_all(FOLDERS.project(copy))?;
+        NAMES.with_borrow_mut(|names| names.insert(0, copy.clone()));
+    }
+    let keep = "INSERT INTO talk SELECT 3, who, step,
+        json_set(record, '$.copy', ?1, '$.answer', json('{}')) FROM talk WHERE run = 1";
+    assert_eq!(repo.write(keep, [&saved])?, 1);
+    assert!(make_room(&Shelf, Some(&repo.project()))?);
+    assert!(!FOLDERS.project(&closed).exists(), "left the finished copy");
+    FREE_GB.set(3);
+    assert!(
+        !make_room(&Shelf, Some(&repo.project()))?,
+        "evicted an unfinished run"
+    );
     assert!(INHERITED.take().is_some());
-    assert_eq!(NAMES.take(), [NEWEST]);
-    assert!(!FOLDERS.project(name).exists());
+    assert_eq!(NAMES.take(), [saved.as_str(), NEWEST, name]);
+    assert!(FOLDERS.project(&saved).exists(), "lost a saved answer");
+    assert_eq!(repo.write("DELETE FROM talk WHERE run = 3", [])?, 1);
+    assert_eq!(repo.write("DELETE FROM run WHERE id IN (2, 3)", [])?, 2);
+    FOLDERS.call(&["drop", &saved], vec![], [0, 0], 60)?;
+    assert!(FOLDERS.project(name).exists());
     FOLDERS.call(&["drop", NEWEST], vec![], [0, 0], 60)?;
     Ok(())
 }
@@ -497,7 +518,7 @@ pub(super) fn in_use(name: &str) -> Result<()> {
     assert!(name.starts_with("talk-"));
     FREE_GB.set(0);
     NAMES.set(vec![name.into()]);
-    assert!(!make_room(&Shelf)?, "cleaned a copy between commands");
+    assert!(!make_room(&Shelf, None)?, "cleaned a copy between commands");
     assert_eq!(NAMES.take(), [name]);
     Ok(())
 }

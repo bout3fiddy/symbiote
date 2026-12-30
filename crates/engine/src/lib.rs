@@ -40,7 +40,7 @@ pub use git::{Base, Repo, command as git_command, sweep};
 pub use journal::now as now_ms;
 pub use project::{Basis, Patch, Plan, RUNNER, Snapshot, normalized_text};
 pub use state::{LEASE_WAIT, Lease, Proposal, Record, Ticket, Undo, atomic};
-pub use talk::{forget_closed, open_copies, open_runs};
+pub use talk::{finished_runs, forget_closed, open_copies, open_runs};
 
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};

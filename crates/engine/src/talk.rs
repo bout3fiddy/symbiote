@@ -196,6 +196,20 @@ pub fn open_runs(project: &str) -> Result<Vec<u64>> {
     Ok(open)
 }
 
+pub fn finished_runs(project: &str, runs: &[u64]) -> Result<Vec<u64>> {
+    assert!(!project.is_empty());
+    let sql = "SELECT json(id) FROM run WHERE id IN (SELECT value FROM json_each(?1))
+        AND record ->> '$.outcome' IS NOT NULL AND id NOT IN (SELECT run FROM talk)
+        AND id NOT IN (SELECT run FROM line
+            WHERE kind = 'approval' AND state <> 'done' AND run IS NOT NULL)
+        ORDER BY id";
+    let store = database::store(Path::new(project));
+    let finished = store.read::<u64>(sql, [serde_json::to_string(runs)?])?;
+    assert!(finished.len() <= runs.len());
+    assert!(finished.is_sorted());
+    Ok(finished)
+}
+
 pub fn forget_closed(project: &str) -> Result<()> {
     assert!(Path::new(project).is_absolute());
     let dir = Path::new(project).join(WRITING);

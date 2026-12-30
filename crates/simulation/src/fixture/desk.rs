@@ -594,6 +594,12 @@ impl Model for Looker<'_> {
         assert!(run > 0);
         self.seen.push(repo.changes(run)?);
         assert!(!self.seen.is_empty());
+        if self.typist.says.len() == 1 {
+            let fail = "CREATE TRIGGER full BEFORE INSERT ON talk
+                WHEN new.record ->> '$.reply' IS NOT NULL
+                BEGIN SELECT raise(ABORT, 'no room for the answer'); END";
+            repo.write(fail, [])?;
+        }
         self.typist.complete(input)
     }
 }
@@ -617,6 +623,9 @@ impl Machine for Shown<'_> {
         secs: u64,
     ) -> Result<process::Ran> {
         assert!(!args.is_empty());
+        if args == ["free"] {
+            self.repo.write("DROP TRIGGER IF EXISTS full", [])?;
+        }
         if args[args.len() - 1].contains("diff-index") {
             let sql = "SELECT json(count(*)) FROM talk, json_each(record, '$.messages') AS message
                 WHERE who = 'repair' AND message.value -> '$.Tool' IS NOT NULL";
@@ -770,7 +779,7 @@ fn machine_fails(place: (&Plan, &Snapshot), case: Sample) -> Result<()> {
     Ok(())
 }
 
-pub(super) fn evicted() -> Result<()> {
+pub(super) fn kept_on_disk() -> Result<()> {
     let dir = tempdir()?;
     let repo = init(dir.path(), sample(Runtime::Bun))?;
     let mut ctl = Controller {
@@ -783,7 +792,7 @@ pub(super) fn evicted() -> Result<()> {
         model: Typist {
             says: vec![
                 json!(["echo hungry > local"]),
-                json!(["test ! -e local && echo fresh"]),
+                json!(["cat local"]),
                 json!({"finding":null,"covered":"ok"}),
             ],
             heard: vec![],
@@ -800,16 +809,14 @@ pub(super) fn evicted() -> Result<()> {
         bail!("expected a saved conversation")
     };
     assert!(FOLDERS.project(name).join("local").is_file());
-    hardening::evict(name)?;
-    team.sandbox.0.note(&["drop", name]);
+    hardening::evict(&repo, name)?;
     wake(&repo)?;
     let next = ctl.round(&mut team)?.context("no retry")?;
     assert_eq!(
         (next.ticket.id, next.outcome),
         (left.id, Outcome::NoFinding)
     );
-    assert_eq!(team.model.heard[0][1], team.model.heard[1][1]);
-    assert!(team.model.heard[2][0].contains("fresh"));
+    assert!(team.model.heard[2][0].contains("hungry"));
     assert_eq!(team.sandbox.0.open[1].load(Ordering::Relaxed), 1);
     FOLDERS.call(&["drop", name], vec![], [0, 0], 60)?;
     Ok(())

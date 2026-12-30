@@ -373,8 +373,9 @@ impl<H: Host> Pool<'_, H> {
                 !worker.is_finished() || start.elapsed().as_secs() < CLEAN_SECS
             });
             if !busy {
-                let worker = std::thread::Builder::new().spawn(|| {
-                    if let Err(error) = make_room(H::MACHINE) {
+                let project = self.service.repo.project();
+                let worker = std::thread::Builder::new().spawn(move || {
+                    if let Err(error) = make_room(H::MACHINE, Some(&project)) {
                         eprintln!("Could not make room for working copies: {error:#}");
                     }
                 })?;

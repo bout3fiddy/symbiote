@@ -340,7 +340,7 @@ pub fn has_room(machine: &dyn Machine) -> Result<bool> {
     Ok(free(machine)? >= ROOM_BYTES)
 }
 
-pub fn make_room(machine: &dyn Machine) -> Result<bool> {
+pub fn make_room(machine: &dyn Machine, project: Option<&str>) -> Result<bool> {
     if has_room(machine)? {
         return Ok(true);
     }
@@ -387,10 +387,16 @@ pub fn make_room(machine: &dyn Machine) -> Result<bool> {
     if in_use {
         return Ok(false);
     }
-    discard(machine)
+    project.map_or(Ok(false), |project| discard(machine, project))
 }
 
-fn discard(machine: &dyn Machine) -> Result<bool> {
+fn run_of(prefix: &str, name: &str) -> Option<u64> {
+    assert!(prefix.starts_with("talk-"));
+    assert!(prefix.ends_with('-'));
+    name.strip_prefix(prefix)?.split_once('-')?.0.parse().ok()
+}
+
+fn discard(machine: &dyn Machine, project: &str) -> Result<bool> {
     let gate = File::create(locks()?.join("copies.lock"))?;
     gate.lock()?;
     let names = names(machine)?;
@@ -402,14 +408,27 @@ fn discard(machine: &dyn Machine) -> Result<bool> {
             return Ok(false);
         }
     }
-    for name in names.iter().rev().filter(|name| name.starts_with("talk-")) {
+    let prefix = talk_prefix(project);
+    let runs = names.iter().filter_map(|name| run_of(&prefix, name));
+    let done = symbiote_engine::finished_runs(project, &Vec::from_iter(runs))?;
+    let closed =
+        |name: &&String| run_of(&prefix, name).is_some_and(|run| done.binary_search(&run).is_ok());
+    for name in names.iter().rev().filter(closed) {
         if has_room(machine)? {
             return Ok(true);
         }
         assert!(!name.starts_with("base-"));
         verb(machine, &["discard", name])?;
     }
-    has_room(machine)
+    let room = has_room(machine)?;
+    if !room
+        && names
+            .iter()
+            .any(|name| name.starts_with("talk-") && !closed(&name))
+    {
+        eprintln!("Disk space is low. Kept working copies without a confirmed end.");
+    }
+    Ok(room)
 }
 
 pub(crate) fn prepare(machine: &dyn Machine, plan: &Plan, snapshot: &Snapshot) -> Result<()> {
@@ -461,7 +480,7 @@ fn warm(base: &str) -> String {
 fn set_up(machine: &dyn Machine, plan: &Plan, snapshot: &Snapshot) -> Result<()> {
     let base = base(plan);
     NEEDED.set(Some(hold(machine, &base)?));
-    ensure!(make_room(machine)?, Unavailable::FULL);
+    ensure!(make_room(machine, Some(&plan.project))?, Unavailable::FULL);
     if names(machine)?.contains(&base) {
         return Ok(());
     }
@@ -500,7 +519,7 @@ fn set_up(machine: &dyn Machine, plan: &Plan, snapshot: &Snapshot) -> Result<()>
 }
 
 pub(crate) fn resolve(machine: &dyn Machine, root: &Path, config: &Value) -> Result<String> {
-    ensure!(make_room(machine)?, Unavailable::FULL);
+    ensure!(make_room(machine, None)?, Unavailable::FULL);
     let script = configured(config, include_str!("resolve.py"))?.into_bytes();
     let draft = Copy::known(machine, passing());
     let limits = Limits {
@@ -546,13 +565,8 @@ pub fn tidy(machine: &dyn Machine, project: &str, run: Option<u64>) -> Result<()
     let names = names(machine)?;
     let (open, runs) = (open_copies(project)?, open_runs(project)?);
     assert!(open.iter().all(|name| name.starts_with(&own)));
-    let is_of_another = |name: &str| {
-        let nr = name
-            .strip_prefix(&own)
-            .and_then(|name| name.split_once('-'));
-        let nr = nr.and_then(|(nr, _)| nr.parse().ok());
-        nr.is_none_or(|nr| run.is_some_and(|run| run != nr) && runs.contains(&nr))
-    };
+    let is_of_another =
+        |name: &str| run_of(&own, name).is_none_or(|nr| run != Some(nr) && runs.contains(&nr));
     let is_left = |name: &&String| {
         let mut parts = name.split('-');
         let maker = parts

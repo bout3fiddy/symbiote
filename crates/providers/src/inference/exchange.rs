@@ -4,7 +4,7 @@ use super::{
 };
 use crate::catalog::{CONTEXT_BYTES_MAX, MODELS, PAYLOAD_BYTES_MAX, Profile, resolve};
 use crate::desk::{Desk, asked};
-use crate::machine::{Machine, hold, kept, passing};
+use crate::machine::{Machine, hold, kept, make_room, passing};
 use crate::model::{Effort, Finish, Message, Request, Response, TOOL_CALLS_MAX, ToolCall};
 use crate::sandbox::Unavailable;
 use anyhow::{Context, Result, bail, ensure};
@@ -378,7 +378,21 @@ impl<'a> Exchange<'a> {
         };
         let mut chat = json!(chat);
         chat["reply"] = json!(reply);
-        own.save(self.who, &chat)
+        self.write(own, &chat)
+    }
+
+    fn write(&self, own: &Origin, chat: &impl Serialize) -> Result<()> {
+        assert_eq!(own.project, self.plan.project);
+        assert!(!self.who.is_empty());
+        let save = || own.save(self.who, chat);
+        save()
+            .or_else(|_| {
+                if let Err(error) = make_room(self.machine, Some(&own.project)) {
+                    eprintln!("Could not make room for the answer: {error:#}");
+                }
+                save()
+            })
+            .context(Unavailable("conversation_not_saved"))
     }
 
     fn show(&self, desk: &Desk<'_>) {
@@ -393,7 +407,7 @@ impl<'a> Exchange<'a> {
     fn save(&self, chat: &Conversation) -> Result<()> {
         assert!(!chat.messages.is_empty());
         assert_eq!(chat.model, self.id);
-        self.origin.map_or(Ok(()), |own| own.save(self.who, chat))
+        self.origin.map_or(Ok(()), |own| self.write(own, chat))
     }
 }
 
