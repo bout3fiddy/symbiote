@@ -1496,7 +1496,11 @@ fn restarted(case: Sample) -> Result<()> {
         fs::remove_file(&ledger)?;
     }
     let base = origin.base()?;
-    origin.git(&["checkout", "-qb", "trunk"])?;
+    origin.git(&["checkout", "-q", "--detach"])?;
+    assert!(repo.upstream_current()?);
+    origin.git(&["checkout", "-q", "--detach", "HEAD^"])?;
+    assert!(repo.upstream_current().is_err());
+    origin.git(&["checkout", "-qb", "trunk", "main"])?;
     attached(stop!(), &repo, false, 1, |seen| {
         let changed = "The default branch changed. Check the branch name.";
         let rewound = "The default branch moved back. Reconcile the checkout.";

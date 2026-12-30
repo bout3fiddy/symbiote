@@ -249,10 +249,20 @@ impl Repo {
             return Ok(true);
         };
         let (source, target) = tracking_refs(branch);
-        let now = self.git(&["ls-remote", "--symref", "origin", "HEAD"])?;
-        let (name, head) = now.split_once('\n').context(RENAMED)?;
-        ensure!(name == format!("ref: {source}\tHEAD"), RENAMED);
+        let now = self.git(&["ls-remote", "--symref", "origin", "HEAD", &source])?;
+        let mut lines = now.lines();
+        let first = lines.next().context(RENAMED)?;
+        let head = if first.starts_with("ref: ") {
+            ensure!(first == format!("ref: {source}\tHEAD"), RENAMED);
+            lines.next().context(RENAMED)?
+        } else {
+            first
+        };
         let tip = head.strip_suffix("\tHEAD").context(RENAMED)?;
+        ensure!(
+            lines.any(|line| line == format!("{tip}\t{source}")),
+            RENAMED
+        );
         let local = self.base()?.head;
         ensure!(
             tip.len() == local.len() && tip.bytes().all(|b| b.is_ascii_hexdigit()),
