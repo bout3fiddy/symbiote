@@ -163,8 +163,18 @@ fn overtakes(mut run: Burst, (first, second): (u64, u64), fails: bool) -> Result
     assert_eq!(run.host.merges, 2, "waited for main to finish");
     assert_eq!(fixes(&run.repo, true)?.len(), 10);
     assert!(run.step(first).is_err(), "looked at an earlier merge");
-    let waiting = run.step(second)?;
-    assert_eq!(waiting["pending"]["phase"]["monitoring"], run.host.main);
+    let mut seen = std::collections::BTreeSet::new();
+    for _ in 0..9 {
+        run.host.checked.clear();
+        let waiting = run.step(second)?;
+        assert_eq!(waiting["pending"]["phase"]["monitoring"], run.host.main);
+        assert_eq!(run.host.checked.len(), 2, "read the whole queue");
+        assert_eq!(run.host.checked[0], run.host.main);
+        assert!(
+            seen.insert(run.host.checked[1].clone()),
+            "skipped an earlier merge"
+        );
+    }
     run.host.main_running = false;
     let red = fails.then(|| (run.host.main.clone(), Gate::Failed));
     run.host.told.extend(red);

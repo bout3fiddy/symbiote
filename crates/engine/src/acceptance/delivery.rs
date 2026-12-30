@@ -371,7 +371,9 @@ impl Repo {
                 Next::Wait => &main.merged[1..],
                 _ => &main.merged[..],
             };
-            let confirmed = self.confirm_earlier(earlier, &fix.policy, remote, &observed.current);
+            let poll = (next == Next::Wait).then_some(fix.row.takes);
+            let confirmed =
+                self.confirm_earlier(earlier, &fix.policy, remote, &observed.current, poll);
             if let Err(error) = confirmed {
                 eprintln!("Earlier merges stay unconfirmed: {error:#}");
             }
@@ -397,7 +399,7 @@ impl Repo {
         }
         if gate == Gate::Failed {
             let earlier = &main.merged[1..];
-            let next = self.confirm_earlier(earlier, policy, remote, &observed.current)?;
+            let next = self.confirm_earlier(earlier, policy, remote, &observed.current, None)?;
             if next != Next::Learn {
                 return Ok(Step::Rests(next, gate));
             }
@@ -467,13 +469,21 @@ impl Repo {
         policy: &Policy,
         remote: &mut impl Remote,
         current: &str,
+        poll: Option<u32>,
     ) -> Result<Next> {
+        let merged = match poll {
+            Some(turn) if !merged.is_empty() => &merged[turn as usize % merged.len()..],
+            _ => merged,
+        };
         let mut gates = vec![];
         for row in merged {
             let head = row.merged().context("missing merged revision")?;
             let gate = remote.checks(policy, &policy.branch, head)?;
             if gate == Gate::Passed {
                 break;
+            }
+            if poll.is_some() {
+                return Ok(Next::Wait);
             }
             gates.push(gate);
         }
