@@ -205,7 +205,8 @@ def diagnostic_excerpt(log):
     return clip_bytes("\n".join(parts), DIAGNOSTIC_BYTES_MAX)
 
 
-def extract_failures(log, runtime):
+def extract_failures(log, runtime, code):
+    signals = []
     names = []
     suites = []
     seen = {}
@@ -217,8 +218,6 @@ def extract_failures(log, runtime):
         if all(item) and len(items) < FAILED_TESTS_MAX:
             items.append(item)
 
-    if runtime not in SUITE_FAILED:
-        return [], False
     size = log.seek(0, os.SEEK_END)
     for start, end in scan_ranges(size):
         path = None
@@ -226,6 +225,13 @@ def extract_failures(log, runtime):
         for raw in log_lines(log, start, end, lambda: len(names) < FAILED_TESTS_MAX):
             line = raw.rstrip("\r\n")
             line = re.sub(r"\x1b\[[\d;]*m", "", line)
+            if runtime != "bun" and len(signals) < FAILED_TESTS_MAX and re.match(
+                r"(?i)(?:fail(?:ed|ure)?|error)[: ]+\S|.+?:\s*failed\b", line.strip()
+            ):
+                label = re.sub(r"\s+in [\d.]+\s*(?:ms|s|seconds?)$", "", line.strip())
+                add(signals, f"exit {code}", label)
+            if runtime not in SUITE_FAILED:
+                continue
             has_ended = has_ended or bool(re.fullmatch(SUITE_ENDED[runtime], line))
             if match := re.fullmatch(SUITE_FAILED[runtime], line):
                 add(suites, runtime, match[match.lastindex])
@@ -241,7 +247,8 @@ def extract_failures(log, runtime):
                 title = re.sub(r" \[[\d.]+ms\]$", "", line[7:])
                 add(names, path or "bun:test", title)
     if not names:
-        return [], False
+        complete = size <= SCAN_BYTES_MAX and len(signals) < FAILED_TESTS_MAX
+        return signals if complete else [], False
     found = names + suites
     return found[:FAILED_TESTS_MAX], has_ended and len(found) < FAILED_TESTS_MAX
 
@@ -297,9 +304,9 @@ def group(phase, commands, timeout):
                 if code != 0:
                     if not CHECK_DIAGNOSTIC and (note := diagnostic_excerpt(log)):
                         CHECK_DIAGNOSTIC.append(note)
-                    extracted, is_clear = extract_failures(log, RECIPE["runtime"])
+                    extracted, is_clear = extract_failures(log, RECIPE["runtime"], code)
                     if not extracted and RECIPE["runtime"] == "bun":
-                        extracted, is_clear = extract_failures(log, "node")
+                        extracted, is_clear = extract_failures(log, "node", code)
                     for item in extracted:
                         if item not in FAILED_TESTS and len(FAILED_TESTS) < FAILED_TESTS_MAX:
                             FAILED_TESTS.append(item)

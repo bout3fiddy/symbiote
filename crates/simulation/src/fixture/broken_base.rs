@@ -38,21 +38,35 @@ pub(super) fn replay() -> Result<()> {
 }
 
 fn checks(case: Sample) -> Result<()> {
+    let fresh = |checks: &[&str], shared: Option<&str>, trips| {
+        judged(case, checks, shared, trips, Sheet::default())
+    };
     let is_patched = format!(
         "if grep -qF '{}' {}; then exit 3; fi",
         case.after, case.path
     );
-    judged(case, &[&is_patched], None, [3, 2]).context("a draft that breaks a check")?;
+    fresh(&[&is_patched], None, [3, 2]).context("a draft that breaks a check")?;
     let shared = Some("sh -c 'exit 3'");
-    judged(case, &["exit 3"], shared, [3, 1]).context("a check that fails on main")?;
+    fresh(&["exit 3"], shared, [3, 1]).context("a check that fails on main")?;
+    let patched = format!("grep -qF {} {}", case.after, case.path);
+    let timed = format!("t=1; {patched} && t=2; echo a rule: failed in $t.05s; exit 1");
+    let extra = format!("{patched} && echo another: failed; {timed}");
+    fresh(&[&extra], None, [4, 2]).context("another failure of the same command")?;
+    let opaque = format!("echo 0 failed; {patched} && echo changed; exit 1");
+    fresh(&[&opaque], None, [4, 2]).context("a summary without a failure name")?;
+    let command = format!("sh -c '{timed}'");
+    let mut clean = Sheet::default();
+    clean.known.insert(command.clone(), vec![]);
+    judged(case, &[&timed], Some(&command), [3, 1], clean)
+        .context("the same rule at another speed after a clean run")?;
     let dir = tempdir()?;
     let seen = dir.path().join("seen");
     let seen = seen.to_str().context("odd path")?;
     let once = format!("{is_patched}; test -e '{seen}' || {{ touch '{seen}'; exit 3; }}");
-    judged(case, &[&once], None, [4, 2]).context("a check that failed on main once")?;
+    fresh(&[&once], None, [4, 2]).context("a check that failed on main once")?;
     let is_plain = is_patched.replace("exit 3", "exit 0");
     let red = format!("{is_plain}; exit 3");
-    judged(case, &[&red, &is_patched], None, [4, 2]).context("a check main never reached")?;
+    fresh(&[&red, &is_patched], None, [4, 2]).context("a check main never reached")?;
     let [one, two] = ["one", "two"].map(|name| {
         let seen = dir.path().join(name);
         format!(
@@ -62,7 +76,7 @@ fn checks(case: Sample) -> Result<()> {
     });
     let checks = [format!("{is_plain}; {one}"), format!("{is_patched}; {two}")];
     let checks = checks.each_ref().map(String::as_str);
-    judged(case, &checks, None, [5, 2]).context("two checks that failed on main once")?;
+    fresh(&checks, None, [5, 2]).context("two checks that failed on main once")?;
     Ok(())
 }
 
@@ -79,6 +93,7 @@ fn judged(
     checks: &[&str],
     shared: Option<&str>,
     [first, later]: [usize; 2],
+    initial: Sheet,
 ) -> Result<()> {
     let dir = tempdir()?;
     let repo = init(dir.path(), case)?;
@@ -101,7 +116,8 @@ fn judged(
     };
     let edit = whole(snapshot.path(), case.fix())?;
     let step = Step::Verify(Candidate { proof, edit });
-    let (mut sandbox, mut known) = (Disposable::new(case)?, Default::default());
+    let mut sandbox = Disposable::new(case)?;
+    let mut known = initial.known;
     let ways = [(false, first), (false, later), (true, later)];
     for (is_fast, trips) in ways.into_iter().take(4 - checks.len()) {
         let mut sheet = Sheet {
@@ -113,6 +129,10 @@ fn judged(
         let reply = check_sandbox(&mut sandbox, &step, &plan, &snapshot, &mut sheet)?;
         assert!(matches!(reply, Reply::Verify { checks: false, .. }));
         assert_eq!(sheet.shared.as_deref(), shared, "blamed the wrong side");
+        assert!(
+            shared.is_none() || sheet.correction.is_none(),
+            "blamed the writer"
+        );
         assert_eq!(sandbox.trips - before, trips, "measured main once more");
         assert!(!sheet.meter.differential_pass);
         assert_eq!(sheet.known.len(), 1);

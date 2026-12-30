@@ -13,6 +13,18 @@ const UNNAMED: &str = "command";
 const LOOKS_MAX: usize = 3;
 
 impl ResultSet {
+    fn failures(&self) -> Vec<[String; 2]> {
+        assert!(!self.checks);
+        assert!(self.failed_tests.len() <= FAILED_TESTS_MAX);
+        if !self.failed_tests.is_empty() {
+            return self.failed_tests.clone();
+        }
+        let failed = self.timings.iter().rfind(|check| check.phase == "check");
+        let code = failed.expect("failed check").code;
+        let detail = crate::machine::digest(&json!([code, self.check_diagnostic]));
+        vec![[UNNAMED.into(), detail]]
+    }
+
     pub(super) fn confirm(
         &mut self,
         sandbox: &mut impl Sandbox,
@@ -136,9 +148,8 @@ pub(super) fn is_shared(
         sheet.known.extend(known);
     }
     let known = sheet.known.get(&command).map_or(&[][..], Vec::as_slice);
-    let is_named = !seen.failed_tests.is_empty() && (is_fast || !seen.suite_only_fail);
-    let is_known = is_named && seen.failed_tests.iter().all(|test| known.contains(test));
-    let is_shared = is_known || is_unnamed(known);
+    let is_shared = (is_fast || !seen.suite_only_fail)
+        && seen.failures().iter().all(|test| known.contains(test));
     sheet.shared = is_shared.then_some(command);
     Ok(is_shared)
 }
@@ -149,7 +160,7 @@ fn measured_twice(
     checks: &[Vec<String>],
 ) -> Result<Option<(String, Vec<[String; 2]>)>> {
     assert!(!checks.is_empty());
-    let mut seen: Vec<[String; 2]> = vec![];
+    let mut seen = std::collections::BTreeMap::<usize, Vec<[String; 2]>>::new();
     for _ in 0..LOOKS_MAX {
         let before = on_base(sandbox, plan, snapshot, Some(checks.to_vec()))?;
         let Some(at) = before.failed_at() else {
@@ -158,18 +169,16 @@ fn measured_twice(
                 .then(|| (shown(&checks[checks.len() - 1]), vec![])));
         };
         let failed = shown(&checks[at]);
-        let failures = match before.suite_only_fail && at + 1 == checks.len() {
-            true => before.failed_tests,
-            false => vec![[UNNAMED.into(), failed.clone()]],
-        };
-        let is_seen = |failure: &[String; 2]| seen.contains(failure);
+        let failures = before.failures();
+        let previous = seen.entry(at).or_default();
+        let is_seen = |failure: &[String; 2]| previous.contains(failure);
         let (twice, once): (Vec<_>, Vec<_>) = failures.into_iter().partition(is_seen);
         if !twice.is_empty() {
             return Ok(Some((failed, twice)));
         }
-        seen.extend(once);
+        previous.extend(once);
     }
-    assert!(seen.len() <= LOOKS_MAX * FAILED_TESTS_MAX);
+    assert!(seen.len() <= LOOKS_MAX);
     Ok(None)
 }
 

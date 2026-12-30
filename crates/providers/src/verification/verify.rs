@@ -168,14 +168,16 @@ fn steady(
     assert!(sheet.shared.is_none());
     let (is_fast, commands) = (options.is_fast || options.combined, first.ran.clone());
     let command = shown(&commands[at]);
-    if first.suite_only_fail && !is_fast {
-        let known = sheet.known.get(&command);
-        let is_broken = known.is_some_and(|known| is_unnamed(known));
-        if plan.undo.is_some()
-            || !is_broken && known_failures(sandbox, plan, snapshot, sheet)?.is_some()
-        {
-            return Ok(first);
-        }
+    if !first.failed_tests.is_empty() {
+        sheet.known.retain(|name, failures| {
+            name != &command || !failures.is_empty() && !is_unnamed(failures)
+        });
+    }
+    if first.suite_only_fail
+        && !is_fast
+        && (plan.undo.is_some() || known_failures(sandbox, plan, snapshot, sheet)?.is_some())
+    {
+        return Ok(first);
     }
     let place = (plan, snapshot);
     if is_shared(sandbox, place, (&first, &commands[..=at]), is_fast, sheet)? {
@@ -687,7 +689,6 @@ impl Verification<'_> {
         sheet: &mut Sheet,
     ) -> Result<Reply> {
         let (plan, snapshot, candidate) = (self.plan, self.snapshot, self.candidate);
-        let extra = std::mem::take(&mut verdict.extra);
         let claim = &candidate.proof.claim;
         let probe_output = match verdict.probes.last() {
             Some(p) if p.timed_out => Some(format!("{:?}: {}", claim.title, p.diagnostic())),
@@ -706,7 +707,7 @@ impl Verification<'_> {
             checks = verdict.confirm(sandbox, plan, snapshot, candidate, sheet)?;
         }
         if checks && passed {
-            let fault = self.test_fault(sandbox, extra, sheet)?;
+            let fault = self.test_fault(sandbox, verdict.extra, sheet)?;
             let is_idle = fault.is_none()
                 && plan.kept_test.is_err()
                 && !self.hardening.is_empty()
@@ -717,8 +718,8 @@ impl Verification<'_> {
             let why = plan.kept_test.as_ref().err().filter(|_| checks);
             let why = why.map(|why| format!("No test of its own: {why}."));
             sheet.meter.summary = sheet.meter.summary.take().or(why);
-        } else if listed && passed && !extra.is_empty() {
-            self.check_extra(&extra, sheet);
+        } else if listed && passed && !verdict.extra.is_empty() {
+            self.check_extra(&verdict.extra, sheet);
         } else if sheet.proves_again && sheet.shared.is_none() && !stopped {
             let (proof, seen) = (&candidate.proof, verdict.check_diagnostic.take());
             verdict.check_diagnostic = with_lost(sandbox, (plan, snapshot), (proof, seen), sheet)?;
@@ -730,7 +731,8 @@ impl Verification<'_> {
         assert!(!checks || failed_guard.is_none());
         assert!(!sheet.meter.differential_pass || passed && verdict.suite_only_fail);
         assert!(!sheet.meter.differential_pass || failed_guard.is_none());
-        if (!checks || !passed)
+        if sheet.shared.is_none()
+            && (!checks || !passed)
             && (probe_output.is_some()
                 || verdict.check_diagnostic.is_some()
                 || !verdict.failed_tests.is_empty()
