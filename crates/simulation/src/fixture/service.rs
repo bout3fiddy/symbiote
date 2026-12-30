@@ -577,7 +577,7 @@ fn woken() -> Result<()> {
     Ok(())
 }
 
-fn lost_call() -> Result<()> {
+fn held_call(lost: bool) -> Result<()> {
     let (dir, home) = (tempdir()?, tempdir()?);
     let home = home.path();
     let repo = Arc::new(init(dir.path(), sample(Runtime::Python))?);
@@ -586,9 +586,11 @@ fn lost_call() -> Result<()> {
         r#"{"BOUNDLESS_API_KEY":{"usd_per_day":0.5}}"#,
     )?;
     let pace = Pace::acquire_in(home, None)?;
-    let lost = pace.send("late", None)?.ok().context("held back")?;
-    pace.ended(&lost)?;
-    crate::pace::pass(home, symbiote_core::request::LISTED_MS)?;
+    let sent = pace.send("late", None)?.ok().context("held back")?;
+    if lost {
+        pace.ended(&sent)?;
+        crate::pace::pass(home, symbiote_core::request::LISTED_MS)?;
+    }
     let (stage, heard) = Stage::new(&repo, home, false);
     let (flag, stop) = stop!();
     let settings = Settings {
@@ -603,18 +605,28 @@ fn lost_call() -> Result<()> {
         stop: flag,
     };
     serve(&stage, &settings, seen, |seen| {
-        seen.until("provider_budget")?;
-        assert_eq!(repo.last_run()?, 0);
+        if !lost {
+            let rest = seen.until("provider_budget")?;
+            assert_eq!(repo.last_run()?, 0);
+            assert!(
+                rest["wait_secs"].as_u64().is_some_and(|secs| secs <= 5),
+                "slept through a release"
+            );
+            pace.settle(&sent, &Charge::Refused)?;
+        }
         seen.until("reserved")?;
-        assert_eq!(seen.switches.waits.load(Ordering::Relaxed), 2);
-        let sql = "SELECT json_quote(listed) FROM request WHERE id = ?1";
-        assert_eq!(store(home).read::<String>(sql, [lost.id])?, ["late"]);
+        if lost {
+            assert_eq!(seen.switches.waits.load(Ordering::Relaxed), 2);
+            let sql = "SELECT json_quote(listed) FROM request WHERE id = ?1";
+            assert_eq!(store(home).read::<String>(sql, [sent.id])?, ["late"]);
+        }
         Ok(())
     })
 }
 
 pub(super) fn project_spending() -> Result<()> {
-    lost_call()?;
+    held_call(true)?;
+    held_call(false)?;
     let dir = tempdir()?;
     let budget = r#"{"BOUNDLESS_API_KEY":{"usd_per_day":5.6,"requests_at_once":10}}"#;
     fs::write(dir.path().join("budget.json"), budget)?;

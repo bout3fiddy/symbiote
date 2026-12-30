@@ -356,7 +356,14 @@ impl Account {
         assert!(usd > 0.0);
         let mut until = self.retry_ms.max(self.jar.at_ms);
         if self.day_left_usd() < usd {
-            until = until.max(self.jar.at_ms.saturating_add(DAY_MS) / DAY_MS * DAY_MS);
+            let midnight = self.jar.at_ms.saturating_add(DAY_MS) / DAY_MS * DAY_MS;
+            let reserved = self.day_usd - self.today.estimated_usd >= usd;
+            let recheck = now.saturating_add(crate::request::LISTED_MS);
+            until = until.max(if reserved {
+                midnight.min(recheck)
+            } else {
+                midnight
+            });
         }
         until.saturating_sub(now)
     }
