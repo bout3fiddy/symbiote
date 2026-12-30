@@ -3,6 +3,7 @@ use symbiote_core::knobs::KNOBS;
 use symbiote_core::{Claim, Lens, Proof};
 use symbiote_providers::catalog::{CONTEXT_BYTES_MAX, DEEPSEEK, ERGO, GLM, KIMI};
 
+const BLOCKED: &str = "The cause lies in an excluded file.";
 const CROWD_BYTES: usize = CONTEXT_BYTES_MAX - 20 * 1024;
 
 pub(super) fn revision_replay() -> Result<()> {
@@ -28,7 +29,7 @@ fn crowded() -> Result<()> {
         update: None,
         rest: vec![],
     });
-    for (bytes, asked) in [(1, 2), (CROWD_BYTES, 1)] {
+    for (bytes, asked) in [(1, 2), (CROWD_BYTES, 1), (0, 1)] {
         let mut team = Team {
             model: Rambler(case, bytes, 0),
             sandbox: Checks(case),
@@ -37,6 +38,8 @@ fn crowded() -> Result<()> {
         let reply = team.execute(&step, &plan, &snapshot, &mut sheet)?;
         assert_eq!(team.model.2, asked, "corrected {bytes} bytes");
         assert_eq!(reply.repair_failed(), asked == 1);
+        let told = sheet.correction.unwrap_or_default()["patch_error"] == BLOCKED;
+        assert_eq!(told, bytes == 0, "lost why nothing was repaired");
     }
     Ok(())
 }
@@ -53,6 +56,7 @@ impl Model for Rambler {
             *asked += 1;
             let lost = "?".repeat(*bytes);
             Ok(response(match asked {
+                1 if lost.is_empty() => json!({"unfixed":BLOCKED}),
                 1 => edits(&[[case.path, &lost, "y"]]),
                 _ => case.fix(),
             }))
@@ -61,12 +65,28 @@ impl Model for Rambler {
 }
 
 fn revise() -> Result<()> {
-    let case = sample(Runtime::Bun);
+    let case = Sample {
+        source: "const pick = (n: number, limit: number) => Number(Bun.spawnSync(\
+            ['python3', 'limit.py', String(n), String(limit)]).stdout.toString())\n\
+            export const clampToMaximum = pick\n",
+        before: "= pick",
+        ..sample(Runtime::Bun)
+    };
     let dir = tempdir()?;
     let repo = init(dir.path(), case)?;
+    let helper = "import sys\nprint(max(map(int, sys.argv[1:])))\n";
+    intent::commit(&repo, "limit.py", Some(helper))?;
     let policy = dir.path().join(".git/policy.json");
-    fs::write(&policy, r#"{"max_files":8}"#)?;
+    fs::write(
+        &policy,
+        r#"{"max_files":8,"include":["range.ts","limit.py"]}"#,
+    )?;
     repo.policy(Some(&policy))?;
+    let plan = repo.plan(repo.discover(None)?, case.runtime)?;
+    assert!(
+        plan.editable.keys().eq([case.path]),
+        "hunts in another file"
+    );
     let mut team = Team {
         model: Repair(0, case),
         sandbox: Disposable::new(case)?,
@@ -92,6 +112,10 @@ fn revise() -> Result<()> {
         review["files"].as_array().is_some_and(|a| a.len() == 1),
         "more than the fix"
     );
+    assert_eq!(land(&repo, Some(r))?.outcome, Outcome::Landed);
+    assert_eq!(fixture_text(repo.root.join(case.path))?, case.source);
+    let fixed = fixture_text(repo.root.join("limit.py"))?;
+    assert_eq!(fixed, helper.replace("max", "min"));
     Ok(())
 }
 
@@ -167,14 +191,14 @@ fn dispute(turn: usize, q: &Value) -> Result<Value> {
                 "approve": true,
                 "reason": "supported",
                 "effort": "low",
-                "summary": "line 1 uses Math.max instead of Math.min"
+                "summary": "limit.py:2 takes the larger number"
             })
         }
         7 => {
             let payload = merge_payload(q)?;
             let dispute = payload["dispute"].to_string();
             assert_eq!(q["model"], DEEPSEEK);
-            assert!(dispute.contains("line 1 uses Math.max instead of Math.min"));
+            assert!(dispute.contains("limit.py:2 takes the larger number"));
             assert!(dispute.contains("verify upper bound contract"));
             assert!(!dispute.contains("amazon/ergo"));
             assert!(!dispute.contains(KIMI));
@@ -190,11 +214,16 @@ fn dispute(turn: usize, q: &Value) -> Result<Value> {
 }
 
 fn rewrite(turn: usize, q: &Value, c: Sample) -> Result<Value> {
+    if matches!(turn, 8 | 14 | 15) {
+        let part = ["causes", "places"][usize::from(turn == 8)];
+        let shown = &merge_payload(q)?[part][0];
+        assert_eq!(shown["path"], "limit.py", "no cause on turn {turn}");
+    }
     Ok(match turn {
         8 => {
             assert_eq!(q["model"], ERGO, "wrong first writer");
             assert_eq!(q["reasoning_effort"], "high");
-            edits(&[[c.path, c.before, "Math.max.bind(null, 30)"]])
+            edits(&[[c.path, c.before, "= Math.max.bind(null, 30)"]])
         }
         9 => {
             corrected(
@@ -215,11 +244,13 @@ fn rewrite(turn: usize, q: &Value, c: Sample) -> Result<Value> {
         }
         12 => {
             corrected(q, ERGO, "other.ts", "your copy is unchanged")?;
-            edits(&[[c.path, c.before, "Math.max.bind(null, 40)"]])
+            json!({"unfixed":BLOCKED})
         }
         13 => {
-            corrected(q, ERGO, "null, 40", "\"probe_output\":\"error")?;
-            c.fix()
+            corrected(q, ERGO, BLOCKED, &format!("\"patch_error\":\"{BLOCKED}"))?;
+            let mut fix = edits(&[["limit.py", "max(", "min("]]);
+            fix["unfixed"] = json!(BLOCKED);
+            fix
         }
         14 | 15 => {
             assert_eq!(q["model"], [GLM, KIMI][turn - 14], "wrong reviewer");

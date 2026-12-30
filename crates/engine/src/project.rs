@@ -7,7 +7,8 @@ mod snapshot;
 pub(crate) use documents::{CONFIGURATION, SPEC};
 pub(crate) use patch::{lines_changed, places, replace, skips};
 use paths::{
-    context_paths, local_imports, matches_source_stem, safe_path, secret_path, secret_paths,
+    context_paths, is_program, local_imports, matches_source_stem, safe_path, secret_path,
+    secret_paths,
 };
 pub use snapshot::Snapshot;
 pub(crate) use snapshot::snapshot_source;
@@ -17,7 +18,7 @@ use crate::learning::{Advice, Guidance};
 use crate::profile::{Choice, Config, Recipe, Runtime, choices, test_stem};
 use anyhow::{Context, Result, ensure};
 use serde::Serialize;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use symbiote_core::pile::{LISTED_MAX, room};
 use symbiote_core::{Action, Edit, FileEdit, clipped};
@@ -88,6 +89,7 @@ pub struct Plan {
     pub context: Vec<String>,
     pub missed_tests: Vec<String>,
     pub editable: std::collections::BTreeMap<String, String>,
+    pub repairable: BTreeMap<String, String>,
     pub hardening: std::collections::BTreeMap<String, String>,
     pub mutation_verify: Option<Vec<String>>,
     pub after: std::collections::BTreeMap<Action, Vec<String>>,
@@ -208,7 +210,14 @@ fn source(file: &File) -> bool {
         ]
         .iter()
         .any(|s| path.contains(s))
-        && path.contains('.')
+}
+
+fn modes<'a>(files: impl Iterator<Item = &'a File>) -> BTreeMap<String, String> {
+    let modes = files.map(|file| (file.path.clone(), file.mode.clone()));
+    let modes: BTreeMap<_, _> = modes.collect();
+    assert!(modes.len() <= FILES_MAX);
+    assert!(modes.values().all(|mode| !mode.is_empty()));
+    modes
 }
 
 pub struct Inventory {
@@ -280,6 +289,14 @@ impl Plan {
         self.max_files = self.max_files.max(2);
         self.spare_test(true, "an update changes no code");
         self.update = Some(update.clone());
+    }
+
+    pub(crate) fn edit_mode(&self, path: &str) -> Option<&String> {
+        let is_test = |path: &String| self.hardening.contains_key(path);
+        assert!(!self.repairable.is_empty());
+        assert!(self.closed.iter().all(is_test));
+        let mode = self.repairable.get(path);
+        mode.or_else(|| self.hardening.get(path))
     }
 
     pub(crate) fn mode(&self, path: &str) -> Result<String> {
@@ -596,7 +613,7 @@ impl Inventory {
         self.config.is_test(runtime, path)
     }
 
-    pub(crate) fn takes_checks(&self, runtime: Runtime, path: &str) -> bool {
+    fn takes_checks(&self, runtime: Runtime, path: &str) -> bool {
         let policy = &self.guidance;
         let open = policy.retain_regression || !policy.hardening_paths.is_empty();
         policy.is_hardening(path)
@@ -616,27 +633,66 @@ impl Inventory {
         })
     }
 
-    pub fn path_scope(&self, runtime: Runtime) -> std::collections::BTreeMap<&str, &'static str> {
+    pub fn path_scope(&self, runtime: Runtime) -> BTreeMap<&str, &'static str> {
         assert!(self.files.len() <= FILES_MAX);
-        let scope: std::collections::BTreeMap<_, _> = self
-            .files
-            .iter()
-            .map(|f| {
-                let reason = if !self.guidance.selected(&f.path) {
-                    "excluded"
-                } else if !source(f) {
-                    "not_source"
-                } else if !self.config.accepts(runtime, &f.path) {
-                    "runtime"
-                } else {
-                    "eligible"
-                };
-                (f.path.as_str(), reason)
-            })
-            .collect();
+        let (config, guidance) = (&self.config, &self.guidance);
+        let checks = self.check_words();
+        let scope = |f: &File| {
+            let path = &*f.path;
+            let is_source = source(f);
+            if is_source && guidance.selected(path) && config.accepts(runtime, path) {
+                "eligible"
+            } else if is_source
+                && guidance.repairs(path)
+                && is_program(path, config)
+                && !checks.contains(path)
+            {
+                "repairable"
+            } else if f.bytes <= SOURCE_BYTES_MAX
+                && !path.split('/').any(|p| p.starts_with('.'))
+                && self.takes_checks(runtime, path)
+            {
+                "hardening"
+            } else if !guidance.selected(path) {
+                "excluded"
+            } else {
+                ["not_source", "runtime"][usize::from(is_source)]
+            }
+        };
+        let scope: BTreeMap<_, _> = self.files.iter().map(|f| (&*f.path, scope(f))).collect();
         assert_eq!(scope.len(), self.files.len());
         scope
     }
+
+    pub(crate) fn access(&self, runtime: Runtime) -> impl Fn(&str) -> &'static str {
+        let scope = self.path_scope(runtime);
+        assert!(!scope.contains_key(""));
+        move |path| {
+            assert!(!path.is_empty());
+            match scope.get(path) {
+                Some(&"repairable") => "eligible",
+                Some(scope) => scope,
+                None if self.takes_checks(runtime, path) => "hardening",
+                None => "missing",
+            }
+        }
+    }
+
+    fn check_words(&self) -> BTreeSet<String> {
+        let is_break = |c: char| c.is_whitespace() || "\"'`;&|()<>=".contains(c);
+        let checks = self.config.checks.as_ref();
+        let checks = checks.map_or("typecheck test".into(), |all| all.concat().join(" "));
+        let scripts = &self.package["scripts"];
+        let own = checks.split(is_break);
+        let texts = own.filter_map(|word| scripts[word].as_str());
+        let texts = texts.chain([&*checks]);
+        let words = texts.flat_map(|text| text.split(is_break));
+        let words = words.map(|word| word.trim_start_matches("./").to_owned());
+        assert!(!checks.is_empty());
+        assert!(!is_break('/'));
+        words.collect()
+    }
+
     pub(crate) fn versions(&self) -> std::collections::BTreeMap<&str, &str> {
         let scope = self.path_scope(self.selection());
         let sources = self.files.iter();

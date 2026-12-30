@@ -66,7 +66,7 @@ pub(crate) struct Config {
     pub guidance: Option<crate::Guidance>,
     pub runtime: Option<Runtime>,
     setup: Option<Vec<Vec<String>>>,
-    checks: Option<Vec<Vec<String>>>,
+    pub checks: Option<Vec<Vec<String>>>,
     extensions: Option<Vec<String>>,
     probe_suffix: Option<String>,
     probe_command: Option<Vec<String>>,

@@ -28,7 +28,7 @@ The first command stores a policy in `.git/symbiote`, and the second shows what 
 
 | Setting | Meaning | Default |
 | --- | --- | --- |
-| `include` | Folders and files to hunt in. A fix may change nothing else, so leave out only what must stay as it is. | Everything |
+| `include` | Folders and files to hunt in. A fix may change nothing else, so leave out only what must stay as it is. Inside them it may change program files in any language. | Everything |
 | `exclude` | Never hunted, changed or shown to a model, unless `references` or `hardening_paths` also covers it. The project copies still hold them. | None |
 | `references` | Files models may read but not change | None |
 | `rules` | What must stay true in a file or folder, up to 64. The first 8 that match a file count. | None |

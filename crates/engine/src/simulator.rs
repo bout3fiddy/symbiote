@@ -115,9 +115,7 @@ impl Repo {
 
     pub(crate) fn can_undo(&self, plan: &Plan, root: &Path, sha: &str) -> Result<bool> {
         ensure!(is_commit(sha), "invalid mutation");
-        let (ledger, runtime) = (Ledger::load(self)?, plan.recipe.runtime);
-        let inventory = self.discover_base(plan.base.clone(), Some(runtime))?;
-        let scope = inventory.path_scope(runtime);
+        let ledger = Ledger::load(self)?;
         let files = self.touched(sha);
         let is_test = |file: &str| {
             let name = file.rsplit('/').next();
@@ -129,9 +127,9 @@ impl Repo {
             .split_terminator('\0')
             .filter(|file| !is_test(file) && !ledger.supports(file))
             .collect();
-        let is_eligible = |file: &&str| scope.get(file) == Some(&"eligible");
+        let is_eligible = |file: &&str| plan.repairable.contains_key(*file);
         let is_known = !sources.is_empty() && sources.iter().all(is_eligible);
-        assert_eq!(inventory.base, plan.base);
+        assert!(!plan.repairable.is_empty());
         assert!(sources.iter().all(|file| !ledger.supports(file)));
         Ok(is_known && revert(self, root, sha, &sources))
     }

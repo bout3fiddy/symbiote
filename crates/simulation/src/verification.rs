@@ -1,6 +1,6 @@
 use crate::copies::FOLDERS;
 use crate::fixture::init;
-use crate::samples::{Sample, sample, whole};
+use crate::samples::{Sample, edits, sample, whole};
 use anyhow::{Context, Result};
 use serde_json::{Value, json};
 use std::fs;
@@ -81,7 +81,8 @@ fn check_runtime(case: Sample, path: &str, command: &str) -> Result<()> {
     let file = dir.path().join(path);
     fs::create_dir_all(file.parent().context("missing test parent")?)?;
     fs::write(file, TEST_NAME)?;
-    repo.git(&["add", path])?;
+    fs::write(dir.path().join("query.sql"), "select max(n) from limits\n")?;
+    repo.git(&["add", path, "query.sql"])?;
     repo.git(&["-c", "commit.gpgSign=false", "commit", "-qm", "add test"])?;
     let rt = case.runtime;
     let inventory = repo.discover(None)?;
@@ -93,6 +94,9 @@ fn check_runtime(case: Sample, path: &str, command: &str) -> Result<()> {
     let mut plan = repo.plan_for_target(inventory, rt, case.path, None, None)?;
     let snapshot = repo.snapshot(&plan)?;
     assert_eq!(snapshot.neighbor_path.as_deref(), Some(path));
+    let edit = whole(snapshot.path(), edits(&[["query.sql", "max(", "min("]]))?;
+    let patches = snapshot.patched(&plan, &edit).context("SQL repair")?;
+    assert_eq!(snapshot.guarded(&plan, &[], &patches)?.recipe.runtime, rt);
     let recipe = &plan.recipe;
     let focused = recipe
         .test_command(path, None)

@@ -33,11 +33,32 @@ const DATA_ENDINGS: [&str; 10] = [
     "properties",
 ];
 
+const SOURCE_ENDINGS: [&str; 26] = [
+    "bash", "c", "cc", "cpp", "cs", "css", "dart", "ex", "h", "hpp", "html", "java", "kt", "lua",
+    "m", "php", "ps1", "rb", "scala", "scss", "sh", "sql", "svelte", "swift", "tmpl", "vue",
+];
+const GENERATED: [&str; 6] = [".g.", ".gen.", ".pb.", "_generated", "_pb.", "_pb2"];
+const TEST_ENDINGS: [&str; 6] = [".setup", "_spec", "_test", "Spec", "Test", "Tests"];
+
+pub(super) fn is_program(path: &str, config: &Config) -> bool {
+    let (folder, name) = path.rsplit_once('/').unwrap_or(("", path));
+    let (stem, ending) = name.rsplit_once('.').unwrap_or((name, ""));
+    let mut folders = folder.split('/');
+    let is_test = stem.starts_with("test_") || TEST_ENDINGS.iter().any(|end| stem.ends_with(end));
+    let is_known = |runtime: Runtime| config.accepts(runtime, path);
+    assert!(!name.is_empty());
+    assert!(!ending.contains('.'));
+    (SOURCE_ENDINGS.contains(&ending) || Runtime::ALL.into_iter().any(is_known))
+        && !is_test
+        && !folders.any(|part| matches!(part, "spec" | "testdata"))
+        && !GENERATED.iter().any(|part| name.contains(part))
+}
+
 pub(super) fn context_paths(
     files: &[File],
     guidance: &Guidance,
     config: &Config,
-    runtime: Runtime,
+    (runtime, access): (Runtime, &impl Fn(&str) -> &'static str),
 ) -> Vec<String> {
     let is_doc_or_manifest = |p: &str| {
         matches!(
@@ -64,7 +85,8 @@ pub(super) fn context_paths(
             let path = &f.path;
             f.bytes <= SOURCE_BYTES_MAX
                 && !path.split('/').any(|p| p.starts_with('.'))
-                && (guidance.is_hardening(path)
+                && (access(path) == "eligible"
+                    || guidance.is_hardening(path)
                     || guidance.referenced(path)
                     || is_doc_or_manifest(path) && guidance.permits(path)
                     || guidance.selected(path) && supported(path))

@@ -546,7 +546,7 @@ impl Repo {
         assert!(plan.closed.is_empty());
         plan.overruled = self.overruled(rows, &plan.base.head);
         for Overruled { path, .. } in &plan.overruled {
-            if plan.editable.contains_key(path) || plan.hardening.contains_key(path) {
+            if plan.edit_mode(path).is_some() {
                 continue;
             }
             let entry = self.git(&["ls-tree", &plan.base.head, "--", path])?;
@@ -588,7 +588,7 @@ impl Repo {
         let paths = told.files.iter().filter(|path| seen.insert(*path));
         let place = |path: &String| {
             let oid = versions.get(path.as_str());
-            let oid = oid.with_context(|| format!("{path} is no file Symbiote may change here"))?;
+            let oid = oid.with_context(|| format!("{path} is no file Symbiote may hunt in"))?;
             let (path, oid, why) = (path.clone(), (*oid).to_owned(), String::new());
             Ok(Place { path, oid, why })
         };

@@ -148,7 +148,8 @@ impl Repo {
         let inventory = self.discover_base(plan.base.clone(), Some(recipe.runtime))?;
         let own = inventory.own_test(&recipe, target);
         let other = Planning::new(self, inventory, recipe.runtime, false)?;
-        let paths = other.hardening(&plan.editable, own.as_ref())?;
+        let access = other.inventory.access(recipe.runtime);
+        let paths = other.hardening(access, own.as_ref())?;
         Ok(other.kept_test(own, &paths, &recipe).is_ok() == plan.kept_test.is_ok())
     }
 
@@ -244,11 +245,16 @@ impl<'a> Planning<'a> {
         assert!(plan.companions.len() < plan.max_files);
         assert!(plan.targets <= plan.files.len());
         assert!(plan.files.iter().any(|f| f.path == plan.target));
+        assert!(
+            plan.editable
+                .keys()
+                .all(|p| plan.repairable.contains_key(p))
+        );
         assert_eq!(plan.editable.get(&plan.target), Some(&plan.mode));
         assert!(
             plan.hardening
                 .keys()
-                .all(|p| !plan.editable.contains_key(p))
+                .all(|p| !plan.repairable.contains_key(p))
         );
         assert!(
             plan.companions
@@ -281,11 +287,10 @@ impl<'a> Planning<'a> {
             guards: &guards,
         };
         repo.populate_episodic(history, base, focus, &mut advice);
-        let editable = targets.iter().map(|f| (f.path.clone(), f.mode.clone()));
-        let editable = editable.collect();
-        let context = context_paths(files, guidance, config, runtime);
+        let access = self.inventory.access(runtime);
+        let context = context_paths(files, guidance, config, (runtime, &access));
         let own = self.inventory.own_test(&recipe, primary);
-        let hardening = self.hardening(&editable, own.as_ref())?;
+        let hardening = self.hardening(&access, own.as_ref())?;
         Ok(Plan {
             file_rules: config.file_rules(guidance)?,
             project: repo.project(),
@@ -293,7 +298,8 @@ impl<'a> Planning<'a> {
             area_focus: guidance.area_focus(primary),
             retain_regression: guidance.retain_regression,
             kept_test: self.kept_test(own, &hardening, &recipe),
-            editable,
+            editable: modes(targets.iter().copied()),
+            repairable: modes(files.iter().filter(|f| access(&f.path) == "eligible")),
             hardening,
             mutation_verify: guidance.mutation_verify.clone(),
             after: guidance.after.clone(),
@@ -379,31 +385,22 @@ impl<'a> Planning<'a> {
 
     fn hardening(
         &self,
-        editable: &BTreeMap<String, String>,
+        access: impl Fn(&str) -> &'static str,
         own: Option<&String>,
     ) -> Result<BTreeMap<String, String>> {
-        let files = &self.inventory.files;
-        let head = &self.inventory.base.head;
-        let there = |path: &String| self.repo.git(&["ls-tree", head, "--", path]);
-        let there = own.map(there).transpose()?;
-        let runtime = self.runtime;
-        let is_free = |path: &&String| {
-            there.as_deref() == Some("") && self.inventory.takes_checks(runtime, path)
-        };
-        let new = own.filter(is_free);
-        let tests: BTreeMap<_, _> = files
-            .iter()
-            .filter(|f| {
-                f.bytes <= SOURCE_BYTES_MAX
-                    && !f.path.split('/').any(|p| p.starts_with('.'))
-                    && !editable.contains_key(&f.path)
-                    && self.inventory.takes_checks(runtime, &f.path)
-            })
-            .map(|f| (f.path.clone(), f.mode.clone()))
-            .chain(new.map(|path| (path.clone(), "100644".into())))
-            .collect();
-        assert!(tests.len() + editable.len() <= files.len() + usize::from(new.is_some()));
-        assert!(tests.keys().all(|path| !editable.contains_key(path)));
+        let Inventory { files, base, .. } = &self.inventory;
+        let is_open = |path: &str| access(path) == "hardening";
+        let mut tests = modes(files.iter().filter(|file| is_open(&file.path)));
+        if let Some(path) = own.filter(|path| is_open(path))
+            && self
+                .repo
+                .git(&["ls-tree", &base.head, "--", path])?
+                .is_empty()
+        {
+            tests.insert(path.clone(), "100644".into());
+        }
+        assert!(tests.len() <= files.len() + 1);
+        assert!(tests.keys().all(|path| is_open(path)));
         Ok(tests)
     }
 }

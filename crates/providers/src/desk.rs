@@ -36,6 +36,7 @@ git -c core.hooksPath=/dev/null -c core.fsmonitor=false add -A
 git -c core.fsmonitor=false diff-index --cached -p --no-renames --no-color --no-ext-diff \\
     --no-textconv --src-prefix=a/ --dst-prefix=b/ \"$original\"";
 const READ: &str = "IFS= read -r path; cat -- \"$path\"";
+pub(crate) const UNCHANGED: &str = "your copy is unchanged: make the fix there";
 const LOST: &str = "your copy has no usable Git history any more. Bring it back, the fix is the \
     difference between your files and the commit you started from";
 const _: () = {
@@ -273,7 +274,7 @@ impl<'a> Desk<'a> {
             return Ok(Err("the difference is not UTF-8: write text only".into()));
         };
         if said.trim().is_empty() {
-            return Ok(Err("your copy is unchanged: make the fix there".into()));
+            return Ok(Err(UNCHANGED.into()));
         }
         let (plan, snapshot) = self.place;
         let edits = snapshot.edits(plan, &said);

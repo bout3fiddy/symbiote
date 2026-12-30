@@ -9,7 +9,7 @@ use crate::model::Message;
 use crate::verification::proofs;
 use crate::{
     catalog::MODELS,
-    desk::Desk,
+    desk::{Desk, UNCHANGED},
     machine::Machine,
     model::{
         Effort, Finish, ModelProvider, REASONING_ECHO_BYTES_MAX, REPLY_BYTES_MAX, Request, Response,
@@ -70,6 +70,9 @@ pub fn ask(
         list(&mut message, proof, plan)?;
     }
     let prefix = context::prefix(plan, snapshot, step, sheet.fast, &sheet.reading)?;
+    if let Step::Review(fix) = step {
+        message["causes"] = json!(causes(&fix.proof, (plan, snapshot), &prefix));
+    }
     let origin = sheet.origin.clone();
     let files = standing(step, plan, snapshot)?;
     let (writers, without) = (sheet.writers.clone(), sheet.exclude_models.clone());
@@ -101,6 +104,17 @@ pub fn ask(
         Step::Repair(_) => repair(model, task, &message, sheet, step.rest().len() + 1),
         _ => bail!("invalid response stage"),
     }
+}
+
+fn causes(proof: &Proof, (plan, snapshot): (&Plan, &Snapshot), shown: &str) -> Vec<Value> {
+    let told = proofs(proof).flat_map(|own| &own.judge_reasons);
+    let told: Vec<_> = told.map(String::as_str).collect();
+    let pages = [(&*plan.target, snapshot.source.clone())].into();
+    let mut causes = places::places((plan, snapshot), &told, (&pages, 1));
+    causes.retain(|place| !shown.contains(&place["source"].to_string()));
+    assert!(!shown.is_empty());
+    assert!(!told.is_empty() || causes.is_empty());
+    causes
 }
 
 fn next(
@@ -316,24 +330,27 @@ fn repair(
     assert!(stage["evidence"].is_object());
     assert!(sheet.refused.is_empty());
     let draft = task.checked(model, stage, sheet, |data, _, desk, _| {
-        let edit = proposal(&data, desk, bugs)?;
-        Ok(edit.map_err(|why| json!({"patch_error": why})))
+        let unfixed = clean_summary(data["unfixed"].as_str().map(str::to_owned));
+        Ok(match (proposal(&data, desk, bugs)?, unfixed) {
+            (Err(why), Some(unfixed)) if why == UNCHANGED => Ok(Err(unfixed)),
+            (edit, _) => edit.map(Ok).map_err(|why| json!({"patch_error": why})),
+        })
     })?;
-    let draft = match draft {
-        Ok((edit, left)) => {
+    let (reason, problem) = match draft {
+        Ok(Ok((edit, left))) => {
             let writer = sheet.meter.model.clone().context("no writer")?;
             let left = left.into_iter();
             sheet.refused = left.map(|(nr, why)| (nr, writer.clone(), why)).collect();
-            Some(apart(after(edit, task, sheet)?, (task.plan, task.snapshot)))
+            let edit = apart(after(edit, task, sheet)?, (task.plan, task.snapshot));
+            return Ok(Reply::Repair(Some(edit)));
         }
-        Err(problem) => {
-            sheet.meter.reason = Some("invalid_edit".into());
-            sheet.correction = Some(problem);
-            None
-        }
+        Ok(Err(why)) => ("blocked", json!({"patch_error": why})),
+        Err(problem) => ("invalid_edit", problem),
     };
-    assert!(draft.is_some() || sheet.correction.is_some());
-    Ok(Reply::Repair(draft))
+    assert!(problem["patch_error"].is_string());
+    sheet.meter.reason = Some(reason.into());
+    sheet.correction = Some(problem);
+    Ok(Reply::Repair(None))
 }
 
 fn after(edit: Edit, task: Exchange<'_>, sheet: &mut Sheet) -> Result<Edit> {

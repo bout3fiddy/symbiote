@@ -134,11 +134,11 @@ impl Repo {
         let (from, to) = (format!("{}^", undo.commit), &undo.commit);
         let names = self.git(&["diff", "--name-only", "--no-renames", "-z", &from, to])?;
         let names = names.split_terminator('\0');
-        let paths: Vec<&str> = names.filter(|p| plan.editable.contains_key(*p)).collect();
+        let paths: Vec<&str> = names.filter(|p| plan.repairable.contains_key(*p)).collect();
         let fixed = paths.iter().map(|path| {
             Ok(Patch {
                 path: (*path).to_owned(),
-                mode: plan.editable[*path].clone(),
+                mode: plan.repairable[*path].clone(),
                 contents: snapshot_source(root, path)?,
             })
         });

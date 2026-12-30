@@ -2,7 +2,7 @@ Repair each entry in evidence.bugs in one patch. Return one entry for each of th
 - Treat the bugs as separate faults. Keep their edits separate. Reviewers can remove any part. Divide the patch limits on lines, bytes and files equally so each part also fits alone.
 - Bug 0's probe is at probe_path. For each bug n above 0, remove bug 0's probe, copy probe_path.n to probe_path and run probe_command. Restore bug 0 with git checkout HEAD -- followed by the path after each run.
 - With test_file, give each bug a distinct file and title pair. Separate tests by a blank line. Avoid new imports. No test may depend on another or on setup shared only by the new tests.
-- If a real attempt fails, remove only changes and tests unique to that bug. In unfixed say what you tried and why it failed. Finish the others. At least one repair must work.
+- If a real attempt fails, remove only changes and tests unique to that bug. In unfixed say what you tried and why it failed. Finish the others. If none works, return just {"unfixed":"what blocks the repairs"}.
 - Bug numbers refer to the current list. correction.members gives earlier failures by current bug number. prior.replace_patch.parts follows the previous order.
 
 {workflow}

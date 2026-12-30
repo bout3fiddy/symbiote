@@ -410,7 +410,7 @@ impl Patch {
 impl Edits {
     fn apply(&mut self, snapshot: &Snapshot, plan: &Plan, change: &FileEdit) -> Result<(), String> {
         let path = &change.path;
-        let mode = plan.editable.get(path).or_else(|| plan.hardening.get(path));
+        let mode = plan.edit_mode(path);
         let mode =
             mode.ok_or_else(|| format!("{path:.200} is not an editable or hardening path"))?;
         if !self.originals.contains_key(path) {
@@ -453,7 +453,7 @@ impl Edits {
                 files.len()
             ));
         }
-        let is_fix = files.iter().any(|f| plan.editable.contains_key(&f.path));
+        let is_fix = files.iter().any(|f| plan.repairable.contains_key(&f.path));
         if is_fix && plan.undo.is_some() {
             return Err("the merged fix stays as it is: answer with its test alone".into());
         }

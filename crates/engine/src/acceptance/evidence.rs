@@ -1,5 +1,5 @@
 use crate::line::AGENT;
-use crate::{Overruled, Repo, Ticket, Trace, journal, keeps_tests};
+use crate::{Overruled, Repo, Runtime, Ticket, Trace, journal, keeps_tests};
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -245,7 +245,7 @@ fn suite_held(verify: &crate::Meter) -> bool {
 
 pub struct Bundle {
     pub(super) edit: symbiote_core::Edit,
-    pub(super) runtime: crate::Runtime,
+    pub(super) runtime: Runtime,
     pub ticket: Ticket,
     pub tree: String,
     pub base_tree: String,
@@ -301,7 +301,8 @@ impl Repo {
         let runtime = trace.runtime.context("missing runtime")?;
         self.validate_proposal(&trace.run)?;
         let tests = self.overruled_for(&trace.run)?;
-        self.validate_scope(&trace, inventory, (runtime, &tests), &info)?;
+        let access = inventory.access(runtime);
+        self.validate_scope(&trace, inventory, (runtime, &access, &tests), &info)?;
         let can_be_sent = trace.can_be_sent();
         let ticket = trace.run;
         let base = &ticket.base.head;
@@ -314,16 +315,13 @@ impl Repo {
         ensure!(actual == paths, "changed file set");
         assert!(paths.windows(2).all(|two| two[0] < two[1]));
         assert!(paths.iter().all(|path| !path.is_empty()));
-        let scope = inventory.path_scope(runtime);
         let is_update = !info["evidence"]["candidate"]["proof"]["update"].is_null();
         let mut files = Vec::with_capacity(paths.len());
         for path in paths {
-            let eligible = is_update || scope.get(path.as_str()) == Some(&"eligible");
-            let is_test = !eligible && inventory.is_test_path(runtime, &path);
-            let is_open = inventory.takes_checks(runtime, &path);
-            let is = (eligible, is_test, is_open);
+            let scope = if is_update { "eligible" } else { access(&path) };
+            let is_test = inventory.is_test_path(runtime, &path);
             let most = [FILE_BYTES_MAX, LOCK_BYTES_MAX][usize::from(is_update)];
-            files.push(self.bundle_file(path, (base, commit), (is, most), &tests)?);
+            files.push(self.bundle_file(path, (base, commit), (scope, is_test, most), &tests)?);
         }
         assert_eq!(files.len(), actual.len());
         assert!(!files.is_empty());
@@ -370,7 +368,7 @@ impl Repo {
         &self,
         trace: &Trace,
         inventory: &crate::Inventory,
-        (runtime, tests): (crate::Runtime, &[Overruled]),
+        (runtime, access, tests): (Runtime, &impl Fn(&str) -> &'static str, &[Overruled]),
         info: &Value,
     ) -> Result<()> {
         let ticket = &trace.run;
@@ -379,7 +377,6 @@ impl Repo {
             ensure!(is_in, "repair outside policy");
             return Ok(());
         }
-        let scope = inventory.path_scope(runtime);
         let paths = &trace.changed;
         let probe = info["evidence"]["candidate"]["proof"]["claim"]["probe"]
             .as_str()
@@ -405,9 +402,9 @@ impl Repo {
             );
         }
         let guidance = &inventory.guidance;
-        let is_eligible = |path: &String| scope.get(path.as_str()) == Some(&"eligible");
+        let is_eligible = |path: &String| access(path) == "eligible";
         let is_named = |path: &String| tests.iter().any(|test| test.path == *path);
-        let is_open = |path: &String| is_eligible(path) || inventory.takes_checks(runtime, path);
+        let is_open = |path: &String| is_eligible(path) || access(path) == "hardening";
         ensure!(
             (1..=guidance.fix_files_max(bugs(info))).contains(&paths.len())
                 && (ticket.undo.is_some() || paths.iter().any(is_eligible))
@@ -421,7 +418,7 @@ impl Repo {
         &self,
         path: String,
         (base, commit): (&str, &str),
-        ((eligible, is_test, is_open), most): ((bool, bool, bool), usize),
+        (scope, is_test, most): (&str, bool, usize),
         tests: &[Overruled],
     ) -> Result<crate::Patch> {
         let entry = self.git(&["--literal-pathspecs", "ls-tree", "-z", commit, "--", &path])?;
@@ -446,14 +443,14 @@ impl Repo {
             vec![],
             most,
         )?)?;
-        if !eligible && !is_new {
+        if scope != "eligible" && !is_new {
             let before = String::from_utf8(self.bytes(
                 &["cat-file", "blob", &format!("{base}:{path}")],
                 vec![],
                 FILE_BYTES_MAX,
             )?)?;
             ensure!(
-                keeps_tests(&path, (&before, &contents), tests, is_open),
+                keeps_tests(&path, (&before, &contents), tests, scope == "hardening"),
                 "hardening edit weakened existing assertions"
             );
         }

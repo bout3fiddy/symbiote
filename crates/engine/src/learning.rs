@@ -116,6 +116,14 @@ fn matches(path: &str, rule: &str) -> bool {
             .is_some_and(|rest| rest.starts_with('/'))
 }
 
+fn nearest(path: &str, rules: &[String]) -> Option<usize> {
+    let named = rules.iter().filter(|rule| matches(path, rule));
+    let nearest = named.map(|rule| rule.trim_end_matches('/').len()).max();
+    assert!(!path.is_empty());
+    assert!(nearest.is_none_or(|length| length <= path.len()));
+    nearest
+}
+
 impl Guidance {
     pub fn validate(&self) -> Result<()> {
         ensure!(
@@ -195,14 +203,15 @@ impl Guidance {
         self.permits(path) || self.referenced(path)
     }
     pub(crate) fn referenced(&self, path: &str) -> bool {
-        assert!(!path.is_empty());
-        let nearest = |rules: &[String]| {
-            let named = rules.iter().filter(|rule| matches(path, rule));
-            named.map(|rule| rule.trim_end_matches('/').len()).max()
-        };
-        let reference = nearest(&self.references);
-        assert!(reference.is_none_or(|length| length <= path.len()));
-        reference.is_some() && reference >= nearest(&self.exclude)
+        let reference = nearest(path, &self.references);
+        reference.is_some() && reference >= nearest(path, &self.exclude)
+    }
+    pub(crate) fn repairs(&self, path: &str) -> bool {
+        let is_read_only = nearest(path, &self.references) > nearest(path, &self.include);
+        let repairs = self.selected(path) && !self.is_hardening(path) && !is_read_only;
+        assert!(!repairs || self.allows_document(path));
+        assert!(repairs || !path.is_empty());
+        repairs
     }
     pub(crate) fn permits(&self, path: &str) -> bool {
         !self.exclude.iter().any(|e| matches(path, e))
@@ -763,6 +772,7 @@ impl Repo {
         let inventory = self.discover(runtime)?;
         let current = inventory.selection();
         let scope = inventory.path_scope(current);
+        let access = inventory.access(current);
         let seed = self.seed()?;
         let mut files = BTreeMap::new();
         let seed_count = seed.commits.len();
@@ -775,13 +785,7 @@ impl Repo {
             let mut eligible = 0;
             let mut hardening = 0;
             for path in &paths {
-                let is_harden = inventory.takes_checks(current, path);
-                let raw_reason = scope.get(path.as_str()).copied().unwrap_or("missing");
-                let reason = if raw_reason != "eligible" && is_harden {
-                    "hardening"
-                } else {
-                    raw_reason
-                };
+                let reason = access(path);
                 let (_, count) = files.entry(path.clone()).or_insert((reason, 0usize));
                 *count += 1;
                 eligible += usize::from(reason == "eligible");

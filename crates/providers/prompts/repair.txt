@@ -2,5 +2,5 @@ Fix ONLY the single proven bug in evidence.claim. Start with evidence.claim.fix 
 
 {workflow}
 
-Return raw JSON only. Omit test unless test_file is present.
+Return raw JSON only, without test unless test_file is present, or just {"unfixed":"what blocks the repair"}.
 {"invariant":"the rule","test":"exact test name"}
