@@ -236,18 +236,26 @@ impl Account {
     }
 
     pub fn width(&self) -> usize {
+        let parallel = self.parallelism();
+        if self.provider_paced {
+            return parallel;
+        }
+        let left = self.day_left_usd();
+        let fits = |runs: &usize| *runs as f64 * RUN_USD <= left;
+        let width = (1..=parallel).take_while(fits).count();
+        assert!(width <= parallel);
+        assert!(width as f64 * RUN_USD <= left.max(0.0));
+        width
+    }
+
+    fn parallelism(&self) -> usize {
         if self.provider_paced {
             return self.flights as usize;
         }
-        let can_run = |runs: &u32| {
-            let runs = f64::from(*runs);
-            self.jar.left_usd >= RUN_USD.max(runs * STEP_USD)
-                && self.day_left_usd() >= runs * RUN_USD
-        };
+        let can_run = |runs: &u32| self.jar.left_usd >= RUN_USD.max(f64::from(*runs) * STEP_USD);
         let width = (1..=self.flights).take_while(can_run).count();
         assert!(width <= self.flights as usize);
         assert!(width as f64 * STEP_USD <= self.jar.left_usd.max(0.0));
-        assert!(width as f64 * RUN_USD <= self.day_left_usd().max(0.0));
         width
     }
 
@@ -466,5 +474,37 @@ impl Account {
         self.sandbox_resume_ms = now.saturating_add(month.nap_ms(now, refill).unwrap_or_default());
         assert!(self.sandbox_resume_ms >= now);
         assert!(self.sandbox_resume_ms <= now.max(month.end_ms));
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Supply {
+    pub inference_starts: usize,
+    pub sandbox_starts: usize,
+    pub worker_ceiling: usize,
+}
+
+impl Account {
+    pub fn supply(&self, now: u64, flying: usize, unassigned: usize) -> Supply {
+        assert!(unassigned <= flying);
+        assert!(flying <= self.today.unconfirmed_calls as usize);
+        let ready = self.ready(now);
+        if ready == 0 {
+            return Supply::default();
+        }
+        let parallel = self.parallelism();
+        let free = ready.min(parallel.saturating_sub(flying));
+        let assigned = flying - unassigned;
+        let ceiling = (free + assigned).min(parallel.saturating_sub(unassigned));
+        let sandbox = self.sandbox_resume_ms <= now;
+        let supply = Supply {
+            inference_starts: free,
+            sandbox_starts: if sandbox { free } else { 0 },
+            worker_ceiling: if sandbox { ceiling } else { 0 },
+        };
+        assert!(supply.sandbox_starts <= supply.worker_ceiling);
+        assert!(supply.worker_ceiling <= parallel);
+        assert!(supply.inference_starts <= ready);
+        supply
     }
 }

@@ -3,7 +3,9 @@ use anyhow::{Context, Result, ensure};
 use serde::Deserialize;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
-use symbiote_core::pace::{AT_ONCE, Account, DAY_MS, HUNT_USD, RUN_USD, Refusal, USD_DAY_MAX};
+use symbiote_core::pace::{
+    AT_ONCE, Account, DAY_MS, HUNT_USD, RUN_USD, Refusal, Supply, USD_DAY_MAX,
+};
 use symbiote_core::request::{
     Charge, FLYING_MAX, GROUP_MS, HOLD_NANO_USD, LISTED_MS, LOST_NANO_USD, OPEN_MAX, Sent,
 };
@@ -20,7 +22,7 @@ const KEYS_MAX: usize = 8;
 const RECORD_BYTES_MAX: usize = 4096;
 const REQUESTS_MAX: u64 = 200_000;
 const ID_BYTES_MAX: usize = 24;
-const BLOCKED_MS: u64 = 1_000;
+pub(super) const BLOCKED_MS: u64 = 1_000;
 const BILLS_MAX: u64 = 10_000;
 const SENT: &str = "SELECT json_object(
   'id', id, 'key', key, 'model', model, 'refusals', refusals,
@@ -42,6 +44,13 @@ const _: () = {
     assert!(BILLS_MAX > OPEN_MAX as u64);
     assert!(BILLS_MAX < REQUESTS_MAX);
 };
+
+#[derive(Deserialize)]
+struct Outstanding {
+    key: String,
+    flying: bool,
+    unassigned: bool,
+}
 
 #[derive(Deserialize)]
 struct Last {
@@ -287,15 +296,55 @@ impl<'a> Books<'a> {
         Ok(wait_ms)
     }
 
+    fn outstanding(&self) -> Result<Vec<Outstanding>> {
+        let sql = "SELECT json_object('key', key,
+            'flying', json(iif(next_ms IS NULL AND closes_ms > ?1, 'true', 'false')),
+            'unassigned', json(iif(run IS NULL, 'true', 'false')))
+            FROM request INDEXED BY request_open WHERE charge IS NULL LIMIT ?2";
+        let open: Vec<Outstanding> = rows(self.db, sql, (self.now, OPEN_MAX + 1))?;
+        ensure!(open.len() <= OPEN_MAX, "too many open requests");
+        assert!(open.iter().all(|request| !request.key.is_empty()));
+        Ok(open)
+    }
+
+    pub(super) fn supply(&self, room: usize, eligible: impl Fn(&str) -> bool) -> Result<Supply> {
+        let open = self.outstanding()?;
+        let slots = OPEN_MAX - open.len();
+        let mut total = Supply::default();
+        for (key, account) in &self.accounts {
+            if !eligible(key) {
+                continue;
+            }
+            let requests = open.iter().filter(|call| call.key == *key);
+            let held = account.today.unconfirmed_calls as usize;
+            assert_eq!(requests.clone().count(), held);
+            let active = requests.filter(|call| call.flying);
+            let unassigned = active.clone().filter(|call| call.unassigned).count();
+            let flying = active.count();
+            let plan = account.supply(self.now, flying, unassigned);
+            assert!(plan.worker_ceiling <= plan.sandbox_starts + flying - unassigned);
+            total.inference_starts += plan.inference_starts;
+            total.sandbox_starts += plan.sandbox_starts;
+            total.worker_ceiling += plan.worker_ceiling;
+        }
+        let assigned = total.worker_ceiling - total.sandbox_starts;
+        total.inference_starts = total.inference_starts.min(slots);
+        total.sandbox_starts = total.sandbox_starts.min(slots).min(room);
+        total.worker_ceiling = (assigned + total.sandbox_starts).min(room);
+        assert!(open.len() + total.inference_starts <= OPEN_MAX);
+        assert!(total.worker_ceiling <= room);
+        assert!(total.sandbox_starts <= total.worker_ceiling);
+        assert!(total.sandbox_starts <= total.inference_starts);
+        Ok(total)
+    }
+
     fn pick(&self, last: Option<Last>, local: impl Fn(&str) -> bool) -> Result<(u64, String)> {
-        let sql = "SELECT json_quote(key) FROM request
-            WHERE charge IS NULL AND next_ms IS NULL AND closes_ms > ?1";
-        let flying: Vec<String> = rows(self.db, sql, [self.now])?;
-        assert!(flying.len() <= OPEN_MAX);
+        let open = self.outstanding()?;
         let available = self.accounts.iter().filter(|(key, _)| local(key));
         let ways = available.map(|(key, account)| {
             let at_once = account.flights as usize;
-            let sent = count(&flying, key) as usize;
+            let active = open.iter().filter(|call| call.key == *key && call.flying);
+            let sent = active.count();
             let full_ms = if sent < at_once { 0 } else { BLOCKED_MS };
             let wait_ms = account.call_wait_ms(self.now).max(full_ms);
             let share = sent * FLYING_MAX / at_once;
@@ -372,6 +421,17 @@ impl<'a> Books<'a> {
             WHERE id = ?1 AND charge IS NULL";
         assert!(self.db.execute(sql, (id, self.now, LISTED_MS))? <= 1);
         Ok(())
+    }
+
+    pub(super) fn assigned(&self, project: &str, asking: &BTreeSet<u64>) -> Result<usize> {
+        assert!(!project.is_empty());
+        let sql = "SELECT DISTINCT json_quote(run) FROM request INDEXED BY request_open
+            WHERE charge IS NULL AND next_ms IS NULL AND closes_ms > ?1 AND project = ?2";
+        let runs: Vec<u64> = rows(self.db, sql, (self.now, project))?;
+        assert!(runs.len() <= OPEN_MAX);
+        let workers = runs.iter().filter(|run| asking.contains(run)).count();
+        assert!(workers <= asking.len());
+        Ok(workers)
     }
 
     pub(super) fn runs_elsewhere(&self, project: &str) -> Result<usize> {

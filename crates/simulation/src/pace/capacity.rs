@@ -8,7 +8,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use symbiote_core::pace::{Account, DAY_MS, HOUR_MS, Month};
-use symbiote_core::request::Charge;
+use symbiote_core::request::{Charge, OPEN_MAX};
 use symbiote_core::schedule::WORKERS_MAX;
 use symbiote_core::{Lens, Reply, Step};
 use symbiote_engine::process::MODEL_KEY;
@@ -20,6 +20,12 @@ use symbiote_providers::sandbox::{Availability, Capacity, Monthly, Sandbox, Unav
 use tempfile::tempdir;
 
 pub(crate) fn replay() -> Result<()> {
+    shared_capacity()?;
+    reservation_width()?;
+    global_slots()?;
+    local_workers()?;
+    super::keys::supply()?;
+    ledger::conservation()?;
     independent_capacity()?;
     damaged_ledger()?;
     ledger::replay()?;
@@ -383,4 +389,162 @@ pub(crate) fn substitute_sandbox(repo: &Repo, case: Sample) -> Result<()> {
     assert_eq!(runner.0, 2);
     assert!(!snapshot.path().join(RUNNER).try_exists()?);
     pace.finish()
+}
+
+fn shared_capacity() -> Result<()> {
+    let dir = tempdir()?;
+    let home = dir.path();
+    super::keys::write_plans(home, super::keys::BOTH)?;
+    let acquire = || Pace::acquire_in(home, Some(Box::new(Offer::Three)));
+    let pace = acquire()?;
+    assert_eq!(pace.width(), 3);
+    let sent = pace.reserve("first", None, None, |key| key == MODEL_KEY)?;
+    let sent = sent.ok().context("missing first reservation")?;
+    let other = pace.reserve("second", None, None, |key| key != MODEL_KEY)?;
+    let other = other.ok().context("missing second reservation")?;
+    pace.settle(&other, &Charge::Refused)?;
+    let sql = "UPDATE account SET record = json_set(record, '$.sandbox_resume_ms', ?1)
+        WHERE key <> ?2";
+    let resume = now_ms()? + HOUR_MS;
+    let changed = store(home).change(|db| Ok(db.execute(sql, (resume, MODEL_KEY))?))?;
+    assert_eq!(changed, 1);
+    assert_eq!(pace.live_width()?, 1, "busy or paused places reused");
+    assert_eq!(acquire()?.width(), 1);
+    let small = |key: &str| key == MODEL_KEY;
+    let last = pace.reserve("second", None, None, small)?;
+    let last = last.ok().context("missing last place")?;
+    let full = acquire()?;
+    assert_eq!(full.width(), 0);
+    assert!(full.wait_ms > 0);
+    pace.settle(&last, &Charge::Refused)?;
+    let live = pace.supply(|_| true)?;
+    assert_eq!((live.inference_starts, live.sandbox_starts), (7, 1));
+    let paused = pace.supply(|key| key != MODEL_KEY)?;
+    assert_eq!((paused.inference_starts, paused.sandbox_starts), (6, 0));
+    pace.ended(&sent)?;
+    assert_eq!(pace.live_width()?, 2);
+    pace.settle(&sent, &Charge::Refused)?;
+    assert_eq!(pace.live_width()?, 2);
+    let run = ledger::origin("a", 1);
+    let owned = pace.reserve("first", Some(&run), None, small)?;
+    let owned = owned.ok().context("missing worker place")?;
+    let supply = pace.supply(small)?;
+    assert_eq!(supply.worker_ceiling, 2);
+    assert_eq!(supply.sandbox_starts, 1);
+    pace.settle(&owned, &Charge::Refused)
+}
+
+fn reservation_width() -> Result<()> {
+    let dir = tempdir()?;
+    let home = dir.path();
+    let budget = home.join("budget.json");
+    let limits = json!({(MODEL_KEY): {"usd_per_day": 0.75, "requests_at_once": 2}});
+    fs::write(&budget, limits.to_string())?;
+    let acquire = || Pace::acquire_in(home, Some(Box::new(Offer::Three)));
+    let fixed = acquire()?;
+    let run = ledger::origin("a", 1);
+    for (owner, expected) in [(None, 1), (Some(&run), 2)] {
+        let sent = fixed.send("any", owner)?.ok().context("missing hold")?;
+        let plan = fixed.supply(|_| true)?;
+        assert_eq!((plan.inference_starts, plan.sandbox_starts), (1, 1));
+        assert_eq!(fixed.live_width()?, expected);
+        assert_eq!(acquire()?.width(), 1);
+        fixed.settle(&sent, &Charge::Refused)?;
+    }
+
+    fs::write(&budget, "{}")?;
+    fill(home, 0.55)?;
+    let limited = acquire()?;
+    let sent = limited.send("any", Some(&run))?;
+    let sent = sent.ok().context("missing hold")?;
+    let hourly = limited.supply(|_| true)?;
+    assert_eq!(hourly.inference_starts, 4);
+    assert_eq!(hourly.worker_ceiling, 3);
+    limited.settle(&sent, &Charge::Refused)?;
+    fill(home, 0.0)?;
+    assert_eq!(limited.live_width()?, 0);
+    fs::write(home.join(format!("provider-paced-{MODEL_KEY}")), "")?;
+    assert_eq!(limited.live_width()?, 3);
+    assert_eq!(acquire()?.width(), 3);
+    Ok(())
+}
+
+fn global_slots() -> Result<()> {
+    let dir = tempdir()?;
+    let home = dir.path();
+    super::keys::write_plans(home, super::keys::BOTH)?;
+    let acquire = || Pace::acquire_in(home, Some(Box::new(Offer::Three)));
+    let run = ledger::origin("a", 1);
+    let pace = acquire()?;
+    let small = |key: &str| key == MODEL_KEY;
+    for id in 2..OPEN_MAX {
+        let owner = ledger::origin("a", id as u64);
+        let sent = pace.reserve("any", Some(&owner), None, |key| !small(key))?;
+        pace.ended(&sent.ok().context("missing open request")?)?;
+    }
+    assert_eq!(pace.supply(small)?.inference_starts, 2);
+    let sent = pace.reserve("any", Some(&run), None, small)?;
+    let sent = sent.ok().context("missing assigned place")?;
+    let last = pace.supply(small)?;
+    assert_eq!((last.inference_starts, last.sandbox_starts), (1, 1));
+    assert_eq!(pace.supply(|key| !small(key))?.worker_ceiling, 1);
+    assert_eq!(pace.live_width()?, 2);
+    assert_eq!(acquire()?.width(), 1);
+    let extra = pace.reserve("any", None, None, small)?;
+    let extra = extra.ok().context("missing last global place")?;
+    let full = pace.supply(|_| true)?;
+    assert_eq!((full.inference_starts, full.sandbox_starts), (0, 0));
+    assert_eq!(full.worker_ceiling, 1);
+    assert_eq!(pace.supply(|key| !small(key))?.worker_ceiling, 0);
+    assert!(pace.send("any", None).is_err());
+    assert_eq!(acquire()?.width(), 0);
+    pace.settle(&extra, &Charge::Refused)?;
+    pace.settle(&sent, &Charge::Refused)?;
+    assert_eq!(pace.live_width()?, 2);
+    assert_eq!(acquire()?.width(), 2);
+    Ok(())
+}
+
+fn local_workers() -> Result<()> {
+    use std::collections::BTreeSet;
+    use symbiote_core::pace::Refusal;
+    let dir = tempdir()?;
+    let home = dir.path();
+    let plans = json!({(MODEL_KEY): {"usd_per_day": 1.5, "requests_at_once": 4}});
+    fs::write(home.join("budget.json"), plans.to_string())?;
+    let acquire = || Pace::acquire_in(home, Some(Box::new(Offer::Three)));
+    let (a, b) = (acquire()?, acquire()?);
+    let send = |pace: &Pace, owner| pace.send("any", owner)?.ok().context("missing place");
+    let (alice, bob) = (ledger::origin("a", 1), ledger::origin("b", 1));
+    let runs = BTreeSet::from([1]);
+    let first = send(&a, Some(&alice))?;
+    let second = send(&a, Some(&alice))?;
+    let foreign = b.live_width_for("b", &runs)?;
+    let own = send(&b, Some(&bob))?;
+    let shared = a.live_width_for("a", &runs)?;
+    let absent = b.live_width_for("b", &BTreeSet::from([2]))?;
+    let unassigned = send(&a, None)?;
+    let full = b.live_width_for("b", &runs)?;
+    for sent in [first, second, own, unassigned] {
+        a.settle(&sent, &Charge::Refused)?;
+    }
+
+    super::keys::write_plans(home, [(3, None), (2, None)])?;
+    let pace = acquire()?;
+    let small = |key: &str| key == MODEL_KEY;
+    let reserve = || {
+        let call = pace.reserve("any", Some(&alice), None, small)?;
+        call.ok().context("held")
+    };
+    let (pending, duplicate, refused) = (reserve()?, reserve()?, reserve()?);
+    pace.refused(&refused, Refusal::Allowance, 60)?;
+    assert_eq!(pace.supply(small)?.inference_starts, 0);
+    assert_eq!(pace.supply(|_| true)?.sandbox_starts, 2);
+    let paused = pace.live_width_for("a", &runs)?;
+    let other = pace.live_width_for("b", &runs)?;
+    pace.settle(&pending, &Charge::Refused)?;
+    pace.settle(&duplicate, &Charge::Refused)?;
+    let widths = (foreign, shared, absent, full, paused, other);
+    assert!(widths == (2, 2, 1, 1, 3, 2), "{widths:?}");
+    Ok(())
 }

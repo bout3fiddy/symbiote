@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use symbiote_core::pace::{Account, Daily, RUN_USD, RateHints, Refusal, USD_DAY};
+use symbiote_core::pace::{Account, Daily, RUN_USD, RateHints, Refusal, Supply, USD_DAY};
 use symbiote_core::request::{Charge, Listed, OPEN_MAX, Sent};
 use symbiote_core::schedule::WORKERS_MAX;
 use symbiote_engine::{Origin, Repo, now_ms, storage_home};
@@ -26,6 +26,7 @@ pub struct Pace {
     home: PathBuf,
     clock: Option<AtomicU64>,
     accounts: Accounts,
+    width: usize,
     sandbox: Option<SandboxBudget>,
     pub wait_ms: u64,
     pub room: usize,
@@ -84,13 +85,24 @@ impl Pace {
         } else {
             None
         };
-        let (mut accounts, now) = ledger::change(
+        let (accounts, now, room, width) = ledger::change(
             home,
             || clock.map_or_else(now_ms, Ok),
-            |books| Ok((books.accounts.clone(), books.now)),
+            |books| {
+                let mut accounts = books.accounts.clone();
+                accounts.retain(|key, _| local(key));
+                ensure!(!accounts.is_empty(), "no configured key available here");
+                let room = sandbox.as_ref();
+                let room = room.map_or(0, |budget| budget.report.room(&accounts, books.now));
+                let width = if room > 0 {
+                    let supply = books.supply(room, |key| accounts.contains_key(key))?;
+                    supply.sandbox_starts
+                } else {
+                    0
+                };
+                Ok((accounts, books.now, room, width))
+            },
         )?;
-        accounts.retain(|key, _| local(key));
-        ensure!(!accounts.is_empty(), "no configured key available here");
         let wait_ms = if let Some(budget) = &sandbox {
             let wait = budget.report.wait_ms(&accounts, now);
             if wait == 0 {
@@ -107,18 +119,22 @@ impl Pace {
                 }
                 assert!(budget.report.retry_at_ms <= now);
             }
-            wait
+            if wait == 0 && width == 0 {
+                ledger::BLOCKED_MS
+            } else {
+                wait
+            }
         } else {
             inference_wait_ms(&accounts, now)
         };
         assert!(wait_ms > 0 || accounts.values().any(|account| account.ready(now) > 0));
-        let room = sandbox.as_ref();
-        let room = room.map_or(0, |budget| budget.report.room(&accounts, now));
+        assert!(width <= room);
         assert!(room <= WORKERS_MAX);
         Ok(Self {
             home: home.to_owned(),
             clock: clock.map(AtomicU64::new),
             accounts,
+            width,
             sandbox,
             wait_ms,
             room,
@@ -129,20 +145,15 @@ impl Pace {
         if self.wait_ms > 0 {
             return 0;
         }
-        self.bounded_width(&self.accounts)
+        assert!(self.width <= self.room);
+        self.width
     }
 
-    fn bounded_width(&self, accounts: &Accounts) -> usize {
-        assert!(self.room <= WORKERS_MAX);
-        assert!(self.room == 0 || self.sandbox.is_some());
-        let ready = self
-            .accounts
-            .keys()
-            .filter_map(|key| accounts.get(key))
-            .map(|account| account.ready(account.jar.at_ms));
-        let width = ready.sum::<usize>().min(self.room);
-        assert!(width <= WORKERS_MAX);
-        width
+    pub fn supply(&self, eligible: impl Fn(&str) -> bool) -> Result<Supply> {
+        self.change(|books| {
+            let local = |key: &str| self.accounts.contains_key(key) && eligible(key);
+            books.supply(self.room, local)
+        })
     }
 
     pub fn accounts(&self) -> &Accounts {
@@ -161,8 +172,21 @@ impl Pace {
         places
     }
 
+    pub fn live_width_for(&self, project: &str, asking: &BTreeSet<u64>) -> Result<usize> {
+        assert!(!project.is_empty());
+        assert!(!asking.contains(&0));
+        self.change(|books| {
+            let supply = books.supply(self.room, |key| self.accounts.contains_key(key))?;
+            let assigned = books.assigned(project, asking)?;
+            let width = (supply.sandbox_starts + assigned).min(self.room);
+            assert!(width >= supply.sandbox_starts);
+            assert!(width <= supply.sandbox_starts + asking.len());
+            Ok(width)
+        })
+    }
+
     pub fn live_width(&self) -> Result<usize> {
-        let width = self.change(|books| Ok(self.bounded_width(&books.accounts)))?;
+        let width = self.supply(|_| true)?.worker_ceiling;
         assert!(self.sandbox.is_some() || width == 0);
         assert!(width <= self.room);
         Ok(width)

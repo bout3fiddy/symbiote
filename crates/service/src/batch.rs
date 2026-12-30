@@ -114,6 +114,19 @@ impl<S: SignIn> Watch<'_, S> {
         out
     }
 
+    fn asking(&self, steps: &[(u64, symbiote_core::Action)]) -> BTreeSet<u64> {
+        let mut asking = self.out();
+        if let Some(run) = self.sending {
+            asking.remove(&run);
+        }
+        for (run, _) in steps.iter().filter(|(_, action)| action.is_free()) {
+            asking.remove(run);
+        }
+        assert_eq!(asking.len(), self.workers(&asking));
+        assert!(asking.iter().all(|run| self.is_out(run)));
+        asking
+    }
+
     pub(super) fn recover(&self, repo: &Repo) -> Result<()> {
         let lost = repo.recover(&|run| self.is_out(run))?;
         assert!(lost.len() <= TASKS_MAX);
@@ -217,7 +230,9 @@ impl Flight {
             self.delivery = service.send(watch)?;
             service.sync(watch, self.delivery)?;
         }
-        let width = pool.pace.live_width()?;
+        let project = service.repo.project();
+        let asking = watch.asking(&service.repo.active_steps()?);
+        let width = pool.pace.live_width_for(&project, &asking)?;
         assert!(H::LOOK_SECS >= TICK_SECS);
         if self.last_look.elapsed() >= Duration::from_secs(H::LOOK_SECS) {
             self.last_look = Instant::now();
@@ -428,17 +443,14 @@ impl<H: Host> Pool<'_, H> {
             return Ok(None);
         }
         let project = self.service.repo.project();
-        let mut asking = watch.out();
-        for (run, _) in steps.iter().filter(|(_, action)| action.is_free()) {
-            asking.remove(run);
-        }
+        let asking = watch.asking(&steps);
         let finding = steps.iter().filter(|(_, step)| step.uses_finding_place());
         let mut places = Places {
             width,
             share: width,
-            elsewhere: self.pace.runs_elsewhere(&project)?,
+            elsewhere: 0,
             hunting: finding.count(),
-            asking: watch.workers(&asking),
+            asking: asking.len(),
             turn: ordinary_turn(watch.starts),
         };
         self.control(|control| {

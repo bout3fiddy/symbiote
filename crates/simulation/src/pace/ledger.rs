@@ -348,6 +348,7 @@ fn without_end(set: &str, at_once: usize) -> Result<()> {
         pace.send("any", None).is_err(),
         "unknown charges without end"
     );
+    assert_eq!(pace.supply(|_| true)?.inference_starts, 0);
     let sql = "DELETE FROM request WHERE charge IS NULL";
     store(dir.path()).change(|db| Ok(db.execute(sql, ())?))?;
     assert_eq!(booked(dir.path())?, (0, 0), "counts rows that are gone");
@@ -516,4 +517,35 @@ fn saved(books: &Database) -> Result<Vec<Value>> {
     let sql = "SELECT json(record) FROM account UNION ALL SELECT
         json_array(id, at_ms, ended_ms, next_ms, closes_ms, settled_ms, charge) FROM request";
     books.change(|db| rows(db, sql, ()))
+}
+
+pub(super) fn conservation() -> Result<()> {
+    for pair in 0..16 {
+        let dir = tempdir()?;
+        let home = dir.path();
+        let pace = Pace::at(home, MINUTE_MS)?;
+        let send = |model| pace.send(model, None)?.ok().context("missing hold");
+        let sent = [send("first")?, send("second")?];
+        assert_eq!(booked_with(home, &Pace::at(home, MINUTE_MS)?)?, (0, 2));
+        let mut total = 0;
+        for (index, request) in sent.iter().enumerate() {
+            let (charge, amount) = match (pair >> (index * 2)) & 3 {
+                0 => (Charge::Refused, 0),
+                1 => (Charge::Unknown, LOST),
+                2 => (Charge::Answered(PRICE), PRICE),
+                _ => {
+                    let listed = row(&request.model, request, PRICE * 2);
+                    (Charge::Listed(listed), PRICE * 2)
+                }
+            };
+            total += amount;
+            pace.settle(request, &charge)?;
+            let reopened = Pace::at(home, MINUTE_MS)?;
+            reopened.settle(request, &charge)?;
+            let booked = booked_with(home, &Pace::at(home, MINUTE_MS)?)?;
+            assert_eq!(booked, (total, 1 - index as u32));
+            assert_eq!(charge.nano_usd().is_none(), charge == Charge::Unknown);
+        }
+    }
+    Ok(())
 }

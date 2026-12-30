@@ -1,17 +1,32 @@
 use super::close;
 use super::ledger::{origin, pass};
 use anyhow::{Context, Result};
+use serde_json::json;
 use std::fs;
 use std::path::Path;
-use symbiote_core::pace::{Account, HOUR_MS, Refusal};
+use symbiote_core::pace::{Account, HOUR_MS, RateHints, Refusal, Supply};
 use symbiote_core::request::{Charge, Sent};
 use symbiote_engine::process::MODEL_KEY;
 use symbiote_providers::budget::{Pace, store};
 use tempfile::tempdir;
 
 const OTHER: &str = "BOUNDLESS_API_KEY_2";
-const BOTH: &str = r#"{"BOUNDLESS_API_KEY":{"usd_per_day":72,"requests_at_once":2},
-    "BOUNDLESS_API_KEY_2":{"usd_per_day":180,"requests_at_once":6}}"#;
+pub(super) const BOTH: [(u32, Option<u32>); 2] = [(2, Some(72)), (6, Some(180))];
+const WIDE: [(u32, Option<u32>); 2] = [(8, Some(72)), (24, Some(180))];
+
+pub(super) fn write_plans(home: &Path, plans: [(u32, Option<u32>); 2]) -> Result<()> {
+    let mut limits = json!({});
+    for (key, (flights, daily)) in [MODEL_KEY, OTHER].into_iter().zip(plans) {
+        assert!(flights > 0);
+        limits[key] = json!({"requests_at_once": flights});
+        if let Some(usd) = daily {
+            limits[key]["usd_per_day"] = json!(usd);
+        }
+    }
+    assert_ne!(MODEL_KEY, OTHER);
+    fs::write(home.join("budget.json"), limits.to_string())?;
+    Ok(())
+}
 
 pub(super) fn replay() -> Result<()> {
     independent_limits()?;
@@ -26,7 +41,7 @@ pub(super) fn replay() -> Result<()> {
 }
 
 fn both(home: &Path) -> Result<Pace> {
-    fs::write(home.join("budget.json"), BOTH)?;
+    write_plans(home, BOTH)?;
     let pace = Pace::acquire_in(home, None)?;
     let known = pace.accounts();
     assert!(known.keys().eq([MODEL_KEY, OTHER]));
@@ -63,6 +78,59 @@ fn independent_limits() -> Result<()> {
     assert_eq!(fallback.key, next.key);
     pace.settle(&next, &Charge::Answered(1))?;
     pace.settle(&fallback, &Charge::Answered(1))?;
+    Ok(())
+}
+
+fn provider_supply() -> Result<()> {
+    let dir = tempdir()?;
+    let home = dir.path();
+    write_plans(home, WIDE)?;
+    let fixed = Pace::at(home, HOUR_MS)?;
+    assert_eq!(fixed.supply(|_| true)?.inference_starts, 32);
+    let sql = "UPDATE account SET record =
+        json_set(record, '$.jar.left_usd', 0.0, '$.today.estimated_usd', ?1) WHERE key = ?2";
+    for (key, usd) in [(MODEL_KEY, 72.0), (OTHER, 180.0)] {
+        let opened = fixed.reserve("first", None, None, |one| one == key)?;
+        let opened = opened.ok().context("missing opening place")?;
+        fixed.settle(&opened, &Charge::Refused)?;
+        let changed = store(home).change(|db| Ok(db.execute(sql, (usd, key))?))?;
+        assert_eq!(changed, 1);
+    }
+    assert_eq!(fixed.supply(|_| true)?, Supply::default());
+    for key in [MODEL_KEY, OTHER] {
+        fs::write(home.join(format!("provider-paced-{key}")), "")?;
+    }
+    let pace = Pace::at(home, HOUR_MS)?;
+    let small = |key: &str| key == MODEL_KEY;
+    let large = |key: &str| key == OTHER;
+    for (key, places) in [(MODEL_KEY, 8), (OTHER, 24)] {
+        let account = pace.accounts()[key];
+        assert_eq!(account.jar.left_usd, 0.0);
+        assert_eq!(account.day_left_usd(), 0.0);
+        assert_eq!(account.supply(HOUR_MS, 0, 0).worker_ceiling, places);
+    }
+    let mut sent = Vec::with_capacity(32);
+    for index in 0..32 {
+        let model = ["first", "second"][index % 2];
+        assert_eq!(pace.supply(|_| true)?.inference_starts, 32 - index);
+        let next = pace.reserve(model, None, None, |_| true)?;
+        sent.push(next.ok().context("lost shared place")?);
+        let on = |key: &str| sent.iter().filter(|one| one.key == key).count();
+        assert_eq!(pace.supply(small)?.inference_starts, 8 - on(MODEL_KEY));
+        assert_eq!(pace.supply(large)?.inference_starts, 24 - on(OTHER));
+    }
+    assert_eq!(pace.supply(|_| true)?, Supply::default());
+    assert!(pace.reserve("third", None, None, |_| true)?.is_err());
+    let first = sent.iter().find(|one| one.key == MODEL_KEY);
+    let first = first.context("missing small place")?;
+    pace.refused(first, Refusal::Allowance, 17)?;
+    assert_eq!(pace.supply(|_| true)?, Supply::default());
+    let early = Pace::at(home, HOUR_MS + 16_999)?;
+    assert_eq!(early.supply(|_| true)?, Supply::default());
+    let resumed = Pace::at(home, HOUR_MS + 17_000)?;
+    assert_eq!(resumed.supply(|_| true)?.inference_starts, 1);
+    assert_eq!(resumed.supply(small)?.inference_starts, 1);
+    assert_eq!(resumed.accounts()[OTHER].today.reserved_usd(), 6.0);
     Ok(())
 }
 
@@ -252,5 +320,69 @@ fn taken_out() -> Result<()> {
         assert_eq!(today.unconfirmed_calls, 0);
         assert!(close(today.estimated_usd, usd), "{key} forgot {today:?}");
     }
+    Ok(())
+}
+
+pub(super) fn supply() -> Result<()> {
+    provider_supply()?;
+    let dir = tempdir()?;
+    let home = dir.path();
+    write_plans(home, BOTH)?;
+    let pace = Pace::at(home, HOUR_MS)?;
+    assert_eq!(pace.supply(|_| false)?, Supply::default());
+    let models = ["first", "second"];
+    let small = |key: &str| key == MODEL_KEY;
+    let large = |key: &str| key == OTHER;
+    let mut sent = Vec::with_capacity(8);
+    for one in 0..=2 {
+        for two in 0..=6 {
+            let all = pace.supply(|key| small(key) || large(key))?;
+            assert_eq!(all.inference_starts, 8 - one - two);
+            assert_eq!(all.sandbox_starts, 0);
+            assert_eq!(pace.supply(small)?.inference_starts, 2 - one);
+            assert_eq!(pace.supply(large)?.inference_starts, 6 - two);
+            if two < 6 {
+                let next = pace.reserve(models[two % 2], None, None, large)?;
+                sent.push(next.ok().context("lost large place")?);
+            }
+        }
+        assert!(pace.reserve("third", None, None, large)?.is_err());
+        for request in sent.drain(..) {
+            pace.settle(&request, &Charge::Refused)?;
+        }
+        if let Some(model) = models.get(one) {
+            let next = pace.reserve(model, None, None, small)?;
+            next.ok().context("lost small place")?;
+        }
+    }
+    let restart = Pace::at(home, HOUR_MS)?;
+    assert_eq!(restart.supply(small)?, Supply::default());
+    let next = restart.reserve("first", None, None, large)?;
+    let next = next.ok().context("lost independent plan")?;
+    let hints = RateHints {
+        min_remaining: Some(1),
+        reset_secs: Some(45),
+        window_exhausted: false,
+    };
+    restart.observe_limits(&next, hints)?;
+    restart.settle(&next, &Charge::Refused)?;
+    assert_eq!(pace.supply(|_| true)?, Supply::default());
+    let early = Pace::at(home, HOUR_MS + 44_999)?;
+    assert_eq!(early.supply(large)?, Supply::default());
+    let fresh = Pace::at(home, HOUR_MS + 45_000)?;
+    assert_eq!(fresh.supply(large)?.inference_starts, 6);
+    assert_eq!(fresh.supply(small)?.inference_starts, 0);
+    let active = fresh.reserve("second", None, None, large)?;
+    let active = active.ok().context("missing restored place")?;
+    fresh.observe_limits(&active, RateHints::default())?;
+    assert_eq!(fresh.supply(large)?.inference_starts, 5);
+    fs::write(home.join("budget.json"), "{}")?;
+    assert_eq!(fresh.supply(large)?, Supply::default());
+    write_plans(home, BOTH)?;
+    assert_eq!(fresh.supply(large)?.inference_starts, 5);
+    fresh.settle(&active, &Charge::Refused)?;
+    let later = Pace::at(home, HOUR_MS + symbiote_core::request::CALL_MS_MAX)?;
+    assert_eq!(later.supply(|_| true)?.inference_starts, 8);
+    assert_eq!(later.accounts()[MODEL_KEY].today.reserved_usd(), 0.5);
     Ok(())
 }
