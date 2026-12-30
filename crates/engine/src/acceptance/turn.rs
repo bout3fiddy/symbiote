@@ -169,13 +169,7 @@ impl Main {
         if current != base {
             return Ok(gate != Gate::Passed);
         }
-        let waits = match gate {
-            Gate::Passed => false,
-            Gate::Failed => true,
-            Gate::Missing | Gate::Running => {
-                !symbiote_core::accept::overdue(fix.job.sent_ms, crate::now_ms()?)
-            }
-        };
+        let waits = gate != Gate::Passed;
         if waits {
             fix.job.blocked_ms.get_or_insert(crate::now_ms()?);
             if self.merged.is_empty() && gate == Gate::Failed {

@@ -3,7 +3,7 @@ use serde::{Deserialize, Serialize};
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
 
-#[derive(Default)]
+#[derive(Default, PartialEq, Eq)]
 pub struct Refusal {
     pub tests: Vec<String>,
     pub text: String,
@@ -22,7 +22,7 @@ impl Checks {
                 return !old.tests.is_empty()
                     && failure.tests.iter().any(|t| !old.tests.contains(t));
             }
-            before.passed.contains(name)
+            before.passed.contains(name) && *failure != Refusal::default()
         };
         let found = self.failed.iter().filter(new).collect::<Vec<_>>();
         assert!(found.len() <= self.failed.len());

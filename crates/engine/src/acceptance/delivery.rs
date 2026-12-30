@@ -638,7 +638,8 @@ impl Repo {
             if current != fix.job.parent() {
                 return Ok(Step::Rests(Next::Retry, gate));
             }
-            if main.waits(fix, remote, current, gate)? {
+            if !overdue(fix.job.sent_ms, crate::now_ms()?) {
+                main.waits(fix, remote, current, gate)?;
                 return self.wait_for_main(fix, remote, gate);
             }
         }

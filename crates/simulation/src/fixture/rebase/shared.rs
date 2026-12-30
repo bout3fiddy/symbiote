@@ -670,8 +670,11 @@ pub(super) const RATE: &str = "UPDATE line SET body = json_set(body, '$.harm', ?
     FROM run WHERE run.id = ?1 AND line.id = run.record ->> '$.run.bug'";
 
 pub(super) fn severity(case: Sample) -> Result<()> {
-    let cases: [fn(Sample) -> Result<()>; 8] = [
-        flaky,
+    let cases: [fn(Sample) -> Result<()>; 11] = [
+        |case| flaky(case, "(fail) short lines"),
+        |case| flaky(case, ""),
+        |case| overdue(case, Gate::Failed),
+        |case| overdue(case, Gate::Missing),
         |case| missing(case, Gate::Passed),
         moved_retry,
         taken,
@@ -714,7 +717,7 @@ pub(super) fn severity(case: Sample) -> Result<()> {
     Ok(())
 }
 
-fn flaky(case: Sample) -> Result<()> {
+fn flaky(case: Sample, log: &'static str) -> Result<()> {
     let dir = tempdir()?;
     let (mut run, [first, _]) = two(dir.path(), case)?;
     run.step(first)?;
@@ -723,14 +726,39 @@ fn flaky(case: Sample) -> Result<()> {
     assert_eq!(run.repo.write(known, [first])?, 1);
     let head = run.host.candidate.clone();
     run.host.told.insert(head.clone(), Gate::Failed);
-    run.host
-        .faults
-        .insert(head, vec![("integration", "(fail) short lines")]);
+    run.host.faults.insert(head, vec![("integration", log)]);
     assert_eq!(
         run.step(first)?["pending"]["tries"],
         1,
         "refused a known flake"
     );
+    Ok(())
+}
+
+fn overdue(case: Sample, gate: Gate) -> Result<()> {
+    let dir = tempdir()?;
+    let (mut run, [first, _]) = two(dir.path(), case)?;
+    run.step(first)?;
+    let head = run.host.candidate.clone();
+    let main = run.host.main.clone();
+    let is_shared = gate == Gate::Failed;
+    let on_main = if is_shared {
+        Gate::Running
+    } else {
+        Gate::Missing
+    };
+    for (sha, gate) in [(&head, gate), (&main, on_main)] {
+        run.host.told.insert(sha.clone(), gate);
+        if is_shared {
+            let shared = vec![("integration", "(fail) short lines")];
+            run.host.faults.insert(sha.clone(), shared);
+        }
+    }
+    assert_eq!(run.repo.write(lost::SENT, [first])?, 1);
+    let wait = run.step(first)?;
+    assert!(wait["pending"]["blocked_ms"].is_number(), "{wait}");
+    assert_eq!(wait["pending"]["tries"], 0);
+    assert_eq!(run.host.candidate, head, "sent the same check again");
     Ok(())
 }
 
