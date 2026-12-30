@@ -99,7 +99,7 @@ function Held({ placed: { chunk, x }, step, now, named }: { placed: Placed; step
   const { run, bugs, id } = chunk
   const says = `${step}: ${many(bugs.length, 'bug')}${bugs.length > 1 ? ' together' : ''}, ${run ? `${file_of(run)}${now ? `, ${span(now - since(run))}` : ''}` : 'waiting'}`
   return (
-    <a class="chunk" data-on={run ? '' : undefined} {...(id > 0 ? { href: to_inside('run', id) } : {})} title={says} aria-label={says} style={{ transform: `translateX(${x}px)` }}>
+    <a class="chunk" data-on={run ? '' : undefined} data-run={run?.id} {...(id > 0 ? { href: to_inside('run', id) } : {})} title={says} aria-label={says} style={{ transform: `translateX(${x}px)` }}>
       {run && <Agent size={body} does={step} wears={step} seed={id} />}
       <span class="frame" style={{ gridTemplateColumns: `repeat(${columns_of(bugs.length)}, ${bug}px)` }}><Bugs bugs={bugs} most={across_most * high_most} /></span>
       {named && <span class="at"><Words kind="small" tone={run ? 'work' : 'quiet'}>{step}</Words></span>}

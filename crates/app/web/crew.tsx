@@ -14,7 +14,7 @@ import { Agent, Words } from './parts'
 import type { Run } from './store'
 import { doing } from './story'
 
-export type Worker = { id: number; file: string; does: string; said: string; href: string; flag?: string; wears?: string }
+export type Worker = { id: number; file: string; does: string; said: string; href: string; flag?: string; wears?: string; is_held?: boolean }
 type Box = { x: number; y: number; w: number; h: number }
 type Seat = { slot: number; worker: Worker }
 type Stood = { file: string; spot: Spot; body: HTMLElement }
@@ -39,7 +39,7 @@ function moved(workers: Worker[], lives: Map<number, Live>): Worker[] {
   return workers.map((worker) => {
     const live = lives.get(worker.id)
     const href = to_inside('run', worker.id)
-    return live && worker.file ? { ...worker, href, file: live.place || worker.file, flag: live.now.verb, does: look_of(live.now.verb, worker.does), wears: worker.does, said: said_of(live.now) } : { ...worker, href }
+    return live && worker.file && !worker.is_held ? { ...worker, href, file: live.place || worker.file, flag: live.now.verb, does: look_of(live.now.verb, worker.does), wears: worker.does, said: said_of(live.now) } : { ...worker, href }
   })
 }
 
@@ -141,7 +141,7 @@ export function Crew({ workers, small = false, children }: { workers: Worker[]; 
       <div class="crew" ref={layer}>
         {seats.current.map(({ slot, worker }) => {
           const inside = <><Agent size={small ? 16 : 26} does={worker.does} wears={worker.wears ?? ''} seed={slot} />{!small && <span key={`${worker.file} ${worker.flag}`} class="flag"><Words kind="small" firm tone="light">{worker.flag ?? worker.does}</Words></span>}</>
-          return small ? <span key={slot} data-slot={slot} class="worker">{inside}</span> : <a key={slot} data-slot={slot} class="worker" href={worker.href} title={worker.said}>{inside}</a>
+          return small ? <span key={slot} data-slot={slot} class="worker">{inside}</span> : <a key={slot} data-slot={slot} data-run={worker.id} class="worker" href={worker.href} title={worker.said}>{inside}</a>
         })}
       </div>
     </div>

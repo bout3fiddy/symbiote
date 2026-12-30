@@ -1,4 +1,3 @@
-import type { ComponentChildren } from 'preact'
 import { useMemo, useRef, useState } from 'preact/hooks'
 import type { Changed } from '../changes'
 import { changed_in, use_changes } from '../changes'
@@ -35,7 +34,7 @@ export function Changes({ facts, run, going }: { facts: Facts; run: Run; going: 
   )
 }
 
-export function Card({ facts, run, live, all, diff, lead, step }: { facts: Facts; run: Run; live: Live | undefined; all: Changed[]; diff: string; lead?: ComponentChildren; step?: string }) {
+function Card({ facts, run, live, all, diff }: { facts: Facts; run: Run; live: Live | undefined; all: Changed[]; diff: string }) {
   const told = use_told(run)
   const now = live?.now
   const hops = (live?.past ?? []).map((each) => each.hop).filter((each, k, past) => each.path.includes('/') && past.findIndex(({ path }) => path === each.path) === k).slice(0, tried_most)
@@ -51,9 +50,8 @@ export function Card({ facts, run, live, all, diff, lead, step }: { facts: Facts
   const area = facts.by_path.get(path)?.area
   return (
     <a class="edit" href={to_inside('run', run.id)}>
-      {lead}
-      <div><Words firm cut>{`${base(path)}${area ? ` in ${area}` : ''}`}</Words><Words kind="small" tone="work" cut>{now ? said_of(now) : step ?? stage_of(run)}</Words>{all.length > 0 && <Words kind="small" tone="quiet" cut>{said_in(all)}</Words>}</div>
-      {scene?.rows.length ? <Stand key={scene.key} scene={scene} does={now ? look_of(now.verb, stage_of(run)) : stage_of(run)} wears={stage_of(run)} seed={run.id} /> : <div class="stand"><span class="worker resting"><Agent size={44} does={step ?? stage_of(run)} wears={step ?? stage_of(run)} seed={run.id} /></span>{scene?.none && <span class="none"><Words kind="small" tone="quiet">{scene.none}</Words></span>}</div>}
+      <div><Words firm cut>{`${base(path)}${area ? ` in ${area}` : ''}`}</Words><Words kind="small" tone="work" cut>{now ? said_of(now) : stage_of(run)}</Words>{all.length > 0 && <Words kind="small" tone="quiet" cut>{said_in(all)}</Words>}</div>
+      {scene?.rows.length ? <Stand key={scene.key} scene={scene} does={now ? look_of(now.verb, stage_of(run)) : stage_of(run)} wears={stage_of(run)} seed={run.id} /> : <div class="stand"><span class="worker resting"><Agent size={44} does={stage_of(run)} wears={stage_of(run)} seed={run.id} /></span>{scene?.none && <span class="none"><Words kind="small" tone="quiet">{scene.none}</Words></span>}</div>}
     </a>
   )
 }

@@ -12,9 +12,11 @@ import type { Seats as Seated } from '../crowd'
 import { Crowd, depth_of, is_roomy, large, plain, seat, stack_depth, stacks_in, use_spots } from '../crowd'
 import type { Run } from '../store'
 import { minute_ms } from '../store'
-import { Branch } from './branch'
+import { Branch, Waiting } from './branch'
 import { Chunks } from './chunks'
+import { Journey } from './journey'
 import { use_rules } from './invariants'
+import { Press } from './press'
 
 const hour_ms = 60 * minute_ms
 const moments = 96
@@ -75,12 +77,6 @@ function Boxes({ boxes, names, now }: { boxes: Box[]; names: Map<number, string>
   )
 }
 
-const drawn = { play: 'M3 1L14 8L3 15Z', pause: 'M2 1h4v14H2zM10 1h4v14h-4z', now: 'M2 1L11 8L2 15ZM12 1h3v14h-3z' }
-
-function Press({ icon, says, off = false, press }: { icon: keyof typeof drawn; says: string; off?: boolean; press: () => void }) {
-  return <button class="press" onClick={press} disabled={off} aria-label={says} title={says}><svg width="18" height="18" viewBox="0 0 16 16" aria-hidden="true"><path d={drawn[icon]} fill="currentColor" /></svg></button>
-}
-
 type Moment = { from: number; stops: Stop[] }
 
 function Past({ day, at, turn, plays, play }: { day: Moment[]; at: number; turn: (at: number) => void; plays: boolean; play: (on: boolean) => void }) {
@@ -137,7 +133,7 @@ function Landed({ count }: { count: number }) {
 
 const turned = (by: number) => (by ? `${Math.abs(by)} ${by > 0 ? 'more' : 'fewer'}` : 'the same')
 
-function Platform({ name, working, cells, stuck, now }: { name: string; working: Run[]; cells: number; stuck: boolean; now: number }) {
+function Platform({ name, working, cells, stuck, now, followed }: { followed: number; name: string; working: Run[]; cells: number; stuck: boolean; now: number }) {
   const seats = useRef<Seated>([])
   const shown = useRef<Run[]>([])
   const by_id = new Map(working.map((run) => [run.id, run]))
@@ -149,7 +145,7 @@ function Platform({ name, working, cells, stuck, now }: { name: string; working:
         const run = by_id.get(seats.current[k] ?? -1)
         if (run) shown.current[k] = run
         const last = shown.current[k]
-        return last ? <a key={k} data-off={run ? undefined : ''} tabIndex={run ? 0 : -1} aria-hidden={!run} href={to_inside('run', last.id)} title={`${file_of(last)}${last.with?.length ? `, ${last.with.length + 1} bugs together` : ''}${now ? `, ${span(now - since(last))}` : ''}`} aria-label={`${name}: ${file_of(last)}`}><Agent size={28} does={name} wears={name} seed={k * 7 + 1} /></a> : <span key={k} />
+        return last ? <a key={k} data-run={run?.id} data-followed={run?.id === followed ? '' : undefined} data-off={run ? undefined : ''} tabIndex={run ? 0 : -1} aria-hidden={!run} href={to_inside('run', last.id)} title={`${file_of(last)}${last.with?.length ? `, ${last.with.length + 1} bugs together` : ''}${now ? `, ${span(now - since(last))}` : ''}`} aria-label={`${name}: ${file_of(last)}`}><Agent size={28} does={name} wears={name} seed={k * 7 + 1} /></a> : <span key={k} />
       })}
       <span class="more-of"><Words kind="small" firm tone="work">{more > 0 ? `+${more}` : ''}</Words></span>
       {stuck && <span class="nobody" role="img" aria-label="Nobody on it" title="Nobody on it" />}
@@ -181,9 +177,7 @@ function use_slots(boxes: Box[], high: number): Seated {
   return Array.from({ length: high }, (_, k) => slots.current[k] ?? null)
 }
 
-const opens_first = ['repair', 'review', 'verify', 'hunt']
-
-export function Pipeline({ facts, now, narrow, ends }: { facts: Facts; now: number; narrow: boolean; ends: Record<string, ComponentChildren> }) {
+export function Pipeline({ facts, now, narrow, ends, chart }: { facts: Facts; now: number; narrow: boolean; ends: Record<string, ComponentChildren>; chart: (ids: number[] | null, lit: string[], at?: string, does?: string) => ComponentChildren }) {
   const [open, turn] = useState('')
   const [moment, move] = useState(moments)
   const [plays, play] = useState(false)
@@ -221,9 +215,12 @@ export function Pipeline({ facts, now, narrow, ends }: { facts: Facts; now: numb
   const landed = useMemo(() => ({ now: landed_in(log, at - hour_ms, at), before: landed_in(log, at - 2 * hour_ms, at - hour_ms) }), [log, at])
   const taken = is_past ? stops.reduce((sum, { working }) => sum + working.length, 0) : facts.yard.active.length
   const places = facts.yard.places ?? 0
-  const first = useRef('')
-  if (!first.current) first.current = opens_first.find((step) => stops.some(({ action, working }) => action === step && working.length)) ?? pile
-  const grown = narrow ? '' : open || first.current
+  const [followed, follow] = useState(0)
+  const kept_at = useRef('')
+  const agent = narrow ? undefined : facts.yard.runs.get(followed)
+  const agent_at = stops.find(({ waiting, working }) => working.some(({ id }) => id === followed) || waiting.some(({ row }) => row.run === followed))?.action
+  if (agent_at) kept_at.current = agent_at
+  const grown = narrow ? '' : agent ? kept_at.current : open
   const branch = stops.findIndex(({ action }) => action === grown)
   const chosen = narrow ? stops.find(({ action }) => action === open) : undefined
   const crowd = useMemo(() => <Crowd stops={stops} spots={spots} at={at} centred={!narrow} held={{ stop: piled, seats }} grow={grow} />, [stops, spots, narrow, seats.join(), grow])
@@ -234,7 +231,10 @@ export function Pipeline({ facts, now, narrow, ends }: { facts: Facts; now: numb
     const by = is_last ? landed.now - landed.before : waiting.length - before[k]!.waiting.length
     const hour = is_last ? `${landed.now} merged in the last hour, ${turned(by)} than the hour before` : `${turned(by)} waiting than an hour ago`
     const says = is_pile ? `Pile: ${many(waiting.length, 'proven bug')} waiting for up to two others in the same file or with the same rule, ${hour}` : `${name}, ${stage_means[action]!.toLowerCase()}: ${waiting.length} waiting, ${working.length} at work. ${hour}`
-    const press = () => turn(narrow && open === action ? '' : action)
+    const press = () => {
+      follow(0)
+      turn(open === action && !followed ? '' : action)
+    }
     const stage = stages.find(({ steps }) => steps[0] === action)
     const busy = stage ? stops.filter((each) => stage.steps.includes(each.action)).reduce((sum, each) => sum + each.working.length, 0) : 0
     return [
@@ -246,13 +246,26 @@ export function Pipeline({ facts, now, narrow, ends }: { facts: Facts; now: numb
         </button>
         <div class="queue" style={{ height: narrow ? deep[k] : deepest }} />
         <button class="stop" onClick={press} aria-expanded={(narrow ? open : grown) === action} aria-label={says}><i /></button>
-        {is_pile ? <Piled boxes={boxes} names={names} most={narrow ? names_narrow : names_wide} /> : <Platform name={name} working={working} cells={narrow ? crew_narrow : wide_of(0) < tight_under ? crew_tight : crew_wide} stuck={!plays && waiting.length > 0 && !working.length} now={is_past ? 0 : now} />}
+        {is_pile ? <Piled boxes={boxes} names={names} most={narrow ? names_narrow : names_wide} /> : <Platform followed={followed} name={name} working={working} cells={narrow ? crew_narrow : wide_of(0) < tight_under ? crew_tight : crew_wide} stuck={!plays && waiting.length > 0 && !working.length} now={is_past ? 0 : now} />}
       </li>,
     ]
-  }), [stops, before, landed, open, grown, plays, narrow, wide_of(0) < tight_under, deep.join(), slots.join(), boxes, names])
+  }), [stops, before, landed, open, grown, followed, plays, narrow, wide_of(0) < tight_under, deep.join(), slots.join(), boxes, names])
   const piles = <Chunks facts={facts} stops={stops} boxes={boxes} names={names} spots={spots} now={is_past ? 0 : now} />
+  const here = stops[branch]
+  const shown = agent ? <Journey key={followed} facts={facts} run={agent} now={at} is_past={is_past} close={() => follow(0)} chart={chart} />
+    : !here ? chart(null, [])
+    : grown === pile ? <div data-twig="">{piles}</div>
+    : grown === 'publish' ? ends['publish']
+    : here.working.length ? <>{chart(here.working.map(({ id }) => id), [])}{ends[grown]}</> : <Waiting stop={here} now={at} />
+  const pick = (e: MouseEvent) => {
+    const id = Number((e.target as Element).closest('[data-run]')?.getAttribute('data-run') ?? 0)
+    if (!id || narrow || e.metaKey || e.ctrlKey) return
+    e.preventDefault()
+    e.stopPropagation()
+    follow(id === followed ? 0 : id)
+  }
   return (
-    <div class="full pipeline">
+    <div class="full pipeline" onClickCapture={pick}>
       <div class="title">
         <Words kind="title">Pipeline</Words>
         <div class="load" role="img" aria-label={places ? `${taken} of ${places} places in use` : many(taken, 'agent at work', 'agents at work')} title={places ? 'Places in use' : 'Agents at work'}>
@@ -262,7 +275,7 @@ export function Pipeline({ facts, now, narrow, ends }: { facts: Facts; now: numb
       </div>
       <Past day={day} at={moment} turn={move} plays={plays} play={play} />
       <div class="tracks" ref={line}><div class="deck"><Band pad={false}>{[]}</Band></div><ol class="metro">{metro}</ol>{crowd}</div>
-      {narrow ? piles : spots[branch] && <Branch facts={facts} stop={stops[branch]!} spot={spots[branch]!} now={at} is_past={is_past}>{grown === pile ? <div data-twig="">{piles}</div> : ends[grown]}</Branch>}
+      {narrow ? piles : spots.length > 0 && <Branch name={agent ? `run ${followed}` : grown} spots={branch < 0 ? spots.filter((_, k) => stops[k]!.working.length > 0) : [spots[branch]!]} whole={branch >= 0} is_past={is_past}>{shown}</Branch>}
       {chosen?.action === pile ? <Boxes boxes={boxes} names={names} now={at} /> : chosen && <Inside stop={chosen} now={at} is_past={is_past} />}
     </div>
   )

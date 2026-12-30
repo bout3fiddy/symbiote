@@ -90,10 +90,9 @@ export function Now({ facts, focus, size }: { facts: Facts; focus: string; size:
   const { tabs, shows } = use_tabs('now', ['Pipeline', ...(facts.going.length ? ['Agents'] : []), 'Files', 'Rules', 'Activity'], narrow && !area)
   const here = open.filter((b) => !area || facts.by_path.get(b.file)?.area === area).length
   const is_line = !area && size >= 780
-  const readers = is_line ? workers.filter(({ does }) => does === 'Read') : workers
-  const map = <div class="map">
+  const chart = (ids: number[] | null, lit: string[], at = '', does = '') => <div class="map">
         {files.length > 0 ? (
-          <div class="tiles" onClick={pick}><Moving facts={facts} workers={readers} small={narrow && !area}><Wide>{(wide) => area ? <Area named={false} name={area} bugs={0} files={files_in(facts, area)} wide={wide} tall={narrow ? 380 : 560} /> : <Whole facts={facts} wide={wide} />}</Wide></Moving></div>
+          <div class="tiles" onClick={pick}><Moving facts={facts} workers={ids ? workers.filter(({ id }) => ids.includes(id)).map((each) => (at ? { ...each, file: at, does: does || each.does, wears: each.does, is_held: true } : each)) : workers} small={narrow && !area}><Wide>{(wide) => area ? <Area named={false} name={area} bugs={0} files={files_in(facts, area)} wide={wide} tall={narrow ? 380 : 560} /> : <Whole facts={facts} wide={wide} lit={lit} />}</Wide></Moving></div>
         ) : (
           <Empty title="Reading the code" body="" />
         )}
@@ -115,19 +114,19 @@ export function Now({ facts, focus, size }: { facts: Facts; focus: string; size:
           </div>
         </Panel>
   const ends = {
-    hunt: <><div data-twig="">{map}</div><Promises facts={facts} narrow={narrow} /></>,
+    hunt: <Promises facts={facts} narrow={narrow} />,
     publish: <div class="pair"><div data-twig="">{day_panel}</div><div data-twig="">{latest_panel}</div></div>,
   }
-  if (is_line) return <div class="grid"><Pipeline facts={facts} now={now} narrow={false} ends={ends} /></div>
+  if (is_line) return <div class="grid"><Pipeline facts={facts} now={now} narrow={false} ends={ends} chart={chart} /></div>
   return (
     <>
     <Top facts={facts} area={area} open={here} />
     <div class="grid">
       {tabs}
-      {!area && shows('Pipeline') && <Pipeline facts={facts} now={now} narrow={size < 780} ends={{}} />}
+      {!area && shows('Pipeline') && <Pipeline facts={facts} now={now} narrow={size < 780} ends={{}} chart={chart} />}
       {!area && shows('Agents') && <InCode facts={facts} narrow={narrow} />}
       {!area && shows('Files') && <div class="full title ruled opens"><Words kind="title">The code</Words></div>}
-      {shows('Files') && map}
+      {shows('Files') && chart(null, [])}
       {shows('Files') && <div class="beside"><div class="held">
         <Panel bare title="Being worked on" note=""><Going facts={facts} area={area} long={size < 1000} /></Panel>
         {area && <Panel bare title="How it connects" note=""><Linked facts={facts} area={area} /></Panel>}

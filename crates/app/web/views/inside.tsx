@@ -177,6 +177,7 @@ function RuleIn({ facts, id }: { facts: Facts; id: number }) {
 }
 
 const command_most = 14
+const past_shown = 12
 
 function log_command(command: string) {
   const lines = command.split('\n')
@@ -223,7 +224,7 @@ function RunIn({ facts, id, now }: { facts: Facts; id: number; now: number }) {
       {live && live.past.length > 1 && <Part title="Where it has been" note=""><div class="list" onClick={(e) => {
         const at = (e.target as Element).closest('[data-past]')?.getAttribute('data-past')
         if (at != null) hold(at === held ? '' : at)
-      }}>{live.past.map((each, k) => <div key={`${key(each)} ${k}`} data-past={key(each)} class="past"><Row title={said_of(each.hop)} note="" chosen={key(each) === held} end={<span />} last={k === live.past.length - 1} /></div>)}</div></Part>}
+      }}>{live.past.slice(0, past_shown).map((each, k) => <div key={`${key(each)} ${k}`} data-past={key(each)} class="past"><Row title={said_of(each.hop)} note="" chosen={key(each) === held} end={<span />} last={k === Math.min(past_shown, live.past.length) - 1} /></div>)}</div></Part>}
       <div class="foot">
         {held ? <button class="link follow" onClick={() => hold('')}><Words kind="small" firm>Follow it live again</Words></button> : <span />}
         <Whole href={to_run(id)}>The whole run</Whole>
