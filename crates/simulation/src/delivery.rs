@@ -49,8 +49,7 @@ fn in_turn() {
     let place = |(nr, place)| Open {
         id: nr as u64 + 1,
         place,
-        tries: 0,
-        added_ms: HOUR_MS,
+        priority: Default::default(),
         is_taken: false,
         is_apart: false,
         sent_ms: 0,
@@ -104,20 +103,13 @@ fn in_turn() {
         let both = [resting[0], watched[1], watched[2], watched[3]];
         assert_eq!(due(&both, 8), Some(4), "a resting fix held up the line");
     }
-    let mut failed = open[3..].to_vec();
-    failed[0].tries = 1;
-    for (added_ms, first) in [(1, 5), (0, 4)] {
-        failed[0].added_ms = added_ms;
-        assert_eq!(due(&failed, 0), Some(first), "a failed fix has no turn");
-    }
 }
 
 fn beside() {
     let fix = |id, place, is_apart| Open {
         id,
         place,
-        tries: 0,
-        added_ms: 0,
+        priority: Default::default(),
         is_taken: is_apart,
         is_apart,
         sent_ms: 0,

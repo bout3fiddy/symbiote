@@ -2,7 +2,7 @@ use super::turn::{Claimed, open_approvals};
 use super::*;
 use std::collections::BTreeSet;
 use symbiote_core::Step;
-use symbiote_core::accept::GROUP_MAX;
+use symbiote_core::accept::{GROUP_MAX, Priority};
 
 pub(super) const SCAN_MAX: usize = 8;
 const REWRITE: &str = "UPDATE line SET body = ?2 WHERE id = ?1 AND state = 'waiting'";
@@ -91,8 +91,10 @@ impl Repo {
         fix: &Claimed,
         remote: &mut impl Remote,
         lead: Bundle,
+        order: &impl Fn(u64) -> Priority,
     ) -> Result<(String, Vec<Member>, Vec<Row>)> {
-        let (rows, mut bundles): (Vec<Row>, Vec<Bundle>) = self.riders(fix)?.into_iter().unzip();
+        let (rows, mut bundles): (Vec<Row>, Vec<Bundle>) =
+            self.riders(fix, order)?.into_iter().unzip();
         bundles.push(lead);
         self.stack(&mut bundles)?;
         let mut head = fix.job.base.clone();
@@ -117,7 +119,11 @@ impl Repo {
         Ok((head, group, rows))
     }
 
-    fn riders(&self, fix: &Claimed) -> Result<Vec<(Row, Bundle)>> {
+    fn riders(
+        &self,
+        fix: &Claimed,
+        order: &impl Fn(u64) -> Priority,
+    ) -> Result<Vec<(Row, Bundle)>> {
         let mut found = vec![];
         if GROUP_MAX == 1 || !fix.job.may_share() {
             return Ok(found);
@@ -139,8 +145,7 @@ impl Repo {
                     .is_ok_and(|job| is_new(job) && job.policy == fix.job.policy)
         };
         let mut ready: Vec<_> = open.iter().filter(shares).collect();
-        let order = self.delivery_order()?;
-        ready.sort_by_key(|row| (order(row.id, row.added_ms), row.id));
+        ready.sort_by_key(|row| (order(row.id), row.id));
         let mut chosen = vec![lead];
         for row in ready.into_iter().take(SCAN_MAX) {
             if chosen.len() == GROUP_MAX {

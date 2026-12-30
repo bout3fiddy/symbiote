@@ -2,8 +2,8 @@ use super::shared::rewrite;
 use super::*;
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
-use symbiote_core::accept::{Next, Open, Place, due, rest_ms, turns};
-use symbiote_core::{Severity, bug::priority_ms};
+use symbiote_core::accept::{Next, Open, Place, Priority, due, rest_ms, turns};
+use symbiote_core::{Severity, pile::LISTED_MAX};
 
 const APPROVALS: &str = "SELECT record FROM line WHERE kind = 'approval' AND state <> 'done'
     AND run = coalesce(?1, run) ORDER BY id";
@@ -52,8 +52,7 @@ fn in_turn(open: &[Row], own: Option<u64>) -> Vec<Open> {
                 Some(_) => Place::Parked,
                 None => job.phase.place(job.merged_nr),
             },
-            tries: job.tries,
-            added_ms: row.added_ms,
+            priority: Priority::default(),
             is_taken: row.state == Progress::Taken,
             is_apart: is_apart(row, job),
             sent_ms: job.sent_ms,
@@ -241,15 +240,36 @@ impl Repo {
         Ok(open)
     }
 
-    pub(super) fn delivery_order(&self) -> Result<impl Fn(u64, u64) -> u64> {
-        let sql = "SELECT json_array(a.id, bug.harm) FROM line AS a JOIN run ON run.id = a.run
-            JOIN line AS bug ON bug.id = run.record ->> '$.run.bug'
-            WHERE a.kind = 'approval' AND a.state <> 'done' AND bug.harm IS NOT NULL";
-        let harms = self.read::<(u64, Severity)>(sql, [])?;
-        assert!(harms.len() <= OPEN_MAX as usize);
-        let harms = BTreeMap::from_iter(harms);
-        assert!(harms.keys().all(|id| *id > 0));
-        Ok(move |id, added_ms| priority_ms(harms.get(&id).copied(), added_ms))
+    pub(super) fn delivery_order(&self, now_ms: u64) -> Result<impl Fn(u64) -> Priority> {
+        let sql = "WITH open AS (SELECT id, run, added_ms FROM line
+                WHERE kind = 'approval' AND state <> 'done'),
+            members(id, member, approved) AS (
+                SELECT id, run, added_ms FROM open UNION ALL
+                SELECT a.id, part.value ->> '$.run', a.added_ms
+                FROM open a JOIN run r ON r.id = a.run,
+                    json_each(coalesce(r.proof -> '$.candidate.proof.rest',
+                                       r.proof -> '$.proof.rest')) part)
+            SELECT json_array(m.id, coalesce(b.harm,
+                r.proof ->> '$.candidate.proof.claim.severity', 'medium'),
+                coalesce(b.added_ms, m.approved))
+            FROM members m JOIN run r ON r.id = m.member
+            LEFT JOIN line b ON b.id = r.record ->> '$.run.bug'";
+        let db = self.store().open()?;
+        let starts = if db.table_exists(None, "delivery_starts")? {
+            db.query_row("SELECT starts FROM delivery_starts", [], |row| row.get(0))?
+        } else {
+            0
+        };
+        let bugs = rows::<(u64, Severity, u64)>(&db, sql, [])?;
+        assert!(bugs.len() <= OPEN_MAX as usize * LISTED_MAX);
+        let mut order = BTreeMap::<u64, Priority>::new();
+        for (id, harm, since) in bugs {
+            let at = Priority::new(harm, since, starts, now_ms);
+            let best = order.entry(id).or_insert(at);
+            *best = (*best).min(at);
+        }
+        assert!(order.len() <= OPEN_MAX as usize);
+        Ok(move |id| order.get(&id).copied().unwrap_or_default())
     }
 
     pub fn due_delivery(&self, now_ms: u64, is_out: &impl Fn(&u64) -> bool) -> Result<Option<u64>> {
@@ -258,9 +278,9 @@ impl Repo {
         let is_held = |row: &&Row| row.run.as_ref().is_some_and(is_out);
         let held: BTreeSet<_> = open.iter().filter(is_held).map(|row| row.id).collect();
         if fixes.len() > 1 {
-            let order = self.delivery_order()?;
+            let order = self.delivery_order(now_ms)?;
             for fix in &mut fixes {
-                fix.added_ms = order(fix.id, fix.added_ms);
+                fix.priority = order(fix.id);
             }
         }
         for fix in &mut fixes {

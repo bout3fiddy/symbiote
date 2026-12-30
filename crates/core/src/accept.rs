@@ -1,5 +1,6 @@
-use crate::{Action, Candidate, Outcome, Step, pace::HOUR_MS};
+use crate::{Action, Candidate, Outcome, Severity, Step, pace::HOUR_MS, schedule::ordinary_turn};
 use serde::{Deserialize, Serialize};
+use std::cmp::Reverse;
 
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -62,12 +63,35 @@ pub enum Place {
 pub struct Open {
     pub id: u64,
     pub place: Place,
-    pub tries: u32,
-    pub added_ms: u64,
+    pub priority: Priority,
     pub is_taken: bool,
     pub is_apart: bool,
     pub sent_ms: u64,
     pub after_ms: u64,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Priority {
+    pub harm: Reverse<Severity>,
+    since_ms: u64,
+}
+
+impl Priority {
+    pub fn new(harm: Severity, since_ms: u64, starts: u64, now_ms: u64) -> Self {
+        let overdue = now_ms.saturating_sub(since_ms) >= HOUR_MS;
+        let oldest = overdue && ordinary_turn(starts).is_some();
+        let rank = if oldest {
+            harm.max(Severity::High)
+        } else {
+            harm
+        };
+        assert!(rank >= harm);
+        assert_eq!(rank == Severity::Critical, harm == Severity::Critical);
+        Self {
+            harm: Reverse(rank),
+            since_ms,
+        }
+    }
 }
 
 pub fn turns(open: &[Open], now_ms: u64) -> impl Iterator<Item = &Open> {
@@ -102,8 +126,7 @@ pub fn due(open: &[Open], now_ms: u64) -> Option<u64> {
         Place::InFlight | Place::Parked => 1,
         Place::InLine => 2,
     };
-    let since_ms = |fix: &Open| fix.added_ms.saturating_add(u64::from(fix.tries) * HOUR_MS);
-    let order = |fix: &&Open| (far(fix), since_ms(fix), fix.id);
+    let order = |fix: &&Open| (far(fix), fix.priority, fix.id);
     let due = turns(open, now_ms).filter(is_due).min_by_key(order)?;
     assert!(due.id > 0);
     assert!(due.after_ms <= now_ms);

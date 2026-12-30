@@ -107,8 +107,8 @@ impl Repo {
         }
         let mut ready: Vec<_> = open.iter().filter(is_due).collect();
         if ready.len() > 1 {
-            let order = self.delivery_order()?;
-            ready.sort_by_key(|row| (order(row.id, row.added_ms), row.id));
+            let order = self.delivery_order(now_ms)?;
+            ready.sort_by_key(|row| (order(row.id), row.id));
         }
         for row in ready {
             let Ok(Some(ticket)) = self.recheck_of(row, can_ask) else {

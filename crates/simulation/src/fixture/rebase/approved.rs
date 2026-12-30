@@ -143,8 +143,10 @@ fn failed(case: Sample, again: bool) -> Result<()> {
     assert!(run.repo.recover_workers()?.is_empty());
     assert_eq!(run.step(first)?["pending"]["tries"], 1);
     assert!(run.host.branch.is_none(), "left its branch behind");
-    assert_eq!(due(&run.repo, LATER_MS)?, Some(second), "held up the line");
+    assert_eq!(due(&run.repo, 0)?, Some(second), "held up the line");
+    assert_eq!(due(&run.repo, LATER_MS)?, Some(first), "lost age on retry");
     run.host.failures = 0;
+    run.step(second)?;
     if again {
         fails_unnamed(&mut run, [first, second])?;
     }
@@ -209,10 +211,8 @@ fn outrun(case: Sample, before: Before) -> Result<()> {
 }
 
 fn fails_unnamed(run: &mut Burst, [first, second]: [u64; 2]) -> Result<()> {
-    for _ in 0..2 {
-        run.step(second)?;
-        run.repo.git(&["reset", "-q", "--hard", &run.host.main])?;
-    }
+    run.step(second)?;
+    run.repo.git(&["reset", "-q", "--hard", &run.host.main])?;
     assert_eq!(run.host.merges, 1);
     run.host.real = Some(Repo::open(&run.repo.root)?);
     run.host.lost_writes = 2;

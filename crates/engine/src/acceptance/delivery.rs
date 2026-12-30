@@ -1,7 +1,7 @@
 use super::shared::still_free;
 use super::*;
-use symbiote_core::Step as Check;
 use symbiote_core::accept::{Next, is_lost, is_refused, waiting_on_main};
+use symbiote_core::{Severity, Step as Check};
 
 const SETTLED_MAX: usize = 8;
 const REDS_SURE: usize = 3;
@@ -563,14 +563,29 @@ impl Repo {
             remote.current(&fix.policy)? == fix.job.base && is_clear,
             "base moved or remote branch already exists"
         );
-        let (head, group, riders) = self.stage_group(fix, remote, bundle)?;
+        let order = self.delivery_order(crate::now_ms()?)?;
+        let (head, group, riders) = self.stage_group(fix, remote, bundle, &order)?;
         let is_new = fix.job.refused.as_ref() != Some(&head);
         ensure!(is_new, "same refused revision");
         fix.job.refused = None;
         fix.job.group = group;
         fix.job.phase = Phase::Publishing(head.clone());
         fix.job.sent_ms = crate::now_ms()?;
-        fix.save(self, |db| still_free(db, &riders))?;
+        let priority = order(fix.row.id);
+        fix.save(self, |db| {
+            still_free(db, &riders)?;
+            if priority.harm.0 == Severity::Critical {
+                return Ok(());
+            }
+            db.execute_batch(
+                "CREATE TABLE IF NOT EXISTS delivery_starts (
+                    id INTEGER PRIMARY KEY CHECK(id = 1), starts INTEGER NOT NULL
+                ) STRICT;
+                INSERT INTO delivery_starts VALUES (1, 1)
+                ON CONFLICT(id) DO UPDATE SET starts = starts + 1;",
+            )?;
+            Ok(())
+        })?;
         assert_eq!(fix.row.approval()?.phase, fix.job.phase);
         remote.publish(&fix.policy, &fix.job.branch, &head)?;
         fix.job.phase = Phase::Checking(head);

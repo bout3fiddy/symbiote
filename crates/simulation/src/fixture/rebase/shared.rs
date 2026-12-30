@@ -628,21 +628,32 @@ fn cut(mut pair: Pair, is_behind: bool, saves: u64, lost: u32) -> Result<(bool, 
     Ok((is_cut, fuse::left(&pair.run.repo.store())?))
 }
 
+const RATE: &str = "UPDATE line SET body = json_set(body, '$.harm', ?2), added_ms = ?3
+    FROM run WHERE run.id = ?1 AND line.id = run.record ->> '$.run.bug'";
+
 pub(super) fn severity(case: Sample) -> Result<()> {
+    oldest(case)?;
     let dir = tempdir()?;
     let (mut run, ids) = many(dir.path(), case, Event::Passes)?;
-    let rate = "UPDATE line SET body = json_set(body, '$.harm', ?2)
-        FROM run WHERE run.id = ?1 AND line.id = run.record ->> '$.run.bug'";
+    let repo = &run.repo;
     for (&id, harm) in ids.iter().zip(["low", "high", "critical"]) {
-        assert_eq!(run.repo.write(rate, (id, harm))?, 1);
+        assert_eq!(repo.write(RATE, (id, harm, id))?, 1);
     }
-    let due = || run.repo.due_delivery(ANY_TIME, &|_| false);
-    assert_eq!(due()?, Some(ids[2]));
-    let age = "UPDATE line SET added_ms = added_ms - ?1 WHERE kind = 'approval' AND run = ?2";
-    let hour = symbiote_core::pace::HOUR_MS as i64;
-    assert_eq!(run.repo.write(age, (hour, ids[0]))?, 1);
-    assert_eq!(due()?, Some(ids[0]), "a small fix starved");
-    assert_eq!(run.repo.write(age, (-hour, ids[0]))?, 1);
+    let due = || repo.due_delivery(ANY_TIME, &|_| false);
+    let age = "UPDATE line SET added_ms = 1 WHERE kind = 'approval' AND run = ?1";
+    assert_eq!(repo.write(age, [ids[0]])?, 1);
+    assert_eq!(due()?, Some(ids[2]), "old approval overtook critical");
+    let rest = "UPDATE run SET proof = json_set(proof, '$.candidate.proof.rest',
+        json_array(json_object('run', ?2))) WHERE id = ?1";
+    assert_eq!(repo.write(rest, (ids[0], ids[2]))?, 1);
+    assert_eq!(due()?, Some(ids[0]), "lost a critical companion");
+    let drop = "UPDATE run SET proof = json_remove(proof, '$.candidate.proof.rest')
+        WHERE id = ?1";
+    assert_eq!(repo.write(drop, [ids[0]])?, 1);
+    assert_eq!(due()?, Some(ids[2]), "kept a removed companion");
+    assert_eq!(repo.write(RATE, (ids[2], "high", 0))?, 1);
+    assert_eq!(due()?, Some(ids[2]), "used the age of the approval");
+    assert_eq!(repo.write(RATE, (ids[2], "critical", 0))?, 1);
     let lead = due()?.context("nothing due")?;
     run.step(lead)?;
     let order = "SELECT json_quote(rider.run) FROM line AS lead, json_each(lead.body, '$.group')
@@ -650,5 +661,34 @@ pub(super) fn severity(case: Sample) -> Result<()> {
         WHERE lead.kind = 'approval' AND lead.run = ?1 ORDER BY key";
     let stack = run.repo.read::<u64>(order, [lead])?;
     assert_eq!(stack, [ids[1], ids[0], lead], "a small rider went first");
+    Ok(())
+}
+
+fn oldest(case: Sample) -> Result<()> {
+    let dir = tempdir()?;
+    let (mut run, [low, high]) = two(dir.path(), case)?;
+    let hour = symbiote_core::pace::HOUR_MS;
+    let now = symbiote_engine::now_ms()? + hour;
+    assert_eq!(run.repo.write(RATE, (low, "low", now - hour))?, 1);
+    assert_eq!(run.repo.write(RATE, (high, "high", now - 1))?, 1);
+    run.host.naming = Naming::Each;
+    for remaining in (1..=3).rev() {
+        assert_eq!(run.repo.due_delivery(now, &|_| false)?, Some(high));
+        run.step(high)?;
+        run.host.failures = remaining;
+        let retry = run.step(high)?;
+        assert_eq!(retry["pending"]["tries"], 4 - remaining);
+    }
+    let repo = Repo::open(dir.path())?;
+    let due = |when| repo.due_delivery(when, &|_| false);
+    assert_eq!(due(now - 1)?, Some(high), "promoted too soon");
+    assert_eq!(due(now)?, Some(low), "a small fix starved");
+    assert_eq!(repo.write(RATE, (high, "critical", now))?, 1);
+    assert_eq!(due(now)?, Some(high), "critical lost the fourth turn");
+    run.step(high)?;
+    run.host.failures = 4;
+    assert_eq!(run.step(high)?["pending"]["tries"], 4);
+    assert_eq!(repo.write(RATE, (high, "high", now))?, 1);
+    assert_eq!(due(now)?, Some(low), "critical consumed the oldest turn");
     Ok(())
 }
