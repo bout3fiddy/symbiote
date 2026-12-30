@@ -168,6 +168,7 @@ pub trait Workers {
 
 pub struct Options<'a> {
     pub can_ask: bool,
+    pub checks: Option<bool>,
     pub urgent_only: bool,
     pub only_requested: bool,
     pub turn: Option<symbiote_core::Stage>,

@@ -330,6 +330,13 @@ impl Action {
         stage
     }
 
+    pub fn is_check(self) -> bool {
+        let check = matches!(self, Self::Prove | Self::Verify);
+        assert!(!check || self.is_free());
+        assert!(!check || self > Self::Hunt);
+        check
+    }
+
     pub fn uses_finding_place(self) -> bool {
         self.stage() == Stage::Find && !self.is_free()
     }

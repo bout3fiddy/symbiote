@@ -209,6 +209,7 @@ impl Selection {
         ground: &Planning<'_>,
         hunters: &[&str],
         (rank, can_ask, can_hunt, which): (Rank, bool, bool, (bool, bool)),
+        checks: Option<bool>,
         tried: &mut Option<Tried>,
     ) -> Result<Self> {
         let searches = &ground.history()?.searches;
@@ -228,7 +229,10 @@ impl Selection {
         if is_idle && list_failure(repo, ground.general()?)? {
             offered = repo.offered(now_ms()?)?;
         }
-        offered.retain(|row| row.starts(rank, can_ask, can_hunt));
+        offered.retain(|row| {
+            checks.is_none_or(|checks| checks == row.step.is_check())
+                && row.starts(rank, can_ask, can_hunt)
+        });
         let is_asked = |row: &Waiting| row.rank < Rank::Own;
         let seen = offered.iter().map(|row| row.id).collect();
         let mut selected = Self::default();
@@ -469,6 +473,7 @@ impl Repo {
             &ground,
             hunters,
             (Rank::Quiet, true, true, (false, true)),
+            None,
             &mut None,
         )?;
         let row = first.bug.or(first.row).map(|id| repo.row(id)).transpose()?;

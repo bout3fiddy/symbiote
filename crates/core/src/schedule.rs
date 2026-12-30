@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
 pub const WORKERS_MAX: usize = 32;
+pub const TASKS_MAX: usize = 2 * WORKERS_MAX;
 const INTERRUPTS_MAX: usize = 3;
 const RETRY_SECS_MAX: u64 = 600;
 const RETRY_GROWTH: u64 = 2;
@@ -17,7 +18,8 @@ const _: () = {
     assert!(INTERRUPTS_MAX > 0);
     assert!(HUNT_EIGHTHS > 0 && HUNT_EIGHTHS < 8);
     assert!(FAST_STARTS > 0);
-    assert!(WORKERS_MAX <= u32::MAX as usize);
+    assert!(TASKS_MAX <= u32::MAX as usize);
+    assert!(TASKS_MAX > WORKERS_MAX);
     assert!(RETRY_GROWTH > 1);
     assert!(RETRY_SECS_MAX <= u64::MAX / RETRY_GROWTH);
     assert!(CUT_OFF_SECS[0] > 0);
@@ -168,23 +170,23 @@ impl Batch {
     }
 
     pub fn active(&self) -> usize {
-        assert!(self.active <= WORKERS_MAX);
+        assert!(self.active <= TASKS_MAX);
         self.active
     }
 
     pub fn draining(&self) -> bool {
-        assert!(self.active <= WORKERS_MAX);
+        assert!(self.active <= TASKS_MAX);
         self.draining || self.interrupts.len() >= INTERRUPTS_MAX
     }
 
     pub fn drain(&mut self) {
-        assert!(self.active <= WORKERS_MAX);
+        assert!(self.active <= TASKS_MAX);
         self.draining = true;
     }
 
     pub fn has_room(&self, width: usize) -> bool {
-        assert!(width <= WORKERS_MAX);
-        assert!(self.active <= WORKERS_MAX);
+        assert!(width <= TASKS_MAX);
+        assert!(self.active <= TASKS_MAX);
         let width = if self.is_single { width.min(1) } else { width };
         !self.draining() && self.active < width
     }
@@ -212,7 +214,7 @@ impl Batch {
     }
 
     pub fn start(&mut self) {
-        assert!(self.has_room(WORKERS_MAX));
+        assert!(self.has_room(TASKS_MAX));
         assert!(self.interrupts.len() < INTERRUPTS_MAX);
         self.active += 1;
     }
@@ -240,8 +242,9 @@ impl Batch {
             self.drain();
         }
         assert!(self.completed >= Some(observed));
-        assert!(self.interrupts.len() < INTERRUPTS_MAX + WORKERS_MAX);
-        assert!(self.active < WORKERS_MAX);
+        assert!(!self.is_single || self.active == 0);
+        assert!(self.interrupts.len() < INTERRUPTS_MAX + TASKS_MAX);
+        assert!(self.active < TASKS_MAX);
     }
 
     pub fn completion(self) -> Option<Completion> {

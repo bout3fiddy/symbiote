@@ -598,6 +598,7 @@ fn options() -> Options<'static> {
 fn hunting(hunts_per_day: u32) -> Options<'static> {
     Options {
         can_ask: true,
+        checks: None,
         urgent_only: false,
         only_requested: false,
         turn: None,

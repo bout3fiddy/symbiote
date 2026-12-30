@@ -170,7 +170,10 @@ impl<'a> Controller<'a> {
             let asked = |row: &Waiting| row.kind == Kind::Approval && row.run == Some(*run);
             is_out(run) || self.options.only_requested && !look.line.offered.iter().any(asked)
         };
-        if is_fast && let Some(fix) = self.repo.take_recheck(now_ms()?, can_ask, &is_held) {
+        if is_fast
+            && self.options.checks != Some(true)
+            && let Some(fix) = self.repo.take_recheck(now_ms()?, can_ask, &is_held)
+        {
             return Ok(Some(Turn::Recheck(Box::new(fix))));
         }
         let ready = |stage| look.due(&self.options, stage, &is_out);
@@ -189,7 +192,7 @@ impl<'a> Controller<'a> {
         assert!(due.is_none_or(|(run, _)| !is_out(&run)));
         assert!(is_fast || begun.is_none_or(|(_, rank)| rank != Rank::Urgent));
         for rank in [Rank::Urgent, Rank::Report, Rank::Asked, Rank::Own] {
-            if (hunts_lead || !is_fast || rank != Rank::Own)
+            if (hunts_lead || !is_fast || rank != Rank::Own || self.options.checks == Some(true))
                 && due.is_none_or(|(_, due)| due > rank)
                 && let Some(round) = self.start(&mut look, hunters, rank, tried, ground)?
             {
@@ -197,7 +200,7 @@ impl<'a> Controller<'a> {
             }
         }
         let Some((id, rank)) = due.or(begun) else {
-            if self.options.only_requested || !is_fast {
+            if self.options.checks == Some(true) || self.options.only_requested || !is_fast {
                 return Ok(None);
             }
             let round = self.simulate(&look).unwrap_or_else(|error| {
@@ -355,6 +358,18 @@ impl<'a> Controller<'a> {
                 && options.hunts != Hunts::Wait
                 && Repo::hunts(&db, now_ms)? < options.hunts_per_day,
         };
+        if let Some(checks) = options.checks {
+            look.line
+                .offered
+                .retain(|row| row.step.is_check() == checks);
+            look.paused
+                .retain(|(_, action, _)| action.is_some_and(Action::is_check) == checks);
+            if checks {
+                assert!(!options.can_ask && !options.urgent_only);
+                assert!(!options.only_requested);
+                return Ok(look);
+            }
+        }
         let unseen = self.repo.unseen_files()?;
         let is_unseen = |run| {
             let run = self.repo.trace(run).ok().flatten();
@@ -413,7 +428,8 @@ impl<'a> Controller<'a> {
         let options = &self.options;
         let which = (options.only_requested, options.turn.is_none());
         let may = (rank, can_ask, can_hunt, which);
-        let mut selection = Selection::resolve(self.repo, ground, hunters, may, tried)?;
+        let mut selection =
+            Selection::resolve(self.repo, ground, hunters, may, options.checks, tried)?;
         let Some(step) = selection.start.take() else {
             *look = self.look()?;
             return Ok(None);

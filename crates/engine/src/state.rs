@@ -302,7 +302,7 @@ impl Repo {
             "another command ran as well"
         );
         let at_work = self.change(|db| rows::<u64>(db, AT_WORK, []))?;
-        assert!(at_work.len() <= HISTORY_MAX);
+        assert!(at_work.len() <= symbiote_core::schedule::TASKS_MAX);
         assert!(at_work.iter().all(|run| *run > 0));
         Ok(at_work)
     }

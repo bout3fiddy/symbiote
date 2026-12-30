@@ -888,7 +888,7 @@ impl Repo {
 
     pub(crate) fn seats(db: &Reader) -> Result<Seats> {
         let mut working = db.read::<Action>("SELECT json_quote(action) FROM working", [])?;
-        assert!(working.len() <= crate::state::HISTORY_MAX);
+        assert!(working.len() <= symbiote_core::schedule::TASKS_MAX);
         assert!(!working.contains(&Action::Plan));
         let sql = "SELECT json_quote(coalesce(a.record ->> '$.action', 'prove'))
             FROM line LEFT JOIN attempt AS a

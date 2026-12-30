@@ -75,6 +75,7 @@ struct Watch<S: SignIn> {
     cleaning: Option<(Instant, std::thread::JoinHandle<()>)>,
     has_news: bool,
     starts: u64,
+    checks: u64,
     last_sync: Option<Instant>,
     held: Held,
     leaving: BTreeSet<u64>,
@@ -152,6 +153,7 @@ impl<H: Host> Service<'_, H> {
             cleaning: None,
             has_news: false,
             starts: 0,
+            checks: 0,
             last_sync: None,
             held: Held::new(),
             leaving,
@@ -198,7 +200,7 @@ impl<H: Host> Service<'_, H> {
         assert!(self.stopped() || self.settings.once);
         let mut own = watch.out();
         own.retain(|run| !watch.leaving.contains(run));
-        assert!(watch.workers(&own) <= symbiote_core::schedule::WORKERS_MAX);
+        assert!(watch.workers(&own) <= symbiote_core::schedule::TASKS_MAX);
         if let Some(words) = &mut watch.words {
             let count = words.len();
             words.retain(|run, _| own.contains(run));

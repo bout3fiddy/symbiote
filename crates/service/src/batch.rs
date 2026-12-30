@@ -5,8 +5,8 @@ use std::sync::mpsc::{self, RecvTimeoutError};
 use std::thread::Scope;
 use symbiote_core::Outcome;
 use symbiote_core::schedule::{
-    Batch, Completion, DELIVERY_WAIT_SECS, Hunts, Places, REMOTE_WAKE_SECS, WORKERS_MAX,
-    after_batch, delay, ordinary_turn, sync_due,
+    Batch, Completion, DELIVERY_WAIT_SECS, Hunts, Places, REMOTE_WAKE_SECS, TASKS_MAX, after_batch,
+    delay, ordinary_turn, sync_due,
 };
 use symbiote_engine::{Controller, Options, Record, Round, Task, now_ms};
 use symbiote_providers::machine::{has_room, make_room};
@@ -114,7 +114,7 @@ impl<S: SignIn> Watch<S> {
 
     pub(super) fn recover(&self, repo: &Repo) -> Result<()> {
         let lost = repo.recover(&|run| self.is_out(run))?;
-        assert!(lost.len() <= WORKERS_MAX);
+        assert!(lost.len() <= TASKS_MAX);
         assert!(lost.iter().all(|run| *run > 0));
         Ok(())
     }
@@ -187,6 +187,7 @@ struct Flight {
     is_spent: bool,
     is_reserved: bool,
     last_look: Instant,
+    checks: usize,
 }
 
 impl Flight {
@@ -247,6 +248,11 @@ impl<H: Host> Pool<'_, H> {
             is_spent: false,
             is_reserved: false,
             last_look: Instant::now(),
+            checks: if settings.once || settings.auto_land {
+                0
+            } else {
+                symbiote_engine::check_turns()?
+            },
         };
         let result = self.execute(watch, &mut flight);
         self.pace.finish()?;
@@ -302,18 +308,18 @@ impl<H: Host> Pool<'_, H> {
         flight: &mut Flight,
     ) -> Result<Option<Completion>> {
         let Service { settings, host, .. } = self.service;
-        let room = self.pace.room;
+        let single = settings.once || settings.auto_land;
+        let room = self.pace.room + flight.checks;
         if !watch.is_full {
             self.service.mark("working", 0)?;
         }
-        let team = host.workers(self.pace)?;
-        let hunters = team.models();
-        let mut batch = Batch::new(settings.once || settings.auto_land);
+        let hunters = host.workers(self.pace)?.models();
+        let mut batch = Batch::new(single);
         let (mut width, mut broken) = (self.pace.width(), Broken::default());
-        assert!((1..=WORKERS_MAX).contains(&room));
+        assert!((1..=TASKS_MAX).contains(&room));
         assert_eq!(width == 0, self.pace.wait_ms > 0);
         std::thread::scope(|scope| -> Result<()> {
-            let (sender, receiver) = mpsc::sync_channel::<Message>(WORKERS_MAX);
+            let (sender, receiver) = mpsc::sync_channel::<Message>(TASKS_MAX);
             let spawn = |task: Task| {
                 let (sender, run) = (sender.clone(), task.run);
                 scope.spawn(move || {
@@ -405,16 +411,34 @@ impl<H: Host> Pool<'_, H> {
         flight: &mut Flight,
         broken: &mut Broken,
     ) -> Result<Option<Task>> {
-        assert!(batch.active() + watch.workers(&watch.leaving) < self.pace.room);
+        let active = batch.active() + watch.workers(&watch.leaving);
+        assert!(active < self.pace.room + flight.checks);
         if self.is_full(watch)? {
+            return Ok(None);
+        }
+        let settings = self.service.settings;
+        if broken.0.is_some() {
+            watch.recover(self.service.repo)?;
+            broken.0 = None;
+        }
+        let steps = self.service.repo.active_steps()?;
+        let checks = steps.iter().filter(|(_, job)| job.is_check()).count();
+        if checks < flight.checks {
+            let next = self.control(|control| {
+                control.options.checks = Some(true);
+                control.options.turn = ordinary_turn(watch.checks);
+                control.pick(&mut watch.held, hunters)
+            })?;
+            if next.is_some() {
+                watch.checks += 1;
+                return Ok(next);
+            }
+        }
+        if active >= self.pace.room + checks {
             return Ok(None);
         }
         let project = self.service.repo.project();
         let mut asking = watch.out();
-        if let Some(id) = watch.sending {
-            asking.remove(&id);
-        }
-        let steps = self.service.repo.active_steps()?;
         for (run, _) in steps.iter().filter(|(_, action)| action.is_free()) {
             asking.remove(run);
         }
@@ -424,11 +448,12 @@ impl<H: Host> Pool<'_, H> {
             share: width,
             elsewhere: self.pace.runs_elsewhere(&project)?,
             hunting: finding.count(),
-            asking: asking.len(),
+            asking: watch.workers(&asking),
             turn: ordinary_turn(watch.starts),
         };
-        let settings = self.service.settings;
         self.control(|control| {
+            let full = flight.checks > 0 && checks >= flight.checks;
+            control.options.checks = full.then_some(false);
             control.options.can_ask = places.asking < width;
             control.options.urgent_only =
                 width == 0 && places.asking == 0 && self.pace.urgent_ready()?;
@@ -441,12 +466,7 @@ impl<H: Host> Pool<'_, H> {
                 control.options.only_requested = flight.is_spent || places.is_over_share();
             }
             control.options.hunts = batch.hunts(places);
-            let is_ordinary = !control.options.urgent_only;
-            control.options.turn = places.turn.filter(|_| is_ordinary);
-            if broken.0.is_some() {
-                watch.recover(control.repo)?;
-                broken.0 = None;
-            }
+            control.options.turn = places.turn.filter(|_| !control.options.urgent_only);
             let task = control.pick(&mut watch.held, hunters)?;
             watch.starts += u64::from(task.is_some());
             Ok(task)
@@ -465,6 +485,7 @@ impl<H: Host> Pool<'_, H> {
             repo,
             options: Options {
                 can_ask: false,
+                checks: None,
                 urgent_only: false,
                 only_requested: false,
                 turn: None,

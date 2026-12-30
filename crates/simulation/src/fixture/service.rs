@@ -54,7 +54,7 @@ pub(super) fn replay() -> Result<()> {
     supervised().context("a failed reload")?;
     renewed().context("an interrupted sign-in")?;
     unattended(case).context("rounds without a code host")?;
-    let activities: [Activity; 17] = [
+    let activities: [Activity; 18] = [
         ("rounds with a code host", delivered),
         (
             "a long check of a delivery beside other work",
@@ -78,6 +78,7 @@ pub(super) fn replay() -> Result<()> {
         ("a bug handed in during a long hunt", handed_in),
         ("a loop whose worker panics", panicked),
         ("a jar with two places left", crowded),
+        ("a proof with every model place taken", full_models),
     ];
     let flags: [[Stop; 2]; ANSWERS as usize] = [
         [stop!(), stop!()],
@@ -1407,6 +1408,36 @@ fn crowded(case: Sample) -> Result<()> {
         for sent in &sent {
             pace.settle(sent, &Charge::Refused)?;
         }
+        Ok(())
+    })
+}
+
+fn full_models(case: Sample) -> Result<()> {
+    let dir = tempdir()?;
+    let repo = Arc::new(init(dir.path(), case)?);
+    for name in ["other.py", "third.py"] {
+        add(&repo, name, case.source)?;
+    }
+    attached(stop!(), &repo, true, 2, |seen| {
+        seen.until("sandbox_unavailable")?;
+        seen.switches.is_held.store(true, Ordering::Relaxed);
+        seen.switches.holds_proof.store(true, Ordering::Relaxed);
+        seen.switches.is_down.store(false, Ordering::Relaxed);
+        seen.wake()?;
+        for _ in 0..2 {
+            assert_eq!(seen.until("dispatch")?["action"], "hunt");
+        }
+        let busy = repo.working()?;
+        let mut files = [case.path, "other.py", "third.py"].into_iter();
+        let path = files.find(|path| busy.iter().all(|run| run.target != *path));
+        report(&repo, "a limit is off", path, Some(case.probe.into()))?;
+        seen.wake()?;
+        let next = seen.until("dispatch")?;
+        let working = repo.working()?;
+        seen.switches.holds_proof.store(false, Ordering::Relaxed);
+        seen.switches.is_held.store(false, Ordering::Relaxed);
+        assert_eq!(next["action"], "prove");
+        assert_eq!(working.len(), 3, "a proof waited for a model");
         Ok(())
     })
 }
