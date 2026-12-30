@@ -1589,7 +1589,8 @@ fn led() -> Result<()> {
         (Critical, Repair, (8, 0, 0), false, false, false),
         (Critical, Repair, (8, 0, 3), false, true, false),
         (Critical, Repair, (8, 3, 7), false, true, false),
-        (High, Repair, (8, 3, 0), false, true, true),
+        (High, Repair, (8, 0, 0), false, true, true),
+        (High, Repair, (8, 3, 0), false, false, true),
         (Critical, Repair, (8, 3, 0), false, false, true),
     ] {
         let case = sample(Runtime::Bun);

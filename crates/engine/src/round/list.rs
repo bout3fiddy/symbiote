@@ -1,25 +1,34 @@
 use super::*;
 use database::{Reader, rows};
 use std::collections::BTreeMap;
-use symbiote_core::pile::{Collected, LISTED_MAX, Left, Listed, Pile, Why, pile};
+use symbiote_core::pile::{Collected, LISTED_MAX, Left, Listed, Pile, pile};
 use symbiote_core::schedule::kept_for_finding;
 use symbiote_core::{Candidate, Stage};
 
-const READY: &str = "WITH HELD SELECT json_object('run', own.run, 'bug', bug.id,
+const READY: &str = "WITH HELD, own AS (
+    SELECT run, body FROM line WHERE COLLECTED AND NOT (BEHIND))";
+const COMING: &str = "WITH own AS (
+    SELECT run, record AS body FROM next WHERE run IN (
+        SELECT id FROM working WHERE action = 'prove')
+    UNION ALL SELECT run, body FROM line WHERE kind = 'proof' AND state = 'taken'
+        AND run IN (SELECT id FROM working WHERE action = 'judge') AND NOT DRAFTED)";
+const BUGS: &str = "SELECT json_object('run', own.run, 'bug', bug.id,
         'scope', concat_ws(' ', run.record ->> '$.runtime', run.record ->> '$.run.base.branch'),
         'target', run.record ->> '$.run.target', 'harm', coalesce(bug.harm, 'medium'),
         'rule', (SELECT rule.id FROM line AS rule
             WHERE rule.id = files.parent AND rule.added_by <> 'symbiote'),
-        'since_ms', (SELECT min(added_ms) FROM line WHERE parent = bug.id AND kind = 'proof'),
+        'since_ms', coalesce((SELECT min(added_ms) FROM line
+            WHERE parent = bug.id AND kind = 'proof'), bug.added_ms),
         'is_urgent', json(iif(bug.harm IS 'critical', 'true', 'false')),
         'is_asked', json(iif(EXISTS (SELECT 1 FROM line AS near WHERE near.added_by = 'agent'
             AND near.kind IN ('bug', 'files') AND near.id IN (bug.id, files.id, files.parent)),
             'true', 'false')))
-    FROM (SELECT run, body FROM line WHERE COLLECTED AND NOT (BEHIND)) AS own
-    JOIN run ON run.id = own.run JOIN line AS bug ON bug.id = run.record ->> '$.run.bug'
+    FROM own JOIN run ON run.id = own.run JOIN line AS bug ON bug.id = run.record ->> '$.run.bug'
     LEFT JOIN line AS files ON files.id = bug.parent AND files.kind = 'files'
     WHERE coalesce(json_array_length(own.body, '$.attempts.failures'), 0) = 0
         AND own.body ->> '$.step.repair.claim.existing' IS NULL
+        AND own.body ->> '$.step.judge.claim.existing' IS NULL
+        AND own.body ->> '$.step.prove.existing' IS NULL
         AND bug.body ->> '$.update' IS NULL AND bug.body ->> '$.undo' IS NULL
         AND NOT EXISTS (SELECT 1 FROM line AS given WHERE given.kind = 'fix'
             AND given.parent = bug.id AND given.run IS NULL AND given.state = 'waiting')";
@@ -38,12 +47,12 @@ pub struct Piles {
 
 impl Repo {
     pub fn piles(&self) -> Result<Piles> {
-        let ready = self.read::<Collected>(&line::holding(READY), [])?;
+        let (ready, coming) = collecting(&self.store().moment()?)?;
         let stages = Action::ALL.map(|action| (action, action.stage()));
         assert!(ready.iter().all(|row| row.bug > 0));
         assert!(stages.is_sorted_by_key(|(action, _)| action));
         Ok(Piles {
-            piles: Pile::all(ready, now_ms()?),
+            piles: Pile::all(ready, &coming, now_ms()?),
             stages: stages.into(),
             kept_for_finding: kept_for_finding(crate::places()?),
         })
@@ -67,10 +76,21 @@ fn own_stages(run: &Trace) -> Result<&[journal::Stage]> {
     Ok(&made[..end.unwrap_or(made.len())])
 }
 
+fn collecting(db: &Reader) -> Result<(Vec<Collected>, Vec<Collected>)> {
+    let ready = db.read::<Collected>(&line::holding(&format!("{READY} {BUGS}")), [])?;
+    if ready.is_empty() {
+        return Ok((ready, vec![]));
+    }
+    let coming = db.read::<Collected>(&line::holding(&format!("{COMING} {BUGS}")), [])?;
+    assert!(ready.iter().all(|row| row.run > 0));
+    assert!(coming.iter().all(|row| row.run > 0));
+    Ok((ready, coming))
+}
+
 pub(crate) fn resting(db: &Reader, now_ms: u64) -> Result<BTreeSet<u64>> {
-    let ready = db.read::<Collected>(&line::holding(READY), [])?;
-    let rests = |run: &u64| Left::of(&ready, &pile(&ready, *run), now_ms).why == Why::Early;
-    let resting: BTreeSet<_> = ready.iter().map(|row| row.run).filter(rests).collect();
+    let (ready, coming) = collecting(db)?;
+    let rests = |row: &&Collected| row.waits(&ready, &coming, now_ms);
+    let resting: BTreeSet<_> = ready.iter().filter(rests).map(|row| row.run).collect();
     assert!(now_ms > 0);
     assert!(resting.len() <= ready.len());
     Ok(resting)
@@ -343,7 +363,7 @@ impl Round {
             return Ok(checked);
         }
         let db = repo.store().open()?;
-        let mut ready = rows::<Collected>(&db, &line::holding(READY), [])?;
+        let mut ready = rows::<Collected>(&db, &line::holding(&format!("{READY} {BUGS}")), [])?;
         ready.retain(|row| self.plan.editable.contains_key(&row.target));
         ready.retain(|row| !only_requested || row.is_asked || row.run == id);
         if !ready.iter().any(|row| row.run == id) {
@@ -375,7 +395,7 @@ impl Round {
         if checked.is_empty() {
             return Ok(None);
         }
-        let mut ready = rows::<Collected>(db, &line::holding(READY), [])?;
+        let mut ready = rows::<Collected>(db, &line::holding(&format!("{READY} {BUGS}")), [])?;
         ready.retain(|row| self.plan.editable.contains_key(&row.target));
         ready.retain(|row| !only_requested || row.is_asked || row.run == id);
         if !ready.iter().any(|row| row.run == id) {

@@ -22,7 +22,7 @@ use symbiote_core::{Claim, Lens, Proof, Slice, Stage, Verdict};
 
 const HELD_MAX: usize = 2 * WORKERS_MAX;
 const MISSES_MAX: usize = 3;
-const PASSES_MAX: usize = 4;
+const PASSES_MAX: usize = 3;
 
 pub type Held = BTreeMap<u64, Option<Box<Round>>>;
 
@@ -142,10 +142,7 @@ impl<'a> Controller<'a> {
                 continue;
             }
             if options.turn.take().is_none() {
-                if !options.waits {
-                    return Ok(None);
-                }
-                options.waits = false;
+                return Ok(None);
             }
         }
         anyhow::bail!("the last pass left something out")
@@ -165,8 +162,6 @@ impl<'a> Controller<'a> {
         let is_out = |run: &u64| held.get(run).is_some_and(Option::is_none);
         let (can_ask, is_fast) = (self.options.can_ask, self.options.turn.is_none());
         let mut look = self.look()?;
-        self.options.waits &= !is_fast || look.line.has_resting;
-        let waits = self.options.waits;
         let is_held = |run: &u64| {
             let asked = |row: &Waiting| row.kind == Kind::Approval && row.run == Some(*run);
             is_out(run) || self.options.only_requested && !look.line.offered.iter().any(asked)
@@ -190,7 +185,7 @@ impl<'a> Controller<'a> {
         assert!(due.is_none_or(|(run, _)| !is_out(&run)));
         assert!(is_fast || begun.is_none_or(|(_, rank)| rank != Rank::Urgent));
         for rank in [Rank::Urgent, Rank::Report, Rank::Asked, Rank::Own] {
-            if (hunts_lead || !is_fast || waits || rank != Rank::Own)
+            if (hunts_lead || !is_fast || look.line.has_resting || rank != Rank::Own)
                 && due.is_none_or(|(_, due)| due > rank)
                 && let Some(round) = self.start(&mut look, hunters, rank, tried, ground)?
             {
@@ -198,7 +193,7 @@ impl<'a> Controller<'a> {
             }
         }
         let Some((id, rank)) = due.or(begun) else {
-            if self.options.only_requested || !is_fast || waits {
+            if self.options.only_requested || !is_fast {
                 return Ok(None);
             }
             let round = self.simulate(&look).unwrap_or_else(|error| {

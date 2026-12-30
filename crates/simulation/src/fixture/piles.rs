@@ -7,7 +7,7 @@ use crate::fuse::{self, SAVES_MAX};
 use symbiote_core::pile::{Left, Part, Tie, Why};
 use symbiote_core::{Edit, FileEdit, Observation, REPLAYS, Severity, model_family};
 use symbiote_engine::line::{Files, Place};
-use symbiote_engine::{Check, Meter};
+use symbiote_engine::{Check, Meter, Task};
 use symbiote_providers::catalog::MODELS;
 
 const SOURCE: &str = "export const one = 1\nexport const two = 2\nexport const three = 3\n";
@@ -68,6 +68,7 @@ pub(super) fn replay() -> Result<()> {
         gone_before,
         cut_at_each_save,
         clock,
+        arriving,
         places_taken,
         fixing,
         kin,
@@ -1094,34 +1095,21 @@ fn left(repo: &Repo) -> Result<Vec<Left>> {
 
 fn clock() -> Result<()> {
     use Severity::{Critical, High, Low, Medium};
-    for (harm, count, minutes, has_more, due) in [
-        (Medium, 2, 50, true, None),
-        (Medium, 2, 61, true, Some((2, Why::Due))),
-        (Low, 1, 50, true, None),
-        (High, 2, 20, true, None),
-        (High, 1, 31, true, Some((1, Why::Due))),
-        (Medium, 3, 1, true, Some((3, Why::Full))),
-        (Medium, 2, 1, false, Some((2, Why::Early))),
-        (Medium, 1, 1, false, Some((1, Why::Early))),
-        (Critical, 2, 1, true, Some((1, Why::Urgent))),
+    for (harm, count, why) in [
+        (Low, 1, Why::Early),
+        (Medium, 2, Why::Early),
+        (High, 2, Why::Early),
+        (Medium, 3, Why::Full),
+        (Critical, 2, Why::Urgent),
     ] {
         let dir = tempdir()?;
         let bugs = TITLES.map(|title| (title, harm));
         let repo = proven(dir.path(), &bugs[..count])?;
-        age(&repo, minutes)?;
-        if has_more {
-            tell(&repo, SOURCE, &[("const", Medium)])?;
-        }
-        let action = due.map_or((Prove, 1), |(count, _)| (Repair, count));
-        assert_eq!(
-            first(&repo)?,
-            action,
-            "{count} {harm:?} after {minutes} minutes"
-        );
-        let left = left(&repo)?.pop();
-        assert_eq!(left.as_ref().map(|left| (left.waited.len(), left.why)), due);
-        let mut waited = left.iter().flat_map(|left| &left.waited);
-        assert!(waited.all(|(_, ms)| *ms >= minutes * 60_000));
+        tell(&repo, SOURCE, &[("const", Medium)])?;
+        let size = if harm == Critical { 1 } else { count };
+        assert_eq!(first(&repo)?, (Repair, size), "{count} {harm:?}");
+        let left = left(&repo)?;
+        assert_eq!((left[0].waited.len(), left[0].why), (size, why));
     }
     for count in 1..TITLES.len() {
         let dir = tempdir()?;
@@ -1131,6 +1119,65 @@ fn clock() -> Result<()> {
         tell(&repo, SOURCE, &[("const", Medium)])?;
         assert_eq!(first(&repo)?, (Repair, count), "a reported bug waited");
         assert_eq!(left(&repo)?[0].why, Why::Asked);
+    }
+    Ok(())
+}
+
+fn companion(controller: &mut Controller<'_>, step: Action) -> Result<Task> {
+    let repo = controller.repo;
+    let lead = listed(repo, Kind::Proof)?[0].run.context("no lead")?;
+    let mut held = Held::from([(lead, None)]);
+    let task = controller
+        .pick(&mut held, MODELS)?
+        .context("no companion")?;
+    assert_ne!(task.run, lead);
+    assert_eq!(repo.working()?[0].action, step);
+    Ok(task)
+}
+
+fn arriving() -> Result<()> {
+    use Severity::{Critical, High, Low, Medium};
+    for (harm, minutes, why) in [
+        (Low, 59, Why::Early),
+        (Medium, 60, Why::Due),
+        (High, 29, Why::Early),
+        (High, 30, Why::Due),
+        (Critical, 1, Why::Urgent),
+    ] {
+        let dir = tempdir()?;
+        let repo = proven(dir.path(), &[("one", harm)])?;
+        age(&repo, minutes)?;
+        tell(&repo, SOURCE, &[("two", Medium)])?;
+        let mut controller = Controller {
+            repo: &repo,
+            options: hunting(0),
+            emit: &mut |_| {},
+        };
+        let mut hands = Hands::default();
+        for step in [Prove, Action::Judge] {
+            let task = companion(&mut controller, step)?;
+            let shown = repo.piles()?.piles;
+            assert_eq!(shown.len(), 1);
+            assert_eq!(shown[0].bugs.len(), 1);
+            assert_eq!(shown[0].why, why);
+            if why != Why::Early {
+                assert_eq!(first(&repo)?, (Repair, 1));
+                let left = left(&repo)?;
+                assert_eq!(left[0].why, why);
+                assert!(left[0].waited[0].1 >= minutes * 60_000);
+                break;
+            }
+            let bug = &shown[0].bugs[0];
+            assert_eq!(shown[0].leaves_ms, bug.since_ms + harm.wait_ms());
+            controller.options.waits = true;
+            let next = controller.pick(&mut Held::new(), MODELS)?;
+            assert!(next.is_none(), "started a writer during {step:?}");
+            let _ = controller.work(task, &mut hands)?;
+        }
+        if why == Why::Early {
+            assert_eq!(hands.judged, 1);
+            assert_eq!(first(&repo)?, (Repair, 2));
+        }
     }
     Ok(())
 }
@@ -1166,14 +1213,19 @@ fn search(repo: &Repo, rule_by: &str, path: &str) -> Result<u64> {
 }
 
 fn places_taken() -> Result<()> {
-    for (hunts_per_day, due) in [(9, Action::Hunt), (0, Repair)] {
+    for (hunts, hunts_per_day, due) in [
+        (Hunts::Lead, 9, Action::Hunt),
+        (Hunts::Lead, 0, Repair),
+        (Hunts::Wait, 9, Repair),
+        (Hunts::Wait, 0, Repair),
+    ] {
         let dir = tempdir()?;
         let repo = proven(dir.path(), &ordinary()[..1])?;
         let mut controller = Controller {
             repo: &repo,
             options: Options {
                 waits: true,
-                hunts: Hunts::Wait,
+                hunts,
                 ..hunting(hunts_per_day)
             },
             emit: &mut |_| {},
@@ -1191,7 +1243,11 @@ fn fixing() -> Result<()> {
     tell(&repo, SOURCE, &[("two", Severity::Medium)])?;
     let asked = "UPDATE line SET added_by = 'agent' WHERE kind = 'bug' AND words = 'two'";
     assert_eq!(repo.write(asked, [])?, 1);
-    assert_eq!(first(&repo)?, (Prove, 1));
+    let reports = Options {
+        only_requested: true,
+        ..hunting(0)
+    };
+    assert_eq!(first_with(&repo, reports)?, (Prove, 1));
     let mut emit = |_| {};
     let mut controller = super::intent::controller(&repo, &mut emit);
     controller.options.waits = true;
@@ -1227,7 +1283,18 @@ fn kin() -> Result<()> {
                 WHERE kind = 'bug' AND words = ?3";
             assert_eq!(repo.write(sql, (files, path, title))?, 1);
         }
-        prove(&repo, &mut Hands::default(), 2)?;
+        let mut hands = Hands::default();
+        prove(&repo, &mut hands, 1)?;
+        let mut controller = Controller {
+            repo: &repo,
+            options: hunting(0),
+            emit: &mut |_| {},
+        };
+        let task = companion(&mut controller, Prove)?;
+        let leaves = repo.piles()?.piles[0].leaves_ms;
+        assert_eq!(leaves > symbiote_engine::now_ms()?, due == 2);
+        let _ = controller.work(task, &mut hands)?;
+        prove(&repo, &mut hands, 2)?;
         let shown = repo.piles()?;
         let found = first(&repo)?;
         assert_eq!(found, (Repair, due), "a rule by {rule_by}, {second}");
@@ -1240,9 +1307,8 @@ fn kin() -> Result<()> {
         assert_eq!(bugs.collect::<Vec<_>>(), vec![(tie, due); 3 - due]);
         for pile in shown.piles {
             assert_eq!(pile.rule.is_some(), rule_by != SYMBIOTE);
-            let since = pile.bugs.iter().map(|bug| bug.since_ms).min();
-            let least = since.context("an empty pile")? + pile.bugs[0].harm.wait_ms();
-            assert_eq!((pile.why, pile.leaves_ms), (Why::Early, least));
+            assert_eq!(pile.why, Why::Early);
+            assert!(pile.leaves_ms <= symbiote_engine::now_ms()?);
         }
         assert_eq!(shown.stages[&Repair], symbiote_core::Stage::Fix);
         assert!(shown.kept_for_finding < symbiote_engine::places()?);
@@ -1272,6 +1338,7 @@ fn clock_after_restart() -> Result<()> {
     repo.recover_workers()?;
     wake(&repo)?;
     tell(&repo, SOURCE, &ordinary()[1..2])?;
-    assert_eq!(first(&repo)?, (Repair, 1), "the wait began again");
+    assert_eq!(first(&repo)?, (Repair, 1));
+    assert_eq!(left(&repo)?[0].why, Why::Due, "the wait began again");
     Ok(())
 }

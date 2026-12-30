@@ -97,6 +97,23 @@ impl Collected {
         self.since_ms.saturating_add(self.harm.wait_ms())
     }
 
+    fn matches(&self, other: &Self) -> bool {
+        assert!(self.run > 0);
+        assert!(other.run > 0);
+        let same_rule = self.rule.is_some() && self.rule == other.rule;
+        self.run != other.run
+            && !other.is_urgent
+            && self.scope == other.scope
+            && (self.target == other.target || same_rule && self.folder() == other.folder())
+    }
+
+    pub fn waits(&self, rows: &[Self], coming: &[Self], now_ms: u64) -> bool {
+        assert!(!rows.is_empty());
+        assert!(self.bug > 0);
+        coming.iter().any(|other| self.matches(other))
+            && Left::of(rows, &pile(rows, self.run), now_ms).why == Why::Early
+    }
+
     fn folder(&self) -> Option<&str> {
         let folder = self.target.rsplit_once('/').map(|(folder, _)| folder);
         assert!(!self.target.is_empty());
@@ -106,10 +123,11 @@ impl Collected {
 }
 
 impl Pile {
-    fn of(bugs: Vec<Collected>, now_ms: u64) -> Self {
+    fn of(bugs: Vec<Collected>, coming: &[Collected], now_ms: u64) -> Self {
         assert!(!bugs.is_empty() && bugs.len() <= LISTED_MAX);
         let runs: Vec<_> = bugs.iter().map(|bug| bug.run).collect();
         let why = Left::of(&bugs, &runs, now_ms).why;
+        let waits = bugs[0].waits(&bugs, coming, now_ms);
         let due = bugs.iter().map(Collected::leaves_ms).min();
         let tie = match &bugs[1..] {
             [] => Tie::Alone,
@@ -121,18 +139,15 @@ impl Pile {
             tie,
             rule: bugs[0].rule,
             why,
-            leaves_ms: due.filter(|_| why == Why::Early).unwrap_or(now_ms),
+            leaves_ms: due.filter(|_| waits).unwrap_or(now_ms),
             bugs,
         }
     }
 
-    pub fn all(mut rows: Vec<Collected>, now_ms: u64) -> Vec<Self> {
+    pub fn all(mut rows: Vec<Collected>, coming: &[Collected], now_ms: u64) -> Vec<Self> {
         let mut firsts: Vec<_> = rows
             .iter()
-            .map(|row| {
-                let why = Left::of(&rows, &pile(&rows, row.run), now_ms).why;
-                (why == Why::Early, row.leaves_ms(), row.run)
-            })
+            .map(|row| (row.waits(&rows, coming, now_ms), row.leaves_ms(), row.run))
             .collect();
         firsts.sort_unstable();
         let count = rows.len();
@@ -146,7 +161,7 @@ impl Pile {
                 Some(rows.remove(at))
             });
             let own = own.collect();
-            piles.push(Self::of(own, now_ms));
+            piles.push(Self::of(own, coming, now_ms));
         }
         assert!(rows.is_empty());
         assert_eq!(
@@ -163,15 +178,9 @@ pub fn pile(rows: &[Collected], first: u64) -> Vec<u64> {
     let Some(own) = own.filter(|own| !own.is_urgent) else {
         return vec![first];
     };
-    let is_near = |row: &Collected| row.target == own.target;
-    let is_kin = |row: &Collected| row.rule.is_some() && row.rule == own.rule;
-    let is_beside = |row: &Collected| is_near(row) || is_kin(row) && row.folder() == own.folder();
-    let others = rows
-        .iter()
-        .filter(|row| row.run != first && !row.is_urgent && row.scope == own.scope)
-        .filter(|row| is_beside(row));
-    let mut others: Vec<_> = others.collect();
-    others.sort_by_key(|row| (!is_near(row), Reverse(row.harm), row.since_ms, row.run));
+    let mut others: Vec<_> = rows.iter().filter(|row| own.matches(row)).collect();
+    let near = |row: &Collected| row.target == own.target;
+    others.sort_by_key(|row| (!near(row), Reverse(row.harm), row.since_ms, row.run));
     let runs = [first].into_iter().chain(others.iter().map(|row| row.run));
     let runs: Vec<_> = runs.take(LISTED_MAX).collect();
     assert!(!runs.is_empty() && runs.len() <= LISTED_MAX);
