@@ -2,6 +2,8 @@ use crate::{Repo, state};
 use anyhow::{Context, Result, ensure};
 use rusqlite::{Connection, Params, Transaction, TransactionBehavior};
 use serde::{Serialize, de::DeserializeOwned};
+use std::cell::RefCell;
+use std::collections::BTreeSet;
 use std::io::ErrorKind::AlreadyExists;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -18,7 +20,18 @@ const _: () = {
     assert!(ROW_BYTES_MAX > crate::journal::PROOF_BYTES_MAX + crate::journal::TRACE_BYTES_MAX);
 };
 
-pub type Saving<'a> = Transaction<'a>;
+pub struct Saving<'a> {
+    transaction: Transaction<'a>,
+    pub(crate) added: RefCell<BTreeSet<symbiote_core::line::Kind>>,
+}
+
+impl<'a> std::ops::Deref for Saving<'a> {
+    type Target = Transaction<'a>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.transaction
+    }
+}
 
 pub(crate) struct Reader(Option<Connection>);
 
@@ -169,11 +182,19 @@ impl Database {
     pub fn change<T>(&self, work: impl FnOnce(&Saving<'_>) -> Result<T>) -> Result<T> {
         let mut db = self.open()?;
         assert!(db.is_autocommit());
-        let saving = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        self.known(&saving)?;
+        let transaction = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        self.known(&transaction)?;
+        let saving = Saving {
+            transaction,
+            added: RefCell::default(),
+        };
         let done = work(&saving)?;
         assert!(!saving.is_autocommit());
-        saving.commit()?;
+        assert!(saving.added.borrow().is_empty() || saving.total_changes() > 0);
+        for kind in saving.added.into_inner() {
+            crate::line::check_limit(&saving.transaction, kind)?;
+        }
+        saving.transaction.commit()?;
         Ok(done)
     }
 }

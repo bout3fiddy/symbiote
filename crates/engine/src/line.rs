@@ -574,17 +574,26 @@ pub(crate) fn add_as(db: &Saving<'_>, draft: &Draft, same: Option<&str>) -> Resu
     if draft.added_by == AGENT {
         reopen(db, &[id])?;
     }
-    let sql = "SELECT count(*) FROM line WHERE state <> 'done'
-        AND kind = (SELECT kind FROM line WHERE id = ?1)";
-    let open: u32 = db.query_row(sql, [id], |row| row.get(0))?;
-    let is_begun = draft.run.is_some();
+    if draft.run.is_none() {
+        db.added.borrow_mut().insert(draft.body.kind());
+    }
+    assert!(id > 0);
+    assert!(draft.run.is_some() || db.added.borrow().contains(&draft.body.kind()));
+    Ok(id)
+}
+
+pub(crate) fn check_limit(db: &Connection, kind: Kind) -> Result<()> {
+    assert!(!db.is_autocommit());
+    let sql = "SELECT count(*) FROM line WHERE kind = ?1 AND state IN ('waiting', 'taken')";
+    let kind = json!(kind);
+    assert!(kind.is_string());
+    let open: u32 = db.query_row(sql, [kind.as_str()], |row| row.get(0))?;
     ensure!(
-        is_begun || open <= OPEN_MAX,
+        open <= OPEN_MAX,
         "{OPEN_MAX} rows of this kind are open already"
     );
-    assert!(id > 0);
-    assert!(is_begun || open <= OPEN_MAX);
-    Ok(id)
+    assert!(open <= OPEN_MAX);
+    Ok(())
 }
 
 fn reopen(db: &Saving<'_>, rows: &[u64]) -> Result<()> {

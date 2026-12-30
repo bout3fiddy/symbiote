@@ -16,6 +16,7 @@ const NOTHING: Answers = |_, _, _| json!({"behaviours":[],"finding":null});
 
 pub(super) fn replay() -> Result<()> {
     in_turn();
+    full_batch()?;
     let dir = tempdir()?;
     let repo = start(dir.path())?;
     filled(&repo)?;
@@ -32,6 +33,38 @@ pub(super) fn replay() -> Result<()> {
     once_more()?;
     unread_first()?;
     older_search()
+}
+
+fn full_batch() -> Result<()> {
+    use symbiote_core::line::OPEN_MAX;
+    use symbiote_engine::line::{add, withdraw};
+    let dir = tempdir()?;
+    let repo = start(dir.path())?;
+    let fill = "INSERT INTO line (kind, words, body, same, added_by)
+        WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i < ?1)
+        SELECT 'bug', 'old', '{}', i, 'agent' FROM n";
+    assert_eq!(repo.write(fill, [OPEN_MAX])?, OPEN_MAX as usize);
+    let draft = |words: &str| Draft {
+        words: words.into(),
+        parent: None,
+        run: None,
+        body: Body::Bug(Bug::default()),
+        added_by: SYMBIOTE.into(),
+    };
+    let batch = |retire| {
+        repo.store().change(|db| {
+            let first = add(db, &draft("first"))?;
+            assert_eq!(add(db, &draft("first"))?, first);
+            if retire {
+                withdraw(db, 1, Outcome::Stale)?;
+            }
+            Ok(first)
+        })
+    };
+    let too_many = batch(false).err().context("accepted an extra row")?;
+    assert!(too_many.to_string().contains("open already"));
+    assert_eq!(batch(true)?, u64::from(OPEN_MAX) + 1);
+    Ok(())
 }
 
 fn waits(id: u64, (is_changed, is_again): (bool, bool), harm: Severity) -> Waiting {
