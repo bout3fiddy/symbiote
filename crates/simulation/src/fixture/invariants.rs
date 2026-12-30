@@ -15,8 +15,8 @@ macro_rules! web {
     };
 }
 
-const WEB: [(&str, &str); 7] = web!("facts.ts" "focus.ts" "invariants.ts" "links.ts" "story.ts"
-    "colours.ts" "text.ts");
+const WEB: [(&str, &str); 8] = web!("facts.ts" "focus.ts" "invariants.ts" "links.ts"
+    "still.ts" "story.ts" "colours.ts" "text.ts");
 const MISREAD: &str = "The text allows one more. | It says so twice.";
 const OTHERS: [u64; 2] = [5, 7];
 const REPORT: Case = (
