@@ -367,6 +367,25 @@ fn lose_copies(repo: &Repo) -> Result<()> {
     Ok(())
 }
 
+fn numbered_team(probe: &str) -> Team<Typist, Desk> {
+    Team {
+        sandbox: Desk(Watched::new(None)),
+        model: Typist {
+            heard: vec![],
+            says: vec![
+                json!([format!(
+                    "echo left >{0}.0; echo right >{0}.1; echo note >notes.txt; \
+                echo source >range.ts; echo unrelated >own.test.ts",
+                    probe
+                )]),
+                json!({"approve":false,"bugs":[0,1],"reason":"regression","summary":"prior vote"}),
+                json!({"bugs":[{"nr":0,"approve":true,"reason":"supported"},
+                {"nr":1,"approve":true,"reason":"supported"}]}),
+            ],
+        },
+    }
+}
+
 fn numbered(repo: &Repo, (plan, snap): (&Plan, &Snapshot)) -> Result<()> {
     let case = sample(Runtime::Bun);
     let Step::Repair(proof) = proven(case) else {
@@ -375,22 +394,7 @@ fn numbered(repo: &Repo, (plan, snap): (&Plan, &Snapshot)) -> Result<()> {
     let edit = whole(snap.path(), case.fix())?;
     let step = super::panel::list(plan, Step::Review(Candidate { proof, edit }), 2);
     let origin = super::panel::begun(repo, 1)?;
-    let mut team = Team {
-        sandbox: Desk(Watched::new(None)),
-        model: Typist {
-            heard: vec![],
-            says: vec![
-                json!([format!(
-                    "echo left >{0}.0; echo right >{0}.1; echo note >notes.txt; \
-                echo source >range.ts; echo unrelated >own.test.ts",
-                    snap.probe_path
-                )]),
-                json!({"approve":false,"bugs":[0,1],"reason":"regression","summary":"prior vote"}),
-                json!({"bugs":[{"nr":0,"approve":true,"reason":"supported"},
-                {"nr":1,"approve":true,"reason":"supported"}]}),
-            ],
-        },
-    };
+    let mut team = numbered_team(&snap.probe_path);
     let sheet = || Sheet {
         origin: Some(origin.clone()),
         ..Sheet::default()
@@ -404,6 +408,15 @@ fn numbered(repo: &Repo, (plan, snap): (&Plan, &Snapshot)) -> Result<()> {
         assert_eq!(added, Some(["+left", "+right"][nr]));
         assert_eq!(own.matches("diff --git").count(), 1);
     }
+    let stopped = "UPDATE talk SET record = json_remove(record,
+        '$.tests', '$.answer', '$.messages[#-1]')
+        WHERE run = 1 AND record ->> '$.answer.approve' = 0";
+    assert_eq!(repo.write(stopped, [])?, 1);
+    team.model.says = vec![json!({"approve":false,"bugs":[0,1],"reason":"regression",
+        "summary":"prior vote"})];
+    let mut resumed = sheet();
+    assert_eq!(team.execute(&step, plan, snap, &mut resumed)?, answer);
+    assert_eq!(resumed.shown, first.shown, "lost tests after the command");
     let saved = "UPDATE talk SET record = json_set(record, '$.answer.bugs', json_array())
         WHERE run = 1 AND record ->> '$.answer.approve' = 0";
     assert_eq!(repo.write(saved, [])?, 1);

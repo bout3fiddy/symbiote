@@ -495,6 +495,13 @@ impl Conversation {
         }
         assert_eq!(chat.copy, desk.name);
         chat.go_on();
+        if desk.original.is_some()
+            && task.who.starts_with("review_")
+            && chat.answer.is_none()
+            && matches!(chat.messages.last(), Some(Message::Tool { .. }))
+        {
+            task.show(desk, &mut chat);
+        }
         Ok(chat)
     }
 
