@@ -968,6 +968,7 @@ fn paused(repo: &Repo, plan: &mut Plan, snap: &Snapshot) -> Result<()> {
         (10, "half", Some(Severity::Critical), true),
         (11, "regression", None, false),
         (12, "regression", None, false),
+        (14, "supported", None, true),
     ] {
         let review = proposal(snap, harm)?;
         let origin = begun(repo, run)?;
@@ -982,6 +983,7 @@ fn paused(repo: &Repo, plan: &mut Plan, snap: &Snapshot) -> Result<()> {
         let sandbox = Disposable::new(sample(Runtime::Bun))?;
         let mut team = Team { model, sandbox };
         let mut stopped = sheet();
+        stopped.asks_twice = run == 14;
         let fault = team.execute(&review, plan, snap, &mut stopped);
         let fault = fault.expect_err("went on without money");
         assert!(fault.is::<BudgetStop>());
@@ -993,16 +995,25 @@ fn paused(repo: &Repo, plan: &mut Plan, snap: &Snapshot) -> Result<()> {
         }
         let copied = "UPDATE talk SET record = json_set(record, '$.original', ?2)
             WHERE run = ?1 AND who LIKE '%' || ?3";
-        assert_eq!(repo.write(copied, (run, "a".repeat(40), ERGO))?, 1);
+        assert_eq!(
+            repo.write(copied, (run, "a".repeat(40), ERGO))?,
+            1 + usize::from(run == 14)
+        );
         if run == 12 {
             assert_eq!(repo.write(replied, (run, ERGO))?, 1);
         }
         team.model = Paused::default();
-        let reply = team.execute(&review, plan, snap, &mut sheet())?;
+        let mut resumed = sheet();
+        let reply = team.execute(&review, plan, snap, &mut resumed)?;
+        assert!(run != 14 || resumed.asks_twice);
         assert!(reply == Reply::Review(due), "{first} was lost");
         let own = team.model.asked.iter().filter(|(who, _)| who == ERGO);
         let own: Vec<_> = own.map(|(_, is_open)| *is_open).collect();
-        assert_eq!(own, vec![true; usize::from(due)], "paid {first} again");
+        assert_eq!(
+            own,
+            vec![true; usize::from(run == 10)],
+            "paid {first} again"
+        );
     }
     Ok(())
 }
@@ -1125,6 +1136,8 @@ fn cases() -> Vec<Case> {
 
 fn twice(plan: &Plan, snap: &Snapshot) -> Result<()> {
     let review = proposal(snap, None)?;
+    assert!(!review.asks_twice(Some(2)));
+    assert!(proposal(snap, Some(Severity::High))?.asks_twice(Some(1)));
     let mut lead = String::new();
     for (answers, end, votes) in cases() {
         let (asks, heard) = std::sync::mpsc::sync_channel(8);

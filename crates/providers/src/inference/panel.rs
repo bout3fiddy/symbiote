@@ -764,7 +764,7 @@ struct Voters<'a> {
 }
 
 impl<'a> Voters<'a> {
-    fn new(task: Exchange<'a>, job: Action, sheet: &Sheet) -> Result<Self> {
+    fn new(task: Exchange<'a>, job: Action, sheet: &mut Sheet) -> Result<Self> {
         let related = sheet.exclude_models.clone();
         let standings = &task.plan.standings;
         let heard = if job == Action::Review {
@@ -775,7 +775,7 @@ impl<'a> Voters<'a> {
         let pool = MODELS.iter().copied().filter(|id| !is_kin(id, &heard));
         let has_panel = standings.has_panel(job, &Vec::from_iter(pool), &related);
         ensure!(has_panel, "insufficient independent panel");
-        let mut begun = begun(task, sheet.landed.is_some())?;
+        let mut begun = begun(task, sheet)?;
         begun.retain(|(_, voter)| !is_kin(voter, &heard));
         Ok(Self {
             job,
@@ -829,18 +829,21 @@ fn is_kin(voter: &str, others: &[String]) -> bool {
     others.iter().any(|other| model_family(other) == family)
 }
 
-fn begun(task: Exchange<'_>, moved: bool) -> Result<Vec<(String, String)>> {
+fn begun(task: Exchange<'_>, sheet: &mut Sheet) -> Result<Vec<(String, String)>> {
     let known = task.origin.map(Origin::begun).transpose()?;
     let known = known.unwrap_or_default().into_iter();
     assert!(!task.who.is_empty());
     let voters = known.filter_map(|who| {
         let (job, voter) = who.split_once(' ')?;
-        if job.ends_with(MOVED) != moved {
+        if job.ends_with(MOVED) != sheet.landed.is_some() {
             return None;
         }
         let job = job.split('+').next()?;
         let job = match job {
-            OPEN => CHANGES,
+            OPEN => {
+                sheet.asks_twice = true;
+                CHANGES
+            }
             REGRESSION => STILL,
             job => job,
         };

@@ -420,8 +420,7 @@ impl Step {
             assert!((Severity::High as u8) < Severity::Critical as u8);
         }
         assert_ne!(bug, Some(0));
-        matches!(self, Self::Review(_))
-            && (self.severity() >= Severity::High || bug.is_some_and(|id| id % 2 == 0))
+        matches!(self, Self::Review(_)) && self.severity() >= Severity::High
     }
 
     pub fn kind(&self) -> Option<line::Kind> {

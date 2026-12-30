@@ -216,7 +216,7 @@ fn check_report(repo: &Repo) -> Result<()> {
     let calls = models
         .values()
         .map(|totals| totals["metered_calls"].as_u64().unwrap_or_default());
-    assert_eq!(calls.sum::<u64>(), 9, "wrong history totals");
+    assert_eq!(calls.sum::<u64>(), 8, "wrong history totals");
     check_standings(&report)
 }
 
