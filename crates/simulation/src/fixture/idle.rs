@@ -15,8 +15,12 @@ const POLL: Duration = Duration::from_millis(20);
 const POLLS_MAX: usize = 15_000;
 const POLLS_EMPTY: usize = 60;
 const ENDED_MAX: Duration = Duration::from_secs(1);
-const STUCK: Duration = Duration::from_secs(3);
-const SLOW: &str = "for _ in $(seq 1000); do [ -e ended ] && break; sleep 0.02; done; ";
+static FINISHED: AtomicUsize = AtomicUsize::new(0);
+static DROPS: AtomicUsize = AtomicUsize::new(0);
+static STUCK: AtomicBool = AtomicBool::new(false);
+static BLOCK: AtomicUsize = AtomicUsize::new(0);
+static ENTERED: AtomicBool = AtomicBool::new(false);
+const SLOW: &str = ">started; for _ in $(seq 1000); do [ -e ended ] && break; sleep 0.02; done; ";
 const FINDS: &str = "SELECT record FROM line
     WHERE kind = 'bug' AND added_by = 'idle' AND state <> 'done' ORDER BY id";
 const CLOSE: &str =
@@ -50,8 +54,6 @@ pub(super) struct Room {
     copy: AtomicUsize,
     given: [AtomicUsize; 2],
     is_busy: AtomicBool,
-    is_slow: AtomicBool,
-    is_stuck: AtomicBool,
 }
 
 impl Room {
@@ -63,8 +65,6 @@ impl Room {
             copy: AtomicUsize::new(usize::MAX),
             given: [const { AtomicUsize::new(0) }; 2],
             is_busy: AtomicBool::new(false),
-            is_slow: AtomicBool::new(false),
-            is_stuck: AtomicBool::new(false),
         }
     }
 
@@ -96,13 +96,6 @@ impl Machine for Room {
             let nr = name.rsplit('-').next().context("no number")?;
             self.copy.store(nr.parse()?, Ordering::Relaxed);
             self.made.fetch_add(1, Ordering::Relaxed);
-        }
-        if ["from", "idle"].contains(&args[0]) && self.is_slow.load(Ordering::Relaxed) {
-            std::thread::sleep(MOMENT * 2);
-        }
-        if args[0] == "drop" && self.is_stuck.load(Ordering::Relaxed) {
-            std::thread::sleep(STUCK);
-            bail!("it is in use");
         }
         if args[0] == "idle" {
             let turn = self.ended.load(Ordering::Relaxed).min(1);
@@ -168,6 +161,41 @@ pub(super) fn finds(repo: &Repo) -> Result<Vec<Row>> {
     Ok(finds)
 }
 
+struct Watched;
+
+impl Drop for Watched {
+    fn drop(&mut self) {
+        FINISHED.fetch_add(1, Ordering::Release);
+    }
+}
+
+impl Machine for Watched {
+    fn call(&self, args: &[&str], input: Vec<u8>, kept: [usize; 2], secs: u64) -> Result<Ran> {
+        thread_local! { static EXIT: Watched = const { Watched }; }
+        EXIT.with(|_| ());
+        if args[0] == "drop" {
+            let stuck = STUCK.load(Ordering::Acquire);
+            DROPS.fetch_add(1, Ordering::Release);
+            if stuck {
+                until("cleanup released", || !STUCK.load(Ordering::Acquire))?;
+                bail!("it is in use");
+            }
+        }
+        let ran = ROOM.call(args, input, kept, secs)?;
+        let block = BLOCK.load(Ordering::Acquire);
+        if block > 0 {
+            let between = block == 2;
+            let turn = if between { "drop" } else { "from" };
+            if args[0] == turn && !ENTERED.swap(true, Ordering::AcqRel) {
+                until("worker released", || BLOCK.load(Ordering::Acquire) == 0)?;
+            }
+        }
+        Ok(ran)
+    }
+}
+
+static WATCHED: Watched = Watched;
+
 struct Seat<'a> {
     repo: &'a Repo,
     folder: &'a Path,
@@ -181,7 +209,9 @@ impl Seat<'_> {
 
     fn start(&self) -> Result<Option<Idle>> {
         ROOM.ended.store(0, Ordering::Relaxed);
-        idle::start(&ROOM, self.repo, None)
+        FINISHED.store(0, Ordering::Release);
+        DROPS.store(0, Ordering::Release);
+        idle::start(&WATCHED, self.repo, None)
     }
 
     fn begin(&self) -> Result<Idle> {
@@ -201,9 +231,11 @@ impl Seat<'_> {
         let mut idle = self.begin()?;
         until("an answer", || {
             let is_done = ROOM.ended.load(Ordering::Relaxed) == turns;
-            is_done && !ROOM.is_left() && ROOM.calls.load(Ordering::Relaxed) > calls
+            is_done
+                && !ROOM.is_left()
+                && ROOM.calls.load(Ordering::Relaxed) > calls
+                && FINISHED.load(Ordering::Acquire) == 1
         })?;
-        std::thread::sleep(MOMENT);
         assert_eq!(finds(self.repo)?.len(), before, "added beside its owner");
         ensure!(ROOM.ended.load(Ordering::Relaxed) == turns, "ran on");
         ensure!(idle.hear(self.repo)?, "still at it");
@@ -296,9 +328,11 @@ fn ended(seat: &Seat<'_>) -> Result<()> {
     says(seat.folder, "idle", "a late sum", (SLOW, "sh replay", 1))?;
     for is_stuck in [false, true] {
         let idle = seat.begin()?;
-        until("a copy", || ROOM.is_left())?;
-        std::thread::sleep(MOMENT);
-        ROOM.is_stuck.store(is_stuck, Ordering::Relaxed);
+        let mark = seat.folder.join("started");
+        until("script start", || mark.exists())?;
+        assert!(ROOM.is_left());
+        fs::remove_file(mark)?;
+        STUCK.store(is_stuck, Ordering::Release);
         let started = Instant::now();
         drop(idle);
         assert!(started.elapsed() < ENDED_MAX, "somebody waited for it");
@@ -308,8 +342,10 @@ fn ended(seat: &Seat<'_>) -> Result<()> {
         }
         fs::write(seat.folder.join("ended"), "")?;
         until("its end", || ROOM.ended.load(Ordering::Relaxed) == 1)?;
-        std::thread::sleep(if is_stuck { STUCK + MOMENT } else { MOMENT });
-        ROOM.is_stuck.store(false, Ordering::Relaxed);
+        until("both deletions", || DROPS.load(Ordering::Acquire) == 2)?;
+        STUCK.store(false, Ordering::Release);
+        until("both exits", || FINISHED.load(Ordering::Acquire) == 2)?;
+        assert_eq!(ROOM.is_left(), is_stuck);
         fs::remove_file(seat.folder.join("ended"))?;
         assert_eq!(finds(seat.repo)?.len(), before, "nobody waits for this");
     }
@@ -319,20 +355,24 @@ fn ended(seat: &Seat<'_>) -> Result<()> {
 fn stopped(seat: &Seat<'_>) -> Result<()> {
     let folder = seat.folder;
     says(folder, "idle", "a sum", (">ran; ", ">again; sh replay", 1))?;
-    ROOM.is_slow.store(true, Ordering::Relaxed);
     for is_between in [false, true] {
+        let made = ROOM.made.load(Ordering::Relaxed);
+        ENTERED.store(false, Ordering::Release);
+        BLOCK.store(1 + usize::from(is_between), Ordering::Release);
         let idle = seat.begin()?;
-        until("the moment", || {
-            let is_after = ROOM.ended.load(Ordering::Relaxed) == 1;
-            is_after == is_between && ROOM.is_left() != is_between
-        })?;
+        until("copy prepared", || ENTERED.load(Ordering::Acquire))?;
+        assert_eq!(ROOM.ended.load(Ordering::Relaxed), usize::from(is_between));
+        assert_ne!(ROOM.is_left(), is_between);
         drop(idle);
-        std::thread::sleep(MOMENT * 4);
-        assert!(ROOM.stays_empty(), "left a copy");
+        until("cleanup exit", || FINISHED.load(Ordering::Acquire) == 1)?;
+        BLOCK.store(0, Ordering::Release);
+        until("worker exit", || FINISHED.load(Ordering::Acquire) == 2)?;
+        assert_eq!(DROPS.load(Ordering::Acquire), 2);
+        assert_eq!(ROOM.made.load(Ordering::Relaxed), made + 1);
+        assert!(!ROOM.is_left(), "left a copy");
         let ran = ["ran", "again"].map(|name| folder.join(name).exists());
         assert_eq!(ran, [is_between, false], "started after a stop");
     }
-    ROOM.is_slow.store(false, Ordering::Relaxed);
     Ok(())
 }
 
@@ -454,7 +494,9 @@ fn broken(seat: &Seat<'_>) -> Result<()> {
     old["at_ms"] = json!(now_ms()? - 3_600_000);
     fs::write(&path, old.to_string())?;
     assert_eq!(seat.status()?, None, "rests for more than an hour");
-    assert!(!seat.rests()?, "rests for more than an hour");
+    let idle = seat.start()?.context("rests for more than an hour")?;
+    until("expired command", || FINISHED.load(Ordering::Acquire) == 1)?;
+    drop(idle);
     Ok(())
 }
 
