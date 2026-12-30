@@ -58,6 +58,8 @@ The last part of a project's home is about Symbiote itself: what a merged fix co
 
 Today is dotted, because it is not over yet.
 
+`Models` shows what each model does at each step. `Work` is its share of the times a model was asked at that step, and the darkest bar did the most. `Answered` is how often its answer could be used, `Cost` what one time costs, and `Time` how long half of them take at most. Green is the best at that step, red is under 80%. Pale figures rest on fewer than 20 times and are not compared. A step that asks several models counts for each of them, a call that Symbiote stopped itself is not held against the model, and a vote it kept from before is left out. `Merged` counts the fixes a model wrote that were merged, out of those that ran to an end, and `Spent` is everything it cost.
+
 Touch a pile to see its bugs, and a day in a chart to read its figures. Days begin at midnight on the device that shows the page. In the picture of the code, a file with an open bug has the colour of its most serious one, and a file with only unproven bugs is dotted orange.
 
 `Waiting for you` is there only while something waits:

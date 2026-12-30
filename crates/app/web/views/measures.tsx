@@ -1,6 +1,6 @@
 import { useMemo } from 'preact/hooks'
 import type { Facts } from '../facts'
-import { early, has_landed, is_first, length_of, many, money, order, shares_of, span, spent, step_names, tries, useful, wrote } from '../facts'
+import { early, has_landed, is_first, length_of, money, order, shares_of, span, spent, step_names, tries, useful, wrote } from '../facts'
 import { repairs_by } from '../health'
 import { Bars, Columns, Panel, Strip, Trends, Words } from '../parts'
 import { to_inside } from '../links'
@@ -39,14 +39,11 @@ function measured(facts: Facts, now: number) {
   const count = Math.min(30, Math.round((midnight(now) - midnight(first)) / 86_400_000) + 1)
   const days = Array.from({ length: count }, (_, k) => key(now - (count - 1 - k) * 86_400_000))
   const paid = new Map(days.map((d) => [d, { read: 0, rest: 0 }]))
-  const models = new Map<string, { usd: number; steps: number; good: number }>()
+  const models = new Map<string, number>()
   for (const run of every) for (const s of tries(run)) {
     const day = paid.get(key(s.started_ms))
     if (day) day[s.action === 'hunt' || early.includes(s.action) ? 'read' : 'rest'] += s.usd
-    if (!s.model) continue
-    const model = models.get(s.model) ?? { usd: 0, steps: 0, good: 0 }
-    const counts = run.steps.includes(s) && is_first(shares, s)
-    models.set(s.model, { usd: model.usd + s.usd, steps: model.steps + Number(counts), good: model.good + Number(counts && useful(s)) })
+    for (const { model, usd } of s.parts ?? (s.model ? [{ model: s.model, usd: s.usd }] : [])) models.set(model, (models.get(model) ?? 0) + usd)
   }
   const written = new Map<string, { merged: number; runs: number }>()
   for (const run of runs.filter((r) => !lost(r))) {
@@ -56,7 +53,7 @@ function measured(facts: Facts, now: number) {
     written.set(writer, { merged: own.merged + Number(run.end.kind === 'fixed'), runs: own.runs + 1 })
   }
   const top = Math.max(1, ...[...written.values()].map((own) => own.merged))
-  const dear = Math.max(0.01, ...[...models.values()].map((m) => m.usd))
+  const dear = Math.max(0.01, ...models.values())
   const slow = Math.max(1, ...steps.map((s) => s.middle))
   return { total, fixed, real, runs, every, wasted, ends, most, steps, slow, count, days, paid, models, dear, written, top }
 }
@@ -119,8 +116,8 @@ export function Measured({ facts, now, of }: { facts: Facts; now: number; of: Me
         <Panel bare title="Spent by day" note="">
           <Probe count={count}>{(at) => <Columns money at={at} height={180} names={[{ name: 'Reading', tone: 'dim' }, { name: 'Proving and fixing', tone: 'plain' }]} columns={days.map((d) => ({ name: day_name(d), parts: [{ value: paid.get(d)!.read, tone: 'dim' }, { value: paid.get(d)!.rest, tone: 'plain' }] }))} />}</Probe>
         </Panel>
-        <Panel bare title="Models" note="Cost, and how many answers could be read">
-          <Bars rows={[...models].sort((a, b) => b[1].usd - a[1].usd).map(([name, m]) => ({ name: short(name), said: `${money(m.usd)}, ${Math.round((100 * m.good) / m.steps)}% of ${many(m.steps, 'step')}`, href: '', parts: [{ share: m.usd / dear, tone: 'plain' }] }))} />
+        <Panel bare title="Models" note="">
+          <Bars rows={[...models].sort((a, b) => b[1] - a[1]).map(([name, usd]) => ({ name: short(name), said: money(usd), href: '', parts: [{ share: usd / dear, tone: 'plain' }] }))} />
         </Panel>
     </>
   )

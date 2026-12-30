@@ -14,6 +14,7 @@ import { Ground, Wide } from '../whole'
 import { use_rules } from './invariants'
 import { Marks } from './inside'
 import { Doors } from './measures'
+import { Models } from './models'
 import { FileRow, OpenPiles, OpenRows } from './shared'
 import { use_tabs } from '../tabbed'
 
@@ -219,6 +220,7 @@ export function Home({ facts, now, size }: { facts: Facts; now: number; size: nu
         {shows('Health') && <div class="full ruled opens">
           <Itself facts={facts} now={now} />
           {!lost && <Doors facts={facts} now={now} />}
+          {!lost && <Models facts={facts} now={now} narrow={narrow} />}
         </div>}
       </div>
     </>

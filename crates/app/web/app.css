@@ -86,6 +86,19 @@ main > [layer-name='Empty'] { margin: var(--spacing-l); }
 .care:last-child { border-bottom: 0; }
 .care > span:last-child { display: flex; flex-direction: column; gap: var(--spacing-xs); flex: 1; min-width: 0; }
 .opens { padding-top: var(--spacing-l); }
+.models { display: flex; flex-direction: column; gap: var(--spacing-m); }
+.models-by { display: flex; justify-content: space-between; gap: var(--spacing-m); }
+.models-row { display: grid; grid-template-columns: minmax(170px, 1.6fr) repeat(var(--steps), minmax(0, 1fr)) 84px 72px; align-items: center; gap: 0 var(--spacing-m); min-height: var(--spacing-target); border-top: var(--spacing-hair) solid var(--color-line); }
+.models-top { min-height: 32px; border-top: 0; border-bottom: 2px solid var(--color-ink); }
+.models-top + .models-row { border-top: 0; }
+.models-row > span { min-width: 0; }
+.models-row > :nth-last-child(-n + 2) { text-align: right; }
+.models-cell { display: flex; flex-direction: column; gap: 4px; padding: 6px 0; font-variant-numeric: tabular-nums; }
+.models-cell > i { height: 8px; background: var(--color-grain); transition: width var(--time-move) var(--ease-move); }
+.models-cell[data-tone='lead'] > i { background: var(--color-iron); }
+.models-cell[data-tone='best'] > i { background: var(--color-good); }
+.models-cell[data-tone='poor'] > i { background: var(--color-bug); }
+.models-cell[data-tone='few'] { opacity: 0.45; }
 .doors { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: var(--spacing-m); padding: var(--spacing-s) 0 var(--spacing-l); }
 .door { display: flex; flex-direction: column; gap: var(--spacing-xs); padding: var(--spacing-m); background: var(--color-sheet); border: var(--spacing-hair) solid var(--color-line); text-decoration: none; transition: transform var(--time-quick) var(--ease-move), background-color var(--time-quick); }
 .door > .bar { margin-top: auto; padding-top: var(--spacing-s); }
@@ -561,6 +574,13 @@ input::placeholder { color: var(--color-quiet); }
   .pipeline > .map { margin-top: var(--spacing-l); display: flex; flex-direction: column; gap: var(--spacing-m); }
 }
 @media (max-width: 699px) {
+  .models-row { grid-template-columns: repeat(max(4, var(--steps)), minmax(0, 1fr)); gap: 0 var(--spacing-s); padding: var(--spacing-s) 0; }
+  .models-row > :first-child { grid-area: 1 / 1 / 2 / 3; }
+  .models-row > .models-cell { grid-row: 2; }
+  .models-row > :nth-last-child(2) { grid-area: 1 / 3; }
+  .models-row > :last-child { grid-area: 1 / 4; }
+  .models-top > :first-child { display: none; }
+  .models-top > :nth-last-child(-n + 2) { display: none; }
   .heaps { columns: 1; }
   .stacked > a { flex-wrap: wrap; row-gap: var(--spacing-s); }
   .stacked > a > span:empty { display: none; }

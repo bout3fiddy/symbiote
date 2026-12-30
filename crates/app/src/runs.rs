@@ -18,6 +18,14 @@ const _: () = {
 };
 
 #[derive(Clone, Debug, Serialize)]
+pub struct Part {
+    pub model: String,
+    pub usd: f64,
+    pub ms: u64,
+    pub said: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize)]
 pub struct Step {
     pub action: String,
     pub started_ms: u64,
@@ -27,6 +35,8 @@ pub struct Step {
     pub model: Option<String>,
     pub usd: f64,
     pub tokens: u64,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub parts: Vec<Part>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -79,17 +89,62 @@ fn text(value: &Value) -> Option<String> {
     Some(short)
 }
 
+fn price(meter: &Value) -> Option<f64> {
+    assert!(!meter.is_array());
+    let divided = meter["estimated_nano_usd"].as_f64().map(|nano| nano / 1e9);
+    let usd = divided.or_else(|| meter["reported_usd"].as_f64());
+    assert!(usd.is_none_or(f64::is_finite));
+    usd
+}
+
+fn is_kept_vote(call: &Value) -> bool {
+    assert!(!call.is_array());
+    let is_vote = matches!(call["reason"].as_str(), Some("approved" | "rejected"));
+    let told = ["request", "input_tokens", "output_tokens"];
+    let is_asked = told.iter().any(|key| call[key].is_u64()) || price(call).is_some();
+    assert!(told.len() == 3);
+    is_vote && !is_asked
+}
+
+fn parts(meter: &Value, model: Option<&str>) -> Vec<Part> {
+    let calls = meter["calls"].as_array().map_or(&[][..], Vec::as_slice);
+    let mut parts: Vec<Part> = Vec::new();
+    for call in calls.iter().filter(|call| !is_kept_vote(call)) {
+        let Some(model) = text(&call["model"]) else {
+            continue;
+        };
+        let nr = parts.iter().position(|part| part.model == model);
+        let nr = nr.unwrap_or_else(|| {
+            let (usd, ms, said) = (0.0, 0, None);
+            parts.push(Part {
+                model,
+                usd,
+                ms,
+                said,
+            });
+            parts.len() - 1
+        });
+        let part = &mut parts[nr];
+        part.usd += price(call).unwrap_or(0.0);
+        part.ms += call["duration_ms"].as_u64().unwrap_or(0);
+        let is_long = call["finish_reason"] == "length";
+        part.said = text(&call["reason"]).or_else(|| is_long.then(|| "length".into()));
+    }
+    assert!(parts.len() <= calls.len());
+    assert!(parts.iter().all(|part| part.usd >= 0.0));
+    if parts.len() == 1 && model == Some(&*parts[0].model) {
+        parts.clear();
+    }
+    parts
+}
+
 fn spent(meter: &Value) -> f64 {
-    let own = |m: &Value| {
-        let divided = m["estimated_nano_usd"].as_f64().map(|nano| nano / 1e9);
-        divided.or_else(|| m["reported_usd"].as_f64())
-    };
     let calls = meter["calls"].as_array();
     let usd = calls
         .filter(|calls| !calls.is_empty())
         .map_or_else(
-            || own(meter),
-            |calls| Some(calls.iter().filter_map(own).sum::<f64>()),
+            || price(meter),
+            |calls| Some(calls.iter().filter_map(price).sum::<f64>()),
         )
         .unwrap_or(0.0);
     assert!(usd.is_finite());
@@ -123,6 +178,7 @@ fn step(stage: &Value) -> Step {
         ms: stage["duration_ms"].as_u64(),
         result: text(&stage["result"]).unwrap_or_default(),
         reason: text(&meter["reason"]),
+        parts: parts(meter, model.as_deref()),
         model,
         usd: spent(meter),
         tokens: tokens(meter),
