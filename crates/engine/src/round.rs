@@ -1274,8 +1274,16 @@ impl Round {
     ) -> Result<Record> {
         assert!(self.ticket.proposal.is_none());
         let (id, ticket) = (self.ticket.id, self.ticket.clone());
+        let advanced = matches!(self.next.step, Step::Hunt | Step::Repair(_))
+            && error.is::<symbiote_core::dispatch::Fault>()
+            && sheet
+                .meter
+                .calls
+                .iter()
+                .any(|call| call.finish_reason.as_deref() == Some("tool_calls"));
         let by = match &sheet.shared {
             Some(_) => CutOff::Paused(now_ms()?),
+            None if advanced => CutOff::Stopped,
             None => BudgetStop::cut_off(error)?,
         };
         let run = controller.repo.change(|db| {

@@ -564,6 +564,9 @@ fn unanswered() -> Result<()> {
         .read::<String>(first, [])?
         .pop()
         .context("no handover")?;
+    assert_eq!(repo.unfinished()?[0].cut_offs, 0, "ignored the tool work");
+    assert!(!live(root, &mut crew(&own, &lives, End::Unanswered))?);
+    assert_eq!(repo.unfinished()?[0].cut_offs, 1, "no new work");
     let at = lives.borrow().asked.len();
     assert!(live(root, &mut crew(&own, &lives, End::Never))?);
     let authors = "SELECT value -> '$.model' FROM stage, json_each(stage.record, '$.meter.calls')
