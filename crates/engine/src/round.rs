@@ -980,8 +980,10 @@ impl Round {
             _ => self.advance(db, step, reply, is_partial)?,
         };
         self.next.attempts.judge_anew(&self.next.step);
-        if let Some(cut) = cut.filter(|_| is_parted) {
-            cut.part(&mut self.next.attempts);
+        match cut {
+            Some(cut) if is_parted => cut.part(&mut self.next.attempts),
+            Some(cut) if cut.is_bound() => self.next.attempts.start_clean(),
+            _ => {}
         }
         if is_cut {
             evidence(db, &self.ticket, &self.next.step)?;

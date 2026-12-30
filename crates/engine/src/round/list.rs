@@ -1,10 +1,11 @@
+use super::case::patch;
 use super::*;
 use crate::Shown;
 use database::{Reader, rows};
 use std::collections::BTreeMap;
 use symbiote_core::pile::{Collected, LISTED_MAX, Left, Listed, Pile, pile};
 use symbiote_core::schedule::kept_for_finding;
-use symbiote_core::{Candidate, Stage};
+use symbiote_core::{Candidate, Edit, Stage};
 
 const READY: &str = "WITH HELD, own AS (
     SELECT run, body FROM line WHERE COLLECTED AND NOT (BEHIND))";
@@ -318,16 +319,22 @@ impl Cut {
     fn give_back(&self, nr: usize, attempts: &mut Attempts) {
         assert!(self.refused.contains(&nr));
         assert!(!matches!(self.whole, Step::Verify(_)));
-        let (fix, key) = match self.alone(nr) {
-            Step::Review(fix) => (Some(fix), "review_summary"),
+        let mut shown = self.shown.get(&nr).cloned().unwrap_or_default();
+        let (own, key) = match &self.whole {
+            Step::Review(whole) => {
+                shown.patch = patch(&whole.of(nr).edit);
+                (alone(whole, nr), "review_summary")
+            }
             _ => (None, "patch_error"),
         };
-        let shown = self.shown.get(&nr).cloned().unwrap_or_default();
-        attempts.returned(
-            fix.as_ref().map(|fix| &fix.edit),
-            (key, &self.why(nr)),
-            shown,
-        );
+        attempts.returned(own.as_ref(), (key, &self.why(nr)), shown);
+    }
+
+    pub(super) fn is_bound(&self) -> bool {
+        assert!(!self.refused.is_empty());
+        assert!(!self.whole.rest().is_empty());
+        let is_bound = |whole| self.refused.contains(&0) && alone(whole, 0).is_none();
+        matches!(&self.whole, Step::Review(whole) if is_bound(whole))
     }
 }
 
@@ -526,6 +533,15 @@ impl Round {
     }
 }
 
+fn alone(whole: &Candidate, nr: usize) -> Option<Edit> {
+    let others: Vec<_> = (0..=whole.proof.rest.len())
+        .filter(|at| *at != nr)
+        .collect();
+    assert!(!others.is_empty());
+    assert_eq!(others.len(), whole.proof.rest.len());
+    whole.part(&others).map(|own| own.edit)
+}
+
 fn without(whole: &Candidate, refused: &[usize]) -> String {
     let count = whole.proof.rest.len() + 1;
     assert!(!refused.is_empty() && refused.len() < count);
@@ -570,9 +586,13 @@ pub(crate) fn split(
             .drafted(drafts(stages) - usize::from(!is_refused));
         run.run.base.clone_from(&host.run.base);
         if is_refused {
-            let own = whole.of(nr).edit;
+            let shown = Shown {
+                patch: patch(&whole.of(nr).edit),
+                ..Shown::default()
+            };
             let why = ("review_summary", &why[..]);
-            next.attempts.returned(Some(&own), why, Shown::default());
+            next.attempts
+                .returned(alone(whole, nr).as_ref(), why, shown);
         } else {
             run.changed.clone_from(&host.changed);
             let left = Step::Review(whole.clone()).advance(Reply::Parted {

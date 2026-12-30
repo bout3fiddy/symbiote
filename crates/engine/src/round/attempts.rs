@@ -224,20 +224,25 @@ impl Attempts {
         assert!(self.correction.is_some());
     }
 
+    pub(super) fn start_clean(&mut self) {
+        assert!(self.held.is_none());
+        assert!(self.correction.as_ref().is_none_or(Value::is_object));
+        if let Some(told) = &mut self.correction {
+            assert!(!self.case.is_empty());
+            told["prior"] = Value::Null;
+        }
+    }
+
     pub(super) fn returned(
         &mut self,
-        edit: Option<&Edit>,
+        own: Option<&Edit>,
         (key, why): (&str, &[&str]),
-        mut shown: Shown,
+        shown: Shown,
     ) {
         assert!(!key.is_empty());
-        assert!(shown.patch.is_empty());
-        shown.patch = edit.map(patch).unwrap_or_default();
+        assert!(own.is_none() || !shown.patch.is_empty());
         self.case.remember(&why.join(" | "), shown);
-        let prior = edit.map_or_else(
-            || json!({"invalid_edit": true}),
-            |edit| json!({"replace_patch": edit}),
-        );
+        let prior = own.map(|edit| json!({"replace_patch": edit}));
         self.correction = Some(json!({"retry":self.retries.repairs,"prior":prior,key:why}));
     }
 
@@ -262,7 +267,6 @@ impl Attempts {
             proof.judge_reasons.clone_from(&approved.judge_reasons);
         }
         if !self.case.is_empty() {
-            assert!(self.retries.known || self.retries.repairs > 0);
             assert!(self.correction.is_none());
             let approved = self.approved_patch.take();
             self.correction = approved.map(|diff| json!({"prior":{"approved_patch":diff}}));

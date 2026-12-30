@@ -234,7 +234,9 @@ fn hand_over(writer: &str, sheet: &mut Sheet) {
     let last = last.filter(|_| sheet.refusals > 0);
     if let (Some(last), Some(told)) = (last, &mut sheet.correction) {
         assert!(told.is_object());
-        told["take_over"] = json!({"rule": FINISH});
+        if told["prior"]["replace_patch"].is_object() {
+            told["take_over"] = json!({"rule": FINISH});
+        }
         sheet.exclude_models.push(last.clone());
     }
 }

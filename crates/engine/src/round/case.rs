@@ -6,7 +6,7 @@ use symbiote_core::{Edit, FileEdit, clipped};
 
 const TRIED_MAX: usize = 8;
 const SHOWN_BYTES_MAX: usize = 32 * 1024;
-const PATCH_BYTES_MAX: usize = 4 * 1024;
+const PATCH_BYTES_MAX: usize = 8 * 1024;
 const SAVED: &str = "SELECT body -> '$.attempts.failures' FROM line
     WHERE run = ?1 AND kind IN ('proof', 'fix')
         AND json_array_length(body, '$.attempts.failures') > 0

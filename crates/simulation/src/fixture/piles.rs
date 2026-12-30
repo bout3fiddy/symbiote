@@ -121,17 +121,28 @@ fn votes() -> Meter {
 }
 
 impl Hands {
+    fn noted(&self, title: &str, told: Option<&Value>) -> Result<()> {
+        let told = told.context("lost the objection")?;
+        let own = told["earlier_failures"].as_array().context("no case")?;
+        let last = own.last().context("no entry")?;
+        let [test, patch] = ["tests", "patch"].map(|key| last[key].to_string());
+        assert!(self.is_hard || told["review_summary"] == json!([WHY]));
+        assert!(test.contains(&format!("{title} in draft")), "{told}");
+        assert!(!test.contains(','), "another bug's test: {told}");
+        if self.is_tangled {
+            assert!(told["prior"].is_null(), "begins with another bug's edits");
+            let is_there = |title| patch.contains(&format!("-export const {title}"));
+            assert!(["one", "two"].into_iter().all(is_there), "{told}");
+        }
+        Ok(())
+    }
+
     fn draft(&mut self, titles: &[String], source: &str, sheet: &mut Sheet) -> Result<Reply> {
         self.drafts += 1;
         std::thread::sleep(std::time::Duration::from_millis(DRAFT_MS));
         let is_noted = titles.len() == 1 && self.refuses.contains(&&*titles[0]);
         if is_noted && self.refusals > 0 && self.seen.len() > 1 {
-            let told = sheet.correction.as_ref().context("lost the objection")?;
-            let own = told["earlier_failures"].as_array().context("no case")?;
-            let test = own.last().context("no entry")?["tests"].to_string();
-            assert!(self.is_hard || told["review_summary"] == json!([WHY]));
-            assert!(test.contains(&format!("{} in draft", titles[0])), "{told}");
-            assert!(!test.contains(','), "another bug's test: {told}");
+            self.noted(&titles[0], sheet.correction.as_ref())?;
         }
         let reviewed = self.seen.iter().any(|(step, _)| *step == Review);
         if self.is_tangled && reviewed && !is_noted {
