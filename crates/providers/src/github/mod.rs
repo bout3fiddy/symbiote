@@ -91,8 +91,7 @@ fn ensure_dir(dir: &Path) -> Result<()> {
     Ok(())
 }
 
-fn lock(change: bool) -> Result<(File, u64)> {
-    let dir = symbiote_dir()?;
+fn lock(dir: &Path, change: bool) -> Result<(File, u64)> {
     let mut opts = OpenOptions::new();
     opts.create(true).read(true).write(true).truncate(false);
     #[cfg(unix)]
@@ -248,16 +247,25 @@ fn load(path: &Path) -> Result<Option<Session>> {
 fn save(path: &Path, session: &Session) -> Result<()> {
     let data = serde_json::to_vec(session)?;
     assert_eq!(path.file_name(), Some(SESSION_FILE.as_ref()));
-    if matches!(session, Session::Refreshing) {
-        assert!(data == br#""Refreshing""#);
-    }
+    assert!(matches!(session, Session::Active { .. }));
     store_save(path, &data)
 }
 
 pub fn connect(mode: Mode, prompt: impl FnOnce(&str, &str)) -> Result<Option<wire::Identity>> {
-    let (_guard, revision) = lock(mode != Mode::Status)?;
+    connect_in(&symbiote_dir()?, agent(), mode, prompt)
+}
+
+pub fn connect_in(
+    dir: &Path,
+    transport: ureq::Agent,
+    mode: Mode,
+    prompt: impl FnOnce(&str, &str),
+) -> Result<Option<wire::Identity>> {
+    let (guard, revision) = lock(dir, mode != Mode::Status)?;
     assert!(mode == Mode::Status || revision > 0);
-    let result = session(mode, prompt, revision)?;
+    let result = session(dir, wire::Api(transport), mode, prompt, revision);
+    guard.unlock()?;
+    let result = result?;
     assert!(mode != Mode::Forget || result.is_none());
     assert!(mode != Mode::Reauthorize || result.is_some());
     Ok(result.map(|(identity, _, _)| identity))
@@ -272,16 +280,19 @@ impl SignIn for Access {
     type Remote = Github;
 
     fn open(&mut self) -> Result<Github> {
-        let (_guard, revision) = lock(false)?;
+        let dir = symbiote_dir()?;
+        let (guard, revision) = lock(&dir, false)?;
         if let Some((window, client)) = &self.cached
             && window.reusable(now()?, revision)
         {
             assert!(!window.reusable(u64::MAX, revision));
+            guard.unlock()?;
             return Ok(client.clone());
         }
         self.cached = None;
-        let (_, client, window) =
-            session(Mode::Status, |_, _| {}, revision)?.context("run symbiote connect github")?;
+        let active = session(&dir, wire::Api(agent()), Mode::Status, |_, _| {}, revision);
+        guard.unlock()?;
+        let (_, client, window) = active?.context("run symbiote connect github")?;
         self.cached = Some((window, client.clone()));
         Ok(client)
     }
@@ -310,11 +321,13 @@ impl SignIn for Access {
 }
 
 fn session(
+    dir: &Path,
+    api: wire::Api,
     mode: Mode,
     prompt: impl FnOnce(&str, &str),
     revision: u64,
 ) -> Result<Option<(wire::Identity, Github, AccessWindow)>> {
-    let vault = symbiote_dir()?.join(SESSION_FILE);
+    let vault = dir.join(SESSION_FILE);
     if mode == Mode::Forget {
         store_forget(&vault)?;
         return Ok(None);
@@ -325,7 +338,6 @@ fn session(
         load(&vault)?
     };
     assert!(mode != Mode::Reauthorize || previous.is_none());
-    let api = wire::Api::new();
     let at = now()?;
     let action = match &previous {
         Some(saved) => saved.action(at).map_err(failure)?,
@@ -347,11 +359,10 @@ fn session(
         Action::Refresh(refresh) => {
             assert!(previous.is_some());
             assert!(mode != Mode::Reauthorize);
-            save(&vault, &Session::Refreshing)?;
             (
                 now()?,
                 api.refresh(refresh)
-                    .context("could not renew GitHub access, reconnect")?,
+                    .context("could not renew GitHub access")?,
             )
         }
         Action::SignIn if mode == Mode::Status => return Ok(None),

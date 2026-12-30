@@ -160,6 +160,10 @@ impl Middleware for Quiet {
 }
 
 pub fn agent() -> ureq::Agent {
+    assert!(START.starts_with("https://github.com/login/"));
+    assert!(VERIFY.starts_with("https://github.com/login/"));
+    assert!(EXCHANGE.starts_with("https://github.com/login/"));
+    assert_ne!(START, EXCHANGE);
     let config = ureq::Agent::config_builder()
         .timeout_global(Some(Duration::from_secs(TIMEOUT_SECS)))
         .max_redirects(0)
@@ -208,14 +212,6 @@ pub(super) fn read<T: DeserializeOwned>(
 }
 
 impl Api {
-    pub fn new() -> Self {
-        assert!(START.starts_with("https://github.com/login/"));
-        assert!(VERIFY.starts_with("https://github.com/login/"));
-        assert!(EXCHANGE.starts_with("https://github.com/login/"));
-        assert_ne!(START, EXCHANGE);
-        Self(agent())
-    }
-
     fn post<T: DeserializeOwned>(&self, url: &str, form: &[(&str, &str)]) -> Result<Reply<T>> {
         assert!(matches!(url, START | EXCHANGE));
         assert!(form.first() == Some(&("client_id", CLIENT_ID)));

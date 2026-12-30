@@ -51,6 +51,7 @@ type Activity = (&'static str, fn(Sample) -> Result<()>);
 pub(super) fn replay() -> Result<()> {
     let case = sample(Runtime::Python);
     woken().context("a notice")?;
+    renewed().context("an interrupted sign-in")?;
     unattended(case).context("rounds without a code host")?;
     let activities: [Activity; 16] = [
         ("rounds with a code host", delivered),
@@ -573,6 +574,43 @@ fn untold(home: &Path) -> Result<Vec<u64>> {
 fn sockets(home: &Path) -> Result<impl Iterator<Item = PathBuf> + use<>> {
     let paths = fs::read_dir(home)?.filter_map(|entry| Some(entry.ok()?.path()));
     Ok(paths.filter(|path| path.extension().is_some_and(|end| end == "sock")))
+}
+
+fn renewed() -> Result<()> {
+    use symbiote_providers::github::{Mode, RetryAt, connect_in, store_load, store_save};
+    use ureq::{Agent, Body, SendBody, http::Request, http::Response, middleware::MiddlewareNext};
+    let home = tempdir()?;
+    let vault = home.path().join("github-session.json");
+    let issued = symbiote_engine::now_ms()? / 1000 - 3600;
+    let grant = json!({"access_token":"ghu_old","refresh_token":"ghr_old",
+        "expires_in":3600,"refresh_token_expires_in":86400,"token_type":"bearer"});
+    let old = serde_json::to_vec(&json!({"Active":{"issued":issued,"grant":grant}}))?;
+    store_save(&vault, &old)?;
+    for rotate in [false, true] {
+        let mut next = grant.clone();
+        next["refresh_token"] = json!("ghr_next");
+        let respond = move |req: Request<SendBody<'_>>, _: MiddlewareNext<'_>| {
+            if !rotate || req.method() != "POST" {
+                return Err(ureq::Error::StatusCode(503));
+            }
+            Ok(Response::new(Body::builder().data(next.to_string())))
+        };
+        let agent = Agent::config_builder().middleware(respond).build();
+        let result = connect_in(
+            home.path(),
+            agent.into(),
+            Mode::Status,
+            |_, _| unreachable!(),
+        );
+        let error = result.err().context("unexpected sign-in")?;
+        assert!(error.is::<RetryAt>(), "rotation {rotate}: {error:#}");
+        let saved = store_load(&vault)?.context("lost grant")?;
+        assert_eq!(saved == old, !rotate);
+        let saved: Value = serde_json::from_slice(&saved)?;
+        let expected = if rotate { "ghr_next" } else { "ghr_old" };
+        assert_eq!(saved["Active"]["grant"]["refresh_token"], expected);
+    }
+    Ok(())
 }
 
 fn woken() -> Result<()> {
