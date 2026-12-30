@@ -611,17 +611,28 @@ fn after_refusal(
     let keep = rest.is_empty()
         && step.severity() >= symbiote_core::Severity::High
         && finder(repo, run, sheet)?;
-    let change = if keep {
-        refusals == symbiote_core::bug::FINDER_REFUSALS
-    } else {
-        symbiote_core::may_change_hands(run.run.bug, refusals)
-    };
-    if run.is_just_refused() && change {
-        sheet.kin = Some([repo.finders(run)?, repo.writers(run)?].concat());
+    if run.is_just_refused() {
+        use symbiote_core::economy::{Handoff, by_chance};
+        let member = step.rest().iter().find(|item| item.run == run.run.id);
+        let claim = member
+            .map(|item| &item.proof.claim)
+            .or_else(|| step.claim());
+        let grade = claim.and_then(|claim| claim.severity).unwrap_or_default();
+        let hand = if grade >= symbiote_core::Severity::High && run.run.bug.is_some_and(by_chance) {
+            Some(Handoff::Chance)
+        } else if keep {
+            (refusals == symbiote_core::bug::FINDER_REFUSALS).then_some(Handoff::Fresh)
+        } else {
+            symbiote_core::may_change_hands(run.run.bug, refusals).then_some(Handoff::Value)
+        };
+        if let Some(hand) = hand {
+            let kin = [repo.finders(run)?, repo.writers(run)?].concat();
+            sheet.kin = Some((hand, kin));
+        }
     }
     let is_out = |model| sheet.exclude_models.contains(model);
     assert!(!sheet.writers.last().is_some_and(is_out));
-    assert!(sheet.kin.is_none() || change);
+    assert!(sheet.kin.is_none() || run.is_just_refused());
     Ok(())
 }
 

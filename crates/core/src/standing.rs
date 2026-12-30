@@ -3,7 +3,7 @@ use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
 
 const HALF_LIFE_MS: f64 = 7.0 * 86_400_000.0;
-const PRIOR: f64 = 0.5;
+pub(crate) const PRIOR: f64 = 0.5;
 const DOUBT: f64 = 0.25;
 const LUCK: f64 = 0.5;
 const USD_PER_MINUTE: f64 = 0.004;
@@ -178,8 +178,10 @@ fn mix(seed: u64, next: u64) -> u64 {
     (seed ^ next).wrapping_mul(0x0100_0000_01b3)
 }
 
-fn luck(seed: u64, model: &str) -> f64 {
+pub(crate) fn draw(seed: u64, model: &str, mean: f64, spread: f64) -> f64 {
     const DRAWS: u64 = 12;
+    assert!(mean.is_finite());
+    assert!(spread.is_finite() && spread >= 0.0);
     assert!(!model.is_empty());
     let seed = model.bytes().map(u64::from).fold(seed, mix);
     let draws = (1..=DRAWS).map(|nr| {
@@ -190,7 +192,14 @@ fn luck(seed: u64, model: &str) -> f64 {
     });
     let luck = draws.sum::<f64>() - DRAWS as f64 / 2.0;
     assert!(luck.abs() <= DRAWS as f64 / 2.0);
-    luck
+    mean + LUCK * luck * spread
+}
+
+pub(crate) fn chance([right, tries]: [f64; 2], prior: f64) -> [f64; 2] {
+    assert!(right <= tries);
+    let p = (right + prior) / (tries + 1.0);
+    assert!(p > 0.0 && p <= 1.0);
+    [p, p * (1.0 - p) / (tries + 2.0)]
 }
 
 impl Standings {
@@ -322,18 +331,8 @@ impl Standings {
 
     fn chances(&self, job: Action, model: &str, all: &Tally) -> [[f64; 2]; 2] {
         assert!(all.results >= self.own(job, model).results);
-        let share = |[right, tries]: [f64; 2], usual: f64| (right + usual) / (tries + 1.0);
-        let [stopped, passed] = all.shares(job).map(|all| share(all, PRIOR));
-        assert!(
-            [stopped, passed]
-                .iter()
-                .all(|usual| *usual > 0.0 && *usual < 1.0)
-        );
-        let chance = |own: [f64; 2], usual: f64| {
-            let right = share(own, usual);
-            assert!(right > 0.0 && right <= 1.0);
-            [right, right * (1.0 - right) / (own[1] + 2.0)]
-        };
+        let [stopped, passed] = all.shares(job).map(|all| chance(all, PRIOR)[0]);
+        assert!(stopped < 1.0 && passed < 1.0);
         let own = self.own(job, model).shares(job);
         [chance(own[0], stopped), chance(own[1], passed)]
     }
@@ -442,7 +441,7 @@ impl Standings {
             assert!(worth.is_finite());
             match seat {
                 Seat::Known => worth - doubt,
-                Seat::Trial | Seat::Alone => worth + LUCK * luck(seed, model) * spread,
+                Seat::Trial | Seat::Alone => draw(seed, model, worth, spread),
             }
         };
         let scored = left.map(|model| (model, score(model)));

@@ -9,6 +9,7 @@ pub struct Turn {
     pub effort: Effort,
     pub word: Option<Effort>,
     pub writer: String,
+    pub harm: crate::Severity,
     pub cost: f64,
     pub stands_in: bool,
 }

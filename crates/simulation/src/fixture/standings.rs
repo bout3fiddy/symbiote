@@ -47,6 +47,10 @@ pub(super) fn replay() -> Result<()> {
     for (first, bug) in [(20, 1001), (21, 1003)] {
         finished_by_another(first, bug).with_context(|| format!("bug {bug}"))?;
     }
+    rescue(1001, Severity::High, KIMI)?;
+    rescue(1009, Severity::High, GLM)?;
+    rescue(1001, Severity::Medium, GLM)?;
+    rescue_score()?;
     remembered()?;
     finished_last()?;
     let report = repo.report(50)?;
@@ -847,6 +851,121 @@ fn finished_by_another(first: u64, bug: u64) -> Result<()> {
     assert_eq!(told, [false, true, true]);
     let said = r#"\"said\":"#;
     assert!(!drafts[1].messages.contains(said), "the patch as a note");
+    Ok(())
+}
+
+fn rescue(bug: u64, harm: Severity, next: &str) -> Result<()> {
+    let dir = tempdir()?;
+    let repo = init(dir.path(), sample(Runtime::Bun))?;
+    let draft = |model, cost| stage("repair", "proposed", &[(model, None, cost)]);
+    let review = |vote| stage("review", vote, &[(QWEN, Some(vote), 1)]);
+    let mut judge = stage("judge", "approved", &[(QWEN, Some("approved"), 1)]);
+    judge["meter"]["severity"] = json!(Severity::High);
+    let mut ids = 21..;
+    for model in MODELS.repeat(12) {
+        let cheap = model == GLM;
+        let dear = model == KIMI;
+        let result = |win| {
+            if win {
+                Outcome::Landed
+            } else {
+                Outcome::Rejected
+            }
+        };
+        let vote = |win| review(if win { "approved" } else { "rejected" });
+        let first = json!([draft(model, 1), vote(cheap)]);
+        let retry = draft(model, if dear { 1000 } else { 1 });
+        let both = json!([judge, draft(QWEN, 1), vote(false), retry, vote(dear)]);
+        for (win, stages) in [(cheap, first), (dear, both)] {
+            record(
+                &repo,
+                ids.next().context("missing id")?,
+                0,
+                result(win),
+                stages,
+            )?;
+        }
+    }
+    assert!(repo.write("DELETE FROM attempt", [])? > 0);
+    let id = repo.add_row(&resume::found(sample(Runtime::Bun), Some(KIMI))?.draft())?;
+    assert_eq!(
+        repo.write("UPDATE line SET id = ?1 WHERE id = ?2", [bug, id])?,
+        1
+    );
+    let mut crew = hunt::Crew::new(&[], "incomplete");
+    crew.severity = Some(harm);
+    for nr in (0..harm.rounds()).rev() {
+        let mut fix = sample(Runtime::Bun).fix();
+        fix["edits"][0]["after"] = json!(format!("Math.min{}", ".bind(null)".repeat(nr.into())));
+        crew.fixes.push(fix);
+    }
+    let (end, crew) = hunt::work_as(&repo, crew)?;
+    assert_eq!(end, Outcome::Rejected);
+    let drafts = crew.asked.iter().filter(|call| call.step == "repair");
+    let writers: Vec<_> = drafts.map(|call| call.model.as_str()).collect();
+    assert_eq!(writers[0], GLM);
+    assert_eq!(writers[1], next, "after refusal of {bug} at {harm:?}");
+    Ok(())
+}
+
+fn rescue_score() -> Result<()> {
+    let dir = tempdir()?;
+    let repo = init(dir.path(), sample(Runtime::Bun))?;
+    let draft = stage("repair", "proposed", &[(GLM, None, 10)]);
+    let review = |vote| stage("review", vote, &[(QWEN, Some(vote), 5)]);
+    let mut judge = stage("judge", "approved", &[(QWEN, Some("approved"), 1)]);
+    judge["meter"]["severity"] = json!(Severity::High);
+    let bugs = [
+        (1001, "bug", None, 0, "landed"),
+        (1009, "bug", None, 0, "landed"),
+    ];
+    laid_out(&repo, &[], &bugs)?;
+    let loss = json!([judge, draft, review("rejected"), draft, review("rejected")]);
+    let win = json!([judge, draft, review("approved")]);
+    for (id, bug, stages, end) in [
+        (21, 1001, &loss, Outcome::Rejected),
+        (22, 1009, &loss, Outcome::Rejected),
+        (23, 1001, &win, Outcome::Landed),
+        (24, 1001, &win, Outcome::Landed),
+        (25, 1009, &win, Outcome::Landed),
+    ] {
+        record(&repo, id, 0, end, stages.clone())?;
+        let sql = "UPDATE run SET record = json_set(record,
+            '$.run.bug', ?1, '$.fingerprint', cast(id AS TEXT)) WHERE id = ?2";
+        assert_eq!(repo.write(sql, [bug, id])?, 1);
+    }
+    assert!(repo.write("DELETE FROM attempt", [])? > 0);
+    let time = "UPDATE stage SET record = json_set(record, '$.started_ms', ?1 + nr)";
+    let today = symbiote_engine::now_ms()? / DAY_MS * DAY_MS;
+    assert!(repo.write(time, [today])? > 0);
+    let landed = "UPDATE run SET record = json_set(record,
+        '$.started_ms', ?1, '$.finished_ms', ?1 + 1000)";
+    assert_eq!(repo.write(landed, [today])?, 5);
+    assert_eq!(repo.report(5)?["north_star"]["points"], 16);
+    repo.feedback(25, Feedback::Regressed)?;
+    let report = repo.report(5)?;
+    let arms = &report["refusal_trial"];
+    for group in ["control", "chance"] {
+        assert_eq!(arms[group]["bugs"], 1);
+        assert_eq!(arms[group]["landed"], 1);
+    }
+    assert_eq!(arms["control"]["kept"], 0);
+    assert_eq!(arms["control"]["points"], 0);
+    assert_eq!(arms["chance"]["kept"], 1);
+    assert_eq!(arms["chance"]["points"], 8);
+    let paid = arms["chance"]["usd"]
+        .as_f64()
+        .context("missing retry cost")?;
+    assert!((paid - 0.047).abs() < 1e-9, "{arms}");
+    assert_eq!(report["north_star"]["points"], 8);
+    let days = report["daily_utc"].as_array().context("missing days")?;
+    assert_eq!(days.len(), 1);
+    assert_eq!(days[0]["points"], 8);
+    let rate = days[0]["points_per_usd"].as_f64().context("missing rate")?;
+    assert!((rate - 8.0 / 0.110).abs() < 1e-9);
+    repo.feedback(23, Feedback::FalsePositive)?;
+    repo.feedback(24, Feedback::FalsePositive)?;
+    assert_eq!(repo.report(5)?["north_star"]["points"], 0);
     Ok(())
 }
 

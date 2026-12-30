@@ -4,7 +4,7 @@ use crate::verification::{commands, probe_of, proofs};
 use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
-use symbiote_core::economy::Arm;
+use symbiote_core::economy::{Arm, Handoff};
 use symbiote_core::knobs::KNOBS;
 use symbiote_core::pile::room;
 use symbiote_core::{Action, Lens, Step, clipped};
@@ -224,18 +224,19 @@ fn writer(plan: &Plan, sheet: &mut Sheet) -> Result<Arm<'static>> {
         .last()
         .and_then(|last| MODELS.iter().find(|model| *model == last))
         .copied();
-    let finisher = same.zip(sheet.kin.as_ref()).and_then(|(last, kin)| {
-        let next = if sheet.refusals == symbiote_core::bug::FINDER_REFUSALS {
-            plan.economy.next(MODELS, turns, without, sheet.refusals)?
-        } else {
-            plan.economy.finisher(MODELS, last, without)
-        };
-        let kin = [&kin[..], &[next.to_owned()]].concat();
-        let is_open = plan.standings.has_panel(Action::Review, MODELS, &kin);
-        is_open.then_some(next)
-    });
     let round = sheet.refusals;
     let next = || plan.economy.next(MODELS, turns, without, round);
+    let finisher = sheet.kin.as_ref().and_then(|(hand, kin)| {
+        let open = |model: &&str| {
+            let kin = [&kin[..], &[(*model).to_owned()]].concat();
+            plan.standings.has_panel(Action::Review, MODELS, &kin)
+        };
+        match hand {
+            Handoff::Chance => plan.economy.rescue(MODELS, without).into_iter().find(open),
+            Handoff::Fresh => next().filter(open),
+            Handoff::Value => Some(plan.economy.finisher(MODELS, same?, without)).filter(open),
+        }
+    });
     let writer = finisher.or(same).or_else(next).context("no writer left")?;
     let level = match same {
         Some(last) if last == writer => sheet.level,

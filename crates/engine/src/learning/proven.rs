@@ -3,7 +3,7 @@ use anyhow::Result;
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 use symbiote_core::standing::{Standings, Truth};
-use symbiote_core::{Action, Feedback, HARNESS_EPOCH, Outcome, model_family};
+use symbiote_core::{Action, Feedback, HARNESS_EPOCH, Outcome, Severity, model_family};
 
 const ROWS: &str = "SELECT json_array(line.id, line.parent, CASE
             WHEN line.added_by IN ('agent', 'symbiote') THEN NULL
@@ -53,6 +53,7 @@ type Written = (Action, String, u64, Truth, f64);
 pub(crate) struct Proven {
     pub(crate) bugs: BTreeSet<u64>,
     pub(crate) flawed: BTreeSet<u64>,
+    grades: BTreeMap<u64, Severity>,
     written: Vec<Written>,
     pub(super) finds: BTreeMap<u64, Vec<(u64, bool)>>,
 }
@@ -117,7 +118,9 @@ impl Repo {
             Some((step?, writer, added_ms, truth, share))
         });
         let written = written.collect();
+        let grades = window.grades()?;
         Ok(Proven {
+            grades,
             bugs,
             flawed,
             written,
@@ -150,7 +153,27 @@ impl Repo {
     }
 }
 
+impl Window {
+    fn grades(&self) -> Result<BTreeMap<u64, Severity>> {
+        let ids: Vec<_> = self.heads.iter().filter_map(|t| t.run.bug).collect();
+        let sql = "SELECT json_array(id, harm) FROM line
+            WHERE id IN (SELECT value FROM json_each(?1)) AND harm IS NOT NULL";
+        let grades: Vec<(u64, Severity)> = self.db.read(sql, [serde_json::to_string(&ids)?])?;
+        assert!(grades.len() <= ids.len());
+        assert!(ids.len() <= self.heads.len());
+        Ok(grades.into_iter().collect())
+    }
+}
+
 impl Proven {
+    pub(crate) fn grade(&self, trace: &Trace) -> Severity {
+        let judged = trace
+            .approved(Action::Judge)
+            .and_then(|meter| meter.severity);
+        let saved = trace.run.bug.and_then(|id| self.grades.get(&id));
+        judged.or(saved.copied()).unwrap_or_default()
+    }
+
     pub(crate) fn rate(&self, standings: &mut Standings, weight: impl Fn(u64) -> f64) {
         for (step, writer, added_ms, truth, share) in &self.written {
             assert!(step.is_front() || *step == Action::Hunt);

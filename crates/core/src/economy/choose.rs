@@ -1,8 +1,8 @@
 use super::value::{Books, Episode, Mean};
 use crate::{
-    Hunt, Lens,
+    Hunt, Lens, Severity,
     knobs::{Effort, LEVELS},
-    model_family,
+    model_family, standing,
 };
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -15,9 +15,23 @@ type Key = (String, usize, Option<Effort>, Option<Effort>);
 pub struct Economy {
     pub books: Books,
     writers: BTreeMap<Key, Mean>,
+    wins: BTreeMap<String, [[f64; 2]; 3]>,
     gains: Vec<(f64, f64)>,
     prices: BTreeMap<(String, usize), Mean>,
     seed: Option<u64>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Handoff {
+    Chance,
+    Value,
+    Fresh,
+}
+
+pub fn by_chance(bug: u64) -> bool {
+    const SALT: u64 = 0x7265_7363_7565_2121;
+    assert!(bug > 0);
+    chance(SALT, bug) < 0.5
 }
 
 impl Lens {
@@ -57,13 +71,32 @@ impl Economy {
     ) -> Self {
         runs.sort_by_key(|run| run.id);
         runs.dedup_by_key(|run| run.id);
+        let mut wins = BTreeMap::<String, [[f64; 2]; 3]>::new();
         for run in &mut runs {
+            for (at, round, turn) in run.rounds() {
+                let won = run.is_landed && at + 1 == run.turns.len();
+                assert!(!turn.writer.is_empty());
+                let [first, refused, serious] = wins.entry(turn.writer.clone()).or_default();
+                let record = |tally: &mut [f64; 2]| {
+                    tally[0] += f64::from(won) * run.weight;
+                    tally[1] += run.weight;
+                };
+                if round == 0 {
+                    record(first);
+                } else {
+                    record(refused);
+                    if turn.harm >= Severity::High {
+                        record(serious);
+                    }
+                }
+            }
             assert!((0.0..=1.0).contains(&run.weight));
             run.weight *= seed.map_or(1.0, |seed| luck(seed, run.id));
         }
         assert!(runs.is_sorted_by(|a, b| a.id < b.id));
         let mut economy = Self {
             books: Books::new(&runs),
+            wins,
             seed,
             ..Self::default()
         };
@@ -204,12 +237,36 @@ impl Economy {
     }
 
     pub fn line<'a>(&self, pool: &[&'a str], without: &[String], round: usize) -> Vec<&'a str> {
+        self.ranked(pool, without, |model| self.gain(model, round, None, None))
+    }
+
+    pub fn rescue<'a>(&self, pool: &[&'a str], without: &[String]) -> Vec<&'a str> {
+        self.ranked(pool, without, |model| {
+            let [first, refused, serious] = self.wins.get(model).copied().unwrap_or_default();
+            assert!(serious[1] <= refused[1]);
+            assert!(serious[0] <= refused[0]);
+            let [prior, _] = standing::chance(first, standing::PRIOR);
+            let [usual, _] = standing::chance(refused, prior);
+            let [win, variance] = standing::chance(serious, usual);
+            assert!(variance >= 0.0);
+            self.seed.map_or(win, |seed| {
+                standing::draw(seed, model, win, variance.sqrt())
+            })
+        })
+    }
+
+    fn ranked<'a>(
+        &self,
+        pool: &[&'a str],
+        without: &[String],
+        score: impl Fn(&str) -> f64,
+    ) -> Vec<&'a str> {
         assert!(!pool.is_empty());
         let mut seen: BTreeSet<_> = without.iter().map(|model| model_family(model)).collect();
         let seed = self.seed.filter(|_| !self.gains.is_empty());
         let rank = |model| {
             let tie = seed.map_or(0, |seed| spelled(seed, model));
-            (self.gain(model, round, None, None), tie, model)
+            (score(model), tie, model)
         };
         let mut line: Vec<_> = pool.iter().copied().map(rank).collect();
         line.sort_by(|a, b| b.0.total_cmp(&a.0).then(b.1.cmp(&a.1)));

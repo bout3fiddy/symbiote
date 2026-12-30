@@ -2,9 +2,15 @@ use super::*;
 use crate::{Trace, journal::Stage, learning::Proven};
 use symbiote_core::knobs::{KNOBS, SOURCES};
 use symbiote_core::standing::{Standings, weight};
+use symbiote_core::{Severity, economy::by_chance};
 
 #[derive(Default)]
 pub(super) struct Totals<'a> {
+    daily: BTreeMap<u64, (u64, f64)>,
+    kept: BTreeSet<u64>,
+    entered: BTreeSet<u64>,
+    landed: BTreeSet<u64>,
+    trial: [Trial; 2],
     today: Period,
     week: Period,
     recent: Period,
@@ -27,6 +33,15 @@ pub(super) struct Totals<'a> {
     standings: [Standings; 2],
     economy: symbiote_core::economy::Economy,
     known: Proven,
+}
+
+#[derive(Default, Serialize)]
+struct Trial {
+    bugs: u64,
+    landed: u64,
+    kept: u64,
+    usd: f64,
+    points: u64,
 }
 
 #[derive(Default)]
@@ -80,10 +95,7 @@ impl<'a> Totals<'a> {
             totals.record(trace, now);
             totals.rate(trace, now);
             totals.findings(trace);
-            for stage in trace.stages.iter().chain(&trace.prior_attempts) {
-                totals.errors.record(stage);
-                totals.usage.record(stage);
-            }
+            totals.score(trace);
         }
         totals.economy = episodes.economy(&BTreeMap::new(), None);
         let [all, recent] = &mut totals.standings;
@@ -119,6 +131,10 @@ impl<'a> Totals<'a> {
             totals.week.confirmed_by_target.values().sum::<u64>(),
             totals.week.confirmed
         );
+        assert!(totals.kept.len() <= totals.landed_ids.len());
+        assert!(totals.landed.is_subset(&totals.entered));
+        let entered: u64 = totals.trial.iter().map(|arm| arm.bugs).sum();
+        assert_eq!(entered, totals.entered.len() as u64);
         totals.elapsed.sort_unstable();
         totals.durability(runs, now);
         assert_eq!(totals.elapsed.len() + totals.pending.len(), runs.len());
@@ -128,6 +144,57 @@ impl<'a> Totals<'a> {
             runs.len() as u64
         );
         Ok(totals)
+    }
+
+    fn score(&mut self, trace: &Trace) {
+        let bug = trace.run.bug.filter(|_| trace.run.undo.is_none());
+        let grade = self.known.grade(trace);
+        let mut steps: Vec<_> = trace.prior_attempts.iter().chain(&trace.stages).collect();
+        steps.sort_by_key(|s| s.started_ms);
+        let mut refused = false;
+        for step in steps {
+            self.errors.record(step);
+            let usd = self.usage.record(step);
+            self.daily.entry(step.started_ms / DAY).or_default().1 += usd;
+            let Some(id) = bug else { continue };
+            let trial = &mut self.trial[usize::from(by_chance(id))];
+            if refused && step.action == Action::Repair && grade >= Severity::High {
+                trial.bugs += u64::from(self.entered.insert(id));
+            }
+            if self.entered.contains(&id) {
+                trial.usd += usd;
+            }
+            if step.is_done() {
+                refused = step.is_refusal();
+            }
+        }
+        let Some(id) = bug.filter(|_| trace.outcome == Some(Outcome::Landed)) else {
+            return;
+        };
+        let fate = trace.fate(&self.known);
+        let kept = fate.is_landed && !fate.is_broken && !fate.is_false && self.kept.insert(id);
+        let points = if kept { grade.quarters() } else { 0 };
+        let end = trace.finished_ms.expect("finished landing");
+        self.daily.entry(end / DAY).or_default().0 += points;
+        if self.entered.contains(&id) {
+            let trial = &mut self.trial[usize::from(by_chance(id))];
+            trial.landed += u64::from(self.landed.insert(id));
+            trial.kept += u64::from(kept);
+            trial.points += points;
+            assert!(trial.kept <= trial.landed);
+            assert!(trial.landed <= trial.bugs);
+        }
+    }
+
+    fn days(&self) -> Vec<Value> {
+        self.daily
+            .iter()
+            .map(|(day, &(points, usd))| {
+                assert!(usd >= 0.0);
+                let rate = (usd > 0.0).then(|| points as f64 / usd);
+                json!({"start_ms": day * DAY, "points": points, "usd": usd, "points_per_usd": rate})
+            })
+            .collect()
     }
 
     fn record(&mut self, t: &Trace, now: u64) {
@@ -285,6 +352,7 @@ impl<'a> Totals<'a> {
         assert_eq!(usd_per_verified_fix.is_some(), verified_fixes > 0);
         assert_eq!(usd_per_durable_fix.is_some(), durable_fixes > 0);
         json!({
+            "points": self.daily.values().map(|(points, _)| points).sum::<u64>(),
             "total_usd": total_usd,
             "landed": landed_count,
             "ready": self.ready.len(),
@@ -344,6 +412,8 @@ impl<'a> Totals<'a> {
         let usage = &self.usage;
         json!({
             "north_star":self.north_star(),"health":self.errors,
+            "daily_utc":self.days(),
+            "refusal_trial":{"control":self.trial[0],"chance":self.trial[1]},
             "today_utc":self.today,"last_7_days":self.week,
             "pending":self.pending,"ready":self.ready,
             "outcomes":self.outcomes,"feedback":self.feedback,
@@ -406,7 +476,8 @@ impl Errors {
 }
 
 impl UsageTotals {
-    fn record(&mut self, step: &Stage) {
+    fn record(&mut self, step: &Stage) -> f64 {
+        let before = self.total_nano_usd;
         let part = self.stages.entry(name(step.action)).or_default();
         part.attempts += 1;
         add(&mut part.outcomes, &step.result);
@@ -447,6 +518,7 @@ impl UsageTotals {
         }
         assert!(part.measured <= part.attempts);
         assert_eq!(part.attempts, part.outcomes.values().sum::<u64>());
+        (self.total_nano_usd - before) as f64 / 1e9
     }
 }
 

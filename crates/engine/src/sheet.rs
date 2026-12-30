@@ -32,7 +32,7 @@ pub struct Sheet {
     #[serde(skip)]
     pub refusals: usize,
     #[serde(skip)]
-    pub kin: Option<Vec<String>>,
+    pub kin: Option<(symbiote_core::economy::Handoff, Vec<String>)>,
     #[serde(skip)]
     pub level: symbiote_core::knobs::Effort,
     #[serde(skip)]

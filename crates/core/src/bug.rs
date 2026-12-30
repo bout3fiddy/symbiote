@@ -15,7 +15,7 @@ impl Severity {
         self as u8 + 2
     }
 
-    const fn quarters(self) -> u64 {
+    pub const fn quarters(self) -> u64 {
         match self {
             Self::Low => 1,
             Self::Medium => 2,

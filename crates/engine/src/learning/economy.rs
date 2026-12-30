@@ -92,6 +92,7 @@ impl Trace {
                     let stands_in = !std::mem::take(&mut is_refused) && !turns.is_empty();
                     turns.push(Turn {
                         writer: writer.clone(),
+                        harm: proven.grade(self),
                         effort: bill.level(),
                         word,
                         cost: 0.0,
