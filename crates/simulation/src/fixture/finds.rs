@@ -4,7 +4,7 @@ use super::standings::{record, stage};
 use super::told::symbiote;
 use super::*;
 use symbiote_core::line::{Kind, Rank};
-use symbiote_core::{FINDS_MAX, Lens, Severity};
+use symbiote_core::{Lens, Severity};
 use symbiote_engine::line::{Body, Progress};
 use symbiote_engine::{PROBE_BYTES_MAX, Task, now_ms};
 use symbiote_providers::catalog::ERGO;
@@ -733,12 +733,15 @@ fn never_tired() -> Result<()> {
     let dir = tempdir()?;
     let repo = one(dir.path())?;
     assert_eq!(repo.write(PASSED, [])?, 1);
-    let mut hunters = team(&vec![find("the only way"); 2 * FINDS_MAX], "")?;
+    let repeats = symbiote_core::line::LOOKS_MAX as usize;
+    let mut hunts: Vec<_> = (0..6).map(|i| find(&format!("way {i}"))).collect();
+    hunts.extend(vec![find("way 5"); repeats + 1]);
+    let mut hunters = team(&hunts, "")?;
     assert_eq!(hunted(&repo, &mut hunters)?, Outcome::Written);
     let asked = &hunters.model.asked;
-    assert_eq!(asked.len(), FINDS_MAX);
+    assert_eq!(asked.len(), 6 + repeats);
     assert!(asked[0].request.is_empty(), "not a rule of every program");
-    assert_eq!(listed(&repo, Kind::Bug)?.len(), 1);
+    assert_eq!(listed(&repo, Kind::Bug)?.len(), 6);
     Ok(())
 }
 

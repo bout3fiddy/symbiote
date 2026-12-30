@@ -575,7 +575,6 @@ pub fn may_change_hands(bug: Option<u64>, refusals: usize) -> bool {
     refusals == 1 && bug.is_some_and(|id| !(id / 2).is_multiple_of(KEPT_ONE_IN))
 }
 
-pub const FINDS_MAX: usize = 5;
 pub const REPAIRS_MAX: u8 = Severity::Critical.rounds();
 
 #[derive(Clone, Default, Serialize, Deserialize)]

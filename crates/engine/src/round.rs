@@ -1213,8 +1213,10 @@ impl Round {
     fn hunt_on(&self, db: &Saving<'_>, next: Step) -> Result<Step> {
         let run = journal::trace(db, self.ticket.id)?.context("missing trace")?;
         assert!(run.outcome.is_none());
-        let hunts = run.stages.iter().filter(|s| s.action == Action::Hunt);
-        let is_open = hunts.count() < symbiote_core::FINDS_MAX;
+        let last = run.stages.iter().rev();
+        let duplicates = last.take_while(|s| s.result == "duplicate").count();
+        let is_open = run.stages.len() < journal::STAGES_MAX
+            && duplicates < symbiote_core::line::LOOKS_MAX as usize;
         let is_open = is_open && talk::has(db, self.ticket.id, "hunt")?;
         assert!(!is_open || self.ticket.row.is_some());
         Ok(next.hunt_on(is_open, run.has_listed()))

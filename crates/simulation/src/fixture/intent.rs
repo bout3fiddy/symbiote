@@ -315,7 +315,7 @@ fn without_files() -> Result<()> {
     let extra = "INSERT INTO line (kind, words, body, same, added_by, state, outcome)
         WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i <= ?1)
         SELECT 'bug', 'past', json_object('hunt', 1), i, 'agent', 'done', 'stale' FROM n";
-    let count = symbiote_core::FINDS_MAX;
+    let count = 5_usize;
     let past = || {
         assert_eq!(repo.write(extra, [count])?, count + 1);
         Ok(())

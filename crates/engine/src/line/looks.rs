@@ -4,8 +4,8 @@ use super::*;
 use crate::{Plan, Ticket, Trace, journal, state::REASON_BYTES_MAX};
 use serde_json::Value;
 use symbiote_core::bug::is_real;
+use symbiote_core::clipped;
 use symbiote_core::line::{LOOKS_MAX, is_refused, looked as looked_enough};
-use symbiote_core::{FINDS_MAX, clipped};
 
 const LOOKS: &str = "WITH RECURSIVE below (id) AS (
         SELECT id FROM line WHERE id = ?1 OR kind = 'files'
@@ -286,7 +286,7 @@ pub(crate) fn settle(db: &Saving<'_>, ticket: &Ticket, end: Outcome) -> Result<(
         };
     };
     let finds = rows::<Option<u64>>(db, HUNTED, [ticket.id])?;
-    assert!(finds.len() <= FINDS_MAX);
+    assert!(finds.len() <= journal::STAGES_MAX);
     if finds.contains(&ticket.row) {
         let end = answer(db, &row)?;
         return end.map_or(Ok(()), |end| looked(db, &row, end, true));
