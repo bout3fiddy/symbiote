@@ -5,6 +5,7 @@ use super::rebase::duplicate;
 use super::*;
 use crate::fuse::{self, SAVES_MAX};
 use symbiote_core::pile::{Left, Part, Pile, Tie, Why};
+use symbiote_core::schedule::{Batch, Places};
 use symbiote_core::{Edit, FileEdit, Observation, REPLAYS, Severity, model_family};
 use symbiote_engine::line::{Files, Place};
 use symbiote_engine::{Check, Meter, Shown, Task};
@@ -80,6 +81,7 @@ pub(super) fn replay() -> Result<()> {
         places_taken,
         fixing,
         kin,
+        drained,
         clock_after_restart,
         real::replay,
     ])
@@ -1555,8 +1557,8 @@ fn search(repo: &Repo, rule_by: &str, path: &str, title: &str) -> Result<()> {
 
 fn places_taken() -> Result<()> {
     for (hunts, hunts_per_day, due) in [
-        (Hunts::Lead, 9, Action::Hunt),
-        (Hunts::Lead, 0, Repair),
+        (Hunts::Lead(2), 9, Action::Hunt),
+        (Hunts::Lead(2), 0, Repair),
         (Hunts::Wait, 9, Repair),
         (Hunts::Wait, 0, Repair),
     ] {
@@ -1600,6 +1602,49 @@ fn fixing() -> Result<()> {
         let working = repo.working()?;
         let chosen = working.iter().find(|job| job.id == task.run);
         assert_eq!(chosen.map(|job| job.action), Some(due));
+    }
+    Ok(())
+}
+
+fn drained() -> Result<()> {
+    drained_past(0, &[Repair, Repair, Action::Hunt])?;
+    drained_past(1, &[Repair, Action::Hunt])
+}
+
+fn drained_past(out: usize, order: &[Action]) -> Result<()> {
+    let dir = tempdir()?;
+    let repo = project(dir.path(), SOURCE, &[])?;
+    for (title, path) in TITLES.into_iter().zip(["range.ts", "other.ts", "third.ts"]) {
+        if path != "range.ts" {
+            commit(&repo, path, Some(SOURCE))?;
+        }
+        search(&repo, SYMBIOTE, path, title)?;
+    }
+    prove(&repo, &mut Hands::default(), TITLES.len())?;
+    let places = Places {
+        width: 8,
+        share: 8,
+        elsewhere: 0,
+        hunting: 2,
+        asking: 2,
+        turn: None,
+    };
+    let mut controller = Controller {
+        repo: &repo,
+        options: Options {
+            hunts: Batch::default().hunts(places),
+            ..hunting(TITLES.len() as u32)
+        },
+        emit: &mut |_| {},
+    };
+    let proofs = listed(&repo, Kind::Proof)?.into_iter().take(out);
+    let mut held: Held = proofs.filter_map(|row| Some((row.run?, None))).collect();
+    assert_eq!(held.len(), out);
+    for due in order {
+        let task = controller.pick(&mut held, MODELS)?.context("no work")?;
+        let working = repo.working()?;
+        let begun = working.iter().find(|job| job.id == task.run);
+        assert_eq!(begun.map(|job| job.action), Some(*due), "{out} held");
     }
     Ok(())
 }

@@ -178,7 +178,12 @@ impl<'a> Controller<'a> {
             return self.go_on(held, (id, rank), tried);
         }
         let begun = ready(None);
-        let hunts_lead = self.options.hunts == Hunts::Lead && begun.is_some();
+        let offered = look.line.offered.iter();
+        let is_free = |row: &&Waiting| !row.run.as_ref().is_some_and(&is_out);
+        let repairs = offered.filter(is_free);
+        let repairs = repairs.filter(|row| row.step == Action::Repair).count();
+        let hunts = self.options.hunts;
+        let hunts_lead = matches!(hunts, Hunts::Lead(below) if repairs < below) && begun.is_some();
         let due = if hunts_lead {
             ready(Some(Stage::Find))
         } else {

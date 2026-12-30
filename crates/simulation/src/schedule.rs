@@ -15,7 +15,7 @@ pub(super) fn replay() {
     let hunts = |width, elsewhere| batch.hunts(places(width, elsewhere));
     assert_eq!(hunts(1, 0), Hunts::Follow, "a hunt waits for nobody");
     assert_eq!(hunts(2, 1), Hunts::Wait, "a hunt took the last place");
-    assert_eq!(hunts(3, 1), Hunts::Lead, "one of three places hunts");
+    assert!(leads(hunts(3, 1)), "one of three places hunts");
     for pending in 1..=WORKERS_MAX {
         assert!(batch.has_room(pending));
         batch.start();
@@ -87,7 +87,32 @@ fn places(width: usize, elsewhere: usize) -> Places {
     }
 }
 
+fn leads(hunts: Hunts) -> bool {
+    matches!(hunts, Hunts::Lead(_))
+}
+
+fn balance() {
+    for (width, hunting, below) in [
+        (32, 0, usize::MAX),
+        (32, 3, usize::MAX),
+        (32, 4, 16),
+        (32, 11, 2),
+        (8, 0, usize::MAX),
+        (8, 1, 4),
+        (8, 2, 2),
+        (3, 0, usize::MAX),
+    ] {
+        let now = Places {
+            hunting,
+            ..places(width, 0)
+        };
+        let hunts = Batch::default().hunts(now);
+        assert_eq!(hunts, Hunts::Lead(below), "{hunting} of {width}");
+    }
+}
+
 fn hunting_share() {
+    balance();
     let stages = [Action::Hunt, Action::Prove, Action::Judge, Action::Repair].map(Action::stage);
     let border = [Stage::Find, Stage::Find, Stage::Find, Stage::Fix];
     assert_eq!(stages, border, "judging waits with the repairs");
@@ -114,7 +139,7 @@ fn hunting_share() {
         };
         assert!(!now.is_over_share(), "over before the first step");
         while batch.has_room(width) {
-            let is_hunt = batch.hunts(now) == Hunts::Lead;
+            let is_hunt = leads(batch.hunts(now));
             now.hunting += usize::from(is_hunt);
             now.asking += 1;
             batch.start();
@@ -122,14 +147,14 @@ fn hunting_share() {
         let told = format!("{share} of {width}, {elsewhere} elsewhere");
         assert_eq!(now.is_over_share(), width > 0, "{told}");
         assert_eq!(now.hunting, kept, "{told}");
-        assert_ne!(batch.hunts(now), Hunts::Lead, "{told}");
+        assert!(!leads(batch.hunts(now)), "{told}");
         now.turn = Some(Stage::Find);
         now.hunting = 0;
-        assert_eq!(batch.hunts(now), Hunts::Lead, "never a hunt: {told}");
+        assert!(leads(batch.hunts(now)), "never a hunt: {told}");
         (now.turn, now.hunting) = (None, kept);
         if kept > 0 {
             now.hunting -= 1;
-            assert_eq!(batch.hunts(now), Hunts::Lead, "lost a place: {told}");
+            assert!(leads(batch.hunts(now)), "lost a place: {told}");
             now.turn = Some(Stage::Fix);
             assert_eq!(batch.hunts(now), Hunts::Follow, "fixes never lead: {told}");
         }
