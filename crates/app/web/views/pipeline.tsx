@@ -8,7 +8,7 @@ import { Agent, Lines, Row, State, Words } from '../parts'
 import type { Box, Stop } from '../queue'
 import { box_most, boxes_of, landed_in, log_of, pile, stops_at } from '../queue'
 import type { Seats as Seated } from '../crowd'
-import { Crowd, rows_of, seat, step_y, use_spots } from '../crowd'
+import { Crowd, depth_of, large, plain, seat, use_spots } from '../crowd'
 import type { Run } from '../store'
 import { minute_ms } from '../store'
 import { use_rules } from './invariants'
@@ -24,6 +24,7 @@ const crew_narrow = 3
 const rows_most = 6
 const [boxes_wide, boxes_narrow] = [7, 4]
 const pitch = 34
+const large_from = 140
 
 function Seats({ taken, places }: { taken: number; places: number }) {
   return <span class="seats" role="img" aria-label={`${taken} of ${places} places in use`}>{Array.from({ length: places }, (_, k) => <i key={k} data-on={k < taken ? '' : undefined} />)}</span>
@@ -77,7 +78,7 @@ function Past({ day, at, turn, plays, play }: { day: Moment[]; at: number; turn:
       <Press icon={plays ? 'pause' : 'play'} says={plays ? 'Pause' : at < moments ? 'Play on' : 'Play the last 24 hours'} press={start} />
       <Press icon="now" says="Back to now" off={at >= moments} press={() => move(moments)} />
       <div class="scrub">
-        <Lines height={56} at={at < moments ? at : -1} labels={labels} unit="" series={series} />
+        <Lines height={44} at={at < moments ? at : -1} labels={labels} unit="" series={series} />
         <input type="range" min={0} max={moments} step="any" value={at} aria-label="Time shown in the pipeline" aria-valuetext={at < moments ? labels[Math.round(at)] : 'Now'} onInput={(e) => move(Number(e.currentTarget.value))} />
       </div>
     </div>
@@ -139,7 +140,7 @@ function Pile({ boxes, names, now, slots, count, by, plays, open, press, high }:
   return (
     <section class="pile">
       <button class="sign" onClick={press} aria-expanded={open} aria-label={says} title={says}>
-        <Words firm>Pile</Words>
+        <span class="pile-name"><Words firm>Pile</Words></span>
         <span class="count"><Words kind="figure">{String(count)}</Words><span class="turns-by" data-off={plays ? '' : undefined}><Change by={by} /></span></span>
       </button>
       <div class="boxes">
@@ -185,7 +186,8 @@ export function Pipeline({ facts, now, narrow }: { facts: Facts; now: number; na
   const stops = useMemo(() => stops_at(log, at), [log, at])
   const before = useMemo(() => stops_at(log, at - hour_ms), [log, at])
   const most = useMemo(() => stops.map(({ action }, k) => (action === pile ? 0 : Math.max(...day.map((each) => each.stops[k]!.waiting.length)))), [day])
-  const deep = most.map((count, k) => queue_top + step_y * Math.max(1, rows_of(count, spots[k] ? spots[k]!.right - spots[k]!.left : 160)) + 6)
+  const grow = !narrow && (spots[0] ? spots[0].right - spots[0].left : 0) >= large_from ? large : plain
+  const deep = most.map((count, k) => queue_top + depth_of(count, spots[k] ? spots[k]!.right - spots[k]!.left : 160, grow, !narrow) + 6)
   const deepest = Math.max(...deep)
   const piled = stops.findIndex(({ action }) => action === pile)
   const found = use_rules(facts)
@@ -201,7 +203,7 @@ export function Pipeline({ facts, now, narrow }: { facts: Facts; now: number; na
   const taken = is_past ? stops.reduce((sum, { working }) => sum + working.length, 0) : facts.yard.active.length
   const places = facts.yard.places ?? 0
   const chosen = stops.find(({ action }) => action === open)
-  const crowd = useMemo(() => <Crowd stops={stops} spots={spots} at={at} centred={!narrow} held={{ stop: piled, seats, pitch }} />, [stops, spots, narrow, seats.join()])
+  const crowd = useMemo(() => <Crowd stops={stops} spots={spots} at={at} centred={!narrow} held={{ stop: piled, seats, pitch }} grow={grow} />, [stops, spots, narrow, seats.join(), grow])
   const by_hour = (k: number) => stops[k]!.waiting.length - before[k]!.waiting.length
   const metro = useMemo(() => stages.map(({ name: stage, steps }) => {
     const busy = stops.filter(({ action }) => steps.includes(action)).reduce((sum, { working }) => sum + working.length, 0)
@@ -243,8 +245,8 @@ export function Pipeline({ facts, now, narrow }: { facts: Facts; now: number; na
           <Words firm tone="work">{places ? `${taken}/${places}` : String(taken)}</Words>
         </div>
       </div>
-      <div class="tracks" ref={line}>{metro}{crowd}</div>
       <Past day={day} at={moment} turn={move} plays={plays} play={play} />
+      <div class="tracks" ref={line}>{metro}{crowd}</div>
       {chosen && <Inside stop={chosen} now={at} is_past={is_past} />}
     </div>
   )
