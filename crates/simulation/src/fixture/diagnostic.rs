@@ -31,6 +31,7 @@ test("preserves equal five", () => {
                 reject_review,
                 is_forgotten,
                 verdicts: vec![],
+                told: vec![],
             },
             sandbox: Disposable::new(case)?,
         };
@@ -40,7 +41,7 @@ test("preserves equal five", () => {
             emit: &mut |_| {},
         };
         let mut held = Held::new();
-        let r = loop {
+        let ended = loop {
             held.clear();
             if is_forgotten {
                 repo.write("DELETE FROM talk", [])?;
@@ -56,22 +57,35 @@ test("preserves equal five", () => {
                 ControlFlow::Continue(round) => held.insert(run, Some(round)),
             };
         };
-        let expected_turns = if reject_review { 12 } else { 7 };
-        assert_eq!(r.outcome, Outcome::Ready);
-        assert_eq!(team.model.turn, expected_turns, "diagnostic replay failed");
+        assert_eq!(ended.outcome, Outcome::Ready);
+        assert_eq!(team.model.turn, [7, 12][usize::from(reject_review)]);
         let refused = "SELECT json_quote(count(*)) FROM line
             WHERE kind = 'fix' AND outcome = 'rejected'";
-        let refused = repo.read::<u64>(refused, [])?;
-        assert_eq!(refused, [2 * u64::from(reject_review)], "refused fixes");
+        let due = [2 * u64::from(reject_review)];
+        assert_eq!(repo.read::<u64>(refused, [])?, due, "refused fixes");
         let finder = "SELECT json_quote(body ->> '$.finder') FROM line WHERE kind = 'bug'";
         assert_eq!(repo.read::<String>(finder, [])?, [MIMO]);
         assert!(resume::apart(&repo, repo.last_run()?)? >= 3);
+        metered(&repo, &team.model.told)?;
         if is_forgotten {
             handoff(&repo, case)?;
         }
         Ok(())
     })
     .map(drop)
+}
+
+fn metered(repo: &Repo, told: &[usize]) -> Result<()> {
+    let sql = "SELECT value -> '$.case_bytes' FROM stage, json_each(record, '$.meter.calls')
+        WHERE record ->> '$.action' = 'repair' AND value -> '$.case_bytes' IS NOT NULL
+        ORDER BY run, nr";
+    let sent = repo.read::<usize>(sql, [])?;
+    assert!(
+        sent.starts_with(told),
+        "told more or less: {sent:?}, {told:?}"
+    );
+    assert!(sent.len() <= told.len() + 1);
+    Ok(())
 }
 
 fn handoff(repo: &Repo, case: Sample) -> Result<()> {
@@ -101,6 +115,7 @@ struct CheckRetry {
     reject_review: bool,
     is_forgotten: bool,
     verdicts: Vec<(Value, bool, &'static str)>,
+    told: Vec<usize>,
 }
 impl Model for CheckRetry {
     fn complete(&mut self, input: Request<'_>) -> Result<Response> {
@@ -150,6 +165,7 @@ impl Model for CheckRetry {
                             continued(&q, "Math.min", "review_rejection")?
                         };
                         assert_eq!(corr["retry"], retry);
+                        self.told.push(corr["earlier_failures"].to_string().len());
                         tried(&corr, if self.is_forgotten { retry } else { 1 })?;
                         let refused = &corr["prior"]["replace_patch"]["edits"][0]["after"];
                         let after = ["Math.min", LIMITED][(retry - 1) % 2];

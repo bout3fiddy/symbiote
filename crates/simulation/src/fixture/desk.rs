@@ -254,6 +254,13 @@ fn read_tests(step: &Step, (plan, snapshot): (&Plan, &Snapshot), case: Sample) -
     };
     let reply = team.execute(step, plan, snapshot, &mut sheet)?;
     assert_eq!((reply, team.model.1), (Reply::Review(true), 2));
+    let bytes = json!([TEST]).to_string().len();
+    let told = sheet.meter.calls.iter().map(|call| call.case_bytes);
+    assert_eq!(
+        Vec::from_iter(told),
+        [Some(bytes); 2],
+        "nobody sees its price"
+    );
     Ok(())
 }
 

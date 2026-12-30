@@ -144,11 +144,22 @@ struct Conversation {
     warned: bool,
     forced: bool,
     late: usize,
+    #[serde(skip)]
+    case_bytes: Option<usize>,
     base: String,
     copy: String,
     original: Option<String>,
     reply: Option<Response>,
     answer: Option<Value>,
+}
+
+fn case_bytes(correction: &Value, tests: &Value) -> Option<usize> {
+    assert!(correction.is_null() || correction.is_object());
+    assert!(tests.is_null() || tests.is_array());
+    let told = [&correction["earlier_failures"], tests].into_iter();
+    let told = told.filter(|told| !told.is_null());
+    let bytes = told.map(|told| told.to_string().len()).sum();
+    Some(bytes).filter(|bytes| *bytes > 0)
 }
 
 fn briefed(stage: &Value, id: &str) -> String {
@@ -540,6 +551,7 @@ impl Conversation {
             base: desk.base(),
             copy: desk.name.clone(),
             is_handed: stage["correction"]["take_over"].is_object(),
+            case_bytes: case_bytes(&stage["correction"], &stage["earlier_tests"]["tests"]),
             ..Default::default()
         }
     }
@@ -610,6 +622,7 @@ impl Conversation {
             if let Some(all) = told["earlier_failures"].as_array_mut() {
                 all.drain(..all.len().saturating_sub(1));
             }
+            self.case_bytes = case_bytes(&told, &Value::Null);
             format!("{CORRECT}\n{told}")
         };
         self.messages.push(Message::User(next));
@@ -622,6 +635,7 @@ impl Conversation {
             copy: desk.name.clone(),
             original: desk.original.clone(),
             slack: size.saturating_sub(CONTEXT_WRAP_BYTES - ROOM_BYTES),
+            case_bytes: self.case_bytes,
             turns: if is_more { self.turns } else { 0 },
             ..Default::default()
         }
@@ -742,9 +756,11 @@ impl Conversation {
     fn call(&mut self, id: &str) -> Meter {
         assert!(!id.is_empty());
         assert_ne!(self.instead_of.as_deref(), Some(id));
+        assert_ne!(self.case_bytes, Some(0));
         Meter {
             model: Some(id.to_owned()),
             instead_of: self.instead_of.take(),
+            case_bytes: self.case_bytes.take(),
             ..Meter::default()
         }
     }
