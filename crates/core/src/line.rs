@@ -23,16 +23,7 @@ pub const STANDING: [(Lens, &str); 2] = [
 const RESTS_MS: [u64; 2] = [600_000, 2_400_000];
 const TABLE_PLACES: usize = 8;
 const SHARES: usize = 1_000;
-const ALONE: [Action; 2] = [Action::Simulate, Action::Land];
-const SEATS: [(Action, usize); 7] = [
-    (Action::Review, 3),
-    (Action::Repair, 4),
-    (Action::Judge, 2),
-    (Action::Derive, 2),
-    (Action::Read, 4),
-    (Action::Hunt, 6),
-    (Action::Find, 2),
-];
+pub const CHECK_TURNS: usize = 2;
 const PLACES: [(Kind, usize); 8] = [
     (Kind::Approval, usize::MAX),
     (Kind::Fix, 12),
@@ -46,6 +37,7 @@ const PLACES: [(Kind, usize); 8] = [
 const _: () = {
     assert!(OPEN_MAX > 10_000);
     assert!(TABLE_PLACES > 0);
+    assert!(CHECK_TURNS > 0);
     assert!(SHARES > TABLE_PLACES);
     assert!(LOOKS_MAX as usize == RESTS_MS.len() + 1);
     assert!(LOOKS_A_TURN > 0);
@@ -268,25 +260,21 @@ impl Seats {
     }
 
     fn share(&self, step: Action) -> usize {
+        use Action::*;
+        let tables = self.tables;
         let seat = |step| match step {
-            Action::Plan | Action::Baseline => Action::Hunt,
-            Action::Prove => Action::Judge,
-            Action::Verify | Action::Publish => Action::Repair,
-            _ => step,
+            Simulate | Land => (step, 1),
+            Prove | Verify => (Prove, CHECK_TURNS + 1),
+            Judge | Derive | Find => (step, 2 * tables),
+            Review => (step, 3 * tables),
+            Repair | Publish => (Repair, 4 * tables),
+            Read => (step, 4 * tables),
+            Plan | Baseline | Hunt => (Hunt, 6 * tables),
         };
-        let seats = SEATS.iter().find(|seats| seats.0 == seat(step));
-        let count = seats.map_or(1, |seats| seats.1 * self.tables);
-        let busy = self
-            .working
-            .iter()
-            .filter(|work| seat(**work) == seat(step));
-        assert!(SEATS.iter().all(|seats| seat(seats.0) == seats.0));
-        assert_eq!(
-            seats.is_none(),
-            ALONE.contains(&step),
-            "a step without a seat"
-        );
+        let (group, count) = seat(step);
+        assert_eq!(seat(group), (group, count));
         assert!(count > 0);
+        let busy = self.working.iter().filter(|work| seat(**work).0 == group);
         busy.count() * SHARES / count
     }
 }

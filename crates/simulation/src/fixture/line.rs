@@ -1,7 +1,9 @@
 use super::*;
 use std::collections::VecDeque;
 use symbiote_core::Severity::{self, Critical, High, Low};
-use symbiote_core::line::{Kind, Last, Rank, Seats, Waiting, due_again, is_quiet, line_up};
+use symbiote_core::line::{
+    CHECK_TURNS, Kind, Last, Rank, Seats, Waiting, due_again, is_quiet, line_up,
+};
 use symbiote_engine::line::{
     AGENT, Body, Bug, Document, Draft, Files, Formula, Place, Progress, Row, SYMBIOTE, done,
     put_back, take, withdraw, write,
@@ -12,7 +14,7 @@ const SEATS: [(Kind, Action, usize); 8] = [
     (Kind::Approval, Action::Land, 1),
     (Kind::Fix, Action::Review, 3),
     (Kind::Proof, Action::Repair, 4),
-    (Kind::Bug, Action::Prove, 2),
+    (Kind::Bug, Action::Prove, CHECK_TURNS + 1),
     (Kind::Behaviour, Action::Derive, 2),
     (Kind::Project, Action::Read, 4),
     (Kind::Files, Action::Hunt, 6),
@@ -484,12 +486,7 @@ fn seated() {
         assert_eq!(is_offered, is_urgent, "a critical {kind:?} without a seat");
     }
     use Action::{Baseline, Hunt, Judge, Land, Prove, Publish, Repair, Verify};
-    for (step, other) in [
-        (Hunt, Baseline),
-        (Judge, Prove),
-        (Repair, Verify),
-        (Repair, Publish),
-    ] {
+    for (step, other) in [(Hunt, Baseline), (Prove, Verify), (Repair, Publish)] {
         assert!(!taken(&[other; 6]).has(step), "{other:?} has its own seats");
         assert!(!taken(&[step; 6]).has(other), "{other:?} has its own seats");
     }
@@ -499,7 +496,29 @@ fn seated() {
     };
     assert_eq!(ids(vec![judged], &[Repair; 4]), [1], "in a writer's seat");
     assert!(taken(&[Judge; 2]).has(Repair), "in a judge's seat");
+    let urgent = Waiting {
+        step: Verify,
+        is_urgent: true,
+        ..waiting(2, Kind::Fix)
+    };
+    let rows = vec![
+        judged,
+        urgent,
+        waiting(3, Kind::Proof),
+        waiting(4, Kind::Bug),
+    ];
+    let over = [Prove, Prove, Verify, Verify, Verify, Verify];
+    assert_eq!(ids(rows, &over), [2, 1, 3]);
+    let busy = taken(&[Judge, Judge, Repair, Repair, Repair, Repair]);
+    assert!(busy.has(Prove) && busy.has(Verify));
     for (places, hunts, lands) in [(1, 6, 1), (8, 6, 1), (9, 12, 1), (32, 24, 1)] {
+        let mut checks = vec![Verify; CHECK_TURNS];
+        let room = Seats::new(checks.clone(), places);
+        assert!(room.has(Prove) && room.has(Verify));
+        checks.push(Prove);
+        let full = Seats::new(checks, places);
+        assert!(!full.has(Prove) && !full.has(Verify));
+        assert!(full.has(Judge) && full.has(Repair));
         let has = |step, busy| Seats::new(vec![step; busy], places).has(step);
         assert!(has(Hunt, hunts - 1) && !has(Hunt, hunts), "at {places}");
         assert!(has(Land, lands - 1) && !has(Land, lands), "at {places}");
@@ -609,10 +628,9 @@ fn mixed() -> Result<()> {
             Kind::Fix => json!({"step":{"review":{}}}),
             _ => json!({}),
         };
-        let seats = if step == Action::Land {
-            1
-        } else {
-            seats * tables
+        let seats = match step {
+            Action::Land | Action::Prove => seats,
+            _ => seats * tables,
         };
         queue.add(seats + 1, kind, &body)?;
         if step == Action::Derive {

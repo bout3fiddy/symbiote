@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
+use symbiote_core::line::CHECK_TURNS;
 use symbiote_engine::process::{self, KILLED, Ran, TIMED_OUT, is_gone};
 use symbiote_engine::{
     Lease, Origin, Plan, RUNNER, Snapshot, forget_closed, open_copies, open_runs, storage_home,
@@ -23,7 +24,6 @@ const BUSY: i32 = 75;
 const VERB_SECS: u64 = 120;
 const PREPARE_SECS: u64 = 1500;
 const CHECK_SECS: u64 = 3000;
-const PLACES: usize = 2;
 const TURN_POLL: Duration = Duration::from_millis(100);
 const TURN_POLLS_MAX: u64 = 2 * CHECK_SECS * 10;
 const SPARE_BYTES: u64 = 512 * 1024 * 1024;
@@ -577,12 +577,12 @@ fn turn(plan: &Plan) -> Result<(Vec<File>, usize)> {
     let line = lock("check.lock")?;
     line.lock()?;
     if !plan.recipe.build.is_empty() {
-        return Ok((vec![line], PLACES));
+        return Ok((vec![line], CHECK_TURNS));
     }
-    let due = [1, PLACES][usize::from(plan.recipe.is_alone)];
+    let due = [1, CHECK_TURNS][usize::from(plan.recipe.is_alone)];
     let mut turns = BTreeMap::new();
     for _ in 0..TURN_POLLS_MAX {
-        for place in 0..PLACES {
+        for place in 0..CHECK_TURNS {
             if turns.contains_key(&place) {
                 continue;
             }
@@ -591,7 +591,7 @@ fn turn(plan: &Plan) -> Result<(Vec<File>, usize)> {
                 turns.insert(place, turn);
             }
             if turns.len() == due {
-                assert!(place < PLACES);
+                assert!(place < CHECK_TURNS);
                 return Ok((turns.into_values().collect(), place));
             }
         }
