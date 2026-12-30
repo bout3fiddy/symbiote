@@ -899,7 +899,7 @@ impl Repo {
         let rechecks = db.read::<Action>(sql, [])?;
         assert!(rechecks.len() <= OPEN_MAX as usize);
         working.extend(rechecks);
-        Ok(Seats::new(working))
+        Ok(Seats::new(working, crate::check_turns()?))
     }
 
     pub(crate) fn queue(

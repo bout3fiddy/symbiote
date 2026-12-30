@@ -1,9 +1,7 @@
 use super::*;
 use std::collections::VecDeque;
 use symbiote_core::Severity::{self, Critical, High, Low};
-use symbiote_core::line::{
-    CHECK_TURNS, Kind, Last, Rank, Seats, Waiting, due_again, is_quiet, line_up,
-};
+use symbiote_core::line::{Kind, Last, Rank, Seats, Waiting, due_again, is_quiet, line_up};
 use symbiote_core::pace::HOUR_MS;
 use symbiote_engine::line::{
     AGENT, Body, Bug, Document, Draft, Files, Formula, Place, Progress, Row, SYMBIOTE, done,
@@ -11,6 +9,7 @@ use symbiote_engine::line::{
 };
 use symbiote_providers::budget::Pace;
 
+const CHECK_TURNS: usize = 3;
 const SEATS: [(Kind, Action, usize); 8] = [
     (Kind::Approval, Action::Land, 1),
     (Kind::Fix, Action::Review, 3),
@@ -79,7 +78,7 @@ fn waiting(id: u64, kind: Kind) -> Waiting {
 }
 
 fn taken(working: &[Action]) -> Seats {
-    let seats = Seats::new(working.to_vec());
+    let seats = Seats::new(working.to_vec(), CHECK_TURNS);
     assert!(!working.is_empty() || seats.has(Action::Hunt));
     seats
 }
@@ -166,7 +165,7 @@ fn shared() {
     let rows: Vec<_> = rows.collect();
     let mut working = vec![];
     for _ in 0..32 {
-        let next = line_up(rows.clone(), &Seats::new(working.clone()), Last::default());
+        let next = line_up(rows.clone(), &taken(&working), Last::default());
         working.push(next[0].step);
     }
     let count = |step| working.iter().filter(|other| **other == step).count();
@@ -619,7 +618,8 @@ fn mixed() -> Result<()> {
             _ => json!({}),
         };
         let seats = match step {
-            Action::Land | Action::Prove => seats,
+            Action::Land => seats,
+            Action::Prove => symbiote_engine::check_turns()? + 1,
             _ => seats * tables,
         };
         queue.add(seats + 1, kind, &body)?;

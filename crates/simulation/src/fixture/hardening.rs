@@ -231,6 +231,7 @@ pub(super) struct Shelf;
 const TAKEN: i32 = 75;
 const NEWEST: &str = "talk-newest";
 
+static MEMORY: AtomicUsize = AtomicUsize::new(usize::MAX);
 static CHECKS: AtomicUsize = AtomicUsize::new(0);
 static MOST: AtomicUsize = AtomicUsize::new(0);
 static WANTED: AtomicUsize = AtomicUsize::new(1);
@@ -244,6 +245,10 @@ thread_local! {
 }
 
 impl Machine for Shelf {
+    fn check_bytes(&self) -> u64 {
+        MEMORY.load(Ordering::SeqCst) as u64
+    }
+
     fn cleaning_lock(&self) -> Result<fs::File> {
         DISK.with(|disk| Ok(fs::File::create(disk.path().join("cleaning.lock"))?))
     }
@@ -325,6 +330,31 @@ impl Machine for Shelf {
     }
 }
 
+fn two_projects(plan: &Plan, path: &Path, turns: usize) -> Result<()> {
+    let other = tempdir()?;
+    let mut second = plan.clone();
+    second.project = other.path().to_string_lossy().into_owned();
+    assert!(turns > 0);
+    WANTED.store(turns, Ordering::SeqCst);
+    MOST.store(0, Ordering::SeqCst);
+    let check = |plan| Local(&Shelf).run(plan, path).map(drop);
+    std::thread::scope(|scope| {
+        let tasks = [plan, &second].into_iter().cycle().take(2 * turns);
+        let tasks = Vec::from_iter(tasks.map(|p| scope.spawn(move || check(p))));
+        for task in tasks {
+            task.join().expect("check")?;
+        }
+        anyhow::Ok(())
+    })?;
+    assert_eq!(
+        MOST.load(Ordering::SeqCst),
+        turns,
+        "two projects doubled capacity"
+    );
+    assert_eq!(CHECKS.load(Ordering::SeqCst), 0);
+    Ok(())
+}
+
 fn shelf(case: Sample) -> Result<()> {
     let dir = tempdir()?;
     let repo = init(dir.path(), case)?;
@@ -361,7 +391,8 @@ fn shelf(case: Sample) -> Result<()> {
     compiled.recipe.build = vec![vec!["build".into()]];
     let mut patient = plan.clone();
     patient.recipe = plan.recipe.patient();
-    for (plan, most) in [(&plan, 3), (&compiled, 1), (&patient, 3)] {
+    let light = symbiote_engine::check_turns()?.min(4);
+    for (plan, most) in [(&plan, light), (&compiled, 1), (&patient, light)] {
         WANTED.store(most, Ordering::SeqCst);
         MOST.store(0, Ordering::SeqCst);
         let check = || Local(&Shelf).run(plan, snapshot.path()).map(|_| ());
@@ -373,13 +404,22 @@ fn shelf(case: Sample) -> Result<()> {
         })?;
         assert_eq!(MOST.load(Ordering::SeqCst), most, "checks at once");
     }
+    two_projects(&plan, snapshot.path(), symbiote_engine::check_turns()?)?;
+    MEMORY.store(1024 * 1024 * 1024, Ordering::SeqCst);
+    two_projects(&plan, snapshot.path(), light.min(2))?;
     drop(cleaning);
-    let check = || Local(&Shelf).run(&plan, snapshot.path()).map(|_| ());
-    let turn = Path::new(&repo.project()).join("check.lock");
-    assert!(turn.is_file(), "all projects wait for one check");
-    let other = fs::File::create(turn.with_file_name("check-0.lock"))?;
-    other.lock()?;
-    check().context("one check waits for another")?;
+    check_failures(&plan, snapshot.path(), light)
+}
+
+fn check_failures(plan: &Plan, path: &Path, light: usize) -> Result<()> {
+    MEMORY.store(usize::MAX, Ordering::SeqCst);
+    WANTED.store(1, Ordering::SeqCst);
+    let check = || Local(&Shelf).run(plan, path).map(drop);
+    if light > 1 {
+        let other = fs::File::open(symbiote_engine::storage_home()?.join("check-0.lock"))?;
+        other.lock()?;
+        check().context("one check waits for another")?;
+    }
     FAILS.set(("drop", TAKEN));
     for _ in 0..2 {
         assert!(check().is_err(), "left a copy behind in silence");

@@ -24,7 +24,6 @@ pub const STANDING: [(Lens, &str); 2] = [
 ];
 const RETRY_MS: u64 = crate::dispatch::RETRY_STEP_SECS * 1000;
 const RESTS_MS: [u64; 2] = [RETRY_MS, 2 * RETRY_MS];
-pub const CHECK_TURNS: usize = 3;
 const PLACES: [Kind; 8] = [
     Kind::Approval,
     Kind::Fix,
@@ -38,8 +37,6 @@ const PLACES: [Kind; 8] = [
 const _: () = {
     assert!(OPEN_MAX > 10_000);
     assert!(OLDEST_EVERY > 1);
-    assert!(CHECK_TURNS > 0);
-    assert!(CHECK_TURNS < crate::schedule::WORKERS_MAX);
     assert!(PLACES.len() == Kind::Approval as usize + 1);
     assert!(LOOKS_MAX as usize == RESTS_MS.len() + 1);
     assert!(RESTS_MS[0] < RESTS_MS[1]);
@@ -204,13 +201,15 @@ pub fn looked(end: Outcome, is_claimed: bool, is_told: bool, tries: u32) -> Opti
 #[derive(Clone, Debug)]
 pub struct Seats {
     working: Vec<Action>,
+    checks: usize,
 }
 
 impl Seats {
-    pub fn new(working: Vec<Action>) -> Self {
+    pub fn new(working: Vec<Action>, checks: usize) -> Self {
+        assert!((1..=crate::schedule::WORKERS_MAX).contains(&checks));
         assert!(!working.contains(&Action::Plan));
         assert!(working.len() <= OPEN_MAX as usize);
-        Self { working }
+        Self { working, checks }
     }
 
     pub fn has(&self, step: Action) -> bool {
@@ -222,7 +221,7 @@ impl Seats {
                     .working
                     .iter()
                     .filter(|work| matches!(work, Prove | Verify));
-                checks.count() <= CHECK_TURNS
+                checks.count() <= self.checks
             }
             _ => {
                 step.is_free()

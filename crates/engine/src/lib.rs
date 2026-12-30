@@ -126,11 +126,20 @@ impl std::fmt::Display for Unavailable {
 
 impl std::error::Error for Unavailable {}
 
+pub fn check_turns() -> std::io::Result<usize> {
+    use symbiote_core::schedule::WORKERS_MAX;
+    let cores = std::thread::available_parallelism()?.get();
+    let checks = cores.min(WORKERS_MAX);
+    assert!(checks > 0);
+    assert!(checks <= cores);
+    Ok(checks)
+}
+
 pub fn places() -> std::io::Result<usize> {
     use symbiote_core::schedule::WORKERS_MAX;
     const PER_CORE: usize = 4;
     const { assert!(PER_CORE > 0, "a core without a step") };
-    let count = std::thread::available_parallelism()?.get();
+    let count = check_turns()?;
     let places = (count * PER_CORE).min(WORKERS_MAX);
     assert!(places > 0);
     assert!(places <= WORKERS_MAX);

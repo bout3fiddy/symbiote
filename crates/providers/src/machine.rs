@@ -9,7 +9,6 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
-use symbiote_core::line::CHECK_TURNS;
 use symbiote_engine::process::{self, KILLED, Ran, TIMED_OUT, is_gone};
 use symbiote_engine::{
     Lease, Origin, Plan, RUNNER, Snapshot, forget_closed, open_copies, open_runs, storage_home,
@@ -94,6 +93,31 @@ static NEXT: AtomicU64 = AtomicU64::new(0);
 thread_local!(static NEEDED: Cell<Option<Lease>> = const { Cell::new(None) });
 
 pub trait Machine: Sync {
+    fn check_bytes(&self) -> u64 {
+        let read = |file: &Path| {
+            let bytes = symbiote_engine::bounded(file, NOTE_BYTES_MAX).ok()?;
+            String::from_utf8(bytes).ok()
+        };
+        let field = |file: &Path, key: &str| {
+            let text = read(file)?;
+            let raw = text.lines().find_map(|line| line.strip_prefix(key))?;
+            raw.split_whitespace().next()?.parse::<u64>().ok()
+        };
+        let kb = field(Path::new("/proc/meminfo"), "MemAvailable:");
+        let available = kb.unwrap_or(u64::MAX).saturating_mul(1024);
+        let slice = Path::new("/sys/fs/cgroup/checks.slice");
+        let bytes = |name| field(&slice.join(name), "");
+        let Some(limit) = bytes("memory.max") else {
+            return available;
+        };
+        let usage = bytes("memory.current").unwrap_or_default();
+        let cache = field(&slice.join("memory.stat"), "inactive_file ").unwrap_or_default();
+        let left = limit.saturating_sub(usage.saturating_sub(cache));
+        assert!(left >= limit.saturating_sub(usage));
+        assert!(left <= limit);
+        available.min(left)
+    }
+
     fn talk_lock(&self, name: &str) -> Result<File> {
         assert!(name.starts_with("talk-"));
         assert!(!name.contains('/'));
@@ -600,22 +624,32 @@ pub fn tidy(machine: &dyn Machine, project: &str, run: Option<u64>) -> Result<()
     Ok(())
 }
 
-fn turn(plan: &Plan) -> Result<(File, usize)> {
-    assert!(!plan.project.is_empty());
-    std::fs::create_dir_all(&plan.project)?;
-    let lock = |name: &str| File::create(Path::new(&plan.project).join(name));
-    let line = lock("check.lock")?;
+fn turn(machine: &dyn Machine) -> Result<(Lease, usize)> {
+    const CHECK_BYTES: u64 = 512 * 1024 * 1024;
+    let home = locks()?;
+    let turns = symbiote_engine::check_turns()?;
+    assert!(turns > 0);
+    let line = File::create(home.join("check.lock"))?;
     line.lock()?;
-    if !plan.recipe.build.is_empty() {
-        return Ok((line, CHECK_TURNS));
-    }
     for _ in 0..TURN_POLLS_MAX {
-        for place in 0..CHECK_TURNS {
-            let turn = lock(&format!("check-{place}.lock"))?;
-            if turn.try_lock().is_ok() {
-                return Ok((turn, place));
+        let room = (machine.check_bytes() / CHECK_BYTES).max(1);
+        let mut busy = 0;
+        let mut free = None;
+        for place in 0..turns {
+            let turn = File::create(home.join(format!("check-{place}.lock")))?;
+            if let Some(lease) = Lease::of(turn)? {
+                free.get_or_insert((lease, place));
+            } else {
+                busy += 1;
             }
         }
+        assert!(busy <= turns);
+        if (busy as u64) < room
+            && let Some(turn) = free
+        {
+            return Ok(turn);
+        }
+        drop(free);
         std::thread::sleep(TURN_POLL);
     }
     Err(Unavailable::BUSY.into())
@@ -630,7 +664,15 @@ pub(crate) fn check(machine: &dyn Machine, plan: &Plan, root: &Path) -> Result<V
     };
     let files = archive(root)?;
     assert!(!files.is_empty());
-    let (_turn, place) = turn(plan)?;
+    let _build = if plan.recipe.build.is_empty() {
+        None
+    } else {
+        std::fs::create_dir_all(&plan.project)?;
+        let build = File::create(Path::new(&plan.project).join("check.lock"))?;
+        build.lock()?;
+        Some(build)
+    };
+    let (_turn, place) = turn(machine)?;
     let name = format!(
         "temp-{}-{}-{place}",
         std::process::id(),

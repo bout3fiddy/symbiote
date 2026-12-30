@@ -205,7 +205,7 @@ fn waits(id: u64, is_again: bool, harm: Severity) -> Waiting {
 fn in_turn() {
     let row = waits;
     let (first, again) = (false, true);
-    let empty = Seats::new(vec![]);
+    let empty = Seats::new(vec![], 1);
     let rows = [
         row(1, first, Low),
         row(2, first, High),

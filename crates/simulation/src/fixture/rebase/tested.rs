@@ -130,7 +130,7 @@ fn unproven(root: &Path, case: Sample) -> Result<(Repo, u64, RebaseProbe)> {
 }
 
 fn check_seats(case: Sample) -> Result<()> {
-    use symbiote_core::line::CHECK_TURNS;
+    let turns = symbiote_engine::check_turns()?;
     let dir = tempdir()?;
     let (repo, _, mut probe) = unproven(dir.path(), case)?;
     let bug = resume::found(case, None)?;
@@ -144,11 +144,11 @@ fn check_seats(case: Sample) -> Result<()> {
         intent::hold(&repo, id, step)?;
         Ok(id)
     };
-    for nr in 0..CHECK_TURNS {
+    for nr in 0..turns {
         hold(nr, Action::Verify)?;
     }
     for nr in 0..2 {
-        let extra = hold(CHECK_TURNS + nr, Action::Prove)?;
+        let extra = hold(turns + nr, Action::Prove)?;
         assert!(
             !repo.is_recheck_due(ANY_TIME),
             "a re-check skipped the line"
@@ -163,7 +163,7 @@ fn check_seats(case: Sample) -> Result<()> {
         fix.run(&repo, &mut probe)??;
         assert!(offered()?, "a re-check kept its seat");
     }
-    hold(CHECK_TURNS + 2, Action::Prove)?;
+    hold(turns + 2, Action::Prove)?;
     assert_eq!((probe.dispatches, probe.verify_calls), (2, 1));
     assert!(
         repo.is_recheck_due(ANY_TIME),
