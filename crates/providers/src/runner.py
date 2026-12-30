@@ -1,5 +1,6 @@
 import ast
 from contextlib import contextmanager, suppress
+import ctypes
 import errno
 import hashlib
 from itertools import islice
@@ -30,10 +31,9 @@ PROBE_SECS = 120
 SPARE_BYTES = 512 * 1024 * 1024
 FILE_BYTES_MAX = 4 * 1024 * 1024 * 1024
 SANDBOX_ENTRIES_MAX = 4096
+SET_CHILD_SUBREAPER = 36
+LEFT_ROUNDS_MAX = 100
 KILLED = (-9, 137)
-GONE = (b"Z", b"X")
-STOPS_MAX = 100
-STOP_SECS = 0.05
 SIGNAL_CODES_MIN = 128
 BUSY = (errno.EAGAIN, errno.ENOMEM, errno.EMFILE, errno.ENFILE)
 FAULT = 75
@@ -72,43 +72,16 @@ def fault(name):
     raise SystemExit(FAULT)
 
 
-def left_in(session):
-    for stat in Path("/proc").glob("[0-9]*/stat"):
-        with suppress(OSError):
-            state, _, _, own = stat.read_bytes().rpartition(b")")[2].split()[:4]
-            if int(own) == session and state not in GONE:
-                yield int(stat.parent.name)
-
-
-def stop(session):
-    left = [-session]
-    for _ in range(STOPS_MAX):
-        for pid in left:
-            with suppress(ProcessLookupError):
-                os.kill(pid, signal.SIGKILL)
-        left = list(left_in(session))
-        if not left:
-            return
-        time.sleep(STOP_SECS)
-    fault("busy")
-
-
 def ended(args, seconds, log=subprocess.DEVNULL, env=None):
-    child = None
     try:
-        child = subprocess.Popen(
+        code = subprocess.run(
             args, stdin=subprocess.DEVNULL, stdout=log,
-            stderr=subprocess.STDOUT, env=env, start_new_session=True
-        )
-        code = child.wait(seconds)
+            stderr=subprocess.STDOUT, timeout=seconds, env=env
+        ).returncode
     except subprocess.TimeoutExpired:
         fault("timed_out")
     except OSError as error:
         fault("busy" if error.errno in BUSY else "not_started")
-    finally:
-        if child is not None:
-            stop(child.pid)
-            child.wait()
     if code in KILLED:
         fault("killed")
     if code != 0 and shutil.disk_usage(Path.cwd()).free < SPARE_BYTES:
@@ -628,6 +601,8 @@ def main():
     elif not command(["git", "-c", "core.hooksPath=/dev/null", "add", "-A"], SETUP_SECS):
         raise RuntimeError("git add")
     extra = []
+    if config.get("extra") and ctypes.CDLL(None).prctl(SET_CHILD_SUBREAPER, 1, 0, 0, 0):
+        fault("not_started")
     for case in config.get("extra", []):
         with sandbox_copy():
             unchanged()
@@ -639,6 +614,25 @@ def main():
     emit_results(checks, probes, guards, extra)
 
 
+def children():
+    for pid in filter(str.isdigit, os.listdir("/proc")):
+        with suppress(FileNotFoundError, ProcessLookupError):
+            stat = Path("/proc", pid, "stat").read_bytes()
+            if int(stat.rpartition(b")")[2].split()[1]) == os.getpid():
+                yield int(pid)
+
+
+def end_left():
+    for _ in range(LEFT_ROUNDS_MAX):
+        left = list(children())
+        if not left:
+            return
+        for pid in left:
+            os.kill(pid, signal.SIGKILL)
+            os.waitpid(pid, 0)
+    fault("busy")
+
+
 @contextmanager
 def sandbox_copy():
     project = Path.cwd()
@@ -648,6 +642,7 @@ def sandbox_copy():
         raise ValueError("invalid sandbox directories")
     with saved_contents(home), saved_contents(tmp):
         yield
+        end_left()
     os.chdir(project)
     assert Path.cwd() == project
 

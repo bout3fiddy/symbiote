@@ -93,7 +93,7 @@ fn isolated(source: &Repo) -> Result<()> {
         const warm = () => {
             files.forEach(f => writeFileSync(f, 'ready'))
             const paths = files.map(f => resolve(f))
-            const args = ['timeout', '60', 'sh', '-c', again, 'sh', ...paths]
+            const args = ['setsid', 'timeout', '60', 'sh', '-c', again, 'sh', ...paths]
             Bun.spawn(args, { stderr: 'ignore' }).unref()
         }
         if (Bun.main.endsWith('/range.ts')) warm()

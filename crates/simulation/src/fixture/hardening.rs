@@ -39,13 +39,13 @@ const FAULTS: [[&str; 3]; 5] = [
         "machine_out_of_disk",
     ],
     [
-        "        child = subprocess.Popen(",
-        "        raise OSError(errno.EAGAIN, args[0])\n        child = subprocess.Popen(",
+        "        code = subprocess.run(",
+        "        raise OSError(errno.EAGAIN, args[0])\n        code = subprocess.run(",
         BUSY,
     ],
     [
-        "        child = subprocess.Popen(\n            args,",
-        "        child = subprocess.Popen(\n            [\"/\"],",
+        "        code = subprocess.run(\n            args,",
+        "        code = subprocess.run(\n            [\"/\"],",
         "check_cannot_start",
     ],
 ];
