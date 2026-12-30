@@ -87,12 +87,11 @@ impl Repo {
                 [Outcome::Stale, Outcome::Rejected][usize::from(is_refused)],
             ));
         };
-        if fix.job.phase.sha().is_some() {
-            fix.job.unpublish();
-        }
-        fix.job.clear_branch(remote)?;
+        let previous = fix.job.clone();
+        fix.job.unpublish();
         fix.job.refused = None;
         left.publish(self, fix, trace, Some((&whole, &parts)))?;
+        let _ = previous.clear_branch(remote);
         assert!(fix.job.proven_on.is_some());
         Ok(None)
     }

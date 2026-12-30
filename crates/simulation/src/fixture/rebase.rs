@@ -547,6 +547,7 @@ fn deliver_at(
 pub(super) fn settle(repo: &Repo, id: u64, workers: &mut impl Workers) -> Result<(String, u32)> {
     let mut host = MemHost {
         main: repo.base()?.head,
+        split: Some((repo.clone(), id)),
         ..Default::default()
     };
     let (end, errors) = follow(repo, id, &mut host, workers)?;
@@ -670,6 +671,7 @@ pub(super) struct MemHost {
     deletes: u32,
     kept: u32,
     frail: Option<Repo>,
+    split: Option<(Repo, u64)>,
 }
 
 impl MemHost {
@@ -852,6 +854,13 @@ impl symbiote_engine::acceptance::Remote for &mut MemHost {
     }
     fn delete_branch(&mut self, _: &symbiote_engine::acceptance::Policy, name: &str) -> Result<()> {
         self.lose(4)?;
+        if let Some((repo, id)) = &self.split {
+            let saved = repo.review(*id)?;
+            assert!(saved["pending"]["parts"].is_null(), "split not saved");
+            if self.merges == 0 && saved["pending"].is_object() {
+                assert_ne!(saved["pending"]["branch"], name);
+            }
+        }
         let is_kept = self.kept > 0;
         self.kept -= u32::from(is_kept);
         self.branch.take_if(|(open, _)| !is_kept && open == name);
