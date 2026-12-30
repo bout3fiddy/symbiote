@@ -40,52 +40,49 @@ impl Repo {
         if !policy.learning {
             return Ok(history);
         }
-        for paths in self.seed()?.commits.into_values() {
-            for path in paths {
-                history.signals.entry(path).or_default().prior_fixes += 1;
-            }
-        }
-        for (job, models) in &policy.starts {
-            for (model, start) in models {
-                history.standings.starts(*job, model, *start);
-            }
-        }
+        history.start(self.seed()?, policy);
         let base = current.cloned().map_or_else(|| self.base(), Ok)?;
         let (now_ms, merged) = (crate::now_ms()?, self.merged_runs(&base.head)?);
-        let db = self.store().reader()?;
-        let mut traces = journal::traces(&db, journal::WINDOW_MAX)?;
-        let trace_count = traces.len();
-        history.proven = self.proven(&db, &traces)?;
-        traces.retain(|trace| trace.run.base.branch == base.branch);
-        let starts = policy.starts.get(&Action::Repair).cloned();
-        let seed = traces.iter().map(|t| t.run.id + t.stages.len() as u64);
-        let given = (starts.unwrap_or_default(), Some(seed.sum()), need);
-        history.economy = history.proven.economy(&traces, now_ms, given);
-        history.standings.priced(history.economy.books.lambda);
+        let window = self.window(journal::WINDOW_MAX)?;
+        let db = &window.db;
+        let trace_count = window.heads.len();
+        history.proven = self.proven(&window)?;
         history.open = db.read(OPEN, [json!(merged).to_string()])?;
         let reported: BTreeSet<_> = db.read::<u64>(REPORTED, [])?.into_iter().collect();
-        if current.is_some() {
-            let results = searches(&db, Some(&base.branch))?;
-            history.lens = history.proven.lens(&traces, &reported, &results, now_ms);
-            history.looks = results.looks(&traces, now_ms);
-            history.searches = results.searches;
-        }
-        for trace in traces {
+        let results = current
+            .map(|base| searches(db, Some(&base.branch)))
+            .transpose()?;
+        let mut survey = Survey::default();
+        let mut episodes = Episodes::default();
+        let mut seed = 0;
+        window.visit(|trace| {
+            if trace.run.base.branch != base.branch {
+                return;
+            }
+            seed += trace.run.id + trace.stages.len() as u64;
+            episodes.record(&trace, &history.proven, now_ms, need);
+            if let Some(results) = &results {
+                let hunt = history.proven.hunt(&trace, &reported, results, now_ms);
+                survey.record(&trace, hunt, now_ms);
+            }
             let age_ms = now_ms.saturating_sub(trace.finished_ms.unwrap_or(now_ms));
             assert!(age_ms == 0 || trace.outcome.is_some());
             trace.rate(&mut history.standings, weight(age_ms), &history.proven);
             history.time(&trace);
             if let Some(outcome) = trace.outcome.filter(|_| !merged.contains(&trace.run.id)) {
-                let is_open = trace
-                    .run
-                    .bug
-                    .or(trace.run.row)
-                    .is_none_or(|row| !reported.contains(&row));
+                let row = trace.run.bug.or(trace.run.row);
+                let is_open = row.is_none_or(|row| !reported.contains(&row));
                 let first = trace.stages.first();
                 let is_free = is_open && first.is_none_or(|stage| !stage.action.is_front());
                 history.record(trace, outcome, &base, is_free);
             }
+        })?;
+        if let Some(results) = results {
+            survey.finish(&mut history, results);
         }
+        let starts = policy.starts.get(&Action::Repair);
+        history.economy = episodes.economy(starts.unwrap_or(&BTreeMap::new()), Some(seed));
+        history.standings.priced(history.economy.books.lambda);
         let weigh = |added_ms| weight(now_ms.saturating_sub(added_ms));
         history.proven.rate(&mut history.standings, weigh);
         assert!(trace_count as u64 <= journal::WINDOW_MAX);
@@ -98,48 +95,60 @@ impl Repo {
 }
 
 impl Proven {
-    fn lens(
+    fn hunt(
         &self,
-        traces: &[Trace],
+        trace: &Trace,
         reported: &BTreeSet<u64>,
         results: &search::Results,
         now_ms: u64,
-    ) -> Lens {
-        let seed = traces.first().map_or(0, |trace| trace.run.id);
-        let hunts = traces.iter().filter_map(|trace| {
-            let id = trace.run.id;
-            let row = trace.run.row?;
-            if reported.contains(&row) || trace.harness_epoch < HARNESS_EPOCH {
-                return None;
-            }
-            if matches!(trace.outcome?, Outcome::Interrupted | Outcome::Stale) {
-                return None;
-            }
-            if trace.run.bug.is_some() || !trace.stages.iter().any(|s| s.action == Action::Hunt) {
-                return None;
-            }
-            let total = results.totals.get(&id)?;
-            let finds = self.finds.get(&id).into_iter().flatten();
-            for (bug, done) in finds {
-                if !done && !results.judged.contains(bug) {
-                    return None;
-                }
-            }
-            let age = now_ms.saturating_sub(trace.finished_ms?);
-            Some(Hunt {
-                lens: trace.lens?,
-                run: id,
-                nano_usd: total.cost,
-                serious: total.serious,
-                weight: weight(age),
-            })
-        });
+    ) -> Option<Hunt> {
+        assert!(trace.run.id > 0);
         assert!(results.judged.len() as u64 <= journal::WINDOW_MAX);
-        Lens::choose(seed, hunts)
+        let id = trace.run.id;
+        let row = trace.run.row?;
+        if reported.contains(&row) || trace.harness_epoch < HARNESS_EPOCH {
+            return None;
+        }
+        if matches!(trace.outcome?, Outcome::Interrupted | Outcome::Stale) {
+            return None;
+        }
+        if trace.run.bug.is_some() || !trace.stages.iter().any(|s| s.action == Action::Hunt) {
+            return None;
+        }
+        let total = results.totals.get(&id)?;
+        let finds = self.finds.get(&id).into_iter().flatten();
+        for (bug, done) in finds {
+            if !done && !results.judged.contains(bug) {
+                return None;
+            }
+        }
+        let age = now_ms.saturating_sub(trace.finished_ms?);
+        Some(Hunt {
+            lens: trace.lens?,
+            run: id,
+            nano_usd: total.cost,
+            serious: total.serious,
+            weight: weight(age),
+        })
     }
 }
 
 impl History {
+    fn start(&mut self, seed: Seed, policy: &Guidance) {
+        assert!(policy.learning);
+        assert!(self.signals.is_empty());
+        for paths in seed.commits.into_values() {
+            for path in paths {
+                self.signals.entry(path).or_default().prior_fixes += 1;
+            }
+        }
+        for (job, models) in &policy.starts {
+            for (model, start) in models {
+                self.standings.starts(*job, model, *start);
+            }
+        }
+    }
+
     fn time(&mut self, trace: &Trace) {
         let known = self.quick.len();
         let stages = trace.stages.iter().chain(&trace.prior_attempts);
@@ -237,7 +246,10 @@ impl History {
             ));
         }
         if outcome == Outcome::Landed && trace.feedback != Some(Feedback::FalsePositive) {
-            self.landed.push(trace);
+            let mut landed = trace;
+            landed.stages = vec![];
+            landed.prior_attempts = vec![];
+            self.landed.push(landed);
         }
     }
 
@@ -270,35 +282,57 @@ impl History {
     }
 }
 
-impl search::Results {
-    fn looks(
-        &self,
-        traces: &[Trace],
-        now_ms: u64,
-    ) -> Vec<(String, Option<symbiote_core::Severity>, f64)> {
-        let grades: BTreeMap<_, _> = traces
-            .iter()
-            .filter_map(|run| Some((run.run.id, run.confirmed()?.1)))
-            .collect();
-        let looks: Vec<_> = traces
-            .iter()
-            .filter(|run| matches!(run.run.search, Some(Search::Map)))
-            .filter_map(|run| {
-                let hunt = run
-                    .stages
+#[derive(Default)]
+struct Survey {
+    seed: u64,
+    hunts: Vec<Hunt>,
+    grades: BTreeMap<u64, symbiote_core::Severity>,
+    maps: Vec<(u64, String, f64)>,
+}
+
+impl Survey {
+    fn record(&mut self, run: &Trace, hunt: Option<Hunt>, now_ms: u64) {
+        let id = run.run.id;
+        if self.seed == 0 {
+            self.seed = id;
+        }
+        assert!(id > 0);
+        assert!(id <= self.seed);
+        self.hunts.extend(hunt);
+        if let Some((_, grade)) = run.confirmed() {
+            self.grades.insert(id, grade);
+        }
+        if matches!(run.run.search, Some(Search::Map))
+            && !matches!(run.outcome, Some(Outcome::Interrupted | Outcome::Stale))
+            && let Some(stage) = run
+                .stages
+                .iter()
+                .find(|s| s.action == Action::Hunt && s.is_done())
+            && let Some(model) = &stage.meter.model
+        {
+            let when = now_ms.saturating_sub(stage.started_ms);
+            self.maps.push((id, model.clone(), weight(when)));
+        }
+    }
+
+    fn finish(self, history: &mut History, results: search::Results) {
+        let count = self.maps.len();
+        history.looks = self
+            .maps
+            .into_iter()
+            .filter_map(|(id, model, weight)| {
+                let judges = &results.totals.get(&id)?.judges;
+                let grade = judges
                     .iter()
-                    .find(|s| s.action == Action::Hunt && s.is_done())?;
-                if matches!(run.outcome, Some(Outcome::Interrupted | Outcome::Stale)) {
-                    return None;
-                }
-                let when = now_ms.saturating_sub(hunt.started_ms);
-                let judges = &self.totals.get(&run.run.id)?.judges;
-                let confirmed = judges.iter().filter_map(|id| grades.get(id)).copied().max();
-                Some((hunt.meter.model.clone()?, confirmed, weight(when)))
+                    .filter_map(|id| self.grades.get(id))
+                    .copied()
+                    .max();
+                Some((model, grade, weight))
             })
             .collect();
-        assert!(looks.len() <= traces.len());
-        assert!(looks.iter().all(|(_, _, weight)| *weight <= 1.0));
-        looks
+        history.lens = Lens::choose(self.seed, self.hunts.into_iter());
+        history.searches = results.searches;
+        assert!(history.looks.len() <= count);
+        assert!(history.looks.iter().all(|(_, _, weight)| *weight <= 1.0));
     }
 }

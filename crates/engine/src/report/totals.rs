@@ -71,11 +71,12 @@ impl<'a> Totals<'a> {
 
     pub(super) fn aggregate(runs: &'a [Trace], known: Proven, now: u64) -> std::io::Result<Self> {
         let mut totals = Self {
-            economy: known.economy(runs, now, Default::default()),
             known,
             ..Self::default()
         };
+        let mut episodes = crate::learning::Episodes::default();
         for trace in runs.iter().rev() {
+            episodes.record(trace, &totals.known, now, 0.0);
             totals.record(trace, now);
             totals.rate(trace, now);
             totals.findings(trace);
@@ -84,6 +85,7 @@ impl<'a> Totals<'a> {
                 totals.usage.record(stage);
             }
         }
+        totals.economy = episodes.economy(&BTreeMap::new(), None);
         let [all, recent] = &mut totals.standings;
         totals.known.rate(all, |_| 1.0);
         let weigh = |added_ms| weight(now.saturating_sub(added_ms));

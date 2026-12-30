@@ -846,14 +846,17 @@ impl Trace {
     }
 
     pub(crate) fn validate(&self, id: u64) -> Result<()> {
+        self.validate_head(id)?;
+        self.validate_stages()
+    }
+
+    fn validate_head(&self, id: u64) -> Result<()> {
         ensure!(
             id != 0 && self.run.id == id && self.version == 1,
             "wrong trace id or version"
         );
         ensure!(
-            self.stages.len() <= STAGES_MAX
-                && self.prior_attempts.len() <= ATTEMPTS_MAX
-                && self.changed.len() <= crate::learning::FILES_PER_REPAIR + 1
+            self.changed.len() <= crate::learning::FILES_PER_REPAIR + 1
                 && self.companions.len() < crate::learning::FILES_PER_REPAIR
                 && self.flaky.len() <= FLAKY_MAX
                 && self.notes().all(|(_, note)| note.len() <= 2400),
@@ -868,9 +871,15 @@ impl Trace {
                 && matches!(self.run.base.head.len(), 40 | 64),
             "invalid trace base"
         );
+        Ok(())
+    }
+
+    fn validate_stages(&self) -> Result<()> {
         let is_open = |stage: &&Stage| stage.duration_ms.is_none();
         ensure!(
-            self.stages.iter().rev().skip(1).filter(is_open).count() == 0
+            self.stages.len() <= STAGES_MAX
+                && self.prior_attempts.len() <= ATTEMPTS_MAX
+                && self.stages.iter().rev().skip(1).filter(is_open).count() == 0
                 && self.prior_attempts.iter().filter(is_open).count() <= 1,
             "unresolved prior stage"
         );
@@ -1169,14 +1178,15 @@ pub(crate) fn separate(stages: &mut Value, pile: bool) -> Vec<Value> {
     notes
 }
 
-const TRACES: &str = "SELECT concat('{\"stages\":[', (
+const HEADS: &str = "SELECT concat('{\"stages\":[],', substr(json_remove(record, '$.advice'), 2))
+    FROM run WHERE id > (SELECT max(id) FROM run) - ?1 ORDER BY id DESC";
+const STAGES: &str = "SELECT concat('[', id, ',[', (
         SELECT group_concat(record)
         FROM (SELECT record FROM stage WHERE run = run.id ORDER BY nr)
-    ), '],\"prior_attempts\":[', (
+    ), '],[', (
         SELECT group_concat(record)
         FROM (SELECT record FROM attempt WHERE run = run.id ORDER BY nr)
-    ), '],', substr(json_remove(record, '$.advice'), 2))
-    FROM run WHERE id > (SELECT max(id) FROM run) - ?1 ORDER BY id DESC";
+    ), ']]') FROM run WHERE id > (SELECT max(id) FROM run) - ?1 ORDER BY id DESC";
 const FLAKY_MAX: usize = 64;
 const FLAKY: &str = "SELECT json_quote(value) FROM run, json_each(record, '$.flaky')
     GROUP BY value ORDER BY max(run.id) DESC LIMIT ?1";
@@ -1205,12 +1215,36 @@ pub(crate) fn trace(db: &Connection, id: u64) -> Result<Option<Trace>> {
     Ok(Some(trace))
 }
 
-pub(crate) fn traces(db: &Reader, last: u64) -> Result<Vec<Trace>> {
-    ensure!((1..=WINDOW_MAX).contains(&last), "invalid window");
-    let traces = db.read::<Trace>(TRACES, [last])?;
-    traces.iter().try_for_each(|run| run.validate(run.run.id))?;
-    assert!(traces.windows(2).all(|w| w[0].run.id > w[1].run.id));
-    Ok(traces)
+pub(crate) struct Window {
+    pub(crate) db: Reader,
+    pub(crate) heads: Vec<Trace>,
+    last: u64,
+}
+
+impl Window {
+    pub(crate) fn visit(self, mut visit: impl FnMut(Trace)) -> Result<()> {
+        let mut heads = self.heads.into_iter();
+        type Steps = (u64, Vec<Stage>, Vec<Stage>);
+        self.db
+            .scan(STAGES, [self.last], |(id, steps, prior): Steps| {
+                let mut trace = heads.next().expect("one header per run");
+                (trace.stages, trace.prior_attempts) = (steps, prior);
+                ensure!(id == trace.run.id, "wrong trace id or version");
+                trace.validate_stages()?;
+                visit(trace);
+                Ok(())
+            })?;
+        assert!(heads.next().is_none());
+        Ok(())
+    }
+
+    pub(crate) fn traces(self) -> Result<Vec<Trace>> {
+        let count = self.heads.len();
+        let mut runs = Vec::with_capacity(count);
+        self.visit(|trace| runs.push(trace))?;
+        assert_eq!(runs.len(), count);
+        Ok(runs)
+    }
 }
 
 pub(crate) fn update(
@@ -1357,8 +1391,16 @@ impl Repo {
         db.map_or(Ok(None), |db| trace(&db, id))
     }
 
-    pub(crate) fn traces(&self, last: u64) -> Result<Vec<Trace>> {
-        traces(&self.store().reader()?, last)
+    pub(crate) fn window(&self, last: u64) -> Result<Window> {
+        ensure!((1..=WINDOW_MAX).contains(&last), "invalid window");
+        let db = self.store().moment()?;
+        let heads: Vec<Trace> = db.read(HEADS, [last])?;
+        heads
+            .iter()
+            .try_for_each(|run| run.validate_head(run.run.id))?;
+        assert!(heads.len() as u64 <= last);
+        assert!(heads.windows(2).all(|w| w[0].run.id > w[1].run.id));
+        Ok(Window { db, heads, last })
     }
 
     pub fn written(&self, since: u64) -> Result<Vec<(u64, Value, Value)>> {

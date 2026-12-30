@@ -1,5 +1,5 @@
 mod totals;
-use crate::{Repo, journal};
+use crate::Repo;
 use anyhow::Result;
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -120,10 +120,11 @@ impl Repo {
     }
 
     pub fn report(&self, last: u64) -> Result<Value> {
-        let db = self.store().reader()?;
-        let runs = journal::traces(&db, last)?;
+        let window = self.window(last)?;
+        let proven = self.proven(&window)?;
+        let runs = window.traces()?;
         let now = crate::now_ms()?;
-        let totals = Totals::aggregate(&runs, self.proven(&db, &runs)?, now)?;
+        let totals = Totals::aggregate(&runs, proven, now)?;
         let ever = self.last_run()?;
         assert!(runs.first().is_none_or(|newest| newest.run.id <= ever));
         let recurrence = self.recurrence(&runs, ever > last)?;
@@ -258,7 +259,7 @@ impl Repo {
         let current = self.base()?;
         let (mut items, fixes) = (vec![], self.approvals()?);
         let mut grouped = BTreeSet::new();
-        for t in self.traces(last)? {
+        for t in self.window(last)?.traces()? {
             if let Some(key) = &t.fingerprint
                 && !grouped.insert((t.run.base.branch.clone(), key.clone()))
             {

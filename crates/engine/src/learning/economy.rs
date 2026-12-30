@@ -9,30 +9,35 @@ use symbiote_core::{
 };
 
 const RECENT: f64 = 64.0;
-type Given = (BTreeMap<String, [u8; 2]>, Option<u64>, f64);
 
-impl Proven {
-    pub(crate) fn economy(
-        &self,
-        traces: &[Trace],
-        now_ms: u64,
-        (starts, seed, need): Given,
-    ) -> Economy {
-        let pressure = pressure(need);
-        let order = |trace: &&Trace| std::cmp::Reverse((trace.finished_ms, trace.run.id));
-        let mut finished: Vec<_> = traces.iter().filter(|t| t.finished_ms.is_some()).collect();
-        finished.sort_unstable_by_key(order);
-        assert!(finished.is_sorted_by_key(order));
-        let episodes = finished.into_iter().filter_map(|trace| {
-            let age_ms = now_ms.saturating_sub(trace.finished_ms?);
-            trace.episode((weight(age_ms), pressure), self)
-        });
-        let mut episodes: Vec<_> = episodes.collect();
-        for (newer, run) in episodes.iter_mut().enumerate() {
-            run.recent = 0.5_f64.powf(newer as f64 / RECENT);
+#[derive(Default)]
+pub(crate) struct Episodes(Vec<(u64, Episode)>);
+
+impl Episodes {
+    pub(crate) fn record(&mut self, trace: &Trace, proven: &Proven, now_ms: u64, need: f64) {
+        let Some(end) = trace.finished_ms else { return };
+        let age = weight(now_ms.saturating_sub(end));
+        if let Some(run) = trace.episode((age, pressure(need)), proven) {
+            assert_eq!(trace.run.id, run.id);
+            assert!(trace.outcome.is_some());
+            self.0.push((end, run));
         }
-        assert!(episodes.len() <= traces.len());
-        Economy::new(episodes, &starts, seed)
+    }
+
+    pub(crate) fn economy(
+        mut self,
+        starts: &BTreeMap<String, [u8; 2]>,
+        seed: Option<u64>,
+    ) -> Economy {
+        let order = |(end, run): &(u64, Episode)| std::cmp::Reverse((*end, run.id));
+        self.0.sort_unstable_by_key(order);
+        assert!(self.0.is_sorted_by_key(order));
+        assert!(self.0.len() <= symbiote_core::economy::EPISODES_MAX);
+        let episodes = self.0.into_iter().enumerate().map(|(newer, (_, mut run))| {
+            run.recent = 0.5_f64.powf(newer as f64 / RECENT);
+            run
+        });
+        Economy::new(episodes.collect(), starts, seed)
     }
 }
 

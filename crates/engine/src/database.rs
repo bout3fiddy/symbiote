@@ -57,11 +57,25 @@ pub fn rows<T: DeserializeOwned>(
     sql: &str,
     params: impl Params,
 ) -> Result<Vec<T>> {
+    let mut found = vec![];
+    scan(db, sql, params, |row| {
+        found.push(row);
+        Ok(())
+    })?;
+    Ok(found)
+}
+
+fn scan<T: DeserializeOwned>(
+    db: &Connection,
+    sql: &str,
+    params: impl Params,
+    mut visit: impl FnMut(T) -> Result<()>,
+) -> Result<()> {
     let mut query = db.prepare(sql)?;
     assert!(query.readonly());
     assert_eq!(query.column_count(), 1);
     let mut rows = query.query(params)?;
-    let (mut found, mut left) = (vec![], READ_BYTES_MAX);
+    let mut left = READ_BYTES_MAX;
     while let Some(row) = rows.next()? {
         let text = row.get_ref(0)?.as_str()?;
         ensure!(
@@ -70,12 +84,23 @@ pub fn rows<T: DeserializeOwned>(
         );
         let rest = left.checked_sub(text.len());
         left = rest.context("a read exceeds its bytes")?;
-        found.push(serde_json::from_str(text)?);
+        visit(serde_json::from_str(text)?)?;
     }
-    Ok(found)
+    Ok(())
 }
 
 impl Reader {
+    pub(crate) fn scan<T: DeserializeOwned>(
+        &self,
+        sql: &str,
+        params: impl Params,
+        visit: impl FnMut(T) -> Result<()>,
+    ) -> Result<()> {
+        self.0
+            .as_ref()
+            .map_or(Ok(()), |db| scan(db, sql, params, visit))
+    }
+
     pub(crate) fn read<T: DeserializeOwned>(
         &self,
         sql: &str,
