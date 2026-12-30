@@ -155,10 +155,6 @@ impl Repo {
             }
         }
         if is_late {
-            if fix.job.republished {
-                return self.expire(fix, remote);
-            }
-            fix.job.republished = true;
             fix.job.unpublish();
             return Ok(Step::Rests(Next::Retry, observed.gate));
         }
@@ -491,19 +487,6 @@ impl Repo {
             fix.job.clear_branch(remote)?;
         }
         Ok(Step::Rests(Next::Wait, Gate::Failed))
-    }
-
-    fn expire(&self, fix: &Claimed, remote: &mut impl Remote) -> Result<Step> {
-        assert!(matches!(fix.job.phase, Phase::Checking(_)));
-        assert!(fix.job.republished);
-        let receipt = fix.job.receipt(Outcome::Stale, Gate::Missing, None)?;
-        let mut ended = vec![(fix.row.clone(), receipt.clone())];
-        for rider in fix.job.riders() {
-            ended.push((self.row(rider.row)?, receipt.clone()));
-        }
-        let told = self.end(&ended, None, vec![])?;
-        let _ = fix.job.clear_branch(remote);
-        Ok(Step::Ended(told))
     }
 
     fn settle_failure(

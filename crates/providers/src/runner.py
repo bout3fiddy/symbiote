@@ -634,7 +634,7 @@ def saved_contents(root):
     with tempfile.TemporaryDirectory(dir=root, prefix=".saved-") as temp:
         saved, used = Path(temp, "saved"), Path(temp, "used")
         saved.mkdir()
-        before = entries()
+        before, mode = entries(), root.stat().st_mode
         copy = ["/bin/cp", "-a", "--reflink=auto", *before, saved]
         if before and not command(copy, SETUP_SECS):
             raise RuntimeError("copy sandbox")
@@ -644,6 +644,8 @@ def saved_contents(root):
             path.rename(used / path.name)
         for path in before:
             (saved / path.name).rename(path)
+        if root.stat().st_mode != mode:
+            root.chmod(mode)
         assert set(entries()) == set(before)
 
 

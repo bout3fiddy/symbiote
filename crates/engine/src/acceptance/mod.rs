@@ -128,8 +128,6 @@ pub struct Approval {
     sent_ms: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     blocked_ms: Option<u64>,
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    republished: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     group: Vec<Member>,
     pub phase: Phase,
@@ -273,7 +271,6 @@ impl Approval {
             merged_nr: None,
             sent_ms: 0,
             blocked_ms: None,
-            republished: false,
             group: vec![],
             phase: Phase::Preparing,
         };

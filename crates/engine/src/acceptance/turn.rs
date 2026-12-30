@@ -149,7 +149,7 @@ impl Main {
             return Ok(remote.checks(policy, &policy.branch, base)? != Gate::Passed);
         }
         let gate = repo.main_checks(remote, policy, base)?;
-        let waits = gate == Gate::Failed || gate == Gate::Running && !is_ours;
+        let waits = matches!(gate, Gate::Failed | Gate::Running);
         if waits && !is_moved {
             fix.job.blocked_ms.get_or_insert(crate::now_ms()?);
             if newest.is_none() && gate == Gate::Failed {

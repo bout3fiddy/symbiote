@@ -7,8 +7,7 @@ pub(super) fn replay(case: Sample) -> Result<()> {
     stuck(case).context("three overdue checks")?;
     riders(case).context("a shared check on a broken base")?;
     blocked(case).context("a repair behind three failures on main")?;
-    unstarted(case, true).context("a required check stays missing")?;
-    unstarted(case, false).context("a check that never started")
+    unstarted(case).context("a check that starts at the third try")
 }
 
 const AGE: &str = "UPDATE line SET body = json_set(body, '$.blocked_ms', 1)
@@ -111,21 +110,16 @@ fn blocked(case: Sample) -> Result<()> {
     Ok(())
 }
 
-fn unstarted(case: Sample, missing: bool) -> Result<()> {
+fn unstarted(case: Sample) -> Result<()> {
     let dir = tempdir()?;
     let (repo, [id, _]) = pending(dir.path(), case)?;
     let mut host = MemHost::at(repo.base()?.head);
     let mut probe = RebaseProbe::new(case, Verdict::Approve)?;
     host.real = Some(Repo::open(&repo.root)?);
-    for attempt in 0..=1 {
+    for attempt in 1..=2 {
         let sent_out = deliver(&repo, id, &mut host, &mut probe)?;
         assert_eq!(sent_out["pending"]["tries"], 0, "blamed for a lost check");
-        assert_eq!(host.published.len(), attempt + 1);
-        if attempt == 1 && !missing {
-            deliver(&repo, id, &mut host, &mut probe)?;
-            assert_eq!(host.merges, 1);
-            return Ok(());
-        }
+        assert_eq!(host.published.len(), attempt);
         host.told.insert(host.candidate.clone(), Gate::Missing);
         for _ in 0..TAKE_OFF {
             let wait = deliver(&repo, id, &mut host, &mut probe)?;
@@ -133,11 +127,11 @@ fn unstarted(case: Sample, missing: bool) -> Result<()> {
         }
         assert_eq!(repo.write(SENT, [id])?, 1);
         let late = deliver(&repo, id, &mut host, &mut probe)?;
-        if attempt == 1 {
-            assert_eq!(late["outcome"], "stale");
-            assert!(host.branch.is_none());
-        }
+        assert!(late["outcome"].is_null(), "ended for a lost check");
     }
-    assert_eq!(host.merges, 0);
+    for _ in 0..2 {
+        deliver(&repo, id, &mut host, &mut probe)?;
+    }
+    assert_eq!(host.merges, 1);
     Ok(())
 }
