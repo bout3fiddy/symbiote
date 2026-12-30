@@ -469,10 +469,10 @@ impl Trace {
         })
     }
 
-    pub(crate) fn objections(&self) -> impl Iterator<Item = &String> {
-        assert!(self.stages.len() <= STAGES_MAX);
+    pub(crate) fn objections(&self, known: usize) -> impl Iterator<Item = &String> {
+        assert!(known <= self.stages.len());
         assert!(self.fingerprint.is_some());
-        self.stages
+        self.stages[known..]
             .iter()
             .filter(|s| s.action != Action::Judge && !matches!(&*s.result, "approved" | "passed"))
             .chain(self.prior_attempts.iter().filter(|s| s.is_refusal()))

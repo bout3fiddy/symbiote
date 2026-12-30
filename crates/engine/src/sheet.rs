@@ -59,6 +59,43 @@ pub struct Sheet {
     pub refused: Vec<(usize, String, String)>,
     #[serde(skip)]
     pub unreal: Vec<(usize, Reply)>,
+    #[serde(skip)]
+    pub shown: BTreeMap<usize, Shown>,
+}
+
+#[derive(Clone, Default, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Shown {
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub found: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub tests: Vec<String>,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub patch: String,
+}
+
+impl Shown {
+    pub fn add(&mut self, more: Self) {
+        assert!(self.patch.is_empty());
+        assert!(more.patch.is_empty());
+        self.found.extend(more.found);
+        self.tests.extend(more.tests);
+    }
+
+    pub(crate) fn fit(&mut self, room: &mut usize) {
+        let before = *room;
+        let mut fits = |text: &String| {
+            let left = room.checked_sub(text.len());
+            *room = left.unwrap_or(*room);
+            left.is_some()
+        };
+        self.found.retain(&mut fits);
+        self.tests.retain(&mut fits);
+        if !fits(&self.patch) {
+            self.patch.clear();
+        }
+        assert!(*room <= before);
+    }
 }
 
 impl Repo {

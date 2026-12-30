@@ -1,4 +1,5 @@
 mod attempts;
+pub(crate) mod case;
 pub(crate) mod list;
 pub(crate) mod next;
 mod selection;

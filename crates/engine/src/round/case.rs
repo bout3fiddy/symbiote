@@ -1,0 +1,144 @@
+use super::*;
+use crate::Shown;
+use database::rows;
+use rusqlite::Connection;
+use symbiote_core::{Edit, FileEdit, clipped};
+
+const TRIED_MAX: usize = 8;
+const SHOWN_BYTES_MAX: usize = 32 * 1024;
+const PATCH_BYTES_MAX: usize = 4 * 1024;
+const SAVED: &str = "SELECT body -> '$.attempts.failures' FROM line
+    WHERE run = ?1 AND kind IN ('proof', 'fix')
+        AND json_array_length(body, '$.attempts.failures') > 0
+    ORDER BY json_array_length(body, '$.attempts.failures') DESC, id DESC LIMIT 1";
+const OVER: &str = "UPDATE line SET body = json_remove(body, '$.attempts.failures')
+    WHERE kind IN ('proof', 'fix') AND body -> '$.attempts.failures' IS NOT NULL
+        AND run IN (SELECT id FROM run WHERE record ->> '$.run.bug' = ?1)";
+
+#[derive(Clone, Default, Serialize, Deserialize)]
+#[serde(transparent)]
+pub(crate) struct Case(Vec<Tried>);
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(from = "Saved", into = "Saved")]
+struct Tried {
+    why: String,
+    shown: Shown,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(untagged)]
+enum Saved {
+    Why(String),
+    Shown {
+        why: String,
+        #[serde(flatten)]
+        shown: Shown,
+    },
+}
+
+impl From<Saved> for Tried {
+    fn from(saved: Saved) -> Self {
+        let (why, shown) = match saved {
+            Saved::Why(why) => (why, Shown::default()),
+            Saved::Shown { why, shown } => (why, shown),
+        };
+        assert!(!why.is_empty());
+        Self { why, shown }
+    }
+}
+
+impl From<Tried> for Saved {
+    fn from(Tried { why, shown }: Tried) -> Self {
+        assert!(!why.is_empty());
+        if shown == Shown::default() {
+            return Self::Why(why);
+        }
+        Self::Shown { why, shown }
+    }
+}
+
+impl Case {
+    pub(super) fn is_empty(&self) -> bool {
+        assert!(self.0.len() <= TRIED_MAX);
+        assert!(self.0.iter().all(|one| !one.why.is_empty()));
+        self.0.is_empty()
+    }
+
+    pub(super) fn remember(&mut self, why: &str, shown: Shown) -> String {
+        let why = clipped(why, state::REASON_BYTES_MAX).to_owned();
+        if why.is_empty() {
+            return why;
+        }
+        let bare = Shown::default();
+        let is_known = |one: &Tried| one.why == why && [&shown, &bare].contains(&&one.shown);
+        let is_told = |one: &Tried| one.why == why && shown == bare;
+        let known = self.0.iter().position(|one| is_known(one) || is_told(one));
+        let known = known.map(|at| self.0.remove(at).shown);
+        self.0.push(Tried {
+            why: why.clone(),
+            shown: known.filter(|_| shown == bare).unwrap_or(shown),
+        });
+        let excess = self.0.len().saturating_sub(TRIED_MAX);
+        self.0.drain(..excess);
+        let mut room = SHOWN_BYTES_MAX;
+        for one in self.0.iter_mut().rev() {
+            one.shown.fit(&mut room);
+        }
+        assert!(excess <= 1);
+        assert!(room <= SHOWN_BYTES_MAX);
+        assert!(self.0.len() <= TRIED_MAX);
+        why
+    }
+
+    pub(super) fn tell(&self, correction: &mut Value) {
+        assert!(correction.is_object());
+        assert!(!self.0.is_empty());
+        let mut told = self.0.clone();
+        let is_there = correction["prior"]["replace_patch"].is_object();
+        if let Some(last) = told.last_mut().filter(|_| is_there) {
+            last.shown.patch.clear();
+        }
+        correction["earlier_failures"] = json!(told);
+        assert!(correction["earlier_failures"].is_array());
+    }
+
+    pub(super) fn saved(db: &Connection, run: u64) -> Result<Option<Self>> {
+        assert!(run > 0);
+        let own = rows::<Self>(db, SAVED, [run])?.pop();
+        assert!(own.as_ref().is_none_or(|own| !own.0.is_empty()));
+        assert!(own.as_ref().is_none_or(|own| own.0.len() <= TRIED_MAX));
+        Ok(own)
+    }
+
+    pub(crate) fn end(db: &Saving<'_>, bug: u64) -> Result<()> {
+        assert!(bug > 0);
+        db.execute(OVER, [bug])?;
+        Ok(())
+    }
+}
+
+pub(super) fn patch(edit: &Edit) -> String {
+    let told = edit.edits.iter().map(changed).collect::<String>();
+    assert_eq!(told.is_empty(), edit.edits.is_empty());
+    let told = clipped(&told, PATCH_BYTES_MAX);
+    assert!(told.len() <= PATCH_BYTES_MAX);
+    told.to_owned()
+}
+
+fn changed(edit: &FileEdit) -> String {
+    let [before, after] = [&edit.before, &edit.after].map(|text| Vec::from_iter(text.lines()));
+    let is_same = |(one, other): &(&&str, &&str)| one == other;
+    let head = before.iter().zip(&after).take_while(is_same).count();
+    let left = before.len().min(after.len()) - head;
+    let ends = before.iter().rev().zip(after.iter().rev()).take(left);
+    let tail = ends.take_while(is_same).count();
+    assert!(head + tail <= before.len());
+    assert!(head + tail <= after.len());
+    let cut = |mark: char, lines: &[&str]| {
+        let own = lines[head..lines.len() - tail].iter();
+        own.map(|line| format!("{mark}{line}\n"))
+            .collect::<String>()
+    };
+    format!("{}\n{}{}", edit.path, cut('-', &before), cut('+', &after))
+}

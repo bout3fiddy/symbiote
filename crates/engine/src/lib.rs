@@ -21,7 +21,7 @@ pub use learning::{CHECKS_MAX, GUARDS_ALL_MAX, Guidance, bounded};
 pub use line::Bug;
 pub use round::list::Piles;
 pub use round::{Held, Round, Task, Unfinished, Working};
-pub use sheet::{Origin, Sheet};
+pub use sheet::{Origin, Sheet, Shown};
 mod remote;
 pub use remote::{Access, Connection, attached, connect, storage_home};
 pub mod process;

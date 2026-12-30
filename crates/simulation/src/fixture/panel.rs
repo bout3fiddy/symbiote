@@ -1024,7 +1024,7 @@ fn twice(plan: &Plan, snap: &Snapshot) -> Result<()> {
                 .as_str()
                 .context("no words")?;
             assert_eq!(said.split(" | ").count(), told, "{said}");
-            let found = &correction["review_evidence"];
+            let found = json!(sheet.shown.get(&0).map(|shown| &shown.found));
             let is_both = ["a.ts:1", "b.ts:1"].map(|place| found.to_string().contains(place));
             assert!(told < 2 || is_both == [true; 2], "{found}");
         }

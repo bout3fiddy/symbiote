@@ -606,7 +606,11 @@ impl Conversation {
             desk.original = None;
             MORE.into()
         } else {
-            format!("{CORRECT}\n{}", stage["correction"])
+            let mut told = stage["correction"].clone();
+            if let Some(all) = told["earlier_failures"].as_array_mut() {
+                all.drain(..all.len().saturating_sub(1));
+            }
+            format!("{CORRECT}\n{told}")
         };
         self.messages.push(Message::User(next));
         Self {

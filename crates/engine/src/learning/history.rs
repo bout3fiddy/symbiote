@@ -125,7 +125,7 @@ impl History {
         }
         let refused = |d: &crate::acceptance::Receipt| d.outcome == Outcome::Rejected;
         if trace.delivery.as_ref().is_some_and(refused) {
-            self.refusals.extend(trace.objections().last().cloned());
+            self.refusals.extend(trace.objections(0).last().cloned());
         }
         let signal = self.signals.entry(trace.run.target.clone()).or_default();
         let broke_main = crate::acceptance::Receipt::broke_main;

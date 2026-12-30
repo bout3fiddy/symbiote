@@ -150,9 +150,7 @@ impl Model for CheckRetry {
                             continued(&q, "Math.min", "review_rejection")?
                         };
                         assert_eq!(corr["retry"], retry);
-                        let found = corr["review_evidence"].to_string();
-                        let is_told = |one| found.contains(&format!("open: {one}"));
-                        assert!(VERDICTS.into_iter().all(is_told), "{corr}");
+                        tried(&corr, if self.is_forgotten { retry } else { 1 })?;
                         let refused = &corr["prior"]["replace_patch"]["edits"][0]["after"];
                         let after = ["Math.min", LIMITED][(retry - 1) % 2];
                         assert_eq!(*refused, json!(c.source.replace(c.before, after)));
@@ -179,6 +177,20 @@ fn afresh(q: &Value, writer: &str) -> Result<Value> {
     assert_eq!(q["model"], writer, "the wrong writer");
     assert_eq!(q["messages"].as_array().map(Vec::len), Some(3));
     Ok(merge_payload(q)?["correction"].take())
+}
+
+fn tried(corr: &Value, count: usize) -> Result<()> {
+    let tried = corr["earlier_failures"].as_array().context("no case")?;
+    assert_eq!(tried.len(), count, "{corr}");
+    for (at, one) in tried.iter().enumerate() {
+        let found = one["found"].to_string();
+        let is_told = |own| found.contains(&format!("open: {own}"));
+        assert!(VERDICTS.into_iter().all(is_told), "{corr}");
+        let is_last = at + 1 == count;
+        assert_eq!(one["patch"].is_null(), is_last, "told twice or not at all");
+        assert!(is_last || one["patch"].to_string().contains("+"), "{one}");
+    }
+    Ok(())
 }
 
 fn continued(q: &Value, draft: &str, problem: &str) -> Result<Value> {

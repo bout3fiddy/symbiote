@@ -1,5 +1,6 @@
 use crate::database::{Saving, rows};
 use crate::line::{self, AGENT, Body, Bug, Draft, Progress, Row};
+use crate::round::case::Case;
 use crate::{Plan, Repo, Sheet, Trace};
 use anyhow::{Result, ensure};
 use rusqlite::Connection;
@@ -138,6 +139,7 @@ pub(crate) fn settle(db: &Saving<'_>, bug: u64, run: u64) -> Result<()> {
             _ => line::put_back(db, &row, 0),
         };
     };
+    Case::end(db, bug)?;
     if is_taken {
         line::done(db, &row, end)?;
     } else {
@@ -255,10 +257,11 @@ impl Repo {
         let correction = sheet.correction.get_or_insert_with(|| json!({}));
         assert!(correction.is_object());
         let told = correction["earlier_failures"].take();
-        let mut told = serde_json::from_value::<Option<Vec<String>>>(told)?.unwrap_or_default();
-        told.retain(|failure| !refusals.contains(failure));
+        let mut told = serde_json::from_value::<Option<Vec<Value>>>(told)?.unwrap_or_default();
+        told.retain(|failure| !refusals.iter().any(|known| failure == known));
         assert!(runs.iter().any(|saved| saved.run.id == run.run.id));
-        correction["earlier_failures"] = json!([refusals, told].concat());
+        correction["earlier_failures"] =
+            json!([refusals.into_iter().map(Value::from).collect(), told].concat());
         Ok(())
     }
 

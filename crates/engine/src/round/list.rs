@@ -1,4 +1,5 @@
 use super::*;
+use crate::Shown;
 use database::{Reader, rows};
 use std::collections::BTreeMap;
 use symbiote_core::pile::{Collected, LISTED_MAX, Left, Listed, Pile, pile};
@@ -61,6 +62,7 @@ pub(super) struct Cut {
     refused: Vec<usize>,
     told: Vec<(usize, String, String)>,
     unreal: Vec<(usize, Reply)>,
+    shown: BTreeMap<usize, Shown>,
     kept: Reply,
 }
 
@@ -182,6 +184,7 @@ impl Cut {
             whole: step.clone(),
             told,
             unreal: std::mem::take(&mut sheet.unreal),
+            shown: sheet.shown.clone(),
             refused,
             kept,
         };
@@ -260,10 +263,10 @@ impl Cut {
         }
     }
 
-    fn why(&self, nr: usize) -> Vec<&String> {
+    fn why(&self, nr: usize) -> Vec<&str> {
         assert!(self.refused.contains(&nr));
         let own = self.told.iter().filter(|(at, ..)| *at == nr);
-        let why: Vec<_> = own.map(|(_, _, why)| why).collect();
+        let why: Vec<_> = own.map(|(_, _, why)| &**why).collect();
         assert!(why.len() <= self.told.len());
         why
     }
@@ -271,8 +274,7 @@ impl Cut {
     fn blame(&self, nr: usize, meter: &mut Meter) {
         assert!(nr <= self.whole.rest().len());
         if self.refused.contains(&nr) && !self.told.is_empty() {
-            let why = self.why(nr).into_iter().map(String::as_str);
-            let why = why.collect::<Vec<_>>().join(" | ");
+            let why = self.why(nr).join(" | ");
             let why = symbiote_core::clipped(&why, state::REASON_BYTES_MAX);
             meter.summary = Some(why.to_owned()).filter(|why| !why.is_empty());
         }
@@ -315,12 +317,17 @@ impl Cut {
 
     fn give_back(&self, nr: usize, attempts: &mut Attempts) {
         assert!(self.refused.contains(&nr));
-        let (prior, key) = match self.alone(nr) {
-            Step::Review(fix) => (json!({"replace_patch": fix.edit}), "review_summary"),
-            _ => (json!({"invalid_edit": true}), "patch_error"),
-        };
         assert!(!matches!(self.whole, Step::Verify(_)));
-        attempts.returned(&prior, &self.why(nr), key);
+        let (fix, key) = match self.alone(nr) {
+            Step::Review(fix) => (Some(fix), "review_summary"),
+            _ => (None, "patch_error"),
+        };
+        let shown = self.shown.get(&nr).cloned().unwrap_or_default();
+        attempts.returned(
+            fix.as_ref().map(|fix| &fix.edit),
+            (key, &self.why(nr)),
+            shown,
+        );
     }
 }
 
@@ -555,7 +562,7 @@ pub(crate) fn split(
         };
         let own = [count - refused.len(), 1][usize::from(is_refused)];
         let why = told.iter().filter(|(at, _)| *at == nr);
-        let why: Vec<_> = why.map(|(_, why)| why).collect();
+        let why: Vec<_> = why.map(|(_, why)| &**why).collect();
         run.share(stages, None, (own, count), |_| ());
         shares += own;
         next.attempts.proves_again = true;
@@ -563,8 +570,9 @@ pub(crate) fn split(
             .drafted(drafts(stages) - usize::from(!is_refused));
         run.run.base.clone_from(&host.run.base);
         if is_refused {
-            let prior = json!({"replace_patch": whole.of(nr).edit});
-            next.attempts.returned(&prior, &why, "review_summary");
+            let own = whole.of(nr).edit;
+            let why = ("review_summary", &why[..]);
+            next.attempts.returned(Some(&own), why, Shown::default());
         } else {
             run.changed.clone_from(&host.changed);
             let left = Step::Review(whole.clone()).advance(Reply::Parted {

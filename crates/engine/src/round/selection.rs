@@ -1,4 +1,6 @@
+use super::case::Case;
 use super::*;
+use crate::Shown;
 use crate::bugs;
 use crate::git::scratch;
 use crate::line::{self, Body, Bug, Place, Row};
@@ -25,7 +27,7 @@ pub(super) struct Selection {
 }
 
 pub(super) struct Known {
-    pub(super) failures: Vec<String>,
+    pub(super) case: Case,
     pub(super) approval: Option<Sheet>,
     pub(super) failure: Option<String>,
     pub(super) patch: Option<String>,
@@ -42,19 +44,22 @@ impl Known {
         }
         finders.extend(bug.finder.clone());
         assert!(finders.iter().all(|model| !model.is_empty()));
-        let mut failures = Vec::new();
+        let mut case = Case::default();
         let (mut approval, mut failure) = (None, None);
         let (mut patch, mut refused) = (None, Vec::new());
         for run in &runs {
-            failures.extend(run.objections().cloned());
+            let own = Case::saved(&db, run.run.id)?;
+            let known = own.as_ref().map_or(0, |_| run.stages.len());
+            case = own.unwrap_or(case);
             let last = run.stages.last().and_then(|s| s.meter.summary.as_ref());
-            failures.extend(match run.outcome {
-                Some(Outcome::Stale) if last.is_none() && run.run.proposal.is_some() => {
-                    Some(STALE.to_owned())
-                }
-                Some(Outcome::Rejected) if last.is_none() => Some(REFUSED.to_owned()),
+            let end = match run.outcome {
+                Some(Outcome::Stale) if last.is_none() && run.run.proposal.is_some() => Some(STALE),
+                Some(Outcome::Rejected) if last.is_none() => Some(REFUSED),
                 _ => None,
-            });
+            };
+            for why in run.objections(known).map(String::as_str).chain(end) {
+                case.remember(why, Shown::default());
+            }
             let judged = run.approval();
             if let Some(meter) = judged.filter(|vote| !vote.is_approved_by(&finders)) {
                 let proof = repo.evidence(run.run.id)?;
@@ -83,7 +88,7 @@ impl Known {
                 .is_none_or(|diff| diff.len() <= PATCH_BYTES_MAX)
         );
         Ok(Some(Self {
-            failures,
+            case,
             approval,
             failure,
             patch,

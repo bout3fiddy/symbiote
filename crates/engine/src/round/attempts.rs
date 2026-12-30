@@ -1,16 +1,17 @@
+use super::case::{Case, patch};
 use super::*;
+use crate::Shown;
 use crate::normalized_text;
 use std::collections::BTreeSet;
-use symbiote_core::{Retries, clipped};
-
-const FAILURES_MAX: usize = 8;
+use symbiote_core::{Edit, Retries};
 
 #[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Attempts {
     pub(super) retries: Retries,
     correction: Option<Value>,
-    pub(super) failures: Vec<String>,
+    #[serde(default, rename = "failures")]
+    case: Case,
     author: Option<String>,
     approved_proof: Option<Proof>,
     failed_edit_hashes: BTreeSet<String>,
@@ -37,9 +38,7 @@ impl Attempts {
         self.approval = known.approval;
         self.approved_failure = known.failure;
         self.approved_patch = known.patch.filter(|diff| !diff.is_empty());
-        for failure in &known.failures {
-            self.remember(failure);
-        }
+        self.case = known.case;
     }
 
     pub(super) fn judge_anew(&mut self, step: &Step) {
@@ -60,18 +59,6 @@ impl Attempts {
         author.unwrap_or(SYMBIOTE.into())
     }
 
-    fn remember(&mut self, failure: &str) -> String {
-        let failure = clipped(failure, state::REASON_BYTES_MAX).to_owned();
-        if !failure.is_empty() && !self.failures.contains(&failure) {
-            self.failures.push(failure.clone());
-        }
-        let excess = self.failures.len().saturating_sub(FAILURES_MAX);
-        self.failures.drain(..excess);
-        assert!(excess <= 1);
-        assert!(self.failures.len() <= FAILURES_MAX);
-        failure
-    }
-
     pub(super) fn sheet(&mut self, step: &Step, finders: Vec<String>) -> Sheet {
         assert!(!matches!(step, Step::Stop(_)));
         assert!(self.correction.is_none() || matches!(step, Step::Hunt | Step::Repair(_)));
@@ -90,8 +77,13 @@ impl Attempts {
                     .is_none_or(|m| exclude_models.contains(m))
             );
         }
+        let mut correction = self.correction.take();
+        let is_told = correction.is_some() || matches!(step, Step::Repair(_));
+        if is_told && !self.case.is_empty() {
+            self.case.tell(correction.get_or_insert_with(|| json!({})));
+        }
         Sheet {
-            correction: self.correction.take(),
+            correction,
             exclude_models,
             passed: std::mem::take(&mut self.passed),
             proves_again: self.proves_again,
@@ -109,7 +101,7 @@ impl Attempts {
         if matches!(step, Step::Hunt) && matches!(reply, Reply::Hunt(Some(_))) {
             assert!(self.approved_proof.is_none());
             (self.approval, self.approved_patch) = (None, None);
-            self.failures.clear();
+            self.case = Case::default();
         }
         if let (Step::Judge(proof), Reply::Judge(true)) = (step, &*reply) {
             assert!(self.approved_proof.is_none());
@@ -160,7 +152,11 @@ impl Attempts {
         let told = [guard, detail].into_iter().flatten();
         let told = Vec::from_iter(told.filter(|told| !told.is_empty()));
         if !told.is_empty() {
-            sheet.meter.summary = Some(self.remember(&told.join("\n")));
+            let mut shown = sheet.shown.remove(&0).unwrap_or_default();
+            if let Step::Verify(fix) | Step::Review(fix) = step {
+                shown.patch = patch(&fix.edit);
+            }
+            sheet.meter.summary = Some(self.case.remember(&told.join("\n"), shown));
         }
     }
 
@@ -198,12 +194,10 @@ impl Attempts {
             .unwrap_or_else(|| json!([]));
         self.correction = Some(json!({
             "retry": self.retries.repairs,
-            "earlier_failures": self.failures,
             "prior": prior,
             "reason": sheet.meter.reason,
             "review_rejection": matches!(step, Step::Review(_)).then_some(&sheet.meter.reason),
             "review_summary": details["review_summary"],
-            "review_evidence": details["review_evidence"],
             "patch_error": details["patch_error"],
             "checks": sheet.meter.checks,
             "probe_output": probe_output,
@@ -230,18 +224,21 @@ impl Attempts {
         assert!(self.correction.is_some());
     }
 
-    pub(super) fn returned(&mut self, prior: &Value, why: &[&String], key: &str) {
-        assert!(prior.is_object());
+    pub(super) fn returned(
+        &mut self,
+        edit: Option<&Edit>,
+        (key, why): (&str, &[&str]),
+        mut shown: Shown,
+    ) {
         assert!(!key.is_empty());
-        for why in why {
-            self.remember(why);
-        }
-        self.correction = Some(json!({
-            "retry": self.retries.repairs,
-            "earlier_failures": self.failures,
-            "prior": prior,
-            key: why,
-        }));
+        assert!(shown.patch.is_empty());
+        shown.patch = edit.map(patch).unwrap_or_default();
+        self.case.remember(&why.join(" | "), shown);
+        let prior = edit.map_or_else(
+            || json!({"invalid_edit": true}),
+            |edit| json!({"replace_patch": edit}),
+        );
+        self.correction = Some(json!({"retry":self.retries.repairs,"prior":prior,key:why}));
     }
 
     pub(super) fn drafted(&mut self, failed: usize) {
@@ -264,12 +261,11 @@ impl Attempts {
             assert_eq!(proof.failure, approved.failure);
             proof.judge_reasons.clone_from(&approved.judge_reasons);
         }
-        if !self.failures.is_empty() {
+        if !self.case.is_empty() {
             assert!(self.retries.known || self.retries.repairs > 0);
             assert!(self.correction.is_none());
             let approved = self.approved_patch.take();
-            let prior = approved.map(|diff| json!({"approved_patch":diff}));
-            self.correction = Some(json!({"earlier_failures":self.failures,"prior":prior}));
+            self.correction = approved.map(|diff| json!({"prior":{"approved_patch":diff}}));
         }
     }
 }

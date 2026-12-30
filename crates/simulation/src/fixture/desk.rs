@@ -291,17 +291,23 @@ fn reviewed(place: (&Plan, &Snapshot), case: Sample) -> Result<()> {
         let says = [json!([own]), no.clone(), aside, yes.clone()];
         let (reply, _, sheet) = talk(&step, place, &says, Watched::new(None));
         assert_eq!(reply?, Reply::Review(false));
-        let told = sheet.correction.context("no word for the writer")?;
-        let found = told["review_evidence"].as_array().context("no evidence")?;
-        assert_eq!(found[0], json!([worse[0]]).to_string(), "{own}: {told}");
-        assert_eq!(found.len(), 1 + count, "{own}: {told}");
-        assert_eq!(told.to_string().contains("+mine"), count > 0);
-        assert!(!told.to_string().contains(NOTE), "took a yes for a no");
+        let told = &sheet.shown[&0];
+        assert_eq!(
+            told.found,
+            [json!([worse[0]]).to_string()],
+            "{own}: {told:?}"
+        );
+        assert_eq!(told.tests.len(), count, "{own}: {told:?}");
+        assert_eq!(told.tests.concat().contains("+mine"), count > 0);
+        assert!(
+            !json!(told).to_string().contains(NOTE),
+            "took a yes for a no"
+        );
     }
     let (reply, _, sheet) = talk(&judge, place, &[no.clone(), no], Watched::new(None));
     assert_eq!(reply?, Reply::Judge(false));
-    let told = sheet.correction.context("no word for the hunter")?;
-    assert_eq!(told["review_evidence"], json!([]), "{told}");
+    assert!(sheet.correction.is_some(), "no word for the hunter");
+    assert!(sheet.shown.is_empty(), "{:?}", sheet.shown);
     Ok(())
 }
 

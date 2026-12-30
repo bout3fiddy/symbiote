@@ -7,7 +7,7 @@ use crate::fuse::{self, SAVES_MAX};
 use symbiote_core::pile::{Left, Part, Tie, Why};
 use symbiote_core::{Edit, FileEdit, Observation, REPLAYS, Severity, model_family};
 use symbiote_engine::line::{Files, Place};
-use symbiote_engine::{Check, Meter, Task};
+use symbiote_engine::{Check, Meter, Shown, Task};
 use symbiote_providers::catalog::MODELS;
 
 const SOURCE: &str = "export const one = 1\nexport const two = 2\nexport const three = 3\n";
@@ -38,6 +38,7 @@ struct Hands {
     seen: Seen,
     drafts: usize,
     judged: usize,
+    told: Vec<Value>,
 }
 
 pub(super) fn replay() -> Result<()> {
@@ -61,6 +62,7 @@ pub(super) fn replay() -> Result<()> {
         spent_together,
         each_spent,
         asked_only,
+        kept_case,
         critical_alone,
         by_severity,
         returned,
@@ -125,7 +127,11 @@ impl Hands {
         let is_noted = titles.len() == 1 && self.refuses.contains(&&*titles[0]);
         if is_noted && self.refusals > 0 && self.seen.len() > 1 {
             let told = sheet.correction.as_ref().context("lost the objection")?;
-            assert_eq!(told["review_summary"], json!([WHY]));
+            let own = told["earlier_failures"].as_array().context("no case")?;
+            let test = own.last().context("no entry")?["tests"].to_string();
+            assert!(self.is_hard || told["review_summary"] == json!([WHY]));
+            assert!(test.contains(&format!("{} in draft", titles[0])), "{told}");
+            assert!(!test.contains(','), "another bug's test: {told}");
         }
         let reviewed = self.seen.iter().any(|(step, _)| *step == Review);
         if self.is_tangled && reviewed && !is_noted {
@@ -142,6 +148,9 @@ impl Hands {
                 assert!(why.contains(&format!("{now} -> {old}")), "{why}");
             }
         }
+        let told = sheet.correction.as_ref();
+        self.told
+            .extend(told.map(|told| told["earlier_failures"].clone()));
         let edit = |title: &String| {
             Ok::<_, anyhow::Error>(FileEdit {
                 path: "range.ts".into(),
@@ -195,6 +204,14 @@ impl Hands {
             return Reply::Review(true);
         }
         self.refusals -= 1;
+        for nr in &refused {
+            let test = format!("{} in draft {}", titles[*nr], self.drafts);
+            let shown = Shown {
+                tests: vec![test],
+                ..Shown::default()
+            };
+            sheet.shown.insert(*nr, shown);
+        }
         let why = refused
             .iter()
             .map(|nr| (*nr, voters()[*nr % 2].into(), WHY.to_owned()));
@@ -949,6 +966,46 @@ fn asked_only() -> Result<()> {
             ..hunting(0)
         };
         assert_eq!(first_with(&repo, options)?, (Repair, due), "{is_over}");
+    }
+    Ok(())
+}
+
+fn kept_case() -> Result<()> {
+    let count = "SELECT json_quote(count(*)) FROM line
+        WHERE json_array_length(body, '$.attempts.failures') > 0";
+    let plain = "UPDATE line SET body = json_set(body, '$.attempts.failures', json(?1))
+        WHERE json_array_length(body, '$.attempts.failures') > 0";
+    for is_older in [false, true] {
+        let dir = tempdir()?;
+        let repo = proven(dir.path(), &[("one", Severity::High)])?;
+        let mut hands = Hands {
+            is_hard: true,
+            ..picky(&["one"], 5)
+        };
+        let mut was_older = !is_older;
+        drive_with(&repo, &mut hands, |hands| {
+            if hands.drafts == 2 && !std::mem::replace(&mut was_older, true) {
+                assert_eq!(repo.write(plain, [json!([WHY]).to_string()])?, 1);
+            }
+            Ok(())
+        })?;
+        assert!(was_older);
+        let runs = repo.read::<u64>("SELECT json_quote(id) FROM run", [])?;
+        assert_eq!((runs.len(), hands.drafts), (2, 6), "not a second round");
+        for (told, at) in hands.told.iter().zip(1..) {
+            let first = if is_older && at > 1 { 2 } else { 1 };
+            let own = (first..=at).map(|nr| format!("one in draft {nr}"));
+            let tests = told.as_array().context("no case")?.iter();
+            let tests = tests.filter_map(|one| one["tests"][0].as_str());
+            assert_eq!(Vec::from_iter(tests), Vec::from_iter(own), "after {at}");
+        }
+        let last = hands.told[3].as_array().and_then(|told| told.last());
+        let patch = last.context("no case")?["patch"]
+            .as_str()
+            .context("no patch")?;
+        assert!(patch.starts_with("range.ts\n-export const one = 1\n+"));
+        all_landed(&repo)?;
+        assert_eq!(repo.read::<u64>(count, [])?, [0], "kept after it landed");
     }
     Ok(())
 }

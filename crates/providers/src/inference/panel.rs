@@ -11,7 +11,7 @@ use symbiote_core::intent::says;
 use symbiote_core::pile::LISTED_MAX;
 use symbiote_core::standing::{Seat, Standings};
 use symbiote_core::{Action, Reply, Severity, Step, model_family};
-use symbiote_engine::{Basis, Meter, Origin, Plan, Sheet, Snapshot};
+use symbiote_engine::{Basis, Meter, Origin, Plan, Sheet, Shown, Snapshot};
 
 const CHANGES: &str = "review_changes";
 const OPEN: &str = "review_open";
@@ -38,7 +38,7 @@ struct Ballot {
     votes: Vec<Vote>,
     summaries: Vec<Option<String>>,
     silent: Vec<String>,
-    evidence: Vec<String>,
+    shown: Shown,
     is_final: bool,
 }
 
@@ -64,7 +64,7 @@ struct Opinion {
     #[serde(default)]
     differences: Value,
     #[serde(skip)]
-    evidence: Vec<String>,
+    shown: Shown,
     #[serde(skip)]
     is_final: bool,
 }
@@ -247,7 +247,7 @@ fn vetoes(
             for (ballot, mut own) in ballots.iter_mut().zip(said) {
                 if own.is_final && !ballot.is_refused() && !ballot.has_heard(voter) {
                     let is_fit = |told: &String| (3..=EVIDENCE_BYTES_MAX).contains(&told.len());
-                    own.evidence.extend(Some(own.found()).filter(is_fit));
+                    own.shown.found.extend(Some(own.found()).filter(is_fit));
                     ballot.count(voter, Some(own), None);
                     is_new = true;
                 }
@@ -435,8 +435,12 @@ fn conclude(
         Reply::WrongInvariant | Reply::SourcesDisagree if !has_rule => Reply::Judge(false),
         reply => reply,
     };
-    for (nr, ballot) in ballots.iter().enumerate() {
+    for (nr, ballot) in ballots.iter_mut().enumerate() {
         let verdict = ballot.verdict().context("unresolved panel")?;
+        let shown = std::mem::take(&mut ballot.shown);
+        if shown != Shown::default() {
+            sheet.shown.insert(nr, shown);
+        }
         if count > 1 && verdict != Reply::Review(true) {
             refused.push(nr);
             let unreal = Some(known(nr, verdict)).filter(|reply| *reply != Reply::Review(false));
@@ -555,7 +559,7 @@ fn joined(halves: (Option<Opinion>, Option<Opinion>)) -> Option<Opinion> {
     assert!(said.weight() >= other.weight());
     assert!(!said.vote.approve || other.vote.approve);
     if !other.vote.approve {
-        said.evidence.extend(other.evidence);
+        said.shown.add(other.shown);
         let told = [said.summary.take(), other.summary].into_iter().flatten();
         let told = Vec::from_iter(told).join(" | ");
         said.summary = (!told.is_empty()).then_some(told);
@@ -895,10 +899,10 @@ fn vote(
     let mut opinions = Opinion::each(&said, question, count);
     let refusals = opinions.iter_mut().flatten();
     for own in refusals.filter(|own| is_told && !own.vote.approve) {
-        assert!(own.evidence.is_empty());
-        let found = [own.found(), left.clone().unwrap_or_default()].into_iter();
+        assert!(own.shown == Shown::default());
         let is_fit = |told: &String| (3..=EVIDENCE_BYTES_MAX).contains(&told.len());
-        own.evidence = found.filter(is_fit).collect();
+        own.shown.found = Some(own.found()).into_iter().filter(is_fit).collect();
+        own.shown.tests = left.clone().into_iter().filter(is_fit).collect();
     }
     if let Some(call) = local.meter.calls.last_mut() {
         match &opinions {
@@ -952,7 +956,7 @@ impl Ballot {
             votes: Vec::with_capacity(VOTERS_MAX),
             summaries: Vec::with_capacity(VOTERS_MAX),
             silent: Vec::new(),
-            evidence: Vec::new(),
+            shown: Shown::default(),
             is_final: false,
         }
     }
@@ -1017,7 +1021,7 @@ impl Ballot {
             vote,
             rule_id,
             summary,
-            evidence,
+            shown,
             is_final,
             ..
         }) = opinion
@@ -1040,7 +1044,7 @@ impl Ballot {
         self.voters.push(voter.to_owned());
         self.votes.push(vote);
         self.summaries.push(summary);
-        self.evidence.extend(evidence);
+        self.shown.add(shown);
         self.is_final |= is_final;
         assert_eq!(self.votes.len(), self.summaries.len());
     }
@@ -1076,7 +1080,6 @@ impl Ballot {
             job,
             votes,
             summaries,
-            evidence,
             is_final,
             ..
         } = self;
@@ -1105,8 +1108,7 @@ impl Ballot {
             sheet.meter.severity = self.severity;
             sheet.judge_summaries = summaries;
         } else if !approved {
-            sheet.correction =
-                Some(json!({"review_summary": summaries, "review_evidence": evidence}));
+            sheet.correction = Some(json!({"review_summary": summaries}));
         }
         Ok(reply)
     }
