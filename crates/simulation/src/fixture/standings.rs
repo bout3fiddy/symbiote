@@ -908,6 +908,22 @@ impl Model for Refusing {
     }
 }
 
+fn deciding_seat() {
+    use symbiote_core::standing::{Seat, Truth};
+    let mut votes = Standings::default();
+    let job = Action::Judge;
+    votes.starts(job, KIMI, [1, 100]);
+    let pool = [GLM, GLM_FLASH, KIMI, ERGO];
+    let pick = |votes: &Standings, out: &[String]| votes.pick(job, Seat::Alone, &pool, out);
+    for model in [GLM, KIMI, ERGO, GLM, KIMI, ERGO] {
+        assert_eq!(pick(&votes, &[]), Some(model));
+        votes.voted(job, &[(model, Some(true))], Truth::Shown(true), 1.0);
+    }
+    votes.voted(job, &[(ERGO, Some(false))], Truth::Shown(false), 1.0);
+    assert_eq!(pick(&votes, &[]), Some(ERGO));
+    assert_eq!(pick(&votes, &[ERGO.into()]), Some(GLM));
+}
+
 fn check_seats(repo: &Repo) -> Result<()> {
     let plan = repo.plan(repo.discover(None)?, Runtime::Bun)?;
     assert_ne!(plan.standings, Standings::default());
@@ -926,7 +942,8 @@ fn check_seats(repo: &Repo) -> Result<()> {
         rest: vec![],
     };
     let (judge, repair) = (Step::Judge(proof.clone()), Step::Repair(proof));
-    let everyone = [INKLING, GLM, KIMI, QWEN, ERGO, DEEPSEEK, MIMO];
+    deciding_seat();
+    let everyone = [ERGO, DEEPSEEK, QWEN, MIMO, KIMI, INKLING, GLM];
     check_line(repo, &plan, (&judge, &[], false), &everyone)?;
     check_line(
         repo,

@@ -33,6 +33,10 @@ pub struct Tally {
     pub results: u64,
     #[serde(skip)]
     shown: u64,
+    #[serde(skip)]
+    first: u64,
+    #[serde(skip)]
+    has_stopped: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -127,6 +131,8 @@ impl Tally {
             minutes: self.minutes + other.minutes,
             results: self.results + other.results,
             shown: self.shown + other.shown,
+            first: self.first + other.first,
+            has_stopped: self.has_stopped || other.has_stopped,
         }
     }
 
@@ -235,6 +241,7 @@ impl Standings {
             return;
         }
         tally.shown += 1;
+        tally.has_stopped |= kind == 0 && right && weight > 0.0;
         tally.tries[kind] += weight;
         tally.right[kind] += if right { weight } else { 0.0 };
         assert!(tally.right[kind] <= tally.tries[kind]);
@@ -264,6 +271,9 @@ impl Standings {
                 self.tried(job, model, truth, is_right, weight);
             }
             if let Some(vote) = vote {
+                if job == Action::Judge && heard == [0, 0] {
+                    self.tally(job, model).first += 1;
+                }
                 heard[usize::from(*vote)] += 1;
             }
         }
@@ -356,12 +366,18 @@ impl Standings {
             without.iter().any(|other| model_family(other) == family)
         };
         let left = pool.iter().copied().filter(|model| !is_out(model));
-        let is_shown = |model: &&str| self.own(job, model).right[0] > 0.0;
-        let seat = match seat {
-            Seat::Alone if !left.clone().any(|model| is_shown(&model)) => Seat::Known,
-            seat => seat,
-        };
-        let left = left.filter(|model| seat != Seat::Alone || is_shown(model));
+        let shown = |model: &str| self.own(job, model).has_stopped;
+        let unproven = seat == Seat::Alone && !left.clone().any(shown);
+        if unproven && job == Action::Judge {
+            return left.min_by_key(|model| {
+                let family = model_family(model);
+                let all = self.jobs.get(&job).into_iter().flatten();
+                let kin = all.filter(|(other, _)| model_family(other) == family);
+                kin.map(|(_, tally)| tally.first).sum::<u64>()
+            });
+        }
+        let seat = if unproven { Seat::Known } else { seat };
+        let left = left.filter(|model| seat != Seat::Alone || shown(model));
         let tried = |model: &str| self.own(job, model).tried();
         if seat == Seat::Trial && !pool.iter().any(|model| self.own(job, model).count() > 0.0) {
             return left.min_by(|a, b| tried(a).total_cmp(&tried(b)));
