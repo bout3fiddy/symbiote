@@ -147,6 +147,51 @@ fn sealed(repo: &Repo) -> Result<()> {
     repo.git(&["revert", "--no-edit", "HEAD"])?;
     touch(repo)?;
     assert!(looked(repo, &[CURED])?.is_empty(), "undid a reversal");
+    declared_elsewhere(repo, &merged)
+}
+
+fn declared_elsewhere(repo: &Repo, merged: &str) -> Result<()> {
+    for file in ["package.json", "bun.lock"] {
+        let path = repo.root.join(file);
+        let text = fixture_text(&path)?;
+        fs::write(path, text.replace("dependencies", "devDependencies"))?;
+    }
+    repo.git(&["commit", "-qam", "development"])?;
+    let dev = looked(repo, &[CURED])?
+        .pop()
+        .context("lost another section")?;
+    let dev = dev.bug()?.update.as_ref().context("no update")?;
+    assert_eq!(dev.section, "devDependencies");
+    let files = [
+        "restore",
+        "--source",
+        merged,
+        "--",
+        "package.json",
+        "bun.lock",
+    ];
+    repo.git(&files)?;
+    let pin = json!({"name":"a", "dependencies":{"zod":"4.3.6"}});
+    let path = repo.root.join("bun.lock");
+    let lock = fixture_text(&path)?;
+    assert!(lock.contains("zod@4.6.6"));
+    let workspace = format!(r#""workspaces":{{"a":{pin},"#);
+    let lock = lock.replace(r#""workspaces":{"#, &workspace);
+    let old = r#""a/zod": ["zod@4.3.6", "", {}, "sha512-old"],"#;
+    fs::write(
+        path,
+        lock.replace("\n\"zod\": [", &format!("\n{old}\n\"zod\": [")),
+    )?;
+    fs::create_dir(repo.root.join("a"))?;
+    fs::write(repo.root.join("a/package.json"), pin.to_string())?;
+    repo.git(&["add", "-f", "-A"])?;
+    repo.git(&["commit", "-qm", "workspace"])?;
+    let row = looked(repo, &[CURED])?
+        .pop()
+        .context("lost another workspace")?;
+    let update = row.bug()?.update.as_ref().context("no update")?;
+    assert_eq!(update.manifest, "a/package.json");
+    assert_eq!(update.section, "dependencies");
     Ok(())
 }
 

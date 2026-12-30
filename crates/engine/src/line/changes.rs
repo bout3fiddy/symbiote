@@ -44,6 +44,8 @@ const RESTING: &str = "SELECT count(*) FILTER (WHERE line.state = 'done'
             OR run.record ->> '$.feedback' <> 'useful'
             OR run.record ->> '$.delivery.note' IS NOT NULL
             OR line.outcome = 'landed' AND line.body ->> '$.update.from' = ?1 ->> '$.from'
+                AND line.body ->> '$.update.manifest' = ?1 ->> '$.manifest'
+                AND line.body ->> '$.update.section' = ?1 ->> '$.section'
         )),
         coalesce(max(run.record ->> '$.finished_ms' + (?3 << min(16, (
                     SELECT count(*) FROM line AS earlier WHERE earlier.id < line.id
