@@ -135,6 +135,8 @@ pub struct Approval {
     on: Option<Member>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     parts: Vec<(usize, String)>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    split: bool,
     pub phase: Phase,
 }
 
@@ -284,6 +286,7 @@ impl Approval {
             group: vec![],
             on: None,
             parts: vec![],
+            split: false,
             phase: Phase::Preparing,
         };
         approval.validate(run.id)?;

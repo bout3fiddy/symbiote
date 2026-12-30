@@ -42,7 +42,8 @@ pub(super) fn replay() -> Result<()> {
     let repo = project(dir.path(), FAR, &[])?;
     commit(&repo, "other.ts", Some(&late(None)))?;
     isolated(&repo)?;
-    apart(&repo).context("main moved the file of a listed bug")?;
+    apart(&repo, false).context("main moved the file of a listed bug")?;
+    apart(&repo, true).context("a single survivor with a test")?;
     earlier(&repo).context("an earlier repair in the file of a listed bug")?;
     for shift in 1..TITLES.len() {
         let dir = tempdir()?;
@@ -260,7 +261,7 @@ fn play(
     Ok(())
 }
 
-struct Watch<W>(W, Vec<bool>);
+struct Watch<W>(W, Vec<bool>, usize);
 
 impl<W: Workers> Workers for Watch<W> {
     fn models(&self) -> &'static [&'static str] {
@@ -278,6 +279,13 @@ impl<W: Workers> Workers for Watch<W> {
         snapshot: &Snapshot,
         sheet: &mut Sheet,
     ) -> Result<Reply> {
+        if let Step::Verify(fix) = step
+            && step.rest().is_empty()
+        {
+            assert!(fix.edit.is_tested());
+            assert!(!sheet.fast);
+            self.2 += 1;
+        }
         if matches!(step, Step::Review(_)) {
             let is_out = |model: &String| model == QWEN;
             self.1.push(sheet.exclude_models.iter().any(is_out));
@@ -319,23 +327,38 @@ fn tell_apart(repo: &Repo, bugs: &[(&str, Severity)]) -> Result<()> {
     Ok(())
 }
 
-fn apart(source: &Repo) -> Result<()> {
+fn apart(source: &Repo, split: bool) -> Result<()> {
     let dir = tempdir()?;
     let repo = duplicate(&source.root, dir.path())?;
     under_rule(&repo)?;
     tell_apart(&repo, &ordinary()[..2])?;
     prove(&repo, &mut team(vec![])?, 2)?;
     crate::delivery::preflight(&repo)?;
-    let (run, team) = ready(&repo, vec![], &[2])?;
+    let quirks = if split {
+        hardening::switch_on(&repo)?;
+        vec![(1, Quirk::Kept)]
+    } else {
+        vec![]
+    };
+    let (run, mut team) = ready(&repo, quirks, &[2])?;
+    if split {
+        let fix = &repo.inspect(run, true)?["evidence"]["candidate"];
+        let whole: symbiote_core::Candidate = serde_json::from_value(fix.clone())?;
+        let left = whole.part(&[1]).context("shared test pieces")?;
+        assert!(left.edit.is_tested());
+        assert_eq!(left.edit.edits.len(), 2);
+        team.model.quirks.push((1, Open("two")));
+    }
     commit(
         &repo,
         "other.ts",
         Some(&(late(None) + "export const more = 1\n")),
     )?;
-    let mut watch = Watch(team, vec![]);
+    let mut watch = Watch(team, vec![], 0);
     let settled = rebase::settle(&repo, run, &mut watch)?;
     assert_eq!(settled, ("landed".to_owned(), 1));
-    assert_eq!(watch.1.len(), 1, "passed over the file of a listed bug");
+    assert_eq!(watch.2, usize::from(split), "skipped the surviving patch");
+    assert!(!watch.1.is_empty(), "passed over the file of a listed bug");
     Ok(())
 }
 
@@ -370,7 +393,7 @@ fn ready(
         emit: &mut |_| {},
     };
     let run = controller.round(&mut team)?.context("no draft")?;
-    assert_eq!(run.outcome, Outcome::Ready);
+    assert_eq!(run.outcome, Outcome::Ready, "{:?}", team.model.cases);
     assert_eq!(team.model.drafted, drafted);
     Ok((run.ticket.id, team))
 }
@@ -389,7 +412,7 @@ fn moved(source: &Repo, gone: Option<&str>) -> Result<()> {
     let finder = "UPDATE line SET body = json_set(body, '$.finder', ?1)
         WHERE kind = 'bug' AND words = 'two'";
     assert_eq!(repo.write(finder, [QWEN])?, 1);
-    let mut watch = Watch(team, vec![]);
+    let mut watch = Watch(team, vec![], 0);
     let (end, merges) = rebase::settle(&repo, run, &mut watch)?;
     assert_eq!((&*end, merges), due);
     assert_eq!(watch.1, vec![true; merges as usize], "a finder may approve");
@@ -591,6 +614,9 @@ impl Voice {
                     writeFileSync('seen', '')\n";
             }
             for (nr, title) in titles.iter().enumerate() {
+                if nr > 0 {
+                    tests.push('\n');
+                }
                 let name = format!("{title} is ten");
                 let mut value = format!("range.{title}");
                 if kind == Quirk::Changing && title == "three" {
@@ -598,7 +624,7 @@ impl Voice {
                 }
                 tests += &format!("test('{name}', () => expect({value}).toBe({DUE}))\n");
                 bugs[nr]["test"] = json!(name);
-                bugs[nr]["pieces"] = json!([nr, all.len()]);
+                bugs[nr]["pieces"] = json!([nr + 1, 0]);
             }
             all.push(json!({"path":"range.test.ts","before":"","after":tests}));
         }

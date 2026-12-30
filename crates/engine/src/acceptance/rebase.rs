@@ -194,7 +194,7 @@ impl Repo {
         assert!(job.matches_run(&trace.run));
         assert!(!job.is_merged());
         let earlier = job.proven_on.as_deref().context("nothing to prove again")?;
-        assert_ne!(earlier, job.base);
+        assert!(job.split || earlier != job.base);
         let (mut fix, _) = self.sealed(trace)?;
         let after = job.rechecked_after;
         let proof = |s: &&Stage| s.started_ms > after && s.action == Action::Prove && s.is_done();
@@ -217,7 +217,7 @@ impl Repo {
         let previous = attempts.next();
         let repeated = previous.is_some_and(|s| Some(s.action) == last.map(|l| l.0));
         assert!(!trace.changed.is_empty());
-        let touched = !self.moved(trace, earlier)?.is_empty();
+        let touched = job.split || !self.moved(trace, earlier)?.is_empty();
         let proven = proof.is_some() || fix.proof.update.is_some();
         let verified = previous.is_some_and(|s| s.action == Action::Verify && s.result == "passed");
         let last = match last {
@@ -246,6 +246,7 @@ impl Repo {
         let after = fix.job.rechecked_after;
         assert!(after > 0);
         fix.job.proven_on = None;
+        fix.job.split = false;
         fix.save(self, |db| {
             record(db, &trace.run, proven, |t| {
                 replace_evidence(t, after);
@@ -451,9 +452,9 @@ impl Rebase {
             Action::Review => self.review_sheet(trace, &repo.writers(trace)?, &step),
             _ => Sheet::default(),
         };
-        sheet.fast = action == Action::Verify;
-        sheet.proves_again = sheet.fast && !step.rest().is_empty();
-        if sheet.fast {
+        if action == Action::Verify {
+            sheet.fast = !moved.job.split;
+            sheet.proves_again = !step.rest().is_empty();
             sheet.known = repo.known_on(&self.plan)?;
         }
         assert!(sheet.meter.is_idle());
@@ -469,7 +470,7 @@ impl Rebase {
         })?;
         assert!(sheet.origin.is_some());
         let reply = workers.execute(&step, &self.plan, &self.snapshot, &mut sheet);
-        assert!(sheet.baseline_observed.is_none() || self.plan.installed.is_some());
+        assert!(!sheet.fast || sheet.baseline_observed.is_none() || self.plan.installed.is_some());
         let refused = std::mem::take(&mut sheet.refused).into_iter();
         let refused = refused.filter(|_| action == Action::Review);
         moved.job.parts = refused.map(|(nr, _, why)| (nr, why)).collect();
@@ -529,7 +530,8 @@ impl Rebase {
         });
         let earlier = std::mem::replace(&mut job.base, base.head.clone());
         let earlier = job.proven_on.take().or(Some(earlier));
-        job.proven_on = earlier.filter(|on| *on != job.base);
+        job.split |= cut.is_some();
+        job.proven_on = earlier.filter(|on| job.split || *on != job.base);
         job.refused.take_if(|head| *head == job.base);
         job.rechecked_after = trace.latest();
         job.failure = None;
@@ -540,7 +542,7 @@ impl Rebase {
         job.verified_tree = None;
         job.phase = Phase::Preparing;
         assert!(job.matches_run(&ticket));
-        assert_ne!(job.proven_on.as_ref(), Some(&job.base));
+        assert!(job.split || job.proven_on.as_ref() != Some(&job.base));
         let companions = self.plan.companions.iter().map(|c| c.path.clone());
         fix.save(repo, |db| {
             let cut = cut.map(|(whole, parts)| split(db, trace, whole, parts));
