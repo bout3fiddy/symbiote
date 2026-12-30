@@ -76,6 +76,17 @@ pub(super) struct Api(pub(super) ureq::Agent);
 
 struct Quiet(AtomicU64);
 
+#[derive(Debug)]
+pub struct BranchRule;
+
+impl std::fmt::Display for BranchRule {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("GitHub branch rules require manual delivery")
+    }
+}
+
+impl std::error::Error for BranchRule {}
+
 fn quiet_until(status: u16, hints: [Option<u64>; 3], told: &str, at_ms: u64) -> Option<u64> {
     assert!(status >= 400);
     let until_ms = match hints {
@@ -101,6 +112,8 @@ impl Middleware for Quiet {
         if now()? < self.0.load(Ordering::Relaxed) {
             return Err(asked());
         }
+        let writes_ref = request.method() == "PATCH"
+            || request.method() == "POST" && request.uri().path().ends_with("/git/refs");
         let mut reply = next.handle(request)?;
         let status = reply.status().as_u16();
         if status < 400 {
@@ -110,6 +123,18 @@ impl Middleware for Quiet {
         let told = body.read_to_string().unwrap_or_default();
         let hint = |name| reply.headers().get(name)?.to_str().ok()?.parse().ok();
         let Some(until_ms) = quiet_until(status, QUIET_HINTS.map(hint), &told, now()?) else {
+            assert_ne!(status, 429);
+            if writes_ref && matches!(status, 403 | 409 | 422) {
+                let message = told.to_ascii_lowercase();
+                if message.contains("must be made through a pull request")
+                    || message.contains("approving review is required")
+                    || message.contains("approving reviews are required")
+                    || message.contains("must be made through the merge queue")
+                    || message.contains("must use the merge queue")
+                {
+                    return Err(ureq::Error::Other(BranchRule.into()));
+                }
+            }
             return Err(ureq::Error::StatusCode(status));
         };
         assert!(until_ms > 0);
@@ -137,6 +162,7 @@ pub(super) fn failed(error: ureq::Error) -> anyhow::Error {
     match error {
         ureq::Error::StatusCode(401) => anyhow!("GitHub authorization revoked, {RECONNECT}"),
         ureq::Error::StatusCode(code) => anyhow!("GitHub HTTP {code}"),
+        ureq::Error::Other(error) if error.is::<BranchRule>() => BranchRule.into(),
         ureq::Error::Other(_) => Paused.into(),
         _ => anyhow!("GitHub transport failed"),
     }

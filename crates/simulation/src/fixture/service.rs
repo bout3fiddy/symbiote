@@ -99,6 +99,7 @@ struct Switches {
     waits: AtomicU64,
     is_lost: AtomicBool,
     is_quiet: AtomicBool,
+    needs_review: AtomicBool,
     is_spent: AtomicBool,
     is_reachable: AtomicBool,
     logins: AtomicU64,
@@ -383,6 +384,10 @@ impl Remote for Upstream {
         Ok(self.repo.git(&["merge-base", head, tip])? == head)
     }
     fn merge(&mut self, policy: &Policy, head: &str) -> Result<Merge> {
+        ensure!(
+            !self.switches.needs_review.load(Ordering::Relaxed),
+            symbiote_providers::github::BranchRule
+        );
         if let Ok(rival) = self.repo.git(&["rev-parse", "-q", "--verify", RIVAL]) {
             self.push(&rival, &policy.branch)?;
             self.repo.git(&["update-ref", "-d", RIVAL])?;
@@ -1443,9 +1448,19 @@ fn restarted(case: Sample) -> Result<()> {
     if ledger.exists() {
         fs::remove_file(&ledger)?;
     }
-    attached(stop!(), &repo, false, 1, |_| {
+    attached(stop!(), &repo, false, 1, |seen| {
         idle::until("a look for known holes", || ledger.exists())?;
         assert!(!repo.deliveries()?.is_empty(), "nothing waited");
+        seen.switches.needs_review.store(true, Ordering::Relaxed);
+        seen.switches.is_reachable.store(true, Ordering::Relaxed);
+        seen.switches.revision.store(1, Ordering::Relaxed);
+        seen.wake()?;
+        let id = seen.until("manual_delivery")?["id"].clone();
+        repo.wake_deliveries()?;
+        assert!(repo.deliveries()?.is_empty());
+        let fix = repo.next(symbiote_engine::now_ms()?)?.context("lost fix")?;
+        assert_eq!(fix["id"], id);
+        assert!(fix["proposal"]["commit"].is_string());
         Ok(())
     })
 }

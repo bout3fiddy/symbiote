@@ -213,6 +213,12 @@ impl<H: Host> Service<'_, H> {
             (is_out, is_refused) = (matches!(client, Ok(None)), refused);
             client
         });
+        if let Err(error) = &result
+            && error.is::<symbiote_providers::github::BranchRule>()
+        {
+            self.repo.manual_delivery(id)?;
+            result = Ok(json!({"event":"manual_delivery","id":id,"message":error.to_string()}));
+        }
         let event = match &result {
             _ if is_refused => "github_attention",
             Ok(_) if is_out => "github_login_pending",
