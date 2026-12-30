@@ -2,7 +2,7 @@ mod ledger;
 
 use crate::sandbox::{Availability, Capacity};
 use anyhow::{Result, ensure};
-pub use ledger::{Accounts, index_days, spent_today, store};
+pub use ledger::{Accounts, due, index_days, spent_today, store};
 pub(crate) use ledger::{Books, keys};
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
@@ -209,7 +209,7 @@ impl Pace {
     }
 
     pub fn due(&self) -> Result<Vec<Sent>> {
-        self.change(|books| books.due())
+        due(&self.home)
     }
 
     pub fn claim(&self, sent: &Sent, rows: Option<&[Listed]>) -> Result<Option<Charge>> {

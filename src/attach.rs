@@ -30,6 +30,12 @@ impl Host for Live {
         factory::workers(pace, stopped)
     }
 
+    fn settle_due(&self, due: Vec<symbiote_core::request::Sent>) -> Result<bool> {
+        assert!(!due.is_empty());
+        assert!(due.iter().all(|sent| sent.id > 0));
+        factory::settle_due(due, stopped)
+    }
+
     fn tidy(&self, project: &str) -> Result<()> {
         assert!(!project.contains('\0'));
         assert!(project.starts_with('/'));

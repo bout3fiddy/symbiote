@@ -175,7 +175,9 @@ impl<'a> Boundless<'a> {
     fn reserve(&self, model: &str, origin: Option<&Origin>) -> Result<Sent> {
         let mut waited_secs = 0;
         loop {
-            let _ = self.settle_due();
+            if let Ok(due) = self.pace.due() {
+                let _ = self.settle_due(due);
+            }
             if self.cancelled() {
                 return Err(BudgetStop::CANCELLED.into());
             }
@@ -337,19 +339,26 @@ impl<'a> Boundless<'a> {
         Ok(anyhow::anyhow!("Boundless HTTP {code}{details}").context(fault))
     }
 
-    fn settle_due(&self) -> Result<()> {
-        for sent in self.pace.due()? {
+    pub(crate) fn settle_due(&self, due: Vec<Sent>) -> Result<bool> {
+        let mut paid = false;
+        for sent in due {
+            if self.cancelled() {
+                break;
+            }
+            assert!(sent.id > 0);
             assert!(sent.charge.is_none());
-            self.look_up(&sent)?;
+            paid |= self.look_up(&sent)?.is_some();
         }
-        Ok(())
+        Ok(paid)
     }
 
     fn look_up(&self, sent: &Sent) -> Result<Option<Usage>> {
         let found = self.listed(sent).map(|rows| rows.into_iter().unzip());
         let known: Option<&(Vec<Listed>, Vec<Usage>)> = found.as_ref().ok();
         let charge = self.pace.claim(sent, known.map(|(rows, _)| &rows[..]))?;
-        let (rows, usages) = found?;
+        let Ok((rows, usages)) = found else {
+            return Ok(None);
+        };
         assert_eq!(rows.len(), usages.len());
         let Some(Charge::Listed(own)) = charge else {
             return Ok(None);

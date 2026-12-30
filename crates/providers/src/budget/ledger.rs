@@ -83,6 +83,14 @@ pub fn index_days(home: &Path) -> Result<()> {
     store(home).change(|db| Ok(db.execute_batch(sql)?))
 }
 
+pub fn due(home: &Path) -> Result<Vec<Sent>> {
+    let sql = format!("{SENT} charge IS NULL AND coalesce(next_ms, closes_ms) <= ?1 ORDER BY id");
+    let due: Vec<Sent> = store(home).read(&sql, [now_ms()?])?;
+    assert!(due.len() <= OPEN_MAX);
+    assert!(due.iter().all(|sent| sent.charge.is_none()));
+    Ok(due)
+}
+
 pub fn spent_today(home: &Path, project: &str) -> Result<f64> {
     let now = now_ms()?;
     let start = now - now % DAY_MS;
@@ -349,15 +357,6 @@ impl<'a> Books<'a> {
             .execute(sql, (project, self.now, LISTED_MS, others))?;
         assert!(cut <= OPEN_MAX);
         Ok(cut)
-    }
-
-    pub(super) fn due(&self) -> Result<Vec<Sent>> {
-        let sql =
-            format!("{SENT} charge IS NULL AND coalesce(next_ms, closes_ms) <= ?1 ORDER BY id");
-        let due: Vec<Sent> = rows(self.db, &sql, [self.now])?;
-        assert!(due.len() <= OPEN_MAX);
-        assert!(due.iter().all(|sent| sent.charge.is_none()));
-        Ok(due)
     }
 
     pub(super) fn sent(&self, id: u64) -> Result<Sent> {

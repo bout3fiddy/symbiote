@@ -52,6 +52,7 @@ pub trait Host: Sync {
     fn access(&self) -> Self::Access;
     fn pace(&self) -> Result<Pace>;
     fn workers<'a>(&self, pace: &'a Pace) -> Result<impl Workers + 'a>;
+    fn settle_due(&self, due: Vec<symbiote_core::request::Sent>) -> Result<bool>;
     fn tidy(&self, project: &str) -> Result<()>;
     fn advisories(&self) -> impl AdvisorySource + Send + 'static;
     fn show(&self, event: Event);
@@ -94,10 +95,26 @@ pub fn run<H: Host>(repo: &Repo, settings: &Settings, host: &H) -> Result<()> {
         host,
     };
     let signal = notice::listen(&notice::socket(&settings.home, repo))?;
+    if settings.once {
+        service.settle_due()?;
+    }
     let is_over = AtomicBool::new(false);
     std::thread::scope(|scope| {
         if !settings.once {
             let is_over = || is_over.load(Ordering::Relaxed) || service.stopped();
+            let controller = &service;
+            scope.spawn(move || {
+                while !is_over() {
+                    match controller.settle_due() {
+                        Ok(true) => {
+                            let _ = notice::tell(&notice::socket(&settings.home, repo), b"paid");
+                        }
+                        Ok(false) => {}
+                        Err(error) => eprintln!("Checking unanswered requests: {error:#}"),
+                    }
+                    std::thread::sleep(Duration::from_secs(TICK_SECS));
+                }
+            });
             let is_ready = || !repo.is_paused().unwrap_or(true);
             scope.spawn(move || idle::keep(H::MACHINE, (repo, settings.runtime), is_over));
             scope.spawn(move || {
@@ -116,6 +133,14 @@ pub fn run<H: Host>(repo: &Repo, settings: &Settings, host: &H) -> Result<()> {
 }
 
 impl<H: Host> Service<'_, H> {
+    fn settle_due(&self) -> Result<bool> {
+        let due = symbiote_providers::budget::due(&self.settings.home)?;
+        if due.is_empty() {
+            return Ok(false);
+        }
+        self.host.settle_due(due)
+    }
+
     fn watch(&self, signal: UnixDatagram) -> Result<()> {
         let mut watch = Watch {
             signal,

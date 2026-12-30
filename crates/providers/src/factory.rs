@@ -28,6 +28,13 @@ pub fn workers(pace: &Pace, stop: fn() -> bool) -> Result<impl Workers + '_> {
     Ok(Updating { team, source: Osv })
 }
 
+pub fn settle_due(due: Vec<symbiote_core::request::Sent>, stop: fn() -> bool) -> Result<bool> {
+    assert!(!due.is_empty());
+    assert!(due.len() <= symbiote_core::request::OPEN_MAX);
+    let pace = Pace::inference()?;
+    Boundless::from_env(&pace, stop)?.settle_due(due)
+}
+
 pub fn tidy(project: &str) -> Result<()> {
     machine::tidy(&Vm, project, None)
 }

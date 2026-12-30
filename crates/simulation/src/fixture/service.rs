@@ -177,6 +177,23 @@ impl Host for Stage {
         Ok(Shift(team, switches, self.home.clone(), pace))
     }
 
+    fn settle_due(&self, due: Vec<symbiote_core::request::Sent>) -> Result<bool> {
+        let pace = Pace::acquire_in(&self.home, None)?;
+        let mut paid = false;
+        for sent in due {
+            let rows = [symbiote_core::request::Listed {
+                id: sent.model.clone(),
+                start_ms: sent.at_ms,
+                end_ms: sent.at_ms,
+                nano_usd: 0,
+            }];
+            let late = sent.model == "late"
+                && self.upstream.switches.waits.fetch_add(1, Ordering::Relaxed) > 0;
+            paid |= pace.claim(&sent, late.then_some(&rows[..]))?.is_some();
+        }
+        Ok(paid)
+    }
+
     fn tidy(&self, project: &str) -> Result<()> {
         machine::tidy(&ASIDE, project, None)?;
         machine::tidy(&FOLDERS, project, None)
@@ -560,7 +577,44 @@ fn woken() -> Result<()> {
     Ok(())
 }
 
+fn lost_call() -> Result<()> {
+    let (dir, home) = (tempdir()?, tempdir()?);
+    let home = home.path();
+    let repo = Arc::new(init(dir.path(), sample(Runtime::Python))?);
+    fs::write(
+        home.join("budget.json"),
+        r#"{"BOUNDLESS_API_KEY":{"usd_per_day":0.5}}"#,
+    )?;
+    let pace = Pace::acquire_in(home, None)?;
+    let lost = pace.send("late", None)?.ok().context("held back")?;
+    pace.ended(&lost)?;
+    crate::pace::pass(home, symbiote_core::request::LISTED_MS)?;
+    let (stage, heard) = Stage::new(&repo, home, false);
+    let (flag, stop) = stop!();
+    let settings = Settings {
+        stop,
+        ..settings(home)
+    };
+    let seen = Loop {
+        repo: &repo,
+        home,
+        switches: &stage.upstream.switches,
+        heard,
+        stop: flag,
+    };
+    serve(&stage, &settings, seen, |seen| {
+        seen.until("provider_budget")?;
+        assert_eq!(repo.last_run()?, 0);
+        seen.until("reserved")?;
+        assert_eq!(seen.switches.waits.load(Ordering::Relaxed), 2);
+        let sql = "SELECT json_quote(listed) FROM request WHERE id = ?1";
+        assert_eq!(store(home).read::<String>(sql, [lost.id])?, ["late"]);
+        Ok(())
+    })
+}
+
 pub(super) fn project_spending() -> Result<()> {
+    lost_call()?;
     let dir = tempdir()?;
     let budget = r#"{"BOUNDLESS_API_KEY":{"usd_per_day":5.6,"requests_at_once":10}}"#;
     fs::write(dir.path().join("budget.json"), budget)?;
