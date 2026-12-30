@@ -296,8 +296,30 @@ impl Phase {
         gate: Gate,
         ancestor: bool,
     ) -> Next {
-        let next = self.transition(base, current, branch, gate, ancestor);
         use Next::*;
+        let sha = self.sha();
+        let reached = sha.is_some() && (sha == Some(current) || ancestor);
+        let next = match self {
+            Self::Monitoring(_) => match gate {
+                Gate::Passed => Learn,
+                Gate::Running => Wait,
+                _ if !reached => Stale,
+                Gate::Failed => Learn,
+                Gate::Missing => Wait,
+            },
+            _ if reached => Monitor,
+            Self::Merging(_) => Retry,
+            Self::Publishing(_) if sha == branch => Check,
+            _ if current != base => Rebase,
+            Self::Publishing(_) => Retry,
+            Self::Preparing => Publish,
+            Self::Checking(_) if sha != branch => Stale,
+            Self::Checking(_) => match gate {
+                Gate::Failed => Reject,
+                Gate::Passed => Merge,
+                _ => Wait,
+            },
+        };
         match next {
             Publish | Merge => {
                 assert_eq!(current, base);
@@ -333,52 +355,5 @@ impl Phase {
             Wait | Stale => {}
         }
         next
-    }
-
-    fn transition(
-        &self,
-        base: &str,
-        current: &str,
-        branch: Option<&str>,
-        gate: Gate,
-        ancestor: bool,
-    ) -> Next {
-        use Next::*;
-        if let Self::Monitoring(sha) = self {
-            return match gate {
-                Gate::Passed => Learn,
-                Gate::Running => Wait,
-                _ if current != sha && !ancestor => Stale,
-                Gate::Failed => Learn,
-                Gate::Missing => Wait,
-            };
-        }
-        if let Self::Publishing(sha) | Self::Merging(sha) | Self::Checking(sha) = self
-            && (current == sha || ancestor)
-        {
-            return Monitor;
-        }
-        if let Self::Publishing(sha) | Self::Merging(sha) = self {
-            return match self {
-                Self::Merging(_) => Retry,
-                _ if Some(sha.as_str()) == branch => Check,
-                _ if current != base => Rebase,
-                _ => Retry,
-            };
-        }
-        if current != base {
-            return Rebase;
-        }
-        if let Self::Checking(sha) = self
-            && Some(sha.as_str()) != branch
-        {
-            return Stale;
-        }
-        match gate {
-            _ if matches!(self, Self::Preparing) => Publish,
-            Gate::Failed => Reject,
-            Gate::Passed => Merge,
-            _ => Wait,
-        }
     }
 }

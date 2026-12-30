@@ -15,19 +15,6 @@ struct Observation {
 }
 
 impl Observation {
-    fn waiting(job: &Approval) -> Self {
-        assert!(matches!(job.phase, Phase::Checking(_)));
-        assert!(job.blocked_ms.is_none());
-        assert_ne!(job.phase.sha(), Some(&*job.base));
-        Self {
-            current: job.base.clone(),
-            branch: None,
-            contains_merge: false,
-            gate: Gate::Running,
-            next: Next::Wait,
-        }
-    }
-
     fn settling(&self, job: &Approval) -> bool {
         assert!(self.next != Next::Merge || self.gate == Gate::Passed);
         assert!(self.next != Next::Learn || job.is_merged());
@@ -297,7 +284,16 @@ impl Repo {
             && job.on.is_none()
             && !overdue(job.sent_ms, crate::now_ms()?)
         {
-            return Ok(Observation::waiting(job));
+            assert!(matches!(job.phase, Phase::Checking(_)));
+            assert!(job.blocked_ms.is_none());
+            assert_ne!(job.phase.sha(), Some(&*job.base));
+            return Ok(Observation {
+                current: job.base.clone(),
+                branch: None,
+                contains_merge: false,
+                gate: Gate::Running,
+                next: Next::Wait,
+            });
         }
         let current = remote.current(policy)?;
         ensure!(sha(&current), "invalid default branch head");
@@ -329,14 +325,7 @@ impl Repo {
         let next = job
             .phase
             .decide(parent, &current, branch.as_deref(), gate, ancestor);
-        assert!(next != Next::Publish || current == *parent);
-        assert!(next != Next::Merge || gate == Gate::Passed);
-        if next == Next::Check {
-            assert!(matches!(job.phase, Phase::Publishing(_)));
-            assert_eq!(job.phase.sha(), branch.as_deref());
-        }
         if next == Next::Rebase {
-            assert_ne!(*parent, current);
             assert!(!job.is_merged());
             assert_eq!(gate, own);
         }
@@ -401,11 +390,8 @@ impl Repo {
             Next::Wait => {}
         }
         if fix.job.is_merged() && (next != Next::Wait || observed.contains_merge) {
-            let earlier = match next {
-                Next::Wait => &main.merged[1..],
-                _ => &main.merged[..],
-            };
             let poll = (next == Next::Wait).then_some(fix.row.takes);
+            let earlier = &main.merged[usize::from(poll.is_some())..];
             let confirmed =
                 self.confirm_earlier(earlier, &fix.policy, remote, &observed.current, poll);
             if let Err(error) = confirmed {
@@ -428,10 +414,10 @@ impl Repo {
         let (policy, gate) = (&fix.policy, observed.gate);
         assert!(matches!(gate, Gate::Passed | Gate::Failed));
         assert!(fix.job.is_merged());
-        if gate == Gate::Failed && remote.rerun(policy, &observed.current)? {
-            return Ok(Step::Reruns);
-        }
         if gate == Gate::Failed {
+            if remote.rerun(policy, &observed.current)? {
+                return Ok(Step::Reruns);
+            }
             let earlier = &main.merged[1..];
             let next = self.confirm_earlier(earlier, policy, remote, &observed.current, None)?;
             if next != Next::Learn {
@@ -477,11 +463,8 @@ impl Repo {
             }
             ended.push((row.clone(), receipt.clone().kept(is_kept)));
             for rider in job.riders() {
-                let merged = Some(rider.sha.clone());
-                let mut receipt = Receipt {
-                    merged,
-                    ..receipt.clone()
-                };
+                let mut receipt = receipt.clone();
+                receipt.merged = Some(rider.sha.clone());
                 let is_left = !is_kept && remote.contains(policy, &rider.sha, current)?;
                 if is_left {
                     receipt.gate = remote.checks(policy, &policy.branch, &rider.sha)?;
