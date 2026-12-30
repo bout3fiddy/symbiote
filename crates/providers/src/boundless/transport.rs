@@ -186,7 +186,7 @@ impl<'a> Boundless<'a> {
         Ok(())
     }
 
-    fn reserve(&self, model: &str, origin: Option<&Origin>) -> Result<Sent> {
+    fn reserve(&self, request: Request<'_>) -> Result<Sent> {
         let mut waited_secs = 0;
         loop {
             if let Ok(due) = self.pace.due() {
@@ -195,9 +195,13 @@ impl<'a> Boundless<'a> {
             if self.cancelled() {
                 return Err(BudgetStop::CANCELLED.into());
             }
-            let sent = self
-                .pace
-                .reserve(model, origin, |key| self.keys.contains_key(key));
+            let local = |key: &str| self.keys.contains_key(key);
+            let sent = self.pace.reserve(
+                request.profile.id,
+                request.origin,
+                request.first_request,
+                local,
+            );
             let secs = match sent? {
                 Ok(sent) => return Ok(sent),
                 Err(wait_ms) => wait_ms.div_ceil(1000),
@@ -275,7 +279,7 @@ impl<'a> Boundless<'a> {
         assert_eq!(payload["stream"], true);
         self.failure_usage = None;
         let asked = Instant::now();
-        let sent = self.reserve(request.profile.id, request.origin)?;
+        let sent = self.reserve(request)?;
         assert_eq!(sent.model, request.profile.id);
         assert!(sent.charge.is_none());
         let bearer = self.bearer(&sent).expect("reserved an unavailable key");

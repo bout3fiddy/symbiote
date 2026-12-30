@@ -1,5 +1,7 @@
 use super::*;
 use symbiote_core::dispatch::SPARES_MAX;
+use symbiote_core::request::Charge;
+use symbiote_providers::budget::Pace;
 
 const SILENT_CALLS: usize = 3;
 
@@ -122,8 +124,12 @@ impl Model for PiecesModel {
 
 fn check_context(repo: &Repo, plan: &Plan, snapshot: &Snapshot) -> Result<()> {
     let run = repo.last_run()?;
+    let home = tempdir()?;
+    let budget = r#"{"BOUNDLESS_API_KEY":{"requests_at_once":1},"BOUNDLESS_API_KEY_B":{}}"#;
+    fs::write(home.path().join("budget.json"), budget)?;
+    let pace = Pace::acquire_in(home.path(), None)?;
     let mut team = Team {
-        model: LongThoughtModel { calls: 0 },
+        model: LongThoughtModel { calls: 0, pace },
         sandbox: Disposable::new(sample(Runtime::Bun))?,
     };
     let own = |step: &str| symbiote_engine::Origin {
@@ -152,11 +158,36 @@ fn check_context(repo: &Repo, plan: &Plan, snapshot: &Snapshot) -> Result<()> {
 
 struct LongThoughtModel {
     calls: usize,
+    pace: Pace,
 }
 
 impl Model for LongThoughtModel {
     fn complete(&mut self, input: Request<'_>) -> Result<Response> {
-        model::scripted(input, |request| {
+        let (model, origin) = (input.profile.id, input.origin);
+        let send = || self.pace.send(model, origin)?.ok().context("held back");
+        let busy = (self.calls == 2).then(send).transpose()?;
+        let sent = self
+            .pace
+            .reserve(model, origin, input.first_request, |_| true)?;
+        let sent = sent.ok().context("waited on a busy account")?;
+        if self.calls == 10 {
+            assert_eq!(input.first_request, Some(1), "lost the account on resume");
+        }
+        assert_eq!(
+            sent.key.ends_with("_B"),
+            busy.is_some(),
+            "lost the conversation"
+        );
+        if self.calls == 0 {
+            let sibling = send()?;
+            assert_ne!(sibling.key, sent.key);
+            self.pace.settle(&sibling, &Charge::Answered(0))?;
+        }
+        if let Some(other) = busy {
+            self.pace.settle(&other, &Charge::Answered(0))?;
+        }
+        self.pace.settle(&sent, &Charge::Answered(0))?;
+        let mut reply = model::scripted(input, |request| {
             self.calls += 1;
             let messages = request["messages"].as_array().context("missing messages")?;
             let is_warned = messages.iter().any(|m| {
@@ -181,7 +212,9 @@ impl Model for LongThoughtModel {
             let thought = "t".repeat(if matches!(self.calls, 7 | 8) { 20 } else { 120 } * 1024);
             let command = json!({"command":format!(": {long}_{}", self.calls)});
             Ok(thinking(response(command), &thought))
-        })
+        })?;
+        reply.usage.request = Some(sent.id);
+        Ok(reply)
     }
 }
 

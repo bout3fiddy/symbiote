@@ -206,23 +206,24 @@ impl Pace {
     pub fn send(&self, model: &str, origin: Option<&Origin>) -> Result<Result<Sent, u64>> {
         assert!(!model.is_empty());
         assert!(origin.is_none_or(|from| from.run > 0));
-        self.reserve(model, origin, |_| true)
+        self.reserve(model, origin, None, |_| true)
     }
 
     pub fn stay(&self, model: &str, origin: Option<&Origin>) -> Result<Result<Sent, u64>> {
         self.send(model, origin)
     }
 
-    pub(crate) fn reserve(
+    pub fn reserve(
         &self,
         model: &str,
         origin: Option<&Origin>,
+        first_request: Option<u64>,
         available: impl Fn(&str) -> bool,
     ) -> Result<Result<Sent, u64>> {
         assert!(!model.is_empty());
         assert!(origin.is_none_or(|from| from.run > 0));
         let local = |key: &str| self.accounts.contains_key(key) && available(key);
-        self.change(|books| books.send(model, origin, local))
+        self.change(|books| books.send(model, origin, first_request, local))
     }
 
     pub fn settle(&self, sent: &Sent, charge: &Charge) -> Result<()> {
