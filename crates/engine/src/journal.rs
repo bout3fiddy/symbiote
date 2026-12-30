@@ -70,6 +70,8 @@ pub struct Meter {
     pub calls: Vec<Meter>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub member_votes: Vec<(u64, Option<bool>)>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub member_severities: Vec<(u64, symbiote_core::Severity)>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub finish_reason: Option<String>,
     pub checks: Vec<Check>,
@@ -371,6 +373,7 @@ impl Meter {
 
     fn valid_usage(&self) -> bool {
         self.member_votes.len() < symbiote_core::pile::LISTED_MAX
+            && self.member_severities.len() < symbiote_core::pile::LISTED_MAX
             && self
                 .cached_tokens
                 .is_none_or(|n| self.input_tokens.is_some_and(|input| n <= input))
@@ -704,6 +707,12 @@ impl Trace {
                 if let Some((_, vote)) = bill.member_votes.iter().find(|(id, _)| *id == self.run.id)
                 {
                     bill.mark_vote(*vote);
+                }
+                if stage.action == Action::Review {
+                    bill.severity = bill
+                        .member_severities
+                        .iter()
+                        .find_map(|&(id, grade)| (id == self.run.id).then_some(grade));
                 }
                 let part = bill
                     .estimated_nano_usd

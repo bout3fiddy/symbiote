@@ -121,6 +121,9 @@ fn panel_repair(plan: &Plan, snap: &Snapshot) -> Result<()> {
     let mut vsheet = symbiote_engine::Sheet::default();
     let vreply = team.execute(&review, plan, snap, &mut vsheet)?;
     assert!(vreply == Reply::Review(true));
+    assert_eq!(vsheet.meter.severity, None);
+    let grades = vsheet.meter.calls.iter().map(|call| call.severity);
+    assert!(grades.eq([Some(Severity::High), Some(Severity::Low), None]));
     assert_eq!(par_count.load(std::sync::atomic::Ordering::SeqCst), 1);
     assert!(vsheet.meter.calls.iter().all(|call| call.summary.is_none()));
     let calls = vsheet.meter.calls.iter();
@@ -432,6 +435,8 @@ impl Model for Listing {
         model::scripted(input, |request| {
             let usage = json!({"input_tokens":10,"output_tokens":5});
             let yes = json!({"approve": true, "reason": "supported", "summary": "x"});
+            let stage: Value = serde_json::from_str(stage_text(&request))?;
+            assert!(!stage["evidence"].to_string().contains("severity"));
             let changes = request.to_string().contains("Compare the whole patch");
             let messages = request["messages"].as_array().context("missing messages")?;
             if let Some(last) = messages.last().filter(|_| messages.len() > 3) {
@@ -448,11 +453,15 @@ impl Model for Listing {
             let answers = changes == (self.reason == "regression");
             let is_vague = answers && std::mem::take(&mut self.is_vague);
             if changes {
+                let grades = json!(["low", "critical"]);
                 if !answers || says.is_empty() {
+                    let mut yes = yes;
+                    yes["severity"] = grades;
                     return Ok(metered_response(yes, usage));
                 }
                 let bugs = if is_vague { &[1, 1][..] } else { says };
-                let no = json!({"approve":false,"reason":self.reason,"summary":"x","bugs":bugs});
+                let no = json!({"approve":false,"reason":self.reason,"summary":"x",
+                    "bugs":bugs, "severity":grades});
                 return Ok(metered_response(no, usage));
             }
             let bugs = (0..2).rev().map(|nr| {
@@ -463,6 +472,7 @@ impl Model for Listing {
                     false => yes.clone(),
                 };
                 own["nr"] = json!(nr + usize::from(is_vague && nr == 0));
+                own["severity"] = json!(["low", "critical"][nr]);
                 own
             });
             let bugs: Vec<_> = bugs.collect();
@@ -531,6 +541,12 @@ fn together(plan: &mut Plan, snap: &Snapshot) -> Result<()> {
         };
         assert!(reply == expected, "{case}");
         assert_eq!(team.model.asked.len(), count, "{case}");
+        let graded = sheet.meter.calls.iter().filter(|c| c.severity.is_some());
+        assert_eq!(graded.clone().count(), count - usize::from(is_vague));
+        for call in graded {
+            assert_eq!(call.severity, Some(Severity::Low));
+            assert_eq!(call.member_severities, [(7, Severity::Critical)]);
+        }
         let is_refused = |nr| sheet.refused.iter().any(|own| own.0 == nr);
         assert_eq!(
             [0, 1].map(is_refused),
@@ -1138,6 +1154,10 @@ impl Model for ParallelPanelModel {
             }
             let garbled = matches!(self.faults, Faults::Garbled);
             let reviewing = instr.contains("PROPOSED REPLACEMENTS");
+            if reviewing {
+                assert!(instr.contains("Rate the original bug"));
+                assert!(instr.contains("regardless of likelihood"));
+            }
             let refuses = if reviewing { GLM } else { ERGO };
             let last = if garbled { DEEPSEEK } else { KIMI };
             assert_eq!(
@@ -1145,8 +1165,8 @@ impl Model for ParallelPanelModel {
                 model == last,
                 "only the tie-breaker hears of the dispute"
             );
-            assert!(stage_val["evidence"]["claim"].get("severity").is_none());
-            assert!(stage_val["dispute"].get("severity").is_none());
+            assert!(!stage_val["evidence"].to_string().contains("severity"));
+            assert!(!stage_val["dispute"].to_string().contains("severity"));
             let mut reply = if model == refuses || garbled && model == KIMI {
                 let is_vote = !garbled || model == KIMI;
                 let reason = ["unsure", "ambiguous"][usize::from(is_vote)];
@@ -1155,14 +1175,14 @@ impl Model for ParallelPanelModel {
                 let rule = "retry_race";
                 json!({"approve":true,"reason":"supported","summary":"a race","rule_id":rule})
             };
-            if !reviewing {
-                let grade = match model {
-                    ERGO => "low",
-                    GLM => "high",
-                    _ => "major",
-                };
-                reply["severity"] = json!(grade);
-            }
+            let grade = if model == refuses {
+                "low"
+            } else if model == last {
+                "major"
+            } else {
+                "high"
+            };
+            reply["severity"] = json!(grade);
             Ok(metered_response(reply, usage))
         })
     }

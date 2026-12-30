@@ -182,6 +182,10 @@ impl Hands {
         sheet.meter = votes();
         for (call, cost) in sheet.meter.calls.iter_mut().zip([10, 11]) {
             call.estimated_nano_usd = Some(cost);
+            call.severity = Some(Severity::Low);
+            let grades = [Severity::High, Severity::Critical];
+            let runs = step.rest().iter().map(|one| one.run);
+            call.member_severities = runs.zip(grades).collect();
         }
         assert!(!sheet.exclude_models.is_empty(), "the writer may review");
         let is_out = |title: &String| self.refuses.contains(&&**title);
@@ -479,6 +483,14 @@ fn together() -> Result<()> {
                 WHERE record ->> '$.action' = 'review' GROUP BY run ORDER BY run";
             let bills = repo.read::<[u64; 2]>(sql, [])?;
             assert_eq!(bills, [[4, 5], [3, 3], [3, 3]], "shared review");
+            let grades = sql.replace("estimated_nano_usd", "severity");
+            let grades = repo.read::<[Option<Severity>; 2]>(&grades, [])?;
+            let expected = [
+                Some(Severity::Low),
+                Some(Severity::High),
+                Some(Severity::Critical),
+            ];
+            assert_eq!(grades, expected.map(|grade| [grade; 2]));
         }
         let drafts = "SELECT json_quote(record ->> '$.duration_ms') FROM stage
             WHERE record ->> '$.action' = 'repair'";
@@ -525,6 +537,11 @@ fn one_refused(title: &'static str) -> Result<()> {
     let part = DRAFT_NANO_USD / 3;
     let alone = |own| part + u64::from(own == title) * DRAFT_NANO_USD;
     assert_eq!(costs(&repo)?, TITLES.map(alone), "unequal parts");
+    let first = "SELECT json_group_array(record ->> '$.meter.calls[0].severity'
+        ORDER BY nr) -> 0 FROM stage WHERE record ->> '$.action' = 'review'
+        GROUP BY run ORDER BY run";
+    let grades = repo.read::<Severity>(first, [])?;
+    assert_eq!(grades, [Severity::Low, Severity::High, Severity::Critical]);
     let left = left(&repo)?;
     assert_eq!((left.len(), left[0].why), (1, Why::Full), "{title}");
     let runs: Vec<_> = left[0].waited.iter().map(|(run, _)| *run).collect();

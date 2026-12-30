@@ -126,7 +126,7 @@ impl Crew<'_> {
 }
 
 fn check_grades(step: &str, told: &str, stage: &Value) {
-    if matches!(step, "hunt" | "judge" | "derive") {
+    if matches!(step, "hunt" | "judge" | "derive" | "review") {
         assert!(told.contains("regardless of likelihood"));
         assert!(told.contains("irreversible loss or an outage for everyone"));
     }

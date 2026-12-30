@@ -11,5 +11,6 @@ Which existing use changes behaviour or stops working with this version? Follow 
 - Approve unless you can name the caller, the input and the result that is now wrong. Then reject with reason "regression" and put them in "summary".
 
 OUTPUT:
+Rate the original security flaw if the evidence allows. {grades}
 Return raw double-quoted JSON only with no Markdown or free text:
-{"approve":true|false,"reason":"supported|regression","summary":"at most 600 characters of file:line evidence, the decisive line or the steps first"}
+{"approve":true|false,"severity":"critical|high|medium|low","reason":"supported|regression","summary":"at most 600 characters of file:line evidence, the decisive line or the steps first"}

@@ -222,11 +222,12 @@ fn saved(task: Exchange<'_>, voter: &str, stage: &Value) -> Result<Known> {
             who: &who,
             ..task
         };
-        let Some((said, call)) = told.answered()? else {
+        let Some((said, mut call)) = told.answered()? else {
             continue;
         };
         if let Some(said) = Opinion::each(&said, question, count) {
             assert_eq!(said.len(), count);
+            ratings(&mut call, stage, &said);
             known.push((call, said));
         }
     }
@@ -614,7 +615,9 @@ impl Opinion {
             }
             let is_free = !bugs.is_empty() && !bugs.iter().any(|own| *own == nr);
             let free = json!({"approve": true, "reason": "supported"});
-            Self::read(if is_free { free } else { said.clone() }, question)
+            let mut own = Self::read(if is_free { free } else { said.clone() }, question)?;
+            own.severity = super::grade(&said["severity"][nr]);
+            Some(own)
         };
         let is_clear = if question == CHANGES {
             let is_known = |own: &&Value| (0..count).any(|nr| **own == nr);
@@ -898,7 +901,7 @@ fn vote(
     }
     if let Some(call) = local.meter.calls.last_mut() {
         match &opinions {
-            Some(said) => call.severity = said[0].severity,
+            Some(said) => ratings(call, stage, said),
             None => {
                 call.reason = Some("invalid_vote".into());
                 local.over.push(who);
@@ -908,6 +911,16 @@ fn vote(
     assert!(opinions.as_ref().is_none_or(|said| said.len() == count));
     let mut opinions = opinions.into_iter().flatten();
     Ok((0..count).map(|_| opinions.next()).collect())
+}
+
+fn ratings(call: &mut Meter, stage: &Value, said: &[Opinion]) {
+    assert_eq!(said.len(), count(stage));
+    assert!(call.model.is_some());
+    call.severity = said[0].severity;
+    let peers = runs(stage).zip(&said[1..]);
+    call.member_severities = peers
+        .filter_map(|(run, own)| Some((run.as_u64()?, own.severity?)))
+        .collect();
 }
 
 fn dispute_swap(target: &str, first: Option<&str>, second: Option<&str>) -> bool {
