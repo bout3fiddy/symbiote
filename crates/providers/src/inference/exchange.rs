@@ -291,7 +291,6 @@ impl<'a> Exchange<'a> {
     ) -> Result<Result<T, E>> {
         let mut chat = Conversation::begin(&self, stage, desk)?;
         assert_eq!(chat.copy, desk.name);
-        let mut is_behind = chat.told("leaving") != stage["leaving"];
         let mut profile = resolve(&chat.model).context("unregistered model")?;
         self.id = profile.id;
         sheet.meter.model = sheet.meter.model.take().map(|_| profile.id.into());
@@ -339,12 +338,14 @@ impl<'a> Exchange<'a> {
                     chat.answer = None;
                     let call = sheet.meter.calls.last_mut().context("missing call")?;
                     call.summary = clean_summary(Some(problem.to_string()));
-                    if std::mem::take(&mut is_behind) {
-                        desk.original = None;
-                        chat = Conversation::open(&self, stage, desk);
-                    } else if !chat.amend(model, &draft, &problem)? {
+                    let has_room = chat.bytes(model)? + draft.len() < BATCH_BYTES_MAX;
+                    if !has_room || !chat.corrections.ask_again(false) {
                         return Ok(Err(problem));
                     }
+                    let late = [String::new(), format!("\n{LATE}")];
+                    let late = &late[usize::from(chat.forced)];
+                    chat.late = LATE_REPLIES * usize::from(chat.forced);
+                    chat.correct(&draft, format!("{CORRECT}\n{problem}{late}"), false);
                 }
             }
         }
@@ -422,13 +423,7 @@ impl Conversation {
         let own = Some(&chat).filter(|chat| chat.copy == desk.name);
         desk.original = own.and_then(|chat| chat.original.clone());
         let is_open = if is_same {
-            let is_whole = |reply: &Response| {
-                let text = chat.partial.clone() + &reply.text;
-                reply.calls.is_empty() && content(&text, &reply.finish).is_ok()
-            };
-            let is_paid = chat.answer.is_some() || chat.reply.as_ref().is_some_and(is_whole);
-            chat.told("dispute") == stage["dispute"]
-                && (is_paid || chat.told("leaving") == stage["leaving"])
+            chat.dispute() == stage["dispute"]
         } else {
             chat.can_carry_on(task, stage, desk)
         };
@@ -452,7 +447,7 @@ impl Conversation {
         Ok(chat)
     }
 
-    fn told(&self, key: &str) -> Value {
+    fn dispute(&self) -> Value {
         assert!(!self.messages.is_empty());
         assert!(!self.model.is_empty());
         let mut told = self.messages.iter().rev().filter_map(|message| {
@@ -463,7 +458,8 @@ impl Conversation {
             let told = serde_json::from_str::<Value>(told).ok()?;
             told.is_object().then_some(told)
         });
-        told.next().map_or(Value::Null, |told| told[key].clone())
+        told.next()
+            .map_or(Value::Null, |told| told["dispute"].clone())
     }
 
     fn bugs(&self) -> Value {
@@ -569,9 +565,6 @@ impl Conversation {
             let mut told = json!({"edit":edit,"dispute":stage["dispute"]});
             if stage["passed"].is_array() {
                 told["passed"] = stage["passed"].clone();
-            }
-            if stage["leaving"].is_array() {
-                told["leaving"] = stage["leaving"].clone();
             }
             format!("{REVISED}\n{told}")
         } else if is_more {
@@ -745,25 +738,6 @@ impl Conversation {
         self.forced = true;
         self.wrapping = true;
         self.prompt(FINISH);
-    }
-
-    fn amend(
-        &mut self,
-        model: &impl ModelProvider,
-        draft: &str,
-        problem: &impl Display,
-    ) -> Result<bool> {
-        assert!(!draft.is_empty());
-        assert!(self.answer.is_none());
-        let has_room = self.bytes(model)? + draft.len() < BATCH_BYTES_MAX;
-        if !has_room || !self.corrections.ask_again(false) {
-            return Ok(false);
-        }
-        let late = [String::new(), format!("\n{LATE}")];
-        let late = &late[usize::from(self.forced)];
-        self.late = LATE_REPLIES * usize::from(self.forced);
-        self.correct(draft, format!("{CORRECT}\n{problem}{late}"), false);
-        Ok(true)
     }
 
     fn correct(&mut self, draft: &str, prompt: String, wrapping: bool) {

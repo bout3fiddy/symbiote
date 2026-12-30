@@ -76,11 +76,7 @@ fn rechecks() {
             target: "range.ts".into(),
             proof: proof.clone(),
         }));
-        let fix = Candidate {
-            proof,
-            edit,
-            is_read: false,
-        };
+        let fix = Candidate { proof, edit };
         let checked = match is_touched {
             true => Step::Review(fix.clone()),
             false => Step::Publish(fix.clone()),
@@ -380,7 +376,6 @@ fn list(pieces: [&[usize]; 3]) -> Candidate {
             edits: edits.into(),
             parts: parts.collect(),
         },
-        is_read: false,
     }
 }
 
@@ -414,9 +409,10 @@ fn lists() {
         checks: true,
         probes: std::array::from_fn(|_| Observation::Pass),
     };
-    let (read, new) = (Step::Verify(left.clone()), Step::Verify(whole.clone()));
-    assert_eq!(read.advance(pass()), Ok(Step::Publish(left)));
-    assert_eq!(new.advance(pass()), Ok(Step::Review(whole.clone())));
+    let mut old = serde_json::json!(Step::Verify(left.clone()));
+    old["verify"]["is_read"] = true.into();
+    let old: Step = serde_json::from_value(old).expect("a step saved before");
+    assert_eq!(old.advance(pass()), Ok(Step::Review(left)), "unread");
     for nr in 0..3 {
         let own = whole.of(nr);
         assert!(own.proof.rest.is_empty() && own.edit.parts.is_empty());

@@ -1,6 +1,5 @@
 THE VOTE ON SEVERAL BUGS:
 - Compare the whole patch with the program without it, once. Answer in the form above, with one more field, "bugs": the numbers of all bugs whose part causes what you refuse the patch for, such as "bugs":[1].
 - Name a bug only if you can show that its part causes it, and leave out no bug whose part does. If it comes from several parts together, name those. An empty "bugs" refuses every bug, good parts too. Leave it empty only if you can name the file and line that gets worse, and have tried to trace which part does it, by following each part through the code or taking it out in your copy, and still could not.
-- Name with them every bug whose part is only right together with one you name, if you can name the file and line that is left open or unsafe without it.
 - If you approve, "bugs" is empty. When the claim of one bug is wrong, name that bug.
 - summary says for each bug you name what its part makes worse.

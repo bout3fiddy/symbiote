@@ -107,10 +107,5 @@ pub fn prove(
         update: Some(Box::new(change)),
         rest: vec![],
     };
-    let is_read = false;
-    Ok(Reply::Updated(Box::new(Candidate {
-        proof,
-        edit,
-        is_read,
-    })))
+    Ok(Reply::Updated(Box::new(Candidate { proof, edit })))
 }

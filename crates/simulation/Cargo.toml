@@ -14,6 +14,7 @@ serde.workspace = true
 symbiote-core.workspace = true
 anyhow.workspace = true
 serde_json.workspace = true
+sha2.workspace = true
 symbiote-engine.workspace = true
 tempfile.workspace = true
 symbiote-providers.workspace = true

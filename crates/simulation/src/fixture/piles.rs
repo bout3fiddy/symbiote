@@ -49,6 +49,7 @@ pub(super) fn replay() -> Result<()> {
         older_companion,
         red_without,
         removed_twice,
+        read_before,
         inseparable,
         all_refused,
         spent,
@@ -229,15 +230,16 @@ impl Workers for Hands {
                 Reply::Judge(true)
             }
             Step::Repair(_) => self.draft(&titles, &snapshot.source, sheet)?,
-            Step::Verify(fix) => {
+            Step::Verify(_) => {
                 self.proves_again |= sheet.proves_again;
+                let is_read = self.seen.iter().any(|(action, _)| *action == Review);
                 let is_red = self.never_fits
                     || std::mem::take(&mut self.fails_first)
-                    || fix.is_read && std::mem::take(&mut self.is_red);
+                    || is_read && std::mem::take(&mut self.is_red);
                 if is_red {
                     sheet.correction = Some(json!({"check_diagnostic": WHY}));
                 }
-                let is_gone = fix.is_read && std::mem::take(&mut self.is_mended);
+                let is_gone = is_read && std::mem::take(&mut self.is_mended);
                 if is_gone {
                     sheet.refused = vec![(1, String::new(), WHY.into())];
                 }
@@ -477,7 +479,7 @@ fn one_refused(title: &'static str) -> Result<()> {
     let repo = proven(dir.path(), &ordinary())?;
     let mut hands = picky(&[title], usize::MAX);
     drive(&repo, &mut hands)?;
-    let due = [round_of(3), vec![(Verify, 2)], round_of(1)].concat();
+    let due = [round_of(3), vec![(Verify, 2), (Review, 2)], round_of(1)].concat();
     assert_eq!(work_seen(&hands), due, "{title}");
     all_landed(&repo)?;
     paid(&repo, &hands)?;
@@ -497,6 +499,44 @@ fn one_refused(title: &'static str) -> Result<()> {
     let commits = repo.git(&["rev-list", "--count", "HEAD"])?;
     assert_eq!(commits, "3", "not two in one change");
     Ok(())
+}
+
+fn as_before(repo: &Repo) -> Result<bool> {
+    use sha2::{Digest, Sha256};
+    let own = "SELECT json_array(run.id, max(stage.nr)) FROM run JOIN stage ON stage.run = run.id
+            AND stage.record ->> '$.action' = 'review'
+        WHERE run.record ->> '$.outcome' = 'ready' GROUP BY run.id HAVING count(*) = 2";
+    let Some((run, nr)) = repo.read::<(u64, u64)>(own, [])?.pop() else {
+        return Ok(false);
+    };
+    let gone = "DELETE FROM stage WHERE run = ?1 AND nr = ?2";
+    assert_eq!(repo.write(gone, [run, nr])?, 1);
+    let later = "UPDATE stage SET nr = nr - 1 WHERE run = ?1 AND nr > ?2";
+    assert_eq!(repo.write(later, [run, nr])?, 1);
+    let read = "UPDATE run SET proof = json_set(proof, '$.candidate.is_read', json('true'))
+        WHERE id = ?1";
+    assert_eq!(repo.write(read, [run])?, 1);
+    let sealed = "SELECT json_array(record -> '$.run', proof -> '$.candidate',
+        record -> '$.runtime', record -> '$.changed', (SELECT json_group_array(json(record))
+            FROM (SELECT record FROM stage WHERE run = ?1 ORDER BY nr))) FROM run WHERE id = ?1";
+    let sealed = repo.read::<Value>(sealed, [run])?.remove(0);
+    let seal = format!("{:x}", Sha256::digest(serde_json::to_vec(&sealed)?));
+    let sql = "UPDATE run SET record = json_set(record, '$.seal', ?2) WHERE id = ?1";
+    assert_eq!(repo.write(sql, (run, seal))?, 1);
+    Ok(true)
+}
+
+fn read_before() -> Result<()> {
+    let dir = tempdir()?;
+    let repo = proven(dir.path(), &ordinary())?;
+    let mut hands = picky(&["one"], 1);
+    let mut is_old = false;
+    drive_with(&repo, &mut hands, |_| {
+        is_old |= as_before(&repo)?;
+        Ok(())
+    })?;
+    assert!(is_old, "no list was ready");
+    all_landed(&repo)
 }
 
 fn red_without() -> Result<()> {
@@ -532,9 +572,7 @@ fn moved_after_refusal(path: &str) -> Result<()> {
         moved.map_or(Ok(()), |text| commit(&repo, path, Some(&text)))
     })?;
     assert!(moves.is_none(), "main never moved");
-    let left = [(Verify, 2), (Review, 2)];
-    let left = &left[..1 + usize::from(path == "range.ts")];
-    let due = [round_of(3), left.to_vec(), round_of(1)].concat();
+    let due = [round_of(3), vec![(Verify, 2), (Review, 2)], round_of(1)].concat();
     assert_eq!(work_seen(&hands), due, "{path} moved after the review");
     all_landed(&repo)
 }

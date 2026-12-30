@@ -32,8 +32,6 @@ pub(super) fn efficiency_pool_and_panel_replay() -> Result<()> {
     stricter(&mut plan, &snap)?;
     disputed(&mut plan, &snap)?;
     together(&mut plan, &snap)?;
-    still_leaving(&repo, &mut plan, &snap)?;
-    substituted(&repo, &mut plan, &snap)?;
     crowded(&mut plan, &snap)?;
     for cut_off in 1..=3 {
         ordered(&repo, &mut plan, &snap, cut_off)?;
@@ -120,7 +118,6 @@ fn panel_repair(plan: &Plan, snap: &Snapshot) -> Result<()> {
     let review = Step::Review(symbiote_core::Candidate {
         proof: proof.clone(),
         edit: fixed(snap)?,
-        is_read: false,
     });
     let mut vsheet = symbiote_engine::Sheet::default();
     let vreply = team.execute(&review, plan, snap, &mut vsheet)?;
@@ -254,7 +251,6 @@ fn seats(plan: &mut Plan, snap: &Snapshot) -> Result<()> {
     let review = Step::Review(symbiote_core::Candidate {
         proof,
         edit: fixed(snap)?,
-        is_read: false,
     });
     use symbiote_core::standing::Seat::{Known, Trial};
     let (unsure, worse) = ("ambiguous", "regression");
@@ -436,11 +432,7 @@ fn proposal(snap: &Snapshot, severity: Option<Severity>) -> Result<Step> {
         rest: vec![],
     };
     let edit = fixed(snap)?;
-    Ok(Step::Review(symbiote_core::Candidate {
-        proof,
-        edit,
-        is_read: false,
-    }))
+    Ok(Step::Review(symbiote_core::Candidate { proof, edit }))
 }
 
 #[derive(Default)]
@@ -487,50 +479,41 @@ fn disputed(plan: &mut Plan, snap: &Snapshot) -> Result<()> {
     Ok(())
 }
 
-struct Leaning {
+struct Listing {
     reason: &'static str,
-    says: [(&'static str, Vec<(usize, Value)>); 2],
-    odd: (usize, Value),
-    down: Option<&'static str>,
-    cut_off: Option<usize>,
-    asked: Vec<(String, Value)>,
+    says: [(&'static str, &'static [usize]); 2],
+    is_vague: bool,
+    asked: Vec<String>,
 }
 
-impl Model for Leaning {
+impl Model for Listing {
     fn complete(&mut self, input: Request<'_>) -> Result<Response> {
         let voter = input.profile.id.to_owned();
-        let nr = self.asked.len();
+        self.asked.push(voter.clone());
         model::scripted(input, |request| {
-            let stage = request["messages"][2]["content"].as_str();
-            let stage: Value = serde_json::from_str(stage.context("no stage")?)?;
-            self.asked.push((voter.clone(), stage["leaving"].clone()));
-            if Some(nr) == self.cut_off {
-                return Err(BudgetStop("inference limit").into());
-            }
-            ensure!(self.down != Some(&*voter), "Boundless HTTP 502");
             let usage = json!({"input_tokens":10,"output_tokens":5});
             let yes = json!({"approve": true, "reason": "supported", "summary": "x"});
             if request.to_string().contains("Compare the whole patch") {
                 return Ok(metered_response(yes, usage));
             }
-            let rest = stage["evidence"]["proof"]["rest"].as_array();
-            let mut bugs = vec![yes; 1 + rest.map_or(0, Vec::len)];
             let is_own = |(who, _): &&(&str, _)| match *who {
                 "spare" => ![ERGO, GLM].contains(&&*voter),
                 who => who == voter,
             };
             let says = self.says.iter().find(is_own);
-            for (nr, with) in says.into_iter().flat_map(|(_, says)| says) {
+            let says = says.map_or(&[][..], |(_, says)| says);
+            let is_vague = std::mem::take(&mut self.is_vague);
+            let bugs = (0..2).map(|nr| {
                 let ways = json!([{"way": "x", "where": "a.ts:1", "closed": false}]);
-                let is_odd = self.odd.0 > 0;
-                self.odd.0 -= usize::from(is_odd);
-                let with = if is_odd { &self.odd.1 } else { with };
-                bugs[*nr] = json!({"approve": false, "reason": self.reason, "summary": "x",
-                    "ways": ways, "with": with});
-            }
-            for (nr, own) in bugs.iter_mut().enumerate() {
-                own["nr"] = json!(nr);
-            }
+                let mut own = match says.contains(&nr) {
+                    true => json!({"approve": false, "reason": self.reason, "summary": "x",
+                        "ways": ways}),
+                    false => yes.clone(),
+                };
+                own["nr"] = json!(nr + 7 * usize::from(is_vague));
+                own
+            });
+            let bugs: Vec<_> = bugs.collect();
             Ok(metered_response(json!({"bugs": bugs}), usage))
         })
     }
@@ -561,61 +544,42 @@ fn listed_as(plan: &Plan, snap: &Snapshot, count: usize) -> Result<Step> {
 
 fn together(plan: &mut Plan, snap: &Snapshot) -> Result<()> {
     ranked(plan, [ERGO, GLM]);
-    let (none, one) = (json!([]), json!([1]));
-    let (fair, vague) = ((0, Value::Null), (1, json!([7])));
-    let (bare, mute) = ((1, Value::Null), (9, Value::Null));
+    let review = listed_as(plan, snap, 2)?;
     let (shown, unsure) = ("incomplete", "ambiguous");
-    let (lone, lean) = (vec![(0, none.clone())], vec![(0, one.clone())]);
-    let two = vec![(0, one.clone()), (2, one)];
-    let nobody = Vec::new;
-    let all = [GLM, GLM, ERGO, ERGO];
-    for (bugs, reason, says, odd, voters, refused) in [
-        (2, shown, [&lean, &nobody()], &fair, &all[..2], vec![0, 1]),
-        (2, shown, [&lean, &nobody()], &vague, &[GLM; 3], vec![0, 1]),
-        (2, shown, [&lone, &nobody()], &fair, &all[..], vec![0]),
-        (
-            2,
-            shown,
-            [&lone, &nobody()],
-            &bare,
-            &[GLM, GLM, GLM, ERGO, ERGO],
-            vec![0],
-        ),
-        (2, shown, [&lone, &nobody()], &mute, &[GLM; 8], vec![0, 1]),
-        (2, unsure, [&lone, &lean], &fair, &all[..], vec![0, 1]),
-        (2, unsure, [&lone, &lone], &fair, &all[..], vec![0]),
-        (3, unsure, [&lone, &two], &fair, &all[..], vec![0, 1]),
-    ] {
-        let review = listed_as(plan, snap, bugs)?;
-        let model = Leaning {
+    type Told = &'static [usize];
+    let cases: [(&str, [Told; 2], bool, usize, Told); 5] = [
+        (shown, [&[0, 1], &[]], false, 2, &[0, 1]),
+        (shown, [&[0], &[]], false, 4, &[0]),
+        (shown, [&[0], &[]], true, 5, &[0]),
+        (unsure, [&[1], &[1]], false, 5, &[1]),
+        (unsure, [&[1], &[]], false, 5, &[]),
+    ];
+    for (reason, says, is_vague, count, refused) in cases {
+        let model = Listing {
             reason,
-            says: [(GLM, says[0].clone()), ("spare", says[1].clone())],
-            odd: odd.clone(),
-            down: None,
-            cut_off: None,
+            says: [(GLM, says[0]), ("spare", says[1])],
+            is_vague,
             asked: vec![],
         };
         let sandbox = Disposable::new(sample(Runtime::Bun))?;
         let mut team = Team { model, sandbox };
         let mut sheet = Sheet::default();
         let reply = team.execute(&review, plan, snap, &mut sheet)?;
-        let told: std::collections::BTreeSet<_> = sheet.refused.iter().map(|own| own.0).collect();
-        let case = format!("{bugs} {reason} {says:?} {odd:?}: {:?}", team.model.asked);
-        assert!(told.into_iter().eq(refused.iter().copied()), "{case}");
-        let fits = false;
-        let expected = match refused.len() == bugs {
-            true => Reply::Review(false),
-            false => Reply::Parted { refused, fits },
+        let case = format!("{reason} {says:?}: {:?}", team.model.asked);
+        let expected = match refused.len() {
+            0 | 2 => Reply::Review(refused.is_empty()),
+            _ => Reply::Parted {
+                refused: refused.to_vec(),
+                fits: false,
+            },
         };
         assert!(reply == expected, "{case}");
-        let asked = &team.model.asked;
-        let is_shown = reason == shown;
-        assert_eq!(asked.len(), voters.len() + usize::from(!is_shown), "{case}");
-        for (nr, (voter, leaving)) in asked.iter().enumerate() {
-            assert!(voters.get(nr).is_none_or(|known| known == voter), "{case}");
-            let is_told = is_shown && *voter == ERGO;
-            assert_eq!(*leaving == json!([0]), is_told, "{case}");
-        }
+        assert_eq!(team.model.asked.len(), count, "{case}");
+        let is_refused = |nr| sheet.refused.iter().any(|own| own.0 == nr);
+        assert_eq!(
+            [0, 1].map(is_refused),
+            [0, 1].map(|nr| refused.contains(&nr))
+        );
     }
     Ok(())
 }
@@ -642,7 +606,7 @@ impl Model for Crowd {
             let yes = json!({"nr": 0, "approve": true, "reason": "supported"});
             let mut other = json!({"nr": 1, "approve": true, "reason": "supported"});
             if at == 3 {
-                other = json!({"nr": 1, "approve": false, "reason": "ambiguous", "with": []});
+                other = json!({"nr": 1, "approve": false, "reason": "ambiguous"});
             }
             Ok(metered_response(json!({"bugs": [yes, other]}), usage))
         })
@@ -672,100 +636,6 @@ fn crowded(plan: &mut Plan, snap: &Snapshot) -> Result<()> {
         [true, false, true],
         "lost dissent on the accepted bug"
     );
-    Ok(())
-}
-
-fn still_leaving(repo: &Repo, plan: &mut Plan, snap: &Snapshot) -> Result<()> {
-    let review = listed_as(plan, snap, 2)?;
-    let ways = [
-        (7, GLM, ERGO, None),
-        (8, ERGO, GLM, None),
-        (21, ERGO, GLM, Some("")),
-        (22, ERGO, GLM, Some("{\"bugs\": [")),
-        (24, ERGO, GLM, Some("{\"bugs\": []}")),
-    ];
-    for (run, strict, other, reply) in ways {
-        let is_ordered = strict == GLM;
-        plan.standings = Default::default();
-        if is_ordered {
-            ranked(plan, [ERGO, GLM]);
-        }
-        let origin = begun(repo, run)?;
-        let sheet = || Sheet {
-            origin: Some(origin.clone()),
-            ..Default::default()
-        };
-        let model = Leaning {
-            reason: "incomplete",
-            says: [(strict, vec![(0, json!([]))]), ("spare", vec![])],
-            odd: (0, Value::Null),
-            down: None,
-            cut_off: Some(3),
-            asked: vec![],
-        };
-        let sandbox = Disposable::new(sample(Runtime::Bun))?;
-        let mut team = Team { model, sandbox };
-        let fault = team.execute(&review, plan, snap, &mut sheet());
-        let fault = fault.expect_err("went on without money");
-        assert!(fault.is::<BudgetStop>());
-        assert_eq!(team.model.asked[3].0, other);
-        if is_ordered {
-            let gone = "DELETE FROM talk WHERE rowid =
-                (SELECT max(rowid) FROM talk WHERE run = ?1)";
-            assert_eq!(repo.write(gone, [run])?, 1);
-        }
-        if let Some(text) = reply {
-            let reply = json!({"text": text, "reasoning": null, "calls": [], "finish": "Stop",
-                "usage": {"stalled": false}});
-            let half = "UPDATE talk SET record = json_set(record, '$.reply', json(?2))
-                WHERE rowid = (SELECT max(rowid) FROM talk WHERE run = ?1)";
-            assert_eq!(repo.write(half, (run, reply.to_string()))?, 1);
-        }
-        team.model.cut_off = None;
-        let reply = team.execute(&review, plan, snap, &mut sheet())?;
-        let left = Reply::Parted {
-            refused: vec![0],
-            fits: false,
-        };
-        assert!(reply == left);
-        let asked = &team.model.asked[4..];
-        assert_eq!(
-            asked,
-            [(other.to_owned(), json!([0]))],
-            "{strict} forgotten"
-        );
-    }
-    Ok(())
-}
-
-fn substituted(repo: &Repo, plan: &mut Plan, snap: &Snapshot) -> Result<()> {
-    plan.standings = Default::default();
-    let review = listed_as(plan, snap, 2)?;
-    let origin = begun(repo, 23)?;
-    let model = Leaning {
-        reason: "incomplete",
-        says: [("spare", vec![(0, json!([]))]), (GLM, vec![])],
-        odd: (0, Value::Null),
-        down: Some(GLM),
-        cut_off: None,
-        asked: vec![],
-    };
-    let sandbox = Disposable::new(sample(Runtime::Bun))?;
-    let mut team = Team { model, sandbox };
-    for down in [Some(GLM), None] {
-        team.model.down = down;
-        team.model.asked.clear();
-        let mut sheet = Sheet {
-            origin: Some(origin.clone()),
-            ..Default::default()
-        };
-        let reply = team.execute(&review, plan, snap, &mut sheet)?;
-        assert!(matches!(reply, Reply::Parted { refused, .. } if refused == [0]));
-    }
-    let asked = &team.model.asked;
-    assert!(!asked.is_empty());
-    let is_told = |(voter, gone): &(String, Value)| voter == GLM && *gone == json!([0]);
-    assert!(asked.iter().all(is_told), "a saved veto untold: {asked:?}");
     Ok(())
 }
 

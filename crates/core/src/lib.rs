@@ -165,8 +165,6 @@ pub struct Change {
 pub struct Candidate {
     pub proof: Proof,
     pub edit: Edit,
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub is_read: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -485,11 +483,7 @@ impl Step {
             (Judge(_) | Review(_), Reply::Judge(false) | Reply::WrongInvariant) => Stop(Refuted),
             (Judge(_) | Review(_), Reply::SourcesDisagree) => Stop(Disputed),
             (Judge(_) | Review(_), Reply::InvalidProbe) => Stop(Unproven),
-            (Repair(proof), Reply::Repair(Some(edit))) => Verify(Candidate {
-                proof,
-                edit,
-                is_read: false,
-            }),
+            (Repair(proof), Reply::Repair(Some(edit))) => Verify(Candidate { proof, edit }),
             (Repair(_), Reply::Repair(None)) => Stop(NoRepair),
             (Prove(_), Reply::Installed(false)) => Stop(NoRepair),
             (Prove(claim), Reply::Updated(fix))
@@ -502,11 +496,14 @@ impl Step {
             (Verify(candidate), Reply::Verify { checks, probes })
                 if candidate.proof.update.is_none() =>
             {
-                candidate.after_checks(verified(checks, &probes))
+                match verified(checks, &probes) {
+                    true => Review(candidate),
+                    false => Stop(Regression),
+                }
             }
             (Review(candidate), Reply::Review(true)) => Publish(candidate),
             (Verify(whole) | Review(whole), Reply::Parted { refused, fits }) => {
-                whole.without(&refused, fits, previous == Some(Action::Review))
+                whole.without(&refused, fits)
             }
             (Review(_), Reply::Review(false)) => Stop(Rejected),
             (Publish(_), Reply::Publish { .. }) => Stop(Ready),
@@ -515,9 +512,7 @@ impl Step {
         assert!(is_parted || previous != next.action());
         assert!(is_parted || matches!(next, Stop(_)) || next.kind() >= kind);
         assert!(previous.is_some() && !next.is_front() && next != Baseline);
-        if let Publish(fix) = &next {
-            assert!(fix.is_read || previous == Some(Action::Review));
-        }
+        assert!(!matches!(next, Publish(_)) || previous == Some(Action::Review));
         assert!(!matches!(next, Review(_)) || previous == Some(Action::Verify));
         Ok(next)
     }

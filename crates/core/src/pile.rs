@@ -376,16 +376,6 @@ impl Edit {
 }
 
 impl Candidate {
-    pub(crate) fn after_checks(self, has_passed: bool) -> Step {
-        assert!(!self.proof.failure.is_empty());
-        assert!(self.proof.is_plain() || !self.is_read);
-        match has_passed {
-            true if self.is_read => Step::Publish(self),
-            true => Step::Review(self),
-            false => Step::Stop(crate::Outcome::Regression),
-        }
-    }
-
     pub fn part(&self, refused: &[usize]) -> Option<Self> {
         assert!(!refused.is_empty());
         let proof = self.proof.without(refused)?;
@@ -393,16 +383,14 @@ impl Candidate {
         Some(Self {
             proof,
             edit: self.edit.without(refused)?,
-            is_read: self.is_read,
         })
     }
 
-    pub(crate) fn without(&self, refused: &[usize], fits: bool, is_read: bool) -> Step {
+    pub(crate) fn without(&self, refused: &[usize], fits: bool) -> Step {
         assert!(!self.proof.rest.is_empty());
         let part = self.part(refused).filter(|_| fits);
         let proof = self.proof.without(refused).map(Step::Repair);
         assert!(part.is_none() || proof.is_some());
-        let part = part.map(|part| Self { is_read, ..part });
         let next = part.map(Step::Verify).or(proof);
         next.unwrap_or(Step::Stop(crate::Outcome::Rejected))
     }
@@ -425,7 +413,6 @@ impl Candidate {
         Self {
             proof: proof.expect("a bug of this list"),
             edit,
-            is_read: false,
         }
     }
 }

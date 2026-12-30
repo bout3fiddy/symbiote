@@ -181,11 +181,7 @@ fn fast_verify(
         update: None,
         rest: vec![],
     };
-    let step = Step::Verify(Candidate {
-        proof,
-        edit,
-        is_read: false,
-    });
+    let step = Step::Verify(Candidate { proof, edit });
     let mut sheet = Sheet {
         fast: true,
         ..Default::default()

@@ -55,7 +55,6 @@ fn verdicts(repo: &Repo, case: Sample) -> Result<()> {
             rest: vec![],
         },
         edit: whole(snapshot.path(), case.fix())?,
-        is_read: false,
     });
     for (answers, back, blamed) in [
         ([PASSED, PASSED], None, None),
@@ -172,7 +171,6 @@ fn beside(source: &Repo, case: Sample) -> Result<()> {
         Ok::<_, anyhow::Error>(Step::Verify(Candidate {
             proof,
             edit: whole(snapshot.path(), edits(changes))?,
-            is_read: false,
         }))
     };
     let (alone, both) = (fix(&[own])?, fix(&[own, other])?);

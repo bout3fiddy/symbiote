@@ -84,11 +84,7 @@ fn judged(
         rest: vec![],
     };
     let edit = whole(snapshot.path(), case.fix())?;
-    let step = Step::Verify(Candidate {
-        proof,
-        edit,
-        is_read: false,
-    });
+    let step = Step::Verify(Candidate { proof, edit });
     let (mut sandbox, mut known) = (Disposable::new(case)?, Default::default());
     let ways = [(false, first), (false, later), (true, later)];
     for (is_fast, trips) in ways.into_iter().take(4 - checks.len()) {

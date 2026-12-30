@@ -580,7 +580,7 @@ impl Round {
             ensure!(!is_held, "the update has to be resolved on a newer main");
             return Ok(false);
         }
-        let (mut run, plan, snapshot) = match self.on_main(controller) {
+        let (run, plan, snapshot) = match self.on_main(controller) {
             Ok(Some(moved)) => moved,
             Err(why) if is_held => return Err(why),
             _ => return Ok(false),
@@ -600,14 +600,6 @@ impl Round {
                 self.next.step = self.next.step.clone().untested();
             }
             _ => return Ok(false),
-        }
-        if let Step::Verify(fix) = &mut self.next.step {
-            let changed = run.changed.clone();
-            let rest = fix.proof.rest.iter().map(|one| one.target.clone());
-            run.changed.extend(rest);
-            let moved = controller.repo.moved(&run, &self.plan.base.head)?;
-            run.changed = changed;
-            fix.is_read &= moved.is_empty();
         }
         let is_kept = plan.kept_test.is_ok();
         self.next.attempts.is_renewed |= is_kept;
