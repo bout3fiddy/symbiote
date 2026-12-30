@@ -267,8 +267,14 @@ impl<'a> Controller<'a> {
             done => done,
         };
         let done = match done {
-            Turn::Step(round) if matches!(round.next.step, Step::Publish(_)) => {
-                round.hand_over(self, workers)?
+            Turn::Step(mut round) if matches!(round.next.step, Step::Publish(_)) => {
+                assert!(round.ticket.id > 0);
+                assert!(round.row.is_some());
+                if (self.options.stop)() || !round.enter(self, Action::Publish, false)? {
+                    Turn::Step(round)
+                } else {
+                    round.run(self, workers)?
+                }
             }
             done => done,
         };
@@ -781,19 +787,6 @@ impl Round {
         Ok(is_begun)
     }
 
-    fn hand_over(
-        mut self: Box<Self>,
-        controller: &mut Controller<'_>,
-        workers: &mut impl Workers,
-    ) -> Result<Turn> {
-        assert!(self.ticket.id > 0);
-        assert!(self.row.is_some());
-        if (controller.options.stop)() || !self.enter(controller, Action::Publish, false)? {
-            return Ok(Turn::Step(self));
-        }
-        self.run(controller, workers)
-    }
-
     fn run(
         mut self: Box<Self>,
         controller: &mut Controller<'_>,
@@ -1045,11 +1038,8 @@ impl Round {
         changed: Option<Vec<String>>,
     ) -> Result<()> {
         assert!(self.ticket.proposal.is_none());
-        if let Some(why) = sheet
-            .meter
-            .summary
-            .clone()
-            .filter(|_| reply.repair_failed())
+        if reply.repair_failed()
+            && let Some(why) = &sheet.meter.summary
         {
             let all = step.rest().iter().zip(1..);
             let all = all.map(|(one, nr)| (one.run, nr, why.clone()));

@@ -202,12 +202,9 @@ impl Repo {
         );
         type Paused = (u64, Value, Rank, Option<Severity>, u64, u8);
         let mut paused = db.read::<Paused>(&sql, (now_ms, only_requested))?;
+        let ordinary_ms = (!is_fast).then_some(now_ms);
         paused.sort_by_key(|(_, _, _, harm, since, _)| {
-            Priority::on_turn(
-                harm.unwrap_or_default(),
-                *since,
-                (!is_fast).then_some(now_ms),
-            )
+            Priority::on_turn(harm.unwrap_or_default(), *since, ordinary_ms)
         });
         assert!(paused.len() <= state::HISTORY_MAX);
         assert!(paused.iter().all(|(run, ..)| *run > 0));

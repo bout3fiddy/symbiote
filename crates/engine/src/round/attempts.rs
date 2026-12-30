@@ -31,16 +31,6 @@ pub(super) struct Attempts {
 }
 
 impl Attempts {
-    fn resume(&mut self, known: Known) {
-        assert!(!self.retries.known);
-        assert_eq!(self.retries.repairs, 0);
-        self.retries.known = true;
-        self.approval = known.approval;
-        self.approved_failure = known.failure;
-        self.approved_patch = known.patch.filter(|diff| !diff.is_empty());
-        self.case = known.case;
-    }
-
     pub(super) fn judge_anew(&mut self, step: &Step) {
         let Step::Judge(proof) = step else {
             return;
@@ -70,12 +60,8 @@ impl Attempts {
             _ => vec![],
         };
         assert!(exclude_models.iter().all(|model| !model.is_empty()));
-        if matches!(step, Step::Review(_)) {
-            assert!(
-                self.author
-                    .as_ref()
-                    .is_none_or(|m| exclude_models.contains(m))
-            );
+        if let (Step::Review(_), Some(author)) = (step, &self.author) {
+            assert!(exclude_models.contains(author));
         }
         let mut correction = self.correction.take();
         let is_told = correction.is_some() || matches!(step, Step::Repair(_));
@@ -148,7 +134,7 @@ impl Attempts {
         let told = sheet.correction.as_ref();
         let guard = told.and_then(|told| told["failed_guard"]["title"].as_str());
         let guard = guard.map(|title| format!("It broke an earlier repair: {title}"));
-        let detail = sheet.correction.as_ref().and_then(detail).map(|v| match v {
+        let detail = told.and_then(detail).map(|v| match v {
             Value::String(text) => text,
             other => other.to_string(),
         });
@@ -193,10 +179,8 @@ impl Attempts {
         } else {
             details
         };
-        let failed_tests = details
-            .get("failed_tests")
-            .cloned()
-            .unwrap_or_else(|| json!([]));
+        let empty = json!([]);
+        let failed_tests = details.get("failed_tests").unwrap_or(&empty);
         self.correction = Some(json!({
             "retry": self.retries.repairs,
             "prior": prior,
@@ -286,10 +270,17 @@ impl Round {
         let refused: BTreeSet<_> = refused
             .map(|patches: Vec<_>| patch_digest(&patches))
             .collect();
-        assert!(self.next.attempts.failed_edit_hashes.is_empty());
+        let attempts = &mut self.next.attempts;
+        assert!(attempts.failed_edit_hashes.is_empty());
         assert!(refused.len() <= known.refused.len());
-        self.next.attempts.failed_edit_hashes = refused;
-        self.next.attempts.resume(known);
+        attempts.failed_edit_hashes = refused;
+        assert!(!attempts.retries.known);
+        assert_eq!(attempts.retries.repairs, 0);
+        attempts.retries.known = true;
+        attempts.approval = known.approval;
+        attempts.approved_failure = known.failure;
+        attempts.approved_patch = known.patch.filter(|diff| !diff.is_empty());
+        attempts.case = known.case;
     }
 
     pub(super) fn changed(
