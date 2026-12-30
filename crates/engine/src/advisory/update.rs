@@ -1,4 +1,4 @@
-use super::AdvisoryLedger;
+use super::{AdvisoryLedger, DAY_MS, Schedule};
 use crate::git::scratch;
 use crate::line::Bug;
 use crate::line::Draft;
@@ -115,8 +115,9 @@ impl Repo {
         &self,
         ledger: &AdvisoryLedger,
         runtime: Option<Runtime>,
+        now_ms: u64,
         check: &dyn Fn() -> Result<()>,
-    ) -> Result<()> {
+    ) -> Result<Schedule> {
         let mut wanted = BTreeMap::new();
         for item in &ledger.items {
             if let Some(update) = candidate(ledger, item) {
@@ -151,7 +152,12 @@ impl Repo {
             }
         }
         assert!(drafts.len() <= ledger.items.len());
-        self.list_updates(&drafts, check)
+        let at_ms = ledger.scanned_ms.saturating_add(DAY_MS);
+        let schedule = Schedule {
+            at_ms,
+            has_work: false,
+        };
+        self.list_updates(&drafts, (now_ms, schedule), check)
     }
 }
 

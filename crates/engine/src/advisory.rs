@@ -7,6 +7,7 @@ mod update;
 use crate::{Base, Plan, Repo, Runtime, Snapshot, now_ms};
 use anyhow::{Result, ensure};
 use cache::Cached;
+pub use cache::{Revision, revision};
 use inventory::Locked;
 pub use pages::{BATCH_MAX, Page, Query, named};
 pub use report::Report;
@@ -97,7 +98,12 @@ pub fn scan(
 
 pub enum Due {
     Now(Wanted),
-    At(u64),
+    At(Schedule),
+}
+
+pub struct Schedule {
+    pub at_ms: u64,
+    pub has_work: bool,
 }
 
 pub struct Wanted {
@@ -125,10 +131,9 @@ pub fn due(
     if let Some(saved) = cache::load(repo)?
         && saved.is_current(source, &locked, now_ms)
     {
-        let at_ms = saved.ledger.scanned_ms.saturating_add(DAY_MS);
-        assert!(at_ms > now_ms);
-        repo.line_up_updates(&saved.ledger, runtime, check)?;
-        return Ok(Due::At(at_ms));
+        let next = repo.line_up_updates(&saved.ledger, runtime, now_ms, check)?;
+        assert!(next.at_ms > now_ms);
+        return Ok(Due::At(next));
     }
     Ok(Due::Now(Wanted {
         head,
@@ -143,14 +148,14 @@ pub fn record(
     (wanted, records): (Wanted, Vec<AdvisoryRecord>),
     now_ms: u64,
     check: &dyn Fn() -> Result<()>,
-) -> Result<bool> {
+) -> Result<Option<Schedule>> {
     assert!(!source.is_empty());
     assert!(!wanted.head.is_empty());
     let head = repo.base()?.head;
     let is_moved = head != wanted.head
         && inventory::collect_locked(repo, &head, check)?.hash != wanted.locked.hash;
     if is_moved || cache::is_overtaken(repo, wanted.began_ms, now_ms) {
-        return Ok(false);
+        return Ok(None);
     }
     let entry = Cached {
         source: source.to_owned(),
@@ -158,8 +163,8 @@ pub fn record(
         review: None,
     };
     cache::save(repo, &entry)?;
-    repo.line_up_updates(&entry.ledger, runtime, check)?;
-    Ok(true)
+    repo.line_up_updates(&entry.ledger, runtime, now_ms, check)
+        .map(Some)
 }
 
 fn ledger(

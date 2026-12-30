@@ -1,6 +1,7 @@
 use super::basis::shelved;
 use super::told::SEARCHED;
 use super::*;
+use crate::advisory::Schedule;
 use crate::learning::SECOND_READER;
 use crate::project::{FILES_MAX, Inventory};
 use std::cmp::Reverse;
@@ -43,17 +44,17 @@ const RESTING: &str = "SELECT count(*) FILTER (WHERE line.state = 'done'
             OR run.record ->> '$.feedback' <> 'useful'
             OR run.record ->> '$.delivery.note' IS NOT NULL
             OR line.outcome = 'landed' AND line.body ->> '$.update.from' = ?1 ->> '$.from'
-            OR line.outcome NOT IN ('stale', 'interrupted', 'landed')
-                AND line.body ->> '$.update.from' = ?1 ->> '$.from'
-                AND line.body ->> '$.update.lock' = ?1 ->> '$.lock'
-                AND run.record ->> '$.finished_ms' + (?3 << min(16, (
+        )),
+        coalesce(max(run.record ->> '$.finished_ms' + (?3 << min(16, (
                     SELECT count(*) FROM line AS earlier WHERE earlier.id < line.id
                         AND earlier.body ->> '$.update.package' = ?1 ->> '$.package'
                         AND earlier.outcome NOT IN ('stale', 'interrupted')
                         AND earlier.body ->> '$.update.from' = ?1 ->> '$.from'
                         AND earlier.body ->> '$.update.to' = ?1 ->> '$.to'
                         AND earlier.body ->> '$.update.lock' = ?1 ->> '$.lock'
-                ))) > ?2)),
+                )))) FILTER (WHERE line.outcome NOT IN ('stale', 'interrupted', 'landed')
+                AND line.body ->> '$.update.from' = ?1 ->> '$.from'
+                AND line.body ->> '$.update.lock' = ?1 ->> '$.lock'), 0),
         coalesce(max(line.after_ms) FILTER (WHERE line.after_ms > ?2
             AND line.body ->> '$.update.from' = ?1 ->> '$.from'), 0)
     FROM line LEFT JOIN run ON run.id = line.run
@@ -71,7 +72,7 @@ const UNWANTED: &str = "UPDATE line SET state = 'done', outcome = 'stale'
             AND value ->> 4 = line.body ->> '$.update.section')";
 const WANTED: &str = "UPDATE line SET after_ms = ?3,
         words = ?2 ->> '$.words', body = ?2 ->> '$.body'
-    WHERE id = ?1 AND state = 'waiting'";
+    WHERE id = ?1 AND state = 'waiting' AND (after_ms <> ?3 OR body <> ?2 ->> '$.body')";
 const UNCOVERED: &str = "UPDATE line SET state = 'waiting', outcome = NULL, tries = 0,
         after_ms = 0, body = json_remove(body, '$.covered_by')
     WHERE kind = 'invariant' AND outcome = 'duplicate'
@@ -99,27 +100,36 @@ struct Due {
     looks: Vec<(Option<u64>, Draft)>,
 }
 
-fn waiting(db: &Connection, update: &Update, now_ms: u64) -> Result<Option<u64>> {
+fn waiting(
+    db: &Connection,
+    update: &Update,
+    now_ms: u64,
+    schedule: &mut Schedule,
+) -> Result<Option<u64>> {
     let asked = (json!(update).to_string(), now_ms, DAY_MS);
-    let (blocked, after): (bool, u64) =
-        db.query_row(RESTING, asked, |row| Ok((row.get(0)?, row.get(1)?)))?;
+    let (blocked, retry, after): (bool, u64, u64) = db.query_row(RESTING, asked, |row| {
+        Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+    })?;
     assert!(!update.package.is_empty());
     assert!(after == 0 || after > now_ms);
-    Ok((!blocked).then_some(after))
+    if !blocked && retry.max(after) > now_ms {
+        schedule.at_ms = schedule.at_ms.min(retry.max(after));
+    }
+    Ok((!blocked && retry <= now_ms).then_some(after))
 }
 
 impl Repo {
     pub(crate) fn list_updates(
         &self,
         drafts: &[Draft],
+        (now, mut schedule): (u64, Schedule),
         check: &dyn Fn() -> Result<()>,
-    ) -> Result<()> {
+    ) -> Result<Schedule> {
         self.change(|db| {
             check()?;
             for state in ["taken", "waiting"] {
                 assert!(db.execute(KEYED, [state])? <= OPEN_MAX as usize);
             }
-            let now = crate::now_ms()?;
             let mut open = BTreeMap::new();
             for draft in drafts {
                 let Body::Bug(bug) = &draft.body else {
@@ -127,7 +137,7 @@ impl Repo {
                 };
                 let update = bug.update.as_deref().context("missing update")?;
                 let key = draft.same();
-                if let Some(after) = waiting(db, update, now)? {
+                if let Some(after) = waiting(db, update, now, &mut schedule)? {
                     let rank = (after, Reverse(bug.severity()));
                     if open.get(&key).is_none_or(|(best, _, _)| rank < *best) {
                         open.insert(key, (rank, draft, update));
@@ -144,12 +154,16 @@ impl Repo {
             assert!(open.len() <= drafts.len());
             let gone = db.execute(UNWANTED, [json!(keys).to_string()])?;
             assert!(gone <= OPEN_MAX as usize);
+            let last: u64 =
+                db.query_row("SELECT coalesce(max(id), 0) FROM line", [], |r| r.get(0))?;
             for ((after, _), draft, _) in open.into_values() {
                 let id = add(db, draft)?;
                 let record = database::record(draft, ROW_BYTES_MAX)?;
-                assert!(db.execute(WANTED, (id, record, after))? <= 1);
+                let changed = db.execute(WANTED, (id, record, after))?;
+                assert!(changed <= 1);
+                schedule.has_work |= after == 0 && (id > last || changed == 1);
             }
-            Ok(())
+            Ok(schedule)
         })
     }
 

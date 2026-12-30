@@ -121,6 +121,10 @@ pub fn run<H: Host>(repo: &Repo, settings: &Settings, host: &H) -> Result<()> {
                 look_out(
                     (repo, settings.runtime),
                     || host.advisories(),
+                    || {
+                        let socket = notice::socket(&settings.home, repo);
+                        let _ = notice::tell(&socket, WORK);
+                    },
                     is_ready,
                     is_over,
                 )

@@ -284,6 +284,35 @@ fn waits(variant: &'static str) -> Result<()> {
 
 const LATER: Hole = ("GHSA-zod", "4.0.0", "4.6.7");
 
+fn scheduled() -> Result<()> {
+    use symbiote_engine::advisory::scan;
+    use symbiote_service::{LOOK_AGAIN_MS, Look};
+    let dir = tempdir()?;
+    let repo = project(dir.path(), PLAIN)?;
+    let mut look = Look::default();
+    let mut turn = |at| {
+        let signal = look.turn(&repo, || Known(vec![]), &|| at, &|| false)?;
+        assert!(!look.is_looking(), "fetched instead of reading the report");
+        Ok::<_, anyhow::Error>(signal)
+    };
+    scan(&repo, &mut Known(vec![]), None, None, true)?;
+    let now = now_ms()?;
+    assert!(!turn(now)?);
+    scan(&repo, &mut Known(vec![CURED]), None, None, true)?;
+    assert!(turn(now + LOOK_AGAIN_MS)?, "missed a replacement report");
+    assert!(!turn(now + 2 * LOOK_AGAIN_MS)?, "woke twice");
+    let run = worked(&repo, Says::No, &[CURED])?;
+    assert_eq!(run.outcome, Outcome::Rejected);
+    let at = now + 5 * LOOK_AGAIN_MS;
+    let ended = "UPDATE run SET record = json_set(record, '$.finished_ms', ?1) WHERE id = ?2";
+    assert_eq!(repo.write(ended, (at - DAY_MS, run.ticket.id))?, 1);
+    assert!(!turn(now + 3 * LOOK_AGAIN_MS)?);
+    assert!(!turn(at - 1)?, "retried early");
+    assert!(turn(at)?, "missed the retry deadline");
+    assert!(!turn(at + LOOK_AGAIN_MS)?, "repeated a wake");
+    Ok(())
+}
+
 fn retired() -> Result<()> {
     let dir = tempdir()?;
     let young = Case {
@@ -553,6 +582,7 @@ pub(in super::super) fn replay() -> Result<()> {
     sealed(&project(dir.path(), with("big"))?)?;
     kept_rows()?;
     retired()?;
+    scheduled()?;
     survivors()?;
     refusal_kept()?;
     partly()?;

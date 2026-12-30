@@ -126,3 +126,30 @@ pub(super) fn save(repo: &Repo, entry: &Cached) -> Result<()> {
     ensure!(bytes.len() <= LEDGER_BYTES_MAX, "oversized advisory ledger");
     atomic(&repo.state_dir, FILE, &bytes)
 }
+
+#[derive(PartialEq)]
+pub struct Revision {
+    head: String,
+    ledger: Option<(u64, std::time::SystemTime)>,
+    open: Vec<(u64, u64)>,
+}
+
+pub fn revision(repo: &Repo) -> Result<Revision> {
+    use std::os::unix::fs::MetadataExt;
+    let path = repo.state_dir.join(FILE);
+    let ledger = match path.metadata() {
+        Ok(info) => Some((info.ino(), info.modified()?)),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+        Err(error) => return Err(error.into()),
+    };
+    let sql = "SELECT json_array(id, after_ms) FROM line WHERE kind = 'bug'
+        AND state <> 'done' AND body ->> '$.update' IS NOT NULL ORDER BY id";
+    let open: Vec<(u64, u64)> = repo.read(sql, [])?;
+    assert!(open.is_sorted());
+    assert!(open.iter().all(|(id, _)| *id > 0));
+    Ok(Revision {
+        head: repo.base()?.head,
+        ledger,
+        open,
+    })
+}

@@ -364,7 +364,7 @@ fn looked_as(repo: &Repo, holes: &[Hole], run: Option<Runtime>) -> Result<Vec<Ro
     if let Due::Now(wanted) = due(repo, ("known", run), now_ms()?, &check)? {
         let records = source.fetch(wanted.packages())?;
         let is_kept = record(repo, ("known", run), (wanted, records), now_ms()?, &check)?;
-        assert!(is_kept, "the look was overtaken");
+        assert!(is_kept.is_some(), "the look was overtaken");
     }
     let mut rows = repo.rows(Some(Kind::Bug), None)?;
     rows.retain(|row| row.outcome.is_none());
