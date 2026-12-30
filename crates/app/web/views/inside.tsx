@@ -4,7 +4,8 @@ import type { AreaCare, Mood, Shown } from '../care'
 import { areas_by, is_bad, mood_of, mood_words, reasons_of, risky, shown_of, solid } from '../care'
 import { look_of, Moving, workers_of } from '../crew'
 import type { Facts } from '../facts'
-import { ago, base, cost, is_early, many, money, span, stage_of, wrote, tries } from '../facts'
+import { action_of, ago, base, cost, is_early, many, money, since, span, stage_of, wrote, tries } from '../facts'
+import { coloured } from '../colours'
 import { severity_of } from '../health'
 import { name_of } from '../invariants'
 import { hits_of, scene_of, Stand } from '../stand'
@@ -15,7 +16,9 @@ import { use_live, use_writing } from '../live'
 import type { Hop, Move } from '../moves'
 import { rules_in, said_of } from '../moves'
 import { Pop } from '../pop'
+import type { Run } from '../store'
 import { useAnswer } from '../store'
+import type { Told } from '../story'
 import { doing, proof_of } from '../story'
 import { short, told as prose } from '../text'
 import { Wide } from '../whole'
@@ -185,6 +188,34 @@ function log_command(command: string) {
   return lines.length > command_most ? [...shown, { n: null, text: '', tone: 'gap' }] : shown
 }
 
+const thinks = ['hunt', 'repair', 'review']
+const fixing = ['repair', 'verify', 'review', 'publish']
+const turned_down = ['rejected', 'checks_failed', 'probe_failed']
+const first_lines = 24
+
+function Refused({ run, told }: { run: Run; told: Told }) {
+  const at = action_of(run) === 'repair' ? run.steps.findLastIndex(({ result }) => turned_down.includes(result)) : -1
+  const said = told.run.stages[at]?.meter?.summary ?? ''
+  if (!said) return <></>
+  return <Part title="Why the last fix was turned down"><div class="refused"><Prose blocks={prose(said.split(' | ')[0]!, 420)} /></div></Part>
+}
+
+function Known({ run, told, text }: { run: Run; told: Told; text: string }) {
+  const { proof, edit } = proof_of(told)
+  const is_fixing = fixing.includes(action_of(run))
+  const options = is_fixing ? ['The code', ...(proof.claim?.probe ?? proof.probe ? ['The test'] : []), ...(edit ? ['The fix'] : [])] : []
+  const [picked, pick] = useState('')
+  const view = options.includes(picked) ? picked : edit && action_of(run) !== 'repair' ? 'The fix' : 'The code'
+  const lines = useMemo(() => (is_fixing || !text ? [] : coloured(text, run.file).slice(0, first_lines).map((bits, k) => ({ n: k + 1, text: '', tone: '', bits }))), [is_fixing, text])
+  if (!is_fixing) return lines.length ? <Part title={base(run.file)}><Code says={[]} lines={lines} /></Part> : <></>
+  return (
+    <>
+      <div onClick={(e) => pick((e.target as Element).closest('a')?.getAttribute('layer-name') ?? view)}><Choice options={options} value={view} hrefs={[]} /></div>
+      <CodeOf run={run} told={told} view={view} />
+    </>
+  )
+}
+
 function RunIn({ facts, id, now }: { facts: Facts; id: number; now: number }) {
   const live = use_live(facts).get(id)
   const text = use_writing(facts).get(id) ?? ''
@@ -210,17 +241,19 @@ function RunIn({ facts, id, now }: { facts: Facts; id: number; now: number }) {
     <>
       <div class="told">
         <Agent size={60} does={text ? 'write' : hop ? look_of(hop.verb, stage_of(run)) : stage_of(run)} wears={stage_of(run)} mood={going ? 'awake' : 'asleep'} seed={id} />
-        <div><Words kind="title">{!going ? 'This agent is done' : text ? 'Writing rules' : hop ? said_of(hop) : doing(run)}</Words><Words firm tone="quiet">{[is_early(run) ? '' : stage_of(run), span(now - run.started_ms), live ? many(live.total, 'command') : ''].filter(Boolean).join(', ')}</Words>{why && <Words kind="small" tone="quiet">{why}</Words>}</div>
+        <div><Words kind="title">{!going ? 'This agent is done' : text ? 'Writing rules' : hop ? said_of(hop) : thinks.includes(action_of(run)) ? 'Thinking' : doing(run)}</Words><Words firm tone="quiet">{[is_early(run) ? '' : stage_of(run), span(now - since(run)), live ? many(live.total, 'command') : ''].filter(Boolean).join(', ')}</Words>{why && <Words kind="small" tone="quiet">{why}</Words>}</div>
       </div>
       {text && <Part title="What it is writing" note=""><div class="list">{rules_in(text).map((rule, k, all) => <div key={k} class="said"><Typed text={rule} is_last={k === all.length - 1} /></div>)}</div></Part>}
       <Changes facts={facts} run={run} going={going} />
-      {!live && !text && <Empty title={going ? 'No command yet' : 'Nothing to watch'} body="" mood={going ? 'awake' : 'asleep'} />}
+      {going && told && <Refused run={run} told={told} />}
+      {!live && !text && (!going || is_early(run)) && <Empty title={going ? 'No command yet' : 'Nothing to watch'} body="" mood={going ? 'awake' : 'asleep'} />}
       {source && hop?.path && lines > 1 && <Part title={base(path)} note={hits ? (hits.length ? many(hits.length, 'match', 'matches') : `${code?.none}.`) : hop.to > 0 ? `Lines ${hop.from} to ${Math.min(hop.to, lines)}` : many(lines, 'line')}>
         <div><Wide>{(wide) => <Strand lines={lines} marks={marks} ground="bare" wide={wide} />}</Wide></div>
         {code && code.rows.length > 0 && <div class="tall"><Stand key={code.key} scene={code} does={look_of(hop.verb, stage_of(run))} wears={stage_of(run)} seed={id} /></div>}
         {['repair', 'verify'].includes(run.steps.at(-1)?.action ?? '') && <Words kind="small" tone="quiet">Before the agent's changes</Words>}
       </Part>}
       {command.length > 0 && <Part title="The command" note={shown!.move.is_done ? (shown!.move.code ? `Failed, code ${shown!.move.code}` : '') : 'Running'}><Code says={[]} lines={command} /></Part>}
+      {going && !is_early(run) && (told ? <Known run={run} told={told} text={live ? '' : source?.text ?? ''} /> : !live && <div class="wait" />)}
       {live && live.past.length > 1 && <Part title="Where it has been" note=""><div class="list" onClick={(e) => {
         const at = (e.target as Element).closest('[data-past]')?.getAttribute('data-past')
         if (at != null) hold(at === held ? '' : at)
