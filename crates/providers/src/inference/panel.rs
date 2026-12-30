@@ -27,9 +27,10 @@ const UNQUOTED: &str = "An invariant is only wrong with quotes: rule, words of t
     and path names it. Something is missing, is not there, or both say the same. Without such \
     words the invariant is right: go on with it as it is.";
 
-const UNCLEAR: &str = "Your verdict on the listed bugs is not clear. Answer again in the form \
-    that was asked for: every number exactly once, no number that is not there, and no bug \
-    named in an approval.";
+const CHANGES_RETRY: &str = "Approve with \"bugs\":[]. For a refusal list only the responsible \
+    bug numbers, once each. Refuse with [] only if you cannot trace the cause. It rejects all.";
+const EACH_RETRY: &str = "Return one verdict per bug in \"bugs\". Give each listed \"nr\" once, \
+    with approve, reason and summary.";
 
 struct Ballot {
     job: Action,
@@ -857,6 +858,10 @@ fn vote(
     };
     let is_told = stage["own_test"].is_string();
     let mut left = None;
+    let retry = match question {
+        CHANGES => CHANGES_RETRY,
+        _ => EACH_RETRY,
+    };
     let is_clear = |said: &Value| count == 1 || Opinion::each(said, question, count).is_some();
     let outcome = task.checked(model, stage, local, |said, _, desk| {
         let each = said["bugs"].as_array().filter(|_| count > 1);
@@ -867,7 +872,7 @@ fn vote(
         if count > 1 {
             said = said.and_then(|said| lead_quotes(task, said));
         }
-        Ok(said.and_then(|said| is_clear(&said).then_some(said).ok_or(UNCLEAR)))
+        Ok(said.and_then(|said| is_clear(&said).then_some(said).ok_or(retry)))
     });
     assert!(
         local

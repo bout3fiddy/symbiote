@@ -432,8 +432,12 @@ impl Model for Listing {
         model::scripted(input, |request| {
             let usage = json!({"input_tokens":10,"output_tokens":5});
             let yes = json!({"approve": true, "reason": "supported", "summary": "x"});
-            if request.to_string().contains("Compare the whole patch") {
-                return Ok(metered_response(yes, usage));
+            let changes = request.to_string().contains("Compare the whole patch");
+            let messages = request["messages"].as_array().context("missing messages")?;
+            if let Some(last) = messages.last().filter(|_| messages.len() > 3) {
+                let retry = last["content"].as_str().context("missing correction")?;
+                assert_eq!(retry.contains("only the responsible"), changes);
+                assert_eq!(retry.contains("one verdict per bug"), !changes);
             }
             let is_own = |(who, _): &&(&str, _)| match *who {
                 "spare" => ![ERGO, GLM].contains(&&*voter),
@@ -441,15 +445,24 @@ impl Model for Listing {
             };
             let says = self.says.iter().find(is_own);
             let says = says.map_or(&[][..], |(_, says)| says);
-            let is_vague = std::mem::take(&mut self.is_vague);
+            let answers = changes == (self.reason == "regression");
+            let is_vague = answers && std::mem::take(&mut self.is_vague);
+            if changes {
+                if !answers || says.is_empty() {
+                    return Ok(metered_response(yes, usage));
+                }
+                let bugs = if is_vague { &[1, 1][..] } else { says };
+                let no = json!({"approve":false,"reason":self.reason,"summary":"x","bugs":bugs});
+                return Ok(metered_response(no, usage));
+            }
             let bugs = (0..2).rev().map(|nr| {
                 let ways = json!([{"way": "x", "where": "a.ts:1", "closed": false}]);
-                let mut own = match says.contains(&nr) {
+                let mut own = match answers && says.contains(&nr) {
                     true => json!({"approve": false, "reason": self.reason, "summary": "x",
                         "ways": ways}),
                     false => yes.clone(),
                 };
-                own["nr"] = json!(nr + 7 * usize::from(is_vague));
+                own["nr"] = json!(nr + usize::from(is_vague && nr == 0));
                 own
             });
             let bugs: Vec<_> = bugs.collect();
@@ -486,10 +499,11 @@ fn together(plan: &mut Plan, snap: &Snapshot) -> Result<()> {
     let review = listed_as(plan, snap, 2)?;
     let (shown, unsure) = ("incomplete", "ambiguous");
     type Told = &'static [usize];
-    let cases: [(&str, [Told; 2], bool, usize, Told); 8] = [
+    let cases: [(&str, [Told; 2], bool, usize, Told); 9] = [
         (shown, [&[0, 1], &[]], false, 2, &[0, 1]),
         (shown, [&[0], &[]], false, 4, &[0]),
         (shown, [&[0], &[]], true, 5, &[0]),
+        ("regression", [&[1], &[]], true, 5, &[1]),
         (unsure, [&[1], &[1]], false, 5, &[1]),
         (unsure, [&[1], &[]], false, 5, &[]),
         ("invalid_probe", [&[1], &[1]], false, 5, &[1]),
