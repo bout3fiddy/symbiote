@@ -486,10 +486,10 @@ fn review(
         })
         .collect();
     let stage = json!({"instructions":COVERED, "request":{"catalogue":books,"new":new}});
-    let key = digest(&json!([stage, without]));
+    let who = coverage_name(task, &stage["request"], &without)?;
     let task = Exchange {
         id,
-        who: &format!("covered {key}"),
+        who: &who,
         prefix: "{}",
         stand_in: &|tried, meter| next(job, (&[], &without, 0), (tried, meter)),
         without: &without,
@@ -517,6 +517,33 @@ fn review(
         rule.filing.covered_by = covered;
     }
     Ok(())
+}
+
+fn coverage_name(task: Exchange<'_>, request: &Value, without: &[String]) -> Result<String> {
+    assert!(request["new"].is_array());
+    assert!(!without.is_empty());
+    let name = |instructions: &str| {
+        let stage = json!({"instructions":instructions, "request":request});
+        format!("covered {}", digest(&json!([stage, without])))
+    };
+    let current = name(COVERED);
+    if let Some(origin) = task.origin {
+        for who in origin.begun()? {
+            if who == current {
+                return Ok(current);
+            }
+            if who.starts_with("covered ")
+                && let Some((true, chat)) = origin.talk(&who)?
+                && let Some(text) = chat["messages"][2]["User"].as_str()
+                && let Ok(old) = serde_json::from_str::<Value>(text)
+                && let Some(told) = old["instructions"].as_str()
+                && name(told) == who
+            {
+                return Ok(who);
+            }
+        }
+    }
+    Ok(current)
 }
 
 fn coverage(data: &Value, books: &[Value], count: usize) -> Result<Vec<Option<u64>>> {

@@ -735,6 +735,11 @@ fn reviewed(repo: &Repo) -> Result<Row> {
     let (_, asked) = round(repo, action)?;
     let steps: Vec<_> = asked.iter().map(|one| one.0).collect();
     assert_eq!(steps, ["derive", "derive", "covered", "covered", "covered"]);
+    for (_, request) in &asked {
+        let prompt = stage_text(request);
+        assert!(prompt.contains("Keep plausible irreversible loss however rare"));
+        assert!(!prompt.contains("Omit rare"));
+    }
     corrected(&asked[1])?;
     let written = request(&asked[0])?;
     assert_eq!(written["action"], SAVE);
@@ -898,6 +903,39 @@ fn resumed_review() -> Result<()> {
     Ok(())
 }
 
+fn earlier_reader(repo: &Repo, writer: &Value) -> Result<()> {
+    use sha2::{Digest, Sha256};
+    let read = "SELECT json_array(who,json(record)) FROM talk WHERE who LIKE 'covered %'";
+    let mut saved = repo.read::<(String, Value)>(read, [])?;
+    assert_eq!(saved.len(), 1);
+    let (who, mut chat) = saved.pop().context("missing reader")?;
+    let opening = &mut chat["messages"][2]["User"];
+    let mut stage: Value = serde_json::from_str(opening.as_str().context("no opening")?)?;
+    stage["instructions"] = json!(r#"Earlier instructions {"answers":[]}"#);
+    *opening = json!(stage.to_string());
+    stage
+        .as_object_mut()
+        .context("no stage")?
+        .remove("model_discipline");
+    let key = json!([stage, [writer]]).to_string();
+    let hash = format!("{:x}", Sha256::digest(key));
+    let old = format!("covered {}", &hash[..who.len() - "covered ".len()]);
+    let origin = symbiote_engine::Origin {
+        project: repo.project(),
+        run: repo.last_run()?,
+        attempt: 1,
+        step: "derive".into(),
+    };
+    chat["copy"] = json!(symbiote_providers::machine::kept(
+        &origin,
+        &old,
+        &Default::default()
+    ));
+    let sql = "UPDATE talk SET who = ?1, record = ?2 WHERE who = ?3";
+    assert_eq!(repo.write(sql, (old, chat.to_string(), who))?, 1);
+    Ok(())
+}
+
 fn partial_answer() -> Result<()> {
     let dir = tempdir()?;
     let repo = start(dir.path())?;
@@ -925,6 +963,7 @@ fn partial_answer() -> Result<()> {
     let writer = &asked[0].1["model"];
     assert_ne!(*writer, asked[2].1["model"]);
     assert_ne!(*writer, asked[3].1["model"]);
+    earlier_reader(&repo, writer)?;
     wake(&repo)?;
     let (outcome, resumed) = round(&repo, |step, _, _| {
         assert_eq!(step, "covered");
@@ -932,6 +971,7 @@ fn partial_answer() -> Result<()> {
     })?;
     assert_eq!((outcome, resumed.len()), (Outcome::Written, 1));
     assert_eq!(resumed[0].1["model"], asked[3].1["model"]);
+    assert!(stage_text(&resumed[0].1).contains("Earlier instructions"));
     let rows = listed(&repo, Kind::Invariant)?;
     let row = rows.last().context("missing partial answer")?;
     assert_eq!(row.words, ONCE);
