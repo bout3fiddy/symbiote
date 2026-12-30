@@ -507,7 +507,13 @@ fn closely(
         local.over.extend(sheet.over);
     }
     let (left, right) = (left?, right?);
-    Ok(left.into_iter().zip(right).map(joined).collect())
+    let [has_left, has_right] = [&left, &right].map(|said| said.iter().any(Option::is_some));
+    let said: Said = left.into_iter().zip(right).map(joined).collect();
+    if has_left != has_right && said.iter().all(Option::is_none) {
+        let missing = [worse.who, still.who][usize::from(has_left)];
+        local.over.push(named(missing, voter, changes));
+    }
+    Ok(said)
 }
 
 fn halves(who: &str) -> [&'static str; 2] {

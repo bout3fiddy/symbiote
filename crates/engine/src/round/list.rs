@@ -108,7 +108,8 @@ fn put_back(db: &Saving<'_>, (run, row): (&Trace, u64), next: &Next) -> Result<(
         && (next.attempts.retries.repairs >= next.step.severity().rounds()
             || is_overspent(db, run.run.id, &next.step)?)
     {
-        return state::end(db, run.run.clone(), Outcome::NoRepair).map(drop);
+        let end = [Outcome::NoRepair, Outcome::Rejected][usize::from(run.is_just_refused())];
+        return state::end(db, run.run.clone(), end).map(drop);
     }
     line::hold(db, row, 0)?;
     let row = line::take(db, row, run.run.id, now_ms()?)?;
