@@ -224,7 +224,9 @@ impl Sandbox for Disposable {
         if let Some(fault) = self.fault {
             return Err(Unavailable(fault).into());
         }
-        let fresh = tempdir()?;
+        let home = tempdir()?;
+        let fresh = tempfile::tempdir_in(home.path())?;
+        let tmp = tempdir()?;
         assert!(!root.join(".env").exists(), "untracked input copied");
         for name in [self.case.path, self.case.manifest, RUNNER] {
             fs::create_dir_all(fresh.path().join(name).parent().context("path")?)?;
@@ -266,7 +268,9 @@ impl Sandbox for Disposable {
                 .current_dir(fresh.path())
                 .env_clear()
                 .env("PATH", path)
-                .env("HOME", self.cache.path())
+                .env("HOME", home.path())
+                .env("TMPDIR", tmp.path())
+                .env("SYMBIOTE_TMP", tmp.path())
                 .env("SYMBIOTE_OFFLINE", "1")
                 .env("GOPROXY", "off")
                 .env("GOTOOLCHAIN", "local")

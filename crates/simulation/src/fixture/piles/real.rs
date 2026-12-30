@@ -39,6 +39,7 @@ pub(super) fn replay() -> Result<()> {
     let dir = tempdir()?;
     let repo = project(dir.path(), FAR, &[])?;
     commit(&repo, "other.ts", Some(&late(None)))?;
+    isolated(&repo)?;
     apart(&repo).context("main moved the file of a listed bug")?;
     earlier(&repo).context("an earlier repair in the file of a listed bug")?;
     tell(&repo, FAR, &ordinary())?;
@@ -80,6 +81,34 @@ pub(super) fn replay() -> Result<()> {
         play.with_context(|| format!("play {nr}"))
     })
     .map(drop)
+}
+
+fn isolated(source: &Repo) -> Result<()> {
+    let dir = tempdir()?;
+    let repo = duplicate(&source.root, dir.path())?;
+    let cache = "import { existsSync, writeFileSync } from 'node:fs'
+        const files = ['.', process.env.HOME, process.env.TMPDIR].map(d => d + '/seen')
+        const warm = () => files.forEach(f => writeFileSync(f, 'ready'))
+        if (Bun.main.endsWith('/range.ts')) warm()
+        export const late = { one: 0, two: 0 }
+        export const cached = (n: number) => {
+            if (n === 10) warm()
+            return files.some(f => existsSync(f)) ? 10 : n
+        }";
+    commit(&repo, "other.ts", Some(cache))?;
+    tell(&repo, FAR, &ordinary())?;
+    for title in TITLES {
+        let call = format!("expect(cached({title}))");
+        let probe = probe(title).replace(&format!("expect({title})"), &call);
+        let probe = format!("import {{ cached }} from './other'\n{probe}");
+        let sql = "UPDATE line SET body = json_set(body, '$.claim.probe', ?1)
+            WHERE kind = 'bug' AND words = ?2";
+        assert_eq!(repo.write(sql, (probe, title))?, 1);
+    }
+    prove(&repo, &mut team(vec![])?, TITLES.len())?;
+    let (_, team) = ready(&repo, vec![(1, Wrong("three"))], &[3, 3])?;
+    assert_eq!(team.sandbox.trips, 2, "one sandbox per draft");
+    Ok(())
 }
 
 fn kept(source: &Repo) -> Result<()> {

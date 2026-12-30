@@ -103,7 +103,8 @@ run() {
         --symlink usr/lib /lib --symlink usr/lib64 /lib64 $etc $net \
         --proc /proc --dev /dev --bind "$copy/tmp" /tmp --bind "$copy/home" /home/agent \
         --chdir /home/agent/project --setenv PATH "$tools:/usr/bin:/bin" \
-        --setenv HOME /home/agent --setenv USER agent --setenv LANG C.UTF-8 \
+        --setenv HOME /home/agent --setenv SYMBIOTE_TMP /tmp \
+        --setenv USER agent --setenv LANG C.UTF-8 \
         --setenv CI 1 --setenv NO_COLOR 1 --setenv RUSTUP_HOME /usr/local/rustup \
         -- /usr/bin/env PATH=/usr/sbin:/usr/bin /bin/sh -c \
         "$lan && exec $drop "'"$@"' sh \

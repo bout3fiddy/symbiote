@@ -2,6 +2,7 @@ import ast
 from contextlib import contextmanager
 import errno
 import hashlib
+from itertools import islice
 import os
 from pathlib import Path
 import re
@@ -27,6 +28,7 @@ CHECK_SECS = 720
 PROBE_SECS = 120
 SPARE_BYTES = 512 * 1024 * 1024
 FILE_BYTES_MAX = 4 * 1024 * 1024 * 1024
+SANDBOX_ENTRIES_MAX = 4096
 KILLED = (-9, 137)
 SIGNAL_CODES_MIN = 128
 BUSY = (errno.EAGAIN, errno.ENOMEM, errno.EMFILE, errno.ENFILE)
@@ -595,13 +597,13 @@ def main():
     elif not command(["git", "-c", "core.hooksPath=/dev/null", "add", "-A"], SETUP_SECS):
         raise RuntimeError("git add")
     cases = config.get("extra", [])
-    with project_copy(bool(cases)):
+    with sandbox_copy(bool(cases)):
         checks, probes, guards = verify()
     extra = []
     if checks or SUITE_ONLY_FAIL[0]:
         start = len(TIMINGS)
         for index, case in enumerate(cases):
-            with project_copy(index + 1 < len(cases)):
+            with sandbox_copy(index + 1 < len(cases)):
                 unchanged()
                 extra.append(probe_runs(case, config["replays"]))
         del TIMINGS[start:]
@@ -609,22 +611,45 @@ def main():
 
 
 @contextmanager
-def project_copy(needed):
+def sandbox_copy(needed):
     if not needed:
         yield
         return
-    root = Path.cwd()
-    with tempfile.TemporaryDirectory(dir=root.parent) as temp:
-        saved = root.rename(Path(temp, "saved"))
-        try:
-            if not command(["cp", "-a", "--reflink=auto", saved, root], SETUP_SECS):
-                raise RuntimeError("copy project")
-            os.chdir(root)
-            yield
-        finally:
-            if root.exists():
-                root.rename(Path(temp, "used"))
-            os.chdir(saved.rename(root))
+    project = Path.cwd()
+    home = Path.home()
+    tmp = Path(os.environ["SYMBIOTE_TMP"]).resolve(strict=True)
+    if project.parent != home or tmp.is_relative_to(home) or home.is_relative_to(tmp):
+        raise ValueError("invalid sandbox directories")
+    with saved_contents(home), saved_contents(tmp):
+        yield
+    os.chdir(project)
+    assert Path.cwd() == project
+
+
+@contextmanager
+def saved_contents(root):
+    def entries():
+        with os.scandir(root) as paths:
+            found = [Path(p.path) for p in islice(paths, SANDBOX_ENTRIES_MAX + 1)]
+        if len(found) > SANDBOX_ENTRIES_MAX:
+            raise ValueError("too many sandbox entries")
+        return [path for path in found if path != Path(temp)]
+
+    assert root.is_absolute()
+    with tempfile.TemporaryDirectory(dir=root, prefix=".saved-") as temp:
+        saved, used = Path(temp, "saved"), Path(temp, "used")
+        saved.mkdir()
+        before = entries()
+        copy = ["/bin/cp", "-a", "--reflink=auto", *before, saved]
+        if before and not command(copy, SETUP_SECS):
+            raise RuntimeError("copy sandbox")
+        yield
+        used.mkdir()
+        for path in entries():
+            path.rename(used / path.name)
+        for path in before:
+            (saved / path.name).rename(path)
+        assert set(entries()) == set(before)
 
 
 def verify():

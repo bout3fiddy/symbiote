@@ -108,6 +108,7 @@ impl Folders {
         }
         let path = std::env::var_os("PATH").context("PATH missing")?;
         let home = folder.parent().context("no home")?;
+        let tmp = tempfile::tempdir()?;
         let shell = process::tool(command[0], |shell| {
             shell
                 .args(&command[1..])
@@ -115,6 +116,8 @@ impl Folders {
                 .env_clear()
                 .env("PATH", &path)
                 .env("HOME", home)
+                .env("TMPDIR", tmp.path())
+                .env("SYMBIOTE_TMP", tmp.path())
                 .env("GIT_CONFIG_NOSYSTEM", "1")
         });
         process::ended(shell, input, kept, secs)
