@@ -994,10 +994,7 @@ impl Round {
         let reading = repo.brief(&run, &step, &self.plan, &mut sheet)?;
         sheet.asks_twice = step.asks_twice(run.run.bug);
         if matches!(step, Step::Verify(_)) {
-            sheet.separated = sheet.proves_again && reviewed(&run).is_some();
-            sheet.changed_proofs = sheet.separated.then(Vec::new);
-            sheet.baseline_before = repo.baseline(&self.plan)?;
-            sheet.known = repo.known_on(&self.plan)?;
+            self.compare(repo, &run, &mut sheet)?;
         }
         sheet.fast = controller.repo.automatic()?;
         if matches!(step, Step::Repair(_) | Step::Review(_)) {
@@ -1039,6 +1036,16 @@ impl Round {
             Step::Stop(_) => self.finish(controller),
             _ => Ok(Turn::Step(self)),
         }
+    }
+
+    fn compare(&self, repo: &Repo, run: &Trace, sheet: &mut Sheet) -> Result<()> {
+        assert_eq!(run.run.id, self.ticket.id);
+        assert!(sheet.changed_proofs.is_none());
+        sheet.separated = sheet.proves_again && reviewed(run).is_some();
+        sheet.changed_proofs = sheet.separated.then(Vec::new);
+        sheet.baseline_before = repo.baseline(&self.plan)?;
+        sheet.known = repo.known_on(&self.plan)?;
+        Ok(())
     }
 
     fn prepare(&mut self, repo: &Repo, step: &Step) -> Result<()> {
@@ -1152,10 +1159,8 @@ impl Round {
         if let (Step::Judge(proof), Reply::Judge(true)) = (&mut step, &reply) {
             let id = self.ticket.bug.context("judgment without a bug")?;
             let mut row = line::row(db, id)?;
-            ensure!(
-                row.run == Some(self.ticket.id),
-                "bug changed during judgment"
-            );
+            let is_own = row.run == Some(self.ticket.id);
+            ensure!(is_own, "bug changed during judgment");
             let Body::Bug(bug) = &mut row.body else {
                 anyhow::bail!("judgment on a non-bug row");
             };

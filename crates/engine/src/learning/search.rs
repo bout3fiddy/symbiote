@@ -83,6 +83,7 @@ impl Trace {
             .iter()
             .find(|s| s.action == Action::Judge && s.result == "approved")?;
         let when = judge.started_ms.saturating_add(judge.duration_ms?);
+        assert!(when >= judge.started_ms);
         Some((when, judge.meter.severity?))
     }
 }

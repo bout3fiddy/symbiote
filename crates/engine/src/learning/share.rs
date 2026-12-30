@@ -13,6 +13,7 @@ pub struct Grant {
 
 impl Trace {
     pub(crate) fn account(&self, total: u64) -> Look {
+        assert!(self.run.id > 0);
         let steps = self.stages.iter().chain(&self.prior_attempts);
         let hunts = steps.filter(|step| step.action == Action::Hunt);
         let mut bills = Vec::new();
@@ -38,6 +39,7 @@ impl Repo {
         now: u64,
         spending: &dyn Fn(u64) -> Result<u64>,
     ) -> Result<Earnings> {
+        assert!(now > 0);
         let source = serde_json::to_string(&grant.start)?;
         let params = (source, WINDOW_MAX);
         let saved = self.read::<(u64, Option<Look>)>(include_str!("share.sql"), params)?;

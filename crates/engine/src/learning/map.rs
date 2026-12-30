@@ -9,6 +9,8 @@ impl Repo {
             (path.as_str(), (folder, 0u32))
         });
         let mut files = BTreeMap::from_iter(paths);
+        assert_eq!(files.len(), plan.editable.len());
+        assert!(!plan.base.branch.is_empty());
         let args = [
             "log",
             "-n64",
