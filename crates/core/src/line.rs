@@ -1,5 +1,6 @@
 use crate::accept::Priority;
 use crate::bug::{is_miss, is_real};
+use crate::schedule::Demand;
 use crate::{Action, Lens, Outcome, Severity};
 use serde::{Deserialize, Serialize};
 use std::cmp::Reverse;
@@ -102,6 +103,7 @@ pub struct Waiting {
     pub is_urgent: bool,
     pub harm: Option<Severity>,
     pub rest_until_ms: Option<u64>,
+    pub collecting_since_ms: Option<u64>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
@@ -142,6 +144,20 @@ impl Order {
 }
 
 impl Waiting {
+    pub fn demand(&self, now_ms: u64) -> Demand {
+        let Some(since) = self.collecting_since_ms else {
+            return Demand::Ready(self.step);
+        };
+        assert_eq!(self.step, Action::Repair);
+        assert_eq!(self.kind, Kind::Proof);
+        let due = since.saturating_add(self.harm.unwrap_or_default().wait_ms());
+        if self.is_urgent() || self.rank <= Rank::Asked || now_ms >= due {
+            Demand::Ready(self.step)
+        } else {
+            Demand::Collecting
+        }
+    }
+
     pub fn order(&self, turn: Option<u64>) -> Order {
         assert!(self.id > 0);
         assert!(self.kind != Kind::Bug || self.step == Action::Prove);
@@ -372,7 +388,7 @@ pub fn line_up(mut waiting: Vec<Waiting>, seats: &Seats, last: Last) -> Vec<Wait
     let is_late = |row: &Waiting| row.rank > Rank::Report && row.is_idle == last.is_idle;
     let turn = |row: &Waiting| {
         let rank = (row.turn(), row.rank, is_search(row));
-        let first = (row.order(last.ordinary_ms), rank);
+        let first = (!row.is_urgent(), row.order(last.ordinary_ms), rank);
         let again = if row.automatic() {
             !fresh
         } else {

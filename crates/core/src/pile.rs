@@ -261,6 +261,22 @@ pub fn chunk(rows: &[Collected], first: u64) -> Vec<u64> {
     runs
 }
 
+pub fn chunks(rows: Vec<Collected>, now_ms: u64) -> Vec<Vec<u64>> {
+    let count = rows.len();
+    let mut chunks = vec![];
+    for pile in Pile::all(rows, now_ms) {
+        let mut left = pile.bugs;
+        while let Some(first) = left.first() {
+            let runs = chunk(&left, first.run);
+            left.retain(|row| !runs.contains(&row.run));
+            chunks.push(runs);
+        }
+    }
+    assert!(chunks.iter().all(|runs| !runs.is_empty()));
+    assert_eq!(chunks.iter().map(Vec::len).sum::<usize>(), count);
+    chunks
+}
+
 impl Why {
     fn of(own: &[Collected], now_ms: u64) -> Self {
         assert!(!own.is_empty());

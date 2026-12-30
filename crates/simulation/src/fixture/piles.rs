@@ -60,6 +60,10 @@ pub(super) fn replay() -> Result<()> {
         return interrupted(&repo, &std::env::var("SYMBIOTE_SPLIT_ERROR")?);
     }
     parts(&[
+        review_pressure,
+        checker_priority,
+        ready_pair_before_collecting,
+        full_piles_before_hunts,
         together,
         whole,
         || chunks(false),
@@ -2128,6 +2132,215 @@ fn search(repo: &Repo, rule_by: &str, path: &str, title: &str) -> Result<()> {
     let sql = "UPDATE line SET parent = ?1, body = json_set(body, '$.target', ?2)
         WHERE kind = 'bug' AND words = ?3";
     assert_eq!(repo.write(sql, (files, path, title))?, 1);
+    Ok(())
+}
+
+fn checker_priority() -> Result<()> {
+    use symbiote_core::schedule::{Demand, ordinary_turn};
+    for (harm, expected) in [(Severity::Medium, Verify), (Severity::Critical, Prove)] {
+        let dir = tempdir()?;
+        let repo = proven(dir.path(), &ordinary()[..1])?;
+        let now = symbiote_engine::now_ms()?;
+        let rows = repo.offered(now)?;
+        let proof = rows
+            .iter()
+            .find(|row| row.step == Repair)
+            .context("no repair")?;
+        let since = proof.collecting_since_ms.context("no collection clock")?;
+        assert_eq!(proof.demand(since), Demand::Collecting);
+        let due = since + Severity::Medium.wait_ms();
+        assert_eq!(proof.demand(due), Demand::Ready(Repair));
+        assert_eq!(first_with(&repo, hunting(0))?, (Repair, 1));
+        tell(&repo, SOURCE, &[("two", harm)])?;
+        let mut controller = Controller {
+            repo: &repo,
+            options: Options {
+                checks: Some(true),
+                can_ask: false,
+                turn: ordinary_turn(7),
+                ..hunting(0)
+            },
+            emit: &mut |_| {},
+        };
+        let mut held = Held::new();
+        let task = controller.pick(&mut held, MODELS)?.context("no check")?;
+        assert_eq!(repo.working()?[0].action, expected);
+        let mut hands = Hands::default();
+        assert!(controller.work(task, &mut hands)?.is_continue());
+        assert_eq!(hands.seen, [(expected, 1)]);
+    }
+    Ok(())
+}
+
+fn ready_pair_before_collecting() -> Result<()> {
+    let cases = [(Why::Due, 1, 9), (Why::Asked, 1, 9), (Why::Due, 3, 0)];
+    for (why, open, hunts) in cases {
+        let dir = tempdir()?;
+        let bugs = [
+            ("one", Severity::High),
+            ("two", Severity::Medium),
+            ("three", Severity::Medium),
+        ];
+        let repo = project(dir.path(), SOURCE, &bugs)?;
+        commit(&repo, "b/other.ts", Some(SOURCE))?;
+        let apart = "UPDATE line SET body = json_set(body, '$.target', 'b/other.ts')
+            WHERE kind = 'bug' AND words = 'one'";
+        assert_eq!(repo.write(apart, [])?, 1);
+        prove(&repo, &mut Hands::default(), bugs.len())?;
+        let ready = if why == Why::Due {
+            "UPDATE line SET added_ms = 1 WHERE kind = 'proof' AND parent IN
+                (SELECT id FROM line WHERE kind = 'bug' AND words = 'two')"
+        } else {
+            "UPDATE line SET added_by = 'agent' WHERE kind = 'bug' AND words = 'two'"
+        };
+        assert_eq!(repo.write(ready, [])?, 1);
+        let piles = repo.piles()?.piles;
+        assert_eq!(piles.len(), 2);
+        assert_eq!((piles[0].why, piles[0].bugs.len()), (Why::Early, 1));
+        assert_eq!((piles[1].why, piles[1].bugs.len()), (why, 2));
+        let options = Options {
+            hunts: Hunts::Balance(open),
+            ..hunting(hunts)
+        };
+        let mut controller = Controller {
+            repo: &repo,
+            options,
+            emit: &mut |_| {},
+        };
+        let task = controller
+            .pick(&mut Held::new(), MODELS)?
+            .context("no work")?;
+        let job = &repo.working()?[0];
+        assert_eq!(job.id, task.run);
+        assert_eq!(job.action, Repair);
+        assert_eq!(job.target, "range.ts", "{why:?} pair lost with {open} open");
+        assert_eq!(repo.piles()?.chunks[&task.run].len(), 2);
+    }
+    Ok(())
+}
+
+fn full_piles_before_hunts() -> Result<()> {
+    const FULL: usize = symbiote_core::pile::LISTED_MAX;
+    type Case<'a> = (&'a [usize], u64, Option<Severity>, [Action; 2], &'a [usize]);
+    let critical = Some(Severity::Critical);
+    let cases: [Case<'_>; 5] = [
+        (&[FULL, FULL], 0, None, [Repair; 2], &[FULL, FULL]),
+        (&[3, FULL, FULL], 0, None, [Repair; 2], &[FULL, FULL]),
+        (&[3, FULL], 0, None, [Action::Hunt, Repair], &[FULL]),
+        (&[3], 61, None, [Action::Hunt, Repair], &[3]),
+        (&[FULL, FULL], 0, critical, [Prove, Repair], &[FULL]),
+    ];
+    for (sizes, minutes, harm, due, left) in cases {
+        let dir = tempdir()?;
+        let repo = stocked(dir.path(), sizes, harm)?;
+        if minutes > 0 {
+            age(&repo, minutes)?;
+        }
+        assert_eq!(two_places(&repo)?, due, "piles of {sizes:?}, {harm:?}");
+        let chunks = repo.piles()?.chunks;
+        let sent = Vec::from_iter(chunks.values().map(Vec::len));
+        assert_eq!(sent, left, "piles of {sizes:?}, {harm:?}");
+    }
+    Ok(())
+}
+
+fn stocked(root: &Path, sizes: &[usize], harm: Option<Severity>) -> Result<Repo> {
+    let count = sizes.iter().sum::<usize>();
+    let titles = Vec::from_iter((0..count).map(|nr| format!("value{nr}")));
+    let lines = titles
+        .iter()
+        .map(|title| format!("export const {title} = 1\n"));
+    let source = lines.collect::<String>();
+    let repo = project(root, MANY, &[])?;
+    let mut left = titles.iter();
+    for (path, size) in ["range.ts", "b/other.ts", "c/third.ts"].iter().zip(sizes) {
+        commit(&repo, path, Some(&source))?;
+        for title in left.by_ref().take(*size) {
+            tell(&repo, &source, &[(title, Severity::Medium)])?;
+            let sql = "UPDATE line SET body = json_set(body, '$.target', ?1)
+                WHERE id = (SELECT max(id) FROM line WHERE kind = 'bug')";
+            assert_eq!(repo.write(sql, [path])?, 1);
+        }
+    }
+    let mut hands = Hands {
+        chunks: true,
+        ..Hands::default()
+    };
+    prove(&repo, &mut hands, count)?;
+    assert_eq!(repo.piles()?.piles.len(), sizes.len());
+    if let Some(harm) = harm {
+        tell(&repo, &source, &[("const", harm)])?;
+    }
+    Ok(repo)
+}
+
+fn two_places(repo: &Repo) -> Result<Vec<Action>> {
+    let mut controller = Controller {
+        repo,
+        options: hunting(9),
+        emit: &mut |_| {},
+    };
+    let mut held = Held::new();
+    let mut picked = vec![];
+    for asking in [2, 3] {
+        controller.options.hunts = Batch::default().dispatch(Places {
+            width: 4,
+            share: 4,
+            elsewhere: 0,
+            hunting: picked.iter().filter(|step| **step == Action::Hunt).count(),
+            asking,
+            turn: None,
+        });
+        let task = controller.pick(&mut held, MODELS)?.context("no work")?;
+        let working = repo.working()?;
+        let job = working.iter().find(|job| job.id == task.run);
+        picked.push(job.context("no step")?.action);
+    }
+    assert_eq!(held.len(), picked.len());
+    Ok(picked)
+}
+
+fn review_pressure() -> Result<()> {
+    let dir = tempdir()?;
+    let repo = project(dir.path(), SOURCE, &ordinary()[..1])?;
+    commit(&repo, "other.ts", Some(SOURCE))?;
+    prove(&repo, &mut Hands::default(), 1)?;
+    assert_eq!(first_with(&repo, hunting(0))?, (Repair, 1));
+    let checker = Options {
+        checks: Some(true),
+        can_ask: false,
+        ..hunting(0)
+    };
+    assert_eq!(first_with(&repo, checker)?, (Verify, 1));
+    let mut controller = Controller {
+        repo: &repo,
+        options: Options {
+            hunts: Batch::default().dispatch(Places {
+                width: 3,
+                share: 3,
+                asking: 2,
+                hunting: 0,
+                elsewhere: 0,
+                turn: None,
+            }),
+            checks: Some(false),
+            ..hunting(9)
+        },
+        emit: &mut |_| {},
+    };
+    controller.options.can_ask = false;
+    assert!(controller.pick(&mut Held::new(), MODELS)?.is_none());
+    controller.options.can_ask = true;
+    let task = controller
+        .pick(&mut Held::new(), MODELS)?
+        .context("no review")?;
+    assert_eq!(repo.working()?[0].action, Review);
+    let done = controller.work(task, &mut Hands::default())?;
+    let outcome = done.break_value().map(|run| run.outcome);
+    assert_eq!(outcome, Some(Outcome::Ready));
+    let next = controller.pick(&mut Held::new(), MODELS)?;
+    assert!(next.is_some());
+    assert_eq!(repo.working()?[0].action, Action::Hunt);
     Ok(())
 }
 

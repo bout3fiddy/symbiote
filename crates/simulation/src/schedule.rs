@@ -10,6 +10,14 @@ pub(super) fn replay() {
     delivery_retry();
     cut_offs();
     hunting_share();
+    bottleneck();
+    assert_eq!(review_backlog(false), [0, 2, 4, 4, 4, 4, 4, 3]);
+    assert_eq!(review_backlog(true), [0, 1, 2, 2, 1, 0, 0, 0]);
+    batch_limits();
+    retry_delays();
+}
+
+fn batch_limits() {
     let mut batch = Batch::default();
     assert!(!batch.has_room(0));
     let hunts = |width, elsewhere| batch.hunts(places(width, elsewhere));
@@ -62,7 +70,9 @@ pub(super) fn replay() {
     assert!(!single.has_room(1), "began a second case");
     assert_eq!(single.completion(), Some(Completion::Ready));
     assert_eq!(Batch::new(true).completion(), None);
+}
 
+fn retry_delays() {
     let mut backoff = Backoff::default();
     for seconds in [1, 2, 4, 8, 16, 32, 64, 128, 256, 512, 600, 600] {
         assert_eq!(backoff.delay(None), seconds);
@@ -85,6 +95,74 @@ fn places(width: usize, elsewhere: usize) -> Places {
         asking: 0,
         turn: None,
     }
+}
+
+fn bottleneck() {
+    use Action::{Judge, Repair, Review, Verify};
+    use symbiote_core::schedule::Demand::{Collecting, Ready};
+    let batch = Batch::default();
+    let mut now = Places {
+        asking: 2,
+        hunting: 1,
+        ..places(4, 0)
+    };
+    let waiting = [0, 1, 2, 3, 2, 1, 0];
+    let fixed = waiting.map(|_| batch.hunts(now) == Hunts::Lead);
+    let liquid = waiting.map(|count| {
+        let reviews = std::iter::repeat_n(Ready(Review), count);
+        batch.dispatch(now).leads(reviews)
+    });
+    assert_eq!(fixed, [false; 7]);
+    assert_eq!(liquid, [true, true, false, false, false, true, true]);
+    let lead = |now, work: &[Action]| batch.dispatch(now).leads(work.iter().copied().map(Ready));
+    assert!(lead(now, &[Verify, Verify, Review]));
+    let collecting = std::iter::repeat_n(Collecting, LISTED_MAX);
+    assert!(batch.dispatch(now).leads(collecting));
+    assert!(!lead(now, &[Repair; LISTED_MAX]));
+    assert!(!lead(now, &[Judge, Review]));
+    now.width = 3;
+    now.share = 3;
+    assert!(!lead(now, &[Review]));
+    assert!(lead(now, &[Verify]));
+    now.width = 0;
+    now.share = 0;
+    assert!(!lead(now, &[Review]));
+    now.width = 4;
+    now.share = 4;
+    assert!(lead(now, &[Review]));
+    now.hunting = 0;
+    now.turn = ordinary_turn(3);
+    assert!(lead(now, &[Review; WORKERS_MAX]));
+    now.turn = ordinary_turn(7);
+    assert!(!lead(now, &[Review; WORKERS_MAX]));
+}
+
+fn review_backlog(adaptive: bool) -> [usize; 8] {
+    use symbiote_core::schedule::Demand;
+    let batch = Batch::default();
+    let mut now = Places {
+        asking: 2,
+        ..places(3, 0)
+    };
+    let arrivals = [0, 2, 2, 0, 0, 0, 0, 0];
+    let mut backlog = [0; 8];
+    let mut waiting = 0;
+    for (start, added) in arrivals.into_iter().enumerate() {
+        waiting += added;
+        now.turn = ordinary_turn(start as u64);
+        let policy = if adaptive {
+            batch.dispatch(now)
+        } else {
+            batch.hunts(now)
+        };
+        let ready = std::iter::repeat_n(Demand::Ready(Action::Review), waiting);
+        let reviews = waiting > 0 && !policy.leads(ready);
+        waiting -= usize::from(reviews);
+        backlog[start] = waiting;
+    }
+    assert_eq!(now.asking + 1, now.width);
+    assert_eq!(now.hunting, 0);
+    backlog
 }
 
 fn hunting_share() {

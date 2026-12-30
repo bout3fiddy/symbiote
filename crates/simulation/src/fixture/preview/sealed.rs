@@ -327,7 +327,18 @@ fn old_update(repo: &Repo) -> Result<()> {
     let low = "UPDATE line SET added_ms = 1, body = json_set(body, '$.claim.severity', 'low')
         WHERE id = ?1";
     assert_eq!(repo.write(low, [old])?, 1);
-    assert_ne!(repo.offered(now_ms()?)?[0].id, old);
+    let ordinary = "INSERT INTO line (kind, words, body, added_by, same, added_ms)
+        SELECT kind, 'ordinary', json_remove(body, '$.update'), added_by, 'ordinary', 0
+        FROM line WHERE same = 'left'";
+    assert_eq!(repo.write(ordinary, [])?, 1);
+    let offered = repo.offered(now_ms()?)?;
+    assert_ne!(offered[0].id, old);
+    assert!(offered[0].is_urgent());
+    assert!(
+        offered
+            .iter()
+            .any(|row| !row.is_urgent() && row.added_ms == 0)
+    );
     let mut ignored = |_| {};
     let mut controller = intent::controller(repo, &mut ignored);
     controller.options.turn = symbiote_core::schedule::ordinary_turn(3);

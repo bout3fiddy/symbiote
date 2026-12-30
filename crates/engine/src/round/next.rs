@@ -2,8 +2,9 @@ use super::*;
 use database::{Reader, rows};
 use line::{Body, Row};
 use symbiote_core::line::{Kind, Rank};
-use symbiote_core::schedule::CutOff;
+use symbiote_core::pile::{LISTED_MAX, chunks};
 pub use symbiote_core::schedule::Unfinished;
+use symbiote_core::schedule::{CutOff, Demand};
 use symbiote_core::{Severity, Stage};
 
 const NEXT_BYTES_MAX: usize = journal::PROOF_BYTES_MAX;
@@ -119,7 +120,88 @@ pub(crate) fn cut_off(db: &Saving<'_>, run: u64, by: CutOff) -> Result<bool> {
 
 type Due = (u64, Rank, Option<Order>);
 
+#[derive(Default)]
+struct Repairs {
+    ready: usize,
+    has_full: bool,
+    collecting: BTreeSet<u64>,
+}
+
 impl Look {
+    pub(super) fn lead(
+        &self,
+        options: &Options,
+        begun: Option<Due>,
+        is_out: &impl Fn(&u64) -> bool,
+    ) -> (bool, Option<Due>) {
+        let Some((run, rank, _)) = begun else {
+            return (false, None);
+        };
+        assert_ne!(rank, Rank::Urgent);
+        assert!(!is_out(&run));
+        if !matches!(options.hunts, Hunts::Balance(_)) {
+            return (options.hunts == Hunts::Lead, begun);
+        }
+        let repairs = self.repairs(is_out);
+        let hunts_lead = self.leads(options.hunts, &repairs, is_out);
+        if !repairs.collecting.contains(&run) {
+            return (hunts_lead, begun);
+        }
+        let is_kept = |run: &u64| is_out(run) || repairs.collecting.contains(run);
+        let due = self.due(options, None, &is_kept);
+        assert!(due.is_none_or(|(run, ..)| !repairs.collecting.contains(&run)));
+        assert!(due.is_none_or(|(_, rank, _)| rank != Rank::Urgent));
+        (hunts_lead, due.or(begun))
+    }
+
+    fn repairs(&self, is_out: &impl Fn(&u64) -> bool) -> Repairs {
+        let offered = self.line.offered.iter();
+        let offered = offered.filter(|row| row.collecting_since_ms.is_some());
+        let offered = offered.filter_map(|row| Some((row.run?, row.demand(self.now_ms))));
+        let own: BTreeMap<_, _> = offered.filter(|(run, _)| !is_out(run)).collect();
+        let (rows, now_ms) = (self.collected.iter(), self.now_ms);
+        let rows = rows.filter(|row| own.contains_key(&row.run)).cloned();
+        let mut groups = chunks(rows.collect(), now_ms);
+        let grouped: BTreeSet<_> = groups.iter().flatten().copied().collect();
+        assert_eq!(grouped.len(), groups.iter().map(Vec::len).sum::<usize>());
+        let others = own.keys().filter(|run| !grouped.contains(run));
+        groups.extend(others.map(|run| vec![*run]));
+        let mut repairs = Repairs::default();
+        let mut ready_runs = 0;
+        for runs in groups {
+            assert!(!runs.is_empty());
+            assert!(runs.len() <= LISTED_MAX);
+            let is_full = runs.len() == LISTED_MAX;
+            if is_full || runs.iter().any(|run| own[run] != Demand::Collecting) {
+                ready_runs += runs.len();
+                repairs.ready += 1;
+                repairs.has_full |= is_full;
+            } else {
+                repairs.collecting.extend(runs);
+            }
+        }
+        assert_eq!(ready_runs + repairs.collecting.len(), own.len());
+        assert!(repairs.ready <= ready_runs);
+        assert!(!repairs.has_full || ready_runs >= LISTED_MAX);
+        repairs
+    }
+
+    fn leads(&self, hunts: Hunts, repairs: &Repairs, is_out: &impl Fn(&u64) -> bool) -> bool {
+        let offered = self.line.offered.iter().filter_map(|row| {
+            let run = row.run.filter(|_| row.collecting_since_ms.is_none())?;
+            (!is_out(&run)).then(|| row.demand(self.now_ms))
+        });
+        let ready = std::iter::repeat_n(Demand::Ready(Action::Repair), repairs.ready);
+        let waits = !repairs.has_full && !repairs.collecting.is_empty();
+        let waits = waits.then_some(Demand::Collecting);
+        let offered = offered.chain(ready).chain(waits);
+        let paused = self.paused.iter().filter_map(|(run, action, ..)| {
+            let step = (*action)?;
+            (!is_out(run) && self.line.seats.has(step)).then_some(Demand::Ready(step))
+        });
+        hunts.leads(offered.chain(paused))
+    }
+
     pub(super) fn fresh(&self, begun: Option<Due>) -> Option<Rank> {
         let row = self
             .line
@@ -130,7 +212,12 @@ impl Look {
         let rank = row.rank.with_urgent(row.is_urgent());
         assert!(rank <= row.rank);
         let priority = row.order(self.ordinary_ms);
-        let first = begun.is_none_or(|(_, _, old)| old.is_some_and(|order| priority < order));
+        let first = begun.is_none_or(|(_, other, old)| {
+            if (rank == Rank::Urgent) != (other == Rank::Urgent) {
+                return rank == Rank::Urgent;
+            }
+            old.is_some_and(|order| priority < order)
+        });
         first.then_some(rank)
     }
 
@@ -162,7 +249,7 @@ impl Look {
         due.retain(|(run, ..)| !is_out(run));
         assert!(due.iter().all(|(run, ..)| *run > 0));
         due.into_iter()
-            .min_by_key(|(_, rank, order)| (order.is_none(), *order, *rank))
+            .min_by_key(|(_, rank, order)| (*rank != Rank::Urgent, order.is_none(), *order, *rank))
     }
 }
 
@@ -213,26 +300,21 @@ impl Repo {
         let paused = db.read::<Saved>(&sql, (now_ms, only_requested))?;
         let ordinary_ms = (!is_fast).then_some(now_ms);
         assert!(paused.iter().all(|(run, ..)| *run > 0));
-        let paused =
-            paused
-                .into_iter()
-                .filter_map(|(run, next, rank, harm, since, rest, urgent)| {
-                    let next = serde_json::from_value::<Step>(next).ok();
-                    let claimed = next.as_ref().and_then(Step::claim).and_then(|c| c.severity);
-                    let urgent =
-                        urgent > 0 || harm.is_none() && claimed == Some(Severity::Critical);
-                    let harm = harm.or(claimed);
-                    if !is_fast && urgent && harm == Some(Severity::Critical) {
-                        return None;
-                    }
-                    let step = next.and_then(|step| step.action());
-                    let order = step
-                        .filter(|step| *step >= Action::Prove)
-                        .map(|step| Order::new(step, harm, rest, since, ordinary_ms));
-                    Some((run, step, rank.with_urgent(is_fast && urgent), order))
-                });
+        let paused = paused
+            .into_iter()
+            .map(|(run, next, rank, harm, since, rest, urgent)| {
+                let next = serde_json::from_value::<Step>(next).ok();
+                let claimed = next.as_ref().and_then(Step::claim).and_then(|c| c.severity);
+                let urgent = urgent > 0 || harm.is_none() && claimed == Some(Severity::Critical);
+                let harm = harm.or(claimed);
+                let step = next.and_then(|step| step.action());
+                let order = step
+                    .filter(|step| *step >= Action::Prove)
+                    .map(|step| Order::new(step, harm, rest, since, ordinary_ms));
+                (run, step, rank.with_urgent(urgent), order)
+            });
         let paused = Vec::from_iter(paused);
-        assert!(is_fast || paused.iter().all(|(_, _, rank, _)| *rank != Rank::Urgent));
+        assert!(paused.iter().all(|(_, _, rank, _)| *rank <= Rank::Own));
         Ok(paused)
     }
 

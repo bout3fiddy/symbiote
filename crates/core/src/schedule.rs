@@ -1,6 +1,6 @@
 use crate::pace::DAY_MS;
 use crate::request::OPEN_MAX;
-use crate::{Outcome, Stage};
+use crate::{Action, Outcome, Stage};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
@@ -125,6 +125,36 @@ pub enum Hunts {
     Wait,
     Follow,
     Lead,
+    Balance(usize),
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Demand {
+    Collecting,
+    Ready(Action),
+}
+
+impl Hunts {
+    pub fn leads(self, demand: impl Iterator<Item = Demand>) -> bool {
+        let Self::Balance(open) = self else {
+            return self == Self::Lead;
+        };
+        assert!((1..=WORKERS_MAX).contains(&open));
+        let mut needed = 0;
+        let mut collecting = false;
+        for job in demand {
+            match job {
+                Demand::Ready(Action::Judge | Action::Repair | Action::Review) => needed += 1,
+                Demand::Collecting => collecting = true,
+                Demand::Ready(_) => continue,
+            }
+            if needed + usize::from(collecting) >= open {
+                return false;
+            }
+        }
+        assert!(needed < open);
+        true
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -189,6 +219,23 @@ impl Batch {
         assert!(self.active <= TASKS_MAX);
         let width = if self.is_single { width.min(1) } else { width };
         !self.draining() && self.active < width
+    }
+
+    pub fn dispatch(&self, places: Places) -> Hunts {
+        assert!(places.share <= places.width);
+        assert!(places.width <= WORKERS_MAX);
+        let local = places.share.saturating_sub(places.asking);
+        let global = places
+            .width
+            .saturating_sub(places.asking + places.elsewhere);
+        let open = local.min(global);
+        if self.is_single || places.turn.is_some() {
+            return self.hunts(places);
+        }
+        if open == 0 {
+            return Hunts::Wait;
+        }
+        Hunts::Balance(open)
     }
 
     pub fn hunts(&self, places: Places) -> Hunts {

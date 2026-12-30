@@ -232,7 +232,8 @@ const OFFERED: &str = "SELECT json_array(json_array(
         iif(security, json('true'), json('false')),
         iif(is_guess AND kind IN ('behaviour', 'invariant', 'files')
             OR kind = 'files' AND added_by = 'symbiote', json('true'), json('false')),
-        iif(is_urgent, json('true'), json('false')), up.harm, up.rest_until_ms), up.target,
+        iif(is_urgent, json('true'), json('false')), up.harm, up.rest_until_ms,
+        CASE WHEN COLLECTED THEN added_ms END), up.target,
         CASE WHEN kind = 'proof' AND DRAFTED THEN 1
             WHEN kind = 'bug' AND run IS NOT NULL THEN EXISTS (
                 SELECT 1 FROM run WHERE id = line.run AND record ->> '$.run.proposal' IS NOT NULL)
@@ -996,10 +997,6 @@ impl Repo {
         let mut waiting = Vec::with_capacity(rows.len());
         for (row, _, _, rest) in &rows {
             let mut row = *row;
-            if !is_fast && row.is_urgent() && row.harm == Some(Severity::Critical) {
-                continue;
-            }
-            row.is_urgent &= is_fast;
             if let Some(rest) = rest {
                 let key = |&(harm, since): &Member| {
                     Priority::on_turn(harm.unwrap_or_default(), since, ordinary_ms)
@@ -1019,7 +1016,7 @@ impl Repo {
         let seats = Self::seats(db)?;
         let mut offered = line_up(waiting.clone(), &seats, before);
         symbiote_core::line::prefer_drafts(&mut offered, &targets, ordinary_ms);
-        assert!(is_fast || offered.iter().all(|row| row.turn() != Rank::Urgent));
+        assert!(offered.is_sorted_by_key(|row| !row.is_urgent()));
         assert!(offered.len() <= waiting.len());
         Ok(Queue {
             waiting,

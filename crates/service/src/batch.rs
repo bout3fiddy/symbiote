@@ -364,7 +364,9 @@ impl<H: Host> Pool<'_, H> {
                 let message = receiver.recv_timeout(Duration::from_secs(wait_secs));
                 flight.is_due |= message.is_ok();
                 watch.receive_result(message, &mut batch, &mut broken)?;
-                width = broken.sift(flight.tick(self, watch, &mut batch));
+                let live = broken.sift(flight.tick(self, watch, &mut batch));
+                flight.is_due |= live > width;
+                width = live;
             }
         })?;
         assert_eq!(
@@ -467,7 +469,7 @@ impl<H: Host> Pool<'_, H> {
                 places.share = self.pace.project_width(width, limit);
                 control.options.only_requested = flight.is_spent || places.is_over_share();
             }
-            control.options.hunts = batch.hunts(places);
+            control.options.hunts = batch.dispatch(places);
             control.options.turn = places.turn.filter(|_| !control.options.urgent_only);
             let task = control.pick(&mut watch.held, hunters)?;
             watch.starts += u64::from(task.is_some());

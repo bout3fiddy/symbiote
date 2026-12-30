@@ -22,6 +22,7 @@ use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::ControlFlow;
 use symbiote_core::line::{Kind, Order, Rank, Waiting};
+use symbiote_core::pile::Collected;
 use symbiote_core::schedule::{CutOff, Hunts, WORKERS_MAX};
 use symbiote_core::{Claim, Lens, Proof, Slice, Stage, Verdict};
 
@@ -45,7 +46,9 @@ enum Turn {
 type Paused = (u64, Option<Action>, Rank, Option<Order>);
 
 struct Look {
+    now_ms: u64,
     line: line::Queue,
+    collected: Vec<Collected>,
     paused: Vec<Paused>,
     ordinary_ms: Option<u64>,
     can_hunt: bool,
@@ -167,16 +170,18 @@ impl<'a> Controller<'a> {
         }
         self.repo.rest(now_ms()?)?;
         let is_out = |run: &u64| held.get(run).is_some_and(Option::is_none);
-        let (can_ask, is_fast) = (self.options.can_ask, self.options.turn.is_none());
+        let is_fast = self.options.turn.is_none();
         let mut look = self.look()?;
-        let is_held = |run: &u64| {
-            let asked = |row: &Waiting| row.kind == Kind::Approval && row.run == Some(*run);
-            is_out(run) || self.options.only_requested && !look.line.offered.iter().any(asked)
-        };
-        if is_fast
-            && self.options.checks != Some(true)
-            && let Some(fix) = self.repo.take_recheck(now_ms()?, can_ask, &is_held)
+        let begun = look.due(&self.options, None, &is_out);
+        if look.fresh(begun) == Some(Rank::Urgent)
+            && let Some(round) = self.start(&mut look, hunters, Rank::Urgent, tried, ground)?
         {
+            return Box::new(round).begin(self, Rank::Urgent, hunters);
+        }
+        if let Some((id, Rank::Urgent, _)) = begun {
+            return self.go_on(held, (id, Rank::Urgent), hunters, tried);
+        }
+        if let Some(fix) = self.recheck(&look, &is_out)? {
             return Ok(Some(Turn::Recheck(Box::new(fix))));
         }
         let ready = |stage| look.due(&self.options, stage, &is_out);
@@ -185,15 +190,13 @@ impl<'a> Controller<'a> {
         {
             return self.go_on(held, (id, rank), hunters, tried);
         }
-        let begun = ready(None);
-        let hunts_lead = self.options.hunts == Hunts::Lead && begun.is_some();
+        let (hunts_lead, begun) = look.lead(&self.options, begun, &is_out);
         let due = if hunts_lead {
             ready(Some(Stage::Find))
         } else {
             begun
         };
         assert!(due.is_none_or(|(run, ..)| !is_out(&run)));
-        assert!(is_fast || begun.is_none_or(|(_, rank, _)| rank != Rank::Urgent));
         let first = look.fresh(due);
         for rank in [Rank::Urgent, Rank::Report, Rank::Asked, Rank::Own] {
             if rank == Rank::Own
@@ -221,6 +224,34 @@ impl<'a> Controller<'a> {
             return self.idle(look, hunters, tried, ground);
         };
         self.go_on(held, (id, rank), hunters, tried)
+    }
+
+    fn recheck(&self, look: &Look, is_out: &impl Fn(&u64) -> bool) -> Result<Option<Recheck>> {
+        let options = &self.options;
+        if options.checks == Some(true) {
+            return Ok(None);
+        }
+        let approvals = || {
+            look.line
+                .offered
+                .iter()
+                .filter(|row| row.kind == Kind::Approval)
+        };
+        let now = now_ms()?;
+        let take = |urgent: bool| {
+            let held = |run: &u64| {
+                let allowed = |row: &Waiting| row.run == Some(*run) && (!urgent || row.is_urgent);
+                is_out(run) || (urgent || options.only_requested) && !approvals().any(allowed)
+            };
+            self.repo.take_recheck(now, options.can_ask, &held)
+        };
+        if approvals().any(|row| row.is_urgent)
+            && let Some(fix) = take(true)
+        {
+            return Ok(Some(fix));
+        }
+        assert_ne!(options.checks, Some(true));
+        Ok(options.turn.is_none().then(|| take(false)).flatten())
     }
 
     fn idle(
@@ -422,7 +453,16 @@ impl<'a> Controller<'a> {
         let (only_requested, is_fast) = (options.only_requested, options.turn.is_none());
         let which = (only_requested, is_fast);
         let db = self.repo.moment("HEAD")?;
+        let collected = match options.hunts {
+            Hunts::Balance(_) => {
+                let ready = format!("{} {}", list::READY, list::BUGS);
+                db.read::<Collected>(&db.merged.holding(&ready), [])?
+            }
+            _ => vec![],
+        };
         let mut look = Look {
+            now_ms,
+            collected,
             line: Repo::queue(&db, now_ms, which, None, &[])?,
             paused: Repo::paused(&db, now_ms, which)?,
             ordinary_ms: (!is_fast).then_some(now_ms),

@@ -73,6 +73,7 @@ fn waiting(id: u64, kind: Kind) -> Waiting {
         security: false,
         is_again: false,
         is_urgent: false,
+        collecting_since_ms: None,
         rest_until_ms: None,
         harm: None,
     }
