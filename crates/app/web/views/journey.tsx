@@ -131,7 +131,8 @@ export function Journey({ facts, run, now, is_past, close, chart }: { facts: Fac
   const visit = is_back ? visits[spot] : undefined
   const there = visit && (visits.slice(0, spot + 1).reverse().map(({ row }) => place_of(row, facts.by_path)).find(Boolean) ?? run.file)
   const seen = visit ? look_of(visit.hop.verb, step) : does
-  const lit = [...new Set([...sheets.map(({ place }) => place), ...(sheets.length ? [] : [run.file])].filter((path) => facts.by_path.has(path)))]
+  const known = sheets.map(({ place }) => place).filter((path) => facts.by_path.has(path))
+  const lit = known.length ? [...new Set(known)] : [run.file]
   return (
     <>
       <section class="journey" data-twig="" ref={own}>
