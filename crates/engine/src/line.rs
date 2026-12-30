@@ -889,9 +889,8 @@ impl Repo {
         if let Some(searches) = searches {
             before.starts = db.read::<u64>(STARTS, [])?.pop().unwrap_or_default();
             let own = waiting.iter().filter(|row| row.automatic());
-            let ids: Vec<_> = own
-                .map(|row| (row.id, row.harm.unwrap_or_default()))
-                .collect();
+            let rank = |row: &Waiting| (row.id, row.harm.unwrap_or_default());
+            let ids: Vec<_> = own.map(rank).collect();
             type Paths = (u64, u64, Severity, Vec<String>);
             let places = db.read::<Paths>(PATHS, [json!(ids).to_string()])?;
             assert!(places.len() <= ids.len());

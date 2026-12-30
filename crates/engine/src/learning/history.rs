@@ -51,8 +51,7 @@ impl Repo {
             }
         }
         let base = current.cloned().map_or_else(|| self.base(), Ok)?;
-        let now_ms = crate::now_ms()?;
-        let merged = self.merged_runs(&base.head)?;
+        let (now_ms, merged) = (crate::now_ms()?, self.merged_runs(&base.head)?);
         let db = self.store().reader()?;
         let mut traces = journal::traces(&db, journal::WINDOW_MAX)?;
         let trace_count = traces.len();
