@@ -69,7 +69,25 @@ fn two_in_one(case: Sample) -> Result<()> {
     .map(drop)
 }
 
+fn update_turn(case: Sample) -> Result<()> {
+    let dir = tempdir()?;
+    let (mut run, ids) = many(dir.path(), case, Event::UpdateLead)?;
+    let file = run.repo.state_dir.join("github.json");
+    let mut policy: Value = serde_json::from_slice(&fixture_bytes(&file)?)?;
+    policy["checks"] = json!([]);
+    fs::write(file, serde_json::to_vec(&policy)?)?;
+    let other = another(case, "other");
+    let text = format!("export const changed = 1\n{}", other.source);
+    move_main(&mut run, other.path, &text)?;
+    assert_eq!(run.due()?, Some(ids[0]));
+    let next = run.repo.accept(ids[0], || Ok(&mut run.host))?;
+    assert!(next["pending"]["proven_on"].is_string());
+    assert_eq!(run.due()?, Some(ids[0]), "an update lost its turn");
+    Ok(())
+}
+
 fn several_in_one(case: Sample) -> Result<()> {
+    update_turn(case)?;
     let events = [
         Event::Passes,
         Event::Behind,
@@ -557,7 +575,22 @@ fn landed(run: &Burst, event: Event, ids: &[u64], links: &[String]) -> Result<()
         receipts.push(trace["delivery"].clone());
     }
     let merges = match event {
-        Event::Touched | Event::FirstRed => 2,
+        Event::Touched => {
+            assert_eq!(run.probe.dispatches, 3, "the rider must finish its check");
+            let trace = run.repo.inspect(ids[2], false)?;
+            let review = |key: &str| {
+                trace[key]
+                    .as_array()?
+                    .iter()
+                    .rfind(|stage| stage["action"] == "review")?["started_ms"]
+                    .as_u64()
+            };
+            let latest = review("stages").context("missing review")?;
+            assert!(latest > review("prior_attempts").context("missing earlier review")?);
+            assert!(receipts.iter().all(|receipt| receipt["shared"] == true));
+            1
+        }
+        Event::FirstRed => 2,
         Event::RedCheck => 4,
         Event::LostWhole => 0,
         Event::RedMoved | Event::RedUnsure | Event::Unmade => 3,

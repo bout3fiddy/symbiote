@@ -904,7 +904,8 @@ impl Repo {
             FROM line LEFT JOIN attempt AS a
                 ON a.run = line.run AND a.record ->> '$.duration_ms' IS NULL
             WHERE kind = 'approval' AND state = 'taken'
-                AND body ->> '$.phase.checking' IS NOT NULL AND body ->> '$.proven_on' IS NOT NULL";
+                AND body ->> '$.policy' IS NOT NULL AND (body ->> '$.phase' = 'preparing'
+                OR body ->> '$.phase.checking' IS NOT NULL AND body ->> '$.proven_on' IS NOT NULL)";
         let rechecks = db.read::<Action>(sql, [])?;
         assert!(rechecks.len() <= OPEN_MAX as usize);
         working.extend(rechecks);

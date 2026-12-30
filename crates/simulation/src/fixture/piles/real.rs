@@ -445,6 +445,53 @@ fn review_history(repo: &Repo, closed: bool) -> Result<()> {
     Ok(())
 }
 
+fn move_during_split(repo: &Repo) -> Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let bin = tempdir()?;
+    let git = bin.path().join("git");
+    let script = r#"#!/bin/sh
+set -e
+PATH=${PATH#*:}
+git "$@"
+case " $* " in
+    *" write-tree "*) touch .git/prepared ;;
+    *" rev-parse HEAD^{commit} "*) if test -f .git/prepared; then
+        rm "$0"
+        git -c core.hooksPath=/dev/null -c commit.gpgSign=false commit --allow-empty -qm next
+    fi ;;
+esac
+"#;
+    fs::write(&git, script)?;
+    fs::set_permissions(&git, fs::Permissions::from_mode(0o755))?;
+    let path = std::env::var_os("PATH").context("missing PATH")?;
+    let dirs = std::iter::once(bin.path().to_owned()).chain(std::env::split_paths(&path));
+    let mut child = Command::new(std::env::current_exe()?);
+    child
+        .args(["simulate", "--fixture", "--runtime", "bun"])
+        .args(["--only", "piles"])
+        .env("SYMBIOTE_SPLIT_FIXTURE", &repo.root)
+        .env("PATH", std::env::join_paths(dirs)?);
+    process::run(&mut child, vec![], FIXTURE_BYTES_MAX, 60)?;
+    assert!(!git.try_exists()?, "main did not move between plans");
+    Ok(())
+}
+
+fn move_before_split(repo: &Repo, run: u64, team: &mut impl Workers, out: &str) -> Result<()> {
+    if out == "two" {
+        let mut host = rebase::MemHost::at(repo.base()?.head);
+        for _ in 0..2 {
+            repo.accept(run, || Ok(&mut host))?;
+        }
+        for _ in 0..3 {
+            let fix = repo.take_recheck(u64::MAX >> 1, true, &|_| false);
+            fix.context("missing check before split")?
+                .run(repo, team)??;
+        }
+        commit(repo, "notes.md", Some("other work"))?;
+    }
+    Ok(())
+}
+
 fn parted(source: &Repo, out: &'static str) -> Result<()> {
     let dir = tempdir()?;
     let repo = duplicate(&source.root, dir.path())?;
@@ -465,9 +512,11 @@ fn parted(source: &Repo, out: &'static str) -> Result<()> {
         let close = "UPDATE line SET outcome='declined' WHERE kind='invariant'
             AND words='Each number is ten.'";
         assert_eq!(repo.write(close, [])?, 1);
+        move_during_split(&repo)?;
     } else {
         team.model.quirks.extend([(1, Open(out)); 2]);
     }
+    move_before_split(&repo, run, &mut team, out)?;
     let (end, merges) = rebase::settle(&repo, run, &mut team)?;
     let is_lead = out == "one";
     let due = [("landed", 1), ("rejected", 0)][usize::from(is_lead)];

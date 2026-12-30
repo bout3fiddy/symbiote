@@ -2,7 +2,7 @@ use super::shared::rewrite;
 use super::*;
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
-use symbiote_core::accept::{Next, Open, Place, Priority, due, position, rest_ms, turns};
+use symbiote_core::accept::{Next, Open, Place, Priority, due_in_order, position, rest_ms, turns};
 use symbiote_core::{Severity, pile::LISTED_MAX};
 
 const APPROVALS: &str = "SELECT record FROM line WHERE kind = 'approval' AND state <> 'done'
@@ -311,21 +311,51 @@ impl Repo {
     }
 
     pub fn due_delivery(&self, now_ms: u64, is_out: &impl Fn(&u64) -> bool) -> Result<Option<u64>> {
-        let open = self.deliveries()?;
-        let mut fixes = in_turn(&open, None);
+        self.sending(&self.deliveries()?, now_ms, is_out, &mut Default::default())
+    }
+
+    pub(super) fn sending(
+        &self,
+        open: &[Row],
+        now_ms: u64,
+        is_out: &impl Fn(&u64) -> bool,
+        changes: &mut rebase::Changes,
+    ) -> Result<Option<u64>> {
+        let mut fixes = in_turn(open, None);
         let is_held = |row: &&Row| row.run.as_ref().is_some_and(is_out);
         let held: BTreeSet<_> = open.iter().filter(is_held).map(|row| row.id).collect();
         if fixes.len() > 1 {
-            Self::prioritize(&self.store().open()?, &open, &mut fixes, now_ms)?;
+            Self::prioritize(&self.store().open()?, open, &mut fixes, now_ms)?;
         }
         for fix in &mut fixes {
             fix.is_taken |= held.contains(&fix.id);
         }
-        let due = due(&fixes, now_ms);
-        let next = open.iter().find(|row| Some(row.id) == due);
-        assert_eq!(next.is_some(), due.is_some());
-        assert!(next.is_none_or(|row| row.after_ms <= now_ms && !held.contains(&row.id)));
-        Ok(next.and_then(|row| row.run))
+        let due = due_in_order(&fixes, now_ms);
+        let Some(first) = due.first() else {
+            return Ok(None);
+        };
+        let row = |id| &open[open.binary_search_by_key(&id, |r| r.id).expect("open fix")];
+        let mut next = row(first.id);
+        assert!(next.after_ms <= now_ms && !held.contains(&next.id));
+        let peers = due
+            .iter()
+            .take_while(|f| f.place == Place::InLine && f.priority.harm == first.priority.harm);
+        if peers.clone().nth(1).is_some() {
+            let now = crate::now_ms()?;
+            for fix in peers {
+                let one = row(fix.id);
+                let job = one.approval()?;
+                if job.proven_on.is_none()
+                    || !job.can_recheck_early(now)
+                    || !matches!(self.recheck_of(job, None, changes), Ok(Some(_)))
+                {
+                    next = one;
+                    break;
+                }
+            }
+        }
+        assert!(next.run.is_some());
+        Ok(next.run)
     }
 
     fn ahead(db: &Saving<'_>, row: &Row, now_ms: u64) -> Result<(Option<Row>, Option<Approval>)> {
@@ -363,18 +393,19 @@ impl Repo {
         Ok((open.into_iter().find(|row| Some(row.id) == head), displaced))
     }
 
-    pub(super) fn claim(&self, run: &Ticket, now_ms: u64, until_ms: u64) -> Result<Claimed> {
-        assert!(now_ms <= until_ms);
+    pub(super) fn claim(&self, run: &Ticket, now_ms: u64, check: Option<&Row>) -> Result<Claimed> {
+        let until_ms = check.map_or(now_ms, |row| now_ms.max(row.after_ms));
         let known = approval(&self.store().open()?, run.id)?;
         let mut fresh = None;
-        if !known.is_some_and(|row| row.is_delivered()) {
+        if check.is_none() && !known.is_some_and(|row| row.is_delivered()) {
             let job = Approval::prepare(self, run, Some(self.binding()?))?;
             self.write_allowed(run.id, &job)?;
             fresh = Some(Body::Approval(Approved::Made(Box::new(job))));
         }
         let (row, policy, (ahead, displaced)) = self.change(|db| {
             let id = match (approval(db, run.id)?, &fresh) {
-                (Some(row), _) => row.id,
+                (Some(row), _) if check.is_none_or(|old| *old == row) => row.id,
+                (Some(_), _) => bail!("delivery went on"),
                 (None, Some(body)) => add(db, run, body.clone())?,
                 (None, None) => bail!("the delivery has ended"),
             };
@@ -383,13 +414,20 @@ impl Repo {
                 row.body = body;
                 line::write(db, &row, None)?;
             }
-            let ahead = Self::ahead(db, &row, now_ms)?;
+            let ahead = if check.is_some() {
+                let held = carried(&open_approvals(db, None)?);
+                ensure!(!held.contains(&id), "already riding");
+                (None, None)
+            } else {
+                Self::ahead(db, &row, now_ms)?
+            };
             let job = row.approval()?;
             let is_sent = matches!(job.phase, Phase::Merging(_) | Phase::Monitoring(_));
             let policy = match is_sent {
                 true => job.policy.clone(),
                 false => Some(self.binding()?),
             };
+            ensure!(check.is_none() || job.policy == policy, "policy changed");
             Ok((row, policy, ahead))
         })?;
         let mut job = row.approval()?.clone();

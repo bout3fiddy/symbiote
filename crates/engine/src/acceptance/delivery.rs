@@ -41,7 +41,7 @@ impl Repo {
             return Ok(json!({"id":id,"delivery":receipt,"outcome":receipt.outcome}));
         }
         assert!(now_ms > 0);
-        let mut fix = self.claim(&trace.run, now_ms, now_ms)?;
+        let mut fix = self.claim(&trace.run, now_ms, None)?;
         assert_eq!(fix.id, id);
         let step = self.deliver(&mut fix, &trace, open);
         if let Ok(Step::Ended(told)) = step {
@@ -140,7 +140,9 @@ impl Repo {
                 return Ok(Step::Rests(Next::Retry, observed.gate));
             }
         }
-        let is_open = is_due || is_sent && matches!(observed.next, Next::Rebase | Next::Reject);
+        let is_open = is_due
+            || fix.job.phase == Phase::Preparing
+            || is_sent && matches!(observed.next, Next::Rebase | Next::Reject);
         if is_open && unproven {
             assert!(!is_due || observed.current == *fix.job.parent());
             let trace = self.trace(fix.id)?.context("missing trace")?;

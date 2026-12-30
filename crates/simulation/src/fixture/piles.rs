@@ -46,6 +46,21 @@ struct Hands {
 }
 
 pub(super) fn replay() -> Result<()> {
+    if let Some(root) = std::env::var_os("SYMBIOTE_SPLIT_FIXTURE") {
+        let dir = tempdir()?;
+        let repo = duplicate(Path::new(&root), dir.path())?;
+        let run = repo.deliveries()?[0].run.context("missing run")?;
+        let before = repo.inspect(run, false)?;
+        let mut host = rebase::MemHost::at(repo.base()?.head);
+        let retry = repo.accept(run, || Ok(&mut host)).unwrap_err();
+        assert!(retry.to_string().contains("moved again"), "{retry:#}");
+        assert_eq!(repo.inspect(run, false)?, before);
+        let next = repo.base()?.head;
+        let mut host = rebase::MemHost::at(next.clone());
+        repo.accept(run, || Ok(&mut host))?;
+        assert_eq!(repo.inspect(run, false)?["run"]["base"]["head"], next);
+        return Ok(());
+    }
     parts(&[
         together,
         || one_refused("one"),

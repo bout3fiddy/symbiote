@@ -124,7 +124,7 @@ fn moved_again(case: Sample) -> Result<()> {
     host.main = repo.base()?.head;
     let settled = follow(&repo, id, &mut host, &mut probe)?;
     assert_eq!(settled, ("landed".to_owned(), 0));
-    assert_eq!((probe.dispatches, host.merges), (6, 1));
+    assert_eq!((probe.dispatches, host.merges), (4, 1));
     Ok(())
 }
 
@@ -149,7 +149,7 @@ fn skipped(case: Sample) -> Result<()> {
     let settled = follow(&repo, id, &mut host, &mut probe)?;
     assert_eq!(settled, ("landed".to_owned(), 0));
     let went_on = (probe.dispatches, host.merges);
-    assert_eq!(went_on, (4, 1), "took a check of an older main");
+    assert_eq!(went_on, (2, 1), "repeated a completed check");
     Ok(())
 }
 

@@ -267,9 +267,14 @@ impl Repo {
     fn admit(&self, row: &Row, lead: &Approval, with: &[Trace]) -> Result<Row> {
         let (id, job) = (row.run.context("missing run")?, row.approval()?);
         assert!(row.outcome.is_none());
-        let keeps = |trace| self.keeps_proof(trace, job, &lead.base);
-        let is_here = job.base == lead.base;
-        if is_here || !self.may_join(id, job, with)?.map_or(Ok(false), keeps)? {
+        let moved = job.base != lead.base;
+        if !moved && job.proven_on.is_none() {
+            return Ok(row.clone());
+        }
+        let Some(trace) = self.may_join(id, job, with)? else {
+            return Ok(row.clone());
+        };
+        if !self.is_tested(&trace)? || moved && !self.keeps_proof(&trace, &lead.base)? {
             return Ok(row.clone());
         }
         let mut fix = Claimed {
@@ -280,7 +285,15 @@ impl Repo {
             job: job.clone(),
             row: row.clone(),
         };
-        self.rebase_delivery(&mut fix, &lead.base)?;
+        if job.proven_on.is_some() {
+            let Some(Step::Publish(proven)) = self.recheck_step(&trace, job)? else {
+                return Ok(row.clone());
+            };
+            self.rechecked(&mut fix, &trace, &proven)?;
+        }
+        if moved {
+            self.rebase_delivery(&mut fix, &lead.base)?;
+        }
         Ok(fix.row)
     }
 

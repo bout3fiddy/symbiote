@@ -296,15 +296,22 @@ fn paused(case: Sample) -> Result<()> {
     let (mut run, [first, second]) = two(dir.path(), case)?;
     move_main(&mut run, "notes.md", "someone else was here\n")?;
     run.step(first)?;
+    let tried = run.repo.inspect(second, false)?;
+    assert_eq!(tried["run"]["base"]["head"], run.host.main);
+    assert_eq!(
+        resume::told(&tried["prior_attempts"]),
+        json!([["prove", "reproduced"], ["verify", "passed"]])
+    );
+    assert_eq!(run.probe.dispatches, 2);
     assert!(run.repo.pause(true)?.is_empty());
     for _ in 0..2 {
         run.step(first)?;
     }
     assert_eq!(due(&run.repo, 0)?, Some(second), "held up by a pause");
-    assert_eq!((run.probe.dispatches, run.host.merges), (0, 0));
+    assert_eq!((run.probe.dispatches, run.host.merges), (2, 0));
     assert!(run.repo.pause(false)?.is_empty());
     run.step(first)?;
-    assert_eq!((run.probe.dispatches, run.host.merges), (2, 1));
+    assert_eq!((run.probe.dispatches, run.host.merges), (4, 1));
     Ok(())
 }
 

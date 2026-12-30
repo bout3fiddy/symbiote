@@ -189,6 +189,10 @@ pub fn turns(open: &[Open], now_ms: u64) -> impl Iterator<Item = &Open> {
 }
 
 pub fn due(open: &[Open], now_ms: u64) -> Option<u64> {
+    due_in_order(open, now_ms).first().map(|fix| fix.id)
+}
+
+pub fn due_in_order(open: &[Open], now_ms: u64) -> Vec<&Open> {
     let is_due = |fix: &&Open| !fix.is_taken && fix.after_ms <= now_ms;
     let order = |fix: &&Open| {
         let Priority { harm, since_ms } = fix.priority;
@@ -201,10 +205,11 @@ pub fn due(open: &[Open], now_ms: u64) -> Option<u64> {
             pending, !critical, !checking, harm, !fresh, since_ms, fix.id,
         )
     };
-    let due = turns(open, now_ms).filter(is_due).min_by_key(order)?;
-    assert!(due.id > 0);
-    assert!(due.after_ms <= now_ms);
-    Some(due.id)
+    let mut due: Vec<_> = turns(open, now_ms).filter(is_due).collect();
+    due.sort_unstable_by_key(order);
+    assert!(due.iter().all(|fix| fix.id > 0));
+    assert!(due.iter().all(|fix| fix.after_ms <= now_ms));
+    due
 }
 
 pub fn rest_ms(done: Option<(Next, Gate)>) -> u64 {
