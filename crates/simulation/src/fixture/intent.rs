@@ -31,6 +31,7 @@ pub(super) fn replay() -> Result<()> {
     strict();
     parts(&[
         walked,
+        without_files,
         in_reach,
         in_parts,
         renewed,
@@ -278,6 +279,33 @@ pub(super) fn quarters(repo: &Repo, job: &str) -> Result<[u64; 3]> {
         (counts.sum::<f64>() * 4.0).round() as u64
     };
     Ok(["/unsound/tries", "/sound/right", "/open"].map(of))
+}
+
+fn without_files() -> Result<()> {
+    let dir = tempdir()?;
+    let repo = project(dir.path())?;
+    repo.write("DROP INDEX IF EXISTS line_hunt", [])?;
+    let plan = "EXPLAIN QUERY PLAN SELECT json_quote(parent) FROM line
+        WHERE kind = 'bug' AND body ->> '$.hunt' = ?1";
+    let detail: String = repo
+        .store()
+        .change(|db| Ok(db.query_row(plan, [1], |row| row.get(3))?))?;
+    assert!(
+        detail.contains("line_hunt") && detail.contains("<expr>=?"),
+        "{detail}"
+    );
+    let extra = "INSERT INTO line (kind, words, body, same, added_by, state, outcome)
+        WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i <= ?1)
+        SELECT 'bug', 'past', json_object('hunt', 1), i, 'agent', 'done', 'stale' FROM n";
+    let count = symbiote_core::FINDS_MAX;
+    let past = || {
+        assert_eq!(repo.write(extra, [count])?, count + 1);
+        Ok(())
+    };
+    let (end, asked) = tried_during(&repo, answers, &past)?;
+    assert_eq!(asked[0].0, "derive");
+    assert_eq!(end?, Outcome::Written);
+    Ok(())
 }
 
 fn walked() -> Result<()> {

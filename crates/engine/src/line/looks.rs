@@ -290,20 +290,27 @@ fn passed_by(db: &Saving<'_>, ticket: &Ticket) -> Result<()> {
 pub(crate) fn settle(db: &Saving<'_>, ticket: &Ticket, end: Outcome) -> Result<()> {
     assert!(ticket.row.is_some());
     assert!(ticket.bug.is_none());
-    let row = taken(db, ticket)?.filter(|row| matches!(row.body, Body::Files(_)));
+    let files = taken(db, ticket)?.filter(|row| matches!(row.body, Body::Files(_)));
+    let Some(row) = files else {
+        return if end == Outcome::Interrupted {
+            rest(db, ticket)
+        } else {
+            Ok(())
+        };
+    };
     let finds = rows::<Option<u64>>(db, HUNTED, [ticket.id])?;
     assert!(finds.len() <= FINDS_MAX);
-    match row {
-        None if end == Outcome::Interrupted => rest(db, ticket),
-        None => Ok(()),
-        Some(row) if finds.contains(&ticket.row) => {
-            let end = answer(db, &row)?;
-            end.map_or(Ok(()), |end| looked(db, &row, end, true))
-        }
-        Some(_) if !finds.is_empty() => passed_by(db, ticket),
-        Some(_) if end == Outcome::Interrupted => rest(db, ticket),
-        Some(row) => looked(db, &row, end, false),
+    if finds.contains(&ticket.row) {
+        let end = answer(db, &row)?;
+        return end.map_or(Ok(()), |end| looked(db, &row, end, true));
     }
+    if !finds.is_empty() {
+        return passed_by(db, ticket);
+    }
+    if end == Outcome::Interrupted {
+        return rest(db, ticket);
+    }
+    looked(db, &row, end, false)
 }
 
 impl Repo {

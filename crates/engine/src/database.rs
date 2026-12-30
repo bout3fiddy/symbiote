@@ -27,6 +27,7 @@ pub(crate) struct Mark(Connection, u64);
 pub struct Database {
     path: PathBuf,
     schema: &'static str,
+    indexes: &'static str,
     version: u32,
 }
 
@@ -96,6 +97,7 @@ impl Database {
         Self {
             path,
             schema,
+            indexes: "",
             version,
         }
     }
@@ -122,6 +124,7 @@ impl Database {
         db.busy_timeout(WAIT)?;
         db.execute_batch("PRAGMA foreign_keys = ON; PRAGMA fullfsync = ON;")?;
         self.known(&db)?;
+        db.execute_batch(self.indexes)?;
         assert!(db.is_autocommit());
         Ok(db)
     }
@@ -177,7 +180,11 @@ impl Database {
 
 pub(crate) fn store(state_dir: &Path) -> Database {
     assert!(state_dir.is_absolute());
-    Database::new(state_dir.join(FILE), SCHEMA, SCHEMA_VERSION)
+    Database {
+        indexes: "CREATE INDEX IF NOT EXISTS line_hunt ON line (body ->> '$.hunt')
+            WHERE kind = 'bug'",
+        ..Database::new(state_dir.join(FILE), SCHEMA, SCHEMA_VERSION)
+    }
 }
 
 impl Repo {
