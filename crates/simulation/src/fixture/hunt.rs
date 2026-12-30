@@ -131,6 +131,10 @@ impl Model for Crew<'_> {
         let stage: Value = serde_json::from_str(stage_text(&request))?;
         let told = stage["instructions"].as_str().context("untold")?;
         let step = Self::step(told);
+        if matches!(step, "hunt" | "judge" | "derive") {
+            assert!(told.contains("regardless of likelihood"));
+            assert!(told.contains("irreversible loss or an outage for everyone"));
+        }
         self.asked.push(Call {
             step,
             model: request["model"].as_str().context("no model")?.to_owned(),
@@ -156,7 +160,6 @@ impl Model for Crew<'_> {
                 decode(input.profile, metered_response(fix, paid))
             }
             "judge" if self.severity.is_some() => {
-                assert!(told.contains("confirm or correct"));
                 let vote = json!({"approve":true,"reason":"supported","severity":self.severity});
                 decode(input.profile, metered_response(vote, paid))
             }

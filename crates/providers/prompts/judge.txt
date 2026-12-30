@@ -17,7 +17,7 @@ VERIFICATION CHECKLIST (TRY TO REFUTE):
 - Resolve purely from verified code semantics, never by verbosity, order, or rhetoric.
 
 OUTPUT:
-On approval, confirm or correct "severity" by who is affected, what they lose and whether they can undo it. Choose "critical" for permanent data loss or change, unauthorized access or failure for everyone, "high" for a main task that fails or gives a wrong result without a workaround, "medium" for failure in some situations with a workaround or recovery on its own, and "low" for a nuisance.
+On approval, grade the harm the evidence shows. {grades}
 On approval, say in "effort" how much a writer who has the proof and your summary must think: "low" for a clear local change, "high" where several cases interact or the design is open.
 Approve ONLY if you could not refute the claim. "wrong_invariant" and "sources_disagree" are only for a request about one invariant, in the cases it describes; there they go before "wrong_behavior". Return raw double-quoted JSON only with no Markdown or free text:
 {"approve":true|false,"severity":"low|medium|high|critical","effort":"low|high","reason":"supported|ambiguous|wrong_behavior|overfit|regression|incomplete|invalid_probe|wrong_invariant|sources_disagree","summary":"at most 600 characters, the rest is cut off: one short sentence on who sets it off, doing what, and who loses what; then the file:line and function where it first goes wrong, why, and the caller that gets there, or what refutes it","quotes":{"rule":"only for wrong_invariant and sources_disagree: words copied from the invariant","source":"words copied from its source, or from the one that disagrees, that say something else","path":"only for sources_disagree: the document or test that disagrees"}}

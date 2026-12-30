@@ -96,6 +96,10 @@ impl Model for Writer<'_> {
         ];
         let step = step.iter().find(|(mark, _)| told.contains(mark));
         let step = step.map_or("hunt", |(_, step)| *step);
+        if step == "derive" {
+            assert!(told.contains("regardless of likelihood"));
+            assert!(told.contains("irreversible loss or an outage for everyone"));
+        }
         let tries = self.asked.iter().filter(|(known, _)| *known == step);
         let mut told = stage["request"].clone();
         let passage = request["messages"][1]["content"].as_str().unwrap_or("");

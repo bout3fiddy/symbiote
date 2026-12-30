@@ -15,4 +15,5 @@ Inspect correction.prior.repair_probe, correction.review_summary, correction.pro
 - Withdraw only if a probe that runs shows that the code does the right thing. A probe that is hard to mend is no reason.
 
 OUTPUT:
+Grade the harm the probe shows. {grades}
 Return raw double-quoted JSON only with no Markdown: {"finding":{"title":"short single line","kind":"security|bug","severity":"critical|high|medium|low","claim":"...","evidence":"...","fix":"..."}}, or {"finding":null,"covered":"file:line and the code that disproves the claim"} to withdraw.
