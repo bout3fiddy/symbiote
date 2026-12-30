@@ -842,7 +842,7 @@ impl Repo {
         let mut waiting = Vec::with_capacity(rows.len());
         for (row, _, _, rest) in &rows {
             let mut row = *row;
-            if !is_fast && row.is_urgent() && row.is_critical() {
+            if !is_fast && row.is_urgent() && row.harm == Some(Severity::Critical) {
                 continue;
             }
             row.is_urgent &= is_fast;
