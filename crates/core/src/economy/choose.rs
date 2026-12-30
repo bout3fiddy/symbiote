@@ -28,10 +28,12 @@ pub enum Handoff {
     Fresh,
 }
 
-pub fn by_chance(bug: u64) -> bool {
+pub fn refusal_draw(bug: u64) -> (bool, f64) {
+    const SHARE: f64 = 0.5;
     const SALT: u64 = 0x7265_7363_7565_2121;
     assert!(bug > 0);
-    chance(SALT, bug) < 0.5
+    let by_chance = chance(SALT, bug) < SHARE;
+    (by_chance, if by_chance { SHARE } else { 1.0 - SHARE })
 }
 
 impl Lens {

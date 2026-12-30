@@ -111,6 +111,15 @@ pub struct Stage {
     pub meter: Meter,
 }
 
+#[derive(Serialize, Deserialize)]
+pub(crate) struct Draw {
+    pub(crate) started_ms: u64,
+    pub(crate) drawn: u64,
+    pub(crate) bugs: Vec<u64>,
+    pub(crate) by_chance: bool,
+    pub(crate) probability: f64,
+}
+
 impl Stage {
     pub(crate) fn retain_share(&mut self, shares: usize, count: usize) {
         assert!(shares < count);

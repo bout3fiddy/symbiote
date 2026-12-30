@@ -581,6 +581,7 @@ fn after_refusal(
     assert!(rest.len() < symbiote_core::pile::LISTED_MAX);
     assert!(sheet.writers.is_empty());
     let mut run = lead;
+    let mut grade = step.claim().and_then(|claim| claim.severity);
     for (nr, member) in rest.iter().enumerate() {
         assert_ne!(member.run.id, lead.run.id);
         let rank = |trace: &Trace| {
@@ -591,6 +592,7 @@ fn after_refusal(
         };
         if rank(member) > rank(run) {
             run = member;
+            grade = step.rest()[nr].proof.claim.severity;
         }
         if let Some(case) = Case::saved(&repo.store().open()?, member.run.id)? {
             let told = sheet.correction.get_or_insert_with(|| json!({}));
@@ -612,13 +614,11 @@ fn after_refusal(
         && step.severity() >= symbiote_core::Severity::High
         && finder(repo, run, sheet)?;
     if run.is_just_refused() {
-        use symbiote_core::economy::{Handoff, by_chance};
-        let member = step.rest().iter().find(|item| item.run == run.run.id);
-        let claim = member
-            .map(|item| &item.proof.claim)
-            .or_else(|| step.claim());
-        let grade = claim.and_then(|claim| claim.severity).unwrap_or_default();
-        let hand = if grade >= symbiote_core::Severity::High && run.run.bug.is_some_and(by_chance) {
+        use symbiote_core::economy::Handoff;
+        let hand = if let Some(bug) = run.run.bug
+            && grade >= Some(symbiote_core::Severity::High)
+            && draw_writer(repo, lead, rest, bug)?
+        {
             Some(Handoff::Chance)
         } else if keep {
             (refusals == symbiote_core::bug::FINDER_REFUSALS).then_some(Handoff::Fresh)
@@ -634,6 +634,25 @@ fn after_refusal(
     assert!(!sheet.writers.last().is_some_and(is_out));
     assert!(sheet.kin.is_none() || run.is_just_refused());
     Ok(())
+}
+
+fn draw_writer(repo: &Repo, lead: &Trace, rest: &[Trace], bug: u64) -> Result<bool> {
+    let (by_chance, probability) = symbiote_core::economy::refusal_draw(bug);
+    let members = std::iter::once(lead).chain(rest);
+    let bugs = Vec::from_iter(members.filter_map(|run| run.run.bug));
+    assert!(bugs.contains(&bug));
+    assert!(lead.is_pending());
+    let draw = journal::Draw {
+        started_ms: lead.latest(),
+        drawn: bug,
+        bugs,
+        by_chance,
+        probability,
+    };
+    let sql = "UPDATE run SET record = json_insert(record,
+        '$.knobs.draws', json_array(), '$.knobs.draws[#]', json(?2)) WHERE id = ?1";
+    repo.write(sql, (lead.run.id, serde_json::to_string(&draw)?))?;
+    Ok(by_chance)
 }
 
 fn finder(repo: &Repo, run: &Trace, sheet: &mut Sheet) -> Result<bool> {
@@ -1008,9 +1027,6 @@ impl Round {
         if matches!(step, Step::Judge(_) | Step::Repair(_) | Step::Review(_)) {
             repo.rank(&mut self.plan, step.severity().need(workers.need()))?;
         }
-        if matches!(step, Step::Repair(_)) {
-            after_refusal(repo, &run, &members, &step, &mut sheet)?;
-        }
         sheet.word = run.approved(Action::Judge).and_then(|judge| judge.effort);
         let nth = (&step, run.stages.len(), &self.plan);
         sheet.origin = Some(Origin::new(repo, (run.run.id, run.latest()), nth));
@@ -1025,6 +1041,9 @@ impl Round {
             (Step::Publish(candidate), _) => self.publish(repo, candidate),
             (Step::Simulate(slice), _) => self.simulate(repo, workers, (&step, slice), &mut sheet),
             _ => {
+                if matches!(step, Step::Repair(_)) {
+                    after_refusal(repo, &run, &members, &step, &mut sheet)?;
+                }
                 let task = (&step, &self.plan, &mut sheet);
                 self.snapshot
                     .execute(workers, task, (policy.as_ref(), None))

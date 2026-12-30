@@ -1,14 +1,14 @@
 use super::*;
 use crate::{Trace, journal::Stage, learning::Proven};
+use serde::Deserialize;
 use symbiote_core::knobs::{KNOBS, SOURCES};
 use symbiote_core::standing::{Standings, weight};
-use symbiote_core::{Severity, economy::by_chance};
 
 #[derive(Default)]
 pub(super) struct Totals<'a> {
     daily: BTreeMap<u64, (u64, f64)>,
     kept: BTreeSet<u64>,
-    entered: BTreeSet<u64>,
+    entered: BTreeMap<u64, (u64, bool)>,
     landed: BTreeSet<u64>,
     trial: [Trial; 2],
     today: Period,
@@ -89,6 +89,7 @@ impl<'a> Totals<'a> {
             known,
             ..Self::default()
         };
+        totals.enroll(runs)?;
         let mut episodes = crate::learning::Episodes::default();
         for trace in runs.iter().rev() {
             episodes.record(trace, &totals.known, now, 0.0);
@@ -132,7 +133,8 @@ impl<'a> Totals<'a> {
             totals.week.confirmed
         );
         assert!(totals.kept.len() <= totals.landed_ids.len());
-        assert!(totals.landed.is_subset(&totals.entered));
+        let enrolled = |id: &u64| totals.entered.contains_key(id);
+        assert!(totals.landed.iter().all(enrolled));
         let entered: u64 = totals.trial.iter().map(|arm| arm.bugs).sum();
         assert_eq!(entered, totals.entered.len() as u64);
         totals.elapsed.sort_unstable();
@@ -146,26 +148,35 @@ impl<'a> Totals<'a> {
         Ok(totals)
     }
 
+    fn enroll(&mut self, runs: &[Trace]) -> serde_json::Result<()> {
+        assert!(self.entered.is_empty());
+        let draws = runs.iter().filter_map(|t| t.knobs.as_ref()?.get("draws"));
+        for records in draws {
+            for draw in Vec::<crate::journal::Draw>::deserialize(records)? {
+                let pair = (draw.started_ms, draw.by_chance);
+                for bug in draw.bugs {
+                    let first = self.entered.entry(bug).or_insert(pair);
+                    if pair.0 < first.0 {
+                        *first = pair;
+                    }
+                }
+            }
+        }
+        for &(_, arm) in self.entered.values() {
+            self.trial[usize::from(arm)].bugs += 1;
+        }
+        Ok(())
+    }
+
     fn score(&mut self, trace: &Trace) {
         let bug = trace.run.bug.filter(|_| trace.run.undo.is_none());
-        let grade = self.known.grade(trace);
-        let mut steps: Vec<_> = trace.prior_attempts.iter().chain(&trace.stages).collect();
-        steps.sort_by_key(|s| s.started_ms);
-        let mut refused = false;
-        for step in steps {
+        let draw = bug.and_then(|id| self.entered.get(&id).copied());
+        for step in trace.prior_attempts.iter().chain(&trace.stages) {
             self.errors.record(step);
             let usd = self.usage.record(step);
             self.daily.entry(step.started_ms / DAY).or_default().1 += usd;
-            let Some(id) = bug else { continue };
-            let trial = &mut self.trial[usize::from(by_chance(id))];
-            if refused && step.action == Action::Repair && grade >= Severity::High {
-                trial.bugs += u64::from(self.entered.insert(id));
-            }
-            if self.entered.contains(&id) {
-                trial.usd += usd;
-            }
-            if step.is_done() {
-                refused = step.is_refusal();
+            if let Some((_, arm)) = draw.filter(|(start, _)| step.started_ms >= *start) {
+                self.trial[usize::from(arm)].usd += usd;
             }
         }
         let Some(id) = bug.filter(|_| trace.outcome == Some(Outcome::Landed)) else {
@@ -173,11 +184,12 @@ impl<'a> Totals<'a> {
         };
         let fate = trace.fate(&self.known);
         let kept = fate.is_landed && !fate.is_broken && !fate.is_false && self.kept.insert(id);
+        let grade = self.known.grade(trace);
         let points = if kept { grade.quarters() } else { 0 };
         let end = trace.finished_ms.expect("finished landing");
         self.daily.entry(end / DAY).or_default().0 += points;
-        if self.entered.contains(&id) {
-            let trial = &mut self.trial[usize::from(by_chance(id))];
+        if let Some((_, arm)) = draw.filter(|(start, _)| end >= *start) {
+            let trial = &mut self.trial[usize::from(arm)];
             trial.landed += u64::from(self.landed.insert(id));
             trial.kept += u64::from(kept);
             trial.points += points;
@@ -477,7 +489,7 @@ impl Errors {
 
 impl UsageTotals {
     fn record(&mut self, step: &Stage) -> f64 {
-        let before = self.total_nano_usd;
+        let before = self.total_usd;
         let part = self.stages.entry(name(step.action)).or_default();
         part.attempts += 1;
         add(&mut part.outcomes, &step.result);
@@ -518,7 +530,7 @@ impl UsageTotals {
         }
         assert!(part.measured <= part.attempts);
         assert_eq!(part.attempts, part.outcomes.values().sum::<u64>());
-        (self.total_nano_usd - before) as f64 / 1e9
+        self.total_usd - before
     }
 }
 

@@ -1335,7 +1335,10 @@ pub(super) fn project_refusal(late: bool) -> Result<()> {
 fn all_refused() -> Result<()> {
     for is_split in [false, true] {
         let dir = tempdir()?;
-        let repo = proven(dir.path(), &ordinary()[..2])?;
+        let repo = proven(
+            dir.path(),
+            &[("one", Severity::High), ("two", Severity::High)],
+        )?;
         let mut hands = Hands {
             is_split,
             ..picky(&TITLES, 1)
@@ -1345,6 +1348,17 @@ fn all_refused() -> Result<()> {
         assert_eq!(work_seen(&hands), due, "repaired separately");
         all_landed(&repo)?;
         paid(&repo, &hands)?;
+        let sql = "SELECT value FROM run, json_each(record, '$.knobs.draws')";
+        let draws = repo.read::<Value>(sql, [])?;
+        assert_eq!(draws.len(), 1);
+        assert_eq!(draws[0]["drawn"], 2);
+        let trial = &repo.report(50)?["refusal_trial"];
+        let arm = &trial["control"];
+        assert_eq!(arm["bugs"], 2, "{trial}");
+        assert_eq!(arm["kept"], 2);
+        assert_eq!(arm["points"], 16);
+        assert_eq!(nano(&arm["usd"]), DRAFT_NANO_USD + 17);
+        assert_eq!(trial["chance"]["bugs"], 0);
         let each = ["one", "two"].map(|title| (title.to_owned(), 1));
         assert_eq!(rejections(&repo)?, each, "a refusal of all counts for each");
         let votes = "SELECT json_group_array(value ->> '$.reason') FROM (

@@ -905,6 +905,15 @@ fn rescue(bug: u64, harm: Severity, next: &str) -> Result<()> {
     let writers: Vec<_> = drafts.map(|call| call.model.as_str()).collect();
     assert_eq!(writers[0], GLM);
     assert_eq!(writers[1], next, "after refusal of {bug} at {harm:?}");
+    let run = repo.inspect(repo.last_run()?, false)?;
+    let draws = &run["knobs"]["draws"];
+    if harm >= Severity::High {
+        assert_eq!(draws[0]["bugs"], json!([bug]));
+        assert_eq!(draws[0]["by_chance"], next == KIMI);
+        assert_eq!(draws[0]["probability"], 0.5);
+    } else {
+        assert!(draws.is_null());
+    }
     Ok(())
 }
 
@@ -935,13 +944,13 @@ fn rescue_score() -> Result<()> {
         assert_eq!(repo.write(sql, [bug, id])?, 1);
     }
     assert!(repo.write("DELETE FROM attempt", [])? > 0);
-    let time = "UPDATE stage SET record = json_set(record, '$.started_ms', ?1 + nr)";
+    let time = "UPDATE stage SET record = json_set(record, '$.started_ms', ?1 + run * 10 + nr)";
     let today = symbiote_engine::now_ms()? / DAY_MS * DAY_MS;
     assert!(repo.write(time, [today])? > 0);
     let landed = "UPDATE run SET record = json_set(record,
         '$.started_ms', ?1, '$.finished_ms', ?1 + 1000)";
     assert_eq!(repo.write(landed, [today])?, 5);
-    assert_eq!(repo.report(5)?["north_star"]["points"], 16);
+    enroll(&repo, today)?;
     repo.feedback(25, Feedback::Regressed)?;
     let report = repo.report(5)?;
     let arms = &report["refusal_trial"];
@@ -966,6 +975,32 @@ fn rescue_score() -> Result<()> {
     repo.feedback(23, Feedback::FalsePositive)?;
     repo.feedback(24, Feedback::FalsePositive)?;
     assert_eq!(repo.report(5)?["north_star"]["points"], 0);
+    Ok(())
+}
+
+fn enroll(repo: &Repo, today: u64) -> Result<()> {
+    let old = repo.report(5)?;
+    assert_eq!(old["north_star"]["points"], 16);
+    for arm in ["control", "chance"] {
+        assert_eq!(
+            old["refusal_trial"][arm]["bugs"], 0,
+            "enrolled an old refusal"
+        );
+    }
+    let draw = "UPDATE run SET record = json_set(record, '$.knobs.draws', json(?2)) WHERE id = ?1";
+    for (run, bug, at, arm) in [
+        (21, 1001, 213, true),
+        (22, 1009, 223, false),
+        (23, 1001, 231, false),
+    ] {
+        let draws = json!([{
+            "started_ms":today + at, "drawn":bug, "bugs":[bug], "by_chance":arm, "probability":0.5
+        }]);
+        assert_eq!(repo.write(draw, (run, draws.to_string()))?, 1);
+    }
+    let lower = "UPDATE stage SET record = json_set(record, '$.meter.severity', 'low')
+        WHERE run IN (21,22) AND record ->> '$.action' = 'judge'";
+    assert_eq!(repo.write(lower, [])?, 2);
     Ok(())
 }
 
