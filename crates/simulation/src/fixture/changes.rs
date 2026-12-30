@@ -80,7 +80,11 @@ fn priced() -> Result<()> {
             .find(|row| [a, b].contains(&row.id))
             .map(|row| row.id))
     };
-    assert_eq!(first(older, newer)?, Some(newer), "ignored other rules on the file");
+    assert_eq!(
+        first(older, newer)?,
+        Some(newer),
+        "ignored other rules on the file"
+    );
     let price = "UPDATE stage SET record = json_set(record,
         '$.meter.estimated_nano_usd', 1000000000) WHERE run = 5";
     assert_eq!(repo.write(price, [])?, 2);
