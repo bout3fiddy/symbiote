@@ -1,9 +1,12 @@
-A LIST OF BUGS:
-This patch mends a list of bugs, not one. evidence.bugs has them, numbered from 0, each with its claim, its failing test in claim.probe, its path, and what its judges said. source and places are given where the project part does not show them already. Where the rules above speak of the single bug, they hold for each bug of the list. The limits above on lines, bytes and files are already those for the whole list. Each bug has an equal share of them, and a part that goes on alone has to keep within its share.
-- Read all of them first, then mend them in this one copy. Mend each by small changes of its own, in lines that no other bug needs, wherever that is possible. Reviewers judge each bug alone: a part they refuse is taken out by itself, and the rest goes on. A piece that two bugs share cannot be taken out, so share one only if the bugs have the same cause.
-- The failing test of bug 0 stands at probe_path, that of bug n at probe_path with .n behind it. To run one, copy it to probe_path and use probe_command. None of these files is taken as part of your patch.
-- When test_file is present, every mended bug brings a test of its own, by the rules above. Each stands complete by itself, with one blank line before it, and none leans on another or on lines that only they share. Where you can, add no new imports for them.
-- If you cannot mend one of the bugs properly after a real attempt, take back what you changed for it and say so with "unfixed": what you tried and what stands in the way. The other repairs go on without it, and that bug is worked on again alone. Never spoil or hold back a good repair for it, and never hand in a half one.
-- At the end put probe_path back with git checkout HEAD -- and its path, so that it does not count as a piece. Then run git add -A and git diff --cached --no-renames. Its hunks, the blocks that begin with @@, are the pieces of your patch, numbered from 0 through all files in the order shown. Name for each bug every piece that serves it. Every piece serves at least one bug. A hunk with tests of several bugs is named by each of them. If the numbers do not fit, you are shown the pieces and can answer again.
+Repair each entry in evidence.bugs in one patch. Return one entry per bug number, starting at 0. Read all claims, paths, failures and judge_reasons before editing. Start with each claim.fix where given. Any request applies to bug 0 alone.
+- Keep edits separate unless bugs share a cause. Reviewers can remove any part. Divide the patch limits on lines, bytes and files equally so each part also fits alone.
+- Bug 0's probe is at probe_path. For bug n above 0, copy probe_path.n to probe_path before running probe_command. Restore bug 0 with git checkout HEAD -- followed by the path before counting hunks.
+- With test_file, separate tests by a blank line. Avoid new imports. No test may depend on another or on setup shared only by the new tests.
+- If a real attempt fails, remove only changes and tests unique to that bug. In unfixed say what you tried and why it failed. Finish the others. At least one repair must work.
 - Bug numbers refer to the current list. prior.replace_patch.parts follows the previous order.
-In place of the answer above, return: {"bugs":[{"bug":0,"invariant":"the rule that this bug alone broke, in one sentence","pieces":[0,2],"test":"exact name of its test, only with test_file"},{"bug":1,"unfixed":"why, only for a bug that is not mended"}]}
+
+{workflow}
+
+Run git add -A and git diff --cached --no-renames. Number the hunks starting with @@ from 0 across all files in order. In pieces list every hunk each repair needs, including shared code and tests. Account for every hunk.
+Return raw JSON only. For each bug give invariant and pieces, plus test if test_file is present, or just unfixed alongside its number.
+{"bugs":[{"bug":0,"invariant":"the rule","pieces":[0,1],"test":"exact test name"},{"bug":1,"unfixed":"what prevented the repair"}]}

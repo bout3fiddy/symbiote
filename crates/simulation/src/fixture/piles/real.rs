@@ -42,6 +42,17 @@ pub(super) fn replay() -> Result<()> {
     isolated(&repo)?;
     apart(&repo).context("main moved the file of a listed bug")?;
     earlier(&repo).context("an earlier repair in the file of a listed bug")?;
+    for shift in 1..TITLES.len() {
+        let dir = tempdir()?;
+        let copy = duplicate(&repo.root, dir.path())?;
+        let mut order = ordinary();
+        order.rotate_left(shift);
+        tell(&copy, FAR, &order)?;
+        prove(&copy, &mut team(vec![])?, order.len())?;
+        let (run, _) = ready(&copy, vec![], &[order.len()])?;
+        let proof = &copy.inspect(run, true)?["evidence"]["candidate"]["proof"];
+        assert_eq!(titles(proof)?, order.map(|(title, _)| title));
+    }
     tell(&repo, FAR, &ordinary())?;
     prove(&repo, &mut team(vec![])?, TITLES.len())?;
     kept(&repo)?;
@@ -447,7 +458,26 @@ impl Model for Voice {
                 return Ok(response(json!({"approve":true,"reason":"supported"})));
             }
             let evidence = &payload["evidence"];
-            if told.contains("Fix ONLY the single proven") {
+            if let Some(bugs) = evidence["bugs"].as_array() {
+                assert!(told.starts_with("Repair each entry in evidence.bugs in one patch"));
+                assert!(!told.contains("single proven") && !told.contains("evidence.claim"));
+                assert!(!told.contains(r#"{"invariant":"#));
+                assert!(told.contains(r#"{"bugs":[{"bug":0"#));
+                assert!(payload["judge_reasons"].is_null());
+                for (nr, bug) in bugs.iter().enumerate() {
+                    let claim = &bug["claim"];
+                    let title = claim["title"].as_str().context("missing title")?;
+                    assert_eq!(bug["bug"], nr);
+                    assert_eq!(claim["probe"], probe(title));
+                    assert!(bug["failure"].is_string());
+                }
+            } else if evidence["claim"].is_object() {
+                assert!(told.contains("Fix ONLY the single proven"));
+                assert!(!told.contains("evidence.bugs"));
+            }
+            if evidence["bugs"].is_array() || evidence["claim"].is_object() {
+                assert_eq!(told.matches("Return raw JSON only").count(), 1);
+                assert!(!told.contains("_max}") && !told.contains("{workflow}"));
                 let usage = json!({"input_tokens":10,"output_tokens":5});
                 return Ok(metered_response(self.draft(&titles(evidence)?), usage));
             }
@@ -540,8 +570,11 @@ impl Voice {
             all.push(json!({"path":"range.test.ts","before":"","after":tests}));
         }
         assert!(!all.is_empty());
-        let told: Vec<_> = titles.iter().map(|title| rule(title)).collect();
-        json!({"edits":all,"invariant":told.join(" "),"bugs":bugs})
+        if titles.len() == 1 {
+            return json!({"edits":all,"invariant":rule(&titles[0])});
+        }
+        bugs.reverse();
+        json!({"edits":all,"bugs":bugs})
     }
 
     fn vote(&mut self, titles: &[String], is_open: bool) -> Result<Value> {

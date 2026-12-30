@@ -161,7 +161,12 @@ fn hunting(plan: &Plan) -> String {
 }
 
 fn repairing(bugs: usize) -> String {
-    let rules = include_str!("../../prompts/repair.txt");
+    let contract = match bugs {
+        1 => include_str!("../../prompts/repair.txt"),
+        _ => include_str!("../../prompts/repair_list.txt"),
+    };
+    let workflow = include_str!("../../prompts/repair_workflow.txt");
+    let rules = contract.replace("{workflow}", workflow.trim_end());
     let limits = [
         ("{title_max}", TEST_NAME_CHARS_MAX),
         ("{files_max}", room(HARDENING_FILES_MAX, bugs)),
@@ -170,7 +175,7 @@ fn repairing(bugs: usize) -> String {
         ("{added_max}", room(PROD_NET_ADDED_LINES_MAX, bugs)),
         ("{deleted_max}", room(PROD_NET_DELETED_LINES_MAX, bugs)),
     ];
-    let told = limits.iter().fold(rules.to_owned(), |told, (name, max)| {
+    let told = limits.iter().fold(rules, |told, (name, max)| {
         assert!(told.contains(name));
         told.replace(name, &max.to_string())
     });

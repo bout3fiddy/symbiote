@@ -348,9 +348,6 @@ fn list(stage: &mut Value, proof: &Proof, (plan, snapshot): (&Plan, &Snapshot)) 
     });
     let bugs = bugs.collect::<Result<Vec<_>>>()?;
     assert_eq!(bugs.len(), proof.rest.len() + 1);
-    let rules = stage["instructions"].as_str().context("no instructions")?;
-    let rules = format!("{rules}\n{}", include_str!("../prompts/repair_list.txt"));
-    stage["instructions"] = json!(rules);
     stage["evidence"] = json!({"bugs": bugs});
     let stage = stage.as_object_mut().context("no stage")?;
     stage.remove("judge_reasons");
