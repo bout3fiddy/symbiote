@@ -50,7 +50,7 @@ The first page lists every project, the one with the most open bugs at the top. 
 - **Rules broken**: invariants with a proven bug that is still open. Bugs handed in without a rule are left out.
 - **Fixes that came back**: bugs whose merged fix was marked wrong later.
 
-The last part of a project's home is about Symbiote itself: what a fix costs, how many runs gave an answer, the slowest step, and the model that wrote the most merged fixes. Press one for the details. The three drawings behind the cost share the same seven days, and the large numbers beside them count the last 24 hours, or the day you touch.
+The last part of a project's home is about Symbiote itself: what a merged fix costs, how many runs gave an answer, the slowest step, and the model that wrote the most merged fixes. Press one for the details. The three drawings behind the cost share the same seven days, and the large numbers beside them count the last 24 hours, or the day you touch.
 
 - **Fixes merged**: rounds whose fix was merged, also when the fix was marked wrong later. A fix counts on the day Symbiote confirmed its merge on the main branch, which can be some hours after the merge itself. One fix that mends up to three bugs counts once. `Bugs fixed` further up counts bugs instead, so the two can differ.
 - **Cents a merged fix**: everything spent on that day, divided by the fixes merged on that day. Searches that found nothing and refused fixes are in it. `Finding` is every step up to the failing test, `Fixing` every step after it. The dashed line is the goal of 10 cents. A day more than three times as dear as the middle one is cut off, with a gap near its top; its number is still the whole amount. A day with no merged fix has no number.

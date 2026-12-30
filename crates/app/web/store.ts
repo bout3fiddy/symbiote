@@ -55,8 +55,10 @@ export async function ask<T>(url: string): Promise<T> {
 
 function lost(): void {
   here = false
-  clearTimeout(retry)
-  retry = setTimeout(() => void meet(), 1500)
+  retry ??= setTimeout(() => {
+    retry = undefined
+    void meet()
+  }, 1500)
 }
 
 function keep(sheet: Sheet): void {
@@ -69,6 +71,7 @@ function keep(sheet: Sheet): void {
 }
 
 async function pull(name: string): Promise<void> {
+  if (names && !names.includes(name)) return
   if (asking.has(name)) {
     again.add(name)
     return

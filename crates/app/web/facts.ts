@@ -44,20 +44,22 @@ export const wrote = (step: Step) => step.action === 'repair' && step.result ===
 export const tries = (run: Run) => [...run.earlier, ...run.steps]
 const shareable = new Set(['repair', 'verify', 'review'])
 const share_of = ({ action, started_ms }: Step) => `${action} ${started_ms}`
-export type Shares = Map<string, { step: Step; ms: number }>
+export type Shares = Map<string, { step: Step; ms: number; is_landed: boolean }>
+export const has_landed = (run: Run) => run.merged && run.steps.some(({ action }) => action === 'publish')
 
 export function shares_of(runs: Run[]): Shares {
   const all: Shares = new Map()
-  for (const step of runs.flatMap(tries)) {
+  for (const run of runs) for (const step of tries(run)) {
     if (!shareable.has(step.action)) continue
     const old = all.get(share_of(step))
-    all.set(share_of(step), { step: old && old.step.tokens >= step.tokens ? old.step : step, ms: (old?.ms ?? 0) + (step.ms ?? 0) })
+    const is_landed = has_landed(run)
+    const keeps_old = old && (old.is_landed === is_landed ? old.step.tokens >= step.tokens : old.is_landed)
+    all.set(share_of(step), { step: keeps_old ? old.step : step, ms: (old?.ms ?? 0) + (step.ms ?? 0), is_landed: is_landed || !!old?.is_landed })
   }
   return all
 }
 export const length_of = (shares: Shares, step: Step) => (shareable.has(step.action) ? shares.get(share_of(step))!.ms : step.ms ?? 0)
 export const is_first = (shares: Shares, step: Step) => !shareable.has(step.action) || shares.get(share_of(step))!.step === step
-export const has_landed = (run: Run) => run.merged && run.steps.some(({ action }) => action === 'publish')
 export const spent = (run: Run) => tries(run).reduce((sum, s) => sum + s.usd, 0)
 export const cost = (bug: Bug) => bug.runs.reduce((sum, r) => sum + spent(r), bug.runs.at(-1)!.hunt_usd)
 export const answered = (run: Run) => run.steps.some((s) => ['found', 'no_finding', 'reproduced', 'did_not_fail'].includes(s.result))

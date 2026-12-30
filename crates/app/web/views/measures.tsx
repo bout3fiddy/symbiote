@@ -1,6 +1,6 @@
 import { useMemo } from 'preact/hooks'
 import type { Facts } from '../facts'
-import { early, is_first, length_of, many, money, order, shares_of, span, spent, step_names, tries, useful, wrote } from '../facts'
+import { early, has_landed, is_first, length_of, many, money, order, shares_of, span, spent, step_names, tries, useful, wrote } from '../facts'
 import { repairs_by } from '../health'
 import { Bars, Columns, Panel, Strip, Trends, Words } from '../parts'
 import { to_inside } from '../links'
@@ -18,7 +18,7 @@ function measured(facts: Facts, now: number) {
   const ended = (r: Run) => !facts.yard.active.includes(r.id)
   const [every, runs] = [facts.every.filter(ended), facts.runs.filter(ended)]
   const total = every.reduce((sum, r) => sum + spent(r), 0)
-  const fixed = facts.bugs.filter((b) => b.kind === 'fixed').length
+  const fixed = every.filter(has_landed).length
   const real = facts.bugs.filter((b) => b.kind !== 'quiet').length
   const by_end = new Map<string, Run[]>()
   for (const run of runs) by_end.set(run.end.said, [...(by_end.get(run.end.said) ?? []), run])
