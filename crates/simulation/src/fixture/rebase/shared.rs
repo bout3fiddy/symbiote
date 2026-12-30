@@ -700,6 +700,8 @@ enum Ahead {
     Critical,
     UrgentAfterMerge,
     Slow,
+    Stuck,
+    Refused,
     Restart,
     Upgrade,
     Group,
@@ -715,6 +717,8 @@ fn successors(case: Sample) -> Result<()> {
         Critical,
         UrgentAfterMerge,
         Slow,
+        Stuck,
+        Refused,
         Restart,
         Upgrade,
         Group,
@@ -768,8 +772,7 @@ fn successor(case: Sample, event: Ahead) -> Result<()> {
     assert_eq!(host.published.len(), 2);
     assert_eq!(host.main, base);
     if event == Ahead::Slow {
-        let age = "UPDATE line SET body = json_set(body, '$.sent_ms', 1) WHERE kind = 'approval'";
-        assert_eq!(repo.write(age, [])?, 2);
+        assert_eq!(repo.write(super::lost::SENT, [next])?, 1);
         host.told.insert(tip.to_owned(), Gate::Missing);
     }
     if event == Ahead::Restart {
@@ -780,13 +783,16 @@ fn successor(case: Sample, event: Ahead) -> Result<()> {
         pair.run.repo = Repo::open(dir.path())?;
         assert!(pair.run.repo.recover_workers()?.is_empty());
     }
-    assert!(pair.step(next).is_err(), "passed its predecessor");
+    let run = &mut pair.run;
+    let early = run.repo.accept_with(next, now, || Ok(Some(&mut run.host)));
+    assert!(early.is_err(), "passed its predecessor");
     assert_eq!(pair.run.host.merges, 0);
     finish_ahead(pair, event, &head, tip)
 }
 
 fn finish_ahead(mut pair: Pair, event: Ahead, head: &str, tip: &str) -> Result<()> {
     let (first, next) = (pair.ids[0], pair.ids[1]);
+    let stuck = matches!(event, Ahead::Stuck | Ahead::Refused);
     if event == Ahead::Critical {
         preempt(&mut pair, head, false)?;
     }
@@ -797,6 +803,8 @@ fn finish_ahead(mut pair: Pair, event: Ahead, head: &str, tip: &str) -> Result<(
         } else {
             pair.refuse(0)?;
         }
+    } else if stuck {
+        expire(&mut pair, head, event)?;
     } else {
         pair.run.host.told.insert(head.to_owned(), Gate::Passed);
         pair.step(first)?;
@@ -806,7 +814,7 @@ fn finish_ahead(mut pair: Pair, event: Ahead, head: &str, tip: &str) -> Result<(
         }
     }
     let before = pair.run.host.main.clone();
-    if matches!(event, Ahead::Failed | Ahead::Withdrawn | Ahead::Moved) {
+    if stuck || matches!(event, Ahead::Failed | Ahead::Withdrawn | Ahead::Moved) {
         pair.run.host.told.insert(tip.to_owned(), Gate::Failed);
         let backed = pair.step(next)?;
         assert_eq!(backed["pending"]["tries"], 0);
@@ -818,6 +826,7 @@ fn finish_ahead(mut pair: Pair, event: Ahead, head: &str, tip: &str) -> Result<(
         }
         assert_eq!(pair.run.host.published.len(), 3);
         assert_ne!(pair.run.host.main, tip);
+        assert_eq!(pair.run.probe.dispatches, 0);
         assert_eq!(pair.run.repo.git(&["rev-parse", "HEAD^"])?, before);
     } else {
         if event == Ahead::UrgentAfterMerge {
@@ -846,6 +855,25 @@ fn finish_ahead(mut pair: Pair, event: Ahead, head: &str, tip: &str) -> Result<(
     pair.settle()?;
     assert!(pair.run.host.branch.is_none());
     assert_eq!(pair.delivery(1)?["outcome"], "landed");
+    Ok(())
+}
+
+fn expire(pair: &mut Pair, head: &str, event: Ahead) -> Result<()> {
+    let (first, next) = (pair.ids[0], pair.ids[1]);
+    pair.run.repo.wake_deliveries()?;
+    assert_eq!(pair.run.repo.write(super::lost::SENT, [first])?, 1);
+    if event == Ahead::Refused {
+        pair.run.host.told.insert(head.into(), Gate::Passed);
+        pair.run.host.refused = Some(head.into());
+        for _ in 0..2 {
+            let why = pair.step(first).unwrap_err();
+            assert!(why.to_string().contains("refused the merge"));
+        }
+    } else {
+        assert_eq!(pair.step(first)?["gate"], "running");
+    }
+    let now = symbiote_engine::now_ms()?;
+    assert_eq!(pair.run.repo.due_delivery(now, &|_| false)?, Some(next));
     Ok(())
 }
 

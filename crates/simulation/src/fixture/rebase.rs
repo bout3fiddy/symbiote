@@ -665,6 +665,7 @@ pub(super) struct MemHost {
     late: Option<(String, String)>,
     staged: Vec<String>,
     denied: bool,
+    refused: Option<String>,
     rerun: Option<String>,
     reruns: u32,
     merges: u32,
@@ -814,6 +815,9 @@ impl symbiote_engine::acceptance::Remote for &mut MemHost {
             sent || self.others.values().any(|sha| sha == head),
             "pushed another commit"
         );
+        if self.refused.as_deref() == Some(head) {
+            return Ok(symbiote_core::accept::Merge::Refused);
+        }
         let mut at = head;
         while at != self.main {
             let link = self.chain.get(at);

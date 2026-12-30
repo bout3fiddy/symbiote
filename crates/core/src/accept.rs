@@ -115,6 +115,7 @@ impl Priority {
 }
 
 pub fn position(open: &[Open], now_ms: u64, priority: Priority) -> (Option<u64>, Option<u64>) {
+    const { assert!(SUCCESSORS_MAX > 0) };
     const { assert!(SUCCESSORS_MAX < PUSHED_MAX) };
     let active = |fix: &&Open| {
         fix.in_flight(now_ms) && !fix.is_apart && fix.after_ms <= now_ms.saturating_add(LOOK_MS)
@@ -173,9 +174,12 @@ pub fn turns(open: &[Open], now_ms: u64) -> impl Iterator<Item = &Open> {
     let heads = near
         .filter(|fix| matches!(fix.place, Place::Checking | Place::Successor))
         .count();
+    assert!(heads <= pushed);
     let has_room = !busy && !blocked && heads <= 1 && pushed < PUSHED_MAX;
     let ahead = ahead.filter(move |fix| match fix.place {
-        Place::Following(_) => false,
+        Place::Following(id) => open
+            .binary_search_by_key(&id, |one| one.id)
+            .is_ok_and(|at| !open[at].in_flight(now_ms)),
         Place::InLine if !fix.is_taken => {
             has_room && (room || displace && fix.priority.harm.0 == Severity::Critical)
         }

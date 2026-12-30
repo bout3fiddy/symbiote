@@ -12,7 +12,7 @@ pub(super) fn replay(case: Sample) -> Result<()> {
 
 const AGE: &str = "UPDATE line SET body = json_set(body, '$.blocked_ms', 1)
     WHERE kind = 'approval' AND run = ?1";
-const SENT: &str = "UPDATE line SET body = json_set(body, '$.sent_ms', 1)
+pub(super) const SENT: &str = "UPDATE line SET body = json_set(body, '$.sent_ms', 1)
     WHERE kind = 'approval' AND run = ?1";
 
 fn stuck(case: Sample) -> Result<()> {
