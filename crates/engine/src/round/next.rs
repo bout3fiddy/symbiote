@@ -128,6 +128,16 @@ impl Look {
 }
 
 impl Repo {
+    pub fn active_steps(&self) -> Result<Vec<(u64, Action)>> {
+        let sql = "SELECT json_array(id, action) FROM working
+            UNION ALL SELECT json_array(run, record ->> '$.action') FROM attempt
+            WHERE record ->> '$.duration_ms' IS NULL";
+        let steps = self.read::<(u64, Action)>(sql, [])?;
+        assert!(steps.iter().all(|(run, _)| *run > 0));
+        assert!(steps.iter().all(|(_, action)| *action != Action::Plan));
+        Ok(steps)
+    }
+
     pub fn working(&self) -> Result<Vec<Working>> {
         let sql = "SELECT json_object('id', run.id, 'action', action,
                 'target', run.record ->> '$.run.target', 'lens', run.record ->> '$.lens',

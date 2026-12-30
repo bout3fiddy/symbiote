@@ -1559,6 +1559,7 @@ fn turn_at(width: usize, hunting: usize, starts: u64) -> (Hunts, bool) {
         share: width,
         elsewhere: 0,
         hunting,
+        asking: 0,
         turn: ordinary_turn(starts),
     };
     (Batch::default().hunts(places), places.turn.is_none())

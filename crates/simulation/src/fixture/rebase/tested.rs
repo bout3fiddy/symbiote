@@ -158,6 +158,7 @@ fn in_turn(case: Sample) -> Result<()> {
             share: width,
             elsewhere: width - 1,
             hunting: 0,
+            asking: 0,
             turn: Some(Stage::Find),
         };
         controller.options.hunts = Batch::default().hunts(places);

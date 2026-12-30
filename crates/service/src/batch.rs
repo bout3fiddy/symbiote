@@ -386,25 +386,28 @@ impl<H: Host> Pool<'_, H> {
             return Ok(None);
         }
         let project = self.service.repo.project();
-        let working = self.service.repo.working()?.into_iter();
+        let mut asking = watch.out();
+        let steps = self.service.repo.active_steps()?;
+        for (run, _) in steps.iter().filter(|(_, action)| action.is_free()) {
+            asking.remove(run);
+        }
+        let finding = steps.iter().filter(|(_, step)| step.stage() == Stage::Find);
         let mut places = Places {
             width,
             share: width,
             elsewhere: self.pace.runs_elsewhere(&project)?,
-            hunting: working
-                .filter(|job| job.action.stage() == Stage::Find)
-                .count(),
+            hunting: finding.count(),
+            asking: asking.len(),
             turn: ordinary_turn(watch.starts),
         };
         let settings = self.service.settings;
         self.control(|control| {
-            control.options.can_ask = batch.has_room(width);
+            control.options.can_ask = places.asking < width;
             if let Some(limit) = settings.usd_per_day {
                 let used = symbiote_providers::budget::spent_today(&settings.home, &project)?;
                 flight.is_spent = used >= limit;
                 places.share = self.pace.project_width(width, limit);
-                let is_over = batch.is_over_share(places);
-                control.options.only_requested = flight.is_spent || is_over;
+                control.options.only_requested = flight.is_spent || places.is_over_share();
             }
             control.options.hunts = batch.hunts(places);
             control.options.is_fast = places.turn.is_none();

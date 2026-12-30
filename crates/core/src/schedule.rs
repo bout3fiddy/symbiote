@@ -120,7 +120,16 @@ pub struct Places {
     pub share: usize,
     pub elsewhere: usize,
     pub hunting: usize,
+    pub asking: usize,
     pub turn: Option<Stage>,
+}
+
+impl Places {
+    pub fn is_over_share(self) -> bool {
+        assert!(self.width <= WORKERS_MAX);
+        assert!(self.share <= self.width);
+        self.asking >= self.share.max(1)
+    }
 }
 
 #[derive(Default)]
@@ -177,7 +186,7 @@ impl Batch {
         assert!(places.share <= width);
         assert!(elsewhere <= OPEN_MAX);
         let kept = kept_for_finding(places.share);
-        let busy = self.active + elsewhere;
+        let busy = places.asking + elsewhere;
         let is_own_turn = places.turn == Some(Stage::Find) && places.hunting == 0;
         let is_short = places.hunting < kept || is_own_turn;
         if self.is_single || is_short && places.turn == Some(Stage::Fix) {
@@ -189,12 +198,6 @@ impl Batch {
         } else {
             Hunts::Wait
         }
-    }
-
-    pub fn is_over_share(&self, places: Places) -> bool {
-        assert!(self.active <= WORKERS_MAX);
-        assert!(places.share <= places.width);
-        self.active >= places.share.max(1)
     }
 
     pub fn start(&mut self) {

@@ -52,7 +52,7 @@ pub(super) fn replay() -> Result<()> {
     let case = sample(Runtime::Python);
     woken().context("a notice")?;
     unattended(case).context("rounds without a code host")?;
-    let activities: [Activity; 14] = [
+    let activities: [Activity; 15] = [
         ("rounds with a code host", delivered),
         (
             "a long check of a delivery beside other work",
@@ -60,6 +60,7 @@ pub(super) fn replay() -> Result<()> {
         ),
         ("a loop that begins while another ends", followed),
         ("a full disk between steps", disk_wait),
+        ("a hunt beside a proof at the model limit", beside_proof),
         ("steps without an allowance", out_of_money),
         ("a round that breaks off", muddled),
         ("a look while a delivery waits", restarted),
@@ -104,6 +105,7 @@ struct Switches {
     is_muddled: AtomicBool,
     is_fruitless: AtomicBool,
     is_held: AtomicBool,
+    holds_proof: AtomicBool,
     is_asked_on: AtomicBool,
     is_costly: AtomicBool,
     is_broken: AtomicBool,
@@ -216,10 +218,15 @@ impl<W: Workers> Workers for Shift<'_, W> {
             !switches.is_broken.load(Ordering::Relaxed),
             "a worker broke"
         );
-        if matches!(step, Step::Hunt) && switches.is_held.load(Ordering::Relaxed) {
+        let held = match step {
+            Step::Prove(_) => Some(&switches.holds_proof),
+            Step::Hunt => Some(&switches.is_held),
+            _ => None,
+        };
+        if let Some(held) = held.filter(|held| held.load(Ordering::Relaxed)) {
             let is_free = |_| {
                 std::thread::sleep(POLL);
-                !switches.is_held.load(Ordering::Relaxed)
+                !held.load(Ordering::Relaxed)
             };
             ensure!((0..POLLS_MAX).any(is_free), "held too long");
         }
@@ -1053,6 +1060,34 @@ fn crowded(case: Sample) -> Result<()> {
         for sent in &sent {
             pace.settle(sent, &Charge::Refused)?;
         }
+        Ok(())
+    })
+}
+
+fn beside_proof(case: Sample) -> Result<()> {
+    let dir = tempdir()?;
+    let repo = Arc::new(init(dir.path(), case)?);
+    add(&repo, "other.py", case.source)?;
+    report(
+        &repo,
+        "a limit is not kept",
+        Some(case.path),
+        Some(case.probe.into()),
+    )?;
+    attached(stop!(), &repo, true, 1, |seen| {
+        seen.until("sandbox_unavailable")?;
+        let limit = r#"{"BOUNDLESS_API_KEY":{"requests_at_once":1}}"#;
+        fs::write(seen.home.join("budget.json"), limit)?;
+        let pace = Pace::acquire_in(seen.home, Some(Box::new(Offer::Free)))?;
+        assert_eq!((pace.width(), pace.room), (1, 2));
+        seen.switches.holds_proof.store(true, Ordering::Relaxed);
+        seen.switches.is_down.store(false, Ordering::Relaxed);
+        seen.wake()?;
+        assert_eq!(seen.until("dispatch")?["action"], "prove");
+        assert_eq!(seen.until("dispatch")?["action"], "hunt");
+        assert_eq!(repo.working()?[0].action, Action::Prove);
+        seen.switches.holds_proof.store(false, Ordering::Relaxed);
+        assert!(seen.rests()?);
         Ok(())
     })
 }

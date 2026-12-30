@@ -82,6 +82,7 @@ fn places(width: usize, elsewhere: usize) -> Places {
         share: width,
         elsewhere,
         hunting: 0,
+        asking: 0,
         turn: None,
     }
 }
@@ -111,14 +112,15 @@ fn hunting_share() {
             share,
             ..places(width, elsewhere)
         };
-        assert!(!batch.is_over_share(now), "over before the first step");
+        assert!(!now.is_over_share(), "over before the first step");
         while batch.has_room(width) {
             let is_hunt = batch.hunts(now) == Hunts::Lead;
             now.hunting += usize::from(is_hunt);
+            now.asking += 1;
             batch.start();
         }
         let told = format!("{share} of {width}, {elsewhere} elsewhere");
-        assert_eq!(batch.is_over_share(now), width > 0, "{told}");
+        assert_eq!(now.is_over_share(), width > 0, "{told}");
         assert_eq!(now.hunting, kept, "{told}");
         assert_ne!(batch.hunts(now), Hunts::Lead, "{told}");
         now.turn = Some(Stage::Find);
