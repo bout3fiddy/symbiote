@@ -264,7 +264,8 @@ fn message(step: &Step, plan: &Plan, system: &str, evidence: Value, sheet: &mut 
     let basis = plan.basis.iter().map(|basis| {
         let told = premise(&basis.request);
         let mut request = basis.request.clone();
-        if matches!(step, Step::Judge(_) | Step::Review(_)) {
+        let is_mend = matches!(step, Step::Hunt) && !stage["correction"].is_null();
+        if is_mend || matches!(step, Step::Judge(_) | Step::Review(_)) {
             request.as_object_mut().expect("a request").remove("harm");
         }
         if plan.overruled.is_empty() {

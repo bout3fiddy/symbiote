@@ -137,9 +137,11 @@ fn check_grades(step: &str, told: &str, stage: &Value) {
         assert!(!told.contains("|overfit") && !told.contains("|regression"));
         assert!(!told.contains("|incomplete"));
     }
-    if matches!(step, "judge" | "review") {
+    let prior = &stage["correction"]["prior"]["repair_probe"];
+    if prior.is_object() || matches!(step, "judge" | "review") {
         let request = stage["request"].as_str().unwrap_or_default();
         assert!(!request.contains(r#""harm":"#));
+        assert!(prior.get("severity").is_none());
         assert!(!stage["evidence"].to_string().contains(r#""severity":"#));
     }
 }

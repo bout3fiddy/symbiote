@@ -94,7 +94,7 @@ pub fn ask(
     }
     sheet.meter.model = Some(id.to_owned());
     match step {
-        Step::Hunt => hunt(model, task, &message, sheet).map(Reply::Hunt),
+        Step::Hunt => hunt(model, task, &mut message, sheet).map(Reply::Hunt),
         Step::Repair(_) => repair(model, task, &message, sheet, step.rest().len() + 1),
         _ => bail!("invalid response stage"),
     }
@@ -157,7 +157,7 @@ fn standing(step: &Step, plan: &Plan, snapshot: &Snapshot) -> Result<BTreeMap<St
 fn hunt(
     model: &mut impl ModelProvider,
     task: Exchange<'_>,
-    stage: &Value,
+    stage: &mut Value,
     sheet: &mut Sheet,
 ) -> Result<Option<Claim>> {
     let is_mend = !stage["correction"].is_null();
@@ -169,6 +169,10 @@ fn hunt(
     }
     let basis = task.plan.basis.as_ref();
     let reported = basis.is_some_and(|basis| basis.request["report"].is_string());
+    let prior = stage
+        .pointer_mut("/correction/prior/repair_probe")
+        .and_then(Value::as_object_mut)
+        .and_then(|claim| claim.remove("severity"));
     let done = task.checked(model, stage, sheet, |mut data, sheet, desk| {
         if reported && data["finding"]["breaks_invariant"] == false {
             data["finding"] = Value::Null;
@@ -202,8 +206,7 @@ fn hunt(
     if let Some(claim) = &mut claim {
         let call = sheet.meter.calls.last_mut().expect("a finding has a model");
         call.severity = claim.severity;
-        let prior = &stage["correction"]["prior"]["repair_probe"]["severity"];
-        claim.severity = claim.severity.or_else(|| grade(prior));
+        claim.severity = claim.severity.or_else(|| prior.as_ref().and_then(grade));
     }
     sheet.target = target.filter(|path| *path != task.plan.target);
     assert!(sheet.target.is_none() || claim.is_some());
