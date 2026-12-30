@@ -92,7 +92,7 @@ export function Now({ facts, focus, size }: { facts: Facts; focus: string; size:
   const is_line = !area && size >= 780
   const chart = (ids: number[] | null, lit: string[], at = '', does = '') => <div class="map">
         {files.length > 0 ? (
-          <div class="tiles" onClick={pick}><Moving facts={facts} workers={ids ? workers.filter(({ id }) => ids.includes(id)).map((each) => (at ? { ...each, file: at, does: does || each.does, wears: each.does, is_held: true } : each)) : workers} small={narrow && !area}><Wide>{(wide) => area ? <Area named={false} name={area} bugs={0} files={files_in(facts, area)} wide={wide} tall={narrow ? 380 : 560} /> : <Whole facts={facts} wide={wide} lit={lit} />}</Wide></Moving></div>
+          <div class="tiles" onClick={pick}><Moving facts={facts} workers={workers.filter(({ id }) => !ids || ids.includes(id)).map((each) => (at ? { ...each, file: at, does: does || each.does, wears: each.does, is_held: true } : { ...each, is_held: !lit.length }))} small={narrow && !area}><Wide>{(wide) => area ? <Area named={false} name={area} bugs={0} files={files_in(facts, area)} wide={wide} tall={narrow ? 380 : 560} /> : <Whole facts={facts} wide={wide} lit={lit} />}</Wide></Moving></div>
         ) : (
           <Empty title="Reading the code" body="" />
         )}
