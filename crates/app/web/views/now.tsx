@@ -89,37 +89,23 @@ export function Now({ facts, focus, size }: { facts: Facts; focus: string; size:
   }
   const { tabs, shows } = use_tabs('now', ['Pipeline', ...(facts.going.length ? ['Agents'] : []), 'Files', 'Rules', 'Activity'], narrow && !area)
   const here = open.filter((b) => !area || facts.by_path.get(b.file)?.area === area).length
-  return (
-    <>
-    <Top facts={facts} area={area} open={here} />
-    <div class="grid">
-      {tabs}
-      {!area && shows('Pipeline') && <Pipeline facts={facts} now={now} narrow={size < 780} />}
-      {!area && shows('Agents') && <InCode facts={facts} narrow={narrow} />}
-      {!area && shows('Files') && <div class="full title ruled opens"><Words kind="title">The code</Words></div>}
-      {shows('Files') && <div class="map">
+  const is_line = !area && size >= 780
+  const readers = is_line ? workers.filter(({ does }) => does === 'Read') : workers
+  const map = <div class="map">
         {files.length > 0 ? (
-          <div class="tiles" onClick={pick}><Moving facts={facts} workers={workers} small={narrow && !area}><Wide>{(wide) => area ? <Area named={false} name={area} bugs={0} files={files_in(facts, area)} wide={wide} tall={narrow ? 380 : 560} /> : <Whole facts={facts} wide={wide} />}</Wide></Moving></div>
+          <div class="tiles" onClick={pick}><Moving facts={facts} workers={readers} small={narrow && !area}><Wide>{(wide) => area ? <Area named={false} name={area} bugs={0} files={files_in(facts, area)} wide={wide} tall={narrow ? 380 : 560} /> : <Whole facts={facts} wide={wide} />}</Wide></Moving></div>
         ) : (
           <Empty title="Reading the code" body="" />
         )}
-        {!area && <Elsewhere facts={facts} />}
+        {!area && !is_line && <Elsewhere facts={facts} />}
         <div class="under"><Key /></div>
-      </div>}
-      {shows('Files') && <div class="beside"><div class="held">
-        <Panel bare title="Being worked on" note=""><Going facts={facts} area={area} long={size < 1000} /></Panel>
-        {area && <Panel bare title="How it connects" note=""><Linked facts={facts} area={area} /></Panel>}
-      </div></div>}
-      {!area && shows('Rules') && <Promises facts={facts} narrow={narrow} />}
-      {shows('Activity') && <div class="third">
-        <Panel title="Last 24 hours" note="">
+      </div>
+  const day_panel = <Panel title="Last 24 hours" note="">
           <Probe count={24}>{(at) => <Columns columns={hours} at={at} height={narrow ? 150 : 200} names={[{ name: 'Nothing found', tone: 'dim' }, { name: 'New bugs', tone: 'bug' }, { name: 'Bugs fixed', tone: 'good' }]} />}</Probe>
           {purse.cap > 0 && <Meter label="Spent today" value={`${money(purse.spent)} of ${money(purse.cap)}`} share={purse.spent / purse.cap} />}
           {purse.machines_max > 0 && <Meter label="Test machines running" value={`${purse.machines} of ${purse.machines_max}`} share={purse.machines / purse.machines_max} />}
         </Panel>
-      </div>}
-      {shows('Activity') && <div class="third">
-        <Panel title="Latest" note="">
+  const latest_panel = <Panel title="Latest" note="">
           <div>
             {latest.map((e, k) => {
               const said = event(e.run, e.step, e.k, null)
@@ -128,6 +114,30 @@ export function Now({ facts, focus, size }: { facts: Facts; focus: string; size:
             })}
           </div>
         </Panel>
+  const ends = {
+    hunt: <><div data-twig="">{map}</div><Promises facts={facts} narrow={narrow} /></>,
+    publish: <div class="pair"><div data-twig="">{day_panel}</div><div data-twig="">{latest_panel}</div></div>,
+  }
+  if (is_line) return <div class="grid"><Pipeline facts={facts} now={now} narrow={false} ends={ends} /></div>
+  return (
+    <>
+    <Top facts={facts} area={area} open={here} />
+    <div class="grid">
+      {tabs}
+      {!area && shows('Pipeline') && <Pipeline facts={facts} now={now} narrow={size < 780} ends={{}} />}
+      {!area && shows('Agents') && <InCode facts={facts} narrow={narrow} />}
+      {!area && shows('Files') && <div class="full title ruled opens"><Words kind="title">The code</Words></div>}
+      {shows('Files') && map}
+      {shows('Files') && <div class="beside"><div class="held">
+        <Panel bare title="Being worked on" note=""><Going facts={facts} area={area} long={size < 1000} /></Panel>
+        {area && <Panel bare title="How it connects" note=""><Linked facts={facts} area={area} /></Panel>}
+      </div></div>}
+      {!area && shows('Rules') && <Promises facts={facts} narrow={narrow} />}
+      {shows('Activity') && <div class="third">
+        {day_panel}
+      </div>}
+      {shows('Activity') && <div class="third">
+        {latest_panel}
       </div>}
     </div>
     </>

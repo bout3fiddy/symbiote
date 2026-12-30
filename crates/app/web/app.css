@@ -188,6 +188,23 @@ li[data-state='checked'] > .node, li[data-state='fixed'] > .node { border-color:
 [data-flows] .lane > * { top: 0; }
 .chunk > .at { position: absolute; left: 0; top: 35px; }
 .chunks > .more-of { display: block; min-height: 24px; padding-top: var(--spacing-xs); }
+.branch { position: relative; min-height: 700px; padding-top: 56px; }
+.limb { position: absolute; left: 0; top: 0; width: 100%; height: 100%; overflow: visible; pointer-events: none; z-index: 1; }
+.limb > path { fill: none; stroke: var(--color-ink); stroke-width: 6px; stroke-dasharray: 1; animation: grow 700ms var(--ease-move) backwards; }
+.limb > rect { fill: var(--color-sheet); stroke: var(--color-ink); stroke-width: 4px; animation: appear 300ms 350ms ease-out backwards; }
+@keyframes grow { from { stroke-dashoffset: 1; } to { stroke-dashoffset: 0; } }
+.twigs { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(380px, 100%), 1fr)); gap: var(--spacing-l); animation: appear 500ms 250ms ease-out backwards; }
+.twigs[data-one] { grid-template-columns: minmax(0, 1fr); }
+.twig, .twig > .edit { height: 100%; box-sizing: border-box; }
+.twig > .edit > .frame { align-self: flex-start; padding: 3px; border-color: var(--color-work); }
+.twig > .edit > div:first-of-type { display: flex; flex-direction: column; gap: var(--spacing-xs); min-width: 0; min-height: 65px; }
+.twig-list { padding: var(--spacing-m); border: 2px solid var(--color-pipe); background: var(--color-sheet); }
+.waited { display: flex; align-items: center; gap: var(--spacing-m); }
+.pair { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--spacing-l); }
+.branch .full { grid-column: auto; }
+.branch .map { grid-column: auto; display: flex; flex-direction: column; gap: var(--spacing-m); }
+.branch .chunks { margin-top: 0; }
+.station[data-grown] > .platform, .station[data-grown] > .piled { visibility: hidden; }
 .queue { width: 100%; max-width: 162px; align-self: end; }
 .station[data-pile] > .queue { width: calc(100% - 40px); max-width: 250px; }
 .pipeline { font-variant-numeric: tabular-nums; }
