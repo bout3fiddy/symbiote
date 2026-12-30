@@ -246,6 +246,23 @@ fn cut_off_at_each_step(case: Sample) -> Result<()> {
         };
         assert_eq!((left.id, left.cut_offs), (1, 1), "{at:?}");
         wake(&repo)?;
+        if *at == Action::Repair {
+            for _ in 0..3 {
+                let task = intent::controller(&repo, &mut |_| {}).pick(&mut Held::new(), &[])?;
+                let task = task.context("lost repair")?;
+                assert_eq!(task.run, left.id);
+                let word = repo.leave(task.run)?;
+                assert!(repo.recover_workers()?.is_empty());
+                drop(word);
+                let next = Repo::open(dir.path())?;
+                assert!(next.leaving()?.is_empty());
+                assert_eq!(next.recover_workers()?, [left.id]);
+                let [again] = &next.unfinished()?[..] else {
+                    bail!("updates ended a repair")
+                };
+                assert_eq!((again.id, again.cut_offs, again.after_ms), (left.id, 1, 0));
+            }
+        }
     }
     let (run, actions) = next_round(&repo, case, "")?;
     assert_eq!((run.ticket.id, run.outcome), (1, Outcome::Ready));

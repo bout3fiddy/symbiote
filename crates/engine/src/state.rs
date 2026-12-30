@@ -187,13 +187,20 @@ impl Repo {
     }
 
     pub fn recover(&self, is_out: &impl Fn(&u64) -> bool) -> Result<Vec<u64>> {
-        self.change(|db| {
+        let (_, mut stopped) = self.handoffs()?;
+        stopped.retain(|run| !is_out(run));
+        let jobs = self.change(|db| {
             let mut jobs: Vec<_> = self.working()?.iter().map(|job| job.id).collect();
             let mut fixes = self.approvals()?;
             jobs.retain(|run| !is_out(run));
             fixes.retain(|fix| !fix.run.as_ref().is_some_and(is_out));
             for id in &jobs {
-                leave(db, *id, CutOff::Killed)?;
+                let by = if stopped.contains(id) {
+                    CutOff::Stopped
+                } else {
+                    CutOff::Killed
+                };
+                leave(db, *id, by)?;
             }
             for fix in fixes {
                 self.take_back(db, fix)?;
@@ -201,7 +208,11 @@ impl Repo {
             assert!(jobs.iter().all(|run| !is_out(run)));
             assert!(jobs.is_sorted_by(|one, next| one < next));
             Ok(jobs)
-        })
+        })?;
+        for run in stopped {
+            fs::remove_file(self.state_dir.join(format!("{LEAVING}{run}")))?;
+        }
+        Ok(jobs)
     }
 
     pub fn leave(&self, run: u64) -> Result<Lease> {
@@ -213,7 +224,12 @@ impl Repo {
     }
 
     pub fn leaving(&self) -> Result<BTreeSet<u64>> {
+        self.handoffs().map(|(active, _)| active)
+    }
+
+    fn handoffs(&self) -> Result<(BTreeSet<u64>, BTreeSet<u64>)> {
         let mut runs = BTreeSet::new();
+        let mut stopped = BTreeSet::new();
         folder(&self.state_dir)?;
         for entry in fs::read_dir(&self.state_dir)? {
             let entry = entry?;
@@ -226,11 +242,12 @@ impl Repo {
             if self.lock(&name)?.is_none() {
                 runs.insert(run);
             } else {
-                fs::remove_file(entry.path())?;
+                stopped.insert(run);
             }
         }
         assert!(runs.iter().all(|run| *run > 0));
-        Ok(runs)
+        assert!(runs.is_disjoint(&stopped));
+        Ok((runs, stopped))
     }
 
     pub fn pause(&self, is_paused: bool) -> Result<Vec<u64>> {
