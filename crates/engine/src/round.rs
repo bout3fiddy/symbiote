@@ -45,7 +45,6 @@ enum Turn {
 struct Look {
     line: line::Queue,
     paused: Vec<(u64, Option<Action>, Rank)>,
-    open_runs: usize,
     can_hunt: bool,
 }
 
@@ -352,7 +351,6 @@ impl<'a> Controller<'a> {
         let mut look = Look {
             line: Repo::queue(&db, now_ms, which, None, &[])?,
             paused: Repo::paused(&db, now_ms, (only_requested, is_fast))?,
-            open_runs: Repo::open_runs(&db)?,
             can_hunt: options.can_ask
                 && options.hunts != Hunts::Wait
                 && Repo::hunts(&db, now_ms)? < options.hunts_per_day,
@@ -367,12 +365,11 @@ impl<'a> Controller<'a> {
             .offered
             .retain(|row| unseen.is_empty() || !is_old(row));
         assert!(options.can_ask || !look.can_hunt);
-        assert!(look.paused.len() <= look.open_runs);
         Ok(look)
     }
 
     fn simulate(&mut self, look: &Look) -> Result<Option<Round>> {
-        if !look.line.seats.has(Action::Simulate) || look.is_full() {
+        if !look.line.seats.has(Action::Simulate) {
             return Ok(None);
         }
         let Some((runtime, slice)) = self.repo.slice()? else {
@@ -409,7 +406,7 @@ impl<'a> Controller<'a> {
         });
         let is_idle = is_open && line.is_quiet(&BTreeSet::new(), can_hunt);
         assert!(rank >= Rank::Own || !is_idle);
-        if !is_new && !is_idle || look.is_full() {
+        if !is_new && !is_idle {
             return Ok(None);
         }
         let ground = self.ground(ground)?;

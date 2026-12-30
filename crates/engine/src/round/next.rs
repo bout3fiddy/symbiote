@@ -150,11 +150,6 @@ impl Look {
         assert!(due.iter().all(|(run, _)| *run > 0));
         due.into_iter().min_by_key(|(_, rank)| *rank)
     }
-
-    pub(super) fn is_full(&self) -> bool {
-        assert!(self.open_runs >= self.paused.len());
-        self.open_runs >= state::HISTORY_MAX
-    }
 }
 
 impl Repo {
@@ -206,7 +201,6 @@ impl Repo {
         paused.sort_by_key(|(_, _, _, harm, since, _)| {
             Priority::on_turn(harm.unwrap_or_default(), *since, ordinary_ms)
         });
-        assert!(paused.len() <= state::HISTORY_MAX);
         assert!(paused.iter().all(|(run, ..)| *run > 0));
         let step = |step| serde_json::from_value::<Step>(step).ok()?.action();
         let paused = paused.into_iter();
@@ -236,19 +230,6 @@ impl Repo {
         ensure!(is_waiting, "row {} is in other hands", row.id);
         assert!(next.is_object());
         Ok((next.clone(), Some(row)))
-    }
-
-    pub(super) fn open_runs(db: &Reader) -> Result<usize> {
-        let sql = "SELECT id FROM working UNION SELECT id FROM unfinished
-            UNION SELECT run FROM line
-                WHERE state = 'waiting' AND kind IN ('proof', 'fix') AND run IS NOT NULL
-                    AND body ->> '$.attempts.held' IS NULL";
-        let sql = line::holding(&format!(
-            "SELECT json_quote(id) FROM ({sql} AND NOT COLLECTED)"
-        ));
-        let runs = db.read::<u64>(&sql, [])?;
-        assert!(runs.iter().all(|run| *run > 0));
-        Ok(runs.len())
     }
 
     pub fn unfinished(&self) -> Result<Vec<Unfinished>> {

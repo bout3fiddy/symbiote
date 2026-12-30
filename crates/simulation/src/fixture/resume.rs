@@ -46,6 +46,7 @@ pub(super) fn interrupted_replay() -> Result<()> {
         let_go,
         missed,
         held_file,
+        sleeping,
         outgrown_probe,
         costly_bug,
         saved_drafts,
@@ -392,6 +393,33 @@ fn missed(case: Sample) -> Result<()> {
     assert_eq!(ends, [(3, Some(Outcome::Interrupted)); 2]);
     let again = stopped(&repo, case, Action::Hunt, End::Error, None)?;
     assert!(again.is_some(), "no other model looks where one gave up");
+    Ok(())
+}
+
+fn sleeping(case: Sample) -> Result<()> {
+    let dir = tempdir()?;
+    let repo = init(dir.path(), case)?;
+    repo.add_row(&found(case, None)?.draft())?;
+    stopped(&repo, case, Action::Judge, End::Error, None)?;
+    let copies = "WITH RECURSIVE n(i) AS (VALUES(2) UNION ALL SELECT i+1 FROM n WHERE i < 51)
+        INSERT INTO run SELECT i, json_set(record, '$.run.id', i), proof, written+i
+        FROM run, n WHERE id = 1";
+    assert_eq!(repo.write(copies, [])?, 50);
+    let waiting = "INSERT INTO next (run, after_ms, record)
+        SELECT id, ?1, ?2 FROM run WHERE id > 1";
+    let later = symbiote_engine::now_ms()? + DAY_MS;
+    assert_eq!(
+        repo.write(waiting, (later, saved_step(&repo)?.to_string()))?,
+        50
+    );
+    repo.write("UPDATE next SET after_ms = ?1", [later])?;
+    repo.write("UPDATE line SET after_ms = ?1 WHERE run = 1", [later])?;
+    fs::write(dir.path().join("second.ts"), case.source)?;
+    repo.git(&["add", "second.ts"])?;
+    repo.git(&["-c", "commit.gpgSign=false", "commit", "-qm", "second"])?;
+    let run = stopped(&repo, case, Action::Hunt, End::Error, None)?;
+    assert_eq!(run.context("no free place")?.ticket.target, "second.ts");
+    assert!(repo.unfinished()?.len() >= 50);
     Ok(())
 }
 
