@@ -41,13 +41,13 @@ impl Machine for Registry {
         }
         let script = String::from_utf8(input)?;
         let is_own = variant == "own-setup";
-        let is_update = script.contains(r#"\"prepare\":{"#);
+        let is_update = script.contains(r#"\"prepare\":true"#);
         let due = usize::from(!is_own) + usize::from(is_update);
         assert_eq!(script.matches("--frozen-lockfile").count(), due);
         if is_own {
             let mut here = args.to_vec();
             here[2] = "off";
-            let install = r#"\"sh\",\"-c\",\"grep -q 4.6.6 package.json && test -f old\""#;
+            let install = r#"\"sh\",\"-c\",\"grep -q 4.6.6 package.json && test -f generated\""#;
             let script = script.replace(r#"\"bun\",\"install\""#, install);
             let ran = FOLDERS.call(&here, script.into_bytes(), kept, secs)?;
             assert_eq!(ran.code, 0, "{}", String::from_utf8_lossy(&ran.head));

@@ -287,7 +287,7 @@ pub(crate) fn base(plan: &Plan) -> String {
     if let (Some(parts), Some(installed)) = (same.as_array_mut(), &plan.installed) {
         let files = installed.files.iter();
         let files: Vec<_> = files.map(|file| (&file.path, &file.contents)).collect();
-        parts.push(json!(files));
+        parts.push(json!({"setup_from": files}));
     }
     format!("base-{}", digest(&same))
 }
@@ -466,9 +466,7 @@ fn set_up(machine: &dyn Machine, plan: &Plan, snapshot: &Snapshot) -> Result<()>
         return Ok(());
     }
     let draft = Copy::known(machine, passing());
-    let update = plan.installed.as_ref();
-    let update = update.map(|new| json!({"before": new.before, "folders": new.folders}));
-    let config = json!({"recipe": plan.recipe, "prepare": update});
+    let config = json!({"recipe": plan.recipe, "prepare": plan.installed.is_some()});
     let limits = Limits {
         kept: [NOTE_BYTES_MAX, 0],
         secs: PREPARE_SECS,

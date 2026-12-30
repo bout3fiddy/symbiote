@@ -626,10 +626,10 @@ process.exit(held.version === '4.3.6' ? 0 : 1)
 ";
 const TYPED: &str = r#"{"checks":[["bun","types.ts"],["bun","test"]]}"#;
 
-const OLD: &str = "import { expect, test } from 'bun:test'
+const GENERATED: &str = "import { expect, test } from 'bun:test'
 test('set up', async () => {
-  expect(await Bun.file('old').text()).toContain('4.3.6')
-  expect(await Bun.file('node_modules/old').exists()).toBe(false)
+  expect(await Bun.file('generated').text()).toContain('4.6.6')
+  expect(await Bun.file('old').exists()).toBe(false)
 })
 ";
 
@@ -696,11 +696,11 @@ fn compared() -> Result<()> {
 fn set_up(case: Case) -> Result<()> {
     let dir = tempdir()?;
     let repo = project(dir.path(), case)?;
-    let own = "git diff --quiet && mkdir node_modules && grep 4.3.6 package.json | tee old \
-        >node_modules/old";
+    let own = "git diff --quiet && cp package.json generated && \
+        (grep -q 4.6.6 package.json || touch old)";
     let own = json!({"setup": [["sh", "-c", own]]}).to_string();
     fs::write(repo.root.join(".symbiote.json"), own)?;
-    fs::write(repo.root.join("old.test.ts"), OLD)?;
+    fs::write(repo.root.join("generated.test.ts"), GENERATED)?;
     repo.git(&["add", "-f", "-A"])?;
     repo.git(&["-c", "commit.gpgSign=false", "commit", "-qm", "setup"])?;
     listed(&repo)?;

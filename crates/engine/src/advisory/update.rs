@@ -398,8 +398,6 @@ impl Snapshot {
         assert!(!files.is_empty());
         let resolved = digest(texts.iter().map(String::as_str));
         ensure!(resolved == change.resolved, "not the files resolved");
-        let lock = read_bun_lock(&texts[1]).context("unreadable lockfile")?;
-        let folders = lock["workspaces"].as_object().context("no workspaces")?;
         let installed = installed_command(&update.package, &update.to);
         let install = install_command("--frozen-lockfile");
         let new = Installed {
@@ -407,7 +405,6 @@ impl Snapshot {
             files,
             recipe: plan.recipe.clone(),
             before,
-            folders: folders.keys().cloned().collect(),
         };
         plan.install(install, installed, new)
     }

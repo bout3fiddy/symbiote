@@ -126,7 +126,6 @@ pub struct Installed {
     pub files: Vec<Patch>,
     pub(crate) recipe: Recipe,
     pub before: Vec<Patch>,
-    pub folders: Vec<String>,
 }
 
 #[derive(Clone, Debug, Serialize)]
