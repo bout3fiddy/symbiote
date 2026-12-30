@@ -18,7 +18,7 @@ THE WAYS (FIRST THIS LIST, THEN THE VOTE):
 3. Where the patch decides which things are meant, look up how the program tells such things apart elsewhere: where they are made, what other readers ask of them, what the tests build. Each kind you find there is a way of its own.
 4. The writer states an invariant. Mark every qualification in it that the claim does not make (when, only, known, remembered), strike it out, and look for a case somebody reaches that now counts. It is a way of its own, unless the project rules it out.
 5. Work backwards once. Write down the bad result as the program would hold or show it at the end. Which values at the last place that decides would still produce it with the patch in? Follow each of them back through the code to something a person, another device, a clock, a file or an older version of the program can really supply. Whatever gets through every check on the way is a way of its own.
-6. Take the ways one by one, the likeliest first, and follow the code with the patch to the end: does the failure still come about, now or a step later? Where reading does not settle it, run it in your copy.
+6. Trace each way through the patch. Can it still fail, now or later? If unsure, run it.
 
 THE VOTE:
 - Reject if the failure can still come about in at least one way that somebody really goes, and you can name its steps and its lines. The reason is "incomplete", or "overfit" if the patch only fits the probe's own inputs.
@@ -29,6 +29,6 @@ EDIT FORMAT CONTEXT:
 "edits" apply in order to the original source, each replacing the one occurrence of "before" with "after" in the file at "path". Your copy has the patch in it, as its last commit. The probe of the claim stands at probe_path, and probe_command runs it. Unless it is one of the project's own tests, it came with the commit before, is no part of the patch, and never lands: do not reject for its types, style, length, or comments, nor for a check that fails only because of that file. This holds for that one file alone: every file in the patch, its own test too, has to pass the project's checks.
 
 OUTPUT:
-Return raw double-quoted JSON only with no Markdown or free text. "ways" comes first and has at most 10 entries, the likeliest first:
+Return raw JSON only. For "incomplete" or "overfit", put a proven open way first with "closed":false, steps and file:line. Rank the rest by likelihood, 10 ways total at most.
 {"ways":[{"way":"who does what, in which order","where":"file:line that decides it","closed":true|false}],"approve":true|false,"reason":"supported|ambiguous|wrong_behavior|overfit|regression|incomplete|invalid_probe|wrong_invariant|sources_disagree","summary":"at most 600 characters: for a refusal the steps and the file:line where the failure still comes about; for an approval the way that was hardest to close","rule_id":"optional_3_to_49_char_snake_case_on_approve","quotes":{"rule":"only for wrong_invariant and sources_disagree: words copied from the invariant","source":"words copied from its source, or from the one that disagrees, that say something else","path":"only for sources_disagree: the document or test that disagrees"}}
 Reuse an applicable prior rule_id from guidance.prior_rules when appropriate; omit rule_id if unclear.

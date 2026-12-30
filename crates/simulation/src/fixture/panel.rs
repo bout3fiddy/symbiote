@@ -857,8 +857,18 @@ fn cases() -> Vec<Case> {
     let stray = json!({"approve": false, "reason": "regression", "summary": "worse", "ways": []});
     let bare = json!({"approve": false, "reason": "regression", "summary": "debug prints"});
     let closed = json!([{"way": "twice", "where": "a.ts:1", "closed": true}]);
+    let mut rare = vec![closed[0].clone(); 10];
+    rare[0] = way[0].clone();
+    let mut unproven = rare.clone();
+    unproven[0]["where"] = json!(" ");
     vec![
         ([yes(), yes(), yes()], Ok(()), 3),
+        (
+            [yes(), no("overfit", json!(rare)), yes()],
+            Err(("overfit", 1)),
+            3,
+        ),
+        ([yes(), no("overfit", json!(unproven)), yes()], Ok(()), 4),
         ([yes(), yes(), yes()], Ok(()), 3),
         ([yes(), Value::Null, yes()], Ok(()), 5),
         ([yes(), shown(), yes()], Err(("incomplete", 1)), 3),
@@ -962,6 +972,10 @@ impl Model for Twice {
                 .any(|said| json!(said).to_string().contains(words))
         };
         let is_open = has("still happen with this patch?");
+        if is_open {
+            assert!(has("put a proven open way first"));
+            assert!(!has("the likeliest first"));
+        }
         let is_first = voter == self.lead;
         let is_lead = is_first || self.lead.is_empty();
         let nr = (is_lead && has("works less well with it?")).then_some(0);
