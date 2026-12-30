@@ -12,7 +12,8 @@ const READY: &str = "WITH HELD, own AS (
 const COMING: &str = "WITH own AS (
     SELECT run, record AS body FROM next WHERE run IN (
         SELECT id FROM working WHERE action = 'prove')
-    UNION ALL SELECT run, body FROM line WHERE kind = 'proof' AND state IN ('waiting', 'taken')
+    UNION ALL SELECT run, body FROM line WHERE kind = 'proof'
+        AND (state = 'taken' OR state = 'waiting' AND after_ms <= ?1)
         AND json_type(body, '$.step.judge') = 'object' AND NOT DRAFTED)";
 const BUGS: &str = "SELECT json_object('run', own.run, 'bug', bug.id,
         'scope', concat_ws(' ', run.record ->> '$.runtime', run.record ->> '$.run.base.branch'),
@@ -46,12 +47,13 @@ pub struct Piles {
 
 impl Repo {
     pub fn piles(&self) -> Result<Piles> {
-        let (ready, coming) = collecting(&self.store().moment()?)?;
+        let now = now_ms()?;
+        let (ready, coming) = collecting(&self.store().moment()?, now)?;
         let stages = Action::ALL.map(|action| (action, action.stage()));
         assert!(ready.iter().all(|row| row.bug > 0));
         assert!(stages.is_sorted_by_key(|(action, _)| action));
         Ok(Piles {
-            piles: Pile::all(ready, &coming, now_ms()?),
+            piles: Pile::all(ready, &coming, now),
             stages: stages.into(),
             kept_for_finding: kept_for_finding(crate::places()?),
         })
@@ -76,19 +78,19 @@ fn own_stages(run: &Trace) -> Result<&[journal::Stage]> {
     Ok(&made[..end.unwrap_or(made.len())])
 }
 
-fn collecting(db: &Reader) -> Result<(Vec<Collected>, Vec<Collected>)> {
+fn collecting(db: &Reader, now_ms: u64) -> Result<(Vec<Collected>, Vec<Collected>)> {
     let ready = db.read::<Collected>(&line::holding(&format!("{READY} {BUGS}")), [])?;
     if ready.is_empty() {
         return Ok((ready, vec![]));
     }
-    let coming = db.read::<Collected>(&line::holding(&format!("{COMING} {BUGS}")), [])?;
+    let coming = db.read::<Collected>(&line::holding(&format!("{COMING} {BUGS}")), [now_ms])?;
     assert!(ready.iter().all(|row| row.run > 0));
     assert!(coming.iter().all(|row| row.run > 0));
     Ok((ready, coming))
 }
 
 pub(crate) fn resting(db: &Reader, now_ms: u64) -> Result<BTreeSet<u64>> {
-    let (ready, coming) = collecting(db)?;
+    let (ready, coming) = collecting(db, now_ms)?;
     let rests = |row: &&Collected| row.waits(&ready, &coming, now_ms);
     let resting: BTreeSet<_> = ready.iter().filter(rests).map(|row| row.run).collect();
     assert!(now_ms > 0);
@@ -472,9 +474,9 @@ impl Round {
         let mut ready = rows::<Collected>(db, &line::holding(&format!("{READY} {BUGS}")), [])?;
         ready.retain(|row| self.plan.editable.contains_key(&row.target));
         ready.retain(|row| !only_requested || row.is_asked || row.run == id);
-        if !ready.iter().any(|row| row.run == id) {
+        let Some(lead) = ready.iter().find(|row| row.run == id) else {
             return Ok(None);
-        }
+        };
         let (mut rest, mut is_older) = (vec![], false);
         for run in pile(&ready, id).into_iter().skip(1) {
             let Some((trace, _, next)) = waiting(db, run)? else {
@@ -482,6 +484,7 @@ impl Round {
             };
             if let Some((earlier, rule)) = checked.get(&run)
                 && earlier == &trace.run.base
+                && (!rest.is_empty() || ready.iter().any(|row| row.run == run && lead.matches(row)))
                 && let Step::Repair(proof) = next.step
             {
                 self.plan.others.push(rule.clone());

@@ -4,7 +4,7 @@ use super::intent::{commit, cut_off, listed, revive};
 use super::rebase::duplicate;
 use super::*;
 use crate::fuse::{self, SAVES_MAX};
-use symbiote_core::pile::{Left, Part, Tie, Why};
+use symbiote_core::pile::{Left, Part, Pile, Tie, Why};
 use symbiote_core::{Edit, FileEdit, Observation, REPLAYS, Severity, model_family};
 use symbiote_engine::line::{Files, Place};
 use symbiote_engine::{Check, Meter, Shown, Task};
@@ -69,7 +69,6 @@ pub(super) fn replay() -> Result<()> {
         critical_alone,
         by_severity,
         old_proof,
-        shared_rule,
         returned,
         beside,
         gone_before,
@@ -726,12 +725,30 @@ fn older_companion() -> Result<()> {
 
 fn changed_during_diff() -> Result<()> {
     let dir = tempdir()?;
-    let repo = proven(dir.path(), &[("two", Severity::Medium)])?;
+    let repo = project(dir.path(), SOURCE, &[])?;
+    search(&repo, MODELS[0], "range.ts", "two")?;
+    prove(&repo, &mut Hands::default(), 1)?;
     commit(&repo, "other.ts", Some("export const other = 1\n"))?;
     let middle = repo.base()?.head;
-    commit(&repo, "other.ts", Some("export const other = 2\n"))?;
+    commit(&repo, "other.ts", Some(SOURCE))?;
     tell(&repo, SOURCE, &[("one", Severity::High)])?;
     let mut held = prove(&repo, &mut Hands::default(), 2)?;
+    search(&repo, MODELS[0], "other.ts", "three")?;
+    prove(&repo, &mut Hands::default(), 3)?;
+    let rows = &repo.piles()?.piles[0].bugs;
+    assert_eq!(rows.len(), 3);
+    assert_eq!(rows[0].rule, None);
+    assert!(rows[1].rule.is_some() && rows[1].rule == rows[2].rule);
+    let (ready, coming) = rows.split_at(2);
+    assert!(ready.iter().all(|row| row.waits(ready, coming, 4)));
+    assert!(Pile::all(ready.to_vec(), coming, 4)[0].leaves_ms > 4);
+    for lead in 0..rows.len() {
+        let mut ready = rows.clone();
+        ready[lead].since_ms = 0;
+        let shown = Pile::all(ready, &[], 4);
+        assert_eq!(shown.len(), 1);
+        assert_eq!(shown[0].rule, rows[1].rule);
+    }
     let mut controller = Controller {
         repo: &repo,
         options: hunting(0),
@@ -760,11 +777,7 @@ with open(".git/order", "w"):
         let picked = controller.pick(&mut held, MODELS);
         assert!(writer.join().expect("writer stopped")?.is_empty());
         assert_eq!(picked?.context("no repair")?.run, 2);
-        assert_eq!(
-            left(&repo)?[0].waited.len(),
-            1,
-            "used the earlier comparison"
-        );
+        assert_eq!(left(&repo)?[0].waited.len(), 1, "kept a disconnected bug");
         Ok(())
     })
 }
@@ -1124,6 +1137,11 @@ fn by_severity() -> Result<()> {
         let mut emit = |_| {};
         let mut controller = super::intent::controller(&repo, &mut emit);
         controller.options.turn = ordinary_turn(starts);
+        if starts == 7 {
+            tell(&repo, SOURCE, &[("three", High)])?;
+            let report = "UPDATE line SET added_by = 'agent' WHERE words = 'three'";
+            assert_eq!(repo.write(report, [])?, 1);
+        }
         let task = controller
             .pick(&mut Held::new(), MODELS)?
             .context("no fix")?;
@@ -1132,7 +1150,8 @@ fn by_severity() -> Result<()> {
         assert_eq!(lead["title"], first, "after {starts} starts");
         assert_eq!(lead["left"]["waited"].as_array().map(Vec::len), Some(2));
         assert!(controller.work(task, &mut Hands::default())?.is_continue());
-        let next = repo.offered(symbiote_engine::now_ms()?)?[0];
+        let offered = repo.offered(symbiote_engine::now_ms()?)?;
+        let next = offered[usize::from(starts == 7)];
         assert_eq!(next.step, Verify);
         assert_eq!(next.harm, Some(High), "lost the gravest bug in a pile");
     }
@@ -1164,41 +1183,6 @@ fn old_proof() -> Result<()> {
         let _ = controller.work(task, &mut hands)?;
     }
     assert_eq!(hands.judged, 1);
-    Ok(())
-}
-
-fn shared_rule() -> Result<()> {
-    use symbiote_core::pile::{Collected, Pile, pile};
-    let row = |run, file: &str, rule| Collected {
-        bug: run,
-        run,
-        scope: "main".into(),
-        target: file.into(),
-        rule: Some(rule),
-        harm: Severity::Medium,
-        since_ms: run,
-        is_urgent: false,
-        is_asked: false,
-    };
-    let rows = [
-        row(1, "one.ts", 1),
-        row(2, "one.ts", 2),
-        row(3, "two.ts", 2),
-    ];
-    let ready = &rows[..2];
-    let coming = &rows[2..];
-    assert!(ready.iter().all(|row| row.waits(ready, coming, 4)));
-    assert!(Pile::all(ready.to_vec(), coming, 4)[0].leaves_ms > 4);
-    for row in &rows {
-        assert_eq!(pile(&rows, row.run).len(), 3);
-    }
-    for lead in [1, 2, 3] {
-        let mut ready = rows.to_vec();
-        ready[lead - 1].since_ms = 0;
-        let shown = Pile::all(ready, &[], 4);
-        assert_eq!(shown.len(), 1);
-        assert_eq!(shown[0].rule, Some(2));
-    }
     Ok(())
 }
 
@@ -1520,6 +1504,10 @@ fn arriving() -> Result<()> {
                 assert_eq!(repo.piles()?.piles[0].leaves_ms, shown[0].leaves_ms);
                 let mut held = Held::from([(task_run, None)]);
                 assert!(controller.pick(&mut held, MODELS)?.is_none());
+                let defer = "UPDATE line SET after_ms = ?1 WHERE kind = 'proof' AND run = ?2";
+                assert_eq!(repo.write(defer, (i64::MAX, task_run))?, 1);
+                assert!(repo.piles()?.piles[0].leaves_ms <= symbiote_engine::now_ms()?);
+                assert_eq!(repo.write(defer, (0, task_run))?, 1);
             }
         }
         if why == Why::Early {
@@ -1530,7 +1518,7 @@ fn arriving() -> Result<()> {
     Ok(())
 }
 
-fn search(repo: &Repo, rule_by: &str, path: &str) -> Result<u64> {
+fn search(repo: &Repo, rule_by: &str, path: &str, title: &str) -> Result<()> {
     let rule = Draft {
         parent: None,
         words: "A number stays below its limit.".into(),
@@ -1551,13 +1539,18 @@ fn search(repo: &Repo, rule_by: &str, path: &str) -> Result<u64> {
         files: vec![place],
         read: None,
     };
-    repo.add_row(&Draft {
+    let files = repo.add_row(&Draft {
         parent: Some(rule),
         words: "A number stays below its limit.".into(),
         body: Body::Files(files),
         added_by: MODELS[0].into(),
         run: None,
-    })
+    })?;
+    tell(repo, SOURCE, &[(title, Severity::Medium)])?;
+    let sql = "UPDATE line SET parent = ?1, body = json_set(body, '$.target', ?2)
+        WHERE kind = 'bug' AND words = ?3";
+    assert_eq!(repo.write(sql, (files, path, title))?, 1);
+    Ok(())
 }
 
 fn places_taken() -> Result<()> {
@@ -1621,11 +1614,7 @@ fn kin() -> Result<()> {
         let repo = project(dir.path(), SOURCE, &[])?;
         commit(&repo, "other.ts", Some(SOURCE))?;
         for (title, path) in [("one", "range.ts"), ("two", second)] {
-            let files = search(&repo, rule_by, path)?;
-            tell(&repo, SOURCE, &[(title, Severity::Medium)])?;
-            let sql = "UPDATE line SET parent = ?1, body = json_set(body, '$.target', ?2)
-                WHERE kind = 'bug' AND words = ?3";
-            assert_eq!(repo.write(sql, (files, path, title))?, 1);
+            search(&repo, rule_by, path, title)?;
         }
         let mut hands = Hands::default();
         prove(&repo, &mut hands, 1)?;

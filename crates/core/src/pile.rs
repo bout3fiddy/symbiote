@@ -97,7 +97,7 @@ impl Collected {
         self.since_ms.saturating_add(self.harm.wait_ms())
     }
 
-    fn matches(&self, other: &Self) -> bool {
+    pub fn matches(&self, other: &Self) -> bool {
         assert!(self.run > 0);
         assert!(other.run > 0);
         let same_rule = self.rule.is_some() && self.rule == other.rule;

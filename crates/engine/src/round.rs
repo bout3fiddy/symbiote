@@ -172,11 +172,14 @@ impl<'a> Controller<'a> {
             return Ok(Some(Turn::Recheck(Box::new(fix))));
         }
         let ready = |stage| look.due(&self.options, stage, &is_out);
+        if self.options.turn == Some(Stage::Fix)
+            && let Some((id, rank)) = ready(Some(Stage::Fix))
+        {
+            return self.go_on(held, (id, rank), tried);
+        }
         let begun = ready(None);
         let hunts_lead = self.options.hunts == Hunts::Lead && begun.is_some();
-        let due = if self.options.turn == Some(Stage::Fix) {
-            ready(Some(Stage::Fix)).or(begun)
-        } else if hunts_lead {
+        let due = if hunts_lead {
             ready(Some(Stage::Find))
         } else {
             begun
