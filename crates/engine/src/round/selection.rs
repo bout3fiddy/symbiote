@@ -429,7 +429,7 @@ impl Selection {
         if runs
             .last()
             .is_some_and(|run| run.outcome == Some(Outcome::Stale))
-            && repo.rule_for(&plan, row.id)?.is_none()
+            && repo.rule_for(&plan, row.id, false)?.is_none()
         {
             return Ok(());
         }

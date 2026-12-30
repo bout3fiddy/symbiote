@@ -385,7 +385,9 @@ impl Round {
         }
         if let Some(bug) = self.ticket.bug
             && self.plan.update.is_none()
-            && repo.rule_for(&self.plan, bug)?.is_none()
+            && repo
+                .rule_for(&self.plan, bug, step.rest().is_empty())?
+                .is_none()
         {
             self.next.step = Step::Stop(Outcome::Stale);
             return Ok(true);
@@ -437,7 +439,10 @@ impl Round {
         for run in pile(&ready, id) {
             let mut trace = journal::trace(&db, run)?.context("missing trace")?;
             let bug = trace.run.bug.context("a proof without a bug")?;
-            let Some(rule) = repo.rule_for(&self.plan, bug)? else {
+            let Some(rule) = repo.rule_for(&self.plan, bug, false)? else {
+                if run == id {
+                    return Ok(BTreeMap::new());
+                }
                 continue;
             };
             let earlier = std::mem::replace(&mut trace.run.base, base.clone());

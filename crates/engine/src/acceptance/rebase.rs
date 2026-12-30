@@ -330,7 +330,7 @@ impl Repo {
         };
         if !candidate.proof.rest.is_empty()
             && let Some(bug) = trace.run.bug
-            && self.rule_for(&plan, bug)?.is_none()
+            && self.rule_for(&plan, bug, false)?.is_none()
         {
             return Ok(None);
         }

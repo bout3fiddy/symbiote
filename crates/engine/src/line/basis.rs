@@ -342,16 +342,14 @@ impl Repo {
         }))
     }
 
-    pub(crate) fn rule_for(&self, plan: &Plan, bug: u64) -> Result<Option<Basis>> {
+    pub(crate) fn rule_for(&self, plan: &Plan, bug: u64, solo: bool) -> Result<Option<Basis>> {
         let all = self.above(bug)?;
         assert_eq!(all[0].id, bug);
         assert!(all[0].bug().is_ok());
         let gone = |one: &Row| {
             matches!(one.body, Body::Invariant(_))
-                && matches!(
-                    one.outcome,
-                    Some(Disputed | Outcome::Declined | Outcome::Stale | Outcome::Duplicate)
-                )
+                && (matches!(one.outcome, Some(Disputed | Outcome::Declined))
+                    || !solo && matches!(one.outcome, Some(Outcome::Stale | Outcome::Duplicate)))
         };
         let rows = resting(&all);
         if rows.iter().any(gone) {
@@ -398,7 +396,7 @@ impl Repo {
         for (one, nr) in rest.iter().zip(1..) {
             let run = self.trace(one.run)?.context("missing trace")?;
             let bug = run.run.bug.context("a proof without a bug")?;
-            match self.rule_for(plan, bug)? {
+            match self.rule_for(plan, bug, false)? {
                 Some(basis) => plan.others.push(basis),
                 None => gone.push(nr),
             }
