@@ -291,6 +291,7 @@ impl<'a> Exchange<'a> {
     ) -> Result<Result<T, E>> {
         let mut chat = Conversation::begin(&self, stage, desk)?;
         assert_eq!(chat.copy, desk.name);
+        let mut is_behind = chat.told("leaving") != stage["leaving"];
         let mut profile = resolve(&chat.model).context("unregistered model")?;
         self.id = profile.id;
         sheet.meter.model = sheet.meter.model.take().map(|_| profile.id.into());
@@ -338,14 +339,12 @@ impl<'a> Exchange<'a> {
                     chat.answer = None;
                     let call = sheet.meter.calls.last_mut().context("missing call")?;
                     call.summary = clean_summary(Some(problem.to_string()));
-                    let has_room = chat.bytes(model)? + draft.len() < BATCH_BYTES_MAX;
-                    if !has_room || !chat.corrections.ask_again(false) {
+                    if std::mem::take(&mut is_behind) {
+                        desk.original = None;
+                        chat = Conversation::open(&self, stage, desk);
+                    } else if !chat.amend(model, &draft, &problem)? {
                         return Ok(Err(problem));
                     }
-                    let late = [String::new(), format!("\n{LATE}")];
-                    let late = &late[usize::from(chat.forced)];
-                    chat.late = LATE_REPLIES * usize::from(chat.forced);
-                    chat.correct(&draft, format!("{CORRECT}\n{problem}{late}"), false);
                 }
             }
         }
@@ -746,6 +745,25 @@ impl Conversation {
         self.forced = true;
         self.wrapping = true;
         self.prompt(FINISH);
+    }
+
+    fn amend(
+        &mut self,
+        model: &impl ModelProvider,
+        draft: &str,
+        problem: &impl Display,
+    ) -> Result<bool> {
+        assert!(!draft.is_empty());
+        assert!(self.answer.is_none());
+        let has_room = self.bytes(model)? + draft.len() < BATCH_BYTES_MAX;
+        if !has_room || !self.corrections.ask_again(false) {
+            return Ok(false);
+        }
+        let late = [String::new(), format!("\n{LATE}")];
+        let late = &late[usize::from(self.forced)];
+        self.late = LATE_REPLIES * usize::from(self.forced);
+        self.correct(draft, format!("{CORRECT}\n{problem}{late}"), false);
+        Ok(true)
     }
 
     fn correct(&mut self, draft: &str, prompt: String, wrapping: bool) {

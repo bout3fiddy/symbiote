@@ -675,6 +675,7 @@ fn still_leaving(repo: &Repo, plan: &mut Plan, snap: &Snapshot) -> Result<()> {
         (8, ERGO, GLM, None),
         (21, ERGO, GLM, Some("")),
         (22, ERGO, GLM, Some("{\"bugs\": [")),
+        (24, ERGO, GLM, Some("{\"bugs\": []}")),
     ];
     for (run, strict, other, reply) in ways {
         let is_ordered = strict == GLM;
