@@ -218,12 +218,12 @@ impl Repo {
             return Ok(files);
         }
         let seen = self.merged_runs(&self.base()?.head)?;
-        let runs = rows.iter().filter_map(|row| row.run);
-        for run in runs.filter(|run| !seen.contains(run)) {
+        rows.retain(|row| row.run.is_some_and(|run| !seen.contains(&run)));
+        for run in rows.iter().filter_map(|row| row.run) {
             files.extend(self.trace(run)?.context("missing trace")?.changed);
         }
         assert!(files.iter().all(|path| !path.is_empty()));
-        assert!(seen.len() < rows.len() || files.is_empty());
+        assert!(!rows.is_empty() || files.is_empty());
         Ok(files)
     }
 
