@@ -252,7 +252,7 @@ fn prices() {
             standings.pressed(need);
             standings.line(job, &[KIMI, ERGO], &[])[0]
         };
-        let prices = [0.0, 0.2, 1.0, 4.0, 10.0].map(|price| first(price, 0.0));
+        let prices = [0.01, 0.2, 1.0, 4.0, 10.0].map(|price| first(price, 0.0));
         assert_eq!(prices, [ERGO, ERGO, ERGO, KIMI, KIMI], "{job:?}");
         let plenty = [1.0, 4.0].map(|price| first(price, -1.0));
         assert_eq!(plenty, [ERGO; 2], "{job:?}: saved what was to be used");

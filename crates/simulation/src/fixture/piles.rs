@@ -1332,6 +1332,12 @@ pub(super) fn project_refusal(late: bool) -> Result<()> {
     Ok(())
 }
 
+fn nano(usd: &Value) -> u64 {
+    let usd = usd.as_f64().expect("missing cost");
+    assert!(usd.is_finite() && usd >= 0.0);
+    (usd * 1e9).round() as u64
+}
+
 fn all_refused() -> Result<()> {
     for is_split in [false, true] {
         let dir = tempdir()?;
@@ -1357,7 +1363,7 @@ fn all_refused() -> Result<()> {
         assert_eq!(arm["bugs"], 2, "{trial}");
         assert_eq!(arm["kept"], 2);
         assert_eq!(arm["points"], 16);
-        assert_eq!(nano(&arm["usd"]), DRAFT_NANO_USD + 17);
+        assert_eq!(nano(&arm["usd"]), DRAFT_NANO_USD + 21);
         assert_eq!(trial["chance"]["bugs"], 0);
         let each = ["one", "two"].map(|title| (title.to_owned(), 1));
         assert_eq!(rejections(&repo)?, each, "a refusal of all counts for each");

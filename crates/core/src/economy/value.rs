@@ -91,6 +91,7 @@ impl Books {
             landed += run.weight * run.points as f64;
             spent += run.weight * run.spent;
         }
+        assert!(landed >= 0.0 && spent >= 0.0);
         let mut books = Self {
             harm,
             lambda: if landed > 0.0 && spent > 0.0 {
