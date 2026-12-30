@@ -202,7 +202,7 @@ pub fn due_in_order(open: &[Open], now_ms: u64) -> Vec<&Open> {
         let checking =
             matches!(fix.place, Place::Checking | Place::Successor) && fix.in_flight(now_ms);
         (
-            pending, !critical, !checking, harm, !fresh, since_ms, fix.id,
+            pending, !checking, !critical, harm, !fresh, since_ms, fix.id,
         )
     };
     let mut due: Vec<_> = turns(open, now_ms).filter(is_due).collect();
