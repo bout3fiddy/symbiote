@@ -33,11 +33,11 @@ const RESTED: &str = "UPDATE OR IGNORE line
     WHERE kind = 'bug' AND state = 'done'
         AND outcome IN ('no_repair', 'regression', 'rejected')
         AND body ->> '$.claim' IS NOT NULL AND body ->> '$.update' IS NULL
-        AND NOT EXISTS (SELECT 1 FROM line AS later
-            WHERE later.kind = 'bug' AND later.same = line.same AND later.id > line.id)
         AND EXISTS (SELECT 1 FROM run
             WHERE id = line.run AND record ->> '$.feedback' IS NOT 'false-positive'
-                AND record ->> '$.finished_ms' + (?2 << min(max(takes, 3), 16) - 1) <= ?1)";
+                AND record ->> '$.finished_ms' + (?2 << min(max(takes, 3), 16) - 1) <= ?1)
+        AND NOT EXISTS (SELECT 1 FROM line AS later
+            WHERE later.kind = 'bug' AND later.same = line.same AND later.id > line.id)";
 const RESTING: &str = "SELECT json_quote(count(*)) FROM line LEFT JOIN run ON run.id = line.run
     WHERE line.kind = 'bug' AND line.state = 'done'
         AND line.body ->> '$.update.package' = ?1 ->> '$.package'
