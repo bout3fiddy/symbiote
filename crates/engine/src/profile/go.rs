@@ -43,16 +43,7 @@ fn test_command(recipe: &Recipe, path: &str, title: Option<&str>) -> Vec<String>
     assert_eq!(recipe.runtime, Runtime::Go);
     let mut args = argv("go test -count=1");
     if let Some(title) = title {
-        let mut pattern = String::from("^");
-        for ch in title.chars() {
-            if r"\.+*?()|[]{}^$".contains(ch) {
-                pattern.push('\\');
-            }
-            pattern.push(ch);
-        }
-        pattern.push('$');
-        assert!(pattern.len() <= 2 * TITLE_BYTES_MAX + 2);
-        args.extend(["-v".into(), "-run".into(), pattern]);
+        args.extend(["-v".into(), "-run".into(), format!("^{}$", pattern(title))]);
     }
     args.push(package(path));
     assert_eq!(args.len(), if title.is_some() { 7 } else { 4 });

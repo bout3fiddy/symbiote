@@ -27,7 +27,7 @@ PROBE_FAULTS_MAX = 12
 FAILED_FIELD_BYTES_MAX = 256
 SETUP_SECS = 240
 DEADLINE = time.monotonic() + CHECK_SECS
-PROBE_SECS = 120
+PROBE_SECS = 300
 SPARE_BYTES = 512 * 1024 * 1024
 FILE_BYTES_MAX = 4 * 1024 * 1024 * 1024
 SANDBOX_ENTRIES_MAX = 4096
@@ -67,8 +67,8 @@ SUITE_ENDED = {
 }
 
 
-def fault(name):
-    print("SYMBIOTE_FAULT=" + name)
+def fault(name, what=""):
+    print(clip_bytes(" ".join(f"SYMBIOTE_FAULT={name} {what}".split()), FAILED_FIELD_BYTES_MAX))
     raise SystemExit(FAULT)
 
 
@@ -82,7 +82,7 @@ def ended(args, seconds, log=subprocess.DEVNULL, env=None):
             stderr=subprocess.STDOUT, timeout=seconds, env=env
         ).returncode
     except subprocess.TimeoutExpired:
-        fault("timed_out")
+        fault("timed_out", f"after {seconds:.0f} s: {' '.join(map(str, args[:3]))}")
     except OSError as error:
         fault("busy" if error.errno in BUSY else "not_started")
     if code in KILLED:

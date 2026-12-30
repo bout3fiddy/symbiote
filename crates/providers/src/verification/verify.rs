@@ -43,6 +43,21 @@ pub fn check(
     snapshot: &Snapshot,
     sheet: &mut Sheet,
 ) -> Result<Reply> {
+    let started = Instant::now();
+    let reply = checked(sandbox, step, (plan, snapshot), sheet);
+    let end = reply.as_ref().err().and_then(|error| died(error, started));
+    assert!(end.is_none() || reply.is_err());
+    let has_room = sheet.meter.checks.len() < TIMINGS_MAX;
+    sheet.meter.checks.extend(end.filter(|_| has_room));
+    reply
+}
+
+fn checked(
+    sandbox: &mut impl Sandbox,
+    step: &Step,
+    (plan, snapshot): (&Plan, &Snapshot),
+    sheet: &mut Sheet,
+) -> Result<Reply> {
     let update = match step {
         Step::Verify(fix) if fix.proof.update.is_some() => Some(fix),
         _ => None,
@@ -72,9 +87,7 @@ pub fn check(
         hardening: !hardening.is_empty(),
         is_fast,
     };
-    let started = Instant::now();
-    let ran = steady(sandbox, step, (plan, snapshot), options, sheet);
-    let mut verdict = ran.inspect_err(|error| sheet.meter.checks.extend(died(error, started)))?;
+    let mut verdict = steady(sandbox, step, (plan, snapshot), options, sheet)?;
     sheet.meter.checks = std::mem::take(&mut verdict.timings);
     assert!(sheet.meter.checks.len() <= TIMINGS_MAX);
     let is_held = |probe: &Probe| probe.observe(plan.recipe.runtime) == Observation::Pass;
@@ -183,8 +196,12 @@ fn steady(
 fn died(error: &anyhow::Error, started: Instant) -> Option<Check> {
     let fault = error.downcast_ref::<Unavailable>()?;
     assert!(!fault.0.is_empty());
-    (!fault.never_ran()).then(|| Check {
-        phase: fault.0.into(),
+    let phase = match error.chain().len() {
+        1 => fault.0.into(),
+        _ => format!("{}: {error}", fault.0),
+    };
+    (!fault.never_ran()).then_some(Check {
+        phase,
         index: 0,
         code: KILLED,
         duration_ms: started.elapsed().as_millis() as u64,

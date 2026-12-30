@@ -99,6 +99,9 @@ pub(super) fn odd_tests() -> Result<()> {
     queueMicrotask(() => { throw new Error("later") })
     assert.equal(1, 2)
 })"#;
+    let grouped = r#"require("bun:test").describe("a", () => test("b > c", () => {
+    assert.equal(1, 2)
+}))"#;
     let killed = r#"require("bun:test").afterAll(() => process.kill(process.pid, "SIGTERM"))"#;
     let lives = [
         ("", "upper bound", true),
@@ -106,7 +109,9 @@ pub(super) fn odd_tests() -> Result<()> {
         (twice, "upper bound", false),
         (thrown, "upper bound", true),
         (thrown, "thrown", false),
-        (late, "upper bound", false),
+        (late, "upper bound", true),
+        (late, "late", false),
+        (grouped, "a > b > c", true),
     ];
     abreast(&lives, |&(extra, title, is_proof)| {
         let dir = tempdir()?;

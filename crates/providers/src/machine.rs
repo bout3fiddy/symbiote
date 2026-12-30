@@ -267,9 +267,14 @@ impl<'a> Copy<'a> {
         ensure!(ran.code != KILLED, CROWDED);
         let said = String::from_utf8_lossy(&ran.head);
         let told = said.lines().find_map(|line| line.strip_prefix(FAULT));
-        let known = FAULTS.iter().find(|(name, _)| told == Some(name));
+        let (told, what) = told.map_or(("", ""), |told| told.split_once(' ').unwrap_or((told, "")));
+        let known = FAULTS.iter().find(|(name, _)| told == *name);
         if let Some((_, fault)) = known.filter(|_| ran.code != 0) {
-            return Err((*fault).into());
+            let error = anyhow::Error::from(*fault);
+            return Err(match what {
+                "" => error,
+                what => error.context(what.to_owned()),
+            });
         }
         ensure!(ran.code != TIMED_OUT || self.verb != "check", LATE);
         ensure!(ran.code == 0, "exited with {}: {said:.2000}", ran.code);

@@ -1,6 +1,7 @@
 use super::verdict::LINE_CHARS_MAX;
 use super::*;
 
+const REPORTED: &str = "node --test --test-reporter=tap";
 const TIME_LIMIT: &str = "--timeout";
 const TIME_LIMIT_MS: &str = "30000";
 const DETAILS_MAX: usize = 2;
@@ -90,19 +91,21 @@ fn is_test(name: &str, path: &str) -> bool {
 }
 
 fn test_command(recipe: &Recipe, path: &str, title: Option<&str>) -> Vec<String> {
-    let mut args = if recipe.runtime == Runtime::Bun {
-        argv("bun test")
-    } else if title.is_some() {
-        argv("node --test --test-reporter=tap")
-    } else {
-        argv("node --test")
-    };
+    let is_bun = recipe.runtime == Runtime::Bun;
+    let mut args = argv(match title {
+        _ if is_bun => "bun test",
+        Some(_) => REPORTED,
+        None => "node --test",
+    });
     args.push(format!("./{path}"));
     assert_eq!(args[0], recipe.runtime.name());
     assert!(
         args.last()
             .is_some_and(|s| s.strip_prefix("./") == Some(path))
     );
+    if let Some(title) = title.filter(|_| is_bun) {
+        args.extend(["-t".into(), pattern(title).replace(" > ", "( >)? ")]);
+    }
     args
 }
 
@@ -124,11 +127,9 @@ fn prepare(recipe: &mut Recipe, project: &Project<'_>) -> Result<Vec<String>> {
     };
     recipe.probe_path = format!("{}_symbiote.test.{ext}", project.stem);
     assert!(recipe.runtime.is_test(&recipe.probe_path));
-    Ok(test_command(
-        recipe,
-        &recipe.probe_path,
-        Some("symbiote_probe"),
-    ))
+    let mut command = argv(["bun test", REPORTED][usize::from(recipe.runtime == Runtime::Node)]);
+    command.push(format!("./{}", recipe.probe_path));
+    Ok(command)
 }
 
 impl Recipe {

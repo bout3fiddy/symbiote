@@ -102,6 +102,19 @@ pub(crate) fn argv(s: &str) -> Vec<String> {
     args
 }
 
+fn pattern(title: &str) -> String {
+    let mut pattern = String::new();
+    for ch in title.chars() {
+        if r"\.+*?()|[]{}^$".contains(ch) {
+            pattern.push('\\');
+        }
+        pattern.push(ch);
+    }
+    assert!(pattern.len() >= title.len());
+    assert!(pattern.len() <= 2 * TITLE_BYTES_MAX);
+    pattern
+}
+
 pub(crate) fn valid_arglist(args: &[String]) -> bool {
     (1..=ARGUMENTS_MAX).contains(&args.len())
         && args

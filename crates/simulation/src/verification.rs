@@ -101,6 +101,11 @@ fn check_runtime(case: Sample, path: &str, command: &str) -> Result<()> {
     assert!(recipe.test_command(case.path, None).is_none());
     assert!(recipe.test_command(&format!("../{path}"), None).is_none());
     assert!(recipe.test_command(path, Some("")).is_none());
+    if matches!(rt, Runtime::Bun | Runtime::Go) {
+        let named = recipe.test_command(path, Some("f(1)"));
+        let named = named.context("missing named test")?;
+        assert!(named.iter().any(|arg| arg.contains(r"f\(1\)")), "{named:?}");
+    }
     assert!(recipe.test_command(path, Some("x\ny")).is_none());
     assert_eq!(snapshot.probe_path, recipe.probe_path);
     let dots = recipe

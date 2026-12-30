@@ -261,6 +261,9 @@ pub(crate) fn category(error: &anyhow::Error) -> String {
     if error.is::<crate::StreamFailure>() {
         return "silent_stream".to_string();
     }
+    if let Some(fault) = error.downcast_ref::<crate::Unavailable>() {
+        return fault.0.to_string();
+    }
     let s = format!("{error:#}").to_lowercase();
     for word in [
         "broken base",
