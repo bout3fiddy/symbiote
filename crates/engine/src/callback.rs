@@ -27,13 +27,17 @@ pub enum Answer {
 }
 
 impl Repo {
-    pub fn errand(&self, runtime: Option<Runtime>) -> Result<Option<(Vec<String>, Plan)>> {
+    pub fn errand(
+        &self,
+        runtime: Option<Runtime>,
+        hourly: bool,
+    ) -> Result<Option<(Vec<String>, Plan)>> {
         let Some(command) = self.guidance(None)?.idle else {
             return Ok(None);
         };
         assert!(!command.is_empty());
         let open: u32 = self.read::<u32>(OPEN, [])?.into_iter().sum();
-        if open >= IDLE_MAX || self.idle_broken()?.is_some() {
+        if !hourly && open >= IDLE_MAX || self.idle_broken()?.is_some() {
             return Ok(None);
         }
         let found = self.discover(runtime)?;

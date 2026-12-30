@@ -5,7 +5,7 @@ use anyhow::{Result, anyhow};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::{self, JoinHandle};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 use symbiote_engine::callback::Answer;
 use symbiote_engine::line::Find;
 use symbiote_engine::process::{KILLED, TIMED_OUT};
@@ -13,16 +13,20 @@ use symbiote_engine::{Repo, Runtime};
 
 const DEADLINE: Duration = Duration::from_secs(240);
 const TICK: Duration = Duration::from_millis(200);
+const LAST: &str = "idle-turn";
+const HOUR: Duration = Duration::from_secs(3600);
 const RETRY: Duration = Duration::from_secs(30);
 const SAID_BYTES_MAX: usize = 16 * 1024;
 const TEXT_BYTES_MAX: usize = 2000;
 const _: () = {
     assert!(TICK.as_secs() < 1);
+    assert!(DEADLINE.as_secs() + RETRY.as_secs() < HOUR.as_secs());
     assert!(3 * TEXT_BYTES_MAX < SAID_BYTES_MAX);
 };
 
 pub struct Idle {
     machine: &'static dyn Machine,
+    hourly: Option<SystemTime>,
     name: String,
     command: Vec<String>,
     commit: String,
@@ -45,7 +49,10 @@ pub fn keep(
                     idle = None;
                 }
             } else if Instant::now() >= after {
-                idle = start(machine, repo, runtime)?;
+                let last = repo.state_dir.join(LAST);
+                let due = !last.try_exists()?
+                    || last.metadata()?.modified()?.elapsed().unwrap_or(HOUR) >= HOUR;
+                idle = start(machine, repo, runtime, due)?;
                 after = Instant::now() + [RETRY, Duration::ZERO][usize::from(idle.is_some())];
             }
             Ok(())
@@ -69,8 +76,9 @@ pub fn start(
     machine: &'static dyn Machine,
     repo: &Repo,
     runtime: Option<Runtime>,
+    hourly: bool,
 ) -> Result<Option<Idle>> {
-    let Some((command, plan)) = repo.errand(runtime)? else {
+    let Some((command, plan)) = repo.errand(runtime, hourly)? else {
         return Ok(None);
     };
     let (name, commit) = (passing(), plan.base.head.clone());
@@ -83,7 +91,7 @@ pub fn start(
                 return Ok(None);
             }
             let mut copy = Copy::of(machine, &plan, own.clone())?;
-            copy.verb = "idle";
+            copy.verb = if hourly { "run" } else { "idle" };
             let secs = deadline.saturating_duration_since(Instant::now()).as_secs();
             if secs == 0 || ended.load(Ordering::SeqCst) {
                 return copy.drop().map(|()| None);
@@ -118,16 +126,15 @@ pub fn start(
             return Ok(Answer::Found(find));
         }
         let said = String::from_utf8_lossy(&two.tail).into_owned();
-        let broken = Answer::Broken {
-            code: two.code,
-            said,
-        };
-        let is_answer = is_late || [0, 1].contains(&two.code);
+        let code = two.code;
+        let broken = Answer::Broken { code, said };
+        let is_answer = is_late || [0, 1].contains(&code);
         Ok(if is_answer { Answer::Passed } else { broken })
     });
     assert!(!commit.is_empty());
     Ok(Some(Idle {
         machine,
+        hourly: hourly.then(SystemTime::now),
         name,
         command,
         commit,
@@ -157,6 +164,9 @@ impl Idle {
         };
         let answer = worker.join().map_err(|_| anyhow!("it panicked"))??;
         repo.heard((&self.command, &self.commit), answer)?;
+        if let Some(started) = self.hourly {
+            std::fs::File::create(repo.state_dir.join(LAST))?.set_modified(started)?;
+        }
         Ok(true)
     }
 }

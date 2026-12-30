@@ -211,7 +211,7 @@ impl Seat<'_> {
         ROOM.ended.store(0, Ordering::Relaxed);
         FINISHED.store(0, Ordering::Release);
         DROPS.store(0, Ordering::Release);
-        idle::start(&WATCHED, self.repo, None)
+        idle::start(&WATCHED, self.repo, None, false)
     }
 
     fn begin(&self) -> Result<Idle> {
@@ -390,6 +390,7 @@ fn answered(seat: &Seat<'_>) -> Result<()> {
 
 fn kept(seat: &Seat<'_>) -> Result<()> {
     let ran = seat.folder.join("runs");
+    ROOM.is_busy.store(true, Ordering::Relaxed);
     fs::write(seat.folder.join("idle"), "echo >>runs\n")?;
     let is_over = AtomicBool::new(false);
     let runs = || fs::metadata(&ran).map_or(0, |runs| runs.len());
@@ -399,7 +400,13 @@ fn kept(seat: &Seat<'_>) -> Result<()> {
             idle::keep(&ROOM, (seat.repo, None), is_over);
         });
         let kept = (|| -> Result<()> {
-            until("a second run", || runs() > 1)?;
+            let last = seat.repo.state_dir.join("idle-turn");
+            until("a turn on a busy machine", || last.exists())?;
+            assert_eq!(runs(), 1);
+            fs::File::open(last)?.set_modified(std::time::UNIX_EPOCH)?;
+            until("another hour on a busy machine", || runs() > 1)?;
+            ROOM.is_busy.store(false, Ordering::Relaxed);
+            until("a spare turn", || runs() > 2)?;
             fs::write(seat.folder.join("idle"), format!("{SLOW}\n"))?;
             std::thread::sleep(MOMENT);
             until("a copy", || ROOM.is_left())?;
@@ -443,6 +450,7 @@ fn crowded(seat: &Seat<'_>) -> Result<()> {
     }
     assert_eq!(finds(repo)?.len(), IDLE_MAX as usize);
     assert!(seat.rests()?, "ran with every place taken");
+    assert!(repo.errand(None, true)?.is_some(), "lost the hourly turn");
     repo.write(CLOSE, ["refuted", IDLE]).map(drop)
 }
 
