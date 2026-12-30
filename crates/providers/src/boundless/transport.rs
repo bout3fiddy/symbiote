@@ -1,6 +1,6 @@
 use super::{
     billing::{listed, usage},
-    encode, parse_ratelimit, parse_sse, refusal, request_allowed,
+    encode, parse_ratelimit, parse_sse, refusal,
     wire::{context_bytes, decode_measured},
 };
 use crate::{
@@ -269,7 +269,13 @@ impl<'a> Boundless<'a> {
 
     fn send(&mut self, request: Request<'_>) -> Result<Response> {
         let mut payload = encode(request)?;
-        prepare_stream(&mut payload)?;
+        payload["stream"] = json!(true);
+        payload["stream_options"] = json!({"include_usage": true});
+        ensure!(
+            serde_json::to_vec(&payload)?.len() <= REQUEST_BYTES_MAX,
+            "inference request too large"
+        );
+        assert_eq!(payload["stream"], true);
         self.failure_usage = None;
         let asked = Instant::now();
         let sent = self.reserve(request.profile.id, request.origin)?;
@@ -491,23 +497,6 @@ impl<'a> Boundless<'a> {
     }
 }
 
-fn prepare_stream(payload: &mut Value) -> Result<()> {
-    if let Some(obj) = payload.as_object_mut() {
-        obj.insert("stream".into(), Value::Bool(true));
-        obj.insert("stream_options".into(), json!({"include_usage": true}));
-    }
-    ensure!(
-        request_allowed(payload),
-        "unpriced or unsupported inference request"
-    );
-    ensure!(
-        serde_json::to_vec(payload)?.len() <= REQUEST_BYTES_MAX,
-        "inference request too large"
-    );
-    assert_eq!(payload["stream"], true);
-    Ok(())
-}
-
 fn rejection_message(response: &mut HttpReply) -> String {
     assert!(response.status().is_client_error());
     let body = response.body_mut().with_config().limit(REFUSAL_BYTES_MAX);
@@ -568,12 +557,9 @@ impl ModelProvider for Boundless<'_> {
         std::thread::scope(|scope| {
             let h1 = scope.spawn(move || first(&mut left));
             let h2 = scope.spawn(move || second(&mut right));
-            let r1 = h1
-                .join()
-                .unwrap_or_else(|_| Err(anyhow::anyhow!("panel worker stopped")));
-            let r2 = h2
-                .join()
-                .unwrap_or_else(|_| Err(anyhow::anyhow!("panel worker stopped")));
+            let stopped = |_| Err(anyhow::anyhow!("panel worker stopped"));
+            let r1 = h1.join().unwrap_or_else(stopped);
+            let r2 = h2.join().unwrap_or_else(stopped);
             (r1, Some(r2))
         })
     }

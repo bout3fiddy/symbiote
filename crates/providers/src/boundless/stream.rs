@@ -58,9 +58,6 @@ pub fn parse_sse(
             "oversized SSE response"
         );
         let trimmed = line.trim();
-        if trimmed.is_empty() || trimmed.starts_with(':') {
-            continue;
-        }
         let Some(rest) = trimmed.strip_prefix("data:") else {
             continue;
         };
