@@ -125,16 +125,25 @@ impl Crew<'_> {
     }
 }
 
+fn check_grades(step: &str, told: &str, stage: &Value) {
+    if matches!(step, "hunt" | "judge" | "derive") {
+        assert!(told.contains("regardless of likelihood"));
+        assert!(told.contains("irreversible loss or an outage for everyone"));
+    }
+    if matches!(step, "judge" | "review") {
+        let request = stage["request"].as_str().unwrap_or_default();
+        assert!(!request.contains(r#""harm":"#));
+        assert!(!stage["evidence"].to_string().contains(r#""severity":"#));
+    }
+}
+
 impl Model for Crew<'_> {
     fn complete(&mut self, input: Request<'_>) -> Result<Response> {
         let request = encode(input)?;
         let stage: Value = serde_json::from_str(stage_text(&request))?;
         let told = stage["instructions"].as_str().context("untold")?;
         let step = Self::step(told);
-        if matches!(step, "hunt" | "judge" | "derive") {
-            assert!(told.contains("regardless of likelihood"));
-            assert!(told.contains("irreversible loss or an outage for everyone"));
-        }
+        check_grades(step, told, &stage);
         self.asked.push(Call {
             step,
             model: request["model"].as_str().context("no model")?.to_owned(),
@@ -1326,7 +1335,10 @@ pub(super) fn untyped_test() -> Result<()> {
     let mut silent = mended.clone();
     silent[0]["finding"]["severity"] = json!(Critical);
     silent[1]["finding"]["severity"] = Value::Null;
+    let mut malformed = silent.clone();
+    malformed[1]["finding"]["severity"] = json!(["high"]);
     let lives = [
+        (malformed, Outcome::Ready, Some(Critical), None),
         (mended, Outcome::Ready, Some(Low), Some(Critical)),
         (silent, Outcome::Ready, Some(Critical), None),
         (stuck, Outcome::Unproven, None, Some(Critical)),
@@ -1350,6 +1362,10 @@ pub(super) fn untyped_test() -> Result<()> {
             let bug = bugs[0].bug()?;
             assert_eq!(bug.claim.as_ref().and_then(|c| c.severity), *first);
             assert_eq!(bug.harm, *judged);
+            let run = repo.inspect(bug.hunt.context("no finder")?, false)?;
+            let finder = &run["stages"][0]["meter"]["calls"][0];
+            assert_eq!(finder["severity"], json!(first));
+            assert_eq!(finder["model"], json!(bug.finder));
             let reviews = crew.asked.iter().filter(|call| call.step == "review");
             assert_eq!(reviews.count(), 4, "forgot that the bug is critical");
         }

@@ -91,12 +91,8 @@ fn panel_repair(plan: &Plan, snap: &Snapshot) -> Result<()> {
             title: "retry race".into(),
             probe: "import { test, expect } from 'bun:test'\ntest('t', () => expect(1).toBe(2))\n"
                 .into(),
-            existing: None,
-            kind: None,
-            severity: None,
-            claim: None,
-            evidence: None,
-            fix: None,
+            severity: Some(Severity::Low),
+            ..Default::default()
         },
         failure: "t: Expected: 2 | Received: 1".into(),
         judge_reasons: vec![],
@@ -111,6 +107,9 @@ fn panel_repair(plan: &Plan, snap: &Snapshot) -> Result<()> {
         3,
         "a refused claim needs a second and third judge"
     );
+    assert_eq!(jsheet.meter.severity, Some(Severity::High));
+    let grades = jsheet.meter.calls.iter().map(|call| call.severity);
+    assert!(grades.eq([Some(Severity::Low), Some(Severity::High), None]));
     let calls = jsheet.meter.calls.iter();
     let asked = calls.filter_map(|call| call.model.as_deref());
     assert!(asked.eq([ERGO, GLM, KIMI]), "the wrong judges");
@@ -321,7 +320,8 @@ fn seated(
     };
     let mut sheet = symbiote_engine::Sheet::default();
     let reply = team.execute(step, plan, snap, &mut sheet)?;
-    assert!(sheet.meter.severity.is_none());
+    let graded = job == symbiote_core::Action::Judge && refuses == Some((0, "regression"));
+    assert_eq!(sheet.meter.severity, graded.then_some(Severity::Low));
     let is_worse = job == symbiote_core::Action::Review && refuses == Some((0, "regression"));
     let is_yes = matches!(reply, Reply::Judge(true) | Reply::Review(true));
     assert_eq!(is_yes, !is_worse);
@@ -1024,7 +1024,13 @@ impl Model for Seated {
         let refusal = self.refuses.filter(|(at, _)| *at == nr);
         let reason = refusal.map_or("supported", |(_, reason)| reason);
         let mut vote = json!({"approve": refusal.is_none(), "reason": reason, "summary": "x"});
-        vote["severity"] = json!("major");
+        if self.refuses == Some((0, "regression")) {
+            if nr == 1 {
+                vote["severity"] = json!("low");
+            }
+        } else {
+            vote["severity"] = json!("major");
+        }
         let usage = json!({"input_tokens":10,"output_tokens":5});
         model::scripted(input, |_| Ok(metered_response(vote, usage)))
     }
@@ -1139,7 +1145,9 @@ impl Model for ParallelPanelModel {
                 model == last,
                 "only the tie-breaker hears of the dispute"
             );
-            let reply = if model == refuses || garbled && model == KIMI {
+            assert!(stage_val["evidence"]["claim"].get("severity").is_none());
+            assert!(stage_val["dispute"].get("severity").is_none());
+            let mut reply = if model == refuses || garbled && model == KIMI {
                 let is_vote = !garbled || model == KIMI;
                 let reason = ["unsure", "ambiguous"][usize::from(is_vote)];
                 json!({"approve": false, "reason": reason, "summary": "unclear"})
@@ -1147,6 +1155,14 @@ impl Model for ParallelPanelModel {
                 let rule = "retry_race";
                 json!({"approve":true,"reason":"supported","summary":"a race","rule_id":rule})
             };
+            if !reviewing {
+                let grade = match model {
+                    ERGO => "low",
+                    GLM => "high",
+                    _ => "major",
+                };
+                reply["severity"] = json!(grade);
+            }
             Ok(metered_response(reply, usage))
         })
     }

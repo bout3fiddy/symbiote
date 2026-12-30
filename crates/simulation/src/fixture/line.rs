@@ -1142,7 +1142,10 @@ pub(super) fn severity() -> Result<()> {
             stages.iter().filter(|s| s["action"] == "repair").count(),
             drafts
         );
-        assert_eq!(stages[1]["meter"]["severity"], json!(harm));
+        let judge = &stages[1]["meter"];
+        assert_eq!(judge["severity"], json!(harm));
+        assert_eq!(judge["calls"][0]["severity"], json!(harm));
+        assert_eq!(judge["calls"][0]["model"], judge["model"]);
         let saved = repo.above(id)?;
         assert_eq!(saved[0].bug()?.harm, Some(harm));
         assert_eq!(saved[0].bug()?.claim, old[0].bug()?.claim);

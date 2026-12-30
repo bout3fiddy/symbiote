@@ -130,14 +130,15 @@ pub(super) fn prepare<'a>(
         _ => bail!("invalid inference stage"),
     };
 
-    let rest = (0..step.rest().len()).map(|at| format!("/proof/rest/{at}/proof"));
-    for proof in ["".into(), "/proof".into()].into_iter().chain(rest) {
-        let proof = evidence.pointer_mut(&proof).and_then(Value::as_object_mut);
-        let Some(proof) = proof else { continue };
-        proof.remove("judge_reasons");
-        let claim = proof.get_mut("claim").and_then(Value::as_object_mut);
-        let claim = claim.filter(|_| !matches!(step, Step::Repair(_)));
-        claim.map(|claim| claim.remove("fix"));
+    if !matches!(step, Step::Hunt) {
+        let path = ["", "/proof"][usize::from(matches!(step, Step::Review(_)))];
+        let root = evidence.pointer_mut(path).expect("a proof");
+        let writer = matches!(step, Step::Repair(_));
+        redact(root, writer);
+        let rest = root.get_mut("rest").and_then(Value::as_array_mut);
+        for one in rest.into_iter().flatten() {
+            redact(&mut one["proof"], writer);
+        }
     }
     assert!(!system.is_empty());
     assert_eq!(
@@ -145,6 +146,21 @@ pub(super) fn prepare<'a>(
         matches!(step, Step::Judge(_) | Step::Review(_))
     );
     Ok((arm, message(step, plan, system, evidence, sheet)))
+}
+
+fn redact(proof: &mut Value, is_writer: bool) {
+    let proof = proof.as_object_mut().expect("a proof");
+    proof.remove("judge_reasons");
+    if !is_writer {
+        let claim = proof
+            .get_mut("claim")
+            .and_then(Value::as_object_mut)
+            .expect("a claim");
+        claim.remove("fix");
+        claim.remove("severity");
+        assert!(claim.contains_key("probe"));
+        assert!(!claim.contains_key("severity"));
+    }
 }
 
 fn hunting(plan: &Plan) -> String {
@@ -223,11 +239,7 @@ fn hand_over(writer: &str, sheet: &mut Sheet) {
 }
 
 fn message(step: &Step, plan: &Plan, system: &str, evidence: Value, sheet: &mut Sheet) -> Value {
-    let existing = match step {
-        Step::Judge(p) | Step::Repair(p) => p.claim.existing.is_some(),
-        Step::Review(c) => c.proof.claim.existing.is_some(),
-        _ => false,
-    };
+    let existing = step.claim().is_some_and(|claim| claim.existing.is_some());
     let stage_instructions = format!(
         "{system}\nprobe_format\n{}",
         if plan.update.is_some() {
@@ -251,10 +263,13 @@ fn message(step: &Step, plan: &Plan, system: &str, evidence: Value, sheet: &mut 
     let undo = undo.map(|_| format!("{TESTED}\n{}", plan.target));
     let basis = plan.basis.iter().map(|basis| {
         let told = premise(&basis.request);
-        if plan.overruled.is_empty() {
-            return format!("{told}\n{}", basis.request);
-        }
         let mut request = basis.request.clone();
+        if matches!(step, Step::Judge(_) | Step::Review(_)) {
+            request.as_object_mut().expect("a request").remove("harm");
+        }
+        if plan.overruled.is_empty() {
+            return format!("{told}\n{request}");
+        }
         request["overruled"] = json!(plan.overruled);
         format!("{OVERRULED}{told}\n{request}")
     });

@@ -22,7 +22,7 @@ use std::collections::BTreeMap;
 use std::time::Instant;
 use symbiote_core::knobs::KNOBS;
 use symbiote_core::pile::Part;
-use symbiote_core::{Action, Claim, Edit, Proof, Reply, Step, clipped};
+use symbiote_core::{Action, Claim, Edit, Proof, Reply, Severity, Step, clipped};
 use symbiote_engine::{
     Check, Meter, PROBE_BYTES_MAX, Plan, Runtime, Sheet, Snapshot, TITLE_BYTES_MAX, now_ms,
 };
@@ -198,7 +198,13 @@ fn hunt(
         let count = task.snapshot.companions.len();
         sheet.read = Some(1 + basis.map_or(0, |_| count));
     }
-    let (target, claim) = found.unzip();
+    let (target, mut claim) = found.unzip();
+    if let Some(claim) = &mut claim {
+        let call = sheet.meter.calls.last_mut().expect("a finding has a model");
+        call.severity = claim.severity;
+        let prior = &stage["correction"]["prior"]["repair_probe"]["severity"];
+        claim.severity = claim.severity.or_else(|| grade(prior));
+    }
     sheet.target = target.filter(|path| *path != task.plan.target);
     assert!(sheet.target.is_none() || claim.is_some());
     Ok(claim)
@@ -492,6 +498,11 @@ fn clean_summary(text: Option<String>) -> Option<String> {
     Some(clean)
 }
 
+fn grade(value: &Value) -> Option<Severity> {
+    value.as_str()?;
+    Severity::deserialize(value).ok()
+}
+
 fn finding(runtime: Runtime, data: Value) -> Result<Option<Claim>> {
     let mut raw = if let Some(obj) = data.as_object() {
         if let Some(inner) = obj.get("finding") {
@@ -512,8 +523,12 @@ fn finding(runtime: Runtime, data: Value) -> Result<Option<Claim>> {
         let steps: Vec<_> = steps.filter_map(Value::as_str).collect();
         *fix = steps.join("\n").into();
     }
+    let severity = raw
+        .as_object_mut()
+        .and_then(|fields| fields.remove("severity"));
     let mut claim: Claim =
         serde_json::from_value(raw).map_err(|why| anyhow::anyhow!("invalid claim: {why}"))?;
+    claim.severity = severity.as_ref().and_then(grade);
     claim.existing = None;
     let title = clean_summary(Some(claim.title)).context("invalid title: expected one line")?;
     claim.title = clipped(&title, TITLE_BYTES_MAX).to_owned();

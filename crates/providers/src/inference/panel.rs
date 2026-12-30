@@ -10,7 +10,7 @@ use symbiote_core::ballot::{MAJORITY, Reason, VOTERS_MAX, Vote, verdict};
 use symbiote_core::intent::says;
 use symbiote_core::pile::LISTED_MAX;
 use symbiote_core::standing::{Seat, Standings};
-use symbiote_core::{Action, Reply, Step, model_family};
+use symbiote_core::{Action, Reply, Severity, Step, model_family};
 use symbiote_engine::{Basis, Meter, Origin, Plan, Sheet, Snapshot};
 
 const CHANGES: &str = "review_changes";
@@ -35,7 +35,7 @@ const EACH_RETRY: &str = "Return one verdict per bug in \"bugs\". Give each list
 struct Ballot {
     job: Action,
     voters: Vec<String>,
-    severity: Option<symbiote_core::Severity>,
+    severity: Option<Severity>,
     votes: Vec<Vote>,
     summaries: Vec<Option<String>>,
     silent: Vec<String>,
@@ -54,8 +54,8 @@ struct Quotes {
 struct Opinion {
     #[serde(default)]
     effort: Value,
-    #[serde(default)]
-    severity: Value,
+    #[serde(skip)]
+    severity: Option<Severity>,
     #[serde(flatten)]
     vote: Vote,
     rule_id: Option<String>,
@@ -583,7 +583,9 @@ fn label(sheet: &mut Sheet, question: &str, answer: &Result<Said>) {
 impl Opinion {
     fn read(said: Value, question: &str) -> Option<Self> {
         assert!(!question.is_empty());
+        let grade = super::grade(&said["severity"]);
         let mut own: Self = serde_json::from_value(said).ok()?;
+        own.severity = grade;
         if !own.vote.is_valid() {
             return None;
         }
@@ -894,10 +896,11 @@ fn vote(
         let is_fit = |told: &String| (3..=EVIDENCE_BYTES_MAX).contains(&told.len());
         own.evidence = found.filter(is_fit).collect();
     }
-    if let Some(call) = local.meter.calls.last_mut()
-        && opinions.is_none()
-    {
-        call.reason = Some("invalid_vote".into());
+    if let Some(call) = local.meter.calls.last_mut() {
+        match &opinions {
+            Some(said) => call.severity = said[0].severity,
+            None => call.reason = Some("invalid_vote".into()),
+        }
     }
     assert!(opinions.as_ref().is_none_or(|said| said.len() == count));
     let mut opinions = opinions.into_iter().flatten();
@@ -1006,7 +1009,7 @@ impl Ballot {
         };
         let is_review = self.job == Action::Review;
         if !is_review && vote.approve {
-            self.severity = serde_json::from_value(severity).ok();
+            self.severity = severity.or(self.severity);
         }
         if let Some(meter) = meter.filter(|_| vote.approve) {
             if is_review {

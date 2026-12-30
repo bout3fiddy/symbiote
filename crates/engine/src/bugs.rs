@@ -131,8 +131,8 @@ pub(crate) fn settle(db: &Saving<'_>, bug: u64, run: u64) -> Result<()> {
         return match &mut row.body {
             _ if !is_taken => Ok(()),
             Body::Bug(bug) if is_missed => {
+                bug.harm = bug.severity();
                 bug.claim = None;
-                bug.harm = None;
                 line::write(db, &row, Some(0))
             }
             _ => line::put_back(db, &row, 0),
