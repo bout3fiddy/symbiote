@@ -404,6 +404,9 @@ fn numbered(repo: &Repo, (plan, snap): (&Plan, &Snapshot)) -> Result<()> {
         assert_eq!(added, Some(["+left", "+right"][nr]));
         assert_eq!(own.matches("diff --git").count(), 1);
     }
+    let saved = "UPDATE talk SET record = json_set(record, '$.answer.bugs', json_array())
+        WHERE run = 1 AND record ->> '$.answer.approve' = 0";
+    assert_eq!(repo.write(saved, [])?, 1);
     lose_copies(repo)?;
     team.model.says.clear();
     let mut again = sheet();

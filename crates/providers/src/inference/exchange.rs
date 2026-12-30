@@ -271,7 +271,7 @@ impl<'a> Exchange<'a> {
     ) -> Result<Value> {
         assert!(!self.prefix.is_empty());
         assert!(stage.is_object());
-        let answer = self.checked(model, stage, sheet, |data, _, _| Ok(Ok::<_, &str>(data)))?;
+        let answer = self.checked(model, stage, sheet, |data, _, _, _| Ok(Ok::<_, &str>(data)))?;
         answer.map_err(anyhow::Error::msg)
     }
 
@@ -280,7 +280,7 @@ impl<'a> Exchange<'a> {
         model: &mut M,
         stage: &Value,
         sheet: &mut Sheet,
-        check: impl FnMut(Value, &mut Sheet, &mut Desk<'_>) -> Result<Result<T, E>>,
+        check: impl FnMut(Value, &mut Sheet, &mut Desk<'_>, bool) -> Result<Result<T, E>>,
     ) -> Result<Result<T, E>> {
         assert!(!self.id.is_empty());
         let mut desk = self.desk();
@@ -311,7 +311,7 @@ impl<'a> Exchange<'a> {
         stage: &Value,
         sheet: &mut Sheet,
         desk: &mut Desk<'_>,
-        mut check: impl FnMut(Value, &mut Sheet, &mut Desk<'_>) -> Result<Result<T, E>>,
+        mut check: impl FnMut(Value, &mut Sheet, &mut Desk<'_>, bool) -> Result<Result<T, E>>,
     ) -> Result<Result<T, E>> {
         let mut chat = Conversation::begin(&self, stage, desk)?;
         assert_eq!(chat.copy, desk.name);
@@ -319,7 +319,7 @@ impl<'a> Exchange<'a> {
         self.id = profile.id;
         sheet.meter.model = sheet.meter.model.take().map(|_| profile.id.into());
         while chat.answer.is_some() || chat.turns <= TURNS_END {
-            let is_known = chat.answer.is_some();
+            let (is_known, saved) = (chat.answer.is_some(), chat.reply.is_some());
             let data = if let Some(known) = chat.answer.take() {
                 sheet.meter.calls.push(resumed(self.id, chat.effort)?);
                 known
@@ -350,7 +350,7 @@ impl<'a> Exchange<'a> {
             if !is_known {
                 self.save(&chat)?;
             }
-            match check(data, sheet, desk)? {
+            match check(data, sheet, desk, is_known || saved)? {
                 Ok(done) => {
                     chat.messages.push(Message::Assistant(draft));
                     chat.original.clone_from(&desk.original);

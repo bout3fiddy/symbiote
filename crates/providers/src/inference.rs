@@ -175,7 +175,7 @@ fn hunt(
         .pointer_mut("/correction/prior/repair_probe")
         .and_then(Value::as_object_mut)
         .and_then(|claim| claim.remove("severity"));
-    let done = task.checked(model, stage, sheet, |mut data, sheet, desk| {
+    let done = task.checked(model, stage, sheet, |mut data, sheet, desk, _| {
         if reported && data["finding"]["breaks_invariant"] == false {
             data["finding"] = Value::Null;
         }
@@ -272,7 +272,7 @@ fn repair(
 ) -> Result<Reply> {
     assert!(stage["evidence"].is_object());
     assert!(sheet.refused.is_empty());
-    let draft = task.checked(model, stage, sheet, |data, _, desk| {
+    let draft = task.checked(model, stage, sheet, |data, _, desk, _| {
         let edit = proposal(&data, desk, bugs)?;
         Ok(edit.map_err(|why| json!({"patch_error": why})))
     })?;

@@ -231,7 +231,7 @@ fn saved(task: Exchange<'_>, voter: &str, stage: &Value) -> Result<Known> {
         let Some((said, mut call)) = told.answered(&mut tests)? else {
             continue;
         };
-        if let Ok(Some(mut said)) = Opinion::each(told, said, question, count) {
+        if let Ok(Some(mut said)) = Opinion::each(told, said, question, count, true) {
             for (nr, own) in said.iter_mut().enumerate() {
                 own.shown.tests.extend(tests.remove(&nr));
             }
@@ -644,6 +644,7 @@ impl Opinion {
         said: Value,
         question: &str,
         count: usize,
+        saved: bool,
     ) -> Result<Option<Vec<Self>>, &'static str> {
         assert!((1..=LISTED_MAX).contains(&count));
         assert!(matches!(question, CHANGES | OPEN | LAST) || count == 1);
@@ -661,11 +662,12 @@ impl Opinion {
         if question == CHANGES {
             let named = |nr: usize| bugs.iter().any(|own| *own == nr);
             let known = (0..count).filter(|nr| named(*nr)).count();
-            if said["approve"] != bugs.is_empty() || known != bugs.len() {
+            let all = saved && bugs.is_empty() && said["approve"] == false;
+            if !all && said["approve"] != bugs.is_empty() || known != bugs.len() {
                 return Err(CHANGES_LIST);
             }
             for nr in 0..count {
-                let mut own = if named(nr) {
+                let mut own = if bugs.is_empty() || named(nr) {
                     said.clone()
                 } else {
                     json!({"approve":true, "reason":"supported"})
@@ -945,8 +947,8 @@ fn vote(
         stand_in: &|_, _| None,
         ..task
     };
-    let outcome = task.checked(model, stage, local, |said, _, _| {
-        Ok(Opinion::each(task, said, question, count))
+    let outcome = task.checked(model, stage, local, |said, _, _, saved| {
+        Ok(Opinion::each(task, said, question, count, saved))
     });
     let mut calls = local.meter.calls.iter();
     assert!(calls.all(|call| call.model.as_deref() == Some(voter)));

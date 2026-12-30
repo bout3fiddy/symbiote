@@ -491,6 +491,7 @@ impl Model for Listing {
                 match mistake {
                     Some("missing") => {}
                     Some("empty") => vote["bugs"] = json!([]),
+                    Some("yes") => vote = json!({"approve":true,"reason":"regression","bugs":[]}),
                     Some("duplicate") => vote["bugs"] = json!([1, 1]),
                     None => vote["bugs"] = json!(bugs),
                     _ => unreachable!(),
@@ -548,7 +549,7 @@ fn together(plan: &mut Plan, snap: &Snapshot) -> Result<()> {
     let (shown, unsure) = ("incomplete", "ambiguous");
     type Told = &'static [usize];
     type Case = (&'static str, [Told; 2], Option<&'static str>, usize, Told);
-    let cases: [Case; 12] = [
+    let cases: [Case; 13] = [
         (shown, [&[0, 1], &[]], None, 2, &[0, 1]),
         (shown, [&[0], &[]], None, 4, &[0]),
         (shown, [&[0], &[]], Some("duplicate"), 5, &[0]),
@@ -556,6 +557,7 @@ fn together(plan: &mut Plan, snap: &Snapshot) -> Result<()> {
         ("regression", [&[1], &[]], Some("empty"), 5, &[1]),
         ("regression", [&[0, 1], &[]], Some("missing"), 3, &[0, 1]),
         ("regression", [&[], &[]], Some("missing"), 5, &[]),
+        ("regression", [&[], &[]], Some("yes"), 5, &[]),
         (unsure, [&[1], &[1]], None, 5, &[1]),
         (unsure, [&[1], &[]], None, 5, &[]),
         ("invalid_probe", [&[1], &[1]], None, 5, &[1]),

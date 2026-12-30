@@ -126,7 +126,9 @@ fn collect(
         sheet.meter.model = Some(author);
         let _ = check(&draft, sheet)?;
     }
-    let done = task.checked(model, &stage, sheet, |data, sheet, _| check(&data, sheet))?;
+    let done = task.checked(model, &stage, sheet, |data, sheet, _, _| {
+        check(&data, sheet)
+    })?;
     let why = done.err().filter(|_| kept.is_empty());
     ensure!(why.is_none(), "invalid row: {}", why.unwrap_or_default());
     if writer.is_some() {
@@ -497,7 +499,7 @@ fn review(
     };
     let mut local = Sheet::default();
     let mut is_told = !task.refused()?.is_empty();
-    let answer = task.checked(model, &stage, &mut local, |data, _, _| {
+    let answer = task.checked(model, &stage, &mut local, |data, _, _, _| {
         let answer = coverage(&data, books, entries.len());
         if is_told {
             return answer.map(Ok);
