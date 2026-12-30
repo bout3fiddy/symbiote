@@ -172,7 +172,7 @@ fn damaged_ledger() -> Result<()> {
 }
 
 fn provider_pacing() -> Result<()> {
-    use symbiote_core::pace::Refusal;
+    use symbiote_core::pace::{RateHints, Refusal};
     let dir = tempdir()?;
     let home = dir.path();
     let marker = home.join(format!("provider-paced-{MODEL_KEY}"));
@@ -189,9 +189,16 @@ fn provider_pacing() -> Result<()> {
     let ready = at(0)?;
     assert_eq!(ready.accounts()[MODEL_KEY].ready(now), 2);
     let first = send(&ready)?;
+    let hints = RateHints {
+        min_remaining: Some(1),
+        reset_secs: Some(60),
+        window_exhausted: false,
+    };
+    ready.observe_limits(&first, hints)?;
     let second = send(&ready)?;
     assert!(ready.send("any", None)?.is_err());
     assert_eq!(ready.refused(&first, Refusal::Allowance, 17)?, 17_000);
+    ready.observe_limits(&second, hints)?;
     ready.settle(&second, &Charge::Answered(100_000_000))?;
     let paused = at(16_999)?;
     assert_eq!(paused.wait_ms, 1);
@@ -202,10 +209,15 @@ fn provider_pacing() -> Result<()> {
     assert_eq!(account.today.metered_calls, 2);
     assert_eq!(account.today.unconfirmed_calls, 0);
     assert_eq!(account.today.estimated_usd, 4.1);
-    let sent = send(&resumed)?;
-    resumed.settle(&sent, &Charge::Answered(1))?;
+    for _ in 0..2 {
+        let sent = send(&resumed)?;
+        resumed.settle(&sent, &Charge::Answered(1_000_000_000_000))?;
+    }
     fs::remove_file(marker)?;
-    assert!(at(17_001)?.wait_ms > 0);
+    let capped = at(17_001)?;
+    assert!(capped.wait_ms > 0);
+    assert!(capped.accounts()[MODEL_KEY].today.estimated_usd > 2_000.0);
+    assert_eq!(at(DAY_MS)?.accounts()[MODEL_KEY].today.estimated_usd, 0.0);
     Ok(())
 }
 

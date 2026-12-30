@@ -301,7 +301,8 @@ impl Account {
     pub fn observe_limits(&mut self, hints: RateHints, now: u64) {
         self.advance(now);
         let old_retry = self.retry_ms;
-        if hints.min_remaining.is_some_and(|r| r <= 1)
+        if !self.provider_paced
+            && hints.min_remaining.is_some_and(|r| r <= 1)
             && let Some(t) = hints.reset_secs
             && t > 0
         {
@@ -335,7 +336,8 @@ impl Account {
             && (USD_HOUR..=USD_DAY_MAX / 24.0).contains(&self.jar.hour_usd)
             && (self.jar.hour_usd..=self.jar.hour_usd * CAP_HOURS).contains(&self.jar.cap_usd)
             && (-MAX_DEBIT_USD..=self.jar.cap_usd).contains(&self.jar.left_usd)
-            && (0.0..=MAX_DEBIT_USD).contains(&self.today.estimated_usd)
+            && self.today.estimated_usd.is_finite()
+            && self.today.estimated_usd >= 0.0
             && self.today.reserved_usd() <= USD_DAY_MAX
             && (RUN_USD..=USD_DAY_MAX).contains(&self.day_usd)
             && self.retry_ms <= self.jar.at_ms.saturating_add(DAY_MS)

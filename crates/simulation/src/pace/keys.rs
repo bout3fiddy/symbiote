@@ -14,6 +14,7 @@ const BOTH: &str = r#"{"BOUNDLESS_API_KEY":{"usd_per_day":72,"requests_at_once":
     "BOUNDLESS_API_KEY_2":{"usd_per_day":180,"requests_at_once":6}}"#;
 
 pub(super) fn replay() -> Result<()> {
+    independent_limits()?;
     fill_evenly()?;
     keep_places()?;
     stay_on()?;
@@ -42,6 +43,27 @@ fn send(pace: &Pace, run: u64) -> Result<Sent> {
     let sent = sent.ok().context("held back")?;
     assert!(sent.charge.is_none());
     Ok(sent)
+}
+
+fn independent_limits() -> Result<()> {
+    let dir = tempdir()?;
+    let home = dir.path();
+    let marker = |key| home.join(format!("provider-paced-{key}"));
+    fs::write(marker(MODEL_KEY), "")?;
+    let pace = both(home)?;
+    assert!(pace.accounts()[MODEL_KEY].provider_paced);
+    assert!(!pace.accounts()[OTHER].provider_paced);
+    fs::write(marker(OTHER), "")?;
+    let pace = both(home)?;
+    let first = send(&pace, 1)?;
+    let next = send(&pace, 2)?;
+    assert_ne!(first.key, next.key);
+    assert_eq!(pace.refused(&first, Refusal::Allowance, 90)?, 0);
+    let fallback = send(&pace, 3)?;
+    assert_eq!(fallback.key, next.key);
+    pace.settle(&next, &Charge::Answered(1))?;
+    pace.settle(&fallback, &Charge::Answered(1))?;
+    Ok(())
 }
 
 fn fill_evenly() -> Result<()> {
