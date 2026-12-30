@@ -174,6 +174,8 @@ const HELD: &str = "open (lead, at, is_free) AS MATERIALIZED (
         FROM open JOIN run ON run.id = lead, json_each(record, '$.changed')
         WHERE NOT is_free AND lead NOT IN (SELECT own FROM carried)
         UNION SELECT path, lead, at FROM carried WHERE NOT is_free
+        UNION SELECT body ->> '$.update.lockfile', run, 0 FROM line JOIN next USING (run)
+        WHERE kind = 'bug' AND state = 'taken' AND body ->> '$.update.lockfile' IS NOT NULL
     )";
 const OFFERED: &str = "SELECT json_object('id', id, 'run', run, 'tries', tries, 'harm', up.harm,
         'misses', misses, 'looks', coalesce(looks, 0), 'added_ms', added_ms,

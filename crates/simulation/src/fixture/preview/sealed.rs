@@ -269,6 +269,32 @@ fn kept_rows() -> Result<()> {
     Ok(())
 }
 
+fn shared_lock(repo: &Repo) -> Result<()> {
+    let row = listed(repo)?;
+    let mut ignored = |_| {};
+    let mut controller = intent::controller(repo, &mut ignored);
+    let mut team = team(Says::Yes, &[CURED]);
+    let first = controller
+        .pick(&mut Held::new(), team.models())?
+        .context("no update")?;
+    assert_eq!(repo.above(row)?[0].run, Some(first.run));
+    let beside = "INSERT INTO line (kind, words, body, added_by, same) SELECT kind, words,
+        json_set(body, '$.update.manifest', 'a/package.json', '$.update.package', 'left',
+            '$.target', 'a/package.json', '$.update.lockfile', ?2), added_by, ?2
+        FROM line WHERE id = ?1";
+    for path in ["bun.lock", "other.lock"] {
+        assert_eq!(repo.write(beside, (row, path))?, 1);
+    }
+    let ready = || -> Result<usize> {
+        let offered = repo.offered(now_ms()?)?;
+        Ok(offered.iter().filter(|row| row.kind == Kind::Bug).count())
+    };
+    assert_eq!(ready()?, 1, "only the independent lock is free");
+    assert!(controller.work(first, &mut team)?.is_break());
+    assert_eq!(ready()?, 2, "a deferred update still holds the lock");
+    Ok(())
+}
+
 fn waits(variant: &'static str) -> Result<()> {
     let dir = tempdir()?;
     let repo = project(dir.path(), Case { variant, ..PLAIN })?;
@@ -581,6 +607,7 @@ pub(in super::super) fn replay() -> Result<()> {
     let dir = tempdir()?;
     sealed(&project(dir.path(), with("big"))?)?;
     kept_rows()?;
+    shared_lock(&project(tempdir()?.path(), with("young"))?)?;
     retired()?;
     scheduled()?;
     survivors()?;
