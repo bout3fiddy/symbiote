@@ -9,9 +9,11 @@ const FAR: &str = "import { late } from \"./other\"\n\
     export const i = 0\nexport const j = 0\nexport const k = 0\nexport const l = 0\n\
     export const m = 0\nexport const n = 0\nexport const o = 0\nexport const p = 0\n\
     export const three = 3\n";
-const OLD: &str = "See other.ts:1. Values in range.ts fall short. range.ts:2 starts too low. \
+const OLD: &str = "See other.ts:1. other/range.ts:20 is unrelated. range.ts:19,21 are nearby. \
+    Values in range.ts fall short. range.ts:2 starts too low. \
     In C:\\my files\\range.ts (lines 10-11) the value falls short.";
-const NEW: &str = "range.ts:6 reaches ten. range.ts:15 now adds nine. Strange.ts:24 is unrelated.";
+const NEW: &str = "range.ts reaches ten. range.ts:6 reaches ten. range.ts:15 now adds nine. \
+    Strange.ts:24 is unrelated.";
 const DUE: usize = 10;
 const MENDED: &str = "export const three = 9 + 1";
 const ROUNDS_MAX: usize = 3;
@@ -560,7 +562,7 @@ fn earlier(source: &Repo) -> Result<()> {
     let bug = listed(&repo, Kind::Bug)?.pop().context("missing bug")?;
     let file = repo.case_file(bug.id)?;
     assert_eq!(file["edits"][0]["why"], "Values in range.ts fall short.");
-    assert!(file["edits"][0].get("now").is_none());
+    assert_eq!(file["edits"][0]["now"], "range.ts reaches ten.");
     let source = || fixture_text(repo.root.join("range.ts"));
     assert!(source()?.contains(MENDED));
     tell_apart(&repo, &ordinary()[..2])?;
@@ -568,6 +570,58 @@ fn earlier(source: &Repo) -> Result<()> {
     ready(&repo, vec![(1, Breaks)], &[2, 2])?;
     repo.land_latest()?.context("nothing landed")?;
     assert!(source()?.contains(MENDED), "an earlier bug is back");
+    incomplete(&repo, bug.id, bug.run.context("no run")?)
+}
+
+fn incomplete(repo: &Repo, bug: u64, run: u64) -> Result<()> {
+    let missing = "UPDATE run SET record = json_set(record, '$.proof_on', ?1) WHERE id = ?2";
+    assert_eq!(repo.write(missing, ("0".repeat(40), run))?, 1);
+    let file = repo.case_file(bug)?;
+    assert!(file["edits"][0].get("why").is_none());
+    assert_eq!(file["edits"][0]["now"], "range.ts reaches ten.");
+    let large = "x".repeat(symbiote_engine::SOURCE_BYTES_MAX + 1);
+    let paths = [
+        "a/my file.rs",
+        "b/my file.rs",
+        "a/lib.rs",
+        "a/only.rs",
+        "large.rs",
+    ];
+    for path in paths {
+        commit(
+            repo,
+            path,
+            Some(if path == "large.rs" { &large } else { FAR }),
+        )?;
+    }
+    let edits = paths.map(|path| json!({"path":path,"before":FAR,"after":""}));
+    let reason = "my file.rs:1 is ambiguous. b/my file.rs:1 is exact. other/lib.rs is unrelated. \
+        lib.rs:1 is ambiguous. only.rs:1 is unique. large.rs is too big.";
+    let saved = "UPDATE run SET proof = json_set(proof, '$.candidate.edit.edits', json(?1),
+        '$.candidate.proof.judge_reasons', json_array(?2)), record = json_set(record,
+        '$.proof_on', ?3) WHERE id = ?4";
+    assert_eq!(
+        repo.write(
+            saved,
+            (json!(edits).to_string(), reason, repo.base()?.head, run)
+        )?,
+        1
+    );
+    let file = repo.case_file(bug)?;
+    let edits = file["edits"].as_array().context("missing edits")?;
+    assert_eq!(edits.len(), paths.len());
+    assert_eq!(edits[1]["why"], "b/my file.rs:1 is exact.");
+    assert_eq!(edits[3]["why"], "only.rs:1 is unique.");
+    assert!([0, 2, 4].iter().all(|&i| edits[i].get("why").is_none()));
+    let older = "UPDATE run SET proof = json_set(proof, '$.candidate.edit.old', 1) WHERE id = ?1";
+    let gone = "UPDATE run SET record = json_set(record, '$.landed_under',
+        (SELECT max(id) + 1 FROM run)) WHERE id = ?1";
+    for sql in [older, gone] {
+        assert_eq!(repo.write(sql, [run])?, 1);
+        let file = repo.case_file(bug)?;
+        assert_eq!(file["head"]["row"], bug);
+        assert_eq!(file["edits"], json!([]));
+    }
     Ok(())
 }
 

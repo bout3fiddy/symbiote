@@ -66,20 +66,23 @@ impl<'a> Chunk<'a> {
         let sql = "WITH HELD SELECT json_quote(coalesce(
             (SELECT lead FROM carried WHERE own = run.id), record ->> '$.landed_under', id))
             FROM run WHERE record ->> '$.run.bug' = ?1 ORDER BY id DESC LIMIT 1";
-        let Some(id) = rows::<u64>(db, &line::holding(sql), [bug])?.pop() else {
-            let chunk = Chunk {
-                bugs: vec![bug],
-                ..Default::default()
-            };
-            return Ok((chunk.head(db, bug, true)?, None));
+        if let Some(id) = rows::<u64>(db, &line::holding(sql), [bug])?.pop()
+            && let Ok(Some(lead)) = journal::trace(db, id)
+            && let Ok(rest) = rows::<u64>(db, REST, [id])
+            && rest.len() < LISTED_MAX
+        {
+            let ids = Vec::from_iter([id].into_iter().chain(rest));
+            assert_eq!(ids[0], lead.run.id);
+            assert!(ids.len() <= LISTED_MAX);
+            if let Ok(chunk) = Chunk::read(db, &lead, &ids) {
+                return Ok((chunk.head(db, bug, true)?, Some(lead)));
+            }
+        }
+        let chunk = Chunk {
+            bugs: vec![bug],
+            ..Default::default()
         };
-        let lead = journal::trace(db, id)?.context("missing lead")?;
-        let mut ids = vec![id];
-        ids.extend(rows::<u64>(db, REST, [id])?);
-        assert!(id > 0);
-        assert!(ids.len() <= LISTED_MAX);
-        let head = Chunk::read(db, &lead, &ids)?.head(db, bug, true)?;
-        Ok((head, Some(lead)))
+        Ok((chunk.head(db, bug, true)?, None))
     }
 
     fn read(db: &Connection, run: &'a Trace, ids: &[u64]) -> Result<Self> {
@@ -192,7 +195,7 @@ fn history(head: &mut Value, lead: Option<&Trace>, runs: &[Trace], id: u64, writ
     head["proof_on"] = json!(proof);
     head["tested_on"] = json!(tested);
     assert!(head["drafts"].is_number());
-    assert!(lead.is_some() || runs.is_empty());
+    assert!(lead.is_some() || head["chunk"] == json!([id]));
 }
 
 fn rules(db: &Connection, above: &[Row], head: &mut Value) -> Result<()> {
@@ -236,52 +239,97 @@ fn rules(db: &Connection, above: &[Row], head: &mut Value) -> Result<()> {
     Ok(())
 }
 
-impl Repo {
-    fn said<'a>(&self, words: &'a str, place: (&str, Option<&str>, &str)) -> Option<&'a str> {
-        let (path, commit, text) = place;
-        let name = path.rsplit('/').next()?;
-        let span = std::cell::LazyCell::new(|| {
-            let id = commit.filter(|_| !text.is_empty())?;
-            let args = ["cat-file", "blob", &format!("{id}:{path}")];
-            let bytes = self.bytes(&args, vec![], SOURCE_BYTES_MAX).ok()?;
-            let source = std::str::from_utf8(&bytes).ok()?;
-            let mut found = project::places(source, text);
-            let start = source[..found.next()?].lines().count();
-            let end = start + text.lines().count() + 1;
-            assert!(start < end);
-            found.next().is_none().then_some((start, end))
-        });
-        let (mut start, mut best) = (0, None);
-        let part = |c: char| c.is_alphanumeric() || "_-./".contains(c);
-        let stops = ['.', '?', '!', '。', '？', '！'];
-        let ends = words.match_indices(stops).map(|(at, stop)| at + stop.len());
-        let gap = |at: &usize| *at == words.len() || words[*at..].starts_with(char::is_whitespace);
-        for end in ends.filter(gap) {
-            let sentence = words[start..end].rsplit(" | ").next()?.trim();
-            start = end;
-            let line = sentence.trim_end_matches(stops).replace('\\', "/");
-            for (at, _) in line.match_indices(name) {
-                let (left, tail) = line.split_at(at + name.len());
-                let prefix = left.strip_suffix(path).unwrap_or(&line[..at]);
-                let full = left.ends_with(path) && prefix.ends_with('/');
-                if (!full && prefix.ends_with(part)) || tail.starts_with(part) {
-                    continue;
-                }
-                let forms = [":", " (lines ", " (line "];
-                let tail = tail.trim_start_matches(['`', '"', '\'']);
-                let refs = forms.iter().find_map(|p| tail.strip_prefix(p));
-                let groups = refs.unwrap_or("").split([',', '/']);
-                let mut lines = groups.map_while(|r| line_range(r.trim())).peekable();
-                let near = |(x, y)| span.is_some_and(|(a, b)| x <= b && y >= a);
-                if lines.peek().is_none() {
-                    best.get_or_insert(sentence);
-                } else if lines.any(near) {
-                    return Some(sentence);
-                }
+fn path_char(c: char) -> bool {
+    c.is_alphanumeric() || "_-./".contains(c)
+}
+
+fn names<'a>(path: &'a str, paths: &BTreeSet<&str>, words: &str) -> Vec<&'a str> {
+    assert!(paths.contains(path));
+    let boundary = |p: &str| !p.ends_with(path_char);
+    let shorter = path.match_indices('/').map(|(at, _)| &path[at + 1..]);
+    let unique = |name: &&str| {
+        let mut other = paths.iter().filter(|p| **p != path);
+        if other.any(|p| std::path::Path::new(p).ends_with(name)) {
+            return false;
+        }
+        let suffix = format!("/{name}");
+        let mut mentions = words.match_indices(&suffix);
+        mentions.all(|(at, _)| {
+            let (left, tail) = words.split_at(at + suffix.len());
+            let tail = tail.strip_prefix('.').unwrap_or(tail);
+            tail.starts_with(path_char) || left.strip_suffix(path).is_some_and(boundary)
+        })
+    };
+    let names = std::iter::once(path).chain(shorter.filter(unique));
+    let names: Vec<_> = names.collect();
+    assert_eq!(names[0], path);
+    names
+}
+
+fn said<'a>(
+    words: &'a str,
+    names: &[&str],
+    source: &str,
+    text: &str,
+) -> (Option<&'a str>, Option<&'a str>) {
+    assert!(!text.is_empty());
+    let span = std::cell::LazyCell::new(|| {
+        let mut found = project::places(source, text);
+        let start = source[..found.next()?].lines().count() + 1;
+        let end = start + text.lines().count() - 1;
+        assert!(start <= end);
+        found.next().is_none().then_some((start, end))
+    });
+    let name = names[0].rsplit('/').next().expect("a file name");
+    let (mut start, mut best) = (0, None);
+    let stops = ['.', '?', '!', '。', '？', '！'];
+    let ends = words.match_indices(stops).map(|(at, stop)| at + stop.len());
+    let gap = |at: &usize| *at == words.len() || words[*at..].starts_with(char::is_whitespace);
+    for end in ends.filter(gap) {
+        let sentence = words[start..end].rsplit(" | ").next().unwrap_or("").trim();
+        start = end;
+        let line = sentence.trim_end_matches(stops).replace('\\', "/");
+        for (at, _) in line.match_indices(name) {
+            let (left, tail) = line.split_at(at + name.len());
+            let matches = |p: &str| !p.trim_end_matches("./").ends_with(path_char);
+            let exact = |path: &&str| left.strip_suffix(path).is_some_and(matches);
+            let drive = left.rsplit_once(":/").is_some_and(|(drive, p)| {
+                drive.ends_with(|c: char| c.is_ascii_alphabetic())
+                    && std::path::Path::new(p).ends_with(names[0])
+            });
+            if tail.starts_with(path_char) || !(names.iter().any(exact) || drive) {
+                continue;
+            }
+            let forms = [":", " (lines ", " (line "];
+            let tail = tail.trim_start_matches(['`', '"', '\'']);
+            let refs = forms.iter().find_map(|p| tail.strip_prefix(p));
+            let groups = refs.unwrap_or("").split([',', '/']);
+            let mut lines = groups.map_while(|r| line_range(r.trim())).peekable();
+            let overlaps = |(x, y)| span.is_some_and(|(a, b)| x <= b && y >= a);
+            if lines.peek().is_none() {
+                best.get_or_insert(sentence);
+            } else if lines.any(overlaps) {
+                assert!(span.is_some());
+                return (Some(sentence), best);
             }
         }
-        assert!(best.is_none_or(|s| words.contains(s)));
-        best
+    }
+    assert!(best.is_none_or(|s| words.contains(s)));
+    (None, best)
+}
+
+impl Repo {
+    fn case_source(&self, blob: &str) -> Option<String> {
+        let size = self.git(&["cat-file", "-s", blob]).ok()?;
+        let size = size.parse::<usize>().ok()?;
+        if size > SOURCE_BYTES_MAX {
+            return None;
+        }
+        let args = ["cat-file", "blob", blob];
+        let bytes = self.bytes(&args, vec![], SOURCE_BYTES_MAX).ok()?;
+        assert_eq!(size, bytes.len());
+        assert!(bytes.len() <= SOURCE_BYTES_MAX);
+        String::from_utf8(bytes).ok()
     }
 
     pub fn case_file(&self, bug: u64) -> Result<Value> {
@@ -293,22 +341,42 @@ impl Repo {
         let nr = chunk.iter().position(|id| id == bug);
         let mut edits = Vec::new();
         if let Some((lead, nr)) = lead.zip(nr)
-            && let Some(fix) = rows::<Candidate>(&db, bill::PROOF, [lead.run.id])?.pop()
+            && let Ok(mut fixes) = rows::<Candidate>(&db, bill::PROOF, [lead.run.id])
+            && let Some(fix) = fixes.pop()
+            && !fix.edit.edits.is_empty()
+            && !fix.proof.failure.is_empty()
+            && fix.proof.rest.len() + 1 == chunk.len()
+            && (fix.edit.parts.is_empty() && chunk.len() == 1 || fix.edit.is_split(chunk.len()))
         {
             let own = fix.of(nr);
             let why = own.proof.judge_reasons.join(" | ");
             let old = head["proof_on"].as_str().unwrap_or(&lead.run.base.head);
             let new = lead.run.proposal.as_ref().map(|p| p.commit.as_str());
-            assert_eq!(fix.proof.rest.len() + 1, chunk.len());
+            assert!(own.edit.edits.len() <= fix.edit.edits.len());
             assert!(own.proof.rest.is_empty());
             let review = lead.approved(Action::Review);
             let now = review.and_then(|m| m.summary.as_deref()).unwrap_or("");
+            let changed = fix.edit.edits.iter().map(|edit| edit.path.as_str());
+            let paths = BTreeSet::from_iter(changed.chain(lead.changed.iter().map(String::as_str)));
+            let mentions = format!("{why} | {now}").replace('\\', "/");
+            let mut sources = BTreeMap::new();
             for edit in own.edit.edits {
+                let names = names(&edit.path, &paths, &mentions);
+                let name = edit.path.rsplit('/').next().expect("a file name");
                 let mut value = json!(edit);
                 let before = ("why", why.as_str(), Some(old), &edit.before);
                 let after = ("now", now, new, &edit.after);
                 for (field, words, id, text) in [before, after] {
-                    if let Some(s) = self.said(words, (&edit.path, id, text)) {
+                    let Some(id) = id.filter(|_| !text.is_empty() && words.contains(name)) else {
+                        continue;
+                    };
+                    let blob = format!("{id}:{}", edit.path);
+                    let source = sources
+                        .entry(blob)
+                        .or_insert_with_key(|key| self.case_source(key));
+                    let Some(source) = source else { continue };
+                    let (line, file) = said(words, &names, source, text);
+                    if let Some(s) = line.or(file.filter(|_| field == "why" || chunk.len() == 1)) {
                         value[field] = json!(s);
                     }
                 }
