@@ -19,7 +19,7 @@ pub(crate) use rule::leave_behind;
 use rusqlite::{Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use symbiote_core::accept::Priority;
 use symbiote_core::economy::Searches;
 pub use symbiote_core::intent::Said;
@@ -94,11 +94,9 @@ const WITHDRAW: &str = "UPDATE line SET state = 'done', outcome = ?2,
     WHERE id = ?1 AND state = 'waiting'";
 const DUE: &str = "kind = 'approval' AND state IN ('waiting', 'taken')
         AND run IS NOT NULL AND body ->> '$.merged_nr' IS NULL
-    OR kind IN ('project', 'behaviour', 'invariant', 'files', 'bug', 'proof', 'fix')
+    OR kind IN ('project', 'behaviour', 'invariant', 'bug', 'proof', 'fix')
         AND state = 'waiting' AND after_ms <= ?1 AND (kind <> 'fix' OR run IS NOT NULL)
-        AND (kind <> 'files' OR parent NOT IN (
-            SELECT id FROM line WHERE kind = 'invariant'
-                AND outcome IN ('disputed', 'stale', 'duplicate', 'declined')))";
+    OR id IN (SELECT value FROM json_each(?3))";
 const UP: &str = "up (id, asked, is_idle, is_wide, is_guess, security, is_urgent,
         harm, bug_ms, target, parent) AS (
         SELECT id, CASE added_by WHEN 'agent' THEN 1 + (kind = 'bug')
@@ -136,10 +134,6 @@ const WAS_IDLE: &str = "SELECT json_quote(is_idle) FROM up JOIN (
     ORDER BY last DESC LIMIT 1";
 const STARTS: &str = "SELECT json_quote(count(*)) FROM run
     WHERE record ->> '$.run.search.after' IS NOT NULL";
-const PATHS: &str = "SELECT json_array(line.id, line.parent, wanted.value ->> 1,
-        json((SELECT json_group_array(value ->> '$.path') FROM json_each(body, '$.files'))))
-    FROM json_each(?1) AS wanted JOIN line ON line.id = wanted.value ->> 0
-    WHERE line.parent IS NOT NULL";
 const HUNTS: &str = "SELECT json_quote(count(*)) FROM due JOIN up USING (id) JOIN line USING (id)
     WHERE up.parent IS NULL AND kind = 'files' AND asked IS NOT TRUE";
 const COLLECTED: &str = "(kind = 'proof' AND state = 'waiting'
@@ -193,14 +187,20 @@ const HELD: &str = "open (lead, at, is_free) AS MATERIALIZED (
         WHERE kind = 'bug' AND state = 'waiting' AND after_ms <= 1000 * unixepoch()
             AND body ->> '$.update' IS NOT NULL AND key IN ('manifest', 'lockfile')
     )";
+const PLACES: &str = "SELECT json_array(id, parent,
+        CASE added_by WHEN 'agent' THEN 1 WHEN 'symbiote' THEN 2 WHEN 'idle' THEN 3 ELSE 0 END,
+        run, tries, CASE WHEN run IS NOT NULL THEN (
+            SELECT record ->> '$.run.search.after' FROM run
+            WHERE run.id = line.run AND record ->> '$.run.row' = line.id) END,
+        state = 'done', added_ms, misses, iif(?2, body -> '$.files', NULL))
+    FROM line WHERE kind = 'files' AND state = 'waiting' AND after_ms <= ?1 AND parent NOT IN (
+        SELECT id FROM line WHERE kind = 'invariant'
+            AND outcome IN ('disputed', 'stale', 'duplicate', 'declined'))";
 const OFFERED: &str = "SELECT json_array(json_array(
         id, iif(kind = 'bug' AND body ->> '$.claim' IS NULL, 'invariant', kind),
         run, tries, coalesce(looks, 0),
-        CASE WHEN kind = 'files' AND run IS NOT NULL THEN (
-            SELECT record ->> '$.run.search.after' FROM run
-            WHERE run.id = line.run AND record ->> '$.run.row' = line.id) END,
-        iif(state = 'done', json('true'), json('false')),
-        coalesce(bug_ms, added_ms), misses, CASE kind
+        NULL, json('false'),
+        coalesce(bug_ms, iif(kind = 'files', 0, added_ms)), misses, CASE kind
             WHEN 'project' THEN iif(body ->> '$.path' = '.' OR body ->> '$.path' GLOB '*.tla',
                 'derive', 'read')
             WHEN 'behaviour' THEN 'derive'
@@ -622,26 +622,99 @@ fn reopen(db: &Saving<'_>, rows: &[u64]) -> Result<()> {
 type Member = (Option<Severity>, u64);
 type Offer = (Waiting, Option<String>, u8, Option<Vec<Member>>);
 
-fn offers(db: &Reader, now: u64, requested: bool, hunters: &[&str]) -> Result<Vec<Offer>> {
-    assert!(!requested || hunters.is_empty());
-    let select = |due: &str| {
-        let up = UP.replace("STARTS_HERE", due);
-        holding(&format!("WITH RECURSIVE {up}, HELD {OFFERED}"))
-    };
-    if hunters.is_empty() {
-        return db.read(&select(DUE), (now, requested));
-    }
-    let sql = select(&format!("{DUE} OR id IN ({})", changes::SPARES));
-    let models = json!(hunters).to_string();
-    let args = (now, requested, models, crate::learning::SECOND_READER);
-    let mut rows = db.read::<Offer>(&sql, args)?;
-    for (row, ..) in rows.iter_mut().filter(|(row, ..)| row.is_spare) {
+#[derive(Deserialize)]
+struct Candidate {
+    id: u64,
+    parent: Option<u64>,
+    source: u8,
+    run: Option<u64>,
+    tries: u32,
+    after: Option<u64>,
+    spare: u8,
+    added_ms: u64,
+    misses: u32,
+    files: Option<Vec<crate::learning::File>>,
+}
+
+impl Candidate {
+    fn waiting(&self, mut row: Waiting) -> Waiting {
         assert_eq!(row.kind, Kind::Files);
-        row.rank = Rank::Own;
-        row.is_idle = false;
-        row.is_again = true;
+        assert!(self.spare <= 1);
+        row.id = self.id;
+        row.run = self.run;
+        row.tries = self.tries;
+        row.after = self.after;
+        if row.added_ms == 0 {
+            row.added_ms = self.added_ms;
+        }
+        row.misses = self.misses;
+        row.is_spare = self.spare > 0;
+        if row.is_spare {
+            row.rank = Rank::Own;
+            row.is_idle = false;
+            row.is_again = true;
+        }
+        row
     }
-    Ok(rows)
+}
+
+fn offers(
+    db: &Reader,
+    now: u64,
+    requested: bool,
+    prices: Option<&Searches>,
+    hunters: &[&str],
+    last: &mut Last,
+) -> Result<Vec<Offer>> {
+    assert!(!requested || hunters.is_empty());
+    let priced = prices.is_some_and(Searches::priced);
+    let places = if hunters.is_empty() {
+        db.read::<Candidate>(PLACES, (now, priced))?
+    } else {
+        let sql = format!("{PLACES} OR id IN ({})", changes::SPARES);
+        let args = (
+            now,
+            priced,
+            json!(hunters).to_string(),
+            crate::learning::SECOND_READER,
+        );
+        db.read(&sql, args)?
+    };
+    let mut groups = BTreeMap::new();
+    for place in places {
+        let key = (place.parent, place.source);
+        groups.entry(key).or_insert_with(Vec::new).push(place);
+    }
+    let mut places: BTreeMap<_, _> = groups.into_values().map(|p| (p[0].id, p)).collect();
+    let ids = places.keys().collect::<Vec<_>>();
+    let up = UP.replace("STARTS_HERE", DUE);
+    let sql = holding(&format!("WITH RECURSIVE {up}, HELD {OFFERED}"));
+    let rows = db.read::<Offer>(&sql, (now, requested, json!(ids).to_string()))?;
+    let mut offers = Vec::new();
+    for (row, target, drafted, rest) in rows {
+        if row.kind != Kind::Files {
+            offers.push((row, target, drafted, rest));
+            continue;
+        }
+        assert!(rest.is_none() && drafted == 0);
+        for place in places.remove(&row.id).context("missing file group")? {
+            let row = place.waiting(row);
+            if row.automatic()
+                && let (Some(prices), Some(rule)) = (prices, place.parent)
+            {
+                let paths: Vec<_> = place
+                    .files
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(|f| f.path)
+                    .collect();
+                let rate = prices.rate(rule, row.harm.unwrap_or_default(), &paths);
+                last.rates.insert(row.id, (rule, rate));
+            }
+            offers.push((row, target.clone(), drafted, None));
+        }
+    }
+    Ok(offers)
 }
 
 pub(crate) fn climbing(due: &str, told: &str) -> String {
@@ -846,10 +919,17 @@ impl Repo {
         hunters: &[&str],
     ) -> Result<Queue> {
         let ordinary_ms = (!is_fast).then_some(now_ms);
-        let rows = offers(db, now_ms, only_requested, hunters)?;
+        let mut before = Last {
+            ordinary_ms,
+            ..Last::default()
+        };
+        if searches.is_some() {
+            before.starts = db.read::<u64>(STARTS, [])?.pop().unwrap_or_default();
+        }
+        let rows = offers(db, now_ms, only_requested, searches, hunters, &mut before)?;
         let paths = rows
             .iter()
-            .filter_map(|(row, target, draft, _)| Some((row.id, target.as_deref()?, *draft > 0)));
+            .filter_map(|(row, target, draft, ..)| Some((row.id, target.as_deref()?, *draft > 0)));
         let targets = symbiote_core::line::draft_targets(paths);
         let mut waiting = Vec::with_capacity(rows.len());
         for (row, _, _, rest) in &rows {
@@ -877,27 +957,11 @@ impl Repo {
         }
         assert!(waiting.len() / (Kind::Approval as usize + 1) <= OPEN_MAX as usize);
         assert!(waiting.iter().all(|row| row.id > 0));
-        let mut before = Last {
-            ordinary_ms,
-            ..Last::default()
-        };
         if waiting.iter().any(|row| row.is_idle) {
             let last = db.read::<u8>(&climbing(LAST, WAS_IDLE), [])?;
             before.is_idle = last.iter().any(|is_idle| *is_idle > 0);
         }
         let seats = Self::seats(db)?;
-        if let Some(searches) = searches {
-            before.starts = db.read::<u64>(STARTS, [])?.pop().unwrap_or_default();
-            let own = waiting.iter().filter(|row| row.automatic());
-            let rank = |row: &Waiting| (row.id, row.harm.unwrap_or_default());
-            let ids: Vec<_> = own.map(rank).collect();
-            type Paths = (u64, u64, Severity, Vec<String>);
-            let places = db.read::<Paths>(PATHS, [json!(ids).to_string()])?;
-            assert!(places.len() <= ids.len());
-            for (id, rule, harm, files) in places {
-                before.rates.insert(id, (rule, searches.rate(rule, harm, &files)));
-            }
-        }
         let mut offered = line_up(waiting.clone(), &seats, before);
         symbiote_core::line::prefer_drafts(&mut offered, &targets, ordinary_ms);
         assert!(is_fast || offered.iter().all(|row| row.turn() != Rank::Urgent));

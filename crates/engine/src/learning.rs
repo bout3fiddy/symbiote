@@ -3,7 +3,7 @@ mod history;
 mod proven;
 mod search;
 mod standing;
-pub(crate) use search::searches;
+pub(crate) use search::{File, searches};
 
 use super::{Repo, profile::valid_arglist, project::skips, state::atomic};
 use anyhow::{Context, Result, ensure};
