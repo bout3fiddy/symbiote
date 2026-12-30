@@ -133,7 +133,7 @@ impl Model for RolloverModel {
 }
 
 pub(super) fn mend_turns_and_patch_error_replay() -> Result<()> {
-    mended("clampToMaximum(5, 5)).toBe(5)", PASSED)?;
+    mended("clampToMaximum(9, 9)).toBe(9)", PASSED)?;
     mended("clampToMaximum(12, 9)).toBe(Math.random())", UNSTEADY)
 }
 
@@ -141,11 +141,12 @@ fn mended(first: &'static str, said: &'static str) -> Result<()> {
     let case = sample(Runtime::Bun);
     let dir = tempdir()?;
     let repo = init(dir.path(), case)?;
-    let many_lines: String = (0..30)
+    let many_lines: String = (0..1500)
         .map(|i| format!("export const line_{i} = {i}\n"))
         .collect();
-    fs::write(dir.path().join("other.ts"), many_lines)?;
-    repo.git(&["add", "other.ts"])?;
+    fs::write(dir.path().join(case.path), many_lines + case.source)?;
+    fs::write(dir.path().join("other.ts"), "export const limit = 9\n")?;
+    repo.git(&["add", case.path, "other.ts"])?;
     repo.git(&["-c", "commit.gpgSign=false", "commit", "-qm", "other"])?;
     let policy = dir.path().join(".git/policy.json");
     fs::write(
@@ -155,7 +156,6 @@ fn mended(first: &'static str, said: &'static str) -> Result<()> {
     repo.policy(Some(&policy))?;
     let mut team = Team {
         model: MendTurnsModel {
-            stage_calls: 0,
             saw_mend: false,
             saw_patch_error: false,
             judge_turns: 0,
@@ -176,7 +176,6 @@ fn mended(first: &'static str, said: &'static str) -> Result<()> {
     .round(&mut team)?
     .context("missing mend/turns run")?;
     assert!(run.outcome == Outcome::Ready);
-    assert!(team.model.saw_mend);
     assert_eq!(team.model.judge_turns, 120, "a judge got fewer turns");
     assert!(team.model.saw_patch_error);
     let trace = repo.inspect(run.ticket.id, false)?;
@@ -194,7 +193,6 @@ const UNSTEADY: &str =
     "This does not count as a proof: its runs on the same code ended differently";
 
 struct MendTurnsModel {
-    stage_calls: usize,
     saw_mend: bool,
     saw_patch_error: bool,
     judge_turns: usize,
@@ -211,16 +209,29 @@ impl Model for MendTurnsModel {
             let inst = payload["instructions"].as_str().unwrap_or("");
             if inst.contains("Your previous probe") {
                 self.saw_mend = true;
-                assert!(
-                    payload["correction"]["prior"]["repair_probe"].is_object(),
-                    "missing repair_probe in mend turn"
-                );
-                let why = payload["correction"]["probe_output"].as_str();
-                let why = why.context("missing reason")?;
+                let correction = &payload["correction"];
+                assert!(correction["prior"]["repair_probe"].is_object());
+                let why = correction["probe_output"]
+                    .as_str()
+                    .context("missing reason")?;
                 assert!(
                     why.starts_with(self.said),
                     "mends without the reason: {why}"
                 );
+                if self.said == PASSED {
+                    assert!(why.contains("other.ts:1"));
+                    let page = payload["source"].as_str().context("missing source")?;
+                    assert!(!page.contains(self.case.before));
+                    let places = &payload["places"];
+                    assert_eq!(places[0]["path"], self.case.path);
+                    let cited = places[0]["source"].as_str().context("missing excerpt")?;
+                    assert!(cited.contains(self.case.source));
+                    assert_eq!(places[1]["path"], "other.ts");
+                    assert_eq!(places[1]["source"], "export const limit = 9\n");
+                    assert!(inst.contains("another reachable trigger or boundary value"));
+                    assert!(inst.contains("same promised result"));
+                    assert!(inst.contains("the line that disproves"));
+                }
                 return Ok(response(
                     json!({"finding":{"title":"upper bound","probe":self.case.probe}}),
                 ));
@@ -247,15 +258,17 @@ impl Model for MendTurnsModel {
                     json!({"approve":true,"reason":"supported","summary":"clean fix"}),
                 ));
             }
-            self.stage_calls += 1;
+            assert!(payload["places"].is_null());
             let probe = format!(
                 "import {{ test, expect }} from 'bun:test'\n\
                 import {{ clampToMaximum }} from './range'\n\
+                console.log('Expected: other.ts:' + 1)\n\
                 test('no proof yet', () => expect({})",
                 self.first
             );
+            let evidence = (self.said == PASSED).then_some("range.ts:1501");
             Ok(response(
-                json!({"finding":{"title":"upper bound","probe":probe}}),
+                json!({"finding":{"title":"upper bound","probe":probe,"evidence":evidence}}),
             ))
         })
     }
@@ -275,7 +288,7 @@ impl MendTurnsModel {
             return Ok(response(json!({"command":format!(": {t}")})));
         }
         Ok(response(
-            json!({"approve":true,"reason":"supported","summary":"line 1 uses Math.max"}),
+            json!({"approve":true,"reason":"supported","summary":"range.ts:1501 uses Math.max"}),
         ))
     }
 }

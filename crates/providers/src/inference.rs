@@ -48,15 +48,19 @@ pub fn ask(
     if step.is_front() {
         return intent::write(model, step, (plan, snapshot, machine), sheet);
     }
-    let is_mend = matches!(step, Step::Hunt)
-        && sheet
-            .correction
-            .as_ref()
-            .is_some_and(|c| c.get("prior").and_then(|p| p.get("repair_probe")).is_some());
-
     let prior = sheet.correction.as_ref().map(|told| &told["prior"]);
+    let is_mend =
+        matches!(step, Step::Hunt) && prior.is_some_and(|p| p.get("repair_probe").is_some());
     let draft = prior.and_then(|prior| Edit::deserialize(&prior["replace_patch"]).ok());
     let ((id, effort), mut message) = context::prepare(step, plan, sheet, is_mend)?;
+    if is_mend {
+        let told = &message["correction"];
+        let evidence = &told["prior"]["repair_probe"]["evidence"];
+        let cited = [evidence, &told["probe_output"], &told["check_diagnostic"]];
+        let judges = told["review_summary"].as_array().into_iter().flatten();
+        let cited = cited.into_iter().chain(judges).filter_map(Value::as_str);
+        message["places"] = Value::Array(places::places(plan, snapshot, cited));
+    }
     if let Step::Repair(proof) = step
         && !proof.rest.is_empty()
     {
@@ -331,7 +335,7 @@ fn list(stage: &mut Value, proof: &Proof, (plan, snapshot): (&Plan, &Snapshot)) 
         let source = is_other.then(|| context::read_source(snapshot, path));
         let source = source.transpose()?;
         let told = [&claim.evidence, &claim.fix].into_iter().flatten();
-        let told: Vec<_> = told.filter(|_| nr > 0).map(String::as_str).collect();
+        let told = told.filter(|_| nr > 0).map(String::as_str);
         Ok(json!({
             "bug": nr,
             "path": path,
@@ -339,7 +343,7 @@ fn list(stage: &mut Value, proof: &Proof, (plan, snapshot): (&Plan, &Snapshot)) 
             "failure": own.failure,
             "judge_reasons": own.judge_reasons,
             "source": source.as_deref().map(context::page),
-            "places": places::places(plan, snapshot, &told),
+            "places": places::places(plan, snapshot, told),
         }))
     });
     let bugs = bugs.collect::<Result<Vec<_>>>()?;

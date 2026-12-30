@@ -16,11 +16,15 @@ struct Place<'a> {
     last: usize,
 }
 
-pub(super) fn places(plan: &Plan, snapshot: &Snapshot, told: &[&str]) -> Vec<Value> {
+pub(super) fn places<'a>(
+    plan: &Plan,
+    snapshot: &Snapshot,
+    told: impl Iterator<Item = &'a str>,
+) -> Vec<Value> {
     let page = page(&snapshot.source);
     let is_whole = page.len() == snapshot.source.len();
     let mut places = Vec::<Place<'_>>::new();
-    for (path, first, last) in told.iter().flat_map(|told| named(told)) {
+    for (path, first, last) in told.flat_map(named) {
         let Some(path) = resolved(plan, path) else {
             continue;
         };

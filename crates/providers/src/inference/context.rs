@@ -415,8 +415,7 @@ fn focused(plan: &Plan, snapshot: &Snapshot, step: &Step, is_fast: bool) -> Resu
             let fix = claim.fix.as_deref().filter(|_| is_writer);
             claim.evidence.as_deref().into_iter().chain(fix)
         });
-        let told: Vec<_> = told.collect();
-        focused["places"] = json!(places(plan, snapshot, &told));
+        focused["places"] = Value::Array(places(plan, snapshot, told));
         if is_writer {
             focused["hardening_files"] = json!(open_files(plan, snapshot));
         }
