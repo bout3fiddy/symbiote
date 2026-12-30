@@ -104,6 +104,18 @@ pub struct Stage {
 }
 
 impl Stage {
+    pub(crate) fn retain_share(&mut self, shares: usize, count: usize) {
+        assert!(shares < count);
+        assert!(count > 1);
+        let own = |all: u64| all - all / count as u64 * shares as u64;
+        if self.action != Action::Publish {
+            self.duration_ms = self.duration_ms.map(own);
+        }
+        for bill in self.meter.bills_mut() {
+            bill.estimated_nano_usd = bill.estimated_nano_usd.map(own);
+        }
+    }
+
     pub(crate) fn is_refusal(&self) -> bool {
         assert!(!self.result.is_empty());
         self.action == Action::Review && self.result == "rejected"
@@ -743,14 +755,8 @@ impl Trace {
         assert!(shares < count);
         assert!(last <= self.stages.len());
         let from = self.stages.len() - last;
-        let own = |all: u64| all - all / count as u64 * shares as u64;
         for stage in &mut self.stages[from..] {
-            if stage.action != Action::Publish {
-                stage.duration_ms = stage.duration_ms.map(own);
-            }
-            for bill in stage.meter.bills_mut() {
-                bill.estimated_nano_usd = bill.estimated_nano_usd.map(own);
-            }
+            stage.retain_share(shares, count);
         }
     }
 

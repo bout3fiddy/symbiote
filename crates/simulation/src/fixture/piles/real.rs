@@ -56,6 +56,7 @@ pub(super) fn replay() -> Result<()> {
         let proof = &copy.inspect(run, true)?["evidence"]["candidate"]["proof"];
         assert_eq!(titles(proof)?, order.map(|(title, _)| title));
     }
+    parted(&repo, "closed").context("rule closed after approval")?;
     tell(&repo, FAR, &ordinary())?;
     prove(&repo, &mut team(vec![])?, TITLES.len())?;
     kept(&repo)?;
@@ -430,24 +431,52 @@ fn moved(source: &Repo, gone: Option<&str>) -> Result<()> {
     Ok(())
 }
 
+fn review_history(repo: &Repo, closed: bool) -> Result<()> {
+    let sql = "SELECT json_array(stage.record ->> '$.result', EXISTS (
+                SELECT 1 FROM json_each(stage.record, '$.meter.calls')
+                WHERE value ->> '$.reason' = 'rejected'))
+            FROM stage JOIN run ON run.id = stage.run WHERE run.record ->> '$.title' = 'two'
+                AND stage.record ->> '$.action' = 'review' ORDER BY nr";
+    let history = repo.read::<(String, u8)>(sql, [])?;
+    let due = [("approved".into(), 0), ("rejected".into(), 1)];
+    assert_eq!(history, due[..2 - usize::from(closed)]);
+    assert!(rejections(repo)?.contains(&("two".into(), u64::from(!closed))));
+    Ok(())
+}
+
 fn parted(source: &Repo, out: &'static str) -> Result<()> {
     let dir = tempdir()?;
     let repo = duplicate(&source.root, dir.path())?;
+    let closed = out == "closed";
+    if closed {
+        under_rule(&repo)?;
+        tell(&repo, FAR, &ordinary())?;
+        prove(&repo, &mut team(vec![])?, TITLES.len())?;
+    }
     crate::delivery::preflight(&repo)?;
     let (run, mut team) = ready(&repo, vec![], &[3])?;
-    commit(
-        &repo,
-        "range.ts",
-        Some(&(FAR.to_owned() + "export const more = 1\n")),
-    )?;
-    team.model.quirks.push((1, Open(out)));
+    let moved = FAR.to_owned() + "export const more = 1\n";
+    commit(&repo, "range.ts", Some(&moved))?;
+    if closed {
+        let link = "UPDATE line SET parent = (SELECT id FROM line WHERE kind='files'
+            AND words='Each number is ten.') WHERE kind='bug' AND words='two'";
+        assert_eq!(repo.write(link, [])?, 1);
+        let close = "UPDATE line SET outcome='declined' WHERE kind='invariant'
+            AND words='Each number is ten.'";
+        assert_eq!(repo.write(close, [])?, 1);
+    } else {
+        team.model.quirks.push((1, Open(out)));
+    }
     let (end, merges) = rebase::settle(&repo, run, &mut team)?;
     let is_lead = out == "one";
     let due = [("landed", 1), ("rejected", 0)][usize::from(is_lead)];
-    assert_eq!((&*end, merges), due);
+    assert_eq!((&*end, merges), due, "{out}: {:?}", rejections(&repo)?);
     assert!(team.model.quirks.is_empty(), "never read again");
     if !is_lead {
-        assert!(rejections(&repo)?.contains(&(out.into(), 1)));
+        review_history(&repo, closed)?;
+        if closed {
+            return Ok(());
+        }
     }
     let landed = |title: &str| {
         let bugs = listed(&repo, Kind::Bug)?;

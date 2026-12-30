@@ -518,7 +518,7 @@ impl Round {
                 .snapshot
                 .changed(&patches.context("an edit that fits")?);
         }
-        let (own, shares, count) = cut.distribute(db, &host)?;
+        let (own, shares, count) = cut.distribute(db, &host, None)?;
         journal::update(db, self.ticket.id, |run| {
             run.shared(own, shares, count);
             Ok(())
@@ -550,7 +550,12 @@ impl Round {
 }
 
 impl Cut {
-    fn distribute(&self, db: &Saving<'_>, host: &Trace) -> Result<(usize, usize, usize)> {
+    fn distribute(
+        &self,
+        db: &Saving<'_>,
+        host: &Trace,
+        late: Option<&journal::Stage>,
+    ) -> Result<(usize, usize, usize)> {
         let stages = own_stages(host)?;
         let count = self.whole.rest().len() + 1;
         let mut shares = 0;
@@ -564,12 +569,18 @@ impl Cut {
                 true => 1,
                 false => count - self.refused.len(),
             };
-            run.share(stages, Some(self.label(nr)), (own, count), |meter| {
+            let saved = host.run.proposal.is_some();
+            let marked = if saved {
+                run.share(stages, None, (own, count), |_| ());
+                late.map_or(&[][..], std::slice::from_ref)
+            } else {
+                stages
+            };
+            run.share(marked, Some(self.label(nr)), (own, count), |meter| {
                 self.blame(nr, meter);
             });
             shares += own;
-            next.attempts.proves_again |=
-                host.run.proposal.is_some() || run.run.base != host.run.base;
+            next.attempts.proves_again |= saved || run.run.base != host.run.base;
             run.run.base.clone_from(&host.run.base);
             if let Some(end) = is_refused.then(|| self.end(nr)).flatten() {
                 journal::save(db, &run)?;
@@ -578,10 +589,10 @@ impl Cut {
             }
             let failed = drafts(stages) - usize::from(!is_refused);
             next.attempts.drafted(failed);
-            if is_refused {
-                self.give_back(nr, &mut next.attempts, host.run.proposal.is_some());
-            } else {
+            if !is_refused {
                 self.lead(&mut run, host, &mut next)?;
+            } else if !marked.is_empty() {
+                self.give_back(nr, &mut next.attempts, saved);
             }
             put_back(db, (&run, row.id), &next)?;
         }
@@ -638,10 +649,11 @@ fn without(whole: &Candidate, refused: &[usize]) -> String {
 
 pub(crate) fn split(
     db: &Saving<'_>,
-    host: &Trace,
+    host: &mut Trace,
     whole: &Candidate,
     told: &[(usize, String)],
-) -> Result<(usize, usize, usize)> {
+    after: u64,
+) -> Result<()> {
     let refused: BTreeSet<_> = told.iter().map(|(nr, _)| *nr).collect();
     let refused = Vec::from_iter(refused);
     assert!(!refused.is_empty());
@@ -660,7 +672,19 @@ pub(crate) fn split(
         },
         refused,
     };
-    cut.distribute(db, host)
+    let late = host
+        .prior_attempts
+        .last()
+        .filter(|s| s.started_ms > after && s.is_refusal());
+    let (last, shares, count) = cut.distribute(db, host, late)?;
+    if late.is_some() {
+        host.prior_attempts
+            .last_mut()
+            .expect("a recheck")
+            .retain_share(shares, count);
+    }
+    host.shared(last, shares, count);
+    Ok(())
 }
 
 pub(crate) fn land(db: &Saving<'_>, id: u64) -> Result<()> {

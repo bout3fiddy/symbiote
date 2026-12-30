@@ -87,11 +87,10 @@ impl Repo {
             false => self.prepare_rebase(trace, &refused)?,
         };
         let Some(left) = left else {
+            let after = fix.job.rechecked_after;
             fix.save(self, |db| {
-                let (last, shares, count) = split(db, trace, &whole, &parts)?;
                 record(db, &trace.run, &whole, |t| {
-                    t.shared(last, shares, count);
-                    Ok(())
+                    split(db, t, &whole, &parts, after)
                 })
             })?;
             return Ok(Some(
@@ -558,6 +557,11 @@ impl Rebase {
             branch: branch.clone(),
             commit: commit.clone(),
         });
+        let after = if job.base == base.head {
+            job.rechecked_after
+        } else {
+            trace.latest()
+        };
         let earlier = std::mem::replace(&mut job.base, base.head.clone());
         let earlier = job.proven_on.take().or(Some(earlier));
         job.split |= cut.is_some();
@@ -575,11 +579,9 @@ impl Rebase {
         assert!(job.split || job.proven_on.as_ref() != Some(&job.base));
         let companions = self.plan.companions.iter().map(|c| c.path.clone());
         fix.save(repo, |db| {
-            let cut = cut.map(|(whole, parts)| split(db, trace, whole, parts));
-            let cut = cut.transpose()?;
             record(db, &ticket, &self.candidate, |t| {
-                if let Some((last, shares, count)) = cut {
-                    t.shared(last, shares, count);
+                if let Some((whole, parts)) = cut {
+                    split(db, t, whole, parts, after)?;
                 }
                 t.changed.clone_from(&self.paths);
                 t.companions = companions.collect();
@@ -600,8 +602,8 @@ fn record(
     journal::update(db, ticket.id, |t| {
         assert_eq!(t.run.bug, ticket.bug);
         assert_eq!(t.run.target, ticket.target);
-        t.run.clone_from(ticket);
         update(t)?;
+        t.run.clone_from(ticket);
         t.seal = Some(seal(ticket, fix, t)?);
         Ok(())
     })
