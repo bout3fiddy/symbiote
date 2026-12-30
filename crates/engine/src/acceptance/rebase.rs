@@ -127,9 +127,24 @@ impl Repo {
         let trace = self.trace(id)?.context("missing trace")?;
         let step = self.recheck_step(&trace, job)?;
         assert_eq!(trace.run.id, id);
-        let is_open = |step: Action| step != Action::Publish && (can_ask || step.is_free());
-        let is_open = step.and_then(|step| step.action()).is_some_and(is_open);
-        Ok(is_open.then_some(trace.run))
+        let is_open = match step.and_then(|step| step.action()) {
+            Some(action @ (Action::Prove | Action::Verify)) => {
+                Self::seats(&self.store().moment()?)?.has(action)
+            }
+            Some(Action::Review) => return Ok(can_ask.then_some(trace.run)),
+            _ => return Ok(None),
+        };
+        if is_open {
+            return Ok(Some(trace.run));
+        }
+        let Some(bug) = trace.run.bug else {
+            return Ok(None);
+        };
+        let row = self.row(bug)?;
+        let bug = row.bug()?;
+        let urgent =
+            bug.update.is_some() || bug.severity() == Some(symbiote_core::Severity::Critical);
+        Ok(urgent.then_some(trace.run))
     }
 
     pub(super) fn recheck_step(&self, trace: &Trace, job: &Approval) -> Result<Option<Step>> {

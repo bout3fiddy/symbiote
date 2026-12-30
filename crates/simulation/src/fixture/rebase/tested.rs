@@ -6,6 +6,7 @@ use symbiote_core::schedule::{Batch, Places};
 
 pub(super) fn replay(case: Sample) -> Result<()> {
     beside(case).context("other work beside a re-check")?;
+    check_seats(case).context("a re-check shares seats with new checks")?;
     in_turn(case).context("an ordinary turn beside a re-check")?;
     outrun(case, false).context("main moved before the work began")?;
     outrun(case, true).context("a pause before the work began")?;
@@ -97,6 +98,49 @@ fn unproven(root: &Path, case: Sample) -> Result<(Repo, u64, RebaseProbe)> {
         deliver(&repo, id, &mut host, &mut probe)?;
     }
     Ok((repo, id, probe))
+}
+
+fn check_seats(case: Sample) -> Result<()> {
+    use symbiote_core::line::CHECK_TURNS;
+    let dir = tempdir()?;
+    let (repo, _, mut probe) = unproven(dir.path(), case)?;
+    let bug = resume::found(case, None)?;
+    let waiting = repo.add_row(&bug.clone().draft())?;
+    let offered =
+        || -> Result<bool> { Ok(repo.offered(ANY_TIME)?.iter().any(|row| row.id == waiting)) };
+    let hold = |nr, step| -> Result<u64> {
+        let mut bug = bug.clone();
+        bug.target = Some(format!("source{nr}.ts"));
+        let id = repo.add_row(&bug.draft())?;
+        intent::hold(&repo, id, step)?;
+        Ok(id)
+    };
+    for nr in 0..CHECK_TURNS {
+        hold(nr, Action::Verify)?;
+    }
+    for nr in 0..2 {
+        let extra = hold(CHECK_TURNS + nr, Action::Prove)?;
+        assert!(
+            !repo.is_recheck_due(ANY_TIME),
+            "a re-check skipped the line"
+        );
+        let end = "UPDATE stage SET record = json_set(record, '$.duration_ms', 1)
+            WHERE run = (SELECT run FROM line WHERE id = ?1)";
+        assert_eq!(repo.write(end, [extra])?, 1);
+        assert!(offered()?);
+        let fix = repo.take_recheck(ANY_TIME, false, &|_| false);
+        let fix = fix.context("the last seat went unused")?;
+        assert!(!offered()?, "a claimed re-check left its seat empty");
+        fix.run(&repo, &mut probe)??;
+        assert!(offered()?, "a re-check kept its seat");
+    }
+    hold(CHECK_TURNS + 2, Action::Prove)?;
+    assert_eq!((probe.dispatches, probe.verify_calls), (2, 1));
+    assert!(
+        repo.is_recheck_due(ANY_TIME),
+        "review waited for a check seat"
+    );
+    Ok(())
 }
 
 fn in_turn(case: Sample) -> Result<()> {

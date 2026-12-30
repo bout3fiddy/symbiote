@@ -771,6 +771,21 @@ impl Repo {
         Ok(found)
     }
 
+    pub(crate) fn seats(db: &Reader) -> Result<Seats> {
+        let mut working = db.read::<Action>("SELECT json_quote(action) FROM working", [])?;
+        assert!(working.len() <= crate::state::HISTORY_MAX);
+        assert!(!working.contains(&Action::Plan));
+        let sql = "SELECT json_quote(coalesce(a.record ->> '$.action', 'prove'))
+            FROM line LEFT JOIN attempt AS a
+                ON a.run = line.run AND a.record ->> '$.duration_ms' IS NULL
+            WHERE kind = 'approval' AND state = 'taken'
+                AND body ->> '$.phase.checking' IS NOT NULL AND body ->> '$.proven_on' IS NOT NULL";
+        let rechecks = db.read::<Action>(sql, [])?;
+        assert!(rechecks.len() <= OPEN_MAX as usize);
+        working.extend(rechecks);
+        Ok(Seats::new(working, crate::places()?))
+    }
+
     pub(crate) fn queue(
         db: &Reader,
         now_ms: u64,
@@ -793,10 +808,7 @@ impl Repo {
             let last = db.read::<u8>(&climbing(LAST, WAS_IDLE), [])?;
             before.is_idle = last.iter().any(|is_idle| *is_idle > 0);
         }
-        let working = db.read::<Action>("SELECT json_quote(action) FROM working", [])?;
-        assert!(working.len() <= crate::state::HISTORY_MAX);
-        assert!(!working.contains(&Action::Plan));
-        let seats = Seats::new(working, crate::places()?);
+        let seats = Self::seats(db)?;
         let own = |row: &Waiting| row.kind == Kind::Files && row.takes_turn();
         if waiting.iter().any(|row| own(row) && row.is_critical()) {
             let last = db.read::<u8>(&climbing(SEARCHES, LAST_SEARCH), [])?;
