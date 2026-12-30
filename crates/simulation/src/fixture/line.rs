@@ -59,7 +59,8 @@ fn waiting(id: u64, kind: Kind) -> Waiting {
         run: None,
         tries: 0,
         looks: 0,
-        days: 0,
+        after: None,
+        is_spare: false,
         added_ms: 0,
         misses: 0,
         step: SEATS
@@ -71,7 +72,6 @@ fn waiting(id: u64, kind: Kind) -> Waiting {
         is_idle: false,
         is_wide: false,
         security: false,
-        is_changed: false,
         is_again: false,
         is_urgent: false,
         harm: None,
@@ -375,7 +375,7 @@ pub(super) fn critical() -> Result<()> {
         assert_eq!(row.harm == Some(Critical), id % 2 == 0 || id == 13);
         assert_eq!(row.rank == Rank::Asked, id == 15);
         queue.begin(id, None)?;
-        if id == 12 {
+        if id == 10 {
             let other = "WITH RECURSIVE n(i) AS (SELECT 3 UNION ALL SELECT i+1 FROM n WHERE i < 67)
                 INSERT INTO run (id, written, record) SELECT i, i, json_object('run',
                     json_object('id', i)) FROM n";

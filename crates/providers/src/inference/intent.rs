@@ -595,6 +595,7 @@ fn rules(data: &Value, basis: &Basis) -> Checked {
 fn found(data: &Value, basis: &Basis, from: (&Plan, &Snapshot)) -> Vec<(u64, Checked)> {
     let rules = &basis.rows[..];
     let all = data["rules"].as_array().map_or(&[][..], Vec::as_slice);
+    assert!((1..=SUMMARY_CHARS_MAX).contains(&rules.len()));
     let share = SUMMARY_CHARS_MAX / rules.len();
     let answers = rules.iter().map(|rule| {
         let own: Vec<_> = all.iter().filter(|one| one["row"] == rule.id).collect();

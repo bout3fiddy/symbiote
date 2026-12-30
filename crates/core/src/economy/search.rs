@@ -64,19 +64,22 @@ impl Searches {
         if paths.is_empty() || self.all.usd.value == 0.0 || self.all.serious.value == 0.0 {
             return harm.worth();
         }
+        let mut project = self.all;
+        project.add(0.0, project.usd.value, 1.0);
         let prior = self
             .harm
             .get(&harm)
             .copied()
             .unwrap_or_default()
-            .pooled(self.all);
+            .pooled(project);
         let mut near = Returns::default();
+        let own = self.rules.get(&rule).copied().unwrap_or_default();
+        let pairs = self.pairs.get(&rule);
         for path in paths {
             let group = self.folders.get(folder(path)).copied().unwrap_or_default();
-            let own = self.rules.get(&rule).copied().unwrap_or_default();
             let file = self.files.get(path).copied().unwrap_or_default();
             let local = own.pooled(file.pooled(group.pooled(prior)));
-            let pair = self.pairs.get(&rule).and_then(|files| files.get(path));
+            let pair = pairs.and_then(|files| files.get(path));
             let local = pair.copied().unwrap_or_default().pooled(local);
             near.add(local.serious.value, local.usd.value, 1.0);
         }

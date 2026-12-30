@@ -203,7 +203,9 @@ pub(crate) fn store(state_dir: &Path) -> Database {
     assert!(state_dir.is_absolute());
     Database {
         indexes: "CREATE INDEX IF NOT EXISTS line_hunt ON line (body ->> '$.hunt')
-            WHERE kind = 'bug'",
+            WHERE kind = 'bug';
+            CREATE INDEX IF NOT EXISTS automatic_search ON run (id)
+            WHERE record ->> '$.run.search.after' IS NOT NULL",
         ..Database::new(state_dir.join(FILE), SCHEMA, SCHEMA_VERSION)
     }
 }

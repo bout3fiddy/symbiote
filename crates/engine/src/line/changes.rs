@@ -15,17 +15,16 @@ const NEWEST: &str = "SELECT place.record FROM place JOIN line AS rule ON rule.i
             rule.outcome NOT IN ('stale', 'declined', 'disputed', 'duplicate'))
         AND place.outcome IS NOT 'stale'
     ORDER BY place.id";
-const OLDEST: &str = "SELECT place.record FROM place JOIN line AS rule ON rule.id = place.parent
+pub(super) const SPARES: &str = "SELECT place.id FROM place
+    JOIN line AS rule ON rule.id = place.parent
+    LEFT JOIN (SELECT same, count(DISTINCT model) AS tried FROM looked
+        WHERE model IN (SELECT value FROM json_each(?3)) GROUP BY same
+    ) AS seen ON seen.same = place.same
     WHERE rule.outcome = 'written' AND place.state = 'done'
         AND place.outcome NOT IN ('stale', 'written')
-        AND place.body ->> '$.files[0].path' NOT IN (SELECT value FROM json_each(?1))
-        AND EXISTS (
-            SELECT 1 FROM json_each(?2)
-            WHERE (place.same, value) NOT IN (SELECT same, model FROM looked)
-        )
-    ORDER BY place.outcome <> 'interrupted' AND place.id NOT IN (
-        SELECT id FROM miss WHERE NOT is_full
-    ), place.run, place.id LIMIT 1";
+        AND coalesce(seen.tried, 0) < json_array_length(?3)
+        AND NOT EXISTS (SELECT 1 FROM run WHERE run.id = rule.run AND rule.kind = 'invariant'
+            AND coalesce(run.record ->> '$.knobs.find_version', 0) < ?4)";
 const GIVEN_UP: &str =
     "SELECT json_quote(id) FROM line WHERE outcome = 'interrupted' AND takes < ?1
     AND kind IN ('project', 'behaviour', 'invariant') ORDER BY run, id LIMIT 1";
@@ -238,24 +237,43 @@ impl Repo {
         Ok(!unread.is_empty())
     }
 
+    pub(crate) fn spare(&self, id: u64, busy: &BTreeSet<String>) -> Result<Option<u64>> {
+        let row = self.row(id)?;
+        let Body::Files(place) = &row.body else {
+            bail!("no files")
+        };
+        assert_eq!(row.id, id);
+        if row.state != Progress::Done
+            || busy.contains(&place.files.first().context("no files")?.path)
+        {
+            return Ok(None);
+        }
+        let next = self.change(|db| look_again(db, row))?;
+        assert!(next.is_none_or(|next| next > id));
+        Ok(next)
+    }
+
     pub(crate) fn look_once_more(
         &self,
         tried: &BTreeSet<u64>,
-        busy: &BTreeSet<String>,
         hunters: &[&str],
     ) -> Result<Option<Waiting>> {
         let now = crate::now_ms()?;
-        let line = Self::queue(&self.store().moment()?, now, (false, true, false), None)?;
+        let line = Self::queue(
+            &self.store().moment()?,
+            now,
+            (false, true, false),
+            None,
+            &[],
+        )?;
         if !line.seats.has(Action::Hunt) || !line.is_quiet(tried, true) {
             return Ok(None);
         }
-        let asked = (json!(busy).to_string(), json!(hunters).to_string());
-        let mut again = self.read::<u64>(GIVEN_UP, [hunters.len()])?.pop();
+        let again = self.read::<u64>(GIVEN_UP, [hunters.len()])?.pop();
         if let Some(row) = again {
             self.change(|db| reopen(db, &[row]))?;
-        } else if let Some(row) = self.read::<Row>(OLDEST, asked)?.pop() {
-            assert_eq!(row.state, Progress::Done);
-            again = self.change(|db| look_again(db, row))?;
+        } else {
+            return Ok(None);
         }
         assert!(again.is_none_or(|again| !tried.contains(&again)));
         let mut offered = self.offered(now)?.into_iter();

@@ -102,7 +102,7 @@ fn now(repo: &Repo, id: &Value) -> Result<Value> {
 
 fn refused() -> Result<()> {
     let dir = tempdir()?;
-    let repo = project(dir.path())?;
+    let repo = intent::documents(intent::sources(dir.path())?)?;
     assert_eq!(symbiote(&repo, &["rows"])?["rows"], json!([]));
     assert!(!repo.state_dir.exists(), "a look at the rows left a file");
     let promise = symbiote(&repo, &["add", "behaviour", PROMISE])?;

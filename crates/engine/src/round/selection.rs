@@ -168,14 +168,28 @@ fn list_failure(repo: &Repo, plan: &Plan) -> Result<bool> {
 }
 
 impl state::Search {
-    fn new(row: &Row, place: &line::Files, next: &Waiting, plan: &Plan) -> Result<Self> {
+    fn new(
+        repo: &Repo,
+        row: &Row,
+        place: &line::Files,
+        next: &Waiting,
+        plan: &Plan,
+    ) -> Result<Self> {
         assert_eq!(row.id, next.id);
         assert_eq!(next.kind, Kind::Files);
         let version = |file: &Place| {
             let oid = plan.oid(&file.path).context("unknown file")?;
             Ok((file.path.clone(), oid.to_owned()))
         };
+        let after = if next.automatic() {
+            let sql = "SELECT json_quote(max(id)) FROM line";
+            repo.read::<u64>(sql, [])?.pop()
+        } else {
+            None
+        };
+        assert!(after.is_none_or(|last| last >= next.id));
         Ok(Self {
+            after,
             rule: row.parent.context("files of no rule")?,
             harm: next.harm,
             files: place.files.iter().map(version).collect::<Result<_>>()?,
@@ -192,7 +206,14 @@ impl Selection {
         tried: &mut Option<Tried>,
     ) -> Result<Self> {
         let searches = &ground.history()?.searches;
-        let line = Repo::queue(&repo.store().moment()?, now_ms()?, which, Some(searches))?;
+        let more = if rank >= Rank::Own && can_hunt && !which.0 {
+            hunters
+        } else {
+            &[]
+        };
+        let db = repo.store().moment()?;
+        let line = Repo::queue(&db, now_ms()?, which, Some(searches), more)?;
+        drop(db);
         let mut offered = line.offered;
         let is_quiet = rank == Rank::Quiet;
         assert!(!which.0 || !is_quiet);
@@ -205,9 +226,15 @@ impl Selection {
         let is_asked = |row: &Waiting| row.rank < Rank::Own;
         let seen = offered.iter().map(|row| row.id).collect();
         let mut selected = Self::default();
-        for next in offered {
+        for mut next in offered {
             if selected.start.is_some() {
                 break;
+            }
+            if next.is_spare {
+                let Some(id) = repo.spare(next.id, ground.busy(false)?)? else {
+                    continue;
+                };
+                next.id = id;
             }
             *tried = Some(Tried::Row(next));
             match next.step {
@@ -216,7 +243,7 @@ impl Selection {
             }
         }
         if selected.start.is_none() && is_quiet && can_hunt {
-            let again = repo.look_once_more(&seen, ground.busy(false)?, hunters)?;
+            let again = repo.look_once_more(&seen, hunters)?;
             if let Some(next) = again {
                 *tried = Some(Tried::Row(next));
                 selected.follow(repo, ground, (&next, false), hunters)?;
@@ -258,11 +285,8 @@ impl Selection {
             Body::Files(_) if repo.find_again(&rows[0])? => return Ok(()),
             Body::Files(place) => {
                 let target = &*place.files.first().context("no files")?.path;
-                if ground.busy(is_asked)?.contains(target) {
-                    return Ok(());
-                }
                 let is_here = |file: &Place| ground.is_editable(&file.path);
-                if !place.files.iter().all(is_here) {
+                if ground.busy(is_asked)?.contains(target) || !place.files.iter().all(is_here) {
                     return Ok(());
                 }
                 let pool = fresh(&repo.searchers(id)?, hunters);
@@ -293,7 +317,7 @@ impl Selection {
         }
         if is_so {
             if let Body::Files(place) = &rows[0].body {
-                self.search = Some(state::Search::new(&rows[0], place, next, &plan)?);
+                self.search = Some(state::Search::new(repo, &rows[0], place, next, &plan)?);
                 self.finder = plan.hunter_model.clone();
             }
             self.start = Some(step);

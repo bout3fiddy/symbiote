@@ -6,6 +6,7 @@ use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
 
 pub const OPEN_MAX: u32 = 65_536;
+const OLDEST_EVERY: u64 = 8;
 const FRESH_SHARE: u32 = 4;
 pub const LOOKS_MAX: u32 = 3;
 pub const IDLE_MAX: u32 = 12;
@@ -37,6 +38,7 @@ const PLACES: [(Kind, usize); 8] = [
 ];
 const _: () = {
     assert!(OPEN_MAX > 10_000);
+    assert!(OLDEST_EVERY > 1);
     assert!(TABLE_PLACES > 0);
     assert!(CHECK_TURNS > 0);
     assert!(SHARES > TABLE_PLACES);
@@ -84,7 +86,8 @@ pub struct Waiting {
     pub run: Option<u64>,
     pub tries: u32,
     pub looks: u32,
-    pub days: u32,
+    pub after: Option<u64>,
+    pub is_spare: bool,
     pub added_ms: u64,
     pub misses: u32,
     pub step: Action,
@@ -93,7 +96,6 @@ pub struct Waiting {
     pub is_idle: bool,
     pub is_wide: bool,
     pub security: bool,
-    pub is_changed: bool,
     pub is_again: bool,
     pub is_urgent: bool,
     pub harm: Option<Severity>,
@@ -223,8 +225,7 @@ impl Seats {
     fn rests(&self, kind: Kind, waiting: &[Waiting]) -> bool {
         let next = kind as usize + 1;
         let is_behind = |row: &Waiting| row.is_behind && row.kind >= Kind::Bug;
-        let is_again = |row: &Waiting| row.is_again || row.is_changed;
-        let is_later = |row: &Waiting| row.looks > 0 || is_again(row);
+        let is_later = |row: &Waiting| row.looks > 0 || row.is_again;
         let is_extra = |row: &Waiting| is_later(row) || is_behind(row) || has_own_places(row);
         let is_next = |row: &&Waiting| row.kind as usize == next && !is_extra(row);
         let count = waiting.iter().filter(is_next).count();
@@ -295,11 +296,11 @@ fn check_marks(waiting: &[Waiting]) {
             .all(|row| !row.is_again || row.kind <= Kind::Files)
     );
     let is_kind = |is_so: bool, row: &Waiting, kind| !is_so || row.kind == kind;
-    assert!(
-        waiting
-            .iter()
-            .all(|row| is_kind(row.is_changed, row, Kind::Files))
-    );
+    assert!(waiting.iter().all(|row| is_kind(
+        row.after.is_some() || row.is_spare,
+        row,
+        Kind::Files
+    )));
     let may_wait = [Kind::Bug, Kind::Proof, Kind::Behaviour];
     assert!(
         waiting
@@ -312,7 +313,8 @@ fn check_marks(waiting: &[Waiting]) {
 pub struct Last {
     pub ordinary_ms: Option<u64>,
     pub is_idle: bool,
-    pub rates: std::collections::BTreeMap<u64, f64>,
+    pub starts: u64,
+    pub rates: BTreeMap<u64, f64>,
 }
 
 pub fn line_up(mut waiting: Vec<Waiting>, seats: &Seats, last: Last) -> Vec<Waiting> {
@@ -363,11 +365,16 @@ pub fn line_up(mut waiting: Vec<Waiting>, seats: &Seats, last: Last) -> Vec<Wait
         let search = row.automatic().then(|| {
             let rate = last.rates.get(&row.id).copied().unwrap_or_else(rate);
             assert!(rate.is_finite() && rate >= 0.0);
-            (Reverse(rate.to_bits()), row.id)
+            let oldest = last.starts % OLDEST_EVERY == OLDEST_EVERY - 1;
+            let rate = if oldest { 0.0 } else { rate };
+            assert!(row.after.is_none_or(|id| id >= row.id));
+            let ticket = (row.after.unwrap_or(row.id), row.after.and(row.run), row.id);
+            (Reverse(rate.to_bits()), ticket)
         });
         let order = (
             due,
             search,
+            row.takes_turn() && row.harm != Some(Severity::Critical),
             (harm, row.takes_turn() && !row.security),
             row.tries > 0,
             !row.is_wide,

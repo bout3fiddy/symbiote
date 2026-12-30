@@ -10,7 +10,7 @@ use symbiote_engine::{PROBE_BYTES_MAX, Task, now_ms};
 use symbiote_providers::catalog::ERGO;
 
 const ASKED: &str = "Is the same mistake anywhere else in this project";
-const PASSED: &str = "UPDATE line SET state = 'done', outcome = 'no_finding'
+const PASSED: &str = "UPDATE line SET state = 'done', outcome = 'written'
     WHERE kind = 'files' AND added_by <> 'symbiote'";
 
 type Hunters = Team<Crew<'static>, Disposable>;

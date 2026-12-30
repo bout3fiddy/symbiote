@@ -561,7 +561,7 @@ fn beside_a_closed_rule() -> Result<()> {
 
 fn not_below_a_closed_rule(closed: &str) -> Result<()> {
     let dir = tempdir()?;
-    let repo = start(dir.path())?;
+    let repo = intent::sources(dir.path())?;
     let book = wide(&repo, BOOK, None)?;
     let rule = wide(&repo, RULE, Some(book))?;
     place(&repo, rule, "other.ts")?;
@@ -647,7 +647,11 @@ fn in_turn() -> Result<()> {
     let next = offered
         .find(|row| row.kind == Kind::Files)
         .context("none")?;
-    assert_eq!(repo.above(next.id)?[1].id, few, "one rule takes both");
+    assert_eq!(
+        repo.above(next.id)?[1].id,
+        many,
+        "an older ticket was skipped"
+    );
     Ok(())
 }
 

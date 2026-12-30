@@ -134,6 +134,8 @@ const WAS_IDLE: &str = "SELECT json_quote(is_idle) FROM up JOIN (
         FROM (SELECT id, record FROM run ORDER BY id DESC LIMIT 64) GROUP BY 2) USING (id)
     WHERE up.parent IS NULL AND asked IS NOT 2
     ORDER BY last DESC LIMIT 1";
+const STARTS: &str = "SELECT json_quote(count(*)) FROM run
+    WHERE record ->> '$.run.search.after' IS NOT NULL";
 const PATHS: &str = "SELECT json_array(line.id, line.parent, wanted.value ->> 1,
         json((SELECT json_group_array(value ->> '$.path') FROM json_each(body, '$.files'))))
     FROM json_each(?1) AS wanted JOIN line ON line.id = wanted.value ->> 0
@@ -193,7 +195,11 @@ const HELD: &str = "open (lead, at, is_free) AS MATERIALIZED (
     )";
 const OFFERED: &str = "SELECT json_array(json_array(
         id, iif(kind = 'bug' AND body ->> '$.claim' IS NULL, 'invariant', kind),
-        run, tries, coalesce(looks, 0), min(999, max(0, ?1 - added_ms) / 86400000),
+        run, tries, coalesce(looks, 0),
+        CASE WHEN kind = 'files' AND run IS NOT NULL THEN (
+            SELECT record ->> '$.run.search.after' FROM run
+            WHERE run.id = line.run AND record ->> '$.run.row' = line.id) END,
+        iif(state = 'done', json('true'), json('false')),
         coalesce(bug_ms, added_ms), misses, CASE kind
             WHEN 'project' THEN iif(body ->> '$.path' = '.' OR body ->> '$.path' GLOB '*.tla',
                 'derive', 'read')
@@ -214,11 +220,9 @@ const OFFERED: &str = "SELECT json_array(json_array(
                 THEN BEHIND END END, json('true'), json('false')),
         CASE asked WHEN 2 THEN 'report' WHEN 1 THEN 'asked' ELSE 'own' END,
         iif(is_idle, json('true'), json('false')), iif(is_wide, json('true'), json('false')),
-        iif(security, json('true'), json('false')), iif(was IS NULL, json('false'), json('true')),
+        iif(security, json('true'), json('false')),
         iif(is_guess AND kind IN ('behaviour', 'invariant', 'files')
-            OR kind = 'files' AND added_by = 'symbiote' AND (was IS NULL
-            OR line.parent IN (SELECT id FROM line WHERE kind = 'invariant'
-                AND added_by = 'symbiote')), json('true'), json('false')),
+            OR kind = 'files' AND added_by = 'symbiote', json('true'), json('false')),
         iif(is_urgent, json('true'), json('false')), up.harm), up.target,
         CASE WHEN kind = 'proof' AND run IN (SELECT lead FROM open WHERE at > 0) THEN 1
             WHEN kind = 'bug' AND run IS NOT NULL THEN EXISTS (
@@ -238,21 +242,7 @@ const OFFERED: &str = "SELECT json_array(json_array(
         WHERE kind = 'files' AND (state = 'taken' OR state = 'waiting' AND tries > 0
             OR state = 'done' AND outcome NOT IN ('stale', 'interrupted'))
         GROUP BY parent
-    ) ON kind = 'files' AND looked = line.parent LEFT JOIN (
-        SELECT max(id) AS last, parent AS rule, same AS was, (SELECT group_concat(path) FROM (
-            SELECT value ->> '$.path' AS path FROM json_each(body, '$.files') ORDER BY path
-        )) AS paths
-        FROM line WHERE kind = 'files' AND state = 'done' AND outcome <> 'stale'
-            AND parent IN (SELECT parent FROM line
-                WHERE kind = 'files' AND state = 'waiting' AND added_by = 'symbiote')
-        GROUP BY parent, paths
-    ) ON kind = 'files' AND added_by = 'symbiote' AND rule = line.parent AND was <> same
-        AND paths = (
-            SELECT group_concat(path) FROM (
-                SELECT value ->> '$.path' AS path FROM json_each(line.body, '$.files')
-                ORDER BY path))
-        AND NOT EXISTS (SELECT 1 FROM line AS bug
-            WHERE bug.parent = last AND bug.outcome = 'landed')
+    ) ON kind = 'files' AND looked = line.parent
     WHERE up.parent IS NULL AND (NOT ?2 OR asked IN (1, 2))";
 const ABOVE: &str = "WITH RECURSIVE up (id, kind, parent) AS (
         SELECT id, kind, parent FROM line WHERE id = ?1
@@ -629,6 +619,31 @@ fn reopen(db: &Saving<'_>, rows: &[u64]) -> Result<()> {
     Ok(())
 }
 
+type Member = (Option<Severity>, u64);
+type Offer = (Waiting, Option<String>, u8, Option<Vec<Member>>);
+
+fn offers(db: &Reader, now: u64, requested: bool, hunters: &[&str]) -> Result<Vec<Offer>> {
+    assert!(!requested || hunters.is_empty());
+    let select = |due: &str| {
+        let up = UP.replace("STARTS_HERE", due);
+        holding(&format!("WITH RECURSIVE {up}, HELD {OFFERED}"))
+    };
+    if hunters.is_empty() {
+        return db.read(&select(DUE), (now, requested));
+    }
+    let sql = select(&format!("{DUE} OR id IN ({})", changes::SPARES));
+    let models = json!(hunters).to_string();
+    let args = (now, requested, models, crate::learning::SECOND_READER);
+    let mut rows = db.read::<Offer>(&sql, args)?;
+    for (row, ..) in rows.iter_mut().filter(|(row, ..)| row.is_spare) {
+        assert_eq!(row.kind, Kind::Files);
+        row.rank = Rank::Own;
+        row.is_idle = false;
+        row.is_again = true;
+    }
+    Ok(rows)
+}
+
 pub(crate) fn climbing(due: &str, told: &str) -> String {
     assert!(due.starts_with("SELECT "));
     assert!(told.starts_with("SELECT "));
@@ -828,13 +843,10 @@ impl Repo {
         now_ms: u64,
         (only_requested, is_fast, waits): (bool, bool, bool),
         searches: Option<&Searches>,
+        hunters: &[&str],
     ) -> Result<Queue> {
-        let up = UP.replace("STARTS_HERE", DUE);
-        let sql = holding(&format!("WITH RECURSIVE {up}, HELD {OFFERED}"));
         let ordinary_ms = (!is_fast).then_some(now_ms);
-        type Member = (Option<Severity>, u64);
-        type Offer = (Waiting, Option<String>, u8, Option<Vec<Member>>);
-        let rows = db.read::<Offer>(&sql, (now_ms, only_requested))?;
+        let rows = offers(db, now_ms, only_requested, hunters)?;
         let paths = rows
             .iter()
             .filter_map(|(row, target, draft, _)| Some((row.id, target.as_deref()?, *draft > 0)));
@@ -875,6 +887,7 @@ impl Repo {
         }
         let seats = Self::seats(db)?;
         if let Some(searches) = searches {
+            before.starts = db.read::<u64>(STARTS, [])?.pop().unwrap_or_default();
             let own = waiting.iter().filter(|row| row.automatic());
             let ids: Vec<_> = own
                 .map(|row| (row.id, row.harm.unwrap_or_default()))
@@ -904,7 +917,7 @@ impl Repo {
             WHERE record ->> '$.version' = 1 ORDER BY id DESC LIMIT ?1) ORDER BY id DESC";
         let traces = db.read(sql, [crate::journal::WINDOW_MAX])?;
         let searches = crate::learning::searches(&db, &traces)?;
-        Ok(Self::queue(&db, now_ms, (false, true, false), Some(&searches))?.offered)
+        Ok(Self::queue(&db, now_ms, (false, true, false), Some(&searches), &[])?.offered)
     }
 
     pub fn hunts_today(&self) -> Result<u32> {

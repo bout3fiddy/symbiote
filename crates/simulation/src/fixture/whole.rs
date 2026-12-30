@@ -159,10 +159,12 @@ fn from_the_code() -> Result<()> {
         ..opened(&[])
     })?;
     assert_eq!(round(&repo, guessed)?.1[0].0, "derive");
-    let known = repo.add_row(&drafted(RULE, Severity::Low, false))?;
+    let known = repo.add_row(&narrow(RULE, Severity::High))?;
     let offered = repo.offered(0)?;
     let guess = offered.iter().find(|row| row.id == guess.id);
-    assert!(guess.context("not offered")?.is_again);
+    let guess = guess.context("not offered")?;
+    assert!(guess.is_again);
+    repo.mark(&[guess.id], Some(Severity::Critical), None, None)?;
     assert_eq!(offered[0].id, known, "a guess goes before a known rule");
     let mut steps = vec![];
     while steps.last() != Some(&true) {
@@ -436,7 +438,7 @@ fn drafted(words: &str, harm: Severity, is_wide: bool) -> Draft {
 
 fn in_turn() -> Result<()> {
     let dir = tempdir()?;
-    let repo = start(dir.path())?;
+    let repo = intent::sources(dir.path())?;
     let one = repo.add_row(&drafted(RULE, Severity::High, false))?;
     let all = repo.add_row(&drafted(RULE, Severity::High, true))?;
     assert_eq!(repo.add_row(&drafted(RULE, Severity::Low, true))?, all);
@@ -615,7 +617,7 @@ fn half() -> Result<()> {
 fn crowded() -> Result<()> {
     const COUNT: usize = 1000;
     let dir = tempdir()?;
-    let repo = start(dir.path())?;
+    let repo = intent::sources(dir.path())?;
     let many = "INSERT INTO line (kind, words, body, same, added_by, state, outcome)
         WITH RECURSIVE at (nr) AS (SELECT 1 UNION ALL SELECT nr + 1 FROM at WHERE nr < ?1)
         SELECT 'behaviour', nr || ' ' || printf('%.*c', 200, 'x'), json_object(

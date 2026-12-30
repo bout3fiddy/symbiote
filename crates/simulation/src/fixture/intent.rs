@@ -192,6 +192,16 @@ pub(super) fn commit(repo: &Repo, path: &str, text: Option<&str>) -> Result<()> 
 }
 
 pub(super) fn start(root: &Path) -> Result<Repo> {
+    let repo = sources(root)?;
+    learn(&repo)?;
+    let rules = repo.rows(Some(Kind::Invariant), None)?;
+    let ids: Vec<_> = rules.iter().map(|rule| rule.id).collect();
+    assert_eq!(ids.len(), STANDING.len());
+    repo.mark(&ids, Some(Severity::Low), None, None)?;
+    Ok(repo)
+}
+
+pub(super) fn sources(root: &Path) -> Result<Repo> {
     let repo = init(root, sample(Runtime::Bun))?;
     let other = "import { clampToMaximum } from './range'\n\
         export const shown = (n: number) => clampToMaximum(n, 9)\n";
@@ -200,7 +210,10 @@ pub(super) fn start(root: &Path) -> Result<Repo> {
 }
 
 pub(super) fn project(root: &Path) -> Result<Repo> {
-    let repo = start(root)?;
+    documents(start(root)?)
+}
+
+pub(super) fn documents(repo: Repo) -> Result<Repo> {
     commit(&repo, "formal/UpperLimit.cfg", Some(CHECKED_BY))?;
     commit(&repo, SPEC, Some(MODULE))?;
     commit(&repo, GUIDE, Some(TEXT))?;
@@ -328,6 +341,14 @@ fn walked() -> Result<()> {
         let is_empty = step == "hunt" || at == 3;
         let end = [Outcome::Written, Outcome::NoFinding][usize::from(is_empty)];
         assert_eq!((*name, outcome), (step, end));
+        if at == 5 {
+            repo.mark(
+                &[listed(&repo, Kind::Invariant)?[0].id],
+                Some(Severity::Low),
+                None,
+                None,
+            )?;
+        }
         seen.extend(asked);
     }
     assert_eq!(repo.hunts_today()?, 2, "took a round of the day");
@@ -358,12 +379,13 @@ fn walked() -> Result<()> {
         (&json!(GUIDE), &json!("medium"))
     );
     written(&repo)?;
-    let count = rows(&repo, None)?.len();
     let (outcome, asked) = round(&repo, answers)?;
     assert_eq!((asked[0].0, outcome), ("hunt", Outcome::NoFinding));
+    let count = rows(&repo, None)?.len();
     commit(&repo, "third.ts", Some("export const third = 3\n"))?;
-    round(&repo, answers)?;
+    learn(&repo)?;
     assert_eq!(rows(&repo, None)?.len(), count, "one version, two rows");
+    round(&repo, answers)?;
     assert_eq!(repo.hunts_today()?, 4);
     Ok(())
 }
@@ -1446,7 +1468,7 @@ fn cut_at_each_save() -> Result<()> {
     ];
     abreast(&lives, |&(saves, asked, written)| {
         let dir = tempdir()?;
-        let repo = project(dir.path())?;
+        let repo = documents(sources(dir.path())?)?;
         assert!(repo.rows(None, None)?.is_empty());
         repo.write("DELETE FROM next", [])?;
         let mut team = Team {

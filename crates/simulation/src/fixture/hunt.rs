@@ -394,6 +394,8 @@ fn walked() -> Result<()> {
         "one file only"
     );
     assert!(!told.request.contains("\"refused\":"));
+    let first = files(&repo)?.parent.context("no rule")?;
+    repo.mark(&[first], Some(symbiote_core::Severity::Low), None, None)?;
     assert_eq!(work(&repo, &[], "")?.1.steps(), ["find"]);
     let probe = sample(Runtime::Bun).probe;
     let (outcome, crew) = work(&repo, &[found("upper bound", probe)], "supported")?;
@@ -544,7 +546,9 @@ fn turned_down() -> Result<()> {
         "learnt from no bug"
     );
     let (_, crew) = work_as(&repo, Crew::new(&[nothing(), nothing()], ""))?;
-    assert!(crew.asked[0].request.is_empty(), "a fourth look");
+    assert!(crew.asked[0].request.contains(FIRST));
+    assert!(!models.contains(&crew.asked[0].model));
+    assert!(files(&repo)?.id > row.id);
     Ok(())
 }
 
@@ -736,6 +740,12 @@ fn given_up(repo: &Repo, author: &str) -> Result<()> {
     let takes = "UPDATE line SET takes = ?1 WHERE outcome = 'interrupted'";
     assert_eq!(repo.write(takes, [MODELS.len()])?, 1);
     assert_eq!(work(repo, &[nothing()], "")?.1.steps(), ["hunt"]);
+    assert!(
+        repo.write(
+            "UPDATE line SET outcome = 'written' WHERE kind = 'files'",
+            []
+        )? > 1
+    );
     assert_eq!(repo.write(takes, [MODELS.len() - 1])?, 1);
     let (outcome, crew) = work(repo, &[], "")?;
     assert_eq!((outcome, crew.steps()), (Outcome::Written, vec!["find"]));
@@ -1405,7 +1415,10 @@ fn withdrawn_at_last() -> Result<()> {
     let repo = one(dir.path())?;
     let hunts = [found("no break", PASSING), json!({"finding":null})];
     let last = "UPDATE line SET state = 'waiting', outcome = NULL, tries = ?1, takes = ?1
-        WHERE kind = 'files'";
+        WHERE kind = 'files' AND added_by <> 'symbiote'";
+    let hold = "UPDATE line SET after_ms = 4000000000000
+        WHERE kind = 'files' AND added_by = 'symbiote'";
+    assert!(repo.write(hold, [])? > 0);
     cut_off(&repo, SAVES_MAX)?;
     let mut cuts = 0;
     for saves in 0..=10 {
@@ -1929,8 +1942,7 @@ fn learnt() -> Result<()> {
         let mut hunt = found("another promise", sample(Runtime::Bun).probe);
         hunt["finding"]["breaks_invariant"] = json!(is_standing);
         if is_standing {
-            let others =
-                "UPDATE line SET state = 'done', outcome = 'no_finding' WHERE kind = 'files'
+            let others = "UPDATE line SET state = 'done', outcome = 'written' WHERE kind = 'files'
                 AND (added_by <> 'symbiote' OR body ->> '$.files[0].path' <> 'range.ts')";
             assert!(repo.write(others, [])? > 1);
         }
@@ -1948,7 +1960,7 @@ fn learnt() -> Result<()> {
         let writer = writer.map(|call| &call.model);
         assert_eq!(from, (Some(bug.id), Some(run), LEARNT, writer));
         assert_eq!(bug.parent.is_some(), is_standing);
-        let over = "UPDATE line SET state = 'done', outcome = 'no_finding' WHERE kind = 'files'";
+        let over = "UPDATE line SET state = 'done', outcome = 'written' WHERE kind = 'files'";
         assert!(repo.write(over, [])? > 1);
         let beside = repo.git(&["show", "HEAD:range.ts"])?;
         assert!(beside.contains(code()), "{beside}");

@@ -41,6 +41,8 @@ pub struct Proposal {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Search {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub after: Option<u64>,
     pub rule: u64,
     pub harm: Option<symbiote_core::Severity>,
     pub files: BTreeMap<String, String>,

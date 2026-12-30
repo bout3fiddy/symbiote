@@ -1,5 +1,5 @@
 use super::*;
-use intent::{Answers, answers, commit, round, start, tried};
+use intent::{Answers, answers, commit, round, sources as start, tried};
 use invariants::end;
 use std::collections::BTreeSet;
 use symbiote_core::Severity::{self, Critical, High, Low};
@@ -17,6 +17,7 @@ const NOTHING: Answers = |_, _, _| json!({"behaviours":[],"finding":null});
 pub(super) fn replay() -> Result<()> {
     in_turn();
     priced()?;
+    bounded_wait()?;
     full_batch()?;
     let dir = tempdir()?;
     let repo = start(dir.path())?;
@@ -34,6 +35,27 @@ pub(super) fn replay() -> Result<()> {
     once_more()?;
     unread_first()?;
     older_search()
+}
+
+fn bounded_wait() -> Result<()> {
+    let dir = tempdir()?;
+    let repo = start(dir.path())?;
+    assert_eq!(next(&repo, NOTHING)?.0, "hunt");
+    let oldest = looks(&repo, true)?.remove(0).0;
+    repo.mark(&[oldest.parent.context("no rule")?], Some(Low), None, None)?;
+    let oldest = oldest.id;
+    for turn in 2..=8 {
+        let critical = rule(&repo, &format!("Limit {turn} holds."), Critical)?;
+        assert!(found(&repo, critical, &[RANGE])? > oldest);
+        assert_eq!(next(&repo, NOTHING)?.0, "hunt");
+        let run = repo.inspect(repo.last_run()?, false)?;
+        if turn == 8 {
+            assert_eq!(run["run"]["row"], oldest);
+        } else {
+            assert_eq!(run["run"]["search"]["harm"], "critical", "turn {turn}");
+        }
+    }
+    Ok(())
 }
 
 fn priced() -> Result<()> {
@@ -90,6 +112,18 @@ fn priced() -> Result<()> {
     assert_eq!(repo.write(price, [])?, 2);
     assert_eq!(first(cold, hot)?, Some(cold), "ignored the cost of proof");
     assert_eq!(first(older, newer)?, Some(older));
+    many_places(&repo, fresh, older)
+}
+
+fn many_places(repo: &Repo, rule: u64, older: u64) -> Result<()> {
+    let extra = "INSERT INTO line (kind, parent, words, body, same, added_by)
+        WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i < 10000)
+        SELECT 'files', ?1, 'near', json_set(body, '$.files[0].path', 'next/' || i),
+            i, added_by FROM n JOIN line ON id = ?2";
+    assert_eq!(repo.write(extra, (rule, older))?, 10_000);
+    let places = repo.offered(symbiote_engine::now_ms()?)?;
+    assert!(places.len() > 10_000);
+    assert!(places.iter().take(5).any(|row| row.id == older));
     Ok(())
 }
 
@@ -125,14 +159,15 @@ fn full_batch() -> Result<()> {
     Ok(())
 }
 
-fn waits(id: u64, (is_changed, is_again): (bool, bool), harm: Severity) -> Waiting {
+fn waits(id: u64, is_again: bool, harm: Severity) -> Waiting {
     Waiting {
         id,
         kind: Kind::Files,
         run: None,
         tries: 0,
         looks: 0,
-        days: 0,
+        after: None,
+        is_spare: false,
         added_ms: 0,
         misses: 0,
         step: Action::Hunt,
@@ -141,7 +176,6 @@ fn waits(id: u64, (is_changed, is_again): (bool, bool), harm: Severity) -> Waiti
         is_idle: false,
         is_wide: false,
         security: false,
-        is_changed,
         is_again,
         is_urgent: false,
         harm: Some(harm),
@@ -150,7 +184,7 @@ fn waits(id: u64, (is_changed, is_again): (bool, bool), harm: Severity) -> Waiti
 
 fn in_turn() {
     let row = waits;
-    let (first, again) = ((false, false), (false, true));
+    let (first, again) = (false, true);
     let empty = Seats::new(vec![], 8);
     let rows = [
         row(1, first, Low),
@@ -158,15 +192,15 @@ fn in_turn() {
         row(3, again, High),
         row(4, again, Critical),
         row(5, again, High),
-        row(6, (true, false), High),
-        row(7, (true, false), Low),
-        row(8, (true, true), Low),
+        row(6, again, High),
+        row(7, again, Low),
+        row(8, again, Low),
         row(9, again, Low),
     ];
     let ids = line_up(rows.to_vec(), &empty, Last::default()).into_iter();
     let order = [9, 4, 2, 3, 5, 6, 1, 7, 8];
     assert_eq!(ids.map(|row| row.id).collect::<Vec<_>>(), order);
-    for look in [first, again, (true, false), (true, true)] {
+    for look in [first, again] {
         let mut rows: Vec<_> = (10..60).map(|id| row(id, look, High)).collect();
         let kind = Kind::Invariant;
         rows.push(Waiting {
@@ -176,7 +210,7 @@ fn in_turn() {
         });
         let lined = line_up(rows, &empty, Last::default());
         let is_open = lined.iter().any(|row| row.kind == kind);
-        assert_eq!(is_open, look != first, "repeated looks held up find");
+        assert_eq!(is_open, look, "repeated looks held up find");
     }
     let looked = [
         (1, 5, 0, Critical),
@@ -186,10 +220,10 @@ fn in_turn() {
         (5, 9, 0, Critical),
         (6, 9, 2, Critical),
     ];
-    let looked = looked.map(|(id, looks, days, harm)| Waiting {
+    let looked = looked.map(|(id, looks, after, harm)| Waiting {
         looks,
-        days,
-        ..row(id, (looks > 3, false), harm)
+        after: (after > 0).then_some(10),
+        ..row(id, looks > 3, harm)
     });
     let ids = line_up(looked.to_vec(), &empty, Last::default());
     let ids = ids.iter().map(|row| row.id).collect::<Vec<_>>();
@@ -410,7 +444,7 @@ fn looked_at(repo: &Repo) -> Result<()> {
         assert_eq!(both.files[0].why, "range.ts decides");
         let offered = repo.offered(u64::MAX >> 1)?;
         let order: Vec<_> = offered.iter().map(|row| (row.id, row.is_again)).collect();
-        assert_eq!(order[..2], [(first.id, false), (second.id, false)]);
+        assert_eq!(order[..2], [(first.id, true), (second.id, true)]);
         assert_eq!(order.last(), Some(&(fresh, false)));
         assert!(order[2..order.len() - 1].iter().all(|(_, again)| *again));
     }
@@ -558,7 +592,7 @@ fn asked_once() -> Result<()> {
     let dir = tempdir()?;
     let repo = start(dir.path())?;
     learn(&repo)?;
-    let seen = "UPDATE line SET state = 'done', outcome = 'no_finding' WHERE kind = 'files'";
+    let seen = "UPDATE line SET state = 'done', outcome = 'written' WHERE kind = 'files'";
     assert_eq!(repo.write(seen, [])?, 2 * STANDING.len());
     let add = |parent, words: &str, body, added_by: &str| {
         repo.add_row(&Draft {
@@ -616,7 +650,7 @@ fn once_more() -> Result<()> {
         .collect();
     let mut seen = BTreeSet::new();
     for look in 0..2 * MODELS.len() {
-        let rule = rules[*[0, 1, 1, 0, 0, 1, 1].get(look).unwrap_or(&((look + 1) % 2))];
+        let rule = rules[*[0, 1, 1, 0].get(look).unwrap_or(&((look + 1) % 2))];
         match look {
             2 => newest("state = 'taken', outcome = NULL", rules[0])?,
             3 => newest("state = 'done', outcome = 'no_finding'", rules[0])?,
@@ -688,10 +722,10 @@ fn unread_first() -> Result<()> {
         .map(|look| look.1.read)
         .collect();
     assert_eq!(read, [Some(1), None, Some(0), Some(0)]);
-    for at in [1, 2, 3, 0] {
+    for (prior, hunter) in first {
         let (place, model) = look(whole)?;
-        assert_eq!(place, first[at].0, "a full look went before a part");
-        assert_ne!(model, first[at].1, "the same model again");
+        assert_eq!(place, prior, "coverage overrode the ticket");
+        assert_ne!(model, hunter, "the same model again");
     }
     let known = looks(&repo, false)?;
     assert!(known[4..].iter().all(|look| look.1.read == Some(1)));
@@ -706,7 +740,7 @@ fn older_search() -> Result<()> {
     ];
     abreast(&lives, |&(way, version)| {
         let dir = tempdir()?;
-        let repo = start(dir.path())?;
+        let repo = intent::start(dir.path())?;
         for _ in 0..2 {
             assert_eq!(next(&repo, NOTHING)?.0, "hunt");
         }
@@ -716,7 +750,7 @@ fn older_search() -> Result<()> {
         assert_eq!(repo.write(older, (1, version))?, 1);
         let own = rule(&repo, "It holds.", Critical)?;
         let over = rule(&repo, "It is over.", High)?;
-        let twin = rule(&repo, "It lasts.", Low)?;
+        let twin = rule(&repo, "It lasts.", High)?;
         let newer = "UPDATE line SET run = 2 WHERE id = ?1";
         assert_eq!(repo.write(newer, [twin])?, 1);
         found(&repo, twin, &[RANGE])?;

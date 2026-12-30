@@ -4,6 +4,11 @@ use serde_json::json;
 use symbiote_core::standing::weight;
 use symbiote_core::{Action, Feedback, HARNESS_EPOCH, Hunt, Lens, Outcome, Severity};
 
+const REPORTED: &str = "WITH RECURSIVE below (id) AS (
+        SELECT id FROM line WHERE kind = 'bug' AND added_by IN ('agent', 'idle')
+        UNION SELECT line.id FROM below JOIN line ON line.parent = below.id
+        WHERE +line.kind IN ('files', 'bug')
+    ) SELECT json_quote(id) FROM below";
 const OPEN: &str = "SELECT json_array(body ->> '$.target', body ->> '$.claim.title') FROM line
     WHERE kind = 'bug' AND state <> 'done' AND body ->> '$.claim' IS NOT NULL AND id NOT IN (
         SELECT record ->> '$.run.bug' FROM run JOIN json_each(?1) ON run.id = value
@@ -54,20 +59,15 @@ impl Repo {
         history.proven = self.proven(&db, &traces)?;
         traces.retain(|trace| trace.run.base.branch == base.branch);
         let starts = policy.starts.get(&Action::Repair).cloned();
-        let seed = traces
-            .iter()
-            .map(|trace| trace.run.id + trace.stages.len() as u64);
+        let seed = traces.iter().map(|t| t.run.id + t.stages.len() as u64);
         let given = (starts.unwrap_or_default(), Some(seed.sum()), need);
-        history.searches = searches(&db, &traces)?;
+        if current.is_some() {
+            history.searches = searches(&db, &traces)?;
+        }
         history.economy = history.proven.economy(&traces, now_ms, given);
         history.standings.priced(history.economy.books.lambda);
         history.open = db.read(OPEN, [json!(merged).to_string()])?;
-        let sql = "WITH RECURSIVE below (id) AS (
-                SELECT id FROM line WHERE kind = 'bug' AND added_by IN ('agent', 'idle')
-                UNION SELECT line.id FROM below JOIN line ON line.parent = below.id
-                WHERE +line.kind IN ('files', 'bug')
-            ) SELECT json_quote(id) FROM below";
-        let reported: BTreeSet<_> = db.read::<u64>(sql, [])?.into_iter().collect();
+        let reported: BTreeSet<_> = db.read::<u64>(REPORTED, [])?.into_iter().collect();
         history.lens = history.proven.lens(&traces, &reported, now_ms);
         for trace in traces {
             let age_ms = now_ms.saturating_sub(trace.finished_ms.unwrap_or(now_ms));
