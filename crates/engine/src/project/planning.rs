@@ -421,3 +421,14 @@ fn excerpt(repo: &Repo, head: &str, path: &str) -> Option<String> {
     assert!(diff.len() <= CHANGE_DIFF_BYTES_MAX);
     (!diff.is_empty()).then(|| diff.to_owned())
 }
+
+pub fn line_range(lines: &str) -> Option<(usize, usize)> {
+    let digits = |s: &str| s.find(|c: char| !c.is_ascii_digit()).unwrap_or(s.len());
+    let (first, rest) = lines.split_at(digits(lines));
+    let first = first.parse::<u32>().ok().filter(|first| *first > 0)?;
+    let end = rest.strip_prefix('-').unwrap_or_default();
+    let last = end[..digits(end)].parse().unwrap_or(first).max(first);
+    assert!(last > 0);
+    assert!(first <= last);
+    Some((first as usize, last as usize))
+}

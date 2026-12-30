@@ -488,10 +488,10 @@ impl Trace {
         spent.fold(0, u64::saturating_add)
     }
 
-    pub(crate) fn judge(&self) -> Option<&Meter> {
-        let judged = |s: &&Stage| s.action == Action::Judge && s.result == "approved";
+    pub(crate) fn approved(&self, action: Action) -> Option<&Meter> {
+        let approved = |s: &&Stage| s.action == action && s.result == "approved";
         assert!(self.stages.len() <= STAGES_MAX);
-        let stage = self.stages.iter().rfind(judged)?;
+        let stage = self.stages.iter().rfind(approved)?;
         assert!(stage.is_done());
         Some(&stage.meter)
     }
@@ -504,7 +504,7 @@ impl Trace {
             summary: meter.summary.clone(),
             ..Meter::default()
         };
-        let judge = self.judge()?;
+        let judge = self.approved(Action::Judge)?;
         let approved = |call: &&Meter| call.reason.as_deref() == Some("approved");
         let calls: Vec<_> = judge.calls.iter().filter(approved).map(vote).collect();
         assert!(calls.len() <= judge.calls.len());
@@ -683,13 +683,7 @@ impl Trace {
     }
 
     pub(crate) fn rule_id(&self) -> Option<&String> {
-        self.stages
-            .iter()
-            .rev()
-            .find(|s| s.action == Action::Review && s.result == "approved")?
-            .meter
-            .rule_id
-            .as_ref()
+        self.approved(Action::Review)?.rule_id.as_ref()
     }
 
     pub(crate) fn notes(&self) -> impl Iterator<Item = (symbiote_core::Lens, &String)> {

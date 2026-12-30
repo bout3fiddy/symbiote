@@ -62,6 +62,26 @@ struct Chunk<'a> {
 }
 
 impl<'a> Chunk<'a> {
+    fn current(db: &Connection, bug: u64) -> Result<(Value, Option<Trace>)> {
+        let sql = "WITH HELD SELECT json_quote(coalesce(
+            (SELECT lead FROM carried WHERE own = run.id), record ->> '$.landed_under', id))
+            FROM run WHERE record ->> '$.run.bug' = ?1 ORDER BY id DESC LIMIT 1";
+        let Some(id) = rows::<u64>(db, &line::holding(sql), [bug])?.pop() else {
+            let chunk = Chunk {
+                bugs: vec![bug],
+                ..Default::default()
+            };
+            return Ok((chunk.head(db, bug, true)?, None));
+        };
+        let lead = journal::trace(db, id)?.context("missing lead")?;
+        let mut ids = vec![id];
+        ids.extend(rows::<u64>(db, REST, [id])?);
+        assert!(id > 0);
+        assert!(ids.len() <= LISTED_MAX);
+        let head = Chunk::read(db, &lead, &ids)?.head(db, bug, true)?;
+        Ok((head, Some(lead)))
+    }
+
     fn read(db: &Connection, run: &'a Trace, ids: &[u64]) -> Result<Self> {
         let bugs = members(db, ids)?;
         assert_eq!(bugs.first().copied(), run.run.bug);
@@ -217,15 +237,92 @@ fn rules(db: &Connection, above: &[Row], head: &mut Value) -> Result<()> {
 }
 
 impl Repo {
+    fn said<'a>(&self, words: &'a str, place: (&str, Option<&str>, &str)) -> Option<&'a str> {
+        let (path, commit, text) = place;
+        let name = path.rsplit('/').next()?;
+        let span = std::cell::LazyCell::new(|| {
+            let id = commit.filter(|_| !text.is_empty())?;
+            let args = ["cat-file", "blob", &format!("{id}:{path}")];
+            let bytes = self.bytes(&args, vec![], SOURCE_BYTES_MAX).ok()?;
+            let source = std::str::from_utf8(&bytes).ok()?;
+            let mut found = project::places(source, text);
+            let start = source[..found.next()?].lines().count();
+            let end = start + text.lines().count() + 1;
+            assert!(start < end);
+            found.next().is_none().then_some((start, end))
+        });
+        let (mut start, mut best) = (0, None);
+        let part = |c: char| c.is_alphanumeric() || "_-./".contains(c);
+        let stops = ['.', '?', '!', '。', '？', '！'];
+        let ends = words.match_indices(stops).map(|(at, stop)| at + stop.len());
+        let gap = |at: &usize| *at == words.len() || words[*at..].starts_with(char::is_whitespace);
+        for end in ends.filter(gap) {
+            let sentence = words[start..end].rsplit(" | ").next()?.trim();
+            start = end;
+            if sentence.chars().count() > symbiote_core::intent::SENTENCE_CHARS_MAX {
+                continue;
+            }
+            let line = sentence.trim_end_matches(stops).replace('\\', "/");
+            for (at, _) in line.match_indices(name) {
+                let (left, tail) = line.split_at(at + name.len());
+                let prefix = left.strip_suffix(path).unwrap_or(&line[..at]);
+                let full = left.ends_with(path) && prefix.ends_with('/');
+                if (!full && prefix.ends_with(part)) || tail.starts_with(part) {
+                    continue;
+                }
+                let forms = [":", " (lines ", " (line "];
+                let tail = tail.trim_start_matches(['`', '"', '\'']);
+                let refs = forms.iter().find_map(|p| tail.strip_prefix(p));
+                let groups = refs.unwrap_or("").split([',', '/']);
+                let mut lines = groups.map_while(|r| line_range(r.trim())).peekable();
+                let near = |(x, y)| span.is_some_and(|(a, b)| x <= b && y >= a);
+                if lines.peek().is_none() {
+                    best.get_or_insert(sentence);
+                } else if lines.any(near) {
+                    return Some(sentence);
+                }
+            }
+        }
+        assert!(best.is_none_or(|s| words.contains(s)));
+        best
+    }
+
     pub fn case_file(&self, bug: u64) -> Result<Value> {
-        let head = self.case_head(bug)?;
-        assert_eq!(head["row"], bug);
-        assert!(head["chunk"].is_array());
         let db = self.store().saved()?.context("nothing is saved here")?;
+        let db = db.unchecked_transaction()?;
+        let (head, lead) = Chunk::current(&db, bug)?;
+        assert_eq!(head["row"], bug);
+        let chunk = head["chunk"].as_array().expect("a list of bugs");
+        let nr = chunk.iter().position(|id| id == bug);
+        let mut edits = Vec::new();
+        if let Some((lead, nr)) = lead.zip(nr)
+            && let Some(fix) = rows::<Candidate>(&db, bill::PROOF, [lead.run.id])?.pop()
+        {
+            let own = fix.of(nr);
+            let why = own.proof.judge_reasons.join(" | ");
+            let old = head["proof_on"].as_str().unwrap_or(&lead.run.base.head);
+            let new = lead.run.proposal.as_ref().map(|p| p.commit.as_str());
+            assert_eq!(fix.proof.rest.len() + 1, chunk.len());
+            assert!(own.proof.rest.is_empty());
+            let review = lead.approved(Action::Review);
+            let now = review.and_then(|m| m.summary.as_deref()).unwrap_or("");
+            for edit in own.edit.edits {
+                let mut value = json!(edit);
+                let before = ("why", why.as_str(), Some(old), &edit.before);
+                let after = ("now", now, new, &edit.after);
+                for (field, words, id, text) in [before, after] {
+                    if let Some(s) = self.said(words, (&edit.path, id, text)) {
+                        value[field] = json!(s);
+                    }
+                }
+                edits.push(value);
+            }
+        }
         let tried = rows::<case::Case>(&db, TRIED, [bug])?.pop();
         let read = rows::<Value>(&db, reading::SAVED, [head["chunk"].to_string()])?;
+        assert!(edits.is_empty() || head["lead"].is_number());
         Ok(json!({
-            "head":head, "attempts":tried.unwrap_or_default().told(),
+            "head":head, "edits":edits, "attempts":tried.unwrap_or_default().told(),
             "read":Vec::from_iter(read.iter().map(|one| &one["item"]["file"])),
         }))
     }
@@ -233,22 +330,7 @@ impl Repo {
     pub fn case_head(&self, bug: u64) -> Result<Value> {
         let db = self.store().saved()?.context("nothing is saved here")?;
         let db = db.unchecked_transaction()?;
-        let sql = "WITH HELD SELECT json_quote(coalesce(
-            (SELECT lead FROM carried WHERE own = run.id), record ->> '$.landed_under', id))
-            FROM run WHERE record ->> '$.run.bug' = ?1 ORDER BY id DESC LIMIT 1";
-        let Some(id) = rows::<u64>(&db, &line::holding(sql), [bug])?.pop() else {
-            let chunk = Chunk {
-                bugs: vec![bug],
-                ..Default::default()
-            };
-            return chunk.head(&db, bug, true);
-        };
-        let lead = journal::trace(&db, id)?.context("missing lead")?;
-        let mut ids = vec![id];
-        ids.extend(rows::<u64>(&db, REST, [id])?);
-        assert!(id > 0);
-        assert!(ids.len() <= LISTED_MAX);
-        Chunk::read(&db, &lead, &ids)?.head(&db, bug, true)
+        Ok(Chunk::current(&db, bug)?.0)
     }
 
     pub(crate) fn brief(

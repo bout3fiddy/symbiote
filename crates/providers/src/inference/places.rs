@@ -78,16 +78,9 @@ fn named(told: &str) -> impl Iterator<Item = (&str, usize, usize)> {
     told.split(is_gap).filter_map(|word| {
         let (path, lines) = word.trim_start_matches('[').split_once(':')?;
         let path = path.trim_start_matches("./");
-        let end = lines.find(|c: char| !c.is_ascii_digit());
-        let (first, rest) = lines.split_at(end.unwrap_or(lines.len()));
-        let first = first.parse::<u32>().ok().filter(|first| *first > 0)?;
-        let last = rest.strip_prefix('-').map(|last| {
-            let end = last.find(|c: char| !c.is_ascii_digit());
-            last[..end.unwrap_or(last.len())].parse::<u32>()
-        });
-        let last = last.and_then(Result::ok).unwrap_or(first).max(first);
-        assert!(last > 0);
-        (!path.is_empty()).then_some((path, first as usize, last as usize))
+        let (first, last) = symbiote_engine::line_range(lines)?;
+        assert!(first > 0 && first <= last);
+        (!path.is_empty()).then_some((path, first, last))
     })
 }
 

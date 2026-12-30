@@ -9,6 +9,9 @@ const FAR: &str = "import { late } from \"./other\"\n\
     export const i = 0\nexport const j = 0\nexport const k = 0\nexport const l = 0\n\
     export const m = 0\nexport const n = 0\nexport const o = 0\nexport const p = 0\n\
     export const three = 3\n";
+const OLD: &str = "See other.ts:1. Values in range.ts fall short. range.ts:2 starts too low. \
+    In C:\\my files\\range.ts (lines 10-11) the value falls short.";
+const NEW: &str = "range.ts:6 reaches ten. range.ts:15 now adds nine. Strange.ts:24 is unrelated.";
 const DUE: usize = 10;
 const MENDED: &str = "export const three = 9 + 1";
 const ROUNDS_MAX: usize = 3;
@@ -554,6 +557,10 @@ fn earlier(source: &Repo) -> Result<()> {
     tell_apart(&repo, &ordinary()[2..])?;
     ready(&repo, vec![], &[1])?;
     repo.land_latest()?.context("nothing landed")?;
+    let bug = listed(&repo, Kind::Bug)?.pop().context("missing bug")?;
+    let file = repo.case_file(bug.id)?;
+    assert_eq!(file["edits"][0]["why"], "Values in range.ts fall short.");
+    assert!(file["edits"][0].get("now").is_none());
     let source = || fixture_text(repo.root.join("range.ts"));
     assert!(source()?.contains(MENDED));
     tell_apart(&repo, &ordinary()[..2])?;
@@ -608,8 +615,17 @@ fn moved(source: &Repo, gone: Option<&str>) -> Result<()> {
     let repo = duplicate(&source.root, dir.path())?;
     crate::delivery::preflight(&repo)?;
     let (run, team) = ready(&repo, vec![], &[3])?;
+    let original = repo.base()?.head;
     let (path, text) = match gone {
-        None => ("range.ts", FAR.to_owned()),
+        None => {
+            let bug = repo.inspect(run, false)?["run"]["bug"]
+                .as_u64()
+                .context("no lead")?;
+            let file = repo.case_file(bug)?;
+            assert_eq!(file["edits"][0]["why"], "range.ts:2 starts too low.");
+            assert!(file["edits"][0].get("now").is_none());
+            ("range.ts", format!("\n\n\n\n{FAR}"))
+        }
         gone => ("other.ts", late(gone)),
     };
     commit(&repo, path, Some(&(text + "export const more = 1\n")))?;
@@ -630,6 +646,28 @@ fn moved(source: &Repo, gone: Option<&str>) -> Result<()> {
         let lands = !lead_gone && Some(bug.words.as_str()) != gone;
         assert_eq!(bug.outcome == Some(Outcome::Landed), lands, "{}", bug.words);
         if lands {
+            if gone.is_none() {
+                let file = repo.case_file(bug.id)?;
+                assert_eq!(file["head"]["proof_on"] == original, bug.words != "one");
+                let edits = file["edits"].as_array().context("missing edits")?;
+                assert_eq!(edits.len(), 1);
+                let edit = &edits[0];
+                let before = edit["before"].as_str().context("missing old text")?;
+                assert!(before.contains(&bug.words));
+                let (why, now) = match bug.words.as_str() {
+                    "one" => (
+                        "Values in range.ts fall short.",
+                        Some("range.ts:6 reaches ten."),
+                    ),
+                    "two" => (
+                        "In C:\\my files\\range.ts (lines 10-11) the value falls short.",
+                        Some("range.ts:15 now adds nine."),
+                    ),
+                    _ => ("Values in range.ts fall short.", None),
+                };
+                assert_eq!(edit["why"], why, "{edit}");
+                assert_eq!(edit.get("now"), now.map(|s| json!(s)).as_ref());
+            }
             let own = repo.inspect(bug.run.context("no run")?, false)?;
             assert_eq!(own["delivery"]["merged"], *merged, "{}", bug.words);
         }
@@ -813,7 +851,7 @@ impl Model for Voice {
             let payload = merge_payload(&request)?;
             let told = payload["instructions"].as_str().unwrap_or_default();
             if told.contains("SKEPTICAL REFUTATION") {
-                let yes = json!({"approve":true,"reason":"supported","summary":"See other.ts:1."});
+                let yes = json!({"approve":true,"reason":"supported","summary":OLD});
                 return Ok(response(yes));
             }
             let evidence = &payload["evidence"];
@@ -978,7 +1016,7 @@ impl Voice {
         let out = titles.iter().enumerate().filter(|(_, title)| is_out(title));
         let mut out: Vec<_> = out.map(|(nr, _)| nr).collect();
         assert_eq!(out.is_empty(), matches!(refusal, None | Some(Worse(None))));
-        let yes = json!({"approve":true,"reason":"supported"});
+        let yes = json!({"approve":true,"reason":"supported","summary":NEW});
         let no = if !is_open {
             let told = json!({"where":"range.ts:1","who":"a second limit","before":"1","after":"2",
                 "worse":true});

@@ -1007,7 +1007,7 @@ impl Round {
         if matches!(step, Step::Repair(_)) {
             after_refusal(repo, &run, &members, &step, &mut sheet)?;
         }
-        sheet.word = run.judge().and_then(|judge| judge.effort);
+        sheet.word = run.approved(Action::Judge).and_then(|judge| judge.effort);
         let nth = (&step, run.stages.len(), &self.plan);
         sheet.origin = Some(Origin::new(repo, (run.run.id, run.latest()), nth));
         let given = match step {

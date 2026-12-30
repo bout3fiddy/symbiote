@@ -582,7 +582,7 @@ pub(crate) fn replace(
     Ok(replaced)
 }
 
-fn places<'a>(source: &'a str, lines: &'a str) -> impl Iterator<Item = usize> + 'a {
+pub(crate) fn places<'a>(source: &'a str, lines: &'a str) -> impl Iterator<Item = usize> + 'a {
     assert!(!lines.is_empty());
     let ends = source.match_indices('\n').map(|(at, _)| at + 1);
     let starts = std::iter::once(0).chain(ends);

@@ -6,7 +6,7 @@ mod snapshot;
 
 pub(crate) use documents::{CONFIGURATION, SPEC};
 pub use patch::normalized_text;
-pub(crate) use patch::{lines_changed, replace, skips};
+pub(crate) use patch::{lines_changed, places, replace, skips};
 use paths::{
     context_paths, local_imports, matches_source_stem, safe_path, secret_path, secret_paths,
 };

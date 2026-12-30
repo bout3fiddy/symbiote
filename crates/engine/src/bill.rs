@@ -5,7 +5,7 @@ use serde::Deserialize;
 use serde_json::Value;
 use symbiote_core::request::Charge;
 
-const PROOF: &str = "SELECT proof -> '$.candidate' FROM run
+pub(crate) const PROOF: &str = "SELECT proof -> '$.candidate' FROM run
     WHERE id = ?1 AND proof -> '$.candidate' IS NOT NULL";
 
 #[derive(Debug, Deserialize)]

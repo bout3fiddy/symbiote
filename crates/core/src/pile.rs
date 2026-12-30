@@ -509,21 +509,16 @@ impl Candidate {
     pub fn of(&self, nr: usize) -> Self {
         let others: Vec<_> = (0..=self.proof.rest.len()).filter(|at| *at != nr).collect();
         assert_eq!(others.len(), self.proof.rest.len());
-        let own = self.part(&others).filter(|_| !others.is_empty());
-        let whole = || {
+        let proof = self.proof.without(&others).expect("a bug of this list");
+        let edit = self.edit.without(&others).unwrap_or_else(|| {
             let mut edit = self.edit.clone();
             edit.parts = edit.parts.into_iter().skip(nr).take(1).collect();
             if !edit.parts.is_empty() {
                 edit.lead();
             }
             edit
-        };
-        let edit = own.map_or_else(whole, |own| own.edit);
+        });
         assert!(edit.parts.is_empty());
-        let proof = self.proof.without(&others);
-        Self {
-            proof: proof.expect("a bug of this list"),
-            edit,
-        }
+        Self { proof, edit }
     }
 }
