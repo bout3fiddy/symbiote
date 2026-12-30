@@ -581,6 +581,9 @@ struct Attach {
     project: Project,
     #[arg(long,help=help::DRY_RUN)]
     dry_run: bool,
+    #[arg(long, conflicts_with_all = ["once", "dry_run"],
+        help = "Let the running controller finish its steps and take over the project")]
+    take_over: bool,
     #[arg(long,help=help::ONCE)]
     once: bool,
     #[arg(

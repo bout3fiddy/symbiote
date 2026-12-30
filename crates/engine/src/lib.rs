@@ -157,7 +157,7 @@ pub trait Workers {
     }
 }
 
-pub struct Options {
+pub struct Options<'a> {
     pub can_ask: bool,
     pub urgent_only: bool,
     pub only_requested: bool,
@@ -165,7 +165,7 @@ pub struct Options {
     pub hunts: Hunts,
     pub hunts_per_day: u32,
     pub runtime: Option<Runtime>,
-    pub stop: fn() -> bool,
+    pub stop: &'a (dyn Fn() -> bool + Sync),
 }
 
 #[derive(Serialize, Debug)]
@@ -178,6 +178,6 @@ pub enum Event {
 
 pub struct Controller<'a> {
     pub repo: &'a Repo,
-    pub options: Options,
+    pub options: Options<'a>,
     pub emit: &'a mut dyn FnMut(Event),
 }

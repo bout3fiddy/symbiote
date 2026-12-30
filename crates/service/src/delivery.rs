@@ -116,22 +116,49 @@ impl<H: Host> Service<'_, H> {
         is_alone: bool,
     ) -> Result<bool> {
         for nr in 0..DELIVERY_STEPS_MAX {
+            watch.drain_signals(&self.switching)?;
+            if self.stopped() || watch.sending.is_some() {
+                break;
+            }
             let Some(due) = self.next_delivery(watch)? else {
                 break;
             };
             assert!(nr == 0 || !self.settings.once);
-            let answer = self.attempt(due, || {
-                let client = watch.access.open(self).and_then(|client| {
-                    if client.is_some() && is_alone {
-                        self.mark("delivery", 0)?;
-                    }
-                    Ok(client)
+            let mut access = std::mem::take(&mut watch.access);
+            let answer = std::thread::scope(|scope| -> Result<_> {
+                let (sender, receiver) = std::sync::mpsc::sync_channel(1);
+                let access = &mut access;
+                let job = scope.spawn(move || {
+                    self.attempt(due, || {
+                        let client = access.open(self);
+                        if is_alone && matches!(client, Ok(Some(_))) {
+                            let _ = sender.send(());
+                        }
+                        (client, access.is_refused())
+                    })
                 });
-                (client, watch.access.is_refused())
-            });
+                let wait = Duration::from_secs(TICK_SECS);
+                loop {
+                    use std::sync::mpsc::RecvTimeoutError::{Disconnected, Timeout};
+                    match receiver.recv_timeout(wait) {
+                        Ok(()) => self.mark("delivery", 0)?,
+                        Err(Disconnected) => break,
+                        Err(Timeout) => watch.drain_signals(&self.switching)?,
+                    }
+                    if self.switching.load(Ordering::Relaxed) {
+                        assert!(watch.held.insert(due.0, None).is_none());
+                        watch.sending = Some(due.0);
+                        self.leave(watch)?;
+                        assert!(matches!(watch.held.remove(&due.0), Some(None)));
+                        watch.sending = None;
+                        break;
+                    }
+                }
+                Ok(job.join().unwrap_or_else(|_| panic!("the delivery broke")))
+            })?;
+            watch.access = access;
             self.delivered(watch, due.0, answer)?;
-            let is_in = matches!(watch.access, Login::In(..));
-            if !is_in || self.settings.once || self.stopped() {
+            if !matches!(watch.access, Login::In(..)) || self.settings.once {
                 break;
             }
         }
@@ -154,6 +181,7 @@ impl<H: Host> Service<'_, H> {
         scope: &'scope Scope<'scope, '_>,
         watch: &mut Watch<H::Access>,
     ) -> Result<Courier<'scope>> {
+        assert!(watch.sending.is_none());
         let Some((id, now_ms)) = self.next_delivery(watch)? else {
             return Ok(None);
         };
@@ -162,6 +190,7 @@ impl<H: Host> Service<'_, H> {
         let open = (client, watch.access.is_refused());
         let before = watch.held.insert(id, None);
         assert!(before.is_none(), "run {id} is handed out twice");
+        watch.sending = Some(id);
         let job = scope.spawn(move || self.attempt((id, now_ms), || open));
         Ok(Some((id, job)))
     }
@@ -175,6 +204,7 @@ impl<H: Host> Service<'_, H> {
             return Ok(false);
         };
         let answer = job.join().unwrap_or_else(|_| panic!("the delivery broke"));
+        assert_eq!(watch.sending.take(), Some(id));
         let out = watch.held.remove(&id);
         assert!(matches!(out, Some(None)));
         assert!(courier.is_none());
@@ -203,6 +233,9 @@ impl<H: Host> Service<'_, H> {
         }
         assert!(is_paused || !matches!(watch.access, Login::In(..)));
         eprintln!("Could not deliver run {id}: {error:#}");
+        if watch.words.is_some() {
+            return Ok(());
+        }
         watch.recover(self.repo)?;
         let is_github = format!("{error:#}").contains("GitHub");
         let event = ["review_attention", "github_attention"][usize::from(is_github)];

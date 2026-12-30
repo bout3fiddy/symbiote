@@ -1,4 +1,4 @@
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
 use std::fs::File;
 use std::hash::{DefaultHasher, Hash, Hasher};
@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 use symbiote_engine::{Repo, atomic, now_ms};
 
 pub(super) const WORK: &[u8] = b"work";
+pub(super) const SWITCH: &str = "v001";
 const REVIEW: &str = "review-state.json";
 const SERVICE: &str = "service.json";
 const ENTRIES_MAX: usize = 4096;
@@ -16,6 +17,8 @@ const ATTENTION_RECORDS_MAX: u64 = 50;
 const STATUS_BYTES_MAX: u64 = 128 * 1024;
 const _: () = {
     assert!(!WORK.is_empty());
+    assert!(SWITCH.len() == WORK.len());
+    assert!(SWITCH.as_bytes()[0] != WORK[0]);
     assert!(STATUS_BYTES_MAX < u64::MAX);
     assert!(ENTRIES_MAX > 0);
     assert!(ATTENTION_RECORDS_MAX > 0);
@@ -46,6 +49,16 @@ pub(super) fn tell(socket: &Path, word: &[u8]) -> Result<()> {
     let sent = sender.send_to(word, socket)?;
     assert_eq!(sent, word.len());
     Ok(())
+}
+
+pub fn take_over(home: &Path, repo: &Repo) -> Result<()> {
+    let last = read(repo, SERVICE)?.context("missing service notice")?;
+    ensure!(
+        last["handover"] == SWITCH,
+        "incompatible running version, stop before restarting"
+    );
+    ensure!(repo.running()?, "no active controller");
+    tell(&socket(home, repo), SWITCH.as_bytes())
 }
 
 pub fn notify(home: &Path, repo: &Repo) -> Result<()> {
@@ -135,6 +148,7 @@ pub(super) fn served(
         "event": event,
         "since_ms": now_ms()?,
         "pid": std::process::id(),
+        "handover": SWITCH,
         "wait_secs": wait_secs,
         "hunts_per_day": settings.hunts_per_day,
         "places": symbiote_engine::places()?,

@@ -591,11 +591,11 @@ fn check_runtime(runtime: Runtime) -> Result<()> {
     Ok(())
 }
 
-fn options() -> Options {
+fn options() -> Options<'static> {
     hunting(99)
 }
 
-fn hunting(hunts_per_day: u32) -> Options {
+fn hunting(hunts_per_day: u32) -> Options<'static> {
     Options {
         can_ask: true,
         urgent_only: false,
@@ -604,7 +604,7 @@ fn hunting(hunts_per_day: u32) -> Options {
         hunts: Hunts::Follow,
         hunts_per_day,
         runtime: None,
-        stop: || false,
+        stop: &|| false,
     }
 }
 

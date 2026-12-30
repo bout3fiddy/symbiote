@@ -36,7 +36,7 @@ impl<H: Host> Service<'_, H> {
         let is_open = !self.repo.deliveries()?.is_empty();
         let active = self.poll_delivery(watch, true)?;
         let is_checked = !self.repo.is_recheck_due(now_ms()?);
-        if is_open && (is_once && is_checked || self.stopped()) {
+        if self.stopped() || is_open && is_once && is_checked {
             return Ok(("delivery", Some(0)));
         }
         if !active {
@@ -199,10 +199,13 @@ impl Flight {
     ) -> Result<usize> {
         let service = pool.service;
         assert!(!service.settings.once || batch.active() <= 1);
-        watch.drain_signals()?;
+        watch.drain_signals(&service.switching)?;
+        if service.stopped() {
+            return Ok(0);
+        }
         service.follow(watch)?;
         self.is_due |= watch.has_news;
-        self.delivery = if courier.is_some() {
+        self.delivery = if watch.sending.is_some() {
             true
         } else if batch.active() == 0 {
             service.poll_delivery(watch, false)?
@@ -210,6 +213,9 @@ impl Flight {
             *courier = service.send(scope, watch)?;
             courier.is_some() || !service.repo.deliveries()?.is_empty()
         };
+        if service.stopped() {
+            return Ok(0);
+        }
         service.sync(watch, self.delivery)?;
         if batch.draining() {
             return Ok(0);
@@ -232,6 +238,7 @@ impl<H: Host> Pool<'_, H> {
             repo,
             settings,
             host,
+            ..
         } = self.service;
         repo.start_work()?;
         let mut flight = Flight {
@@ -254,6 +261,9 @@ impl<H: Host> Pool<'_, H> {
             }
         }
         let done = result?;
+        if self.service.stopped() {
+            return Ok(("stopped", Some(0)));
+        }
         if watch.is_full {
             return Ok((sandbox::Unavailable::FULL.0, Some(SPACE_SECS)));
         }
@@ -318,11 +328,11 @@ impl<H: Host> Pool<'_, H> {
             loop {
                 if self.service.stopped() {
                     batch.drain();
-                    if courier.is_none() {
+                    if courier.is_none() || self.service.switching.load(Ordering::Relaxed) {
                         self.service.leave(watch)?;
                     }
                 }
-                let room = room.saturating_sub(watch.leaving.len());
+                let room = room.saturating_sub(watch.workers(&watch.leaving));
                 if flight.is_due && batch.has_room(room) {
                     watch.has_news = false;
                     let task = self.pick(watch, hunters, &batch, width, flight, &mut broken);
@@ -395,12 +405,15 @@ impl<H: Host> Pool<'_, H> {
         flight: &mut Flight,
         broken: &mut Broken,
     ) -> Result<Option<Task>> {
-        assert!(batch.active() + watch.leaving.len() < self.pace.room);
+        assert!(batch.active() + watch.workers(&watch.leaving) < self.pace.room);
         if self.is_full(watch)? {
             return Ok(None);
         }
         let project = self.service.repo.project();
         let mut asking = watch.out();
+        if let Some(id) = watch.sending {
+            asking.remove(&id);
+        }
         let steps = self.service.repo.active_steps()?;
         for (run, _) in steps.iter().filter(|(_, action)| action.is_free()) {
             asking.remove(run);
@@ -445,6 +458,7 @@ impl<H: Host> Pool<'_, H> {
             repo,
             settings,
             host,
+            ..
         } = self.service;
         assert!(settings.hunts_per_day > 0);
         act(&mut Controller {
@@ -457,7 +471,7 @@ impl<H: Host> Pool<'_, H> {
                 hunts: Hunts::Follow,
                 hunts_per_day: settings.hunts_per_day,
                 runtime: settings.runtime,
-                stop: settings.stop,
+                stop: &|| self.service.stopped(),
             },
             emit: &mut |event| host.show(event),
         })

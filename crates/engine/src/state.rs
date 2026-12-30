@@ -23,6 +23,7 @@ const PAUSED: &str = "paused";
 const CONTROLLER: &str = "controller.lock";
 const HEAD: &str = "head.lock";
 const LEAVING: &str = "leaving-";
+const SENDING: &str = "sending-";
 const LEASE_POLL: Duration = Duration::from_millis(50);
 pub const LEASE_WAIT: Duration = Duration::from_secs(300);
 const AT_WORK: &str = "SELECT json_quote(id) FROM working
@@ -106,6 +107,13 @@ pub(crate) fn folder(dir: &Path) -> Result<()> {
 }
 
 pub struct Lease(File);
+
+#[derive(Default)]
+struct Handoffs {
+    active: BTreeSet<u64>,
+    sending: Option<u64>,
+    stopped: BTreeMap<u64, String>,
+}
 
 impl Lease {
     pub fn shared(file: File) -> Result<Self> {
@@ -202,15 +210,15 @@ impl Repo {
     }
 
     pub fn recover(&self, is_out: &impl Fn(&u64) -> bool) -> Result<Vec<u64>> {
-        let (_, mut stopped) = self.handoffs()?;
-        stopped.retain(|run| !is_out(run));
+        let mut stopped = self.handoffs()?.stopped;
+        stopped.retain(|run, _| !is_out(run));
         let jobs = self.change(|db| {
             let mut jobs: Vec<_> = self.working()?.iter().map(|job| job.id).collect();
             let mut fixes = self.approvals()?;
             jobs.retain(|run| !is_out(run));
             fixes.retain(|fix| !fix.run.as_ref().is_some_and(is_out));
             for id in &jobs {
-                let by = if stopped.contains(id) {
+                let by = if stopped.contains_key(id) {
                     CutOff::Stopped
                 } else {
                     CutOff::Killed
@@ -224,45 +232,62 @@ impl Repo {
             assert!(jobs.is_sorted_by(|one, next| one < next));
             Ok(jobs)
         })?;
-        for run in stopped {
-            fs::remove_file(self.state_dir.join(format!("{LEAVING}{run}")))?;
+        for name in stopped.values() {
+            fs::remove_file(self.state_dir.join(name))?;
         }
         Ok(jobs)
     }
 
-    pub fn leave(&self, run: u64) -> Result<Lease> {
+    pub fn leave(&self, run: u64, sending: Option<u64>) -> Result<Lease> {
         assert!(run > 0);
-        let word = self.lock(&format!("{LEAVING}{run}"))?;
+        assert_ne!(sending, Some(0));
+        let prefix = if sending == Some(run) {
+            SENDING
+        } else {
+            LEAVING
+        };
+        let word = self.lock(&format!("{prefix}{run}"))?;
         let word = word.context("left twice")?;
         assert!(word.0.metadata()?.is_file());
         Ok(word)
     }
 
     pub fn leaving(&self) -> Result<BTreeSet<u64>> {
-        self.handoffs().map(|(active, _)| active)
+        Ok(self.handoffs()?.active)
     }
 
-    fn handoffs(&self) -> Result<(BTreeSet<u64>, BTreeSet<u64>)> {
-        let mut runs = BTreeSet::new();
-        let mut stopped = BTreeSet::new();
+    pub fn inherited(&self) -> Result<(BTreeSet<u64>, Option<u64>)> {
+        let held = self.handoffs()?;
+        assert!(held.sending.is_none_or(|run| held.active.contains(&run)));
+        Ok((held.active, held.sending))
+    }
+
+    fn handoffs(&self) -> Result<Handoffs> {
+        let mut held = Handoffs::default();
         folder(&self.state_dir)?;
         for entry in fs::read_dir(&self.state_dir)? {
             let entry = entry?;
             let name = entry.file_name().to_string_lossy().into_owned();
-            let Some(run) = name.strip_prefix(LEAVING) else {
+            let Some(run) = name
+                .strip_prefix(LEAVING)
+                .or_else(|| name.strip_prefix(SENDING))
+            else {
                 continue;
             };
             let run = run.parse()?;
             assert!(entry.path().starts_with(&self.state_dir));
             if self.lock(&name)?.is_none() {
-                runs.insert(run);
+                if name.starts_with(SENDING) {
+                    ensure!(held.sending.replace(run).is_none(), "multiple deliveries");
+                }
+                assert!(held.active.insert(run));
             } else {
-                stopped.insert(run);
+                assert!(held.stopped.insert(run, name).is_none());
             }
         }
-        assert!(runs.iter().all(|run| *run > 0));
-        assert!(runs.is_disjoint(&stopped));
-        Ok((runs, stopped))
+        assert!(held.active.iter().all(|run| *run > 0));
+        assert!(held.stopped.keys().all(|id| !held.active.contains(id)));
+        Ok(held)
     }
 
     pub fn pause(&self, is_paused: bool) -> Result<Vec<u64>> {

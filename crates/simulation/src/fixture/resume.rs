@@ -251,7 +251,7 @@ fn cut_off_at_each_step(case: Sample) -> Result<()> {
                 let task = intent::controller(&repo, &mut |_| {}).pick(&mut Held::new(), &[])?;
                 let task = task.context("lost repair")?;
                 assert_eq!(task.run, left.id);
-                let word = repo.leave(task.run)?;
+                let word = repo.leave(task.run, None)?;
                 assert!(repo.recover_workers()?.is_empty());
                 drop(word);
                 let next = Repo::open(dir.path())?;
@@ -865,7 +865,7 @@ fn stopped(
     Controller {
         repo,
         options: Options {
-            stop: || STOP.get(),
+            stop: &|| STOP.get(),
             ..options()
         },
         emit: &mut |_| {},

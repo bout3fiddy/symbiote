@@ -32,6 +32,7 @@ pub(crate) fn replay() -> Result<()> {
 #[derive(Clone, Copy)]
 pub(crate) enum Offer {
     Free,
+    Three,
     Blocked,
     Excess,
     Missing,
@@ -50,6 +51,7 @@ impl Capacity for Offer {
             blocked: matches!(self, Self::Blocked).then_some("no starts"),
             parallel_starts: match self {
                 Self::Free | Self::Exhausted => 2,
+                Self::Three => 3,
                 Self::Blocked | Self::Missing | Self::Delayed | Self::InvalidRetry => 0,
                 Self::Excess => WORKERS_MAX + 1,
             },

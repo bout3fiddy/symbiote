@@ -10,7 +10,6 @@ use symbiote_service::{Host, Settings, notify};
 
 struct Live {
     json: bool,
-    is_once: bool,
     lease: Lease,
 }
 
@@ -58,7 +57,6 @@ impl Host for Live {
     }
 
     fn leave(&self) -> Result<()> {
-        assert!(stopped() || self.is_once);
         self.lease.end()
     }
 }
@@ -87,13 +85,18 @@ pub(super) fn run(args: Attach, json: bool) -> Result<()> {
         !(automatic && args.auto_land),
         "configured GitHub delivery conflicts with local landing"
     );
+    let home = storage_home()?;
+    if args.take_over {
+        assert!(!args.once && !args.dry_run);
+        symbiote_service::take_over(&home, repo)?;
+    }
     let lease = repo.lease(LEASE_WAIT)?;
     assert!(repo.running()?);
     assert!(args.hunts_per_day > 0);
     assert!(args.usd_per_day.is_none_or(f64::is_finite));
     assert!(args.usd_per_day.is_none_or(|usd| usd > 0.0));
     let settings = Settings {
-        home: storage_home()?,
+        home,
         runtime: args.runtime,
         hunts_per_day: args.hunts_per_day,
         usd_per_day: args.usd_per_day,
@@ -104,11 +107,7 @@ pub(super) fn run(args: Attach, json: bool) -> Result<()> {
     };
     wake_on_stop(&settings, repo)?;
     end_on_panic();
-    let live = Live {
-        json,
-        is_once: settings.once,
-        lease,
-    };
+    let live = Live { json, lease };
     symbiote_service::run(repo, &settings, &live)
 }
 

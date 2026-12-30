@@ -3,7 +3,7 @@ mod delivery;
 mod look;
 mod notice;
 pub use look::{FETCH_MS_MAX, INVENTORY_MS_MAX, LOOK_AGAIN_MS, LOOK_RETRY_MS, Look, look_out};
-pub use notice::{notify, notify_all, status};
+pub use notice::{notify, notify_all, status, take_over};
 
 use anyhow::{Context, Result};
 use batch::TICK_SECS;
@@ -64,6 +64,7 @@ struct Service<'a, H> {
     repo: &'a Repo,
     settings: &'a Settings,
     host: &'a H,
+    switching: AtomicBool,
 }
 
 struct Watch<S: SignIn> {
@@ -77,6 +78,7 @@ struct Watch<S: SignIn> {
     last_sync: Option<Instant>,
     held: Held,
     leaving: BTreeSet<u64>,
+    sending: Option<u64>,
     words: Option<BTreeMap<u64, Lease>>,
 }
 
@@ -93,6 +95,7 @@ pub fn run<H: Host>(repo: &Repo, settings: &Settings, host: &H) -> Result<()> {
         repo,
         settings,
         host,
+        switching: AtomicBool::new(false),
     };
     let signal = notice::listen(&notice::socket(&settings.home, repo))?;
     if settings.once {
@@ -140,6 +143,7 @@ impl<H: Host> Service<'_, H> {
     }
 
     fn watch(&self, signal: UnixDatagram) -> Result<()> {
+        let (leaving, sending) = self.repo.inherited()?;
         let mut watch = Watch {
             signal,
             access: Login::default(),
@@ -150,14 +154,18 @@ impl<H: Host> Service<'_, H> {
             starts: 0,
             last_sync: None,
             held: Held::new(),
-            leaving: self.repo.leaving()?,
+            leaving,
+            sending,
             words: None,
         };
         let others = watch.leaving.iter().map(|run| (*run, None));
         watch.held.extend(others);
         let mut backoff = Backoff::default();
         while !self.stopped() {
-            watch.drain_signals()?;
+            watch.drain_signals(&self.switching)?;
+            if self.stopped() {
+                break;
+            }
             watch.has_news = false;
             let (reason, planned_secs) = match self.batch(&mut watch) {
                 Ok(next) => next,
@@ -190,14 +198,16 @@ impl<H: Host> Service<'_, H> {
         assert!(self.stopped() || self.settings.once);
         let mut own = watch.out();
         own.retain(|run| !watch.leaving.contains(run));
-        assert!(own.len() <= symbiote_core::schedule::WORKERS_MAX);
+        assert!(watch.workers(&own) <= symbiote_core::schedule::WORKERS_MAX);
         if let Some(words) = &mut watch.words {
             let count = words.len();
             words.retain(|run, _| own.contains(run));
             assert!(words.len() <= count);
             return Ok(());
         }
-        let words = own.into_iter().map(|run| Ok((run, self.repo.leave(run)?)));
+        let words = own
+            .into_iter()
+            .map(|run| Ok((run, self.repo.leave(run, watch.sending)?)));
         watch.words = Some(words.collect::<Result<_>>()?);
         std::fs::remove_file(notice::socket(&self.settings.home, self.repo))?;
         self.mark("stopped", 0)?;
@@ -205,7 +215,7 @@ impl<H: Host> Service<'_, H> {
     }
 
     fn stopped(&self) -> bool {
-        (self.settings.stop)()
+        self.switching.load(Ordering::Relaxed) || (self.settings.stop)()
     }
 
     fn mark(&self, event: &str, delay_secs: u64) -> Result<()> {
@@ -231,7 +241,7 @@ impl<H: Host> Service<'_, H> {
                 break;
             }
             watch.signal.set_read_timeout(Some(left.min(most)))?;
-            if watch.receive()? || is_led && self.repo.leaving()? != watch.leaving {
+            if watch.receive(&self.switching)? || is_led && self.repo.leaving()? != watch.leaving {
                 break;
             }
         }
@@ -257,6 +267,7 @@ impl<H: Host> Service<'_, H> {
         watch
             .held
             .retain(|run, round| round.is_some() || out.contains(run));
+        watch.sending = watch.sending.filter(|run| out.contains(run));
         (watch.leaving, watch.has_news) = (left, true);
         assert_eq!(watch.out(), out);
         Ok(())
@@ -297,10 +308,16 @@ fn failure_reason(error: &anyhow::Error) -> &'static str {
 }
 
 impl<S: SignIn> Watch<S> {
-    fn drain_signals(&mut self) -> Result<()> {
+    fn workers(&self, runs: &BTreeSet<u64>) -> usize {
+        let sending = self.sending.is_some_and(|id| runs.contains(&id));
+        assert!(!sending || !runs.is_empty());
+        runs.len() - usize::from(sending)
+    }
+
+    fn drain_signals(&mut self, switching: &AtomicBool) -> Result<()> {
         self.signal.set_nonblocking(true)?;
         for _ in 0..SIGNALS_PER_TICK_MAX {
-            if !self.receive()? {
+            if !self.receive(switching)? {
                 break;
             }
         }
@@ -308,12 +325,14 @@ impl<S: SignIn> Watch<S> {
         Ok(())
     }
 
-    fn receive(&mut self) -> Result<bool> {
+    fn receive(&mut self, switching: &AtomicBool) -> Result<bool> {
         use std::io::ErrorKind::{Interrupted, TimedOut, WouldBlock};
         let mut bytes = [0u8; WORK.len() + 1];
         match self.signal.recv(&mut bytes) {
             Ok(size) => {
-                if &bytes[..size] == WORK {
+                if &bytes[..size] == notice::SWITCH.as_bytes() {
+                    switching.store(true, Ordering::Relaxed);
+                } else if &bytes[..size] == WORK {
                     self.access.renew();
                     self.last_sync = None;
                 }

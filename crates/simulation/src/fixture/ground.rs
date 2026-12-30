@@ -27,7 +27,7 @@ fn pick(repo: &Repo, held: &mut Held, act: Option<Act>) -> Result<Option<Task>> 
         repo,
         options: Options {
             turn: Some(symbiote_core::Stage::Find),
-            stop: passed,
+            stop: &passed,
             ..options()
         },
         emit: &mut |_| {},

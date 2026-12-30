@@ -73,7 +73,7 @@ impl Turn {
     }
 }
 
-impl Options {
+impl Options<'_> {
     fn may_ask(&self, rank: Rank) -> bool {
         assert!(!self.urgent_only || !self.can_ask);
         assert!(!self.urgent_only || self.turn.is_none());

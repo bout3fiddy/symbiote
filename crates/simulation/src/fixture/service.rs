@@ -51,13 +51,18 @@ type Activity = (&'static str, fn(Sample) -> Result<()>);
 pub(super) fn replay() -> Result<()> {
     let case = sample(Runtime::Python);
     woken().context("a notice")?;
+    supervised().context("a failed reload")?;
     renewed().context("an interrupted sign-in")?;
     unattended(case).context("rounds without a code host")?;
-    let activities: [Activity; 16] = [
+    let activities: [Activity; 17] = [
         ("rounds with a code host", delivered),
         (
             "a long check of a delivery beside other work",
             checked_beside,
+        ),
+        (
+            "switch during a request, a verification and a merge",
+            switched,
         ),
         ("a loop that begins while another ends", followed),
         ("a full disk between steps", disk_wait),
@@ -109,6 +114,10 @@ struct Switches {
     is_fruitless: AtomicBool,
     is_held: AtomicBool,
     holds_proof: AtomicBool,
+    holds_verify: AtomicBool,
+    holds_merge: AtomicBool,
+    merges: AtomicU64,
+    three: AtomicBool,
     is_asked_on: AtomicBool,
     is_costly: AtomicBool,
     is_broken: AtomicBool,
@@ -164,6 +173,8 @@ impl Host for Stage {
             Offer::Blocked
         } else if switches.is_spent.load(Ordering::Relaxed) {
             Offer::Delayed
+        } else if switches.three.load(Ordering::Relaxed) {
+            Offer::Three
         } else {
             Offer::Free
         };
@@ -207,6 +218,10 @@ impl Host for Stage {
 
     fn show(&self, event: Event) {
         if matches!(event, Event::Dispatch { .. }) {
+            if self.upstream.switches.three.load(Ordering::Relaxed) {
+                let active = self.upstream.repo.active_steps().expect("active steps");
+                assert!(active.len() <= 3, "too many steps: {active:?}");
+            }
             copies::FULL.set(self.upstream.switches.fill_disk.load(Ordering::Relaxed));
         }
         self.report(json!(event));
@@ -238,7 +253,17 @@ impl<W: Workers> Workers for Shift<'_, W> {
             !switches.is_broken.load(Ordering::Relaxed),
             "a worker broke"
         );
+        let sent = if step.action().is_some_and(|action| !action.is_free()) {
+            Some(
+                pace.send("any", sheet.origin.as_ref())?
+                    .ok()
+                    .context("held back")?,
+            )
+        } else {
+            None
+        };
         let held = match step {
+            Step::Verify(_) => Some(&switches.holds_verify),
             Step::Prove(_) => Some(&switches.holds_proof),
             Step::Hunt => Some(&switches.is_held),
             _ => None,
@@ -250,9 +275,7 @@ impl<W: Workers> Workers for Shift<'_, W> {
             };
             ensure!((0..POLLS_MAX).any(is_free), "held too long");
         }
-        if step.action().is_some_and(|action| !action.is_free()) {
-            let sent = pace.send("any", sheet.origin.as_ref())?;
-            let sent = sent.ok().context("held back")?;
+        if let Some(sent) = sent {
             pace.settle(&sent, &Charge::Answered(1))?;
         }
         if switches.is_costly.load(Ordering::Relaxed) {
@@ -400,6 +423,10 @@ impl Remote for Upstream {
             self.push(&rival, &policy.branch)?;
             self.repo.git(&["update-ref", "-d", RIVAL])?;
         }
+        self.switches.merges.fetch_add(1, Ordering::Relaxed);
+        idle::until("permission to merge", || {
+            !self.switches.holds_merge.load(Ordering::Relaxed)
+        })?;
         if self.push(head, &policy.branch).is_err() {
             return Ok(Merge::Refused);
         }
@@ -474,6 +501,9 @@ impl Loop<'_> {
 
 impl Drop for Loop<'_> {
     fn drop(&mut self) {
+        self.switches.holds_merge.store(false, Ordering::Relaxed);
+        self.switches.holds_verify.store(false, Ordering::Relaxed);
+        self.switches.is_held.store(false, Ordering::Relaxed);
         self.stop.store(true, Ordering::Relaxed);
         let _ = notify_all(self.home);
     }
@@ -624,6 +654,56 @@ fn woken() -> Result<()> {
     notify_all(home.path())?;
     let told = sockets.map(|socket| socket.recv(&mut [0; 8]).is_ok());
     assert_eq!(told, [true, false], "woke the wrong programs");
+    Ok(())
+}
+
+fn supervised() -> Result<()> {
+    let home = tempdir()?;
+    let script = r#"set -eu
+cat > watch.py
+project=$(printf project | sha256sum | cut -d' ' -f1)
+export state=$HOME/.symbiote/repos/$project/.git/symbiote
+mkdir -p "$state"
+cat > project <<'SH'
+if [ "$1" = --take-over ]; then
+    echo '{"event":"stopped"}' > "$state/service.json"
+    exit 1
+fi
+echo '{"event":"ready","pid":'$$'}' > "$state/service.json"
+echo $$ >> starts
+exec sleep 30 >/dev/null
+SH
+ln -s /bin/sh serve
+python3 -I watch.py ./serve project &
+parent=$!
+trap 'kill "$parent" 2>/dev/null || true' EXIT
+for _ in $(seq 250); do [ -s starts ] && break; sleep 0.02; done
+old=$(cat starts)
+unlink serve
+if python3 -I watch.py; then exit 1; fi
+kill -0 "$parent" "$old"
+ln -s /bin/sh serve
+if python3 -I watch.py; then exit 1; fi
+for _ in $(seq 250); do [ "$(wc -l < starts)" -ge 2 ] && break; sleep 0.02; done
+new=$(tail -1 starts)
+kill -0 "$old" "$new"
+kill "$parent"
+wait "$parent"
+trap - EXIT
+cat starts
+"#;
+    let mut shell = Command::new("sh");
+    shell.current_dir(home.path()).env_remove("SYMBIOTE_HOME");
+    shell
+        .env("HOME", home.path())
+        .env("RUNTIME_DIRECTORY", home.path());
+    let watch = include_bytes!("../../../../boat/watch.py");
+    let output = process::run(shell.args(["-c", script]), watch.to_vec(), 128, 15)?;
+    let starts = String::from_utf8(output)?;
+    let pids: Vec<_> = starts.lines().collect();
+    assert_eq!(pids.len(), 2);
+    assert_ne!(pids[0], pids[1]);
+    assert!(pids.into_iter().all(process::is_gone));
     Ok(())
 }
 
@@ -1088,6 +1168,12 @@ fn succeed(
     act: impl FnOnce(&Loop<'_>) -> Result<()>,
 ) -> Result<()> {
     let (mut stage, heard) = Stage::new(repo, last.home, false);
+    let three = last.switches.three.load(Ordering::Relaxed);
+    stage
+        .upstream
+        .switches
+        .three
+        .store(three, Ordering::Relaxed);
     stage.lease = Some(repo.lease(LEASE_WAIT)?);
     let settings = Settings {
         stop,
@@ -1169,7 +1255,7 @@ fn inherited(case: Sample) -> Result<()> {
     assert_eq!(room, 2);
     for _ in 0..room {
         let task = controller(&repo, &mut |_| {}).pick(&mut held, &[])?;
-        words.push(repo.leave(task.context("no work")?.run)?);
+        words.push(repo.leave(task.context("no work")?.run, None)?);
     }
     assert_eq!(repo.working()?[0].action, Action::Prove);
     let settings = Settings {
@@ -1193,12 +1279,19 @@ fn abandoned(case: Sample) -> Result<()> {
     };
     let task = controller(&repo, &mut |_| {}).pick(&mut Held::new(), team.models())?;
     let run = task.context("no work")?.run;
-    let word = repo.leave(run)?;
+    let word = fs::File::create(repo.state_dir.join(format!("leaving-{run}")))?;
+    word.try_lock()?;
+    let mut old = std::process::Command::new("sleep")
+        .arg(PATIENCE.as_secs().to_string())
+        .stdout(word)
+        .spawn()?;
+    assert_eq!(repo.leaving()?, BTreeSet::from([run]));
     attached(stop!(), &repo, false, 1, |seen| {
         assert!(seen.rests()?);
         assert_eq!(repo.working()?.first().map(|job| job.id), Some(run));
         assert!(repo.recover_workers()?.is_empty(), "took a step at work");
-        drop(word);
+        old.kill()?;
+        assert!(!old.wait()?.success());
         assert_eq!(seen.until("dispatch")?["id"], run, "left it behind");
         seen.until("ready")?;
         Ok(())
@@ -1415,6 +1508,101 @@ fn connected(origin: &Repo) -> Result<Connection> {
     repo.git(&["config", "user.name", "Host"])?;
     repo.git(&["config", "user.email", "host@localhost"])?;
     Ok(connected)
+}
+
+fn switched(case: Sample) -> Result<()> {
+    let dir = tempdir()?;
+    let origin = init(dir.path(), case)?;
+    add(&origin, "other.py", case.source)?;
+    add(&origin, "third.py", case.source)?;
+    let connected = connected(&origin)?;
+    let repo = Arc::new(connected.repo.clone());
+    attached(stop!(), &repo, true, 1, |seen| {
+        seen.until("sandbox_unavailable")?;
+        let old = seen.switches;
+        let limit = r#"{"BOUNDLESS_API_KEY":{"requests_at_once":2}}"#;
+        fs::write(seen.home.join("budget.json"), limit)?;
+        old.three.store(true, Ordering::Relaxed);
+        old.is_held.store(true, Ordering::Relaxed);
+        old.holds_merge.store(true, Ordering::Relaxed);
+        old.revision.store(1, Ordering::Relaxed);
+        old.is_reachable.store(true, Ordering::Relaxed);
+        old.is_down.store(false, Ordering::Relaxed);
+        seen.wake()?;
+        let hunt = seen.until("reserved")?["path"].take();
+        let paths = [case.path, "other.py", "third.py"];
+        let paths: Vec<_> = paths.into_iter().filter(|path| hunt != *path).collect();
+        assert_eq!(seen.until("dispatch")?["action"], "hunt");
+        report(&repo, "one limit", Some(paths[0]), Some(case.probe.into()))?;
+        idle::until("a merge", || old.merges.load(Ordering::Relaxed) == 1)?;
+        old.holds_verify.store(true, Ordering::Relaxed);
+        let probe = format!("{}\nthird = 1", case.probe);
+        report(&repo, "a second limit", Some(paths[1]), Some(probe))?;
+        idle::until("a verification", || {
+            repo.active_steps()
+                .is_ok_and(|steps| steps.contains(&(3, Action::Verify)))
+        })?;
+        let notice = repo.state_dir.join("service.json");
+        let saved = fixture_bytes(&notice)?;
+        fs::write(&notice, b"{}")?;
+        assert!(symbiote_service::take_over(seen.home, &repo).is_err());
+        fs::write(&notice, saved)?;
+        symbiote_service::take_over(seen.home, &repo)?;
+        seen.until("stopped")?;
+        assert!(!seen.stop.load(Ordering::Relaxed));
+        assert_eq!(repo.inherited()?, (BTreeSet::from([1, 2, 3]), Some(2)));
+        let pace = Pace::acquire_in(seen.home, None)?;
+        let second = pace.send("any", None)?.ok().context("lost a request")?;
+        assert!(pace.send("any", None)?.is_err(), "ignored the old request");
+        pace.settle(&second, &Charge::Refused)?;
+        report(&repo, "another limit", None, None)?;
+        report(
+            &repo,
+            "more work",
+            Some(case.path),
+            Some(format!("{}\nx = 2", case.probe)),
+        )?;
+        succeed(stop!(), &repo, seen, |next| overlap(seen, next))?;
+        assert_eq!(old.merges.load(Ordering::Relaxed), 1);
+        assert!(
+            seen.heard
+                .try_iter()
+                .all(|event| event["event"] != "dispatch")
+        );
+        Ok(())
+    })
+}
+
+fn overlap(seen: &Loop<'_>, next: &Loop<'_>) -> Result<()> {
+    let repo = seen.repo;
+    assert_eq!(next.until("dispatch")?["id"], 4);
+    assert_eq!(repo.leaving()?.len(), 3);
+    let active = "SELECT json_quote(id) FROM request WHERE run = 1 AND next_ms IS NULL
+        AND charge IS NULL";
+    assert_eq!(store(seen.home).read::<u64>(active, [])?.len(), 1);
+    seen.switches.is_held.store(false, Ordering::Relaxed);
+    seen.switches.holds_verify.store(false, Ordering::Relaxed);
+    idle::until("the last delivery alone", || {
+        repo.leaving().is_ok_and(|left| left == BTreeSet::from([2]))
+    })?;
+    seen.switches.holds_merge.store(false, Ordering::Relaxed);
+    idle::until("the old loop to end", || {
+        repo.leaving().is_ok_and(|left| left.is_empty())
+    })?;
+    assert_eq!(seen.switches.merges.load(Ordering::Relaxed), 1);
+    assert_eq!(next.switches.merges.load(Ordering::Relaxed), 0);
+    assert!(fixes(repo, true)?.contains(&2) || repo.inspect(2, false)?["delivery"].is_object());
+    for (id, action, result) in [(1, "hunt", "found"), (3, "verify", "passed")] {
+        let run = repo.inspect(id, false)?;
+        let stages = run["stages"].as_array().context("missing stages")?;
+        let done: Vec<_> = stages
+            .iter()
+            .filter(|stage| stage["action"] == action)
+            .collect();
+        assert_eq!(done.len(), 1);
+        assert_eq!(done[0]["result"], result);
+    }
+    Ok(())
 }
 
 fn checked_beside(case: Sample) -> Result<()> {

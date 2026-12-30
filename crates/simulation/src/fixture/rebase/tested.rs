@@ -503,7 +503,7 @@ fn approved(case: Sample, limit: u32, end: Outcome) -> Result<()> {
         let task = controller.pick(&mut Held::new(), team.models())?;
         let task = task.context("missing step")?;
         assert_eq!(repo.working()?[0].action, action);
-        controller.options.stop = || true;
+        controller.options.stop = &|| true;
         assert!(controller.work(task, &mut team)?.is_continue());
     }
     let policy = dir.path().join(".git/policy.json");
