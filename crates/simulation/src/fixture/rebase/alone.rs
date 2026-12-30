@@ -70,7 +70,7 @@ fn settle(run: &mut Burst, until: Option<u64>) -> Result<()> {
     for _ in 0..4 * SETTLE_STEPS_MAX {
         run.repo = Repo::open(&run.repo.root)?;
         assert!(run.repo.recover_workers()?.is_empty());
-        let Some(next) = run.repo.due_delivery(u64::MAX, &|_| false)? else {
+        let Some(next) = run.due()? else {
             assert_eq!(until, None);
             return Ok(());
         };

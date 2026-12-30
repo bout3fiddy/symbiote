@@ -8,6 +8,8 @@ enum Main {
     Fails,
     FailsLate,
     Cancelled,
+    Overtaken,
+    Earlier,
     Blames,
     RedTwice,
     RedThrice,
@@ -33,6 +35,8 @@ pub(super) fn replay(case: Sample) -> Result<()> {
         Main::Fails,
         Main::FailsLate,
         Main::Cancelled,
+        Main::Overtaken,
+        Main::Earlier,
         Main::Blames,
         Main::RedTwice,
         Main::RedThrice,
@@ -82,12 +86,44 @@ fn burst(case: Sample, main: Main) -> Result<()> {
         Main::Passes => passes(run, first, second),
         Main::Fails => fails(run, first, second),
         Main::Cancelled => cancelled(run, first),
+        Main::Overtaken | Main::Earlier => later(run, first, second, main),
         Main::Blames => blames(run, second),
         Main::RedTwice => confirms(run, (first, second), &[104, 106], None),
         Main::RedThrice => confirms(run, (first, second), &[104, 106, 108], None),
         Main::RedRuns => confirms(run, (first, second), &[105, 106, 108], Some(104)),
         _ => overtakes(run, (first, second), main == Main::FailsLate),
     }
+}
+
+fn later(mut run: Burst, first: u64, second: u64, main: Main) -> Result<()> {
+    let earlier = run.host.main.clone();
+    run.host.branch_running = false;
+    run.step(second)?;
+    assert_eq!(run.host.merges, 2);
+    let own = if main == Main::Earlier {
+        run.host.told.insert(earlier, Gate::Passed);
+        run.step(second)?;
+        assert_eq!(fixes(&run.repo, true)?, [second], "ignored a late pass");
+        "passed"
+    } else {
+        run.host.main = "c".repeat(40);
+        let merged = std::mem::take(&mut run.host.merged);
+        run.host.told.insert(run.host.main.clone(), Gate::Passed);
+        run.step(second)?;
+        assert_eq!(fixes(&run.repo, true)?, [first, second], "unrelated pass");
+        run.host.merged = merged;
+        run.host.main = "d".repeat(40);
+        "running"
+    };
+    run.host.told.insert(run.host.main.clone(), Gate::Passed);
+    run.step(second)?;
+    assert!(run.repo.approvals()?.is_empty(), "waited past a green main");
+    for id in [first, second] {
+        let receipt = &run.repo.inspect(id, false)?["delivery"];
+        assert_eq!(receipt["outcome"], "landed");
+        assert_eq!([&receipt["own"], &receipt["gate"]], [own, "passed"]);
+    }
+    Ok(())
 }
 
 fn crowd(run: &mut Burst, first: u64) -> Result<()> {
@@ -248,6 +284,11 @@ fn cancelled(mut run: Burst, first: u64) -> Result<()> {
 
 fn blames(mut run: Burst, second: u64) -> Result<()> {
     (run.host.branch_running, run.host.red) = (false, true);
+    for _ in 0..TRIES_MAX {
+        let held = run.step(second)?;
+        assert_eq!(held["pending"]["tries"], 0, "blamed before main finished");
+    }
+    run.host.told.insert(run.host.main.clone(), Gate::Passed);
     let failed = run.step(second)?;
     assert_eq!(failed["pending"]["phase"], "preparing", "held up the line");
     run.step(second)?;

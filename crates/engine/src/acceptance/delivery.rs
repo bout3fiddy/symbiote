@@ -9,19 +9,18 @@ const REDS_SURE: usize = 3;
 struct Observation {
     current: String,
     branch: Option<String>,
-    own: Gate,
     gate: Gate,
     next: Next,
 }
 
 impl Observation {
     fn waiting(job: &Approval) -> Self {
-        assert!(job.phase.sha().is_some());
+        assert!(matches!(job.phase, Phase::Checking(_)));
+        assert!(job.blocked_ms.is_none());
         assert_ne!(job.phase.sha(), Some(&*job.base));
         Self {
             current: job.base.clone(),
             branch: None,
-            own: Gate::Running,
             gate: Gate::Running,
             next: Next::Wait,
         }
@@ -112,8 +111,12 @@ impl Repo {
     fn drive(&self, fix: &mut Claimed, remote: &mut impl Remote) -> Result<Step> {
         let main = Main::read(&self.store().open()?)?;
         assert_eq!(fix.row.merged().is_some(), fix.job.is_merged());
-        if let Some(Err(error)) = fix.row.merged().map(|head| self.follow_main(head)) {
-            eprintln!("Main stays as it was: {error:#}");
+        if let Some(head) = fix.row.merged() {
+            let newest = main.merged.first();
+            ensure!(newest == Some(&fix.row), "the delivery went on");
+            if let Err(error) = self.follow_main(head) {
+                eprintln!("Main stays as it was: {error:#}");
+            }
         }
         let observed = self.observe(fix, remote)?;
         assert!(observed.next != Next::Rebase || !fix.job.is_merged());
@@ -212,17 +215,15 @@ impl Repo {
         remote: &mut impl Remote,
         observed: Observation,
     ) -> Result<Step> {
-        let is_sent = matches!(fix.job.phase, Phase::Checking(_));
+        let is_red = observed.gate == Gate::Failed;
         let current = &observed.current;
-        if is_sent
+        if is_red
             && fix.job.blocked_ms.is_none()
-            && observed.own == Gate::Failed
             && let ended @ Step::Ended(_) = self.settle_failure(fix, main, remote, current)?
         {
             return Ok(ended);
         }
         let is_displaced = fix.job.phase.sha().is_some();
-        let is_red = observed.own == Gate::Failed;
         let stays_alone = is_red || fix.job.refused.is_some();
         if is_displaced {
             self.release(fix, is_red, true)?;
@@ -265,7 +266,8 @@ impl Repo {
         };
         if own == Gate::Running
             && job.blocked_ms.is_none()
-            && (job.is_merged() || !overdue(job.sent_ms, crate::now_ms()?))
+            && !job.is_merged()
+            && !overdue(job.sent_ms, crate::now_ms()?)
         {
             return Ok(Observation::waiting(job));
         }
@@ -275,13 +277,8 @@ impl Repo {
             self.write_allowed(fix.id, job)?;
         }
         let is_unsure = own != Gate::Passed || !job.is_merged();
-        let ancestor = match &job.phase {
-            Phase::Publishing(head)
-            | Phase::Checking(head)
-            | Phase::Merging(head)
-            | Phase::Monitoring(head)
-                if is_unsure && current != job.base && current != *head =>
-            {
+        let ancestor = match job.phase.sha() {
+            Some(head) if is_unsure && current != job.base && current != head => {
                 remote.contains(policy, head, &current)?
             }
             _ => false,
@@ -292,10 +289,10 @@ impl Repo {
             None
         };
         assert!(!ancestor || current != job.base);
-        let is_newer = ancestor && matches!(job.phase, Phase::Monitoring(_));
-        let gate = match is_newer {
-            true => remote.checks(policy, &policy.branch, &current)?,
-            false => own,
+        let gate = if ancestor && job.is_merged() {
+            remote.checks(policy, &policy.branch, &current)?
+        } else {
+            own
         };
         let next = job
             .phase
@@ -309,11 +306,11 @@ impl Repo {
         if next == Next::Rebase {
             assert_ne!(job.base, current);
             assert!(!job.is_merged());
+            assert_eq!(gate, own);
         }
         Ok(Observation {
             current,
             branch,
-            own,
             gate,
             next,
         })
@@ -366,12 +363,15 @@ impl Repo {
             }
             Next::Wait => {}
         }
-        if fix.job.is_merged()
-            && matches!(next, Next::Merge | Next::Monitor)
-            && let Err(error) =
-                self.confirm_earlier(&main.merged, &fix.policy, remote, &observed.current)
-        {
-            eprintln!("Earlier merges stay unconfirmed: {error:#}");
+        if fix.job.is_merged() {
+            let earlier = match next {
+                Next::Wait => &main.merged[1..],
+                _ => &main.merged[..],
+            };
+            let confirmed = self.confirm_earlier(earlier, &fix.policy, remote, &observed.current);
+            if let Err(error) = confirmed {
+                eprintln!("Earlier merges stay unconfirmed: {error:#}");
+            }
         }
         assert_eq!(fix.row.run, Some(fix.id));
         assert!(next != Next::Publish || fix.job.phase.sha().is_some());
@@ -388,9 +388,6 @@ impl Repo {
     ) -> Result<Step> {
         let (policy, gate) = (&fix.policy, observed.gate);
         assert!(matches!(gate, Gate::Passed | Gate::Failed));
-        assert_ne!(observed.own, Gate::Running);
-        let is_ours = main.merged.first() == Some(&fix.row);
-        ensure!(is_ours, "the delivery went on");
         assert!(fix.job.is_merged());
         if gate == Gate::Failed && remote.rerun(policy, &observed.current)? {
             return Ok(Step::Reruns);

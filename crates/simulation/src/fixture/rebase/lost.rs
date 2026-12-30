@@ -29,6 +29,9 @@ fn stuck(case: Sample) -> Result<()> {
     let now = symbiote_engine::now_ms()?;
     assert_eq!(repo.write(shared::RATE, (repair, "critical", now))?, 1);
     assert_eq!(repo.due_delivery(now, &|_| false)?, Some(repair));
+    for id in [first, second, third] {
+        assert_eq!(repo.write(shared::RATE, (id, "critical", 1))?, 1);
+    }
     repo.wake_deliveries()?;
     assert_eq!(repo.due_delivery(now, &|_| false)?, Some(repair));
     let mut host = MemHost::at(repo.base()?.head);

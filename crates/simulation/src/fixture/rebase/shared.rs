@@ -145,7 +145,7 @@ impl Pair {
 
     pub(super) fn settle(&mut self) -> Result<()> {
         for _ in 0..TURNS_MAX {
-            let Some(id) = self.run.repo.due_delivery(u64::MAX, &|_| false)? else {
+            let Some(id) = self.run.due()? else {
                 ensure!(self.run.repo.approvals()?.is_empty(), "left a fix behind");
                 return Ok(());
             };
@@ -241,10 +241,7 @@ fn meets(case: Sample, event: Event) -> Result<()> {
     let is_shared = rider != pair.run.repo.base()?.head;
     assert_eq!(is_shared, event != Event::Overlaps);
     if is_shared {
-        assert_eq!(
-            pair.run.repo.due_delivery(u64::MAX, &|_| false)?,
-            Some(pair.ids[0])
-        );
+        assert_eq!(pair.run.due()?, Some(pair.ids[0]));
         let alone = pair.step(pair.ids[1]);
         assert!(alone.is_err(), "a rider went its own way");
     }
@@ -364,7 +361,7 @@ fn several(case: Sample, event: Event) -> Result<()> {
     let (mut run, ids) = many(dir.path(), case, event)?;
     let mut links = vec![];
     for _ in 0..TURNS_MAX {
-        let Some(id) = run.repo.due_delivery(u64::MAX, &|_| false)? else {
+        let Some(id) = run.due()? else {
             break;
         };
         let pushed = run.host.published.len();
@@ -595,7 +592,7 @@ fn cut(mut pair: Pair, is_behind: bool, saves: u64, lost: u32) -> Result<(bool, 
     fuse::refuel(&pair.run.repo.store(), saves)?;
     let mut is_cut = false;
     for _ in 0..TURNS_MAX {
-        let Some(id) = pair.run.repo.due_delivery(u64::MAX, &|_| false)? else {
+        let Some(id) = pair.run.due()? else {
             break;
         };
         if let Err(why) = pair.step(id) {

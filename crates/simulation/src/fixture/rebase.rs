@@ -652,7 +652,7 @@ pub(super) struct MemHost {
     chain: BTreeMap<String, (String, String)>,
     pub(super) red: bool,
     told: BTreeMap<String, Gate>,
-    main_running: bool,
+    pub(super) main_running: bool,
     branch_running: bool,
     failures: u32,
     naming: Naming,

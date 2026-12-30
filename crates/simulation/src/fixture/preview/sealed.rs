@@ -699,7 +699,20 @@ fn broken_after_move() -> Result<()> {
     intent::commit(&repo, "types.ts", Some("process.exit(1)\n"))?;
     let mut host = MemHost::at(repo.base()?.head);
     host.red = true;
-    for _ in 0..2 {
+    let parked = sent(&repo, id, &mut host)?;
+    assert!(parked["pending"]["blocked_ms"].is_number());
+    let prior = "INSERT INTO run (id, record, proof, written)
+        SELECT 101, json_set(record, '$.run.id', 101), proof, 101 FROM run WHERE id = ?1";
+    assert_eq!(repo.write(prior, [id])?, 1);
+    let watching = "INSERT INTO line (kind, same, words, added_by, run, body)
+        SELECT kind, '101', words, added_by, 101, json_set(body, '$.merged_nr', 1,
+            '$.phase', json_object('monitoring', body ->> '$.base'), '$.base', ?2,
+            '$.left.id', 101, '$.blocked_ms', NULL, '$.proven_on', NULL,
+            '$.branch', format('symbiote/101-%.12s', body ->> '$.commit'))
+        FROM line WHERE kind = 'approval' AND run = ?1";
+    assert_eq!(repo.write(watching, (id, run.ticket.base.head))?, 1);
+    for running in [false, true, true] {
+        host.main_running = running;
         let held = sent(&repo, id, &mut host)?;
         assert!(held["pending"]["blocked_ms"].is_number(), "{held}");
         assert_eq!(held["pending"]["tries"], 0);

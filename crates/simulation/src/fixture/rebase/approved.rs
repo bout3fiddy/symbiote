@@ -52,6 +52,12 @@ fn due(repo: &Repo, wait_ms: u64) -> Result<Option<u64>> {
     repo.due_delivery(now_ms()? + wait_ms, &|_| false)
 }
 
+impl Burst {
+    pub(super) fn due(&self) -> Result<Option<u64>> {
+        due(&self.repo, LATER_MS)
+    }
+}
+
 fn by_hand(case: Sample) -> Result<()> {
     let dir = tempdir()?;
     let repo = init(dir.path(), case)?;
@@ -116,7 +122,7 @@ fn at_once(case: Sample) -> Result<()> {
 
 fn both_land(run: &mut Burst, ids: [u64; 2]) -> Result<()> {
     for _ in 0..4 * SETTLE_STEPS_MAX {
-        let Some(id) = run.repo.due_delivery(u64::MAX, &|_| false)? else {
+        let Some(id) = run.due()? else {
             break;
         };
         run.step(id)?;
@@ -195,7 +201,7 @@ fn outrun(case: Sample, before: Before) -> Result<()> {
         Before::Passes => (None, (2, 2)),
         Before::Cancelled => (None, (3, 4)),
         Before::Runs => (Some(0), (3, 4)),
-        Before::Ours => (Some(1), (3, 5)),
+        Before::Ours => (Some(0), (3, 5)),
     };
     assert_eq!((moves, run.host.published.len()), checks, "{last}");
     if let Some(tries) = ends {

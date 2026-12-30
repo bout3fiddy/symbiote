@@ -128,7 +128,7 @@ pub fn due(open: &[Open], now_ms: u64) -> Option<u64> {
     let order = |fix: &&Open| {
         let Priority { harm, since_ms } = fix.priority;
         let pending = !matches!(fix.place, Place::Merged(_));
-        (pending, harm, fix.place == Place::InLine, since_ms, fix.id)
+        (pending, harm, fix.place != Place::InLine, since_ms, fix.id)
     };
     let due = turns(open, now_ms).filter(is_due).min_by_key(order)?;
     assert!(due.id > 0);
@@ -276,9 +276,10 @@ impl Phase {
         if let Self::Monitoring(sha) = self {
             return match gate {
                 Gate::Passed => Learn,
+                Gate::Running => Wait,
                 _ if current != sha && !ancestor => Stale,
                 Gate::Failed => Learn,
-                _ => Wait,
+                Gate::Missing => Wait,
             };
         }
         if let Self::Publishing(sha) | Self::Merging(sha) | Self::Checking(sha) = self
