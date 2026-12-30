@@ -16,6 +16,28 @@ const TURNED: &str = "const Math = { max: globalThis.Math.min, min: globalThis.M
 
 pub(super) fn replay() -> Result<()> {
     let case = sample(Runtime::Bun);
+    let linted = Sample {
+        metadata: LINTED,
+        ..case
+    };
+    let cases: [fn(Sample) -> Result<()>; 8] = [
+        |case| answered(case).context("a repair cut off after its answer"),
+        |_| checks(sample(Runtime::Bun)),
+        waits,
+        |case| beside(case).context("another repair of the same file"),
+        |case| crowded(case).context("more held repairs than open runs"),
+        |case| gone(case, TURNED, "mended\n").map(drop),
+        |case| {
+            gone(case, TURNED, "Math.min.n\n")
+                .context("a draft that breaks a check over a fixed bug")
+                .map(drop)
+        },
+        changed,
+    ];
+    abreast(&cases, |play| play(linted)).map(drop)
+}
+
+fn checks(case: Sample) -> Result<()> {
     let is_patched = format!(
         "if grep -qF '{}' {}; then exit 3; fi",
         case.after, case.path
@@ -41,16 +63,10 @@ pub(super) fn replay() -> Result<()> {
     let checks = [format!("{is_plain}; {one}"), format!("{is_patched}; {two}")];
     let checks = checks.each_ref().map(String::as_str);
     judged(case, &checks, None, [5, 2]).context("two checks that failed on main once")?;
-    let case = Sample {
-        metadata: LINTED,
-        ..case
-    };
-    waits(case)?;
-    answered(case).context("a repair cut off after its answer")?;
-    beside(case).context("another repair of the same file")?;
-    crowded(case).context("more held repairs than open runs")?;
-    gone(case, TURNED, "mended\n")?;
-    gone(case, TURNED, "Math.min.n\n").context("a draft that breaks a check over a fixed bug")?;
+    Ok(())
+}
+
+fn changed(case: Sample) -> Result<()> {
     let kept = gone(case, ADDED, "mended\n").context("a bug that fails in another way")?;
     let (last, steps) = resume::next_round(&kept.1, case, "supported")?;
     assert_eq!(last.outcome, Outcome::Ready);

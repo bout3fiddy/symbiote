@@ -7,6 +7,7 @@ use std::thread::{Builder, Scope, available_parallelism, scope};
 const THREADS_MIN: usize = 4;
 const THREADS_MAX: usize = 32;
 const GROUP_MAX: usize = 8;
+const GROUPS_MAX: usize = 3;
 const JOBS_MAX: usize = 4096;
 
 static HIRED: AtomicUsize = AtomicUsize::new(0);
@@ -15,6 +16,7 @@ struct Jobs<'a, T, R, F> {
     all: &'a [T],
     next: AtomicUsize,
     threads: usize,
+    groups: usize,
     hired: &'a AtomicUsize,
     play: F,
     told: SyncSender<Result<R>>,
@@ -27,7 +29,8 @@ impl<T: Sync, R: Send, F: Fn(&T) -> Result<R> + Sync> Jobs<'_, T, R, F> {
             let Some(job) = self.all.get(nr) else {
                 return;
             };
-            if nr + 1 < self.all.len() {
+            let next = nr + 1;
+            if next < self.all.len() && (next < GROUPS_MAX || next >= self.groups) {
                 self.hire(scope);
             }
             let ended = catch_unwind(AssertUnwindSafe(|| (self.play)(job)));
@@ -60,17 +63,38 @@ pub(crate) fn abreast<T: Sync, R: Send>(
     all: &[T],
     play: impl Fn(&T) -> Result<R> + Sync,
 ) -> Result<Vec<R>> {
-    let threads = 2 * available_parallelism()?.get();
-    run(all, play, &HIRED, threads.clamp(THREADS_MIN, THREADS_MAX))
+    let threads = available_parallelism()?.get();
+    run(
+        all,
+        play,
+        &HIRED,
+        threads.clamp(THREADS_MIN, THREADS_MAX),
+        0,
+    )
 }
 
 pub(crate) fn independent<T: Sync, R: Send>(
     all: &[T],
     play: impl Fn(&T) -> Result<R> + Sync,
 ) -> Result<Vec<R>> {
+    grouped(all, play, 0)
+}
+
+pub(crate) fn grouped<T: Sync, R: Send>(
+    all: &[T],
+    play: impl Fn(&T) -> Result<R> + Sync,
+    groups: usize,
+) -> Result<Vec<R>> {
+    assert!(groups <= all.len());
     let extra = available_parallelism()?.get().saturating_sub(1);
     let hired = AtomicUsize::new(0);
-    let result = run(all, play, &hired, extra.clamp(THREADS_MIN, GROUP_MAX - 1));
+    let result = run(
+        all,
+        play,
+        &hired,
+        extra.clamp(THREADS_MIN, GROUP_MAX - 1),
+        groups,
+    );
     assert_eq!(hired.into_inner(), 0);
     result
 }
@@ -80,6 +104,7 @@ fn run<T: Sync, R: Send>(
     play: impl Fn(&T) -> Result<R> + Sync,
     hired: &AtomicUsize,
     threads: usize,
+    groups: usize,
 ) -> Result<Vec<R>> {
     assert!((THREADS_MIN..=THREADS_MAX).contains(&threads));
     assert!((1..=JOBS_MAX).contains(&all.len()));
@@ -88,6 +113,7 @@ fn run<T: Sync, R: Send>(
         all,
         next: AtomicUsize::new(0),
         threads,
+        groups,
         hired,
         play,
         told,

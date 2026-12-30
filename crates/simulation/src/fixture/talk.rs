@@ -50,7 +50,7 @@ pub(super) fn replay() -> Result<()> {
     let calls = (1..=whole.calls).flat_map(|at| [End::AtCall(at), End::NoStart(at)]);
     let replies = (1..=count).flat_map(|at| [End::BeforeReply(at), End::AfterReply(at)]);
     let ends: Vec<_> = calls.chain(replies).collect();
-    abreast(&ends, |end| {
+    crate::abreast::independent(&ends, |end| {
         let turn = turns.iter().rev().find(|turn| turn.before(*end));
         let ended = lives(*end, turn, &mut vec![]).with_context(|| format!("{end:?}"))?;
         check(&whole, &ended, *end);

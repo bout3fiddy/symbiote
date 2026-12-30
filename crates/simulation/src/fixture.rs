@@ -475,7 +475,9 @@ impl Choice {
         let place = |name: &str| LONG.iter().position(|long| *long == name);
         scenes.sort_by_key(|(name, _)| place(name).unwrap_or(LONG.len()));
         let own = scenes.into_iter().skip(part - 1).step_by(parts);
-        own.filter(|(name, _)| name.contains(&self.only)).collect()
+        let mut selected: Vec<_> = own.filter(|(name, _)| name.contains(&self.only)).collect();
+        selected.sort_by_key(|(name, _)| !matches!(*name, "idle command" | "broken base"));
+        selected
     }
 }
 
@@ -485,10 +487,13 @@ fn side_by_side(scenes: &[Scene]) -> Result<()> {
         let ended = std::panic::catch_unwind(scene);
         let ended = ended.unwrap_or_else(|_| Err(anyhow!("panicked")));
         let word = ["failed", "passed"][usize::from(ended.is_ok())];
-        eprintln!("{name}: {word} in {} s", began.elapsed().as_secs());
+        eprintln!("{name}: {word} in {:.3} s", began.elapsed().as_secs_f64());
         ended.context(*name)
     };
-    abreast(scenes, play).map(drop)
+    let groups = scenes.partition_point(|(name, _)| {
+        matches!(*name, "idle command" | "broken base") || LONG.contains(name)
+    });
+    crate::abreast::grouped(scenes, play, groups).map(drop)
 }
 
 pub fn replay(choice: &Choice) -> Result<Option<Replay>> {

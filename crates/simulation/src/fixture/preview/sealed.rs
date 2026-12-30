@@ -644,46 +644,57 @@ fn everywhere() -> Result<()> {
 }
 
 pub(in super::super) fn replay() -> Result<()> {
-    broken_after_move()?;
-    moved("other.ts", |_| "export const extra = 1\n".into(), "landed")?;
-    moved(
-        "bun.lock",
-        |lock| lock.replace("left@1.0.0", "left@1.0.1"),
-        "stale",
-    )?;
-    moved("bun.lock", str::to_owned, "stale")?;
-    moved("new.test.ts", |_| HELD.into(), "stale")?;
-    let with = |variant| Case { variant, ..PLAIN };
-    let dir = tempdir()?;
-    sealed(&project(dir.path(), with("big"))?)?;
-    kept_rows()?;
-    shared_lock(&project(tempdir()?.path(), with("young"))?)?;
-    retired()?;
-    scheduled()?;
-    survivors()?;
-    refusal_kept()?;
-    partly()?;
-    twice()?;
-    everywhere()?;
-    for variant in ["young", "unpublished", "rewrites"] {
-        waits(variant)?;
-    }
+    parts(&[
+        broken_after_move,
+        || sealed(&project(tempdir()?.path(), variant("big"))?),
+        kept_rows,
+        || shared_lock(&project(tempdir()?.path(), variant("young"))?),
+        retired,
+        scheduled,
+        survivors,
+        refusal_kept,
+        partly,
+        twice,
+        everywhere,
+        || waits("young"),
+        || waits("unpublished"),
+        || waits("rewrites"),
+        || moved("other.ts", |_| "export const extra = 1\n".into(), "landed"),
+        || {
+            moved(
+                "bun.lock",
+                |lock| lock.replace("left@1.0.0", "left@1.0.1"),
+                "stale",
+            )
+        },
+        || moved("bun.lock", str::to_owned, "stale"),
+        || moved("new.test.ts", |_| HELD.into(), "stale"),
+        rejected,
+        || set_up(variant("own-setup")),
+        installed_anew,
+        broken_before,
+        compared,
+    ])
+}
+
+fn variant(variant: &'static str) -> Case {
+    Case { variant, ..PLAIN }
+}
+
+fn rejected() -> Result<()> {
     let broken = Case {
         tested: "4.3.6",
         ..PLAIN
     };
     let failed = ["resolved", "checks_failed"];
-    for case in [broken, with("stale"), with("impostor")] {
+    for case in [broken, variant("stale"), variant("impostor")] {
         turned_down(case, Says::Yes, Outcome::Regression, &failed)?;
     }
     let refused = ["checks_failed"];
-    turned_down(with("foreign"), Says::Yes, Outcome::NoRepair, &refused)?;
+    turned_down(variant("foreign"), Says::Yes, Outcome::NoRepair, &refused)?;
     let due = ["resolved", "passed", "rejected"];
     turned_down(PLAIN, Says::No, Outcome::Rejected, &due)?;
-    set_up(with("own-setup"))?;
-    installed_anew()?;
-    broken_before()?;
-    compared()
+    Ok(())
 }
 
 fn broken_after_move() -> Result<()> {
