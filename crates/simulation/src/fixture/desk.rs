@@ -34,7 +34,8 @@ pub(super) fn replay() -> Result<()> {
     checks_shown((&plan, &snapshot), case)?;
     machine_fails((&plan, &snapshot), case)?;
     after_hand_in((&mut plan, &snapshot), case)?;
-    odd_hand_ins(&repo, case)
+    odd_hand_ins(&repo, case)?;
+    numbered(&repo, (&plan, &snapshot)).context("numbered tests")
 }
 
 pub(super) struct Watched {
@@ -124,6 +125,9 @@ impl Model for Typist {
     fn complete(&mut self, input: Request<'_>) -> Result<Response> {
         model::scripted(input, |request| {
             let messages = request["messages"].as_array().context("missing messages")?;
+            if request.to_string().contains("replaces the earlier patch") {
+                assert!(!request.to_string().contains("prior vote"));
+            }
             let is_new = |one: &&Value| one["role"] != "assistant";
             let new = messages.iter().rev().take_while(is_new);
             let new = new.filter_map(|one| one["content"].as_str().map(str::to_owned));
@@ -319,7 +323,11 @@ fn reviewed(place: (&Plan, &Snapshot), case: Sample) -> Result<()> {
     let mut no = json!({"approve":false,"reason":"regression","summary":"worse"});
     no["differences"] = worse.clone();
     for (own, count) in [
-        ("echo mine >own.test.ts", 1),
+        (
+            "echo mine >own.test.ts; echo verdict >notes.txt; echo product >range.ts",
+            1,
+        ),
+        ("echo verdict >notes.txt", 0),
         ("seq 9999 >own.test.ts", 0),
         ("true", 0),
     ] {
@@ -335,6 +343,7 @@ fn reviewed(place: (&Plan, &Snapshot), case: Sample) -> Result<()> {
         );
         assert_eq!(told.tests.len(), count, "{own}: {told:?}");
         assert_eq!(told.tests.concat().contains("+mine"), count > 0);
+        assert!(!told.tests.concat().contains("product"));
         assert!(
             !json!(told).to_string().contains(NOTE),
             "took a yes for a no"
@@ -344,6 +353,84 @@ fn reviewed(place: (&Plan, &Snapshot), case: Sample) -> Result<()> {
     assert_eq!(reply?, Reply::Judge(false));
     assert!(sheet.correction.is_some(), "no word for the hunter");
     assert!(sheet.shown.is_empty(), "{:?}", sheet.shown);
+    Ok(())
+}
+
+fn lose_copies(repo: &Repo) -> Result<()> {
+    let sql = "SELECT record -> '$.copy' FROM talk WHERE record ->> '$.original' IS NOT NULL";
+    let names = repo.read::<String>(sql, [])?;
+    assert!(!names.is_empty());
+    for name in names {
+        assert_eq!(FOLDERS.call(&["drop", &name], vec![], [0, 0], 10)?.code, 0);
+        assert!(!FOLDERS.project(&name).exists());
+    }
+    Ok(())
+}
+
+fn numbered(repo: &Repo, (plan, snap): (&Plan, &Snapshot)) -> Result<()> {
+    let case = sample(Runtime::Bun);
+    let Step::Repair(proof) = proven(case) else {
+        unreachable!()
+    };
+    let edit = whole(snap.path(), case.fix())?;
+    let step = super::panel::list(plan, Step::Review(Candidate { proof, edit }), 2);
+    let origin = super::panel::begun(repo, 1)?;
+    let mut team = Team {
+        sandbox: Desk(Watched::new(None)),
+        model: Typist {
+            heard: vec![],
+            says: vec![
+                json!([format!(
+                    "echo left >{0}.0; echo right >{0}.1; echo note >notes.txt; \
+                echo source >range.ts; echo unrelated >own.test.ts",
+                    snap.probe_path
+                )]),
+                json!({"approve":false,"bugs":[0,1],"reason":"regression","summary":"prior vote"}),
+                json!({"bugs":[{"nr":0,"approve":true,"reason":"supported"},
+                {"nr":1,"approve":true,"reason":"supported"}]}),
+            ],
+        },
+    };
+    let sheet = || Sheet {
+        origin: Some(origin.clone()),
+        ..Sheet::default()
+    };
+    let mut first = sheet();
+    let answer = team.execute(&step, plan, snap, &mut first)?;
+    assert_eq!(answer, Reply::Review(false));
+    let tests = [0, 1].map(|nr| first.shown[&nr].tests.concat());
+    for (nr, own) in tests.iter().enumerate() {
+        let added = own.lines().rfind(|line| line.starts_with('+'));
+        assert_eq!(added, Some(["+left", "+right"][nr]));
+        assert_eq!(own.matches("diff --git").count(), 1);
+    }
+    lose_copies(repo)?;
+    team.model.says.clear();
+    let mut again = sheet();
+    let answer = team.execute(&step, plan, snap, &mut again)?;
+    assert_eq!(answer, Reply::Review(false));
+    assert_eq!(again.shown, first.shown, "lost tests with the copy");
+    let mut revised = sheet();
+    revised.tests = vec![tests[0].clone()];
+    revised.origin = Some(Origin {
+        step: "new".into(),
+        ..origin
+    });
+    let yes = json!({"approve":true,"bugs":[],"reason":"supported"});
+    let rest = json!({"bugs":[{"nr":0,"approve":true,"reason":"supported"},
+        {"nr":1,"approve":true,"reason":"supported"}]});
+    team.model.says = vec![yes, rest];
+    team.model.heard.clear();
+    assert_eq!(
+        team.execute(&step, plan, snap, &mut revised)?,
+        Reply::Review(true)
+    );
+    assert_eq!(team.model.heard.len(), 2);
+    for messages in team.model.heard {
+        let text = messages.concat();
+        assert!(text.contains("+left") && !text.contains("prior vote"));
+        assert!(text.contains("replaces the earlier patch"));
+    }
     Ok(())
 }
 

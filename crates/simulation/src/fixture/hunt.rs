@@ -232,7 +232,8 @@ fn draft(told: &str) -> Value {
 fn judged(verdict: &str, request: &str, is_corrected: bool) -> Value {
     let (asked, told) = request.split_once('\n').unwrap_or_default();
     let told: Value = serde_json::from_str(told).unwrap_or_default();
-    let is_told = asked.contains("a probe in which nobody did that");
+    let is_told = asked.contains("a claim about a route nobody can take")
+        && asked.contains("probe sets it up wrongly, use \"invalid_probe\"");
     let rule = &told["invariant"];
     let own = [&told["definition"], &told["quote"]].into_iter();
     let own = own.filter_map(Value::as_str).next().unwrap_or_default();

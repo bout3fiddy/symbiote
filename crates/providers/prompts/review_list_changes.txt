@@ -1,5 +1,5 @@
 THE VOTE ON SEVERAL BUGS:
-- Compare the whole patch with the program without it, once. Always add "bugs" to the answer above.
+- Compare the whole patch with the program without it, once. Give severity as an array in bug number order. Always add "bugs" to the answer above.
 - Approve with "bugs":[].
 - On refusal list only the responsible bug numbers, once each, such as "bugs":[1]. Include every part that contributes to the regression. For a wrong claim name its bug. Explain each refusal in summary.
 - If you can show the regression at a file and line but cannot trace it to particular parts even after following them or removing them in your copy, refuse all by listing every bug number.

@@ -5,7 +5,7 @@ use crate::catalog::MODELS;
 use anyhow::{Context, Result, ensure};
 use serde::Deserialize;
 use serde_json::{Value, json};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use symbiote_core::ballot::{MAJORITY, Reason, VOTERS_MAX, Vote, verdict};
 use symbiote_core::intent::says;
 use symbiote_core::pile::LISTED_MAX;
@@ -33,7 +33,7 @@ const EACH_RETRY: &str = "Return one verdict per bug in \"bugs\". Give each list
 
 struct Ballot {
     job: Action,
-    voters: Vec<String>,
+    voters: Vec<(String, usize)>,
     severity: Option<Severity>,
     votes: Vec<Vote>,
     summaries: Vec<Option<String>>,
@@ -64,6 +64,8 @@ struct Opinion {
     #[serde(default)]
     differences: Value,
     #[serde(skip)]
+    call: usize,
+    #[serde(skip)]
     shown: Shown,
     #[serde(skip)]
     is_final: bool,
@@ -88,7 +90,7 @@ pub(super) fn evaluate(
     let two = two.map(|two| two.expect("a second voter"));
     assert!(two.is_none_or(|two| model_family(two) != model_family(one)));
     let is_new = is_review && task.plan.update.is_none();
-    let asked = is_new.then(|| questions(stage));
+    let asked = is_new.then(|| [CHANGES, OPEN].map(|role| listed(stage.clone(), role)));
     let whole = is_new.then(|| listed(stage.clone(), LAST));
     let stage = whole.as_ref().unwrap_or(stage);
     let pair = asked.as_ref().map_or([stage; 2], |pair| pair.each_ref());
@@ -221,10 +223,14 @@ fn saved(task: Exchange<'_>, voter: &str, stage: &Value) -> Result<Known> {
             who: &who,
             ..task
         };
-        let Some((said, mut call)) = told.answered()? else {
+        let mut tests = BTreeMap::new();
+        let Some((said, mut call)) = told.answered(&mut tests)? else {
             continue;
         };
-        if let Some(said) = Opinion::each(&said, question, count) {
+        if let Ok(Some(mut said)) = Opinion::each(told, said, question, count) {
+            for (nr, own) in said.iter_mut().enumerate() {
+                own.shown.tests.extend(tests.remove(&nr));
+            }
             assert_eq!(said.len(), count);
             ratings(&mut call, stage, &said);
             known.push((call, said));
@@ -248,6 +254,7 @@ fn vetoes(
                 if own.is_final && !ballot.is_refused() && !ballot.has_heard(voter) {
                     let is_fit = |told: &String| (3..=EVIDENCE_BYTES_MAX).contains(&told.len());
                     own.shown.found.extend(Some(own.found()).filter(is_fit));
+                    own.call = sheet.meter.calls.len();
                     ballot.count(voter, Some(own), None);
                     is_new = true;
                 }
@@ -333,11 +340,36 @@ fn settle(
 fn listed(mut stage: Value, question: &str) -> Value {
     assert!(matches!(question, CHANGES | OPEN | LAST));
     let count = count(&stage);
-    if count == 1 {
-        return stage;
-    }
     let told = stage["instructions"].as_str().unwrap_or_default();
     assert!(!told.is_empty());
+    let (asked, first) = match question {
+        CHANGES => (
+            include_str!("../../prompts/review_changes.txt"),
+            concat!(
+                r#""differences":[{"where":"file:line","who":"route","#,
+                r#""before":"result","after":"result","worse":true|false}],"#
+            ),
+        ),
+        OPEN => (
+            include_str!("../../prompts/review_open.txt"),
+            r#""ways":[{"way":"steps","where":"file:line","closed":true|false}],"#,
+        ),
+        _ => (include_str!("../../prompts/review_all.txt"), ""),
+    };
+    let grade = "critical|high|medium|low";
+    let grades = if count > 1 && question == CHANGES {
+        json!(vec![grade; count])
+    } else {
+        json!(grade)
+    };
+    let told = told
+        .replace("{question}", asked)
+        .replace("{first}", first)
+        .replace("{severity}", &grades.to_string());
+    if count == 1 {
+        stage["instructions"] = json!(told);
+        return stage;
+    }
     let list = include_str!("../../prompts/review_list.txt");
     let form = match question {
         CHANGES => CHANGES_LIST,
@@ -382,6 +414,7 @@ fn record(
     sheet: &mut Sheet,
     is_due: impl Fn(usize) -> bool,
 ) -> Result<()> {
+    let start = sheet.meter.calls.len();
     sheet.meter.calls.extend(local.meter.calls);
     sheet.over.extend(local.over);
     let said = said?;
@@ -391,7 +424,10 @@ fn record(
     if said.iter().any(Option::is_some) {
         sheet.meter.model.get_or_insert_with(|| voter.into());
     }
-    for (nr, (ballot, own)) in ballots.iter_mut().zip(said).enumerate() {
+    for (nr, (ballot, mut own)) in ballots.iter_mut().zip(said).enumerate() {
+        if let Some(own) = &mut own {
+            own.call += start;
+        }
         let is_final = own.as_ref().is_some_and(|own| own.is_final);
         if is_due(nr) || is_final && !ballot.is_refused() {
             let meter = (nr == 0).then_some(&mut sheet.meter);
@@ -404,14 +440,12 @@ fn record(
 fn mark_votes(ballots: &[Ballot], step: &Step, meter: &mut Meter) {
     assert_eq!(ballots.len(), step.rest().len() + 1);
     assert!(ballots.len() <= LISTED_MAX);
-    let voters: BTreeSet<_> = ballots.iter().flat_map(|ballot| &ballot.voters).collect();
-    for voter in voters {
-        let own = |call: &&mut Meter| call.model.as_ref() == Some(voter);
-        let Some(call) = meter.calls.iter_mut().rfind(own) else {
-            continue;
-        };
+    let calls = ballots.iter().flat_map(|ballot| &ballot.voters);
+    for (voter, index) in calls.collect::<BTreeSet<_>>() {
+        let call = &mut meter.calls[*index];
+        assert_eq!(call.model.as_ref(), Some(voter));
         let vote = |ballot: &Ballot| {
-            let at = ballot.voters.iter().position(|by| by == voter)?;
+            let at = ballot.voters.iter().position(|(_, at)| at == index)?;
             Some(ballot.votes[at].approve)
         };
         let rest = step.rest().iter().zip(&ballots[1..]);
@@ -466,22 +500,6 @@ fn conclude(
     })
 }
 
-fn questions(stage: &Value) -> [Value; 2] {
-    let whole = include_str!("../../prompts/review.txt");
-    let told = stage["instructions"].as_str().unwrap_or_default();
-    let changes = include_str!("../../prompts/review_changes.txt");
-    let open = include_str!("../../prompts/review_open.txt");
-    [changes, open].map(|question| {
-        let asked = told.replacen(whole, question, 1);
-        assert!(asked.starts_with(question));
-        assert!(asked.len() + whole.len() == told.len() + question.len());
-        let mut stage = stage.clone();
-        stage["instructions"] = json!(asked);
-        let question = [CHANGES, OPEN][usize::from(question == open)];
-        listed(stage, question)
-    })
-}
-
 fn closely(
     model: &mut impl ModelProvider,
     task: Exchange<'_>,
@@ -526,7 +544,11 @@ fn closely(
         local.meter.calls.extend(sheet.meter.calls);
         local.over.extend(sheet.over);
     }
-    let (left, right) = (left?, right?);
+    let (mut left, mut right) = (left?, right?);
+    let leading = if is_led { &mut right } else { &mut left };
+    for own in leading.iter_mut().flatten() {
+        own.call = local.meter.calls.len() - 1;
+    }
     Ok(left.into_iter().zip(right).map(joined).collect())
 }
 
@@ -613,35 +635,51 @@ impl Opinion {
         Some(own)
     }
 
-    fn each(said: &Value, question: &str, count: usize) -> Option<Vec<Self>> {
+    fn each(
+        task: Exchange<'_>,
+        said: Value,
+        question: &str,
+        count: usize,
+    ) -> Result<Option<Vec<Self>>, &'static str> {
         assert!((1..=LISTED_MAX).contains(&count));
         assert!(matches!(question, CHANGES | OPEN | LAST) || count == 1);
+        let read = |nr, own| with_quotes(task, nr, own).map(|vote| Self::read(vote, question));
         if count == 1 {
-            return Self::read(said.clone(), question).map(|own| vec![own]);
+            return Ok(read(0, said)?.map(|own| vec![own]));
         }
-        let bugs = said["bugs"].as_array()?;
-        let includes = |nr: usize| bugs.iter().any(|own| *own == nr);
-        let of = |nr: usize| {
-            if question != CHANGES {
-                let own = bugs.iter().find(|own| own["nr"] == nr)?;
-                return Self::read(own.clone(), question);
-            }
-            let is_free = !bugs.is_empty() && !includes(nr);
-            let free = json!({"approve": true, "reason": "supported"});
-            let mut own = Self::read(if is_free { free } else { said.clone() }, question)?;
-            own.severity = super::grade(&said["severity"][nr]);
-            Some(own)
-        };
-        let is_clear = if question == CHANGES {
-            let known = (0..count).filter(|nr| includes(*nr)).count();
-            said["approve"] == bugs.is_empty() && known == bugs.len()
+        let retry = if question == CHANGES {
+            CHANGES_LIST
         } else {
-            bugs.len() == count
+            EACH_RETRY
         };
-        let said = is_clear.then(|| (0..count).map(of).collect::<Option<Vec<_>>>());
-        let said = said.flatten();
-        assert!(said.as_ref().is_none_or(|said| said.len() == count));
-        said
+        let bugs = said["bugs"].as_array().ok_or(retry)?;
+        let mut votes = Vec::with_capacity(count);
+        if question == CHANGES {
+            let named = |nr: usize| bugs.iter().any(|own| *own == nr);
+            let known = (0..count).filter(|nr| named(*nr)).count();
+            if said["approve"] != bugs.is_empty() || known != bugs.len() {
+                return Err(CHANGES_LIST);
+            }
+            for nr in 0..count {
+                let mut own = if named(nr) {
+                    said.clone()
+                } else {
+                    json!({"approve":true, "reason":"supported"})
+                };
+                own["severity"] = said["severity"][nr].clone();
+                votes.push(read(nr, own)?.ok_or(CHANGES_LIST)?);
+            }
+        } else {
+            if bugs.len() != count {
+                return Err(EACH_RETRY);
+            }
+            for nr in 0..count {
+                let own = bugs.iter().find(|own| own["nr"] == nr).ok_or(EACH_RETRY)?;
+                votes.push(read(nr, own.clone())?.ok_or(EACH_RETRY)?);
+            }
+        }
+        assert_eq!(votes.len(), count);
+        Ok(Some(votes))
     }
 
     fn is_open(&self) -> bool {
@@ -843,28 +881,47 @@ fn with_quotes(task: Exchange<'_>, nr: usize, mut vote: Value) -> Result<Value, 
     Ok(vote)
 }
 
-fn each_quoted(task: Exchange<'_>, count: usize, mut said: Value) -> Result<Value, &'static str> {
-    assert!(!task.who.is_empty());
+pub(super) fn tests(task: &Exchange<'_>, count: usize, diff: &str) -> BTreeMap<usize, String> {
     assert!((1..=LISTED_MAX).contains(&count));
-    let is_nr = |nr: &u64| *nr < count as u64;
-    let bugs = said.get_mut("bugs").and_then(Value::as_array_mut);
-    let bugs = bugs.map_or(&mut [][..], Vec::as_mut_slice);
-    for own in bugs.iter_mut().filter(|own| own.is_object()) {
-        if let Some(nr) = own["nr"].as_u64().filter(is_nr) {
-            *own = with_quotes(task, nr as usize, own.take())?;
+    let probe = &task.snapshot.probe_path;
+    let mut tests = BTreeMap::<usize, String>::new();
+    for (at, file) in diff.split("\ndiff --git ").enumerate() {
+        let file = if at == 0 {
+            file.strip_prefix("diff --git ").unwrap_or("")
+        } else {
+            file
+        };
+        let Some((path, to)) = file.lines().next().and_then(|line| line.split_once(" b/")) else {
+            continue;
+        };
+        let Some((header, hunk)) = file.split_once("\n@@ ") else {
+            continue;
+        };
+        if path.strip_prefix("a/") != Some(to)
+            || !header.contains("\n+++ b/")
+            || !hunk.contains("\n+")
+            || header.contains(" 120000")
+        {
+            continue;
         }
+        let nr = if count == 1 && (to == probe || task.plan.recipe.is_test(to)) {
+            0
+        } else if let Some(nr) = (0..count).find(|nr| to == format!("{probe}.{nr}")) {
+            nr
+        } else {
+            continue;
+        };
+        assert!(nr < count);
+        let test = tests.entry(nr).or_default();
+        if !test.is_empty() {
+            test.push('\n');
+        }
+        test.push_str("diff --git ");
+        test.push_str(file);
     }
-    let named = bugs.iter().filter_map(Value::as_u64).filter(is_nr);
-    let mut named: Vec<_> = named.collect();
-    if named.is_empty() {
-        named.extend(0..count as u64);
-    }
-    let mut told = None;
-    for nr in named {
-        let own = with_quotes(task, nr as usize, said.clone())?;
-        told = told.or(Some(own).filter(|own| *own != said));
-    }
-    Ok(told.unwrap_or(said))
+    tests.retain(|_, test| test.len() <= EVIDENCE_BYTES_MAX);
+    assert!(tests.len() <= count);
+    tests
 }
 
 fn vote(
@@ -889,35 +946,23 @@ fn vote(
         stand_in: &|_, _| None,
         ..task
     };
-    let is_told = stage["own_test"].is_string();
-    let mut left = None;
-    let retry = match question {
-        CHANGES => CHANGES_LIST,
-        _ => EACH_RETRY,
-    };
-    let is_clear = |said: &Value| count == 1 || Opinion::each(said, question, count).is_some();
-    let outcome = task.checked(model, stage, local, |said, _, desk| {
-        let each = said["bugs"].as_array().filter(|_| count > 1);
-        let mut each = each.into_iter().flatten();
-        let is_refused = said["approve"] == false || each.any(|own| own["approve"] == false);
-        left = (is_told && is_refused).then(|| desk.look()).flatten();
-        Ok(each_quoted(task, count, said)
-            .and_then(|said| is_clear(&said).then_some(said).ok_or(retry)))
+    let outcome = task.checked(model, stage, local, |said, _, _| {
+        Ok(Opinion::each(task, said, question, count))
     });
     let mut calls = local.meter.calls.iter();
     assert!(calls.all(|call| call.model.as_deref() == Some(voter)));
-    let said = match outcome {
+    let mut opinions = match outcome {
         Err(err) if can_resume(&err) => return Err(err),
         Err(_) | Ok(Err(_)) => return Ok((0..count).map(|_| None).collect()),
         Ok(Ok(said)) => said,
     };
-    let mut opinions = Opinion::each(&said, question, count);
-    let refusals = opinions.iter_mut().flatten();
-    for own in refusals.filter(|own| is_told && !own.vote.approve) {
-        assert!(own.shown == Shown::default());
-        let is_fit = |told: &String| (3..=EVIDENCE_BYTES_MAX).contains(&told.len());
-        own.shown.found = Some(own.found()).into_iter().filter(is_fit).collect();
-        own.shown.tests = left.clone().into_iter().filter(is_fit).collect();
+    for (nr, own) in opinions.iter_mut().flatten().enumerate() {
+        own.call = local.meter.calls.len() - 1;
+        if stage["own_test"].is_string() && !own.vote.approve {
+            own.shown = local.shown.remove(&nr).unwrap_or_default();
+            let is_fit = |told: &String| (3..=EVIDENCE_BYTES_MAX).contains(&told.len());
+            own.shown.found.extend(Some(own.found()).filter(is_fit));
+        }
     }
     if let Some(call) = local.meter.calls.last_mut() {
         match &opinions {
@@ -978,11 +1023,11 @@ impl Ballot {
 
     fn told(&self) -> impl Iterator<Item = (String, String)> {
         assert_eq!(self.voters.len(), self.votes.len());
-        assert!(self.voters.iter().all(|by| !by.is_empty()));
+        assert!(self.voters.iter().all(|(by, _)| !by.is_empty()));
         let votes = self.votes.iter().zip(&self.summaries);
         let votes = self.voters.iter().zip(votes);
         let refusals = votes.filter(|(_, (vote, _))| !vote.approve);
-        refusals.map(|(by, (vote, why))| {
+        refusals.map(|((by, _), (vote, why))| {
             let reason = || json!(vote.reason).as_str().unwrap_or("refused").to_owned();
             (by.clone(), why.clone().unwrap_or_else(reason))
         })
@@ -1001,7 +1046,7 @@ impl Ballot {
     fn has_said(&self, voter: &str) -> bool {
         assert!(!voter.is_empty());
         assert_eq!(self.votes.len(), self.voters.len());
-        self.voters.iter().any(|own| own == voter)
+        self.voters.iter().any(|(own, _)| own == voter)
     }
 
     fn has_heard(&self, voter: &str) -> bool {
@@ -1031,6 +1076,7 @@ impl Ballot {
         assert!(self.votes.len() < VOTERS_MAX + usize::from(is_veto));
         assert!(!self.silent.iter().any(|known| known == voter));
         let Some(Opinion {
+            call,
             effort,
             severity,
             vote,
@@ -1056,7 +1102,7 @@ impl Ballot {
                 meter.effort = level.filter(|level| symbiote_core::knobs::LEVELS.contains(level));
             }
         }
-        self.voters.push(voter.to_owned());
+        self.voters.push((voter.to_owned(), call));
         self.votes.push(vote);
         self.summaries.push(summary);
         self.shown.add(shown);

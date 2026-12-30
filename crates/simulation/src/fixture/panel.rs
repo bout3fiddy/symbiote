@@ -32,6 +32,7 @@ pub(super) fn efficiency_pool_and_panel_replay() -> Result<()> {
     disputed(&mut plan, &snap)?;
     together(&mut plan, &snap)?;
     ruled(&mut plan, &snap)?;
+    shared(&mut plan, &snap)?;
     crowded(&mut plan, &snap)?;
     for cut_off in 1..=3 {
         ordered(&repo, &mut plan, &snap, cut_off)?;
@@ -452,6 +453,10 @@ impl Model for Listing {
             let stage: Value = serde_json::from_str(stage_text(&request))?;
             assert!(!stage["evidence"].to_string().contains("severity"));
             let changes = request.to_string().contains("Compare the whole patch");
+            let prompt = stage["instructions"].as_str().context("missing prompt")?;
+            assert_eq!(prompt.contains(r#""severity":["#), changes);
+            assert_eq!(prompt.matches("CLAIM CHECK").count(), 1);
+            assert!(!prompt.contains("{question}") && !prompt.contains("{first}"));
             let messages = request["messages"].as_array().context("missing messages")?;
             let is_again = request.to_string().contains("only wrong with quotes");
             let is_late = messages.len() > 3 && !is_again;
@@ -500,7 +505,8 @@ impl Model for Listing {
                     false => yes.clone(),
                 };
                 own["nr"] = json!(nr + usize::from(mistake.is_some() && nr == 0));
-                own["severity"] = json!(["low", "critical"][nr]);
+                let grade = ["low", "critical"][nr];
+                own["severity"] = json!(if self.has_rules { "medium" } else { grade });
                 own
             });
             let bugs: Vec<_> = bugs.collect();
@@ -510,7 +516,11 @@ impl Model for Listing {
 }
 
 fn listed_as(plan: &Plan, snap: &Snapshot, count: usize) -> Result<Step> {
-    let mut review = proposal(snap, Some(Severity::High))?;
+    let review = proposal(snap, Some(Severity::High))?;
+    Ok(list(plan, review, count))
+}
+
+pub(super) fn list(plan: &Plan, mut review: Step, count: usize) -> Step {
     let Step::Review(fix) = &mut review else {
         unreachable!()
     };
@@ -529,7 +539,7 @@ fn listed_as(plan: &Plan, snap: &Snapshot, count: usize) -> Result<Step> {
     fix.proof.rest = rest.collect();
     assert_eq!(fix.edit.bugs(), count);
     assert!(fix.edit.is_split(count));
-    Ok(review)
+    review
 }
 
 fn together(plan: &mut Plan, snap: &Snapshot) -> Result<()> {
@@ -629,8 +639,80 @@ fn ruled(plan: &mut Plan, snap: &Snapshot) -> Result<()> {
         7,
         "held against another bug's source"
     );
+    let calls = sheet
+        .meter
+        .calls
+        .iter()
+        .filter(|c| c.member_votes.contains(&(7, Some(false))));
+    assert_eq!(calls.clone().count(), 2);
+    for call in calls {
+        assert_eq!(call.member_severities, [(7, Severity::Medium)]);
+        assert_ne!(call.reason.as_deref(), Some("approved"));
+    }
+    for call in sheet
+        .meter
+        .calls
+        .iter()
+        .filter(|c| c.reason.as_deref() == Some("approved"))
+    {
+        assert_eq!(call.severity, Some(Severity::Low));
+    }
     let why = &sheet.refused[0].2;
     assert!(why.contains(RULED[1][1]), "{why}");
+    Ok(())
+}
+
+struct Shared(bool);
+
+impl Model for Shared {
+    fn complete(&mut self, input: Request<'_>) -> Result<Response> {
+        model::scripted(input, |request| {
+            let usage = json!({"input_tokens":10,"output_tokens":5});
+            let bugs = if self.0 { [1, 0] } else { [0, 1] };
+            let vote = if stage_text(&request).contains("Compare the whole patch") {
+                json!({"approve":false,"bugs":bugs,"reason":"sources_disagree",
+                    "summary":"conflict","severity":["high","low"],"quotes":{
+                        "rule":RULED[1][0],"path":"rule.test.ts","source":RULED[1][1]}})
+            } else {
+                json!({"bugs":[{"nr":0,"approve":true,"reason":"supported"},
+                    {"nr":1,"approve":true,"reason":"supported"}]})
+            };
+            Ok(metered_response(vote, usage))
+        })
+    }
+}
+
+fn shared(plan: &mut Plan, snap: &Snapshot) -> Result<()> {
+    let review = listed_as(plan, snap, 2)?;
+    let mut plan = plan.clone();
+    plan.context.push("rule.test.ts".into());
+    fs::write(snap.path().join("rule.test.ts"), RULED[1][1])?;
+    let rule = |nr: usize| symbiote_engine::Basis {
+        request: json!({"invariant":RULED[nr][0]}),
+        ..Default::default()
+    };
+    let mut guess = rule(0);
+    guess.request["starts"] = json!([]);
+    (plan.basis, plan.others) = (Some(guess), vec![rule(1)]);
+    for reverse in [false, true] {
+        let sandbox = Disposable::new(sample(Runtime::Bun))?;
+        let mut team = Team {
+            model: Shared(reverse),
+            sandbox,
+        };
+        let mut sheet = Sheet::default();
+        assert_eq!(
+            team.execute(&review, &plan, snap, &mut sheet)?,
+            Reply::Review(false)
+        );
+        assert_eq!(
+            sheet.unreal,
+            [(0, Reply::WrongInvariant), (1, Reply::SourcesDisagree)]
+        );
+        for (nr, _, why) in sheet.refused {
+            assert_eq!(why.contains(RULED[1][1]), nr == 1);
+        }
+    }
     Ok(())
 }
 
@@ -689,7 +771,7 @@ fn crowded(plan: &mut Plan, snap: &Snapshot) -> Result<()> {
     Ok(())
 }
 
-fn begun(repo: &Repo, run: u64) -> Result<symbiote_engine::Origin> {
+pub(super) fn begun(repo: &Repo, run: u64) -> Result<symbiote_engine::Origin> {
     let insert = "INSERT INTO run (id, record, written) VALUES (?1, '{}', ?1)";
     assert_eq!(repo.write(insert, [run])?, 1);
     Ok(symbiote_engine::Origin {

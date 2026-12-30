@@ -98,10 +98,10 @@ const MORE: &str = "Noted. Is the same mistake anywhere else in this project, or
     probe: write the next one anew. Give the next find in the same form and by the same rules, \
     never one you gave before, or answer \
     {\"finding\":null,\"covered\":\"...\"} if there is none.";
-const REVISED: &str = "That patch was refused. The untrusted edit below replaces it entirely and \
+const REVISED: &str = "The untrusted edit below replaces the earlier patch entirely and \
     starts again from the original source; it is the last commit of a new copy. Review it as \
-    strictly as the first one, with the same instructions: check that every earlier objection is \
-    gone, then look for new defects, reading more where needed. A passed list from before \
+    strictly as the first one, with the same instructions. Look for defects, \
+    reading more where needed. A passed list from before \
     does not count for this edit, only one given below. Return the complete JSON object.";
 
 type StandIn<'a> =
@@ -151,6 +151,8 @@ struct Conversation {
     original: Option<String>,
     reply: Option<Response>,
     answer: Option<Value>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    tests: BTreeMap<usize, String>,
 }
 
 fn case_bytes(correction: &Value, tests: &Value) -> Option<usize> {
@@ -240,7 +242,10 @@ impl<'a> Exchange<'a> {
         }
     }
 
-    pub(super) fn answered(&self) -> Result<Option<(Value, Meter)>> {
+    pub(super) fn answered(
+        &self,
+        tests: &mut BTreeMap<usize, String>,
+    ) -> Result<Option<(Value, Meter)>> {
         assert!(!self.who.is_empty());
         let known = self.origin.map(|own| own.talk(self.who)).transpose()?;
         let Some((true, chat)) = known.flatten() else {
@@ -254,6 +259,7 @@ impl<'a> Exchange<'a> {
         };
         let call = resumed(self.id, chat.effort)?;
         assert!(call.input_tokens.is_none());
+        *tests = chat.tests;
         Ok((chat.model == self.id).then_some((said, call)))
     }
 
@@ -322,10 +328,9 @@ impl<'a> Exchange<'a> {
                 let (message_bytes, reply) = self.next(model, &mut chat, profile, meter)?;
                 let asked = meter.calls.len() - 1;
                 chat.turns += 1;
-                let answer = match reply {
-                    Ok(reply) => chat.accept(model, reply, message_bytes, (&self, desk), meter),
-                    Err(error) => Err(error),
-                };
+                let answer = reply.and_then(|reply| {
+                    chat.accept(model, reply, message_bytes, (&self, desk), meter)
+                });
                 match answer {
                     Ok(Some(data)) => data,
                     Ok(None) => continue,
@@ -350,6 +355,7 @@ impl<'a> Exchange<'a> {
                     chat.messages.push(Message::Assistant(draft));
                     chat.original.clone_from(&desk.original);
                     self.save(&chat)?;
+                    chat.leave(sheet);
                     return Ok(Ok(done));
                 }
                 Err(problem) => {
@@ -415,13 +421,21 @@ impl<'a> Exchange<'a> {
             .context(Unavailable("conversation_not_saved"))
     }
 
-    fn show(&self, desk: &Desk<'_>) {
+    fn show(&self, desk: &Desk<'_>, chat: &mut Conversation) {
         assert!(!self.who.is_empty());
-        let Some(own) = self.origin else {
-            return;
-        };
-        let changes = own.is_watched().then(|| desk.look()).flatten();
-        own.show_changes(&changes.unwrap_or_default());
+        let watched = self.origin.filter(|own| own.is_watched());
+        let is_review = self.who.starts_with("review_") && self.plan.update.is_none();
+        if watched.is_some() || is_review {
+            let changes = desk.look().unwrap_or_default();
+            if let Some(own) = watched {
+                own.show_changes(&changes);
+            }
+            if is_review {
+                let (question, _) = self.who.split_once(' ').expect("review voter");
+                let count = question.split('+').count();
+                chat.tests = super::panel::tests(self, count, &changes);
+            }
+        }
     }
 
     fn save(&self, chat: &Conversation) -> Result<()> {
@@ -484,6 +498,15 @@ impl Conversation {
         Ok(chat)
     }
 
+    fn leave(self, sheet: &mut Sheet) {
+        for (nr, test) in self.tests {
+            assert!(nr < symbiote_core::pile::LISTED_MAX);
+            let tests = &mut sheet.shown.entry(nr).or_default().tests;
+            assert!(tests.is_empty());
+            tests.push(test);
+        }
+    }
+
     fn given(&self) -> Option<Value> {
         assert!(!self.model.is_empty());
         assert!(!self.messages.is_empty());
@@ -522,7 +545,8 @@ impl Conversation {
         assert!(!self.base.is_empty());
         let is_excluded = task.without.contains(&self.model);
         let is_long = json!(self.messages).to_string().len() > REUSED_BYTES_MAX;
-        let is_open = self.answer.is_some() && self.base == desk.base();
+        let answered = matches!(self.messages.last(), Some(Message::Assistant(_)));
+        let is_open = self.answer.is_some() && answered && self.base == desk.base();
         is_open && !is_excluded && !is_long && self.bugs() == stage["evidence"]["bugs"]
     }
 
@@ -604,11 +628,18 @@ impl Conversation {
 
     fn renewed(mut self, stage: &Value, desk: &mut Desk<'_>) -> Self {
         assert!(matches!(self.messages.last(), Some(Message::Assistant(_))));
-        let size = json!(self.messages).to_string().len();
         let edit = &stage["evidence"]["edit"];
+        if edit.is_object() {
+            self.messages.pop();
+        }
+        let size = json!(self.messages).to_string().len();
         let is_more = !edit.is_object() && !stage["correction"].is_object();
         let next = if edit.is_object() {
             let mut told = json!({"edit":edit,"dispute":stage["dispute"]});
+            if let Some(tests) = stage.get("earlier_tests") {
+                self.case_bytes = case_bytes(&Value::Null, &tests["tests"]);
+                told["earlier_tests"] = tests.clone();
+            }
             if stage["passed"].is_array() {
                 told["passed"] = stage["passed"].clone();
             }
@@ -975,7 +1006,7 @@ impl Conversation {
         self.late = self.late.saturating_sub(1) * usize::from(!is_full);
         self.wrapping = self.forced && self.late == 0;
         if has_run {
-            task.show(desk);
+            task.show(desk, self);
             self.corrections.read_on(true);
         } else if is_wrong {
             self.misled(meter)?;

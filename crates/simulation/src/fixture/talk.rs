@@ -18,7 +18,7 @@ const TIDY: &str = "# tidy";
 const STARTS: [&str; 3] = [
     "\"instructions\":",
     "Your answer was checked",
-    "That patch was refused",
+    "The untrusted edit below",
 ];
 const REVIEW: &str = "RAW PROPOSED";
 const REQUESTS_MIN: usize = 21;
