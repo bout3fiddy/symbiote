@@ -207,7 +207,8 @@ impl Repo {
     }
 
     pub(crate) fn has(&self, commit: &str, head: &str) -> bool {
-        assert!(crate::acceptance::sha(commit));
+        assert!(matches!(commit.len(), 40 | 64));
+        assert!(commit.bytes().all(|b| b.is_ascii_hexdigit()));
         assert!(self.root.is_absolute());
         self.git(&["merge-base", "--is-ancestor", commit, head])
             .is_ok()

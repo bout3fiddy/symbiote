@@ -194,6 +194,7 @@ impl<H: Host> Service<'_, H> {
                 self.host.report(answer);
                 return Ok(());
             }
+            Err(error) if error.is::<symbiote_engine::Unavailable>() => return Err(error),
             Err(error) => error,
         };
         let is_paused = error.is::<Paused>();
@@ -218,6 +219,7 @@ impl<H: Host> Service<'_, H> {
         open: impl FnOnce() -> (Result<Option<<H::Access as SignIn>::Remote>>, bool),
     ) -> Result<Value> {
         assert!(id > 0);
+        self.repo.upstream_current()?;
         let (mut is_out, mut is_refused) = (false, false);
         let mut result = self.repo.accept_with(id, now_ms, || {
             let (client, refused) = open();

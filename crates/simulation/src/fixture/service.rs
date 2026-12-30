@@ -1482,7 +1482,9 @@ fn panicked(case: Sample) -> Result<()> {
 
 fn restarted(case: Sample) -> Result<()> {
     let dir = tempdir()?;
-    let connected = connected(&init(dir.path(), case)?)?;
+    let origin = init(dir.path(), case)?;
+    add(&origin, "note.md", "a change")?;
+    let connected = connected(&origin)?;
     let repo = Arc::new(connected.repo.clone());
     attached(stop!(), &repo, false, 1, |seen| {
         seen.until("ready")?;
@@ -1493,7 +1495,22 @@ fn restarted(case: Sample) -> Result<()> {
     if ledger.exists() {
         fs::remove_file(&ledger)?;
     }
+    let base = origin.base()?;
+    origin.git(&["checkout", "-qb", "trunk"])?;
     attached(stop!(), &repo, false, 1, |seen| {
+        let changed = "The default branch changed. Check the branch name.";
+        let rewound = "The default branch moved back. Reconcile the checkout.";
+        seen.until(changed)?;
+        assert_eq!(symbiote_service::status(&repo)?["event"], changed);
+        origin.git(&["update-ref", "refs/heads/main", "main^"])?;
+        origin.git(&["checkout", "-q", "main"])?;
+        seen.wake()?;
+        seen.until(rewound)?;
+        assert_eq!(symbiote_service::status(&repo)?["event"], rewound);
+        assert!(repo.refresh().is_err());
+        assert_eq!(repo.base()?, base);
+        assert_eq!(seen.logins(), 0, "started a delivery on the wrong branch");
+        origin.git(&["update-ref", "refs/heads/main", &base.head])?;
         idle::until("a look for known holes", || ledger.exists())?;
         assert!(!repo.deliveries()?.is_empty(), "nothing waited");
         seen.switches.needs_review.store(true, Ordering::Relaxed);

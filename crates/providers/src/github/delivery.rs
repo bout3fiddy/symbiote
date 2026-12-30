@@ -246,10 +246,12 @@ impl Remote for Github {
     fn current(&mut self, p: &Policy) -> Result<String> {
         let repo = self.get(p, "")?;
         ensure!(
-            repo["id"] == p.repository_id
-                && repo["full_name"] == p.repository
-                && repo["default_branch"] == p.branch,
+            repo["id"] == p.repository_id && repo["full_name"] == p.repository,
             "repository binding changed"
+        );
+        ensure!(
+            repo["default_branch"] == p.branch,
+            symbiote_engine::Unavailable("The default branch changed. Check the branch name.")
         );
         assert!(p.repository_id > 0);
         assert!(!p.branch.contains('/'));

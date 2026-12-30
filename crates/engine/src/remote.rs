@@ -1,3 +1,4 @@
+use crate::Unavailable;
 use crate::git::{Repo, command, private_dir, scratch};
 use crate::process::run;
 use anyhow::{Context, Result, bail, ensure};
@@ -16,6 +17,8 @@ const UPDATE_MAX: Duration = Duration::from_secs(30);
 const UPDATE_PAUSE: Duration = Duration::from_millis(100);
 const LOCAL_PREFIX: &str = "refs/heads/";
 const TRACKING_PREFIX: &str = "refs/remotes/origin/";
+const RENAMED: Unavailable = Unavailable("The default branch changed. Check the branch name.");
+const REWOUND: Unavailable = Unavailable("The default branch moved back. Reconcile the checkout.");
 
 pub enum Access {
     Preview,
@@ -199,7 +202,8 @@ impl Repo {
         let begun = Instant::now();
         let mut done = self.update();
         for tries in 1..UPDATES_MAX {
-            if done.is_ok() || begun.elapsed() > UPDATE_MAX {
+            let retry = done.as_ref().is_err_and(|e| !e.is::<Unavailable>());
+            if !retry || begun.elapsed() > UPDATE_MAX {
                 break;
             }
             thread::sleep(UPDATE_PAUSE * (1 << tries));
@@ -217,6 +221,9 @@ impl Repo {
             base.branch == *branch && self.clean()?,
             "managed checkout changed, inspect it before refreshing"
         );
+        if self.upstream_current()? {
+            return Ok(());
+        }
         let (source, target) = tracking_refs(branch);
         self.git(&[
             "fetch",
@@ -229,6 +236,7 @@ impl Repo {
         let tip = self.git(&["rev-parse", &target])?;
         if base.head != tip {
             let _still = self.hold_head()?;
+            ensure!(self.has(&base.head, &tip), REWOUND);
             self.git(&["merge", "--ff-only", "--no-autostash", "--no-edit", &tip])
                 .context("managed branch diverged, reconcile locally before continuing")?;
         }
@@ -240,9 +248,21 @@ impl Repo {
             return Ok(true);
         };
         let (source, target) = tracking_refs(branch);
+        let now = self.git(&["ls-remote", "--symref", "origin", "HEAD"])?;
+        let (name, head) = now.split_once('\n').context(RENAMED)?;
+        ensure!(name == format!("ref: {source}\tHEAD"), RENAMED);
+        let tip = head.strip_suffix("\tHEAD").context(RENAMED)?;
+        let local = self.base()?.head;
+        ensure!(
+            tip.len() == local.len() && tip.bytes().all(|b| b.is_ascii_hexdigit()),
+            "invalid upstream revision"
+        );
         let known = self.git(&["rev-parse", &target])?;
-        let now = self.git(&["ls-remote", "--exit-code", "origin", &source])?;
-        Ok(now.split_whitespace().next() == Some(&known)
-            && self.git(&["merge-base", &known, "HEAD"])? == known)
+        if tip == local {
+            return Ok(tip == known);
+        }
+        let ahead = self.has(tip, &local);
+        ensure!(!ahead || tip == known && !self.automatic()?, REWOUND);
+        Ok(ahead)
     }
 }
