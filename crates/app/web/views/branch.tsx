@@ -102,8 +102,14 @@ export function Branch({ facts, stop, spot, now, is_past, children }: { facts: F
   const { action, working } = stop
   const { own, limb } = use_limb(Math.round((spot.left + spot.right) / 2), action)
   const more = working.length - cards_most
+  const held = useRef({ action, wide: 0, high: 0 })
+  useLayoutEffect(() => {
+    const { offsetWidth: wide, offsetHeight: high } = own.current!
+    const is_same = held.current.action === action && held.current.wide === wide
+    held.current = { action, wide, high: is_past && is_same ? Math.max(held.current.high, high) : high }
+  })
   return (
-    <div class="branch" ref={own}>
+    <div class="branch" ref={own} style={is_past && held.current.action === action ? { minHeight: held.current.high } : undefined}>
       {limb && <svg key={action} class="limb" aria-hidden="true"><path d={limb.d} pathLength={1} />{limb.ends.map(({ x, y }) => <rect key={`${x} ${y}`} x={x - knot / 2} y={y - knot / 2} width={knot} height={knot} />)}</svg>}
       <div key={action} class="twigs" data-one={children || !working.length ? '' : undefined}>{children ?? (working.length ? <Cards facts={facts} runs={working} step={step_names[action]!} is_past={is_past} /> : <Waiting stop={stop} now={now} />)}</div>
       {!children && more > 0 && <Words kind="small" firm tone="work">{`+${more}`}</Words>}

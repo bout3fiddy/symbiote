@@ -53,7 +53,7 @@ export function Card({ facts, run, live, all, diff, lead, step }: { facts: Facts
     <a class="edit" href={to_inside('run', run.id)}>
       {lead}
       <div><Words firm cut>{`${base(path)}${area ? ` in ${area}` : ''}`}</Words><Words kind="small" tone="work" cut>{now ? said_of(now) : step ?? stage_of(run)}</Words>{all.length > 0 && <Words kind="small" tone="quiet" cut>{said_in(all)}</Words>}</div>
-      {scene?.rows.length ? <Stand key={scene.key} scene={scene} does={now ? look_of(now.verb, stage_of(run)) : stage_of(run)} wears={stage_of(run)} seed={run.id} /> : <div class="stand"><span class="worker resting"><Agent size={44} does={stage_of(run)} wears={stage_of(run)} seed={run.id} /></span>{scene?.none && <span class="none"><Words kind="small" tone="quiet">{scene.none}</Words></span>}</div>}
+      {scene?.rows.length ? <Stand key={scene.key} scene={scene} does={now ? look_of(now.verb, stage_of(run)) : stage_of(run)} wears={stage_of(run)} seed={run.id} /> : <div class="stand"><span class="worker resting"><Agent size={44} does={step ?? stage_of(run)} wears={step ?? stage_of(run)} seed={run.id} /></span>{scene?.none && <span class="none"><Words kind="small" tone="quiet">{scene.none}</Words></span>}</div>}
     </a>
   )
 }
