@@ -665,6 +665,13 @@ fn crowded(plan: &mut Plan, snap: &Snapshot) -> Result<()> {
     assert_eq!(team.model.0.len(), 5, "{:?}", team.model.0);
     let vetoes = sheet.refused.iter().filter(|own| own.0 == 0).count();
     assert_eq!(vetoes, 2, "counted a vote on a bug already refused");
+    let votes = sheet.meter.calls.iter().flat_map(|call| &call.member_votes);
+    let votes: Vec<_> = votes.filter_map(|(_, vote)| *vote).collect();
+    assert_eq!(
+        votes,
+        [true, false, true],
+        "lost dissent on the accepted bug"
+    );
     Ok(())
 }
 

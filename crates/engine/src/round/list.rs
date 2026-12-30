@@ -215,15 +215,6 @@ impl Cut {
 
     fn blame(&self, nr: usize, meter: &mut Meter) {
         assert!(nr <= self.whole.rest().len());
-        for call in &mut meter.calls {
-            let own = self.told.iter();
-            let own = own.filter(|(_, by, _)| call.model.as_ref() == Some(by));
-            let at: Vec<_> = own.map(|(at, ..)| *at).collect();
-            if !at.is_empty() && matches!(self.whole, Step::Review(_)) {
-                let word = ["approved", "rejected"][usize::from(at.contains(&nr))];
-                call.reason = Some(word.into());
-            }
-        }
         if self.refused.contains(&nr) && !self.told.is_empty() {
             let why = self.why(nr).into_iter().map(String::as_str);
             let why = why.collect::<Vec<_>>().join(" | ");

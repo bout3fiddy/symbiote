@@ -136,7 +136,7 @@ pub(super) fn evaluate(
         (&mut ballots, sheet),
     )?;
     let is_ours = rule_of(task).is_some();
-    Ok(match conclude(ballots, sheet)? {
+    Ok(match conclude(ballots, step, sheet)? {
         Reply::WrongInvariant | Reply::SourcesDisagree if !is_ours => Reply::Judge(false),
         reply => reply,
     })
@@ -292,7 +292,7 @@ fn vetoes(
             Some(known) => std::mem::take(known),
             None => saved(task, voter, stage)?,
         };
-        for (mut call, said) in known {
+        for (call, said) in known {
             let mut is_new = false;
             for (ballot, mut own) in ballots.iter_mut().zip(said) {
                 if own.is_final && !ballot.is_refused() && !ballot.has_heard(voter) {
@@ -303,7 +303,6 @@ fn vetoes(
                 }
             }
             if is_new {
-                call.reason = Some("rejected".into());
                 sheet.meter.calls.push(call);
             }
         }
@@ -430,19 +429,13 @@ fn record(
     sheet: &mut Sheet,
     is_due: impl Fn(usize) -> bool,
 ) -> Result<()> {
-    let start = sheet.meter.calls.len();
     sheet.meter.calls.extend(local.meter.calls);
     sheet.over.extend(local.over);
     let said = said?;
     assert!(!voter.is_empty());
-    assert!(start <= sheet.meter.calls.len());
+    assert!(sheet.meter.calls.iter().all(|call| call.calls.is_empty()));
     assert_eq!(said.len(), ballots.len());
     if said.iter().any(Option::is_some) {
-        let blames = |own: &Option<Opinion>| own.as_ref().is_some_and(|own| !own.vote.approve);
-        let word = ["approved", "rejected"][usize::from(said.iter().all(blames))];
-        if let Some(call) = sheet.meter.calls[start..].last_mut() {
-            call.reason = Some(word.into());
-        }
         sheet.meter.model.get_or_insert_with(|| voter.into());
     }
     let mut leaning = vec![];
@@ -470,7 +463,27 @@ fn record(
     Ok(())
 }
 
-fn conclude(mut ballots: Vec<Ballot>, sheet: &mut Sheet) -> Result<Reply> {
+fn mark_votes(ballots: &[Ballot], step: &Step, meter: &mut Meter) {
+    assert_eq!(ballots.len(), step.rest().len() + 1);
+    assert!(ballots.len() <= LISTED_MAX);
+    let voters: BTreeSet<_> = ballots.iter().flat_map(|ballot| &ballot.voters).collect();
+    for voter in voters {
+        let own = |call: &&mut Meter| call.model.as_ref() == Some(voter);
+        let Some(call) = meter.calls.iter_mut().rfind(own) else {
+            continue;
+        };
+        let vote = |ballot: &Ballot| {
+            let at = ballot.voters.iter().position(|by| by == voter)?;
+            Some(ballot.votes[at].approve)
+        };
+        let rest = step.rest().iter().zip(&ballots[1..]);
+        call.member_votes = rest.map(|(one, ballot)| (one.run, vote(ballot))).collect();
+        call.mark_vote(vote(&ballots[0]));
+    }
+}
+
+fn conclude(mut ballots: Vec<Ballot>, step: &Step, sheet: &mut Sheet) -> Result<Reply> {
+    mark_votes(&ballots, step, &mut sheet.meter);
     let count = ballots.len();
     assert!((1..=LISTED_MAX).contains(&count));
     let mut refused = vec![];

@@ -26,12 +26,14 @@ fn vote(job: Action, call: &Meter) -> Option<(&str, Option<bool>)> {
 fn heard(stage: &Stage) -> Vec<(&str, Option<bool>)> {
     let meter = &stage.meter;
     assert_ne!(stage.action, Action::Hunt);
+    let mut voters = BTreeSet::new();
     let heard = match stage.action {
         _ if stage.result == "error" => vec![],
         Action::Judge | Action::Review => meter
             .calls
             .iter()
             .filter_map(|call| vote(stage.action, call))
+            .filter(|(model, _)| voters.insert(*model))
             .collect(),
         _ => meter.model.iter().map(|m| (&**m, Some(true))).collect(),
     };
@@ -41,7 +43,7 @@ fn heard(stage: &Stage) -> Vec<(&str, Option<bool>)> {
 
 fn asked(stage: &Stage) -> BTreeSet<&str> {
     let is_own = |call: &&Meter| match call.reason.as_deref() {
-        Some("discarded") => false,
+        Some("discarded" | "not_asked") => false,
         Some("approved" | "rejected") => call.input_tokens.is_some(),
         _ => true,
     };
@@ -108,7 +110,10 @@ impl Stage {
         assert!(matches!(word, "approved" | "rejected"));
         let calls = self.meter.calls.iter();
         let votes = calls.filter(|call| call.reason.as_deref() == Some(word));
-        votes.count()
+        votes
+            .filter_map(|call| call.model.as_ref())
+            .collect::<BTreeSet<_>>()
+            .len()
     }
 
     fn is_vetoed(&self) -> bool {

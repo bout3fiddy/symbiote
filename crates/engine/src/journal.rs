@@ -68,6 +68,8 @@ pub struct Meter {
     pub rule_id: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub calls: Vec<Meter>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub member_votes: Vec<(u64, Option<bool>)>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub finish_reason: Option<String>,
     pub checks: Vec<Check>,
@@ -293,6 +295,17 @@ pub(crate) fn category(error: &anyhow::Error) -> String {
 }
 
 impl Meter {
+    pub fn mark_vote(&mut self, vote: Option<bool>) {
+        assert!(self.calls.is_empty());
+        assert!(self.model.is_some());
+        let word = match vote {
+            Some(true) => "approved",
+            Some(false) => "rejected",
+            None => "not_asked",
+        };
+        self.reason = Some(word.into());
+    }
+
     pub fn note_paths(&mut self, command: &str, known: &[String]) {
         let Some(call) = self.calls.last_mut() else {
             return;
@@ -357,8 +370,10 @@ impl Meter {
     }
 
     fn valid_usage(&self) -> bool {
-        self.cached_tokens
-            .is_none_or(|n| self.input_tokens.is_some_and(|input| n <= input))
+        self.member_votes.len() < symbiote_core::pile::LISTED_MAX
+            && self
+                .cached_tokens
+                .is_none_or(|n| self.input_tokens.is_some_and(|input| n <= input))
             && self.estimated_nano_usd.is_none_or(|n| {
                 n <= 2_000_000_000_000
                     && self.output_tokens.is_some() == self.input_tokens.is_some()
@@ -686,6 +701,10 @@ impl Trace {
             let mut meter = stage.meter.clone();
             meter.rule_id = None;
             for bill in meter.bills_mut() {
+                if let Some((_, vote)) = bill.member_votes.iter().find(|(id, _)| *id == self.run.id)
+                {
+                    bill.mark_vote(*vote);
+                }
                 let part = bill
                     .estimated_nano_usd
                     .map(|cost| cost / count as u64 * own as u64);

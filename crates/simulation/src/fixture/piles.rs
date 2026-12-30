@@ -151,7 +151,7 @@ impl Hands {
         })))
     }
 
-    fn review(&mut self, titles: &[String], sheet: &mut Sheet) -> Reply {
+    fn review(&mut self, step: &Step, titles: &[String], sheet: &mut Sheet) -> Reply {
         sheet.meter = votes();
         assert!(!sheet.exclude_models.is_empty(), "the writer may review");
         let is_out = |title: &String| self.refuses.contains(&&**title);
@@ -172,6 +172,19 @@ impl Hands {
             sheet.meter.summary = Some(WHY.into());
             for call in &mut sheet.meter.calls {
                 call.reason = Some("rejected".into());
+            }
+            if self.is_split && !step.rest().is_empty() {
+                let [one, two] = &mut sheet.meter.calls[..] else {
+                    unreachable!()
+                };
+                one.mark_vote(Some(false));
+                two.mark_vote(Some(true));
+                one.member_votes.push((step.rest()[0].run, Some(true)));
+                two.member_votes.push((step.rest()[0].run, Some(false)));
+                let mut earlier = one.clone();
+                earlier.member_votes.clear();
+                earlier.reason = None;
+                sheet.meter.calls.insert(0, earlier);
             }
             return Reply::Review(false);
         }
@@ -242,7 +255,7 @@ impl Workers for Hands {
                 }
             }
             Step::Review(_) => {
-                let reply = self.review(&titles, sheet);
+                let reply = self.review(step, &titles, sheet);
                 sheet.meter.rule_id = Some("upper_limit".into());
                 reply
             }
@@ -601,7 +614,8 @@ fn all_refused() -> Result<()> {
         assert_eq!(rejections(&repo)?, each, "a refusal of all counts for each");
         let votes = "SELECT json_group_array(value ->> '$.reason') FROM (
             SELECT run, record FROM stage WHERE record ->> '$.result' = 'rejected'
-        ), json_each(record, '$.meter.calls') GROUP BY run ORDER BY run";
+        ), json_each(record, '$.meter.calls')
+            WHERE value ->> '$.reason' IS NOT NULL GROUP BY run ORDER BY run";
         let due = match is_split {
             true => [["rejected", "approved"], ["approved", "rejected"]],
             false => [["rejected"; 2]; 2],

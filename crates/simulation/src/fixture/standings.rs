@@ -315,7 +315,7 @@ fn vetoed() -> Result<()> {
     let veto = stage(
         "review",
         "rejected",
-        &[(GLM, rejected, 1), (QWEN, approved, 1)],
+        &[(GLM, rejected, 0), (GLM, rejected, 1), (QWEN, approved, 1)],
     );
     let paid = [(GLM, None, 1), (GLM, approved, 2), (QWEN, None, 3)];
     let mut paused = stage("review", "error", &paid);
