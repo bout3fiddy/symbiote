@@ -2,6 +2,7 @@ use super::*;
 use crate::bugs;
 use crate::git::scratch;
 use crate::line::{self, Body, Bug, Place, Row};
+use crate::project::planning::{Planning, Request};
 use std::collections::BTreeSet;
 use std::fs;
 use symbiote_core::Edit;
@@ -20,6 +21,7 @@ pub(super) struct Selection {
     pub(super) bug: Option<u64>,
     pub(super) row: Option<u64>,
     pub(super) known: Option<Known>,
+    pub(super) plan: Option<Plan>,
 }
 
 pub(super) struct Known {
@@ -160,29 +162,22 @@ fn list_failure(repo: &Repo, plan: &Plan) -> Result<bool> {
 impl Selection {
     pub(super) fn resolve(
         repo: &Repo,
-        plan: &mut Plan,
+        ground: &Planning<'_>,
         hunters: &[&str],
         (rank, can_ask, can_hunt, which): (Rank, bool, bool, (bool, bool, bool)),
         tried: &mut Option<Tried>,
     ) -> Result<Self> {
-        let runtime = plan.recipe.runtime;
-        let busy = repo.held_files((Action::Hunt, false), &plan.base.head)?;
-        let held = repo.held_files((Action::Prove, false), &plan.base.head)?;
         let line = Repo::queue(&repo.store().moment()?, now_ms()?, which)?;
         let mut offered = line.offered;
         let is_quiet = rank == Rank::Quiet;
         assert!(!which.0 || !is_quiet);
         let is_idle = is_quiet && offered.iter().all(|row| row.step != Action::Prove);
         let is_idle = is_idle && line.seats.has(Action::Prove);
-        if is_idle && list_failure(repo, plan)? {
+        if is_idle && list_failure(repo, ground.general()?)? {
             offered = repo.offered(now_ms()?)?;
         }
         offered.retain(|row| row.starts(rank, can_ask, can_hunt));
-        let is_asked = |row: &Waiting| row.step != Action::Prove && row.rank < Rank::Own;
-        let asked = match offered.iter().any(is_asked) {
-            true => repo.held_files((Action::Hunt, true), &plan.base.head)?,
-            false => BTreeSet::new(),
-        };
+        let is_asked = |row: &Waiting| row.rank < Rank::Own;
         let seen = offered.iter().map(|row| row.id).collect();
         let mut selected = Self::default();
         for next in offered {
@@ -191,25 +186,23 @@ impl Selection {
             }
             *tried = Some(Tried::Row(next));
             match next.step {
-                Action::Prove => selected.take_up(repo, plan, &next, &held, hunters)?,
-                _ if is_asked(&next) => selected.follow(repo, plan, &next, &asked, hunters)?,
-                _ => selected.follow(repo, plan, &next, &busy, hunters)?,
+                Action::Prove => selected.take_up(repo, ground, &next, hunters)?,
+                _ => selected.follow(repo, ground, (&next, is_asked(&next)), hunters)?,
             }
         }
         if selected.start.is_none() && is_quiet && can_hunt {
-            let again = repo.look_once_more(&seen, &busy, hunters)?;
+            let again = repo.look_once_more(&seen, ground.busy(false)?, hunters)?;
             if let Some(next) = again {
                 *tried = Some(Tried::Row(next));
-                selected.follow(repo, plan, &next, &busy, hunters)?;
+                selected.follow(repo, ground, (&next, false), hunters)?;
             }
         }
         tried.take_if(|_| selected.start.is_none());
-        assert_eq!(runtime, plan.recipe.runtime);
         let is_placed = selected.bug.is_some() || selected.row.is_some();
         assert_eq!(selected.start.is_some(), is_placed);
         assert!(selected.start.is_some() || selected.known.is_none());
-        if let Some(Step::Prove(claim)) = &selected.start {
-            assert!(plan.update.is_none() || !held.contains(&plan.target));
+        assert_eq!(selected.start.is_some(), selected.plan.is_some());
+        if let (Some(Step::Prove(claim)), Some(plan)) = (&selected.start, &mut selected.plan) {
             assert!(plan.editable.contains_key(&plan.target) || plan.update.is_some());
             plan.keep_to(claim);
         }
@@ -219,9 +212,8 @@ impl Selection {
     fn follow(
         &mut self,
         repo: &Repo,
-        plan: &mut Plan,
-        next: &Waiting,
-        busy: &BTreeSet<String>,
+        ground: &Planning<'_>,
+        (next, is_asked): (&Waiting, bool),
         hunters: &[&str],
     ) -> Result<()> {
         assert!(self.bug.is_none());
@@ -233,66 +225,75 @@ impl Selection {
         };
         assert_eq!(rows[0].id, id);
         assert_eq!(step.action(), Some(next.step));
-        let is_so = match &rows[0].body {
+        let (mut plan, is_so);
+        match &rows[0].body {
             Body::Bug(Bug {
                 runtime: Some(own), ..
-            }) if *own != plan.recipe.runtime => return leave_to(repo, next, *own),
+            }) if *own != ground.runtime => return leave_to(repo, next, *own),
             Body::Files(_) if repo.find_again(&rows[0])? => return Ok(()),
             Body::Files(place) => {
                 let target = &*place.files.first().context("no files")?.path;
-                if busy.contains(target) {
+                if ground.busy(is_asked)?.contains(target) {
                     return Ok(());
                 }
-                let is_here = |file: &Place| plan.editable.contains_key(&file.path);
+                let is_here = |file: &Place| ground.is_editable(&file.path);
                 if !place.files.iter().all(is_here) {
                     return Ok(());
                 }
-                let runtime = plan.recipe.runtime;
-                let found = repo.discover_base(plan.base.clone(), Some(runtime))?;
                 let pool = fresh(&repo.searchers(id)?, hunters);
                 let lens = line::standing(&rows);
-                let target = (target, lens.unwrap_or_default());
-                let mut focused = repo.plan_for_report(found, runtime, target, &pool)?;
-                let is_so = repo.rest_on(&mut focused, &rows)?;
-                if is_so {
-                    if lens.is_some() {
-                        step = Step::start(!focused.guards.is_empty());
-                    }
-                    *plan = focused;
+                plan = ground.plan(Request {
+                    target: Some(target),
+                    lens: lens.unwrap_or_default(),
+                    model: None,
+                    pool: &pool,
+                })?;
+                let hunter = plan.hunter_model.as_deref();
+                assert!(hunter.is_none_or(|hunter| pool.contains(&hunter)));
+                assert_eq!(hunter.is_some(), !pool.is_empty());
+                is_so = repo.rest_on(&mut plan, &rows)?;
+                if is_so && lens.is_some() {
+                    step = Step::start(!plan.guards.is_empty());
                 }
-                is_so
             }
-            _ => repo.rest_on(plan, &rows)?,
-        };
+            _ => {
+                plan = ground.general()?.clone();
+                is_so = repo.rest_on(&mut plan, &rows)?;
+            }
+        }
         if is_so {
             self.start = Some(step);
             self.row = Some(id);
+            self.plan = Some(plan);
         } else {
             repo.leave_out(id)?;
         }
-        assert!(self.row.is_some() || plan.basis.is_none());
+        assert_eq!(self.row.is_some(), self.plan.is_some());
         Ok(())
     }
 
     fn take_up(
         &mut self,
         repo: &Repo,
-        plan: &mut Plan,
+        ground: &Planning<'_>,
         next: &Waiting,
-        held: &BTreeSet<String>,
         hunters: &[&str],
     ) -> Result<()> {
         assert!(self.start.is_none());
         let id = next.id;
         let row = repo.row(id)?;
         let own = row.bug()?.runtime;
-        if let Some(own) = own.filter(|own| *own != plan.recipe.runtime) {
+        if let Some(own) = own.filter(|own| *own != ground.runtime) {
             return leave_to(repo, next, own);
         }
         if let Some(update) = &row.bug()?.update {
             let paths = [&update.manifest, &update.lockfile];
+            let held = repo.held_files((Action::Prove, false), &ground.inventory.base.head)?;
             if !paths.into_iter().any(|path| held.contains(path)) {
+                let mut plan = ground.general()?.clone();
                 plan.for_update(update);
+                assert!(!held.contains(&plan.target));
+                self.plan = Some(plan);
                 self.bug = Some(id);
                 self.start = row.bug()?.claim.clone().map(Step::Prove);
                 ensure!(self.start.is_some(), "an update without a claim");
@@ -306,12 +307,16 @@ impl Selection {
         let existing = claim.existing.as_deref();
         let key = journal::claim_fingerprint(target, &claim.probe, existing, &claim.title);
         assert!(!key.is_empty());
-        let blocker = plan.blocked.get(&key).map(|run| repo.trace(*run));
+        let blocker = ground
+            .history()?
+            .blocked
+            .get(&key)
+            .map(|run| repo.trace(*run));
         let blocker = blocker.transpose()?.flatten();
         if blocker.is_some_and(|run| !run.is_settled()) {
             return Ok(());
         }
-        self.prove(repo, plan, (&row, &runs, &key), seen, hunters)?;
+        self.prove(repo, ground, (&row, &runs, &key), seen, hunters)?;
         assert!(self.bug.is_none_or(|bug| bug == id));
         assert_eq!(self.bug.is_some(), self.start.is_some());
         if self.bug.is_none() {
@@ -336,7 +341,7 @@ impl Selection {
     fn prove(
         &mut self,
         repo: &Repo,
-        plan: &mut Plan,
+        ground: &Planning<'_>,
         (row, runs, key): (&Row, &[Trace], &str),
         (target, claim): (String, Claim),
         hunters: &[&str],
@@ -344,23 +349,25 @@ impl Selection {
         let bug = row.bug()?;
         assert!(self.start.is_none());
         assert!(row.outcome.is_none());
-        let runtime = plan.recipe.runtime;
-        if plan.blocked.contains_key(key) || !plan.editable.contains_key(&target) {
+        if ground.history()?.blocked.contains_key(key) || !ground.is_editable(&target) {
             return Ok(());
         }
         let lens = runs.last().and_then(|run| run.lens);
-        let found = repo.discover_base(plan.base.clone(), Some(runtime))?;
         let finder = bug.finder.as_deref();
         let finder = finder.filter(|model| hunters.contains(model));
-        let mut focused = repo.plan_for_target(found, runtime, &target, lens, finder)?;
-        focused.take_back(bug.undo.clone());
-        repo.rest_on(&mut focused, &repo.above(row.id)?)?;
-        assert_eq!(focused.target, target);
-        assert_eq!(focused.base, plan.base);
+        let mut plan = ground.plan(Request {
+            target: Some(&target),
+            lens: lens.unwrap_or_default(),
+            model: finder,
+            pool: &[],
+        })?;
+        plan.take_back(bug.undo.clone());
+        repo.rest_on(&mut plan, &repo.above(row.id)?)?;
+        assert_eq!(plan.target, target);
         self.known = Known::new(repo, bug, key)?;
         self.bug = Some(row.id);
         self.start = Some(Step::Prove(claim));
-        *plan = focused;
+        self.plan = Some(plan);
         Ok(())
     }
 }
@@ -383,16 +390,18 @@ impl Repo {
         repo.state_dir = state_dir;
         repo.study(&now)?;
         let runtime = now.selection();
-        let mut plan = repo.plan(now, runtime)?;
-        let first = Selection::resolve(
+        let ground = Planning::new(&repo, now, runtime, true)?;
+        let mut first = Selection::resolve(
             &repo,
-            &mut plan,
+            &ground,
             hunters,
             (Rank::Quiet, true, true, (false, true, false)),
             &mut None,
         )?;
         let row = first.bug.or(first.row).map(|id| repo.row(id)).transpose()?;
         assert_eq!(row.is_some(), first.start.is_some());
+        let plan = first.plan.take();
+        let plan = plan.map_or_else(|| ground.general().cloned(), Ok)?;
         let step = |row: Row| Some((row.step().or(first.start)?.action()?, row));
         Ok((plan, row.and_then(step)))
     }

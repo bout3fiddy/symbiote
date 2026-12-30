@@ -17,17 +17,14 @@ const _: () = {
 impl Planning<'_> {
     pub(super) fn companions(
         &self,
+        history: &History,
         primary: &String,
         targets: &[&File],
         advice: &mut Advice,
     ) -> Vec<Source> {
         assert!(targets.iter().any(|file| file.path == *primary));
-        for trace in self
-            .history
-            .landed
-            .iter()
-            .filter(|t| t.run.target == *primary)
-        {
+        let is_near = |t: &&crate::Trace| t.run.target == *primary;
+        for trace in history.landed.iter().filter(is_near) {
             if let Some(rule) = trace.rule_id()
                 && !advice.prior_rules.contains(rule)
             {

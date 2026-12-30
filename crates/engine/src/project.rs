@@ -1,7 +1,7 @@
 mod documents;
 mod patch;
 mod paths;
-mod planning;
+pub(crate) mod planning;
 mod snapshot;
 
 pub(crate) use documents::{CONFIGURATION, SPEC};

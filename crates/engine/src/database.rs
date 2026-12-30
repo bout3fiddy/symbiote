@@ -22,6 +22,8 @@ pub type Saving<'a> = Transaction<'a>;
 
 pub(crate) struct Reader(Option<Connection>);
 
+pub(crate) struct Mark(Connection, u64);
+
 pub struct Database {
     path: PathBuf,
     schema: &'static str,
@@ -67,6 +69,22 @@ impl Reader {
     ) -> Result<Vec<T>> {
         let db = self.0.as_ref();
         db.map_or(Ok(vec![]), |db| rows(db, sql, params))
+    }
+}
+
+impl Mark {
+    fn now(db: &Connection) -> Result<u64> {
+        assert!(db.is_autocommit());
+        let version = db.pragma_query_value(None, "data_version", |row| row.get(0))?;
+        assert!(version > 0);
+        Ok(version)
+    }
+
+    pub(crate) fn is_moved(&self) -> Result<bool> {
+        let now = Self::now(&self.0)?;
+        assert!(self.1 > 0);
+        assert!(now >= self.1);
+        Ok(now > self.1)
     }
 }
 
@@ -136,6 +154,13 @@ impl Database {
 
     pub fn read<T: DeserializeOwned>(&self, sql: &str, params: impl Params) -> Result<Vec<T>> {
         self.reader()?.read(sql, params)
+    }
+
+    pub(crate) fn mark(&self) -> Result<Mark> {
+        let db = self.open()?;
+        let version = Mark::now(&db)?;
+        assert!(self.path.is_absolute());
+        Ok(Mark(db, version))
     }
 
     pub fn change<T>(&self, work: impl FnOnce(&Saving<'_>) -> Result<T>) -> Result<T> {

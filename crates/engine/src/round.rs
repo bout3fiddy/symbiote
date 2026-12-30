@@ -6,11 +6,12 @@ mod selection;
 use super::*;
 use acceptance::Recheck;
 use attempts::Attempts;
-use database::Saving;
+use database::{Mark, Saving};
 use line::{Body, Bug, Draft, Progress, Row, SYMBIOTE};
 use list::Cut;
 use next::Next;
 pub use next::{Unfinished, Working};
+use project::planning::Planning;
 use selection::{Known, Selection};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
@@ -43,6 +44,8 @@ struct Look {
     can_hunt: bool,
 }
 
+type Ground<'a> = Option<(Planning<'a>, Option<Mark>)>;
+
 enum Tried {
     Row(Waiting),
     Run(u64),
@@ -68,7 +71,7 @@ impl Turn {
     }
 }
 
-impl Controller<'_> {
+impl<'a> Controller<'a> {
     pub fn pick(&mut self, held: &mut Held, hunters: &[&str]) -> Result<Option<Task>> {
         let kept = held.iter().filter(|(_, round)| round.is_some());
         let kept: Vec<u64> = kept.map(|(run, _)| *run).collect();
@@ -118,8 +121,9 @@ impl Controller<'_> {
         tried: &mut Option<Tried>,
     ) -> Result<Option<Turn>> {
         assert!(tried.is_none());
+        let mut ground = None;
         for _ in 0..PASSES_MAX {
-            let chosen = self.choose(held, hunters, tried)?;
+            let chosen = self.choose(held, hunters, tried, &mut ground)?;
             let options = &mut self.options;
             if chosen.is_some() {
                 return Ok(chosen);
@@ -144,6 +148,7 @@ impl Controller<'_> {
         held: &mut Held,
         hunters: &[&str],
         tried: &mut Option<Tried>,
+        ground: &mut Ground<'a>,
     ) -> Result<Option<Turn>> {
         if (self.options.stop)() || self.repo.is_paused()? {
             return Ok(None);
@@ -180,7 +185,7 @@ impl Controller<'_> {
         for rank in [Rank::Urgent, Rank::Report, Rank::Asked, Rank::Own] {
             if (hunts_lead || !is_fast || waits || rank != Rank::Own)
                 && due.is_none_or(|(_, due)| due > rank)
-                && let Some(round) = self.start(&mut look, hunters, rank, tried)?
+                && let Some(round) = self.start(&mut look, hunters, rank, tried, ground)?
             {
                 return Box::new(round).begin(self);
             }
@@ -194,7 +199,7 @@ impl Controller<'_> {
                 None
             });
             let round = match round {
-                None => self.start(&mut self.look()?, hunters, Rank::Quiet, tried)?,
+                None => self.start(&mut look, hunters, Rank::Quiet, tried, ground)?,
                 round => round,
             };
             return round.map_or(Ok(None), |round| Box::new(round).begin(self));
@@ -366,6 +371,7 @@ impl Controller<'_> {
         hunters: &[&str],
         rank: Rank,
         tried: &mut Option<Tried>,
+        ground: &mut Ground<'a>,
     ) -> Result<Option<Round>> {
         let (line, can_ask, can_hunt) = (&look.line, self.options.can_ask, look.can_hunt);
         assert!(can_ask || !can_hunt);
@@ -381,10 +387,18 @@ impl Controller<'_> {
         if !is_new && !is_idle || look.is_full() {
             return Ok(None);
         }
-        let inventory = self.inventory()?;
-        self.repo.study(&inventory)?;
-        let (base, runtime) = (inventory.base.clone(), inventory.selection());
-        let mut plan = self.repo.plan_current(inventory, runtime)?;
+        if ground.is_none() {
+            let inventory = self.inventory()?;
+            let runtime = inventory.selection();
+            *ground = Some((Planning::new(self.repo, inventory, runtime, true)?, None));
+        }
+        let (ground, studied) = ground.as_mut().context("no ground")?;
+        let is_moved = studied.as_ref().map_or(Ok(true), Mark::is_moved)?;
+        if is_moved {
+            self.repo.study(&ground.inventory)?;
+            *studied = Some(self.repo.store().mark()?);
+        }
+        assert!(studied.is_some());
         let options = &self.options;
         let which = (
             options.only_requested,
@@ -392,13 +406,14 @@ impl Controller<'_> {
             options.waits,
         );
         let may = (rank, can_ask, can_hunt, which);
-        let mut selection = Selection::resolve(self.repo, &mut plan, hunters, may, tried)?;
+        let mut selection = Selection::resolve(self.repo, ground, hunters, may, tried)?;
         let Some(step) = selection.start.take() else {
             *look = self.look()?;
             return Ok(None);
         };
-        assert_eq!(plan.base, base);
-        assert_eq!(plan.recipe.runtime, runtime);
+        let plan = selection.plan.take().context("a step without a plan")?;
+        assert_eq!(plan.base, ground.inventory.base);
+        assert_eq!(plan.recipe.runtime, ground.runtime);
         self.open(plan, step, selection).map(Some)
     }
 

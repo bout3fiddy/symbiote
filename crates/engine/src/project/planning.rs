@@ -1,6 +1,7 @@
 mod companions;
 use super::*;
 use crate::learning::{Focus, History, Quick};
+use std::cell::OnceCell;
 use std::collections::BTreeMap;
 use symbiote_core::standing::Seat;
 use symbiote_core::{Action, Lens};
@@ -9,30 +10,41 @@ const MISSED_TESTS_MAX: usize = 3;
 const REFUSAL_MS: u64 = 600_000;
 
 #[derive(Default)]
-struct Request<'a> {
-    target: Option<&'a str>,
-    lens: Lens,
-    model: Option<&'a str>,
-    pool: &'a [&'a str],
+pub(crate) struct Request<'a> {
+    pub(crate) target: Option<&'a str>,
+    pub(crate) lens: Lens,
+    pub(crate) model: Option<&'a str>,
+    pub(crate) pool: &'a [&'a str],
 }
 
-struct Planning<'a> {
+pub(crate) struct Planning<'a> {
     repo: &'a Repo,
-    inventory: &'a Inventory,
-    runtime: Runtime,
-    history: History,
+    pub(crate) inventory: Inventory,
+    pub(crate) runtime: Runtime,
+    is_current: bool,
+    history: OnceCell<History>,
+    general: OnceCell<Plan>,
+    busy: [OnceCell<BTreeSet<String>>; 2],
+}
+
+fn once<T>(cell: &OnceCell<T>, make: impl FnOnce() -> Result<T>) -> Result<&T> {
+    if cell.get().is_none() {
+        assert!(cell.set(make()?).is_ok());
+    }
+    assert!(cell.get().is_some());
+    Ok(cell.get().expect("just made"))
 }
 
 impl Repo {
     pub fn plan(&self, inventory: Inventory, runtime: Runtime) -> Result<Plan> {
-        let plan = self.plan_inner(inventory, runtime, Request::default(), false)?;
+        let plan = Planning::new(self, inventory, runtime, false)?.plan(Request::default())?;
         assert!(plan.hunter_model.is_none());
         assert_eq!(plan.recipe.runtime, runtime);
         Ok(plan)
     }
 
     pub(crate) fn plan_current(&self, inventory: Inventory, runtime: Runtime) -> Result<Plan> {
-        let plan = self.plan_inner(inventory, runtime, Request::default(), true)?;
+        let plan = Planning::new(self, inventory, runtime, true)?.plan(Request::default())?;
         assert!(plan.hunter_model.is_none());
         assert_eq!(plan.recipe.runtime, runtime);
         Ok(plan)
@@ -52,7 +64,7 @@ impl Repo {
             model,
             pool: &[],
         };
-        let plan = self.plan_inner(inventory, runtime, request, false)?;
+        let plan = Planning::new(self, inventory, runtime, false)?.plan(request)?;
         assert_eq!(plan.target, target);
         assert_eq!(plan.recipe.runtime, runtime);
         Ok(plan)
@@ -101,66 +113,88 @@ impl Repo {
         assert_eq!(plan.undo, run.run.undo);
         Ok(plan)
     }
+}
 
-    pub(crate) fn plan_for_report(
-        &self,
+impl<'a> Planning<'a> {
+    pub(crate) fn new(
+        repo: &'a Repo,
         inventory: Inventory,
         runtime: Runtime,
-        (target, lens): (&str, Lens),
-        pool: &[&str],
-    ) -> Result<Plan> {
-        assert!(inventory.choices.iter().any(|c| c.runtime == runtime));
-        let request = Request {
-            target: Some(target),
-            lens,
-            model: None,
-            pool,
-        };
-        let plan = self.plan_inner(inventory, runtime, request, false)?;
-        assert_eq!(plan.target, target);
-        assert_eq!(plan.hunter_model.is_some(), !pool.is_empty());
-        let hunter = plan.hunter_model.as_deref();
-        assert!(hunter.is_none_or(|hunter| pool.contains(&hunter)));
-        Ok(plan)
-    }
-
-    fn plan_inner(
-        &self,
-        inventory: Inventory,
-        runtime: Runtime,
-        request: Request<'_>,
         is_current: bool,
-    ) -> Result<Plan> {
+    ) -> Result<Self> {
         ensure!(
             inventory.choices.iter().any(|c| c.runtime == runtime),
             "runtime outside discovered choices"
         );
-        let planning = Planning {
-            repo: self,
-            history: self.history(
-                &inventory.guidance,
-                0.0,
-                is_current.then_some(&inventory.base),
-            )?,
-            inventory: &inventory,
+        let planning = Self {
+            repo,
+            inventory,
             runtime,
+            is_current,
+            history: OnceCell::new(),
+            general: OnceCell::new(),
+            busy: Default::default(),
         };
-        let targets: Vec<_> = inventory
-            .files
-            .iter()
-            .filter(|file| {
-                source(file)
-                    && inventory.config.accepts(runtime, &file.path)
-                    && inventory.guidance.selected(&file.path)
-            })
-            .collect();
-        ensure!(!targets.is_empty(), "no eligible sources at HEAD");
-        assert!(targets.len() <= inventory.files.len());
-        let mut plan = planning.finish(&targets, request)?;
-        plan.config = (inventory.config, inventory.package);
-        plan.files = inventory.files;
-        assert_eq!(plan.recipe.runtime, runtime);
+        let mut files = planning.inventory.files.iter();
+        let has_target = files.any(|file| planning.is_target(file));
+        ensure!(has_target, "no eligible sources at HEAD");
+        assert!(!planning.inventory.files.is_empty());
+        assert!(planning.history.get().is_none());
+        Ok(planning)
+    }
+
+    fn is_target(&self, file: &File) -> bool {
+        let Inventory {
+            config, guidance, ..
+        } = &self.inventory;
+        assert!(!file.path.is_empty());
+        assert!(!file.mode.is_empty());
+        source(file) && config.accepts(self.runtime, &file.path) && guidance.selected(&file.path)
+    }
+
+    pub(crate) fn is_editable(&self, path: &str) -> bool {
+        assert!(!path.is_empty());
+        assert!(!path.starts_with('/'));
+        let mut files = self.inventory.files.iter();
+        files.any(|file| file.path == path && self.is_target(file))
+    }
+
+    pub(crate) fn history(&self) -> Result<&History> {
+        let Inventory { base, guidance, .. } = &self.inventory;
+        assert!(matches!(base.head.len(), 40 | 64));
+        assert!(!base.branch.is_empty());
+        let current = self.is_current.then_some(base);
+        once(&self.history, || self.repo.history(guidance, 0.0, current))
+    }
+
+    pub(crate) fn general(&self) -> Result<&Plan> {
+        let plan = once(&self.general, || self.plan(Request::default()))?;
+        assert!(plan.hunter_model.is_none());
+        assert!(plan.basis.is_none() && plan.update.is_none());
+        Ok(plan)
+    }
+
+    pub(crate) fn busy(&self, is_asked: bool) -> Result<&BTreeSet<String>> {
+        let head = &self.inventory.base.head;
+        let busy = once(&self.busy[usize::from(is_asked)], || {
+            self.repo.held_files((Action::Hunt, is_asked), head)
+        })?;
+        assert!(self.is_current);
+        assert!(busy.iter().all(|path| !path.is_empty()));
+        Ok(busy)
+    }
+
+    pub(crate) fn plan(&self, request: Request<'_>) -> Result<Plan> {
+        let inventory = &self.inventory;
+        let targets = inventory.files.iter().filter(|file| self.is_target(file));
+        let targets: Vec<_> = targets.collect();
+        assert!(!targets.is_empty());
+        let mut plan = self.finish(&targets, request)?;
+        plan.config = (inventory.config.clone(), inventory.package.clone());
+        plan.files.clone_from(&inventory.files);
+        assert_eq!(plan.recipe.runtime, self.runtime);
         assert_eq!(plan.base, inventory.base);
+        assert!(plan.companions.len() < plan.max_files);
         assert!(plan.targets <= plan.files.len());
         assert!(plan.files.iter().any(|f| f.path == plan.target));
         assert_eq!(plan.editable.get(&plan.target), Some(&plan.mode));
@@ -176,12 +210,10 @@ impl Repo {
         );
         Ok(plan)
     }
-}
 
-impl Planning<'_> {
-    fn finish(self, targets: &[&File], request: Request<'_>) -> Result<Plan> {
-        let Request { lens, pool, .. } = request;
-        let (runtime, standings) = (self.runtime, &self.history.standings);
+    fn finish(&self, targets: &[&File], request: Request<'_>) -> Result<Plan> {
+        let history = self.history()?;
+        let (runtime, standings, pool) = (self.runtime, &history.standings, request.pool);
         let (base, guidance) = (&self.inventory.base, &self.inventory.guidance);
         let (files, config) = (&self.inventory.files, &self.inventory.config);
         let is_asked = |file: &&&File| request.target.is_none_or(|path| file.path == path);
@@ -192,25 +224,24 @@ impl Planning<'_> {
             None if !pool.is_empty() => standings.pick(Action::Hunt, Seat::Trial, pool, &[]),
             known => known,
         };
-        let signal = self.history.signals.get(primary).cloned();
+        let signal = history.signals.get(primary).cloned();
         let mut advice = guidance.explain(primary, signal.unwrap_or_default());
-        let companions = self.companions(primary, targets, &mut advice);
+        let companions = self.companions(history, primary, targets, &mut advice);
         let paths: Vec<_> = files.iter().map(|f| f.path.as_str()).collect();
         let recipe = config.recipe(runtime, primary, &self.inventory.package, &paths)?;
-        let guards = self.repo.guards(&self.history, &[primary], runtime, base)?;
+        let guards = self.repo.guards(history, &[primary], runtime, base)?;
         let focus = Focus {
             primary,
-            lens,
+            lens: request.lens,
             guards: &guards,
         };
         self.repo
-            .populate_episodic(&self.history, base, focus, &mut advice);
+            .populate_episodic(history, base, focus, &mut advice);
         let editable = targets.iter().map(|f| (f.path.clone(), f.mode.clone()));
         let editable = editable.collect();
         let context = context_paths(files, guidance, config, runtime);
         let own = self.inventory.own_test(&recipe, primary);
         let hardening = self.hardening(&editable, own.as_ref())?;
-        assert!(editable.contains_key(primary) && companions.len() < guidance.max_files);
         Ok(Plan {
             project: self.repo.project(),
             change_diff: excerpt(self.repo, &base.head, primary),
@@ -221,9 +252,9 @@ impl Planning<'_> {
             mutation_verify: guidance.mutation_verify.clone(),
             after: guidance.after.clone(),
             max_files: guidance.max_files,
-            missed_tests: self.missed_tests(&context, &recipe),
+            missed_tests: self.missed_tests(history, &context, &recipe),
             context,
-            blocked: self.history.blocked,
+            blocked: history.blocked.clone(),
             proposals_only: guidance.proposals_only,
             guards,
             advice,
@@ -233,10 +264,10 @@ impl Planning<'_> {
             targets: targets.len(),
             recipe,
             target: primary.clone(),
-            lens,
+            lens: request.lens,
             hunter_model: hunter.map(str::to_owned),
-            standings: self.history.standings,
-            economy: self.history.economy,
+            standings: history.standings.clone(),
+            economy: history.economy.clone(),
             mode: target.mode.clone(),
             undo: None,
             basis: None,
@@ -250,12 +281,12 @@ impl Planning<'_> {
         })
     }
 
-    fn missed_tests(&self, context: &[String], recipe: &Recipe) -> Vec<String> {
-        let refusals = &self.history.refusals;
+    fn missed_tests(&self, history: &History, context: &[String], recipe: &Recipe) -> Vec<String> {
+        let refusals = &history.refusals;
         let refused = |path: &String| refusals.iter().filter(|r| r.contains(path)).count();
         let tests = context.iter().filter(|path| self.runtime.is_test(path));
         let earned_ms = |quick: &Quick| (quick.caught + 1).saturating_mul(REFUSAL_MS);
-        let quick = self.history.quick.iter();
+        let quick = history.quick.iter();
         let spent = quick.filter(|(_, quick)| quick.ms > earned_ms(quick));
         let command = |path: &String| recipe.test_command(path, None);
         let spent: Vec<_> = spent.filter_map(|(path, _)| command(path)).collect();
@@ -301,7 +332,7 @@ impl Planning<'_> {
     ) -> Result<BTreeMap<String, String>> {
         let Inventory {
             files, guidance, ..
-        } = self.inventory;
+        } = &self.inventory;
         let head = &self.inventory.base.head;
         let there = |path: &String| self.repo.git(&["ls-tree", head, "--", path]);
         let there = own.map(there).transpose()?;
