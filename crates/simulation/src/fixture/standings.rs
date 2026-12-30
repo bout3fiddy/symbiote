@@ -418,11 +418,8 @@ fn vetoed() -> Result<()> {
     let repo = init(dir.path(), sample(Runtime::Bun))?;
     let (approved, rejected) = (Some("approved"), Some("rejected"));
     let draft = |model| stage("repair", "proposed", &[(model, None, 1)]);
-    let veto = stage(
-        "review",
-        "rejected",
-        &[(GLM, rejected, 0), (GLM, rejected, 1), (QWEN, approved, 1)],
-    );
+    let split = [(GLM, rejected, 0), (GLM, rejected, 1), (QWEN, approved, 1)];
+    let veto = stage("review", "rejected", &split);
     let paid = [(GLM, None, 1), (GLM, approved, 2), (QWEN, None, 3)];
     let mut paused = stage("review", "error", &paid);
     paused["meter"]["reason"] = json!("provider_budget_paused");
@@ -462,7 +459,27 @@ fn vetoed() -> Result<()> {
         ("review", QWEN, [0, 0], [4, 4], 4, 8),
     ];
     check_quarters(&repo.report(50)?["standings"], &each)
-        .context("credit for a refusal nobody confirmed")
+        .context("credit for a refusal nobody confirmed")?;
+    let pair = |model, cost| [(model, None, 1), (model, rejected, cost)];
+    let both = [pair(QWEN, 1), pair(KIMI, 1)].concat();
+    let mut reviews = [&pair(GLM, 2)[..], &both].map(|calls| stage("review", "rejected", calls));
+    for review in &mut reviews {
+        let calls = review["meter"]["calls"]
+            .as_array_mut()
+            .context("no calls")?;
+        for (nr, call) in calls.iter_mut().enumerate() {
+            call["started_ms"] = json!(1);
+            call["duration_ms"] = json!(1);
+            call["summary"] = json!(["review_open approved", "review_changes rejected"][nr % 2]);
+        }
+    }
+    for (id, count, first) in [(31, 1, 1), (32, 15, 0)] {
+        let stages: Vec<_> = reviews.iter().cycle().take(count * 2).collect();
+        record(&repo, id, 0, Outcome::Rejected, json!(stages))?;
+        let plan = repo.plan(repo.discover(None)?, Runtime::Bun)?;
+        assert_eq!(plan.standings.review_first([GLM, QWEN]), Some(first));
+    }
+    Ok(())
 }
 
 fn above() -> Result<()> {

@@ -106,6 +106,35 @@ fn drafted(later: &[Stage], fate: Fate) -> Truth {
 }
 
 impl Stage {
+    fn opening(&self) -> Option<(&str, Option<bool>, u64, f64)> {
+        let calls = &self.meter.calls;
+        let fresh = |call: &Meter| call.input_tokens.is_some() && call.started_ms.is_some();
+        if self.action != Action::Review || !self.is_done() || !calls.iter().all(fresh) {
+            return None;
+        }
+        let seats = calls.chunk_by(|a, b| a.model == b.model);
+        let start = |seat: &&[Meter]| seat.iter().filter_map(|call| call.started_ms).min();
+        let [a, b] = seats.min_by_key(start)? else {
+            return None;
+        };
+        assert_eq!(a.model, b.model);
+        assert!(calls.len() >= 2);
+        b.summary.as_deref()?.strip_prefix("review_")?;
+        let cost = a.estimated_nano_usd?.saturating_add(b.estimated_nano_usd?);
+        let ms = |c: &Meter| Some(c.duration_ms?.saturating_sub(c.wait_ms.unwrap_or(0)));
+        let minutes = ms(a)?.max(ms(b)?) as f64 / 60_000.0;
+        assert!(minutes.is_finite() && minutes >= 0.0);
+        let refused = self.is_refusal() && b.reason.as_deref() == Some("rejected");
+        let end = |c: &Meter| Some(c.started_ms?.saturating_add(c.duration_ms?));
+        let others = calls.iter().filter(|c| c.model != a.model);
+        let stop = match others.filter_map(|c| c.started_ms).min() {
+            None => Some(refused),
+            Some(next) if refused && next <= end(a)?.max(end(b)?) => None,
+            Some(_) => Some(false),
+        };
+        Some((a.model.as_deref()?, stop, cost, minutes))
+    }
+
     fn votes(&self, word: &str) -> usize {
         assert!(matches!(word, "approved" | "rejected"));
         let calls = self.meter.calls.iter();
@@ -117,9 +146,7 @@ impl Stage {
     }
 
     fn is_vetoed(&self) -> bool {
-        assert!(!self.result.is_empty());
-        let is_refused = (self.action, &*self.result) == (Action::Review, "rejected");
-        is_refused && self.votes("rejected") == 1
+        self.is_refusal() && self.votes("rejected") == 1
     }
 }
 
@@ -186,6 +213,9 @@ impl Trace {
         for stages in [&self.stages, &self.prior_attempts] {
             for (at, stage) in stages.iter().enumerate() {
                 let job = stage.action;
+                if let Some((model, stop, cost, minutes)) = stage.opening() {
+                    standings.reviewed(model, stop, cost, minutes);
+                }
                 let is_vetoed = stage.is_vetoed();
                 let is_refused = !is_vetoed && stage.is_refusal();
                 let confidence = if is_refused { UNTESTED } else { 1.0 };

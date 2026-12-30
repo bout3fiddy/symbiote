@@ -1,4 +1,4 @@
-use crate::{Action, ballot::MAJORITY, bug::NANO_USD_MAX, model_family};
+use crate::{Action, ballot::MAJORITY, bug::NANO_USD_MAX, economy::price, model_family};
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -34,8 +34,6 @@ pub struct Tally {
     #[serde(skip)]
     pub results: u64,
     #[serde(skip)]
-    shown: u64,
-    #[serde(skip)]
     first: u64,
     #[serde(skip)]
     has_stopped: bool,
@@ -62,8 +60,18 @@ pub enum Seat {
     Alone,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct Reviews {
+    asked: u32,
+    stopped: u32,
+    unknown: u32,
+    usd: f64,
+    minutes: f64,
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Standings {
+    reviews: BTreeMap<String, Reviews>,
     jobs: BTreeMap<Action, BTreeMap<String, Tally>>,
     fixes_per_usd: f64,
     need: f64,
@@ -122,7 +130,6 @@ impl Tally {
             self.open += weight;
             return;
         }
-        self.shown += 1;
         self.has_stopped |= kind == 0 && right && weight > 0.0;
         self.tries[kind] += weight;
         self.right[kind] += if right { weight } else { 0.0 };
@@ -143,7 +150,6 @@ impl Tally {
             usd: self.usd + other.usd,
             minutes: self.minutes + other.minutes,
             results: self.results + other.results,
-            shown: self.shown + other.shown,
             first: self.first + other.first,
             has_stopped: self.has_stopped || other.has_stopped,
         }
@@ -309,7 +315,7 @@ impl Standings {
     fn all(&self, job: Action) -> Tally {
         let all = self.jobs.get(&job).into_iter().flat_map(BTreeMap::values);
         let all = all.fold(Tally::default(), Tally::add);
-        assert!(all.shown <= all.results);
+        assert!(all.silent <= all.open);
         assert!(all.count() <= all.tried());
         all
     }
@@ -332,20 +338,46 @@ impl Standings {
         [chance(own[0], stopped), chance(own[1], passed)]
     }
 
-    pub fn stricter<'a>(&self, job: Action, one: &'a str, two: &'a str) -> Option<&'a str> {
-        assert_ne!(one, two);
-        assert!(!one.is_empty() && !two.is_empty());
-        let all = self.all(job);
-        let seed = self.seed(job, |tally| tally.shown);
-        let [left, right] = [one, two].map(|model| {
-            let [[caught, spread], _] = self.chances(job, model, &all);
-            [caught, caught + LUCK * luck(seed, model) * spread.sqrt()]
+    pub fn reviewed(&mut self, model: &str, stop: Option<bool>, nano_usd: u64, minutes: f64) {
+        assert!(!model.is_empty());
+        assert!(minutes.is_finite() && minutes >= 0.0);
+        let own = self.reviews.entry(model.to_owned()).or_default();
+        own.asked += 1;
+        own.stopped += u32::from(stop == Some(true));
+        own.unknown += u32::from(stop.is_none());
+        own.usd += nano_usd as f64 / 1e9;
+        own.minutes += minutes;
+        assert!(own.stopped + own.unknown <= own.asked);
+    }
+
+    pub fn review_first(&self, pair: [&str; 2]) -> Option<usize> {
+        assert_ne!(pair[0], pair[1]);
+        const RISK: f64 = 0.05 / 2.0;
+        let estimates = pair.map(|model| {
+            let Some(own) = self.reviews.get(model) else {
+                let tally = self.own(Action::Review, model);
+                let paid = tally.answers;
+                return (paid > 0.0).then(|| (PRIOR, tally.usd / paid, tally.minutes / paid));
+            };
+            let n = f64::from(own.asked);
+            let stops = f64::from(own.stopped);
+            let possible = stops + f64::from(own.unknown);
+            let radius = (((n + 1.0) / RISK).ln() / (2.0 * n)).sqrt();
+            let low = (stops / n - radius).max(0.0);
+            let high = (possible / n + radius).min(1.0);
+            assert!(low <= high);
+            Some(((low + high) / 2.0, own.usd / n, own.minutes / n))
         });
-        assert!(left.iter().chain(&right).all(|chance| chance.is_finite()));
-        let [known, drawn] = [0, 1].map(|at| left[at].total_cmp(&right[at]));
-        let first = if known.is_gt() { one } else { two };
-        assert!(!first.is_empty());
-        (known == drawn && known.is_ne()).then_some(first)
+        let (_, usd, minutes) = estimates.into_iter().flatten().next().unwrap_or_default();
+        let [(stop_a, cost_a, time_a), (stop_b, cost_b, time_b)] = estimates.map(|estimate| {
+            let (chance, usd, minutes) = estimate.unwrap_or((PRIOR, usd, minutes));
+            (chance, price(usd * pressure(self.need), minutes), minutes)
+        });
+        let saved = [stop_a * cost_b, stop_b * cost_a];
+        let first = usize::from(saved[1] > saved[0]);
+        let wait = price(0.0, time_a.min(time_b));
+        assert!(wait <= cost_a && wait <= cost_b);
+        (wait <= saved[first]).then_some(first)
     }
 
     fn worth(&self, job: Action, model: &str) -> [f64; 3] {
@@ -361,12 +393,6 @@ impl Standings {
         assert!(price.is_finite() && price >= 0.0);
         assert!(doubt > 0.0 && spread > 0.0);
         [quality - price, doubt, spread.sqrt()]
-    }
-
-    fn seed(&self, job: Action, count: impl Fn(&Tally) -> u64) -> u64 {
-        let all = self.jobs.get(&job).into_iter().flat_map(BTreeMap::values);
-        all.map(count)
-            .fold(job as u64 + 1, |seed, now| mix(seed ^ (seed >> 32), now))
     }
 
     pub fn pick<'a>(
@@ -400,7 +426,10 @@ impl Standings {
         if seat == Seat::Trial && !pool.iter().any(|model| self.own(job, model).count() > 0.0) {
             return left.min_by(|a, b| tried(a).total_cmp(&tried(b)));
         }
-        let seed = self.seed(job, |tally| tally.results);
+        let all = self.jobs.get(&job).into_iter().flat_map(BTreeMap::values);
+        let seed = all.fold(job as u64 + 1, |seed, now| {
+            mix(seed ^ (seed >> 32), now.results)
+        });
         let score = |model: &str| {
             let [worth, doubt, spread] = self.worth(job, model);
             assert!(worth.is_finite());

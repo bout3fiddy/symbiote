@@ -29,7 +29,6 @@ pub(super) fn efficiency_pool_and_panel_replay() -> Result<()> {
     twice(&plan, &snap)?;
     seats(&mut plan, &snap)?;
     let known = plan.standings.clone();
-    stricter(&mut plan, &snap)?;
     disputed(&mut plan, &snap)?;
     together(&mut plan, &snap)?;
     crowded(&mut plan, &snap)?;
@@ -154,13 +153,21 @@ fn serious(
         unreachable!()
     };
     fix.proof.claim.severity = Some(Severity::High);
-    for reason in ["regression", "incomplete"] {
+    let mut plan = plan.clone();
+    for (reason, parallel) in [("regression", 2), ("incomplete", 3)] {
+        if parallel == 3 {
+            for model in [ERGO, GLM] {
+                plan.standings.reviewed(model, None, 10_000_000, 1.0);
+            }
+            assert_eq!(plan.standings.review_first([ERGO, GLM]), Some(0));
+            plan.standings.pressed(Severity::Critical.need(0.0));
+        }
         team.model.faults = Faults::Refuse(reason);
         team.model.parallel_used.store(0, Ordering::SeqCst);
         let mut sheet = Sheet::default();
-        let reply = team.execute(&review, plan, snap, &mut sheet)?;
+        let reply = team.execute(&review, &plan, snap, &mut sheet)?;
         assert!(reply == Reply::Review(false));
-        assert_eq!(team.model.parallel_used.load(Ordering::SeqCst), 3);
+        assert_eq!(team.model.parallel_used.load(Ordering::SeqCst), parallel);
         assert_eq!(sheet.meter.reason.as_deref(), Some(reason));
         let meter: symbiote_engine::Meter = serde_json::from_value(json!(sheet.meter))?;
         let calls = &meter.calls;
@@ -196,7 +203,7 @@ fn serious(
             assert_eq!(summaries, expected);
         }
     }
-    partial(plan, snap, &review)
+    partial(&plan, snap, &review)
 }
 
 fn partial(plan: &Plan, snap: &Snapshot, review: &Step) -> Result<()> {
@@ -335,89 +342,20 @@ fn seated(
     Ok(())
 }
 
-fn stricter(plan: &mut Plan, snap: &Snapshot) -> Result<()> {
-    let job = symbiote_core::Action::Review;
-    let review = proposal(snap, Some(Severity::High))?;
-    for is_lead in [false, true] {
-        plan.standings = Default::default();
-        for model in MODELS {
-            let is_best = *model == ERGO;
-            for nr in 0..40 {
-                let caught = is_best == is_lead || nr % 2 == 0;
-                let standings = &mut plan.standings;
-                standings.tried(job, model, Truth::Shown(true), is_best, 1.0);
-                standings.tried(job, model, Truth::Shown(false), caught, 1.0);
-            }
-        }
-        assert_eq!(plan.standings.line(job, MODELS, &[])[0], ERGO);
-        for (refuses, count) in [(None, 4), (Some((0, "regression")), 2)] {
-            let model = Seated {
-                silent: None,
-                cut_off: None,
-                refuses,
-                asked: vec![],
-            };
-            let sandbox = Disposable::new(sample(Runtime::Bun))?;
-            let mut team = Team { model, sandbox };
-            let mut sheet = Sheet::default();
-            let reply = team.execute(&review, plan, snap, &mut sheet)?;
-            assert!(reply == Reply::Review(refuses.is_none()));
-            let asked = &team.model.asked;
-            assert_eq!(asked.len(), count, "{asked:?}");
-            assert_eq!(asked[0], asked[1], "{asked:?}");
-            assert_eq!(asked[0] == ERGO, is_lead, "{asked:?}");
-        }
-    }
-    doubted(plan)
-}
-
-fn doubted(plan: &mut Plan) -> Result<()> {
-    let job = symbiote_core::Action::Review;
-    let standings = &mut plan.standings;
-    *standings = Default::default();
-    assert_eq!(standings.stricter(job, ERGO, GLM), None);
-    for nr in 0..400 {
-        standings.tried(job, ERGO, Truth::Shown(false), nr % 10 > 0, 1.0);
-        standings.tried(job, GLM, Truth::Shown(false), nr % 10 > 4, 1.0);
-    }
-    let mut at_once = [0; 2];
-    for _ in 0..200 {
-        standings.tried(job, DEEPSEEK, Truth::Shown(true), true, 1.0);
-        let pairs = [(GLM, ERGO), (KIMI, ERGO)];
-        for (count, (one, two)) in at_once.iter_mut().zip(pairs) {
-            let first = standings.stricter(job, one, two);
-            for lone in [one, two] {
-                standings.voted(job, &[(lone, Some(false))], Truth::Open, 1.0);
-                assert_eq!(first, standings.stricter(job, one, two), "drew again");
-            }
-            assert_eq!(first, standings.stricter(job, two, one));
-            *count += usize::from(first.is_none());
-            assert_ne!(first, Some(one), "rose without a proof");
-        }
-    }
-    assert_eq!(at_once[0], 0, "a known pair is compared again");
-    assert!((1..200).contains(&at_once[1]), "{at_once:?}");
-    Ok(())
-}
-
 fn ranked(plan: &mut Plan, [lead, strict]: [&str; 2]) {
     let job = symbiote_core::Action::Review;
     assert_ne!(lead, strict);
     plan.standings = Default::default();
+    let votes = &mut plan.standings;
     for model in MODELS {
-        for nr in 0..40 {
-            let caught = match *model {
-                own if own == strict => true,
-                own if own == lead => nr % 2 == 0,
-                own => own == KIMI && nr % 10 == 0,
-            };
-            let standings = &mut plan.standings;
-            standings.tried(job, model, Truth::Shown(true), *model == lead, 1.0);
-            standings.tried(job, model, Truth::Shown(false), caught, 1.0);
-        }
+        let right = 100 * u8::from(*model == lead) + 80 * u8::from(*model == strict);
+        votes.starts(job, model, [right, 100]);
     }
-    assert_eq!(plan.standings.line(job, MODELS, &[])[0], lead);
-    assert_eq!(plan.standings.stricter(job, lead, strict), Some(strict));
+    assert_eq!(votes.line(job, MODELS, &[])[0], lead);
+    votes.reviewed(lead, Some(true), 2_000_000, 0.0);
+    votes.reviewed(strict, Some(false), 1_000_000, 0.0);
+    assert_eq!(votes.review_first([lead, strict]), Some(1));
+    assert_eq!(votes.review_first([strict, lead]), Some(0));
 }
 
 fn proposal(snap: &Snapshot, severity: Option<Severity>) -> Result<Step> {

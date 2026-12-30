@@ -165,9 +165,7 @@ fn begins(
         [true, true] => None,
         [true, false] => Some(0),
         [false, true] => Some(1),
-        [false, false] => standings
-            .stricter(Action::Review, lead.0, trial.0)
-            .map(|first| usize::from(first == trial.0)),
+        [false, false] => standings.review_first([lead.0, trial.0]),
     }
 }
 
