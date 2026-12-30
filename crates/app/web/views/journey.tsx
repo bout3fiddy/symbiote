@@ -18,7 +18,7 @@ import { use_told } from './shared'
 type Tag = { nr: number; x: number; y: number }
 
 const steps_most = 12
-const inset = 24
+const inset = 42
 const walk_ms = 1100
 const bugs_most = 8
 const refused = new Set(['rejected', 'checks_failed', 'did_not_fail', 'inconsistent', 'invalid_probe', 'no_valid_edit', 'failed', 'wrong_invariant'])
@@ -140,7 +140,7 @@ export function Journey({ facts, run, now, is_past, close, chart }: { facts: Fac
           <Press icon="close" says="Show every agent" press={close} />
         </div>
         <Life run={run} now={now} />
-        {!is_past && wide > 0 && <Desk facts={facts} visits={visits} sheets={sheets} at={spot} head={told?.run.run.base.head ?? ''} changes={changes} does={seen} wears={step} seed={run.id} wide={wide} />}
+        {!is_past && wide > 0 && <div class="in-step"><Desk facts={facts} visits={visits} sheets={sheets} at={spot} head={told?.run.run.base.head ?? ''} changes={changes} does={seen} wears={step} seed={run.id} wide={wide} /></div>}
       </section>
       <Numbered sheets={sheets}>{chart([run.id], lit, there, seen)}</Numbered>
     </>
