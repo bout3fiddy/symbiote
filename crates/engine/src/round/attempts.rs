@@ -260,6 +260,7 @@ impl Attempts {
         reply: &Reply,
         sheet: &mut Sheet,
     ) -> Result<bool> {
+        assert!(sheet.separated || sheet.changed_proofs.is_none());
         if !sheet.separated || reply.repair_failed() {
             sheet.proves_again |= sheet.separated;
             return Ok(false);

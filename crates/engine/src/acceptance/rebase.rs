@@ -173,7 +173,6 @@ impl Repo {
             return Ok(false);
         };
         fix.job.unpublish();
-        fix.job.refused = None;
         if separate {
             fix.job.batch = Some(fix.row.id);
         }
@@ -881,7 +880,7 @@ fn replace_evidence(trace: &mut Trace, after: u64) {
     let known = trace.stages.len() + trace.prior_attempts.len();
     assert!(trace.outcome.is_some());
     for action in [Action::Prove, Action::Verify, Action::Review] {
-        let is_it = |stage: &&mut Stage| stage.action == action && stage.is_done();
+        let is_it = |s: &&mut Stage| s.action == action && s.is_done() && s.result != "parted";
         let own = trace.prior_attempts.iter_mut();
         let fresh = own.filter(|stage| stage.started_ms > after).rfind(is_it);
         let earlier = trace.stages.iter_mut().rfind(is_it);

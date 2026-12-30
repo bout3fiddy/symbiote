@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use symbiote_engine::{Repo, atomic, now_ms};
 
 pub(super) const WORK: &[u8] = b"work";
-pub(super) const SWITCH: &str = "v005";
+pub(super) const SWITCH: &str = "v006";
 const REVIEW: &str = "review-state.json";
 const SERVICE: &str = "service.json";
 const ENTRIES_MAX: usize = 4096;

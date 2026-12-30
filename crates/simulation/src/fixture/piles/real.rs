@@ -16,6 +16,7 @@ const ROUNDS_MAX: usize = 3;
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Quirk {
     Kept,
+    Shared,
     Changing,
     Misnumbered,
     Unfixed(&'static str),
@@ -88,6 +89,7 @@ pub(super) fn replay() -> Result<()> {
     abreast(&[None, Some("one"), Some("two")], |gone| {
         moved(&repo, *gone).with_context(|| format!("main mended {gone:?}"))
     })?;
+    same_branch(&repo)?;
     abreast(&["one", "two"], |out| {
         parted(&repo, out).with_context(|| format!("{out} refused after main moved"))
     })?;
@@ -581,6 +583,26 @@ fn ready(
     Ok((run.ticket.id, team))
 }
 
+fn same_branch(source: &Repo) -> Result<()> {
+    let dir = tempdir()?;
+    let repo = duplicate(&source.root, dir.path())?;
+    crate::delivery::preflight(&repo)?;
+    let (run, mut team) = ready(&repo, vec![(1, Quirk::Shared)], &[3])?;
+    let mut host = rebase::MemHost::at(repo.base()?.head);
+    let sent = repo.accept(run, || Ok(&mut host))?;
+    let branch = &sent["pending"]["branch"];
+    assert!(branch.is_string());
+    host.kept = 1;
+    host.fail("range.ts");
+    repo.accept(run, || Ok(&mut host))?;
+    assert_eq!(host.kept, 0);
+    assert_eq!(&repo.review(run)?["pending"]["branch"], branch);
+    let settled = rebase::follow(&repo, run, &mut host, &mut team)?;
+    assert_eq!(settled, ("landed".to_owned(), 0));
+    assert_eq!(host.merged.len(), 1);
+    Ok(())
+}
+
 fn moved(source: &Repo, gone: Option<&str>) -> Result<()> {
     let dir = tempdir()?;
     let repo = duplicate(&source.root, dir.path())?;
@@ -728,24 +750,26 @@ fn parted(source: &Repo, out: &'static str) -> Result<()> {
         assert_eq!(bug.outcome == Some(Outcome::Landed), expected);
     }
     assert_eq!(team.model.drafted, [3]);
-    finish(&repo, &mut team)?;
-    for bug in listed(&repo, Kind::Bug)? {
-        assert_eq!(bug.outcome, Some(Outcome::Landed), "{}", bug.words);
-    }
     if is_lead {
+        let next = super::super::intent::controller(&repo, &mut |_| {}).round(&mut team)?;
         let proof = &repo.inspect(run, true)?["evidence"]["candidate"]["proof"];
         let rider = proof["rest"][0]["run"].as_u64().context("missing rider")?;
         let fix = &repo.inspect(rider, true)?["evidence"]["candidate"];
         assert!(fix["proof"]["failure"].to_string().contains("736"));
-        assert_eq!(repo.inspect(rider, false)?["outcome"], "landed");
+        assert_eq!(next.context("missing promotion")?.ticket.id, rider);
+        commit(&repo, "other.ts", Some(&late(None)))?;
+        let settled = rebase::settle(&repo, rider, &mut team)?;
+        assert_eq!(settled, ("landed".into(), 1));
+    }
+    finish(&repo, &mut team)?;
+    for bug in listed(&repo, Kind::Bug)? {
+        assert_eq!(bug.outcome, Some(Outcome::Landed), "{}", bug.words);
     }
     assert_eq!(team.model.drafted, [3, 1], "an approved part was lost");
     let own = team.model.cases.last().context("no correction")?;
     let told = &own["earlier_failures"][0];
-    assert!(
-        told["found"].to_string().contains("a second limit"),
-        "{told}"
-    );
+    let found = told["found"].to_string();
+    assert!(found.contains("a second limit"), "{told}");
     assert_eq!(told["patch"].is_null(), !is_lead, "{own}");
     assert_eq!(own["prior"]["replace_patch"].is_object(), !is_lead);
     let patch = told["patch"].as_str().unwrap_or_default();
@@ -894,6 +918,9 @@ impl Voice {
             bugs[0]["pieces"] = json!([0, all.len()]);
             let back = "export const three = 3";
             all.push(json!({"path":"range.ts","before":MENDED,"after":back}));
+        }
+        if self.takes(|q| q == Quirk::Shared).is_some() {
+            bugs[0]["pieces"] = json!([0, 1]);
         }
         if is_short {
             bugs.pop();

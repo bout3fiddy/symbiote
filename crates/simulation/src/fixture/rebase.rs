@@ -768,7 +768,7 @@ pub(super) struct MemHost {
     reruns: u32,
     merges: u32,
     deletes: u32,
-    kept: u32,
+    pub(super) kept: u32,
     frail: Option<Repo>,
     split: Option<(Repo, u64)>,
 }
