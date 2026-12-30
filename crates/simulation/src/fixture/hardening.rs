@@ -551,7 +551,7 @@ impl Sandbox for Broken {
 
 fn broken_machine(case: Sample, fix: &Value) -> Result<()> {
     let (trips, whole, _) = checked_on(case, fix, None)?;
-    assert!((4..=STEPS_MAX).contains(&trips), "check trips: {trips}");
+    assert_eq!(trips, 3, "proof, patch and test without the patch");
     let cases: Vec<_> = (1..=trips)
         .flat_map(|at| FAULTS.map(|fault| (at, fault)))
         .collect();

@@ -49,11 +49,13 @@ pub fn check(
     };
     let step = update.map_or(step, |_| &Step::Baseline);
     let is_fast = matches!(step, Step::Verify(_)) && sheet.fast;
-    let mut hardening = match step {
-        Step::Verify(candidate) => snapshot
-            .patched(plan, &candidate.edit)
-            .context("invalid edit")?,
-        _ => Vec::new(),
+    let (mut hardening, tests, is_split) = match step {
+        Step::Verify(fix) => (
+            snapshot.patched(plan, &fix.edit).context("invalid edit")?,
+            snapshot.kept_tests(plan, &fix.edit),
+            step.rest().is_empty() || fix.edit.is_split(step.rest().len() + 1),
+        ),
+        _ => (Vec::new(), Ok(Vec::new()), false),
     };
     let targets = step.rest().iter().map(|one| &*one.target);
     let paths = targets.chain(hardening.iter().map(|patch| &*patch.path));
@@ -63,7 +65,10 @@ pub fn check(
     });
     assert!(hardening.is_empty() || matches!(step, Step::Verify(_)));
     assert!(hardening.len() <= plan.hardening.len());
+    let rest = step.rest().iter().map(|one| &one.proof.claim);
+    let extra: Vec<_> = rest.chain(tests.iter().flatten()).collect();
     let options = Checks {
+        extra: if is_split { &extra } else { &[] },
         hardening: !hardening.is_empty(),
         is_fast,
     };
@@ -74,8 +79,7 @@ pub fn check(
     assert!(sheet.meter.checks.len() <= TIMINGS_MAX);
     let is_held = |probe: &Probe| probe.observe(plan.recipe.runtime) == Observation::Pass;
     let is_fix = matches!(step, Step::Verify(_)) && plan.undo.is_none();
-    let is_worse = is_fix && !verdict.guards.iter().all(is_held);
-    let before = if is_worse {
+    let before = if is_fix && !verdict.guards.iter().all(is_held) {
         run(sandbox, &Step::Baseline, plan, snapshot, Checks::default())?.guards
     } else {
         Vec::new()
@@ -93,6 +97,8 @@ pub fn check(
                 snapshot,
                 candidate,
                 hardening,
+                tests,
+                is_split,
             };
             context.finish(sandbox, verdict, guards, is_fast, sheet)
         }
@@ -131,7 +137,7 @@ fn steady(
     sandbox: &mut impl Sandbox,
     step: &Step,
     (plan, snapshot): (&Plan, &Snapshot),
-    options: Checks,
+    options: Checks<'_>,
     sheet: &mut Sheet,
 ) -> Result<ResultSet> {
     let first = run(sandbox, step, plan, snapshot, options)?;
@@ -189,28 +195,22 @@ fn run(
     step: &Step,
     plan: &Plan,
     snapshot: &Snapshot,
-    options: Checks,
+    options: Checks<'_>,
 ) -> Result<ResultSet> {
-    let mut paths = match &plan.installed {
-        Some(new) => new.files.iter().map(|file| file.path.clone()).collect(),
-        None => vec![plan.target.clone()],
-    };
-    let mut originals = vec![];
-    let probe = match step {
-        Step::Baseline => None,
-        Step::Prove(claim) => Some(&claim.probe),
-        Step::Verify(candidate) => {
-            let (applied, saved) = apply_candidate(snapshot, plan, candidate)?;
-            paths = applied;
-            originals = saved;
-            Some(&candidate.proof.claim.probe)
+    let (paths, originals) = match step {
+        Step::Verify(fix) => apply_candidate(snapshot, plan, fix)?,
+        Step::Baseline | Step::Prove(_) => {
+            let paths = match &plan.installed {
+                Some(new) => new.files.iter().map(|file| file.path.clone()).collect(),
+                None => vec![plan.target.clone()],
+            };
+            (paths, vec![])
         }
         _ => bail!("unsupported sandbox action"),
     };
-
     assert!(!paths.is_empty());
     assert_eq!(originals.is_empty(), !matches!(step, Step::Verify(_)));
-    let ready = configuration(plan, snapshot, step, &paths, probe, options);
+    let ready = configuration(plan, snapshot, step, &paths, options);
     let outcome = ready.and_then(|mut config| {
         config["proving"] = json!(matches!(step, Step::Prove(_)));
         let mut seen = run_once(sandbox, (plan, snapshot), &config)?;
@@ -236,6 +236,7 @@ pub(crate) fn commands(
     is_fast: bool,
 ) -> Vec<Vec<String>> {
     let checks = Checks {
+        extra: &[],
         hardening: false,
         is_fast,
     };
@@ -248,12 +249,13 @@ pub(crate) fn commands(
 }
 
 #[derive(Clone, Copy, Default)]
-struct Checks {
+struct Checks<'a> {
+    extra: &'a [&'a Claim],
     hardening: bool,
     is_fast: bool,
 }
 
-impl Checks {
+impl Checks<'_> {
     fn recipe(
         &self,
         plan: &Plan,
@@ -308,18 +310,12 @@ fn configuration(
     snapshot: &Snapshot,
     step: &Step,
     paths: &[String],
-    probe: Option<&String>,
-    options: Checks,
+    options: Checks<'_>,
 ) -> Result<serde_json::Value> {
-    assert_eq!(probe.is_none(), matches!(step, Step::Baseline));
+    let probe = step.claim().map(|claim| &claim.probe);
     assert!(!options.hardening || matches!(step, Step::Verify(_)));
     assert!(!options.is_fast || matches!(step, Step::Verify(_)));
-    let claim = match step {
-        Step::Prove(claim) => Some(claim),
-        Step::Verify(c) => Some(&c.proof.claim),
-        _ => None,
-    };
-    let existing = super::existing_test(plan, snapshot, claim)?;
+    let existing = super::existing_test(plan, snapshot, step.claim())?;
     let mut expected = hashes(snapshot, paths)?;
     if let Some(test) = &existing {
         ensure!(!expected.contains_key(test.path), "changed original test");
@@ -333,9 +329,23 @@ fn configuration(
         expected.len(),
         paths.len() + usize::from(existing.is_some())
     );
+    let mut extra = Vec::with_capacity(options.extra.len());
+    for claim in options.extra {
+        let case = match super::existing_test(plan, snapshot, Some(claim))? {
+            Some(test) => {
+                let hash = format!("{:x}", Sha256::digest(&claim.probe));
+                expected.insert(test.path.to_owned(), hash);
+                json!(test)
+            }
+            None => json!(claim.probe),
+        };
+        extra.push(case);
+    }
+    assert_eq!(extra.len(), options.extra.len());
     let config = json!({
         "expected": expected,
         "existing": existing,
+        "extra": extra,
         "guards": guards.map(|(_, claim)| &claim.probe).collect::<Vec<_>>(),
         "recipe": recipe,
         "suite": matches!(step, Step::Verify(_)) || plan.installed.is_some(),
@@ -363,58 +373,32 @@ fn told_of(proof: &Proof, nr: usize, told: String) -> String {
 fn observed(
     sandbox: &mut impl Sandbox,
     (plan, snapshot): (&Plan, &Snapshot),
-    test: &Claim,
-    patches: &[Patch],
-) -> Result<[Observation; REPLAYS]> {
-    assert!(!test.probe.is_empty());
-    let step = Step::Prove(test.clone());
+    tests: &[&Claim],
+    patches: Vec<Patch>,
+) -> Result<Vec<[Observation; REPLAYS]>> {
+    let (&first, rest) = tests.split_first().context("missing probe")?;
+    let step = Step::Prove(first.clone());
     let target = std::slice::from_ref(&plan.target);
     let originals = match patches.is_empty() {
         true => vec![],
-        false => apply_patches(snapshot, patches.to_vec())?.1,
+        false => apply_patches(snapshot, patches)?.1,
     };
-    let probe = Some(&test.probe);
-    let config = configuration(plan, snapshot, &step, target, probe, Checks::default());
+    let options = Checks {
+        extra: rest,
+        ..Checks::default()
+    };
+    let config = configuration(plan, snapshot, &step, target, options);
     let ran = config.and_then(|config| run_once(sandbox, (plan, snapshot), &config));
     restore_files(snapshot, originals)?;
     let mut ran = ran?;
     ensure!(ran.checks, "sandbox preparation failed");
-    ran.observations(test, plan)
-}
-
-fn test_fault(
-    sandbox: &mut impl Sandbox,
-    (plan, snapshot): (&Plan, &Snapshot),
-    candidate: &Candidate,
-    sheet: &mut Sheet,
-) -> Result<Option<String>> {
-    let proof = &candidate.proof;
-    let (is_list, bugs) = (!proof.rest.is_empty(), proof.rest.len() + 1);
-    if is_list && !candidate.edit.is_split(bugs) {
-        return Ok(Some(
-            "the patch does not say which piece mends which bug".into(),
-        ));
+    let mut seen = vec![ran.observations(first, plan)?];
+    assert_eq!(ran.extra.len(), rest.len());
+    for (probes, test) in ran.extra.into_iter().zip(rest) {
+        seen.push(super::observations(probes, test, plan));
     }
-    let fault = kept_test_fault(sandbox, (plan, snapshot), candidate)?;
-    let is_due = sheet.proves_again && (is_list || plan.kept_test.is_err() || fault.is_some());
-    let lost = match is_due {
-        true => lost_proof(sandbox, (plan, snapshot), proof, sheet)?,
-        false => None,
-    };
-    if !is_list {
-        return Ok(lost.or(fault));
-    }
-    let fixed = snapshot
-        .patched(plan, &candidate.edit)
-        .context("invalid edit")?;
-    let mut faults = Vec::from_iter(lost);
-    for (nr, own) in proofs(proof).enumerate().skip(1) {
-        let seen = observed(sandbox, (plan, snapshot), &own.claim, &fixed)?;
-        let why = seen.iter().find_map(|one| fault_of(one, true));
-        faults.extend(why.map(|why| told_of(proof, nr, format!("its failing test {why}"))));
-    }
-    faults.extend(fault);
-    Ok((!faults.is_empty()).then(|| faults.join("\n")))
+    assert_eq!(seen.len(), tests.len());
+    Ok(seen)
 }
 
 fn lost_proof(
@@ -426,8 +410,9 @@ fn lost_proof(
     assert!(sheet.proves_again && !sheet.is_gone);
     assert!(sheet.shared.is_none());
     let mut lost = vec![];
-    for (nr, own) in proofs(proof).enumerate() {
-        let seen = observed(sandbox, (plan, snapshot), &own.claim, &[])?;
+    let tests: Vec<_> = proofs(proof).map(|own| &own.claim).collect();
+    let all = observed(sandbox, (plan, snapshot), &tests, vec![])?;
+    for (nr, seen) in all.into_iter().enumerate() {
         let failure = reproduced(&seen);
         if failure == Some(&known_failure((plan, snapshot), proof, nr)?) {
             continue;
@@ -476,51 +461,24 @@ fn known_failure((plan, snapshot): (&Plan, &Snapshot), proof: &Proof, nr: usize)
     Ok(one.proof.failure.replace(earlier, now))
 }
 
-fn fault_of(seen: &Observation, is_fixed: bool) -> Option<String> {
-    let due = ["fail on an assertion without", "pass with"][usize::from(is_fixed)];
-    let seen = match seen {
-        Observation::Pass if is_fixed => return None,
-        Observation::Assertion(_) if !is_fixed => return None,
-        Observation::Pass => "it passed",
-        Observation::Assertion(why) => why,
-        Observation::Other => "it gave neither a pass nor a failed assertion",
-    };
-    assert!(!due.is_empty());
-    Some(format!("has to {due} the fix, but {seen}"))
-}
-
-fn kept_test_fault(
-    sandbox: &mut impl Sandbox,
-    (plan, snapshot): (&Plan, &Snapshot),
-    candidate: &Candidate,
-) -> Result<Option<String>> {
-    let tests = match snapshot.kept_tests(plan, &candidate.edit) {
-        Ok(tests) if tests.is_empty() => return Ok(None),
-        Ok(tests) => tests,
-        Err(why) => return Ok(Some(why)),
-    };
-    let fixed = snapshot
-        .patched(plan, &candidate.edit)
-        .context("invalid edit")?;
-    let is_test = |patch: &&Patch| plan.hardening.contains_key(&patch.path);
-    let broken: Vec<_> = fixed.iter().filter(is_test).cloned().collect();
-    assert!(!broken.is_empty());
-    assert!(broken.len() < fixed.len());
-    let ways = [(&broken, false), (&fixed, true)];
-    for (test, (patches, is_fixed)) in tests.iter().flat_map(|test| ways.map(|way| (test, way))) {
-        let seen = observed(sandbox, (plan, snapshot), test, patches)?;
-        if let Some(why) = seen.iter().find_map(|one| fault_of(one, is_fixed)) {
-            let title = &test.title;
-            let told = format!("the test {title:?} {why}");
-            let names = candidate.edit.tests();
-            let nr = names.iter().position(|name| name == title);
-            return Ok(Some(match nr {
-                Some(nr) => told_of(&candidate.proof, nr, told),
-                None => told,
-            }));
-        }
+fn fault_of(seen: &[Observation; REPLAYS], is_fixed: bool) -> Option<String> {
+    if !is_fixed && reproduced(seen).is_some() {
+        return None;
     }
-    Ok(None)
+    let due = ["fail on an assertion without", "pass with"][usize::from(is_fixed)];
+    let failed = seen.iter().find_map(|one| match one {
+        Observation::Pass if is_fixed => None,
+        Observation::Assertion(_) if !is_fixed => None,
+        Observation::Pass => Some("it passed"),
+        Observation::Assertion(why) => Some(why.as_str()),
+        Observation::Other => Some("it gave neither a pass nor a failed assertion"),
+    });
+    assert!(!due.is_empty());
+    match failed {
+        Some(why) => Some(format!("has to {due} the fix, but {why}")),
+        None if !is_fixed => Some("fails differently across runs".into()),
+        None => None,
+    }
 }
 
 fn guard_results<'a>(
@@ -616,6 +574,8 @@ struct Verification<'a> {
     snapshot: &'a Snapshot,
     candidate: &'a Candidate,
     hardening: Vec<Patch>,
+    tests: Result<Vec<Claim>, String>,
+    is_split: bool,
 }
 
 impl Verification<'_> {
@@ -627,12 +587,8 @@ impl Verification<'_> {
         is_fast: bool,
         sheet: &mut Sheet,
     ) -> Result<Reply> {
-        let Self {
-            plan,
-            snapshot,
-            candidate,
-            hardening,
-        } = self;
+        let (plan, snapshot, candidate) = (self.plan, self.snapshot, self.candidate);
+        let extra = std::mem::take(&mut verdict.extra);
         let probe_output = verdict.probes.first().map(Probe::diagnostic);
         let probe_output = probe_output.filter(|output| !output.is_empty());
         let probe_output = probe_output.map(|output| told_of(&candidate.proof, 0, output));
@@ -648,10 +604,10 @@ impl Verification<'_> {
             sheet.meter.differential_pass = checks;
         }
         if checks && passed {
-            let fault = test_fault(sandbox, (plan, snapshot), candidate, sheet)?;
+            let fault = self.test_fault(sandbox, extra, sheet)?;
             let is_idle = plan.kept_test.is_err()
-                && !hardening.is_empty()
-                && !check_hardening(sandbox, plan, snapshot, hardening)?;
+                && !self.hardening.is_empty()
+                && !check_hardening(sandbox, plan, snapshot, self.hardening)?;
             let fault = fault.or(is_idle.then(|| IDLE.into()));
             checks = fault.is_none();
             failures.diagnostic = fault.or(failures.diagnostic);
@@ -687,5 +643,78 @@ impl Verification<'_> {
             sheet.passed = ran.iter().map(|command| shown(command)).collect();
         }
         Ok(Reply::Verify { checks, probes })
+    }
+
+    fn test_fault(
+        &self,
+        sandbox: &mut impl Sandbox,
+        mut extra: Vec<[Probe; REPLAYS]>,
+        sheet: &mut Sheet,
+    ) -> Result<Option<String>> {
+        let proof = &self.candidate.proof;
+        let is_list = !proof.rest.is_empty();
+        if !self.is_split {
+            return Ok(Some(
+                "the patch does not say which piece mends which bug".into(),
+            ));
+        }
+        let after = extra.drain(proof.rest.len()..);
+        let fault = self.kept_test_fault(sandbox, after)?;
+        let is_due =
+            sheet.proves_again && (is_list || self.plan.kept_test.is_err() || fault.is_some());
+        let lost = match is_due {
+            true => lost_proof(sandbox, (self.plan, self.snapshot), proof, sheet)?,
+            false => None,
+        };
+        if !is_list {
+            return Ok(lost.or(fault));
+        }
+        let mut faults = Vec::from_iter(lost);
+        assert_eq!(extra.len(), proof.rest.len());
+        for (nr, (probes, own)) in extra.into_iter().zip(&proof.rest).enumerate() {
+            let seen = super::observations(probes, &own.proof.claim, self.plan);
+            let why = fault_of(&seen, true);
+            faults.extend(why.map(|why| told_of(proof, nr + 1, format!("its failing test {why}"))));
+        }
+        faults.extend(fault);
+        Ok((!faults.is_empty()).then(|| faults.join("\n")))
+    }
+
+    fn kept_test_fault(
+        &self,
+        sandbox: &mut impl Sandbox,
+        after: impl ExactSizeIterator<Item = [Probe; REPLAYS]>,
+    ) -> Result<Option<String>> {
+        let tests = match &self.tests {
+            Ok(tests) if tests.is_empty() => return Ok(None),
+            Ok(tests) => tests,
+            Err(why) => return Ok(Some(why.clone())),
+        };
+        let (plan, snapshot) = (self.plan, self.snapshot);
+        let broken = snapshot
+            .patched(plan, &self.candidate.edit)
+            .context("invalid edit")?;
+        let broken = broken
+            .into_iter()
+            .filter(|patch| plan.hardening.contains_key(&patch.path));
+        let tests: Vec<_> = tests.iter().collect();
+        assert_eq!(tests.len(), after.len());
+        let before = observed(sandbox, (plan, snapshot), &tests, broken.collect())?;
+        assert_eq!(before.len(), tests.len());
+        for ((test, before), probes) in tests.into_iter().zip(before).zip(after) {
+            let after = super::observations(probes, test, plan);
+            let why = fault_of(&before, false).or_else(|| fault_of(&after, true));
+            if let Some(why) = why {
+                let title = &test.title;
+                let told = format!("the test {title:?} {why}");
+                let names = self.candidate.edit.tests();
+                let nr = names.iter().position(|name| name == title);
+                return Ok(Some(match nr {
+                    Some(nr) => told_of(&self.candidate.proof, nr, told),
+                    None => told,
+                }));
+            }
+        }
+        Ok(None)
     }
 }

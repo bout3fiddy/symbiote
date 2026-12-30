@@ -1,4 +1,5 @@
 import ast
+from contextlib import contextmanager
 import errno
 import hashlib
 import os
@@ -449,9 +450,7 @@ def existing_verdict(runtime, title, code, text):
     return {"code": 2, "output": ""}
 
 
-def replay(existing=False):
-    if existing:
-        return replay_existing(config["existing"])
+def replay():
     with tempfile.TemporaryFile() as output:
         code = ended(RECIPE["probe_command"], PROBE_SECS, output)
         output.seek(0)
@@ -498,10 +497,10 @@ def probe_checked(path):
 
 
 def probe_runs(text, count, guard=None):
-    if guard is None and config.get("existing"):
+    if isinstance(text, dict):
         probes = []
         for index in range(count):
-            res = measured("probe", index, lambda: replay(True))
+            res = measured("probe", index, lambda: replay_existing(text))
             probes.append(res)
             unchanged()
         return probes
@@ -572,7 +571,7 @@ def seeds(first, count, template, mutant=False):
     return {"failed": failed, "steps": lo}
 
 
-def emit_results(checks, probes, guards):
+def emit_results(checks, probes, guards, extra):
     print(
         "SYMBIOTE_RESULT="
         + json.dumps(
@@ -580,6 +579,7 @@ def emit_results(checks, probes, guards):
                 "checks": checks,
                 "suite_only_fail": SUITE_ONLY_FAIL[0],
                 "probes": probes,
+                "extra": extra,
                 "timings": TIMINGS,
                 "guards": guards,
                 "check_diagnostic": CHECK_DIAGNOSTIC[0] if CHECK_DIAGNOSTIC else None,
@@ -616,9 +616,43 @@ def main():
             raise RuntimeError("git add")
     elif not command(["git", "-c", "core.hooksPath=/dev/null", "add", "-A"], SETUP_SECS):
         raise RuntimeError("git add")
+    cases = config.get("extra", [])
+    with project_copy(bool(cases)):
+        checks, probes, guards = verify()
+    extra = []
+    if checks or SUITE_ONLY_FAIL[0]:
+        start = len(TIMINGS)
+        for index, case in enumerate(cases):
+            with project_copy(index + 1 < len(cases)):
+                unchanged()
+                extra.append(probe_runs(case, config["replays"]))
+        del TIMINGS[start:]
+    emit_results(checks, probes, guards, extra)
+
+
+@contextmanager
+def project_copy(needed):
+    if not needed:
+        yield
+        return
+    root = Path.cwd()
+    with tempfile.TemporaryDirectory(dir=root.parent) as temp:
+        saved = root.rename(Path(temp, "saved"))
+        try:
+            if not command(["cp", "-a", "--reflink=auto", saved, root], SETUP_SECS):
+                raise RuntimeError("copy project")
+            os.chdir(root)
+            yield
+        finally:
+            if root.exists():
+                root.rename(Path(temp, "used"))
+            os.chdir(saved.rename(root))
+
+
+def verify():
     probes = []
     if config["probe"] is not None:
-        probes = probe_runs(config["probe"], config["replays"])
+        probes = probe_runs(config.get("existing") or config["probe"], config["replays"])
     checks = all(probe["code"] == 0 for probe in probes) or not config["suite"]
     if checks and config["suite"]:
         checks = group("check", RECIPE["checks"], CHECK_SECS)
@@ -627,7 +661,7 @@ def main():
     if checks or SUITE_ONLY_FAIL[0]:
         for index, text in enumerate(config["guards"]):
             guards.extend(probe_runs(text, 1, index))
-    emit_results(checks, probes, guards)
+    return checks, probes, guards
 
 
 main()

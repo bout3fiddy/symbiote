@@ -15,6 +15,8 @@ const ROUNDS_MAX: usize = 3;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Quirk {
+    Kept,
+    Changing,
     Misnumbered,
     Unfixed(&'static str),
     Wrong(&'static str),
@@ -41,6 +43,7 @@ pub(super) fn replay() -> Result<()> {
     earlier(&repo).context("an earlier repair in the file of a listed bug")?;
     tell(&repo, FAR, &ordinary())?;
     prove(&repo, &mut team(vec![])?, TITLES.len())?;
+    kept(&repo)?;
     type Play = (Vec<(usize, Quirk)>, Option<&'static str>, &'static [usize]);
     let plays: [Play; 7] = [
         (
@@ -76,6 +79,20 @@ pub(super) fn replay() -> Result<()> {
         play.with_context(|| format!("play {nr}"))
     })
     .map(drop)
+}
+
+fn kept(source: &Repo) -> Result<()> {
+    let trips = |quirks, drafts: &[usize]| -> Result<usize> {
+        let dir = tempdir()?;
+        let repo = duplicate(&source.root, dir.path())?;
+        hardening::switch_on(&repo)?;
+        let (_, team) = ready(&repo, quirks, drafts)?;
+        Ok(team.sandbox.trips)
+    };
+    assert_eq!(trips(vec![(1, Quirk::Kept)], &[3])?, 2);
+    let changing = vec![(1, Quirk::Changing), (2, Quirk::Kept)];
+    assert_eq!(trips(changing, &[3, 3])?, 4, "accepted different failures");
+    Ok(())
 }
 
 fn rule(title: &str) -> String {
@@ -417,6 +434,27 @@ impl Voice {
         }
         if is_short {
             bugs.pop();
+        }
+        if let Some(kind) = self.takes(|q| matches!(q, Quirk::Kept | Quirk::Changing)) {
+            let mut tests = "import { test, expect } from 'bun:test'\n\
+                import * as range from './range'\n"
+                .to_owned();
+            if kind == Quirk::Changing {
+                tests += "import { existsSync, writeFileSync } from 'node:fs'\n\
+                    const drift = range.three !== 10 && existsSync('seen') ? 1 : 0\n\
+                    writeFileSync('seen', '')\n";
+            }
+            for (nr, title) in titles.iter().enumerate() {
+                let name = format!("{title} is ten");
+                let mut value = format!("range.{title}");
+                if kind == Quirk::Changing && title == "three" {
+                    value += " + drift";
+                }
+                tests += &format!("test('{name}', () => expect({value}).toBe({DUE}))\n");
+                bugs[nr]["test"] = json!(name);
+                bugs[nr]["pieces"] = json!([nr, all.len()]);
+            }
+            all.push(json!({"path":"range.test.ts","before":"","after":tests}));
         }
         assert!(!all.is_empty());
         let told: Vec<_> = titles.iter().map(|title| rule(title)).collect();

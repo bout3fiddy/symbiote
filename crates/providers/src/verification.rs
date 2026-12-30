@@ -37,6 +37,8 @@ struct ResultSet {
     suite_only_fail: bool,
     checks: bool,
     probes: Vec<Probe>,
+    #[serde(default)]
+    extra: Vec<[Probe; REPLAYS]>,
     timings: Vec<Check>,
     guards: Vec<Probe>,
     #[serde(skip)]
@@ -107,7 +109,14 @@ fn run_once(
     }
     let output = sandbox.run(plan, snapshot.path());
     fs::remove_file(file)?;
-    results(output?)
+    let seen = results(output?)?;
+    let due = seen.checks || seen.suite_only_fail;
+    let extra = config["extra"].as_array().filter(|_| due);
+    ensure!(
+        seen.extra.len() == extra.map_or(0, Vec::len),
+        "incomplete probe batch"
+    );
+    Ok(seen)
 }
 
 fn hashes(
@@ -305,6 +314,19 @@ fn hardening_commands(plan: &Plan, paths: &[&str]) -> Vec<Vec<String>> {
     commands
 }
 
+fn observations(
+    probes: [Probe; REPLAYS],
+    claim: &symbiote_core::Claim,
+    plan: &Plan,
+) -> [symbiote_core::Observation; REPLAYS] {
+    assert!(!claim.probe.is_empty());
+    assert!(claim.existing.is_none() || !claim.title.is_empty());
+    probes.map(|probe| match claim.existing {
+        Some(_) => probe.existing(&claim.title),
+        None => probe.observe(plan.recipe.runtime),
+    })
+}
+
 impl ResultSet {
     fn observations(
         &mut self,
@@ -312,21 +334,12 @@ impl ResultSet {
         plan: &Plan,
     ) -> Result<[symbiote_core::Observation; REPLAYS]> {
         let count = self.probes.len();
-        let values = std::mem::take(&mut self.probes)
-            .into_iter()
-            .map(|probe| {
-                if claim.existing.is_some() {
-                    probe.existing(&claim.title)
-                } else {
-                    probe.observe(plan.recipe.runtime)
-                }
-            })
-            .collect::<Vec<_>>()
+        let probes = std::mem::take(&mut self.probes)
             .try_into()
             .map_err(|_| anyhow::anyhow!("wrong replay count"))?;
         assert!(self.probes.is_empty());
         assert_eq!(count, REPLAYS);
-        Ok(values)
+        Ok(observations(probes, claim, plan))
     }
 
     fn name_tests(&mut self, plan: &Plan) {
