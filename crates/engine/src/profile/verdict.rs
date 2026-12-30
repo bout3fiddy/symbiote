@@ -36,9 +36,6 @@ impl Probe {
 
     pub fn diagnostic(&self) -> String {
         let trimmed = self.output.trim();
-        if trimmed.is_empty() {
-            return String::new();
-        }
         if self.code == 0 {
             let matched = trimmed
                 .lines()

@@ -544,9 +544,7 @@ impl Inventory {
         if !self.guidance.retain_regression {
             return None;
         }
-        let runtime = recipe.runtime;
-        let package = runtime.package_for(target, |name| self.files.iter().any(|f| f.path == name));
-        let path = crate::profile::own_test(runtime, target, package.as_deref());
+        let path = crate::profile::own_test(recipe.runtime, target, recipe.package.as_deref());
         path.filter(|path| recipe.test_command(path, Some("name")).is_some())
     }
 

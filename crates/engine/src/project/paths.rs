@@ -82,11 +82,7 @@ pub(super) fn context_paths(
 }
 
 fn normalize_rel(base_dir: &str, rel: &str) -> Option<String> {
-    let mut parts: Vec<&str> = if base_dir.is_empty() {
-        Vec::new()
-    } else {
-        base_dir.split('/').filter(|s| !s.is_empty()).collect()
-    };
+    let mut parts: Vec<_> = base_dir.split('/').filter(|s| !s.is_empty()).collect();
     for seg in rel.split('/') {
         match seg {
             "" | "." => {}

@@ -182,18 +182,11 @@ fn parse_toml_lock(text: &str, ecosystem: &str) -> Vec<LockedPackage> {
         assert!(in_package || name.is_none());
         assert!(in_package || version.is_none());
         let line = raw.trim();
-        if line == "[[package]]" {
-            if let (Some(n), Some(v)) = (name.take(), version.take()) {
-                push_package(&mut out, &mut seen, ecosystem, n, v);
-            }
-            in_package = true;
-            continue;
-        }
         if line.starts_with('[') {
             if let (Some(n), Some(v)) = (name.take(), version.take()) {
                 push_package(&mut out, &mut seen, ecosystem, n, v);
             }
-            in_package = false;
+            in_package = line == "[[package]]";
             continue;
         }
         if !in_package {
