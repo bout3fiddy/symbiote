@@ -618,7 +618,8 @@ impl Model for ReviewCounter {
             let yes = json!({"approve":true,"reason":"supported"});
             match self.verdict {
                 Verdict::Reject => Ok(response(
-                    json!({"approve":false,"reason":"overfit","summary":"too narrow"}),
+                    json!({"approve":false,"reason":"overfit","summary":"too narrow",
+                        "ways":[{"way":"one more","where":"range.ts:1","closed":false}]}),
                 )),
                 Verdict::Approve => Ok(response(yes)),
                 Verdict::Interrupted if self.reviews == 1 => Ok(metered_response(

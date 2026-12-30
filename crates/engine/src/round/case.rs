@@ -2,6 +2,7 @@ use super::*;
 use crate::Shown;
 use database::rows;
 use rusqlite::Connection;
+use std::collections::BTreeMap;
 use symbiote_core::{Edit, FileEdit, clipped};
 
 const TRIED_MAX: usize = 8;
@@ -12,6 +13,8 @@ const SAVED: &str = "SELECT body -> '$.attempts.failures' FROM line
     WHERE run = ?1 AND kind IN ('proof', 'fix')
         AND json_array_length(body, '$.attempts.failures') > 0
     ORDER BY json_array_length(body, '$.attempts.failures') DESC, id DESC LIMIT 1";
+const KEEP: &str = "UPDATE line SET body = json_set(body, '$.attempts.failures', json(?2))
+    WHERE id = (SELECT max(id) FROM line WHERE run = ?1 AND kind IN ('proof', 'fix'))";
 const OVER: &str = "UPDATE line SET body = json_remove(body, '$.attempts.failures')
     WHERE kind IN ('proof', 'fix') AND body -> '$.attempts.failures' IS NOT NULL
         AND run IN (SELECT id FROM run WHERE record ->> '$.run.bug' = ?1)";
@@ -125,6 +128,28 @@ impl Case {
         assert!(own.as_ref().is_none_or(|own| !own.0.is_empty()));
         assert!(own.as_ref().is_none_or(|own| own.0.len() <= TRIED_MAX));
         Ok(own)
+    }
+
+    pub(crate) fn keep(
+        db: &Saving<'_>,
+        step: &Step,
+        told: &[(u64, usize, String)],
+        shown: &mut BTreeMap<usize, Shown>,
+    ) -> Result<()> {
+        assert!(told.iter().all(|(run, ..)| *run > 0));
+        assert!(told.iter().all(|(_, nr, _)| *nr <= step.rest().len()));
+        for (run, nr, why) in told {
+            let mut own = shown.remove(nr).unwrap_or_default();
+            own.patch = match step {
+                Step::Verify(fix) | Step::Review(fix) if step.rest().is_empty() => patch(&fix.edit),
+                Step::Verify(fix) | Step::Review(fix) => patch(&fix.of(*nr).edit),
+                _ => String::new(),
+            };
+            let mut case = Self::saved(db, *run)?.unwrap_or_default();
+            case.remember(why, own);
+            db.execute(KEEP, (run, json!(case).to_string()))?;
+        }
+        Ok(())
     }
 
     pub(crate) fn end(db: &Saving<'_>, bug: u64) -> Result<()> {

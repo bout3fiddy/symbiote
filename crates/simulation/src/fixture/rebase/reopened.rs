@@ -159,6 +159,8 @@ impl Model for Heeder {
             let told = merge_payload(&q)?["correction"]["earlier_failures"].to_string();
             self.is_told = told.contains("too narrow");
             assert!(self.is_told, "the reviewer's words got lost: {told}");
+            assert!(told.contains("one more"), "what it found got lost: {told}");
+            assert!(told.contains(r#""patch":"#), "the patch got lost: {told}");
             Ok(response(self.case.fix()))
         })
     }

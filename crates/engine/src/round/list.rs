@@ -312,7 +312,17 @@ impl Cut {
         matches!(self.kept, Reply::Parted { fits: false, .. })
     }
 
-    pub(super) fn part(&self, attempts: &mut Attempts) {
+    pub(super) fn correct(&self, is_parted: bool, attempts: &mut Attempts) {
+        assert!(!is_parted || !self.refused.contains(&0));
+        assert!(!self.refused.is_empty());
+        if is_parted {
+            self.part(attempts);
+        } else if self.is_bound() {
+            attempts.start_clean();
+        }
+    }
+
+    fn part(&self, attempts: &mut Attempts) {
         assert!(self.is_parted());
         assert!(self.refused.len() <= self.whole.rest().len());
         if let Step::Verify(whole) | Step::Review(whole) = &self.whole {
@@ -334,7 +344,7 @@ impl Cut {
         attempts.returned(own.as_ref(), (key, &self.why(nr)), shown);
     }
 
-    pub(super) fn is_bound(&self) -> bool {
+    fn is_bound(&self) -> bool {
         assert!(!self.refused.is_empty());
         assert!(!self.whole.rest().is_empty());
         let is_bound = |whole| self.refused.contains(&0) && alone(whole, 0).is_none();
@@ -590,13 +600,8 @@ pub(crate) fn split(
             .drafted(drafts(stages) - usize::from(!is_refused));
         run.run.base.clone_from(&host.run.base);
         if is_refused {
-            let shown = Shown {
-                patch: patch(&whole.of(nr).edit),
-                ..Shown::default()
-            };
-            let why = ("review_summary", &why[..]);
-            next.attempts
-                .returned(alone(whole, nr).as_ref(), why, shown);
+            let (own, why) = (alone(whole, nr), ("review_summary", &why[..]));
+            next.attempts.returned(own.as_ref(), why, Shown::default());
         } else {
             run.changed.clone_from(&host.changed);
             let left = Step::Review(whole.clone()).advance(Reply::Parted {

@@ -1,7 +1,9 @@
 use super::{evidence::has_shown, turn::Claimed, turn::Step as Turn, turn::is_next, *};
 use crate::{
-    BudgetStop, Meter, Origin, Plan, Sheet, Snapshot, Trace, Workers, journal::Stage,
-    round::list::split, talk,
+    BudgetStop, Meter, Origin, Plan, Sheet, Snapshot, Trace, Workers,
+    journal::Stage,
+    round::{case::Case, list::split},
+    talk,
 };
 use std::collections::BTreeSet;
 use symbiote_core::{
@@ -483,8 +485,13 @@ impl Rebase {
         if let Ok(Reply::Prove(probes)) = &reply {
             job.failure = reproduced(probes).map(str::to_owned);
         }
+        let told = match &reply {
+            Ok(Reply::Review(false)) => refusals(run.id, &step, &moved.job.parts, &sheet),
+            _ => vec![],
+        };
         moved.save(repo, |db| {
             crate::state::measured(db, &self.plan, &mut sheet)?;
+            Case::keep(db, &step, &told, &mut sheet.shown)?;
             let over = std::mem::take(&mut sheet.over);
             journal::update(db, run.id, |trace| trace.rechecked(sheet, reply.as_ref()))?;
             if reply.is_ok() {
@@ -567,6 +574,26 @@ fn record(
         t.seal = Some(seal(ticket, fix, t)?);
         Ok(())
     })
+}
+
+fn refusals(
+    run: u64,
+    step: &Step,
+    parts: &[(usize, String)],
+    sheet: &Sheet,
+) -> Vec<(u64, usize, String)> {
+    assert!(run > 0);
+    let runs = std::iter::once(run).chain(step.rest().iter().map(|one| one.run));
+    let told = runs.zip(0..).map(|(run, nr)| {
+        let own = parts.iter().filter(|(at, _)| *at == nr);
+        let own: Vec<_> = own.map(|(_, why)| &**why).collect();
+        let all = sheet.meter.summary.clone();
+        let all = all.filter(|_| nr == 0 && parts.is_empty());
+        (run, nr, all.unwrap_or_else(|| own.join(" | ")))
+    });
+    let told: Vec<_> = told.filter(|(.., why)| !why.is_empty()).collect();
+    assert!(told.len() <= step.rest().len() + 1);
+    told
 }
 
 fn settled(reply: Reply, meter: &Meter) -> Result<Reply> {

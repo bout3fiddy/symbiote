@@ -34,6 +34,7 @@ struct Voice {
     is_cached: bool,
     drafted: Vec<usize>,
     votes: Vec<(bool, usize)>,
+    cases: Vec<Value>,
 }
 
 pub(super) fn replay() -> Result<()> {
@@ -441,6 +442,19 @@ fn parted(source: &Repo, out: &'static str) -> Result<()> {
         assert!(landed(title)?, "{title} was left out");
     }
     assert_eq!(team.model.drafted, [3, 1], "an approved part was lost");
+    let own = team.model.cases.last().context("no correction")?;
+    let told = &own["earlier_failures"][0];
+    assert!(
+        told["found"].to_string().contains("a second limit"),
+        "{told}"
+    );
+    assert_eq!(told["patch"].is_null(), !is_lead, "{own}");
+    assert_eq!(own["prior"]["replace_patch"].is_object(), !is_lead);
+    let patch = told["patch"].as_str().unwrap_or_default();
+    for title in TITLES.iter().filter(|_| is_lead) {
+        let is_there = patch.contains(&format!("-export const {title} "));
+        assert_eq!(is_there, *title == out, "{patch}");
+    }
     Ok(())
 }
 
@@ -494,6 +508,7 @@ impl Model for Voice {
                 let count = all.matches("export const late").count();
                 assert_eq!(count, 1, "an excerpt told {count} times: {all}");
                 let usage = json!({"input_tokens":10,"output_tokens":5});
+                self.cases.push(payload["correction"].clone());
                 return Ok(metered_response(self.draft(&titles(evidence)?), usage));
             }
             if told.contains("Write what must hold at every moment") {

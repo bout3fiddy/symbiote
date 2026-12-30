@@ -926,6 +926,20 @@ fn spent_together() -> Result<()> {
         due,
         "a shared draft counted for one bug"
     );
+    let is_own = |told: &Value| {
+        let two = told.as_array().into_iter().flatten().take(2);
+        let mut two = two.map(|one| one["patch"].to_string());
+        let mut is_two = || {
+            let patch = two.next().unwrap_or_default();
+            patch.contains("-export const two") && !patch.contains("const one")
+        };
+        is_two() && is_two()
+    };
+    assert!(
+        hands.told.iter().any(is_own),
+        "lost the list's drafts: {:?}",
+        hands.told
+    );
     Ok(())
 }
 

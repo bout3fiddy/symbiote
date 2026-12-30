@@ -7,6 +7,7 @@ mod selection;
 use super::*;
 use acceptance::Recheck;
 use attempts::Attempts;
+use case::Case;
 use database::{Mark, Saving};
 use line::{Body, Bug, Draft, Progress, Row, SYMBIOTE};
 use list::Cut;
@@ -981,10 +982,8 @@ impl Round {
             _ => self.advance(db, step, reply, is_partial)?,
         };
         self.next.attempts.judge_anew(&self.next.step);
-        match cut {
-            Some(cut) if is_parted => cut.part(&mut self.next.attempts),
-            Some(cut) if cut.is_bound() => self.next.attempts.start_clean(),
-            _ => {}
+        if let Some(cut) = cut {
+            cut.correct(is_parted, &mut self.next.attempts);
         }
         if is_cut {
             evidence(db, &self.ticket, &self.next.step)?;
@@ -1038,10 +1037,20 @@ impl Round {
         &mut self,
         db: &Saving<'_>,
         (step, reply): (&Step, &Reply),
-        sheet: Sheet,
+        mut sheet: Sheet,
         changed: Option<Vec<String>>,
     ) -> Result<()> {
         assert!(self.ticket.proposal.is_none());
+        if let Some(why) = sheet
+            .meter
+            .summary
+            .clone()
+            .filter(|_| reply.repair_failed())
+        {
+            let all = step.rest().iter().zip(1..);
+            let all = all.map(|(one, nr)| (one.run, nr, why.clone()));
+            Case::keep(db, step, &Vec::from_iter(all), &mut sheet.shown)?;
+        }
         if let (Step::Publish(fix), Reply::Publish { branch, commit }) = (step, reply) {
             self.ticket.proposal = Some(Proposal {
                 title: fix.proof.claim.title.clone(),

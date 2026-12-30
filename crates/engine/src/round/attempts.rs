@@ -245,7 +245,7 @@ impl Attempts {
         shown: Shown,
     ) {
         assert!(!key.is_empty());
-        assert!(own.is_none() || !shown.patch.is_empty());
+        assert!(why.iter().all(|why| !why.is_empty()));
         self.case.remember(&why.join(" | "), shown);
         let prior = own.map(|edit| json!({"replace_patch": edit}));
         self.correction = Some(json!({"retry":self.retries.repairs,"prior":prior,key:why}));
