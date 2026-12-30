@@ -249,12 +249,22 @@ pub(crate) fn claim_fingerprint(
     }
 }
 
-fn observation(v: &Observation) -> String {
-    match v {
-        Observation::Assertion(s) => format!("assertion:{:x}", Sha256::digest(s)),
-        Observation::Pass => "pass".into(),
-        Observation::Other => "invalid".into(),
+fn observations(probes: &[Observation; symbiote_core::REPLAYS]) -> Vec<String> {
+    let mut heard = Vec::new();
+    for probe in probes {
+        heard.push(match probe {
+            Observation::Assertion(s) => format!("assertion:{:x}", Sha256::digest(s)),
+            Observation::Pass => "pass".into(),
+            Observation::TimedOut => "timed_out".into(),
+            Observation::Other => "invalid".into(),
+        });
+        if *probe == Observation::TimedOut {
+            break;
+        }
     }
+    assert!(!heard.is_empty());
+    assert!(heard.len() <= symbiote_core::REPLAYS);
+    heard
 }
 
 pub(crate) fn category(error: &anyhow::Error) -> String {
@@ -1036,18 +1046,17 @@ impl Trace {
                 "proposed"
             }
             Reply::Prove(probes) => {
-                sheet.meter.replays = probes.iter().map(observation).collect();
-                assert_eq!(sheet.meter.replays.len(), symbiote_core::REPLAYS);
+                sheet.meter.replays = observations(probes);
                 match symbiote_core::reproduced(probes) {
                     Some(_) => "reproduced",
                     _ if probes.iter().all(|p| matches!(p, Observation::Pass)) => "did_not_fail",
-                    _ if probes.iter().any(|p| matches!(p, Observation::Other)) => "invalid_probe",
+                    _ if probes.contains(&Observation::TimedOut) => "invalid_probe",
+                    _ if probes.contains(&Observation::Other) => "invalid_probe",
                     _ => "inconsistent",
                 }
             }
             Reply::Verify { checks, probes } => {
-                sheet.meter.replays = probes.iter().map(observation).collect();
-                assert_eq!(sheet.meter.replays.len(), symbiote_core::REPLAYS);
+                sheet.meter.replays = observations(probes);
                 if !checks {
                     "checks_failed"
                 } else if probes.iter().all(|p| matches!(p, Observation::Pass)) {

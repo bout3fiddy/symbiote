@@ -16,13 +16,16 @@ const _: () = {
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Probe {
+    #[serde(default)]
+    pub timed_out: bool,
     pub(super) code: i32,
     pub(super) output: String,
 }
 
 impl Probe {
-    pub fn existing(self, name: &str) -> Observation {
+    pub fn existing(&self, name: &str) -> Observation {
         match self.code {
+            _ if self.timed_out => Observation::TimedOut,
             0 if self.output == "passed" => Observation::Pass,
             1 if self.output.len() <= EXISTING_FAILURE_BYTES_MAX
                 && (self.output.starts_with("AssertionError:")
@@ -72,6 +75,11 @@ impl Probe {
         let why = match seen {
             Observation::Assertion(why) => return format!("This counts as a proof: {why}"),
             Observation::Pass => "every test passes on the unchanged code",
+            Observation::TimedOut => {
+                return "The test did not end, and a test for an endless loop needs its own \
+                    time limit."
+                    .into();
+            }
             Observation::Other => self.bun_refusal(),
         };
         assert!(!why.ends_with('.'));
@@ -94,6 +102,7 @@ impl Probe {
             let end = match end {
                 Observation::Assertion(why) => why,
                 Observation::Pass => "every test passes".into(),
+                Observation::TimedOut => run.diagnostic(),
                 Observation::Other => run.bun_refusal().into(),
             };
             told += &format!("\nRun {nr}: {end}");
@@ -110,6 +119,9 @@ impl Probe {
     pub fn observe(&self, rt: Runtime) -> Observation {
         let profile = rt.profile();
         assert_ne!(profile.assertion_exit, 0);
+        if self.timed_out {
+            return Observation::TimedOut;
+        }
         if self.code == 0 && (profile.passed)(self) {
             assert!(!self.output.trim().is_empty());
             return Observation::Pass;

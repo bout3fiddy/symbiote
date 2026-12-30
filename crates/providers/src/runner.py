@@ -28,6 +28,7 @@ FAILED_FIELD_BYTES_MAX = 256
 SETUP_SECS = 240
 DEADLINE = time.monotonic() + CHECK_SECS
 PROBE_SECS = 300
+STOPPED = {"code": 2, "timed_out": True, "output": f"The test did not end in {PROBE_SECS} s."}
 SPARE_BYTES = 512 * 1024 * 1024
 FILE_BYTES_MAX = 4 * 1024 * 1024 * 1024
 SANDBOX_ENTRIES_MAX = 4096
@@ -72,7 +73,7 @@ def fault(name, what=""):
     raise SystemExit(FAULT)
 
 
-def ended(args, seconds, log=subprocess.DEVNULL, env=None):
+def ended(args, seconds, log=subprocess.DEVNULL, env=None, *, probe=False):
     seconds = min(seconds, DEADLINE - time.monotonic())
     if seconds <= 0:
         fault("timed_out")
@@ -82,13 +83,15 @@ def ended(args, seconds, log=subprocess.DEVNULL, env=None):
             stderr=subprocess.STDOUT, timeout=seconds, env=env
         ).returncode
     except subprocess.TimeoutExpired:
-        fault("timed_out", f"after {seconds:.0f} s: {' '.join(map(str, args[:3]))}")
+        code = None
     except OSError as error:
         fault("busy" if error.errno in BUSY else "not_started")
     if code in KILLED:
         fault("killed")
     if code != 0 and shutil.disk_usage(Path.cwd()).free < SPARE_BYTES:
         fault("disk_full")
+    if code is None and not (probe and seconds == PROBE_SECS and time.monotonic() < DEADLINE):
+        fault("timed_out", f"after {seconds:.0f} s: {' '.join(map(str, args[:3]))}")
     return code
 
 
@@ -364,19 +367,17 @@ def bun_summary(output):
     return bytes(summary)
 
 
-def replay_existing(case):
+def replay_existing(case, code, log):
     runtime = RECIPE["runtime"]
     title = case["title"]
-    with tempfile.TemporaryFile() as log:
-        code = ended(case["command"], PROBE_SECS, log)
-        if not 0 <= code < SIGNAL_CODES_MIN:
-            return {"code": 2, "output": ""}
-        if runtime == "bun":
-            result = bun_case(log, [case["path"], title])
-            code = 2 if result is None else int(result != "passed")
-            return {"code": code, "output": result or ""}
-        log.seek(0)
-        text = log.read(OUTPUT_BYTES_MAX).decode("utf-8", "replace")
+    if not 0 <= code < SIGNAL_CODES_MIN:
+        return {"code": 2, "output": ""}
+    if runtime == "bun":
+        result = bun_case(log, [case["path"], title])
+        code = 2 if result is None else int(result != "passed")
+        return {"code": code, "output": result or ""}
+    log.seek(0)
+    text = log.read(OUTPUT_BYTES_MAX).decode("utf-8", "replace")
     return existing_verdict(runtime, title, code, text)
 
 
@@ -416,9 +417,21 @@ def existing_verdict(runtime, title, code, text):
     return {"code": 2, "output": ""}
 
 
-def replay(args):
+def replay(args, case=None):
     with tempfile.TemporaryFile() as output:
-        code = ended(args, PROBE_SECS, output)
+        prctl = ctypes.CDLL(None).prctl
+        if prctl(SET_CHILD_SUBREAPER, 1, 0, 0, 0):
+            fault("not_started")
+        try:
+            code = ended(args, PROBE_SECS, output, probe=True)
+        finally:
+            end_left()
+            if prctl(SET_CHILD_SUBREAPER, 0, 0, 0, 0):
+                fault("busy")
+        if code is None:
+            return STOPPED
+        if case is not None:
+            return replay_existing(case, code, output)
         output.seek(0)
         data = output.read(OUTPUT_BYTES_MAX + 1)
         if len(data) > OUTPUT_BYTES_MAX:
@@ -451,13 +464,21 @@ def probe_checked(path):
 
 
 def probe_runs(text, count, guard=None):
-    if isinstance(text, dict) and "title" in text:
+    def repeat(run, path=None):
         probes = []
         for index in range(count):
-            res = measured("probe", index, lambda: replay_existing(text))
-            probes.append(res)
+            res = measured("probe" if guard is None else "guard",
+                           index if guard is None else guard, run)
             unchanged()
+            if path and source_bytes(path) != text.encode():
+                raise ValueError("replay changed input")
+            probes.append(res)
+            if res is STOPPED:
+                break
         return probes
+
+    if isinstance(text, dict) and "title" in text:
+        return repeat(lambda: replay(text["command"], text))
     if isinstance(text, dict):
         path, args, text = Path(text["path"]), text["command"], text["probe"]
     else:
@@ -476,15 +497,8 @@ def probe_runs(text, count, guard=None):
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("x", encoding="utf-8") as file:
         file.write(text)
-    probes = []
-    for index in range(count):
-        res = measured("probe" if guard is None else "guard",
-                       index if guard is None else guard, lambda: replay(args))
-        probes.append(res)
-        unchanged()
-        if source_bytes(path) != text.encode():
-            raise ValueError("replay changed input")
-    if config["proving"] and all(probe["code"] != 0 for probe in probes):
+    probes = repeat(lambda: replay(args), path)
+    if config["proving"] and all(p["code"] and p is not STOPPED for p in probes):
         probe_checked(path)
     path.unlink(missing_ok=True)
     return probes
@@ -564,17 +578,23 @@ def main():
     elif not command(["git", "-c", "core.hooksPath=/dev/null", "add", "-A"], SETUP_SECS):
         raise RuntimeError("git add")
     extra = []
-    if config.get("extra") and ctypes.CDLL(None).prctl(SET_CHILD_SUBREAPER, 1, 0, 0, 0):
-        fault("not_started")
-    for case in config.get("extra", []):
+    stopped = None
+    for nr, case in enumerate(config.get("extra", []), 1):
         with sandbox_copy():
             unchanged()
-            extra.append(probe_runs(case, config["replays"]))
-    TIMINGS.clear()
-    checks, probes, guards = verify()
+            probes = probe_runs(case, config["replays"])
+        if probes[-1] is STOPPED:
+            stopped = nr
+            checks, guards = False, []
+            break
+        extra.append(probes)
+        TIMINGS.clear()
+    else:
+        checks, probes, guards = verify()
     if not checks and not SUITE_ONLY_FAIL[0]:
         extra.clear()
     result = {
+        "stopped": stopped,
         "checks": checks,
         "suite_only_fail": SUITE_ONLY_FAIL[0],
         "probes": probes,
@@ -597,10 +617,11 @@ def children():
 
 def end_left():
     for _ in range(LEFT_ROUNDS_MAX):
-        left = list(children())
-        if not left:
+        try:
+            os.waitpid(-1, os.WNOHANG)
+        except ChildProcessError:
             return
-        for pid in left:
+        for pid in list(children()):
             os.kill(pid, signal.SIGKILL)
             os.waitpid(pid, 0)
     fault("busy")
@@ -615,7 +636,6 @@ def sandbox_copy():
         raise ValueError("invalid sandbox directories")
     with saved_contents(home), saved_contents(tmp):
         yield
-        end_left()
     os.chdir(project)
     assert Path.cwd() == project
 

@@ -35,6 +35,7 @@ struct ResultSet {
     failed_tests: Vec<[String; 2]>,
     #[serde(default)]
     suite_only_fail: bool,
+    stopped: Option<usize>,
     checks: bool,
     probes: Vec<Probe>,
     #[serde(default)]
@@ -111,9 +112,17 @@ fn run_once(
     fs::remove_file(file)?;
     let seen = results(output?)?;
     let due = seen.checks || seen.suite_only_fail;
-    let extra = config["extra"].as_array().filter(|_| due);
+    let extra = config["extra"].as_array();
+    if let Some(nr) = seen.stopped {
+        ensure!(
+            !due && nr > 0
+                && nr <= extra.map_or(0, Vec::len)
+                && seen.probes.last().is_some_and(|p| p.timed_out),
+            "invalid stopped test"
+        );
+    }
     ensure!(
-        seen.extra.len() == extra.map_or(0, Vec::len),
+        seen.extra.len() == extra.filter(|_| due).map_or(0, Vec::len),
         "incomplete probe batch"
     );
     Ok(seen)
@@ -315,15 +324,17 @@ fn hardening_commands(plan: &Plan, paths: &[&str]) -> Vec<Vec<String>> {
 }
 
 fn observations(
-    probes: [Probe; REPLAYS],
+    probes: &[Probe],
     claim: &symbiote_core::Claim,
     plan: &Plan,
 ) -> [symbiote_core::Observation; REPLAYS] {
     assert!(!claim.probe.is_empty());
     assert!(claim.existing.is_none() || !claim.title.is_empty());
-    probes.map(|probe| match claim.existing {
-        Some(_) => probe.existing(&claim.title),
-        None => probe.observe(plan.recipe.runtime),
+    assert!(probes.len() <= REPLAYS);
+    std::array::from_fn(|at| match probes.get(at) {
+        None => symbiote_core::Observation::TimedOut,
+        Some(probe) if claim.existing.is_some() => probe.existing(&claim.title),
+        Some(probe) => probe.observe(plan.recipe.runtime),
     })
 }
 
@@ -333,13 +344,14 @@ impl ResultSet {
         claim: &symbiote_core::Claim,
         plan: &Plan,
     ) -> Result<[symbiote_core::Observation; REPLAYS]> {
-        let count = self.probes.len();
-        let probes = std::mem::take(&mut self.probes)
-            .try_into()
-            .map_err(|_| anyhow::anyhow!("wrong replay count"))?;
+        let probes = std::mem::take(&mut self.probes);
+        ensure!(
+            probes.len() == REPLAYS || probes.last().is_some_and(|p| p.timed_out),
+            "wrong replay count"
+        );
         assert!(self.probes.is_empty());
-        assert_eq!(count, REPLAYS);
-        Ok(observations(probes, claim, plan))
+        assert!(!probes.is_empty());
+        Ok(observations(&probes, claim, plan))
     }
 
     fn name_tests(&mut self, plan: &Plan) {

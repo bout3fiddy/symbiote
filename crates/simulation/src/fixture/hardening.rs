@@ -187,6 +187,15 @@ fn kept_replay() -> Result<()> {
     out_of_reach(case, &good)?;
     endless_log(case)?;
     broken_machine(case, &good)?;
+    let mut slow = good.clone();
+    slow["edits"][0]["after"] = json!("(n === 12 ? (Bun.sleepSync(4000), Math.min) : Math.min)");
+    endless_test(case, &[slow, good.clone()], 2, "upper bound")?;
+    let stuck = fix(&file(&test(NAME, &format!("Bun.sleepSync(4000); {red}"))));
+    endless_test(case, &[stuck, good.clone()], 2, NAME)?;
+    let delay = "if (clampToMaximum(20, 10) > 10) Bun.sleepSync(4000)";
+    let stuck = fix(&file(&test(NAME, &format!("{delay}; {red}"))));
+    recheck(case, &stuck)?;
+    endless_test(case, &[stuck, good.clone()], 3, NAME)?;
     let bare = case.fix();
     let unasked = "no fix without its test";
     assert!(
@@ -567,13 +576,25 @@ impl Sandbox for Broken {
 }
 
 fn broken_machine(case: Sample, fix: &Value) -> Result<()> {
-    let (trips, whole, _) = checked_on(case, fix, None)?;
+    let fixes = std::slice::from_ref(fix);
+    let (trips, whole, ..) = checked_on(case, fixes, None)?;
     assert_eq!(trips, 3, "proof, patch and test without the patch");
+    let full = [
+        "        code = subprocess.run(",
+        r#"        if probe:
+            shutil.disk_usage = lambda _: type("Disk", (), {"free": 0})
+            raise subprocess.TimeoutExpired(args, seconds)
+        code = subprocess.run("#,
+        "machine_out_of_disk",
+    ];
+    let (_, stages, lost, _) = checked_on(case, fixes, Some((2, full)))?;
+    assert_eq!(lost, ["machine_out_of_disk"]);
+    assert_eq!(stages, whole);
     let cases: Vec<_> = (1..=trips)
         .flat_map(|at| FAULTS.map(|fault| (at, fault)))
         .collect();
     let seen = crate::abreast::independent(&cases, |&(at, fault)| {
-        let (_, stages, lost) = checked_on(case, fix, Some((at, fault)))?;
+        let (_, stages, lost, _) = checked_on(case, fixes, Some((at, fault)))?;
         assert_eq!(stages, whole, "a verdict of the machine: {at} {fault:?}");
         let is_unseen = fault[2] == "machine_out_of_disk" && lost.is_empty();
         let due = vec![fault[2]; times(fault)];
@@ -634,11 +655,59 @@ fn endless_log(case: Sample) -> Result<()> {
     Ok(())
 }
 
-type Checked = (usize, Vec<Value>, Vec<&'static str>);
+fn recheck(case: Sample, stuck: &Value) -> Result<()> {
+    let dir = tempdir()?;
+    let repo = init(dir.path(), case)?;
+    switch_on(&repo)?;
+    let plan = repo.plan(repo.discover(Some(case.runtime))?, case.runtime)?;
+    let snapshot = repo.snapshot(&plan)?;
+    let step = Step::Verify(symbiote_core::Candidate {
+        proof: symbiote_core::Proof {
+            claim: resume::found(case, None)?.claim.context("no claim")?,
+            failure: "earlier failure".into(),
+            judge_reasons: vec![],
+            update: None,
+            rest: vec![],
+        },
+        edit: whole(snapshot.path(), stuck.clone())?,
+    });
+    let mut sandbox = Broken {
+        own: Local(&FOLDERS),
+        trips: 0,
+        fault: Some((2, ["PROBE_SECS = 300", "PROBE_SECS = 1", "endless"])),
+        lost: vec![],
+    };
+    let mut sheet = Sheet {
+        proves_again: true,
+        ..Sheet::default()
+    };
+    sandbox.prepare(&plan, &snapshot)?;
+    let seen =
+        symbiote_providers::check_sandbox(&mut sandbox, &step, &plan, &snapshot, &mut sheet)?;
+    assert_eq!(sandbox.trips, 2, "checked an old proof after a timeout");
+    assert!(seen.repair_failed() && sheet.proves_again && !sheet.is_gone);
+    let told = sheet.correction.context("no correction")?;
+    let why = told["check_diagnostic"].as_str().context("no diagnosis")?;
+    assert!(why.contains(NAME) && why.contains("did not end"), "{why}");
+    Ok(())
+}
+
+fn endless_test(case: Sample, fixes: &[Value], at: usize, why: &str) -> Result<()> {
+    let short = ["PROBE_SECS = 300", "PROBE_SECS = 1", "endless"];
+    let (trips, stages, lost, told) = checked_on(case, fixes, Some((at, short)))?;
+    assert_eq!(lost, [""; 0], "the machine took the blame");
+    let failed = json!(["verify", "checks_failed"]);
+    assert_eq!(stages.iter().filter(|stage| **stage == failed).count(), 1);
+    assert!(told.contains("did not end") && told.contains(why), "{told}");
+    assert_eq!(trips, at + 2, "repeated a stopped test");
+    Ok(())
+}
+
+type Checked = (usize, Vec<Value>, Vec<&'static str>, String);
 
 fn checked_on(
     case: Sample,
-    fix: &Value,
+    fixes: &[Value],
     fault: Option<(usize, [&'static str; 3])>,
 ) -> Result<Checked> {
     let dir = tempdir()?;
@@ -646,7 +715,7 @@ fn checked_on(
     switch_on(&repo)?;
     let model = Keeper {
         case,
-        fixes: vec![fix.clone()],
+        fixes: fixes.to_vec(),
         told: String::new(),
     };
     let sandbox = Broken {
@@ -670,13 +739,29 @@ fn checked_on(
         run = ctl.round(&mut team)?.context("missing run")?;
     }
     assert_eq!(run.outcome, Outcome::Ready, "{fault:?}");
+    if matches!(fault, Some((2, [_, _, "endless"]))) {
+        let suite = "SELECT json_quote(count(*)) FROM stage, json_each(record, '$.meter.checks')
+            WHERE record ->> '$.result' = 'checks_failed' AND value ->> '$.phase' = 'check'";
+        assert_eq!(
+            repo.read::<usize>(suite, [])?,
+            [0],
+            "ran the suite after a timeout"
+        );
+    }
+    let summary = "SELECT record -> '$.meter.summary' FROM stage
+        WHERE record ->> '$.result' = 'checks_failed'";
+    let told = repo.read::<String>(summary, [])?.join("\n");
+    if matches!(fault, Some((_, [_, _, "endless"]))) {
+        assert!(team.model.told.contains("did not end"));
+    }
     let pauses = &repo.inspect(run.ticket.id, false)?["prior_attempts"];
     let pauses = pauses.as_array().map_or(0, Vec::len);
     assert!(pauses <= 2, "{pauses} pauses fill the history");
     let ends = "SELECT json_array(record -> '$.action', record -> '$.result') FROM stage
         ORDER BY run, nr";
     let stages = repo.read(ends, [])?;
-    Ok((team.sandbox.trips, stages, team.sandbox.lost))
+    let sandbox = team.sandbox;
+    Ok((sandbox.trips, stages, sandbox.lost, told))
 }
 
 fn out_of_reach(case: Sample, good: &Value) -> Result<()> {

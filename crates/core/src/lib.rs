@@ -226,6 +226,7 @@ pub enum Outcome {
 pub enum Observation {
     Pass,
     Assertion(String),
+    TimedOut,
     Other,
 }
 

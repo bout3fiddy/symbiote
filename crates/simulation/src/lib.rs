@@ -143,7 +143,7 @@ fn trace(fault: Fault, index: usize) -> Result<Outcome> {
     match fault {
         Fault::Flaky => before[index] = Observation::Pass,
         Fault::DifferentFailure => before[index] = Observation::Assertion("minimum".into()),
-        Fault::Timeout => before[index] = Observation::Other,
+        Fault::Timeout => before[index] = Observation::TimedOut,
         Fault::PartialFix => after[index] = assertion(),
         _ => {}
     }

@@ -81,10 +81,8 @@ fn checked(
     });
     assert!(hardening.is_empty() || matches!(step, Step::Verify(_)));
     assert!(hardening.len() <= plan.hardening.len());
-    let rest = step
-        .rest()
-        .iter()
-        .map(|one| (&one.proof.claim, plan.replay_recipe(one.run)));
+    let listed = step.rest().iter();
+    let rest = listed.map(|one| (&one.proof.claim, plan.replay_recipe(one.run)));
     let kept = tests.iter().flatten().map(|test| (test, &plan.recipe));
     let extra: Vec<_> = rest.chain(kept).collect();
     let options = Checks {
@@ -109,9 +107,17 @@ fn checked(
                 snapshot,
                 candidate,
                 hardening,
-                tests,
+                tests: &tests,
                 is_split,
             };
+            if let Some(nr) = verdict.stopped {
+                let probes = verdict.observations(extra[nr - 1].0, plan)?;
+                let why = fault_of(&probes, true).context("missing timeout")?;
+                let told = context.extra_fault(nr, why);
+                sheet.correction = Some(json!({"check_diagnostic": told}));
+                let checks = verdict.checks;
+                return Ok(Reply::Verify { checks, probes });
+            }
             context.finish(sandbox, verdict, guards, !(is_fast || combined), sheet)
         }
         _ => bail!("unsupported sandbox action"),
@@ -414,7 +420,7 @@ fn observed(
     (plan, snapshot): (&Plan, &Snapshot),
     tests: &[(&Claim, &Recipe)],
     patches: Vec<Patch>,
-) -> Result<Vec<[Observation; REPLAYS]>> {
+) -> Result<Vec<(usize, [Observation; REPLAYS])>> {
     let (&(first, recipe), rest) = tests.split_first().context("missing probe")?;
     assert_eq!(recipe.probe_path, plan.recipe.probe_path);
     assert_eq!(recipe.probe_command, plan.recipe.probe_command);
@@ -432,11 +438,14 @@ fn observed(
     let ran = config.and_then(|config| run_once(sandbox, (plan, snapshot), &config));
     restore_files(snapshot, originals)?;
     let mut ran = ran?;
+    if let Some(nr) = ran.stopped {
+        return Ok(vec![(nr, ran.observations(tests[nr].0, plan)?)]);
+    }
     ensure!(ran.checks, "sandbox preparation failed");
-    let mut seen = vec![ran.observations(first, plan)?];
+    let mut seen = vec![(0, ran.observations(first, plan)?)];
     assert_eq!(ran.extra.len(), rest.len());
     for (probes, (test, _)) in ran.extra.into_iter().zip(rest) {
-        seen.push(super::observations(probes, test, plan));
+        seen.push((seen.len(), super::observations(&probes, test, plan)));
     }
     assert_eq!(seen.len(), tests.len());
     Ok(seen)
@@ -459,7 +468,11 @@ fn lost_proof(
         .chain(rest)
         .collect();
     let all = observed(sandbox, (plan, snapshot), &tests, vec![])?;
-    for (nr, seen) in all.into_iter().enumerate() {
+    for (nr, seen) in all {
+        ensure!(
+            !seen.contains(&Observation::TimedOut),
+            "test {nr} did not end on main"
+        );
         let failure = reproduced(&seen);
         if failure == Some(&known_failure(plan, proof, nr)?) {
             continue;
@@ -513,7 +526,10 @@ fn fault_of(seen: &[Observation; REPLAYS], is_fixed: bool) -> Option<String> {
         return None;
     }
     let due = ["fail on an assertion without", "pass with"][usize::from(is_fixed)];
+    let stopped = seen.contains(&Observation::TimedOut);
     let failed = seen.iter().find_map(|one| match one {
+        Observation::TimedOut => Some("it did not end within the time limit"),
+        _ if stopped => None,
         Observation::Pass if is_fixed => None,
         Observation::Assertion(_) if !is_fixed => None,
         Observation::Pass => Some("it passed"),
@@ -558,21 +574,22 @@ fn guard_results<'a>(
         let recipe = plan.replay_recipe(*id);
         let earlier = before.get(at).map(|old| old.observe(recipe.runtime));
         let seen = probe.observe(recipe.runtime);
-        let is_known = matches!(seen, Observation::Assertion(_)) && earlier.as_ref() == Some(&seen);
+        let is_known = earlier.as_ref() == Some(&seen) && seen != Observation::Other;
         let label = match seen {
             Observation::Pass => "pass",
-            _ if is_known => STALE,
-            Observation::Assertion(_) => {
-                guards
-                    .broken
-                    .get_or_insert((claim, recipe, probe.diagnostic()));
-                "failed"
+            _ if is_known => {
+                let checks = &mut sheet.meter.checks;
+                checks.retain(|c| c.phase != "guard" || c.index != at);
+                STALE
             }
-            Observation::Other => {
-                guards
-                    .silent
-                    .get_or_insert((claim, recipe, probe.diagnostic()));
-                "invalid"
+            failure => {
+                let (slot, label) = match failure {
+                    Observation::Assertion(_) => (&mut guards.broken, "failed"),
+                    Observation::TimedOut => (&mut guards.silent, "timed_out"),
+                    _ => (&mut guards.silent, "invalid"),
+                };
+                slot.get_or_insert_with(|| (claim, recipe, probe.diagnostic()));
+                label
             }
         };
         sheet.meter.guards.insert(*id, label.to_owned());
@@ -603,9 +620,11 @@ fn prove(plan: &Plan, claim: &Claim, mut verdict: ResultSet, sheet: &mut Sheet) 
         output => output,
     };
     let unsteady = || Probe::unsteady(&verdict.probes, plan.recipe.runtime);
-    let unsteady = is_new.then(unsteady).flatten();
     let first = || verdict.probes.first().map(told).filter(|s| !s.is_empty());
-    let mut probe_output = unsteady.or_else(first);
+    let mut probe_output = match verdict.probes.last() {
+        Some(p) if p.timed_out => Some(p.told(plan.recipe.runtime)),
+        _ => is_new.then(unsteady).flatten().or_else(first),
+    };
 
     assert!(verdict.guards.is_empty());
     assert!(verdict.timings.is_empty());
@@ -634,7 +653,7 @@ struct Verification<'a> {
     snapshot: &'a Snapshot,
     candidate: &'a Candidate,
     hardening: Vec<Patch>,
-    tests: Result<Vec<Claim>, String>,
+    tests: &'a Result<Vec<Claim>, String>,
     is_split: bool,
 }
 
@@ -649,10 +668,15 @@ impl Verification<'_> {
     ) -> Result<Reply> {
         let (plan, snapshot, candidate) = (self.plan, self.snapshot, self.candidate);
         let extra = std::mem::take(&mut verdict.extra);
-        let probe_output = verdict.probes.first().map(Probe::diagnostic);
-        let probe_output = probe_output.filter(|output| !output.is_empty());
+        let claim = &candidate.proof.claim;
+        let probe_output = match verdict.probes.last() {
+            Some(p) if p.timed_out => Some(format!("{:?}: {}", claim.title, p.diagnostic())),
+            _ => verdict.probes.first().map(Probe::diagnostic),
+        };
+        let probe_output = probe_output.filter(|s| !s.is_empty());
         let probe_output = probe_output.map(|output| told_of(&candidate.proof, 0, output));
-        let probes = verdict.observations(&candidate.proof.claim, plan)?;
+        let probes = verdict.observations(claim, plan)?;
+        let stopped = probes.contains(&Observation::TimedOut);
         let passed = probes.iter().all(|p| *p == Observation::Pass);
         let failed_guard = guards.failed();
         let mut checks = verdict.checks && failed_guard.is_none();
@@ -662,7 +686,8 @@ impl Verification<'_> {
         }
         if checks && passed {
             let fault = self.test_fault(sandbox, extra, sheet)?;
-            let is_idle = plan.kept_test.is_err()
+            let is_idle = fault.is_none()
+                && plan.kept_test.is_err()
                 && !self.hardening.is_empty()
                 && !check_hardening(sandbox, plan, snapshot, self.hardening)?;
             let fault = fault.or(is_idle.then(|| IDLE.into()));
@@ -671,7 +696,7 @@ impl Verification<'_> {
             let why = plan.kept_test.as_ref().err().filter(|_| checks);
             let why = why.map(|why| format!("No test of its own: {why}."));
             sheet.meter.summary = sheet.meter.summary.take().or(why);
-        } else if sheet.proves_again && sheet.shared.is_none() {
+        } else if sheet.proves_again && sheet.shared.is_none() && !stopped {
             let (proof, seen) = (&candidate.proof, verdict.check_diagnostic.take());
             verdict.check_diagnostic = with_lost(sandbox, (plan, snapshot), (proof, seen), sheet)?;
         }
@@ -700,71 +725,80 @@ impl Verification<'_> {
     fn test_fault(
         &self,
         sandbox: &mut impl Sandbox,
-        mut extra: Vec<[Probe; REPLAYS]>,
+        extra: Vec<[Probe; REPLAYS]>,
         sheet: &mut Sheet,
     ) -> Result<Option<String>> {
         let proof = &self.candidate.proof;
-        let is_list = !proof.rest.is_empty();
         if !self.is_split {
             return Ok(Some(
                 "the patch does not say which piece mends which bug".into(),
             ));
         }
-        let after = extra.drain(proof.rest.len()..);
-        let fault = self.kept_test_fault(sandbox, after)?;
+        let (extra, after) = extra.split_at(proof.rest.len());
+        let mut fault = self.tests.as_ref().err().cloned();
+        if !after.is_empty() {
+            let tests = self.tests.as_ref().expect("checked tests");
+            assert_eq!(tests.len(), after.len());
+            for (nr, before) in self.kept_before(sandbox, tests)? {
+                let seen = super::observations(&after[nr], &tests[nr], self.plan);
+                let why = fault_of(&before, false).or_else(|| fault_of(&seen, true));
+                if let Some(why) = why {
+                    fault = Some(self.extra_fault(proof.rest.len() + 1 + nr, why));
+                    if before.contains(&Observation::TimedOut) {
+                        return Ok(fault);
+                    }
+                    break;
+                }
+            }
+        }
         let lost = match sheet.proves_again {
             true => lost_proof(sandbox, (self.plan, self.snapshot), proof, sheet)?,
             false => None,
         };
-        if !is_list {
+        if extra.is_empty() {
             return Ok(lost.or(fault));
         }
         let mut faults = Vec::from_iter(lost);
         assert_eq!(extra.len(), proof.rest.len());
-        for (nr, (probes, own)) in extra.into_iter().zip(&proof.rest).enumerate() {
+        for (nr, (probes, own)) in extra.iter().zip(&proof.rest).enumerate() {
             let seen = super::observations(probes, &own.proof.claim, self.plan);
             let why = fault_of(&seen, true);
-            faults.extend(why.map(|why| told_of(proof, nr + 1, format!("its failing test {why}"))));
+            faults.extend(why.map(|why| self.extra_fault(nr + 1, why)));
         }
         faults.extend(fault);
         Ok((!faults.is_empty()).then(|| faults.join("\n")))
     }
 
-    fn kept_test_fault(
+    fn kept_before(
         &self,
         sandbox: &mut impl Sandbox,
-        after: impl ExactSizeIterator<Item = [Probe; REPLAYS]>,
-    ) -> Result<Option<String>> {
-        let tests = match &self.tests {
-            Ok(tests) if tests.is_empty() => return Ok(None),
-            Ok(tests) => tests,
-            Err(why) => return Ok(Some(why.clone())),
-        };
+        tests: &[Claim],
+    ) -> Result<Vec<(usize, [Observation; REPLAYS])>> {
+        assert!(self.is_split);
+        assert!(!tests.is_empty());
         let (plan, snapshot) = (self.plan, self.snapshot);
-        let broken = snapshot
-            .patched(plan, &self.candidate.edit)
-            .context("invalid edit")?;
-        let broken = broken
-            .into_iter()
-            .filter(|patch| plan.hardening.contains_key(&patch.path));
+        let edit = &self.candidate.edit;
+        let mut broken = snapshot.patched(plan, edit).context("invalid edit")?;
+        broken.retain(|patch| plan.hardening.contains_key(&patch.path));
         let tests: Vec<_> = tests.iter().map(|test| (test, &plan.recipe)).collect();
-        assert_eq!(tests.len(), after.len());
-        let before = observed(sandbox, (plan, snapshot), &tests, broken.collect())?;
-        assert_eq!(before.len(), tests.len());
-        for (((test, _), before), probes) in tests.into_iter().zip(before).zip(after) {
-            let after = super::observations(probes, test, plan);
-            let why = fault_of(&before, false).or_else(|| fault_of(&after, true));
-            if let Some(why) = why {
-                let title = &test.title;
-                let told = format!("the test {title:?} {why}");
-                let names = self.candidate.edit.tests();
-                let nr = names.iter().position(|name| name == title);
-                return Ok(Some(match nr {
-                    Some(nr) => told_of(&self.candidate.proof, nr, told),
-                    None => told,
-                }));
-            }
+        observed(sandbox, (plan, snapshot), &tests, broken)
+    }
+
+    fn extra_fault(&self, nr: usize, why: String) -> String {
+        let proof = &self.candidate.proof;
+        assert!(nr > 0);
+        assert!(self.is_split);
+        if nr <= proof.rest.len() {
+            let title = &proof.rest[nr - 1].proof.claim.title;
+            return told_of(proof, nr, format!("its failing test {title:?} {why}"));
         }
-        Ok(None)
+        let tests = self.tests.as_ref().expect("checked tests");
+        let title = &tests[nr - 1 - proof.rest.len()].title;
+        let told = format!("the test {title:?} {why}");
+        let names = self.candidate.edit.tests();
+        match names.iter().position(|name| name == title) {
+            Some(nr) => told_of(&self.candidate.proof, nr, told),
+            None => told,
+        }
     }
 }

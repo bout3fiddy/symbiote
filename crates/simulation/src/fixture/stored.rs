@@ -24,6 +24,7 @@ pub(super) fn replay() -> Result<()> {
     assert_eq!(landed.outcome, Outcome::Landed);
     let plan = repo.plan(repo.discover(None)?, case.runtime)?;
     assert_eq!(plan.guards.len(), 1, "the test of an older run is lost");
+    stale_delivery(&repo, case, landed.ticket.id)?;
     packages(&repo, case)?;
     project_checks()?;
     beside(&repo, case)?;
@@ -31,6 +32,37 @@ pub(super) fn replay() -> Result<()> {
     assert!(ranked.is_none(), "an older run is ranked: {ranked:?}");
     came_back(&repo, case, team.model.first)?;
     fell_silent(&repo, case)
+}
+
+fn stale_delivery(source: &Repo, case: Sample, guard: u64) -> Result<()> {
+    let dir = tempdir()?;
+    let repo = rebase::duplicate(&source.root, dir.path())?;
+    let changed = "def clamp(n, limit):
+    if n == 12:
+        __import__('time').sleep(5)
+    return max(n, limit)
+";
+    intent::commit(&repo, case.path, Some(changed))?;
+    let case = Sample {
+        probe: "from clamp import clamp\nassert clamp(20, 10) == 10, 'too large'",
+        ..case
+    };
+    let team = script(case)?;
+    let mut team = Team {
+        model: team.model,
+        sandbox: Short(team.sandbox),
+    };
+    let fixed = round(&repo, &mut team)?;
+    let landed = land(&repo, fixed)?;
+    assert_eq!(landed.outcome, Outcome::Landed);
+    let trace = repo.inspect(landed.ticket.id, false)?;
+    let stages = trace["stages"].as_array().context("missing stages")?;
+    let verify = stages
+        .iter()
+        .rfind(|s| s["action"] == "verify")
+        .context("no check")?;
+    assert_eq!(verify["meter"]["guards"][guard.to_string()], "stale");
+    Ok(())
 }
 
 fn verdicts(repo: &Repo, case: Sample) -> Result<()> {
@@ -85,7 +117,68 @@ fn verdicts(repo: &Repo, case: Sample) -> Result<()> {
             |title| json!({"title":title,"test":test,"path":at,"command":run,"output":output});
         assert_eq!(told, blamed.map(guard), "{answers:?}");
     }
+    endless_guards(case, &plan, &snapshot, &fix)?;
     outlived((&plan, &snapshot), &fix)
+}
+
+struct Short(Disposable);
+
+impl Sandbox for Short {
+    fn machine(&self) -> &dyn Machine {
+        &FOLDERS
+    }
+
+    fn run(&mut self, plan: &Plan, root: &Path) -> Result<Vec<u8>> {
+        let path = root.join(RUNNER);
+        let runner = fixture_text(&path)?;
+        assert!(runner.contains("PROBE_SECS = 300"));
+        fs::write(path, runner.replace("PROBE_SECS = 300", "PROBE_SECS = 1"))?;
+        self.0.run(plan, root)
+    }
+}
+
+fn endless_guards(case: Sample, plan: &Plan, snapshot: &Snapshot, fix: &Step) -> Result<()> {
+    let mut plan = plan.clone();
+    let service = "sleep 8 & echo $! > service";
+    plan.recipe
+        .checks
+        .push(["sh", "-c", service].map(String::from).into());
+    plan.guards[0].1.probe = r#"import subprocess, time
+from pathlib import Path
+worker = subprocess.Popen(["sleep", "10"], start_new_session=True)
+Path("worker").write_text(str(worker.pid))
+time.sleep(5)
+assert False"#
+        .into();
+    plan.guards[1].1.probe = r#"from pathlib import Path
+from clamp import clamp
+if clamp(12, 9) == 9:
+    service = Path("/proc") / Path("service").read_text().strip()
+    assert service.exists()
+assert not (Path("/proc") / Path("worker").read_text()).exists()"#
+        .into();
+    let mut sandbox = Short(Disposable::new(case)?);
+    let mut check = |step| {
+        let mut sheet = Sheet::default();
+        let reply = check_sandbox(&mut sandbox, step, &plan, snapshot, &mut sheet)?;
+        Ok::<_, anyhow::Error>((reply, sheet))
+    };
+    let (reply, sheet) = check(&Step::Baseline)?;
+    assert_eq!(reply, Reply::Baseline);
+    assert!(sheet.meter.guards.values().eq(["timed_out", "pass"]));
+    let (reply, sheet) = check(fix)?;
+    assert!(!reply.repair_failed(), "{:?}", sheet.correction);
+    assert!(sheet.meter.guards.values().eq(["stale", "pass"]));
+    assert!(sheet.correction.is_none());
+    let proof = Step::Prove(plan.guards[0].1.clone());
+    let (reply, sheet) = check(&proof)?;
+    assert!(matches!(reply, Reply::Prove(_)));
+    assert_eq!(sheet.meter.checks.len(), 1);
+    let told = sheet.correction.context("no explanation")?;
+    let why = told["probe"].as_str().context("missing probe")?;
+    assert!(why.contains("did not end") && why.contains("own time limit"));
+    assert_eq!(why.matches('.').count(), 1);
+    Ok(())
 }
 
 type Checkout<'a> = (&'a Plan, &'a Snapshot);
@@ -136,6 +229,12 @@ fn outlived(at: Checkout<'_>, fix: &Step) -> Result<()> {
         assert_eq!(failed, blamed.is_some(), "{answers:?} after {before:?}");
         assert_eq!(sheet.meter.has_held(), !failed);
         assert!(sheet.meter.guards.values().eq(words), "{answers:?}");
+        let failed_checks = sheet.meter.checks.iter().filter(|c| c.code != 0);
+        assert!(
+            failed_checks
+                .map(|c| words[c.index])
+                .all(|label| label != "stale")
+        );
         let told = sheet.correction.map(|mut told| told["failed_guard"].take());
         let told = told.map(|mut told| told["title"].take());
         assert_eq!(told, blamed.map(|title| json!(title)));
@@ -224,6 +323,9 @@ fn packages(source: &Repo, case: Sample) -> Result<()> {
             true => survivor(fix, inner)?,
             false => Step::Verify(fix),
         };
+        if proves_again {
+            endless_list(case, &plan, &snapshot, &step)?;
+        }
         let mut sheet = Sheet {
             proves_again,
             ..Sheet::default()
@@ -234,11 +336,8 @@ fn packages(source: &Repo, case: Sample) -> Result<()> {
     };
     let (missed, wrong) = check("value = 4", false, false)?;
     let (broke, back) = check("value = 1", true, false)?;
-    assert_eq!(
-        (missed, broke),
-        (true, true),
-        "accepted wrong import or regression"
-    );
+    assert!(missed, "accepted wrong import");
+    assert!(broke, "accepted regression");
     assert!(
         wrong.correction.context("no failure")?["check_diagnostic"]
             .as_str()
@@ -255,6 +354,50 @@ fn packages(source: &Repo, case: Sample) -> Result<()> {
     assert!(good.refused.is_empty());
     assert!(good.meter.guards.values().eq(["pass"]));
     assert_eq!(good.passed.len(), 1);
+    Ok(())
+}
+
+fn endless_list(case: Sample, plan: &Plan, snapshot: &Snapshot, step: &Step) -> Result<()> {
+    for value in [1, 3] {
+        let mut slow = step.clone();
+        let Step::Verify(fix) = &mut slow else {
+            bail!("missing draft")
+        };
+        let probe = &mut fix.proof.rest[0].proof.claim.probe;
+        let delay = format!(
+            r#"from pathlib import Path
+if value == {value}:
+    marker = Path("replay")
+    if marker.exists():
+        __import__('time').sleep(5)
+    marker.touch()
+    assert False, 'first replay'
+assert"#
+        );
+        *probe = probe.replace("assert", &delay);
+        let mut sandbox = Short(Disposable::new(case)?);
+        let mut sheet = Sheet {
+            proves_again: true,
+            ..Sheet::default()
+        };
+        let reply = check_sandbox(&mut sandbox, &slow, plan, snapshot, &mut sheet);
+        assert!(sheet.refused.is_empty() && !sheet.is_gone);
+        assert!(sheet.proves_again);
+        if value == 3 {
+            let error = reply.expect_err("the proof on main was lost");
+            assert!(error.to_string().contains("did not end on main"), "{error}");
+        } else {
+            assert!(reply?.repair_failed());
+            assert_eq!(sandbox.0.trips, 1, "ran another check");
+            assert_eq!(sheet.meter.checks.len(), 2, "repeated a stopped test");
+            let told = sheet.correction.context("no correction")?;
+            let why = told["check_diagnostic"].as_str().context("no diagnosis")?;
+            assert!(
+                why.contains("bug 1") && why.contains("did not end"),
+                "{why}"
+            );
+        }
+    }
     Ok(())
 }
 
@@ -430,6 +573,7 @@ fn retold(repo: &Repo, count: impl Fn() -> Result<usize>) -> Result<()> {
     let last = repo.last_run()?;
     for (action, label, is_earlier, kept) in [
         ("baseline", "failed", false, 1),
+        ("baseline", "timed_out", false, 1),
         ("verify", "invalid", false, 1),
         ("verify", "stale", false, 1),
         ("verify", "pass", false, 1),
@@ -494,7 +638,10 @@ impl Sandbox for Stored {
         let is_suite = fixture_text(root.join(RUNNER))?.contains(r#"\"suite\":true"#);
         let answers = if is_suite { &self.0 } else { &self.1 };
         let tell = |(code, output): &Answer| json!({"code": code, "output": output});
-        let timed = |(phase, at)| json!({"phase": phase, "index": at, "code": 0, "duration_ms": 1});
+        let timed = |(phase, at): (&str, usize)| {
+            let code = if phase == "guard" { answers[at].0 } else { 0 };
+            json!({"phase": phase, "index": at, "code": code, "duration_ms": 1})
+        };
         let guards = (0..answers.len()).map(|at| ("guard", at));
         let checks = is_suite.then_some(("check", 0)).into_iter().chain(guards);
         let result = json!({
