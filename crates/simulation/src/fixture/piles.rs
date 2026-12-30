@@ -1600,6 +1600,9 @@ fn kept_case() -> Result<()> {
                 [0],
                 "an unreadable pending case"
             );
+            if hands.drafts == usize::from(Severity::High.rounds()) {
+                resume::charge_repair(&repo, Severity::High.limit_nano_usd())?;
+            }
             if hands.drafts == 2 && !std::mem::replace(&mut was_older, true) {
                 assert!(repo.write(plain, [json!([WHY]).to_string()])? > 0);
             }
@@ -1607,7 +1610,7 @@ fn kept_case() -> Result<()> {
         })?;
         assert!(was_older);
         assert_eq!(hands.drafts, usize::from(Severity::High.rounds()));
-        let due = "UPDATE line SET body = json_set(body, '$.rest_until_ms', 1)
+        let due = "UPDATE line SET after_ms = 0
             WHERE kind = 'bug' AND body ->> '$.rest_until_ms' IS NOT NULL";
         assert_eq!(repo.write(due, [])?, 1);
         drive(&repo, &mut hands)?;

@@ -45,6 +45,7 @@ pub(super) fn interrupted_replay() -> Result<()> {
         paused_at_once,
         let_go,
         after_rest,
+        paid_before_stop,
         missed,
         held_file,
         sleeping,
@@ -360,6 +361,54 @@ fn paused_at_once(case: Sample) -> Result<()> {
     Ok(())
 }
 
+pub(super) fn charge_repair(repo: &Repo, amount: u64) -> Result<()> {
+    let run = repo.last_run()?;
+    let trace = repo.inspect(run, false)?;
+    let stages = trace["stages"].as_array().context("no stages")?;
+    let repair = stages
+        .iter()
+        .find(|s| s["action"] == "repair")
+        .context("no repair")?;
+    let attempt = repair["started_ms"].as_u64().context("no start")?;
+    let bill = symbiote_engine::Bill {
+        id: run,
+        run,
+        attempt,
+        model: ERGO.into(),
+        at_ms: attempt,
+        ended_ms: attempt,
+        charge: symbiote_core::request::Charge::Answered(amount),
+    };
+    assert_eq!(repo.enter(run, &[bill])?, [run]);
+    Ok(())
+}
+
+fn paid_before_stop(case: Sample) -> Result<()> {
+    let dir = tempdir()?;
+    let repo = init(dir.path(), case)?;
+    let mut bug = found(case, None)?;
+    bug.harm = Some(Severity::High);
+    let id = repo.add_row(&bug.draft())?;
+    for run in 1..=2 {
+        let stop = || stopped(&repo, case, Action::Verify, End::Error, None);
+        assert_eq!(stop()?.context("no run")?.ticket.id, run);
+        charge_repair(&repo, Severity::High.limit_nano_usd() / 2)?;
+        for _ in 0..2 {
+            wake(&repo)?;
+            assert_eq!(stop()?.context("lost run")?.outcome, Outcome::Interrupted);
+        }
+        assert!(repo.unfinished()?.is_empty());
+    }
+    let row = oldest(&repo)?;
+    assert!(row.bug()?.rest_until_ms.is_some(), "lost the first bill");
+    assert!(
+        repo.offered(symbiote_engine::now_ms()?)?
+            .iter()
+            .all(|r| r.id != id)
+    );
+    Ok(())
+}
+
 fn after_rest(case: Sample) -> Result<()> {
     let dir = tempdir()?;
     let repo = init(dir.path(), case)?;
@@ -368,8 +417,9 @@ fn after_rest(case: Sample) -> Result<()> {
         let mut crew = hunt::Crew::new(&[], "no edit");
         crew.severity = Some(Severity::High);
         assert_eq!(hunt::work_as(&repo, crew)?.0, Outcome::NoRepair);
+        charge_repair(&repo, Severity::High.limit_nano_usd())?;
         assert_eq!(oldest(&repo)?.takes, take);
-        let due = "UPDATE line SET body = json_set(body, '$.rest_until_ms', 1) WHERE id = ?1";
+        let due = "UPDATE line SET after_ms = 0 WHERE id = ?1";
         assert_eq!(repo.write(due, [id])?, 1);
     }
     let attempts = repo.case_file(id)?["attempts"].clone();
@@ -379,7 +429,7 @@ fn after_rest(case: Sample) -> Result<()> {
         wake(&repo)?;
     }
     let row = oldest(&repo)?;
-    assert_eq!((row.state, row.takes), (Progress::Waiting, 3));
+    assert_eq!((row.state, row.takes - row.tries), (Progress::Waiting, 3));
     assert_eq!(repo.case_file(id)?["attempts"], attempts);
     assert_eq!(hunt::work(&repo, &[], "supported")?.0, Outcome::Ready);
     Ok(())

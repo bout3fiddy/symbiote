@@ -27,8 +27,9 @@ const PASSED_BY: &str = "SELECT count(*) FROM line JOIN run ON run.id = line.bod
         AND run.record ->> '$.run.row' = ?1 AND run.id <> ?2";
 const HUNTED: &str = "SELECT json_quote(parent) FROM line
     WHERE kind = 'bug' AND body ->> '$.hunt' = ?1";
-const ENDS: &str = "SELECT json_quote(iif(report_id IS NOT NULL AND until_ms IS NOT NULL,
-        NULL, outcome)) FROM line LEFT JOIN resting ON bug = id
+const ENDS: &str = "SELECT json_quote(iif(body ->> '$.rest_until_ms' IS NOT NULL
+        AND parent IN (SELECT f.id FROM line AS f JOIN line AS rule ON rule.id = f.parent
+            WHERE f.id = ?1 AND rule.kind = 'invariant'), 'written', outcome)) FROM line
     WHERE (kind = 'bug' OR kind = 'files' AND coalesce(outcome, '') NOT IN ('stale', 'written'))
         AND (parent = ?1 OR parent IN (SELECT id FROM line
             WHERE parent = ?1 AND kind = 'files' AND outcome = 'written')) ORDER BY id";
@@ -167,14 +168,14 @@ pub(super) fn ending(
     assert!(row > 0);
     let mut ends = vec![Some(end)];
     if is_bug {
-        ends.extend(rows::<Option<Outcome>>(db, &resting(ENDS), [row])?);
+        ends.extend(rows::<Option<Outcome>>(db, ENDS, [row])?);
     }
     let (end, is_open) = best(is_bug, ends);
     assert!(end.is_some());
     Ok(end.filter(|_| !is_open))
 }
 
-pub(super) fn conclude(db: &Saving<'_>, row: &Row, end: Outcome) -> Result<()> {
+pub(crate) fn conclude(db: &Saving<'_>, row: &Row, end: Outcome) -> Result<()> {
     let Some(end) = ending(db, (row.id, row.bug().is_ok()), end)? else {
         return Ok(());
     };
@@ -256,7 +257,7 @@ pub(crate) fn answer(db: &Saving<'_>, row: &Row) -> Result<Option<Outcome>> {
     assert_eq!(row.state, Progress::Taken);
     let run = row.run.context("nobody has the row")?;
     let run = journal::trace(db, run)?.context("missing trace")?;
-    let (end, is_open) = best(row.bug().is_ok(), rows(db, &resting(ENDS), [row.id])?);
+    let (end, is_open) = best(row.bug().is_ok(), rows(db, ENDS, [row.id])?);
     let is_open = is_open || run.outcome.is_none();
     assert!(is_open || end.is_some());
     Ok(end.filter(|end| !is_open || *end == Outcome::Disputed))

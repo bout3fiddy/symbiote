@@ -12,8 +12,8 @@ use crate::{Overruled, Repo, Runtime, Undo, journal::PROOF_BYTES_MAX};
 use anyhow::{Context, Result, bail, ensure};
 pub(crate) use basis::{missed, put_off, standing, untried, write_down};
 use changes::look_again;
-pub(crate) use changes::{refuse_files, resting};
-pub(crate) use looks::{answer, decline, look_at, looked, note_read, refuse, settle};
+pub(crate) use changes::{refuse_files, restore_bugs};
+pub(crate) use looks::{answer, conclude, decline, look_at, looked, note_read, refuse, settle};
 pub(crate) use rule::leave_behind;
 use rusqlite::{Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
@@ -791,24 +791,17 @@ pub fn done(db: &Saving<'_>, row: &Row, outcome: Outcome) -> Result<()> {
     changed(ended, row.id)
 }
 
-pub(crate) fn rest_bug(db: &Saving<'_>, row: &Row, end: Outcome, finished_ms: u64) -> Result<()> {
+pub(crate) fn rest_bug(db: &Saving<'_>, row: &Row, finished_ms: u64) -> Result<()> {
     assert!(matches!(row.body, Body::Bug(_)));
-    assert!(symbiote_core::bug::rests(end));
+    assert!(row.tries > 0 && row.tries <= row.takes);
     assert!(finished_ms > 0);
-    let until = finished_ms + DAY_MS * u64::from(row.takes);
-    let rest = "UPDATE line SET state = 'done', outcome = ?2,
+    let rests = row.takes - row.tries + 1;
+    let until = finished_ms + DAY_MS * u64::from(rests);
+    let rest = "UPDATE line SET state = 'waiting', tries = 0, takes = ?2, after_ms = ?3,
         body = json_set(body, '$.rest_until_ms', ?3) WHERE id = ?1";
-    let ended = db.execute(rest, (row.id, json!(end).as_str(), until))?;
+    let waiting = db.execute(rest, (row.id, rests, until))?;
     unused(db, row.id)?;
-    changed(ended, row.id)
-}
-
-pub(crate) fn uncount(db: &Saving<'_>, row: &Row) -> Result<()> {
-    assert_eq!(row.state, Progress::Taken);
-    assert!(row.takes >= row.tries && row.tries > 0);
-    let sql = "UPDATE line SET state = 'waiting', tries = tries - 1, takes = takes - 1
-        WHERE id = ?1 AND state = 'taken' AND takes = ?2";
-    changed(db.execute(sql, (row.id, row.takes))?, row.id)
+    changed(waiting, row.id)
 }
 
 pub fn put_back(db: &Saving<'_>, row: &Row, after_ms: u64) -> Result<()> {

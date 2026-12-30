@@ -27,6 +27,9 @@ pub(super) fn replay() -> Result<()> {
         unplaced,
         answered,
         resting,
+        disputed_child,
+        previous_child,
+        second_proof,
         rediscovered,
         known,
         by_command,
@@ -403,6 +406,7 @@ fn rediscovered() -> Result<()> {
     let mut crew = hunt::Crew::new(&[], "no edit");
     crew.severity = Some(symbiote_core::Severity::High);
     assert_eq!(hunt::work_as(&repo, crew)?.0, Outcome::NoRepair);
+    resume::charge_repair(&repo, symbiote_core::Severity::High.limit_nano_usd())?;
     let before = repo.above(id)?;
     let attempts = repo.case_file(id)?["attempts"].clone();
     report(&repo, WORDS, None, None)?;
@@ -417,18 +421,67 @@ fn rediscovered() -> Result<()> {
     Ok(())
 }
 
-fn resting() -> Result<()> {
-    let dir = tempdir()?;
-    let case = sample(Runtime::Bun);
-    let repo = start(dir.path(), case)?;
+fn sleeping_child(dir: &Path, case: Sample) -> Result<(Repo, Value, Row)> {
+    let repo = start(dir, case)?;
     let parent = report(&repo, WORDS, None, None)?;
     assert_eq!(round(&repo, Reporter::new(&repo, case))?.1, [Action::Find]);
     let mut crew = hunt::Crew::new(&[hunt::found("upper bound", case.probe)], "no edit");
     crew.severity = Some(symbiote_core::Severity::High);
     assert_eq!(hunt::work_as(&repo, crew)?.0, Outcome::NoRepair);
+    resume::charge_repair(&repo, symbiote_core::Severity::High.limit_nano_usd())?;
     let child = repo.rows(Some(Kind::Bug), None)?.remove(0);
     assert!(child.bug()?.rest_until_ms.is_some());
     assert_eq!(reports(&repo, None)?[0]["state"], "waiting");
+    Ok((repo, parent, child))
+}
+
+fn previous_child() -> Result<()> {
+    let dir = tempdir()?;
+    let (repo, _, child) = sleeping_child(dir.path(), sample(Runtime::Bun))?;
+    let old = "UPDATE line SET state = 'done', outcome = 'no_repair', after_ms = 0 WHERE id = ?1";
+    assert_eq!(repo.write(old, [child.id])?, 1);
+    refuted(&repo, child)
+}
+
+fn disputed_child() -> Result<()> {
+    let dir = tempdir()?;
+    let (repo, _, child) = sleeping_child(dir.path(), sample(Runtime::Bun))?;
+    refuted(&repo, child)
+}
+
+fn refuted(repo: &Repo, child: Row) -> Result<()> {
+    let run = child.run.context("no repair")?;
+    repo.feedback(run, symbiote_core::Feedback::FalsePositive)?;
+    assert_eq!(reports(repo, None)?[0]["state"], "refuted");
+    let ended = &repo.above(child.id)?[0];
+    assert_eq!(ended.outcome, Some(Outcome::Refuted));
+    assert_eq!(ended.bug()?.rest_until_ms, None);
+    Ok(())
+}
+
+fn second_proof() -> Result<()> {
+    let dir = tempdir()?;
+    let case = sample(Runtime::Bun);
+    let (repo, parent, child) = sleeping_child(dir.path(), case)?;
+    let proof = Told {
+        kind: Kind::Proof,
+        parent: parent["id"].as_u64(),
+        words: WORDS.into(),
+        files: vec![case.path.into()],
+        test: Some(format!("{}\n", case.probe)),
+        patch: None,
+        overrules: vec![],
+    };
+    let answer = repo.tell(&proof);
+    assert!(answer.is_err_and(|e| e.to_string().contains("has its test already")));
+    assert_eq!(repo.above(child.id)?[0], child);
+    Ok(())
+}
+
+fn resting() -> Result<()> {
+    let dir = tempdir()?;
+    let case = sample(Runtime::Bun);
+    let (repo, parent, child) = sleeping_child(dir.path(), case)?;
     let repeated = report(&repo, WORDS, None, None)?;
     assert_eq!(repeated["id"], parent["id"]);
     assert_eq!(repo.offered(now_ms()?)?[0].id, child.id);

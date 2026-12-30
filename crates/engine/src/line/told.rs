@@ -23,15 +23,13 @@ const SAID: &str = "SELECT json_quote(id) FROM line WHERE kind = 'invariant' AND
 const RETRIED: &str = "UPDATE line SET state = 'waiting', outcome = NULL, tries = 0,
         body = json_set(body, '$.wrong', NULL)
     WHERE id = ?1 AND kind = 'invariant' AND outcome = 'disputed'";
-const KNOWN: &str = "SELECT json_quote(id) FROM line LEFT JOIN resting ON bug = id
-    WHERE kind = 'bug' AND (state <> 'done' OR until_ms IS NOT NULL
-            OR ?3 AND outcome = 'landed' AND parent IS NULL)
+const KNOWN: &str = "SELECT record FROM line
+    WHERE kind = 'bug' AND (state <> 'done' OR ?3 AND outcome = 'landed' AND parent IS NULL)
         AND (body ->> '$.claim.probe' = ?2
             OR instr(char(10) || words || char(10), char(10) || ?1 || char(10)))
-    ORDER BY state = 'done' AND until_ms IS NULL,
-        coalesce(body ->> '$.claim.probe' = ?2, 0) DESC, id LIMIT 1";
-const FOUND: &str = "SELECT json_quote(bug.id) FROM line JOIN line AS bug ON bug.parent = line.id
-    WHERE line.parent = ?1 AND line.kind = 'files' AND bug.kind = 'bug' AND bug.state <> 'done'";
+    ORDER BY state = 'done', coalesce(body ->> '$.claim.probe' = ?2, 0) DESC, id LIMIT 1";
+const FOUND: &str = "SELECT json_quote(id) FROM line WHERE kind = 'bug' AND state <> 'done'
+    AND (parent = ?1 OR parent IN (SELECT id FROM line WHERE parent = ?1 AND kind = 'files'))";
 const DISPUTED: &str = "SELECT bug.record FROM line JOIN line AS bug ON bug.parent = line.id
     WHERE line.parent = ?1 AND line.kind = 'files' AND bug.kind = 'bug'
         AND (bug.state <> 'done' OR bug.outcome = 'disputed' OR bug.added_by = 'agent'
@@ -221,6 +219,9 @@ impl Told {
                         prove(db, &row, given)?;
                         join(db, row.id, claim, &self.words)?;
                     }
+                    for child in rows::<u64>(db, FOUND, [row.id])? {
+                        hold(db, child, 0)?;
+                    }
                     assert_eq!(db.execute(AHEAD, (row.id, &self.words))?, 1);
                     return overrule(db, row.id, row.id, given);
                 }
@@ -332,16 +333,10 @@ fn known(
     is_fixed_too: bool,
 ) -> Result<Option<Row>> {
     let test = given.claim.as_ref().map(|claim| &claim.probe);
+    let known = rows::<Row>(db, KNOWN, (words, test, is_fixed_too))?.pop();
     assert!(words.is_some() || test.is_some());
-    let asked = (words, test, is_fixed_too);
-    let Some(id) = rows::<u64>(db, &resting(KNOWN), asked)?.pop() else {
-        return Ok(None);
-    };
-    let wake = changes::wake("until_ms IS NOT NULL AND (bug = ?1 OR report_id = ?1)");
-    db.execute(&wake, [id])?;
-    let known = row(db, id)?;
-    assert!(is_fixed_too || known.outcome.is_none());
-    Ok(Some(known))
+    assert!(is_fixed_too || known.iter().all(|row| row.outcome.is_none()));
+    Ok(known)
 }
 
 fn prove(db: &Saving<'_>, row: &Row, given: &Bug) -> Result<u64> {
@@ -474,7 +469,12 @@ impl Repo {
             Kind::Project => self.read_first(&found, &told.words)?,
             _ => {
                 let body = self.body(found, told)?;
-                self.change(|db| told.put(db, body))?
+                self.change(|db| {
+                    if matches!(body, Body::Bug(_)) {
+                        restore_bugs(db)?;
+                    }
+                    told.put(db, body)
+                })?
             }
         };
         assert!(id > 0);

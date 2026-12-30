@@ -1156,12 +1156,15 @@ pub(super) fn severity() -> Result<()> {
         assert_eq!(judge["severity"], json!(harm));
         assert_eq!(judge["calls"][0]["severity"], json!(harm));
         assert_eq!(judge["calls"][0]["model"], judge["model"]);
+        if harm >= High {
+            resume::charge_repair(&repo, harm.limit_nano_usd())?;
+        }
         let saved = repo.above(id)?;
         assert_eq!(saved[0].bug()?.harm, Some(harm));
         assert_eq!(saved[0].bug()?.claim, old[0].bug()?.claim);
         let rest = saved[0].bug()?.rest_until_ms;
         assert_eq!(rest.is_some(), harm >= High);
-        assert_eq!(saved[0].outcome, rest.map(|_| Outcome::NoRepair));
+        assert_eq!(saved[0].outcome, None);
         let proof = json!(repo.rows(Some(Kind::Proof), None)?[0]);
         let approved = &proof["body"]["attempts"]["approved_proof"];
         assert_eq!(approved["claim"]["severity"], json!(harm));
@@ -1211,6 +1214,9 @@ fn after_the_limit(mut spent: symbiote_core::bug::Tried, harm: Severity) {
         is_sent_back,
         ..spent
     };
+    let conflicts = [next(Outcome::Stale, true); symbiote_core::REPAIRS_MAX as usize];
+    assert!(!symbiote_core::bug::exhausted(&conflicts[1..], harm));
+    assert!(symbiote_core::bug::exhausted(&conflicts, harm));
     let back = next(Outcome::Rejected, true);
     assert_eq!(closes(false, &[spent, back], harm), None, "no extra round");
     let refused = next(Outcome::Rejected, false);

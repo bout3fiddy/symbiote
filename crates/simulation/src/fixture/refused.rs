@@ -268,10 +268,12 @@ fn spent(harm: Severity) -> Result<()> {
     let (outcome, crew) = hunt::work_as(&repo, crew)?;
     assert_eq!((outcome, crew.fixes.len()), (Outcome::Rejected, 0));
     let known = last(&repo, Kind::Bug)?;
-    assert_eq!((known.state, known.takes), (Progress::Done, 1), "{harm:?}");
+    assert_eq!(known.takes, 1);
     if harm >= Severity::High {
+        assert_eq!(known.state, Progress::Waiting);
         return returns(&repo, known);
     }
+    assert_eq!(known.state, Progress::Done);
     let run = known.run.context("no run")?;
     let earlier = "UPDATE run SET record = json_set(record, '$.finished_ms',
         record ->> '$.finished_ms' - ?1) WHERE id = ?2";
@@ -289,21 +291,8 @@ fn spent(harm: Severity) -> Result<()> {
 }
 
 fn returns(repo: &Repo, bug: Row) -> Result<()> {
-    let run = bug.run.context("no run")?;
-    let trace = repo.inspect(run, false)?;
-    let attempt = trace["stages"][0]["started_ms"]
-        .as_u64()
-        .context("no proof")?;
-    let bill = symbiote_engine::Bill {
-        id: 123,
-        run,
-        attempt,
-        model: ERGO.into(),
-        at_ms: attempt,
-        ended_ms: attempt,
-        charge: symbiote_core::request::Charge::Answered(Severity::High.limit_nano_usd()),
-    };
-    assert_eq!(repo.enter(run, &[bill])?, [123]);
+    assert_eq!(bug.after_ms, 0);
+    resume::charge_repair(repo, Severity::High.limit_nano_usd())?;
     let delay = "SELECT json_quote(body ->> '$.rest_until_ms' - (run.record ->> '$.finished_ms'))
         FROM line JOIN run ON run.id = line.run WHERE line.id = ?1";
     assert_eq!(repo.read::<u64>(delay, [bug.id])?, [DAY_MS]);
@@ -317,13 +306,14 @@ fn returns(repo: &Repo, bug: Row) -> Result<()> {
     commit(repo, case.path, Some(&format!("{}\n", case.source)))?;
     let (_, crew) = hunt::work_as(repo, Crew::new(&[nothing()], ""))?;
     assert!(!crew.steps().contains(&"repair"), "back before its time");
-    let due = "UPDATE line SET body = json_set(body, '$.rest_until_ms', 1) WHERE id = ?1";
+    let due = "UPDATE line SET after_ms = 0 WHERE id = ?1";
     assert_eq!(repo.write(due, [bug.id])?, 1);
     let (end, crew) = work(repo, &[], "no edit")?;
     assert_eq!(end, Outcome::NoRepair);
     assert!(heard(&crew, "repair", ".bind(null)").contains(&true));
+    resume::charge_repair(repo, Severity::High.limit_nano_usd())?;
     let again = row_of(repo, bug.id)?;
-    assert_eq!((again.state, again.takes), (Progress::Done, 2));
+    assert_eq!((again.state, again.takes), (Progress::Waiting, 2));
     assert_eq!(repo.read::<u64>(delay, [bug.id])?, [2 * DAY_MS]);
     let run = again.run.context("no return")?;
     let trace = repo.inspect(run, false)?;
@@ -332,6 +322,8 @@ fn returns(repo: &Repo, bug: Row) -> Result<()> {
     assert_eq!(stages[0]["result"], "reproduced");
     let repairs = stages.iter().filter(|stage| stage["action"] == "repair");
     assert_eq!(repairs.count(), Severity::High.rounds() as usize);
+    let close = "UPDATE line SET state = 'done', outcome = 'no_repair' WHERE id = ?1";
+    assert_eq!(repo.write(close, [bug.id])?, 1);
     let old = "UPDATE line SET body = json_remove(body, '$.rest_until_ms', '$.attempts.failures')
         WHERE kind IN ('bug','proof','fix')";
     assert!(repo.write(old, [])? > 1);

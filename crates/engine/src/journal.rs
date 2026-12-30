@@ -1261,6 +1261,9 @@ pub(crate) fn save(db: &Saving<'_>, trace: &Trace) -> Result<()> {
     } else {
         database::record(trace, TRACE_BYTES_MAX)?
     };
+    if trace.feedback == Some(Feedback::FalsePositive) {
+        line::restore_bugs(db)?;
+    }
     db.execute("INSERT INTO trace (record) VALUES (?1)", [record])?;
     let Some(outcome) = trace.outcome else {
         return Ok(());

@@ -98,6 +98,7 @@ fn unfixable() -> Result<()> {
     let mut crew = hunt::Crew::new(&[], "no edit");
     crew.severity = Some(symbiote_core::Severity::High);
     assert_eq!(hunt::work_as(&repo, crew)?.0, Outcome::NoRepair);
+    resume::charge_repair(&repo, symbiote_core::Severity::High.limit_nano_usd())?;
     let known = repo.rows(Some(Kind::Bug), None)?;
     assert!(known[0].bug()?.rest_until_ms.is_some());
     intent::commit(&repo, case.path, Some(case.source))?;

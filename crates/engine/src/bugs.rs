@@ -6,18 +6,20 @@ use anyhow::{Context, Result, ensure};
 use rusqlite::Connection;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
-use symbiote_core::bug::{Tried, closes, is_miss, rests};
+use symbiote_core::bug::{Tried, closes, exhausted, is_miss, rests};
 use symbiote_core::line::LOOKS_MAX;
-use symbiote_core::{Outcome, Reply, Severity};
+use symbiote_core::{Feedback, Outcome, Reply, Severity};
 
 const REFUSALS_MAX: usize = 8;
 const FINDER: &str = "SELECT above.record FROM line JOIN line AS above ON above.id = line.parent
     WHERE line.id = ?1 AND above.state = 'taken'
         AND (above.kind = 'bug' OR above.run = line.body ->> '$.hunt')";
-const KNOWN: &str = "SELECT count(*) > 0, count(until_ms) > 0
-    FROM line LEFT JOIN resting ON bug = id WHERE kind = 'bug' AND same = ?1
-        AND (state <> 'done' OR body ->> '$.hunt' = ?2
-            OR until_ms IS NOT NULL OR ?3 AND bug IS NOT NULL)";
+const KNOWN: &str = "SELECT count(*) > 0, count(body ->> '$.rest_until_ms') > 0
+    FROM line WHERE kind = 'bug' AND same = ?1
+    AND (state <> 'done' OR body ->> '$.hunt' = ?2
+        OR ?3 AND outcome IN ('no_repair', 'regression', 'rejected')
+            AND body ->> '$.claim' IS NOT NULL
+            AND id = (SELECT max(id) FROM line WHERE kind = 'bug' AND same = ?1))";
 const HUNT_BATCH_MAX: usize = 64;
 const HUNTS: &str = "WITH wanted AS (
         SELECT body ->> '$.hunt' AS hunt, json_group_array(id) AS bugs FROM line
@@ -124,39 +126,32 @@ pub(crate) fn settle(db: &Saving<'_>, bug: u64, run: u64) -> Result<()> {
     let is_update = known.update.is_some();
     let may_rest =
         !is_update && known.claim.is_some() && row.added_by != AGENT && severity >= Severity::High;
-    if !is_taken && (may_rest || known.rest_until_ms.is_some()) {
-        return Ok(());
-    }
     let runs = runs_on(db, bug)?;
-    let last = runs.last().and_then(Trace::verdict);
-    if may_rest && last == Some(Outcome::Interrupted) {
-        return line::uncount(db, &row);
-    }
-    if may_rest && last == Some(Outcome::Stale) {
-        return line::put_back(db, &row, 0);
-    }
-    if may_rest && let Some(end) = last.filter(|end| rests(*end)) {
-        let finished = runs
-            .last()
-            .and_then(|run| run.finished_ms)
-            .context("unfinished run")?;
-        line::rest_bug(db, &row, end, finished)?;
-        return answer(db, bug);
-    }
-    if is_update && !is_taken && last == Some(Outcome::Stale) {
+    let trace = runs.last().context("missing bug run")?;
+    let last = trace.verdict().context("unfinished run")?;
+    if !is_taken
+        && last != Outcome::Refuted
+        && (row.tries == 0 || is_update && last == Outcome::Stale)
+    {
         return Ok(());
     }
     let tried = tried(db, &row, &runs)?;
-    let is_over =
-        |&end: &Outcome| is_update && !matches!(end, Outcome::Ready | Outcome::Interrupted);
-    let end = last
-        .filter(is_over)
-        .or_else(|| closes(row.report().is_some(), &tried, severity));
+    let retry = rests(last) || matches!(last, Outcome::Interrupted | Outcome::Stale);
+    let end = if may_rest && retry {
+        if exhausted(&tried, severity) {
+            line::rest_bug(db, &row, trace.finished_ms.context("unfinished run")?)?;
+            return answer(db, bug);
+        }
+        None
+    } else if is_update && !matches!(last, Outcome::Ready | Outcome::Interrupted) {
+        Some(last)
+    } else {
+        closes(row.report().is_some(), &tried, severity)
+    };
     let Some(end) = end else {
-        let is_missed = last.is_some_and(is_miss);
         return match &mut row.body {
             _ if !is_taken => Ok(()),
-            Body::Bug(bug) if is_missed => {
+            Body::Bug(bug) if is_miss(last) => {
                 bug.harm = bug.severity();
                 bug.claim = None;
                 line::write(db, &row, Some(0))
@@ -173,10 +168,15 @@ pub(crate) fn settle(db: &Saving<'_>, bug: u64, run: u64) -> Result<()> {
     if end == Outcome::Landed {
         line::leave_behind(db, &row, run)?;
     }
-    if let Some(last) = runs.last().filter(|run| run.is_invariant_wrong())
+    let wrong = trace.is_invariant_wrong();
+    if (wrong || trace.feedback == Some(Feedback::FalsePositive))
         && let Some(files) = rows::<Row>(db, FINDER, [bug])?.pop()
     {
-        return line::decline(db, &files, last.last_word());
+        if wrong {
+            return line::decline(db, &files, trace.last_word());
+        }
+        let answer = line::answer(db, &files)?;
+        return answer.map_or(Ok(()), |end| line::conclude(db, &files, end));
     }
     answer(db, bug)
 }
@@ -220,7 +220,7 @@ pub(crate) fn list(
     assert!(report.is_none_or(|words| !words.is_empty()));
     let asked = (draft.same(), hunt, hunt.is_some() && report.is_none());
     let (is_known, at_rest): (bool, bool) =
-        db.query_row(&line::resting(KNOWN), asked, |r| Ok((r.get(0)?, r.get(1)?)))?;
+        db.query_row(KNOWN, asked, |r| Ok((r.get(0)?, r.get(1)?)))?;
     if !is_known {
         let id = line::add(db, &draft)?;
         if let Some(run) = hunt.filter(|_| symbiote_core::bug::finder_turn(id)) {
