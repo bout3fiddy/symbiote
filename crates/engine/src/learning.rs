@@ -268,7 +268,8 @@ impl Guidance {
 }
 
 pub(crate) const GUARDS_MAX: usize = 24;
-pub(crate) const GUARDS_ALL_MAX: usize = 2 * GUARDS_MAX;
+pub const GUARDS_ALL_MAX: usize = 2 * GUARDS_MAX;
+pub const CHECKS_MAX: usize = GUARDS_ALL_MAX + 48;
 const EPISODIC_MAX: usize = 12;
 const COVERED_NOTES_MAX: usize = 6;
 const OPEN_FINDINGS_MAX: usize = 24;

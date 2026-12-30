@@ -1,7 +1,7 @@
 use super::*;
 use symbiote_core::pile::Listed;
 use symbiote_core::{Candidate, Claim, Lens, Proof, REPLAYS};
-use symbiote_engine::Sheet;
+use symbiote_engine::{GUARDS_ALL_MAX, Sheet};
 use symbiote_providers::check_sandbox;
 
 type Answer = (u8, &'static str);
@@ -208,6 +208,18 @@ fn beside(source: &Repo, case: Sample) -> Result<()> {
     assert_eq!(guards.len(), 25, "its own tests gave way");
     let is_there = landed.keys().all(|run| guards.contains_key(run));
     assert!(is_there, "pushed out");
+    crowded(at, &alone, &fix.proof.claim)
+}
+
+fn crowded((plan, snapshot): Checkout<'_>, alone: &Step, claim: &Claim) -> Result<()> {
+    let guards = (1000..).take(GUARDS_ALL_MAX);
+    let mut plan = plan.clone();
+    plan.guards = guards.map(|run| (run, claim.clone())).collect();
+    let answers = [PASSED; GUARDS_ALL_MAX];
+    let all = look((&plan, snapshot), alone, (&answers, &answers))?
+        .1
+        .meter;
+    assert_eq!((all.guards.len(), all.checks.len()), (48, 49));
     Ok(())
 }
 
@@ -316,11 +328,13 @@ impl Sandbox for Stored {
         let is_suite = fixture_text(root.join(RUNNER))?.contains(r#"\"suite\":true"#);
         let answers = if is_suite { &self.0 } else { &self.1 };
         let tell = |(code, output): &Answer| json!({"code": code, "output": output});
-        let check = json!({"phase": "check", "index": 0, "code": 0, "duration_ms": 1});
+        let timed = |(phase, at)| json!({"phase": phase, "index": at, "code": 0, "duration_ms": 1});
+        let guards = (0..answers.len()).map(|at| ("guard", at));
+        let checks = is_suite.then_some(("check", 0)).into_iter().chain(guards);
         let result = json!({
             "checks": !answers.is_empty(),
             "probes": vec![tell(&PASSED); if is_suite { REPLAYS } else { 0 }],
-            "timings": vec![check; usize::from(is_suite)],
+            "timings": checks.map(timed).collect::<Vec<_>>(),
             "guards": answers.iter().map(tell).collect::<Vec<_>>(),
         });
         Ok(format!("SYMBIOTE_RESULT={result}\n").into_bytes())

@@ -8,7 +8,7 @@ use symbiote_core::schedule::WORKERS_MAX;
 pub use symbiote_engine::Unavailable;
 use symbiote_engine::{Plan, Snapshot, process};
 
-pub(crate) const OUTPUT_BYTES_MAX: usize = 256 * 1024;
+pub(crate) const OUTPUT_BYTES_MAX: usize = 512 * 1024;
 pub const ARCHIVE_BYTES_MAX: usize = 128 * 1024 * 1024;
 const ARCHIVE_TIMEOUT_SECS: u64 = 120;
 

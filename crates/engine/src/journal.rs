@@ -799,7 +799,7 @@ impl Trace {
                         .calls
                         .iter()
                         .all(|m| m.calls.is_empty() && m.valid_usage())
-                    && s.meter.checks.len() <= 48
+                    && s.meter.checks.len() <= crate::learning::CHECKS_MAX
                     && s.meter.replays.len() <= symbiote_core::REPLAYS
                     && s.meter.guards.len() <= crate::learning::GUARDS_ALL_MAX
                     && s.meter.valid_usage()
