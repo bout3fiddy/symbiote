@@ -18,6 +18,7 @@ const OPEN: &str = "review_open";
 const REGRESSION: &str = "review_regression";
 const STILL: &str = "review_still";
 const LAST: &str = "review_last";
+const MOVED: &str = "+moved";
 const QUOTE_CHARS_MIN: usize = 12;
 const EVIDENCE_BYTES_MAX: usize = 8 * 1024;
 const UNQUOTED: &str = "An invariant is only wrong with quotes: rule, words of the invariant, and \
@@ -81,7 +82,7 @@ pub(super) fn evaluate(
     let job = step.action().expect("a job for the panel");
     assert!(matches!(job, Action::Judge | Action::Review));
     let is_review = job == Action::Review;
-    let mut voters = Voters::new(task, job, sheet.exclude_models.clone())?;
+    let mut voters = Voters::new(task, job, sheet)?;
     let [who, next] = [[task.who; 2], [CHANGES, LAST]][usize::from(is_review)];
     let mut ballots: Vec<_> = (0..count(stage)).map(|_| Ballot::new(job)).collect();
     let underway = [CHANGES, STILL].map(|seat| voters.begun.iter().any(|(job, _)| job == seat));
@@ -89,9 +90,9 @@ pub(super) fn evaluate(
     let two = is_review.then(|| voters.pick(Seat::Trial, STILL));
     let two = two.map(|two| two.expect("a second voter"));
     assert!(two.is_none_or(|two| model_family(two) != model_family(one)));
-    let is_new = is_review && task.plan.update.is_none();
+    let is_new = is_review && task.plan.update.is_none() && sheet.landed.is_none();
     let asked = is_new.then(|| [CHANGES, OPEN].map(|role| listed(stage.clone(), role)));
-    let whole = is_new.then(|| listed(stage.clone(), LAST));
+    let whole = (is_new || sheet.landed.is_some()).then(|| listed(stage.clone(), LAST));
     let stage = whole.as_ref().unwrap_or(stage);
     let pair = asked.as_ref().map_or([stage; 2], |pair| pair.each_ref());
     let both = is_new && step.asks_twice(None);
@@ -149,7 +150,12 @@ fn named(who: &str, voter: &str, stage: &Value) -> String {
     assert!(!voter.is_empty() && !voter.contains(' '));
     let list: String = runs(stage).map(|run| format!("+{run}")).collect();
     assert_eq!(list.is_empty(), count(stage) == 1);
-    format!("{who}{list} {voter}")
+    let moved = if stage["landed"].is_string() {
+        MOVED
+    } else {
+        ""
+    };
+    format!("{who}{list}{moved} {voter}")
 }
 
 fn begins(
@@ -231,7 +237,7 @@ fn saved(task: Exchange<'_>, voter: &str, stage: &Value) -> Result<Known> {
         let Some((said, mut call)) = told.answered(&mut tests)? else {
             continue;
         };
-        if let Ok(Some(mut said)) = Opinion::each(told, said, question, count, true) {
+        if let Ok(Some(mut said)) = Opinion::each(told, said, question, stage, true) {
             for (nr, own) in said.iter_mut().enumerate() {
                 own.shown.tests.extend(tests.remove(&nr));
             }
@@ -374,7 +380,12 @@ fn listed(mut stage: Value, question: &str) -> Value {
         stage["instructions"] = json!(told);
         return stage;
     }
-    let list = include_str!("../../prompts/review_list.txt");
+    let list = if stage["landed"].is_string() {
+        "Bug 0 is evidence.proof.claim. Bug n is evidence.proof.rest[n-1].proof.claim. \
+         evidence.edit.parts[n] names its edits. Refuse only the parts that cause the regression.\n"
+    } else {
+        include_str!("../../prompts/review_list.txt")
+    };
     let form = match question {
         CHANGES => CHANGES_LIST,
         _ => include_str!("../../prompts/review_list_each.txt"),
@@ -643,26 +654,41 @@ impl Opinion {
         task: Exchange<'_>,
         said: Value,
         question: &str,
-        count: usize,
+        stage: &Value,
         saved: bool,
     ) -> Result<Option<Vec<Self>>, &'static str> {
+        let count = count(stage);
         assert!((1..=LISTED_MAX).contains(&count));
         assert!(matches!(question, CHANGES | OPEN | LAST) || count == 1);
-        let read = |nr, own| with_quotes(task, nr, own).map(|vote| Self::read(vote, question));
+        let moved = stage["landed"].is_string();
+        let read = |nr, own| {
+            if moved {
+                let retry = "Approve with supported and no worse route, or refuse with regression.";
+                let vote = Self::read(own, MOVED).ok_or(retry)?;
+                let is_clean = match &vote.differences {
+                    Value::Null => true,
+                    Value::Array(routes) => routes.iter().all(|route| route["worse"] == false),
+                    _ => false,
+                };
+                return match vote.vote.reason {
+                    Some(Reason::Supported) if is_clean => Ok(Some(vote)),
+                    Some(Reason::Regression) => Ok(Some(vote)),
+                    _ => Err(retry),
+                };
+            }
+            with_quotes(task, nr, own).map(|vote| Self::read(vote, question))
+        };
         if count == 1 {
             return Ok(read(0, said)?.map(|own| vec![own]));
         }
-        let retry = if question == CHANGES {
-            CHANGES_LIST
-        } else {
-            EACH_RETRY
-        };
+        let changes = question == CHANGES && !moved;
+        let retry = if changes { CHANGES_LIST } else { EACH_RETRY };
         let bugs = match &said["bugs"] {
             Value::Null if saved => &[][..],
             bugs => bugs.as_array().ok_or(retry)?,
         };
         let mut votes = Vec::with_capacity(count);
-        if question == CHANGES {
+        if changes {
             let named = |nr: usize| bugs.iter().any(|own| *own == nr);
             let known = (0..count).filter(|nr| named(*nr)).count();
             let all = saved && bugs.is_empty() && said["approve"] == false;
@@ -737,7 +763,8 @@ struct Voters<'a> {
 }
 
 impl<'a> Voters<'a> {
-    fn new(task: Exchange<'a>, job: Action, related: Vec<String>) -> Result<Self> {
+    fn new(task: Exchange<'a>, job: Action, sheet: &Sheet) -> Result<Self> {
+        let related = sheet.exclude_models.clone();
         let standings = &task.plan.standings;
         let has_panel = standings.has_panel(job, MODELS, &related);
         ensure!(has_panel, "insufficient independent panel");
@@ -747,7 +774,7 @@ impl<'a> Voters<'a> {
             standings,
             heard: if is_review { vec![] } else { related.clone() },
             related,
-            begun: begun(task)?,
+            begun: begun(task, sheet.landed.is_some())?,
         })
     }
 
@@ -794,12 +821,15 @@ fn is_kin(voter: &str, others: &[String]) -> bool {
     others.iter().any(|other| model_family(other) == family)
 }
 
-fn begun(task: Exchange<'_>) -> Result<Vec<(String, String)>> {
+fn begun(task: Exchange<'_>, moved: bool) -> Result<Vec<(String, String)>> {
     let known = task.origin.map(Origin::begun).transpose()?;
     let known = known.unwrap_or_default().into_iter();
     assert!(!task.who.is_empty());
     let voters = known.filter_map(|who| {
         let (job, voter) = who.split_once(' ')?;
+        if job.ends_with(MOVED) != moved {
+            return None;
+        }
         let job = job.split('+').next()?;
         let job = match job {
             OPEN => CHANGES,
@@ -889,7 +919,10 @@ fn with_quotes(task: Exchange<'_>, nr: usize, mut vote: Value) -> Result<Value, 
     Ok(vote)
 }
 
-pub(super) fn tests(task: &Exchange<'_>, count: usize, diff: &str) -> BTreeMap<usize, String> {
+pub(super) fn tests(task: &Exchange<'_>, diff: &str) -> BTreeMap<usize, String> {
+    let (question, _) = task.who.split_once(' ').expect("review voter");
+    let question = question.strip_suffix(MOVED).unwrap_or(question);
+    let count = question.split('+').count();
     assert!((1..=LISTED_MAX).contains(&count));
     let probe = &task.snapshot.probe_path;
     let mut tests = BTreeMap::<usize, String>::new();
@@ -951,7 +984,7 @@ fn vote(
         ..task
     };
     let outcome = task.checked(model, stage, local, |said, _, _, saved| {
-        Ok(Opinion::each(task, said, question, count, saved))
+        Ok(Opinion::each(task, said, question, stage, saved))
     });
     let mut calls = local.meter.calls.iter();
     assert!(calls.all(|call| call.model.as_deref() == Some(voter)));

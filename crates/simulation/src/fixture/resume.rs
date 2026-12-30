@@ -983,7 +983,7 @@ impl Model for AnyStage {
             Ok(response(if stage.contains("SKEPTICAL REFUTATION") {
                 assert_ne!(self.1, "", "approved bug judged again");
                 json!({"approve":self.1 == "supported","reason":self.1})
-            } else if stage.contains("RAW PROPOSED") {
+            } else if stage.contains("RAW PROPOSED") || merge_payload(&q)?["landed"].is_string() {
                 let reason = Some(self.1).filter(|v| !matches!(*v, "" | "supported"));
                 json!({"approve":reason.is_none(),"reason":reason.unwrap_or("supported")})
             } else {

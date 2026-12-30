@@ -143,6 +143,7 @@ fn sent_back(case: Sample, is_moved: bool) -> Result<()> {
     for state in &[Progress::Waiting, Progress::Done][usize::from(is_moved)..] {
         assert_eq!(work(&repo, &[], "supported")?.0, Outcome::Ready);
         let id = repo.last_run()?;
+        let earlier = intent::quarters(&repo, "review")?;
         let verdict = if is_moved {
             advance(&repo, case, Change::RejectedReview)?;
             Verdict::Reject
@@ -157,6 +158,9 @@ fn sent_back(case: Sample, is_moved: bool) -> Result<()> {
         assert_eq!(follow(&repo, id, &mut host, &mut probe)?.0, "rejected");
         assert_eq!(repo.inspect(id, false)?["delivery"]["gate"], "failed");
         assert_eq!(probe.verify_calls, u32::from(is_moved));
+        if is_moved {
+            assert_eq!(intent::quarters(&repo, "review")?, earlier);
+        }
         let bug = listed(&repo, Kind::Bug)?.pop().context("no bug")?;
         assert_eq!(bug.state, *state, "one more round, and only one");
         at_once(&repo)?;

@@ -16,13 +16,14 @@ const DAMAGES: [&str; 4] = [
 ];
 
 pub(super) fn replay(case: Sample) -> Result<()> {
-    let all: [fn(Sample) -> Result<()>; 11] = [
+    let all: [fn(Sample) -> Result<()>; 12] = [
         lost,
         killed,
         |case| cut_by_machine(case, "machine_out_of_memory", true),
         |case| cut_by_machine(case, "check_timed_out", true),
         |case| cut_by_machine(case, "check_not_started", false),
-        restarted,
+        |case| restarted(case, false),
+        |case| restarted(case, true),
         moved_again,
         skipped,
         |case| crowded(case, "review", "stale"),
@@ -34,17 +35,18 @@ pub(super) fn replay(case: Sample) -> Result<()> {
 
 fn cut_short(root: &Path, case: Sample) -> Result<(Repo, u64, MemHost, RebaseProbe)> {
     let (repo, id) = proposed(root, case, Change::Overlap)?;
-    let (host, probe) = cut_in_review(&repo, case, id)?;
+    let (host, probe) = cut_in_review(&repo, case, id, false)?;
     Ok((repo, id, host, probe))
 }
 
-fn cut_in_review(repo: &Repo, case: Sample, id: u64) -> Result<(MemHost, RebaseProbe)> {
+fn cut_in_review(repo: &Repo, case: Sample, id: u64, old: bool) -> Result<(MemHost, RebaseProbe)> {
     advance(repo, case, Change::Overlap)?;
     let mut host = MemHost {
         main: repo.base()?.head,
         ..Default::default()
     };
     let mut probe = RebaseProbe::new(case, Verdict::Interrupted)?;
+    probe.twist = old.then_some(Twist::EarlierReview);
     for _ in 0..2 {
         deliver(repo, id, &mut host, &mut probe)?;
     }
@@ -64,7 +66,7 @@ fn cut_in_review(repo: &Repo, case: Sample, id: u64) -> Result<(MemHost, RebaseP
 
 pub(in crate::fixture) fn read_by_others(repo: &Repo, case: Sample, out: &[&str]) -> Result<()> {
     let id = repo.last_run()?;
-    let (mut host, mut probe) = cut_in_review(repo, case, id)?;
+    let (mut host, mut probe) = cut_in_review(repo, case, id, false)?;
     assert!(Repo::open(&repo.root)?.recover_workers()?.is_empty());
     let settled = follow(repo, id, &mut host, &mut probe)?;
     assert_eq!(settled.0, "landed");
@@ -94,9 +96,11 @@ pub(in crate::fixture) fn read_by_others(repo: &Repo, case: Sample, out: &[&str]
     Ok(())
 }
 
-fn restarted(case: Sample) -> Result<()> {
+fn restarted(case: Sample, old: bool) -> Result<()> {
     let dir = tempdir()?;
-    let (repo, id, mut host, mut probe) = cut_short(dir.path(), case)?;
+    let (repo, id) = proposed(dir.path(), case, Change::Overlap)?;
+    let (mut host, mut probe) = cut_in_review(&repo, case, id, old)?;
+    probe.inner.model.verdict = Verdict::Resumed;
     for _ in 0..CUT_OFFS {
         assert!(Repo::open(&repo.root)?.recover_workers()?.is_empty());
     }
@@ -109,6 +113,7 @@ fn restarted(case: Sample) -> Result<()> {
     let settled = follow(&repo, id, &mut host, &mut probe)?;
     assert_eq!(settled, ("landed".to_owned(), 0), "a restart cost a fix");
     assert_eq!((probe.dispatches, host.merges), (4, 1));
+    assert_eq!(probe.inner.model.reviews, 3 + usize::from(old));
     Ok(())
 }
 

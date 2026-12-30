@@ -431,9 +431,7 @@ impl<'a> Exchange<'a> {
                 own.show_changes(&changes);
             }
             if is_review {
-                let (question, _) = self.who.split_once(' ').expect("review voter");
-                let count = question.split('+').count();
-                chat.tests = super::panel::tests(self, count, &changes);
+                chat.tests = super::panel::tests(self, &changes);
             }
         }
     }

@@ -63,6 +63,7 @@ pub(super) const SCENES: [Scene; 28] = [
     ("patient host", || patient::replay(bun())),
     ("moved base", || {
         saved_python_test()?;
+        large_diff(bun())?;
         moved_base(bun())
     }),
     ("own test after a move", || tested::replay(bun())),
@@ -207,6 +208,21 @@ if Path('test_clamp.py').is_file():
     Ok(())
 }
 
+fn large_diff(case: Sample) -> Result<()> {
+    let dir = tempdir()?;
+    let (repo, id) = proposed(dir.path(), case, Change::Overlap)?;
+    let large = format!(
+        "{}export const text = '{}'\n",
+        case.source,
+        "x".repeat(12 * 1024)
+    );
+    intent::commit(&repo, case.path, Some(&large))?;
+    let mut probe = RebaseProbe::new(case, Verdict::Full)?;
+    assert_eq!(settle(&repo, id, &mut probe)?, ("landed".into(), 1));
+    assert_eq!(probe.inner.model.reviews, 2);
+    Ok(())
+}
+
 fn moved_base(case: Sample) -> Result<()> {
     abreast(&MOVES, |&mode| {
         let dir = tempdir()?;
@@ -261,13 +277,10 @@ fn moved_base(case: Sample) -> Result<()> {
         }
         assert_eq!(rebaser.verify_calls, 1);
         assert_eq!(rebaser.tests == ["earlier test"], mode == Change::Overlap);
-        if mode == Change::Disjoint {
-            assert_eq!(verifier_calls(&repo)?, 1);
-            let why = "No test of its own: the policy asks for none.";
-            let said = repo.inspect(id, false)?["stages"].to_string();
-            assert!(said.contains(why), "landed without a word: {said}");
-        }
         assert!(settled["outcome"] == "landed");
+        if mode == Change::Overlap {
+            assert_eq!(intent::quarters(&repo, "review")?, [0, 8, 0]);
+        }
         assert!(host.merges == 1 && host.branch.is_none());
         assert!(
             host.deletes >= 1,
@@ -347,6 +360,7 @@ fn check_history(
     assert_eq!(history[1]["action"], "verify");
     if repeated_review {
         assert_eq!(history[2]["action"], "review");
+        assert_eq!(intent::quarters(repo, "review")?, [0, 0, 8]);
         assert_eq!(
             history[2]["meter"]["calls"].as_array().map(Vec::len),
             Some(reviews)
@@ -364,6 +378,12 @@ fn check_history(
         }
     }
     let report = repo.report(1)?;
+    if mode == Change::Disjoint {
+        assert_eq!(verifier_calls(repo)?, 1);
+        let why = "No test of its own: the policy asks for none.";
+        let said = trace["stages"].to_string();
+        assert!(said.contains(why), "landed without a word: {said}");
+    }
     assert_eq!(report["reproduced"], 1);
     assert_eq!(report["judge_approved"], 1);
     assert_eq!(report["stages"]["prove"]["attempts"], 2);
@@ -475,6 +495,9 @@ fn advance(repo: &Repo, case: Sample, mode: Change) -> Result<()> {
 
 #[derive(Clone, Copy)]
 enum Verdict {
+    Together(bool),
+    Full,
+    Resumed,
     Approve,
     Reject,
     Interrupted,
@@ -499,6 +522,7 @@ impl Change {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum Twist {
+    EarlierReview,
     Late,
     Dirty,
     Guard,
@@ -564,6 +588,13 @@ impl Workers for RebaseProbe {
             check_need(plan, step.severity().need(script::NEED));
             self.excluded.clone_from(&sheet.exclude_models);
             self.tests.clone_from(&sheet.tests);
+            if matches!(self.inner.model.verdict, Verdict::Together(_)) {
+                assert!(step.asks_twice(None));
+            }
+            if self.twist == Some(Twist::EarlierReview) {
+                assert!(sheet.landed.take().is_some());
+                self.twist = None;
+            }
         }
         let reply = self.inner.execute(step, plan, snapshot, sheet)?;
         Ok(twisted::reply(&mut self.twist, reply, &mut sheet.meter))
@@ -664,14 +695,24 @@ impl Model for ReviewCounter {
     }
 
     fn complete(&mut self, input: Request<'_>) -> Result<Response> {
-        model::scripted(input, |_q| {
+        model::scripted(input, |q| {
             self.reviews += 1;
             assert!(self.reviews <= 1 + interrupted::CUT_OFFS as usize);
             let yes = json!({"approve":true,"reason":"supported"});
             match self.verdict {
+                Verdict::Full | Verdict::Resumed => {
+                    let moved = matches!(self.verdict, Verdict::Resumed);
+                    let payload = merge_payload(&q)?;
+                    let told = payload["instructions"].as_str().context("missing prompt")?;
+                    assert_eq!(payload["landed"].is_string(), moved);
+                    assert_eq!(told.contains("approved on an earlier main"), moved);
+                    assert_ne!(told.contains("CLAIM CHECK"), moved);
+                    Ok(response(yes))
+                }
+                Verdict::Together(clash) => freed::vote(merge_payload(&q)?, self.reviews, clash),
                 Verdict::Reject => Ok(response(
-                    json!({"approve":false,"reason":"overfit","summary":"too narrow",
-                        "ways":[{"way":"one more","where":"range.ts:1","closed":false}]}),
+                    json!({"approve":false,"reason":"regression","summary":"too narrow",
+                        "differences":[{"who":"one more","where":"range.ts:1","worse":true}]}),
                 )),
                 Verdict::Approve => Ok(response(yes)),
                 Verdict::Interrupted if self.reviews == 1 => Ok(metered_response(

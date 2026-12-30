@@ -303,6 +303,35 @@ impl Repo {
         Ok(moved)
     }
 
+    fn landed_diff(&self, trace: &Trace, job: &Approval) -> Option<String> {
+        let earlier = job.proven_on.as_deref()?;
+        assert!(job.matches_run(&trace.run));
+        assert!(sha(earlier));
+        let paths = self.moved(trace, earlier).ok()?;
+        if paths.is_empty() {
+            return None;
+        }
+        let mut args = vec![
+            "--literal-pathspecs",
+            "diff",
+            "--no-renames",
+            "--no-textconv",
+            "--no-ext-diff",
+            "--no-color",
+            "--text",
+            earlier,
+            &job.base,
+            "--",
+        ];
+        args.extend(paths.iter().map(String::as_str));
+        let bytes = self
+            .bytes(&args, vec![], crate::project::CHANGE_DIFF_BYTES_MAX)
+            .ok()?;
+        String::from_utf8(bytes)
+            .ok()
+            .filter(|diff| !diff.is_empty())
+    }
+
     fn sealed(&self, trace: &Trace) -> Result<(Candidate, Vec<String>)> {
         let info = self.inspect(trace.run.id, true)?;
         let (known, mut finders) = (&info["evidence"]["candidate"], self.finders(trace)?);
@@ -455,12 +484,23 @@ impl Claimed {
 }
 
 impl Rebase {
-    fn review_sheet(&self, repo: &Repo, trace: &Trace, step: &Step) -> Result<Sheet> {
+    fn review_sheet(
+        &self,
+        repo: &Repo,
+        trace: &Trace,
+        step: &Step,
+        job: &Approval,
+    ) -> Result<Sheet> {
         assert!(trace.run.proposal.is_some());
         let writers = repo.writers(trace)?;
         assert!(!writers.is_empty());
         let case = Case::saved(&repo.store().open()?, trace.run.id)?;
+        let landed = match (job.split, &self.candidate.proof.update, &self.plan.undo) {
+            (false, None, None) => repo.landed_diff(trace, job),
+            _ => None,
+        };
         Ok(Sheet {
+            landed,
             tests: case.unwrap_or_default().tests(),
             exclude_models: [&self.finders[..], &writers].concat(),
             asks_twice: step.asks_twice(trace.run.bug),
@@ -484,7 +524,7 @@ impl Rebase {
         assert!(moved.job.proven_on.is_some());
         assert_eq!(moved.job.left.id, run.id);
         let mut sheet = match action {
-            Action::Review => self.review_sheet(repo, trace, &step)?,
+            Action::Review => self.review_sheet(repo, trace, &step, &moved.job)?,
             _ => Sheet::default(),
         };
         if action == Action::Verify {

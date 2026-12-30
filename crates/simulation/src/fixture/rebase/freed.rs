@@ -20,7 +20,12 @@ pub(super) fn replay(case: Sample) -> Result<()> {
         after: "Math.max(limit, n)",
         ..first
     };
-    together(first, second)?;
+    together(first, second, false)?;
+    let clash = Sample {
+        after: "Math.max(limit, clampToMaximum(n, limit))",
+        ..second
+    };
+    together(first, clash, true)?;
     watched(first, second)
 }
 
@@ -143,7 +148,7 @@ fn turns_red(
     Ok(())
 }
 
-fn together(first: Sample, second: Sample) -> Result<()> {
+fn together(first: Sample, second: Sample, clash: bool) -> Result<()> {
     let dir = tempdir()?;
     let first = tested::with_tests(first);
     let repo = init(dir.path(), first)?;
@@ -174,31 +179,76 @@ fn together(first: Sample, second: Sample) -> Result<()> {
     let review = ctl.pick(&mut Held::new(), MODELS)?.context("no review")?;
     assert_eq!(repo.working()?[0].action, Action::Review);
     let one = review.run;
-    repo.add_row(&resume::found(second, None)?.draft())?;
+    let mut bug = resume::found(second, None)?;
+    bug.claim.as_mut().context("missing claim")?.severity = Some(symbiote_core::Severity::High);
+    repo.add_row(&bug.draft())?;
     let lower = edit(second, "lower", "raiseToMinimum(3, 9)");
     let two = redone::round(&repo, second, lower, false)?;
     assert_eq!(two.outcome, Outcome::Ready);
     assert_ne!(one, two.ticket.id);
     assert_eq!(repo.working()?[0].id, one);
     assert!(ctl.work(review, &mut team)?.is_break());
-    let mut probe = RebaseProbe::new(first, Verdict::Approve)?;
+    check_pair(&repo, first, [one, two.ticket.id], clash)
+}
+
+fn check_pair(repo: &Repo, first: Sample, [one, id]: [u64; 2], clash: bool) -> Result<()> {
+    let mut probe = RebaseProbe::new(first, Verdict::Together(clash))?;
     let mut host = MemHost::at(repo.base()?.head);
-    for id in [one, two.ticket.id] {
-        let base = host.main.clone();
-        assert_eq!(
-            follow(&repo, id, &mut host, &mut probe)?,
-            ("landed".into(), 0)
-        );
-        assert_eq!(repo.inspect(id, false)?["run"]["base"]["head"], base);
-        repo.git(&["merge", "-q", "--ff-only", &host.main])?;
-    }
     assert_eq!(
-        (host.merges, probe.dispatches, probe.verify_calls),
-        (2, 3, 1)
+        follow(repo, one, &mut host, &mut probe)?,
+        ("landed".into(), 0)
     );
-    let tests = fixture_text(repo.root.join(path))?;
+    repo.git(&["merge", "-q", "--ff-only", &host.main])?;
+    intent::commit(repo, "elsewhere.ts", Some("export const unrelated = 1\n"))?;
+    host.main = repo.base()?.head;
+    let end = follow(repo, id, &mut host, &mut probe)?;
+    assert_eq!(
+        repo.inspect(id, false)?["run"]["base"]["head"],
+        repo.base()?.head
+    );
+    assert_eq!((probe.dispatches, probe.verify_calls), (3, 1));
+    assert_eq!(probe.inner.model.reviews, 2 + usize::from(clash));
+    if clash {
+        assert_eq!(end, ("rejected".into(), 0));
+        assert_eq!(host.merges, 1);
+        let sql = "SELECT body -> '$.attempts.failures' FROM line WHERE run=?1 AND kind='fix'";
+        assert!(
+            repo.read::<Value>(sql, [id])?
+                .iter()
+                .any(|case| case.to_string().contains(WHY))
+        );
+        return Ok(());
+    }
+    assert_eq!(end, ("landed".into(), 0));
+    assert_eq!(host.merges, 2);
+    repo.git(&["merge", "-q", "--ff-only", &host.main])?;
+    let tests = fixture_text(repo.root.join("range.test.ts"))?;
     for name in ["upper", "lower"] {
         assert_eq!(tests.matches(name).count(), 1);
     }
     Ok(())
+}
+
+const WHY: &str = "range.ts:8 now calls line 1. raiseToMinimum(12, 9) returns 9 instead of 12.";
+
+pub(super) fn vote(payload: Value, nr: usize, clash: bool) -> Result<Value> {
+    let told = payload["instructions"]
+        .as_str()
+        .context("missing question")?;
+    assert!(told.contains("approved on an earlier main"));
+    assert!(told.contains("The checks that ran passed."));
+    assert!(!told.contains("CLAIM CHECK") && !told.contains("ADVERSARIAL"));
+    let diff = payload["landed"].as_str().context("missing difference")?;
+    assert!(diff.contains("-export const clampToMaximum"));
+    assert!(diff.contains("+export const clampToMaximum"));
+    assert!(diff.contains("+test('upper'"));
+    assert!(!diff.contains("elsewhere.ts") && !diff.contains("test('lower'"));
+    assert_eq!(payload["dispute"].is_object(), nr == 3);
+    if clash && nr > 1 {
+        Ok(response(
+            json!({"approve":false,"reason":"regression","summary":WHY}),
+        ))
+    } else {
+        Ok(response(json!({"approve":true,"reason":"supported"})))
+    }
 }

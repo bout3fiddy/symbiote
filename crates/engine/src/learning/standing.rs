@@ -212,6 +212,9 @@ impl Trace {
         let fate = self.fate(proven);
         for stages in [&self.stages, &self.prior_attempts] {
             for (at, stage) in stages.iter().enumerate() {
+                if self.is_second_look(stage) {
+                    continue;
+                }
                 let job = stage.action;
                 if let Some((model, stop, cost, minutes)) = stage.opening() {
                     standings.reviewed(model, stop, cost, minutes);
@@ -232,6 +235,7 @@ impl Trace {
                     (Action::Repair, "no_valid_edit") => Truth::Shown(false),
                     (Action::Repair, _) => drafted(later, fate),
                     (Action::Judge, "invalid_probe") if replaced() => Truth::Open,
+                    (Action::Review, "approved") if self.is_undone(later) => Truth::Open,
                     _ if is_vetoed => Truth::Open,
                     _ if is_refused => Truth::Shown(false),
                     (Action::Judge | Action::Review, end) => fate.proves(job, end == "approved"),
@@ -262,9 +266,26 @@ impl Trace {
         }
     }
 
+    fn is_second_look(&self, stage: &Stage) -> bool {
+        assert!(stage.started_ms > 0);
+        let published = self.stages.iter().rfind(|s| s.action == Action::Publish);
+        let is_late = published.is_some_and(|own| stage.started_ms > own.started_ms);
+        assert!(!is_late || self.outcome.is_some());
+        is_late && stage.action == Action::Review
+    }
+
+    fn is_undone(&self, later: &[Stage]) -> bool {
+        assert!(later.len() < STAGES_MAX);
+        let mut draft = later.iter().take_while(|s| s.action != Action::Repair);
+        let last = self.prior_attempts.last();
+        let last = last.filter(|s| self.is_second_look(s) && s.is_refusal());
+        self.outcome == Some(Outcome::Rejected) && last.is_some() || draft.any(Stage::is_refusal)
+    }
+
     fn bill(&self, standings: &mut Standings, weight: f64) {
         assert!((0.0..=1.0).contains(&weight));
         let stages = self.stages.iter().chain(&self.prior_attempts);
+        let stages = stages.filter(|s| !self.is_second_look(s));
         for (action, bill) in stages.flat_map(|s| s.meter.bills().iter().map(|b| (s.action, b))) {
             let Some(model) = &bill.model else { continue };
             let is_side_work = bill.reason.as_deref() == Some("discarded");

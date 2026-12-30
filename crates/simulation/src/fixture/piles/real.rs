@@ -288,6 +288,7 @@ impl<W: Workers> Workers for Watch<W> {
             self.2 += 1;
         }
         if matches!(step, Step::Review(_)) {
+            assert_eq!(sheet.landed.is_some(), self.2 == 0);
             let is_out = |model: &String| model == QWEN;
             self.1.push(sheet.exclude_models.iter().any(is_out));
         }
@@ -348,7 +349,7 @@ fn apart(source: &Repo, split: bool) -> Result<()> {
         let left = whole.part(&[1]).context("shared test pieces")?;
         assert!(left.edit.is_tested());
         assert_eq!(left.edit.edits.len(), 2);
-        team.model.quirks.push((1, Open("two")));
+        team.model.quirks.extend([(1, Open("two")); 2]);
     }
     commit(
         &repo,
@@ -465,7 +466,7 @@ fn parted(source: &Repo, out: &'static str) -> Result<()> {
             AND words='Each number is ten.'";
         assert_eq!(repo.write(close, [])?, 1);
     } else {
-        team.model.quirks.push((1, Open(out)));
+        team.model.quirks.extend([(1, Open(out)); 2]);
     }
     let (end, merges) = rebase::settle(&repo, run, &mut team)?;
     let is_lead = out == "one";
@@ -569,14 +570,20 @@ impl Model for Voice {
             if told.contains("Write what must hold at every moment") {
                 return Ok(response(json!({"invariants":[],"why":"Nothing new."})));
             }
+            let titles = titles(&evidence["proof"])?;
+            if payload["landed"].is_string() {
+                assert!(told.contains("approved on an earlier main"));
+                assert!(told.contains("one entry for every number"));
+                assert!(titles.len() > 1);
+                return self.vote(&titles, true, true).map(response);
+            }
             assert!(told.contains("RAW PROPOSED"), "another question: {told}");
             let is_open = told.contains("still happen with this patch?");
             assert!(
                 is_open || told.contains("works less well with it?"),
                 "a third voter"
             );
-            self.vote(&titles(&evidence["proof"])?, is_open)
-                .map(response)
+            self.vote(&titles, is_open, false).map(response)
         })
     }
 }
@@ -665,7 +672,7 @@ impl Voice {
         json!({"edits":all,"bugs":bugs})
     }
 
-    fn vote(&mut self, titles: &[String], is_open: bool) -> Result<Value> {
+    fn vote(&mut self, titles: &[String], is_open: bool, moved: bool) -> Result<Value> {
         assert!(!self.drafted.is_empty());
         if self.votes.len() == 1 && self.takes(|quirk| quirk == Cut).is_some() {
             return Err(Unavailable("cut").into());
@@ -682,22 +689,22 @@ impl Voice {
         let mut out: Vec<_> = out.map(|(nr, _)| nr).collect();
         assert_eq!(out.is_empty(), matches!(refusal, None | Some(Worse(None))));
         let yes = json!({"approve":true,"reason":"supported"});
+        let no = if !is_open || moved {
+            let told = json!({"where":"range.ts:1","who":"a second limit","before":"1","after":"2",
+                "worse":true});
+            json!({"differences":[told],"approve":false,"reason":"regression","summary":WHY})
+        } else {
+            let way = json!({"way":"a second limit","where":"range.ts:1","closed":false});
+            json!({"ways":[way],"approve":false,"reason":"incomplete","summary":WHY})
+        };
         if !is_open {
             if matches!(refusal, Some(Worse(None))) {
                 out.extend(0..titles.len());
             }
-            let told = json!({"where":"range.ts:1","who":"a reader","before":"1","after":"2",
-                "worse":true});
-            let mut vote = match refusal {
-                None => yes,
-                _ => json!({"differences":[told],"approve":false,"reason":"regression",
-                    "summary":WHY}),
-            };
+            let mut vote = if refusal.is_some() { no } else { yes };
             vote["bugs"] = json!(out);
             return Ok(vote);
         }
-        let way = json!({"way":"a second limit","where":"range.ts:1","closed":false});
-        let no = json!({"ways":[way],"approve":false,"reason":"incomplete","summary":WHY});
         if titles.len() == 1 {
             return Ok([yes, no][out.len()].clone());
         }

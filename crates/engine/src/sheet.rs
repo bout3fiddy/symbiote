@@ -48,6 +48,8 @@ pub struct Sheet {
     #[serde(skip)]
     pub asks_twice: bool,
     #[serde(skip)]
+    pub landed: Option<String>,
+    #[serde(skip)]
     pub proves_again: bool,
     #[serde(skip)]
     pub is_gone: bool,
