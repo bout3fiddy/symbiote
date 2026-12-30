@@ -111,7 +111,7 @@ pub fn kept_for_finding(share: usize) -> usize {
 pub enum Hunts {
     Wait,
     Follow,
-    Lead(usize),
+    Lead,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -192,12 +192,7 @@ impl Batch {
         if self.is_single || is_short && places.turn == Some(Stage::Fix) {
             Hunts::Follow
         } else if is_short {
-            let is_sure = is_own_turn || places.hunting < kept.div_ceil(HUNT_EIGHTHS);
-            Hunts::Lead(if is_sure {
-                usize::MAX
-            } else {
-                2 * (kept - places.hunting)
-            })
+            Hunts::Lead
         } else if busy == 0 || busy + 1 < width {
             Hunts::Follow
         } else {

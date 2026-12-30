@@ -330,6 +330,10 @@ impl Action {
         stage
     }
 
+    pub fn uses_finding_place(self) -> bool {
+        self.stage() == Stage::Find && !self.is_free()
+    }
+
     pub fn is_free(self) -> bool {
         use Action::{Baseline, Land, Plan, Prove, Publish, Simulate, Verify};
         matches!(

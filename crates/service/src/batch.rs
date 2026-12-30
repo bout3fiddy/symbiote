@@ -3,11 +3,11 @@ use super::*;
 use std::ops::ControlFlow;
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::thread::Scope;
+use symbiote_core::Outcome;
 use symbiote_core::schedule::{
     Batch, Completion, DELIVERY_WAIT_SECS, Hunts, Places, REMOTE_WAKE_SECS, WORKERS_MAX,
     after_batch, delay, ordinary_turn, sync_due,
 };
-use symbiote_core::{Outcome, Stage};
 use symbiote_engine::{Controller, Options, Record, Round, Task, now_ms};
 use symbiote_providers::machine::{has_room, make_room};
 
@@ -418,7 +418,7 @@ impl<H: Host> Pool<'_, H> {
         for (run, _) in steps.iter().filter(|(_, action)| action.is_free()) {
             asking.remove(run);
         }
-        let finding = steps.iter().filter(|(_, step)| step.stage() == Stage::Find);
+        let finding = steps.iter().filter(|(_, step)| step.uses_finding_place());
         let mut places = Places {
             width,
             share: width,

@@ -2050,8 +2050,8 @@ fn search(repo: &Repo, rule_by: &str, path: &str, title: &str) -> Result<()> {
 
 fn places_taken() -> Result<()> {
     for (hunts, hunts_per_day, due) in [
-        (Hunts::Lead(2), 9, Action::Hunt),
-        (Hunts::Lead(2), 0, Repair),
+        (Hunts::Lead, 9, Action::Hunt),
+        (Hunts::Lead, 0, Repair),
         (Hunts::Wait, 9, Repair),
         (Hunts::Wait, 0, Repair),
     ] {
@@ -2098,11 +2098,13 @@ fn fixing() -> Result<()> {
 }
 
 fn drained() -> Result<()> {
-    drained_past(0, &[Repair, Repair, Action::Hunt])?;
-    drained_past(1, &[Repair, Action::Hunt])
+    assert!(Action::Hunt.uses_finding_place() && Action::Judge.uses_finding_place());
+    assert!(!Prove.uses_finding_place() && !Repair.uses_finding_place());
+    drained_past(0)?;
+    drained_past(1)
 }
 
-fn drained_past(out: usize, order: &[Action]) -> Result<()> {
+fn drained_past(out: usize) -> Result<()> {
     let dir = tempdir()?;
     let repo = project(dir.path(), SOURCE, &[])?;
     for (title, path) in TITLES
@@ -2134,11 +2136,12 @@ fn drained_past(out: usize, order: &[Action]) -> Result<()> {
     let proofs = listed(&repo, Kind::Proof)?.into_iter().take(out);
     let mut held: Held = proofs.filter_map(|row| Some((row.run?, None))).collect();
     assert_eq!(held.len(), out);
-    for due in order {
+    for due in [Action::Hunt, Repair] {
         let task = controller.pick(&mut held, MODELS)?.context("no work")?;
+        controller.options.hunts = Hunts::Follow;
         let working = repo.working()?;
         let begun = working.iter().find(|job| job.id == task.run);
-        assert_eq!(begun.map(|job| job.action), Some(*due), "{out} held");
+        assert_eq!(begun.map(|job| job.action), Some(due), "{out} held");
     }
     Ok(())
 }
