@@ -830,6 +830,8 @@ fn paused(repo: &Repo, plan: &mut Plan, snap: &Snapshot) -> Result<()> {
         let fault = team.execute(&review, plan, snap, &mut stopped);
         let fault = fault.expect_err("went on without money");
         assert!(fault.is::<BudgetStop>());
+        stopped.over.sort_unstable();
+        stopped.over.dedup();
         for who in &stopped.over {
             let over = "DELETE FROM talk WHERE run = ?1 AND who = ?2";
             assert_eq!(repo.write(over, (run, who))?, 1);
