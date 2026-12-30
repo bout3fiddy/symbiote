@@ -75,6 +75,9 @@ pub(super) fn replay() -> Result<()> {
     abreast(&[None, Some("one"), Some("two")], |gone| {
         moved(&repo, *gone).with_context(|| format!("main mended {gone:?}"))
     })?;
+    abreast(&["one", "two"], |out| {
+        parted(&repo, out).with_context(|| format!("{out} refused after main moved"))
+    })?;
     let plays: Vec<_> = plays.into_iter().enumerate().collect();
     abreast(&plays, |(nr, (quirks, gone, drafted))| {
         let play = play(&repo, quirks, *gone, drafted);
@@ -378,6 +381,44 @@ fn moved(source: &Repo, gone: Option<&str>) -> Result<()> {
             assert_eq!(own["delivery"]["merged"], *merged, "{}", bug.words);
         }
     }
+    Ok(())
+}
+
+fn parted(source: &Repo, out: &'static str) -> Result<()> {
+    let dir = tempdir()?;
+    let repo = duplicate(&source.root, dir.path())?;
+    crate::delivery::preflight(&repo)?;
+    let (run, mut team) = ready(&repo, vec![], &[3])?;
+    commit(
+        &repo,
+        "range.ts",
+        Some(&(FAR.to_owned() + "export const more = 1\n")),
+    )?;
+    team.model.quirks.push((1, Open(out)));
+    let (end, merges) = rebase::settle(&repo, run, &mut team)?;
+    let is_lead = out == "one";
+    let due = [("landed", 1), ("rejected", 0)][usize::from(is_lead)];
+    assert_eq!((&*end, merges), due);
+    assert!(team.model.quirks.is_empty(), "never read again");
+    let landed = |title: &str| {
+        let bugs = listed(&repo, Kind::Bug)?;
+        let own = bugs.iter().find(|bug| bug.words == title);
+        let own = own.context("no such bug")?.outcome;
+        Ok::<_, anyhow::Error>(own == Some(Outcome::Landed))
+    };
+    for title in TITLES {
+        assert_eq!(landed(title)?, !is_lead && title != out, "{title}");
+    }
+    assert_eq!(team.model.drafted, [3]);
+    fs::remove_file(repo.state_dir.join("github.json"))?;
+    for _ in 0..ROUNDS_MAX {
+        drive_with(&repo, &mut team, |_| Ok(()))?;
+        wake(&repo)?;
+    }
+    for title in TITLES {
+        assert!(landed(title)?, "{title} was left out");
+    }
+    assert_eq!(team.model.drafted, [3, 1], "an approved part was lost");
     Ok(())
 }
 

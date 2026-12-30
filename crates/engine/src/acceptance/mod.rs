@@ -130,6 +130,8 @@ pub struct Approval {
     blocked_ms: Option<u64>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     group: Vec<Member>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    parts: Vec<(usize, String)>,
     pub phase: Phase,
 }
 
@@ -272,6 +274,7 @@ impl Approval {
             sent_ms: 0,
             blocked_ms: None,
             group: vec![],
+            parts: vec![],
             phase: Phase::Preparing,
         };
         approval.validate(run.id)?;

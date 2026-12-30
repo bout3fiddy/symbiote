@@ -522,6 +522,58 @@ impl Round {
     }
 }
 
+pub(crate) fn split(
+    db: &Saving<'_>,
+    host: &Trace,
+    whole: &Candidate,
+    told: &[(usize, String)],
+) -> Result<(usize, usize, usize)> {
+    let (stages, rest) = (own_stages(host)?, &whole.proof.rest);
+    let count = rest.len() + 1;
+    let refused: BTreeSet<_> = told.iter().map(|(nr, _)| *nr).collect();
+    let refused = Vec::from_iter(refused);
+    assert!((2..=LISTED_MAX).contains(&count));
+    assert!(!refused.is_empty() && refused.iter().all(|nr| *nr < count));
+    let lead = (0..count).find(|nr| !refused.contains(nr));
+    let draft = stages.first().context("a list without a draft")?;
+    let mut shares = 0;
+    for (one, nr) in rest.iter().zip(1..) {
+        let is_refused = refused.contains(&nr);
+        let known = waiting(db, one.run)?.filter(|_| is_refused || lead == Some(nr));
+        let Some((mut run, row, mut next)) = known else {
+            continue;
+        };
+        let own = [count - refused.len(), 1][usize::from(is_refused)];
+        let why = told.iter().filter(|(at, _)| *at == nr);
+        let why: Vec<_> = why.map(|(_, why)| why).collect();
+        run.share(stages, None, (own, count), |_| ());
+        shares += own;
+        next.attempts.proves_again = true;
+        next.attempts
+            .drafted(drafts(stages) - usize::from(!is_refused));
+        run.run.base.clone_from(&host.run.base);
+        if is_refused {
+            let prior = json!({"replace_patch": whole.of(nr).edit});
+            next.attempts.returned(&prior, &why, "review_summary");
+        } else {
+            run.changed.clone_from(&host.changed);
+            let left = Step::Review(whole.clone()).advance(Reply::Parted {
+                refused: refused.clone(),
+                fits: true,
+            });
+            next.step = left.map_err(|_| anyhow::anyhow!("a list without a next step"))?;
+            next.attempts.takes_over(draft.meter.model.as_ref());
+            if matches!(next.step, Step::Repair(_)) {
+                next.attempts.part(whole, APART);
+            }
+        }
+        put_back(db, (&run, row.id), &next)?;
+    }
+    let drafted = host.stages.iter().position(|s| s.action == Action::Repair);
+    let last = host.stages.len() - drafted.context("a list without a draft")?;
+    Ok((last, shares, count))
+}
+
 pub(crate) fn land(db: &Saving<'_>, id: u64) -> Result<()> {
     assert!(id > 0);
     let Some(whole) = rows::<Candidate>(db, LANDED, [id])?.pop() else {

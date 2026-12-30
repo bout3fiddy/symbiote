@@ -145,9 +145,7 @@ impl Repo {
                 Some(Check::Stop(outcome))
                     if observed.next != Next::Rebase || outcome == Outcome::Rejected =>
                 {
-                    let ended = self.close(fix, outcome, observed.gate, None)?;
-                    let _ = fix.job.clear_branch(remote);
-                    return Ok(ended);
+                    return self.stop(fix, remote, &trace, outcome, observed.gate);
                 }
                 _ => {}
             }
@@ -183,6 +181,28 @@ impl Repo {
         assert!(matches!(last, Some((_, None))));
         let is_over = last == Some((Action::Prove, None)) || self.is_update(trace)?;
         Ok(is_over.then_some(Check::Stop(Outcome::Stale)))
+    }
+
+    fn stop(
+        &self,
+        fix: &mut Claimed,
+        remote: &mut impl Remote,
+        trace: &Trace,
+        mut outcome: Outcome,
+        gate: Gate,
+    ) -> Result<Step> {
+        assert_ne!(outcome, Outcome::Landed);
+        assert!(!fix.job.is_merged());
+        let is_part = outcome == Outcome::Rejected && !fix.job.parts.is_empty();
+        if is_part && fix.job.group.is_empty() {
+            let Some(rest) = self.part_delivery(fix, remote, trace)? else {
+                return Ok(Step::Rests(Next::Rebase, gate));
+            };
+            outcome = rest;
+        }
+        let ended = self.close(fix, outcome, gate, None)?;
+        let _ = fix.job.clear_branch(remote);
+        Ok(ended)
     }
 
     fn advance_rebase(

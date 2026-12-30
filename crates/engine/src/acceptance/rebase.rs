@@ -1,6 +1,7 @@
 use super::{evidence::has_shown, turn::Claimed, turn::Step as Turn, turn::is_next, *};
 use crate::{
-    BudgetStop, Meter, Origin, Plan, Sheet, Snapshot, Trace, Workers, journal::Stage, talk,
+    BudgetStop, Meter, Origin, Plan, Sheet, Snapshot, Trace, Workers, journal::Stage,
+    round::list::split, talk,
 };
 use std::collections::BTreeSet;
 use symbiote_core::{
@@ -43,7 +44,7 @@ impl Repo {
         self.follow_main(current)?;
         let trace = self.trace(fix.id)?.context("missing trace")?;
         ensure!(fix.job.matches_run(&trace.run), "stale queue identity");
-        let rebase = self.prepare_rebase(&trace)?;
+        let rebase = self.prepare_rebase(&trace, &[])?;
         ensure!(
             self.base()?.head == current,
             "the default branch moved again"
@@ -51,9 +52,47 @@ impl Repo {
         let Some(rebase) = rebase else {
             return Ok(false);
         };
-        rebase.publish(self, fix, &trace)?;
+        rebase.publish(self, fix, &trace, None)?;
         assert_eq!(fix.job.base, current);
         Ok(true)
+    }
+
+    pub(super) fn part_delivery(
+        &self,
+        fix: &mut Claimed,
+        remote: &mut impl Remote,
+        trace: &Trace,
+    ) -> Result<Option<Outcome>> {
+        let (whole, _) = self.sealed(trace)?;
+        let parts = std::mem::take(&mut fix.job.parts);
+        let mut refused: Vec<_> = parts.iter().map(|(nr, _)| *nr).collect();
+        refused.dedup();
+        assert!(!refused.is_empty() && fix.job.group.is_empty());
+        let is_refused = refused.contains(&0);
+        let left = match is_refused {
+            true => None,
+            false => self.prepare_rebase(trace, &refused)?,
+        };
+        let Some(left) = left else {
+            fix.save(self, |db| {
+                let (last, shares, count) = split(db, trace, &whole, &parts)?;
+                record(db, &trace.run, &whole, |t| {
+                    t.shared(last, shares, count);
+                    Ok(())
+                })
+            })?;
+            return Ok(Some(
+                [Outcome::Stale, Outcome::Rejected][usize::from(is_refused)],
+            ));
+        };
+        if fix.job.phase.sha().is_some() {
+            fix.job.unpublish();
+        }
+        fix.job.clear_branch(remote)?;
+        fix.job.refused = None;
+        left.publish(self, fix, trace, Some((&whole, &parts)))?;
+        assert!(fix.job.proven_on.is_some());
+        Ok(None)
     }
 
     pub fn is_recheck_due(&self, now_ms: u64) -> bool {
@@ -256,9 +295,15 @@ impl Repo {
         Ok((fix, finders))
     }
 
-    fn prepare_rebase(&self, trace: &Trace) -> Result<Option<Rebase>> {
+    fn prepare_rebase(&self, trace: &Trace, refused: &[usize]) -> Result<Option<Rebase>> {
         let runtime = trace.runtime.context("missing runtime")?;
-        let (candidate, finders) = self.sealed(trace)?;
+        let (mut candidate, finders) = self.sealed(trace)?;
+        if !refused.is_empty() {
+            let Some(left) = candidate.part(refused) else {
+                return Ok(None);
+            };
+            candidate = left;
+        }
         let full_inv = self.discover(Some(runtime))?;
         if full_inv.guidance.proposals_only {
             return Ok(None);
@@ -361,7 +406,7 @@ impl Claimed {
         let step = repo.recheck_step(&trace, &self.job)?;
         let step = step.context("main has to move first")?;
         assert_eq!(trace.run.id, self.id);
-        let rebase = repo.prepare_rebase(&trace)?;
+        let rebase = repo.prepare_rebase(&trace, &[])?;
         ensure!(repo.base()?.head == self.job.base, "main moved again");
         let same = rebase.filter(|rebase| rebase.tree == self.job.tree);
         let mut same = same.context(Unfit(self.id))?;
@@ -423,6 +468,9 @@ impl Rebase {
         assert!(sheet.origin.is_some());
         let reply = workers.execute(&step, &self.plan, &self.snapshot, &mut sheet);
         assert!(sheet.baseline_observed.is_none() || self.plan.installed.is_some());
+        let refused = std::mem::take(&mut sheet.refused).into_iter();
+        let refused = refused.filter(|_| action == Action::Review);
+        moved.job.parts = refused.map(|(nr, _, why)| (nr, why)).collect();
         let reply = reply.and_then(|reply| settled(reply, &sheet.meter));
         let failure = reply.as_ref().err();
         let lost = failure.map(BudgetStop::cut_off);
@@ -448,7 +496,13 @@ impl Rebase {
         Ok(())
     }
 
-    fn publish(self, repo: &Repo, fix: &mut Claimed, trace: &Trace) -> Result<()> {
+    fn publish(
+        self,
+        repo: &Repo,
+        fix: &mut Claimed,
+        trace: &Trace,
+        cut: Option<(&Candidate, &[(usize, String)])>,
+    ) -> Result<()> {
         let (id, job) = (fix.id, &mut fix.job);
         assert_eq!(id, trace.run.id);
         assert_eq!(trace.run.target, self.plan.target);
@@ -482,7 +536,12 @@ impl Rebase {
         assert_ne!(job.proven_on.as_ref(), Some(&job.base));
         let companions = self.plan.companions.iter().map(|c| c.path.clone());
         fix.save(repo, |db| {
+            let cut = cut.map(|(whole, parts)| split(db, trace, whole, parts));
+            let cut = cut.transpose()?;
             record(db, &ticket, &self.candidate, |t| {
+                if let Some((last, shares, count)) = cut {
+                    t.shared(last, shares, count);
+                }
                 t.changed.clone_from(&self.paths);
                 t.companions = companions.collect();
                 Ok(())
