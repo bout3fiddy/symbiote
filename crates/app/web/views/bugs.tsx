@@ -1,15 +1,15 @@
 import { useMemo, useState } from 'preact/hooks'
 import type { Bug, Facts } from '../facts'
-import { ago, base, cost, date, disagree, ending, gap, is_lost, many, money, span, spent, time, track, tries, useful, won, wrote } from '../facts'
+import { ago, date, disagree, gap, is_lost, many, time, tries, useful, won, wrote } from '../facts'
 import { Head } from '../head'
 import { bugs_by, pile_names, piles, severities, stands_of } from '../health'
-import { to_file, to_run, to_view } from '../links'
-import { Choice, Columns, Empty, Event, Figure, Panel, Prose, Row, State, Steps, Words } from '../parts'
+import { to_view } from '../links'
+import { Choice, Columns, Empty, Event, Panel, State, Words } from '../parts'
 import { Probe } from '../probe'
-import { event, proof_of } from '../story'
-import { short, told as prose } from '../text'
-import { RuleRows, Unread, use_rules } from './invariants'
-import { BugRows, CodeOf, day_name, OpenPiles, OpenRows, use_told } from './shared'
+import { event } from '../story'
+import { short } from '../text'
+import { Case } from './case'
+import { BugRows, day_name, OpenPiles, OpenRows, use_told } from './shared'
 
 const lists = [['open', 'Open'], ['claimed', 'Not yet proven'], ['ready', 'Fix ready'], ['fixed', 'Fixed'], ['quiet', 'Dismissed']] as const
 
@@ -76,48 +76,15 @@ function Why({ facts, bug, now }: { facts: Facts; bug: Bug; now: number }) {
 }
 
 export function BugView({ facts, id, now }: { facts: Facts; id: number; now: number }) {
-  const [view, turn] = useState('The code')
   const bug = facts.bugs.find((b) => b.id === id)
-  const best = bug?.runs.findLast((r) => r.end.kind === 'fixed') ?? bug?.runs.findLast((r) => r.story) ?? bug?.runs.at(-1)
-  const told = use_told(best)
-  const found = use_rules(facts)
-  const broken = found?.rules.filter((r) => r.flaws.some((f) => f.known?.id === id)) ?? []
-  if (!bug || !best) return <Empty title="That bug is not here" body="" />
-  const place = facts.by_path.get(bug.file)
-  const going = facts.yard.active.includes(best.id)
-  const full = told ? proof_of(told).proof.claim?.claim ?? '' : ''
+  if (!bug) return <Empty title="That bug is not here" body="" />
+  const is_going = bug.runs.some((r) => facts.yard.active.includes(r.id))
   return (
     <>
-    <Head title={bug.title} back="Bugs" to={to_view(`bugs/${bug.kind}`)} live={going} note={`${base(bug.file)}${place ? ` in ${place.area}` : ''}`} />
+    <Head title={bug.title} back="Bugs" to={to_view(`bugs/${bug.kind}`)} live={is_going} note="" />
     <div class="grid">
-      <div class="full">
-        <State kind={bug.kind} word={bug.word} />
-        <div class="read"><Prose blocks={prose(full || bug.story, 420)} /></div>
-        <div class="figures">
-          <Figure value={bug.kind === 'fixed' ? span(bug.fixed_ms - bug.first_ms) : span(now - bug.first_ms)} label={bug.kind === 'fixed' ? 'from found to fixed' : 'since found'} />
-          <Figure value={String(bug.runs.length)} label={bug.runs.length === 1 ? 'try' : 'tries'} />
-          <Figure value={money(cost(bug))} label="spent" />
-          {bug.severity && <Figure value={bug.severity} label="severity" />}
-        </div>
-      </div>
-      <div class="wide">
-        {bug.kind === 'open' && !bug.runs.some((r) => facts.yard.active.includes(r.id)) && <Why facts={facts} bug={bug} now={now} />}
-        <Panel title="Proof" note="">
-          <div onClick={(e) => {
-            const name = (e.target as Element).closest('a')?.getAttribute('layer-name')
-            if (name) turn(name)
-          }}><Choice options={['The code', 'The test', 'The fix']} value={view} hrefs={[]} /></div>
-          {told === undefined ? <div class="wait" /> : told ? <CodeOf run={best} told={told} view={view} /> : <Empty title="The proof is gone" body="" />}
-        </Panel>
-      </div>
-      <div class="side">
-        <Panel title="How far it got" note=""><Steps states={track(best, going)} /></Panel>
-        {(found === null || broken.length > 0) && <Panel title="What must hold" note="">{found ? <RuleRows rules={broken} note={(r) => r.behaviour?.words ?? ''} /> : <Unread />}</Panel>}
-        <Panel title="Where" note=""><Row last href={to_file(bug.file)} title={base(bug.file)} note={place ? `${place.area}, risk ${place.risk}` : 'No longer in the project'} end={<State kind={!place || place.state === 'bare' ? 'bare' : place.open ? 'open' : place.fixed ? 'fixed' : 'checked'} word={place?.open ? many(place.open, 'open bug') : place ? '' : 'Gone'} />} /></Panel>
-        <Panel title="Tries" note="">
-          <div class="list">{[...bug.runs].reverse().map((r, k) => <Row key={r.id} href={to_run(r.id)} title={ending(r, facts.yard.active.includes(r.id))} note={ago(r.finished_ms ?? r.started_ms, now)} end={<Words kind="small" tone="quiet">{money(spent(r))}</Words>} last={k === bug.runs.length - 1} />)}</div>
-        </Panel>
-      </div>
+      <div class="full"><Case facts={facts} bug={bug} now={now} /></div>
+      {bug.kind === 'open' && !is_going && <div class="full"><Why facts={facts} bug={bug} now={now} /></div>}
     </div>
     </>
   )

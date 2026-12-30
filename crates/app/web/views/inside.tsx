@@ -4,14 +4,13 @@ import type { AreaCare, Mood, Shown } from '../care'
 import { areas_by, is_bad, mood_of, mood_words, reasons_of, risky, shown_of, solid } from '../care'
 import { look_of, Moving, workers_of } from '../crew'
 import type { Facts } from '../facts'
-import { action_of, ago, base, cost, is_early, many, money, since, span, stage_of, wrote, tries } from '../facts'
+import { action_of, ago, base, is_early, many, since, span, stage_of } from '../facts'
 import { coloured } from '../colours'
-import { severity_of } from '../health'
 import { name_of } from '../invariants'
 import { hits_of, scene_of, Stand } from '../stand'
 import type { Inside } from '../links'
 import { api, fn_token, to_area, to_bug, to_file, to_inside, to_invariant, to_outside, to_run } from '../links'
-import { Agent, Area, Choice, Code, Empty, Face, Figure, Key, Meter, Prose, Row, State, Strand, Strip, Words } from '../parts'
+import { Agent, Area, Choice, Code, Empty, Face, Key, Meter, Prose, Row, State, Strand, Strip, Words } from '../parts'
 import { use_live, use_writing } from '../live'
 import type { Hop, Move } from '../moves'
 import { rules_in, said_of } from '../moves'
@@ -27,6 +26,7 @@ import { use_rules } from './invariants'
 import type { Measure } from './measures'
 import { Measured, measure_titles, measures } from './measures'
 import { BookIn } from './books'
+import { Case } from './case'
 import { Changes } from './edits'
 import { FnIn, Tangled } from './paths'
 import { CodeOf, use_cites, use_past, use_told } from './shared'
@@ -138,26 +138,13 @@ function FileIn({ facts, shown, now }: { facts: Facts; shown: Shown; now: number
 }
 
 function BugIn({ facts, id, now }: { facts: Facts; id: number; now: number }) {
-  const [view, turn] = useState('The code')
   const bug = facts.bugs.find((each) => each.id === id)
-  const best = bug?.runs.findLast((run) => run.end.kind === 'fixed') ?? bug?.runs.findLast((run) => run.story) ?? bug?.runs.at(-1)
-  const told = use_told(best)
-  if (!bug || !best) return <Empty title="That bug is not here" body="" mood="asleep" />
-  const written = bug.runs.flatMap(tries).filter(wrote).length
-  const full = told ? proof_of(told).proof.claim?.claim ?? '' : ''
+  if (!bug) return <Empty title="That bug is not here" body="" mood="asleep" />
   return (
     <>
       <Top title={bug.title} note="" />
-      <Key>{bug.kind !== 'fixed' && <State kind={severity_of(bug.severity)} />}<State kind={bug.kind} word={bug.word} /></Key>
-      <div class="read"><Prose blocks={prose(full || bug.story, 420)} /></div>
-      <div onClick={(e) => turn((e.target as Element).closest('a')?.getAttribute('layer-name') ?? view)}><Choice options={['The code', 'The test', 'The fix']} value={view} hrefs={[]} /></div>
-      {told === undefined ? <div class="wait" /> : told ? <CodeOf run={best} told={told} view={view} /> : <Empty title="The proof is gone" body="" />}
-      <div class="figures">
-        <Figure value={bug.kind === 'fixed' ? span(bug.fixed_ms - bug.first_ms) : span(now - bug.first_ms)} label={bug.kind === 'fixed' ? 'from found to fixed' : 'since found'} />
-        <Figure value={String(written)} label={written === 1 ? 'fix written' : 'fixes written'} />
-        <Figure value={money(cost(bug))} label="spent" />
-      </div>
-      <div class="foot"><span /><Whole href={to_bug(id)}>Every try</Whole></div>
+      <Case facts={facts} bug={bug} now={now} />
+      <div class="foot"><span /><Whole href={to_bug(id)}>Its own page</Whole></div>
     </>
   )
 }

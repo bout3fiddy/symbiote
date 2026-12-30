@@ -16,7 +16,7 @@ export function Head({ title, count = '', note = '', bugs = '', back = '', to = 
             {bugs && <Words firm tone={live ? 'light' : 'bug'}>{bugs}</Words>}
           </div>
           {children}
-          {live ? <span class="face"><Agent size={innerWidth < 700 ? 84 : 168} mood="inside" does="read" /></span> : crowd && <Crowd />}
+          {live ? <span class="face"><Agent size={innerWidth < 700 ? 40 : 168} mood="inside" does="read" /></span> : crowd && <Crowd />}
         </div>
       </Band>
     </div>
