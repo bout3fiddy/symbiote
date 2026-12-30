@@ -899,7 +899,10 @@ fn vote(
     if let Some(call) = local.meter.calls.last_mut() {
         match &opinions {
             Some(said) => call.severity = said[0].severity,
-            None => call.reason = Some("invalid_vote".into()),
+            None => {
+                call.reason = Some("invalid_vote".into());
+                local.over.push(who);
+            }
         }
     }
     assert!(opinions.as_ref().is_none_or(|said| said.len() == count));
