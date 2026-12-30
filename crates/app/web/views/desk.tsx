@@ -33,8 +33,13 @@ export function visits_of(past: { hop: Hop; move: Move }[], facts: Facts): Visit
   })
 }
 
-export function use_sheets(visits: Visit[], facts: Facts, room: number): Sheet[] {
+export const first_of = (file: string, facts: Facts): Visit => ({ key: 'first', row: known_as(file, facts), hop: { nr: -1, verb: 'Searching', path: file, from: 0, to: 0, word: '' }, says: '', failed: false, passed: false })
+
+export function use_sheets(visits: Visit[], facts: Facts, room: number, step: number): Sheet[] {
   const seats = useRef<string[]>([])
+  const latest_step = useRef(step)
+  if (latest_step.current !== step) seats.current = []
+  latest_step.current = step
   const latest = [...new Set([...visits].reverse().map(({ row }) => row))].slice(0, room)
   const wanted = new Set(latest)
   const next = seats.current.filter((row, k) => k < room || wanted.has(row)).slice(0, room)

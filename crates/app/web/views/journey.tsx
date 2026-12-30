@@ -2,7 +2,7 @@ import type { ComponentChildren } from 'preact'
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks'
 import { changed_in, use_changes } from '../changes'
 import type { Facts } from '../facts'
-import { base, many, span, stage_of, step_names, tries } from '../facts'
+import { action_of, base, many, since, span, stage_of, step_names, tries } from '../facts'
 import { severity_of } from '../health'
 import { look_of } from '../crew'
 import { to_inside } from '../links'
@@ -11,7 +11,7 @@ import { place_of, said_of } from '../moves'
 import { Agent, Passenger, Words } from '../parts'
 import type { BugRow, Run, Step } from '../store'
 import type { Sheet } from './desk'
-import { Desk, room_in, use_sheets, visits_of } from './desk'
+import { Desk, first_of, room_in, use_sheets, visits_of } from './desk'
 import { Press } from './press'
 import { use_told } from './shared'
 
@@ -22,6 +22,7 @@ const inset = 42
 const walk_ms = 1100
 const bugs_most = 8
 const refused = new Set(['rejected', 'checks_failed', 'did_not_fail', 'inconsistent', 'invalid_probe', 'no_valid_edit', 'failed', 'wrong_invariant'])
+const thinks = new Set(['hunt', 'repair', 'review'])
 const cut_short = new Set(['error', 'interrupted', 'reconciled'])
 
 function bugs_of(facts: Facts, run: Run): BugRow[] {
@@ -95,8 +96,9 @@ export function Journey({ facts, run, now, is_past, close, chart }: { facts: Fac
     read()
     return () => watch.disconnect()
   }, [])
-  const visits = is_past ? [] : visits_of(live?.past ?? [], facts)
-  const sheets = use_sheets(visits, facts, room_in(wide))
+  const done = is_past ? [] : visits_of(live?.past ?? [], facts)
+  const visits = done.length || is_past ? done : [first_of(run.file, facts)]
+  const sheets = use_sheets(visits, facts, room_in(wide), since(run))
   const told = use_told(run)
   const text = use_changes(facts.going.includes(run) ? [run.id] : []).get(run.id) ?? ''
   const changes = useMemo(() => changed_in(text), [text])
@@ -133,7 +135,7 @@ export function Journey({ facts, run, now, is_past, close, chart }: { facts: Fac
       <section class="journey" data-twig="" ref={own}>
         <div class="who">
           <Agent size={44} does={seen} wears={step} seed={run.id} />
-          <div><Words kind="title" cut>{base(run.file)}</Words><Words kind="small" tone="work" cut>{visit ? visit.says : live && !is_past ? said_of(live.now) : step}</Words></div>
+          <div><Words kind="title" cut>{base(run.file)}</Words><Words kind="small" tone="work" cut>{visit ? visit.says : live && !is_past ? said_of(live.now) : !is_past && thinks.has(action_of(run)) ? 'Thinking' : step}</Words></div>
           {bugs.length > 0 && <span class="frame" title={many(bugs.length, 'bug')} style={{ gridTemplateColumns: `repeat(${Math.min(bugs.length, bugs_most)}, 14px)` }}>{bugs.slice(0, bugs_most).map((row) => <Passenger key={row.id} size={14} harm={severity_of(row.harm)} seed={row.id} />)}</span>}
           {!is_past && <span class="again"><Press icon={plays ? 'pause' : 'play'} says={plays ? 'Pause' : 'Replay what it did'} off={visits.length < 2} press={start} /><Press icon="now" says="Back to now" off={!is_back} press={() => turn(visits.length)} /></span>}
           <a class="link" href={to_inside('run', run.id)}><Words kind="small" firm>Code</Words></a>
