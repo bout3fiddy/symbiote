@@ -413,11 +413,18 @@ impl Standings {
         let shown = |model: &str| self.own(job, model).has_stopped;
         let unproven = seat == Seat::Alone && !left.clone().any(shown);
         if unproven && job == Action::Judge {
-            return left.min_by_key(|model| {
+            let trials = |model: &str| {
                 let family = model_family(model);
                 let all = self.jobs.get(&job).into_iter().flatten();
                 let kin = all.filter(|(other, _)| model_family(other) == family);
-                kin.map(|(_, tally)| tally.first).sum::<u64>()
+                let tally = kin.map(|(_, own)| own).fold(Tally::default(), Tally::add);
+                assert!(tally.first <= tally.results);
+                (tally.cost(self.need), tally.first)
+            };
+            return left.min_by(|a, b| {
+                let (paid, first) = trials(a);
+                let (other, second) = trials(b);
+                paid.total_cmp(&other).then(first.cmp(&second))
             });
         }
         let seat = if unproven { Seat::Known } else { seat };

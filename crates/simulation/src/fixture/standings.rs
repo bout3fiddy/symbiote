@@ -1024,6 +1024,25 @@ fn deciding_seat() {
         assert_eq!(pick(&votes, &[]), Some(model));
         votes.voted(job, &[(model, Some(true))], Truth::Shown(true), 1.0);
     }
+    let mut silent = Standings::default();
+    silent.unanswered(job, GLM, 1.0);
+    silent.took(job, GLM, 1.0, 1.0);
+    assert_eq!(pick(&silent, &[]), Some(KIMI), "ignored a failed trial");
+    let mut priced = votes.clone();
+    for (model, cost) in [(GLM, 20_000_000), (KIMI, 1_000_000), (ERGO, 10_000_000)] {
+        priced.spent(job, model, cost, 1.0);
+    }
+    for _ in 0..4 {
+        assert_eq!(
+            pick(&priced, &[]),
+            Some(KIMI),
+            "paid more for the same answer"
+        );
+        priced.voted(job, &[(KIMI, Some(true))], Truth::Shown(true), 1.0);
+        priced.spent(job, KIMI, 1_000_000, 1.0);
+    }
+    priced.voted(job, &[(ERGO, Some(false))], Truth::Shown(false), 1.0);
+    assert_eq!(pick(&priced, &[]), Some(ERGO), "lost a proven judge");
     votes.voted(job, &[(ERGO, Some(false))], Truth::Shown(false), 1.0);
     assert_eq!(pick(&votes, &[]), Some(ERGO));
     assert_eq!(pick(&votes, &[ERGO.into()]), Some(GLM));
@@ -1048,7 +1067,7 @@ fn check_seats(repo: &Repo) -> Result<()> {
     };
     let (judge, repair) = (Step::Judge(proof.clone()), Step::Repair(proof));
     deciding_seat();
-    let everyone = [ERGO, DEEPSEEK, QWEN, MIMO, KIMI, INKLING, GLM];
+    let everyone = [ERGO, DEEPSEEK, MIMO, QWEN, KIMI, INKLING, GLM];
     check_line(repo, &plan, (&judge, &[], false), &everyone)?;
     check_line(
         repo,
