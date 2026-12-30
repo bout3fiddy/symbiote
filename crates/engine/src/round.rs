@@ -617,6 +617,7 @@ fn after_refusal(
         use symbiote_core::economy::Handoff;
         let hand = if let Some(bug) = run.run.bug
             && grade >= Some(symbiote_core::Severity::High)
+            && run.run.undo.is_none()
             && draw_writer(repo, lead, rest, bug)?
         {
             Some(Handoff::Chance)
@@ -639,9 +640,12 @@ fn after_refusal(
 fn draw_writer(repo: &Repo, lead: &Trace, rest: &[Trace], bug: u64) -> Result<bool> {
     let (by_chance, probability) = symbiote_core::economy::refusal_draw(bug);
     let members = std::iter::once(lead).chain(rest);
-    let bugs = Vec::from_iter(members.filter_map(|run| run.run.bug));
+    let fixes = members.filter(|run| run.run.undo.is_none());
+    let bugs = Vec::from_iter(fixes.filter_map(|run| run.run.bug));
     assert!(bugs.contains(&bug));
     assert!(lead.is_pending());
+    assert!(probability > 0.0 && probability <= 1.0);
+    assert!(rest.len() < symbiote_core::pile::LISTED_MAX);
     let draw = journal::Draw {
         started_ms: lead.latest(),
         drawn: bug,

@@ -150,11 +150,12 @@ impl<'a> Totals<'a> {
 
     fn enroll(&mut self, runs: &[Trace]) -> serde_json::Result<()> {
         assert!(self.entered.is_empty());
+        let shown: BTreeSet<_> = runs.iter().filter_map(|t| t.run.bug).collect();
         let draws = runs.iter().filter_map(|t| t.knobs.as_ref()?.get("draws"));
         for records in draws {
             for draw in Vec::<crate::journal::Draw>::deserialize(records)? {
                 let pair = (draw.started_ms, draw.by_chance);
-                for bug in draw.bugs {
+                for bug in draw.bugs.into_iter().filter(|bug| shown.contains(bug)) {
                     let first = self.entered.entry(bug).or_insert(pair);
                     if pair.0 < first.0 {
                         *first = pair;

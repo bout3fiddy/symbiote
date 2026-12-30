@@ -994,7 +994,8 @@ fn enroll(repo: &Repo, today: u64) -> Result<()> {
         (23, 1001, 231, false),
     ] {
         let draws = json!([{
-            "started_ms":today + at, "drawn":bug, "bugs":[bug], "by_chance":arm, "probability":0.5
+            "started_ms":today + at, "drawn":bug, "bugs":[bug, 9000 + run],
+            "by_chance":arm, "probability":0.5
         }]);
         assert_eq!(repo.write(draw, (run, draws.to_string()))?, 1);
     }
