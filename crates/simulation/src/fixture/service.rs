@@ -150,7 +150,7 @@ impl Host for Stage {
     const LOOK_SECS: u64 = 1;
 
     fn access(&self) -> Door {
-        Door(self.upstream.clone())
+        Door(self.upstream.clone(), None)
     }
 
     fn pace(&self) -> Result<Pace> {
@@ -281,7 +281,7 @@ impl<W: Workers> Workers for Shift<'_, W> {
     }
 }
 
-struct Door(Upstream);
+struct Door(Upstream, Option<Instant>);
 
 impl SignIn for Door {
     type Remote = Upstream;
@@ -291,6 +291,13 @@ impl SignIn for Door {
         switches.logins.fetch_add(1, Ordering::Relaxed);
         let revision = switches.revision.load(Ordering::Relaxed);
         ensure!(revision > 0, "GitHub login expired");
+        if let Some(retry) = self.1 {
+            assert!(Instant::now() >= retry, "retried sign-in early");
+        } else if switches.needs_review.load(Ordering::Relaxed) {
+            let retry = Instant::now() + Duration::from_secs(1);
+            self.1 = Some(retry);
+            return Err(symbiote_providers::github::RetryAt(retry).into());
+        }
         for _ in 0..POLLS_MAX {
             if switches.is_reachable.load(Ordering::Relaxed) {
                 return Ok(self.0.clone());

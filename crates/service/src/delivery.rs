@@ -4,6 +4,7 @@ use std::thread::{JoinHandle, Scope, ScopedJoinHandle};
 use symbiote_core::schedule::DELIVERY_STEPS_MAX;
 use symbiote_engine::acceptance::{Paused, Remote};
 use symbiote_engine::now_ms;
+use symbiote_providers::github::RetryAt;
 
 const LOGIN_POLLS_MAX: usize = 5;
 const LOGIN_POLL_MS: u64 = 50;
@@ -26,6 +27,7 @@ pub(super) enum Login<S: SignIn> {
     Waiting(JoinHandle<(S, Result<S::Remote>)>),
     In(S, S::Remote),
     Out(S),
+    Later(S, Instant),
     Refused(S, Option<u64>),
 }
 
@@ -46,6 +48,11 @@ impl<S: SignIn> Login<S> {
         if let Self::In(_, client) = self {
             return Ok(Some(client.clone()));
         }
+        if let Self::Later(_, until) = self
+            && Instant::now() < *until
+        {
+            return Ok(None);
+        }
         if let Self::Refused(access, refused) = self {
             let revision = access.revision().ok();
             if revision.is_none() || revision == *refused {
@@ -57,9 +64,10 @@ impl<S: SignIn> Login<S> {
         let task = match std::mem::take(self) {
             Self::Waiting(task) => task,
             Self::New => sign_in(service.host.access(), service),
-            Self::In(access, _) | Self::Out(access) | Self::Refused(access, _) => {
-                sign_in(access, service)
-            }
+            Self::In(access, _)
+            | Self::Out(access)
+            | Self::Refused(access, _)
+            | Self::Later(access, _) => sign_in(access, service),
         };
         let is_patient = service.settings.once;
         for _ in 0..LOGIN_POLLS_MAX {
@@ -76,12 +84,15 @@ impl<S: SignIn> Login<S> {
         let (access, result) = ended.map_err(|_| anyhow::anyhow!("GitHub login stopped"))?;
         *self = match &result {
             Ok(client) => Self::In(access, client.clone()),
-            Err(_) => {
-                let revision = access.revision().ok();
-                Self::Refused(access, revision)
-            }
+            Err(error) => match error.downcast_ref::<RetryAt>() {
+                Some(retry) => Self::Later(access, retry.0),
+                None => {
+                    let revision = access.revision().ok();
+                    Self::Refused(access, revision)
+                }
+            },
         };
-        assert_eq!(self.is_refused(), result.is_err());
+        assert_eq!(matches!(self, Self::In(..)), result.is_ok());
         result.map(Some)
     }
 }

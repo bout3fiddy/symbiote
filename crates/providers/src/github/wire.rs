@@ -87,6 +87,17 @@ impl std::fmt::Display for BranchRule {
 
 impl std::error::Error for BranchRule {}
 
+#[derive(Debug)]
+pub struct RetryAt(pub Instant);
+
+impl std::fmt::Display for RetryAt {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("GitHub asked for a pause or could not be reached")
+    }
+}
+
+impl std::error::Error for RetryAt {}
+
 fn quiet_until(status: u16, hints: [Option<u64>; 3], told: &str, at_ms: u64) -> Option<u64> {
     assert!(status >= 400);
     let until_ms = match hints {
@@ -107,10 +118,12 @@ impl Middleware for Quiet {
         request: Request<SendBody<'_>>,
         next: MiddlewareNext<'_>,
     ) -> Result<Response<Body>, ureq::Error> {
-        let asked = || ureq::Error::Other(Paused.into());
         let now = || now_ms().map_err(|error| ureq::Error::Other(error.into()));
-        if now()? < self.0.load(Ordering::Relaxed) {
-            return Err(asked());
+        let asked =
+            |ms| ureq::Error::Other(RetryAt(Instant::now() + Duration::from_millis(ms)).into());
+        let left_ms = self.0.load(Ordering::Relaxed).saturating_sub(now()?);
+        if left_ms > 0 {
+            return Err(asked(left_ms.min(HOUR_MS)));
         }
         let writes_ref = request.method() == "PATCH"
             || request.method() == "POST" && request.uri().path().ends_with("/git/refs");
@@ -122,7 +135,8 @@ impl Middleware for Quiet {
         let body = reply.body_mut().with_config().limit(RESPONSE_BYTES_MAX);
         let told = body.read_to_string().unwrap_or_default();
         let hint = |name| reply.headers().get(name)?.to_str().ok()?.parse().ok();
-        let Some(until_ms) = quiet_until(status, QUIET_HINTS.map(hint), &told, now()?) else {
+        let at_ms = now()?;
+        let Some(until_ms) = quiet_until(status, QUIET_HINTS.map(hint), &told, at_ms) else {
             assert_ne!(status, 429);
             if writes_ref && matches!(status, 403 | 409 | 422) {
                 let message = told.to_ascii_lowercase();
@@ -138,8 +152,10 @@ impl Middleware for Quiet {
             return Err(ureq::Error::StatusCode(status));
         };
         assert!(until_ms > 0);
+        assert!(matches!(status, 403 | 429));
         self.0.fetch_max(until_ms, Ordering::Relaxed);
-        Err(asked())
+        assert!(until_ms - at_ms <= HOUR_MS);
+        Err(asked(until_ms - at_ms))
     }
 }
 
@@ -159,12 +175,19 @@ pub fn agent() -> ureq::Agent {
 
 pub(super) fn failed(error: ureq::Error) -> anyhow::Error {
     assert!(!matches!(error, ureq::Error::StatusCode(..400)));
+    let later = || RetryAt(Instant::now() + Duration::from_millis(QUIET_MS));
     match error {
         ureq::Error::StatusCode(401) => anyhow!("GitHub authorization revoked, {RECONNECT}"),
+        ureq::Error::StatusCode(code @ (408 | 429 | 500..=599)) => {
+            anyhow!("GitHub HTTP {code}").context(later())
+        }
         ureq::Error::StatusCode(code) => anyhow!("GitHub HTTP {code}"),
         ureq::Error::Other(error) if error.is::<BranchRule>() => BranchRule.into(),
-        ureq::Error::Other(_) => Paused.into(),
-        _ => anyhow!("GitHub transport failed"),
+        ureq::Error::Other(error) => match error.downcast::<RetryAt>() {
+            Ok(deadline) => anyhow!(Paused).context(*deadline),
+            Err(_) => later().into(),
+        },
+        _ => anyhow!("GitHub transport failed").context(later()),
     }
 }
 
@@ -178,7 +201,10 @@ pub(super) fn read<T: DeserializeOwned>(
         .with_config()
         .limit(RESPONSE_BYTES_MAX)
         .read_json()
-        .map_err(|_| anyhow!("malformed or oversized GitHub response"))
+        .map_err(|error| match &error {
+            ureq::Error::Json(e) if e.is_io() || e.is_eof() => failed(error),
+            _ => anyhow!("malformed or oversized GitHub response"),
+        })
 }
 
 impl Api {
