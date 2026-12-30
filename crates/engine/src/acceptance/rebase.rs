@@ -319,7 +319,7 @@ impl Repo {
             };
             candidate = left;
         }
-        let full_inv = self.discover(Some(runtime))?;
+        let full_inv = self.proposal_inventory(trace)?;
         if full_inv.guidance.proposals_only {
             return Ok(None);
         }

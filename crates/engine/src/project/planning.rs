@@ -312,7 +312,11 @@ impl<'a> Planning<'a> {
         assert!(hardening.len() <= self.inventory.files.len() + 1);
         match own {
             _ if !self.inventory.guidance.retain_regression => Err("the policy asks for none"),
-            None => Err("this runtime can't run one test by its name"),
+            None => hardening
+                .keys()
+                .find(|path| is_run(path))
+                .cloned()
+                .ok_or("this runtime can't run one test by its name"),
             Some(path) if hardening.contains_key(&path) => Ok(path),
             Some(path) => {
                 let near = |other: &&String| {

@@ -240,7 +240,7 @@ impl Repo {
     pub(super) fn bundle(&self, id: u64, on: Option<&super::Member>) -> Result<Bundle> {
         let trace = self.trace(id)?.context("unknown run")?;
         assert_eq!(trace.run.id, id);
-        let inventory = self.discover(trace.runtime)?;
+        let inventory = self.proposal_inventory(&trace)?;
         let mut expected = trace.run.base.clone();
         if let Some(on) = on {
             expected.head.clone_from(&on.sha);

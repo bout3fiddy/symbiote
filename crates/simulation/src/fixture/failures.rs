@@ -157,6 +157,23 @@ fn observed(runtime: Runtime, output: &str, code: u8) -> Result<String> {
     Ok(names.join("|"))
 }
 
+fn new_python_test() -> Result<()> {
+    let dir = tempdir()?;
+    let case = Sample {
+        manifest: "pytest.ini",
+        metadata: "[pytest]\n",
+        ..sample(Runtime::Python)
+    };
+    let repo = init(dir.path(), case)?;
+    hardening::switch_on(&repo)?;
+    let plan = repo.plan(repo.discover(None)?, case.runtime)?;
+    let path = "test_clamp.py";
+    assert_eq!(plan.kept_test.as_deref(), Ok(path));
+    assert!(plan.hardening.contains_key(path));
+    assert!(plan.recipe.test_command(path, Some("test_limit")).is_some());
+    Ok(())
+}
+
 fn configured_python() -> Result<()> {
     let ini = "testpaths = qa\npython_files =\n    spec_*.py\n    *_case.py\n";
     let project = r#"[tool.pytest.ini_options]
@@ -180,6 +197,7 @@ python_files = ["spec_*.py", "*_case.py"]
         }
         repo.git(&["add", "."])?;
         repo.git(&["commit", "-qm", "configure tests"])?;
+        hardening::switch_on(&repo)?;
         let inventory = repo.discover(None)?;
         for path in tests {
             assert!(inventory.is_test_path(runtime, path), "{manifest} {path}");
@@ -191,6 +209,10 @@ python_files = ["spec_*.py", "*_case.py"]
             assert!(plan.context.iter().any(|p| p == path));
             assert!(plan.recipe.test_command(path, None).is_some());
         }
+        let own = plan.kept_test.expect("no new test under qa");
+        assert!(own.starts_with("qa/spec_") && own.ends_with(".py"));
+        assert!(plan.hardening.contains_key(&own));
+        assert!(plan.recipe.test_command(&own, Some("test_limit")).is_some());
         assert!(plan.editable.contains_key("spec_tool.py"));
         assert!(plan.editable.contains_key("qa/support.py"));
     }
@@ -214,6 +236,7 @@ python_files = ["spec_*.py", "*_case.py"]
 
 pub(super) fn replay() -> Result<()> {
     configured_python()?;
+    new_python_test()?;
     let ended = format!("{RUST}\nerror: 4 targets failed:\n    `-p a --lib`");
     let many = "not ok 1 - works\n".repeat(128) + "# fail 128";
     let (crashed, _) = BUN.rsplit_once('\n').context("closing line")?;

@@ -61,7 +61,10 @@ pub(super) const SCENES: [Scene; 28] = [
     ("independent change", || independent::replay(bun())),
     ("twisted change", || twisted::replay(bun())),
     ("patient host", || patient::replay(bun())),
-    ("moved base", || moved_base(bun())),
+    ("moved base", || {
+        saved_python_test()?;
+        moved_base(bun())
+    }),
     ("own test after a move", || tested::replay(bun())),
     ("own test after a move and a policy change", tested::unkept),
     ("own test after a move and three cutoffs", tested::cut_off),
@@ -165,6 +168,44 @@ const MOVES: [Change; 10] = [
     Change::Withheld,
     Change::Untested,
 ];
+
+fn saved_python_test() -> Result<()> {
+    let dir = tempdir()?;
+    let case = Sample {
+        manifest: "pytest.py",
+        metadata: "from pathlib import Path
+if Path('test_clamp.py').is_file():
+    from test_clamp import test_limit
+    test_limit()
+    print('1 passed')
+",
+        ..sample(Runtime::Python)
+    };
+    let repo = init(dir.path(), case)?;
+    intent::commit(&repo, "pytest.ini", Some("[pytest]\n"))?;
+    hardening::switch_on(&repo)?;
+    crate::delivery::preflight(&repo)?;
+    let test = "from clamp import clamp\n\ndef test_limit(): assert clamp(12, 9) == 9, 'limit'\n";
+    let mut fix = edits(&[
+        [case.path, case.before, case.after],
+        ["test_clamp.py", "", test],
+    ]);
+    fix["test"] = json!("test_limit");
+    fix["invariant"] = json!("The lower number wins.");
+    let run = redone::round(&repo, case, fix, false)?;
+    assert_eq!(run.outcome, Outcome::Ready);
+    let config = "[pytest]\npython_files = spec_*.py\n";
+    intent::commit(&repo, "pytest.ini", Some(config))?;
+    let mut host = MemHost::at(repo.base()?.head);
+    let id = run.ticket.id;
+    assert_eq!(
+        repo.accept(id, || Ok(&mut host))?["pending"]["base"],
+        host.main
+    );
+    repo.accept(id, || Ok(&mut host))?;
+    assert!(host.branch.is_some());
+    Ok(())
+}
 
 fn moved_base(case: Sample) -> Result<()> {
     abreast(&MOVES, |&mode| {

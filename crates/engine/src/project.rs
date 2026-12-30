@@ -327,6 +327,15 @@ impl Repo {
         self.discover_base(base, selected)
     }
 
+    pub(crate) fn proposal_inventory(&self, trace: &crate::Trace) -> Result<Inventory> {
+        let mut inventory = self.discover(trace.runtime)?;
+        let exists = |path: &str| inventory.files.iter().any(|file| file.path == path);
+        inventory.config.saved_test(trace, exists);
+        assert!(trace.run.id > 0);
+        assert!(trace.run.proposal.is_some());
+        Ok(inventory)
+    }
+
     pub fn discover_base(&self, base: Base, selected: Option<Runtime>) -> Result<Inventory> {
         let tree = self.bytes(&["ls-tree", "-rlz", &base.head], vec![], TREE_BYTES_MAX)?;
         let files = tree
@@ -544,8 +553,12 @@ impl Inventory {
         if !self.guidance.retain_regression {
             return None;
         }
-        let path = crate::profile::own_test(recipe.runtime, target, recipe.package.as_deref());
-        path.filter(|path| recipe.test_command(path, Some("name")).is_some())
+        let path = recipe.proposed_test(target);
+        path.filter(|path| {
+            safe_path(path)
+                && !secret_path(path)
+                && recipe.test_command(path, Some("name")).is_some()
+        })
     }
 
     pub fn path_scope(&self, runtime: Runtime) -> std::collections::BTreeMap<&str, &'static str> {

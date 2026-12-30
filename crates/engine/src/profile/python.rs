@@ -102,7 +102,11 @@ impl Recipe {
     }
 }
 
-type Paths = std::collections::BTreeSet<String>;
+#[derive(Clone, Debug, Deserialize)]
+struct Paths {
+    tests: std::collections::BTreeSet<String>,
+    proposed: std::collections::BTreeMap<String, String>,
+}
 
 #[derive(Clone, Debug, Default)]
 pub(super) struct Pytest(Option<std::sync::Arc<Paths>>);
@@ -112,13 +116,43 @@ impl Pytest {
         if runtime == Runtime::Python
             && let Some(paths) = &self.0
         {
-            return paths.contains(path);
+            return paths.tests.contains(path);
         }
         runtime.is_test(path)
     }
 }
 
+impl Recipe {
+    pub(crate) fn proposed_test(&self, target: &str) -> Option<String> {
+        if self.runtime == Runtime::Python
+            && let Some(paths) = &self.pytest.0
+        {
+            let path = paths.proposed.get(target)?;
+            assert_ne!(path, target);
+            assert!(paths.tests.contains(path));
+            return Some(path.clone());
+        }
+        own_test(self.runtime, target, self.package.as_deref())
+    }
+}
+
 impl Config {
+    pub(crate) fn saved_test(&mut self, trace: &crate::Trace, exists: impl Fn(&str) -> bool) {
+        let target = &trace.run.target;
+        if trace.runtime == Some(Runtime::Python)
+            && let Some(paths) = &mut self.pytest.0
+            && let Some(path) = own_test(Runtime::Python, target, None)
+            && trace.changed.contains(&path)
+            && !exists(&path)
+        {
+            assert_ne!(target, &path);
+            assert!(Runtime::Python.is_test(&path));
+            let paths = std::sync::Arc::make_mut(paths);
+            paths.tests.insert(path.clone());
+            paths.proposed.insert(target.clone(), path);
+        }
+    }
+
     pub(crate) fn discover_tests<'a>(
         &mut self,
         selected: Option<Runtime>,
@@ -133,7 +167,7 @@ impl Config {
             "setup.cfg",
         ];
         const DISCOVERY_SECS: u64 = 10;
-        const OUTPUT_BYTES_MAX: usize = crate::project::FILES_MAX * 8;
+        const OUTPUT_BYTES_MAX: usize = 32 * 1024 * 1024;
         assert!(self.pytest.0.is_none());
         if selected.is_some_and(|rt| rt != Runtime::Python) {
             return Ok(());
@@ -161,13 +195,18 @@ impl Config {
         let input = serde_json::to_vec(&(settings, &paths))?;
         let output = crate::process::run(&mut cmd, input, OUTPUT_BYTES_MAX, DISCOVERY_SECS)
             .context("invalid pytest configuration")?;
-        if let Some(indices) = serde_json::from_slice::<Option<Vec<usize>>>(&output)? {
-            assert!(indices.len() <= paths.len());
-            assert!(indices.windows(2).all(|pair| pair[0] < pair[1]));
-            assert!(indices.last().is_none_or(|&i| i < paths.len()));
-            let tests: Paths = indices.iter().map(|&i| paths[i].to_owned()).collect();
-            assert_eq!(tests.len(), indices.len());
-            self.pytest = Pytest(Some(tests.into()));
+        if let Some(mut found) = serde_json::from_slice::<Option<Paths>>(&output)? {
+            assert!(found.tests.len() + found.proposed.len() <= paths.len());
+            assert!(
+                found
+                    .proposed
+                    .keys()
+                    .all(|path| !found.tests.contains(path))
+            );
+            assert!(found.tests.iter().all(|path| path.ends_with(".py")));
+            assert!(found.proposed.values().all(|path| path.ends_with(".py")));
+            found.tests.extend(found.proposed.values().cloned());
+            self.pytest = Pytest(Some(found.into()));
         }
         Ok(())
     }
