@@ -894,6 +894,13 @@ fn asked_about_another() -> Result<()> {
     let mut hunters = team(&[other.clone(), nothing()], "")?;
     assert_eq!(hunted(&repo, &mut hunters)?, Outcome::Written);
     report(&repo, "The limit is not kept.", None, None)?;
+    let first = repo.offered(now_ms()?)?[0];
+    assert_eq!(
+        (first.step, first.harm),
+        (Action::Prove, Some(Severity::High))
+    );
+    let delay = "UPDATE line SET after_ms = ?1 WHERE id = ?2";
+    assert_eq!(repo.write(delay, (now_ms()? + 3_600_000, first.id))?, 1);
     other["finding"]["breaks_invariant"] = json!(false);
     let mut hunters = team(&[other], "")?;
     assert_eq!(hunted(&repo, &mut hunters)?, Outcome::Written);
@@ -928,6 +935,8 @@ fn requested_first() -> Result<()> {
         bail!("no paused search")
     };
     let bug = report(&repo, "The limit is not kept.", None, None)?;
+    let judge = pick(&repo, &mut held, &crew)?;
+    assert_eq!(judge.run, run, "a serious bug waited for a new search");
     let next = pick(&repo, &mut held, &crew)?.run;
     let row = "SELECT record -> '$.run.row' FROM run WHERE id = ?1";
     let source = |run: u64| repo.read::<Value>(row, [run]);
@@ -941,8 +950,6 @@ fn requested_first() -> Result<()> {
     let asked = asked.context("missing requested search")?;
     let search = pick(&repo, &mut held, &crew)?;
     assert_eq!(source(search.run)?, [json!(asked.id)]);
-    let next = pick(&repo, &mut held, &crew)?;
-    assert_eq!(next.run, run, "the proven bug was left behind");
     Ok(())
 }
 

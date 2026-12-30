@@ -1671,7 +1671,7 @@ fn by_severity() -> Result<()> {
         assert_eq!(lead["left"]["waited"].as_array().map(Vec::len), Some(2));
         assert!(controller.work(task, &mut Hands::default())?.is_continue());
         let offered = repo.offered(symbiote_engine::now_ms()?)?;
-        let next = offered[usize::from(starts == 7)];
+        let next = offered[0];
         assert_eq!(next.step, Verify);
         assert_eq!(next.harm, Some(High), "lost the gravest bug in a pile");
     }
@@ -2073,20 +2073,37 @@ fn places_taken() -> Result<()> {
 }
 
 fn fixing() -> Result<()> {
+    for (old, new, first_step) in [
+        (Severity::Low, Severity::High, Prove),
+        (Severity::High, Severity::Critical, Prove),
+        (Severity::High, Severity::High, Repair),
+        (Severity::Low, Severity::Medium, Repair),
+    ] {
+        let dir = tempdir()?;
+        let repo = proven(dir.path(), &[("one", old)])?;
+        tell(&repo, SOURCE, &[("two", new)])?;
+        assert_eq!(
+            repo.offered(symbiote_engine::now_ms()?)?[0].step,
+            first_step
+        );
+        assert_eq!(first(&repo)?.0, first_step, "{old:?} then {new:?}");
+    }
     let dir = tempdir()?;
     let repo = proven(dir.path(), &[("one", Severity::High)])?;
     tell(&repo, SOURCE, &[("two", Severity::Medium)])?;
     let asked = "UPDATE line SET added_by = 'agent' WHERE kind = 'bug' AND words = 'two'";
     assert_eq!(repo.write(asked, [])?, 1);
-    assert_eq!(first(&repo)?, (Prove, 1));
+    let checks = Options {
+        can_ask: false,
+        checks: Some(true),
+        ..hunting(0)
+    };
+    assert_eq!(first_with(&repo, checks)?, (Prove, 1));
     let mut emit = |_| {};
     let mut controller = super::intent::controller(&repo, &mut emit);
     controller.options.turn = symbiote_core::schedule::ordinary_turn(7);
     age(&repo, 31)?;
-    assert_eq!(
-        repo.offered(symbiote_engine::now_ms()?)?[0].step,
-        Action::Judge
-    );
+    assert_eq!(repo.offered(symbiote_engine::now_ms()?)?[0].step, Repair);
     let mut held = Held::new();
     for due in [Repair, Action::Judge] {
         let task = controller.pick(&mut held, MODELS)?.context("no work")?;

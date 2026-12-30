@@ -38,6 +38,12 @@ const _: () = {
     assert!(OPEN_MAX > 10_000);
     assert!(OLDEST_EVERY > 1);
     assert!(PLACES.len() == Kind::Approval as usize + 1);
+    assert!((Action::Hunt as u8) < Action::Prove as u8);
+    assert!((Action::Prove as u8) < Action::Judge as u8);
+    assert!((Action::Judge as u8) < Action::Repair as u8);
+    assert!((Action::Repair as u8) < Action::Verify as u8);
+    assert!((Action::Verify as u8) < Action::Review as u8);
+    assert!((Action::Review as u8) < Action::Publish as u8);
     assert!(LOOKS_MAX as usize == RESTS_MS.len() + 1);
     assert!(RESTS_MS[0] < RESTS_MS[1]);
 };
@@ -97,7 +103,30 @@ pub struct Waiting {
     pub harm: Option<Severity>,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
+pub struct Order(Reverse<Severity>, u64, Reverse<Action>);
+
+impl Order {
+    pub fn new(step: Action, harm: Option<Severity>, since: u64, turn: Option<u64>) -> Self {
+        if step < Action::Prove {
+            return Self(Reverse(Severity::Medium), u64::MAX, Reverse(Action::Prove));
+        }
+        let harm = harm.unwrap_or_default().max(Severity::Medium);
+        let band = Priority::on_turn(harm, since, turn).harm;
+        let old = turn.is_some_and(|now| Priority::overdue(since, now));
+        assert!(band.0 >= harm);
+        assert!(!old || band.0 >= Severity::High);
+        Self(band, if old { since } else { u64::MAX }, Reverse(step))
+    }
+}
+
 impl Waiting {
+    pub fn order(&self, turn: Option<u64>) -> Order {
+        assert!(self.id > 0);
+        assert!(self.kind != Kind::Bug || self.step == Action::Prove);
+        Order::new(self.step, self.harm, self.added_ms, turn)
+    }
+
     pub fn automatic(&self) -> bool {
         self.kind == Kind::Files && self.takes_turn()
     }
@@ -309,7 +338,8 @@ pub fn line_up(mut waiting: Vec<Waiting>, seats: &Seats, last: Last) -> Vec<Wait
     }
     let is_late = |row: &Waiting| row.rank > Rank::Report && row.is_idle == last.is_idle;
     let turn = |row: &Waiting| {
-        let first = (row.turn(), row.rank, is_search(row));
+        let rank = (row.turn(), row.rank, is_search(row));
+        let first = (row.order(last.ordinary_ms), rank);
         let again = if row.automatic() {
             !fresh
         } else {
@@ -380,7 +410,7 @@ pub fn prefer_drafts(
             continue;
         };
         let harm = row.harm.unwrap_or_default();
-        let rank = Priority::on_turn(harm, row.added_ms, ordinary_ms).harm;
+        let rank = row.order(ordinary_ms);
         let turn = (row.turn(), row.rank, row.is_idle);
         let key = (path, row.step, turn, harm, rank);
         let group = groups.entry(key).or_insert_with(Vec::new);

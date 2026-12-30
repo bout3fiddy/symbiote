@@ -127,13 +127,14 @@ fn in_order() {
         bug(7, 1, Rank::Report, None),
         bug(8, 0, Rank::Report, None),
     ];
-    assert_eq!(ids(bugs, &[]), [8, 7, 6, 4, 5, 2, 1, 3]);
+    assert_eq!(ids(bugs, &[]), [6, 4, 5, 2, 8, 7, 1, 3]);
     let update = Waiting {
         is_urgent: true,
+        harm: Some(Critical),
         ..waiting(9, Kind::Proof)
     };
     let rows = vec![waiting(1, Kind::Fix), bug(2, 0, Rank::Report, None), update];
-    assert_eq!(ids(rows, &[]), [9, 2, 1], "a known hole waits");
+    assert_eq!(ids(rows, &[]), [9, 1, 2], "a known hole waits");
     let asked = |id, kind| Waiting {
         rank: Rank::Asked,
         ..waiting(id, kind)
@@ -151,7 +152,7 @@ fn in_order() {
     for was_idle in [false, true] {
         let begun = vec![waiting(4, Kind::Fix), asked(5, Kind::Proof)];
         let first = line_up(begun, &taken(&[]), after(was_idle))[0].id;
-        assert_eq!(first, 5, "an asked repair waits for another");
+        assert_eq!(first, 4, "a review waited for a repair");
     }
     let starts = |row: &Waiting| row.starts(Rank::Asked, true, true);
     rows.retain(starts);
@@ -195,8 +196,8 @@ fn by_turns() {
     let more = (4..).zip(more).map(|(id, kind)| idle(id, kind));
     let rows: Vec<_> = own.into_iter().chain(more).chain([told]).collect();
     for (was_idle, order) in [
-        (false, [7, 6, 4, 3, 1, 5, 2]),
-        (true, [7, 3, 1, 6, 4, 2, 5]),
+        (false, [6, 3, 7, 4, 1, 5, 2]),
+        (true, [3, 6, 7, 1, 4, 2, 5]),
     ] {
         let rows = line_up(rows.clone(), &taken(&[]), after(was_idle));
         let ids: Vec<_> = rows.iter().map(|row| row.id).collect();
@@ -461,7 +462,15 @@ fn rated() -> Result<()> {
     let urgent: Vec<_> = rows.iter().map(|row| (row.id, row.is_urgent())).collect();
     let rated = [2, 3, 4, 5, 6, 7, 8, 9].map(|id| (id, matches!(id, 3 | 4 | 7 | 8)));
     assert_eq!(urgent, rated, "a rule's rating opened the fast track");
-    assert_eq!(rows[0].harm, Some(Critical), "lost the rule's rating");
+    assert!(rows.iter().all(|row| row.harm == Some(Critical)));
+    let judged = "UPDATE line SET body = json_set(body, '$.harm', 'low') WHERE id = 5";
+    assert_eq!(queue.0.write(judged, [])?, 1);
+    let rows = queue.0.offered(0)?;
+    let decided = rows.iter().filter(|row| matches!(row.id, 5 | 9));
+    assert_eq!(
+        decided.map(|row| row.harm).collect::<Vec<_>>(),
+        [Some(Low); 2]
+    );
     Ok(())
 }
 
@@ -504,7 +513,7 @@ fn seated() {
         waiting(4, Kind::Bug),
     ];
     let over = [Prove, Prove, Verify, Verify, Verify, Verify];
-    assert_eq!(ids(rows, &over), [2, 1, 3]);
+    assert_eq!(ids(rows, &over), [2, 3, 1]);
     let busy = taken(&[Judge, Judge, Repair, Repair, Repair, Repair]);
     assert!(busy.has(Prove) && busy.has(Verify));
     let mut checks = vec![Verify; CHECK_TURNS];
@@ -540,7 +549,10 @@ fn rests() {
                 let rows = line_up(rows, &taken(&[]), Last::default());
                 let is_open = rows.iter().any(|row| row.id == 1);
                 assert!(is_open, "{kind:?} at {count} of {places}");
-                assert_eq!(rows[0].id, 2, "a {kind:?} handed in waited");
+                let first = if kind >= Bug { 3 } else { 2 };
+                assert_eq!(rows[0].id, first, "{kind:?} before {next:?}");
+                let own = rows.iter().find(|row| row.kind == kind);
+                assert_eq!(own.map(|row| row.id), Some(2));
             }
         }
     }
@@ -1092,7 +1104,13 @@ fn oldest() {
 
 pub(super) fn severity() -> Result<()> {
     oldest();
-    for (harm, drafts) in [(Low, 2), (Severity::Medium, 3), (High, 4), (Critical, 5)] {
+    for (original, harm, drafts) in [
+        (Critical, Low, 2),
+        (Low, Low, 2),
+        (Low, Severity::Medium, 3),
+        (Low, High, 4),
+        (Low, Critical, 5),
+    ] {
         let row = Waiting {
             harm: Some(harm),
             ..waiting(1, Kind::Bug)
@@ -1103,7 +1121,6 @@ pub(super) fn severity() -> Result<()> {
         let dir = tempdir()?;
         let repo = init(dir.path(), case)?;
         let mut bug = resume::found(case, None)?;
-        let original = if harm == Low { Critical } else { Low };
         bug.claim.as_mut().context("missing claim")?.severity = Some(original);
         let id = repo.add_row(&bug.draft())?;
         let offered = || repo.offered(symbiote_engine::now_ms()? + HOUR_MS);

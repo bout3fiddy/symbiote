@@ -496,8 +496,9 @@ impl Repo {
         let working = self.working()?.into_iter();
         let working = working.filter(|run| is_held(run.action)).map(|run| run.id);
         let mut paused = Self::paused(&self.store().reader()?, i64::MAX as u64, (false, true))?;
-        paused
-            .retain(|(_, step, _)| step.is_some_and(|step| step == Action::Hunt || !is_held(step)));
+        paused.retain(|(_, step, ..)| {
+            step.is_some_and(|step| step == Action::Hunt || !is_held(step))
+        });
         let is_free = |id: &u64| paused.iter().any(|(run, ..)| run == id);
         let sql = "SELECT json_quote(id) FROM unfinished UNION SELECT json_quote(run) FROM line
             WHERE state = 'waiting' AND kind IN ('proof', 'fix') AND run IS NOT NULL

@@ -21,7 +21,7 @@ use selection::{Known, Selection};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::ControlFlow;
-use symbiote_core::line::{Kind, Rank, Waiting};
+use symbiote_core::line::{Kind, Order, Rank, Waiting};
 use symbiote_core::schedule::{CutOff, Hunts, WORKERS_MAX};
 use symbiote_core::{Claim, Lens, Proof, Slice, Stage, Verdict};
 
@@ -42,9 +42,12 @@ enum Turn {
     Ended(Box<Record>),
 }
 
+type Paused = (u64, Option<Action>, Rank, Option<Order>);
+
 struct Look {
     line: line::Queue,
-    paused: Vec<(u64, Option<Action>, Rank)>,
+    paused: Vec<Paused>,
+    ordinary_ms: Option<u64>,
     can_hunt: bool,
 }
 
@@ -178,7 +181,7 @@ impl<'a> Controller<'a> {
         }
         let ready = |stage| look.due(&self.options, stage, &is_out);
         if self.options.turn == Some(Stage::Fix)
-            && let Some((id, rank)) = ready(Some(Stage::Fix))
+            && let Some((id, rank, _)) = ready(Some(Stage::Fix))
         {
             return self.go_on(held, (id, rank), hunters, tried);
         }
@@ -189,17 +192,19 @@ impl<'a> Controller<'a> {
         } else {
             begun
         };
-        assert!(due.is_none_or(|(run, _)| !is_out(&run)));
-        assert!(is_fast || begun.is_none_or(|(_, rank)| rank != Rank::Urgent));
+        assert!(due.is_none_or(|(run, ..)| !is_out(&run)));
+        assert!(is_fast || begun.is_none_or(|(_, rank, _)| rank != Rank::Urgent));
+        let first = look.fresh(due);
         for rank in [Rank::Urgent, Rank::Report, Rank::Asked, Rank::Own] {
-            if (hunts_lead || !is_fast || rank != Rank::Own || self.options.checks == Some(true))
-                && due.is_none_or(|(_, due)| due > rank)
+            let open = due.is_none_or(|(_, old, order)| order.is_none() && old > rank);
+            let open = open && (hunts_lead || !is_fast || rank != Rank::Own);
+            if (first == Some(rank) || first.is_none() && open)
                 && let Some(round) = self.start(&mut look, hunters, rank, tried, ground)?
             {
                 return Box::new(round).begin(self, rank, hunters);
             }
         }
-        let Some((id, rank)) = due.or(begun) else {
+        let Some((id, rank, _)) = due.or(begun) else {
             if self.options.checks == Some(true) || self.options.only_requested || !is_fast {
                 return Ok(None);
             }
@@ -353,7 +358,8 @@ impl<'a> Controller<'a> {
         let db = self.repo.store().moment()?;
         let mut look = Look {
             line: Repo::queue(&db, now_ms, which, None, &[])?,
-            paused: Repo::paused(&db, now_ms, (only_requested, is_fast))?,
+            paused: Repo::paused(&db, now_ms, which)?,
+            ordinary_ms: (!is_fast).then_some(now_ms),
             can_hunt: options.can_ask
                 && options.hunts != Hunts::Wait
                 && Repo::hunts(&db, now_ms)? < options.hunts_per_day,
@@ -363,7 +369,7 @@ impl<'a> Controller<'a> {
                 .offered
                 .retain(|row| row.step.is_check() == checks);
             look.paused
-                .retain(|(_, action, _)| action.is_some_and(Action::is_check) == checks);
+                .retain(|(_, action, ..)| action.is_some_and(Action::is_check) == checks);
             if checks {
                 assert!(!options.can_ask && !options.urgent_only);
                 assert!(!options.only_requested);
@@ -410,14 +416,8 @@ impl<'a> Controller<'a> {
         assert!(can_ask || !can_hunt);
         let is_turn = rank == Rank::Quiet || rank == Rank::Own && self.options.turn.is_none();
         let is_open = can_ask && is_turn;
-        let finding = rank == Rank::Asked && self.options.turn == Some(Stage::Find);
-        let now = now_ms()?;
         let is_new = line.offered.iter().any(|row| {
-            let overdue = finding
-                && row.step == Action::Prove
-                && symbiote_core::accept::Priority::overdue(row.added_ms, now);
-            let is_due = row.rank <= rank || rank == Rank::Urgent || overdue;
-            is_due && row.starts(rank, can_ask, can_hunt)
+            (row.rank <= rank || row.is_urgent()) && row.starts(rank, can_ask, can_hunt)
         });
         let is_idle = is_open && line.is_quiet(&BTreeSet::new(), can_hunt);
         assert!(rank >= Rank::Own || !is_idle);
@@ -1054,7 +1054,7 @@ impl Round {
             };
             let (judged, known) = (sheet.meter.severity, bug.severity());
             proof.claim.severity = judged.or(proof.claim.severity).or(known);
-            if known != proof.claim.severity {
+            if known != proof.claim.severity || judged.is_some() && judged != bug.harm {
                 bug.harm = proof.claim.severity;
                 line::write(db, &row, None)?;
             }

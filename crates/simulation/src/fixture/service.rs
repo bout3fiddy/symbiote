@@ -503,6 +503,7 @@ impl Loop<'_> {
 impl Drop for Loop<'_> {
     fn drop(&mut self) {
         self.switches.holds_merge.store(false, Ordering::Relaxed);
+        self.switches.holds_proof.store(false, Ordering::Relaxed);
         self.switches.holds_verify.store(false, Ordering::Relaxed);
         self.switches.is_held.store(false, Ordering::Relaxed);
         self.stop.store(true, Ordering::Relaxed);
@@ -1458,6 +1459,7 @@ fn beside_proof(case: Sample) -> Result<()> {
         fs::write(seen.home.join("budget.json"), limit)?;
         let pace = Pace::acquire_in(seen.home, Some(Box::new(Offer::Free)))?;
         assert_eq!((pace.width(), pace.room), (1, 2));
+        seen.switches.is_fruitless.store(true, Ordering::Relaxed);
         seen.switches.holds_proof.store(true, Ordering::Relaxed);
         seen.switches.is_down.store(false, Ordering::Relaxed);
         seen.wake()?;

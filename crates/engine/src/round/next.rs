@@ -1,7 +1,6 @@
 use super::*;
 use database::{Reader, rows};
 use line::{Body, Row};
-use symbiote_core::accept::Priority;
 use symbiote_core::line::{Kind, Rank};
 use symbiote_core::schedule::CutOff;
 pub use symbiote_core::schedule::Unfinished;
@@ -120,13 +119,25 @@ pub(crate) fn cut_off(db: &Saving<'_>, run: u64, by: CutOff) -> Result<bool> {
     Ok(!left.is_given_up())
 }
 
+type Due = (u64, Rank, Option<Order>);
+
 impl Look {
+    pub(super) fn fresh(&self, begun: Option<Due>) -> Option<Rank> {
+        let row = self.line.offered.iter().find(|row| row.kind == Kind::Bug)?;
+        assert_eq!(row.step, Action::Prove);
+        let rank = row.rank.with_urgent(row.is_urgent());
+        assert!(rank <= row.rank);
+        let priority = row.order(self.ordinary_ms);
+        let first = begun.is_none_or(|(_, _, old)| old.is_some_and(|order| priority < order));
+        first.then_some(rank)
+    }
+
     pub(super) fn due(
         &self,
         options: &Options,
         stage: Option<Stage>,
         is_out: &impl Fn(&u64) -> bool,
-    ) -> Option<(u64, Rank)> {
+    ) -> Option<Due> {
         let is_open = |step: Action, rank| options.may_ask(rank) || step.is_free();
         let is_turn = |step: Option<Action>, rank| {
             stage.is_none() || rank == Rank::Urgent || step.map(Action::stage) == stage
@@ -136,19 +147,20 @@ impl Look {
         let mut due = Vec::from_iter(begun.filter_map(|row| {
             let rank = row.rank.min(Rank::Proven).with_urgent(row.is_urgent());
             let open = is_open(row.step, rank) && is_turn(Some(row.step), rank);
-            open.then_some((row.run?, rank))
+            open.then_some((row.run?, rank, Some(row.order(self.ordinary_ms))))
         }));
-        for (run, step, rank) in &self.paused {
+        for (run, step, rank, order) in &self.paused {
             let has_seat = |step| *rank == Rank::Urgent || self.line.seats.has(step);
             let is_open = step.is_none_or(|step| is_open(step, *rank) && has_seat(step));
             if is_open && is_turn(*step, *rank) {
-                due.push((*run, *rank));
+                due.push((*run, *rank, *order));
             }
         }
         assert!(due.len() <= self.line.offered.len() + self.paused.len());
-        due.retain(|(run, _)| !is_out(run));
-        assert!(due.iter().all(|(run, _)| *run > 0));
-        due.into_iter().min_by_key(|(_, rank)| *rank)
+        due.retain(|(run, ..)| !is_out(run));
+        assert!(due.iter().all(|(run, ..)| *run > 0));
+        due.into_iter()
+            .min_by_key(|(_, rank, order)| (order.is_none(), *order, *rank))
     }
 }
 
@@ -180,7 +192,7 @@ impl Repo {
         db: &Reader,
         now_ms: u64,
         (only_requested, is_fast): (bool, bool),
-    ) -> Result<Vec<(u64, Option<Action>, Rank)>> {
+    ) -> Result<Vec<Paused>> {
         let sql = line::climbing(
             "SELECT coalesce(record ->> '$.run.bug', record ->> '$.run.row') FROM run
                 WHERE id IN (SELECT id FROM unfinished WHERE after_ms <= ?1)",
@@ -195,23 +207,24 @@ impl Repo {
                     AND up.id = coalesce(run.record ->> '$.run.bug', run.record ->> '$.run.row')
                 WHERE after_ms <= ?1 AND (NOT ?2 OR asked IN (1, 2)) ORDER BY run.id",
         );
-        type Paused = (u64, Value, Rank, Option<Severity>, u64, u8);
-        let mut paused = db.read::<Paused>(&sql, (now_ms, only_requested))?;
+        type Saved = (u64, Value, Rank, Option<Severity>, u64, u8);
+        let paused = db.read::<Saved>(&sql, (now_ms, only_requested))?;
         let ordinary_ms = (!is_fast).then_some(now_ms);
-        paused.sort_by_key(|(_, _, _, harm, since, _)| {
-            Priority::on_turn(harm.unwrap_or_default(), *since, ordinary_ms)
-        });
         assert!(paused.iter().all(|(run, ..)| *run > 0));
         let step = |step| serde_json::from_value::<Step>(step).ok()?.action();
         let paused = paused.into_iter();
         let paused = paused.filter(|(_, _, _, harm, _, urgent)| {
             is_fast || *urgent == 0 || *harm != Some(Severity::Critical)
         });
-        let paused = paused.map(|(run, next, rank, .., is_urgent)| {
-            (run, step(next), rank.with_urgent(is_fast && is_urgent > 0))
+        let paused = paused.map(|(run, next, rank, harm, since, is_urgent)| {
+            let step = step(next);
+            let order = step
+                .filter(|step| *step >= Action::Prove)
+                .map(|step| Order::new(step, harm, since, ordinary_ms));
+            (run, step, rank.with_urgent(is_fast && is_urgent > 0), order)
         });
         let paused = Vec::from_iter(paused);
-        assert!(is_fast || paused.iter().all(|(.., rank)| *rank != Rank::Urgent));
+        assert!(is_fast || paused.iter().all(|(_, _, rank, _)| *rank != Rank::Urgent));
         Ok(paused)
     }
 

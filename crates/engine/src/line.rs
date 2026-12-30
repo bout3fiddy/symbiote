@@ -97,7 +97,7 @@ const DUE: &str = "kind = 'approval' AND state IN ('waiting', 'taken')
         AND state = 'waiting' AND after_ms <= ?1 AND (kind <> 'fix' OR run IS NOT NULL)
     OR id IN (SELECT value FROM json_each(?3))";
 const UP: &str = "up (id, asked, is_idle, is_wide, is_guess, security, is_urgent,
-        harm, bug_ms, target, parent) AS (
+        harm, unproved, bug_ms, target, parent) AS (
         SELECT id, CASE added_by WHEN 'agent' THEN 1 + (kind = 'bug')
                 WHEN 'symbiote' THEN iif(kind = 'files', NULL, 0) ELSE 0 END, added_by = 'idle',
             iif(kind = 'invariant', body ->> '$.spans' IS NOT NULL, 0),
@@ -106,6 +106,8 @@ const UP: &str = "up (id, asked, is_idle, is_wide, is_guess, security, is_urgent
             CASE WHEN kind = 'bug' THEN body ->> '$.update' IS NOT NULL OR harm IS 'critical'
                 WHEN kind NOT IN ('proof', 'fix', 'approval') THEN 0 END,
             iif(kind IN ('bug', 'invariant'), harm, NULL),
+            kind = 'bug' AND body ->> '$.harm' IS NULL
+                OR kind = 'proof' AND json_type(body, '$.step.repair') IS NULL,
             iif(kind = 'bug', added_ms, NULL), iif(kind = 'bug', body ->> '$.target', NULL), parent
         FROM line
         WHERE STARTS_HERE
@@ -118,7 +120,10 @@ const UP: &str = "up (id, asked, is_idle, is_wide, is_guess, security, is_urgent
             iif(kind = 'invariant', security OR body ->> '$.security' IS 1, security),
             coalesce(is_urgent, iif(line.kind = 'bug',
                 line.body ->> '$.update' IS NOT NULL OR line.harm IS 'critical', NULL)),
-            coalesce(up.harm, line.harm),
+            CASE WHEN unproved AND line.kind = 'invariant' AND (line.harm IS 'critical'
+                    OR line.harm IS 'high' AND up.harm IS NOT 'critical')
+                THEN line.harm ELSE coalesce(up.harm, line.harm) END,
+            unproved AND (line.kind != 'bug' OR body ->> '$.harm' IS NULL),
             coalesce(bug_ms, iif(line.kind = 'bug', added_ms, NULL)),
             coalesce(target, iif(line.kind = 'bug', body ->> '$.target', NULL)), line.parent
         FROM up JOIN line ON line.id = up.parent
