@@ -34,7 +34,9 @@ pub(super) fn recovery() -> Result<()> {
         let looks = repo.rows(Some(Kind::Files), None)?;
         waiting.push([looks[1].tries, looks[0].tries]);
         let data = repo.inspect(run.ticket.id, false)?;
-        let stage = data["stages"]
+        let retry = matches!(kind, "transport" | "timeout");
+        let stages = if retry { "prior_attempts" } else { "stages" };
+        let stage = data[stages]
             .as_array()
             .and_then(|a| a.last())
             .context("no stage")?;
@@ -47,9 +49,18 @@ pub(super) fn recovery() -> Result<()> {
                 "billing lost"
             );
         }
-        repo.write("UPDATE line SET after_ms = 0", [])?;
+        if retry {
+            let [left] = &repo.unfinished()?[..] else {
+                bail!("lost a hunt after {kind}")
+            };
+            assert_eq!(left.id, run.ticket.id);
+            assert_eq!(left.cut_offs, 1 + u32::from(kind == "timeout"));
+            wake(&repo)?;
+        } else {
+            repo.write("UPDATE line SET after_ms = 0", [])?;
+        }
     }
-    let in_turn = [[1, 0], [1, 1], [2, 1], [3, 1]];
+    let in_turn = [[1, 0], [1, 1], [2, 1], [2, 1]];
     assert_eq!(waiting, in_turn, "a look without an answer is lost");
     let mut recover_team = Team {
         model: RecoverNext {
@@ -60,6 +71,7 @@ pub(super) fn recovery() -> Result<()> {
         sandbox: Disposable::new(case)?,
     };
     let next = ctl.round(&mut recover_team)?.context("no next job")?;
+    assert_eq!(repo.inspect(3, false)?["outcome"], "written");
     let hunter = &recover_team.model.hunter;
     assert_eq!(
         next.outcome,

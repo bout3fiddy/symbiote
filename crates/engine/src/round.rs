@@ -1185,7 +1185,9 @@ impl Round {
                 return Ok(ended);
             }
             let wrote = !over.is_empty() && talk::has(db, id, "derive")?;
-            if wrote || ticket.bug.is_some() || matches!(by, CutOff::Paused(_) | CutOff::Stopped) {
+            let hunting = matches!(self.next.step, Step::Hunt) && talk::has(db, id, "hunt")?;
+            let paused = matches!(by, CutOff::Paused(_) | CutOff::Stopped);
+            if wrote || hunting || ticket.bug.is_some() || paused {
                 return state::leave(db, id, by);
             }
             state::finish(db, ticket, Outcome::Interrupted)

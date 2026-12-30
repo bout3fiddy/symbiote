@@ -265,7 +265,7 @@ impl<'a> Exchange<'a> {
         let answer = self.talk(model, stage, sheet, &mut desk, check);
         let is_kept = match &answer {
             Ok(done) => done.is_ok(),
-            Err(error) => can_resume(error),
+            Err(error) => can_resume(error) || self.who == "hunt" && error.is::<Fault>(),
         };
         if let Some(own) = self.origin {
             own.end_changes();
@@ -635,12 +635,13 @@ impl Conversation {
                 Decision::RemoveHistory if self.forget_thoughts() => {}
                 Decision::RemoveHistory | Decision::HandOver => {
                     meter.calls.push(call);
-                    let is_paused = error.is::<BudgetStop>();
-                    return if is_paused {
-                        Err(error)
-                    } else {
-                        Ok(Err(error))
-                    };
+                    if error.is::<BudgetStop>() {
+                        return Err(error);
+                    }
+                    if task.who == "hunt" && !error.is::<Fault>() {
+                        return Ok(Err(error.context(fault)));
+                    }
+                    return Ok(Err(error));
                 }
                 Decision::RetryAfter(secs) => {
                     if fault == Fault::Lost {

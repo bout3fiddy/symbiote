@@ -50,6 +50,7 @@ pub(super) fn replay() -> Result<()> {
         many,
         namesakes,
         empty,
+        lost_hunt,
         put_off,
         paused,
         cut_at_each_save,
@@ -1292,6 +1293,57 @@ fn paused() -> Result<()> {
     let (outcome, asked) = round(&repo, answers)?;
     assert_eq!((outcome, asked[0].0), (Outcome::Written, "derive"));
     assert_eq!((promise()?.tries, promise()?.state), (1, Progress::Done));
+    Ok(())
+}
+
+fn lost_hunt() -> Result<()> {
+    for failures in 1..=3 {
+        let dir = tempdir()?;
+        let case = sample(Runtime::Bun);
+        let repo = init(dir.path(), case)?;
+        let first: Answers = |_, turn, _| match turn {
+            0 => json!({"command":"echo found"}),
+            _ => json!("lost"),
+        };
+        let mut team = Team {
+            sandbox: Disposable::new(case)?,
+            model: writer(first),
+        };
+        for cut in 1..=failures {
+            if cut == 2 && failures == 2 {
+                team.model.answers = |_, _, _| json!("offline");
+            }
+            let run = controller(&repo, &mut |_| {})
+                .round(&mut team)?
+                .context("no hunt")?;
+            assert_eq!((run.ticket.id, run.outcome), (1, Outcome::Interrupted));
+            let left = repo.unfinished()?;
+            if cut == 3 {
+                assert!(left.is_empty());
+                assert_eq!(repo.inspect(1, false)?["outcome"], "interrupted");
+                break;
+            }
+            assert_eq!(left.len(), 1);
+            assert_eq!((left[0].id, left[0].cut_offs), (1, cut));
+            assert!(left[0].after_ms > 0);
+            wake(&repo)?;
+        }
+        if failures < 3 {
+            team.model.answers = answers;
+            let run = controller(&repo, &mut |_| {})
+                .round(&mut team)?
+                .context("lost hunt")?;
+            assert_eq!((run.ticket.id, run.outcome), (1, Outcome::NoFinding));
+        }
+        let calls = &team.model.asked;
+        assert!(
+            calls[1].1["messages"][4]["content"]
+                .as_str()
+                .is_some_and(|s| s.contains("found"))
+        );
+        assert_eq!(calls[2], calls[1]);
+        assert_eq!(calls.last(), calls.get(calls.len() - 2));
+    }
     Ok(())
 }
 
