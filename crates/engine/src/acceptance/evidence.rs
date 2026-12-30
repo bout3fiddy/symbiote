@@ -12,18 +12,8 @@ const LOCK_BYTES_MAX: usize = 4 * 1024 * 1024;
 pub(crate) fn seal(ticket: &Ticket, candidate: &impl Serialize, trace: &Trace) -> Result<String> {
     assert_eq!(ticket.id, trace.run.id);
     assert!(ticket.proposal.is_some());
-    let publish = trace
-        .stages
-        .iter()
-        .position(|s| s.action == Action::Publish)
-        .context("missing publication")?;
-    let mut evidence = json!([
-        ticket,
-        candidate,
-        trace.runtime,
-        trace.changed,
-        &trace.stages[..=publish]
-    ]);
+    let stages = published(trace)?;
+    let mut evidence = json!([ticket, candidate, trace.runtime, trace.changed, stages]);
     let digest = |data: &Value| -> Result<_> {
         Ok(format!("{:x}", Sha256::digest(serde_json::to_vec(data)?)))
     };
@@ -80,11 +70,7 @@ pub(crate) fn validate(trace: &Trace, candidate: &Value, finders: &[String]) -> 
 fn verify_update(trace: &Trace) -> Result<()> {
     assert_eq!(trace.outcome, Some(Outcome::Ready));
     assert!(trace.run.proposal.is_some());
-    let end = trace
-        .stages
-        .iter()
-        .position(|s| s.action == Action::Publish);
-    let stages = &trace.stages[..=end.context("missing publication")?];
+    let stages = published(trace)?;
     let proof = stages.iter().rposition(|s| s.action == Action::Prove);
     let stages = &stages[proof.context("missing evidence stage")?..];
     let [prove, verify, review, publish] = stages else {
@@ -138,13 +124,8 @@ pub(crate) fn update_scope(
 }
 
 fn verify_stages(trace: &Trace, failure: &str, finders: &[String]) -> Result<()> {
-    let end = trace
-        .stages
-        .iter()
-        .position(|s| s.action == Action::Publish)
-        .context("missing publication")?;
     let is_kept = |stage: &&journal::Stage| stage.result != "parted";
-    let stages = Vec::from_iter(trace.stages[..=end].iter().filter(is_kept));
+    let stages = Vec::from_iter(published(trace)?.iter().filter(is_kept));
     let last = |action| {
         stages
             .iter()
@@ -188,7 +169,15 @@ fn verify_stages(trace: &Trace, failure: &str, finders: &[String]) -> Result<()>
     ensure!(stages.next().is_none(), "extra evidence");
     let related: Vec<_> = finders.iter().chain(trace.writers()).cloned().collect();
     validate_review((finders, &related), author, judge, reviewer)?;
-    validate_checks(prove, verify, failure)
+    assert!(!failure.is_empty());
+    ensure!(
+        has_shown(prove, failure)
+            && verify.replays.len() == REPLAYS
+            && verify.replays.iter().all(|r| r == "pass"),
+        "reproduction mismatch"
+    );
+    ensure!(suite_held(verify), "project checks incomplete");
+    Ok(())
 }
 
 fn validate_review(
@@ -215,16 +204,10 @@ pub(super) fn has_shown(prove: &crate::Meter, failure: &str) -> bool {
     prove.replays.len() == REPLAYS && prove.replays.iter().all(|r| *r == expected)
 }
 
-fn validate_checks(prove: &crate::Meter, verify: &crate::Meter, failure: &str) -> Result<()> {
-    assert!(!failure.is_empty());
-    ensure!(
-        has_shown(prove, failure)
-            && verify.replays.len() == REPLAYS
-            && verify.replays.iter().all(|r| r == "pass"),
-        "reproduction mismatch"
-    );
-    ensure!(suite_held(verify), "project checks incomplete");
-    Ok(())
+fn published(trace: &Trace) -> Result<&[journal::Stage]> {
+    let stages = &trace.stages;
+    let end = stages.iter().position(|s| s.action == Action::Publish);
+    Ok(&stages[..=end.context("missing publication")?])
 }
 
 fn suite_held(verify: &crate::Meter) -> bool {
