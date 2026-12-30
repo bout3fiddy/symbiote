@@ -3,9 +3,11 @@ use serde::{Deserialize, Serialize};
 use std::cmp::Reverse;
 use std::collections::BTreeSet;
 
+pub const FIXES_PER_FILE_MAX: usize = 3;
 pub const LISTED_MAX: usize = 3;
 const MINUTE_MS: u64 = 60_000;
 const _: () = assert!(LISTED_MAX > 1);
+const _: () = assert!(FIXES_PER_FILE_MAX > 1);
 
 pub const fn room(one: usize, bugs: usize) -> usize {
     assert!(one > 0);

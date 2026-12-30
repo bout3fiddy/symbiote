@@ -20,6 +20,11 @@ pub(super) fn replay(case: Sample) -> Result<()> {
         after: "Math.max(limit, n)",
         ..first
     };
+    together(first, second)?;
+    watched(first, second)
+}
+
+fn watched(first: Sample, second: Sample) -> Result<()> {
     let dir = tempdir()?;
     let origin = init(dir.path(), first)?;
     origin.git(&["config", "receive.denyCurrentBranch", "ignore"])?;
@@ -32,6 +37,7 @@ pub(super) fn replay(case: Sample) -> Result<()> {
     let old = repo.base()?.head;
     let words = "a number below the limit comes back";
     report(repo, words, Some(second.path), Some(PROBE.to_owned()))?;
+    wait_for_main(repo, second)?;
     let mut host = MemHost {
         main: old.clone(),
         real: Some(Repo::open(&repo.root)?),
@@ -40,8 +46,6 @@ pub(super) fn replay(case: Sample) -> Result<()> {
     };
     let mut probe = RebaseProbe::new(first, Verdict::Approve)?;
     for _ in 0..SETTLE_STEPS_MAX {
-        let next = again(repo, second, 1)?;
-        assert!(next.is_none(), "worked on a file whose fix isn't on main");
         if host.merges > 0 {
             break;
         }
@@ -71,7 +75,31 @@ pub(super) fn replay(case: Sample) -> Result<()> {
         "built on the main before the fix"
     );
     host.told.insert(old, Gate::Passed);
-    turns_red(repo, (id, next.ticket.id), &mut host, &mut probe)
+    turns_red(repo, (id, next.ticket.id), &mut host, &mut probe)?;
+    repo.git(&["merge", "-q", "--ff-only", &host.main])?;
+    repo.git(&["revert", "--no-edit", &new])?;
+    let source = fixture_text(repo.root.join(first.path))?;
+    assert_eq!(source, TWO.replace(second.before, second.after));
+    let inv = repo.discover(Some(first.runtime))?;
+    let plan = repo.plan_for_target(inv, first.runtime, first.path, None, None)?;
+    assert_eq!(plan.guards.len(), 1);
+    assert_eq!(plan.guards[0].0, next.ticket.id);
+    Ok(())
+}
+
+fn wait_for_main(repo: &Repo, second: Sample) -> Result<()> {
+    let mut team = script(second)?;
+    team.model.calls = 1;
+    let mut emit = |_| {};
+    let mut ctl = intent::controller(repo, &mut emit);
+    for action in [Action::Prove, Action::Judge] {
+        let task = ctl
+            .pick(&mut Held::new(), MODELS)?
+            .context("missing proof")?;
+        assert_eq!(repo.working()?[0].action, action);
+        assert!(ctl.work(task, &mut team)?.is_continue());
+    }
+    Ok(())
 }
 
 fn again(repo: &Repo, case: Sample, calls: usize) -> Result<Option<Record>> {
@@ -112,5 +140,65 @@ fn turns_red(
     let (settled, _) = follow(repo, second, host, probe)?;
     assert_eq!((&*settled, host.merges), ("landed", 2));
     assert_eq!(probe.verify_calls, 0, "proved again on the same main");
+    Ok(())
+}
+
+fn together(first: Sample, second: Sample) -> Result<()> {
+    let dir = tempdir()?;
+    let first = tested::with_tests(first);
+    let repo = init(dir.path(), first)?;
+    let path = "range.test.ts";
+    let header = "import { test, expect } from 'bun:test'\nimport * as range from './range'\n";
+    intent::commit(&repo, path, Some(header))?;
+    hardening::switch_on(&repo)?;
+    crate::delivery::preflight(&repo)?;
+    let edit = |case: Sample, name: &str, call: &str| {
+        let test = format!("test('{name}', () => expect(range.{call}).toBe(9))\n");
+        let mut edit = edits(&[[case.path, case.before, case.after], [path, "", &test]]);
+        edit["test"] = json!(name);
+        edit["invariant"] = json!("Respect the limit.");
+        edit
+    };
+    let upper = edit(first, "upper", "clampToMaximum(12, 9)");
+    let mut team = redone::team(first, upper, false)?;
+    let mut emit = |_| {};
+    let mut ctl = intent::controller(&repo, &mut emit);
+    repo.add_row(&resume::found(first, None)?.draft())?;
+    for action in [Action::Prove, Action::Judge, Action::Repair, Action::Verify] {
+        let task = ctl
+            .pick(&mut Held::new(), MODELS)?
+            .context("missing work")?;
+        assert_eq!(repo.working()?[0].action, action);
+        assert!(ctl.work(task, &mut team)?.is_continue());
+    }
+    let review = ctl.pick(&mut Held::new(), MODELS)?.context("no review")?;
+    assert_eq!(repo.working()?[0].action, Action::Review);
+    let one = review.run;
+    repo.add_row(&resume::found(second, None)?.draft())?;
+    let lower = edit(second, "lower", "raiseToMinimum(3, 9)");
+    let two = redone::round(&repo, second, lower, false)?;
+    assert_eq!(two.outcome, Outcome::Ready);
+    assert_ne!(one, two.ticket.id);
+    assert_eq!(repo.working()?[0].id, one);
+    assert!(ctl.work(review, &mut team)?.is_break());
+    let mut probe = RebaseProbe::new(first, Verdict::Approve)?;
+    let mut host = MemHost::at(repo.base()?.head);
+    for id in [one, two.ticket.id] {
+        let base = host.main.clone();
+        assert_eq!(
+            follow(&repo, id, &mut host, &mut probe)?,
+            ("landed".into(), 0)
+        );
+        assert_eq!(repo.inspect(id, false)?["run"]["base"]["head"], base);
+        repo.git(&["merge", "-q", "--ff-only", &host.main])?;
+    }
+    assert_eq!(
+        (host.merges, probe.dispatches, probe.verify_calls),
+        (2, 3, 1)
+    );
+    let tests = fixture_text(repo.root.join(path))?;
+    for name in ["upper", "lower"] {
+        assert_eq!(tests.matches(name).count(), 1);
+    }
     Ok(())
 }

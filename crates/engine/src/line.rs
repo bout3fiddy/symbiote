@@ -24,6 +24,7 @@ pub use symbiote_core::intent::Said;
 use symbiote_core::intent::{self, ACTION_CHARS_MAX, Hint, PLACES_MAX, plain, settled};
 use symbiote_core::line::{Kind, Last, OPEN_MAX, Rank, Seats, Waiting, is_quiet, line_up};
 use symbiote_core::pace::DAY_MS;
+use symbiote_core::pile::FIXES_PER_FILE_MAX;
 use symbiote_core::{Action, Claim, Outcome, Severity};
 pub use told::Told;
 pub(crate) use told::{drop_bug, hand_over, unused};
@@ -154,7 +155,9 @@ const DRAFTED: &str = "(EXISTS (SELECT 1 FROM stage
 const BEHIND: &str = "kind = 'proof' AND body -> '$.step.repair' IS NOT NULL
     AND (run IN (SELECT own FROM carried) OR EXISTS (SELECT 1 FROM held
         WHERE lead <> run AND path = (SELECT record ->> '$.run.target' FROM run AS own
-            WHERE own.id = line.run) AND (at < line.id OR NOT DRAFTED)))";
+            WHERE own.id = line.run) AND (at < line.id OR NOT DRAFTED)
+        GROUP BY path HAVING count(DISTINCT lead) >= FIXES_PER_FILE_MAX
+            OR max(lead IN (SELECT lead FROM updating))))";
 const HELD: &str = "open (lead, at, is_free) AS MATERIALIZED (
         SELECT run, iif(kind = 'proof' AND state = 'waiting', id, 0),
             body ->> '$.merged_nr' IS NOT NULL
@@ -167,6 +170,10 @@ const HELD: &str = "open (lead, at, is_free) AS MATERIALIZED (
         SELECT value ->> '$.run', value ->> '$.target', lead, at, is_free
         FROM open JOIN run ON run.id = lead, json_each(
             coalesce(proof -> '$.candidate.proof.rest', proof -> '$.proof.rest'))
+    ), updating (lead, manifest, lockfile) AS MATERIALIZED (
+        SELECT run, body ->> '$.update.manifest', body ->> '$.update.lockfile' FROM line
+        WHERE kind = 'bug' AND state = 'taken' AND body ->> '$.update' IS NOT NULL
+            AND (run IN (SELECT run FROM next) OR run IN (SELECT lead FROM open WHERE NOT is_free))
     ), held (path, lead, at) AS MATERIALIZED (
         SELECT record ->> '$.run.target', lead, at FROM open JOIN run ON run.id = lead
         WHERE NOT is_free AND lead NOT IN (SELECT own FROM carried)
@@ -174,8 +181,8 @@ const HELD: &str = "open (lead, at, is_free) AS MATERIALIZED (
         FROM open JOIN run ON run.id = lead, json_each(record, '$.changed')
         WHERE NOT is_free AND lead NOT IN (SELECT own FROM carried)
         UNION SELECT path, lead, at FROM carried WHERE NOT is_free
-        UNION SELECT body ->> '$.update.lockfile', run, 0 FROM line JOIN next USING (run)
-        WHERE kind = 'bug' AND state = 'taken' AND body ->> '$.update.lockfile' IS NOT NULL
+        UNION SELECT manifest, lead, 0 FROM updating
+        UNION SELECT lockfile, lead, 0 FROM updating
     )";
 const OFFERED: &str = "SELECT json_object('id', id, 'run', run, 'tries', tries, 'harm', up.harm,
         'misses', misses, 'looks', coalesce(looks, 0), 'added_ms', added_ms,
@@ -613,6 +620,7 @@ pub(crate) fn climbing(due: &str, told: &str) -> String {
 
 pub(crate) fn holding(sql: &str) -> String {
     let told = sql.replace("BEHIND", BEHIND).replace("HELD", HELD);
+    let told = told.replace("FIXES_PER_FILE_MAX", &FIXES_PER_FILE_MAX.to_string());
     let told = told.replace("COLLECTED", COLLECTED);
     assert!(!DRAFTED.contains("DRAFTED"));
     assert!(told.contains("DRAFTED"));

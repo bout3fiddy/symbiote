@@ -324,11 +324,15 @@ fn shared_lock(repo: &Repo) -> Result<()> {
         .context("no update")?;
     assert_eq!(repo.above(row)?[0].run, Some(first.run));
     let beside = "INSERT INTO line (kind, words, body, added_by, same) SELECT kind, words,
-        json_set(body, '$.update.manifest', 'a/package.json', '$.update.package', 'left',
-            '$.target', 'a/package.json', '$.update.lockfile', ?2), added_by, ?2
+        json_set(body, '$.update.manifest', ?3, '$.update.package', 'left',
+            '$.target', ?3, '$.update.lockfile', ?2), added_by, ?2
         FROM line WHERE id = ?1";
-    for path in ["bun.lock", "other.lock"] {
-        assert_eq!(repo.write(beside, (row, path))?, 1);
+    for (lock, manifest) in [
+        ("bun.lock", "a/package.json"),
+        ("second.lock", "package.json"),
+        ("other.lock", "a/package.json"),
+    ] {
+        assert_eq!(repo.write(beside, (row, lock, manifest))?, 1);
     }
     let ready = || -> Result<usize> {
         let offered = repo.offered(now_ms()?)?;
@@ -336,7 +340,7 @@ fn shared_lock(repo: &Repo) -> Result<()> {
     };
     assert_eq!(ready()?, 1, "only the independent lock is free");
     assert!(controller.work(first, &mut team)?.is_break());
-    assert_eq!(ready()?, 2, "a deferred update still holds the lock");
+    assert_eq!(ready()?, 3, "a deferred update still holds the lock");
     Ok(())
 }
 

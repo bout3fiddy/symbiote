@@ -62,6 +62,7 @@ pub(super) fn replay() -> Result<()> {
         each_spent,
         asked_only,
         critical_alone,
+        beside,
         gone_before,
         cut_at_each_save,
         clock,
@@ -364,11 +365,11 @@ fn drive_with<W: Workers>(
     };
     for _ in 0..STEPS_MAX {
         before(workers)?;
-        let Some(task) = controller.pick(&mut held, MODELS)? else {
-            if repo.land_latest()?.is_none() {
-                return Ok(());
-            }
+        if repo.land_latest()?.is_some() {
             continue;
+        }
+        let Some(task) = controller.pick(&mut held, MODELS)? else {
+            return Ok(());
         };
         let run = task.run;
         match controller.work(task, workers)? {
@@ -927,6 +928,34 @@ fn critical_alone() -> Result<()> {
     let ends = repo.read::<(String, String)>(ends, [])?;
     assert_eq!(ends, [("one".into(), "landed".into())], "critical waited");
     all_landed(&repo)
+}
+
+fn beside() -> Result<()> {
+    use symbiote_core::pile::FIXES_PER_FILE_MAX;
+    let dir = tempdir()?;
+    let bugs = TITLES.map(|title| (title, Severity::Critical));
+    let repo = project(dir.path(), SOURCE, &bugs)?;
+    tell(&repo, SOURCE, &[("const", Severity::Critical)])?;
+    prove(&repo, &mut Hands::default(), bugs.len() + 1)?;
+    let mut emit = |_| {};
+    let mut controller = super::intent::controller(&repo, &mut emit);
+    controller.options = hunting(0);
+    let mut held = Held::new();
+    let mut started = vec![];
+    for _ in 0..FIXES_PER_FILE_MAX {
+        let task = controller
+            .pick(&mut held, MODELS)?
+            .context("a free writer")?;
+        started.push(task.run);
+    }
+    assert_eq!(repo.working()?.len(), FIXES_PER_FILE_MAX);
+    assert!(controller.pick(&mut held, MODELS)?.is_none());
+    assert!(repo.piles()?.piles.is_empty());
+    assert_eq!(repo.recover(&|_| false)?, started);
+    wake(&repo)?;
+    let left = repo.unfinished()?.into_iter().map(|run| run.id);
+    assert!(left.eq(started), "lost a draft or let another pass it");
+    Ok(())
 }
 
 fn gone_before() -> Result<()> {
