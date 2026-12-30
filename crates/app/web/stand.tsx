@@ -30,11 +30,6 @@ export function scene_of(text: string, found: Hop, path: string): Scene {
   return { key, rows, steps: steps_of(rows, ['now']), beat_ms: hits.length ? find_ms : read_ms, none: '' }
 }
 
-export function scene_changed(rows: Line[], path: string): Scene {
-  const steps = steps_of(rows, ['add', 'cut']).slice(-1)
-  return { key: `changed ${path}`, rows, steps, beat_ms: read_ms, none: '' }
-}
-
 export function Stand({ scene, does, wears, seed }: { scene: Scene; does: string; wears: string; seed: number }) {
   const [step, walk] = useState(0)
   const box = useRef<HTMLDivElement>(null)

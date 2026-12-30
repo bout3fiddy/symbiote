@@ -1,11 +1,10 @@
 import type { ComponentChildren } from 'preact'
 import { useEffect, useMemo, useRef, useState } from 'preact/hooks'
 import type { Facts } from '../facts'
-import { ago, base, file_of, many, since, span, stage_means, stages, step_names, time } from '../facts'
-import { severity_of } from '../health'
+import { base, file_of, many, since, span, stage_means, stages, step_names, time } from '../facts'
 import { title_of } from '../invariants'
 import { to_inside } from '../links'
-import { Agent, Band, Lines, Passenger, Row, State, Words } from '../parts'
+import { Agent, Band, Lines, Row, Words } from '../parts'
 import type { Box, Stop } from '../queue'
 import { box_most, boxes_of, landed_in, log_of, pile, stops_at } from '../queue'
 import type { Seats as Seated } from '../crowd'
@@ -26,56 +25,25 @@ const beats = 4
 const queue_top = 14
 const [crew_wide, crew_tight, tight_under] = [6, 4, 110]
 const crew_narrow = 3
-const rows_most = 6
 const [names_wide, names_narrow] = [4, 3]
-const boxes_most = 12
 const large_from = 140
 
 function Seats({ taken, places }: { taken: number; places: number }) {
   return <span class="seats" role="img" aria-label={`${taken} of ${places} places in use`}>{Array.from({ length: places }, (_, k) => <i key={k} data-on={k < taken ? '' : undefined} />)}</span>
 }
 
-function Inside({ stop, now, is_past }: { stop: Stop; now: number; is_past: boolean }) {
-  const { action, waiting, working } = stop
-  const own = useRef<HTMLDivElement>(null)
-  useEffect(() => own.current!.scrollIntoView({ block: 'nearest', behavior: 'smooth' }), [action])
+function Aboard({ stop, now, is_past }: { stop: Stop; now: number; is_past: boolean }) {
+  const { action, working } = stop
+  if (!working.length) return <></>
   return (
-    <div class="aboard" ref={own}>
-      <section>
-        <Words firm>{working.length ? `At work in ${step_names[action]}` : `Nobody is at work in ${step_names[action]}`}</Words>
-        <div class="list">{working.slice(0, rows_most).map((run, k, all) => <Row key={run.id} href={to_inside('run', run.id)} lead={<Agent size={28} does={step_names[action]!} seed={run.id} />} title={file_of(run)} note={run.title ?? ''} end={is_past ? <span /> : <Words kind="small" tone="quiet">{span(now - since(run))}</Words>} last={k === all.length - 1} />)}</div>
-        {working.length > rows_most && <Words kind="small" tone="quiet">{`and ${working.length - rows_most} more`}</Words>}
-      </section>
-      <section>
-        <Words firm>{waiting.length ? `Waiting for ${step_names[action]}, the longest wait first` : `Nothing waits for ${step_names[action]}`}</Words>
-        <div class="list">{waiting.slice(0, rows_most).map(({ row, title, file, from_ms }, k, all) => <Row key={row.id} href={row.run ? to_inside('run', row.run) : file ? to_inside('file', file) : ''} title={title || base(file) || 'A bug that is settled now'} note={`${title && file ? `${base(file)}, ` : ''}waiting ${span(now - from_ms)}, found ${ago(row.found_ms, now)}`} end={row.harm ? <State kind={severity_of(row.harm)} /> : <span />} last={k === all.length - 1} />)}</div>
-        {waiting.length > rows_most && <Words kind="small" tone="quiet">{`and ${waiting.length - rows_most} more`}</Words>}
-      </section>
-    </div>
+    <section class="twig-list" data-twig="">
+      {working.map((run, k, all) => <div key={run.id} data-run={run.id}><Row href={to_inside('run', run.id)} lead={<Agent size={28} does={step_names[action]!} wears={step_names[action]!} seed={run.id} />} title={base(run.file)} note="" end={is_past ? <span /> : <Words kind="small" tone="quiet">{span(now - since(run))}</Words>} last={k === all.length - 1} /></div>)}
+    </section>
   )
 }
 
 const named = (box: Box, names: Map<number, string>) => (box.rule ? names.get(box.rule) ?? 'Same rule' : base(box.file) || 'No file')
 const link_of = ({ rule, file }: Box) => (rule ? to_inside('rule', rule) : file ? to_inside('file', file) : '')
-
-function Boxes({ boxes, names, now }: { boxes: Box[]; names: Map<number, string>; now: number }) {
-  const own = useRef<HTMLDivElement>(null)
-  useEffect(() => own.current!.scrollIntoView({ block: 'nearest', behavior: 'smooth' }), [])
-  const more = boxes.length - boxes_most
-  return (
-    <div class="aboard" ref={own}>
-      {[0, rows_most].map((from) => (
-        <section key={from}>
-          <div class="list">{boxes.slice(from, from + rows_most).map((box, k, all) => {
-            const left = box.leaves_ms ? box.leaves_ms - now : 0
-            return <Row key={box.id} href={link_of(box)} lead={<span class="together">{box.waits.map(({ row }) => <Passenger key={row.id} size={14} harm={severity_of(row.harm)} seed={row.id} />)}</span>} title={named(box, names)} note={many(box.waits.length, 'bug')} end={left > 0 ? <Words kind="small" tone="quiet">{span(left)}</Words> : <span />} last={k === all.length - 1} />
-          })}</div>
-          {from > 0 && more > 0 && <Words kind="small" tone="quiet">{`and ${more} more`}</Words>}
-        </section>
-      ))}
-    </div>
-  )
-}
 
 type Moment = { from: number; stops: Stop[] }
 
@@ -192,7 +160,11 @@ export function Pipeline({ facts, now, narrow, ends, chart }: { facts: Facts; no
     return { from, stops: stops_at(log, from) }
   }), [log])
   use_play(plays, moment, move, play)
-  useEffect(() => { if (plays && narrow) turn('') }, [plays])
+  useEffect(() => {
+    if (!plays || !narrow) return
+    turn('')
+    follow(0)
+  }, [plays])
   const beat = is_past ? Math.floor(moment * beats) / beats : moments
   const at = held.current - (moments - beat) * moment_ms
   const stops = useMemo(() => stops_at(log, at), [log, at])
@@ -217,12 +189,11 @@ export function Pipeline({ facts, now, narrow, ends, chart }: { facts: Facts; no
   const places = facts.yard.places ?? 0
   const [followed, follow] = useState(0)
   const kept_at = useRef('')
-  const agent = narrow ? undefined : facts.yard.runs.get(followed)
+  const agent = facts.yard.runs.get(followed)
   const agent_at = stops.find(({ waiting, working }) => working.some(({ id }) => id === followed) || waiting.some(({ row }) => row.run === followed))?.action
-  if (agent_at) kept_at.current = agent_at
-  const grown = narrow ? '' : agent ? kept_at.current : open
+  if (agent_at && !(narrow && kept_at.current)) kept_at.current = agent_at
+  const grown = agent ? kept_at.current : open
   const branch = stops.findIndex(({ action }) => action === grown)
-  const chosen = narrow ? stops.find(({ action }) => action === open) : undefined
   const crowd = useMemo(() => <Crowd stops={stops} spots={spots} at={at} centred={!narrow} held={{ stop: piled, seats }} grow={grow} />, [stops, spots, narrow, seats.join(), grow])
   const metro = useMemo(() => stops.map(({ action, waiting, working }, k) => {
     const is_pile = action === pile
@@ -230,7 +201,7 @@ export function Pipeline({ facts, now, narrow, ends, chart }: { facts: Facts; no
     const is_last = action === 'publish'
     const by = is_last ? landed.now - landed.before : waiting.length - before[k]!.waiting.length
     const hour = is_last ? `${landed.now} merged in the last hour, ${turned(by)} than the hour before` : `${turned(by)} waiting than an hour ago`
-    const says = is_pile ? `Pile: ${many(waiting.length, 'proven bug')} waiting for up to two others in the same file or with the same rule, ${hour}` : `${name}, ${stage_means[action]!.toLowerCase()}: ${waiting.length} waiting, ${working.length} at work. ${hour}`
+    const says = is_pile ? `Pile: ${many(waiting.length, 'proven bug')} waiting for others in the same file or with the same rule, ${hour}` : `${name}, ${stage_means[action]!.toLowerCase()}: ${waiting.length} waiting, ${working.length} at work. ${hour}`
     const press = () => {
       follow(0)
       turn(open === action && !followed ? '' : action)
@@ -245,7 +216,7 @@ export function Pipeline({ facts, now, narrow, ends, chart }: { facts: Facts; no
           <span class="count"><Words kind="figure">{String(waiting.length)}</Words><span class="turns-by" data-off={plays ? '' : undefined}>{is_last && <Landed count={landed.now} />}<Change by={by} more_is_good={is_last} /></span></span>
         </button>
         <div class="queue" style={{ height: narrow ? deep[k] : deepest }} />
-        <button class="stop" onClick={press} aria-expanded={(narrow ? open : grown) === action} aria-label={says}><i /></button>
+        <button class="stop" onClick={press} aria-expanded={grown === action} aria-label={says}><i /></button>
         {is_pile ? <Piled boxes={boxes} names={names} most={narrow ? names_narrow : names_wide} /> : <Platform followed={followed} name={name} working={working} cells={narrow ? crew_narrow : wide_of(0) < tight_under ? crew_tight : crew_wide} stuck={!plays && waiting.length > 0 && !working.length} now={is_past ? 0 : now} />}
       </li>,
     ]
@@ -256,12 +227,14 @@ export function Pipeline({ facts, now, narrow, ends, chart }: { facts: Facts; no
     : !here ? chart(null, [])
     : grown === pile ? <div data-twig="">{piles}</div>
     : grown === 'publish' ? ends['publish']
+    : narrow ? <><Aboard stop={here} now={at} is_past={is_past} />{(here.waiting.length > 0 || !here.working.length) && <Waiting stop={here} now={at} />}{ends[grown]}</>
     : here.working.length ? <>{chart(here.working.map(({ id }) => id), [])}{ends[grown]}</> : <Waiting stop={here} now={at} />
   const pick = (e: MouseEvent) => {
     const id = Number((e.target as Element).closest('[data-run]')?.getAttribute('data-run') ?? 0)
-    if (!id || narrow || e.metaKey || e.ctrlKey) return
+    if (!id || e.metaKey || e.ctrlKey) return
     e.preventDefault()
     e.stopPropagation()
+    if (id !== followed) kept_at.current = ''
     follow(id === followed ? 0 : id)
   }
   return (
@@ -274,9 +247,8 @@ export function Pipeline({ facts, now, narrow, ends, chart }: { facts: Facts; no
         </div>
       </div>
       <Past day={day} at={moment} turn={move} plays={plays} play={play} />
-      <div class="tracks" ref={line}><div class="deck"><Band pad={false}>{[]}</Band></div><ol class="metro">{metro}</ol>{crowd}</div>
-      {narrow ? piles : spots.length > 0 && <Branch name={agent ? `run ${followed}` : grown} spots={branch < 0 ? spots.filter((_, k) => stops[k]!.working.length > 0) : [spots[branch]!]} whole={branch >= 0} is_past={is_past}>{shown}</Branch>}
-      {chosen?.action === pile ? <Boxes boxes={boxes} names={names} now={at} /> : chosen && <Inside stop={chosen} now={at} is_past={is_past} />}
+      <div class="tracks" ref={line}><div class="deck"><Band pad={false}>{[]}</Band></div><ol class="metro">{metro.map((each, k) => [each, narrow && k === branch && <li key={`${grown} ${followed}`} class="opened"><div class="twigs">{shown}</div></li>])}</ol>{crowd}</div>
+      {narrow ? !agent && chart(null, []) : spots.length > 0 && <Branch name={agent ? `run ${followed}` : grown} spots={branch < 0 ? spots.filter((_, k) => stops[k]!.working.length > 0) : [spots[branch]!]} whole={branch >= 0} is_past={is_past}>{shown}</Branch>}
     </div>
   )
 }

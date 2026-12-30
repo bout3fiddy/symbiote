@@ -18,7 +18,9 @@ import { use_told } from './shared'
 type Tag = { nr: number; x: number; y: number }
 
 const steps_most = 12
-const inset = 42
+const [step_least, sooner_wide] = [64, 40]
+const [inset, inset_small] = [42, 20]
+const small_under = 700
 const walk_ms = 1100
 const bugs_most = 8
 const refused = new Set(['rejected', 'checks_failed', 'did_not_fail', 'inconsistent', 'invalid_probe', 'no_valid_edit', 'failed', 'wrong_invariant'])
@@ -33,9 +35,9 @@ function bugs_of(facts: Facts, run: Run): BugRow[] {
 const tone_of = ({ result, ms }: Step) => (ms === null || result === 'pending' ? 'now' : refused.has(result) ? 'bad' : cut_short.has(result) ? 'cut' : 'good')
 const word_of = { now: 'at work', bad: 'turned down', cut: 'cut short', good: 'done' }
 
-function Life({ run, now }: { run: Run; now: number }) {
+function Life({ run, now, wide }: { run: Run; now: number; wide: number }) {
   const all = tries(run).filter(({ action, started_ms }) => step_names[action] && started_ms <= now)
-  const shown = all.slice(-steps_most)
+  const shown = all.slice(-Math.max(3, Math.min(steps_most, Math.floor((wide - sooner_wide) / step_least))))
   const more = all.length - shown.length
   return (
     <ol class="life" style={{ gridTemplateColumns: `repeat(${shown.length}, minmax(0, 1fr))` }} aria-label="Its life so far">
@@ -87,10 +89,10 @@ function Numbered({ sheets, children }: { sheets: Sheet[]; children: ComponentCh
 export function Journey({ facts, run, now, is_past, close, chart }: { facts: Facts; run: Run; now: number; is_past: boolean; close: () => void; chart: (ids: number[], lit: string[], at?: string, does?: string) => ComponentChildren }) {
   const live = use_live(facts).get(run.id)
   const own = useRef<HTMLElement>(null)
-  useEffect(() => own.current!.scrollIntoView({ block: 'nearest', behavior: 'smooth' }), [])
+  useEffect(() => own.current!.scrollIntoView({ block: own.current!.clientWidth < small_under ? 'start' : 'nearest', behavior: 'smooth' }), [])
   const [wide, measure] = useState(0)
   useLayoutEffect(() => {
-    const read = () => own.current && measure(own.current.clientWidth - 2 * inset)
+    const read = () => own.current && measure(own.current.clientWidth - 2 * (own.current.clientWidth < small_under ? inset_small : inset))
     const watch = new ResizeObserver(() => requestAnimationFrame(read))
     watch.observe(own.current!)
     read()
@@ -141,7 +143,7 @@ export function Journey({ facts, run, now, is_past, close, chart }: { facts: Fac
           <a class="link" href={to_inside('run', run.id)}><Words kind="small" firm>Code</Words></a>
           <Press icon="close" says="Show every agent" press={close} />
         </div>
-        <Life run={run} now={now} />
+        {wide > 0 && <Life run={run} now={now} wide={wide} />}
         {!is_past && wide > 0 && <div class="in-step"><Desk facts={facts} visits={visits} sheets={sheets} at={spot} head={told?.run.run.base.head ?? ''} changes={changes} does={seen} wears={step} seed={run.id} wide={wide} /></div>}
       </section>
       <Numbered sheets={sheets}>{chart([run.id], lit, there, seen)}</Numbered>

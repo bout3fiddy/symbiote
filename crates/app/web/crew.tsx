@@ -152,22 +152,6 @@ export function Moving({ facts, workers, small, children }: { facts: Facts; work
   return <Crew small={small ?? false} workers={moved(workers, use_live(facts))}>{children}</Crew>
 }
 
-export function Elsewhere({ facts }: { facts: Facts }) {
-  const lives = use_live(facts)
-  const out = facts.going.filter((run) => !facts.by_path.has(lives.get(run.id)?.place || run.file))
-  if (!out.length) return null
-  return (
-    <div class="elsewhere">
-      <Words kind="small" tone="quiet">Outside the map</Words>
-      {out.map((run) => {
-        const live = lives.get(run.id)
-        const said = live ? said_of(live.now) : `${stage_of(run)}, ${file_of(run)}`
-        return <a key={run.id} class="one" href={to_inside('run', run.id)} title={said} aria-label={said}><Agent does={live ? look_of(live.now.verb, stage_of(run)) : stage_of(run)} wears={stage_of(run)} seed={run.id} size={22} /></a>
-      })}
-    </div>
-  )
-}
-
 export function Guide({ tab, low, busy }: { tab: string; low: boolean; busy: boolean }) {
   const body = useRef<HTMLSpanElement>(null)
   const last = useRef<{ tab: string; low: boolean; spot: Spot } | null>(null)

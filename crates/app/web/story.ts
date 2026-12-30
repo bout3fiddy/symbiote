@@ -41,7 +41,8 @@ export function event(run: Run, step: Step, k: number, told: Told | null): { tit
   const tests = (stage?.meter?.checks ?? []).filter((c) => c.phase === 'probe')
   const failed = tests.filter((c) => c.code !== 0).length
   const extra = told ? proof_of(told) : null
-  const title = run.title ?? (said || 'no name given')
+  const known_as = run.title ?? said
+  const title = known_as ? `: ${known_as}` : ''
   const found: Record<string, [string, string, Tone]> = {
     'simulate passed': ['The project’s simulator ran without a failure', '', 'dim'],
     'simulate found': ['The project’s simulator noticed a failure', '', 'dim'],
@@ -54,10 +55,10 @@ export function event(run: Run, step: Step, k: number, told: Told | null): { tit
     'find no_finding': ['Found no file this could be about', said, 'dim'],
     'baseline passed': ['No bug that was fixed before is back', '', 'dim'],
     'baseline duplicate': ['A bug that was fixed before is back, and its new fix is on the way', '', 'dim'],
-    'baseline recurrence': [`A bug that was fixed before is back: ${title}`, run.story ?? '', 'bug'],
+    'baseline recurrence': [`A bug that was fixed before is back${title}`, run.story ?? '', 'bug'],
     'find located': ['Found the file this is about', '', 'dim'],
-    'hunt found': [`Suspected a bug: ${title}`, run.story ?? '', 'bug'],
-    'hunt existing_test': [`One of the project’s own tests shows a bug: ${title}`, run.story ?? '', 'bug'],
+    'hunt found': [`Suspected a bug${title}`, run.story ?? '', 'bug'],
+    'hunt existing_test': [`One of the project’s own tests shows a bug${title}`, run.story ?? '', 'bug'],
     'hunt duplicate': ['Found only a bug that was known already', '', 'dim'],
     'hunt no_finding': [`Read ${base(run.file)} and found nothing wrong`, told?.run.covered ?? '', 'good'],
     'prove reproduced': [tests.length ? `A new test failed ${failed} out of ${tests.length} times, which proves the bug` : 'A new test failed, which proves the bug', '', 'bug'],
