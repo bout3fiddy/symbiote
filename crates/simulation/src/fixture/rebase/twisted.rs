@@ -54,12 +54,16 @@ pub(super) fn replay(case: Sample) -> Result<()> {
         };
         let mut probe = RebaseProbe::new(case, Verdict::Approve)?;
         probe.twist = Some(twist);
-        if twist == Twist::Dirty {
+        if matches!(twist, Twist::Dirty | Twist::Past) {
+            host.branch_running = twist == Twist::Past;
             for _ in 0..SETTLE_STEPS_MAX {
                 let step = deliver(&repo, id, &mut host, &mut probe)?;
                 assert!(step["pending"].is_object(), "blamed for main: {step}");
             }
-            assert_eq!((probe.verify_calls, host.merges), (2, 0));
+            assert_eq!(host.merges, 0);
+        }
+        if twist == Twist::Dirty {
+            assert_eq!(probe.verify_calls, 2);
             probe.twist = None;
             advance(&repo, case, Change::Disjoint)?;
             host.main = repo.base()?.head;

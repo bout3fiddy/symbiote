@@ -165,8 +165,7 @@ pub fn recheck(
         return Some(Step::Stop(Outcome::Rejected));
     }
     let step = match last {
-        Some((Action::Verify, None)) if repeated => return None,
-        Some((_, None)) if repeated => Step::Stop(Outcome::Stale),
+        Some((_, None)) if repeated => return None,
         Some((Action::Verify, None)) => Step::Verify(fix),
         Some((action, None)) => {
             assert_eq!(action, Action::Prove);

@@ -192,7 +192,7 @@ impl Repo {
         Ok((joins && !self.is_update(&trace)?).then_some(trace))
     }
 
-    fn is_update(&self, trace: &Trace) -> Result<bool> {
+    pub(super) fn is_update(&self, trace: &Trace) -> Result<bool> {
         assert!(trace.run.id > 0);
         assert!(trace.run.bug.is_none_or(|bug| bug > 0));
         let own = trace.run.bug.map(|bug| self.row(bug)).transpose()?;

@@ -1,7 +1,7 @@
 use super::shared::still_free;
 use super::*;
 use symbiote_core::accept::{Next, is_refused, overdue, withdraw};
-use symbiote_core::{Severity, Step as Check};
+use symbiote_core::{Action, Severity, Step as Check};
 
 const SETTLED_MAX: usize = 8;
 const REDS_SURE: usize = 3;
@@ -140,11 +140,9 @@ impl Repo {
         if is_open && unproven {
             assert!(!is_due || observed.current == fix.job.base);
             let trace = self.trace(fix.id)?.context("missing trace")?;
-            match self.recheck_step(&trace, &fix.job) {
-                Err(error) if !is_due && error.is::<Unfit>() => {}
-                Err(error) => return Err(error),
-                Ok(Some(Check::Publish(proven))) => self.rechecked(fix, &trace, &proven)?,
-                Ok(Some(Check::Stop(outcome)))
+            match self.next_check(&trace, &fix.job, &observed)? {
+                Some(Check::Publish(proven)) => self.rechecked(fix, &trace, &proven)?,
+                Some(Check::Stop(outcome))
                     if observed.next != Next::Rebase || outcome == Outcome::Rejected =>
                 {
                     let ended = self.close(fix, outcome, observed.gate, None)?;
@@ -165,6 +163,26 @@ impl Repo {
             return self.advance_rebase(fix, &main, remote, observed);
         }
         self.advance_delivery(fix, &main, remote, observed)
+    }
+
+    fn next_check(
+        &self,
+        trace: &Trace,
+        job: &Approval,
+        observed: &Observation,
+    ) -> Result<Option<Check>> {
+        assert!(job.proven_on.is_some());
+        let step = match self.recheck_step(trace, job) {
+            Err(error) if !observed.settling(job) && error.is::<Unfit>() => return Ok(None),
+            step => step?,
+        };
+        if step.is_some() || observed.gate != Gate::Passed {
+            return Ok(step);
+        }
+        let last = trace.last_recheck(job.rechecked_after);
+        assert!(matches!(last, Some((_, None))));
+        let is_over = last == Some((Action::Prove, None)) || self.is_update(trace)?;
+        Ok(is_over.then_some(Check::Stop(Outcome::Stale)))
     }
 
     fn advance_rebase(

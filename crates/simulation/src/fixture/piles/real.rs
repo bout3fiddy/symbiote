@@ -93,7 +93,8 @@ fn isolated(source: &Repo) -> Result<()> {
         const warm = () => {
             files.forEach(f => writeFileSync(f, 'ready'))
             const paths = files.map(f => resolve(f))
-            Bun.spawn(['sh', '-c', again, 'sh', ...paths], { stderr: 'ignore' }).unref()
+            const args = ['timeout', '60', 'sh', '-c', again, 'sh', ...paths]
+            Bun.spawn(args, { stderr: 'ignore' }).unref()
         }
         if (Bun.main.endsWith('/range.ts')) warm()
         export const late = { one: 0, two: 0 }

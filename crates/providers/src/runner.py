@@ -31,6 +31,9 @@ SPARE_BYTES = 512 * 1024 * 1024
 FILE_BYTES_MAX = 4 * 1024 * 1024 * 1024
 SANDBOX_ENTRIES_MAX = 4096
 KILLED = (-9, 137)
+GONE = (b"Z", b"X")
+STOPS_MAX = 100
+STOP_SECS = 0.05
 SIGNAL_CODES_MIN = 128
 BUSY = (errno.EAGAIN, errno.ENOMEM, errno.EMFILE, errno.ENFILE)
 FAULT = 75
@@ -69,6 +72,27 @@ def fault(name):
     raise SystemExit(FAULT)
 
 
+def left_in(session):
+    for stat in Path("/proc").glob("[0-9]*/stat"):
+        with suppress(OSError):
+            state, _, _, own = stat.read_bytes().rpartition(b")")[2].split()[:4]
+            if int(own) == session and state not in GONE:
+                yield int(stat.parent.name)
+
+
+def stop(session):
+    left = [-session]
+    for _ in range(STOPS_MAX):
+        for pid in left:
+            with suppress(ProcessLookupError):
+                os.kill(pid, signal.SIGKILL)
+        left = list(left_in(session))
+        if not left:
+            return
+        time.sleep(STOP_SECS)
+    fault("busy")
+
+
 def ended(args, seconds, log=subprocess.DEVNULL, env=None):
     child = None
     try:
@@ -83,8 +107,7 @@ def ended(args, seconds, log=subprocess.DEVNULL, env=None):
         fault("busy" if error.errno in BUSY else "not_started")
     finally:
         if child is not None:
-            with suppress(ProcessLookupError):
-                os.killpg(child.pid, signal.SIGKILL)
+            stop(child.pid)
             child.wait()
     if code in KILLED:
         fault("killed")
