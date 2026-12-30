@@ -526,7 +526,8 @@ pub(crate) fn resolve(machine: &dyn Machine, root: &Path, config: &Value) -> Res
 }
 
 pub(crate) fn script(config: &Value) -> Result<String> {
-    configured(config, include_str!("runner.py"))
+    let runner = format!("CHECK_SECS = {CHECK_SECS}\n{}", include_str!("runner.py"));
+    configured(config, &runner)
 }
 
 fn configured(config: &Value, runner: &str) -> Result<String> {

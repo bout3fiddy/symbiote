@@ -26,7 +26,7 @@ FAILED_TESTS_MAX = 128
 PROBE_FAULTS_MAX = 12
 FAILED_FIELD_BYTES_MAX = 256
 SETUP_SECS = 240
-CHECK_SECS = 720
+DEADLINE = time.monotonic() + CHECK_SECS
 PROBE_SECS = 120
 SPARE_BYTES = 512 * 1024 * 1024
 FILE_BYTES_MAX = 4 * 1024 * 1024 * 1024
@@ -73,6 +73,9 @@ def fault(name):
 
 
 def ended(args, seconds, log=subprocess.DEVNULL, env=None):
+    seconds = min(seconds, DEADLINE - time.monotonic())
+    if seconds <= 0:
+        fault("timed_out")
     try:
         code = subprocess.run(
             args, stdin=subprocess.DEVNULL, stdout=log,

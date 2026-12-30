@@ -23,11 +23,7 @@ import { clampToMaximum } from './range'
 
 const BUSY: &str = "check_not_started";
 const FAULTS: [[&str; 3]; 5] = [
-    [
-        "CHECK_SECS = 720\nPROBE_SECS = 120",
-        "CHECK_SECS = 0.001\nPROBE_SECS = 0.001",
-        "check_timed_out",
-    ],
+    ["CHECK_SECS = 3000", "CHECK_SECS = 0.001", "check_timed_out"],
     [
         "KILLED = (-9, 137)",
         "KILLED = (0, 1, -9, 137)",
@@ -578,6 +574,25 @@ fn endless_log(case: Sample) -> Result<()> {
     let repo = init(dir.path(), case)?;
     let mut plan = repo.plan(repo.discover(Some(case.runtime))?, case.runtime)?;
     let snapshot = repo.snapshot(&plan)?;
+    let call = "        code = subprocess.run(";
+    let elapsed = r#"        if args == ["true"]:
+            if not TIMINGS:
+                assert 2900 < seconds <= 3000, seconds
+                now = time.monotonic()
+                time.monotonic = lambda: now + 1200
+            else:
+                assert 1700 < seconds <= 1800, seconds
+        code = subprocess.run("#;
+    let mut sandbox = Broken {
+        own: Local(&FOLDERS),
+        trips: 0,
+        fault: Some((1, [call, elapsed, ""])),
+        lost: vec![],
+    };
+    plan.recipe.checks = vec![vec!["true".into()]; 2];
+    sandbox.prepare(&plan, &snapshot)?;
+    let passed = known_failures(&mut sandbox, &plan, &snapshot, &mut Sheet::default())?;
+    assert_eq!(passed, Some(vec![]));
     let long = "head -c 8000000 /dev/zero && echo whole";
     plan.recipe.checks = vec![["sh", "-c", long].map(str::to_owned).into()];
     let limit = "FILE_BYTES_MAX = 4 * 1024 * 1024 * 1024\n";
