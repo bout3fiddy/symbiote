@@ -38,6 +38,7 @@ enum End {
     NoStart(usize),
     BeforeReply(usize),
     AfterReply(usize),
+    Unanswered,
 }
 
 pub(super) fn replay() -> Result<()> {
@@ -56,6 +57,7 @@ pub(super) fn replay() -> Result<()> {
         check(&whole, &ended, *end);
         Ok(())
     })?;
+    unanswered()?;
     another_base(&whole.asked)?;
     another_name(&whole)
 }
@@ -212,6 +214,9 @@ impl Model for Worker<'_> {
             let asked = messages[begin]["content"].as_str().unwrap_or_default();
             let payload = merge_payload(&request)?;
             let place = payload["probe_path"].as_str().context("no place")?;
+            if self.end == End::Unanswered && !is_hunt(stage) && !is_vote(stage) {
+                ensure!(told.is_empty(), "the writer is unavailable");
+            }
             let answer = self.answer((stage, asked, place), &told)?;
             lives.votes += usize::from(answer["approve"].is_boolean());
             let Value::Array(commands) = &answer else {
@@ -435,7 +440,7 @@ impl Turn {
         match end {
             End::AtCall(at) | End::NoStart(at) => self.lives.calls < at,
             End::BeforeReply(at) | End::AfterReply(at) => self.lives.asked.len() < at,
-            End::Never => false,
+            End::Never | End::Unanswered => false,
         }
     }
 
@@ -542,6 +547,36 @@ fn another_base(whole: &[String]) -> Result<()> {
     assert!(asked.len() > whole.len());
     let is_carried = asked.iter().any(is_old);
     assert!(!is_carried, "carried on from another base");
+    Ok(())
+}
+
+fn unanswered() -> Result<()> {
+    let dir = tempdir()?;
+    let own = started(dir.path(), End::Never, "unanswered repair")?;
+    let lives = RefCell::new(Lives::default());
+    let root = dir.path();
+    assert!(!live(root, &mut crew(&own, &lives, End::Unanswered))?);
+    let repo = Repo::open(root)?;
+    let saved = repo.read::<String>(TALKS, [])?;
+    assert!(saved.iter().any(|who| who == "repair"), "lost the writer");
+    let first = "SELECT record -> '$.tried[0]' FROM talk WHERE who = 'repair'";
+    let first = repo
+        .read::<String>(first, [])?
+        .pop()
+        .context("no handover")?;
+    let at = lives.borrow().asked.len();
+    assert!(live(root, &mut crew(&own, &lives, End::Never))?);
+    let authors = "SELECT value -> '$.model' FROM stage, json_each(stage.record, '$.meter.calls')
+        WHERE stage.record ->> '$.action' = 'repair' AND stage.record ->> '$.result' = 'proposed'";
+    assert!(
+        repo.read::<String>(authors, [])?.contains(&first),
+        "lost a writer"
+    );
+    let resumed = &lives.borrow().asked[at];
+    assert!(
+        resumed.contains(r#""role":"tool""#),
+        "the writer started over"
+    );
     Ok(())
 }
 

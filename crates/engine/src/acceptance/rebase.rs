@@ -507,7 +507,7 @@ impl Repo {
             .pop()
             .unwrap_or_default();
         let mut finders = self.finders(trace)?;
-        validate(trace, &known, &finders).context(Unfit(trace.run.id))?;
+        validate(self, trace, &known, &finders).context(Unfit(trace.run.id))?;
         let fix: Candidate = serde_json::from_value(known).context("missing candidate")?;
         for one in &fix.proof.rest {
             finders.extend(self.finders(&self.trace(one.run)?.context("missing trace")?)?);
@@ -689,7 +689,7 @@ impl Rebase {
         if !matches!(step, Step::Review(_)) {
             return Ok(Sheet::default());
         }
-        let writers = repo.writers(trace)?;
+        let writers = repo.authors(trace, step.rest())?;
         assert!(!writers.is_empty());
         let case = Case::saved(&repo.store().open()?, trace.run.id)?;
         let landed = match (job.split, &self.candidate.proof.update, &self.plan.undo) {
@@ -700,6 +700,7 @@ impl Rebase {
             landed,
             tests: case.unwrap_or_default().tests(),
             exclude_models: [&self.finders[..], &writers].concat(),
+            writers,
             asks_twice: step.asks_twice(trace.run.bug),
             ..Default::default()
         })

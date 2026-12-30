@@ -612,7 +612,8 @@ pub(super) fn apart(repo: &Repo, run: u64) -> Result<usize> {
                     let voter = family(&call["model"])?;
                     let is_first = seat == "judge" && judges.contains(&voter);
                     let is_writer = writers.contains(&voter) && !is_first;
-                    let is_kin = finders.contains(&voter) || is_writer;
+                    assert!(!is_writer, "writer {voter} voted");
+                    let is_kin = finders.contains(&voter);
                     ensure!(
                         !is_kin
                             || seat == "review"
@@ -828,11 +829,12 @@ fn spoiled_panel(case: Sample) -> Result<()> {
     let related = Some("panel lacked family independence");
     let lives = [
         (Action::Repair, Action::Judge, None, None),
+        (Action::Land, Action::Repair, Some(GLM), related),
         (Action::Land, Action::Judge, None, missing),
         (Action::Land, Action::Review, None, missing),
-        (Action::Land, Action::Review, Some(ERGO), missing),
+        (Action::Land, Action::Review, Some(ERGO), related),
         (Action::Land, Action::Judge, Some(KIMI), related),
-        (Action::Land, Action::Review, Some(KIMI), related),
+        (Action::Land, Action::Review, Some(KIMI), None),
         (Action::Land, Action::Review, Some(AGENT), missing),
     ];
     abreast(&lives, |&(at, action, voter, expected)| {
@@ -840,7 +842,7 @@ fn spoiled_panel(case: Sample) -> Result<()> {
         let dir = tempdir()?;
         let repo = init(dir.path(), case)?;
         repo.add_row(&found(case, Some(KIMI))?.draft())?;
-        if expected.is_none() {
+        if at == Action::Repair {
             given_up(&repo, case, at, spoiled)?;
             assert_eq!(finish(&repo, case, "supported")?.0, Outcome::Ready);
         } else {
@@ -953,7 +955,24 @@ impl Workers for Interrupt<'_> {
             let reply = self.inner.execute(step, plan, snapshot, sheet);
             let spoiled = self.spoiled.filter(|(of, _)| step.action() == Some(*of));
             let is_by_hand = self.spoiled == Some((Action::Review, Some(AGENT)));
-            if is_by_hand && matches!(step, Step::Repair(_) | Step::Review(_)) {
+            if self.spoiled == Some((Action::Repair, Some(GLM))) {
+                if matches!(step, Step::Repair(_)) {
+                    let mut first = sheet.meter.calls[0].clone();
+                    first.model = Some(GLM.into());
+                    sheet.meter.calls.insert(0, first);
+                } else if matches!(step, Step::Review(_)) {
+                    assert!(sheet.writers.iter().any(|id| id == GLM));
+                    let votes = &sheet.meter.calls;
+                    let independent = |vote: &symbiote_engine::Meter| {
+                        vote.model.as_deref().map(symbiote_core::model_family)
+                            != Some(symbiote_core::model_family(GLM))
+                    };
+                    assert!(votes.iter().all(independent));
+                    let mut vote = votes.last().context("missing vote")?.clone();
+                    vote.model = Some(symbiote_providers::catalog::GLM_FLASH.into());
+                    sheet.meter.calls.push(vote);
+                }
+            } else if is_by_hand && matches!(step, Step::Repair(_) | Step::Review(_)) {
                 sheet.meter.calls.clear();
                 sheet.meter.model = Some(AGENT.into());
             } else if let Some(((_, voter), vote)) = spoiled.zip(sheet.meter.calls.last_mut()) {

@@ -216,7 +216,7 @@ fn rewrite(turn: usize, q: &Value, c: Sample) -> Result<Value> {
             c.fix()
         }
         14 | 15 => {
-            assert_eq!(q["model"], [ERGO, GLM][turn - 14], "wrong reviewer");
+            assert_eq!(q["model"], [GLM, KIMI][turn - 14], "wrong reviewer");
             json!({"approve":true,"reason":"supported"})
         }
 

@@ -767,16 +767,22 @@ impl<'a> Voters<'a> {
     fn new(task: Exchange<'a>, job: Action, sheet: &Sheet) -> Result<Self> {
         let related = sheet.exclude_models.clone();
         let standings = &task.plan.standings;
-        let has_panel = standings.has_panel(job, MODELS, &related);
+        let heard = if job == Action::Review {
+            sheet.writers.clone()
+        } else {
+            related.clone()
+        };
+        let pool = MODELS.iter().copied().filter(|id| !is_kin(id, &heard));
+        let has_panel = standings.has_panel(job, &Vec::from_iter(pool), &related);
         ensure!(has_panel, "insufficient independent panel");
-        let is_review = job == Action::Review;
-        let heard = if is_review { &sheet.writers } else { &related };
+        let mut begun = begun(task, sheet.landed.is_some())?;
+        begun.retain(|(_, voter)| !is_kin(voter, &heard));
         Ok(Self {
             job,
             standings,
-            heard: heard.clone(),
+            heard,
             related,
-            begun: begun(task, sheet.landed.is_some())?,
+            begun,
         })
     }
 

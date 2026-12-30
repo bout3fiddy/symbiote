@@ -60,7 +60,7 @@ impl Repo {
         let run = self.inspect(id, true)?;
         let candidate = &run["evidence"]["candidate"];
         let trace = self.trace(id)?.context("missing trace")?;
-        validate(&trace, candidate, &self.finders(&trace)?)?;
+        validate(self, &trace, candidate, &self.finders(&trace)?)?;
         assert_eq!(trace.outcome, Some(Outcome::Ready));
         assert!(trace.run.proposal.is_some());
         assert!(row.takes > 0);
@@ -116,7 +116,12 @@ impl Repo {
         let run = self.trace(id)?.context("missing trace")?;
         assert_eq!(run.run.id, id);
         let info = self.inspect(id, true)?;
-        validate(&run, &info["evidence"]["candidate"], &self.finders(&run)?)?;
+        validate(
+            self,
+            &run,
+            &info["evidence"]["candidate"],
+            &self.finders(&run)?,
+        )?;
         assert!(run.run.proposal.is_some());
         ensure!(run.clean_suite(), "clean project checks required to land");
         let guidance = &inventory.guidance;

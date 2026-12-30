@@ -844,7 +844,10 @@ impl Trace {
         assert!(self.stages.len() <= STAGES_MAX);
         let stages = self.stages.iter();
         let drafts = stages.filter(|s| s.action == Action::Repair && s.result == "proposed");
-        drafts.filter_map(|s| s.meter.model.as_ref())
+        drafts.flat_map(|stage| {
+            let calls = stage.meter.calls.iter().filter_map(Meter::writer);
+            calls.chain(&stage.meter.model)
+        })
     }
 
     pub(crate) fn validate(&self, id: u64) -> Result<()> {

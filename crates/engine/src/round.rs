@@ -891,16 +891,16 @@ impl Round {
         for one in step.rest() {
             let member = repo.trace(one.run)?.context("missing trace")?;
             finders.extend(repo.finders(&member)?);
-            if matches!(step, Step::Review(_)) {
-                finders.extend(repo.writers(&member)?);
-            }
             members.push(member);
         }
+        let mut writers = vec![];
         if matches!(step, Step::Judge(_) | Step::Review(_)) {
-            finders.extend(repo.writers(&run)?);
+            writers = repo.authors(&run, step.rest())?;
+            finders.extend(writers.iter().cloned());
         }
         let attempts = &mut self.next.attempts;
         let mut sheet = attempts.sheet(&step, finders);
+        sheet.writers = writers;
         let reading = repo.brief(&run, &step, &self.plan, &mut sheet)?;
         sheet.asks_twice = step.asks_twice(run.run.bug);
         if matches!(step, Step::Verify(_)) {

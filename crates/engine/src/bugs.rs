@@ -2,7 +2,7 @@ use crate::database::{Saving, rows};
 use crate::line::{self, AGENT, Body, Bug, Draft, Progress, Row};
 use crate::round::case::Case;
 use crate::{Plan, Repo, Sheet, Trace};
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result, ensure};
 use rusqlite::Connection;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
@@ -245,9 +245,24 @@ impl Repo {
         runs.retain(|earlier| earlier.run.id < id && earlier.delivery.is_some());
         assert!(runs.iter().all(|earlier| earlier.outcome.is_some()));
         let handed_on = runs.last().filter(|last| last.refusal().is_none());
-        let handed_on = handed_on.and_then(|last| last.writers().last());
-        let writers = Vec::from_iter(run.writers().chain(handed_on).cloned());
+        let handed_on = handed_on.into_iter().flat_map(Trace::writers);
+        let writers = BTreeSet::from_iter(run.writers().chain(handed_on).cloned());
         assert!(writers.iter().all(|model| !model.is_empty()));
+        Ok(writers.into_iter().collect())
+    }
+
+    pub(crate) fn authors(
+        &self,
+        run: &Trace,
+        rest: &[symbiote_core::pile::Listed],
+    ) -> Result<Vec<String>> {
+        assert!(rest.len() < symbiote_core::pile::LISTED_MAX);
+        let mut writers = self.writers(run)?;
+        for one in rest {
+            assert_ne!(one.run, run.run.id);
+            let member = self.trace(one.run)?.context("missing trace")?;
+            writers.extend(self.writers(&member)?);
+        }
         Ok(writers)
     }
 

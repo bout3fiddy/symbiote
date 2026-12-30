@@ -1,4 +1,5 @@
 use super::*;
+use symbiote_providers::catalog::{DEEPSEEK, GLM, KIMI};
 
 const ARGUMENTS: &str = "(a: number, b: number)";
 
@@ -79,11 +80,11 @@ fn run_phase(
 
 fn check_first(repo: &Repo) -> Result<()> {
     let report = repo.report(16)?;
-    let third = report["models"]["moonshotai/kimi-k3.1-pro"]["estimated_usd"]
+    let third = report["models"][DEEPSEEK]["estimated_usd"]
         .as_f64()
         .context("missing cost of the third vote")?;
     assert!(
-        (third * 1e9 - 42136.0).abs() < 1e-6,
+        (third * 1e9 - 3402.0).abs() < 1e-6,
         "third vote priced wrong: {third}"
     );
     Ok(())
@@ -199,15 +200,15 @@ impl EpisodicModel {
                 ]])
             }
             6 => {
-                assert_eq!(model, "amazon/ergo", "wrong reviewer");
+                assert_eq!(model, GLM, "wrong reviewer");
                 json!({"approve":true,"reason":"supported","summary":"fixes f1"})
             }
             7 => {
-                assert_eq!(model, "glm-5.3", "wrong reviewer");
+                assert_eq!(model, KIMI, "wrong reviewer");
                 json!({"approve":false,"reason":"ambiguous","summary":"check f1"})
             }
             8 => {
-                assert_eq!(model, "moonshotai/kimi-k3.1-pro", "wrong tie-breaker");
+                assert_eq!(model, DEEPSEEK, "wrong tie-breaker");
                 self.saw_third = true;
                 json!({"approve":true,"reason":"supported","summary":"confirmed f1"})
             }

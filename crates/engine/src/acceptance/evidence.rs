@@ -30,7 +30,12 @@ pub(crate) fn seal(ticket: &Ticket, candidate: &impl Serialize, trace: &Trace) -
     digest(&evidence)
 }
 
-pub(crate) fn validate(trace: &Trace, candidate: &Value, finders: &[String]) -> Result<()> {
+pub(crate) fn validate(
+    repo: &Repo,
+    trace: &Trace,
+    candidate: &Value,
+    finders: &[String],
+) -> Result<()> {
     ensure!(
         trace.outcome == Some(Outcome::Ready) && trace.feedback != Some(Feedback::FalsePositive),
         "proposal is not ready"
@@ -63,7 +68,11 @@ pub(crate) fn validate(trace: &Trace, candidate: &Value, finders: &[String]) -> 
     );
     match candidate["proof"]["update"].is_object() {
         true => verify_update(trace),
-        false => verify_stages(trace, failure, finders),
+        false => {
+            let rest = &candidate["proof"]["rest"];
+            let rest = Option::<Vec<_>>::deserialize(rest)?.unwrap_or_default();
+            verify_stages(trace, failure, finders, &repo.authors(trace, &rest)?)
+        }
     }
 }
 
@@ -123,7 +132,12 @@ pub(crate) fn update_scope(
     Ok(Some(is_all && changed.len() == due.len()))
 }
 
-fn verify_stages(trace: &Trace, failure: &str, finders: &[String]) -> Result<()> {
+fn verify_stages(
+    trace: &Trace,
+    failure: &str,
+    finders: &[String],
+    writers: &[String],
+) -> Result<()> {
     let is_kept = |stage: &&journal::Stage| stage.result != "parted";
     let stages = Vec::from_iter(published(trace)?.iter().filter(is_kept));
     let last = |action| {
@@ -167,8 +181,7 @@ fn verify_stages(trace: &Trace, failure: &str, finders: &[String]) -> Result<()>
     }
     check(Action::Publish, "completed")?;
     ensure!(stages.next().is_none(), "extra evidence");
-    let related: Vec<_> = finders.iter().chain(trace.writers()).cloned().collect();
-    validate_review((finders, &related), author, judge, reviewer)?;
+    validate_review((finders, writers), author, judge, reviewer)?;
     assert!(!failure.is_empty());
     ensure!(
         has_shown(prove, failure)
@@ -181,18 +194,20 @@ fn verify_stages(trace: &Trace, failure: &str, finders: &[String]) -> Result<()>
 }
 
 fn validate_review(
-    (finders, related): (&[String], &[String]),
+    (finders, writers): (&[String], &[String]),
     author: &str,
     judge: &crate::Meter,
     reviewer: &crate::Meter,
 ) -> Result<()> {
     assert!(!author.is_empty());
-    assert!(related.iter().any(|model| model == author));
+    assert!(writers.iter().any(|model| model == author));
     let is_by_hand = author != AGENT && reviewer.model.as_deref() == Some(AGENT);
     let is_read = is_by_hand || reviewer.approvers().len() >= MAJORITY;
     ensure!(!judge.approvers().is_empty() && is_read, "panel incomplete");
     ensure!(
-        !judge.is_approved_by(finders) && reviewer.has_outsider(related),
+        !judge.is_approved_by(finders)
+            && !reviewer.is_approved_by(writers)
+            && reviewer.has_outsider(finders),
         "panel lacked family independence"
     );
     Ok(())
@@ -258,6 +273,7 @@ impl Repo {
     fn gather(&self, trace: Trace, inventory: &crate::Inventory) -> Result<Bundle> {
         let info = self.inspect(trace.run.id, true)?;
         validate(
+            self,
             &trace,
             &info["evidence"]["candidate"],
             &self.finders(&trace)?,

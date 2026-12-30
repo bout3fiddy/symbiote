@@ -16,10 +16,12 @@ pub(super) fn replay(case: Sample) -> Result<()> {
         let family = |vote: &Value| vote["model"].as_str().map(model_family).map(str::to_owned);
         let writer = family(last("repair")?);
         let votes = last("review")?["calls"].as_array().context("no votes")?;
-        let (own, others): (Vec<_>, Vec<_>) = votes.iter().partition(|vote| family(vote) == writer);
-        assert_eq!((own.len(), others.len()), (1, 1), "the writer has one seat");
-        let voters = [&own[0]["model"], &others[0]["model"]].map(Value::as_str);
-        let finder = [Some(QWEN), voters[0], voters[1]][kin];
+        assert_eq!(votes.len(), 2);
+        assert!(votes.iter().all(|vote| family(vote) != writer));
+        let judge = &last("judge")?["calls"][0];
+        let other = votes.iter().find(|vote| family(vote) != family(judge));
+        let other = other.context("no independent voter")?;
+        let finder = [Some(QWEN), other["model"].as_str(), judge["model"].as_str()][kin];
         let finder = finder.context("missing model")?;
         repo.write(
             "UPDATE line SET body = json_set(body, '$.finder', ?1) WHERE kind = 'bug'",

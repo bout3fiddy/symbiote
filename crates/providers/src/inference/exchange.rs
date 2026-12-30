@@ -293,7 +293,9 @@ impl<'a> Exchange<'a> {
         let answer = self.talk(model, stage, sheet, &mut desk, check);
         let is_kept = match &answer {
             Ok(done) => done.is_ok(),
-            Err(error) => can_resume(error) || self.who == "hunt" && error.is::<Fault>(),
+            Err(error) => {
+                can_resume(error) || matches!(self.who, "hunt" | "repair") && error.is::<Fault>()
+            }
         };
         if let Some(own) = self.origin {
             own.end_changes();
@@ -503,6 +505,9 @@ impl Conversation {
             }
             return Ok(Self::open(task, &stage, desk));
         }
+        if task.who == "repair" {
+            chat.restore_writers(&mut sheet.meter)?;
+        }
         if !is_same {
             return Ok(chat.renewed(stage, desk));
         }
@@ -553,6 +558,23 @@ impl Conversation {
             case_bytes: case_bytes(&stage["correction"], &Value::Null),
             ..Default::default()
         })
+    }
+
+    fn restore_writers(&self, meter: &mut Meter) -> Result<()> {
+        assert!(self.tried.len() <= SPARES_MAX);
+        let mut speakers = self
+            .messages
+            .split(|msg| matches!(msg, Message::User(s) if s == TAKE_OVER));
+        for (writer, messages) in self.tried.iter().zip(&mut speakers) {
+            if messages
+                .iter()
+                .any(|msg| matches!(msg, Message::Tool { .. }))
+            {
+                assert!(!writer.is_empty());
+                meter.calls.push(resumed(writer, self.effort)?);
+            }
+        }
+        Ok(())
     }
 
     fn leave(self, sheet: &mut Sheet) {
@@ -776,7 +798,7 @@ impl Conversation {
                     if error.is::<BudgetStop>() {
                         return Err(error);
                     }
-                    if task.who == "hunt" && !error.is::<Fault>() {
+                    if matches!(task.who, "hunt" | "repair") && !error.is::<Fault>() {
                         return Ok(Err(error.context(fault)));
                     }
                     return Ok(Err(error));
