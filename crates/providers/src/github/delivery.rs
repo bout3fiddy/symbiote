@@ -362,6 +362,11 @@ impl Remote for Github {
 
     fn checks(&mut self, p: &Policy, branch: &str, head: &str) -> Result<Gate> {
         revision(head)?;
+        let required = p.required(branch);
+        if required.is_empty() {
+            p.validate()?;
+            return Ok(Gate::Passed);
+        }
         let data = self.get(
             p,
             &format!(
@@ -371,7 +376,6 @@ impl Remote for Github {
         )?;
         let all = page(&data, "check_suites")?;
         ensure!(all.len() <= SUITES_MAX, "too many check suites");
-        let required = p.required(branch);
         assert!(!required.is_empty());
         assert!(required.len() <= PAGE_MAX);
         assert!(p.app_id > 0);

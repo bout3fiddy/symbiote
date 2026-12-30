@@ -759,7 +759,9 @@ impl symbiote_engine::acceptance::Remote for &mut MemHost {
     ) -> Result<Gate> {
         let is_main = branch == policy.branch;
         self.checked.push(head.to_owned());
-        let gate = if let Some(gate) = self.told.get(head) {
+        let gate = if policy.required(branch).is_empty() {
+            Gate::Passed
+        } else if let Some(gate) = self.told.get(head) {
             *gate
         } else if is_main && self.main_running || !is_main && self.branch_running {
             Gate::Running

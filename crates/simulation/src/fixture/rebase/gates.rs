@@ -14,6 +14,7 @@ const WIDE_RULE: &str = "import { test, expect } from 'bun:test'\n\
 pub(super) fn replay(case: Sample) -> Result<()> {
     let all = [
         beside_red,
+        local_checks,
         mended,
         |case| taken_over(case).context("a refused commit put on main by hand"),
         |case| flakes(case, false),
@@ -360,5 +361,33 @@ fn beside_main(case: Sample, before: Gate, own: Gate) -> Result<()> {
     let came_back = &run.repo.report(200)?["north_star"]["came_back"];
     let is_first = !first_fits && own != Gate::Missing;
     assert_eq!(*came_back, u32::from(is_first) + u32::from(!second_fits));
+    Ok(())
+}
+
+fn local_checks(case: Sample) -> Result<()> {
+    for rejected in [false, true] {
+        let dir = tempdir()?;
+        let (repo, id) = proposed(dir.path(), case, Change::Disjoint)?;
+        let file = repo.state_dir.join("github.json");
+        let mut policy: Value = serde_json::from_slice(&fixture_bytes(&file)?)?;
+        policy["checks"] = json!([]);
+        policy["default_checks"] = json!([]);
+        let digest = policy["verifier_sha256"].take();
+        fs::write(&file, serde_json::to_vec(&policy)?)?;
+        assert!(repo.github_policy().is_err(), "no checks at all");
+        policy["verifier_sha256"] = digest;
+        fs::write(file, serde_json::to_vec(&policy)?)?;
+        if rejected {
+            fs::write(repo.state_dir.join("reject-verify"), "1")?;
+        }
+        let mut host = MemHost::at(repo.base()?.head);
+        host.branch_running = true;
+        host.main_running = true;
+        for _ in 0..3 {
+            repo.accept_with(id, ANY_TIME, || Ok(Some(&mut host)))?;
+        }
+        assert_eq!(host.merges, u32::from(!rejected));
+        assert!(repo.approvals()?.is_empty());
+    }
     Ok(())
 }

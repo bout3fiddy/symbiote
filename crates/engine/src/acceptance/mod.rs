@@ -87,7 +87,8 @@ impl Policy {
         );
         for checks in [&self.checks[..], self.required(&self.branch)] {
             ensure!(
-                (1..=CHECKS_MAX).contains(&checks.len())
+                (!checks.is_empty() || self.verifier_sha256.is_some())
+                    && checks.len() <= CHECKS_MAX
                     && checks.iter().all(|s| !s.trim().is_empty()
                         && s.len() <= NAME_BYTES_MAX
                         && !s.chars().any(char::is_control)),
