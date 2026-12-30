@@ -49,12 +49,15 @@ export const has_landed = (run: Run) => run.merged && run.steps.some(({ action }
 
 export function shares_of(runs: Run[]): Shares {
   const all: Shares = new Map()
-  for (const run of runs) for (const step of tries(run)) {
-    if (!shareable.has(step.action)) continue
-    const old = all.get(share_of(step))
-    const is_landed = has_landed(run)
-    const keeps_old = old && (old.is_landed === is_landed ? old.step.tokens >= step.tokens : old.is_landed)
-    all.set(share_of(step), { step: keeps_old ? old.step : step, ms: (old?.ms ?? 0) + (step.ms ?? 0), is_landed: is_landed || !!old?.is_landed })
+  for (const run of runs) {
+    const landed_from = has_landed(run) ? tries(run).findLast(wrote)?.started_ms ?? Infinity : Infinity
+    for (const step of tries(run)) {
+      if (!shareable.has(step.action)) continue
+      const old = all.get(share_of(step))
+      const is_landed = step.started_ms >= landed_from
+      const keeps_old = old && (old.is_landed === is_landed ? old.step.tokens >= step.tokens : old.is_landed)
+      all.set(share_of(step), { step: keeps_old ? old.step : step, ms: (old?.ms ?? 0) + (step.ms ?? 0), is_landed: is_landed || !!old?.is_landed })
+    }
   }
   return all
 }
