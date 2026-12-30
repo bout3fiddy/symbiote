@@ -1919,7 +1919,7 @@ fn seated() -> Result<()> {
         hold(&repo, *row, Action::Hunt)?;
     }
     let now = symbiote_engine::now_ms()?;
-    assert!(repo.offered(now)?.is_empty(), "a hunt without a seat");
+    assert_eq!(repo.offered(now)?[0].id, row.id, "an idle hunt place");
     let bug = repo.add_row(&bug(rows[0]))?;
     let ended =
         "UPDATE stage SET record = json_set(record, '$.duration_ms', 1) WHERE run = 90 + ?1";

@@ -397,7 +397,7 @@ impl<'a> Controller<'a> {
         let (line, can_ask, can_hunt) = (&look.line, self.options.may_ask(rank), look.can_hunt);
         assert!(can_ask || !can_hunt);
         let is_turn = rank == Rank::Quiet || rank == Rank::Own && self.options.turn.is_none();
-        let is_open = can_ask && is_turn && line.seats.has(Action::Hunt);
+        let is_open = can_ask && is_turn;
         let finding = rank == Rank::Asked && self.options.turn == Some(Stage::Find);
         let now = now_ms()?;
         let is_new = line.offered.iter().any(|row| {

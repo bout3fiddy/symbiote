@@ -79,7 +79,7 @@ fn waiting(id: u64, kind: Kind) -> Waiting {
 }
 
 fn taken(working: &[Action]) -> Seats {
-    let seats = Seats::new(working.to_vec(), 8);
+    let seats = Seats::new(working.to_vec());
     assert!(!working.is_empty() || seats.has(Action::Hunt));
     seats
 }
@@ -166,11 +166,7 @@ fn shared() {
     let rows: Vec<_> = rows.collect();
     let mut working = vec![];
     for _ in 0..32 {
-        let next = line_up(
-            rows.clone(),
-            &Seats::new(working.clone(), 32),
-            Last::default(),
-        );
+        let next = line_up(rows.clone(), &Seats::new(working.clone()), Last::default());
         working.push(next[0].step);
     }
     let count = |step| working.iter().filter(|other| **other == step).count();
@@ -230,12 +226,12 @@ fn by_turns() {
         });
         let hunts = [waiting(1, Kind::Files), idle(2, Kind::Bug)];
         let rows = ids(bugs.chain(hunts).collect(), &[]);
-        assert_eq!(rows.contains(&1), is_idle, "whose places are they");
+        assert!(rows.contains(&1), "waiting bugs hid a hunt");
         assert!(rows.contains(&2) && rows.len() > 12);
     }
     let fixes = (10..22).map(|id| idle(id, Kind::Fix));
     let rows: Vec<_> = fixes.chain([waiting(1, Kind::Proof)]).collect();
-    assert_eq!(ids(rows, &[]).len(), 12, "more fixes than anyone reads");
+    assert_eq!(ids(rows, &[]).len(), 13, "waiting fixes hid a proof");
 }
 
 fn alternating() -> Result<()> {
@@ -404,7 +400,7 @@ fn broad() -> Result<()> {
         let rows = queue.0.offered(0)?;
         Ok(rows.iter().any(|row| row.kind == Invariant))
     };
-    assert!(!is_sought()?, "more searches of new rules than anyone does");
+    assert!(is_sought()?, "a long list hid a rule");
     let done = "UPDATE line SET state = 'done', outcome = 'no_finding', tries = 1, takes = 1
         WHERE id IN (5, 6)";
     assert_eq!(queue.0.write(done, [])?, 2);
@@ -474,20 +470,23 @@ fn seated() {
     for (kind, step, seats) in SEATS {
         let offered = |busy| ids(vec![waiting(1, kind)], &vec![step; busy]).len();
         assert_eq!(offered(seats - 1), 1, "{kind:?} rests too early");
-        assert_eq!(offered(seats), 0, "{kind:?} at {seats}");
+        assert_eq!(offered(seats), usize::from(!step.is_free()), "{kind:?}");
         let critical = Waiting {
             is_urgent: true,
             ..waiting(1, kind)
         };
         let is_urgent = matches!(kind, Kind::Bug | Kind::Proof | Kind::Fix);
         let is_offered = !ids(vec![critical], &vec![step; seats]).is_empty();
-        assert_eq!(is_offered, is_urgent, "a critical {kind:?} without a seat");
+        assert_eq!(
+            is_offered,
+            is_urgent || !step.is_free(),
+            "a critical {kind:?} without a seat"
+        );
     }
     use Action::{Baseline, Hunt, Judge, Land, Prove, Publish, Repair, Verify};
-    for (step, other) in [(Hunt, Baseline), (Prove, Verify), (Repair, Publish)] {
-        assert!(!taken(&[other; 6]).has(step), "{other:?} has its own seats");
-        assert!(!taken(&[step; 6]).has(other), "{other:?} has its own seats");
-    }
+    assert!(taken(&[Baseline; 6]).has(Hunt));
+    assert!(taken(&[Publish; 6]).has(Repair));
+    assert!(taken(&[Judge; 8]).has(Judge));
     let judged = Waiting {
         step: Judge,
         ..waiting(1, Kind::Proof)
@@ -509,18 +508,15 @@ fn seated() {
     assert_eq!(ids(rows, &over), [2, 1, 3]);
     let busy = taken(&[Judge, Judge, Repair, Repair, Repair, Repair]);
     assert!(busy.has(Prove) && busy.has(Verify));
-    for (places, hunts, lands) in [(1, 6, 1), (8, 6, 1), (9, 12, 1), (32, 24, 1)] {
-        let mut checks = vec![Verify; CHECK_TURNS];
-        let room = Seats::new(checks.clone(), places);
-        assert!(room.has(Prove) && room.has(Verify));
-        checks.push(Prove);
-        let full = Seats::new(checks, places);
-        assert!(!full.has(Prove) && !full.has(Verify));
-        assert!(full.has(Judge) && full.has(Repair));
-        let has = |step, busy| Seats::new(vec![step; busy], places).has(step);
-        assert!(has(Hunt, hunts - 1) && !has(Hunt, hunts), "at {places}");
-        assert!(has(Land, lands - 1) && !has(Land, lands), "at {places}");
-    }
+    let mut checks = vec![Verify; CHECK_TURNS];
+    let room = taken(&checks);
+    assert!(room.has(Prove) && room.has(Verify));
+    checks.push(Prove);
+    let full = taken(&checks);
+    assert!(!full.has(Prove) && !full.has(Verify));
+    assert!(full.has(Judge) && full.has(Repair));
+    assert!(taken(&[Hunt; 31]).has(Hunt));
+    assert!(!taken(&[Land]).has(Land));
 }
 
 fn rests() {
@@ -535,28 +531,25 @@ fn rests() {
         (Fix, Approval, 12),
     ] {
         for (count, places) in [(count, 8), (4 * count, 32)] {
-            for (count, is_resting) in [(count - 1, false), (count, true)] {
+            for count in [count - 1, count, 2 * count] {
                 let told = Waiting {
                     rank: Rank::Asked,
                     ..waiting(2, kind)
                 };
                 let rows = (3..).take(count).map(|id| waiting(id, next));
                 let rows = rows.chain([waiting(1, kind), told]).collect();
-                let rows = line_up(rows, &Seats::new(vec![], places), Last::default());
+                let rows = line_up(rows, &taken(&[]), Last::default());
                 let is_open = rows.iter().any(|row| row.id == 1);
-                assert_eq!(!is_open, is_resting, "{kind:?} at {count} of {places}");
+                assert!(is_open, "{kind:?} at {count} of {places}");
                 assert_eq!(rows[0].id, 2, "a {kind:?} handed in waited");
             }
         }
     }
     let quiet = |kind, count| {
         let rows: Vec<_> = (1..).take(count).map(|id| waiting(id, kind)).collect();
-        is_quiet(&rows, &taken(&[]))
+        is_quiet(&rows)
     };
-    assert!(
-        quiet(Bug, 11) && !quiet(Bug, 12),
-        "more bugs than anyone fixes"
-    );
+    assert!(quiet(Bug, 12), "waiting bugs hid idle work");
     assert!(quiet(Fix, 99) && !quiet(Files, 1) && !quiet(Project, 1));
 }
 
@@ -630,9 +623,7 @@ fn mixed() -> Result<()> {
             _ => seats * tables,
         };
         queue.add(seats + 1, kind, &body)?;
-        if step == Action::Derive {
-            queue.add(1, Kind::Project, &json!({"path":"a.tla"}))?;
-        }
+        let seats = seats + usize::from(!step.is_free());
         let mut runs = vec![];
         while let Some(first) = queue.first()? {
             assert_eq!((first.kind, first.step), (kind, step));
@@ -666,10 +657,10 @@ fn piled_up() -> Result<()> {
         let rows = queue.0.offered(0)?;
         Ok(rows.iter().any(|row| row.kind == kind))
     };
-    assert!(is_offered(Kind::Approval)? && !is_offered(Kind::Fix)?);
+    assert!(is_offered(Kind::Approval)? && is_offered(Kind::Fix)?);
     let resting = "UPDATE line SET after_ms = 9 WHERE kind = 'approval'";
     assert_eq!(queue.0.write(resting, [])?, full);
-    assert!(!is_offered(Kind::Fix)?, "a resting approval makes room");
+    assert!(is_offered(Kind::Fix)?, "a resting approval holds up a fix");
     let merged = "UPDATE line SET body = json_set(body, '$.merged_nr', 1)
         WHERE id = (SELECT max(id) FROM line)";
     assert_eq!(queue.0.write(merged, [])?, 1);
@@ -706,7 +697,7 @@ fn held_up() -> Result<()> {
         WHERE kind = 'approval'";
     assert_eq!(queue.0.write(merged, [])?, 1);
     assert_eq!(offered(Kind::Bug)?, free + 19, "a merged fix holds a file");
-    assert_eq!(offered(Kind::Files)?, 0, "searches without end");
+    assert_eq!(offered(Kind::Files)?, 1, "a backlog hid a search");
     let pair = "UPDATE line SET body = json_set(body, '$.update.lockfile', 'c.lock')
         WHERE body ->> '$.update.manifest' = 'a.ts'";
     assert_eq!(queue.0.write(pair, [])?, 9);
@@ -783,20 +774,11 @@ fn crowded() -> Result<()> {
     let count = |kinds: &[Kind], kind| kinds.iter().filter(|other| **other == kind).count();
     assert_eq!(taken[..6], [Fix, Fix, Proof, Proof, Bug, Bug]);
     assert_eq!(taken[50..52], [Invariant, Behaviour], "a new kind waits");
-    let (early, late) = (count(&taken[6..50], Project), count(&taken[6..50], Files));
-    assert_eq!(early + late, 44);
-    assert!(early >= 12 && late >= early, "{early} read, {late} hunted");
-    let sought = taken.iter().rposition(|kind| *kind == Invariant);
-    assert_eq!(sought, Some(taken.len() - 1));
-    let own = 51
-        + taken[51..]
-            .iter()
-            .position(|kind| *kind == Invariant)
-            .context("none")?;
-    assert!(
-        count(&taken[..own], Files) > 28 * tables,
-        "sought before it was hunted"
-    );
+    let early = &taken[6..50];
+    for kind in [Project, Files, Invariant] {
+        assert!(count(early, kind) > 0, "{kind:?} never got a turn");
+    }
+    assert!(count(early, Files) >= count(early, Project));
     assert_eq!(count(&taken, Files), 40 * tables);
     assert_eq!(count(&taken, Invariant), 200);
     Ok(())

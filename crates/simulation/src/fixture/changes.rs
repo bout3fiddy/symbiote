@@ -205,7 +205,7 @@ fn waits(id: u64, is_again: bool, harm: Severity) -> Waiting {
 fn in_turn() {
     let row = waits;
     let (first, again) = (false, true);
-    let empty = Seats::new(vec![], 8);
+    let empty = Seats::new(vec![]);
     let rows = [
         row(1, first, Low),
         row(2, first, High),
@@ -230,7 +230,7 @@ fn in_turn() {
         });
         let lined = line_up(rows, &empty, Last::default());
         let is_open = lined.iter().any(|row| row.kind == kind);
-        assert_eq!(is_open, look, "repeated looks held up find");
+        assert!(is_open, "file searches held up find");
     }
     let looked = [
         (1, 5, 0, Critical),

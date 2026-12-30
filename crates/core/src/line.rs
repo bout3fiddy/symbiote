@@ -23,25 +23,23 @@ pub const STANDING: [(Lens, &str); 2] = [
     ),
 ];
 const RESTS_MS: [u64; 2] = [600_000, 2_400_000];
-const TABLE_PLACES: usize = 8;
-const SHARES: usize = 1_000;
 pub const CHECK_TURNS: usize = 3;
-const PLACES: [(Kind, usize); 8] = [
-    (Kind::Approval, usize::MAX),
-    (Kind::Fix, 12),
-    (Kind::Proof, 12),
-    (Kind::Bug, 12),
-    (Kind::Behaviour, 250),
-    (Kind::Project, 50),
-    (Kind::Files, 12),
-    (Kind::Invariant, 12),
+const PLACES: [Kind; 8] = [
+    Kind::Approval,
+    Kind::Fix,
+    Kind::Proof,
+    Kind::Bug,
+    Kind::Behaviour,
+    Kind::Project,
+    Kind::Files,
+    Kind::Invariant,
 ];
 const _: () = {
     assert!(OPEN_MAX > 10_000);
     assert!(OLDEST_EVERY > 1);
-    assert!(TABLE_PLACES > 0);
     assert!(CHECK_TURNS > 0);
-    assert!(SHARES > TABLE_PLACES);
+    assert!(CHECK_TURNS < crate::schedule::WORKERS_MAX);
+    assert!(PLACES.len() == Kind::Approval as usize + 1);
     assert!(LOOKS_MAX as usize == RESTS_MS.len() + 1);
     assert!(RESTS_MS[0] < RESTS_MS[1]);
 };
@@ -205,39 +203,36 @@ pub fn looked(end: Outcome, is_claimed: bool, is_told: bool, tries: u32) -> Opti
 #[derive(Clone, Debug)]
 pub struct Seats {
     working: Vec<Action>,
-    tables: usize,
 }
 
 impl Seats {
-    pub fn new(working: Vec<Action>, places: usize) -> Self {
-        assert!(places > 0);
-        let tables = places.div_ceil(TABLE_PLACES);
-        assert!(tables * TABLE_PLACES >= places);
-        Self { working, tables }
+    pub fn new(working: Vec<Action>) -> Self {
+        assert!(!working.contains(&Action::Plan));
+        assert!(working.len() <= OPEN_MAX as usize);
+        Self { working }
     }
 
     pub fn has(&self, step: Action) -> bool {
-        let share = self.share(step);
-        assert!(share == 0 || !self.working.is_empty());
-        share < SHARES
-    }
-
-    fn rests(&self, kind: Kind, waiting: &[Waiting]) -> bool {
-        let next = kind as usize + 1;
-        let is_behind = |row: &Waiting| row.is_behind && row.kind >= Kind::Bug;
-        let is_later = |row: &Waiting| row.looks > 0 || row.is_again;
-        let is_extra = |row: &Waiting| is_later(row) || is_behind(row) || has_own_places(row);
-        let is_next = |row: &&Waiting| row.kind as usize == next && !is_extra(row);
-        let count = waiting.iter().filter(is_next).count();
-        assert!(PLACES.iter().any(|place| place.0 == kind));
-        assert!(count <= waiting.len());
-        PLACES
-            .iter()
-            .any(|place| place.0 == kind && count >= place.1.saturating_mul(self.tables))
+        use Action::*;
+        match step {
+            Simulate | Land => !self.working.contains(&step),
+            Prove | Verify => {
+                let checks = self
+                    .working
+                    .iter()
+                    .filter(|work| matches!(work, Prove | Verify));
+                checks.count() <= CHECK_TURNS
+            }
+            _ => {
+                step.is_free()
+                    || self.working.iter().filter(|job| !job.is_free()).count()
+                        < crate::schedule::WORKERS_MAX
+            }
+        }
     }
 
     fn order(&self, row: &Waiting, waits: bool) -> (usize, usize) {
-        let place = PLACES.iter().position(|place| place.0 == row.kind);
+        let place = PLACES.iter().position(|place| *place == row.kind);
         let place = place.expect("a kind without a place");
         if row.kind >= Kind::Bug {
             return (0, place);
@@ -254,31 +249,21 @@ impl Seats {
 
     fn share(&self, step: Action) -> usize {
         use Action::*;
-        let tables = self.tables;
-        let seat = |step| match step {
-            Simulate | Land => (step, 1),
-            Prove | Verify => (Prove, CHECK_TURNS + 1),
-            Judge | Derive | Find => (step, 2 * tables),
-            Review => (step, 3 * tables),
-            Repair | Publish => (Repair, 4 * tables),
-            Read => (step, 4 * tables),
-            Plan | Baseline | Hunt => (Hunt, 6 * tables),
+        assert!(step.is_front() || step == Hunt);
+        let weight = match step {
+            Hunt => 2,
+            Read => 3,
+            Derive | Find => 6,
+            _ => unreachable!("only searches share turns"),
         };
-        let (group, count) = seat(step);
-        assert_eq!(seat(group), (group, count));
-        assert!(count > 0);
-        let busy = self.working.iter().filter(|work| seat(**work).0 == group);
-        busy.count() * SHARES / count
+        let busy = self.working.iter().filter(|work| **work == step).count();
+        assert!(busy <= self.working.len());
+        busy * weight
     }
 }
 
-fn has_own_places(row: &Waiting) -> bool {
-    row.is_idle && row.kind <= Kind::Bug
-}
-
-pub fn is_quiet(waiting: &[Waiting], seats: &Seats) -> bool {
-    let is_early = waiting.iter().any(|row| row.kind < Kind::Bug);
-    let is_quiet = !is_early && !seats.rests(Kind::Files, waiting);
+pub fn is_quiet(waiting: &[Waiting]) -> bool {
+    let is_quiet = waiting.iter().all(|row| row.kind >= Kind::Bug);
     assert!(!is_quiet || waiting.iter().all(|row| !row.is_again));
     is_quiet
 }
@@ -305,16 +290,8 @@ pub struct Last {
 }
 
 pub fn line_up(mut waiting: Vec<Waiting>, seats: &Seats, last: Last) -> Vec<Waiting> {
-    let place = |row: &Waiting| PLACES.iter().position(|place| place.0 == row.kind);
-    let open = PLACES.iter().map(|place| !seats.rests(place.0, &waiting));
-    let open: Vec<_> = open.collect();
-    assert!(waiting.iter().all(|row| place(row).is_some()));
     check_marks(&waiting);
-    waiting.retain(|row| {
-        let is_open = place(row).is_some_and(|place| open[place]);
-        let is_open = is_open || row.rank < Rank::Own || has_own_places(row);
-        !row.is_behind && (row.is_urgent() || is_open && seats.has(row.step))
-    });
+    waiting.retain(|row| !row.is_behind && (row.is_urgent() || seats.has(row.step)));
     let is_search = |row: &Waiting| row.kind < Kind::Bug;
     let untried = |row: &Waiting| !row.is_again && row.looks == 0 && row.after.is_none();
     let fresh = waiting.iter().any(|row| row.automatic() && untried(row));

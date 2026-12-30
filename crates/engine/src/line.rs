@@ -412,7 +412,7 @@ impl Queue {
         assert!(waiting.len() + tried.len() >= self.waiting.len());
         waiting.retain(|row| can_hunt || row.kind != Kind::Files);
         assert!(waiting.len() <= self.waiting.len());
-        is_quiet(&waiting, &self.seats)
+        is_quiet(&waiting)
     }
 }
 
@@ -901,7 +901,7 @@ impl Repo {
         let rechecks = db.read::<Action>(sql, [])?;
         assert!(rechecks.len() <= OPEN_MAX as usize);
         working.extend(rechecks);
-        Ok(Seats::new(working, crate::places()?))
+        Ok(Seats::new(working))
     }
 
     pub(crate) fn queue(

@@ -1582,9 +1582,9 @@ fn rested() -> Result<()> {
     commit(&repo, "d.md", Some(TEXT))?;
     assert_eq!(
         round(&repo, nothing)?.1[0].0,
-        "hunt",
-        "a reader without a seat"
+        "read",
+        "a document waited for an unrelated reader"
     );
-    assert_eq!(waiting(&repo)?, 1);
+    assert_eq!(round(&repo, nothing)?.1[0].0, "hunt");
     Ok(())
 }
