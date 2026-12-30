@@ -4,7 +4,7 @@ use crate::{Plan, Repo, Sheet, Trace};
 use anyhow::{Result, ensure};
 use rusqlite::Connection;
 use serde_json::{Value, json};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use symbiote_core::bug::{Tried, closes, is_miss};
 use symbiote_core::line::LOOKS_MAX;
 use symbiote_core::{Outcome, Reply};
@@ -18,10 +18,14 @@ const KNOWN: &str = "SELECT count(*) > 0 FROM line WHERE kind = 'bug' AND same =
         OR ?3 AND outcome IN ('no_repair', 'regression', 'rejected')
             AND body ->> '$.claim' IS NOT NULL
             AND id = (SELECT max(id) FROM line WHERE kind = 'bug' AND same = ?1))";
-const HUNT: &str = "SELECT json_array(json(trace.record), (
-        SELECT count(*) FROM line WHERE kind = 'bug' AND body ->> '$.hunt' = trace.id))
-    FROM line JOIN trace ON trace.id = body ->> '$.hunt'
-    WHERE line.id = ?1 AND trace.record ->> '$.run.bug' IS NULL";
+const HUNT_BATCH_MAX: usize = 64;
+const HUNTS: &str = "WITH wanted AS (
+        SELECT body ->> '$.hunt' AS hunt, json_group_array(id) AS bugs FROM line
+        WHERE id IN (SELECT value FROM json_each(?1)) AND +kind = 'bug'
+        GROUP BY hunt
+    ) SELECT json_array(json(bugs), json(trace.record), (
+        SELECT count(*) FROM line WHERE kind = 'bug' AND body ->> '$.hunt' = wanted.hunt))
+    FROM wanted JOIN trace ON trace.id = hunt WHERE trace.record ->> '$.run.bug' IS NULL";
 const SEARCHERS: &str = "SELECT json_quote(added_by) FROM line WHERE id = ?1 AND kind = 'invariant'
     UNION SELECT json_quote(model) FROM (
         SELECT stage.record ->> '$.meter.model' AS model FROM run JOIN stage ON stage.run = run.id
@@ -65,13 +69,20 @@ pub(crate) fn related(
     Ok((runs, finders.into_iter().collect()))
 }
 
-fn hunt_share(db: &Connection, bug: u64) -> Result<u64> {
-    let Some((hunt, finds)) = rows::<(Trace, u64)>(db, HUNT, [bug])?.pop() else {
-        return Ok(0);
-    };
-    assert!(finds > 0);
-    assert!(hunt.run.bug.is_none());
-    Ok(hunt.nano_usd() / finds)
+fn hunt_shares(db: &Connection, bugs: &[u64]) -> Result<BTreeMap<u64, u64>> {
+    let mut shares = BTreeMap::new();
+    for batch in bugs.chunks(HUNT_BATCH_MAX) {
+        let ids = json!(batch).to_string();
+        for (requested, hunt, finds) in rows::<(Vec<u64>, Trace, u64)>(db, HUNTS, [ids])? {
+            assert!(!requested.is_empty());
+            assert!(requested.len() as u64 <= finds);
+            assert!(hunt.run.bug.is_none());
+            let share = hunt.nano_usd() / finds;
+            shares.extend(requested.into_iter().map(|bug| (bug, share)));
+        }
+    }
+    assert!(shares.len() <= bugs.len());
+    Ok(shares)
 }
 
 pub(crate) fn tried(db: &Connection, bug: u64, runs: &[Trace]) -> Result<Vec<Tried>> {
@@ -87,7 +98,8 @@ pub(crate) fn tried(db: &Connection, bug: u64, runs: &[Trace]) -> Result<Vec<Tri
     let mut tried = Vec::from_iter(tried);
     assert_eq!(tried.len(), runs.len());
     if let Some(first) = tried.first_mut() {
-        first.nano_usd = first.nano_usd.saturating_add(hunt_share(db, bug)?);
+        let share = hunt_shares(db, &[bug])?.remove(&bug).unwrap_or_default();
+        first.nano_usd = first.nano_usd.saturating_add(share);
     }
     Ok(tried)
 }
@@ -249,7 +261,19 @@ impl Repo {
 
     pub fn hunt_share(&self, bug: u64) -> Result<u64> {
         assert!(bug > 0);
-        hunt_share(&self.store().open()?, bug)
+        Ok(self.hunt_shares(&[bug])?.remove(&bug).unwrap_or_default())
+    }
+
+    pub fn hunt_shares(&self, bugs: &[u64]) -> Result<BTreeMap<u64, u64>> {
+        if bugs.is_empty() {
+            return Ok(BTreeMap::new());
+        }
+        let Some(mut db) = self.store().saved()? else {
+            return Ok(BTreeMap::new());
+        };
+        let snapshot = db.transaction()?;
+        assert!(!snapshot.is_autocommit());
+        hunt_shares(&snapshot, bugs)
     }
 
     pub(crate) fn is_open(&self, bug: u64) -> Result<bool> {

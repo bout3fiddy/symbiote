@@ -708,6 +708,8 @@ fn costly_bug(case: Sample) -> Result<()> {
         let known = oldest(&repo)?.id;
         let probe = "another test";
         let other = repo.add_row(&found(Sample { probe, ..case }, None)?.draft())?;
+        assert!(repo.hunt_shares(&[])?.is_empty());
+        assert!(repo.hunt_shares(&[known, other])?.is_empty());
         let hunted = "UPDATE line SET body = json_set(body, '$.hunt', 3),
             state = iif(id = ?1, 'done', state), outcome = iif(id = ?1, 'no_finding', outcome)
             WHERE kind = 'bug'";
@@ -727,6 +729,10 @@ fn costly_bug(case: Sample) -> Result<()> {
             [known, other].map(|bug| repo.hunt_share(bug).ok()),
             [Some(share); 2]
         );
+        let asked = [other, known, other, 99];
+        let shares = repo.hunt_shares(&asked)?;
+        assert_eq!(shares, [(known, share), (other, share)].into());
+        assert_eq!(repo.hunt_shares(&[known])?, [(known, share)].into());
         repo.feedback(1, Feedback::Useful)?;
         let (run, actions) = next_round(&repo, wrong, "supported")?;
         assert_eq!(run.outcome, end, "{spent} spent");
