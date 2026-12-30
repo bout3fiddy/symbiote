@@ -7,13 +7,14 @@ import { title_of } from '../invariants'
 import { to_inside, to_view } from '../links'
 import { Agent, Choice, Empty, Figure, Passenger, Prose, State, Words } from '../parts'
 import type { BugRow, Run, Step } from '../store'
+import type { Note } from '../story'
 import { event, proof_of } from '../story'
 import { tags_of } from '../ties'
 import { told as prose } from '../text'
 import { use_rules } from './invariants'
 import { Life, tone_of } from './life'
 import { CodeOf, use_told } from './shared'
-import { Tried } from './tried'
+import { Tried, use_case } from './tried'
 
 type Lived = { step: Step; run: Run }
 
@@ -68,7 +69,7 @@ function Place({ facts, bug, row, lead }: { facts: Facts; bug: Bug; row: BugRow 
   )
 }
 
-function Outcome({ lived: { run, step }, now }: { lived: Lived; now: number }) {
+function Outcome({ lived: { run, step }, notes, now }: { lived: Lived; notes: Note[]; now: number }) {
   const told = use_told(run)
   const [picked, pick] = useState('')
   if (told === undefined) return <div class="wait" />
@@ -88,7 +89,7 @@ function Outcome({ lived: { run, step }, now }: { lived: Lived; now: number }) {
         {heard && heard.body.length > 0 && <Prose kind="small" blocks={heard.body} />}
       </div>
       <div onClick={(e) => pick((e.target as Element).closest('a')?.getAttribute('layer-name') ?? view)}><Choice options={options} value={view} hrefs={[]} /></div>
-      <CodeOf run={run} told={told} view={view} />
+      <CodeOf run={run} told={told} view={view} notes={notes} />
     </>
   )
 }
@@ -109,6 +110,7 @@ export function Case({ facts, bug, now }: { facts: Facts; bug: Bug; now: number 
   const leads = leads_of(facts)
   const lead = bug.runs.map(({ id }) => leads.get(id)).find(Boolean) ?? facts.every.findLast((run) => bug.runs.some(({ id }) => run.with?.includes(id)))
   const lived = lived_by(bug, lead)
+  const file = use_case(row?.id, `${lived.length}-${lived.at(-1)?.step.result ?? ''}`)
   const held = lived.find(({ step }) => step.started_ms === at) ?? lived.at(-1)
   const best = bug.runs.findLast((run) => run.story) ?? last
   const told = use_told(best)
@@ -124,8 +126,8 @@ export function Case({ facts, bug, now }: { facts: Facts; bug: Bug; now: number 
         <Figure value={String(drafts)} label={drafts === 1 ? 'fix written' : 'fixes written'} />
         <Figure value={money(cost(bug))} label="spent" />
       </div>
-      {held && wide > 0 && <div class="case-life"><Life steps={lived.map(({ step }) => step)} now={now} wide={wide} at={held.step.started_ms} pick={(step) => turn(step.started_ms)} /><div class="in-step"><Outcome key={`${held.run.id} ${held.step.started_ms}`} lived={held} now={now} /></div></div>}
-      {row && <Tried key={row.id} facts={facts} row={row.id} version={`${lived.length}-${lived.at(-1)?.step.result ?? ''}`} now={now} />}
+      {held && wide > 0 && <div class="case-life"><Life steps={lived.map(({ step }) => step)} now={now} wide={wide} at={held.step.started_ms} pick={(step) => turn(step.started_ms)} /><div class="in-step"><Outcome key={`${held.run.id} ${held.step.started_ms}`} lived={held} notes={file?.edits ?? []} now={now} /></div></div>}
+      {row && file && <Tried key={row.id} facts={facts} file={file} now={now} />}
       {files.length > 1 && <div class="case-files"><Words firm>{many(files.length, 'file')}</Words>{files.map((path) => <a key={path} href={to_inside('file', path)} title={path}><Words kind="small" firm>{base(path)}</Words></a>)}</div>}
     </div>
   )

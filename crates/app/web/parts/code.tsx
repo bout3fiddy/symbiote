@@ -5,8 +5,8 @@ const ink: Record<string, string> = { '': 'var(--color-ink)', word: 'var(--color
 const edge: Record<string, string> = { turn: 'var(--color-iron)', now: 'var(--color-work)', mark: 'var(--color-bug)', cut: 'var(--color-bug)', add: 'var(--color-good-text)', good: 'var(--color-good-text)' }
 const wash: Record<string, string> = { turn: 'var(--color-wash)', now: 'var(--color-work-wash)', mark: 'var(--color-bug-soft)', cut: 'var(--color-bug-soft)', add: 'var(--color-good-soft)', good: 'var(--color-good-soft)' }
 const hot: Record<string, string> = { cut: 'var(--color-bug-mid)', add: 'var(--color-good-mid)' }
-const note: Record<string, string> = { wrong: 'mark', right: 'add' }
-const who: Record<string, string> = { wrong: 'Check', right: 'Repair' }
+const note: Record<string, string> = { wrong: 'mark', right: 'add', agreed: 'add' }
+const who: Record<string, string> = { wrong: 'Check', right: 'Repair', agreed: 'Review' }
 const sign: Record<string, string> = { cut: '-', add: '+' }
 
 type Bit = { text: string; kind: string; hot?: boolean }

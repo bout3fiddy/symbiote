@@ -96,10 +96,14 @@ export type Cite = { file: string; line: number; end: number; why?: string }
 
 const why_most = 260
 
+export type Note = { path?: string; before?: string; after?: string; why?: string; now?: string }
+const note_key = ({ path, before, after }: Note) => JSON.stringify([path ?? '', before ?? '', after ?? ''])
+const brief_paths = (text: string) => text.replace(/(?:[\w-]+\/)+([\w.-]+\.\w+)/g, '$1')
+
 function why_of(sentence: string): string {
   const bare = sentence.trim().replace(/^(?:[\w-]+\/)+[\w.-]+\.\w+(?::\d+(?:[-–]\d+)?)?:?\s+/, '')
   const named = /^(?:[a-z]+s|then|only|never) /.test(bare) && bare !== sentence.trim() ? `This ${bare}` : bare
-  const said = short(named.replace(/(?:[\w-]+\/)+([\w.-]+\.\w+)/g, '$1').replace(/;$/, ''), why_most)
+  const said = short(brief_paths(named).replace(/;$/, ''), why_most)
   return /^[a-z]+[ ,]/.test(said) ? said.slice(0, 1).toUpperCase() + said.slice(1) : said
 }
 
@@ -243,7 +247,15 @@ function piece_lines(before: string, after: string, was: string, now: string, at
 
 export const pieces_of = (edit: Edit) => [edit, ...(edit.edits ?? []), ...(edit.files ?? []), ...(edit.additional ?? [])].filter((e) => e.after || e.before)
 
-export function fix_lines(edit: Edit, sources: Map<string, string>): Line[] {
+export function fix_lines(edit: Edit, sources: Map<string, string>, notes: Note[] = []): Line[] {
+  const by_place = new Map(notes.map((note) => [note_key(note), note]))
+  const said = new Set<string>()
+  const saying = (text: string | undefined, tone: string): Line[] => {
+    if (!text || said.has(text)) return []
+    said.add(text)
+    const bare = brief_paths(text).replace(/^approv(?:al|ed|e)[:.,]\s+/i, '')
+    return [{ n: null, text: /^[a-z]+ /.test(bare) ? bare.slice(0, 1).toUpperCase() + bare.slice(1) : bare, tone }]
+  }
   const texts = new Map(sources)
   const placed = pieces_of(edit).map((piece) => ({ before: piece.before ?? '', after: piece.after ?? '', file: piece.path ?? [...sources].find(([, text]) => piece.before && text.includes(piece.before))?.[0] ?? '' }))
   const rows: Line[] = []
@@ -258,10 +270,14 @@ export function fix_lines(edit: Edit, sources: Map<string, string>): Line[] {
       const all = level(piece_lines(before, after, was, now, at, file))
       if (!whole && known) for (const row of all) row.n = null
       const near = new Set(all.flatMap((r, k) => (r.tone ? [-3, -2, -1, 0, 1, 2, 3].map((d) => k + d) : [])))
+      const note = is_test(file) ? undefined : by_place.get(note_key({ path: file, before, after }))
+      const [first, added] = [all.findIndex((row) => row.tone), all.findIndex((row) => row.tone === 'add')]
       let last = turn > 0 ? -2 : -1
       all.forEach((row, k) => {
         if (!near.has(k)) return
         if (last !== -1 && k > last + 1) rows.push({ n: null, text: '', tone: 'gap' })
+        if (k === first) rows.push(...saying(note?.why, 'wrong'))
+        if (k === (added < 0 ? first : added)) rows.push(...saying(note?.now, 'agreed'))
         rows.push(row)
         last = k
       })

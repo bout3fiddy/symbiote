@@ -8,7 +8,7 @@ import { api, to_inside, to_run, to_view } from '../links'
 import { Choice, Code, Empty, Key, Lines, Piles, Row, State, Words } from '../parts'
 import type { Run } from '../store'
 import { useAnswer, useAnswers } from '../store'
-import type { Line, Told } from '../story'
+import type { Line, Note, Told } from '../story'
 import { cites_of, fix_lines, is_test, pieces_of, place, proof_of, test_lines, verdict } from '../story'
 import { short } from '../text'
 import { Wide } from '../whole'
@@ -108,7 +108,7 @@ export function FileRow({ file, last }: { file: Rated; last: boolean }) {
   )
 }
 
-export function CodeOf({ run, told, view }: { run: Run; told: Told; view: string }) {
+export function CodeOf({ run, told, view, notes = [] }: { run: Run; told: Told; view: string; notes?: Note[] }) {
   const { proof, edit } = proof_of(told)
   const head = told.run.run.base.head
   const cites = useMemo(() => cites_of(told.run.run.target, proof.claim ?? {}), [told])
@@ -133,7 +133,7 @@ export function CodeOf({ run, told, view }: { run: Run; told: Told; view: string
   if (view === 'The fix') {
     if (!edit) return <Empty title="No fix yet" body="" />
     if (sources === undefined) return <div class="wait" />
-    return <Code says={[{ tone: 'cut', word: 'Taken out' }, { tone: 'add', word: 'Added' }]} lines={[...(edit.invariant ? [{ n: null, text: edit.invariant, tone: 'right' }] : []), ...fix_lines(edit, new Map(homes.map((path, k) => [path, sources[k]?.text ?? ''])))]} />
+    return <Code says={[{ tone: 'cut', word: 'Taken out' }, { tone: 'add', word: 'Added' }]} lines={[...(edit.invariant ? [{ n: null, text: edit.invariant, tone: 'right' }] : []), ...fix_lines(edit, new Map(homes.map((path, k) => [path, sources[k]?.text ?? ''])), notes)]} />
   }
   if (here === undefined) return <div class="wait" />
   const lines = files.flatMap((file, k): Line[] => {

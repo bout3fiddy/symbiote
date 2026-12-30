@@ -5,12 +5,12 @@ import { ago, step_names } from '../facts'
 import { api } from '../links'
 import { Choice, Code, Prose, Words } from '../parts'
 import { useAnswer } from '../store'
-import type { Line } from '../story'
+import type { Line, Note } from '../story'
 import { short, told as prose } from '../text'
 
 type Shown = { why: string; patch?: string; tests?: string[]; found?: string[] }
 type Left = { step: string; at: number; reason: string; bugs: number[]; detail?: string }
-type File = { head: { previous?: Left[] }; attempts: (string | Shown)[] }
+export type CaseFile = { head: { previous?: Left[] }; attempts: (string | Shown)[]; edits?: Note[] | null }
 
 const says = [{ tone: 'cut', word: 'Taken out' }, { tone: 'add', word: 'Added' }]
 const reasons: Record<string, string> = {
@@ -60,13 +60,15 @@ function Try({ shown }: { shown: Shown }) {
   )
 }
 
-export function Tried({ facts, row, version, now }: { facts: Facts; row: number; version: string; now: number }) {
-  const heard = useAnswer<File>(api('case', `bug=${row}&at=${version}`))
-  const kept = useRef<File | null>(null)
+export function use_case(row: number | undefined, version: string): CaseFile | null {
+  const heard = useAnswer<CaseFile>(row ? api('case', `bug=${row}&at=${version}`) : '')
+  const kept = useRef<{ row: number | undefined; file: CaseFile } | null>(null)
+  if (heard) kept.current = { row, file: heard }
+  return heard ?? (kept.current?.row === row ? kept.current?.file ?? null : null)
+}
+
+export function Tried({ facts, file, now }: { facts: Facts; file: CaseFile; now: number }) {
   const [open, turn] = useState(-1)
-  if (heard) kept.current = heard
-  const file = heard ?? kept.current
-  if (!file) return null
   const all = file.attempts.map((each): Shown => (typeof each === 'string' ? { why: each } : each))
   const left = file.head.previous ?? []
   const by_id = new Map(facts.yard.rows.map((each) => [each.id, each]))
