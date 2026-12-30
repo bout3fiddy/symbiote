@@ -58,6 +58,7 @@ impl Repo {
             .iter()
             .map(|trace| trace.run.id + trace.stages.len() as u64);
         let given = (starts.unwrap_or_default(), Some(seed.sum()), need);
+        history.searches = searches(&db, &traces)?;
         history.economy = history.proven.economy(&traces, now_ms, given);
         history.standings.priced(history.economy.books.lambda);
         history.open = db.read(OPEN, [json!(merged).to_string()])?;

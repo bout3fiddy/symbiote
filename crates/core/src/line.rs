@@ -8,7 +8,6 @@ use std::collections::BTreeMap;
 pub const OPEN_MAX: u32 = 65_536;
 const FRESH_SHARE: u32 = 4;
 pub const LOOKS_MAX: u32 = 3;
-const LOOKS_A_TURN: u32 = 4;
 pub const IDLE_MAX: u32 = 12;
 pub const STANDING: [(Lens, &str); 2] = [
     (
@@ -42,7 +41,6 @@ const _: () = {
     assert!(CHECK_TURNS > 0);
     assert!(SHARES > TABLE_PLACES);
     assert!(LOOKS_MAX as usize == RESTS_MS.len() + 1);
-    assert!(LOOKS_A_TURN > 0);
     assert!(RESTS_MS[0] < RESTS_MS[1]);
 };
 
@@ -102,15 +100,8 @@ pub struct Waiting {
 }
 
 impl Waiting {
-    pub fn is_critical(&self) -> bool {
-        assert!(self.id > 0);
-        self.harm == Some(Severity::Critical)
-    }
-
-    fn is_first(&self) -> bool {
-        assert!(self.kind == Kind::Files || self.looks == 0);
-        assert!(self.kind == Kind::Files || !self.is_changed);
-        !self.is_again && self.looks == 0
+    pub fn automatic(&self) -> bool {
+        self.rank == Rank::Own && !self.is_idle && self.kind == Kind::Files
     }
 
     pub fn is_urgent(&self) -> bool {
@@ -244,15 +235,14 @@ impl Seats {
             .any(|place| place.0 == kind && count >= place.1.saturating_mul(self.tables))
     }
 
-    fn order(&self, row: &Waiting, has_untouched: bool) -> (usize, usize) {
+    fn order(&self, row: &Waiting, waits: bool) -> (usize, usize) {
         let place = PLACES.iter().position(|place| place.0 == row.kind);
         let place = place.expect("a kind without a place");
         if row.kind >= Kind::Bug {
             return (0, place);
         }
         let share = self.share(row.step);
-        let is_later = row.kind == Kind::Files && row.takes_turn() && !row.is_first();
-        if !has_untouched || !is_later {
+        if !waits || !row.automatic() {
             return (share, place);
         }
         assert!(place < PLACES.len());
@@ -318,12 +308,11 @@ fn check_marks(waiting: &[Waiting]) {
     );
 }
 
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Debug, Default)]
 pub struct Last {
     pub ordinary_ms: Option<u64>,
     pub is_idle: bool,
-    pub is_critical: bool,
-    pub is_changed: bool,
+    pub rates: std::collections::BTreeMap<u64, f64>,
 }
 
 pub fn line_up(mut waiting: Vec<Waiting>, seats: &Seats, last: Last) -> Vec<Waiting> {
@@ -338,11 +327,13 @@ pub fn line_up(mut waiting: Vec<Waiting>, seats: &Seats, last: Last) -> Vec<Wait
         !row.is_behind && (row.is_urgent() || is_open && seats.has(row.step))
     });
     let is_search = |row: &Waiting| row.kind < Kind::Bug;
-    let is_untouched = |row: &Waiting| row.kind == Kind::Invariant && row.takes_turn();
-    let has_untouched = [false, true].map(|is_again| {
-        let mut alike = waiting.iter().filter(|row| row.is_again == is_again);
-        alike.any(is_untouched)
-    });
+    let fresh = waiting
+        .iter()
+        .any(|row| row.automatic() && !row.is_again && row.looks == 0);
+    let waits = !fresh
+        && waiting
+            .iter()
+            .any(|row| row.kind == Kind::Invariant && row.takes_turn());
     let others = waiting.iter().filter(|row| !row.is_idle && is_search(row));
     let first = others
         .map(|row| row.rank)
@@ -356,27 +347,30 @@ pub fn line_up(mut waiting: Vec<Waiting>, seats: &Seats, last: Last) -> Vec<Wait
     let is_late = |row: &Waiting| row.rank > Rank::Report && row.is_idle == last.is_idle;
     let turn = |row: &Waiting| {
         let first = (row.turn(), is_search(row), row.rank);
-        let order = seats.order(row, has_untouched[usize::from(row.is_again)]);
-        (first, is_late(row), row.is_again, order)
+        let again = if row.automatic() {
+            !fresh
+        } else {
+            row.is_again
+        };
+        (first, is_late(row), again, seats.order(row, waits))
     };
     waiting.sort_by_cached_key(|row| {
         let harm = (row.harm.is_some(), Reverse(row.harm));
-        let is_known = row.is_again && row.is_changed == last.is_changed;
-        let is_later = row.takes_turn() && !row.is_first();
         let due = (!is_search(row)).then(|| {
             Priority::on_turn(row.harm.unwrap_or_default(), row.added_ms, last.ordinary_ms)
         });
+        let rate = || row.harm.unwrap_or_default().worth();
+        let search = row.automatic().then(|| {
+            let rate = last.rates.get(&row.id).copied().unwrap_or_else(rate);
+            assert!(rate.is_finite() && rate >= 0.0);
+            (Reverse(rate.to_bits()), row.id)
+        });
         let order = (
             due,
-            is_known,
-            is_later,
-            row.takes_turn() && row.is_critical() == (is_later && last.is_critical),
-            (row.looks / LOOKS_A_TURN).saturating_sub(row.days),
+            search,
             (harm, row.takes_turn() && !row.security),
             row.tries > 0,
-            !row.is_changed,
             !row.is_wide,
-            row.looks,
             row.id,
         );
         (turn(row), order)

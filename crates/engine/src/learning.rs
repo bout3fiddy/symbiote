@@ -1,7 +1,9 @@
 mod economy;
 mod history;
 mod proven;
+mod search;
 mod standing;
+pub(crate) use search::searches;
 
 use super::{Repo, profile::valid_arglist, project::skips, state::atomic};
 use anyhow::{Context, Result, ensure};
@@ -318,6 +320,7 @@ pub(crate) struct History {
     pub open: Vec<(String, String)>,
     pub standings: symbiote_core::standing::Standings,
     pub economy: symbiote_core::economy::Economy,
+    pub searches: symbiote_core::economy::Searches,
     pub signals: BTreeMap<String, Signals>,
     pub refusals: Vec<String>,
     pub quick: BTreeMap<String, Quick>,

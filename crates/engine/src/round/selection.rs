@@ -191,7 +191,8 @@ impl Selection {
         (rank, can_ask, can_hunt, which): (Rank, bool, bool, (bool, bool, bool)),
         tried: &mut Option<Tried>,
     ) -> Result<Self> {
-        let line = Repo::queue(&repo.store().moment()?, now_ms()?, which)?;
+        let searches = &ground.history()?.searches;
+        let line = Repo::queue(&repo.store().moment()?, now_ms()?, which, Some(searches))?;
         let mut offered = line.offered;
         let is_quiet = rank == Rank::Quiet;
         assert!(!which.0 || !is_quiet);

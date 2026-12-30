@@ -359,7 +359,7 @@ pub(super) fn critical() -> Result<()> {
     let under = "UPDATE line SET parent = CASE WHEN id = 12 THEN 4
         WHEN id % 2 = 0 OR id = 13 THEN 2 ELSE 3 END WHERE kind = 'files'";
     assert_eq!(queue.0.write(under, [])?, 8);
-    for id in [12, 4, 10, 2, 9, 6, 13, 8, 15, 1, 11, 3, 14, 5, 16, 7] {
+    for id in [10, 4, 12, 2, 13, 6, 14, 8, 15, 1, 16, 3, 9, 5, 11, 7] {
         let kind = if id > 8 { Files } else { Invariant };
         if id == 15 {
             let ask = "UPDATE line SET added_by = 'agent' WHERE id = 15";
@@ -417,18 +417,15 @@ fn broad() -> Result<()> {
         taken.push((next.kind, rule));
         queue.begin(next.id, None)?;
     }
-    let first = [4, 3, 2].map(|rule| (Files, rule));
-    let sought = [1, 4, 3, 2].map(|rule| (Invariant, rule));
-    let order = [&first[..], &sought, &[(Files, 1); 2]].concat();
-    assert_eq!(taken, order, "a second search before every first");
+    assert_eq!(taken, [(Files, 1); 9], "ignored a critical rule");
     Ok(())
 }
 
 fn retried() -> Result<()> {
     for (state, outcome, next) in [
-        ("taken", None, 5),
-        ("waiting", Some("no_finding"), 5),
-        ("waiting", Some("interrupted"), 4),
+        ("taken", None, 4),
+        ("waiting", Some("no_finding"), 3),
+        ("waiting", Some("interrupted"), 3),
     ] {
         let dir = tempdir()?;
         let mut queue = Queue::new(dir.path())?;
@@ -1100,11 +1097,13 @@ fn oldest() {
             ..fresh
         };
         assert_eq!(ids(vec![high, small], &[]), [2, 1], "{kind:?}");
-        let last = Last {
-            ordinary_ms: Some(HOUR_MS),
-            ..Last::default()
+        let next = |row| {
+            let last = Last {
+                ordinary_ms: Some(HOUR_MS),
+                ..Last::default()
+            };
+            line_up(vec![row, small], &taken(&[]), last)[0].id
         };
-        let next = |row| line_up(vec![row, small], &taken(&[]), last)[0].id;
         assert_eq!(next(high), small.id, "{kind:?}");
         assert_eq!(next(fresh), fresh.id, "{kind:?}");
     }

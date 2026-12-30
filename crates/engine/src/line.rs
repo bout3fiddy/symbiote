@@ -21,6 +21,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use symbiote_core::accept::Priority;
+use symbiote_core::economy::Searches;
 pub use symbiote_core::intent::Said;
 use symbiote_core::intent::{self, ACTION_CHARS_MAX, Hint, PLACES_MAX, plain, settled};
 use symbiote_core::line::{Kind, Last, OPEN_MAX, Rank, Seats, Waiting, is_quiet, line_up};
@@ -133,23 +134,10 @@ const WAS_IDLE: &str = "SELECT json_quote(is_idle) FROM up JOIN (
         FROM (SELECT id, record FROM run ORDER BY id DESC LIMIT 64) GROUP BY 2) USING (id)
     WHERE up.parent IS NULL AND asked IS NOT 2
     ORDER BY last DESC LIMIT 1";
-const SEARCHES: &str = "SELECT id FROM line WHERE kind = 'files' AND run IS NOT NULL
-    AND added_by NOT IN ('agent', 'idle') ORDER BY run DESC LIMIT 64";
-const LAST_SEARCH: &str = "SELECT json_quote(up.harm IS 'critical') FROM up JOIN line USING (id)
-    JOIN run ON run.id = line.run AND run.record ->> '$.run.row' = line.id
-    WHERE up.parent IS NULL AND NOT is_idle AND asked IS NOT TRUE
-    ORDER BY line.run DESC LIMIT 1";
-const LAST_CHANGED: &str = "SELECT json_quote(is_own AND EXISTS (SELECT 1 FROM line AS earlier
-        WHERE earlier.parent = latest.parent AND earlier.id < latest.id AND earlier.kind = 'files'
-            AND earlier.state = 'done' AND earlier.outcome <> 'stale'
-            AND earlier.body ->> '$.files[0].path' = latest.path))
-    FROM (SELECT line.id, line.parent, line.body ->> '$.files[0].path' AS path,
-            line.added_by = 'symbiote' AND rule.added_by = 'symbiote' AS is_own
-        FROM line JOIN line AS rule ON rule.id = line.parent AND rule.kind = 'invariant'
-            LEFT JOIN line AS up ON up.id = rule.parent
-        WHERE line.kind = 'files' AND line.run IS NOT NULL
-            AND (is_own OR up.body ->> '$.starts' IS NOT NULL)
-        ORDER BY line.run DESC LIMIT 1) AS latest";
+const PATHS: &str = "SELECT json_array(line.id, line.parent, wanted.value ->> 1,
+        json((SELECT json_group_array(value ->> '$.path') FROM json_each(body, '$.files'))))
+    FROM json_each(?1) AS wanted JOIN line ON line.id = wanted.value ->> 0
+    WHERE line.parent IS NOT NULL";
 const HUNTS: &str = "SELECT json_quote(count(*)) FROM due JOIN up USING (id) JOIN line USING (id)
     WHERE up.parent IS NULL AND kind = 'files' AND asked IS NOT TRUE";
 const COLLECTED: &str = "(kind = 'proof' AND state = 'waiting'
@@ -839,6 +827,7 @@ impl Repo {
         db: &Reader,
         now_ms: u64,
         (only_requested, is_fast, waits): (bool, bool, bool),
+        searches: Option<&Searches>,
     ) -> Result<Queue> {
         let up = UP.replace("STARTS_HERE", DUE);
         let sql = holding(&format!("WITH RECURSIVE {up}, HELD {OFFERED}"));
@@ -882,13 +871,17 @@ impl Repo {
             before.is_idle = last.iter().any(|is_idle| *is_idle > 0);
         }
         let seats = Self::seats(db)?;
-        let own = |row: &Waiting| row.kind == Kind::Files && row.takes_turn();
-        if waiting.iter().any(|row| own(row) && row.is_critical()) {
-            let last = db.read::<u8>(&climbing(SEARCHES, LAST_SEARCH), [])?;
-            before.is_critical = last.first() == Some(&1);
-        }
-        if waiting.iter().any(|row| row.is_again && row.is_changed) {
-            before.is_changed = db.read::<u8>(LAST_CHANGED, [])?.first() == Some(&1);
+        if let Some(searches) = searches {
+            let own = waiting.iter().filter(|row| row.automatic());
+            let ids: Vec<_> = own
+                .map(|row| (row.id, row.harm.unwrap_or_default()))
+                .collect();
+            type Paths = (u64, u64, Severity, Vec<String>);
+            let places = db.read::<Paths>(PATHS, [json!(ids).to_string()])?;
+            assert!(places.len() <= ids.len());
+            for (id, rule, harm, files) in places {
+                before.rates.insert(id, searches.rate(rule, harm, &files));
+            }
         }
         let mut offered = line_up(waiting.clone(), &seats, before);
         symbiote_core::line::prefer_drafts(&mut offered, &targets, ordinary_ms);
@@ -903,7 +896,12 @@ impl Repo {
     }
 
     pub fn offered(&self, now_ms: u64) -> Result<Vec<Waiting>> {
-        Ok(Self::queue(&self.store().moment()?, now_ms, (false, true, false))?.offered)
+        let db = self.store().moment()?;
+        let sql = "SELECT record FROM trace WHERE id IN (SELECT id FROM run
+            WHERE record ->> '$.version' = 1 ORDER BY id DESC LIMIT ?1) ORDER BY id DESC";
+        let traces = db.read(sql, [crate::journal::WINDOW_MAX])?;
+        let searches = crate::learning::searches(&db, &traces)?;
+        Ok(Self::queue(&db, now_ms, (false, true, false), Some(&searches))?.offered)
     }
 
     pub fn hunts_today(&self) -> Result<u32> {

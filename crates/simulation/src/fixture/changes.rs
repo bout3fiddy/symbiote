@@ -16,6 +16,7 @@ const NOTHING: Answers = |_, _, _| json!({"behaviours":[],"finding":null});
 
 pub(super) fn replay() -> Result<()> {
     in_turn();
+    priced()?;
     full_batch()?;
     let dir = tempdir()?;
     let repo = start(dir.path())?;
@@ -33,6 +34,47 @@ pub(super) fn replay() -> Result<()> {
     once_more()?;
     unread_first()?;
     older_search()
+}
+
+fn priced() -> Result<()> {
+    let dir = tempdir()?;
+    let repo = start(dir.path())?;
+    for _ in 0..3 {
+        assert_eq!(next(&repo, NOTHING)?.0, "hunt");
+    }
+    let ((rule, file), _) = hunted(&repo)?;
+    assert_eq!(file, RANGE);
+    for (id, hunt) in [(4, 1), (5, 3)] {
+        let mut bug = resume::found(sample(Runtime::Bun), None)?;
+        bug.hunt = Some(hunt);
+        bug.harm = Some(High);
+        let bug = repo.add_row(&bug.draft())?;
+        let mut proof = repo.inspect(hunt, false)?;
+        let mut stage = proof["stages"][0].clone();
+        let mut judge = stage.clone();
+        stage["action"] = json!("prove");
+        stage["result"] = json!("reproduced");
+        judge["action"] = json!("judge");
+        judge["result"] = json!("approved");
+        proof["stages"] = json!([stage, judge]);
+        proof["run"] = json!({"id":id,"bug":bug,"base":repo.base()?,"target":OTHER});
+        keep(&repo, &proof)?;
+        end(&repo, bug, "rejected", id)?;
+    }
+    let cost = "UPDATE stage SET record = json_set(record, '$.meter.calls', json('[]'),
+        '$.meter.estimated_nano_usd', iif(run = 1, 5000000, 1000000),
+        '$.duration_ms', iif(run = 3, 900000, 1))";
+    assert_eq!(repo.write(cost, [])?, 7);
+    let cold = found(&repo, rule, &[OTHER])?;
+    let hot = found(&repo, rule, &[RANGE])?;
+    let offered = || repo.offered(symbiote_engine::now_ms()?);
+    assert!(cold < hot);
+    assert_eq!(offered()?[0].id, hot, "ignored serious finds per dollar");
+    let price = "UPDATE stage SET record = json_set(record,
+        '$.meter.estimated_nano_usd', 1000000000) WHERE run = 5";
+    assert_eq!(repo.write(price, [])?, 2);
+    assert_eq!(offered()?[0].id, cold, "ignored the cost of proof");
+    Ok(())
 }
 
 fn full_batch() -> Result<()> {
@@ -105,17 +147,9 @@ fn in_turn() {
         row(8, (true, true), Low),
         row(9, again, Low),
     ];
-    for (is_changed, order) in [
-        (false, [9, 6, 2, 7, 1, 8, 4, 3, 5]),
-        (true, [9, 6, 2, 7, 1, 4, 3, 5, 8]),
-    ] {
-        let last = Last {
-            is_changed,
-            ..Last::default()
-        };
-        let ids = line_up(rows.to_vec(), &empty, last).into_iter();
-        assert_eq!(ids.map(|row| row.id).collect::<Vec<_>>(), order);
-    }
+    let ids = line_up(rows.to_vec(), &empty, Last::default()).into_iter();
+    let order = [9, 4, 2, 3, 5, 6, 1, 7, 8];
+    assert_eq!(ids.map(|row| row.id).collect::<Vec<_>>(), order);
     for look in [first, again, (true, false), (true, true)] {
         let mut rows: Vec<_> = (10..60).map(|id| row(id, look, High)).collect();
         let kind = Kind::Invariant;
@@ -143,7 +177,7 @@ fn in_turn() {
     });
     let ids = line_up(looked.to_vec(), &empty, Last::default());
     let ids = ids.iter().map(|row| row.id).collect::<Vec<_>>();
-    assert_eq!(ids, [4, 6, 1, 5, 3, 2], "one rule keeps the others waiting");
+    assert_eq!(ids, [1, 5, 6, 2, 4, 3], "severity before ticket");
 }
 
 fn next(repo: &Repo, answers: Answers) -> Result<(&'static str, Value)> {
@@ -360,9 +394,9 @@ fn looked_at(repo: &Repo) -> Result<()> {
         assert_eq!(both.files[0].why, "range.ts decides");
         let offered = repo.offered(u64::MAX >> 1)?;
         let order: Vec<_> = offered.iter().map(|row| (row.id, row.is_again)).collect();
-        let next = [(fresh, false), (first.id, false), (second.id, false)];
-        assert_eq!(order[..3], next);
-        assert!(order[3..].iter().all(|(_, is_again)| *is_again));
+        assert_eq!(order[..2], [(first.id, false), (second.id, false)]);
+        assert_eq!(order.last(), Some(&(fresh, false)));
+        assert!(order[2..order.len() - 1].iter().all(|(_, again)| *again));
     }
     Ok(())
 }
@@ -454,19 +488,16 @@ fn changed_first() -> Result<()> {
     }
     touch(&repo, RANGE)?;
     learn(&repo)?;
-    let [first, second] = [RANGE, OTHER].map(|path| both(&[path]));
+    let [first, second] = [OTHER, RANGE].map(|path| both(&[path]));
     let own = |(words, path): (&str, &str)| (path.to_owned(), words.to_owned());
-    let mut due = [
-        ("It is new.", OTHER),
-        ("It is shown.", OTHER),
-        ("It is broken.", RANGE),
-        ("It is small.", RANGE),
-    ]
-    .map(own)
-    .to_vec();
+    let mut due = [("It is mended.", RANGE), ("It is new.", OTHER)]
+        .map(own)
+        .to_vec();
     due.extend(first);
-    due.push(own(("It is mended.", RANGE)));
+    due.push(own(("It is shown.", OTHER)));
     due.extend(second);
+    due.push(own(("It is broken.", RANGE)));
+    due.push(own(("It is small.", RANGE)));
     let offered = repo.offered(u64::MAX >> 1)?.into_iter();
     let offered = offered.filter(|row| row.kind == Kind::Files).map(|row| {
         let row = repo.above(row.id)?.swap_remove(0);
@@ -480,9 +511,9 @@ fn changed_first() -> Result<()> {
         AND state = 'waiting' AND parent NOT IN (SELECT id FROM line
             WHERE kind = 'invariant' AND added_by = 'symbiote')";
     assert_eq!(repo.write(general, [])?, 5);
-    for path in [RANGE, OTHER, RANGE, OTHER] {
+    for path in [OTHER, OTHER, RANGE, RANGE] {
         assert_eq!(next(&repo, NOTHING)?.0, "hunt");
-        assert_eq!(hunted(&repo)?.0.1, path, "one kind of file gets every turn");
+        assert_eq!(hunted(&repo)?.0.1, path, "older equal claims first");
     }
     Ok(())
 }

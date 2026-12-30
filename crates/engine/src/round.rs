@@ -340,7 +340,7 @@ impl<'a> Controller<'a> {
         let which = (only_requested, is_fast, options.waits);
         let db = self.repo.store().moment()?;
         let mut look = Look {
-            line: Repo::queue(&db, now_ms, which)?,
+            line: Repo::queue(&db, now_ms, which, None)?,
             paused: Repo::paused(&db, now_ms, (only_requested, is_fast))?,
             open_runs: Repo::open_runs(&db)?,
             can_hunt: options.can_ask
