@@ -165,6 +165,15 @@ pub(super) fn empty() -> Result<()> {
     Ok(())
 }
 
+fn blocked(repo: &Repo, path: &str, crew: &Hunters) -> Result<()> {
+    commit(repo, path, Some("taken"))?;
+    let error = funded(repo, &mut Held::new(), crew).err();
+    let error = error.context("searched over a file of the probe's name")?;
+    assert_eq!(error.to_string(), "no funded search");
+    assert_eq!(repo.hunts_today()?, 0);
+    commit(repo, path, None)
+}
+
 pub(super) fn entrance(proves: bool) -> Result<()> {
     let dir = tempdir()?;
     let case = sample(Runtime::Bun);
@@ -194,9 +203,11 @@ pub(super) fn entrance(proves: bool) -> Result<()> {
     let mut crew = team(&asks, "supported")?;
     crew.model.severity = Some(Severity::Critical);
     let mut held = Held::new();
+    blocked(&repo, path, &crew)?;
     let task = funded(&repo, &mut held, &crew)?;
     let id = task.run;
     assert_eq!(act(&repo, &mut held, task, &mut crew)?, None);
+    assert_eq!(repo.hunts_today()?, 1);
     let first = &crew.model.asked[0];
     assert!(first.messages.contains("changes="), "no field map");
     assert_eq!(first.model, ERGO);

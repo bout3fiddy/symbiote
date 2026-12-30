@@ -199,7 +199,10 @@ impl<'a> Controller<'a> {
             if rank == Rank::Own
                 && first.is_none_or(|first| first >= rank)
                 && due.is_none_or(|(_, r, _)| r >= rank)
-                && let Some(round) = self.funded(&look, hunters, ground)?
+                && let Some(round) = self.funded(&look, hunters, ground).unwrap_or_else(|error| {
+                    eprintln!("Left the funded search out: {error:#}");
+                    None
+                })
             {
                 return Box::new(round).begin(self, rank, hunters);
             }

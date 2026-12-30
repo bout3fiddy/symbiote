@@ -138,7 +138,9 @@ const WAS_IDLE: &str = "SELECT json_quote(is_idle) FROM up JOIN (
     ORDER BY last DESC LIMIT 1";
 const STARTS: &str = "SELECT json_quote(count(*)) FROM run
     WHERE record ->> '$.run.search.after' IS NOT NULL";
-const HUNTS: &str = "SELECT json_quote(count(*)) FROM due JOIN up USING (id) JOIN line USING (id)
+const HUNTS: &str = "SELECT json_quote(count(*) + (SELECT count(*) FROM run
+        WHERE record ->> '$.started_ms' >= ?1 AND record ->> '$.run.search' = 'map'))
+    FROM due JOIN up USING (id) JOIN line USING (id)
     WHERE up.parent IS NULL AND kind = 'files' AND asked IS NOT TRUE";
 const COLLECTED: &str = "(kind = 'proof' AND state = 'waiting'
     AND json_type(body, '$.step.repair') IS NOT NULL
