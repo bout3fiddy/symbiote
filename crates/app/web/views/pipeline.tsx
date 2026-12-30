@@ -4,11 +4,11 @@ import { ago, base, file_of, many, since, span, stage_means, stages, step_names,
 import { severity_of } from '../health'
 import { title_of } from '../invariants'
 import { to_inside } from '../links'
-import { Agent, Lines, Row, State, Words } from '../parts'
+import { Agent, Band, Lines, Passenger, Row, State, Words } from '../parts'
 import type { Box, Stop } from '../queue'
 import { box_most, boxes_of, landed_in, log_of, pile, stops_at } from '../queue'
 import type { Seats as Seated } from '../crowd'
-import { Crowd, depth_of, large, plain, seat, use_spots } from '../crowd'
+import { Crowd, depth_of, is_roomy, large, plain, seat, stack_depth, stacks_in, use_spots } from '../crowd'
 import type { Run } from '../store'
 import { minute_ms } from '../store'
 import { use_rules } from './invariants'
@@ -19,11 +19,11 @@ const moment_ms = 15 * minute_ms
 const play_ms = 48_000
 const beats = 4
 const queue_top = 14
-const crew_wide = 6
+const [crew_wide, crew_tight, tight_under] = [6, 4, 110]
 const crew_narrow = 3
 const rows_most = 6
-const [boxes_wide, boxes_narrow] = [7, 4]
-const pitch = 34
+const [names_wide, names_narrow] = [4, 3]
+const boxes_most = 12
 const large_from = 140
 
 function Seats({ taken, places }: { taken: number; places: number }) {
@@ -33,20 +33,41 @@ function Seats({ taken, places }: { taken: number; places: number }) {
 function Inside({ stop, now, is_past }: { stop: Stop; now: number; is_past: boolean }) {
   const { action, waiting, working } = stop
   const own = useRef<HTMLDivElement>(null)
-  const is_pile = action === pile
   useEffect(() => own.current!.scrollIntoView({ block: 'nearest', behavior: 'smooth' }), [action])
   return (
     <div class="aboard" ref={own}>
-      {!is_pile && <section>
+      <section>
         <Words firm>{working.length ? `At work in ${step_names[action]}` : `Nobody is at work in ${step_names[action]}`}</Words>
         <div class="list">{working.slice(0, rows_most).map((run, k, all) => <Row key={run.id} href={to_inside('run', run.id)} lead={<Agent size={28} does={step_names[action]!} seed={run.id} />} title={file_of(run)} note={run.title ?? ''} end={is_past ? <span /> : <Words kind="small" tone="quiet">{span(now - since(run))}</Words>} last={k === all.length - 1} />)}</div>
         {working.length > rows_most && <Words kind="small" tone="quiet">{`and ${working.length - rows_most} more`}</Words>}
-      </section>}
+      </section>
       <section>
-        <Words firm>{is_pile ? 'Waiting in the pile, the longest wait first' : waiting.length ? `Waiting for ${step_names[action]}, the longest wait first` : `Nothing waits for ${step_names[action]}`}</Words>
+        <Words firm>{waiting.length ? `Waiting for ${step_names[action]}, the longest wait first` : `Nothing waits for ${step_names[action]}`}</Words>
         <div class="list">{waiting.slice(0, rows_most).map(({ row, title, file, from_ms }, k, all) => <Row key={row.id} href={row.run ? to_inside('run', row.run) : file ? to_inside('file', file) : ''} title={title || base(file) || 'A bug that is settled now'} note={`${title && file ? `${base(file)}, ` : ''}waiting ${span(now - from_ms)}, found ${ago(row.found_ms, now)}`} end={row.harm ? <State kind={severity_of(row.harm)} /> : <span />} last={k === all.length - 1} />)}</div>
         {waiting.length > rows_most && <Words kind="small" tone="quiet">{`and ${waiting.length - rows_most} more`}</Words>}
       </section>
+    </div>
+  )
+}
+
+const named = (box: Box, names: Map<number, string>) => (box.rule ? names.get(box.rule) ?? 'Same rule' : base(box.file) || 'No file')
+const link_of = ({ rule, file }: Box) => (rule ? to_inside('rule', rule) : file ? to_inside('file', file) : '')
+
+function Boxes({ boxes, names, now }: { boxes: Box[]; names: Map<number, string>; now: number }) {
+  const own = useRef<HTMLDivElement>(null)
+  useEffect(() => own.current!.scrollIntoView({ block: 'nearest', behavior: 'smooth' }), [])
+  const more = boxes.length - boxes_most
+  return (
+    <div class="aboard" ref={own}>
+      {[0, rows_most].map((from) => (
+        <section key={from}>
+          <div class="list">{boxes.slice(from, from + rows_most).map((box, k, all) => {
+            const left = box.leaves_ms ? box.leaves_ms - now : 0
+            return <Row key={box.id} href={link_of(box)} lead={<span class="together">{box.waits.map(({ row }) => <Passenger key={row.id} size={14} harm={severity_of(row.harm)} seed={row.id} />)}</span>} title={named(box, names)} note={many(box.waits.length, 'bug')} end={left > 0 ? <Words kind="small" tone="quiet">{span(left)}</Words> : <span />} last={k === all.length - 1} />
+          })}</div>
+          {from > 0 && more > 0 && <Words kind="small" tone="quiet">{`and ${more} more`}</Words>}
+        </section>
+      ))}
     </div>
   )
 }
@@ -133,29 +154,19 @@ function Platform({ name, working, cells, stuck, now }: { name: string; working:
   )
 }
 
-function Pile({ boxes, names, now, slots, count, by, plays, open, press, high }: { boxes: Box[]; names: Map<number, string>; now: number; slots: Seated; count: number; by: number; plays: boolean; open: boolean; press: () => void; high: number }) {
-  const by_id = new Map(boxes.map((box) => [box.id, box]))
-  const more = boxes.length - slots.filter((id) => id !== null).length
-  const says = `Pile: ${many(count, 'proven bug')} waiting for up to two others in the same file or with the same rule. ${turned(by)} than an hour ago`
+function Piled({ boxes, names, most }: { boxes: Box[]; names: Map<number, string>; most: number }) {
+  const sums = new Map<string, { href: string; count: number }>()
+  for (const box of boxes) {
+    const name = named(box, names)
+    sums.set(name, { href: link_of(box), count: (sums.get(name)?.count ?? 0) + box.waits.length })
+  }
+  const rows = [...sums].sort(([, a], [, b]) => b.count - a.count)
+  const more = rows.length - most
   return (
-    <section class="pile">
-      <button class="sign" onClick={press} aria-expanded={open} aria-label={says} title={says}>
-        <span class="pile-name"><Words firm>Pile</Words></span>
-        <span class="count"><Words kind="figure">{String(count)}</Words><span class="turns-by" data-off={plays ? '' : undefined}><Change by={by} /></span></span>
-      </button>
-      <div class="boxes">
-        <div class="queue" style={{ height: pitch - 5 }} />
-        {Array.from({ length: high }, (_, k) => {
-          const box = by_id.get(slots[k] ?? -1)
-          const rule = box?.rule
-          const left = box?.leaves_ms ? box.leaves_ms - now : 0
-          const name = !box ? '' : rule ? names.get(rule) ?? 'Same rule' : base(box.file)
-          const href = !box ? '' : rule ? to_inside('rule', rule) : box.file ? to_inside('file', box.file) : ''
-          return <a key={k} class="box" data-full={box?.waits.length === box_most ? '' : undefined} data-empty={box ? undefined : ''} {...(href ? { href } : {})} title={box ? `${many(box.waits.length, 'bug')}, ${rule ? `one rule: ${name}` : name}${left > 0 ? `, leaves within ${span(left)}` : ''}` : ''}><span class="slots"><i /><i /><i /></span><Words kind="small" cut>{name}</Words>{left > 0 && <span class="left"><Words kind="small" tone="quiet">{span(left)}</Words></span>}</a>
-        })}
-      </div>
-      <span class="more-of"><Words kind="small" firm tone="quiet">{more > 0 ? `+${more}` : ''}</Words></span>
-    </section>
+    <div class="piled">
+      {rows.slice(0, most).map(([name, { href, count }]) => <a key={name} {...(href ? { href } : {})} title={`${name}: ${many(count, 'bug')}`}><Words kind="small" cut>{name}</Words><Words kind="small" firm>{String(count)}</Words></a>)}
+      {more > 0 && <span class="more-of"><Words kind="small" firm tone="quiet">{`+${more}`}</Words></span>}
+    </div>
   )
 }
 
@@ -186,14 +197,15 @@ export function Pipeline({ facts, now, narrow }: { facts: Facts; now: number; na
   const stops = useMemo(() => stops_at(log, at), [log, at])
   const before = useMemo(() => stops_at(log, at - hour_ms), [log, at])
   const most = useMemo(() => stops.map(({ action }, k) => (action === pile ? 0 : Math.max(...day.map((each) => each.stops[k]!.waiting.length)))), [day])
-  const grow = !narrow && (spots[0] ? spots[0].right - spots[0].left : 0) >= large_from ? large : plain
-  const deep = most.map((count, k) => queue_top + depth_of(count, spots[k] ? spots[k]!.right - spots[k]!.left : 160, grow, !narrow) + 6)
+  const wide_of = (k: number) => (spots[k] ? spots[k]!.right - spots[k]!.left : 160)
+  const grow = !narrow && spots.length > 0 && wide_of(0) >= large_from && most.every((count, k) => is_roomy(count, wide_of(k))) ? large : plain
+  const deep = most.map((count, k) => (narrow ? 0 : queue_top) + (stops[k]!.action === pile ? stack_depth(grow) : depth_of(count, wide_of(k), grow, !narrow)) + 6)
   const deepest = Math.max(...deep)
   const piled = stops.findIndex(({ action }) => action === pile)
   const found = use_rules(facts)
   const names = useMemo(() => new Map(found?.rules.map((rule) => [rule.id, title_of(rule)])), [found])
   const boxes = useMemo(() => boxes_of(stops[piled]!.waiting, is_past ? null : facts.yard.piles), [stops, is_past])
-  const high = narrow ? boxes_narrow : boxes_wide
+  const high = stacks_in(wide_of(piled), grow)
   const slots = use_slots(boxes, high)
   const seats = slots.flatMap((id) => {
     const own = boxes.find((box) => box.id === id)?.waits ?? []
@@ -203,39 +215,30 @@ export function Pipeline({ facts, now, narrow }: { facts: Facts; now: number; na
   const taken = is_past ? stops.reduce((sum, { working }) => sum + working.length, 0) : facts.yard.active.length
   const places = facts.yard.places ?? 0
   const chosen = stops.find(({ action }) => action === open)
-  const crowd = useMemo(() => <Crowd stops={stops} spots={spots} at={at} centred={!narrow} held={{ stop: piled, seats, pitch }} grow={grow} />, [stops, spots, narrow, seats.join(), grow])
-  const by_hour = (k: number) => stops[k]!.waiting.length - before[k]!.waiting.length
-  const metro = useMemo(() => stages.map(({ name: stage, steps }) => {
-    const busy = stops.filter(({ action }) => steps.includes(action)).reduce((sum, { working }) => sum + working.length, 0)
+  const crowd = useMemo(() => <Crowd stops={stops} spots={spots} at={at} centred={!narrow} held={{ stop: piled, seats }} grow={grow} />, [stops, spots, narrow, seats.join(), grow])
+  const metro = useMemo(() => stops.map(({ action, waiting, working }, k) => {
+    const is_pile = action === pile
+    const name = is_pile ? 'Pile' : step_names[action]!
+    const is_last = action === 'publish'
+    const by = is_last ? landed.now - landed.before : waiting.length - before[k]!.waiting.length
+    const hour = is_last ? `${landed.now} merged in the last hour, ${turned(by)} than the hour before` : `${turned(by)} waiting than an hour ago`
+    const says = is_pile ? `Pile: ${many(waiting.length, 'proven bug')} waiting for up to two others in the same file or with the same rule, ${hour}` : `${name}, ${stage_means[action]!.toLowerCase()}: ${waiting.length} waiting, ${working.length} at work. ${hour}`
+    const press = () => turn(open === action ? '' : action)
+    const stage = stages.find(({ steps }) => steps[0] === action)
+    const busy = stage ? stops.filter((each) => stage.steps.includes(each.action)).reduce((sum, each) => sum + each.working.length, 0) : 0
     return [
-      stage === 'Fix' && <Pile key={pile} boxes={boxes} names={names} now={at} slots={slots} count={stops[piled]!.waiting.length} by={by_hour(piled)} plays={plays} open={open === pile} press={() => turn(open === pile ? '' : pile)} high={high} />,
-      <section key={stage} class="stage" data-stage={stage}>
-        <div class="stage-name"><Words firm tone="light">{stage}</Words><span title={`${many(busy, 'agent at work', 'agents at work')}${stage === 'Find' && facts.yard.piles ? `, ${many(facts.yard.piles.kept_for_finding, 'place')} kept for it` : ''}`}><Agent size={16} mood={busy ? 'awake' : 'asleep'} /><Words firm tone="light">{String(busy)}</Words></span></div>
-        <ol class="metro" style={{ '--steps': steps.length }}>
-          {steps.map((step) => {
-        const k = stops.findIndex(({ action }) => action === step)
-        const { action, waiting, working } = stops[k]!
-        const name = step_names[action]!
-        const is_last = action === 'publish'
-        const by = is_last ? landed.now - landed.before : waiting.length - before[k]!.waiting.length
-        const says = `${name}, ${stage_means[action]!.toLowerCase()}: ${waiting.length} waiting, ${working.length} at work. ${is_last ? `${landed.now} merged in the last hour, ${turned(by)} than the hour before` : `${turned(by)} waiting than an hour ago`}`
-        const press = () => turn(open === action ? '' : action)
-        return (
-          <li key={action} data-on={working.length ? '' : undefined}>
-            <button class="sign" onClick={press} tabIndex={-1} title={says}>
-              <Words firm>{name}</Words>
-              <span class="count"><Words kind="figure">{String(waiting.length)}</Words><span class="turns-by" data-off={plays ? '' : undefined}>{is_last && <Landed count={landed.now} />}<Change by={by} more_is_good={is_last} /></span></span>
-            </button>
-            <div class="queue" style={{ height: narrow ? deep[k] : deepest }} />
-            <button class="stop" onClick={press} aria-expanded={open === action} aria-label={says}><i /></button>
-            <Platform name={name} working={working} cells={narrow ? crew_narrow : crew_wide} stuck={!plays && waiting.length > 0 && !working.length} now={is_past ? 0 : now} />
-          </li>
-        )
-      })}
-        </ol>
-      </section>,
+      stage && <li key={stage.name} class="stage" style={{ '--from': k + 1, '--steps': stage.steps.length }}><Words kind="title">{stage.name}</Words><span title={`${many(busy, 'agent at work', 'agents at work')}${stage.name === 'Find' && facts.yard.piles ? `, ${many(facts.yard.piles.kept_for_finding, 'place')} kept for it` : ''}`}><Agent size={18} mood={busy ? 'awake' : 'asleep'} /><Words firm tone="work">{String(busy)}</Words></span></li>,
+      <li key={action} class="station" data-on={working.length ? '' : undefined} data-pile={is_pile ? '' : undefined} data-end={k === 0 ? 'first' : is_last ? 'last' : undefined}>
+        <button class="sign" onClick={press} tabIndex={-1} title={says}>
+          <Words firm>{name}</Words>
+          <span class="count"><Words kind="figure">{String(waiting.length)}</Words><span class="turns-by" data-off={plays ? '' : undefined}>{is_last && <Landed count={landed.now} />}<Change by={by} more_is_good={is_last} /></span></span>
+        </button>
+        <div class="queue" style={{ height: narrow ? deep[k] : deepest }} />
+        <button class="stop" onClick={press} aria-expanded={open === action} aria-label={says}><i /></button>
+        {is_pile ? <Piled boxes={boxes} names={names} most={narrow ? names_narrow : names_wide} /> : <Platform name={name} working={working} cells={narrow ? crew_narrow : wide_of(0) < tight_under ? crew_tight : crew_wide} stuck={!plays && waiting.length > 0 && !working.length} now={is_past ? 0 : now} />}
+      </li>,
     ]
-  }), [stops, before, landed, open, plays, narrow, deep.join(), slots.join(), boxes, names])
+  }), [stops, before, landed, open, plays, narrow, wide_of(0) < tight_under, deep.join(), slots.join(), boxes, names])
   return (
     <div class="full pipeline">
       <div class="title">
@@ -246,8 +249,8 @@ export function Pipeline({ facts, now, narrow }: { facts: Facts; now: number; na
         </div>
       </div>
       <Past day={day} at={moment} turn={move} plays={plays} play={play} />
-      <div class="tracks" ref={line}>{metro}{crowd}</div>
-      {chosen && <Inside stop={chosen} now={at} is_past={is_past} />}
+      <div class="tracks" ref={line}><div class="deck"><Band pad={false}>{[]}</Band></div><ol class="metro">{metro}</ol>{crowd}</div>
+      {chosen?.action === pile ? <Boxes boxes={boxes} names={names} now={at} /> : chosen && <Inside stop={chosen} now={at} is_past={is_past} />}
     </div>
   )
 }

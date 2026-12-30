@@ -5,14 +5,14 @@ import { Passenger } from './parts'
 import type { Stop, Wait } from './queue'
 import { box_most } from './queue'
 
-export type Held = { stop: number; seats: Seats; pitch: number }
-type Spot = { left: number; right: number; floor: number; exit_x: number; exit_y: number }
+export type Held = { stop: number; seats: Seats }
+type Spot = { left: number; right: number; top: number; floor: number; exit_x: number; exit_y: number }
 type Rider = { wait: Wait; stop: number; seat: number; gone_ms: number }
 export type Seats = (number | null)[]
 
-const [step_x, step_y] = [16, 13]
-const crowd_most = 60
-const [body, tall] = [14, 17]
+const step = 16
+const stack_step = 24
+const body = 14
 const fade_ms = 900
 const tired_ms = 6 * 3_600_000
 const [push_from, push_most] = [6, 2.4]
@@ -37,24 +37,25 @@ export function seat(old: Seats, ids: number[]): Seats {
 }
 
 export const [plain, large] = [1, 1.3]
-const [deep_wide, deep_narrow] = [4, 2]
-const rows_of = (count: number, wide: number, grow: number) => Math.max(1, Math.ceil(Math.min(count, crowd_most) / across(wide, grow)))
-const rise = (rows: number, grow: number, centred: boolean) => step_y * grow * Math.min(1, (centred ? deep_wide : deep_narrow) / rows)
-export const depth_of = (count: number, wide: number, grow: number, centred: boolean) => Math.round(rise(rows_of(count, wide, grow), grow, centred) * rows_of(count, wide, grow))
-const across = (wide: number, grow: number) => Math.max(4, Math.floor(wide / (step_x * grow)))
+const [deep_wide, deep_narrow] = [6, 3]
+const roomy = 4
+const rows_of = (count: number, wide: number, grow: number, centred: boolean) => Math.min(centred ? deep_wide : deep_narrow, Math.max(1, Math.ceil(count / across(wide, grow))))
+export const depth_of = (count: number, wide: number, grow: number, centred: boolean) => Math.round(step * grow * rows_of(count, wide, grow, centred))
+export const is_roomy = (count: number, wide: number) => Math.ceil(count / across(wide, large)) <= roomy
+const across = (wide: number, grow: number) => Math.max(4, Math.floor(wide / (step * grow)))
 const from_middle = (k: number) => (k % 2 ? (k + 1) / 2 : -k / 2)
 
-const [slot_x, slot_edge] = [62 / box_most, 2]
+export const stacks_in = (wide: number, grow: number) => Math.max(4, Math.floor(wide / (stack_step * grow)))
+export const stack_depth = (grow: number) => Math.round(box_most * step * grow)
 
-function place(spot: Spot, nr: number, centred: boolean, pitch: number, grow: number, count: number): { x: number; y: number } {
-  const [wide_one, tall_one, by_x] = [body * grow, tall * grow, step_x * grow]
-  if (pitch) return { x: spot.left + slot_edge + (slot_x - wide_one) / 2 + (nr % box_most) * slot_x, y: spot.floor + Math.floor(nr / box_most) * pitch - tall_one }
+function place(spot: Spot, nr: number, centred: boolean, is_stacked: boolean, grow: number): { x: number; y: number } {
+  const [one, by_x] = [body * grow, (is_stacked ? stack_step : step) * grow]
   const wide = spot.right - spot.left
-  const most = across(wide, grow)
-  const by_y = rise(rows_of(count, wide, grow), grow, centred)
-  const [row, column] = [Math.floor(nr / most), nr % most]
-  const x = centred ? spot.left + wide / 2 - (most % 2 ? wide_one / 2 : by_x / 2 + wide_one / 2) + from_middle(column) * by_x : spot.left + column * by_x
-  return { x, y: spot.floor - tall_one - row * by_y }
+  const most = is_stacked ? stacks_in(wide, grow) : across(wide, grow)
+  const by_y = step * grow
+  const [row, column] = is_stacked ? [nr % box_most, Math.floor(nr / box_most)] : [Math.floor(nr / most), nr % most]
+  const x = centred ? spot.left + wide / 2 - (most % 2 ? one / 2 : by_x / 2 + one / 2) + from_middle(column) * by_x : spot.left + column * by_x
+  return { x, y: centred || is_stacked ? spot.floor - one - row * by_y : spot.top + row * by_y }
 }
 
 export function use_spots(own: RefObject<HTMLElement>): Spot[] {
@@ -66,7 +67,7 @@ export function use_spots(own: RefObject<HTMLElement>): Spot[] {
         const queue = each.getBoundingClientRect()
         const exit = (each.parentElement!.querySelector('.platform') ?? each).getBoundingClientRect()
         const [left, exit_y] = [queue.left - home.left, exit.top - home.top + 16].map(Math.round) as [number, number]
-        return { left, right: left + Math.round(queue.width), floor: Math.round(queue.bottom - home.top), exit_x: Math.round(exit.left - home.left + exit.width / 2 - body / 2), exit_y }
+        return { left, right: left + Math.round(queue.width), top: Math.round(queue.top - home.top), floor: Math.round(queue.bottom - home.top), exit_x: Math.round(exit.left - home.left + exit.width / 2 - body / 2), exit_y }
       })
       keep((old) => (JSON.stringify(old) === JSON.stringify(next) ? old : next))
     }
@@ -87,7 +88,9 @@ export function Crowd({ stops, spots, at, centred, held, grow }: { stops: Stop[]
   seats.current = stops.map(({ waiting }, stop) => {
     const next = stop === held.stop ? held.seats : seat(seats.current[stop] ?? [], waiting.map(({ row }) => row.id))
     const by_id = new Map(waiting.map((wait) => [wait.row.id, wait]))
-    next.slice(0, crowd_most).forEach((id, nr) => {
+    const spot = spots[stop]
+    const room = stop === held.stop || !spot ? next.length : across(spot.right - spot.left, grow) * (centred ? deep_wide : deep_narrow)
+    next.slice(0, room).forEach((id, nr) => {
       if (id === null) return
       here.add(id)
       riders.current.set(id, { wait: by_id.get(id)!, stop, seat: nr, gone_ms: 0 })
@@ -110,7 +113,7 @@ export function Crowd({ stops, spots, at, centred, held, grow }: { stops: Stop[]
     <div class="crowded" aria-hidden="true">
       {[...riders.current].sort(([a], [b]) => a - b).map(([id, { wait, stop, seat: nr, gone_ms }]) => {
         const spot = spots[stop]!
-        const { x, y } = gone_ms ? { x: spot.exit_x, y: spot.exit_y } : place(spot, nr, centred, stop === held.stop ? held.pitch : 0, grow, stops[stop]!.waiting.length)
+        const { x, y } = gone_ms ? { x: spot.exit_x, y: spot.exit_y } : place(spot, nr, centred, stop === held.stop, grow)
         const push = Math.min(push_most, Math.max(0.6, stops[stop]!.waiting.length / push_from / 2))
         return <i key={id} data-gone={gone_ms ? '' : undefined} style={{ transform: `translate(${x.toFixed(1)}px, ${y.toFixed(1)}px)`, zIndex: gone_ms ? 99 : 90 - Math.floor(nr / across(spot.right - spot.left, grow)), '--push': push.toFixed(2) }}><Passenger size={Math.round(body * grow)} harm={severity_of(wait.row.harm)} tired={at - wait.from_ms > tired_ms} seed={id} /></i>
       })}

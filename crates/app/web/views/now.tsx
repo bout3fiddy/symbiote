@@ -94,7 +94,7 @@ export function Now({ facts, focus, size }: { facts: Facts; focus: string; size:
     <Top facts={facts} area={area} open={here} />
     <div class="grid">
       {tabs}
-      {!area && shows('Pipeline') && <Pipeline facts={facts} now={now} narrow={size < 1000} />}
+      {!area && shows('Pipeline') && <Pipeline facts={facts} now={now} narrow={size < 780} />}
       {!area && shows('Agents') && <InCode facts={facts} narrow={narrow} />}
       {!area && shows('Files') && <div class="full title ruled opens"><Words kind="title">The code</Words></div>}
       {shows('Files') && <div class="map">
