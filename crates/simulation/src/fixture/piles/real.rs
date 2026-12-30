@@ -196,7 +196,8 @@ pub(super) fn claim(source: &str, title: &str, harm: Severity) -> Value {
         true => probe(title, false),
         false => format!("test {title}"),
     };
-    let cited = (source == FAR).then_some("other.ts:1 is read by range.ts:2");
+    let is_cited = source == FAR && title != "one";
+    let cited = is_cited.then_some("other.ts:1 is read by range.ts:2");
     json!({"title":title,"probe":probe,"severity":harm,"evidence":cited})
 }
 
@@ -465,7 +466,8 @@ impl Model for Voice {
             let payload = merge_payload(&request)?;
             let told = payload["instructions"].as_str().unwrap_or_default();
             if told.contains("SKEPTICAL REFUTATION") {
-                return Ok(response(json!({"approve":true,"reason":"supported"})));
+                let yes = json!({"approve":true,"reason":"supported","summary":"See other.ts:1."});
+                return Ok(response(yes));
             }
             let evidence = &payload["evidence"];
             if let Some(bugs) = evidence["bugs"].as_array() {

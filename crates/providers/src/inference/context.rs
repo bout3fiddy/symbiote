@@ -1,6 +1,6 @@
 use super::places::{open_files, places};
 use crate::catalog::MODELS;
-use crate::verification::{commands, probe_of};
+use crate::verification::{commands, probe_of, proofs};
 use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -442,7 +442,12 @@ fn focused(plan: &Plan, snapshot: &Snapshot, step: &Step, is_fast: bool) -> Resu
             let fix = claim.fix.as_deref().filter(|_| is_writer);
             claim.evidence.as_deref().into_iter().chain(fix)
         });
-        let told: Vec<_> = told.collect();
+        let judged = match step {
+            Step::Repair(proof) => Some(proofs(proof).flat_map(|own| &own.judge_reasons)),
+            _ => None,
+        };
+        let judged = judged.into_iter().flatten().map(String::as_str);
+        let told: Vec<_> = told.chain(judged).collect();
         let mut pages = BTreeMap::from([(&*plan.target, snapshot.source.clone())]);
         if is_writer {
             for one in step.rest() {
