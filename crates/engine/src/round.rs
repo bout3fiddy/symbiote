@@ -617,6 +617,21 @@ fn hand(
     line::add(db, &draft)
 }
 
+fn reviewed(run: &Trace) -> Option<bool> {
+    assert!(run.run.proposal.is_none());
+    assert_eq!(run.stages.last().map(|s| s.action), Some(Action::Verify));
+    let mut same = true;
+    for stage in run.stages.iter().rev().skip(1) {
+        same &= stage.meter.reason.as_deref() != Some("shared_piece");
+        match stage.action {
+            Action::Repair => break,
+            Action::Review if stage.result == "approved" => return Some(same),
+            _ => same &= stage.result == "parted",
+        }
+    }
+    None
+}
+
 fn evidence(db: &Saving<'_>, run: &Ticket, step: &Step) -> Result<()> {
     let proof = match step {
         Step::Prove(claim) => json!({"run": run, "claim": claim}),
@@ -900,23 +915,23 @@ impl Round {
         assert!(run.is_pending());
         let (step, mut finders) = (self.next.step.clone(), repo.finders(&run)?);
         assert!(!matches!(step, Step::Stop(_)));
-        let mut members = vec![];
+        let (mut members, mut writers) = (vec![], vec![]);
         for one in step.rest() {
             let member = repo.trace(one.run)?.context("missing trace")?;
             finders.extend(repo.finders(&member)?);
             members.push(member);
         }
-        let mut writers = vec![];
         if matches!(step, Step::Judge(_) | Step::Review(_)) {
             writers = repo.authors(&run, step.rest())?;
             finders.extend(writers.iter().cloned());
         }
-        let attempts = &mut self.next.attempts;
-        let mut sheet = attempts.sheet(&step, finders);
+        let mut sheet = self.next.attempts.sheet(&step, finders);
         sheet.writers = writers;
         let reading = repo.brief(&run, &step, &self.plan, &mut sheet)?;
         sheet.asks_twice = step.asks_twice(run.run.bug);
         if matches!(step, Step::Verify(_)) {
+            sheet.separated = sheet.proves_again && reviewed(&run).is_some();
+            sheet.changed_proofs = sheet.separated.then(Vec::new);
             sheet.baseline_before = repo.baseline(&self.plan)?;
             sheet.known = repo.known_on(&self.plan)?;
         }
@@ -1058,6 +1073,9 @@ impl Round {
                 bug.harm = proof.claim.severity;
                 line::write(db, &row, None)?;
             }
+        }
+        if self.next.attempts.reprove(&mut step, &reply, &mut sheet)? {
+            self.evidence(db, &step)?;
         }
         let cut = Cut::of(self, (&mut step, &mut reply), &mut sheet);
         let is_parted = matches!(reply, Reply::Parted { fits: false, .. });
@@ -1201,13 +1219,9 @@ impl Round {
         let is_hunt = matches!(step, Step::Baseline | Step::Hunt);
         let is_whole = !matches!(reply, Reply::Parted { .. } | Reply::Publish { .. });
         let rest = step.rest().to_vec();
-        let approved = matches!(step, Step::Verify(_)) && {
+        let approved = matches!(step, Step::Verify(_)) && step == self.next.step && {
             let run = journal::trace(db, self.ticket.id)?.context("missing check")?;
-            let earlier = run.stages.iter().rev().skip(1);
-            let mut earlier =
-                earlier.take_while(|s| s.meter.reason.as_deref() != Some("shared_piece"));
-            let last = earlier.find(|s| s.result != "parted");
-            last.is_some_and(|s| s.action == Action::Review && s.result == "approved")
+            reviewed(&run) == Some(true)
         };
         let next = step.advance_reviewed(reply, approved);
         let mut next = next.map_err(|_| anyhow::anyhow!("reply belongs to another stage"))?;

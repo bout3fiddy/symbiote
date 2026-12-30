@@ -483,7 +483,9 @@ fn lost_proof(
             return Ok(Some(why));
         }
         let failure = reproduced(&seen);
-        if failure == Some(&known_failure(plan, proof, nr)?) {
+        if failure == Some(&known_failure(plan, proof, nr)?)
+            || nr == 0 && sheet.separated && failure.is_some()
+        {
             if nr == 0 {
                 sheet.reproved = Some(seen);
             }

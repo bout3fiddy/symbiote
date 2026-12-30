@@ -250,10 +250,40 @@ impl Attempts {
 
     pub(super) fn takes_over(&mut self, author: Option<&String>, proof: &Proof) {
         assert!(author.is_none_or(|model| !model.is_empty()));
+        self.refresh(proof);
+        (self.author, self.correction) = (author.cloned(), None);
+    }
+
+    pub(super) fn reprove(
+        &mut self,
+        step: &mut Step,
+        reply: &Reply,
+        sheet: &mut Sheet,
+    ) -> Result<bool> {
+        if !sheet.separated || reply.repair_failed() {
+            sheet.proves_again |= sheet.separated;
+            return Ok(false);
+        }
+        let (Step::Verify(fix), Some(probes)) = (step, &sheet.reproved) else {
+            return Ok(false);
+        };
+        assert!(self.proves_again);
+        let why = symbiote_core::reproduced(probes).context("missing proof")?;
+        let rest = sheet.changed_proofs.as_deref().context("missing proofs")?;
+        if why == fix.proof.failure && rest.is_empty() {
+            return Ok(false);
+        }
+        why.clone_into(&mut fix.proof.failure);
+        list::refresh(fix, rest)?;
+        self.refresh(&fix.proof);
+        Ok(true)
+    }
+
+    fn refresh(&mut self, proof: &Proof) {
+        assert!(!proof.failure.is_empty());
         let approved = self.approved_proof.as_mut().expect("a proven bug");
         assert_eq!(approved.claim, proof.claim);
         approved.failure.clone_from(&proof.failure);
-        (self.author, self.correction) = (author.cloned(), None);
     }
 
     pub(super) fn prepare_repair(&mut self, proof: &mut Proof) {

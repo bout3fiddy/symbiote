@@ -989,6 +989,7 @@ impl Trace {
         assert!(!label.is_empty());
         assert_ne!(label, "pending");
         if self.run.proposal.is_none()
+            && label == "passed"
             && let Some(probes) = sheet.reproved
         {
             assert!(symbiote_core::reproduced(&probes).is_some());

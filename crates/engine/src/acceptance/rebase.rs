@@ -31,17 +31,6 @@ pub struct Recheck {
 pub(super) type Changes = BTreeMap<[String; 2], Result<String>>;
 
 impl Approval {
-    pub(super) fn refresh_proofs(&self, fix: &mut Candidate) -> Result<()> {
-        assert!(!self.is_merged() || self.changed_proofs.is_empty());
-        let rest = &mut fix.proof.rest;
-        for (at, failure) in &self.changed_proofs {
-            let one = rest.get_mut(*at).context("missing listed proof")?;
-            assert!(!failure.is_empty());
-            one.proof.failure.clone_from(failure);
-        }
-        Ok(())
-    }
-
     pub(super) fn can_recheck_early(&self, now_ms: u64) -> bool {
         assert_eq!(self.phase, Phase::Preparing);
         assert!(self.left.id > 0);
@@ -376,7 +365,7 @@ impl Repo {
         let proof = |s: &&Stage| s.started_ms > after && s.action == Action::Prove && s.is_done();
         let proof = trace.prior_attempts.iter().rfind(proof);
         let proof = proof.filter(|stage| stage.result == "reproduced");
-        job.refresh_proofs(&mut fix)?;
+        crate::round::list::refresh(&mut fix, &job.changed_proofs)?;
         let mut review = job.split || !job.changed_proofs.is_empty();
         match (&job.failure, proof) {
             (None, None) => {}
@@ -777,7 +766,7 @@ impl Rebase {
         Ok(())
     }
 
-    fn publish(mut self, repo: &Repo, fix: &mut Claimed, trace: &Trace, apart: bool) -> Result<()> {
+    fn publish(self, repo: &Repo, fix: &mut Claimed, trace: &Trace, apart: bool) -> Result<()> {
         let (id, job) = (fix.id, &mut fix.job);
         assert_eq!(id, trace.run.id);
         assert_eq!(trace.run.target, self.plan.target);
@@ -795,9 +784,6 @@ impl Rebase {
             branch: branch.clone(),
             commit: commit.clone(),
         });
-        if let Some((whole, _)) = &mut self.cut {
-            job.refresh_proofs(whole)?;
-        }
         let after = job.rechecked_after;
         let last = trace.last_recheck(after);
         let rest = &self.candidate.proof.rest;

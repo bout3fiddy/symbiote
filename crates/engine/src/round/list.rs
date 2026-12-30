@@ -802,6 +802,22 @@ fn without(whole: &Candidate, refused: &[usize]) -> String {
     )
 }
 
+pub(crate) fn refresh(fix: &mut Candidate, changed: &[(usize, String)]) -> Result<()> {
+    let rest = &mut fix.proof.rest;
+    for (at, failure) in changed {
+        let one = rest.get_mut(*at).context("missing listed proof")?;
+        assert!(!failure.is_empty());
+        one.proof.failure.clone_from(failure);
+    }
+    Ok(())
+}
+
+pub(crate) fn refused_since(host: &Trace, after: u64) -> bool {
+    host.prior_attempts
+        .last()
+        .is_some_and(|s| s.started_ms > after && s.is_refusal())
+}
+
 pub(crate) fn split(
     db: &Saving<'_>,
     host: &mut Trace,
@@ -836,10 +852,7 @@ pub(crate) fn split(
         },
         refused,
     };
-    let late = host
-        .prior_attempts
-        .last()
-        .is_some_and(|s| after.is_some_and(|at| s.started_ms > at) && s.is_refusal());
+    let late = after.is_some_and(|at| refused_since(host, at));
     let (last, shares, count) = cut.distribute(db, host, (late, separate))?;
     ensure!(!separate || shares > 0, "missing split repair");
     if late {

@@ -47,7 +47,9 @@ pub(super) fn replay() -> Result<()> {
     takeover(&repo, true)?;
     unseen(&repo)?;
     isolated(&repo)?;
-    let ways = ["same", "changed", "early", "local", "remote", "promoted"];
+    let ways = [
+        "same", "changed", "early", "local", "remote", "promoted", "before", "pending",
+    ];
     abreast(&ways, |way| {
         apart(&repo, way).with_context(|| format!("listed bug: {way}"))
     })?;
@@ -435,7 +437,7 @@ fn tell_apart(repo: &Repo, bugs: &[(&str, Severity)]) -> Result<()> {
 }
 
 fn apart(source: &Repo, way: &str) -> Result<()> {
-    let split = matches!(way, "early" | "local" | "remote" | "promoted");
+    let split = !matches!(way, "same" | "changed");
     let dir = tempdir()?;
     let repo = duplicate(&source.root, dir.path())?;
     let earlier = "import { test } from 'bun:test'; test('earlier', () => {})\n";
@@ -461,7 +463,8 @@ fn apart(source: &Repo, way: &str) -> Result<()> {
     let fix = &repo.inspect(run, true)?["evidence"]["candidate"];
     let whole: symbiote_core::Candidate = serde_json::from_value(fix.clone())?;
     let mut text = late(None) + "export const more = 1\n";
-    if matches!(way, "changed" | "promoted") {
+    let changed = matches!(way, "changed" | "promoted" | "before" | "pending");
+    if changed {
         text = text.replace("two: 0", "two: 734");
     }
     commit(&repo, "other.ts", Some(&text))?;
@@ -471,6 +474,7 @@ fn apart(source: &Repo, way: &str) -> Result<()> {
         let left = whole.part(&[1]).context("shared test pieces")?;
         assert!(left.edit.is_tested());
         assert_eq!(left.edit.edits.len(), 2);
+        watch.0.model.reviewed.clear();
         challenge(&repo, run, &mut host, &mut watch, way)?;
     }
     let settled = rebase::follow(&repo, run, &mut host, &mut watch)?;
@@ -497,6 +501,8 @@ fn apart(source: &Repo, way: &str) -> Result<()> {
         let settled = rebase::follow(&repo, other, &mut host, &mut watch.0)?;
         assert_eq!(settled, ("landed".to_owned(), 0), "{way}");
         assert_eq!(host.merged.len(), 2);
+        let reviewed = watch.0.model.reviewed.iter().any(|name| name == "two");
+        assert_eq!(reviewed, changed, "{way}");
     }
     Ok(())
 }
@@ -526,7 +532,12 @@ fn challenge(
         if way == "remote" {
             return Ok(());
         }
-        assert_eq!(way, "early");
+        if way == "pending" {
+            for _ in 0..2 {
+                let check = repo.take_recheck(u64::MAX >> 1, true, &|_| false);
+                check.context("missing recheck")?.run(repo, watch)??;
+            }
+        }
         repo.accept(run, || Ok(host))?;
     }
     let waiting = "SELECT body FROM line WHERE kind = 'fix' AND state = 'waiting'";

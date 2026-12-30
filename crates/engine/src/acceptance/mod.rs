@@ -619,7 +619,9 @@ pub(crate) fn close(db: &Saving<'_>, row: &Row, receipt: &Receipt) -> Result<Rec
     if receipt.outcome != Outcome::Landed
         && let Some(mut whole) = rows(db, crate::round::list::CHUNK, [id])?.pop()
     {
-        job.refresh_proofs(&mut whole)?;
+        if crate::round::list::refused_since(&trace, job.rechecked_after) {
+            crate::round::list::refresh(&mut whole, &job.changed_proofs)?;
+        }
         let stale = (receipt.outcome == Outcome::Stale).then_some(crate::round::list::STALE);
         let parts = if let Some(why) = receipt.note.as_deref().or(stale) {
             (0..=whole.proof.rest.len())

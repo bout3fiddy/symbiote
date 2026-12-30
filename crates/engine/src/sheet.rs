@@ -56,6 +56,8 @@ pub struct Sheet {
     #[serde(skip)]
     pub proves_again: bool,
     #[serde(skip)]
+    pub separated: bool,
+    #[serde(skip)]
     pub reproved: Option<[symbiote_core::Observation; symbiote_core::REPLAYS]>,
     #[serde(skip)]
     pub changed_proofs: Option<Vec<(usize, String)>>,
