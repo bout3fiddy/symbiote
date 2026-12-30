@@ -912,10 +912,7 @@ impl Repo {
 
     pub fn offered(&self, now_ms: u64) -> Result<Vec<Waiting>> {
         let db = self.store().moment()?;
-        let sql = "SELECT record FROM trace WHERE id IN (SELECT id FROM run
-            WHERE record ->> '$.version' = 1 ORDER BY id DESC LIMIT ?1) ORDER BY id DESC";
-        let traces = db.read(sql, [crate::journal::WINDOW_MAX])?;
-        let searches = crate::learning::searches(&db, &traces)?;
+        let searches = crate::learning::searches(&db, None)?.searches;
         Ok(Self::queue(&db, now_ms, (false, true, false), Some(&searches), &[])?.offered)
     }
 

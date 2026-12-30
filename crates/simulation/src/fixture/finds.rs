@@ -329,6 +329,29 @@ fn properties() -> Result<()> {
     assert_eq!(next()?.lens, Lens::Property);
     repo.feedback(id, symbiote_core::Feedback::FalsePositive)?;
     assert_eq!(next()?.lens, Lens::Break);
+    priced(&repo, id, row.parent.context("no place")?)
+}
+
+fn priced(repo: &Repo, id: u64, place: u64) -> Result<()> {
+    let next = || {
+        repo.first(repo.discover(None)?, &[ERGO])
+            .map(|(plan, _)| plan)
+    };
+    repo.feedback(id, symbiote_core::Feedback::Useful)?;
+    let miss = stage("hunt", "no_finding", &[(ERGO, None, 100)]);
+    record(repo, 10, 0, Outcome::NoFinding, json!([miss]))?;
+    let link = "UPDATE run SET record = json_set(record, '$.run.row', ?1) WHERE id = 10";
+    assert_eq!(repo.write(link, [place])?, 1);
+    assert_eq!(next()?.lens, Lens::Property);
+    let cost = "UPDATE stage SET record = json_set(record, '$.meter.calls', json('[]'),
+        '$.meter.estimated_nano_usd', 1000000000)
+        WHERE run = ?1 AND record ->> '$.action' = 'judge'";
+    assert_eq!(repo.write(cost, [id])?, 1);
+    assert_eq!(
+        next()?.lens,
+        Lens::Break,
+        "ignored the cost of judging a find"
+    );
     Ok(())
 }
 

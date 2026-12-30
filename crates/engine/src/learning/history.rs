@@ -2,7 +2,7 @@ use super::*;
 use crate::{Base, Trace, journal};
 use serde_json::json;
 use symbiote_core::standing::weight;
-use symbiote_core::{Action, Feedback, HARNESS_EPOCH, Hunt, Lens, Outcome, Severity};
+use symbiote_core::{Action, Feedback, HARNESS_EPOCH, Hunt, Lens, Outcome};
 
 const REPORTED: &str = "WITH RECURSIVE below (id) AS (
         SELECT id FROM line WHERE kind = 'bug' AND added_by IN ('agent', 'idle')
@@ -60,14 +60,15 @@ impl Repo {
         let starts = policy.starts.get(&Action::Repair).cloned();
         let seed = traces.iter().map(|t| t.run.id + t.stages.len() as u64);
         let given = (starts.unwrap_or_default(), Some(seed.sum()), need);
-        if current.is_some() {
-            history.searches = searches(&db, &traces)?;
-        }
         history.economy = history.proven.economy(&traces, now_ms, given);
         history.standings.priced(history.economy.books.lambda);
         history.open = db.read(OPEN, [json!(merged).to_string()])?;
         let reported: BTreeSet<_> = db.read::<u64>(REPORTED, [])?.into_iter().collect();
-        history.lens = history.proven.lens(&traces, &reported, now_ms);
+        if current.is_some() {
+            let results = searches(&db, Some(&base.branch))?;
+            history.lens = history.proven.lens(&traces, &reported, &results, now_ms);
+            history.searches = results.searches;
+        }
         for trace in traces {
             let age_ms = now_ms.saturating_sub(trace.finished_ms.unwrap_or(now_ms));
             assert!(age_ms == 0 || trace.outcome.is_some());
@@ -96,17 +97,14 @@ impl Repo {
 }
 
 impl Proven {
-    fn lens(&self, traces: &[Trace], reported: &BTreeSet<u64>, now_ms: u64) -> Lens {
+    fn lens(
+        &self,
+        traces: &[Trace],
+        reported: &BTreeSet<u64>,
+        results: &search::Results,
+        now_ms: u64,
+    ) -> Lens {
         let seed = traces.first().map_or(0, |trace| trace.run.id);
-        let mut judged = BTreeMap::new();
-        for trace in traces {
-            let Some(bug) = trace.run.bug else { continue };
-            if trace.feedback == Some(Feedback::FalsePositive) {
-                judged.insert(bug, false);
-            } else if let Some(harm) = trace.judge().and_then(|meter| meter.severity) {
-                judged.entry(bug).or_insert(harm >= Severity::High);
-            }
-        }
         let hunts = traces.iter().filter_map(|trace| {
             let id = trace.run.id;
             let row = trace.run.row?;
@@ -119,24 +117,23 @@ impl Proven {
             if trace.run.bug.is_some() || !trace.stages.iter().any(|s| s.action == Action::Hunt) {
                 return None;
             }
-            let mut serious = 0;
-            for (bug, done) in self.finds.get(&id).into_iter().flatten() {
-                match judged.get(bug) {
-                    Some(true) => serious += 1,
-                    None if !done => return None,
-                    _ => {}
+            let total = results.totals.get(&id)?;
+            let finds = self.finds.get(&id).into_iter().flatten();
+            for (bug, done) in finds {
+                if !done && !results.judged.contains(bug) {
+                    return None;
                 }
             }
             let age = now_ms.saturating_sub(trace.finished_ms?);
             Some(Hunt {
                 lens: trace.lens?,
                 run: id,
-                nano_usd: trace.nano_usd(),
-                serious,
+                nano_usd: total.cost,
+                serious: total.serious,
                 weight: weight(age),
             })
         });
-        assert!(judged.len() <= traces.len());
+        assert!(results.judged.len() as u64 <= journal::WINDOW_MAX);
         Lens::choose(seed, hunts)
     }
 }

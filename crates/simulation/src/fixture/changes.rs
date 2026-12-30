@@ -123,6 +123,10 @@ fn priced() -> Result<()> {
         Some(newer),
         "ignored other rules on the file"
     );
+    let note = "UPDATE run SET record = json_set(record, '$.feedback', ?1) WHERE id = 5";
+    assert_eq!(repo.write(note, ["false-positive"])?, 1);
+    assert_eq!(first(cold, hot)?, Some(cold), "credited a false alarm");
+    assert_eq!(repo.write(note, ["useful"])?, 1);
     let price = "UPDATE stage SET record = json_set(record,
         '$.meter.estimated_nano_usd', 1000000000) WHERE run = 5";
     assert_eq!(repo.write(price, [])?, 2);
