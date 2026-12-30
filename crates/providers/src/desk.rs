@@ -75,7 +75,36 @@ fn parcel(files: &BTreeMap<String, String>) -> Result<Vec<u8>> {
     Ok(parcel.into_bytes())
 }
 
+pub(crate) fn changes(copy: &Copy<'_>, original: &str) -> Result<String> {
+    ensure!(
+        original.len() >= 40 && original.bytes().all(|c| c.is_ascii_hexdigit()),
+        LOST
+    );
+    let command = LOOK.replace("diff-index", "diff-index --binary");
+    let bytes = copy.must(
+        &command,
+        format!("{original}\n").into(),
+        own(DIFF_BYTES_MAX),
+    )?;
+    let diff = String::from_utf8(bytes)?;
+    ensure!(diff.is_empty() || diff.starts_with("diff "), LOST);
+    assert!(!copy.name.is_empty());
+    assert!(diff.len() <= DIFF_BYTES_MAX);
+    Ok(diff)
+}
+
 impl<'a> Desk<'a> {
+    pub(crate) fn restore(&mut self, patch: String) -> Result<()> {
+        assert!(self.original.is_some());
+        self.original = None;
+        self.draft = None;
+        let copy = self.open()?;
+        assert!(self.original.is_some());
+        let apply = "git -c core.hooksPath=/dev/null apply --allow-empty --whitespace=nowarn";
+        copy.must(apply, patch.into_bytes(), own(HEAD_BYTES))?;
+        Ok(())
+    }
+
     fn copy(&self) -> Copy<'a> {
         assert!(!self.name.is_empty());
         assert!(!self.name.starts_with("base-"));

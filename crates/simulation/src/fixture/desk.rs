@@ -1011,7 +1011,7 @@ pub(super) fn kept_on_disk() -> Result<()> {
         (left.id, Outcome::NoFinding)
     );
     assert!(team.model.heard[2][0].contains("hungry"));
-    assert_eq!(team.sandbox.0.open[1].load(Ordering::Relaxed), 1);
+    assert_eq!(team.sandbox.0.open[1].load(Ordering::Relaxed), 2);
     FOLDERS.call(&["drop", name], vec![], [0, 0], 60)?;
     Ok(())
 }

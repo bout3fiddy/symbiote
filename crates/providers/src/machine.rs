@@ -453,15 +453,25 @@ fn discard(machine: &dyn Machine, project: &str) -> Result<bool> {
         assert!(!name.starts_with("base-"));
         verb(machine, &["discard", name])?;
     }
-    let room = has_room(machine)?;
-    if !room
-        && names
-            .iter()
-            .any(|name| name.starts_with("talk-") && !closed(&name))
-    {
-        eprintln!("Disk space is low. Kept working copies without a confirmed end.");
+    if has_room(machine)? {
+        return Ok(true);
     }
-    Ok(room)
+    for (name, original) in symbiote_engine::sleeping_copies(project)? {
+        if !name.starts_with(&prefix) || !names.contains(&name) {
+            continue;
+        }
+        let copy = Copy::known(machine, name.clone());
+        let Ok(patch) = crate::desk::changes(&copy, &original) else {
+            continue;
+        };
+        if symbiote_engine::save_copy(project, &name, &original, &patch)? {
+            verb(machine, &["discard", &name])?;
+            if has_room(machine)? {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
 }
 
 pub(crate) fn prepare(machine: &dyn Machine, plan: &Plan, snapshot: &Snapshot) -> Result<()> {

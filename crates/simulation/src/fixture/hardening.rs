@@ -547,18 +547,35 @@ pub(super) fn evict(repo: &Repo, name: &str) -> Result<()> {
     assert_eq!(repo.write(keep, [&saved])?, 1);
     assert!(make_room(&Shelf, Some(&repo.project()))?);
     assert!(!FOLDERS.project(&closed).exists(), "left the finished copy");
+    let younger = name.replacen("-1-", "-4-", 1);
+    let another = "INSERT INTO run (id, record, written)
+        SELECT 4, json_set(record, '$.run.id', 4), written + 1 FROM run WHERE id = 1";
+    assert_eq!(repo.write(another, [])?, 1);
+    let next = "INSERT INTO next SELECT 4, cut_offs, after_ms, record FROM next WHERE run = 1";
+    assert_eq!(repo.write(next, [])?, 1);
+    let talk = "INSERT INTO talk SELECT 4, who, step,
+        json_set(record, '$.copy', ?1) FROM talk WHERE run = 1";
+    assert_eq!(repo.write(talk, [&younger])?, 1);
+    FOLDERS.call(&["from", name, &younger], vec![], [0, 0], 60)?;
+    NAMES.with_borrow_mut(|names| names.push(younger.clone()));
     FREE_GB.set(3);
     assert!(
-        !make_room(&Shelf, Some(&repo.project()))?,
-        "evicted an unfinished run"
+        make_room(&Shelf, Some(&repo.project()))?,
+        "a sleeping run blocks the disk"
     );
+    assert!(!FOLDERS.project(name).exists());
+    assert!(FOLDERS.project(&younger).exists());
+    assert_eq!(repo.write("DELETE FROM next WHERE run = 4", [])?, 1);
+    assert_eq!(repo.write("DELETE FROM talk WHERE run = 4", [])?, 1);
+    assert_eq!(repo.write("DELETE FROM run WHERE id = 4", [])?, 1);
+    FOLDERS.call(&["drop", &younger], vec![], [0, 0], 60)?;
+    assert_eq!(repo.unfinished()?.len(), 1);
     assert!(INHERITED.take().is_some());
-    assert_eq!(NAMES.take(), [saved.as_str(), NEWEST, name]);
+    assert_eq!(NAMES.take(), [saved.as_str(), NEWEST, &younger]);
     assert!(FOLDERS.project(&saved).exists(), "lost a saved answer");
     assert_eq!(repo.write("DELETE FROM talk WHERE run = 3", [])?, 1);
     assert_eq!(repo.write("DELETE FROM run WHERE id IN (2, 3)", [])?, 2);
     FOLDERS.call(&["drop", &saved], vec![], [0, 0], 60)?;
-    assert!(FOLDERS.project(name).exists());
     FOLDERS.call(&["drop", NEWEST], vec![], [0, 0], 60)?;
     Ok(())
 }

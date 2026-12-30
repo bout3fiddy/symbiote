@@ -151,6 +151,8 @@ struct Conversation {
     base: String,
     copy: String,
     original: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    saved: Option<String>,
     reply: Option<Response>,
     answer: Option<Value>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -488,6 +490,13 @@ impl Conversation {
         } else {
             chat.can_carry_on(task, stage, desk)
         };
+        if is_open
+            && desk.original.is_some()
+            && let Some(patch) = chat.saved.take()
+        {
+            desk.restore(patch)?;
+            chat.original.clone_from(&desk.original);
+        }
         let is_there = !is_open || desk.original.is_none() || desk.is_there()?;
         if !is_open || !is_there {
             desk.original = None;

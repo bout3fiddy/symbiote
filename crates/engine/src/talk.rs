@@ -210,6 +210,36 @@ pub fn finished_runs(project: &str, runs: &[u64]) -> Result<Vec<u64>> {
     Ok(finished)
 }
 
+pub fn sleeping_copies(project: &str) -> Result<Vec<(String, String)>> {
+    assert!(!project.is_empty());
+    let sql = "SELECT json_array(t.record ->> '$.copy', t.record ->> '$.original')
+        FROM talk t JOIN run r ON t.run = r.id
+        WHERE r.record ->> '$.outcome' IS NULL AND r.id NOT IN (SELECT id FROM working)
+            AND (r.id IN (SELECT run FROM next) OR r.id IN (
+                SELECT run FROM line WHERE state = 'waiting' AND kind IN ('proof', 'fix')))
+            AND t.record ->> '$.original' IS NOT NULL
+        ORDER BY r.written, t.rowid";
+    let store = database::store(Path::new(project));
+    let copies = store.read::<(String, String)>(sql, [])?;
+    assert!(copies.iter().all(|(name, _)| !name.is_empty()));
+    Ok(copies)
+}
+
+pub fn save_copy(project: &str, name: &str, original: &str, patch: &str) -> Result<bool> {
+    assert!(name.starts_with("talk-"));
+    assert!(!original.is_empty());
+    let sql = "UPDATE talk SET record = json_insert(record, '$.saved', ?3)
+        WHERE record ->> '$.copy' = ?1 AND record ->> '$.original' = ?2
+        AND run NOT IN (SELECT id FROM working)
+        AND length(CAST(json_insert(record, '$.saved', ?3) AS BLOB)) <= ?4";
+    let store = database::store(Path::new(project));
+    store.change(|db| {
+        let count = db.execute(sql, (name, original, patch, TALK_BYTES_MAX))?;
+        ensure!(count <= 1, "shared working copy");
+        Ok(count == 1)
+    })
+}
+
 pub fn forget_closed(project: &str) -> Result<()> {
     assert!(Path::new(project).is_absolute());
     let dir = Path::new(project).join(WRITING);
