@@ -5,8 +5,9 @@ const LIMITED: &str = "Math.min.bind(null, 99)";
 const VERDICTS: [&str; 2] = ["special-cased inputs", "missing general fix"];
 
 pub(super) fn diagnostic_replay() -> Result<()> {
-    let lives = [(false, false), (true, false), (true, true)];
-    abreast(&lives, |&(reject_review, is_forgotten)| {
+    let (fresh, gap) = (Some(0), Some(9));
+    let lives = [(false, None), (true, None), (true, fresh), (true, gap)];
+    abreast(&lives, |&(reject_review, forget)| {
         let case = Sample {
             metadata: r#"{"packageManager":"bun@1.3.5","scripts":{"test":"bun test"}}"#,
             ..sample(Runtime::Bun)
@@ -24,16 +25,15 @@ test("preserves equal five", () => {
         repo.git(&["add", "other.test.ts"])?;
         repo.git(&["-c", "commit.gpgSign=false", "commit", "-qm", "suite"])?;
         crate::delivery::preflight(&repo)?;
-        let mut team = Team {
-            model: CheckRetry {
-                turn: 0,
-                case,
-                reject_review,
-                is_forgotten,
-                told: vec![],
-            },
-            sandbox: Disposable::new(case)?,
+        let model = CheckRetry {
+            turn: 0,
+            case,
+            reject_review,
+            forget,
+            told: vec![],
         };
+        let sandbox = Disposable::new(case)?;
+        let mut team = Team { model, sandbox };
         let mut ctl = Controller {
             repo: &repo,
             options: options(),
@@ -42,31 +42,32 @@ test("preserves equal five", () => {
         let mut held = Held::new();
         let ended = loop {
             held.clear();
-            if is_forgotten {
+            if forget == fresh {
                 repo.write("DELETE FROM talk", [])?;
+            } else if forget == Some(team.model.turn) {
+                let gap = "UPDATE talk SET record = json_remove(record,
+                    '$.messages[#-2]', '$.messages[#-2]') WHERE who = 'repair'
+                    AND record ->> '$.messages[#-2].User' LIKE '%earlier_failures%'";
+                assert_eq!(repo.write(gap, [])?, 1);
             }
             let task = ctl.pick(&mut held, team.models())?.context("no work")?;
             let run = task.run;
             match ctl.work(task, &mut OneFind(&mut team))? {
-                ControlFlow::Break(run) if run.outcome == Outcome::Written => {
-                    found_by(&repo, MIMO)?;
-                    continue;
-                }
+                ControlFlow::Break(r) if r.outcome == Outcome::Written => found_by(&repo, MIMO)?,
                 ControlFlow::Break(run) => break run,
-                ControlFlow::Continue(round) => held.insert(run, Some(round)),
+                ControlFlow::Continue(round) => drop(held.insert(run, Some(round))),
             };
         };
         assert_eq!(ended.outcome, Outcome::Ready);
         assert_eq!(team.model.turn, [7, 12][usize::from(reject_review)]);
         let refused = "SELECT json_quote(count(*)) FROM line
             WHERE kind = 'fix' AND outcome = 'rejected'";
-        let due = [2 * u64::from(reject_review)];
-        assert_eq!(repo.read::<u64>(refused, [])?, due, "refused fixes");
+        assert_eq!(repo.read::<u64>(refused, [])?, [2 * reject_review as u64]);
         let finder = "SELECT json_quote(body ->> '$.finder') FROM line WHERE kind = 'bug'";
         assert_eq!(repo.read::<String>(finder, [])?, [MIMO]);
         assert!(resume::apart(&repo, repo.last_run()?)? >= 3);
         metered(&repo, &team.model.told)?;
-        if is_forgotten {
+        if forget == fresh {
             handoff(&repo, case)?;
         }
         Ok(())
@@ -122,7 +123,7 @@ struct CheckRetry {
     turn: usize,
     case: Sample,
     reject_review: bool,
-    is_forgotten: bool,
+    forget: Option<usize>,
     told: Vec<usize>,
 }
 impl Model for CheckRetry {
@@ -130,60 +131,52 @@ impl Model for CheckRetry {
         model::scripted(input, |q| {
             let (c, turn) = (self.case, self.turn);
             self.turn += 1;
-            let answer = if !self.reject_review {
-                match turn {
-                    0 => json!({"finding":{"title":"upper bound","probe":c.probe}}),
-                    1 | 2 | 5 | 6 => json!({"approve":true,"reason":"supported"}),
-                    3 => {
-                        let special = "(n > limit ? limit : n === 5 ? 99 : n)";
-                        edits(&[[c.path, "Math.max(n, limit)", special]])
-                    }
-                    4 => {
-                        check_diagnostic(&continued(&q, "n === 5 ? 99", "other.test.ts")?)?;
-                        c.fix()
-                    }
-                    _ => bail!("unexpected check diagnostic turn {turn}"),
+            let messages = q["messages"].to_string();
+            let earlier = VERDICTS.map(|verdict| messages.contains(verdict));
+            let review = self.reject_review;
+            assert_eq!(earlier, [review && matches!(turn, 6 | 9); 2], "turn {turn}");
+            let draft = |before, after| edits(&[[c.path, before, after]]);
+            let full = "Math.max(n, limit)";
+            let answer = match (review, turn) {
+                (_, 0) => json!({"finding":{"title":"upper bound","probe":c.probe}}),
+                (_, 1 | 2) | (false, 5 | 6) | (true, 10 | 11) => {
+                    json!({"approve":true,"reason":"supported"})
                 }
-            } else {
-                let earlier = VERDICTS.map(|verdict| q["messages"].to_string().contains(verdict));
-                let expected = [matches!(turn, 6 | 9); 2];
-                assert_eq!(earlier, expected, "turn {turn} has the wrong conversation");
-                let draft = |turn| edits(&[[c.path, c.before, ["Math.min", LIMITED][turn % 2]]]);
-                match turn {
-                    0 => json!({"finding":{"title":"upper bound","probe":c.probe}}),
-                    1 | 2 | 10 | 11 => json!({"approve":true,"reason":"supported"}),
-                    4 | 5 | 7 | 8 => {
-                        let summary = VERDICTS[(turn - 1) % 3];
-                        let ways = json!([{"way":format!("open: {summary}"),"closed":false}]);
-                        json!({"approve":false,"reason":"overfit","summary":summary,"ways":ways})
-                    }
-                    3 => draft(0),
-                    6 | 9 => {
-                        let retry = turn / 3 - 1;
-                        let corr = if self.is_forgotten {
-                            afresh(&q, ERGO)?
-                        } else {
-                            continued(&q, "Math.min", "review_rejection")?
-                        };
-                        assert_eq!(corr["retry"], retry);
-                        self.told.push(corr["earlier_failures"].to_string().len());
-                        tried(&corr, if self.is_forgotten { retry } else { 1 })?;
-                        let refused = &corr["prior"]["replace_patch"]["edits"][0]["after"];
-                        let after = ["Math.min", LIMITED][(retry - 1) % 2];
-                        assert_eq!(*refused, json!(c.source.replace(c.before, after)));
-                        assert_eq!(
-                            (&corr["review_rejection"], &corr["reason"]),
-                            (&json!("overfit"), &json!("overfit"))
-                        );
-                        let summary = corr["review_summary"].to_string();
-                        assert!(summary.contains(VERDICTS[0]), "{corr}");
-                        match retry {
-                            1 => draft(retry),
-                            _ => edits(&[[c.path, "Math.max(n, limit)", "Math.min(limit, n)"]]),
-                        }
-                    }
-                    _ => bail!("unexpected review rejection turn {turn}"),
+                (false, 3) => draft(full, "(n > limit ? limit : n === 5 ? 99 : n)"),
+                (false, 4) => {
+                    check_diagnostic(&continued(&q, "n === 5 ? 99", "other.test.ts")?)?;
+                    c.fix()
                 }
+                (true, 3) => draft(c.before, "Math.min"),
+                (true, 4 | 5 | 7 | 8) => {
+                    let summary = VERDICTS[(turn - 1) % 3];
+                    let ways = json!([{"way":format!("open: {summary}"),"closed":false}]);
+                    json!({"approve":false,"reason":"overfit","summary":summary,"ways":ways})
+                }
+                (true, 6 | 9) => {
+                    let retry = turn / 3 - 1;
+                    let corr = if self.forget == Some(0) {
+                        afresh(&q, ERGO)?
+                    } else {
+                        continued(&q, "Math.min", "review_rejection")?
+                    };
+                    assert_eq!(corr["retry"], retry);
+                    self.told.push(corr["earlier_failures"].to_string().len());
+                    let seen = messages.matches("review_rejection").count();
+                    assert_eq!(seen, if self.forget.is_none() { retry } else { 1 });
+                    tried(&corr, retry + 1 - seen)?;
+                    let refused = &corr["prior"]["replace_patch"]["edits"][0]["after"];
+                    let after = ["Math.min", LIMITED][retry - 1];
+                    assert_eq!(*refused, json!(c.source.replace(c.before, after)));
+                    assert_eq!(corr["review_rejection"], "overfit");
+                    assert_eq!(corr["reason"], "overfit");
+                    assert!(corr["review_summary"].to_string().contains(VERDICTS[0]));
+                    match retry {
+                        1 => draft(c.before, LIMITED),
+                        _ => draft(full, "Math.min(limit, n)"),
+                    }
+                }
+                _ => bail!("unexpected diagnostic turn {turn}"),
             };
             Ok(response(answer))
         })
@@ -198,7 +191,7 @@ fn afresh(q: &Value, writer: &str) -> Result<Value> {
 
 fn tried(corr: &Value, count: usize) -> Result<()> {
     let tried = corr["earlier_failures"].as_array().context("no case")?;
-    assert_eq!(tried.len(), count, "{corr}");
+    assert_eq!(tried.len(), count, "missing or repeated refusal");
     for (at, one) in tried.iter().enumerate() {
         let found = one["found"].to_string();
         let is_told = |own| found.contains(&format!("open: {own}"));

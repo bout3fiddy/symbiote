@@ -190,6 +190,34 @@ impl Case {
     }
 }
 
+pub fn omit_known<'a>(next: &mut Value, seen: impl Iterator<Item = &'a Value>) {
+    let complete = |correction: &Value| {
+        let mut all = correction["earlier_failures"].as_array()?.clone();
+        if let Some(last) = all.last_mut()
+            && last["patch"].is_null()
+            && let Ok(edit) = Edit::deserialize(&correction["prior"]["replace_patch"])
+        {
+            if let Value::String(why) = last {
+                *last = json!({"why": why});
+            }
+            if let Some(fields) = last.as_object_mut() {
+                fields.insert("patch".into(), patch(&edit).into());
+            }
+        }
+        Some(all)
+    };
+    if let Some(entries) = complete(next)
+        && let Value::Array(all) = &mut next["earlier_failures"]
+    {
+        let known: Vec<_> = seen.filter_map(complete).flatten().collect();
+        let before = all.len();
+        assert_eq!(before, entries.len());
+        let pairs = std::mem::take(all).into_iter().zip(entries);
+        all.extend(pairs.filter_map(|(one, key)| (!known.contains(&key)).then_some(one)));
+        assert!(all.len() <= before);
+    }
+}
+
 pub(super) fn patch(edit: &Edit) -> String {
     let mut room = PATCH_BYTES_MAX / 2;
     let told = edit

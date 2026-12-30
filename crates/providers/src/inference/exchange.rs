@@ -490,7 +490,8 @@ impl Conversation {
         let own = Some(&chat).filter(|chat| chat.copy == desk.name);
         desk.original = own.and_then(|chat| chat.original.clone());
         let is_open = if is_same {
-            chat.dispute() == stage["dispute"]
+            let last = chat.prompts().find(|p| p.get("dispute").is_some());
+            last.unwrap_or_default()["dispute"] == stage["dispute"]
         } else {
             chat.can_carry_on(task, stage, desk)
         };
@@ -609,29 +610,19 @@ impl Conversation {
         self.answer.clone().or_else(said)
     }
 
-    fn dispute(&self) -> Value {
+    fn prompts(&self) -> impl DoubleEndedIterator<Item = Value> {
         assert!(!self.messages.is_empty());
         assert!(!self.model.is_empty());
-        let mut told = self.messages.iter().rev().filter_map(|message| {
-            let Message::User(told) = message else {
+        let messages = self.messages.iter().skip(OPENING - 1);
+        messages.rev().filter_map(|message| {
+            let Message::User(text) = message else {
                 return None;
             };
-            let told = told.strip_prefix(REVISED).unwrap_or(told);
-            let told = serde_json::from_str::<Value>(told).ok()?;
-            told.is_object().then_some(told)
-        });
-        told.next()
-            .map_or(Value::Null, |told| told["dispute"].clone())
-    }
-
-    fn bugs(&self) -> Value {
-        assert!(self.messages.len() >= OPENING);
-        assert!(!self.model.is_empty());
-        let Message::User(stage) = &self.messages[OPENING - 1] else {
-            return Value::Null;
-        };
-        let stage = serde_json::from_str::<Value>(stage).unwrap_or_default();
-        stage["evidence"]["bugs"].clone()
+            let text = text.strip_prefix(REVISED).unwrap_or(text);
+            let text = text.strip_prefix(CORRECT).unwrap_or(text);
+            let value = serde_json::from_str::<Value>(text).ok()?;
+            value.is_object().then_some(value)
+        })
     }
 
     fn can_carry_on(&self, task: &Exchange<'_>, stage: &Value, desk: &Desk<'_>) -> bool {
@@ -641,7 +632,11 @@ impl Conversation {
         let is_long = json!(self.messages).to_string().len() > REUSED_BYTES_MAX;
         let answered = matches!(self.messages.last(), Some(Message::Assistant(_)));
         let is_open = self.answer.is_some() && answered && self.base == desk.base();
-        is_open && !is_excluded && !is_long && self.bugs() == stage["evidence"]["bugs"]
+        let matches = || {
+            let first = self.prompts().next_back().unwrap_or_default();
+            first["evidence"]["bugs"] == stage["evidence"]["bugs"]
+        };
+        is_open && !is_excluded && !is_long && matches()
     }
 
     fn said(&self) -> Vec<&str> {
@@ -729,7 +724,7 @@ impl Conversation {
         let size = json!(self.messages).to_string().len();
         let is_more = !edit.is_object() && !stage["correction"].is_object();
         let brief = |instruction: &str, mut told: Value| {
-            for key in ["cases", "reading"] {
+            for key in ["cases", "reading", "earlier_tests", "passed"] {
                 if let Some(value) = stage.get(key) {
                     told[key] = value.clone();
                 }
@@ -737,23 +732,21 @@ impl Conversation {
             format!("{instruction}\n{told}")
         };
         let next = if edit.is_object() {
-            let mut told = json!({"edit":edit,"dispute":stage["dispute"]});
-            if let Some(tests) = stage.get("earlier_tests") {
-                self.case_bytes = case_bytes(&Value::Null, &tests["tests"]);
-                told["earlier_tests"] = tests.clone();
-            }
-            if stage["passed"].is_array() {
-                told["passed"] = stage["passed"].clone();
-            }
-            brief(REVISED, told)
+            self.case_bytes = case_bytes(&Value::Null, &stage["earlier_tests"]["tests"]);
+            brief(REVISED, json!({"edit":edit,"dispute":stage["dispute"]}))
         } else if is_more {
             assert!(stage["evidence"].is_null());
             desk.original = None;
             MORE.into()
         } else {
             let mut told = stage["correction"].clone();
-            if let Some(all) = told["earlier_failures"].as_array_mut() {
-                all.drain(..all.len().saturating_sub(1));
+            let past: Vec<_> = self.prompts().collect();
+            let seen = past.iter().map(|p| p.get("correction").unwrap_or(p));
+            symbiote_engine::omit_known(&mut told, seen.clone());
+            if let Some(Value::Object(members)) = told.get_mut("members") {
+                for (nr, member) in members {
+                    symbiote_engine::omit_known(member, seen.clone().map(|p| &p["members"][nr]));
+                }
             }
             self.case_bytes = case_bytes(&told, &Value::Null);
             brief(CORRECT, told)
