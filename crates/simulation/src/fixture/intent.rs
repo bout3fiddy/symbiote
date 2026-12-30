@@ -545,6 +545,13 @@ fn two(step: &str, tries: usize, request: &Value) -> Value {
 }
 
 fn in_turn() -> Result<()> {
+    for together in [false, true] {
+        derive_two(together)?;
+    }
+    Ok(())
+}
+
+fn derive_two(together: bool) -> Result<()> {
     let dir = tempdir()?;
     let repo = start(dir.path())?;
     commit(&repo, GUIDE, Some(&format!("{PROMISE}. {LATER}.\n")))?;
@@ -557,16 +564,24 @@ fn in_turn() -> Result<()> {
     };
     let emit = &mut |_| {};
     let (mut controller, mut held) = (controller(&repo, emit), Held::new());
-    let mut task = controller.pick(&mut held, team.models())?;
-    let other = controller.pick(&mut held, team.models())?;
-    assert!(other.is_none(), "did not wait for its turn");
-    for _ in 0..2 {
-        let done = controller.work(task.context("no work")?, &mut team)?;
-        assert!(done.is_break(), "one answer was not enough");
-        task = controller.pick(&mut held, team.models())?;
+    let first = controller.pick(&mut held, team.models())?;
+    let mut second = None;
+    if together {
+        second = controller.pick(&mut held, team.models())?;
     }
+    let done = controller.work(first.context("no first task")?, &mut team)?;
+    assert!(done.is_break());
+    if !together {
+        second = controller.pick(&mut held, team.models())?;
+    }
+    let done = controller.work(second.context("no second task")?, &mut team)?;
+    assert!(done.is_break());
+    assert_eq!(listed(&repo, Kind::Invariant)?.len(), 2);
     let quotes = [PROMISE.replace('\n', " "), LATER.to_owned()];
-    let known = [json!([]), json!([format!("It holds that {}", quotes[0])])];
+    let mut known = [json!([]), json!([])];
+    if !together {
+        known[1] = json!([format!("It holds that {}", quotes[0])]);
+    }
     assert_eq!(team.model.asked.len(), 2);
     for (at, asked) in team.model.asked.iter().enumerate() {
         let told = request(asked)?;

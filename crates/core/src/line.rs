@@ -274,7 +274,7 @@ fn check_marks(waiting: &[Waiting]) {
     let looked = |row: &Waiting| row.looks == 0 || row.kind == Kind::Files;
     let again = |row: &Waiting| !row.is_again || row.kind <= Kind::Files;
     let own = |row: &Waiting| row.after.is_none() && !row.is_spare || row.kind == Kind::Files;
-    let may_wait = [Kind::Bug, Kind::Proof, Kind::Behaviour];
+    let may_wait = [Kind::Bug, Kind::Proof];
     let behind = |row: &Waiting| !row.is_behind || may_wait.contains(&row.kind);
     assert!(waiting.iter().all(looked));
     assert!(waiting.iter().all(again));

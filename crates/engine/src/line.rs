@@ -203,8 +203,6 @@ const OFFERED: &str = "SELECT json_array(json_array(
             WHEN 'fix' THEN iif(body ->> '$.step.review' IS NULL, 'verify', 'review')
             ELSE 'land' END,
         iif(CASE kind
-            WHEN 'behaviour' THEN EXISTS (SELECT 1 FROM line AS near WHERE near.kind = 'behaviour'
-                AND near.parent = line.parent AND near.state = 'taken')
             WHEN 'bug' THEN EXISTS (SELECT 1 FROM held WHERE path IN (
                 body ->> '$.update.manifest', body ->> '$.update.lockfile'))
             WHEN 'proof' THEN CASE WHEN EXISTS (SELECT 1 FROM carried)
