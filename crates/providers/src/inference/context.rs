@@ -25,6 +25,9 @@ const FINISH: &str = "Another writer made prior.replace_patch and reviewers refu
 const LEFT: &str = "If you refuse this patch, whoever writes the next one can also see what is \
     still changed in your copy when you answer. So a test of yours that fails because of what \
     you refuse the patch for may stay there. It is no reason to write a test you do not need.";
+const EARLIER: &str = "Each of tests is what a reviewer of an earlier patch for this bug left in \
+    its copy, as a difference to that copy. It is no verdict on this patch, and what it expects \
+    may be wrong. Run here what helps you.";
 const REPORTED: &str = "This work is about one bug that someone who uses this project reported. \
     Find, judge, fix, or review that bug and no other, whatever its kind. report has their words. \
     They may be wrong about the cause and the place. how and files, when present, come from an \
@@ -299,6 +302,9 @@ fn message(step: &Step, plan: &Plan, system: &str, evidence: Value, sheet: &mut 
 
     if matches!(step, Step::Review(_)) && !sheet.passed.is_empty() {
         stage["passed"] = json!(sheet.passed);
+    }
+    if matches!(step, Step::Review(_)) && !sheet.tests.is_empty() {
+        stage["earlier_tests"] = json!({"rule": EARLIER, "tests": sheet.tests});
     }
     if matches!(step, Step::Review(_)) && plan.update.is_none() {
         stage["own_test"] = json!(LEFT);

@@ -61,6 +61,8 @@ pub struct Sheet {
     pub unreal: Vec<(usize, Reply)>,
     #[serde(skip)]
     pub shown: BTreeMap<usize, Shown>,
+    #[serde(skip)]
+    pub tests: Vec<String>,
 }
 
 #[derive(Clone, Default, Debug, PartialEq, Eq, Serialize, Deserialize)]

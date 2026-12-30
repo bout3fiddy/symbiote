@@ -39,6 +39,7 @@ struct Hands {
     drafts: usize,
     judged: usize,
     told: Vec<Value>,
+    shown: Vec<Vec<String>>,
 }
 
 pub(super) fn replay() -> Result<()> {
@@ -199,6 +200,8 @@ impl Hands {
     }
 
     fn review(&mut self, step: &Step, titles: &[String], sheet: &mut Sheet) -> Reply {
+        self.shown.push(std::mem::take(&mut sheet.tests));
+        assert!(sheet.correction.is_none(), "an opinion for a reviewer");
         sheet.meter = votes();
         for (call, cost) in sheet.meter.calls.iter_mut().zip([10, 11]) {
             call.estimated_nano_usd = Some(cost);
@@ -996,19 +999,23 @@ fn kept_case() -> Result<()> {
         let mut was_older = !is_older;
         drive_with(&repo, &mut hands, |hands| {
             if hands.drafts == 2 && !std::mem::replace(&mut was_older, true) {
-                assert_eq!(repo.write(plain, [json!([WHY]).to_string()])?, 1);
+                assert!(repo.write(plain, [json!([WHY]).to_string()])? > 0);
             }
             Ok(())
         })?;
         assert!(was_older);
         let runs = repo.read::<u64>("SELECT json_quote(id) FROM run", [])?;
         assert_eq!((runs.len(), hands.drafts), (2, 6), "not a second round");
+        assert_eq!(hands.shown.len(), hands.drafts);
         for (told, at) in hands.told.iter().zip(1..) {
             let first = if is_older && at > 1 { 2 } else { 1 };
             let own = (first..=at).map(|nr| format!("one in draft {nr}"));
             let tests = told.as_array().context("no case")?.iter();
             let tests = tests.filter_map(|one| one["tests"][0].as_str());
-            assert_eq!(Vec::from_iter(tests), Vec::from_iter(own), "after {at}");
+            let own = Vec::from_iter(own);
+            assert_eq!(Vec::from_iter(tests), own, "after {at}");
+            let own = if is_older && at == 1 { &[] } else { &own[..] };
+            assert_eq!(hands.shown[at], own, "a reviewer after {at}");
         }
         let last = hands.told[3].as_array().and_then(|told| told.last());
         let patch = last.context("no case")?["patch"]

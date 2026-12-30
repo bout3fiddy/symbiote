@@ -229,6 +229,34 @@ fn look_around(place: (&Plan, &Snapshot), case: Sample) -> Result<()> {
     Ok(())
 }
 
+struct Reader(&'static str, usize);
+
+impl Model for Reader {
+    fn complete(&mut self, input: Request<'_>) -> Result<Response> {
+        model::scripted(input, |request| {
+            let told = &merge_payload(&request)?["earlier_tests"]["tests"];
+            assert_eq!(*told, json!([self.0]), "a test that was left is lost");
+            self.1 += 1;
+            Ok(response(json!({"approve":true,"reason":"supported"})))
+        })
+    }
+}
+
+fn read_tests(step: &Step, (plan, snapshot): (&Plan, &Snapshot), case: Sample) -> Result<()> {
+    const TEST: &str = "diff --git a/own.test.ts b/own.test.ts";
+    let mut team = Team {
+        model: Reader(TEST, 0),
+        sandbox: Disposable::new(case)?,
+    };
+    let mut sheet = Sheet {
+        tests: vec![TEST.into()],
+        ..Sheet::default()
+    };
+    let reply = team.execute(step, plan, snapshot, &mut sheet)?;
+    assert_eq!((reply, team.model.1), (Reply::Review(true), 2));
+    Ok(())
+}
+
 fn drafted(place: (&Plan, &Snapshot), case: Sample) -> Result<()> {
     let mut refused = edits(&[[case.path, case.before, "Math.trunc"]]);
     refused["invariant"] = json!("The limit holds.");
@@ -271,6 +299,7 @@ fn reviewed(place: (&Plan, &Snapshot), case: Sample) -> Result<()> {
     let look = json!([format!("{names} HEAD"), format!("{names} HEAD~1")]);
     let judge = Step::Judge(proof.clone());
     let step = Step::Review(Candidate { proof, edit });
+    read_tests(&step, place, case)?;
     let says = [look, yes.clone(), yes.clone()];
     let (reply, heard, _) = talk(&step, place, &says, Watched::new(None));
     assert_eq!(reply?, Reply::Review(true));

@@ -82,8 +82,13 @@ impl Attempts {
         if is_told && !self.case.is_empty() {
             self.case.tell(correction.get_or_insert_with(|| json!({})));
         }
+        let tests = match step {
+            Step::Review(_) => self.case.tests(),
+            _ => vec![],
+        };
         Sheet {
             correction,
+            tests,
             exclude_models,
             passed: std::mem::take(&mut self.passed),
             proves_again: self.proves_again,

@@ -6,6 +6,7 @@ use symbiote_core::{Edit, FileEdit, clipped};
 
 const TRIED_MAX: usize = 8;
 const SHOWN_BYTES_MAX: usize = 32 * 1024;
+const TESTS_BYTES_MAX: usize = 8 * 1024;
 const PATCH_BYTES_MAX: usize = 8 * 1024;
 const SAVED: &str = "SELECT body -> '$.attempts.failures' FROM line
     WHERE run = ?1 AND kind IN ('proof', 'fix')
@@ -101,6 +102,21 @@ impl Case {
         }
         correction["earlier_failures"] = json!(told);
         assert!(correction["earlier_failures"].is_array());
+    }
+
+    pub(super) fn tests(&self) -> Vec<String> {
+        let mut told: Vec<String> = vec![];
+        let mut room = TESTS_BYTES_MAX;
+        for test in self.0.iter().rev().flat_map(|one| &one.shown.tests) {
+            if test.len() <= room && !told.contains(test) {
+                room -= test.len();
+                told.push(test.clone());
+            }
+        }
+        told.reverse();
+        assert!(told.iter().all(|test| !test.is_empty()));
+        assert!(told.iter().map(String::len).sum::<usize>() <= TESTS_BYTES_MAX);
+        told
     }
 
     pub(super) fn saved(db: &Connection, run: u64) -> Result<Option<Self>> {
