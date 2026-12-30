@@ -293,11 +293,16 @@ fn retired() -> Result<()> {
     let repo = project(dir.path(), young)?;
     let row = listed(&repo)?;
     worked(&repo, Says::Yes, &[CURED])?;
+    let until = repo.above(row)?[0].after_ms;
+    assert!(until > now_ms()?);
     let next = looked(&repo, &[LATER])?.swap_remove(0);
     assert!(next.id != row && next.after_ms == 0, "inherited the wait");
     let row = listed(&repo)?;
-    worked(&repo, Says::Yes, &[CURED])?;
-    assert_eq!(repo.above(row)?[0].outcome, None);
+    assert_eq!(
+        repo.above(row)?[0].after_ms,
+        until,
+        "forgot the release age"
+    );
     assert!(looked(&repo, &[])?.is_empty(), "kept a young closed hole");
     let moved = listed(&repo)?;
     ranged(&repo)?;
@@ -373,7 +378,21 @@ fn twice() -> Result<()> {
     let repo = project(dir.path(), twice)?;
     let row = looked(&repo, &[CURED])?.swap_remove(0);
     let first = row.bug()?.update.as_ref().context("no update")?;
-    assert_eq!(first.from, "4.3.6", "the declared version comes first");
+    assert_eq!(first.from, "4.3.6", "the declared version wins a tie");
+    let both = [
+        ("GHSA-zod", "4.3.1", "4.6.6"),
+        ("MAL-urgent", "4.2.0", "4.3.0"),
+    ];
+    let urgent = looked(&repo, &both)?.swap_remove(0);
+    let change = urgent.bug()?.update.as_ref().context("no update")?;
+    assert_eq!((&*change.from, &*change.to), ("4.2.0", "4.3.0"));
+    let later = now_ms()? + DAY_MS;
+    let wait = "UPDATE line SET after_ms = ?1 WHERE id = ?2";
+    assert_eq!(repo.write(wait, (later, urgent.id))?, 1);
+    let row = again(&repo, &both)?.swap_remove(0);
+    assert_eq!(row.bug()?.update.as_ref(), Some(first));
+    assert_eq!(row.after_ms, 0);
+    assert_eq!(again(&repo, &both)?, std::slice::from_ref(&row));
     let unsent = || -> Result<&mut MemHost> { bail!("nothing was sent") };
     repo.refuse(row.id, ("not this one", false), unsent)?;
     assert!(looked(&repo, &[CURED])?.is_empty(), "asked for its sibling");

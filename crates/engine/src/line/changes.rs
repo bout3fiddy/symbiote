@@ -38,23 +38,27 @@ const RESTED: &str = "UPDATE OR IGNORE line
                 AND record ->> '$.finished_ms' + (?2 << min(max(takes, 3), 16) - 1) <= ?1)
         AND NOT EXISTS (SELECT 1 FROM line AS later
             WHERE later.kind = 'bug' AND later.same = line.same AND later.id > line.id)";
-const RESTING: &str = "SELECT json_quote(count(*)) FROM line LEFT JOIN run ON run.id = line.run
-    WHERE line.kind = 'bug' AND line.state = 'done'
-        AND line.body ->> '$.update.package' = ?1 ->> '$.package'
-        AND line.body ->> '$.update.to' = ?1 ->> '$.to'
+const RESTING: &str = "SELECT count(*) FILTER (WHERE line.state = 'done'
         AND (line.outcome = 'declined'
             OR run.record ->> '$.feedback' <> 'useful'
             OR run.record ->> '$.delivery.note' IS NOT NULL
             OR line.outcome = 'landed' AND line.body ->> '$.update.from' = ?1 ->> '$.from'
             OR line.outcome NOT IN ('stale', 'interrupted', 'landed')
+                AND line.body ->> '$.update.from' = ?1 ->> '$.from'
                 AND line.body ->> '$.update.lock' = ?1 ->> '$.lock'
                 AND run.record ->> '$.finished_ms' + (?3 << min(16, (
                     SELECT count(*) FROM line AS earlier WHERE earlier.id < line.id
                         AND earlier.body ->> '$.update.package' = ?1 ->> '$.package'
                         AND earlier.outcome NOT IN ('stale', 'interrupted')
+                        AND earlier.body ->> '$.update.from' = ?1 ->> '$.from'
                         AND earlier.body ->> '$.update.to' = ?1 ->> '$.to'
                         AND earlier.body ->> '$.update.lock' = ?1 ->> '$.lock'
-                ))) > ?2)";
+                ))) > ?2)),
+        coalesce(max(line.after_ms) FILTER (WHERE line.after_ms > ?2
+            AND line.body ->> '$.update.from' = ?1 ->> '$.from'), 0)
+    FROM line LEFT JOIN run ON run.id = line.run
+    WHERE line.kind = 'bug' AND line.body ->> '$.update.package' = ?1 ->> '$.package'
+        AND line.body ->> '$.update.to' = ?1 ->> '$.to'";
 const KEYED: &str = "UPDATE OR IGNORE line SET same = json_array(body ->> '$.update.package')
     WHERE kind = 'bug' AND state = ?1 AND body ->> '$.update' IS NOT NULL
         AND same <> json_array(body ->> '$.update.package')";
@@ -65,7 +69,8 @@ const UNWANTED: &str = "UPDATE line SET state = 'done', outcome = 'stale'
             AND value ->> 2 = line.body ->> '$.update.to'
             AND value ->> 3 = line.body ->> '$.update.manifest'
             AND value ->> 4 = line.body ->> '$.update.section')";
-const WANTED: &str = "UPDATE line SET words = ?2 ->> '$.words', body = ?2 ->> '$.body'
+const WANTED: &str = "UPDATE line SET after_ms = ?3,
+        words = ?2 ->> '$.words', body = ?2 ->> '$.body'
     WHERE id = ?1 AND state = 'waiting'";
 const UNCOVERED: &str = "UPDATE line SET state = 'waiting', outcome = NULL, tries = 0,
         after_ms = 0, body = json_remove(body, '$.covered_by')
@@ -94,12 +99,13 @@ struct Due {
     looks: Vec<(Option<u64>, Draft)>,
 }
 
-fn is_resting(db: &Connection, update: &Update) -> Result<bool> {
-    let asked = (json!(update).to_string(), crate::now_ms()?, DAY_MS);
-    let count: String = db.query_row(RESTING, asked, |row| row.get(0))?;
+fn waiting(db: &Connection, update: &Update, now_ms: u64) -> Result<Option<u64>> {
+    let asked = (json!(update).to_string(), now_ms, DAY_MS);
+    let (blocked, after): (bool, u64) =
+        db.query_row(RESTING, asked, |row| Ok((row.get(0)?, row.get(1)?)))?;
     assert!(!update.package.is_empty());
-    assert!(count.bytes().all(|byte| byte.is_ascii_digit()));
-    Ok(count != "0")
+    assert!(after == 0 || after > now_ms);
+    Ok((!blocked).then_some(after))
 }
 
 impl Repo {
@@ -113,30 +119,35 @@ impl Repo {
             for state in ["taken", "waiting"] {
                 assert!(db.execute(KEYED, [state])? <= OPEN_MAX as usize);
             }
-            let (mut keys, mut open) = (vec![], BTreeMap::new());
+            let now = crate::now_ms()?;
+            let mut open = BTreeMap::new();
             for draft in drafts {
-                let Body::Bug(Bug {
-                    update: Some(update),
-                    ..
-                }) = &draft.body
-                else {
+                let Body::Bug(bug) = &draft.body else {
                     bail!("an update is a bug");
                 };
+                let update = bug.update.as_deref().context("missing update")?;
                 let key = draft.same();
-                if !open.contains_key(&key) && !is_resting(db, update)? {
-                    let at = (&update.manifest, &update.section);
-                    keys.push(json!([key, update.from, update.to, at.0, at.1]));
-                    open.insert(key, draft);
+                if let Some(after) = waiting(db, update, now)? {
+                    let rank = (after, Reverse(bug.severity()));
+                    if open.get(&key).is_none_or(|(best, _, _)| rank < *best) {
+                        open.insert(key, (rank, draft, update));
+                    }
                 }
             }
+            let keys: Vec<_> = open
+                .iter()
+                .map(|(key, (_, _, update))| {
+                    json!([key, update.from, update.to, update.manifest, update.section])
+                })
+                .collect();
             assert_eq!(keys.len(), open.len());
             assert!(open.len() <= drafts.len());
             let gone = db.execute(UNWANTED, [json!(keys).to_string()])?;
             assert!(gone <= OPEN_MAX as usize);
-            for draft in open.into_values() {
+            for ((after, _), draft, _) in open.into_values() {
                 let id = add(db, draft)?;
                 let record = database::record(draft, ROW_BYTES_MAX)?;
-                assert!(db.execute(WANTED, (id, record))? <= 1);
+                assert!(db.execute(WANTED, (id, record, after))? <= 1);
             }
             Ok(())
         })
