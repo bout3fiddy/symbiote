@@ -167,7 +167,12 @@ fn hunt(
         sheet.over.push(task.who.to_owned());
         return Ok(None);
     }
+    let basis = task.plan.basis.as_ref();
+    let reported = basis.is_some_and(|basis| basis.request["report"].is_string());
     let done = task.checked(model, stage, sheet, |mut data, sheet, desk| {
+        if reported && data["finding"]["breaks_invariant"] == false {
+            data["finding"] = Value::Null;
+        }
         if let Err(why) = take_probe(&mut data, is_mend, desk)? {
             return Ok(Err(anyhow::anyhow!("invalid probe: {why}")));
         }
@@ -177,7 +182,7 @@ fn hunt(
         sheet.is_other = is_own == Some(false);
         let found = lead(task.plan, data).and_then(|found| {
             ensure!(
-                is_own.is_some() || is_mend || task.plan.basis.is_none() || found.is_none(),
+                is_own.is_some() || is_mend || basis.is_none() || found.is_none(),
                 "invalid finding: breaks_invariant has to be true or false"
             );
             Ok(found)
@@ -185,15 +190,13 @@ fn hunt(
         Ok(found)
     })?;
     let found = done?;
-    let mut basis = task.plan.basis.iter();
-    let is_told = basis
-        .any(|basis| basis.request["report"].is_string() || basis.request["automated"].is_object());
-    if is_mend || is_told {
+    let automated = basis.is_some_and(|basis| basis.request["automated"].is_object());
+    if is_mend || reported || automated {
         sheet.over.push(task.who.to_owned());
     }
     if found.is_none() && !is_mend && task.plan.undo.is_none() {
         let count = task.snapshot.companions.len();
-        sheet.read = Some(1 + task.plan.basis.as_ref().map_or(0, |_| count));
+        sheet.read = Some(1 + basis.map_or(0, |_| count));
     }
     let (target, claim) = found.unzip();
     sheet.target = target.filter(|path| *path != task.plan.target);

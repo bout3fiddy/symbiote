@@ -149,10 +149,13 @@ pub(super) fn prepare<'a>(
 
 fn hunting(plan: &Plan) -> String {
     let rules = include_str!("../../prompts/hunt.txt");
-    let objective = match plan.lens {
-        _ if plan.basis.is_some() => include_str!("../../prompts/objective_invariant.txt"),
-        Lens::Break => include_str!("../../prompts/objective_break.txt"),
-        Lens::Guards => include_str!("../../prompts/objective_guards.txt"),
+    let objective = match (&plan.basis, plan.lens) {
+        (Some(basis), _) if basis.request["report"].is_string() => {
+            include_str!("../../prompts/objective_report.txt")
+        }
+        (Some(_), _) => include_str!("../../prompts/objective_invariant.txt"),
+        (None, Lens::Break) => include_str!("../../prompts/objective_break.txt"),
+        (None, Lens::Guards) => include_str!("../../prompts/objective_guards.txt"),
     };
     let told = rules.replace("{objective}", objective.trim_end());
     assert!(told.len() > rules.len());

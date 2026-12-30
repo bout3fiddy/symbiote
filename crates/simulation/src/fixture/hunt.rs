@@ -1061,26 +1061,29 @@ fn three_others() -> Result<()> {
     let repo = start(dir.path())?;
     let told = report(&repo, "12 is shown and the limit is 9", None, None)?;
     assert_eq!(work(&repo, &[], "")?.1.steps(), ["find"]);
-    let hunts = (12..).take(LOOKS_MAX as usize).map(|number| {
-        let probe = sample(Runtime::Bun).probe;
-        let probe = probe.replace("12", &number.to_string());
+    let mut models = std::collections::BTreeSet::new();
+    for number in (12..).take(LOOKS_MAX as usize) {
+        let probe = sample(Runtime::Bun)
+            .probe
+            .replace("12", &number.to_string());
         let mut hunt = found(&format!("another promise, {number}"), &probe);
         hunt["finding"]["breaks_invariant"] = json!(false);
         hunt["finding"]["target"] = json!("other.ts");
-        hunt
-    });
-    let hunts: Vec<_> = hunts.collect();
-    let (outcome, crew) = work(&repo, &hunts, "wrong_behavior")?;
-    assert_eq!(outcome, Outcome::Refuted);
-    let looks = &crew.asked[..hunts.len()];
-    assert!(looks.iter().all(|call| call.step == "hunt"));
-    let models: std::collections::BTreeSet<_> = looks.iter().map(|call| &call.model).collect();
-    assert_eq!(models.len(), hunts.len(), "asked somebody twice");
+        let (outcome, crew) = work(&repo, &[hunt], "wrong_behavior")?;
+        assert_eq!(outcome, Outcome::NoFinding);
+        assert_eq!(crew.steps(), ["hunt"]);
+        let call = &crew.asked[0];
+        assert!(models.insert(call.model.clone()), "asked somebody twice");
+        let prompt = call.messages.replace('\\', "");
+        assert!(prompt.contains("Reproduce only the behavior in request.report"));
+        assert!(prompt.contains(r#"breaks_invariant":true"#));
+        assert!(!prompt.contains("you may report that one instead"));
+    }
     let row = files(&repo)?;
-    let end = Some(Outcome::Interrupted);
+    let end = Some(Outcome::NoFinding);
     assert_eq!((row.tries, row.outcome), (LOOKS_MAX, end));
     let bugs = listed(&repo, Kind::Bug)?;
-    assert_eq!(bugs.len(), 1 + hunts.len());
+    assert_eq!(bugs.len(), 1, "listed an unrelated finding");
     let report = bugs.iter().find(|row| told["id"] == row.id);
     assert_eq!(report.context("no report")?.outcome, end);
     Ok(())

@@ -1,0 +1,2 @@
+Reproduce only the behavior in request.report, even if a worse bug turns up. If you cannot, return "finding":null. Check request.files and follow the real caller beyond them as needed. In covered say which steps you tried.
+On success add "breaks_invariant":true and "target" to finding. Use the path of the file that needs repair. If it differs from path, move the probe beside target, name it as probe_path is named after path, adjust imports and run it there.
