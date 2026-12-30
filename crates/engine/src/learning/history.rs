@@ -1,5 +1,5 @@
 use super::*;
-use crate::{Base, Trace, journal};
+use crate::{Base, Trace, journal, state::Search};
 use serde_json::json;
 use symbiote_core::standing::weight;
 use symbiote_core::{Action, Feedback, HARNESS_EPOCH, Hunt, Lens, Outcome};
@@ -282,6 +282,7 @@ impl search::Results {
             .collect();
         let looks: Vec<_> = traces
             .iter()
+            .filter(|run| matches!(run.run.search, Some(Search::Map)))
             .filter_map(|run| {
                 let hunt = run
                     .stages

@@ -129,6 +129,7 @@ pub(super) fn empty() -> Result<()> {
     let repo = init(dir.path(), case)?;
     charge(&repo, 1, now_ms()? - 1000, 1000, "dry")?;
     charge(&repo, 2, now_ms()? - 900, 1, "approved")?;
+    charge(&repo, 3, now_ms()? - 800, 1, "dry")?;
     let path = format!("fresh/{}", case.path);
     fs::write(repo.state_dir.join("policy.json"), r#"{"max_files":13}"#)?;
     for batch in 0..2 {
