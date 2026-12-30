@@ -423,6 +423,9 @@ fn parted(source: &Repo, out: &'static str) -> Result<()> {
     let due = [("landed", 1), ("rejected", 0)][usize::from(is_lead)];
     assert_eq!((&*end, merges), due);
     assert!(team.model.quirks.is_empty(), "never read again");
+    if !is_lead {
+        assert!(rejections(&repo)?.contains(&(out.into(), 1)));
+    }
     let landed = |title: &str| {
         let bugs = listed(&repo, Kind::Bug)?;
         let own = bugs.iter().find(|bug| bug.words == title);

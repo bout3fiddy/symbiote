@@ -330,13 +330,15 @@ impl Cut {
         }
     }
 
-    fn give_back(&self, nr: usize, attempts: &mut Attempts) {
+    fn give_back(&self, nr: usize, attempts: &mut Attempts, saved: bool) {
         assert!(self.refused.contains(&nr));
         assert!(!matches!(self.whole, Step::Verify(_)));
         let mut shown = self.shown.get(&nr).cloned().unwrap_or_default();
         let (own, key) = match &self.whole {
             Step::Review(whole) => {
-                shown.patch = patch(&whole.of(nr).edit);
+                if !saved {
+                    shown.patch = patch(&whole.of(nr).edit);
+                }
                 (alone(whole, nr), "review_summary")
             }
             _ => (None, "patch_error"),
@@ -454,42 +456,16 @@ impl Round {
     }
 
     pub(super) fn part(&self, db: &Saving<'_>, cut: &Cut) -> Result<()> {
-        let host = journal::trace(db, self.ticket.id)?.context("missing trace")?;
-        let stages = own_stages(&host)?;
-        let count = cut.whole.rest().len() + 1;
-        let mut shares = 0;
-        for (one, nr) in cut.whole.rest().iter().zip(1..) {
-            let is_refused = cut.refused.contains(&nr);
-            let due = is_refused || cut.leads(nr);
-            let Some((mut run, row, mut next)) = waiting(db, one.run)?.filter(|_| due) else {
-                continue;
-            };
-            let own = match is_refused {
-                true => 1,
-                false => count - cut.refused.len(),
-            };
-            run.share(stages, Some(cut.label(nr)), (own, count), |meter| {
-                cut.blame(nr, meter);
-            });
-            shares += own;
-            next.attempts.proves_again |= run.run.base != host.run.base;
-            run.run.base.clone_from(&host.run.base);
-            if let Some(end) = is_refused.then(|| cut.end(nr)).flatten() {
-                journal::save(db, &run)?;
-                state::end(db, run.run, end)?;
-                continue;
-            }
-            let failed = drafts(stages) - usize::from(!is_refused);
-            next.attempts.drafted(failed);
-            if is_refused {
-                cut.give_back(nr, &mut next.attempts);
-            } else {
-                self.lead(cut, (&mut run, &host), &mut next)?;
-            }
-            put_back(db, (&run, row.id), &next)?;
+        let mut host = journal::trace(db, self.ticket.id)?.context("missing trace")?;
+        if cut.refused.contains(&0)
+            && let Reply::Repair(Some(edit)) = &cut.kept
+        {
+            let patches = self.snapshot.patched(&self.plan, edit);
+            host.changed = self
+                .snapshot
+                .changed(&patches.context("an edit that fits")?);
         }
-        assert!(shares < count);
-        let own = stages.len();
+        let (own, shares, count) = cut.distribute(db, &host)?;
         journal::update(db, self.ticket.id, |run| {
             run.shared(own, shares, count);
             Ok(())
@@ -518,18 +494,56 @@ impl Round {
             Ok(())
         })
     }
+}
 
-    fn lead(&self, cut: &Cut, (run, host): (&mut Trace, &Trace), next: &mut Next) -> Result<()> {
-        assert_ne!(run.run.id, host.run.id);
-        assert!(cut.refused.contains(&0));
-        run.changed.clone_from(&host.changed);
-        if let Reply::Repair(Some(edit)) = &cut.kept {
-            let patches = self.snapshot.patched(&self.plan, edit);
-            run.changed = self
-                .snapshot
-                .changed(&patches.context("an edit that fits")?);
+impl Cut {
+    fn distribute(&self, db: &Saving<'_>, host: &Trace) -> Result<(usize, usize, usize)> {
+        let stages = own_stages(host)?;
+        let count = self.whole.rest().len() + 1;
+        let mut shares = 0;
+        for (one, nr) in self.whole.rest().iter().zip(1..) {
+            let is_refused = self.refused.contains(&nr);
+            let due = is_refused || self.leads(nr);
+            let Some((mut run, row, mut next)) = waiting(db, one.run)?.filter(|_| due) else {
+                continue;
+            };
+            let own = match is_refused {
+                true => 1,
+                false => count - self.refused.len(),
+            };
+            run.share(stages, Some(self.label(nr)), (own, count), |meter| {
+                self.blame(nr, meter);
+            });
+            shares += own;
+            next.attempts.proves_again |=
+                host.run.proposal.is_some() || run.run.base != host.run.base;
+            run.run.base.clone_from(&host.run.base);
+            if let Some(end) = is_refused.then(|| self.end(nr)).flatten() {
+                journal::save(db, &run)?;
+                state::end(db, run.run, end)?;
+                continue;
+            }
+            let failed = drafts(stages) - usize::from(!is_refused);
+            next.attempts.drafted(failed);
+            if is_refused {
+                self.give_back(nr, &mut next.attempts, host.run.proposal.is_some());
+            } else {
+                self.lead(&mut run, host, &mut next)?;
+            }
+            put_back(db, (&run, row.id), &next)?;
         }
-        let step = cut.left().advance(cut.kept.clone());
+        assert!(shares < count);
+        let drafted = host.stages.iter().position(|s| s.action == Action::Repair);
+        let last = host.stages.len() - drafted.context("a list without a draft")?;
+        assert!(last >= stages.len());
+        Ok((last, shares, count))
+    }
+
+    fn lead(&self, run: &mut Trace, host: &Trace, next: &mut Next) -> Result<()> {
+        assert_ne!(run.run.id, host.run.id);
+        assert!(self.refused.contains(&0));
+        run.changed.clone_from(&host.changed);
+        let step = self.left().advance(self.kept.clone());
         next.step = step.map_err(|_| anyhow::anyhow!("a list without a next step"))?;
         let draft = own_stages(host)?
             .iter()
@@ -540,8 +554,8 @@ impl Round {
             .model
             .as_ref();
         next.attempts.takes_over(author);
-        if cut.is_parted() {
-            cut.part(&mut next.attempts);
+        if self.is_parted() {
+            self.part(&mut next.attempts);
         }
         Ok(())
     }
@@ -575,50 +589,25 @@ pub(crate) fn split(
     whole: &Candidate,
     told: &[(usize, String)],
 ) -> Result<(usize, usize, usize)> {
-    let (stages, rest) = (own_stages(host)?, &whole.proof.rest);
-    let count = rest.len() + 1;
     let refused: BTreeSet<_> = told.iter().map(|(nr, _)| *nr).collect();
     let refused = Vec::from_iter(refused);
-    assert!((2..=LISTED_MAX).contains(&count));
-    assert!(!refused.is_empty() && refused.iter().all(|nr| *nr < count));
-    let lead = (0..count).find(|nr| !refused.contains(nr));
-    let draft = stages.first().context("a list without a draft")?;
-    let mut shares = 0;
-    for (one, nr) in rest.iter().zip(1..) {
-        let is_refused = refused.contains(&nr);
-        let known = waiting(db, one.run)?.filter(|_| is_refused || lead == Some(nr));
-        let Some((mut run, row, mut next)) = known else {
-            continue;
-        };
-        let own = [count - refused.len(), 1][usize::from(is_refused)];
-        let why = told.iter().filter(|(at, _)| *at == nr);
-        let why: Vec<_> = why.map(|(_, why)| &**why).collect();
-        run.share(stages, None, (own, count), |_| ());
-        shares += own;
-        next.attempts.proves_again = true;
-        next.attempts
-            .drafted(drafts(stages) - usize::from(!is_refused));
-        run.run.base.clone_from(&host.run.base);
-        if is_refused {
-            let (own, why) = (alone(whole, nr), ("review_summary", &why[..]));
-            next.attempts.returned(own.as_ref(), why, Shown::default());
-        } else {
-            run.changed.clone_from(&host.changed);
-            let left = Step::Review(whole.clone()).advance(Reply::Parted {
-                refused: refused.clone(),
-                fits: true,
-            });
-            next.step = left.map_err(|_| anyhow::anyhow!("a list without a next step"))?;
-            next.attempts.takes_over(draft.meter.model.as_ref());
-            if matches!(next.step, Step::Repair(_)) {
-                next.attempts.part(whole, &without(whole, &refused));
-            }
-        }
-        put_back(db, (&run, row.id), &next)?;
-    }
-    let drafted = host.stages.iter().position(|s| s.action == Action::Repair);
-    let last = host.stages.len() - drafted.context("a list without a draft")?;
-    Ok((last, shares, count))
+    assert!(!refused.is_empty());
+    assert!(refused.iter().all(|nr| *nr <= whole.proof.rest.len()));
+    let cut = Cut {
+        whole: Step::Review(whole.clone()),
+        told: told
+            .iter()
+            .map(|(nr, why)| (*nr, String::new(), why.clone()))
+            .collect(),
+        unreal: vec![],
+        shown: BTreeMap::new(),
+        kept: Reply::Parted {
+            fits: whole.part(&refused).is_some(),
+            refused: refused.clone(),
+        },
+        refused,
+    };
+    cut.distribute(db, host)
 }
 
 pub(crate) fn land(db: &Saving<'_>, id: u64) -> Result<()> {
