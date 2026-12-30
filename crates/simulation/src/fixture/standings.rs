@@ -37,6 +37,7 @@ pub(super) fn replay() -> Result<()> {
     drafts()?;
     resumed_cost()?;
     vetoed()?;
+    review_prices()?;
     replaced_proof()?;
     above()?;
     declined()?;
@@ -348,6 +349,43 @@ fn resumed_cost() -> Result<()> {
     let lost = lost.context("missing failed repair")?.2;
     assert_eq!(lost.tries, [0.0; 2]);
     assert!(lost.open > 0.0);
+    Ok(())
+}
+
+fn review_prices() -> Result<()> {
+    let dir = tempdir()?;
+    let repo = init(dir.path(), sample(Runtime::Bun))?;
+    let (yes, no) = (Some("approved"), Some("rejected"));
+    let split = [(MIMO, no, 1), (QWEN, yes, 1), (ERGO, no, 1)];
+    let agreed = [
+        (GLM, Some("invalid_vote"), 1),
+        (KIMI, yes, 1),
+        (INKLING, yes, 1),
+    ];
+    let stages = json!([
+        stage("review", "rejected", &split),
+        stage("review", "approved", &agreed),
+    ]);
+    record(&repo, 1, 0, Outcome::Landed, stages)?;
+    assert!(repo.write("DELETE FROM attempt", [])? > 0);
+    let mut votes = repo.plan(repo.discover(None)?, Runtime::Bun)?.standings;
+    let mut worth = |price| {
+        votes.priced(price);
+        [MIMO, QWEN, ERGO, KIMI, GLM].map(|model| {
+            let mut rows = votes.rows();
+            let own = rows.find(|(job, by, ..)| *job == Action::Review && *by == model);
+            let (_, _, tally, score) = own.expect("a review");
+            assert_eq!(tally.tries == [0.0; 2], model == ERGO);
+            assert_eq!(tally.tries[0] > 0.0, [MIMO, QWEN].contains(&model));
+            score
+        })
+    };
+    let (low, high) = (worth(1.0), worth(2.0));
+    let price = |at: usize| low[at] - high[at];
+    for at in 0..3 {
+        assert!((price(at) - price(3)).abs() < 1e-9);
+    }
+    assert!(price(4) > price(3));
     Ok(())
 }
 

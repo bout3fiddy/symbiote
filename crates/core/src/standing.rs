@@ -26,6 +26,8 @@ pub struct Tally {
     pub open: f64,
     #[serde(skip)]
     pub silent: f64,
+    #[serde(skip)]
+    answers: f64,
     pub given: f64,
     pub usd: f64,
     pub minutes: f64,
@@ -112,10 +114,20 @@ impl Tally {
         self.count() + self.open
     }
 
-    fn paid(&self) -> f64 {
-        assert!(self.given >= 0.0 && self.given <= self.count());
-        assert!(self.silent >= 0.0 && self.silent <= self.open);
-        self.tried() - self.given - self.silent
+    fn grade(&mut self, truth: Truth, right: bool, weight: f64) {
+        assert!((0.0..=1.0).contains(&weight));
+        let kind = usize::from(truth == Truth::Shown(true));
+        self.results += 1;
+        if truth == Truth::Open {
+            self.open += weight;
+            return;
+        }
+        self.shown += 1;
+        self.has_stopped |= kind == 0 && right && weight > 0.0;
+        self.tries[kind] += weight;
+        self.right[kind] += if right { weight } else { 0.0 };
+        assert!(self.right[kind] <= self.tries[kind]);
+        assert!(self.count() >= self.right[kind]);
     }
 
     fn add(self, other: &Self) -> Self {
@@ -126,6 +138,7 @@ impl Tally {
             right: sum(self.right, other.right),
             open: self.open + other.open,
             silent: self.silent + other.silent,
+            answers: self.answers + other.answers,
             given: self.given + other.given,
             usd: self.usd + other.usd,
             minutes: self.minutes + other.minutes,
@@ -232,25 +245,15 @@ impl Standings {
     }
 
     pub fn tried(&mut self, job: Action, model: &str, truth: Truth, right: bool, weight: f64) {
-        assert!((0.0..=1.0).contains(&weight));
-        let kind = usize::from(truth == Truth::Shown(true));
         let tally = self.tally(job, model);
-        tally.results += 1;
-        if truth == Truth::Open {
-            tally.open += weight;
-            return;
-        }
-        tally.shown += 1;
-        tally.has_stopped |= kind == 0 && right && weight > 0.0;
-        tally.tries[kind] += weight;
-        tally.right[kind] += if right { weight } else { 0.0 };
-        assert!(tally.right[kind] <= tally.tries[kind]);
-        assert!(tally.count() >= tally.right[kind]);
+        tally.grade(truth, right, weight);
+        tally.answers += weight;
+        assert!(tally.answers.is_finite());
     }
 
     pub fn unanswered(&mut self, job: Action, model: &str, weight: f64) {
-        self.tried(job, model, Truth::Open, false, weight);
         let tally = self.tally(job, model);
+        tally.grade(Truth::Open, false, weight);
         tally.silent += weight;
         assert!(tally.silent <= tally.open);
     }
@@ -262,17 +265,32 @@ impl Standings {
         truth: Truth,
         weight: f64,
     ) {
+        self.weighted_votes(job, votes, truth, weight, 1.0);
+    }
+
+    pub fn weighted_votes(
+        &mut self,
+        job: Action,
+        votes: &[(&str, Option<bool>)],
+        truth: Truth,
+        weight: f64,
+        confidence: f64,
+    ) {
         assert_ne!(job, Action::Hunt);
+        assert!((0.0..=1.0).contains(&confidence));
+        assert!((0.0..=1.0).contains(&weight));
         let mut heard = [0_usize; 2];
         for (model, vote) in votes {
+            let tally = self.tally(job, model);
             let is_right = *vote == Some(truth == Truth::Shown(true));
             let has_decided = heard == [1, 1] && is_right;
             if !has_decided || truth == Truth::Open {
-                self.tried(job, model, truth, is_right, weight);
+                tally.grade(truth, is_right, weight * confidence);
             }
             if let Some(vote) = vote {
+                tally.answers += weight;
                 if job == Action::Judge && heard == [0, 0] {
-                    self.tally(job, model).first += 1;
+                    tally.first += 1;
                 }
                 heard[usize::from(*vote)] += 1;
             }
@@ -335,8 +353,8 @@ impl Standings {
         let all = self.all(job);
         let [[stopped, doubtful], [passed, unsure]] = self.chances(job, model, &all);
         let (quality, spread) = (stopped + passed, doubtful + unsure);
-        let usual_usd = all.cost(self.need) / (all.paid() + 1.0);
-        let usd = (own.cost(self.need) + usual_usd) / (own.paid() + 1.0);
+        let usual_usd = all.cost(self.need) / (all.answers + 1.0);
+        let usd = (own.cost(self.need) + usual_usd) / (own.answers + 1.0);
         let is_vote = matches!(job, Action::Judge | Action::Review);
         let price = self.price(usd) * if is_vote { VOTES } else { 1.0 };
         let doubt = DOUBT * ((all.count() + 2.0).ln() / (own.count() + 1.0)).sqrt();

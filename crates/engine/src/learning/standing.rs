@@ -187,13 +187,8 @@ impl Trace {
             for (at, stage) in stages.iter().enumerate() {
                 let job = stage.action;
                 let is_vetoed = stage.is_vetoed();
-                let is_refused =
-                    !is_vetoed && (job, &*stage.result) == (Action::Review, "rejected");
-                let weight = if is_refused {
-                    weight * UNTESTED
-                } else {
-                    weight
-                };
+                let is_refused = !is_vetoed && stage.is_refusal();
+                let confidence = if is_refused { UNTESTED } else { 1.0 };
                 let paused = stage.meter.reason.as_deref() == Some("provider_budget_paused");
                 let later = &stages[at + 1..];
                 let replaced = || {
@@ -218,7 +213,7 @@ impl Trace {
                 let is_next = |s: &Stage| (s.action, &s.meter.model) == (Action::Repair, model);
                 let is_mended = job == Action::Repair && later.iter().any(is_next);
                 if self.outcome != Some(Outcome::Written) && !is_mended {
-                    standings.voted(job, &heard, truth, weight);
+                    standings.weighted_votes(job, &heard, truth, weight, confidence);
                 }
                 let is_silent = |model: &&str| !heard.iter().any(|(known, _)| known == model);
                 let last = stage.meter.bills().last().expect("at least one bill");
@@ -230,7 +225,7 @@ impl Trace {
                     if reviewed && stage.result != "error" && last.model.as_deref() == Some(model) {
                         standings.tried(job, model, Truth::Open, false, weight);
                     } else {
-                        standings.unanswered(job, model, weight);
+                        standings.unanswered(job, model, weight * confidence);
                     }
                 }
             }
