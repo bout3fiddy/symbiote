@@ -61,9 +61,9 @@ pub enum Kind {
 #[serde(rename_all = "snake_case")]
 pub enum Rank {
     Urgent,
-    Proven,
     Report,
     Asked,
+    Proven,
     Own,
     Quiet,
 }
@@ -346,7 +346,7 @@ pub fn line_up(mut waiting: Vec<Waiting>, seats: &Seats, last: Last) -> Vec<Wait
     }
     let is_late = |row: &Waiting| row.rank > Rank::Report && row.is_idle == last.is_idle;
     let turn = |row: &Waiting| {
-        let first = (row.turn(), is_search(row), row.rank);
+        let first = (row.turn(), row.rank, is_search(row));
         let again = if row.automatic() {
             !fresh
         } else {

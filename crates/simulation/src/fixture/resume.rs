@@ -804,14 +804,16 @@ test("control", () => expect(clampToMaximum(0, 0)).toBe(0))"#,
             added_by: AGENT.into(),
             run: None,
         })?;
+        let (end, calls) = intent::round(
+            &repo,
+            |_, _, _| json!({"files":[],"how":"No other file sets the limit."}),
+        )?;
+        assert_eq!(calls[0].0, "find", "the requested search waited");
+        assert_eq!(end, Outcome::NoFinding);
+        assert_eq!(repo.above(asked)?[0].outcome, Some(end));
         let (run, actions) = next_round(&repo, next, verdict)?;
         assert_eq!((run.ticket.id, run.outcome), (2, expected.0));
-        assert_eq!(
-            actions.first(),
-            Some(&Action::Hunt),
-            "a bug waits for a search"
-        );
-        assert_eq!(repo.write("DELETE FROM line WHERE id = ?1", [asked])?, 1);
+        assert_eq!(actions.first(), Some(&Action::Hunt));
         assert_eq!(actions.last(), Some(&expected.1));
         if expected.0 == Outcome::NoRepair {
             assert_eq!(finish(&repo, case, "")?.0, Outcome::Ready);

@@ -134,9 +134,9 @@ impl Look {
         let begun = self.line.offered.iter();
         let begun = begun.filter(|row| matches!(row.kind, Kind::Proof | Kind::Fix));
         let mut due = Vec::from_iter(begun.filter_map(|row| {
-            let rank = row.turn();
+            let rank = row.rank.min(Rank::Proven).with_urgent(row.is_urgent());
             let open = is_open(row.step, rank) && is_turn(Some(row.step), rank);
-            open.then_some((row.run?, rank.min(Rank::Proven)))
+            open.then_some((row.run?, rank))
         }));
         for (run, step, rank) in &self.paused {
             let has_seat = |step| *rank == Rank::Urgent || self.line.seats.has(step);
@@ -191,7 +191,8 @@ impl Repo {
                 WHERE id IN (SELECT id FROM unfinished WHERE after_ms <= ?1)",
             "SELECT json_array(run.id, unfinished.record -> '$.step',
                     CASE WHEN asked = 2 THEN 'report'
-                        WHEN asked = 1 OR run.record ->> '$.run.bug' IS NOT NULL THEN 'asked'
+                        WHEN asked = 1 THEN 'asked'
+                        WHEN run.record ->> '$.run.bug' IS NOT NULL THEN 'proven'
                         ELSE 'own' END, iif(run.record ->> '$.run.bug' IS NULL, NULL, up.harm),
                     coalesce(up.bug_ms, run.record ->> '$.started_ms'),
                     iif(run.record ->> '$.run.bug' IS NULL, 0, coalesce(is_urgent, 0)))
@@ -212,9 +213,11 @@ impl Repo {
         assert!(paused.iter().all(|(run, ..)| *run > 0));
         let step = |step| serde_json::from_value::<Step>(step).ok()?.action();
         let paused = paused.into_iter();
-        let paused = paused.filter(|(.., is_urgent)| is_fast || *is_urgent == 0);
+        let paused = paused.filter(|(_, _, _, harm, _, urgent)| {
+            is_fast || *urgent == 0 || *harm != Some(Severity::Critical)
+        });
         let paused = paused.map(|(run, next, rank, .., is_urgent)| {
-            (run, step(next), rank.with_urgent(is_urgent > 0))
+            (run, step(next), rank.with_urgent(is_fast && is_urgent > 0))
         });
         let paused = Vec::from_iter(paused);
         assert!(is_fast || paused.iter().all(|(.., rank)| *rank != Rank::Urgent));

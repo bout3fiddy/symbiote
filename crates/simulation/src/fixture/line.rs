@@ -146,8 +146,8 @@ fn in_order() {
     ];
     assert_eq!(
         ids(rows.clone(), &[]),
-        [3, 1, 2],
-        "a find waits for a search"
+        [1, 3, 2],
+        "a requested search waited for automatic work"
     );
     for was_idle in [false, true] {
         let begun = vec![waiting(4, Kind::Fix), asked(5, Kind::Proof)];
@@ -156,7 +156,7 @@ fn in_order() {
     }
     let starts = |row: &Waiting| row.starts(Rank::Asked, true, true);
     rows.retain(starts);
-    assert_eq!(ids(rows, &[]), [3, 1]);
+    assert_eq!(ids(rows, &[]), [1, 3]);
 }
 
 fn shared() {
@@ -545,8 +545,7 @@ fn rests() {
                 let rows = line_up(rows, &Seats::new(vec![], places), Last::default());
                 let is_open = rows.iter().any(|row| row.id == 1);
                 assert_eq!(!is_open, is_resting, "{kind:?} at {count} of {places}");
-                let finds = [0, count][usize::from(next == Bug)];
-                assert_eq!(rows[finds].id, 2, "a {kind:?} handed in waited");
+                assert_eq!(rows[0].id, 2, "a {kind:?} handed in waited");
             }
         }
     }

@@ -37,7 +37,7 @@ pub(super) fn replay() -> Result<()> {
         all_stale,
         asked_by_a_person,
         asked_about_another,
-        proven_first,
+        requested_first,
         reported_beside_paused,
         side_by_side,
         refused_untried,
@@ -746,7 +746,7 @@ fn asked_about_another() -> Result<()> {
     Ok(())
 }
 
-fn proven_first() -> Result<()> {
+fn requested_first() -> Result<()> {
     let dir = tempdir()?;
     let repo = one(dir.path())?;
     let mut crew = team(&[find("first way"), nothing()], "supported")?;
@@ -767,14 +767,21 @@ fn proven_first() -> Result<()> {
         bail!("no paused search")
     };
     let bug = report(&repo, "The limit is not kept.", None, None)?;
-    let next = pick(&repo, &mut held, &crew)?;
-    assert_eq!(next.run, run, "a new search came before a proven bug");
     let next = pick(&repo, &mut held, &crew)?.run;
     let row = "SELECT record -> '$.run.row' FROM run WHERE id = ?1";
-    let row = repo.read::<Value>(row, [next])?;
-    assert_eq!(row, [bug["id"].clone()], "the report waited");
+    let source = |run: u64| repo.read::<Value>(row, [run]);
+    assert_eq!(source(next)?, [bug["id"].clone()], "the report waited");
     let next = pick(&repo, &mut held, &crew)?;
     assert_eq!(next.run, begun.id, "a search was left lying");
+    let asked = repo
+        .offered(now_ms()?)?
+        .into_iter()
+        .find(|row| row.rank == Rank::Asked);
+    let asked = asked.context("missing requested search")?;
+    let search = pick(&repo, &mut held, &crew)?;
+    assert_eq!(source(search.run)?, [json!(asked.id)]);
+    let next = pick(&repo, &mut held, &crew)?;
+    assert_eq!(next.run, run, "the proven bug was left behind");
     Ok(())
 }
 

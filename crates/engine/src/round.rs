@@ -172,14 +172,11 @@ impl<'a> Controller<'a> {
             return Ok(Some(Turn::Recheck(Box::new(fix))));
         }
         let ready = |stage| look.due(&self.options, stage, &is_out);
-        if self.options.turn == Some(Stage::Fix)
-            && let Some((id, rank)) = ready(Some(Stage::Fix))
-        {
-            return self.go_on(held, (id, rank), tried);
-        }
         let begun = ready(None);
         let hunts_lead = self.options.hunts == Hunts::Lead && begun.is_some();
-        let due = if hunts_lead {
+        let due = if self.options.turn == Some(Stage::Fix) {
+            ready(Some(Stage::Fix)).or(begun)
+        } else if hunts_lead {
             ready(Some(Stage::Find))
         } else {
             begun
@@ -388,9 +385,13 @@ impl<'a> Controller<'a> {
         assert!(can_ask || !can_hunt);
         let is_turn = rank == Rank::Quiet || rank == Rank::Own && self.options.turn.is_none();
         let is_open = can_ask && is_turn && line.seats.has(Action::Hunt);
-        let mut offered = line.offered.iter();
-        let is_new = offered.any(|row| {
-            let is_due = row.rank <= rank || rank == Rank::Urgent;
+        let finding = rank == Rank::Asked && self.options.turn == Some(Stage::Find);
+        let now = now_ms()?;
+        let is_new = line.offered.iter().any(|row| {
+            let overdue = finding
+                && row.step == Action::Prove
+                && symbiote_core::accept::Priority::overdue(row.added_ms, now);
+            let is_due = row.rank <= rank || rank == Rank::Urgent || overdue;
             is_due && row.starts(rank, can_ask, can_hunt)
         });
         let is_idle = is_open && line.is_quiet(&BTreeSet::new(), can_hunt);

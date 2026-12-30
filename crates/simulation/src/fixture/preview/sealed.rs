@@ -314,6 +314,31 @@ fn kept_rows() -> Result<()> {
     Ok(())
 }
 
+fn old_update(repo: &Repo) -> Result<()> {
+    let old = listed(repo)?;
+    let high = "INSERT INTO line (kind, words, body, added_by, same) SELECT kind, words,
+        json_set(body, '$.claim.severity', 'high', '$.update.package', 'left'),
+        added_by, 'left' FROM line WHERE id = ?1";
+    assert_eq!(repo.write(high, [old])?, 1);
+    let low = "UPDATE line SET added_ms = 1, body = json_set(body, '$.claim.severity', 'low')
+        WHERE id = ?1";
+    assert_eq!(repo.write(low, [old])?, 1);
+    assert_ne!(repo.offered(now_ms()?)?[0].id, old);
+    let mut ignored = |_| {};
+    let mut controller = intent::controller(repo, &mut ignored);
+    controller.options.turn = symbiote_core::schedule::ordinary_turn(3);
+    let team = team(Says::Yes, &[CURED]);
+    let first = controller
+        .pick(&mut Held::new(), team.models())?
+        .context("no update")?;
+    assert_eq!(
+        repo.above(old)?[0].run,
+        Some(first.run),
+        "the old update starved"
+    );
+    Ok(())
+}
+
 fn shared_lock(repo: &Repo) -> Result<()> {
     let row = listed(repo)?;
     let mut ignored = |_| {};
@@ -648,6 +673,7 @@ pub(in super::super) fn replay() -> Result<()> {
         broken_after_move,
         || sealed(&project(tempdir()?.path(), variant("big"))?),
         kept_rows,
+        || old_update(&project(tempdir()?.path(), PLAIN)?),
         || shared_lock(&project(tempdir()?.path(), variant("young"))?),
         retired,
         scheduled,

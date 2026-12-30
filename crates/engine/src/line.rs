@@ -842,6 +842,10 @@ impl Repo {
         let mut waiting = Vec::with_capacity(rows.len());
         for (row, _, _, rest) in &rows {
             let mut row = *row;
+            if !is_fast && row.is_urgent() && row.is_critical() {
+                continue;
+            }
+            row.is_urgent &= is_fast;
             if let Some(rest) = rest {
                 let key = |&(harm, since): &Member| {
                     Priority::on_turn(harm.unwrap_or_default(), since, ordinary_ms)
@@ -852,7 +856,6 @@ impl Repo {
             }
             waiting.push(row);
         }
-        waiting.retain(|row| is_fast || !row.is_urgent());
         let resting = match waits {
             true => list::resting(db, now_ms)?,
             false => BTreeSet::new(),

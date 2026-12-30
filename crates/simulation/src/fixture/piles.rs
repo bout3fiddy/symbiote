@@ -40,6 +40,7 @@ struct Hands {
     judged: usize,
     told: Vec<Value>,
     shown: Vec<Vec<String>>,
+    rejects: bool,
 }
 
 pub(super) fn replay() -> Result<()> {
@@ -66,6 +67,7 @@ pub(super) fn replay() -> Result<()> {
         kept_case,
         critical_alone,
         by_severity,
+        old_proof,
         shared_rule,
         returned,
         beside,
@@ -295,7 +297,7 @@ impl Workers for Hands {
             Step::Judge(_) => {
                 self.judged += 1;
                 sheet.meter = votes();
-                Reply::Judge(true)
+                Reply::Judge(!self.rejects)
             }
             Step::Repair(_) => self.draft(&titles, &snapshot.source, sheet)?,
             Step::Verify(_) => {
@@ -1090,6 +1092,34 @@ fn by_severity() -> Result<()> {
     Ok(())
 }
 
+fn old_proof() -> Result<()> {
+    use Severity::{High, Low};
+    let dir = tempdir()?;
+    let bugs = [("one", Low), ("two", High), ("three", High)];
+    let repo = project(dir.path(), SOURCE, &bugs)?;
+    let old = "UPDATE line SET added_ms = 1 WHERE words = 'one' AND kind = 'bug'";
+    assert_eq!(repo.write(old, [])?, 1);
+    let mut emit = |_| {};
+    let mut controller = super::intent::controller(&repo, &mut emit);
+    let mut hands = Hands {
+        rejects: true,
+        ..Hands::default()
+    };
+    let actions = [Prove, Action::Judge, Prove, Prove];
+    for (starts, due) in (0..).zip(actions) {
+        controller.options.turn = symbiote_core::schedule::ordinary_turn(starts);
+        let task = controller
+            .pick(&mut Held::new(), MODELS)?
+            .context("no proof")?;
+        assert_eq!(repo.working()?[0].action, due, "after {starts} starts");
+        let title = repo.inspect(task.run, false)?["title"].clone();
+        assert_eq!(title == "one", starts == 3, "{title} after {starts} starts");
+        let _ = controller.work(task, &mut hands)?;
+    }
+    assert_eq!(hands.judged, 1);
+    Ok(())
+}
+
 fn shared_rule() -> Result<()> {
     use symbiote_core::pile::{Collected, Pile, pile};
     let row = |run, file: &str, rule| Collected {
@@ -1421,11 +1451,7 @@ fn fixing() -> Result<()> {
     tell(&repo, SOURCE, &[("two", Severity::Medium)])?;
     let asked = "UPDATE line SET added_by = 'agent' WHERE kind = 'bug' AND words = 'two'";
     assert_eq!(repo.write(asked, [])?, 1);
-    let reports = Options {
-        only_requested: true,
-        ..hunting(0)
-    };
-    assert_eq!(first_with(&repo, reports)?, (Prove, 1));
+    assert_eq!(first(&repo)?, (Prove, 1));
     let mut emit = |_| {};
     let mut controller = super::intent::controller(&repo, &mut emit);
     controller.options.waits = true;
