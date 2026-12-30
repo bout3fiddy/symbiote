@@ -13,6 +13,8 @@ const WIDE_RULE: &str = "import { test, expect } from 'bun:test'\n\
 
 pub(super) fn replay(case: Sample) -> Result<()> {
     let all = [
+        missing_log,
+        busy_search,
         confirmed,
         beside_red,
         regressions,
@@ -551,10 +553,9 @@ fn recovered_during_search(case: Sample) -> Result<()> {
     assert_eq!(due[0].harm, due[1].harm);
     assert_eq!(repo.write("DELETE FROM line WHERE same = 'fresh'", [])?, 1);
     assert_eq!(work(repo, &[], "")?.0, Outcome::Written);
-    let status = "SELECT json_quote(coalesce(outcome, state)) FROM line WHERE id = ?1";
-    assert_eq!(repo.read::<String>(status, [report.id])?, ["taken"]);
+    assert_eq!(repo.read::<String>(STATUS, [report.id])?, ["taken"]);
     land(&mut run, second, vec![INTEGRATION])?;
-    assert_eq!(run.repo.read::<String>(status, [report.id])?, ["stale"]);
+    assert_eq!(run.repo.read::<String>(STATUS, [report.id])?, ["stale"]);
     let open = open_bugs(&run.repo, false)?;
     assert_eq!(open.len(), 1);
     assert!(open[0].words.ends_with(INTEGRATION.1));
@@ -617,5 +618,53 @@ fn confirmed(case: Sample) -> Result<()> {
         .watch_main(&mut &mut pushed.host, &policy, &head)?;
     assert!(open_bugs(&pushed.repo, false)?.is_empty());
     assert_eq!(pushed.repo.report(200)?["north_star"]["came_back"], 0);
+    Ok(())
+}
+
+const STATUS: &str = "SELECT json_quote(coalesce(outcome, state)) FROM line WHERE id = ?1";
+
+fn missing_log(case: Sample) -> Result<()> {
+    let dir = tempdir()?;
+    let (repo, _) = proposed(dir.path(), case, Change::Overlap)?;
+    let policy = repo.github_policy()?;
+    let head = repo.base()?.head;
+    let (host, calls) = crate::gateway::checks::main_checks(head.clone(), "failure");
+    repo.watch_main(&mut host.clone(), &policy, &head)?;
+    assert!(calls.try_iter().any(|ask| ask.ends_with("/logs")));
+    let row = open_bugs(&repo, false)?.pop().context("missing red job")?;
+    for _ in 0..symbiote_core::line::LOOKS_MAX {
+        at_once(&repo)?;
+        assert_eq!(work(&repo, &[], "gone")?.0, Outcome::NoFinding);
+    }
+    assert_eq!(repo.read::<String>(STATUS, [row.id])?, ["no_finding"]);
+    repo.watch_main(&mut host.clone(), &policy, &head)?;
+    assert!(
+        open_bugs(&repo, false)?.is_empty(),
+        "reopened without a log"
+    );
+    Ok(())
+}
+
+fn busy_search(case: Sample) -> Result<()> {
+    let dir = tempdir()?;
+    let (mut run, [first, _]) = two(dir.path(), case)?;
+    land(&mut run, first, vec![PLATFORM])?;
+    let repo = &run.repo;
+    let row = open_bugs(repo, false)?.pop().context("missing red job")?;
+    assert_eq!(work(repo, &[], "one place")?.0, Outcome::Written);
+    let set = "UPDATE line SET state = ?2, run = ?3 WHERE parent = ?1 AND kind = 'files'";
+    assert_eq!(repo.write(set, (row.id, "taken", repo.last_run()?))?, 1);
+    let policy = repo.github_policy()?;
+    let head = repo.base()?.head;
+    let (host, _calls) = crate::gateway::checks::main_checks(head.clone(), "success");
+    repo.watch_main(&mut host.clone(), &policy, &head)?;
+    assert_eq!(repo.read::<String>(STATUS, [row.id])?, ["taken"]);
+    assert_eq!(repo.write(set, (row.id, "waiting", None::<u64>))?, 1);
+    repo.watch_main(&mut host.clone(), &policy, &head)?;
+    assert_eq!(
+        repo.read::<String>(STATUS, [row.id])?,
+        ["stale"],
+        "forgot green"
+    );
     Ok(())
 }

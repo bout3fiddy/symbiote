@@ -183,3 +183,28 @@ pub(crate) fn parked(
         (200, data)
     })
 }
+
+pub(crate) fn main_checks(head: String, conclusion: &'static str) -> (Github, Receiver<String>) {
+    host(move |ask| {
+        let path = ask.split_once('?').map_or(ask, |(path, _)| path);
+        let data = if path.ends_with("/check-suites") {
+            json!({"total_count":1,"check_suites":[{"id":2,"app":{"id":123},
+                "head_branch":"main","head_sha":head,"latest_check_runs_count":1,
+                "status":"completed","conclusion":conclusion}]})
+        } else if path.ends_with("/actions/runs") {
+            json!({"workflow_runs":[{"id":12,"head_sha":head,"status":"completed",
+                "conclusion":"failure","run_attempt":2}]})
+        } else if path.ends_with("/attempts/1/jobs") {
+            json!({"total_count":1,"jobs":[{"head_sha":head,"name":"default",
+                "conclusion":"failure"}]})
+        } else if path.ends_with("/check-runs") {
+            json!({"total_count":1,"check_runs":[{"name":"default","head_sha":head,
+                "id":21,"app":{"id":123},"status":"completed","conclusion":conclusion,
+                "check_suite":{"id":2}}]})
+        } else {
+            assert!(path.ends_with("/logs"));
+            return (503, Value::Null);
+        };
+        (200, data)
+    })
+}

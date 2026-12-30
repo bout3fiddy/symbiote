@@ -102,6 +102,7 @@ struct Switches {
     fill_disk: AtomicBool,
     waits: AtomicU64,
     is_lost: AtomicBool,
+    unreadable: AtomicBool,
     is_quiet: AtomicBool,
     needs_review: AtomicBool,
     is_spent: AtomicBool,
@@ -400,6 +401,10 @@ impl Remote for Upstream {
     }
     fn checks(&mut self, _: &Policy, branch: &str, head: &str) -> Result<Gate> {
         self.answered()?;
+        ensure!(
+            !self.switches.unreadable.load(Ordering::Relaxed),
+            "checks offline"
+        );
         if self.tip(branch)?.as_deref() != Some(head) {
             return Ok(Gate::Missing);
         }
@@ -452,7 +457,7 @@ impl Loop<'_> {
         self.wait_for(event, |told| Ok(told["event"] == event))
     }
 
-    fn wait_for(&self, event: &str, done: impl Fn(&Value) -> Result<bool>) -> Result<Value> {
+    fn wait_for(&self, event: &str, mut done: impl FnMut(&Value) -> Result<bool>) -> Result<Value> {
         let deadline = Instant::now() + PATIENCE;
         for _ in 0..EVENTS_MAX {
             let left = deadline.saturating_duration_since(Instant::now());
@@ -1830,6 +1835,17 @@ fn delivered(case: Sample) -> Result<()> {
         assert_eq!(origin.git(&["rev-list", "--count", "main"])?, "3");
         let fixed = origin.git(&["show", &format!("main:{}", case.path)])?;
         assert!(fixed.contains(case.after));
+        seen.switches.unreadable.store(true, Ordering::Relaxed);
+        let mut warnings = 0;
+        for _ in 0..2 {
+            seen.wake()?;
+            seen.wait_for("work beside missing checks", |event| {
+                warnings += usize::from(event["event"] == "main_checks_unavailable");
+                Ok(event["event"] == "daily_limit")
+            })?;
+        }
+        assert_eq!(warnings, 1);
+        seen.switches.unreadable.store(false, Ordering::Relaxed);
         seen.switches.is_lost.store(true, Ordering::Relaxed);
         add(&origin, "more.py", case.source)?;
         seen.nudge()?;

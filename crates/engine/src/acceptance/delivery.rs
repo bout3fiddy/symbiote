@@ -519,7 +519,7 @@ impl Repo {
         assert!((1..=SETTLED_MAX).contains(&merged.len()));
         let mut ended = vec![];
         let mut reports = vec![];
-        let mut latest: Option<Checks> = None;
+        let mut latest: Option<(&str, Checks)> = None;
         for row in merged {
             let job = row.approval()?;
             let head = job.phase.sha().context("missing merged revision")?;
@@ -559,16 +559,21 @@ impl Repo {
                 }
                 let before = remote.results(policy, &policy.branch, &base, Some(&now))?;
                 for (name, why) in now.regressions(&before) {
-                    if latest.as_ref().is_none_or(|c| c.failed.contains_key(name)) {
+                    if latest
+                        .as_ref()
+                        .is_none_or(|(_, c)| c.failed.contains_key(name))
+                    {
                         reports.push(self.regression(head, &mut ended[start..], name, why)?);
                     }
                 }
-                latest.get_or_insert(now);
+                latest.get_or_insert((head, now));
             }
         }
         assert!(ended.len() >= merged.len());
-        self.end(&ended, |db, _| reopen::update(db, gate, latest, reports))
-            .map(Some)
+        self.end(&ended, |db, _| {
+            reopen::update(db, gate, latest, reports).map(drop)
+        })
+        .map(Some)
     }
 
     fn confirm_earlier(

@@ -212,42 +212,57 @@ impl Repo {
     }
 }
 
-const REPORTS: &str = "SELECT json_array(id, same ->> '$.check') FROM line
-    WHERE kind = 'bug' AND state IN ('waiting', 'taken') AND json_valid(same)
-        AND same ->> '$.check' IS NOT NULL AND (state = 'waiting' OR EXISTS (
-            SELECT 1 FROM line child WHERE child.parent = line.id AND child.state = 'waiting'
-                AND child.kind = 'files') AND NOT EXISTS (
-            SELECT 1 FROM line child WHERE child.parent = line.id AND child.state = 'taken'))";
+const REPORTS: &str = "SELECT json_array(id, same ->> '$.check', state = 'waiting' OR EXISTS (
+        SELECT 1 FROM line child WHERE child.parent = line.id AND child.state = 'waiting'
+            AND child.kind = 'files') AND NOT EXISTS (
+        SELECT 1 FROM line child WHERE child.parent = line.id AND child.state = 'taken'))
+    FROM line WHERE kind = 'bug' AND state IN ('waiting', 'taken') AND json_valid(same)
+        AND same ->> '$.check' IS NOT NULL";
 
 pub(super) fn update(
     db: &Saving<'_>,
     gate: Gate,
-    latest: Option<Checks>,
+    latest: Option<(&str, Checks)>,
     reports: Vec<(Draft, Value)>,
-) -> Result<()> {
+) -> Result<bool> {
     assert!(latest.is_none() || gate == Gate::Failed);
     assert!(reports.is_empty() || latest.is_some());
+    let mut complete = true;
     if gate == Gate::Passed || latest.is_some() {
-        for (id, name) in rows::<(u64, String)>(db, REPORTS, [])? {
-            let green = |c: &Checks| c.passed.contains(&name) && !c.failed.contains_key(&name);
-            if latest.as_ref().is_none_or(green) {
+        for (id, name, idle) in rows::<(u64, String, u8)>(db, REPORTS, [])? {
+            if let Some((_, now)) = &latest
+                && (!now.passed.contains(&name) || now.failed.contains_key(&name))
+            {
+                continue;
+            }
+            if idle == 1 {
                 line::drop_bug(db, id, None, Outcome::Stale)?;
+            } else {
+                complete = false;
             }
         }
     }
-    let append = "UPDATE line SET words = iif(instr(words, ?1), words,
+    let Some((head, now)) = latest else {
+        return Ok(complete);
+    };
+    let closed = "SELECT EXISTS(SELECT 1 FROM line WHERE kind = 'bug' AND state = 'done'
+        AND json_valid(same) AND same ->> '$.check' = ?1 AND same ->> '$.head' = ?2)";
+    let append = "UPDATE line SET same = json_set(same, '$.head', ?4),
+        words = iif(instr(words, ?1), words,
             substr(words, 1, instr(words, char(10))) ||
             substr(substr(words, instr(words, char(10)) + 1) || char(10) || ?1,
                 instr(words, char(10)) - ?3))
         WHERE kind = 'bug' AND state <> 'done' AND json_valid(same) AND same ->> '$.check' = ?2";
-    for (name, why) in latest.into_iter().flat_map(|now| now.failed) {
-        if db.execute(append, (why.text, &name, line::WORDS_CHARS_MAX))? == 0
+    for (name, why) in now.failed {
+        let args = (why.text, &name, line::WORDS_CHARS_MAX, head);
+        if db.execute(append, args)? == 0
             && let Some((draft, key)) = reports.iter().find(|(_, key)| key["check"] == name)
+            && !db.query_row(closed, (&name, head), |row| row.get::<_, bool>(0))?
         {
             line::add_as(db, draft, Some(&key.to_string()))?;
         }
     }
-    Ok(())
+    Ok(complete)
 }
 
 impl Repo {
@@ -276,8 +291,11 @@ impl Repo {
                 reports.push(self.regression(head, &mut [], name, why)?);
             }
         }
-        self.change(|db| update(db, gate, latest, reports))?;
-        remote.remember(policy, parked)
+        let latest = latest.map(|checks| (head, checks));
+        if self.change(|db| update(db, gate, latest, reports))? {
+            remote.remember(policy, parked)?;
+        }
+        Ok(())
     }
 
     pub(super) fn regression(
@@ -292,6 +310,7 @@ impl Repo {
             FROM json_each(?1) JOIN run r ON r.id = value
             LEFT JOIN line bug ON bug.id = r.record ->> '$.run.bug' ORDER BY key";
         let ids: Vec<_> = group.iter().map(|(row, _)| row.run).collect();
+        assert!(ids.iter().all(Option::is_some));
         let data = self.read::<(Bug, Vec<String>)>(sql, [json!(ids).to_string()])?;
         ensure!(data.len() == group.len(), "missing landed run");
         assert!(sha(head));
@@ -312,7 +331,7 @@ impl Repo {
             bug.harm = bug.harm.max(one.harm);
             files.extend(paths.iter().map(String::as_str));
         }
-        let key = json!({"check":name,"runs":&ids[take]});
+        let key = json!({"check":name,"runs":&ids[take],"head":head});
         let title = format!("{name} failed on main.\n");
         let title = clipped(&title, line::WORDS_CHARS_MAX);
         let touched;

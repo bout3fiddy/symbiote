@@ -225,7 +225,8 @@ impl<H: Host> Service<'_, H> {
         result.map(Some)
     }
 
-    pub(super) fn sync_remote_head(&self, access: &mut Login<H::Access>) -> Result<()> {
+    pub(super) fn sync_remote_head(&self, watch: &mut Watch<H::Access>) -> Result<()> {
+        let access = &mut watch.access;
         if !self.repo.automatic()? {
             return self.repo.refresh();
         }
@@ -243,6 +244,15 @@ impl<H: Host> Service<'_, H> {
             self.repo.refresh()?;
         }
         assert!(!access.is_refused());
-        self.repo.watch_main(&mut client, &policy, &head)
+        let result = self.repo.watch_main(&mut client, &policy, &head);
+        if let Err(error) = &result
+            && !watch.checks_unavailable
+        {
+            self.host.report(json!({
+                "event":"main_checks_unavailable", "message":format!("{error:#}")
+            }));
+        }
+        watch.checks_unavailable = result.is_err();
+        Ok(())
     }
 }

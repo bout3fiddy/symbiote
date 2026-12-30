@@ -175,6 +175,7 @@ fn turns_red(
     probe: &mut RebaseProbe,
 ) -> Result<()> {
     (host.main_running, host.red) = (false, true);
+    host.failed_twice(host.main.clone());
     let waits = |host: &mut MemHost, probe: &mut RebaseProbe| -> Result<()> {
         for _ in 0..SETTLE_STEPS_MAX {
             let step = deliver(repo, second, host, probe)?;

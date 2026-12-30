@@ -42,7 +42,7 @@ impl<H: Host> Service<'_, H> {
             return Ok(("delivery", Some(0)));
         }
         if !active {
-            self.sync_remote_head(&mut watch.access)?;
+            self.sync_remote_head(watch)?;
             watch.last_sync = Some(Instant::now());
         }
         if self.repo.is_paused()? {
@@ -82,7 +82,7 @@ impl<H: Host> Service<'_, H> {
         assert!(!active);
         assert!(elapsed_secs.is_none_or(|secs| secs > 0));
         watch.last_sync = Some(Instant::now());
-        self.sync_remote_head(&mut watch.access)
+        self.sync_remote_head(watch)
     }
 
     fn due_secs(&self, watch: &Watch<H::Access>) -> Result<u64> {
