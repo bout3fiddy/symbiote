@@ -378,7 +378,7 @@ test("transient flake", () => expect(clampToMaximum(5, 5)).toBe(5))
         }
         let trace = repo.inspect(run.ticket.id, false)?;
         let told = trace["stages"].to_string();
-        assert!(told.contains("failed once and passed when it ran again alone"));
+        assert!(told.contains("failed once and passed when it ran again"));
         return Ok(());
     }
     let due = [3, 1][usize::from(!flaky_calls.contains(&1))];
@@ -467,9 +467,9 @@ impl Sandbox for FlakySandbox {
         let is_suite = runner.contains(r#"\"suite\":true"#);
         if is_suite {
             self.suite_calls += 1;
-            assert_eq!(plan.recipe.is_alone, self.suite_calls > 1);
+            assert_eq!(plan.recipe.is_patient, self.suite_calls > 1);
             if runner.contains("./range.test.ts") {
-                assert_eq!(runner.contains("--timeout"), plan.recipe.is_alone);
+                assert_eq!(runner.contains("--timeout"), plan.recipe.is_patient);
             }
             if self.suite_calls >= 3 && self.file.is_some() {
                 let targeted = self.suite_calls == 3 && self.file == Some("range.test.ts");

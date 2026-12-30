@@ -583,29 +583,20 @@ pub fn tidy(machine: &dyn Machine, project: &str, run: Option<u64>) -> Result<()
     Ok(())
 }
 
-fn turn(plan: &Plan) -> Result<(Vec<File>, usize)> {
+fn turn(plan: &Plan) -> Result<(File, usize)> {
     assert!(!plan.project.is_empty());
     std::fs::create_dir_all(&plan.project)?;
     let lock = |name: &str| File::create(Path::new(&plan.project).join(name));
     let line = lock("check.lock")?;
     line.lock()?;
     if !plan.recipe.build.is_empty() {
-        return Ok((vec![line], CHECK_TURNS));
+        return Ok((line, CHECK_TURNS));
     }
-    let due = [1, CHECK_TURNS][usize::from(plan.recipe.is_alone)];
-    let mut turns = BTreeMap::new();
     for _ in 0..TURN_POLLS_MAX {
         for place in 0..CHECK_TURNS {
-            if turns.contains_key(&place) {
-                continue;
-            }
             let turn = lock(&format!("check-{place}.lock"))?;
             if turn.try_lock().is_ok() {
-                turns.insert(place, turn);
-            }
-            if turns.len() == due {
-                assert!(place < CHECK_TURNS);
-                return Ok((turns.into_values().collect(), place));
+                return Ok((turn, place));
             }
         }
         std::thread::sleep(TURN_POLL);

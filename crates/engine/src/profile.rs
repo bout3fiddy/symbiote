@@ -88,7 +88,7 @@ pub struct Recipe {
     pub probe_format: Option<String>,
     pub package: Option<String>,
     #[serde(skip)]
-    pub is_alone: bool,
+    pub is_patient: bool,
 }
 
 const SETUP_COMMANDS_MAX: usize = 6;
@@ -223,7 +223,7 @@ impl Config {
             probe_command: vec![],
             probe_format: self.probe_format.clone(),
             package: None,
-            is_alone: false,
+            is_patient: false,
         };
         let cmd = (rt.profile().prepare)(&mut recipe, &project)?;
         if let Some(value) = &self.setup {
@@ -267,7 +267,7 @@ impl Recipe {
 
     pub fn patient(&self) -> Self {
         let mut patient = self.clone();
-        patient.is_alone = true;
+        patient.is_patient = true;
         let checks = patient.checks.iter().cloned();
         patient.checks = checks.map(|command| patient.timed(command)).collect();
         assert_eq!(patient.checks.len(), self.checks.len());

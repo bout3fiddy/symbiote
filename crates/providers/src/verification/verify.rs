@@ -172,7 +172,7 @@ fn steady(
             is_shared(sandbox, place, (&again, &commands[..=at]), is_fast, sheet)?;
         }
         None if again.checks => {
-            let told = format!("`{command}` failed once and passed when it ran again alone.");
+            let told = format!("`{command}` failed once and passed when it ran again.");
             sheet.meter.summary = Some(told);
         }
         None => {}
