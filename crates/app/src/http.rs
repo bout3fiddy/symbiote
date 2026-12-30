@@ -235,6 +235,11 @@ impl Desk {
                 let proof = run["evidence"].take();
                 json!({"run": run, "proof": proof})
             }
+            "/api/case" => {
+                let bug: u64 = request.value("bug").parse()?;
+                ensure!(bug > 0);
+                project.repo.case_file(bug)?
+            }
             "/api/changes" => {
                 let run: u64 = request.value("run").parse()?;
                 ensure!(run > 0);

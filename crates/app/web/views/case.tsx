@@ -12,6 +12,7 @@ import { told as prose } from '../text'
 import { use_rules } from './invariants'
 import { Life, tone_of } from './life'
 import { CodeOf, use_told } from './shared'
+import { Tried } from './tried'
 
 type Lived = { step: Step; run: Run }
 
@@ -123,6 +124,7 @@ export function Case({ facts, bug, now }: { facts: Facts; bug: Bug; now: number 
         <Figure value={money(cost(bug))} label="spent" />
       </div>
       {held && wide > 0 && <div class="case-life"><Life steps={lived.map(({ step }) => step)} now={now} wide={wide} at={held.step.started_ms} pick={(step) => turn(step.started_ms)} /><div class="in-step"><Outcome key={`${held.run.id} ${held.step.started_ms}`} lived={held} now={now} /></div></div>}
+      {row && <Tried key={row.id} facts={facts} row={row.id} version={`${lived.length}-${lived.at(-1)?.step.result ?? ''}`} now={now} />}
       {files.length > 1 && <div class="case-files"><Words firm>{many(files.length, 'file')}</Words>{files.map((path) => <a key={path} href={to_inside('file', path)} title={path}><Words kind="small" firm>{base(path)}</Words></a>)}</div>}
     </div>
   )

@@ -11,7 +11,7 @@ const quiet_ms = 30_000
 const rows_most = 400
 const hunk = /^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@/
 
-function painted(rows: { tone: string; text: string; n: number }[], path: string): Line[] {
+export function painted(rows: { tone: string; text: string; n: number }[], path: string): Line[] {
   const side = (left_out: string) => coloured(rows.filter((row) => row.tone !== left_out).map((row) => row.text).join('\n'), path)
   const [was, now] = [side('add'), side('cut')]
   let [a, b] = [0, 0]
