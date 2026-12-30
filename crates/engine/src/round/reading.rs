@@ -4,7 +4,7 @@ use rusqlite::Connection;
 use std::cmp::Reverse;
 use symbiote_core::clipped;
 
-const SAVED: &str = "SELECT value FROM line, json_each(body, '$.reading')
+pub(super) const SAVED: &str = "SELECT value FROM line, json_each(body, '$.reading')
     WHERE line.id IN (SELECT value FROM json_each(?1)) AND value -> '$.item.file' IS NOT NULL";
 const KEEP: &str = "UPDATE line SET body = CASE WHEN id = ?1
         THEN json_set(body, '$.reading', json(?2)) ELSE json_remove(body, '$.reading') END

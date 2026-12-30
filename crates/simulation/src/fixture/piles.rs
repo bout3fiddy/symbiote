@@ -1528,6 +1528,7 @@ fn shared_case(moves: bool) -> Result<()> {
     drive_with(&repo, &mut hands, |hands| {
         if hands.seen.last() == Some(&(Review, 5)) && !left {
             assert_eq!(repo.read::<usize>(saved, [])?, [5]);
+            told_whole(&repo)?;
             left = true;
             let old = "UPDATE line SET body = json_insert(body, '$.reading[#]', json(?1),
                 '$.reading[#]', json(?2)) WHERE kind = 'bug' AND words = 'one'";
@@ -1559,6 +1560,20 @@ fn shared_case(moves: bool) -> Result<()> {
             .iter()
             .all(|b| b.outcome == Some(Outcome::Landed))
     );
+    Ok(())
+}
+
+fn told_whole(repo: &Repo) -> Result<()> {
+    for bug in listed(repo, Kind::Bug)? {
+        let file = repo.case_file(bug.id)?;
+        assert_eq!(file["head"]["row"], bug.id);
+        assert!(file["attempts"].as_array().is_some_and(|a| !a.is_empty()));
+        let read = file["read"].as_array().context("nothing read")?;
+        let paths = std::collections::BTreeSet::from_iter(
+            read.iter().filter_map(|one| one["path"].as_str()),
+        );
+        assert_eq!(Vec::from_iter(paths), ["other.ts", "range.ts"]);
+    }
     Ok(())
 }
 

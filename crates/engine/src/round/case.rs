@@ -118,6 +118,12 @@ impl Case {
         why
     }
 
+    pub(super) fn told(&self) -> Value {
+        assert!(self.0.len() <= TRIED_MAX);
+        assert!(self.0.iter().all(|one| !one.why.is_empty()));
+        json!(self.0)
+    }
+
     pub(super) fn tell(&self, correction: &mut Value) {
         assert!(correction.is_object());
         assert!(!self.0.is_empty());

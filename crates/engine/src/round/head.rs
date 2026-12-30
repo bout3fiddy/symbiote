@@ -6,6 +6,10 @@ use symbiote_core::pile::{Collected, LISTED_MAX, Pile, PileKey};
 
 const MEMBERS: &str = "SELECT json_quote(record ->> '$.run.bug')
     FROM json_each(?1) JOIN run ON run.id = value ORDER BY key";
+const TRIED: &str = "SELECT body -> '$.attempts.failures' FROM line
+    WHERE kind IN ('proof', 'fix') AND body -> '$.attempts.failures' IS NOT NULL
+        AND run IN (SELECT id FROM run WHERE record ->> '$.run.bug' = ?1)
+    ORDER BY id DESC LIMIT 1";
 const REST: &str = "SELECT json_quote(value ->> '$.run') FROM run,
     json_each(coalesce(proof -> '$.candidate.proof.rest', proof -> '$.proof.rest'))
     WHERE run.id = ?1 ORDER BY key";
@@ -213,6 +217,19 @@ fn rules(db: &Connection, above: &[Row], head: &mut Value) -> Result<()> {
 }
 
 impl Repo {
+    pub fn case_file(&self, bug: u64) -> Result<Value> {
+        let head = self.case_head(bug)?;
+        assert_eq!(head["row"], bug);
+        assert!(head["chunk"].is_array());
+        let db = self.store().open()?;
+        let tried = rows::<case::Case>(&db, TRIED, [bug])?.pop();
+        let read = rows::<Value>(&db, reading::SAVED, [head["chunk"].to_string()])?;
+        Ok(json!({
+            "head":head, "attempts":tried.unwrap_or_default().told(),
+            "read":Vec::from_iter(read.iter().map(|one| &one["item"]["file"])),
+        }))
+    }
+
     pub fn case_head(&self, bug: u64) -> Result<Value> {
         let db = self.store().open()?;
         let db = db.unchecked_transaction()?;
