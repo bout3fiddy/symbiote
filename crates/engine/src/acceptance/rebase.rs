@@ -409,7 +409,7 @@ impl Rebase {
         })?;
         assert!(sheet.origin.is_some());
         let reply = workers.execute(&step, &self.plan, &self.snapshot, &mut sheet);
-        assert!(sheet.baseline_observed.is_none());
+        assert!(sheet.baseline_observed.is_none() || self.plan.installed.is_some());
         let reply = reply.and_then(|reply| settled(reply, &sheet.meter));
         let failure = reply.as_ref().err();
         let lost = failure.map(BudgetStop::cut_off);

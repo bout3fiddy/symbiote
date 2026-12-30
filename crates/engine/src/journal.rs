@@ -541,7 +541,7 @@ impl Trace {
         let is_good = match (last.action, &*last.result) {
             (_, "reproduced" | "passed" | "approved") => Some(true),
             (Action::Prove, "invalid_probe" | "inconsistent") => None,
-            (Action::Verify, "checks_failed") if !is_told => None,
+            (Action::Verify, "checks_failed") if !is_told && !self.is_update() => None,
             _ => Some(false),
         };
         assert_ne!(last.action, Action::Repair);

@@ -528,6 +528,7 @@ pub(in super::super) fn replay() -> Result<()> {
         "stale",
     )?;
     moved("bun.lock", str::to_owned, "stale")?;
+    moved("new.test.ts", |_| HELD.into(), "stale")?;
     let with = |variant| Case { variant, ..PLAIN };
     let dir = tempdir()?;
     sealed(&project(dir.path(), with("big"))?)?;

@@ -545,7 +545,8 @@ impl Step {
         let is_listed = !known.proof.rest.is_empty();
         let is_due = !known.edit.is_tested() || is_test_touched || is_listed && is_touched;
         let next = match done {
-            None if known.proof.update.is_none() && is_due => Self::Prove(known.proof.claim),
+            None if known.proof.update.is_some() => Self::Verify(known),
+            None if is_due => Self::Prove(known.proof.claim),
             Some((Prove, true)) => Self::Verify(known),
             None | Some((Verify, true)) if is_touched => Self::Review(known),
             None | Some((Verify | Review, true)) => Self::Publish(known),
