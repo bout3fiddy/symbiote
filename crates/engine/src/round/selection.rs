@@ -178,6 +178,11 @@ impl Selection {
             offered = repo.offered(now_ms()?)?;
         }
         offered.retain(|row| row.starts(rank, can_ask, can_hunt));
+        let is_asked = |row: &Waiting| row.step != Action::Prove && row.rank < Rank::Own;
+        let asked = match offered.iter().any(is_asked) {
+            true => repo.held_files((Action::Hunt, true), &plan.base.head)?,
+            false => BTreeSet::new(),
+        };
         let seen = offered.iter().map(|row| row.id).collect();
         let mut selected = Self::default();
         for next in offered {
@@ -187,6 +192,7 @@ impl Selection {
             *tried = Some(Tried::Row(next));
             match next.step {
                 Action::Prove => selected.take_up(repo, plan, &next, &held, hunters)?,
+                _ if is_asked(&next) => selected.follow(repo, plan, &next, &asked, hunters)?,
                 _ => selected.follow(repo, plan, &next, &busy, hunters)?,
             }
         }
@@ -234,8 +240,7 @@ impl Selection {
             Body::Files(_) if repo.find_again(&rows[0])? => return Ok(()),
             Body::Files(place) => {
                 let target = &*place.files.first().context("no files")?.path;
-                let asked = || repo.held_files((Action::Hunt, true), &plan.base.head);
-                if busy.contains(target) && (next.rank >= Rank::Own || asked()?.contains(target)) {
+                if busy.contains(target) {
                     return Ok(());
                 }
                 let is_here = |file: &Place| plan.editable.contains_key(&file.path);
