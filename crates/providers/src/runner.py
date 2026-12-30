@@ -150,6 +150,21 @@ def is_signal(line):
     )
 
 
+def log_lines(log, start=0, end=None, more=lambda: True):
+    log.seek(start)
+    if start > 0:
+        log.readline(OUTPUT_BYTES_MAX)
+    while (end is None or log.tell() < end) and more():
+        raw = log.readline(OUTPUT_BYTES_MAX)
+        if not raw:
+            break
+        if not raw.endswith(b"\n") and len(raw) == OUTPUT_BYTES_MAX:
+            while raw and not raw.endswith(b"\n"):
+                raw = log.readline(OUTPUT_BYTES_MAX)
+            continue
+        yield raw.decode("utf-8", "replace")
+
+
 def diagnostic_excerpt(log):
     size = log.seek(0, os.SEEK_END)
     if size == 0:
@@ -164,18 +179,8 @@ def diagnostic_excerpt(log):
     last_signal = None
     is_panic = False
     for start, end in scan_ranges(size):
-        log.seek(start)
-        if start > 0:
-            log.readline(OUTPUT_BYTES_MAX)
-        while log.tell() < end and signal_bytes < room:
-            raw = log.readline(OUTPUT_BYTES_MAX)
-            if not raw:
-                break
-            if not raw.endswith(b"\n") and len(raw) == OUTPUT_BYTES_MAX:
-                while raw and not raw.endswith(b"\n"):
-                    raw = log.readline(OUTPUT_BYTES_MAX)
-                continue
-            line = raw.decode("utf-8", "replace").rstrip("\r\n")
+        for raw in log_lines(log, start, end, lambda: signal_bytes < room):
+            line = raw.rstrip("\r\n")
             if line.lstrip() in ("Error:", "error:"):
                 continue
             if is_panic or is_signal(line):
@@ -214,20 +219,10 @@ def extract_failures(log, runtime):
         return [], False
     size = log.seek(0, os.SEEK_END)
     for start, end in scan_ranges(size):
-        log.seek(start)
-        if start > 0:
-            log.readline(OUTPUT_BYTES_MAX)
         path = None
         summary = False
-        while log.tell() < end and len(names) < FAILED_TESTS_MAX:
-            raw = log.readline(OUTPUT_BYTES_MAX)
-            if not raw:
-                break
-            if not raw.endswith(b"\n") and len(raw) == OUTPUT_BYTES_MAX:
-                while raw and not raw.endswith(b"\n"):
-                    raw = log.readline(OUTPUT_BYTES_MAX)
-                continue
-            line = raw.decode("utf-8", "replace").rstrip("\r\n")
+        for raw in log_lines(log, start, end, lambda: len(names) < FAILED_TESTS_MAX):
+            line = raw.rstrip("\r\n")
             line = re.sub(r"\x1b\[[\d;]*m", "", line)
             has_ended = has_ended or bool(re.fullmatch(SUITE_ENDED[runtime], line))
             if match := re.fullmatch(SUITE_FAILED[runtime], line):
@@ -259,17 +254,12 @@ def measured(phase, index, function):
 
 
 def bun_case(log, wanted):
-    log.seek(0)
     path = assertion = result = None
     summary = False
     kinds = set()
     found = 0
-    while raw := log.readline(OUTPUT_BYTES_MAX):
-        if not raw.endswith(b"\n") and len(raw) == OUTPUT_BYTES_MAX:
-            while raw and not raw.endswith(b"\n"):
-                raw = log.readline(OUTPUT_BYTES_MAX)
-            continue
-        line = raw.decode("utf-8", "replace").rstrip()
+    for raw in log_lines(log):
+        line = raw.rstrip()
         if line.startswith(("Unhandled error", "Unhandled rejection")):
             return None
         if re.fullmatch(r"\d+ tests? (failed|skipped):", line):
@@ -303,8 +293,7 @@ def group(phase, commands, timeout):
             with tempfile.TemporaryFile() as log:
                 code = ended(args, timeout, log)
                 if code != 0:
-                    note = None if CHECK_DIAGNOSTIC else diagnostic_excerpt(log)
-                    if note:
+                    if not CHECK_DIAGNOSTIC and (note := diagnostic_excerpt(log)):
                         CHECK_DIAGNOSTIC.append(note)
                     extracted, is_clear = extract_failures(log, RECIPE["runtime"])
                     if not extracted and RECIPE["runtime"] == "bun":
@@ -361,14 +350,7 @@ def prepare():
         raise SystemExit(CHECK_DIAGNOSTIC[0] if CHECK_DIAGNOSTIC else "setup failed")
 
 
-def python_paths():
-    if RECIPE["runtime"] == "python":
-        os.environ["PYTHONPATH"] = os.pathsep.join(map(str, [Path.cwd(), Path.cwd() / "src"]))
-        os.environ.pop("PYTHONOPTIMIZE", None)
-
-
 def bun_summary(output):
-    import re
     output.seek(0)
     summary = bytearray()
     while line := output.readline(OUTPUT_BYTES_MAX + 1):
@@ -400,40 +382,37 @@ def replay_existing(case):
 
 def existing_verdict(runtime, title, code, text):
     lines = text.splitlines()
+
+    def failure(*markers):
+        matches = (line.strip() for line in lines if any(mark in line for mark in markers))
+        detail = next(matches, title)
+        return {"code": 1, "output": clip_bytes("AssertionError: " + detail, 1024)}
+
     if runtime == "node":
         if any(re.match(r"^\s*ok \d+ - " + re.escape(title) + r"$", l) for l in lines):
             return {"code": 0, "output": "passed"}
         if any(re.match(r"^\s*not ok \d+ - " + re.escape(title) + r"$", l) for l in lines):
-            detail = next(
-                (line.strip() for line in lines if "AssertionError" in line
-                 or "ERR_ASSERTION" in line),
-                title,
-            )
-            return {"code": 1, "output": clip_bytes("AssertionError: " + detail, 1024)}
+            return failure("AssertionError", "ERR_ASSERTION")
     elif runtime == "python":
         if code == 0 and re.search(r"\b1 passed\b", text):
             return {"code": 0, "output": "passed"}
         if code == 1 and "AssertionError" in text:
-            detail = next((l.strip() for l in lines if "AssertionError" in l), title)
-            return {"code": 1, "output": clip_bytes("AssertionError: " + detail, 1024)}
+            return failure("AssertionError")
     elif runtime == "go":
         if code == 0 and any(f"--- PASS: {title} " in l for l in lines):
             return {"code": 0, "output": "passed"}
         if code == 1 and any(f"--- FAIL: {title} " in l for l in lines):
-            detail = next((l.strip() for l in lines if "_test.go:" in l), title)
-            return {"code": 1, "output": clip_bytes("AssertionError: " + detail, 1024)}
+            return failure("_test.go:")
     elif runtime == "rust":
         if code == 0 and "1 passed; 0 failed" in text:
             return {"code": 0, "output": "passed"}
         if code == 101 and "0 passed; 1 failed" in text:
-            detail = next((l.strip() for l in lines if "assertion" in l or "panicked" in l), title)
-            return {"code": 1, "output": clip_bytes("AssertionError: " + detail, 1024)}
+            return failure("assertion", "panicked")
     elif runtime == "zig":
         if code == 0 and "All 1 tests passed." in text:
             return {"code": 0, "output": "passed"}
         if code == 1 and "1 failed." in text:
-            detail = next((l.strip() for l in lines if "expected" in l or "FAIL" in l), title)
-            return {"code": 1, "output": clip_bytes("AssertionError: " + detail, 1024)}
+            return failure("expected", "FAIL")
     return {"code": 2, "output": ""}
 
 
@@ -445,18 +424,6 @@ def replay():
         if len(data) > OUTPUT_BYTES_MAX:
             data = bun_summary(output) if RECIPE["runtime"] == "bun" else b""
         return {"code": code, "output": data.decode("utf-8", "replace")}
-
-
-def probe_source(text):
-    if RECIPE["runtime"] == "python":
-        try:
-            tree = ast.parse(text)
-        except SyntaxError:
-            tree = None
-        if not tree or not tree.body or not isinstance(tree.body[-1], ast.Assert):
-            return None
-        text += '\nprint("SYMBIOTE_PASS")\n'
-    return text
 
 
 def told_of(path, log):
@@ -492,7 +459,15 @@ def probe_runs(text, count, guard=None):
             unchanged()
         return probes
     path = Path(RECIPE["probe_path"])
-    text = probe_source(text)
+    if RECIPE["runtime"] == "python":
+        try:
+            tree = ast.parse(text)
+        except SyntaxError:
+            tree = None
+        if not tree or not tree.body or not isinstance(tree.body[-1], ast.Assert):
+            text = None
+        else:
+            text += '\nprint("SYMBIOTE_PASS")\n'
     if text is None:
         return [{"code": 2, "output": ""}] * count
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -513,8 +488,6 @@ def probe_runs(text, count, guard=None):
 
 
 def seeds(first, count, template, mutant=False):
-    import re
-
     def trial(start, size, steps):
         args = [
             part.replace("{start}", str(start)).replace("{count}", str(size))
@@ -558,24 +531,6 @@ def seeds(first, count, template, mutant=False):
     return {"failed": failed, "steps": lo}
 
 
-def emit_results(checks, probes, guards, extra):
-    print(
-        "SYMBIOTE_RESULT="
-        + json.dumps(
-            {
-                "checks": checks,
-                "suite_only_fail": SUITE_ONLY_FAIL[0],
-                "probes": probes,
-                "extra": extra,
-                "timings": TIMINGS,
-                "guards": guards,
-                "check_diagnostic": CHECK_DIAGNOSTIC[0] if CHECK_DIAGNOSTIC else None,
-                "failed_tests": FAILED_TESTS[:FAILED_TESTS_MAX],
-            }
-        )
-    )
-
-
 def main():
     Path(__file__).unlink()
     resource.setrlimit(resource.RLIMIT_FSIZE, (FILE_BYTES_MAX, FILE_BYTES_MAX))
@@ -589,7 +544,9 @@ def main():
             if not command(args, config["seconds"]):
                 raise RuntimeError("build")
         return
-    python_paths()
+    if RECIPE["runtime"] == "python":
+        os.environ["PYTHONPATH"] = os.pathsep.join(map(str, [Path.cwd(), Path.cwd() / "src"]))
+        os.environ.pop("PYTHONOPTIMIZE", None)
     if "seeds" in config:
         is_mutant = bool(config.get("seeds_mutant"))
         found = seeds(*config["seeds"], config["seeds_command"], is_mutant)
@@ -614,7 +571,17 @@ def main():
     checks, probes, guards = verify()
     if not checks and not SUITE_ONLY_FAIL[0]:
         extra.clear()
-    emit_results(checks, probes, guards, extra)
+    result = {
+        "checks": checks,
+        "suite_only_fail": SUITE_ONLY_FAIL[0],
+        "probes": probes,
+        "extra": extra,
+        "timings": TIMINGS,
+        "guards": guards,
+        "check_diagnostic": CHECK_DIAGNOSTIC[0] if CHECK_DIAGNOSTIC else None,
+        "failed_tests": FAILED_TESTS[:FAILED_TESTS_MAX],
+    }
+    print("SYMBIOTE_RESULT=" + json.dumps(result))
 
 
 def children():
