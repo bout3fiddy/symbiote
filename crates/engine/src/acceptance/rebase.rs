@@ -130,7 +130,7 @@ impl Repo {
         let trace = self.trace(id)?.context("missing trace")?;
         let step = self.recheck_step(&trace, job)?;
         assert_eq!(trace.run.id, id);
-        let is_open = match step.action() {
+        let is_open = match step.and_then(|step| step.action()) {
             Some(action @ (Action::Prove | Action::Verify)) => {
                 Self::seats(&self.store().moment()?)?.has(action)
             }
@@ -150,7 +150,7 @@ impl Repo {
         Ok(urgent.then_some(trace.run))
     }
 
-    pub(super) fn recheck_step(&self, trace: &Trace, job: &Approval) -> Result<Step> {
+    pub(super) fn recheck_step(&self, trace: &Trace, job: &Approval) -> Result<Option<Step>> {
         assert!(job.matches_run(&trace.run));
         assert!(!job.is_merged());
         let earlier = job.proven_on.as_deref().context("nothing to prove again")?;
@@ -183,12 +183,14 @@ impl Repo {
         let is_test_touched = moved.iter().any(|path| runtime.is_test(path));
         assert!(!is_test_touched || !moved.is_empty());
         let touched = (!moved.is_empty(), is_test_touched);
-        let step = recheck(fix, last, touched, failed_guard, repeated);
+        let Some(step) = recheck(fix, last, touched, failed_guard, repeated) else {
+            return Ok(None);
+        };
         let is_ended = matches!(step, Step::Stop(_) | Step::Publish(_));
         if !is_ended && (trace.is_full() || job.left.is_given_up()) {
-            return Ok(Step::Stop(Outcome::Stale));
+            return Ok(Some(Step::Stop(Outcome::Stale)));
         }
-        Ok(step)
+        Ok(Some(step))
     }
 
     pub(super) fn rechecked(
@@ -355,6 +357,7 @@ impl Claimed {
         let trace = repo.trace(self.id)?.context("missing trace")?;
         ensure!(self.job.matches_run(&trace.run), "stale queue identity");
         let step = repo.recheck_step(&trace, &self.job)?;
+        let step = step.context("main has to move first")?;
         assert_eq!(trace.run.id, self.id);
         let rebase = repo.prepare_rebase(&trace)?;
         ensure!(repo.base()?.head == self.job.base, "main moved again");

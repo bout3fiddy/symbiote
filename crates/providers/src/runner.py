@@ -1,5 +1,5 @@
 import ast
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 import errno
 import hashlib
 from itertools import islice
@@ -8,6 +8,7 @@ from pathlib import Path
 import re
 import resource
 import shutil
+import signal
 import subprocess
 import tempfile
 import time
@@ -69,15 +70,22 @@ def fault(name):
 
 
 def ended(args, seconds, log=subprocess.DEVNULL, env=None):
+    child = None
     try:
-        code = subprocess.run(
+        child = subprocess.Popen(
             args, stdin=subprocess.DEVNULL, stdout=log,
-            stderr=subprocess.STDOUT, timeout=seconds, env=env
-        ).returncode
+            stderr=subprocess.STDOUT, env=env, start_new_session=True
+        )
+        code = child.wait(seconds)
     except subprocess.TimeoutExpired:
         fault("timed_out")
     except OSError as error:
         fault("busy" if error.errno in BUSY else "not_started")
+    finally:
+        if child is not None:
+            with suppress(ProcessLookupError):
+                os.killpg(child.pid, signal.SIGKILL)
+            child.wait()
     if code in KILLED:
         fault("killed")
     if code != 0 and shutil.disk_usage(Path.cwd()).free < SPARE_BYTES:

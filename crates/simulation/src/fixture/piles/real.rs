@@ -87,8 +87,14 @@ fn isolated(source: &Repo) -> Result<()> {
     let dir = tempdir()?;
     let repo = duplicate(&source.root, dir.path())?;
     let cache = "import { existsSync, writeFileSync } from 'node:fs'
+        import { resolve } from 'node:path'
         const files = ['.', process.env.HOME, process.env.TMPDIR].map(d => d + '/seen')
-        const warm = () => files.forEach(f => writeFileSync(f, 'ready'))
+        const again = 'for i in $(seq 99); do sleep 0.1; for f; do echo > $f; done; done'
+        const warm = () => {
+            files.forEach(f => writeFileSync(f, 'ready'))
+            const paths = files.map(f => resolve(f))
+            Bun.spawn(['sh', '-c', again, 'sh', ...paths], { stderr: 'ignore' }).unref()
+        }
         if (Bun.main.endsWith('/range.ts')) warm()
         export const late = { one: 0, two: 0 }
         export const cached = (n: number) => {

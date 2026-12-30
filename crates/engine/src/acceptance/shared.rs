@@ -208,7 +208,7 @@ impl Repo {
             return Ok(is_tested);
         }
         let step = self.recheck_step(trace, job)?;
-        Ok(matches!(step, Step::Publish(_)))
+        Ok(matches!(step, Some(Step::Publish(_))))
     }
 
     fn admit(&self, row: &Row, lead: &Approval, with: &[Trace]) -> Result<Row> {

@@ -143,8 +143,8 @@ impl Repo {
             match self.recheck_step(&trace, &fix.job) {
                 Err(error) if !is_due && error.is::<Unfit>() => {}
                 Err(error) => return Err(error),
-                Ok(Check::Publish(proven)) => self.rechecked(fix, &trace, &proven)?,
-                Ok(Check::Stop(outcome))
+                Ok(Some(Check::Publish(proven))) => self.rechecked(fix, &trace, &proven)?,
+                Ok(Some(Check::Stop(outcome)))
                     if observed.next != Next::Rebase || outcome == Outcome::Rejected =>
                 {
                     let ended = self.close(fix, outcome, observed.gate, None)?;

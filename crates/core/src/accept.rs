@@ -159,12 +159,13 @@ pub fn recheck(
     moved: (bool, bool),
     failed_guard: bool,
     repeated: bool,
-) -> Step {
+) -> Option<Step> {
     if failed_guard {
         assert!(matches!(last, Some((Action::Verify, _))));
-        return Step::Stop(Outcome::Rejected);
+        return Some(Step::Stop(Outcome::Rejected));
     }
-    match last {
+    let step = match last {
+        Some((Action::Verify, None)) if repeated => return None,
         Some((_, None)) if repeated => Step::Stop(Outcome::Stale),
         Some((Action::Verify, None)) => Step::Verify(fix),
         Some((action, None)) => {
@@ -173,7 +174,8 @@ pub fn recheck(
         }
         Some((action, Some(good))) => Step::after_recheck(fix, Some((action, good)), moved),
         None => Step::after_recheck(fix, None, moved),
-    }
+    };
+    Some(step)
 }
 
 pub fn may_rerun(attempts: u64) -> bool {
