@@ -17,7 +17,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::ops::ControlFlow;
 use symbiote_core::line::{Kind, Rank, Waiting};
 use symbiote_core::schedule::{CutOff, Hunts, WORKERS_MAX};
-use symbiote_core::{Claim, Lens, Proof, Slice, Verdict};
+use symbiote_core::{Claim, Lens, Proof, Slice, Stage, Verdict};
 
 const HELD_MAX: usize = 2 * WORKERS_MAX;
 const MISSES_MAX: usize = 3;
@@ -129,11 +129,12 @@ impl Controller<'_> {
                 options.hunts = Hunts::Follow;
                 continue;
             }
-            if options.is_fast && !options.waits {
-                return Ok(None);
+            if options.turn.take().is_none() {
+                if !options.waits {
+                    return Ok(None);
+                }
+                options.waits = false;
             }
-            options.waits &= !options.is_fast;
-            options.is_fast = true;
         }
         anyhow::bail!("the last pass left something out")
     }
@@ -149,7 +150,7 @@ impl Controller<'_> {
         }
         self.repo.rest(now_ms()?)?;
         let is_out = |run: &u64| held.get(run).is_some_and(Option::is_none);
-        let (can_ask, is_fast) = (self.options.can_ask, self.options.is_fast);
+        let (can_ask, is_fast) = (self.options.can_ask, self.options.turn.is_none());
         let mut look = self.look()?;
         self.options.waits &= !is_fast || look.line.has_resting;
         let waits = self.options.waits;
@@ -160,9 +161,20 @@ impl Controller<'_> {
         if is_fast && let Some(fix) = self.repo.take_recheck(now_ms()?, can_ask, &is_held) {
             return Ok(Some(Turn::Recheck(Box::new(fix))));
         }
-        let begun = look.due((can_ask, false), &is_out);
+        let ready = |stage| look.due((can_ask, stage), &is_out);
+        if self.options.turn == Some(Stage::Fix)
+            && let Some((id, _)) = ready(Some(Stage::Fix))
+        {
+            *tried = Some(Tried::Run(id));
+            return self.resume(held, id);
+        }
+        let begun = ready(None);
         let hunts_lead = self.options.hunts == Hunts::Lead && begun.is_some();
-        let due = begun.and_then(|_| look.due((can_ask, hunts_lead), &is_out));
+        let due = if hunts_lead {
+            ready(Some(Stage::Find))
+        } else {
+            begun
+        };
         assert!(due.is_none_or(|(run, _)| !is_out(&run)));
         assert!(is_fast || begun.is_none_or(|(_, rank)| rank != Rank::Urgent));
         for rank in [Rank::Urgent, Rank::Report, Rank::Asked, Rank::Own] {
@@ -308,7 +320,7 @@ impl Controller<'_> {
 
     fn look(&self) -> Result<Look> {
         let (now_ms, options) = (now_ms()?, &self.options);
-        let (only_requested, is_fast) = (options.only_requested, options.is_fast);
+        let (only_requested, is_fast) = (options.only_requested, options.turn.is_none());
         let which = (only_requested, is_fast, options.waits);
         let db = self.repo.store().moment()?;
         let mut look = Look {
@@ -357,7 +369,7 @@ impl Controller<'_> {
     ) -> Result<Option<Round>> {
         let (line, can_ask, can_hunt) = (&look.line, self.options.can_ask, look.can_hunt);
         assert!(can_ask || !can_hunt);
-        let is_turn = rank == Rank::Quiet || rank == Rank::Own && self.options.is_fast;
+        let is_turn = rank == Rank::Quiet || rank == Rank::Own && self.options.turn.is_none();
         let is_open = can_ask && is_turn && line.seats.has(Action::Hunt);
         let mut offered = line.offered.iter();
         let is_new = offered.any(|row| {
@@ -374,7 +386,11 @@ impl Controller<'_> {
         let (base, runtime) = (inventory.base.clone(), inventory.selection());
         let mut plan = self.repo.plan_current(inventory, runtime)?;
         let options = &self.options;
-        let which = (options.only_requested, options.is_fast, options.waits);
+        let which = (
+            options.only_requested,
+            options.turn.is_none(),
+            options.waits,
+        );
         let may = (rank, can_ask, can_hunt, which);
         let mut selection = Selection::resolve(self.repo, &mut plan, hunters, may, tried)?;
         let Some(step) = selection.start.take() else {

@@ -411,7 +411,7 @@ impl<H: Host> Pool<'_, H> {
                 control.options.only_requested = flight.is_spent || places.is_over_share();
             }
             control.options.hunts = batch.hunts(places);
-            control.options.is_fast = places.turn.is_none();
+            control.options.turn = places.turn;
             if broken.0.is_some() {
                 watch.recover(control.repo)?;
                 broken.0 = None;
@@ -434,7 +434,7 @@ impl<H: Host> Pool<'_, H> {
             options: Options {
                 can_ask: false,
                 only_requested: false,
-                is_fast: true,
+                turn: None,
                 waits: !(settings.once || settings.auto_land),
                 hunts: Hunts::Follow,
                 hunts_per_day: settings.hunts_per_day,

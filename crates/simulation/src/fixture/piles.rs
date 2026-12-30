@@ -58,6 +58,7 @@ pub(super) fn replay() -> Result<()> {
         cut_at_each_save,
         clock,
         places_taken,
+        fixing,
         kin,
         clock_after_restart,
         real::replay,
@@ -824,6 +825,32 @@ fn places_taken() -> Result<()> {
         let task = controller.pick(&mut Held::new(), MODELS)?;
         assert!(task.is_some(), "an empty place");
         assert_eq!(repo.working()?[0].action, due, "of {hunts_per_day} hunts");
+    }
+    Ok(())
+}
+
+fn fixing() -> Result<()> {
+    let dir = tempdir()?;
+    let repo = proven(dir.path(), &[("one", Severity::High)])?;
+    tell(&repo, SOURCE, &[("two", Severity::Medium)])?;
+    let asked = "UPDATE line SET added_by = 'agent' WHERE kind = 'bug' AND words = 'two'";
+    assert_eq!(repo.write(asked, [])?, 1);
+    assert_eq!(first(&repo)?, (Prove, 1));
+    let mut emit = |_| {};
+    let mut controller = super::intent::controller(&repo, &mut emit);
+    controller.options.waits = true;
+    controller.options.turn = symbiote_core::schedule::ordinary_turn(7);
+    age(&repo, 31)?;
+    assert_eq!(
+        repo.offered(symbiote_engine::now_ms()?)?[0].step,
+        Action::Judge
+    );
+    let mut held = Held::new();
+    for due in [Repair, Action::Judge] {
+        let task = controller.pick(&mut held, MODELS)?.context("no work")?;
+        let working = repo.working()?;
+        let chosen = working.iter().find(|job| job.id == task.run);
+        assert_eq!(chosen.map(|job| job.action), Some(due));
     }
     Ok(())
 }

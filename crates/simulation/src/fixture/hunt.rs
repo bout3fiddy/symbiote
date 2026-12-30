@@ -1553,7 +1553,7 @@ fn out_until_back() -> Result<()> {
     Ok(())
 }
 
-fn turn_at(width: usize, hunting: usize, starts: u64) -> (Hunts, bool) {
+fn turn_at(width: usize, hunting: usize, starts: u64) -> (Hunts, Option<symbiote_core::Stage>) {
     let places = Places {
         width,
         share: width,
@@ -1562,7 +1562,7 @@ fn turn_at(width: usize, hunting: usize, starts: u64) -> (Hunts, bool) {
         asking: 0,
         turn: ordinary_turn(starts),
     };
-    (Batch::default().hunts(places), places.turn.is_none())
+    (Batch::default().hunts(places), places.turn)
 }
 
 fn only_new(repo: &Repo) -> Result<()> {
@@ -1626,8 +1626,8 @@ fn led() -> Result<()> {
         if is_new {
             only_new(&repo)?;
         }
-        let (hunts, is_fast) = turn_at(width, hunting, starts);
-        (controller.options.hunts, controller.options.is_fast) = (hunts, is_fast);
+        let (hunts, turn) = turn_at(width, hunting, starts);
+        (controller.options.hunts, controller.options.turn) = (hunts, turn);
         controller.options.waits = is_clocked;
         let next = controller.pick(&mut held, team.models())?;
         let next = next.context("nothing waits")?;
@@ -1662,8 +1662,8 @@ fn undocumented() -> Result<()> {
     let (mut held, mut steps) = (Held::new(), vec![]);
     while !steps.contains(&Find) || steps.last() != Some(&Hunt) {
         assert!(steps.len() < STARTS_MAX, "never got there: {steps:?}");
-        let (hunts, is_fast) = turn_at(8, 0, steps.len() as u64);
-        (controller.options.hunts, controller.options.is_fast) = (hunts, is_fast);
+        let (hunts, turn) = turn_at(8, 0, steps.len() as u64);
+        (controller.options.hunts, controller.options.turn) = (hunts, turn);
         let task = controller.pick(&mut held, team.models())?;
         let task = task.with_context(|| format!("stands still after {steps:?}"))?;
         let run = task.run;

@@ -94,14 +94,12 @@ pub(crate) fn cut_off(db: &Saving<'_>, run: u64, by: CutOff) -> Result<bool> {
 impl Look {
     pub(super) fn due(
         &self,
-        (can_ask, hunts_only): (bool, bool),
+        (can_ask, stage): (bool, Option<Stage>),
         is_out: &impl Fn(&u64) -> bool,
     ) -> Option<(u64, Rank)> {
         let is_open = |step: Action| can_ask || step.is_free();
         let is_turn = |step: Option<Action>, rank| {
-            !hunts_only
-                || rank == Rank::Urgent
-                || step.is_some_and(|step| step.stage() == Stage::Find)
+            stage.is_none() || rank == Rank::Urgent || step.map(Action::stage) == stage
         };
         let begun = self.line.offered.iter();
         let begun = begun.filter(|row| matches!(row.kind, Kind::Proof | Kind::Fix));

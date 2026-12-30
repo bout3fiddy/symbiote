@@ -157,7 +157,7 @@ pub trait Workers {
 pub struct Options {
     pub can_ask: bool,
     pub only_requested: bool,
-    pub is_fast: bool,
+    pub turn: Option<symbiote_core::Stage>,
     pub waits: bool,
     pub hunts: Hunts,
     pub hunts_per_day: u32,

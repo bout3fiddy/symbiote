@@ -162,12 +162,12 @@ fn in_turn(case: Sample) -> Result<()> {
             turn: Some(Stage::Find),
         };
         controller.options.hunts = Batch::default().hunts(places);
-        controller.options.is_fast = false;
+        controller.options.turn = places.turn;
         let hunt = controller.pick(&mut held, probe.models())?;
         let hunt = hunt.context("nothing takes the ordinary turn")?;
         assert_ne!(hunt.run, id, "no hunt at {width} places");
         assert_eq!(repo.working()?[0].action.stage(), Stage::Find);
-        controller.options.is_fast = true;
+        controller.options.turn = None;
         let next = controller.pick(&mut held, probe.models())?;
         assert_eq!(next.map(|next| next.run), Some(id), "lost a re-check");
         Ok(())
