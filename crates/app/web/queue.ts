@@ -1,6 +1,6 @@
-import type { Facts } from './facts'
-import { action_of, leads_of, order, tries } from './facts'
-import type { BugRow, Run, Step, Yard } from './store'
+import type { Facts, Shares } from './facts'
+import { action_of, leads_of, length_of, order, shares_of, tries } from './facts'
+import type { BugRow, Run, Yard } from './store'
 
 export type Wait = { row: BugRow; action: string; from_ms: number; until_ms: number; title: string; file: string }
 type Stay = { run: Run; action: string; from_ms: number; until_ms: number }
@@ -12,18 +12,9 @@ export const stops = order.flatMap((action) => (action === 'repair' ? [pile, act
 const place = (action: string) => (order.includes(action) ? action : 'hunt')
 const covers = (at: number) => ({ from_ms, until_ms }: { from_ms: number; until_ms: number }) => from_ms <= at && at < until_ms
 
-const shareable = new Set(['repair', 'verify', 'review'])
-const share_of = ({ action, started_ms }: Step) => `${action} ${started_ms}`
-
-function lengths_of(runs: Run[]): Map<string, number> {
-  const all = new Map<string, number>()
-  for (const step of runs.flatMap(tries)) if (shareable.has(step.action)) all.set(share_of(step), (all.get(share_of(step)) ?? 0) + (step.ms ?? 0))
-  return all
-}
-
-function stays_of(run: Run, is_live: boolean, lengths: Map<string, number>): Stay[] {
+function stays_of(run: Run, is_live: boolean, shares: Shares): Stay[] {
   const steps = tries(run).filter(({ action }) => order.includes(action) || action === 'baseline')
-  const stays = steps.map((step) => ({ run, action: place(step.action), from_ms: step.started_ms, until_ms: step.started_ms + (lengths.get(share_of(step)) ?? step.ms ?? 0) })).sort((a, b) => a.from_ms - b.from_ms)
+  const stays = steps.map((step) => ({ run, action: place(step.action), from_ms: step.started_ms, until_ms: step.started_ms + length_of(shares, step) })).sort((a, b) => a.from_ms - b.from_ms)
   if (!is_live) return stays
   const last = stays.pop()
   return [...stays, { run, action: action_of(run), from_ms: last?.from_ms ?? run.started_ms, until_ms: Infinity }]
@@ -41,7 +32,7 @@ function waits_of(row: BugRow, stays: Stay[], is_taken: boolean, step: string, n
     from_ms = Math.max(from_ms, stay.until_ms)
     is_drafted ||= stay.action === 'repair'
   }
-  if (row.is_over && (row.outcome === 'landed' || stays.at(-1)?.action === 'publish')) waits.push({ ...said, action: 'publish', from_ms, until_ms: row.settled_ms ?? from_ms })
+  if (run && row.is_over && (row.outcome === 'landed' || stays.at(-1)?.action === 'publish')) waits.push({ ...said, action: 'publish', from_ms, until_ms: row.settled_ms ?? from_ms })
   if (!row.is_over && !is_taken && (row.rests_until_ms ?? 0) <= now) waits.push({ ...said, action: stop(place(step)), from_ms: Math.min(from_ms, now), until_ms: Infinity })
   return waits
 }
@@ -51,8 +42,8 @@ const by_start = (a: Stay, b: Stay) => a.from_ms - b.from_ms
 export function log_of(facts: Facts, now: number): Log {
   const live = new Set(facts.yard.active)
   const going = new Set(facts.going.map(({ id }) => id))
-  const lengths = lengths_of(facts.every)
-  const every = facts.every.flatMap((run) => stays_of(run, going.has(run.id), lengths))
+  const shares = shares_of(facts.every)
+  const every = facts.every.flatMap((run) => stays_of(run, going.has(run.id), shares))
   const by_run = new Map<number, Stay[]>()
   for (const stay of every) by_run.set(stay.run.id, [...(by_run.get(stay.run.id) ?? []), stay])
   const by_row = new Map<number, Stay[]>()

@@ -98,10 +98,11 @@ async function meet(): Promise<void> {
 }
 
 export function want(list: string[]): void {
+  const old = new Set(wanted)
   wanted.clear()
   for (const name of list) {
     wanted.add(name)
-    if (!yards.has(name)) void pull(name)
+    if (!old.has(name)) void pull(name)
   }
 }
 
@@ -110,6 +111,9 @@ export function start(): void {
   const open = () => {
     feed?.close()
     feed = new EventSource('/api/live')
+    feed.onopen = () => {
+      for (const name of wanted) void pull(name)
+    }
     feed.onmessage = (event) => {
       const [name = '', version = ''] = String(event.data).split(' ')
       if (!names?.includes(name)) void meet()

@@ -1,5 +1,5 @@
 import type { Bug, Facts, Rated } from './facts'
-import { action_of, answered, date, disagree, gap, leads_of, order, since, step_names, tries, wrote } from './facts'
+import { action_of, answered, date, disagree, gap, has_landed, is_first, leads_of, order, shares_of, since, step_names, tries, wrote } from './facts'
 import type { Rule } from './invariants'
 import { looked } from './invariants'
 import type { BugRow, Run } from './store'
@@ -94,11 +94,12 @@ const is_decided = (run: Run) => run.finished_ms !== null && !['lost', 'paused',
 
 export function repairs_by({ every }: Facts, now: number) {
   const steps = every.flatMap(tries)
+  const shares = shares_of(every)
   const ended = every.filter(is_decided)
   const between = (from: number, to: number) => {
     const own = ended.filter((run) => run.finished_ms! > from && run.finished_ms! <= to)
-    const repairs = own.filter((run) => tries(run).some(wrote))
-    const merged = own.filter((run) => run.merged).length
+    const repairs = own.filter((run) => tries(run).some((step) => wrote(step) && is_first(shares, step)))
+    const merged = own.filter(has_landed).length
     const paid = steps.filter((step) => step.started_ms > from && step.started_ms <= to)
     const cents = (is_fixing: boolean) => (100 * paid.reduce((sum, step) => sum + (fixing.has(step.action) === is_fixing ? step.usd : 0), 0)) / Math.max(1, merged)
     return { merged, fixing: merged ? cents(true) : 0, finding: merged ? cents(false) : 0, share: repairs.length ? (100 * repairs.filter((run) => run.merged).length) / repairs.length : null }

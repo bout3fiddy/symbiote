@@ -1,6 +1,6 @@
 import { useMemo } from 'preact/hooks'
 import type { Facts } from '../facts'
-import { early, many, money, order, span, spent, step_names, tries, useful, wrote } from '../facts'
+import { early, is_first, length_of, many, money, order, shares_of, span, spent, step_names, tries, useful, wrote } from '../facts'
 import { repairs_by } from '../health'
 import { Bars, Columns, Panel, Strip, Trends, Words } from '../parts'
 import { to_inside } from '../links'
@@ -25,10 +25,11 @@ function measured(facts: Facts, now: number) {
   const ends = [...by_end].sort((a, b) => b[1].length - a[1].length)
   const most = Math.max(1, ends[0]?.[1].length ?? 0)
   const wasted = runs.filter(lost)
+  const shares = shares_of(every)
   const steps = [...early, ...order].flatMap((action) => {
-    const all = every.flatMap((r) => r.steps.filter((s) => s.action === action && s.ms !== null))
+    const all = every.flatMap((r) => r.steps.filter((s) => s.action === action && s.ms !== null && is_first(shares, s)))
     const good = all.filter(useful).length
-    const times = all.map((s) => s.ms!).sort((a, b) => a - b)
+    const times = all.map((s) => length_of(shares, s)).sort((a, b) => a - b)
     if (all.length === 0 && early.includes(action)) return []
     return [{ name: step_names[action]!, share: good / Math.max(1, all.length), count: all.length, middle: times[Math.floor(times.length / 2)] ?? 0 }]
   })
@@ -44,12 +45,12 @@ function measured(facts: Facts, now: number) {
     if (day) day[s.action === 'hunt' || early.includes(s.action) ? 'read' : 'rest'] += s.usd
     if (!s.model) continue
     const model = models.get(s.model) ?? { usd: 0, steps: 0, good: 0 }
-    const counts = run.steps.includes(s)
+    const counts = run.steps.includes(s) && is_first(shares, s)
     models.set(s.model, { usd: model.usd + s.usd, steps: model.steps + Number(counts), good: model.good + Number(counts && useful(s)) })
   }
   const written = new Map<string, { merged: number; runs: number }>()
   for (const run of runs.filter((r) => !lost(r))) {
-    const writer = tries(run).findLast(wrote)?.model
+    const writer = tries(run).findLast((s) => wrote(s) && is_first(shares, s))?.model
     if (!writer) continue
     const own = written.get(writer) ?? { merged: 0, runs: 0 }
     written.set(writer, { merged: own.merged + Number(run.end.kind === 'fixed'), runs: own.runs + 1 })

@@ -65,6 +65,12 @@ pub struct Runs {
     pub active: Vec<u64>,
 }
 
+type Shares = BTreeMap<u64, u64>;
+
+fn bug_of(trace: &Value) -> Option<u64> {
+    trace["run"]["bug"].as_u64()
+}
+
 fn text(value: &Value) -> Option<String> {
     let found = value.as_str().filter(|text| !text.is_empty())?;
     let short: String = found.chars().take(SHORT_CHARS_MAX).collect();
@@ -75,9 +81,8 @@ fn text(value: &Value) -> Option<String> {
 
 fn spent(meter: &Value) -> f64 {
     let own = |m: &Value| {
-        m["reported_usd"]
-            .as_f64()
-            .or_else(|| m["estimated_nano_usd"].as_f64().map(|nano| nano / 1e9))
+        let divided = m["estimated_nano_usd"].as_f64().map(|nano| nano / 1e9);
+        divided.or_else(|| m["reported_usd"].as_f64())
     };
     let calls = meter["calls"].as_array();
     let usd = calls
@@ -282,14 +287,19 @@ impl Runs {
         Ok(ids)
     }
 
-    fn keep(&mut self, repo: &Repo, version: u64, trace: &Value, proof: &Value) -> Result<()> {
+    fn keep(
+        &mut self,
+        version: u64,
+        (trace, proof): (&Value, &Value),
+        shares: &Shares,
+    ) -> Result<()> {
         assert!(version > 0);
         let id = trace["run"]["id"]
             .as_u64()
             .context("a run without a number")?;
-        let bug = trace["run"]["bug"].as_u64();
-        let share = bug.map_or(Ok(0), |bug| repo.hunt_share(bug))?;
-        match summary(trace, proof, share) {
+        let bug = bug_of(trace);
+        let share = bug.and_then(|bug| shares.get(&bug)).copied();
+        match summary(trace, proof, share.unwrap_or_default()) {
             Ok(run) => {
                 assert_eq!(run.id, id);
                 self.unreadable.remove(&id);
@@ -311,8 +321,10 @@ impl Runs {
                 break;
             };
             assert!(*last > self.written);
+            let bugs: Vec<u64> = fresh.iter().filter_map(|(_, run, _)| bug_of(run)).collect();
+            let shares = repo.hunt_shares(&bugs)?;
             for (at, trace, proof) in &fresh {
-                self.keep(repo, version, trace, proof)?;
+                self.keep(version, (trace, proof), &shares)?;
                 self.written = *at;
             }
             while self.kept.len() > RUNS_MAX {
