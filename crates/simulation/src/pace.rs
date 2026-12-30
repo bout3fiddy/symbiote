@@ -150,7 +150,10 @@ fn reserve_overnight() -> Result<()> {
     }
     held.settle(&Charge::Unknown, DAY_MS * 2);
     assert_eq!(held.today.unconfirmed_calls, 0);
-    assert!(close(held.today.estimated_usd, 0.25), "gave the hold back");
+    assert!(
+        close(held.today.estimated_usd, 0.02),
+        "kept the hold as a price"
+    );
     held.jar.cap_usd = 13.0;
     assert!(!held.valid(), "accepted invalid cap");
 

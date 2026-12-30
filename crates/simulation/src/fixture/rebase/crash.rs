@@ -3,7 +3,7 @@ use charges::{History, Paid, Tally};
 use checkpoint::Checkpoint;
 use resume::AnyStage;
 use std::collections::BTreeSet;
-use symbiote_core::request::HOLD_NANO_USD;
+use symbiote_core::request::LOST_NANO_USD;
 use symbiote_engine::{Origin, Sheet};
 
 pub(in crate::fixture) const TABLES: [&str; 3] = ["run", "line", "next"];
@@ -317,7 +317,7 @@ impl Scene {
             FROM (SELECT record FROM stage UNION ALL SELECT record FROM attempt) AS step,
                 json_each(step.record, '$.meter.calls')
             WHERE value ->> '$.request' IS NOT NULL ORDER BY value ->> '$.request'";
-        let paid = self.team.team.model.books().read(paid, [HOLD_NANO_USD])?;
+        let paid = self.team.team.model.books().read(paid, [LOST_NANO_USD])?;
         Ok([paid, self.repo.read(told, [])?])
     }
 

@@ -3,7 +3,7 @@ use crate::pace::{booked, pass};
 use resume::AnyStage;
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
-use symbiote_core::request::{CALL_MS_MAX, Charge, HOLD_NANO_USD, Listed};
+use symbiote_core::request::{CALL_MS_MAX, Charge, LOST_NANO_USD, Listed};
 use symbiote_engine::database::Database;
 use symbiote_engine::now_ms;
 use symbiote_providers::budget::{Pace, store};
@@ -178,7 +178,7 @@ impl<M> Paid<M> {
             let paying = Paying {
                 run,
                 attempt,
-                nano_usd: nano_usd.unwrap_or(HOLD_NANO_USD),
+                nano_usd: nano_usd.unwrap_or(LOST_NANO_USD),
             };
             rows.insert(id, paying);
         }

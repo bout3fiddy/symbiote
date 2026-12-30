@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use symbiote_core::pace::{AT_ONCE, Account, DAY_MS, HUNT_USD, RUN_USD, Refusal, USD_DAY_MAX};
 use symbiote_core::request::{
-    Charge, FLYING_MAX, GROUP_MS, HOLD_NANO_USD, LISTED_MS, OPEN_MAX, Sent,
+    Charge, FLYING_MAX, GROUP_MS, HOLD_NANO_USD, LISTED_MS, LOST_NANO_USD, OPEN_MAX, Sent,
 };
 use symbiote_engine::database::{Database, Saving, record, rows};
 use symbiote_engine::process::MODEL_KEY;
@@ -115,7 +115,7 @@ pub fn project_today(home: &Path, project: &str) -> Result<(f64, f64)> {
         FROM request INDEXED BY request_day
         WHERE project = ?1 AND at_ms >= ?2 AND at_ms < ?3
           AND charge IS NOT NULL AND charge IS NOT '\"refused\"'";
-    let params = (project, start, start + DAY_MS, HOLD_NANO_USD);
+    let params = (project, start, start + DAY_MS, LOST_NANO_USD);
     let mut total = store(home).read::<(u64, u64)>(sql, params)?;
     assert!(total.len() <= 1);
     let (paid, open) = total.pop().context("missing request ledger")?;

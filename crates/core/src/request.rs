@@ -9,10 +9,12 @@ pub const SURE_MS: u64 = 2 * LISTED_MS;
 const EARLY_MS: u64 = 1_000;
 pub const GROUP_MS: u64 = 10_000;
 pub const HOLD_NANO_USD: u64 = 250_000_000;
+pub const LOST_NANO_USD: u64 = 20_000_000;
 const LOOK_MS: u64 = 2_000;
 const LOOK_MS_MAX: u64 = 60_000;
 const _: () = {
     assert!(FLYING_MAX < OPEN_MAX);
+    assert!(LOST_NANO_USD < HOLD_NANO_USD);
     assert!(EARLY_MS < LISTED_MS);
     assert!(LISTED_MS < GROUP_MS);
     assert!(GROUP_MS < LOOK_MS_MAX);
@@ -65,7 +67,7 @@ impl Charge {
     }
 
     pub fn booked_nano_usd(&self) -> u64 {
-        self.nano_usd().unwrap_or(HOLD_NANO_USD)
+        self.nano_usd().unwrap_or(LOST_NANO_USD)
     }
 }
 

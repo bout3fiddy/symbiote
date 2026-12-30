@@ -1,5 +1,5 @@
 use super::*;
-use symbiote_core::request::{CALL_MS_MAX, Charge, HOLD_NANO_USD, Sent};
+use symbiote_core::request::{CALL_MS_MAX, Charge, LOST_NANO_USD, Sent};
 use symbiote_engine::Origin;
 use symbiote_providers::budget::{Pace, store};
 
@@ -115,7 +115,7 @@ fn once(case: Sample) -> Result<()> {
     crate::pace::pass(&till.home, CALL_MS_MAX)?;
     let charge = till.pace.claim(&lost, Some(&[]))?;
     assert_eq!(charge, Some(Charge::Unknown));
-    paid += HOLD_NANO_USD;
+    paid += LOST_NANO_USD;
     assert_eq!(till.told()?, (paid, vec![nowhere]));
     till.pay(review, Charge::Answered(PRICE))?;
     paid += PRICE;

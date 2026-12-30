@@ -8,7 +8,7 @@ use std::fs;
 use std::path::Path;
 use symbiote_core::pace::DAY_MS;
 use symbiote_core::request::{
-    CALL_MS_MAX, Charge, GROUP_MS, HOLD_NANO_USD as HOLD, LISTED_MS, Listed, OPEN_MAX, Sent,
+    CALL_MS_MAX, Charge, GROUP_MS, LISTED_MS, LOST_NANO_USD as LOST, Listed, OPEN_MAX, Sent,
 };
 use symbiote_engine::database::{Database, rows};
 use symbiote_engine::process::MODEL_KEY;
@@ -70,7 +70,7 @@ pub(crate) fn booked_with(home: &Path, reopened: &Pace) -> Result<(u64, u32)> {
     let sql = "SELECT json_array(
         coalesce(sum(iif(charge = '\"unknown\"', ?1, nano_usd)), 0), count(*) - count(charge)
     ) FROM request";
-    let (nano_usd, open) = store(home).read(sql, [HOLD])?.pop().context("no sum")?;
+    let (nano_usd, open) = store(home).read(sql, [LOST])?.pop().context("no sum")?;
     let today = reopened.accounts()[MODEL_KEY].today;
     assert!(
         close(today.estimated_usd, nano_usd as f64 / 1e9),
@@ -129,7 +129,7 @@ fn never_listed() -> Result<()> {
         for _ in 0..2 {
             let closed = pace.claim(&open, list)?;
             assert_eq!(closed, Some(Charge::Unknown));
-            assert_eq!(booked(dir.path())?, (HOLD, 0), "an unknown charge was free");
+            assert_eq!(booked(dir.path())?, (LOST, 0), "an unknown charge was free");
         }
         goes_on(dir.path(), &own, open.id)?;
     }
@@ -158,7 +158,7 @@ fn goes_on(home: &Path, own: &Origin, unknown: u64) -> Result<()> {
         Ok(sent.id)
     };
     let (next, kept) = (pay(own)?, pay(&origin("a", 8))?);
-    assert_eq!(booked(home)?, (HOLD + 2 * PRICE, 0), "gave the hold back");
+    assert_eq!(booked(home)?, (LOST + 2 * PRICE, 0), "gave the hold back");
     let entered = "UPDATE request SET entered = 1 WHERE id IN (?1, ?2)";
     books.change(|db| Ok(db.execute(entered, [unknown, next])?))?;
     let far =
@@ -214,7 +214,7 @@ fn overlapping() -> Result<()> {
     for (nr, twin) in (1..).zip(&twins) {
         let closed = pace.claim(twin, Some(&rows[..1]))?;
         assert_eq!(closed, Some(Charge::Unknown), "guessed at the end");
-        assert_eq!(booked(dir.path())?.0, PRICE + 3 + nr * HOLD);
+        assert_eq!(booked(dir.path())?.0, PRICE + 3 + nr * LOST);
     }
     Ok(())
 }
