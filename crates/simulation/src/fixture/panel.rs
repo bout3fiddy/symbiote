@@ -37,6 +37,7 @@ pub(super) fn efficiency_pool_and_panel_replay() -> Result<()> {
     }
     kept_words(&repo, &mut plan, &snap)?;
     paused(&repo, &mut plan, &snap)?;
+    replaced(&repo, &mut plan, &snap)?;
     plan.standings = known;
     resumed(&repo, &mut plan, &snap)
 }
@@ -778,6 +779,7 @@ impl Model for Paused {
             let reason = match says.map(|(_, says)| *says) {
                 Some("pause") => return Err(BudgetStop("inference limit").into()),
                 Some("half") if is_open => "unsure",
+                Some("ambiguous") => "ambiguous",
                 Some("regression") => "regression",
                 _ => "supported",
             };
@@ -833,6 +835,37 @@ fn paused(repo: &Repo, plan: &mut Plan, snap: &Snapshot) -> Result<()> {
         let own: Vec<_> = own.map(|(_, is_open)| *is_open).collect();
         assert_eq!(own, vec![true; usize::from(due)], "paid {first} again");
     }
+    Ok(())
+}
+
+fn replaced(repo: &Repo, plan: &mut Plan, snap: &Snapshot) -> Result<()> {
+    plan.standings = Default::default();
+    let review = proposal(snap, None)?;
+    let origin = begun(repo, 13)?;
+    let sheet = || Sheet {
+        origin: Some(origin.clone()),
+        ..Default::default()
+    };
+    let model = Paused {
+        says: vec![(GLM, "half"), (KIMI, "ambiguous"), (DEEPSEEK, "pause")],
+        ..Default::default()
+    };
+    let sandbox = Disposable::new(sample(Runtime::Bun))?;
+    let mut team = Team { model, sandbox };
+    let mut stopped = sheet();
+    let fault = team.execute(&review, plan, snap, &mut stopped).unwrap_err();
+    assert!(fault.is::<BudgetStop>());
+    let asked = team.model.asked.iter().map(|(who, _)| who.as_str());
+    assert!(asked.eq([ERGO, GLM, KIMI, DEEPSEEK]));
+    for who in &stopped.over {
+        let over = "DELETE FROM talk WHERE run = ?1 AND who = ?2";
+        assert_eq!(repo.write(over, (origin.run, who))?, 1);
+    }
+    team.model.asked.clear();
+    team.model.says = vec![(GLM, "ambiguous"), (DEEPSEEK, "ambiguous")];
+    let reply = team.execute(&review, plan, snap, &mut sheet())?;
+    assert_eq!(team.model.asked, [(DEEPSEEK.to_owned(), false)]);
+    assert!(reply == Reply::Review(false));
     Ok(())
 }
 

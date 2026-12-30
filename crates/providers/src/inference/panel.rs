@@ -276,6 +276,7 @@ fn settle(
             .all(|own| own.votes.len() + own.silent.len() > 0)
     );
     let is_open = |ballot: &Ballot| ballot.verdict().is_none();
+    let mut vacant = None;
     while ballots.iter().any(is_open) {
         let is_seat = |gone: &str| seats.iter().flatten().any(|seat| seat.2 && seat.0 == gone);
         let silent = ballots.iter().filter(|ballot| is_open(ballot));
@@ -310,6 +311,18 @@ fn settle(
             let payload = disputed(ballots, &task.plan.target, stage);
             vote(model, Exchange { who, ..task }, voter, &payload, &mut local)
         };
+        if who == LAST
+            && let Some(by) = &gone
+        {
+            let by = vacant.get_or_insert_with(|| by.clone());
+            if let Ok(votes) = &said
+                && votes.iter().any(Option::is_some)
+            {
+                let replaced = [CHANGES, STILL].map(|role| named(role, by, stage));
+                sheet.over.retain(|name| !replaced.contains(name));
+                vacant = None;
+            }
+        }
         if let Some(call) = local.meter.calls.first_mut() {
             call.instead_of = gone;
         }
@@ -509,13 +522,7 @@ fn closely(
         local.over.extend(sheet.over);
     }
     let (left, right) = (left?, right?);
-    let [has_left, has_right] = [&left, &right].map(|said| said.iter().any(Option::is_some));
-    let said: Said = left.into_iter().zip(right).map(joined).collect();
-    if has_left != has_right && said.iter().all(Option::is_none) {
-        let missing = [worse.who, still.who][usize::from(has_left)];
-        local.over.push(named(missing, voter, changes));
-    }
-    Ok(said)
+    Ok(left.into_iter().zip(right).map(joined).collect())
 }
 
 fn halves(who: &str) -> [&'static str; 2] {
