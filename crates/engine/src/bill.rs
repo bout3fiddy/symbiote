@@ -44,12 +44,10 @@ impl Trace {
             let mut calls = stage.meter.calls.iter_mut();
             if let Some(call) = calls.find(|call| call.request == Some(bill.id)) {
                 let booked = bill.charge.booked_nano_usd();
-                if call.reported_usd.is_some() || call.estimated_nano_usd == Some(booked) {
-                    return Ok(Some(false));
-                }
-                let interrupted =
-                    stage.result == "interrupted" || call.reason.as_deref() == Some("interrupted");
-                if call.estimated_nano_usd.is_some() && (call.shared_cost || !interrupted) {
+                if call.reported_usd.is_some()
+                    || call.estimated_nano_usd == Some(booked)
+                    || (call.estimated_nano_usd.is_some() && call.shared_cost)
+                {
                     return Ok(Some(false));
                 }
                 call.estimated_nano_usd = Some(booked);
@@ -58,6 +56,9 @@ impl Trace {
             if stage.started_ms == bill.attempt {
                 own = Some(stage);
             }
+        }
+        if bill.charge == Charge::Refused {
+            return Ok(Some(false));
         }
         let own = own.with_context(|| format!("charge {} has no attempt", bill.id))?;
         assert_eq!(own.started_ms, bill.attempt);
