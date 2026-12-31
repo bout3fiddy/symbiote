@@ -1243,6 +1243,7 @@ impl Round {
     fn compare(&self, repo: &Repo, run: &Trace, sheet: &mut Sheet) -> Result<()> {
         assert_eq!(run.run.id, self.ticket.id);
         assert!(sheet.changed_proofs.is_none());
+        sheet.passed.clear();
         sheet.separated = sheet.proves_again && reviewed(run).is_some();
         sheet.changed_proofs = sheet.separated.then(Vec::new);
         sheet.baseline_before = repo.baseline(&self.plan)?;
@@ -1386,9 +1387,7 @@ impl Round {
             _ => Outcome::Regression,
         };
         let changed = self.changed(&step, &mut reply, &mut sheet);
-        state::measured(db, &self.plan, &mut sheet)?;
-        let attempts = &mut self.next.attempts;
-        attempts.observe(&step, &mut reply, &mut sheet, &self.plan);
+        self.observe(db, &step, &mut reply, &mut sheet)?;
         self.adopt(db, &mut reply, &mut sheet)?;
         let revise = self
             .ticket
@@ -1418,6 +1417,37 @@ impl Round {
         assert!(!is_judged || self.row.is_some());
         let approval = self.next.attempts.approval.take_if(|_| is_judged);
         Ok(approval.map(|sheet| (Reply::Judge(true), sheet)))
+    }
+
+    fn observe(
+        &mut self,
+        db: &Saving<'_>,
+        step: &Step,
+        reply: &mut Reply,
+        sheet: &mut Sheet,
+    ) -> Result<()> {
+        state::measured(db, &self.plan, sheet)?;
+        let attempts = &mut self.next.attempts;
+        let passed = attempts.held.as_ref().filter(|held| {
+            let prefix = format!("{:?} ", self.plan.recipe.runtime);
+            matches!(step, Step::Verify(_))
+                && held
+                    .strip_prefix(&prefix)
+                    .is_some_and(|command| sheet.passed.iter().any(|ran| ran == command))
+        });
+        let passed = passed.cloned();
+        attempts.observe(step, reply, sheet, &self.plan);
+        if let Some(held) = passed
+            && attempts.held.is_none()
+            && matches!(reply, Reply::Verify { checks: true, .. })
+            && sheet.shared.is_none()
+            && !sheet.meter.differential_pass
+        {
+            assert_eq!(self.ticket.base, self.plan.base);
+            assert!(sheet.passed.is_empty());
+            state::release_held(db, &self.plan.base.head, &held)?;
+        }
+        Ok(())
     }
 
     fn drop_row(&mut self, db: &Saving<'_>, end: Outcome, is_cut: bool) -> Result<()> {

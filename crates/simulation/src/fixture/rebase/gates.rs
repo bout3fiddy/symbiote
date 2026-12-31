@@ -15,6 +15,7 @@ const WIDE_RULE: &str = "import { test, expect } from 'bun:test'\n\
 pub(super) fn replay(case: Sample) -> Result<()> {
     let all = [
         per_job,
+        skipped_parent,
         distinct_failures,
         shared_failure,
         |case| mixed_regression(case, true),
@@ -1258,6 +1259,7 @@ fn per_job(case: Sample) -> Result<()> {
         NoLog,
         Same,
         Missing,
+        AllSkipped,
         Pending,
         Cancelled,
         CancelledRun,
@@ -1517,6 +1519,36 @@ impl Pull {
     }
 }
 
+fn skipped_parent(case: Sample) -> Result<()> {
+    let dir = tempdir()?;
+    let (repo, [first, second, third, fourth]) = queued::pending(dir.path(), case)?;
+    let mut host = MemHost::at(repo.base()?.head);
+    let one = Pull::publish(&repo, &mut host, first)?;
+    let two = Pull::publish(&repo, &mut host, second)?;
+    let three = Pull::publish(&repo, &mut host, third)?;
+    let four = Pull::publish(&repo, &mut host, fourth)?;
+    let shared = Trial::SkippedParent("fresh");
+    one.retry(&repo, shared)?;
+    two.retry(&repo, Trial::SkippedParent("other"))?;
+    let failed = one.jobs(&repo)?;
+    assert_eq!(failed["candidate"][0]["parent_status"], "absent");
+    assert_eq!(failed["parent"][0]["name"], "1 / default");
+    assert_eq!(failed["passed"], json!([]));
+    assert_ne!(
+        failed["candidate"][0]["fingerprint"],
+        two.jobs(&repo)?["candidate"][0]["fingerprint"]
+    );
+    three.retry(&repo, Trial::Passed("third"))?;
+    let name = format!("1 / {PULL_JOB}");
+    let passed = json!([symbiote_core::clipped(&name, 128)]);
+    assert_eq!(three.jobs(&repo)?["passed"], passed);
+    assert!(open_bugs(&repo, false)?.is_empty());
+    four.parked(&repo, shared)?;
+    assert_eq!(four.jobs(&repo)?, failed);
+    assert_eq!(open_bugs(&repo, false)?.len(), 1);
+    Ok(())
+}
+
 fn distinct_failures(case: Sample) -> Result<()> {
     let dir = tempdir()?;
     let (repo, [first, second]) = queued::pending(dir.path(), case)?;
@@ -1615,12 +1647,20 @@ fn mixed_regression(case: Sample, explained: bool) -> Result<()> {
 fn unknown_failure(case: Sample) -> Result<()> {
     let dir = tempdir()?;
     let (repo, [first, second]) = queued::pending(dir.path(), case)?;
+    let file = repo.state_dir.join("github.json");
+    let mut policy: Value = serde_json::from_slice(&fixture_bytes(&file)?)?;
+    assert!(policy["verifier_sha256"].is_string());
+    policy["default_checks"] = json!([]);
+    fs::write(file, serde_json::to_vec(&policy)?)?;
+    assert!(repo.github_policy()?.required("main").is_empty());
+    assert_eq!(repo.github_policy()?.required("proposal"), ["tests"]);
     let mut host = MemHost::at(repo.base()?.head);
     let one = Pull::publish(&repo, &mut host, first)?;
     Pull::publish(&repo, &mut host, second)?.seed(&repo, false)?;
     let retry = one.poll(&repo, Trial::UnknownGreen)?;
     let jobs = one.jobs(&repo)?;
     assert_eq!(jobs["candidate"][0]["parent_status"], "absent");
+    assert_eq!(jobs["candidate"][1]["name"], "1 / optional");
     assert_eq!(jobs["candidate"][1]["parent_status"], "unknown");
     assert_eq!(retry["rerun"], true);
     assert_eq!(retry["pending"]["tries"], 1);

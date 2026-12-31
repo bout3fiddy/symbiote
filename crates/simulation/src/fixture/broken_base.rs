@@ -202,23 +202,28 @@ fn waits(case: Sample) -> Result<()> {
 const RED_MS: u64 = 15 * 60 * 1000;
 const STAMP: &str = "SELECT json_quote(at_ms) FROM baseline_seen WHERE instr(key, ' ') > 0";
 const WAKE: &str = "UPDATE line SET after_ms = 0 WHERE kind = 'fix' AND state = 'waiting'";
+const DEFERRED: &str = "SELECT json_array(run, after_ms) FROM line
+    WHERE kind = 'fix' AND state = 'waiting' AND after_ms > 0
+        AND body ->> '$.attempts.held' = 'Bun bun run typecheck' ORDER BY run";
+const RELEASED: &str = "SELECT json_quote(run) FROM line
+    WHERE kind = 'fix' AND state = 'waiting' AND after_ms = 0
+        AND json_type(body, '$.attempts.held') = 'null' ORDER BY run";
 
 fn expires(case: Sample, legacy: bool) -> Result<()> {
     let dir = tempdir()?;
     let repo = init(dir.path(), case)?;
     let switch = tempdir()?;
     let green = switch.path().join("green");
-    let test = format!("test -f '{}' || exit 3", green.display());
-    let mut manifest: Value = serde_json::from_str(LINTED)?;
-    manifest["scripts"]["typecheck"] = json!(test);
-    intent::commit(&repo, case.manifest, Some(&manifest.to_string()))?;
+    let red = switch.path().join("red");
+    switch_checks(&repo, case.manifest, &green, &red)?;
     let base = repo.base()?;
     let mut team = Team {
         model: resume::AnyStage(case, "supported"),
         sandbox: Disposable::new(case)?,
     };
     let mut runs = vec![];
-    for nr in 0..3 {
+    let count = if legacy { 7 } else { 3 };
+    for nr in 0..count {
         let mut bug = resume::found(case, None)?;
         let claim = bug.claim.as_mut().context("missing claim")?;
         claim.probe.push_str(&format!("\nconst variant = {nr}\n"));
@@ -242,6 +247,14 @@ fn expires(case: Sample, legacy: bool) -> Result<()> {
     }
     fs::write(green, "")?;
     assert_eq!(repo.write(WAKE, [])?, runs.len());
+    if !legacy {
+        let saved = checkpoint::Checkpoint::save(&repo, 0, &Held::new())?;
+        let failure = "other.test.ts:\n(fail) unrelated\nRan 1 test across 1 file.\n";
+        fs::write(&red, failure)?;
+        canary(&saved, &mut team, &runs, true)?;
+        fs::remove_file(red)?;
+        canary(&saved, &mut team, &runs, false)?;
+    }
     for nr in 0..runs.len() {
         let ready = round(&repo, &mut team, true)?.context("never resumed")?;
         assert_eq!(ready.outcome, Outcome::Ready);
@@ -249,7 +262,9 @@ fn expires(case: Sample, legacy: bool) -> Result<()> {
         assert!(runs.contains(&ready.ticket.id));
         if nr == 0 {
             assert_eq!(ready.ticket.id, runs[0]);
-            assert_eq!(repo.write(WAKE, [])?, 2);
+            assert_eq!(repo.read::<u64>(RELEASED, [])?, runs[1..]);
+            assert_eq!(repo.write(WAKE, [])?, if legacy { 6 } else { 2 });
+            parallel(&repo, &mut team, &runs[1..])?;
         }
     }
     assert_eq!(repo.write(WAKE, [])?, 0);
@@ -259,6 +274,96 @@ fn expires(case: Sample, legacy: bool) -> Result<()> {
     approved.sort_unstable();
     assert_eq!(approved, runs);
     assert!(repo.read::<u64>(STAMP, [])?.is_empty());
+    Ok(())
+}
+
+fn switch_checks(repo: &Repo, path: &str, green: &Path, red: &Path) -> Result<()> {
+    assert_ne!(green, red);
+    assert!(!green.try_exists()?);
+    assert!(!red.try_exists()?);
+    let test = format!("test -f '{}' || exit 3", green.display());
+    let suite = format!(
+        "if test -f '{0}'; then cat '{0}'; exit 1; fi",
+        red.display()
+    );
+    let mut manifest: Value = serde_json::from_str(LINTED)?;
+    manifest["scripts"]["typecheck"] = json!(test);
+    manifest["scripts"]["test"] = json!(suite);
+    intent::commit(repo, path, Some(&manifest.to_string()))
+}
+
+fn canary(
+    saved: &checkpoint::Checkpoint,
+    team: &mut impl Workers,
+    runs: &[u64],
+    differential: bool,
+) -> Result<()> {
+    let dir = tempdir()?;
+    let (repo, (_, mut held)) = saved.open(dir.path())?;
+    let mut emit = |_| {};
+    let mut controller = intent::controller(&repo, &mut emit);
+    let task = controller
+        .pick(&mut held, team.models())?
+        .context("missing canary")?;
+    assert_eq!(task.run, runs[0]);
+    assert_eq!(task.resource().map(|r| r.0), Some(Slot::Verify));
+    let before = repo.read::<(u64, u64)>(DEFERRED, [])?;
+    assert_eq!(before.len(), 2);
+    assert_eq!([before[0].0, before[1].0], runs[1..]);
+    if !differential {
+        let update = "UPDATE line SET body = json_set(body, '$.update', json('{}'))
+            WHERE kind = 'bug' AND id = (SELECT record ->> '$.run.bug' FROM run WHERE id = ?1)";
+        assert_eq!(repo.write(update, [runs[2]])?, 1);
+    }
+    assert!(controller.work(task, team)?.is_continue());
+    let verify = "SELECT record FROM stage WHERE run = ?1 AND record ->> '$.action' = 'verify'";
+    let stages = repo.read::<Value>(verify, [runs[0]])?;
+    assert_eq!(stages.len(), 1);
+    assert_eq!(stages[0]["result"], "passed");
+    assert_eq!(
+        stages[0]["meter"]["differential_pass"] == true,
+        differential
+    );
+    let baseline = "SELECT json_quote(key) FROM baseline WHERE instr(key, ' ') > 0";
+    assert!(repo.read::<String>(baseline, [])?.is_empty());
+    assert!(repo.read::<u64>(STAMP, [])?.is_empty());
+    let deferred = repo.read::<(u64, u64)>(DEFERRED, [])?;
+    let released = repo.read::<u64>(RELEASED, [])?;
+    if differential {
+        assert_eq!(deferred, before);
+        assert!(released.is_empty());
+    } else {
+        assert_eq!(deferred, [before[1]]);
+        assert_eq!(released, [runs[1]]);
+    }
+    Ok(())
+}
+
+fn parallel(repo: &Repo, team: &mut impl Workers, peers: &[u64]) -> Result<()> {
+    let mut controller = Controller {
+        repo,
+        options: Options {
+            can_ask: false,
+            checks: Some(true),
+            ..options()
+        },
+        emit: &mut |_| {},
+    };
+    let mut held = Held::new();
+    let mut tasks = vec![];
+    assert!(matches!(peers.len(), 2 | 6));
+    for _ in peers {
+        let task = controller
+            .pick(&mut held, team.models())?
+            .context("missing peer")?;
+        assert_eq!(task.resource().map(|r| r.0), Some(Slot::Verify));
+        tasks.push(task);
+    }
+    assert_eq!(held.keys().copied().collect::<Vec<_>>(), peers);
+    assert_eq!(tasks.len(), peers.len());
+    for task in tasks {
+        assert!(controller.work(task, team)?.is_continue());
+    }
     Ok(())
 }
 
@@ -314,6 +419,8 @@ fn still_red(repo: &Repo, team: &mut Team<resume::AnyStage, Disposable>, id: u64
     let stamps = repo.read::<u64>(STAMP, [])?;
     assert_eq!(stamps.len(), 1);
     assert!(stamps[0] >= start);
+    assert_eq!(repo.read::<(u64, u64)>(DEFERRED, [])?.len(), 3);
+    assert!(repo.read::<u64>(RELEASED, [])?.is_empty());
     assert_eq!(repo.write(WAKE, [])?, 3);
     assert!(round(repo, team, false)?.is_none());
     assert_eq!(repo.read::<u64>(STAMP, [])?, stamps);

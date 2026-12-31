@@ -510,9 +510,9 @@ impl Github {
             for job in page(&data, "check_runs")? {
                 let name = field(job, "name")?;
                 let key = format!("{workflow} / {name}");
-                let unique = seen.insert(name);
-                let completed = job["status"] == "completed";
-                let verdict = matches!(job["conclusion"].as_str(), Some("success" | "failure"));
+                let (unique, completed) = (seen.insert(name), job["status"] == "completed");
+                let end = job["conclusion"].as_str();
+                let verdict = matches!(end, Some("success" | "failure" | "skipped"));
                 if !name.trim().is_empty() && (!unique || !completed || !verdict) {
                     results.unsettled.insert(key.clone());
                 }
@@ -524,11 +524,11 @@ impl Github {
                     self.incomplete |= comparison;
                     continue;
                 }
-                if resolved && job["conclusion"] == "success" && (!comparison || unique) {
+                if resolved && end == Some("success") && (!comparison || unique) {
                     results.passed.insert(key);
                     continue;
                 }
-                if job["conclusion"] != "failure" {
+                if end != Some("failure") {
                     continue;
                 }
                 if other.is_some_and(|checks| {

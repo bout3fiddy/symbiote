@@ -428,6 +428,24 @@ impl Repo {
     }
 }
 
+pub(crate) fn release_held(db: &Saving<'_>, head: &str, held: &str) -> Result<()> {
+    assert!(!head.is_empty());
+    assert!(held.contains(' '));
+    let sql = "UPDATE line SET body = json_set(body, '$.attempts.held', json('null')),
+            after_ms = 0
+        WHERE kind = 'fix' AND state = 'waiting' AND body ->> '$.attempts.held' = ?1
+            AND NOT EXISTS (
+                SELECT 1 FROM baseline
+                WHERE key = ?2 || ':' || ?1 AND json_array_length(failures) > 0
+            )
+            AND NOT EXISTS (
+                SELECT 1 FROM run JOIN line AS bug ON bug.id = run.record ->> '$.run.bug'
+                WHERE run.id = line.run AND bug.body ->> '$.update' IS NOT NULL
+            )";
+    db.execute(sql, (held, head))?;
+    Ok(())
+}
+
 pub(crate) fn measured(db: &Saving<'_>, plan: &Plan, sheet: &mut Sheet) -> Result<()> {
     if let Some(failures) = sheet.baseline_observed.take() {
         observed(db, &plan.key(), &failures)?;

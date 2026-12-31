@@ -578,6 +578,7 @@ pub(crate) enum Trial {
     Distinct,
     NoLog,
     Passed(&'static str),
+    SkippedParent(&'static str),
     Green,
     MixedGreen,
     UnknownGreen,
@@ -606,7 +607,7 @@ impl Trial {
                 unknown["output"]["summary"] = json!("(fail) optional");
                 jobs.push(unknown);
             } else {
-                jobs.push(job(27, "optional", "skipped"));
+                jobs.push(job(27, "optional", "cancelled"));
             }
         }
         if let Self::Passed(test) = self {
@@ -622,6 +623,9 @@ impl Trial {
             }
         }
         if suite == 2 {
+            if matches!(self, Self::SkippedParent(_) | Self::Passed(_)) {
+                jobs.push(job(28, PULL_JOB, "skipped"));
+            }
             let green = matches!(
                 self,
                 Self::Green | Self::MixedGreen | Self::UnknownGreen | Self::DeletedGreen
@@ -631,10 +635,10 @@ impl Trial {
         } else {
             let mut failed = job(21, PULL_JOB, "failure");
             if self != Self::NoLog {
-                let test = if self == Self::Distinct {
-                    "other"
-                } else {
-                    "fresh"
+                let test = match self {
+                    Self::SkippedParent(test) => test,
+                    Self::Distinct => "other",
+                    _ => "fresh",
                 };
                 failed["output"]["summary"] = json!(format!("(fail) {test}"));
             }
@@ -650,6 +654,7 @@ pub(crate) enum Parent {
     NoLog,
     Same,
     Missing,
+    AllSkipped,
     Pending,
     Cancelled,
     CancelledRun,
@@ -685,6 +690,9 @@ impl Parent {
             return vec![a];
         }
         assert_eq!(suite, 2);
+        if self == AllSkipped {
+            return vec![job(22, "default", "skipped"), job(23, "alpha", "skipped")];
+        }
         let mut jobs = vec![job(22, "beta", "failure")];
         if self != Missing {
             let end = match self {
