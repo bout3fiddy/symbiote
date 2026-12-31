@@ -249,8 +249,9 @@ impl Machine for Pressure {
         Ok(std::env::temp_dir().join(format!("check-pressure-{}", std::process::id())))
     }
 
-    fn check_bytes(&self) -> u64 {
-        FREE_BYTES.load(Ordering::SeqCst) as u64
+    fn check_room(&self) -> (u64, u64) {
+        let free = FREE_BYTES.load(Ordering::SeqCst) as u64;
+        (free, u64::MAX)
     }
 
     fn call(

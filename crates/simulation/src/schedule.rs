@@ -17,6 +17,7 @@ pub(super) fn replay() {
     crowded_wave();
     check_pressure();
     recheck_turns();
+    delayed_peaks();
     queue_pressure();
     predicted_visits();
     retry_delays();
@@ -552,4 +553,60 @@ fn isolated(rows: &[Collected]) {
     let mut advisory = rows[1].clone();
     advisory.is_urgent = true;
     assert_eq!(Left::of(&[advisory], &[2], 3).why, Why::Urgent);
+}
+
+fn delayed_peaks() {
+    use symbiote_core::schedule::CheckWindow;
+
+    const MIB: u64 = 1024 * 1024;
+    let window = CheckWindow::load([0, 0], 8);
+    let limit = 5995 * MIB;
+    assert_eq!(window.reserved(0, 0), 1);
+    assert_eq!(window.reserved(limit, limit), 1);
+    assert_eq!(window.reserved(8704 * MIB - 1, 8704 * MIB - 1), 1);
+    assert_eq!(window.reserved(8704 * MIB, 8704 * MIB), 2);
+    for delay in [0, 1, 41, 43, 99] {
+        let old = pressure_run(window, limit, delay, false);
+        let guarded = pressure_run(window, limit, delay, true);
+        assert!(old > limit);
+        assert_eq!(guarded, 3800 * MIB);
+        assert_eq!(pressure_run(window, 9000 * MIB, delay, true), old);
+    }
+}
+
+fn pressure_run(
+    window: symbiote_core::schedule::CheckWindow,
+    limit: u64,
+    delay: usize,
+    reserve: bool,
+) -> u64 {
+    const MIB: u64 = 1024 * 1024;
+    const LIFE: usize = 240;
+    let mut started = [None; 2];
+    let mut peak = 0;
+    for tick in 0..2 * LIFE {
+        let mut busy = 0;
+        let mut used = 0;
+        for start in started.iter_mut().take(1 + usize::from(tick >= delay)) {
+            let free = limit.saturating_sub(used);
+            let slots = if reserve {
+                window.reserved(free, limit)
+            } else {
+                window.slots(free)
+            };
+            if start.is_none() && busy < slots {
+                *start = Some(tick);
+            }
+            if let Some(at) = *start
+                && tick - at < LIFE
+            {
+                busy += 1;
+                used += if tick - at < 120 { 512 } else { 3800 } * MIB;
+            }
+        }
+        peak = peak.max(used);
+    }
+    assert!(started.iter().all(Option::is_some));
+    assert!(started[1].is_some_and(|at| at <= LIFE));
+    peak
 }

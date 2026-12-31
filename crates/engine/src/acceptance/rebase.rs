@@ -430,16 +430,17 @@ impl Repo {
         };
         let is_ended = matches!(step, Step::Stop(_) | Step::Publish(_));
         if !is_ended && (trace.is_full() || job.left.is_given_up()) {
-            let last = trace
-                .prior_attempts
-                .last()
-                .and_then(|s| s.meter.verified.as_deref());
+            let attempt = trace.prior_attempts.last();
+            let last = attempt.and_then(|s| s.meter.verified.as_deref());
             let end = if matches!(last, Some(Verified::Broken)) {
                 Outcome::Interrupted
             } else {
                 Outcome::Stale
             };
             return Ok(Some(Step::Stop(end)));
+        }
+        if matches!(step, Step::Verify(_)) && trace.exhausted_verification() {
+            return Ok(Some(Step::Stop(Outcome::Interrupted)));
         }
         Ok(Some(step))
     }

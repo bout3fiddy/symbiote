@@ -260,6 +260,7 @@ pub(super) struct Shelf;
 const TAKEN: i32 = 75;
 const NEWEST: &str = "talk-newest";
 
+static LIMIT: AtomicUsize = AtomicUsize::new(usize::MAX);
 static MEMORY: AtomicUsize = AtomicUsize::new(usize::MAX);
 static CHECKS: AtomicUsize = AtomicUsize::new(0);
 static MOST: AtomicUsize = AtomicUsize::new(0);
@@ -275,8 +276,9 @@ thread_local! {
 }
 
 impl Machine for Shelf {
-    fn check_bytes(&self) -> u64 {
-        MEMORY.load(Ordering::SeqCst) as u64
+    fn check_room(&self) -> (u64, u64) {
+        let free = MEMORY.load(Ordering::SeqCst) as u64;
+        (free, LIMIT.load(Ordering::SeqCst) as u64)
     }
 
     fn cleaning_lock(&self) -> Result<fs::File> {
@@ -443,16 +445,17 @@ fn shelf(case: Sample) -> Result<()> {
         assert_eq!(MOST.load(Ordering::SeqCst), most, "checks at once");
     }
     two_projects(&plan, snapshot.path(), turns)?;
-    MEMORY.store(1024 * 1024 * 1024, Ordering::SeqCst);
-    two_projects(&plan, snapshot.path(), 1)?;
-    MEMORY.store(1536 * 1024 * 1024, Ordering::SeqCst);
-    two_projects(&plan, snapshot.path(), 1)?;
-    MEMORY.store(2048 * 1024 * 1024, Ordering::SeqCst);
-    two_projects(&plan, snapshot.path(), light.min(2))?;
-    MEMORY.store(2560 * 1024 * 1024, Ordering::SeqCst);
-    two_projects(&plan, snapshot.path(), light.min(2))?;
-    MEMORY.store(0, Ordering::SeqCst);
-    two_projects(&plan, snapshot.path(), 1)?;
+    for (limit, slots) in [(5995, 1), (8704, 2)] {
+        LIMIT.store(limit * 1024 * 1024, Ordering::SeqCst);
+        let width = turns.min(slots);
+        assert_eq!(symbiote_providers::machine::check_slots(&Shelf)?, width);
+        two_projects(&plan, snapshot.path(), width)?;
+    }
+    LIMIT.store(usize::MAX, Ordering::SeqCst);
+    for (free, slots) in [(1024, 1), (1536, 1), (2048, 2), (2560, 2), (0, 1)] {
+        MEMORY.store(free * 1024 * 1024, Ordering::SeqCst);
+        two_projects(&plan, snapshot.path(), light.min(slots))?;
+    }
     drop(cleaning);
     check_failures(&plan, snapshot.path(), turns)
 }

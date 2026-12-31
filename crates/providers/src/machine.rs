@@ -101,7 +101,7 @@ pub trait Machine: Sync {
         locks()
     }
 
-    fn check_bytes(&self) -> u64 {
+    fn check_room(&self) -> (u64, u64) {
         let read = |file: &Path| {
             let bytes = symbiote_engine::bounded(file, NOTE_BYTES_MAX).ok()?;
             String::from_utf8(bytes).ok()
@@ -116,7 +116,7 @@ pub trait Machine: Sync {
         let slice = Path::new("/sys/fs/cgroup/checks.slice");
         let bytes = |name| field(&slice.join(name), "");
         let Some(limit) = bytes("memory.max") else {
-            return available;
+            return (available, 0);
         };
         let usage = bytes("memory.current").unwrap_or_default();
         let cache = field(&slice.join("memory.stat"), "inactive_file ").unwrap_or_default();
@@ -124,7 +124,7 @@ pub trait Machine: Sync {
         assert!(left >= limit.saturating_sub(usage));
         assert!(left <= limit.saturating_sub(usage).saturating_add(cache));
         assert!(left <= limit);
-        available.min(left)
+        (available.min(left), limit)
     }
 
     fn talk_lock(&self, name: &str) -> Result<File> {
@@ -722,7 +722,8 @@ fn window(home: &Path, turns: usize) -> Result<(File, CheckWindow)> {
 pub fn check_slots(machine: &dyn Machine) -> Result<usize> {
     let turns = symbiote_engine::check_turns()?;
     let (_, current) = window(&machine.check_home()?, turns)?;
-    let slots = current.slots(machine.check_bytes());
+    let (available, limit) = machine.check_room();
+    let slots = current.reserved(available, limit);
     assert!(slots > 0);
     assert!(slots <= turns);
     Ok(slots)
@@ -748,7 +749,8 @@ fn turn(machine: &dyn Machine) -> Result<(Lease, usize, usize)> {
         assert!(busy <= turns);
         assert!(free.is_some() == (busy < turns));
         let (_, current) = window(&home, turns)?;
-        let slots = current.slots(machine.check_bytes());
+        let (available, limit) = machine.check_room();
+        let slots = current.reserved(available, limit);
         assert!(slots > 0);
         assert!(slots <= turns);
         if busy < slots
@@ -772,7 +774,7 @@ fn finished(machine: &dyn Machine, slots: usize, output: &Result<Vec<u8>>) -> Re
     let turns = symbiote_engine::check_turns()?;
     let (file, mut current) = window(&machine.check_home()?, turns)?;
     let before = current;
-    current.finish(slots, result, turns, machine.check_bytes());
+    current.finish(slots, result, turns, machine.check_room().0);
     if current != before {
         let saved = current.save();
         assert!(CheckWindow::load(saved, turns) == current);
@@ -798,8 +800,6 @@ pub(crate) fn check(machine: &dyn Machine, plan: &Plan, root: &Path) -> Result<V
         secs: CHECK_SECS_MAX,
         is_online: false,
     };
-    let files = archive(root)?;
-    assert!(!files.is_empty());
     let _build = if plan.recipe.build.is_empty() {
         None
     } else {
@@ -809,6 +809,8 @@ pub(crate) fn check(machine: &dyn Machine, plan: &Plan, root: &Path) -> Result<V
         Some(build)
     };
     let (_turn, place, slots) = turn(machine)?;
+    let files = archive(root)?;
+    assert!(!files.is_empty());
     let name = check_name(&plan.project, place);
     if names(machine)?.contains(&name) {
         Copy::known(machine, name.clone()).drop()?;

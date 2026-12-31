@@ -86,6 +86,11 @@ impl Room {
 }
 
 impl Machine for Room {
+    fn check_room(&self) -> (u64, u64) {
+        const TWO_CHECKS: u64 = 8704 * 1024 * 1024;
+        (TWO_CHECKS, TWO_CHECKS)
+    }
+
     fn call(&self, args: &[&str], input: Vec<u8>, kept: [usize; 2], secs: u64) -> Result<Ran> {
         assert!(
             args != ["list"] || !copies::FULL.get(),

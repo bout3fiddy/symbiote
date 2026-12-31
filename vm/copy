@@ -13,7 +13,16 @@ idle_mb=2048
 reserve_mb=1536
 ended=/run/copy-idle.ended
 checks=/run/copy-checks.lock
-guard='exec "$@"'
+memory=infinity
+guard='
+"$@"
+status=$?
+group=$(sed -n "s|^0::||p" /proc/self/cgroup)
+peak=/sys/fs/cgroup$group/memory.peak
+if [ -n "$group" ] && [ -r "$peak" ]; then
+    read -r bytes <"$peak" && logger -t copy -- "${group##*/} peak_bytes=$bytes exit=$status"
+fi
+exit "$status"'
 owner=-
 
 at() {
@@ -64,6 +73,18 @@ is_base() {
     [ "$(btrfs property get -ts "$1" ro)" = ro=true ]
 }
 
+check_memory() {
+    file=/sys/fs/cgroup/checks.slice/memory.max
+    [ -r "$file" ] || return 0
+    read -r limit <"$file" || return 0
+    case $limit in "" | *[!0-9]*) return 0 ;; esac
+    usable=$((limit - 512 * 1024 * 1024))
+    [ "$usable" -gt 0 ] || return 0
+    slots=$((usable / (4 * 1024 * 1024 * 1024)))
+    [ "$slots" -gt 0 ] || slots=1
+    memory=$((usable / slots))
+}
+
 run() {
     slice=$1 name=$2 copy=$3 net=$4 secs=$5
     shift 5
@@ -92,7 +113,8 @@ run() {
     own=/home/agent/project/.venv/bin:/home/agent/venv/bin
     tools=$own:/opt/tools/bin:/opt/tools/node/bin:/usr/local/cargo/bin:/usr/local/go/bin
     exec systemd-run --quiet --scope --collect --slice="$slice" \
-        --unit="copy-$name.$$" -p TimeoutStopSec=5 -p TasksMax=2048 -p OOMPolicy=kill -- \
+        -p "MemoryMax=$memory" --unit="copy-$name.$$" \
+        -p TimeoutStopSec=5 -p TasksMax=2048 -p OOMPolicy=kill -- \
         /bin/sh -c "$guard" "$owner" \
         timeout --kill-after=5 "$secs" \
         bwrap --unshare-ipc --unshare-pid --unshare-uts --unshare-cgroup \
@@ -180,6 +202,7 @@ case "$verb $#" in
             run) slice=agents ;;
             check)
                 slice=checks
+                check_memory
                 exec 7>>"$checks"
                 flock --shared 7
                 touch "$ended"

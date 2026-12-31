@@ -197,7 +197,7 @@ const RETRY_GROWTH: u64 = 2;
 const CUT_OFF_SECS: [u64; 2] = [60, RETRY_SECS_MAX];
 const HUNT_EIGHTHS: usize = 3;
 const FAST_STARTS: u64 = 3;
-const CUT_OFFS_MAX: u32 = 1 + CUT_OFF_SECS.len() as u32;
+pub const CUT_OFFS_MAX: u32 = 1 + CUT_OFF_SECS.len() as u32;
 
 const _: () = {
     assert!(INTERRUPTS_MAX > 0);
@@ -444,6 +444,17 @@ impl CheckWindow {
         assert!((1..=WORKERS_MAX).contains(&self.cap));
         assert!(self.clean < Self::CLEAN_ROUNDS * self.cap);
         [self.cap as u8, self.clean as u8]
+    }
+
+    pub fn reserved(self, free: u64, limit: u64) -> usize {
+        const CHECK_BYTES: u64 = 4 * 1024 * 1024 * 1024;
+        const MARGIN_BYTES: u64 = 512 * 1024 * 1024;
+        let usable = limit.saturating_sub(MARGIN_BYTES);
+        let places = (usable / CHECK_BYTES).clamp(1, WORKERS_MAX as u64);
+        let slots = self.slots(free).min(places as usize);
+        assert!(slots > 0 && slots <= self.cap);
+        assert!(slots == 1 || slots as u64 * CHECK_BYTES <= usable);
+        slots
     }
 
     pub fn slots(self, bytes: u64) -> usize {

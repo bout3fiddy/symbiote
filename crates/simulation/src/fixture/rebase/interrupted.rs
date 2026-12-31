@@ -16,9 +16,10 @@ const DAMAGES: [&str; 4] = [
 ];
 
 pub(super) fn replay(case: Sample) -> Result<()> {
-    let all: [fn(Sample) -> Result<()>; 12] = [
+    let all: [fn(Sample) -> Result<()>; 13] = [
         lost,
         killed,
+        pressure_after_move,
         |case| cut_by_machine(case, "machine_out_of_memory", true),
         |case| cut_by_machine(case, "check_timed_out", true),
         |case| cut_by_machine(case, "check_not_started", false),
@@ -355,5 +356,29 @@ fn check_history(trace: &Value) -> Result<()> {
         assert_eq!(calls[0]["reported_usd"], paid);
         assert_eq!(calls[1]["reason"], "provider_failure");
     }
+    Ok(())
+}
+
+fn pressure_after_move(case: Sample) -> Result<()> {
+    let dir = tempdir()?;
+    let (repo, id) = proposed(dir.path(), case, Change::Overlap)?;
+    let sql = "INSERT INTO attempt (run, nr, record)
+        SELECT run, ?1, json_set(record, '$.result', 'error',
+            '$.meter.reason', 'machine_out_of_memory')
+        FROM stage WHERE record ->> '$.action' = 'verify' AND run = ?2 ORDER BY nr LIMIT 1";
+    for nr in 0..CUT_OFFS {
+        assert_eq!(repo.write(sql, (nr, id))?, 1);
+    }
+    advance(&repo, case, Change::Overlap)?;
+    let mut host = MemHost {
+        main: repo.base()?.head,
+        ..Default::default()
+    };
+    let mut probe = RebaseProbe::new(case, Verdict::Approve)?;
+    let reopened = Repo::open(&repo.root)?;
+    let settled = follow(&reopened, id, &mut host, &mut probe)?;
+    assert_eq!(settled, ("interrupted".to_owned(), 0));
+    assert_eq!(probe.verify_calls, 0);
+    assert_eq!(host.merges, 0);
     Ok(())
 }
