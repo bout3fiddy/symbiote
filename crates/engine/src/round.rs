@@ -271,7 +271,10 @@ impl<'a> Controller<'a> {
 
     fn recheck(&self, look: &Look, is_out: &impl Fn(&u64) -> bool) -> Result<Option<Recheck>> {
         let options = &self.options;
-        if options.checks == Some(true) {
+        assert!(options.checks != Some(true) || !options.can_ask);
+        let may_check = options.rechecks && options.checks != Some(false);
+        let may = [may_check, options.can_ask];
+        if may == [false; 2] {
             return Ok(None);
         }
         let approvals = || {
@@ -286,15 +289,16 @@ impl<'a> Controller<'a> {
                 let allowed = |row: &Waiting| row.run == Some(*run) && (!urgent || row.is_urgent);
                 is_out(run) || (urgent || options.only_requested) && !approvals().any(allowed)
             };
-            self.repo.take_recheck(now, options.can_ask, &held)
+            self.repo.take_check(now, may, &held)
         };
         if approvals().any(|row| row.is_urgent)
             && let Some(fix) = take(true)
         {
+            assert!(approvals().any(|row| row.run == Some(fix.id()) && row.is_urgent));
             return Ok(Some(fix));
         }
-        assert_ne!(options.checks, Some(true));
-        Ok(options.turn.is_none().then(|| take(false)).flatten())
+        let free = options.turn.is_none() || options.checks == Some(true);
+        Ok(free.then(|| take(false)).flatten())
     }
 
     fn idle(
@@ -581,7 +585,7 @@ impl<'a> Controller<'a> {
         if let Some(checks) = options.checks {
             look.line
                 .offered
-                .retain(|row| row.step.is_check() == checks);
+                .retain(|row| row.kind == Kind::Approval || row.step.is_check() == checks);
             look.paused
                 .retain(|(_, action, ..)| action.is_some_and(Action::is_check) == checks);
             if checks {

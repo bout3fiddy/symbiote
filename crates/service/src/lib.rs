@@ -17,7 +17,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 use symbiote_core::pace::DAY_MS;
-use symbiote_core::schedule::Backoff;
+use symbiote_core::schedule::{Backoff, CheckTurns};
 use symbiote_engine::acceptance::SignIn;
 use symbiote_engine::advisory::AdvisorySource;
 use symbiote_engine::{Event, Held, Lease, Repo, Runtime, Workers, sweep};
@@ -76,7 +76,7 @@ struct Watch<'a, S: SignIn> {
     cleaning: Option<(Instant, std::thread::JoinHandle<()>)>,
     has_news: bool,
     starts: u64,
-    checks: u64,
+    checks: CheckTurns,
     last_sync: Option<Instant>,
     checks_unavailable: bool,
     held: Held,
@@ -162,7 +162,7 @@ impl<H: Host> Service<'_, H> {
             cleaning: None,
             has_news: false,
             starts: 0,
-            checks: 0,
+            checks: CheckTurns::default(),
             last_sync: None,
             checks_unavailable: false,
             held: Held::new(),

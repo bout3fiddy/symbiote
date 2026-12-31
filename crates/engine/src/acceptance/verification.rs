@@ -22,6 +22,11 @@ impl Snapshot {
                 }
                 _ => {}
             }
+            if let Some(why) = own_fault(sheet, &reply) {
+                sheet.meter.verified = Some(Box::new(Verified::Refused));
+                sheet.meter.summary = Some(why);
+                return Ok(Reply::Review(false));
+            }
         } else if let Some(command) = &sheet.shared {
             bail!("broken base: `{command}` fails there too");
         }
@@ -68,6 +73,24 @@ impl Snapshot {
         }));
         Ok(reply)
     }
+}
+
+fn own_fault(sheet: &Sheet, reply: &Reply) -> Option<String> {
+    let failed = matches!(
+        reply,
+        Reply::Verify { checks: false, .. } | Reply::Installed(false)
+    );
+    if !failed || !sheet.is_own || sheet.is_gone || !sheet.refused.is_empty() {
+        return None;
+    }
+    assert!(sheet.shared.is_none());
+    assert!(!sheet.meter.differential_pass);
+    let told = sheet.correction.as_ref();
+    let told = told.and_then(|told| told["check_diagnostic"].as_str());
+    let told = told.or(sheet.meter.summary.as_deref());
+    let told = told.filter(|why| !why.trim().is_empty());
+    let why = told.unwrap_or("A project check fails only with this change.");
+    Some(symbiote_core::clipped(why, crate::state::REASON_BYTES_MAX).to_owned())
 }
 
 impl Repo {

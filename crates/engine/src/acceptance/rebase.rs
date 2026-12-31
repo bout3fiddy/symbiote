@@ -187,8 +187,12 @@ impl Repo {
 
     pub fn is_recheck_due(&self, now_ms: u64) -> bool {
         assert!(now_ms > 0);
-        self.next_recheck(now_ms, true, &|_| false)
-            .is_ok_and(|next| next.is_some())
+        let next = self.next_recheck(now_ms, [true, true], &|_| false);
+        let Ok(Some((_, _, _, action))) = next else {
+            return false;
+        };
+        assert!(action.is_check() || action == Action::Review);
+        true
     }
 
     pub fn take_recheck(
@@ -197,12 +201,25 @@ impl Repo {
         can_ask: bool,
         is_out: &impl Fn(&u64) -> bool,
     ) -> Option<Recheck> {
-        let taken = self.next_recheck(now_ms, can_ask, is_out).and_then(|next| {
+        assert!(now_ms > 0);
+        let check = self.take_check(now_ms, [true, can_ask], is_out);
+        assert!(can_ask || check.as_ref().is_none_or(|fix| fix.action.is_check()));
+        check
+    }
+
+    pub fn take_check(
+        &self,
+        now_ms: u64,
+        may: [bool; 2],
+        is_out: &impl Fn(&u64) -> bool,
+    ) -> Option<Recheck> {
+        let taken = self.next_recheck(now_ms, may, is_out).and_then(|next| {
             let Some((ticket, row, head, action)) = next else {
                 return Ok(None);
             };
             let fix = self.claim(&ticket, now_ms, Some(&row))?;
             assert_eq!(fix.id, ticket.id);
+            assert!(may[usize::from(action == Action::Review)]);
             Ok(Some(Recheck {
                 fix,
                 ticket,
@@ -219,7 +236,7 @@ impl Repo {
     fn next_recheck(
         &self,
         now_ms: u64,
-        can_ask: bool,
+        may: [bool; 2],
         is_out: &impl Fn(&u64) -> bool,
     ) -> Result<Option<(Ticket, Row, String, Action)>> {
         let (open, real_ms) = (self.deliveries()?, crate::now_ms()?);
@@ -254,7 +271,7 @@ impl Repo {
         let mut ready: Vec<_> = open.iter().filter(is_due).collect();
         if ready.len() > 1 {
             let order = Self::delivery_order(&self.store().open()?, now_ms)?;
-            ready.sort_by_key(|row| (order(row.id), row.id));
+            ready.sort_by_key(|row| (!row.approval().is_ok_and(checking), order(row.id), row.id));
         }
         assert!(ready.len() <= open.len());
         let mut changes = Changes::new();
@@ -274,7 +291,7 @@ impl Repo {
             };
             assert_eq!(row.run, Some(ticket.id));
             assert_eq!(row.state, Progress::Waiting);
-            if !self.has_seat(&ticket, action, can_ask, checking(job))? {
+            if !self.has_seat(&ticket, action, may, checking(job))? {
                 continue;
             }
             if job.base != base.head && !self.has(&job.base, &base.head) {
@@ -291,7 +308,7 @@ impl Repo {
         &self,
         ticket: &Ticket,
         action: Action,
-        can_ask: bool,
+        [can_check, can_ask]: [bool; 2],
         pushed: bool,
     ) -> Result<bool> {
         assert!(ticket.id > 0);
@@ -299,6 +316,9 @@ impl Repo {
             return Ok(can_ask && (pushed || Self::seats(&self.moment("HEAD")?)?.has(action)));
         }
         assert!(matches!(action, Action::Prove | Action::Verify));
+        if !can_check {
+            return Ok(false);
+        }
         if Self::seats(&self.moment("HEAD")?)?.has(action) {
             return Ok(true);
         }

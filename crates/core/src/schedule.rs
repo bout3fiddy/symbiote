@@ -289,6 +289,52 @@ impl Unfinished {
     }
 }
 
+#[derive(Default)]
+pub struct CheckTurns {
+    starts: u64,
+    recheck: Option<u64>,
+    was_recheck: bool,
+}
+
+impl CheckTurns {
+    pub fn starts(&self) -> u64 {
+        assert!(self.starts < u64::MAX);
+        assert!(self.starts > 0 || self.was_recheck || self.recheck.is_none());
+        self.starts
+    }
+
+    pub fn active(&self) -> Option<u64> {
+        assert_ne!(self.recheck, Some(0));
+        assert!(self.recheck.is_none() || self.was_recheck || self.starts > 0);
+        self.recheck
+    }
+
+    pub fn allows(&self, in_turn: bool) -> bool {
+        let allowed = self.active().is_none() && !(in_turn && self.was_recheck);
+        assert!(!allowed || self.recheck.is_none());
+        assert!(!allowed || !in_turn || !self.was_recheck);
+        allowed
+    }
+
+    pub fn start(&mut self, run: u64, is_recheck: bool) {
+        assert!(run > 0);
+        assert_ne!(self.recheck, Some(run));
+        assert!(!is_recheck || self.recheck.is_none());
+        if is_recheck {
+            self.recheck = Some(run);
+        } else {
+            self.starts += 1;
+        }
+        self.was_recheck = is_recheck;
+    }
+
+    pub fn finish(&mut self, run: u64) {
+        assert!(run > 0);
+        self.recheck.take_if(|id| *id == run);
+        assert_ne!(self.recheck, Some(run));
+    }
+}
+
 pub fn ordinary_turn(starts: u64) -> Option<Stage> {
     let (round, turn) = (starts / (FAST_STARTS + 1), starts % (FAST_STARTS + 1));
     let stage = [Stage::Find, Stage::Fix][usize::from(!round.is_multiple_of(2))];

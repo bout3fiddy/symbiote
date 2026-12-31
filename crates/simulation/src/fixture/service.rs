@@ -54,7 +54,7 @@ pub(super) fn replay() -> Result<()> {
     supervised().context("a failed reload")?;
     renewed().context("an interrupted sign-in")?;
     unattended(case).context("rounds without a code host")?;
-    let activities: [Activity; 18] = [
+    let activities: [Activity; 19] = [
         ("rounds with a code host", delivered),
         ("a long project check beside other work", checked_beside),
         (
@@ -76,6 +76,7 @@ pub(super) fn replay() -> Result<()> {
         ("a loop whose worker panics", panicked),
         ("a jar with two places left", crowded),
         ("a proof with every model place taken", full_models),
+        ("two rechecks with every model place taken", full_rechecks),
     ];
     let flags: [[Stop; 2]; ANSWERS as usize] = [
         [stop!(), stop!()],
@@ -83,6 +84,9 @@ pub(super) fn replay() -> Result<()> {
         [stop!(), stop!()],
         [stop!(), stop!()],
     ];
+    let names: BTreeSet<_> = activities.iter().map(|(name, _)| *name).collect();
+    assert_eq!(names.len(), activities.len());
+    assert!(names.iter().all(|name| !name.is_empty()));
     let cases = Vec::from_iter(0..flags.len() + activities.len());
     crate::abreast::independent(&cases, |&i| {
         if let Some(&stops) = flags.get(i) {
@@ -231,6 +235,12 @@ impl Host for Stage {
     }
 
     fn report(&self, value: Value) {
+        if value["event"] == "flow" && value["picked"] == true && value["pool"] == 1 {
+            let active = |slot: usize| value["flows"][slot][1].as_u64().expect("active checks");
+            let rechecks = value["rechecks"].as_u64().expect("active rechecks");
+            let servers = value["servers"][1].as_u64().expect("check slots");
+            assert!(active(1) + active(4) + rechecks < servers, "{value}");
+        }
         let sent = self.told.try_send(value);
         let is_full = matches!(sent, Err(TrySendError::Full(_)));
         assert!(!is_full, "the loop talks without end");
@@ -1516,6 +1526,56 @@ fn full_models(case: Sample) -> Result<()> {
         seen.switches.is_held.store(false, Ordering::Relaxed);
         assert_eq!(next["action"], "prove");
         assert_eq!(working.len(), 3, "a proof waited for a model");
+        Ok(())
+    })
+}
+
+fn full_rechecks(case: Sample) -> Result<()> {
+    let dir = tempdir()?;
+    let repo = Arc::new(init(dir.path(), case)?);
+    crate::delivery::preflight(&repo)?;
+    pair::waiting(&repo, case)?;
+    let mut team = Team {
+        model: resume::AnyStage(case, "supported"),
+        sandbox: Checks(case),
+    };
+    let run = controller(&repo, &mut |_| {}).round(&mut team)?;
+    let id = run.context("missing approval")?.ticket.id;
+    for name in ["other.py", "third.py"] {
+        add(&repo, name, case.source)?;
+    }
+    add(&repo, case.path, &format!("extra = 1\n{}", case.source))?;
+    let mut host = rebase::MemHost::at(repo.base()?.head);
+    for _ in 0..2 {
+        repo.accept(id, || Ok(&mut host))?;
+    }
+    assert!(repo.is_recheck_due(symbiote_engine::now_ms()?));
+    attached(stop!(), &repo, true, 3, |seen| {
+        seen.until("sandbox_unavailable")?;
+        seen.switches.is_held.store(true, Ordering::Relaxed);
+        seen.switches.holds_proof.store(true, Ordering::Relaxed);
+        seen.switches.holds_verify.store(true, Ordering::Relaxed);
+        seen.switches.is_down.store(false, Ordering::Relaxed);
+        seen.wake()?;
+        let mut hunts = 0;
+        let mut picks = 0;
+        seen.wait_for("verification beside two hunts", |event| {
+            if event["event"] == "dispatch" && event["action"] == "hunt" {
+                hunts += 1;
+            }
+            if event["event"] == "flow" && event["slot"] == 6 && event["pool"] == 1 {
+                assert_eq!(event["checks"], true);
+                picks += 1;
+            }
+            if hunts == 2 && picks == 1 {
+                seen.switches.holds_proof.store(false, Ordering::Relaxed);
+            }
+            Ok(picks == 2)
+        })?;
+        assert_eq!(hunts, 2);
+        let busy = repo.working()?;
+        let hunting = busy.iter().filter(|job| job.action == Action::Hunt);
+        assert_eq!(hunting.count(), 2);
         Ok(())
     })
 }

@@ -186,6 +186,7 @@ fn steady(
     let mut patient = plan.clone();
     patient.recipe = plan.recipe.patient();
     let again = run(sandbox, step, &patient, snapshot, options)?;
+    sheet.is_own = false;
     assert_eq!(again.ran.len(), commands.len());
     match again.failed_at() {
         Some(at) => {

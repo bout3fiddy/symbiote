@@ -44,6 +44,7 @@ enum Change {
     Overlap,
     RejectedReview,
     RedMain,
+    Clash,
     AlreadyFixed,
     Conflict,
     Moot,
@@ -237,6 +238,23 @@ fn measured_rechecks(case: Sample) -> Result<()> {
     let mut emit = |_| {};
     let mut control = intent::controller(&repo, &mut emit);
     for expected in 1..=3 {
+        let check = expected < 3;
+        let wrong = [(Some(!check), check), (Some(false), false)];
+        for (checks, can_ask) in wrong {
+            let copy = tempdir()?;
+            let other = duplicate(dir.path(), copy.path())?;
+            let mut quiet = |_| {};
+            let mut denied = intent::controller(&other, &mut quiet);
+            denied.options.checks = checks;
+            denied.options.can_ask = can_ask;
+            let picked = denied.pick(&mut Held::new(), probe.models())?;
+            assert!(
+                picked.is_none_or(|task| task.run != id),
+                "wrong pool {expected}"
+            );
+        }
+        control.options.checks = Some(check);
+        control.options.can_ask = !check;
         let task = control.pick(&mut Held::new(), probe.models())?;
         let task = task.context("missing recheck")?;
         assert_eq!(task.run, id);
@@ -579,16 +597,21 @@ fn advance(repo: &Repo, case: Sample, mode: Change) -> Result<()> {
             )?;
             repo.git(&["add", "range.ts"])?;
         }
-        Change::RedMain => {
+        Change::RedMain | Change::Clash => {
+            assert_eq!(case.runtime, Runtime::Bun);
+            assert_eq!(case.path, "range.ts");
             fs::write(
                 repo.root.join("package.json"),
                 r#"{"packageManager":"bun@1.3.5","scripts":{"test":"bun test"}}"#,
             )?;
-            fs::write(
-                repo.root.join("other.test.ts"),
-                "import { test, expect } from 'bun:test'\n\
-                test('pre-existing failure', () => expect(1).toBe(2))\n",
-            )?;
+            let test = if mode == Change::Clash {
+                "import { clampToMaximum } from './range'\n\
+                test('preserve twenty', () => expect(clampToMaximum(20, 10)).toBe(20))\n"
+            } else {
+                "test('pre-existing failure', () => expect(1).toBe(2))\n"
+            };
+            let source = format!("import {{ test, expect }} from 'bun:test'\n{test}");
+            fs::write(repo.root.join("other.test.ts"), source)?;
             fs::write(
                 repo.root.join("range.ts"),
                 format!("export const unrelated = 1\n{}", case.source),
@@ -625,7 +648,6 @@ fn advance(repo: &Repo, case: Sample, mode: Change) -> Result<()> {
         "-qm",
         &format!("{mode:?}"),
     ])?;
-
     Ok(())
 }
 

@@ -43,6 +43,8 @@ pub(super) fn replay() -> Result<()> {
 }
 
 fn checks(case: Sample) -> Result<()> {
+    assert!(!case.source.contains(case.after));
+    assert!(case.source.contains(case.before));
     let fresh = |checks: &[&str], shared: Option<&str>, trips| {
         judged(case, checks, shared, trips, Sheet::default())
     };
@@ -82,7 +84,7 @@ fn checks(case: Sample) -> Result<()> {
     let checks = [format!("{is_plain}; {one}"), format!("{is_patched}; {two}")];
     let checks = checks.each_ref().map(String::as_str);
     fresh(&checks, None, [5, 2]).context("two checks that failed on main once")?;
-    Ok(())
+    patient(case)
 }
 
 fn changed(case: Sample) -> Result<()> {
@@ -108,20 +110,9 @@ fn judged(
         .map(|check| ["sh", "-c", check].map(str::to_owned).into())
         .collect();
     let snapshot = repo.snapshot(&plan)?;
-    let proof = Proof {
-        claim: Claim {
-            title: "limit".into(),
-            probe: case.probe.into(),
-            ..Claim::default()
-        },
-        failure: "expected 9".into(),
-        judge_reasons: vec![],
-        ways: vec![],
-        update: None,
-        rest: vec![],
-    };
-    let edit = whole(snapshot.path(), case.fix())?;
-    let step = Step::Verify(Candidate { proof, edit });
+    let step = candidate(&snapshot, case)?;
+    let last = checks.last().context("missing failing command")?;
+    let command = format!("sh -c '{}'", last.replace('\'', "'\\''"));
     let mut sandbox = Disposable::new(case)?;
     let mut known = initial.known;
     let ways = [(false, first), (false, later), (true, later)];
@@ -133,6 +124,8 @@ fn judged(
         };
         let before = sandbox.trips;
         let reply = check_sandbox(&mut sandbox, &step, &plan, &snapshot, &mut sheet)?;
+        let clean = sheet.known.get(&command).is_some_and(Vec::is_empty);
+        assert_eq!(sheet.is_own, clean && shared.is_none(), "{command}");
         assert!(matches!(reply, Reply::Verify { checks: false, .. }));
         assert_eq!(sheet.shared.as_deref(), shared, "blamed the wrong side");
         assert!(
@@ -155,6 +148,146 @@ fn judged(
         }
         known = sheet.known;
     }
+    Ok(())
+}
+
+fn candidate(snapshot: &Snapshot, case: Sample) -> Result<Step> {
+    assert!(!case.probe.is_empty());
+    assert!(snapshot.path().is_absolute());
+    let proof = Proof {
+        claim: Claim {
+            title: "limit".into(),
+            probe: case.probe.into(),
+            ..Claim::default()
+        },
+        failure: "expected 9".into(),
+        judge_reasons: vec![],
+        ways: vec![],
+        update: None,
+        rest: vec![],
+    };
+    let edit = whole(snapshot.path(), case.fix())?;
+    Ok(Step::Verify(Candidate { proof, edit }))
+}
+
+fn patient(case: Sample) -> Result<()> {
+    let dir = tempdir()?;
+    let repo = init(dir.path(), case)?;
+    let mut plan = repo.plan(repo.discover(Some(case.runtime))?, case.runtime)?;
+    let snapshot = repo.snapshot(&plan)?;
+    let step = candidate(&snapshot, case)?;
+    let mut sandbox = Disposable::new(case)?;
+    let failure = "echo '(fail) limit'; echo 'Ran 1 test across 1 file.'; exit 1";
+    let changed = format!("grep -qF '{}' {} || exit 0", case.after, case.path);
+    let cases = [
+        (false, failure, false, true),
+        (false, "exit 124", false, false),
+        (true, "exit 0", true, false),
+        (true, "exit 124", false, false),
+    ];
+    for (nr, (fast, again, passes, own)) in cases.into_iter().enumerate() {
+        let mark = dir.path().join(format!("seen-{nr}"));
+        let seen = format!(
+            "test ! -e '{0}' || {{ {again}; }}; touch '{0}'",
+            mark.display()
+        );
+        let first = if fast { "exit 3" } else { failure };
+        let command = format!("{changed}; {seen}; {first}");
+        plan.recipe.checks = vec![vec!["sh".into(), "-c".into(), command]];
+        let mut sheet = Sheet {
+            fast,
+            baseline_before: Some(vec![]),
+            ..Sheet::default()
+        };
+        let result = check_sandbox(&mut sandbox, &step, &plan, &snapshot, &mut sheet)?;
+        assert!(matches!(result, Reply::Verify { checks, .. } if checks == passes));
+        assert_eq!(sheet.is_own, own, "patient check {nr}");
+        assert!(!sheet.meter.differential_pass);
+        assert!(sheet.shared.is_none());
+        assert!(mark.exists());
+    }
+    let mut sheet = Sheet {
+        baseline_before: Some(vec![["bun:test".into(), "limit".into()]]),
+        ..Sheet::default()
+    };
+    plan.recipe.checks = vec![vec!["sh".into(), "-c".into(), failure.into()]];
+    let result = check_sandbox(&mut sandbox, &step, &plan, &snapshot, &mut sheet)?;
+    assert!(matches!(result, Reply::Verify { checks: true, .. }));
+    assert!(sheet.meter.differential_pass);
+    assert!(!sheet.is_own);
+    confirm_after_timeout(&mut sandbox, (&step, &plan, &snapshot), (&changed, failure))?;
+    undone(&repo, case, failure)
+}
+
+fn confirm_after_timeout(
+    sandbox: &mut Disposable,
+    (step, plan, snapshot): (&Step, &Plan, &Snapshot),
+    (changed, failure): (&str, &str),
+) -> Result<()> {
+    let dir = tempdir()?;
+    let mut plan = plan.clone();
+    let known = vec![["bun:test".into(), "limit".into()]];
+    let cases = [
+        (vec![], "exit 124", false, false, 4),
+        (vec![], "exit 0", true, false, 4),
+        (known, "exit 124", true, true, 3),
+    ];
+    for (nr, (before, third, passes, diff, trips)) in cases.into_iter().enumerate() {
+        let one = dir.path().join(format!("first-{nr}"));
+        let two = dir.path().join(format!("second-{nr}"));
+        let cmd = format!(
+            "{changed}; test -e '{0}' || {{ touch '{0}'; exit 124; }}; \
+             test -e '{1}' || {{ touch '{1}'; {failure}; }}; {third}",
+            one.display(),
+            two.display()
+        );
+        plan.recipe.checks = vec![vec!["sh".into(), "-c".into(), cmd]];
+        let mut sheet = Sheet {
+            baseline_before: Some(before),
+            ..Sheet::default()
+        };
+        let start = sandbox.trips;
+        let result = check_sandbox(sandbox, step, &plan, snapshot, &mut sheet)?;
+        assert!(matches!(result, Reply::Verify { checks, .. } if checks == passes));
+        assert_eq!(sheet.meter.differential_pass, diff);
+        assert_eq!(sandbox.trips - start, trips);
+        assert!(!sheet.is_own);
+        assert!(sheet.shared.is_none());
+        assert!(sheet.known.values().any(Vec::is_empty));
+        assert!(one.exists());
+        assert!(two.exists());
+    }
+    Ok(())
+}
+
+fn undone(repo: &Repo, case: Sample, failure: &str) -> Result<()> {
+    let fixed = case.source.replace(case.before, case.after);
+    intent::commit(repo, case.path, Some(&fixed))?;
+    hardening::switch_on(repo)?;
+    let mut plan = repo.plan(repo.discover(Some(case.runtime))?, case.runtime)?;
+    plan.undo = Some(symbiote_engine::Undo {
+        commit: plan.base.head.clone(),
+    });
+    plan.change_diff = None;
+    plan.recipe.checks = vec![vec!["sh".into(), "-c".into(), failure.into()]];
+    let snapshot = repo.snapshot(&plan)?;
+    let mut step = candidate(&snapshot, case)?;
+    let Step::Verify(fix) = &mut step else {
+        unreachable!()
+    };
+    let mut test = edits(&[["range.test.ts", "", case.probe]]);
+    test["test"] = json!("limit");
+    test["invariant"] = json!("The lower number wins.");
+    fix.edit = whole(snapshot.path(), test)?;
+    let mut sandbox = Disposable::new(case)?;
+    let mut sheet = Sheet {
+        baseline_before: Some(vec![]),
+        ..Sheet::default()
+    };
+    let result = check_sandbox(&mut sandbox, &step, &plan, &snapshot, &mut sheet)?;
+    assert!(matches!(result, Reply::Verify { checks: false, .. }));
+    assert!(!sheet.is_own);
+    assert_eq!(sandbox.trips, 2);
     Ok(())
 }
 

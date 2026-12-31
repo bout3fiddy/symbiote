@@ -35,6 +35,7 @@ impl ResultSet {
     ) -> Result<bool> {
         assert!(self.suite_only_fail && !self.checks);
         assert!(self.ran.len() >= plan.recipe.checks.len());
+        sheet.is_own = false;
         let Some(before) = known_failures(sandbox, plan, snapshot, sheet)? else {
             return Ok(false);
         };
@@ -77,12 +78,13 @@ impl ResultSet {
                 self.suite_only_fail = false;
             } else {
                 self.check_diagnostic = again.check_diagnostic.or(self.check_diagnostic.take());
-                if !again.suite_only_fail {
+                if !again.suite_only_fail || again.timings.iter().any(|check| check.code == 124) {
                     return Ok(false);
                 }
                 self.failed_tests = again.failed_tests;
                 self.failed_tests.retain(|test| !before.contains(test));
                 if !self.failed_tests.is_empty() {
+                    sheet.is_own = plan.undo.is_none() && before.is_empty();
                     return Ok(false);
                 }
             }
@@ -123,6 +125,10 @@ pub(super) fn is_shared(
 ) -> Result<bool> {
     assert!(seen.failed_at().is_some());
     assert!(!seen.checks);
+    if seen.timings.iter().any(|check| check.code == 124) {
+        sheet.is_own = false;
+        return Ok(false);
+    }
     let plain = plan.before_update();
     let is_there = |command: &&Vec<String>| {
         let is_path = |arg: &&String| arg.starts_with("./") || plan.recipe.is_test(arg);
@@ -135,6 +141,7 @@ pub(super) fn is_shared(
     };
     let last = ran.last().filter(is_there);
     let Some(last) = last.filter(|_| plan.undo.is_none()) else {
+        sheet.is_own = plan.undo.is_none() && seen.suite_only_fail;
         return Ok(false);
     };
     let command = shown(last);
@@ -150,10 +157,13 @@ pub(super) fn is_shared(
         sheet.fresh.insert(cmd.clone());
         sheet.known.insert(cmd, twice);
     }
-    let known = sheet.known.get(&command).map_or(&[][..], Vec::as_slice);
+    let known = sheet.known.get(&command);
+    let is_clean = plan.undo.is_none() && known.is_some_and(Vec::is_empty);
+    let known = known.map_or(&[][..], Vec::as_slice);
     let is_shared = (is_fast || !seen.suite_only_fail)
         && seen.failures().iter().all(|test| known.contains(test));
     sheet.shared = is_shared.then_some(command);
+    sheet.is_own = is_clean && !is_shared;
     Ok(is_shared)
 }
 

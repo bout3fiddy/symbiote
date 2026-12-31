@@ -16,9 +16,71 @@ pub(super) fn replay() {
     batch_limits();
     crowded_wave();
     check_pressure();
+    recheck_turns();
     queue_pressure();
     predicted_visits();
     retry_delays();
+}
+
+fn recheck_turns() {
+    use symbiote_core::schedule::CheckTurns;
+
+    for slots in 1..=3 {
+        let mut turns = CheckTurns::default();
+        let mut options = crate::fixture::hunting(0);
+        options.can_ask = false;
+        let mut ordinary = 0;
+        let mut last = false;
+        let mut running = std::collections::VecDeque::new();
+        for run in 1..=32 {
+            if running.len() == slots {
+                let (done, _) = running.pop_front().expect("full pool");
+                turns.finish(done);
+            }
+            assert_eq!(turns.starts(), ordinary);
+            options.check_turn(turns.starts());
+            let recheck = turns.allows(true);
+            assert!(!last || !recheck);
+            if slots == 1 {
+                assert_eq!(recheck, run % 2 == 1);
+            }
+            if !recheck {
+                let action = match options.hunts {
+                    Hunts::Follow => Action::Verify,
+                    Hunts::Lead => Action::Prove,
+                    Hunts::Wait | Hunts::Balance(_) => unreachable!(),
+                };
+                assert_eq!(
+                    action,
+                    [Action::Verify, Action::Prove][ordinary as usize % 2]
+                );
+                assert_eq!(options.turn.is_some(), ordinary % 4 == 3);
+                ordinary += 1;
+            }
+            turns.start(run, recheck);
+            running.push_back((run, recheck));
+            let mut active = running.iter().filter(|(_, checking)| *checking);
+            assert_eq!(turns.active(), active.next().map(|(id, _)| *id));
+            assert!(active.next().is_none());
+            assert_eq!(turns.allows(false), turns.active().is_none());
+            last = recheck;
+        }
+        assert!((16..32).contains(&ordinary));
+        for (run, _) in running {
+            turns.finish(run);
+        }
+        for run in 33..=36 {
+            options.check_turn(turns.starts());
+            assert!(!options.can_ask);
+            assert_eq!(options.checks, Some(true));
+            assert!(turns.allows(false));
+            turns.start(run, true);
+            assert!(!turns.allows(false));
+            turns.finish(run);
+            assert!(!turns.allows(true));
+            assert_eq!(turns.starts(), ordinary);
+        }
+    }
 }
 
 fn predicted_visits() {

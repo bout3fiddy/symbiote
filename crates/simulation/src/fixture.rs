@@ -613,12 +613,13 @@ fn later() -> Result<u64> {
     Ok(symbiote_engine::now_ms()? + symbiote_core::Severity::Medium.wait_ms())
 }
 
-fn hunting(hunts_per_day: u32) -> Options<'static> {
-    Options {
+pub(super) fn hunting(hunts_per_day: u32) -> Options<'static> {
+    let options = Options {
         servers: [1; 3],
         flow: None,
         can_ask: true,
         checks: None,
+        rechecks: true,
         urgent_only: false,
         only_requested: false,
         pile_clock: later,
@@ -629,7 +630,10 @@ fn hunting(hunts_per_day: u32) -> Options<'static> {
         hunts_per_day,
         runtime: None,
         stop: &|| false,
-    }
+    };
+    assert!(options.checks.is_none());
+    assert!(options.can_ask && options.rechecks);
+    options
 }
 
 fn land(repo: &Repo, run: Option<symbiote_engine::Record>) -> Result<symbiote_engine::Record> {

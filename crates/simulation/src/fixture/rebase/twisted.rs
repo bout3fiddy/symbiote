@@ -36,6 +36,7 @@ pub(super) fn reply(twist: &mut Option<Twist>, reply: Reply, meter: &mut Meter) 
 }
 
 pub(super) fn replay(case: Sample) -> Result<()> {
+    abreast(&[true, false], |&moves| own_fault(case, moves))?;
     let lives = [
         (Twist::Late, "landed", 1, 2),
         (Twist::Dirty, "landed", 0, 3),
@@ -91,4 +92,33 @@ pub(super) fn replay(case: Sample) -> Result<()> {
         Ok(())
     })
     .map(drop)
+}
+
+fn own_fault(case: Sample, moves: bool) -> Result<()> {
+    let dir = tempdir()?;
+    let (repo, id) = gates::survivor(dir.path(), case, false)?;
+    advance(&repo, case, Change::Clash)?;
+    let mut host = MemHost::at(repo.base()?.head);
+    let mut probe = RebaseProbe::new(case, Verdict::Approve)?;
+    for _ in 0..2 {
+        repo.accept(id, || Ok(&mut host))?;
+    }
+    for _ in 0..2 {
+        let fix = repo.take_recheck(ANY_TIME, false, &|_| false);
+        fix.context("missing recheck")?.run(&repo, &mut probe)??;
+    }
+    assert_eq!(probe.verify_calls, 1);
+    if moves {
+        advance(&repo, case, Change::Disjoint)?;
+        host.main = repo.base()?.head;
+    }
+    let settled = finish_split(&repo, id, &mut host, &mut probe)?;
+    assert_eq!(settled["outcome"], "rejected");
+    assert_eq!(probe.verify_calls, 1);
+    assert_eq!(host.merges, 0);
+    let note = settled["delivery"]["note"]
+        .as_str()
+        .context("missing note")?;
+    assert!(note.contains("preserve twenty"), "{note}");
+    reopened::check_reopened(&repo, id)
 }

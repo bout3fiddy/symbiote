@@ -5,9 +5,13 @@ use symbiote_core::Stage;
 use symbiote_core::schedule::{Batch, Places};
 
 pub(super) fn replay(case: Sample) -> Result<()> {
+    assert_eq!(case.runtime, Runtime::Bun);
+    assert_eq!(case.path, "range.ts");
     beside(case).context("other work beside a re-check")?;
     check_seats(case).context("a re-check shares seats with new checks")?;
     in_turn(case).context("an ordinary turn beside a re-check")?;
+    pools(case).context("check pool eligibility")?;
+    lane_first(case).context("finish a published check before preparing another")?;
     outrun(case, false).context("main moved before the work began")?;
     outrun(case, true).context("a pause before the work began")?;
     let case = with_tests(case);
@@ -179,6 +183,76 @@ fn check_seats(case: Sample) -> Result<()> {
     hold(turns + 2, Action::Prove)?;
     assert_eq!((probe.dispatches, probe.verify_calls), (2, 1));
     assert!(!repo.is_recheck_due(ANY_TIME));
+    Ok(())
+}
+
+fn pools(case: Sample) -> Result<()> {
+    let dir = tempdir()?;
+    let (repo, id, probe) = unproven(dir.path(), case)?;
+    for checks in [None, Some(true)] {
+        let mut control = controller(&repo);
+        control.options.can_ask = false;
+        control.options.checks = checks;
+        control.options.rechecks = false;
+        let next = control.pick(&mut Held::new(), probe.models())?;
+        assert!(next.is_none_or(|task| task.run != id));
+        assert!(repo.is_recheck_due(ANY_TIME));
+    }
+    let bug = resume::found(case, None)?;
+    repo.add_row(&bug.draft())?;
+    let mut control = controller(&repo);
+    control.options.can_ask = false;
+    control.options.check_turn(3);
+    assert_eq!(control.options.turn, Some(Stage::Find));
+    let next = control.pick(&mut Held::new(), probe.models())?;
+    assert_eq!(next.map(|task| task.run), Some(id));
+    let dir = tempdir()?;
+    let (repo, [older, newer]) = competing(dir.path(), case, 0)?;
+    assert_eq!(repo.write(shared::RATE, (newer, "critical", 2))?, 1);
+    let mut control = controller(&repo);
+    control.options.can_ask = false;
+    control.options.check_turn(3);
+    let mut held = Held::new();
+    let urgent = control.pick(&mut held, probe.models())?;
+    assert_eq!(urgent.map(|task| task.run), Some(newer));
+    let ordinary = control.pick(&mut held, probe.models())?;
+    assert_eq!(ordinary.map(|task| task.run), Some(older));
+    Ok(())
+}
+
+fn competing(root: &Path, case: Sample, pushed: usize) -> Result<(Repo, [u64; 2])> {
+    let (mut run, ids) = approved::two(root, case)?;
+    let repo = &run.repo;
+    advance(repo, case, Change::Overlap)?;
+    run.host.main = repo.base()?.head;
+    let id = ids[pushed];
+    assert_eq!(repo.write(shared::RATE, (id, "critical", 1))?, 1);
+    for _ in 0..2 {
+        repo.accept(id, || Ok(&mut run.host))?;
+    }
+    let open = repo.deliveries()?;
+    assert_eq!(open.len(), 2);
+    let checking = open[pushed].approval()?;
+    assert!(checking.phase.sha().is_some());
+    assert!(json!(checking)["proven_on"].is_string());
+    assert!(open[1 - pushed].approval()?.phase.sha().is_none());
+    for (nr, id) in ids.into_iter().enumerate() {
+        assert_eq!(repo.write(shared::RATE, (id, "medium", nr + 1))?, 1);
+    }
+    Ok((run.repo, ids))
+}
+
+fn lane_first(case: Sample) -> Result<()> {
+    let dir = tempdir()?;
+    let (repo, [older, newer]) = competing(dir.path(), case, 1)?;
+    let mut control = controller(&repo);
+    control.options.can_ask = false;
+    control.options.check_turn(0);
+    let mut held = Held::new();
+    let first = control.pick(&mut held, &[])?;
+    assert_eq!(first.map(|task| task.run), Some(newer));
+    let second = control.pick(&mut held, &[])?;
+    assert_eq!(second.map(|task| task.run), Some(older));
     Ok(())
 }
 

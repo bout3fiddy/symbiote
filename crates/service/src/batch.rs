@@ -1,11 +1,12 @@
 use super::*;
 use std::ops::ControlFlow;
 use std::sync::mpsc::{self, RecvTimeoutError};
-use symbiote_core::Outcome;
 use symbiote_core::schedule::{
     Batch, Completion, DELIVERY_WAIT_SECS, Hunts, Places, REMOTE_WAKE_SECS, TASKS_MAX, after_batch,
     delay, ordinary_turn, sync_due,
 };
+use symbiote_core::schedule::{Pool as Resource, Slot};
+use symbiote_core::{Action, Outcome};
 use symbiote_engine::{Controller, Options, Record, Round, Task, now_ms};
 use symbiote_providers::machine::{check_slots, has_room, make_room};
 
@@ -114,9 +115,21 @@ impl<S: SignIn> Watch<'_, S> {
         out
     }
 
-    fn asking(&self, steps: &[(u64, symbiote_core::Action)]) -> BTreeSet<u64> {
+    fn active_checks(&self, steps: &[(u64, Action)]) -> usize {
+        let checks = steps.iter().filter(|(_, action)| action.is_check());
+        let runs = checks.map(|(run, _)| *run).chain(self.checks.active());
+        let active: BTreeSet<u64> = runs.collect();
+        assert!(!active.contains(&0));
+        assert!(active.len() <= TASKS_MAX);
+        active.len()
+    }
+
+    fn asking(&self, steps: &[(u64, Action)]) -> BTreeSet<u64> {
         let mut asking = self.out();
         if let Some(run) = self.sending {
+            asking.remove(&run);
+        }
+        if let Some(run) = self.checks.active() {
             asking.remove(&run);
         }
         for (run, _) in steps.iter().filter(|(_, action)| action.is_free()) {
@@ -147,6 +160,7 @@ impl<S: SignIn> Watch<'_, S> {
         };
         let active = batch.active();
         assert!(active > 0);
+        self.checks.finish(run);
         let handed_out = self.held.remove(&run);
         assert!(matches!(handed_out, Some(None)));
         let outcome = match done {
@@ -432,18 +446,15 @@ impl<H: Host> Pool<'_, H> {
             broken.0 = None;
         }
         let steps = self.service.repo.active_steps()?;
-        let checks = steps.iter().filter(|(_, job)| job.is_check()).count();
+        let checks = watch.active_checks(&steps);
+        assert!(width <= self.pace.room);
         let share = settings
             .usd_per_day
             .map_or(width, |limit| self.pace.project_width(width, limit));
         let servers = [share.max(1), flight.checks.max(1), 1];
         if checks < flight.checks {
-            let next = self.control(|control| {
-                control.options.check_turn(watch.checks);
-                self.observed(control, &mut watch.held, hunters, servers)
-            })?;
+            let next = self.pick_check(watch, hunters, servers)?;
             if next.is_some() {
-                watch.checks += 1;
                 return Ok(next);
             }
         }
@@ -464,6 +475,7 @@ impl<H: Host> Pool<'_, H> {
         self.control(|control| {
             let full = flight.checks > 0 && checks >= flight.checks;
             control.options.checks = full.then_some(false);
+            control.options.rechecks = watch.checks.allows(false);
             control.options.can_ask = places.asking < width;
             control.options.urgent_only =
                 width == 0 && places.asking == 0 && self.pace.urgent_ready()?;
@@ -476,16 +488,37 @@ impl<H: Host> Pool<'_, H> {
             }
             control.options.hunts = batch.dispatch(places);
             control.options.turn = places.turn.filter(|_| !control.options.urgent_only);
-            let task = self.observed(control, &mut watch.held, hunters, servers)?;
+            let task = self.observed(control, watch, hunters, servers)?;
             watch.starts += u64::from(task.is_some());
             Ok(task)
+        })
+    }
+
+    fn pick_check(
+        &self,
+        watch: &mut Watch<H::Access>,
+        hunters: &[&str],
+        servers: [usize; 3],
+    ) -> Result<Option<Task>> {
+        let allows = watch.checks.allows(true);
+        self.control(|control| {
+            control.options.check_turn(watch.checks.starts());
+            control.options.rechecks = allows;
+            let next = self.observed(control, watch, hunters, servers)?;
+            if next.is_none() && !allows && watch.checks.allows(false) {
+                assert!(watch.checks.active().is_none());
+                assert_eq!(control.options.checks, Some(true));
+                control.options.rechecks = true;
+                return self.observed(control, watch, hunters, servers);
+            }
+            Ok(next)
         })
     }
 
     fn observed(
         &self,
         control: &mut Controller<'_>,
-        held: &mut Held,
+        watch: &mut Watch<H::Access>,
         hunters: &[&str],
         servers: [usize; 3],
     ) -> Result<Option<Task>> {
@@ -494,14 +527,17 @@ impl<H: Host> Pool<'_, H> {
         let turn = control.options.turn;
         control.options.servers = servers;
         control.options.flow = Some(Default::default());
-        let next = control.pick(held, hunters)?;
+        let next = control.pick(&mut watch.held, hunters)?;
+        let chosen = next.as_ref().and_then(Task::resource);
+        if let (Some(task), Some((slot, Resource::Checks))) = (&next, chosen) {
+            watch.checks.start(task.run, slot == Slot::Merge);
+        }
         if let Some(flow) = control
             .options
             .flow
             .take()
             .and_then(|cell| cell.into_inner())
         {
-            let chosen = next.as_ref().and_then(Task::resource);
             self.service.host.report(json!({
                 "event": "flow", "at_ms": flow.at_ms, "flows": flow.counts, "servers": servers,
                 "rechecks": flow.rechecks, "held": flow.held, "late": flow.late,
@@ -521,6 +557,7 @@ impl<H: Host> Pool<'_, H> {
             ..
         } = self.service;
         assert!(settings.hunts_per_day > 0);
+        assert!((1..=TASKS_MAX).contains(&self.pace.room));
         act(&mut Controller {
             repo,
             options: Options {
@@ -528,6 +565,7 @@ impl<H: Host> Pool<'_, H> {
                 flow: None,
                 can_ask: false,
                 checks: None,
+                rechecks: true,
                 urgent_only: false,
                 only_requested: false,
                 pile_clock: H::PILE_CLOCK,
