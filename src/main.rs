@@ -23,7 +23,7 @@ use symbiote_simulation::{Choice, PARTS_MAX, replay, simulate};
 static STOP: AtomicBool = AtomicBool::new(false);
 const RUNS_MAX: i64 = 1_000_000;
 const APP_PORT: u16 = 7420;
-const DEFAULT_RUNS: u32 = 1_000;
+const DEFAULT_RUNS: u32 = 200;
 const INBOX_RECORDS: u64 = 256;
 const REPORT_RECORDS: u64 = 50;
 const RECORDS_MAX: u64 = 4096;

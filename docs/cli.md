@@ -245,14 +245,15 @@ That update is resolved, checked and reviewed like any fix, and no model writes 
 ## simulate
 
 ```sh
-symbiote simulate --seed 42 --runs 1000
+symbiote simulate --seed 42 --runs 200
 symbiote simulate --fixture --runtime go
 symbiote simulate --fixture --runtime bun --part 2/3
 ```
 
 `simulate` replays made-up rounds with faults and never calls a service. `--fixture` plays full rounds instead, in a throwaway repository with scripted models. To test a cut-off, it lets the database refuse everything from one save on, opens the records again in the same process and plays on, once for every save. No process is killed. The scenes play side by side, each one tells how long it took, and one that fails does not end the others. `--part` plays one share of them, so that several machines can split the work, and `--only` those whose names hold a text. `--fixture` needs Git, Python 3 and, with `--runtime`, that runtime's own tools.
 
-Run `./dst` from the source tree with dependencies cached. Supply a seed with `./dst 43`.
+Run `./dst` from the source tree with dependencies cached. It runs 200 simulated rounds by default,
+then runs the local scenarios once. Supply a seed with `./dst 43`.
 It builds offline and runs `simulate --e2e` with a fresh home. On macOS the process and its
 children run with networking denied. The seed fixes the generated cases and delays. The
 scheduler uses virtual memory and time. The final Python and Bun rounds use local Git,

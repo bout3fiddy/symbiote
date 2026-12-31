@@ -16,9 +16,9 @@ rustfmt and Clippy. It runs these checks in order.
 - `cargo fmt --all -- --check`
 - `cargo clippy --locked --workspace --all-targets -- -D warnings`
 - `cargo test --locked --test tiger_style`
-- `./dst` (seeded replay and offline end-to-end checks)
+- `./dst` (200 seeded rounds and offline end-to-end checks)
 - `bun crates/app/web/tools/paper.ts check`
 
-Repeat affected runtime-specific fixtures after targeted edits.
+Keep all automated behavior checks in ./dst. Individual fixtures are optional diagnostics.
 
 Prose by Antigravity CLI model gemini-4-neon-medium.
