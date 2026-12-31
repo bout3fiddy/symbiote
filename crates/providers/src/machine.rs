@@ -8,7 +8,7 @@ use std::fs::File;
 use std::os::unix::fs::FileExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
 use symbiote_core::schedule::{CheckResult, CheckWindow};
 use symbiote_engine::process::{self, KILLED, Ran, TIMED_OUT, is_gone};
@@ -25,6 +25,7 @@ const BUSY: i32 = 75;
 const VERB_SECS: u64 = 120;
 const PREPARE_SECS: u64 = 1500;
 const CHECK_SECS: u64 = 3000;
+const SPARE_SECS: u64 = 240;
 const PROBE_SECS: u64 = 300;
 const REPLAY_SECS: u64 = PROBE_SECS * symbiote_core::REPLAYS as u64;
 const EXTRA_MAX: u64 = 2 * (symbiote_core::pile::LISTED_MAX as u64 - 1);
@@ -40,7 +41,8 @@ const NOTE_BYTES_MAX: usize = 4 * 1024;
 const NAMES_BYTES_MAX: usize = 4 * 1024 * 1024;
 const MACHINE: Unavailable = Unavailable::MACHINE;
 pub(crate) const CROWDED: Unavailable = Unavailable("machine_out_of_memory");
-const LATE: Unavailable = Unavailable("check_timed_out");
+pub(crate) const LATE: Unavailable = Unavailable("check_timed_out");
+pub(crate) const COPY_GONE: Unavailable = Unavailable("copy_gone");
 const FAULTS: [(&str, Unavailable); 5] = [
     ("timed_out", LATE),
     ("killed", CROWDED),
@@ -87,6 +89,7 @@ const _: () = {
     assert!(RUNNER.len() == ".symbiote-run.py".len());
     assert!(WAIT_SECS < VERB_SECS);
     assert!(VERB_SECS < PREPARE_SECS);
+    assert!(SPARE_SECS < CHECK_SECS);
     assert!(SPARE_BYTES > 0);
     assert!(SPARE_BYTES < ROOM_BYTES);
     assert!(ROOM_BYTES < TARGET_BYTES);
@@ -294,7 +297,8 @@ impl<'a> Copy<'a> {
         let kept = [head + STARTED.len(), tail];
         let ran = self.machine.call(&args, input, kept, secs + WAIT_SECS);
         let mut ran = ran.context(MACHINE)?;
-        if self.verb == "idle" && ran.code == BUSY {
+        let is_fault = String::from_utf8_lossy(&ran.head).contains(FAULT);
+        if self.verb == "idle" && ran.code == BUSY && !is_fault {
             return Err(Unavailable::BUSY.into());
         }
         ensure!(ran.head.starts_with(STARTED), MACHINE);
@@ -324,7 +328,7 @@ impl<'a> Copy<'a> {
                 what => error.context(what.to_owned()),
             });
         }
-        ensure!(ran.code != TIMED_OUT || self.verb != "check", LATE);
+        ensure!(ran.code != TIMED_OUT || self.verb == "run", LATE);
         ensure!(ran.code == 0, "exited with {}: {said:.2000}", ran.code);
         ensure!(ran.size == ran.head.len(), "oversized output");
         Ok(ran.head)
@@ -821,5 +825,64 @@ pub(crate) fn check(machine: &dyn Machine, plan: &Plan, root: &Path) -> Result<V
     let feedback = finished(machine, slots, &output);
     copy.drop()?;
     feedback?;
+    output
+}
+
+struct DropCopy<'a>(Option<Copy<'a>>);
+
+impl<'a> DropCopy<'a> {
+    fn drop_now(mut self) -> Result<()> {
+        assert!(self.0.is_some());
+        let copy = self.0.take().expect("copy");
+        assert!(self.0.is_none());
+        copy.drop()
+    }
+}
+
+impl Drop for DropCopy<'_> {
+    fn drop(&mut self) {
+        if let Some(copy) = self.0.take() {
+            let _ = copy.drop();
+        }
+        assert!(self.0.is_none());
+    }
+}
+
+pub(crate) fn spare(
+    machine: &dyn Machine,
+    plan: &Plan,
+    root: &Path,
+    name: &str,
+    is_ended: &AtomicBool,
+) -> Result<Vec<u8>> {
+    assert!(name.starts_with("temp-"));
+    assert!(root.join(RUNNER).is_file());
+    if is_ended.load(Ordering::SeqCst) {
+        return Err(Unavailable::BUSY.into());
+    }
+    if !names(machine)?.contains(&base(plan)) {
+        return Err(COPY_GONE.into());
+    }
+    let files = archive(root)?;
+    assert!(!files.is_empty());
+    if is_ended.load(Ordering::SeqCst) {
+        return Err(Unavailable::BUSY.into());
+    }
+    let mut copy = Copy::of(machine, plan, name.to_owned())?;
+    copy.verb = "idle";
+    let copy = DropCopy(Some(copy));
+    if is_ended.load(Ordering::SeqCst) {
+        return Err(Unavailable::BUSY.into());
+    }
+    let limits = Limits {
+        kept: [OUTPUT_BYTES_MAX, 0],
+        secs: SPARE_SECS,
+        is_online: false,
+    };
+    let output = copy.0.as_ref().expect("copy").must(CHECK, files, limits);
+    let dropped = copy.drop_now();
+    if output.is_ok() {
+        dropped?;
+    }
     output
 }

@@ -1,5 +1,6 @@
 use crate::inference::shown;
 use crate::machine::{Copy, Limits, Machine, base, names, passing};
+use crate::replay::{self, Heard, Replay, Work};
 use crate::sandbox::Unavailable;
 use anyhow::{Result, anyhow};
 use std::sync::Arc;
@@ -9,6 +10,7 @@ use std::time::{Duration, Instant, SystemTime};
 use symbiote_engine::callback::Answer;
 use symbiote_engine::line::Find;
 use symbiote_engine::process::{KILLED, TIMED_OUT};
+use symbiote_engine::replay::{Key, SKIP_MAX};
 use symbiote_engine::{Repo, Runtime};
 
 const DEADLINE: Duration = Duration::from_secs(240);
@@ -34,42 +36,224 @@ pub struct Idle {
     worker: Option<JoinHandle<Result<Answer>>>,
 }
 
+struct Keep {
+    idle: Option<Idle>,
+    replay: Option<Replay>,
+    held: Option<Box<Work>>,
+    deferred: Vec<Key>,
+    hourly_after: Instant,
+    replay_after: Instant,
+    spare_after: Instant,
+    said: String,
+}
+
+impl Keep {
+    fn new() -> Self {
+        let now = Instant::now();
+        let state = Self {
+            idle: None,
+            replay: None,
+            held: None,
+            deferred: vec![],
+            hourly_after: now,
+            replay_after: now,
+            spare_after: now,
+            said: String::new(),
+        };
+        assert!(state.idle.is_none() && state.replay.is_none());
+        assert!(state.held.is_none() && state.deferred.is_empty());
+        state
+    }
+
+    fn defer(&mut self, key: Key) {
+        assert!(key.0 > 0 && key.1 > 0);
+        if !self.deferred.contains(&key) {
+            if self.deferred.len() >= SKIP_MAX {
+                self.deferred.remove(0);
+            }
+            self.deferred.push(key);
+        }
+        assert!(self.deferred.len() <= SKIP_MAX);
+    }
+
+    fn note(&mut self, error: &anyhow::Error) {
+        let is_busy = error
+            .downcast_ref()
+            .is_some_and(|why| [Unavailable::BUSY, Unavailable::FULL].contains(why));
+        let why = format!("{error:#}");
+        assert!(!why.is_empty());
+        if !is_busy && why != self.said {
+            eprintln!("Left the idle command: {why}");
+            self.said = why;
+        }
+        assert!(is_busy || !self.said.is_empty());
+    }
+
+    fn step(&mut self, machine: &'static dyn Machine, (repo, runtime): (&Repo, Option<Runtime>)) {
+        assert!(self.idle.is_none() || self.replay.is_none());
+        let paused = match repo.is_paused() {
+            Ok(paused) => paused,
+            Err(error) => {
+                (self.idle, self.replay, self.held) = (None, None, None);
+                self.deferred.clear();
+                self.note(&error);
+                return;
+            }
+        };
+        if paused {
+            (self.idle, self.replay, self.held) = (None, None, None);
+            self.deferred.clear();
+            return;
+        }
+        if self.poll_active(repo) {
+            assert!(self.idle.is_none() || self.replay.is_none());
+            return;
+        }
+        self.start_next(machine, (repo, runtime));
+        assert!(self.idle.is_none() || self.replay.is_none());
+    }
+
+    fn poll_active(&mut self, repo: &Repo) -> bool {
+        assert!(self.idle.is_none() || self.replay.is_none());
+        if let Some(run) = &mut self.idle {
+            let was_hourly = run.hourly.is_some();
+            match run.hear(repo) {
+                Ok(true) => self.idle = None,
+                Ok(false) => {}
+                Err(error) => {
+                    self.idle = None;
+                    let target = if was_hourly {
+                        &mut self.hourly_after
+                    } else {
+                        &mut self.spare_after
+                    };
+                    *target = Instant::now() + RETRY;
+                    self.note(&error);
+                }
+            }
+            return true;
+        }
+        if let Some(run) = &mut self.replay {
+            let key = run.key();
+            match run.hear(repo) {
+                Ok(Heard::Busy) => {}
+                Ok(Heard::Done) => {
+                    self.replay = None;
+                    self.deferred.retain(|one| *one != key);
+                }
+                Ok(Heard::Wait(work, error)) => {
+                    self.replay = None;
+                    self.defer(work.key());
+                    self.held = Some(work);
+                    self.replay_after = Instant::now() + RETRY;
+                    self.note(&error);
+                }
+                Err(error) => {
+                    self.replay = None;
+                    self.deferred.retain(|one| *one != key);
+                    self.replay_after = Instant::now() + RETRY;
+                    self.note(&error);
+                }
+            }
+            return true;
+        }
+        assert!(self.idle.is_none() && self.replay.is_none());
+        false
+    }
+
+    fn start_next(
+        &mut self,
+        machine: &'static dyn Machine,
+        (repo, runtime): (&Repo, Option<Runtime>),
+    ) {
+        assert!(self.idle.is_none() && self.replay.is_none());
+        let now = Instant::now();
+        if now >= self.hourly_after {
+            match hourly_due(repo) {
+                Ok(true) => match start(machine, repo, runtime, true) {
+                    Ok(Some(run)) => {
+                        self.idle = Some(run);
+                        return;
+                    }
+                    Ok(None) => self.hourly_after = now + RETRY,
+                    Err(error) => {
+                        self.hourly_after = now + RETRY;
+                        self.note(&error);
+                    }
+                },
+                Ok(false) => {}
+                Err(error) => {
+                    self.hourly_after = now + RETRY;
+                    self.note(&error);
+                }
+            }
+        }
+        if now >= self.replay_after && self.start_replay(machine, repo, now) {
+            return;
+        }
+        if now >= self.spare_after {
+            match start(machine, repo, runtime, false) {
+                Ok(Some(run)) => self.idle = Some(run),
+                Ok(None) => self.spare_after = now + RETRY,
+                Err(error) => {
+                    self.spare_after = now + RETRY;
+                    self.note(&error);
+                }
+            }
+        }
+        assert!(self.idle.is_none() || self.replay.is_none());
+    }
+
+    fn start_replay(&mut self, machine: &'static dyn Machine, repo: &Repo, now: Instant) -> bool {
+        assert!(self.idle.is_none() && self.replay.is_none());
+        assert!(self.deferred.len() <= SKIP_MAX);
+        match replay::start(machine, repo, &self.deferred) {
+            Ok(Some(run)) => {
+                self.replay = Some(run);
+                return true;
+            }
+            Ok(None) => {}
+            Err(error) => {
+                self.replay_after = now + RETRY;
+                self.note(&error);
+                return false;
+            }
+        }
+        if self.deferred.len() == 1
+            && let Some(work) = self.held.take()
+        {
+            self.replay = Some(replay::resume(machine, *work));
+            return true;
+        }
+        if !self.deferred.is_empty() {
+            self.deferred.clear();
+            self.held = None;
+        }
+        self.replay_after = now + RETRY;
+        false
+    }
+}
+
+fn hourly_due(repo: &Repo) -> Result<bool> {
+    assert!(repo.state_dir.is_absolute());
+    let last = repo.state_dir.join(LAST);
+    assert_eq!(last.parent(), Some(repo.state_dir.as_path()));
+    let due = !last.try_exists()? || last.metadata()?.modified()?.elapsed().unwrap_or(HOUR) >= HOUR;
+    Ok(due)
+}
+
 pub fn keep(
     machine: &'static dyn Machine,
     (repo, runtime): (&Repo, Option<Runtime>),
     is_over: impl Fn() -> bool,
 ) {
-    let (mut idle, mut after, mut said) = (None::<Idle>, Instant::now(), String::new());
+    assert!(repo.state_dir.is_absolute());
+    let mut state = Keep::new();
     while !is_over() {
-        let turn = (|| -> Result<()> {
-            if repo.is_paused()? {
-                idle = None;
-            } else if let Some(run) = &mut idle {
-                if run.hear(repo)? {
-                    idle = None;
-                }
-            } else if Instant::now() >= after {
-                let last = repo.state_dir.join(LAST);
-                let due = !last.try_exists()?
-                    || last.metadata()?.modified()?.elapsed().unwrap_or(HOUR) >= HOUR;
-                idle = start(machine, repo, runtime, due)?;
-                after = Instant::now() + [RETRY, Duration::ZERO][usize::from(idle.is_some())];
-            }
-            Ok(())
-        })();
-        if let Err(error) = turn {
-            (idle, after) = (None, Instant::now() + RETRY);
-            let is_busy = error
-                .downcast_ref()
-                .is_some_and(|why| [Unavailable::BUSY, Unavailable::FULL].contains(why));
-            let why = format!("{error:#}");
-            if !is_busy && why != said {
-                eprintln!("Left the idle command: {why}");
-                said = why;
-            }
-        }
+        state.step(machine, (repo, runtime));
         thread::sleep(TICK);
     }
+    assert!(is_over());
 }
 
 pub fn start(
@@ -171,15 +355,22 @@ impl Idle {
     }
 }
 
+pub(crate) fn leave(machine: &'static dyn Machine, name: &str, is_ended: &AtomicBool) {
+    assert!(name.starts_with("temp-"));
+    assert!(!name.contains('/'));
+    is_ended.store(true, Ordering::SeqCst);
+    let name = name.to_owned();
+    thread::spawn(move || Copy::known(machine, name).drop());
+}
+
 impl Drop for Idle {
     fn drop(&mut self) {
         assert!(self.name.starts_with("temp-"));
         let worker = self.worker.take();
+        assert!(self.worker.is_none());
         if worker.is_none_or(|worker| worker.is_finished()) {
             return;
         }
-        self.is_ended.store(true, Ordering::SeqCst);
-        let (machine, name) = (self.machine, self.name.clone());
-        thread::spawn(move || Copy::known(machine, name).drop());
+        leave(self.machine, &self.name, &self.is_ended);
     }
 }

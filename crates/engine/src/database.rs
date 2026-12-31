@@ -260,7 +260,23 @@ pub(crate) fn store(state_dir: &Path) -> Database {
                 run INTEGER PRIMARY KEY REFERENCES run(id) ON DELETE CASCADE,
                 head TEXT NOT NULL, parent TEXT NOT NULL CHECK (parent <> head),
                 jobs TEXT NOT NULL CHECK (json_type(jobs) = 'object')
-            ) STRICT;",
+            ) STRICT;
+            CREATE TABLE IF NOT EXISTS replay (
+                run INTEGER NOT NULL REFERENCES run(id) ON DELETE CASCADE,
+                at_ms INTEGER NOT NULL CHECK (at_ms > 0),
+                nr INTEGER NOT NULL CHECK (nr >= 0),
+                bug INTEGER NOT NULL, target TEXT NOT NULL, reason TEXT NOT NULL,
+                test TEXT CHECK (length(CAST(test AS BLOB)) BETWEEN 1 AND 8192),
+                draft TEXT CHECK (json_valid(draft)),
+                landed_run INTEGER,
+                refused TEXT CHECK (refused IN ('pass', 'fail', 'open')),
+                landed TEXT CHECK (landed IN ('pass', 'fail', 'open')),
+                base TEXT CHECK (base IN ('pass', 'fail', 'open')),
+                why TEXT, done_ms INTEGER,
+                PRIMARY KEY (run, at_ms, nr)
+            ) STRICT;
+            CREATE INDEX IF NOT EXISTS replay_due ON replay (bug) WHERE done_ms IS NULL;
+            CREATE INDEX IF NOT EXISTS replay_at ON replay (at_ms);",
         ..Database::new(state_dir.join(FILE), SCHEMA, SCHEMA_VERSION)
     }
 }

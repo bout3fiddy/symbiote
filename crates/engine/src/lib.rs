@@ -11,6 +11,7 @@ mod journal;
 mod learning;
 pub mod line;
 pub mod lockfiles;
+pub mod replay;
 mod report;
 mod round;
 mod sheet;

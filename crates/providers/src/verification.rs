@@ -14,7 +14,7 @@ use symbiote_engine::{Check, Plan, RUNNER, SOURCE_BYTES_MAX, Snapshot, bounded};
 
 pub use differential::known_failures;
 pub use verify::check;
-pub(crate) use verify::commands;
+pub(crate) use verify::{commands, observed};
 
 const RESULT: &str = "SYMBIOTE_RESULT=";
 const CHECK_DIAGNOSTIC_BYTES_MAX: usize = 16 * 1024;

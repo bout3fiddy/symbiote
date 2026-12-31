@@ -1379,6 +1379,9 @@ impl Round {
                 let is_fit = !matches!(reply, Reply::Repair(None));
                 let fix = line::hand_over(db, &row, self.ticket.id, is_fit)?;
                 self.row = fix.or(self.row.take());
+            } else {
+                let place = (&self.plan, self.snapshot.probe_path.as_str());
+                crate::replay::keep(db, self.ticket.id, place, &self.next.step, (&reply, &sheet))?;
             }
             let mut result = Some((reply, sheet));
             while let Some((reply, sheet)) = result {

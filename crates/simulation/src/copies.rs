@@ -174,7 +174,10 @@ impl Machine for Folders {
                 command @ ..,
             ] => {
                 let is_check = command[command.len() - 1].ends_with(CHECK);
-                assert_eq!(*verb == "check", is_check, "another's share: {args:?}");
+                assert!(
+                    *verb == "idle" || (*verb == "check") == is_check,
+                    "another's share: {args:?}"
+                );
                 self.run(name, command, (input, kept, secs))
             }
             ["end", _] => Ok(said("")),

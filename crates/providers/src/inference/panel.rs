@@ -925,9 +925,11 @@ pub(super) fn tests(task: &Exchange<'_>, diff: &str) -> BTreeMap<usize, String> 
         {
             continue;
         }
+        let numbered =
+            |nr: &usize| to == format!("{probe}.review.{nr}") || to == format!("{probe}.{nr}");
         let nr = if count == 1 && (to == probe || task.plan.recipe.is_test(to)) {
             0
-        } else if let Some(nr) = (0..count).find(|nr| to == format!("{probe}.{nr}")) {
+        } else if let Some(nr) = (0..count).find(numbered) {
             nr
         } else {
             continue;

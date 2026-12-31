@@ -67,6 +67,7 @@ mod redaction;
 mod refused;
 mod remote;
 mod repairs;
+mod replay;
 mod reported;
 mod resume;
 mod retries;
@@ -199,7 +200,7 @@ const BASICS: [Scene; 6] = [
     ("concurrent work", recovery::queue_replay),
 ];
 
-const SCENES: [Scene; 78] = [
+const SCENES: [Scene; 79] = [
     ("git objects", objects::replay),
     ("subprocess pipes", pipes::replay),
     ("broken base", broken_base::replay),
@@ -270,6 +271,7 @@ const SCENES: [Scene; 78] = [
     ("rows by hand", told::replay),
     ("own code", first_run::own_code),
     ("idle command", idle::replay),
+    ("replayed tests", replay::replay),
     ("handed over", handover::replay),
     ("prepared copies", prepared::replay),
     ("copies on another machine", away::replay),

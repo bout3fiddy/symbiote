@@ -9,6 +9,7 @@ pub mod idle;
 mod inference;
 pub mod machine;
 pub mod model;
+pub mod replay;
 pub mod sandbox;
 mod seeds;
 mod settings;

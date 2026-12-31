@@ -21,10 +21,12 @@ const FINISH: &str = "Another writer made prior.replace_patch and reviewers refu
     shows. Start anew only if its whole idea is what they refused. said, if given, is what that \
     writer noted on the way, the newest last: use it instead of finding it out again, but \
     check what you rely on.";
-const LEFT: &str = "If you refuse and have a failing test, leave only the test in a test file, \
-    without a written verdict. For several bugs, leave each test at probe_path with .n appended \
-    for bug n, including .0 for the first. Only these numbered files are shared for a list. \
-    Write a test only if you need it.";
+const LEFT: &str = "If you refuse as \"regression\" or \"incomplete\", leave the smallest test \
+    that fails with this patch and passes once it is right. Write it in the form of \
+    probe_format, as a new file at probe_path with .review.n appended for bug n, .review.0 for \
+    the first or only bug. To run it, copy it to probe_path and afterwards put back what was \
+    there. At most 8 KB, without a written verdict. If no such test is possible, end summary with \
+    \"No test:\" and one sentence why. For other reasons a test is welcome, not required.";
 const EARLIER: &str = "Each test is a change a reviewer of an earlier patch for these bugs left in \
     its copy, as a difference to that copy. It is no verdict on this patch, and what it expects \
     may be wrong. Run here what helps you.";

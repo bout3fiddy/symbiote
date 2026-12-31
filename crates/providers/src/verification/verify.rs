@@ -425,7 +425,7 @@ fn told_of(proof: &Proof, nr: usize, told: String) -> String {
     }
 }
 
-fn observed(
+pub(crate) fn observed(
     sandbox: &mut impl Sandbox,
     (plan, snapshot): (&Plan, &Snapshot),
     tests: &[(&Claim, &Recipe)],

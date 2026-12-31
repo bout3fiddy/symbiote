@@ -70,6 +70,50 @@ impl Snapshot {
         Ok(files)
     }
 
+    pub fn laid(&self, plan: &Plan, edit: &Edit) -> Result<Vec<Patch>, String> {
+        assert!(!plan.base.head.is_empty());
+        if edit.edits.is_empty() {
+            return Err("edit changed no files".into());
+        }
+        let mut files: Vec<Patch> = vec![];
+        let mut added = BTreeSet::new();
+        for change in &edit.edits {
+            let path = &change.path;
+            if !safe_path(path) {
+                return Err(format!("invalid path {path:.200}"));
+            }
+            if change.after.contains('\0') {
+                return Err(format!("edit contains NUL for {path}"));
+            }
+            if files.iter().all(|file| file.path != *path) {
+                let is_new = !self.path().join(path).try_exists().unwrap_or(false);
+                let contents = if is_new {
+                    added.insert(path.clone());
+                    String::new()
+                } else {
+                    snapshot_source(self.path(), path)
+                        .ok()
+                        .filter(|source| !source.contains('\0') && source.len() <= SOURCE_BYTES_MAX)
+                        .ok_or_else(|| format!("unreadable, binary or oversized file {path}"))?
+                };
+                let mode = plan.mode(path).unwrap_or_else(|_| "100644".to_owned());
+                files.push(Patch {
+                    path: path.clone(),
+                    mode,
+                    contents,
+                });
+            }
+            let is_hardening = plan.hardening.contains_key(path)
+                || plan.recipe.is_test(path)
+                || added.contains(path);
+            let file = files.iter_mut().find(|file| file.path == *path);
+            let file = file.expect("an opened file");
+            file.apply(change, is_hardening)?;
+        }
+        assert!(!files.is_empty());
+        Ok(files)
+    }
+
     pub(crate) fn changed(&self, patches: &[Patch]) -> Vec<String> {
         let is_own = |patch: &&Patch| self.undone.iter().all(|undone| undone.path != patch.path);
         let own = patches.iter().filter(is_own);
