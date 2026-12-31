@@ -150,6 +150,7 @@ pub(super) fn prepare<'a>(
 fn redact(proof: &mut Value, is_writer: bool) {
     let proof = proof.as_object_mut().expect("a proof");
     proof.remove("judge_reasons");
+    proof.remove("ways");
     if !is_writer {
         let claim = proof
             .get_mut("claim")
@@ -323,6 +324,9 @@ fn message(step: &Step, plan: &Plan, system: &str, evidence: Value, sheet: &mut 
         }
         if !proof.judge_reasons.is_empty() {
             stage["judge_reasons"] = json!(proof.judge_reasons);
+        }
+        if !proof.ways.is_empty() && proof.rest.is_empty() {
+            stage["ways"] = json!(proof.ways);
         }
     }
 
@@ -520,6 +524,26 @@ fn member_source(snapshot: &Snapshot, path: &str, reading: &[Value]) -> Result<S
     source.map_or_else(load, |s| Ok(s.to_owned()))
 }
 
+fn citations(step: &Step) -> Vec<&str> {
+    let Some(claim) = step.claim() else {
+        return vec![];
+    };
+    let is_writer = matches!(step, Step::Repair(_));
+    let rest = step.rest().iter().map(|one| &one.proof.claim);
+    let told = [claim].into_iter().chain(rest).flat_map(|claim| {
+        let fix = claim.fix.as_deref().filter(|_| is_writer);
+        claim.evidence.as_deref().into_iter().chain(fix)
+    });
+    let mut told: Vec<_> = told.collect();
+    if let Step::Repair(proof) = step {
+        for own in proofs(proof) {
+            let judged = own.judge_reasons.iter().chain(&own.ways);
+            told.extend(judged.map(String::as_str));
+        }
+    }
+    told
+}
+
 fn focused(
     plan: &Plan,
     snapshot: &Snapshot,
@@ -549,19 +573,9 @@ fn focused(
         "neighbor": snapshot.neighbor.as_deref().map(page),
         "max_files": plan.files_max(step.rest().len() + 1),
     });
-    if let Some(claim) = step.claim() {
+    if step.claim().is_some() {
         let is_writer = matches!(step, Step::Repair(_));
-        let rest = step.rest().iter().map(|one| &one.proof.claim);
-        let told = [claim].into_iter().chain(rest).flat_map(|claim| {
-            let fix = claim.fix.as_deref().filter(|_| is_writer);
-            claim.evidence.as_deref().into_iter().chain(fix)
-        });
-        let judged = match step {
-            Step::Repair(proof) => Some(proofs(proof).flat_map(|own| &own.judge_reasons)),
-            _ => None,
-        };
-        let judged = judged.into_iter().flatten().map(String::as_str);
-        let told: Vec<_> = told.chain(judged).collect();
+        let told = citations(step);
         let mut pages = BTreeMap::from([(&*plan.target, snapshot.source.clone())]);
         if is_writer {
             for one in step.rest() {

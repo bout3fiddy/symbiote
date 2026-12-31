@@ -111,6 +111,7 @@ fn judged(
         },
         failure: "expected 9".into(),
         judge_reasons: vec![],
+        ways: vec![],
         update: None,
         rest: vec![],
     };

@@ -336,13 +336,18 @@ fn resumed_cost() -> Result<()> {
     stages[2]["meter"]["model"] = json!(ERGO);
     record(&repo, 1, 0, Outcome::Landed, json!(stages))?;
     assert!(repo.write("DELETE FROM attempt", [])? > 0);
-    for (at, result, cost) in [(0, "interrupted", 13), (1, "error", 17)] {
+    for (at, result, cost) in [(0, "interrupted", 500), (1, "error", 17)] {
         let mut lost = stage("repair", result, &[(MIMO, None, cost)]);
+        lost["meter"]["calls"][0]["request"] = json!(at + 1);
+        if at == 1 {
+            lost["meter"]["calls"][0]["reported_usd"] = json!(0.017);
+        }
         lost["started_ms"] = json!(1 + at * 1_300_000);
         lost["duration_ms"] = json!(60_000);
         let sql = "INSERT INTO attempt VALUES (1, ?1, ?2)";
         assert_eq!(repo.write(sql, (at, lost.to_string()))?, 1);
     }
+    settle_interrupted(&repo)?;
     let plan = repo.plan(repo.discover(None)?, Runtime::Bun)?;
     let books = plan.economy.books;
     let total = price(0.058, 2.0);
@@ -373,6 +378,40 @@ fn resumed_cost() -> Result<()> {
     assert!((books.lambda * spent - 2.0).abs() < 1e-9);
     assert!((books.value(1) + books.lambda * price(0.040, 1.0) - 2.0).abs() < 1e-9);
     assert!((books.value(0) + books.lambda * first - books.value(1)).abs() < 1e-9);
+    Ok(())
+}
+
+fn settle_interrupted(repo: &Repo) -> Result<()> {
+    use symbiote_core::request::Charge;
+    let before = repo.inspect(1, false)?;
+    let attempts = &before["prior_attempts"];
+    let first = &attempts[0]["meter"]["calls"][0];
+    assert_eq!(attempts[0]["result"], "interrupted");
+    assert_eq!(first["estimated_nano_usd"], 500_000_000);
+    let books = repo.plan(repo.discover(None)?, Runtime::Bun)?.economy.books;
+    let total = symbiote_core::economy::price(0.545, 2.0);
+    assert!((books.lambda * total - 2.0).abs() < 1e-9);
+    let bills = [1, 2].map(|id| {
+        let attempt = 1 + (id - 1) * 1_300_000;
+        symbiote_engine::Bill {
+            id,
+            run: 1,
+            attempt,
+            at_ms: attempt,
+            ended_ms: attempt + 60_000,
+            model: MIMO.into(),
+            charge: Charge::Answered(13_000_000),
+        }
+    });
+    for _ in 0..2 {
+        assert_eq!(repo.enter(1, &bills)?, [1, 2]);
+        let after = repo.inspect(1, false)?;
+        let settled = &after["prior_attempts"];
+        let calls = &settled[0]["meter"]["calls"];
+        assert_eq!(calls.as_array().map(Vec::len), Some(1));
+        assert_eq!(calls[0]["estimated_nano_usd"], 13_000_000);
+        assert_eq!(settled[1], attempts[1]);
+    }
     Ok(())
 }
 
@@ -1247,6 +1286,7 @@ fn check_seats(repo: &Repo) -> Result<()> {
         claim: symbiote_core::Claim::default(),
         failure: "x".into(),
         judge_reasons: vec![],
+        ways: vec![],
         update: None,
         rest: vec![],
     };

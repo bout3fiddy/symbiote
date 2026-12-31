@@ -130,6 +130,7 @@ pub fn prove(
         claim: claim.clone(),
         failure,
         judge_reasons: vec![],
+        ways: vec![],
         update: Some(Box::new(change)),
         rest: vec![],
     };

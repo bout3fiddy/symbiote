@@ -46,6 +46,7 @@ fn rechecks() {
         claim: claim.clone(),
         failure: "limit".into(),
         judge_reasons: vec![],
+        ways: vec![],
         update: None,
         rest: vec![],
     };
@@ -350,6 +351,7 @@ fn list(pieces: [&[usize]; 3]) -> Candidate {
         },
         failure: "limit".into(),
         judge_reasons: vec![],
+        ways: vec![],
         update: None,
         rest: vec![],
     };

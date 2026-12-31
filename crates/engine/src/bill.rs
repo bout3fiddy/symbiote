@@ -43,10 +43,17 @@ impl Trace {
         for stage in self.stages.iter_mut().chain(&mut self.prior_attempts) {
             let mut calls = stage.meter.calls.iter_mut();
             if let Some(call) = calls.find(|call| call.request == Some(bill.id)) {
-                let is_new = call.estimated_nano_usd.is_none();
                 let booked = bill.charge.booked_nano_usd();
-                call.estimated_nano_usd.get_or_insert(booked);
-                return Ok(Some(is_new));
+                if call.reported_usd.is_some() || call.estimated_nano_usd == Some(booked) {
+                    return Ok(Some(false));
+                }
+                let interrupted =
+                    stage.result == "interrupted" || call.reason.as_deref() == Some("interrupted");
+                if call.estimated_nano_usd.is_some() && (call.shared_cost || !interrupted) {
+                    return Ok(Some(false));
+                }
+                call.estimated_nano_usd = Some(booked);
+                return Ok(Some(true));
             }
             if stage.started_ms == bill.attempt {
                 own = Some(stage);
@@ -89,9 +96,9 @@ impl Repo {
             let (mut entered, mut is_changed) = (vec![], false);
             for bill in bills {
                 match trace.enter(bill) {
-                    Ok(Some(is_new)) => {
+                    Ok(Some(changed)) => {
                         entered.push(bill.id);
-                        is_changed |= is_new;
+                        is_changed |= changed;
                     }
                     Ok(None) => {}
                     Err(error) => eprintln!("Run {run}: {error:#}"),

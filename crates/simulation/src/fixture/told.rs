@@ -188,7 +188,7 @@ impl Model for Asked {
     fn complete(&mut self, input: Request<'_>) -> Result<Response> {
         let request = encode(input)?["messages"].to_string();
         let steps = [
-            ("Fix ONLY the single proven", "repair"),
+            ("Fix the single proven bug at its root cause", "repair"),
             ("Repair each entry in evidence.bugs", "repair"),
             ("SKEPTICAL REFUTATION", "judge"),
             ("RAW PROPOSED", "review"),

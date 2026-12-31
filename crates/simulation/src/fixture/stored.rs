@@ -92,6 +92,7 @@ fn verdicts(repo: &Repo, case: Sample) -> Result<()> {
             claim: claim("third"),
             failure: "12 != 9".into(),
             judge_reasons: vec![],
+            ways: vec![],
             update: None,
             rest: vec![],
         },
@@ -260,6 +261,7 @@ fn pair(target: &str) -> Proof {
         },
         failure: format!("AssertionError: {value}"),
         judge_reasons: vec![],
+        ways: vec![],
         update: None,
         rest: vec![],
     };
@@ -482,6 +484,7 @@ fn beside(source: &Repo, case: Sample) -> Result<()> {
             },
             failure: "12 != 9".into(),
             judge_reasons: vec![],
+            ways: vec![],
             update: None,
             rest: vec![],
         };

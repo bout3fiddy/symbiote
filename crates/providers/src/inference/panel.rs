@@ -37,6 +37,7 @@ struct Ballot {
     severity: Option<Severity>,
     votes: Vec<Vote>,
     summaries: Vec<Option<String>>,
+    ways: Vec<String>,
     silent: Vec<String>,
     shown: Shown,
     is_final: bool,
@@ -1031,6 +1032,7 @@ impl Ballot {
             severity: None,
             votes: Vec::with_capacity(VOTERS_MAX),
             summaries: Vec::with_capacity(VOTERS_MAX),
+            ways: vec![],
             silent: Vec::new(),
             shown: Shown::default(),
             is_final: false,
@@ -1091,6 +1093,7 @@ impl Ballot {
         let is_review = self.job == Action::Review;
         if !is_review && own.vote.approve {
             self.severity = own.severity.or(self.severity);
+            self.collect_ways(&own.ways);
         }
         if let Some(meter) = meter.filter(|_| own.vote.approve) {
             if is_review {
@@ -1107,6 +1110,23 @@ impl Ballot {
         self.shown.add(own.shown);
         self.is_final |= own.is_final;
         assert_eq!(self.votes.len(), self.summaries.len());
+    }
+
+    fn collect_ways(&mut self, ways: &Value) {
+        use symbiote_core::{WAY_BYTES_MAX, WAYS_MAX, clipped};
+        assert_eq!(self.job, Action::Judge);
+        let items = ways.as_array().into_iter().flatten();
+        for item in items.filter_map(Value::as_str) {
+            if self.ways.len() == WAYS_MAX {
+                break;
+            }
+            let way = clipped(item.trim(), WAY_BYTES_MAX);
+            if !way.is_empty() && !self.ways.iter().any(|known| known == way) {
+                self.ways.push(way.to_owned());
+            }
+        }
+        assert!(self.ways.len() <= WAYS_MAX);
+        assert!(self.ways.iter().all(|way| way.len() <= WAY_BYTES_MAX));
     }
 
     fn dispute(&self, target: &str) -> Option<Value> {
@@ -1159,6 +1179,7 @@ impl Ballot {
         assert!(!self.is_final || !approved);
         if self.job == Action::Judge && approved {
             sheet.meter.severity = self.severity;
+            sheet.meter.ways = self.ways;
             sheet.judge_summaries = summaries;
         } else if !approved {
             sheet.correction = Some(json!({"review_summary": summaries}));

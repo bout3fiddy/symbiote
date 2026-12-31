@@ -187,6 +187,7 @@ fn fast_verify(
         claim,
         failure: "expected 9".into(),
         judge_reasons: Vec::new(),
+        ways: vec![],
         update: None,
         rest: vec![],
     };

@@ -28,9 +28,21 @@ const _: () = {
     assert!(BATCH_MAX < WINDOW_MAX);
 };
 
+#[derive(Clone, Serialize, Deserialize, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct WayReport {
+    pub bug: u64,
+    pub shown: bool,
+    pub open: Vec<usize>,
+}
+
 #[derive(Clone, Default, Serialize, Deserialize, Debug)]
 #[serde(deny_unknown_fields)]
 pub struct Meter {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ways: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub way_reports: Vec<WayReport>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub effort: Option<Effort>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -49,6 +61,8 @@ pub struct Meter {
     pub stalled: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub request: Option<u64>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub shared_cost: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub reads: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -129,6 +143,9 @@ impl Stage {
             self.duration_ms = self.duration_ms.map(own);
         }
         for bill in self.meter.bills_mut() {
+            if bill.estimated_nano_usd.is_some() {
+                bill.shared_cost |= shares > 0 && bill.request.is_some();
+            }
             bill.allocate(own);
         }
     }
@@ -439,7 +456,16 @@ impl Meter {
     }
 
     fn valid_usage(&self) -> bool {
-        self.member_votes.len() < LISTED_MAX
+        use symbiote_core::{WAY_BYTES_MAX, WAYS_MAX};
+        self.ways.len() <= WAYS_MAX
+            && self.ways.iter().all(|way| way.len() <= WAY_BYTES_MAX)
+            && self.way_reports.len() <= LISTED_MAX
+            && self.way_reports.iter().all(|report| {
+                report.bug > 0
+                    && report.open.len() <= WAYS_MAX
+                    && report.open.iter().all(|&nr| nr < WAYS_MAX)
+            })
+            && self.member_votes.len() < LISTED_MAX
             && self.member_severities.len() < LISTED_MAX
             && self
                 .cached_tokens
@@ -532,6 +558,7 @@ impl Trace {
         assert!(calls.iter().all(|call| call.estimated_nano_usd.is_none()));
         (!calls.is_empty()).then(|| Meter {
             calls,
+            ways: judge.ways.clone(),
             ..vote(judge)
         })
     }

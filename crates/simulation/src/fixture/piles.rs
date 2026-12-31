@@ -1,4 +1,5 @@
 mod real;
+pub(super) use real::ways;
 
 use super::intent::{commit, cut_off, listed, revive};
 use super::rebase::duplicate;
@@ -39,6 +40,7 @@ struct Hands {
     is_red: bool,
     fails_first: bool,
     draft_nano_usd: Option<u64>,
+    review_request: Option<u64>,
     never_fits: bool,
     is_mended: bool,
     is_split: bool,
@@ -177,13 +179,14 @@ fn voters() -> [&'static str; 2] {
     [first, second]
 }
 
-fn votes() -> Meter {
-    let calls = voters().map(|model| Meter {
+fn votes(request: Option<u64>) -> Meter {
+    let mut calls = voters().map(|model| Meter {
         model: Some(model.into()),
         reason: Some("approved".into()),
         ..Meter::default()
     });
     assert_eq!(calls.len(), 2);
+    calls[0].request = request;
     Meter {
         model: calls[0].model.clone(),
         reason: Some("supported".into()),
@@ -391,7 +394,7 @@ impl Hands {
     fn review(&mut self, step: &Step, titles: &[String], sheet: &mut Sheet) -> Reply {
         self.shown.push(std::mem::take(&mut sheet.tests));
         assert!(sheet.correction.is_none(), "an opinion for a reviewer");
-        sheet.meter = votes();
+        sheet.meter = votes(self.review_request.take());
         self.ballots(step, titles, sheet);
         assert!(!sheet.exclude_models.is_empty(), "the writer may review");
         let is_out = |title: &String| self.refuses.contains(&&**title);
@@ -483,7 +486,7 @@ impl Workers for Hands {
             })),
             Step::Judge(_) => {
                 self.judged += 1;
-                sheet.meter = votes();
+                sheet.meter = votes(None);
                 Reply::Judge(!self.rejects)
             }
             Step::Repair(_) if self.chunks => {
@@ -1175,7 +1178,10 @@ fn together() -> Result<()> {
     for count in 1..=TITLES.len() {
         let dir = tempdir()?;
         let repo = proven(dir.path(), &ordinary()[..count])?;
-        let mut hands = Hands::default();
+        let mut hands = Hands {
+            review_request: (count == 3).then_some(1),
+            ..Hands::default()
+        };
         drive(&repo, &mut hands)?;
         if count == 1 {
             assert!(work_seen(&hands).is_empty());
@@ -1193,6 +1199,22 @@ fn together() -> Result<()> {
                 WHERE record ->> '$.action' = 'review' GROUP BY run ORDER BY run";
             let bills = repo.read::<[u64; 2]>(sql, [])?;
             assert_eq!(bills, [[4, 5], [3, 3], [3, 3]], "shared review");
+            let lead = "SELECT json_array(run, record ->> '$.started_ms') FROM stage
+                WHERE record ->> '$.meter.calls[0].request' = 1";
+            let leads = repo.read::<(u64, u64)>(lead, [])?;
+            assert_eq!(leads.len(), 1);
+            let (run, attempt) = leads[0];
+            let bill = symbiote_engine::Bill {
+                id: 1,
+                run,
+                attempt,
+                at_ms: attempt,
+                ended_ms: attempt + 1,
+                model: voters()[0].into(),
+                charge: symbiote_core::request::Charge::Answered(10),
+            };
+            assert_eq!(repo.enter(run, &[bill])?, [1]);
+            assert_eq!(repo.read::<[u64; 2]>(sql, [])?, bills, "charged twice");
             let old = "SELECT json_quote(count(*)) FROM stage, json_each(record, '$.meter.calls')
                 WHERE value -> '$.member_severities' IS NOT NULL";
             assert_eq!(repo.read::<usize>(old, [])?, [0]);

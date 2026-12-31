@@ -1,6 +1,7 @@
-Fix ONLY the single proven bug in evidence.claim. Start with evidence.claim.fix and judge_reasons when present. The failing test is at probe_path. Run it with probe_command.
+Fix the single proven bug at its root cause. Start with evidence.claim, evidence.claim.fix and judge_reasons when present. Include each of the supplied ways that the code confirms, within patch limits and same root cause. The failing test is at probe_path. Run it with probe_command.
 
 {workflow}
 
 Return raw JSON only, without test unless test_file is present, or just {"unfixed":"what blocks the repair"}.
+If you leave any supplied ways unaddressed, add "open":[0] with their zero-based indices.
 {"invariant":"the rule","test":"exact test name"}

@@ -26,6 +26,7 @@ fn crowded() -> Result<()> {
         },
         failure: "12 != 9".into(),
         judge_reasons: vec![],
+        ways: vec![],
         update: None,
         rest: vec![],
     });

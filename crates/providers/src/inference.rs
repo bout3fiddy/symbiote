@@ -336,7 +336,8 @@ fn repair(
 ) -> Result<Reply> {
     assert!(stage["evidence"].is_object());
     assert!(sheet.refused.is_empty());
-    let draft = task.checked(model, stage, sheet, |data, _, desk, _| {
+    let draft = task.checked(model, stage, sheet, |mut data, sheet, desk, _| {
+        record_open(&mut data, &mut sheet.meter, bugs);
         let unfixed = clean_summary(data["unfixed"].as_str().map(str::to_owned));
         Ok(match (proposal(&data, desk, bugs)?, unfixed) {
             (Err(why), Some(unfixed)) if why == UNCHANGED => Ok(Err(unfixed)),
@@ -358,6 +359,34 @@ fn repair(
     sheet.meter.reason = Some(reason.into());
     sheet.correction = Some(problem);
     Ok(Reply::Repair(None))
+}
+
+fn record_open(data: &mut Value, meter: &mut Meter, bugs: usize) {
+    use symbiote_core::WAYS_MAX;
+    assert!(bugs > 0);
+    assert!(meter.way_reports.len() <= bugs);
+    for (nr, report) in meter.way_reports.iter_mut().enumerate() {
+        report.open.clear();
+        let answer = if bugs == 1 {
+            Some(&mut *data)
+        } else {
+            data.get_mut("bugs")
+                .and_then(Value::as_array_mut)
+                .and_then(|list| list.iter_mut().take(bugs).find(|own| own["bug"] == nr))
+        };
+        let fields = answer.and_then(Value::as_object_mut);
+        let Some(Value::Array(open)) = fields.and_then(|fields| fields.remove("open")) else {
+            continue;
+        };
+        if !report.shown {
+            continue;
+        }
+        for index in open.iter().take(WAYS_MAX).filter_map(Value::as_u64) {
+            if index < WAYS_MAX as u64 && !report.open.contains(&(index as usize)) {
+                report.open.push(index as usize);
+            }
+        }
+    }
 }
 
 fn after(edit: Edit, task: Exchange<'_>, sheet: &mut Sheet) -> Result<Edit> {
@@ -411,13 +440,17 @@ fn list(stage: &mut Value, proof: &Proof, plan: &Plan) -> Result<()> {
     let targets = std::iter::once(&plan.target).chain(targets);
     let bugs = targets.zip(proofs(proof)).enumerate();
     let bugs = bugs.map(|(nr, (path, own))| {
-        json!({
+        let mut bug = json!({
             "bug": nr,
             "path": path,
             "claim": own.claim,
             "failure": own.failure,
             "judge_reasons": own.judge_reasons,
-        })
+        });
+        if !own.ways.is_empty() {
+            bug["ways"] = json!(own.ways);
+        }
+        bug
     });
     let bugs = Vec::from_iter(bugs);
     assert_eq!(bugs.len(), proof.rest.len() + 1);

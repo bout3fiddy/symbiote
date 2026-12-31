@@ -110,6 +110,7 @@ fn check_recovery(plan: &Plan, snap: &Snapshot) -> Result<()> {
         },
         failure: "b: expect(received).toBe(expected) | Expected: 5 | Received: 6".into(),
         judge_reasons: vec![],
+        ways: vec![],
         update: None,
         rest: vec![],
     };

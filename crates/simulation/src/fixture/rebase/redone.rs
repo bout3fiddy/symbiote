@@ -198,7 +198,7 @@ impl Model for Redoer {
                 told.contains("Write or approve only the test"),
                 self.is_redone
             );
-            if asked.contains("Fix ONLY the single proven")
+            if asked.contains("Fix the single proven bug at its root cause")
                 || payload["evidence"]["bugs"].is_array()
             {
                 let source = payload["source"].as_str().context("missing source")?;

@@ -119,7 +119,8 @@ impl Model for HandoffModel {
             if inst.contains("SKEPTICAL REFUTATION") {
                 return Ok(response(json!({"approve": true, "reason": "supported"})));
             }
-            if inst.contains("Fix ONLY the single proven") || payload["evidence"]["bugs"].is_array()
+            if inst.contains("Fix the single proven bug at its root cause")
+                || payload["evidence"]["bugs"].is_array()
             {
                 return Ok(response(pair::answer(&payload, self.case.fix())));
             }

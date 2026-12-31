@@ -701,6 +701,28 @@ impl<'a> Controller<'a> {
     }
 }
 
+fn writer_ways(proof: &mut Proof, lead: &Trace, rest: &[Trace], meter: &mut Meter) {
+    assert_eq!(proof.rest.len(), rest.len());
+    assert!(meter.way_reports.is_empty());
+    let runs = std::iter::once(lead).chain(rest);
+    let others = proof.rest.iter_mut().map(|one| &mut one.proof.ways);
+    let ways = std::iter::once(&mut proof.ways).chain(others);
+    for (run, ways) in runs.zip(ways) {
+        let Some(bug) = run.run.bug else {
+            ways.clear();
+            continue;
+        };
+        if !bug.is_multiple_of(2) {
+            ways.clear();
+        }
+        meter.way_reports.push(journal::WayReport {
+            bug,
+            shown: !ways.is_empty(),
+            open: vec![],
+        });
+    }
+}
+
 fn after_refusal(
     repo: &Repo,
     lead: &Trace,
@@ -1155,7 +1177,7 @@ impl Round {
     ) -> Result<Turn> {
         let repo = controller.repo;
         let run = repo.trace(self.ticket.id)?.context("missing trace")?;
-        let (step, mut finders) = (self.next.step.clone(), repo.finders(&run)?);
+        let (mut step, mut finders) = (self.next.step.clone(), repo.finders(&run)?);
         assert!(run.is_pending() && !matches!(step, Step::Stop(_)));
         let (mut members, mut writers) = (vec![], vec![]);
         for one in step.rest() {
@@ -1196,7 +1218,8 @@ impl Round {
             (Step::Publish(candidate), _) => self.publish(repo, candidate),
             (Step::Simulate(slice), _) => self.simulate(repo, workers, (&step, slice), &mut sheet),
             _ => {
-                if matches!(step, Step::Repair(_)) {
+                if let Step::Repair(proof) = &mut step {
+                    writer_ways(proof, &run, &members, &mut sheet.meter);
                     after_refusal(repo, &run, &members, &step, &mut sheet)?;
                 }
                 let task = (&step, &self.plan, &mut sheet);

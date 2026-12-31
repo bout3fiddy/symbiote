@@ -18,6 +18,7 @@ VERIFICATION CHECKLIST (TRY TO REFUTE):
 
 OUTPUT:
 On approval, grade the harm the evidence shows. {grades}
+On approval, you may add "ways", an array of up to 6 strings of at most 200 bytes each. Name other routes, callers or states where the same root cause gives the same bad result. Cite file:line in each string. Omit the field if you find none.
 On approval, say in "effort" how much a writer who has the proof and your summary must think: "low" for a clear local change, "high" where several cases interact or the design is open.
 Approve as "supported" only when the evidence proves the defect. Otherwise refuse with the reason that fits.
 - Use "wrong_invariant" or "sources_disagree" first when the invariant request specifies it.

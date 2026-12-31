@@ -119,12 +119,17 @@ pub struct FileEdit {
     pub after: String,
 }
 
+pub const WAYS_MAX: usize = 6;
+pub const WAY_BYTES_MAX: usize = 200;
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Proof {
     pub claim: Claim,
     pub failure: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub judge_reasons: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ways: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub update: Option<Box<Change>>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -491,6 +496,7 @@ impl Step {
                     claim,
                     failure: failure.to_owned(),
                     judge_reasons: vec![],
+                    ways: vec![],
                     update: None,
                     rest: vec![],
                 }),

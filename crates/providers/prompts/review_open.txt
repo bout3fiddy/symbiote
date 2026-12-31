@@ -11,5 +11,5 @@ THE WAYS (FIRST THIS LIST, THEN THE VOTE):
 THE VOTE:
 - Reject if the failure can still come about in at least one way that somebody really goes, and you can name its steps and its lines. The reason is "incomplete", or "overfit" if the patch only fits the probe's own inputs. A patch that leaves the cause in place and catches only the route shown is incomplete.
 - Reject also if the patch changes a test, a check or a setting it should not, takes a feature away, or leaves behind debug prints, dead code or source comments. The reason is "regression".
-- A different failure that was there before and that the claim does not speak of is no reason, nor is style, nor a doubt you could not trace. If every way is closed, approve.
+- A different failure that was there before and that the claim does not speak of is no reason, nor is style, nor a doubt you could not trace. The same rule broken by the same cause elsewhere is an open way, not a different failure. If every way is closed, approve.
 For "incomplete" or "overfit", put a proven open way first with "closed":false, steps and file:line. Rank the rest by likelihood, 10 ways total at most.

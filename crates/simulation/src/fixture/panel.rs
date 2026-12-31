@@ -1,4 +1,5 @@
 use super::*;
+use std::sync::{Arc, atomic::AtomicUsize};
 use symbiote_core::Severity;
 use symbiote_core::standing::Truth;
 use symbiote_engine::BudgetStop;
@@ -79,8 +80,7 @@ fn fixed(snap: &Snapshot) -> Result<symbiote_core::Edit> {
 }
 
 fn panel_repair(plan: &Plan, snap: &Snapshot) -> Result<()> {
-    let par_count = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
-    let glm_repair = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let [par_count, glm_repair] = [(); 2].map(|_| Arc::new(AtomicUsize::new(0)));
     let mut team = Team {
         model: ParallelPanelModel {
             parallel_used: par_count.clone(),
@@ -99,6 +99,7 @@ fn panel_repair(plan: &Plan, snap: &Snapshot) -> Result<()> {
         },
         failure: "t: Expected: 2 | Received: 1".into(),
         judge_reasons: vec![],
+        ways: vec![],
         update: None,
         rest: vec![],
     };
@@ -262,6 +263,7 @@ fn seats(plan: &mut Plan, snap: &Snapshot) -> Result<()> {
         claim: symbiote_core::Claim::default(),
         failure: "x".into(),
         judge_reasons: vec![],
+        ways: vec![],
         update: None,
         rest: vec![],
     };
@@ -385,6 +387,7 @@ fn proposal(snap: &Snapshot, severity: Option<Severity>) -> Result<Step> {
         },
         failure: "x".into(),
         judge_reasons: vec![],
+        ways: vec![],
         update: None,
         rest: vec![],
     };
@@ -1358,7 +1361,7 @@ impl Model for ParallelPanelModel {
                 let vote = json!({"approve":!refuses,"reason":reason,"summary":reason,"ways":ways});
                 return Ok(metered_response(vote, usage));
             }
-            if instr.contains("Fix ONLY the single proven") {
+            if instr.contains("Fix the single proven bug at its root cause") {
                 if model == "amazon/ergo" {
                     self.repair_model
                         .store(1, std::sync::atomic::Ordering::SeqCst);

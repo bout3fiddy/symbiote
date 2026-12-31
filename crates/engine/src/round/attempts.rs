@@ -98,6 +98,7 @@ impl Attempts {
             assert!(self.author.is_none());
             let mut proof = proof.clone();
             proof.judge_reasons = std::mem::take(&mut sheet.judge_summaries);
+            proof.ways.clone_from(&sheet.meter.ways);
             self.approved_proof = Some(proof);
         }
         if reply.repair_failed() {
@@ -294,6 +295,7 @@ impl Attempts {
             assert_eq!(proof.claim, approved.claim);
             assert_eq!(proof.failure, approved.failure);
             proof.judge_reasons.clone_from(&approved.judge_reasons);
+            proof.ways.clone_from(&approved.ways);
         }
         if !self.case.is_empty() {
             assert!(self.correction.is_none());

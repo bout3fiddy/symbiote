@@ -112,7 +112,7 @@ impl Crew<'_> {
     fn step(told: &str) -> &'static str {
         let step = [
             ("SKEPTICAL REFUTATION", "judge"),
-            ("Fix ONLY the single proven", "repair"),
+            ("Fix the single proven bug at its root cause", "repair"),
             ("Repair each entry in evidence.bugs", "repair"),
             ("RAW PROPOSED", "review"),
             ("behaviours\":[", "read"),

@@ -111,6 +111,141 @@ pub(super) fn replay() -> Result<()> {
     .map(drop)
 }
 
+pub(crate) fn ways() -> Result<()> {
+    for (count, start) in [(1, 21), (1, 22), (2, 21), (3, 22)] {
+        let dir = tempdir()?;
+        let mut bugs = ordinary();
+        if count == 1 {
+            bugs[0].1 = Severity::Critical;
+        }
+        let repo = project(dir.path(), FAR, &bugs[..count])?;
+        commit(&repo, "other.ts", Some(&late(None)))?;
+        for title in &TITLES[..count] {
+            let path = format!("route_{title}.ts");
+            let source = format!("export const alternate_{title} = 1\n");
+            commit(&repo, &path, Some(&source))?;
+        }
+        let shift = "UPDATE line SET id = id + ?1 WHERE kind = 'bug'";
+        assert_eq!(repo.write(shift, [start - 1])?, count);
+        let mut team = Team {
+            model: Routes(Voice::default()),
+            sandbox: Disposable::new(sample(Runtime::Bun))?,
+        };
+        prove(&repo, &mut team, count)?;
+        let judges = "SELECT record -> '$.meter.ways' FROM stage WHERE record ->> '$.action'
+            = 'judge' ORDER BY run";
+        let logged = repo.read::<Vec<String>>(judges, [])?;
+        assert_eq!(logged.len(), count);
+        for ways in &logged {
+            assert_eq!(ways.len(), 6);
+            assert!(ways.iter().all(|way| way.len() <= 200));
+            assert_eq!(ways[1], "é".repeat(100));
+            assert_eq!(ways[5], "sixth");
+        }
+        let mut controller = Controller {
+            repo: &repo,
+            options: hunting(0),
+            emit: &mut |_| {},
+        };
+        let run = controller.round(&mut team)?.context("no repair")?;
+        assert_eq!(run.outcome, Outcome::Ready);
+        assert_eq!(team.model.0.drafted, [count]);
+        let mut votes = team.model.0.votes;
+        votes.sort_unstable();
+        let rounds = if count == 1 { 2 } else { 1 };
+        assert_eq!(votes.len(), rounds * 2);
+        assert_eq!(votes[..rounds], vec![(false, count); rounds]);
+        assert_eq!(votes[rounds..], vec![(true, count); rounds]);
+        let trace = repo.inspect(run.ticket.id, true)?;
+        let proof = &trace["evidence"]["candidate"]["proof"];
+        assert_eq!(proof["ways"].as_array().map(Vec::len), Some(6));
+        let stages = trace["stages"].as_array().context("missing stages")?;
+        let draft = stages
+            .iter()
+            .find(|s| s["action"] == "repair")
+            .context("no draft")?;
+        let reports = draft["meter"]["way_reports"]
+            .as_array()
+            .context("no reports")?;
+        assert_eq!(reports.len(), count);
+        for (nr, report) in reports.iter().enumerate() {
+            let bug = report["bug"].as_u64().context("missing bug")?;
+            assert_eq!(bug, start + nr as u64);
+            let shown = bug.is_multiple_of(2);
+            assert_eq!(report["shown"], shown);
+            assert_eq!(report["open"], if shown { json!([nr]) } else { json!([]) });
+        }
+    }
+    Ok(())
+}
+
+struct Routes(Voice);
+
+impl Model for Routes {
+    fn complete(&mut self, input: Request<'_>) -> Result<Response> {
+        model::scripted(input, |request| {
+            let payload = merge_payload(&request)?;
+            let told = payload["instructions"]
+                .as_str()
+                .context("no instructions")?;
+            let evidence = &payload["evidence"];
+            if told.contains("SKEPTICAL REFUTATION") {
+                assert!(told.contains("other routes"));
+                let title = evidence["claim"]["title"].as_str().context("no title")?;
+                let way = format!("detour via route_{title}.ts:1");
+                let ways = json!([
+                    way,
+                    "é".repeat(101),
+                    "third",
+                    "fourth",
+                    "fifth",
+                    "sixth",
+                    "extra"
+                ]);
+                return Ok(response(
+                    json!({"approve":true,"reason":"supported","ways":ways}),
+                ));
+            }
+            if evidence["proof"].is_object() {
+                let all = request.to_string();
+                for marker in ["detour via", "alternate_", "sixth"] {
+                    assert!(!all.contains(marker), "review saw {marker}");
+                }
+                assert!(evidence["proof"].get("ways").is_none());
+                let titles = titles(&evidence["proof"])?;
+                let open = told.contains("still happen with this patch?");
+                return self.0.vote(&titles, open).map(response);
+            }
+            let titles = titles(evidence)?;
+            let mut answer = self.0.draft(&titles);
+            for (nr, title) in titles.iter().enumerate() {
+                let bug = payload["cases"][nr]["row"].as_u64().context("no bug")?;
+                let shown = bug.is_multiple_of(2);
+                let single = titles.len() == 1;
+                let own = if single {
+                    &payload
+                } else {
+                    &evidence["bugs"][nr]
+                };
+                assert_eq!(own.get("ways").is_some(), shown);
+                let source = format!("alternate_{title}");
+                assert_eq!(payload["places"].to_string().contains(&source), shown);
+                let way = format!("detour via route_{title}.ts:1");
+                assert_eq!(request.to_string().contains(&way), shown);
+                if shown {
+                    assert_eq!(own["ways"][0], way);
+                }
+                if single {
+                    answer["open"] = json!([0]);
+                } else {
+                    answer["bugs"][titles.len() - nr - 1]["open"] = json!([nr]);
+                }
+            }
+            Ok(response(answer))
+        })
+    }
+}
+
 fn takeover(source: &Repo, moved: bool) -> Result<()> {
     let dir = tempdir()?;
     let repo = duplicate(&source.root, dir.path())?;
@@ -289,7 +424,7 @@ fn exhausted(repo: &Repo, run: u64) -> Result<()> {
         WHERE json_array_length(body, '$.attempts.failures') > 0 GROUP BY run.id ORDER BY run.id";
     let before = repo.read::<Value>(cases, [])?;
     assert_eq!(before.len(), TITLES.len());
-    rebase::project::exhaust(repo, run)?;
+    split_bill(repo, run)?;
     let sql = "SELECT record FROM run WHERE record ->> '$.run.bug' IS NOT NULL";
     let runs = repo.read::<Value>(sql, [])?;
     assert_eq!(runs.len(), TITLES.len());
@@ -299,6 +434,42 @@ fn exhausted(repo: &Repo, run: u64) -> Result<()> {
         assert!(member["landed_under"].is_null());
     }
     assert_eq!(repo.read::<Value>(cases, [])?, before);
+    Ok(())
+}
+
+fn split_bill(repo: &Repo, run: u64) -> Result<()> {
+    use symbiote_core::request::Charge;
+    let sql = "SELECT record FROM stage WHERE run = ?1 AND record ->> '$.action' = 'repair'
+        ORDER BY nr DESC LIMIT 1";
+    let stage = repo.read::<Value>(sql, [run])?.pop().context("no draft")?;
+    let attempt = stage["started_ms"].as_u64().context("no start")?;
+    let bills = [symbiote_engine::Bill {
+        id: 1,
+        run,
+        attempt,
+        at_ms: attempt,
+        ended_ms: attempt + 1,
+        model: QWEN.into(),
+        charge: Charge::Answered(13_000_000),
+    }];
+    assert_eq!(repo.enter(run, &bills)?, [1]);
+    rebase::project::exhaust(repo, run)?;
+    let shares = "SELECT json_array(run, value ->> '$.request', value ->> '$.estimated_nano_usd')
+        FROM stage, json_each(record, '$.meter.calls')
+        WHERE value ->> '$.reason' = 'interrupted' ORDER BY value ->> '$.request' DESC, run";
+    let read = || repo.read::<(u64, Option<u64>, u64)>(shares, []);
+    let split = read()?;
+    assert_eq!(split.len(), 3);
+    assert_eq!(split[0], (run, Some(1), 4_333_334));
+    for &(member, request, cost) in &split[1..] {
+        assert_ne!(member, run);
+        assert_eq!(request, None);
+        assert_eq!(cost, 4_333_333);
+    }
+    for _ in 0..2 {
+        assert_eq!(repo.enter(run, &bills)?, [1]);
+        assert_eq!(read()?, split, "restored a full bill after sharing");
+    }
     Ok(())
 }
 
@@ -1020,7 +1191,7 @@ impl Model for Voice {
                     assert!(reasons.iter().all(|reason| reason == &why));
                 }
             } else if evidence["claim"].is_object() {
-                assert!(told.contains("Fix ONLY the single proven"));
+                assert!(told.contains("Fix the single proven bug at its root cause"));
                 assert!(!told.contains("evidence.bugs"));
             }
             if evidence["bugs"].is_array() || evidence["claim"].is_object() {

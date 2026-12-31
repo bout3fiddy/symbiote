@@ -59,7 +59,7 @@ impl Model for Keeper {
             let stage = q["messages"].to_string();
             let payload = merge_payload(&q)?;
             let answer = if payload["evidence"]["bugs"].is_array()
-                || stage.contains("Fix ONLY the single proven")
+                || stage.contains("Fix the single proven bug at its root cause")
             {
                 let last = q["messages"].as_array().and_then(|all| all.last());
                 self.told += &last.context("no question")?["content"].to_string();
@@ -786,6 +786,7 @@ fn recheck(case: Sample, stuck: &Value) -> Result<()> {
             claim: resume::found(case, None)?.claim.context("no claim")?,
             failure: "earlier failure".into(),
             judge_reasons: vec![],
+            ways: vec![],
             update: None,
             rest: vec![],
         },

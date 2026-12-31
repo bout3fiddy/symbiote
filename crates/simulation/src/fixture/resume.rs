@@ -1244,7 +1244,7 @@ impl Model for AnyStage {
         model::scripted(input, |q| {
             let stage = q["messages"].to_string();
             let payload = merge_payload(&q)?;
-            if stage.contains("Fix ONLY the single proven")
+            if stage.contains("Fix the single proven bug at its root cause")
                 || payload["evidence"]["bugs"].is_array()
             {
                 let usage = json!({"input_tokens":10,"output_tokens":5});
