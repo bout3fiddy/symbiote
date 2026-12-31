@@ -315,16 +315,21 @@ pub(super) fn oom_backoff() -> Result<()> {
         assert_eq!(ARRIVED.load(Ordering::SeqCst), count);
     };
     assert_eq!(check_slots(&Pressure)?, turns);
-    wave(turns);
+    let mut cap = turns;
+    while cap > 1 {
+        wave(cap);
+        cap = cap.div_ceil(2);
+        assert_eq!(check_slots(&Pressure)?, cap, "backed off twice in one wave");
+    }
     assert_eq!(check_slots(&Pressure)?, 1, "refilled after repeated OOM");
     FREE_BYTES.store(0, Ordering::SeqCst);
-    for _ in 0..3 {
+    for _ in 0..4 {
         wave(1);
         assert_eq!(check_slots(&Pressure)?, 1);
     }
     FREE_BYTES.store(usize::MAX, Ordering::SeqCst);
     for cap in 1..turns {
-        for _ in 0..2 * cap {
+        for _ in 0..4 * cap {
             assert_eq!(check_slots(&Pressure)?, cap);
             wave(1);
         }

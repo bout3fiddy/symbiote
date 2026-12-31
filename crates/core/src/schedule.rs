@@ -239,8 +239,8 @@ pub enum CheckResult {
 }
 
 impl CheckWindow {
-    const CLEAN_ROUNDS: usize = 2;
-    const EXTRA_SLOT_BYTES: u64 = 1024 * 1024 * 1024;
+    const CLEAN_ROUNDS: usize = 4;
+    const EXTRA_SLOT_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 
     pub fn load([cap, clean]: [u8; 2], turns: usize) -> Self {
         assert!((1..=WORKERS_MAX).contains(&turns));
@@ -278,7 +278,10 @@ impl CheckWindow {
         assert!((1..=turns).contains(&self.cap));
         match result {
             CheckResult::Crowded => {
-                self.cap = (self.cap.min(slots) / 2).max(1);
+                let down = if slots <= 2 { 1 } else { slots.div_ceil(2) };
+                if down < self.cap {
+                    self.cap = down;
+                }
                 self.clean = 0;
             }
             CheckResult::Interrupted => self.clean = 0,

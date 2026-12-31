@@ -14,41 +14,66 @@ pub(super) fn replay() {
     assert_eq!(review_backlog(false), [0, 2, 4, 4, 4, 4, 4, 3]);
     assert_eq!(review_backlog(true), [0, 1, 2, 2, 1, 0, 0, 0]);
     batch_limits();
+    crowded_wave();
     check_pressure();
     retry_delays();
+}
+
+fn crowded_wave() {
+    use symbiote_core::schedule::{CheckResult::Crowded, CheckWindow};
+
+    let mut window = CheckWindow::load([5, 1], 5);
+    for _ in 0..4 {
+        window.finish(5, Crowded, 5, u64::MAX);
+        assert_eq!(window.save(), [3, 0]);
+        window = CheckWindow::load(window.save(), 5);
+    }
+    window.finish(3, Crowded, 5, u64::MAX);
+    assert_eq!(window.save(), [2, 0]);
+    window.finish(5, Crowded, 5, u64::MAX);
+    assert_eq!(window.save(), [2, 0], "late result raised the cap");
+    window.finish(2, Crowded, 5, u64::MAX);
+    assert_eq!(window.save(), [1, 0]);
 }
 
 fn check_pressure() {
     use symbiote_core::schedule::{CheckResult::*, CheckWindow};
 
+    const GIB: u64 = 1024 * 1024 * 1024;
+    let open = CheckWindow::load([0, 0], WORKERS_MAX);
+    assert_eq!(open.slots(585 * GIB / 100), 3);
+    assert_eq!(open.slots(38 * GIB / 10), 2);
+    assert_eq!(open.slots(18 * GIB / 10), 1);
     for turns in 1..=WORKERS_MAX {
         let mut window = CheckWindow::load([0, 0], turns);
         let slots = |window: CheckWindow| window.slots(u64::MAX);
         assert_eq!(slots(window), turns);
         assert_eq!(window.slots(0), 1);
-        assert_eq!(window.slots((1 << 30) - 1), 1);
-        assert_eq!(window.slots(1 << 30), turns.min(2));
+        assert_eq!(window.slots(GIB - 1), 1);
+        assert_eq!(window.slots(GIB), 1);
+        assert_eq!(window.slots(2 * GIB - 1), 1);
+        assert_eq!(window.slots(2 * GIB), turns.min(2));
         for _ in 0..turns {
             let before = slots(window);
             window.finish(before, Crowded, turns, u64::MAX);
-            assert_eq!(slots(window), (before / 2).max(1));
+            assert_eq!(slots(window), before.div_ceil(2));
         }
         assert_eq!(slots(window), 1);
         for cap in 1..turns {
-            for _ in 1..2 * cap {
+            for _ in 1..4 * cap {
                 window.finish(cap, Completed, turns, u64::MAX);
             }
             window.finish(turns, Completed, turns, u64::MAX);
             assert_eq!(slots(window), cap, "counted an old completion");
             window.finish(cap, Interrupted, turns, u64::MAX);
-            for _ in 1..2 * cap {
+            for _ in 1..4 * cap {
                 window.finish(cap, Completed, turns, u64::MAX);
             }
             window.finish(cap, Completed, turns, 0);
             assert_eq!(slots(window), cap, "grew without headroom");
-            for _ in 0..2 * cap {
+            for _ in 0..4 * cap {
                 window = CheckWindow::load(window.save(), turns);
-                assert_eq!(slots(window), cap, "grew before two clean rounds");
+                assert_eq!(slots(window), cap, "grew before four clean rounds");
                 window.finish(cap, Completed, turns, u64::MAX);
             }
             assert_eq!(slots(window), cap + 1);
