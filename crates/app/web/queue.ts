@@ -2,6 +2,7 @@ import type { Facts, Shares } from './facts'
 import { action_of, leads_of, length_of, order, shares_of, tries } from './facts'
 import type { BugRow, Run, Yard } from './store'
 import type { Tag } from './ties'
+import { alone } from './ties'
 
 export type Wait = { row: BugRow; action: string; from_ms: number; until_ms: number; title: string; file: string }
 type Stay = { run: Run; action: string; from_ms: number; until_ms: number; bugs?: number }
@@ -91,11 +92,11 @@ export function boxes_of(waits: Wait[], known: Yard['piles'], tags: Map<number, 
   const boxes = (known?.piles ?? []).flatMap(({ bugs }): Box[] => {
     const own = bugs.flatMap((id) => by_id.get(id) ?? [])
     for (const { row } of own) by_id.delete(row.id)
-    return stacked(own).map((part) => ({ ...box_of(part[0]!.file, part), tag: tags.get(part[0]!.row.id) }))
+    return stacked(own).map((part) => ({ ...box_of(part[0]!.file, part), tag: tags.get(part[0]!.row.id) ?? alone }))
   })
   const files = new Map<string, Wait[]>()
   for (const wait of by_id.values()) {
-    if (wait.row.harm === 'critical') boxes.push(box_of(wait.file, [wait]))
+    if (wait.row.harm === 'critical') boxes.push({ ...box_of(wait.file, [wait]), tag: alone })
     else files.set(wait.file, [...(files.get(wait.file) ?? []), wait])
   }
   for (const [file, own] of files) boxes.push(...stacked(own).map((part) => box_of(file, part)))

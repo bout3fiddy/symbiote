@@ -12,9 +12,10 @@ import { Crowd, depth_of, is_roomy, large, plain, seat, stack_depth, stacks_in, 
 import type { Run } from '../store'
 import { minute_ms } from '../store'
 import { Branch, Waiting } from './branch'
-import { Chunks } from './chunks'
+import type { Heap } from './chunks'
+import { Chunks, heaps_of, size_of } from './chunks'
 import type { Tag } from '../ties'
-import { by_file, tags_of } from '../ties'
+import { alone, tags_of } from '../ties'
 import { Journey } from './journey'
 import { use_rules } from './invariants'
 import { Press } from './press'
@@ -121,17 +122,12 @@ function Platform({ name, working, cells, stuck, now, followed }: { followed: nu
   )
 }
 
-function Piled({ boxes, most }: { boxes: Box[]; most: number }) {
-  const sums = new Map<string, { name: string; said: string; href: string; count: number }>()
-  for (const box of boxes) {
-    const { key, name, said, href } = box.tag ?? by_file(box.file)
-    sums.set(key, { name, said: said || name, href, count: (sums.get(key)?.count ?? 0) + box.waits.length })
-  }
-  const rows = [...sums].sort(([, a], [, b]) => b.count - a.count)
+function Piled({ heaps, most }: { heaps: Heap[]; most: number }) {
+  const rows = [...heaps].sort((a, b) => Number(a.key === alone.key) - Number(b.key === alone.key) || size_of(b) - size_of(a))
   const more = rows.length - most
   return (
     <div class="piled">
-      {rows.slice(0, most).map(([key, { name, said, href, count }]) => <a key={key} {...(href ? { href } : {})} title={`${said}: ${many(count, 'bug')}`}><Words kind="small" cut>{name}</Words><Words kind="small" firm>{String(count)}</Words></a>)}
+      {rows.slice(0, most).map((heap) => <a key={heap.key} {...(heap.href ? { href: heap.href } : {})} title={`${heap.said}: ${many(size_of(heap), 'bug')}, ${heap.loose.length} waiting`}><Words kind="small" cut>{heap.name}</Words><Words kind="small" firm>{String(size_of(heap))}</Words></a>)}
       {more > 0 && <span class="more-of"><Words kind="small" firm tone="quiet">{`+${more}`}</Words></span>}
     </div>
   )
@@ -177,6 +173,7 @@ export function Pipeline({ facts, now, narrow, ends, chart }: { facts: Facts; no
   const names = useMemo(() => new Map(found?.rules.map((rule) => [rule.id, title_of(rule)])), [found])
   const tags = useMemo(() => (is_past ? new Map<number, Tag>() : tags_of(facts, names)), [facts, names, is_past])
   const boxes = useMemo(() => boxes_of(stops[piled]!.waiting, is_past ? null : facts.yard.piles, tags), [stops, is_past, tags])
+  const heaps = useMemo(() => heaps_of(facts, stops, boxes, tags, names), [stops, boxes, tags, names])
   const high = stacks_in(wide_of(piled), grow)
   const slots = use_slots(boxes, high)
   const seats = slots.flatMap((id) => {
@@ -196,11 +193,12 @@ export function Pipeline({ facts, now, narrow, ends, chart }: { facts: Facts; no
   const crowd = useMemo(() => <Crowd stops={stops} spots={spots} at={at} centred={!narrow} held={{ stop: piled, seats }} grow={grow} />, [stops, spots, narrow, seats.join(), grow])
   const metro = useMemo(() => stops.map(({ action, waiting, working, bugs }, k) => {
     const is_pile = action === pile
-    const name = is_pile ? 'Pile' : step_names[action]!
+    const name = is_pile ? 'Piles' : step_names[action]!
     const is_last = action === 'publish'
-    const by = is_last ? landed.now - landed.before : bugs - before[k]!.bugs
+    const tied = heaps.filter(({ key }) => key !== alone.key)
+    const by = is_pile ? 0 : is_last ? landed.now - landed.before : bugs - before[k]!.bugs
     const hour = is_last ? `${landed.now} merged in the last hour, ${turned(by)} than the hour before` : `${turned(by)} than an hour ago`
-    const says = is_pile ? `Pile: ${many(waiting.length, 'proven bug')} waiting for others in the same file or with the same rule, ${hour}` : `${name}, ${stage_means[action]!.toLowerCase()}: ${bugs} here, ${waiting.length} of them waiting, ${many(working.length, 'agent')} at work. ${hour}`
+    const says = is_pile ? `${many(tied.length, 'pile')} of bugs that belong together, with ${many(tied.reduce((sum, heap) => sum + size_of(heap), 0), 'bug')}. ${many(waiting.length, 'bug')} still waiting for a repair to begin` : `${name}, ${stage_means[action]!.toLowerCase()}: ${bugs} here, ${waiting.length} of them waiting, ${many(working.length, 'agent')} at work. ${hour}`
     const press = () => {
       follow(0)
       turn(open === action && !followed ? '' : action)
@@ -212,15 +210,15 @@ export function Pipeline({ facts, now, narrow, ends, chart }: { facts: Facts; no
       <li key={action} class="station" data-grown={grown === action ? '' : undefined} data-on={working.length ? '' : undefined} data-pile={is_pile ? '' : undefined} data-end={k === 0 ? 'first' : is_last ? 'last' : undefined}>
         <button class="sign" onClick={press} tabIndex={-1} title={says}>
           <Words firm>{name}</Words>
-          <span class="count"><Words kind="figure">{String(bugs)}</Words><span class="turns-by" data-off={plays ? '' : undefined}>{is_last && <Landed count={landed.now} />}<Change by={by} more_is_good={is_last} /></span></span>
+          <span class="count"><Words kind="figure">{String(is_pile ? tied.length : bugs)}</Words><span class="turns-by" data-off={plays ? '' : undefined}>{is_last && <Landed count={landed.now} />}<Change by={by} more_is_good={is_last} /></span></span>
         </button>
         <div class="queue" style={{ height: narrow ? deep[k] : deepest }} />
         <button class="stop" onClick={press} aria-expanded={grown === action} aria-label={says}><i /></button>
-        {is_pile ? <Piled boxes={boxes} most={narrow ? names_narrow : names_wide} /> : <Platform followed={followed} name={name} working={working} cells={narrow ? crew_narrow : wide_of(0) < tight_under ? crew_tight : crew_wide} stuck={!plays && waiting.length > 0 && !working.length} now={is_past ? 0 : now} />}
+        {is_pile ? <Piled heaps={heaps} most={narrow ? names_narrow : names_wide} /> : <Platform followed={followed} name={name} working={working} cells={narrow ? crew_narrow : wide_of(0) < tight_under ? crew_tight : crew_wide} stuck={!plays && waiting.length > 0 && !working.length} now={is_past ? 0 : now} />}
       </li>,
     ]
-  }), [stops, before, landed, open, grown, followed, plays, narrow, wide_of(0) < tight_under, deep.join(), slots.join(), boxes, names])
-  const piles = <Chunks facts={facts} stops={stops} boxes={boxes} names={names} tags={tags} spots={spots} now={is_past ? 0 : now} />
+  }), [stops, before, landed, open, grown, followed, plays, narrow, wide_of(0) < tight_under, deep.join(), slots.join(), heaps])
+  const piles = <Chunks heaps={heaps} stops={stops} spots={spots} now={is_past ? 0 : now} />
   const here = stops[branch]
   const shown = agent ? <Journey key={followed} facts={facts} run={agent} now={at} is_past={is_past} close={() => follow(0)} chart={chart} />
     : !here ? chart(null, [])
