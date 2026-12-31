@@ -518,6 +518,42 @@ fn side_by_side(scenes: &[Scene]) -> Result<()> {
     crate::abreast::grouped(scenes, play, groups).map(drop)
 }
 
+pub fn end_to_end() -> Result<()> {
+    for runtime in [Runtime::Python, Runtime::Bun] {
+        let run = replay(&Choice {
+            runtime,
+            part: [1, 1],
+            only: "runtime round".into(),
+        })?;
+        let run = run.context("missing runtime round")?;
+        assert!(run.interrupted && run.stale_blocked && run.landed);
+        assert_eq!(run.runtime, runtime);
+        eprintln!("{runtime:?} interrupted, recovered and landed");
+    }
+    for name in [
+        "oom backoff",
+        "full disk",
+        "pressure from checks",
+        "pressure from merges",
+        "re-check cut off",
+        "broken base",
+    ] {
+        let choice = Choice {
+            runtime: Runtime::Bun,
+            part: [1, 1],
+            only: name.into(),
+        };
+        let found = choice.scenes();
+        ensure!(
+            found.len() == 1 && found[0].0 == name,
+            "missing or ambiguous scene {name}"
+        );
+        let result = replay(&choice).with_context(|| name)?;
+        assert!(result.is_none());
+    }
+    Ok(())
+}
+
 pub fn replay(choice: &Choice) -> Result<Option<Replay>> {
     copies::PROPOSALS.clear()?;
     let scenes = choice.scenes();

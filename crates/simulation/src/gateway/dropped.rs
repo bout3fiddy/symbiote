@@ -1,12 +1,13 @@
 use crate::pace::{booked, booked_with};
 use anyhow::{Context, Result, bail, ensure};
 use serde_json::{Value, json};
-use std::io::{BufRead, BufReader, Read, Write};
-use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
+use std::io::Read;
 use std::ops::Range;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
 use std::thread;
+use std::time::Duration;
 use symbiote_core::dispatch::Fault;
 use symbiote_core::request::Charge;
 use symbiote_engine::process::MODEL_KEY;
@@ -17,13 +18,13 @@ use symbiote_providers::catalog::{GLM, Profile, resolve};
 use symbiote_providers::model::{Effort, Message, Usage};
 use symbiote_providers::{Model, Request, Response};
 use tempfile::tempdir;
+use ureq::middleware::MiddlewareNext;
+use ureq::{Agent, Body, SendBody, http};
 
 const NEVER: usize = usize::MAX;
 const TOKENS: (u32, u32, u32) = (1_000, 800, 7);
 const EARLIER_MS: u64 = 9_000;
 const LAG_MS: u64 = 3_000;
-const LINES_MAX: usize = 64;
-const LINE_BYTES_MAX: u64 = 4_096;
 const BODY_BYTES_MAX: usize = 1 << 20;
 static LEAVES: AtomicBool = AtomicBool::new(false);
 
@@ -66,12 +67,47 @@ impl Scene {
     }
 }
 
-struct Goodbye(SocketAddr);
+struct Exchange {
+    line: String,
+    body: Vec<u8>,
+    send: SyncSender<http::Response<Body>>,
+}
 
-impl Drop for Goodbye {
-    fn drop(&mut self) {
-        let _ = TcpStream::connect(self.0);
-    }
+fn wire<'a>(pace: &'a Pace, keys: Keys, stop: fn() -> bool) -> (Boundless<'a>, Receiver<Exchange>) {
+    let (sender, receiver) = sync_channel(1);
+    let play = move |req: http::Request<SendBody<'_>>, _: MiddlewareNext<'_>| {
+        let (send, take) = sync_channel(1);
+        let line = format!(
+            "{} {}",
+            req.method(),
+            req.uri().path_and_query().expect("path")
+        );
+        let mut body = vec![];
+        req.into_body()
+            .into_reader()
+            .take(BODY_BYTES_MAX as u64 + 1)
+            .read_to_end(&mut body)?;
+        assert!(body.len() <= BODY_BYTES_MAX);
+        assert!(line.starts_with("GET ") || line.starts_with("POST "));
+        sender
+            .try_send(Exchange { line, body, send })
+            .expect("unexpected request");
+        Ok(take
+            .recv_timeout(Duration::from_secs(30))
+            .expect("missing response"))
+    };
+    let config = Agent::config_builder()
+        .http_status_as_error(false)
+        .middleware(play)
+        .build();
+    let model = Boundless::over(
+        "https://example.invalid/v1",
+        keys,
+        pace,
+        stop,
+        config.into(),
+    );
+    (model, receiver)
 }
 
 pub(super) fn replay() -> Result<()> {
@@ -121,17 +157,14 @@ fn without_value() -> Result<()> {
     let limits = r#"{"BOUNDLESS_API_KEY":{},"BOUNDLESS_API_KEY_2":{}}"#;
     std::fs::write(dir.path().join("budget.json"), limits)?;
     let pace = Pace::acquire_in(dir.path(), None)?;
-    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
-    let api = format!("http://{}/v1", listener.local_addr()?);
     let keys = Keys::from([("BOUNDLESS_API_KEY_2".to_owned(), "key".to_owned())]);
-    let mut model = Boundless::at(&api, keys, &pace, || false);
+    let (mut model, listener) = wire(&pace, keys, || false);
     let origin = origin();
     let profile = resolve(GLM).context("missing model")?;
     thread::scope(|scope| {
-        let server = scope.spawn(|| -> Result<()> {
-            let (mut stream, _) = listener.accept()?;
-            read(&stream)?;
-            reply(&mut stream, Whole)
+        let server = scope.spawn(move || -> Result<()> {
+            let call = listener.recv_timeout(Duration::from_secs(30))?;
+            reply(call.send, Whole)
         });
         let (answer, _) = ask(&mut model, profile, &origin);
         server.join().expect("the provider stopped")?;
@@ -159,18 +192,15 @@ fn leaves() -> Result<()> {
     LEAVES.store(false, Ordering::Release);
     let dir = tempdir()?;
     let pace = Pace::acquire_in(dir.path(), None)?;
-    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
-    let api = format!("http://{}/v1", listener.local_addr()?);
-    let mut model = Boundless::at(&api, keys(), &pace, || LEAVES.load(Ordering::Acquire));
+    let (mut model, listener) = wire(&pace, keys(), || LEAVES.load(Ordering::Acquire));
     let origin = origin();
     let profile = resolve(GLM).context("missing model")?;
     let price = price(profile)?;
     thread::scope(|scope| {
-        let server = scope.spawn(|| -> Result<()> {
-            let (mut stream, _) = listener.accept()?;
-            read(&stream)?;
+        let server = scope.spawn(move || -> Result<()> {
+            let call = listener.recv_timeout(Duration::from_secs(30))?;
             LEAVES.store(true, Ordering::Release);
-            reply(&mut stream, Whole)
+            reply(call.send, Whole)
         });
         let (answer, _) = ask(&mut model, profile, &origin);
         server.join().expect("the provider stopped")?;
@@ -192,14 +222,11 @@ fn play(scene: &Scene) -> Result<()> {
     let dir = tempdir()?;
     let start = now_ms()?;
     let pace = Pace::at(dir.path(), start)?;
-    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
-    let address = listener.local_addr()?;
+    let (mut model, listener) = wire(&pace, keys(), || false);
     thread::scope(|scope| {
-        let server = scope.spawn(|| serve(&listener, dir.path(), scene, &pace));
-        let goodbye = Goodbye(address);
-        let api = format!("http://{address}/v1");
-        let mut model = Boundless::at(&api, keys(), &pace, || false);
+        let server = scope.spawn(|| serve(listener, dir.path(), scene, &pace));
         let told = converse(&mut model, &pace, dir.path(), scene);
+        drop(model);
         told.with_context(|| format!("{:?} listed at {}", scene.answer, scene.listed_at))?;
         let elapsed = pace.now_ms()? - start;
         let expected = match scene.answer {
@@ -212,7 +239,7 @@ fn play(scene: &Scene) -> Result<()> {
             _ => 0,
         };
         assert_eq!(elapsed, expected, "wrong listing schedule");
-        drop(goodbye);
+
         let asked = server.join().expect("the provider stopped")?;
         assert_eq!(asked, 1 + usize::from(scene.is_settled()));
         Ok(())
@@ -285,12 +312,10 @@ fn price(profile: Profile) -> Result<u64> {
     price.context("missing price")
 }
 
-fn serve(listener: &TcpListener, home: &Path, scene: &Scene, pace: &Pace) -> Result<usize> {
+fn serve(listener: Receiver<Exchange>, home: &Path, scene: &Scene, pace: &Pace) -> Result<usize> {
     let (mut asked, mut looks, mut rows, mut is_blind) = (0, 0, vec![], false);
-    loop {
-        let (mut stream, _) = listener.accept()?;
-        let (line, body) = read(&stream)?;
-        if line.starts_with("POST /v1/chat/completions ") {
+    for Exchange { line, body, send } in listener {
+        if line.starts_with("POST /v1/chat/completions") {
             let model = &serde_json::from_slice::<Value>(&body)?["model"];
             let now = pace.now_ms()?;
             if rows.is_empty() {
@@ -305,7 +330,7 @@ fn serve(listener: &TcpListener, home: &Path, scene: &Scene, pace: &Pace) -> Res
             )?);
             let answer = [scene.answer, Whole][asked];
             asked += 1;
-            reply(&mut stream, answer)?;
+            reply(send, answer)?;
         } else if line.starts_with("GET /v1/requests?model=glm-5.3&start=") {
             looks += 1;
             let is_shown = looks >= scene.listed_at;
@@ -316,13 +341,13 @@ fn serve(listener: &TcpListener, home: &Path, scene: &Scene, pace: &Pace) -> Res
             is_blind |= rows.is_empty();
             let list = json!({"data": rows, "has_more": scene.list == List::Endless});
             let code = [200, 500][usize::from(scene.list == List::Down)];
-            status(&mut stream, code, &list.to_string())?;
+            status(send, code, &list.to_string())?;
         } else {
-            assert_eq!(line, "");
-            ensure!(!is_blind, "looked where nothing can stand");
-            return Ok(asked);
+            bail!("unexpected request {line}");
         }
     }
+    ensure!(!is_blind, "looked where nothing can stand");
+    Ok(asked)
 }
 
 fn span_ms(line: &str) -> Result<Range<u64>> {
@@ -346,30 +371,7 @@ fn row(home: &Path, nr: &str, model: &Value, output: u32, at_ms: u64) -> Result<
     Ok((at_ms, row))
 }
 
-pub(super) fn read(stream: &TcpStream) -> Result<(String, Vec<u8>)> {
-    let mut reader = BufReader::new(stream);
-    let mut line = || -> Result<String> {
-        let mut line = String::new();
-        reader.by_ref().take(LINE_BYTES_MAX).read_line(&mut line)?;
-        Ok(line)
-    };
-    let (first, mut size) = (line()?, 0);
-    for _ in 0..LINES_MAX {
-        let header = line()?.to_ascii_lowercase();
-        if let Some(bytes) = header.strip_prefix("content-length:") {
-            size = bytes.trim().parse()?;
-        }
-        if header.trim().is_empty() {
-            break;
-        }
-    }
-    ensure!(size <= BODY_BYTES_MAX, "oversized request");
-    let mut body = vec![0; size];
-    reader.read_exact(&mut body)?;
-    Ok((first, body))
-}
-
-fn reply(stream: &mut TcpStream, answer: Answer) -> Result<()> {
+fn reply(send: SyncSender<http::Response<Body>>, answer: Answer) -> Result<()> {
     let (input, cached, output) = TOKENS;
     let text = json!({"choices":[{"delta":{"content":"{\"finding\":null}"}}]});
     let mut last = json!({
@@ -380,22 +382,26 @@ fn reply(stream: &mut TcpStream, answer: Answer) -> Result<()> {
     if matches!(answer, Unpriced) {
         last["usage"] = Value::Null;
     }
-    let head = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n";
-    match answer {
-        Whole | Unpriced => write!(
-            stream,
-            "{head}data: {text}\n\ndata: {last}\n\ndata: [DONE]\n\n"
-        )?,
-        Cut => write!(stream, "{head}data: {text}\n\n")?,
-        Status(code) => status(stream, code, "8 requests at once")?,
-    }
+    let data = match answer {
+        Whole | Unpriced => format!("data: {text}\n\ndata: {last}\n\ndata: [DONE]\n\n"),
+        Cut => format!("data: {text}\n\n"),
+        Status(code) => return status(send, code, "8 requests at once"),
+    };
+    let reply = http::Response::builder()
+        .header("Content-Type", "text/event-stream")
+        .body(Body::builder().data(data))?;
+    send.try_send(reply).expect("reader left");
     Ok(())
 }
 
-fn status(stream: &mut TcpStream, code: u16, body: &str) -> Result<()> {
-    let size = body.len();
-    let head = format!("HTTP/1.1 {code} Any\r\nContent-Type: application/json\r\nRetry-After: 7");
-    let size = format!("Content-Length: {size}\r\nConnection: close");
-    write!(stream, "{head}\r\n{size}\r\n\r\n{body}")?;
+fn status(send: SyncSender<http::Response<Body>>, code: u16, body: &str) -> Result<()> {
+    assert!((200..600).contains(&code));
+    assert!(!body.is_empty());
+    let reply = http::Response::builder()
+        .status(code)
+        .header("Content-Type", "application/json")
+        .header("Retry-After", "7")
+        .body(Body::builder().data(body.to_owned()))?;
+    send.try_send(reply).expect("reader left");
     Ok(())
 }

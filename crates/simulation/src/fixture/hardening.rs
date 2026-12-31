@@ -36,13 +36,13 @@ const FAULTS: [[&str; 3]; 5] = [
         "machine_out_of_disk",
     ],
     [
-        "        code = subprocess.run(",
-        "        raise OSError(errno.EAGAIN, args[0])\n        code = subprocess.run(",
+        "        code = launch(",
+        "        raise OSError(errno.EAGAIN, args[0])\n        code = launch(",
         BUSY,
     ],
     [
-        "        code = subprocess.run(\n            args,",
-        "        code = subprocess.run(\n            [\"/\"],",
+        "        code = launch(args,",
+        "        code = launch([\"/\"],",
         "check_cannot_start",
     ],
 ];
@@ -726,11 +726,11 @@ fn broken_machine(case: Sample, fix: &Value) -> Result<()> {
     let (trips, whole, ..) = checked_on(case, fixes, None)?;
     assert_eq!(trips, 3, "proof, patch and test without the patch");
     let full = [
-        "        code = subprocess.run(",
+        "        code = launch(",
         r#"        if probe:
             shutil.disk_usage = lambda _: type("Disk", (), {"free": 0})
             raise subprocess.TimeoutExpired(args, seconds)
-        code = subprocess.run("#,
+        code = launch("#,
         "machine_out_of_disk",
     ];
     let (_, stages, lost, _) = checked_on(case, fixes, Some((2, full)))?;
@@ -762,7 +762,7 @@ fn endless_log(case: Sample) -> Result<()> {
     let repo = init(dir.path(), case)?;
     let mut plan = repo.plan(repo.discover(Some(case.runtime))?, case.runtime)?;
     let snapshot = repo.snapshot(&plan)?;
-    let call = "        code = subprocess.run(";
+    let call = "        code = launch(";
     let elapsed = r#"        if args == ["true"]:
             if not TIMINGS:
                 assert 2900 < seconds <= 3000, seconds
@@ -770,7 +770,7 @@ fn endless_log(case: Sample) -> Result<()> {
                 time.monotonic = lambda: now + 1200
             else:
                 assert 1700 < seconds <= 1800, seconds
-        code = subprocess.run("#;
+        code = launch("#;
     let mut sandbox = Broken {
         own: Local(&FOLDERS),
         trips: 0,

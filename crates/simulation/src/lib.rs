@@ -3,6 +3,7 @@ mod checks;
 mod copies;
 mod delivery;
 mod device;
+mod dst;
 mod economy;
 mod fixture;
 mod fuse;
@@ -14,7 +15,7 @@ mod standing;
 mod transitions;
 mod verification;
 use anyhow::{Result, bail};
-pub use fixture::{Choice, PARTS_MAX, replay, restart};
+pub use fixture::{Choice, PARTS_MAX, end_to_end, replay, restart};
 use serde::Serialize;
 use symbiote_core::{Claim, Edit, Observation, Outcome, REPLAYS, Reply, Step};
 
@@ -31,6 +32,7 @@ pub struct Report {
 }
 
 pub fn simulate(seed: u64, runs: u32) -> Result<Report> {
+    let mut mutations_caught = dst::replay(seed)?;
     gateway::replay()?;
     checks::replay()?;
     standing::replay()?;
@@ -43,7 +45,6 @@ pub fn simulate(seed: u64, runs: u32) -> Result<Report> {
     delivery::sweep()?;
     let mut stream = Stream(seed);
     let mut verified = 0;
-    let mut mutations_caught = 0;
     for &fault in &CASES {
         for i in 0..REPLAYS {
             let result = trace(fault, i)?;
@@ -173,9 +174,14 @@ fn trace(fault: Fault, index: usize) -> Result<Outcome> {
                 "accepted stale vote"
             );
         }
-        step = step
+        let stored = serde_json::to_vec(&step)?;
+        let restored: Step = serde_json::from_slice(&stored)?;
+        assert_eq!(restored, step);
+        let uninterrupted = step.advance(reply.clone());
+        step = restored
             .advance(reply)
             .map_err(|_| anyhow::anyhow!("valid stage rejected"))?;
+        assert_eq!(uninterrupted.ok().as_ref(), Some(&step));
     }
     match step {
         Step::Publish(_) => Ok(Outcome::Ready),

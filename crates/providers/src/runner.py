@@ -11,6 +11,7 @@ import resource
 import shutil
 import signal
 import subprocess
+import sys
 import tempfile
 import time
 
@@ -72,15 +73,24 @@ def fault(name, what=""):
     raise SystemExit(FAULT)
 
 
+def launch(args, seconds, log, env, probe):
+    opts = dict(stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT, env=env)
+    if not probe or sys.platform != "darwin":
+        return subprocess.run(args, timeout=seconds, **opts).returncode
+    with subprocess.Popen(args, start_new_session=True, **opts) as child:
+        try:
+            return child.wait(timeout=seconds)
+        finally:
+            with suppress(ProcessLookupError):
+                os.killpg(child.pid, signal.SIGKILL)
+
+
 def ended(args, seconds, log=subprocess.DEVNULL, env=None, *, probe=False):
     seconds = min(seconds, DEADLINE - time.monotonic())
     if seconds <= 0:
         fault("timed_out")
     try:
-        code = subprocess.run(
-            args, stdin=subprocess.DEVNULL, stdout=log,
-            stderr=subprocess.STDOUT, timeout=seconds, env=env
-        ).returncode
+        code = launch(args, seconds, log, env, probe)
     except subprocess.TimeoutExpired:
         code = None
     except OSError as error:
@@ -425,15 +435,18 @@ def existing_verdict(runtime, title, code, text):
 
 def replay(args, case=None):
     with tempfile.TemporaryFile() as output:
-        prctl = ctypes.CDLL(None).prctl
-        if prctl(SET_CHILD_SUBREAPER, 1, 0, 0, 0):
-            fault("not_started")
-        try:
+        if sys.platform == "darwin":
             code = ended(args, PROBE_SECS, output, probe=True)
-        finally:
-            end_left()
-            if prctl(SET_CHILD_SUBREAPER, 0, 0, 0, 0):
-                fault("busy")
+        else:
+            prctl = ctypes.CDLL(None).prctl
+            if prctl(SET_CHILD_SUBREAPER, 1, 0, 0, 0):
+                fault("not_started")
+            try:
+                code = ended(args, PROBE_SECS, output, probe=True)
+            finally:
+                end_left()
+                if prctl(SET_CHILD_SUBREAPER, 0, 0, 0, 0):
+                    fault("busy")
         if code is None:
             return STOPPED
         if case is not None:
@@ -660,7 +673,8 @@ def saved_contents(root):
         saved, used = Path(temp, "saved"), Path(temp, "used")
         saved.mkdir()
         before, mode = entries(), root.stat().st_mode
-        copy = ["/bin/cp", "-a", "--reflink=auto", *before, saved]
+        flags = ["-cR", "-p"] if sys.platform == "darwin" else ["-a", "--reflink=auto"]
+        copy = ["/bin/cp", *flags, *before, saved]
         if before and not command(copy, SETUP_SECS):
             raise RuntimeError("copy sandbox")
         yield

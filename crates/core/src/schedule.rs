@@ -480,6 +480,21 @@ impl CheckPlace {
     }
 }
 
+pub fn exhausted_verification<'a>(
+    attempts: impl DoubleEndedIterator<Item = (Action, &'a str, Option<&'a str>)>,
+) -> bool {
+    let failures = attempts
+        .rev()
+        .filter(|(action, _, _)| *action == Action::Verify)
+        .take_while(|(_, result, _)| *result != "passed")
+        .filter(|(_, _, reason)| *reason == Some("machine_out_of_memory"))
+        .take(CUT_OFFS_MAX as usize)
+        .count();
+    const { assert!(CUT_OFFS_MAX > 0) };
+    assert!(failures <= CUT_OFFS_MAX as usize);
+    failures == CUT_OFFS_MAX as usize
+}
+
 pub fn check_need(peak: Option<u64>, usable: u64) -> u64 {
     let raw = match peak {
         None => usable / (usable / COLD_BYTES).max(1),

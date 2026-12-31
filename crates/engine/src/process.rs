@@ -137,6 +137,18 @@ pub fn absolute(path: &OsStr) -> OsString {
 }
 
 pub fn is_gone(pid: &str) -> bool {
+    if cfg!(target_os = "macos") {
+        let Ok(raw) = pid.parse::<u32>() else {
+            return false;
+        };
+        let Ok(raw) = i32::try_from(raw) else {
+            return true;
+        };
+        let Some(pid) = rustix::process::Pid::from_raw(raw) else {
+            return false;
+        };
+        return rustix::process::test_kill_process(pid) == Err(Errno::SRCH);
+    }
     let processes = Path::new("/proc");
     let is_known = processes.join("self").exists() && pid.parse::<u32>().is_ok();
     assert!(!is_known || processes.join(std::process::id().to_string()).exists());

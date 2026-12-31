@@ -252,7 +252,18 @@ symbiote simulate --fixture --runtime bun --part 2/3
 
 `simulate` replays made-up rounds with faults and never calls a service. `--fixture` plays full rounds instead, in a throwaway repository with scripted models. To test a cut-off, it lets the database refuse everything from one save on, opens the records again in the same process and plays on, once for every save. No process is killed. The scenes play side by side, each one tells how long it took, and one that fails does not end the others. `--part` plays one share of them, so that several machines can split the work, and `--only` those whose names hold a text. `--fixture` needs Git, Python 3 and, with `--runtime`, that runtime's own tools.
 
-`./tiger` selects `--only "runtime round"` for Python. The full Bun invocation runs its own round and all shared scenes, including the remote and learning checks that use fixed Python projects.
+Run `./dst` from the source tree with dependencies cached. Supply a seed with `./dst 43`.
+It builds offline and runs `simulate --e2e` with a fresh home. On macOS the process and its
+children run with networking denied. The seed fixes the generated cases and delays. The
+scheduler uses virtual memory and time. The final Python and Bun rounds use local Git,
+SQLite and subprocesses, so their wall time and thread scheduling can vary. The harness
+checks recovery, delayed peaks, retry limits, stale merges, full disks, queue pressure and
+interrupted rechecks. Responses from the model provider and code host are scripted.
+
+`./tiger` runs this harness with formatting, lint, style and web checks. The extended
+`--fixture` catalogue remains available for targeted diagnostics, including OS-specific
+behaviour outside the scope of the seeded model. The catalogue is larger than the default
+harness. Its application fixture needs loopback networking.
 
 ## Delivery to GitHub
 

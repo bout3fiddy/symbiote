@@ -152,17 +152,27 @@ impl<'a> Boundless<'a> {
     }
 
     pub fn at(api: &str, keys: Keys, pace: &'a Pace, stop: fn() -> bool) -> Self {
-        assert!(!api.ends_with('/'));
-        assert!(!keys.is_empty());
         let config = ureq::Agent::config_builder()
             .timeout_connect(Some(Duration::from_secs(CONNECT_SECS)))
             .timeout_global(Some(Duration::from_secs(TIMEOUT_SECS)))
             .max_redirects(0)
             .http_status_as_error(false)
             .build();
+        Self::over(api, keys, pace, stop, config.into())
+    }
+
+    pub fn over(
+        api: &str,
+        keys: Keys,
+        pace: &'a Pace,
+        stop: fn() -> bool,
+        agent: ureq::Agent,
+    ) -> Self {
+        assert!(!api.ends_with('/'));
+        assert!(!keys.is_empty());
         Self {
             pace,
-            agent: ureq::Agent::new_with_config(config),
+            agent,
             api: api.to_owned(),
             keys,
             stop,

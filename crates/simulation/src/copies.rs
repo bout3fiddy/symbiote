@@ -109,6 +109,16 @@ impl Folders {
         let path = std::env::var_os("PATH").context("PATH missing")?;
         let home = folder.parent().context("no home")?;
         let tmp = tempfile::tempdir()?;
+        let mut command = command.to_vec();
+        let portable;
+        if cfg!(target_os = "macos")
+            && let Some(last) = command.last_mut()
+            && last.contains("CACHEDIR.TAG")
+            && last.contains("--one-file-system")
+        {
+            portable = last.replace("--one-file-system", "-x");
+            *last = &portable;
+        }
         let shell = process::tool(command[0], |shell| {
             shell
                 .args(&command[1..])

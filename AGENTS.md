@@ -10,15 +10,13 @@ Omit all source comments, including doc comments. Omit conventional unit and smo
 
 ## Verification
 
-Run `./tiger` on offline Linux with cached dependencies, Python 3.11+, Git, Bun, Rust,
+Run `./tiger` on an offline Mac or Linux host with cached dependencies, Python 3.11+, Git, Bun, Rust,
 rustfmt and Clippy. It runs these checks in order.
 
 - `cargo fmt --all -- --check`
 - `cargo clippy --locked --workspace --all-targets -- -D warnings`
 - `cargo test --locked --test tiger_style`
-- `cargo run --locked -- simulate --seed 42`
-- `cargo run --locked -- simulate --fixture`
-- `cargo run --locked -- simulate --fixture --runtime bun`
+- `./dst` (seeded replay and offline end-to-end checks)
 - `bun crates/app/web/tools/paper.ts check`
 
 Repeat affected runtime-specific fixtures after targeted edits.

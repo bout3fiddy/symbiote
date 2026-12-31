@@ -631,15 +631,14 @@ impl Trace {
     pub(crate) fn exhausted_verification(&self) -> bool {
         assert!(self.run.proposal.is_some());
         assert!(self.prior_attempts.len() <= ATTEMPTS_MAX);
-        let failures = self
-            .prior_attempts
-            .iter()
-            .rev()
-            .filter(|s| s.action == Action::Verify)
-            .take_while(|s| s.result != "passed")
-            .filter(|s| s.meter.reason.as_deref() == Some("machine_out_of_memory"))
-            .count();
-        failures >= symbiote_core::schedule::CUT_OFFS_MAX as usize
+        let attempts = self.prior_attempts.iter().map(|stage| {
+            (
+                stage.action,
+                stage.result.as_str(),
+                stage.meter.reason.as_deref(),
+            )
+        });
+        symbiote_core::schedule::exhausted_verification(attempts)
     }
 
     pub(crate) fn rechecks(&self, after: u64) -> impl Iterator<Item = &Stage> {

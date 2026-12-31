@@ -1,16 +1,13 @@
-use super::dropped::read;
 use anyhow::{Result, ensure};
-use std::io::Write;
-use std::net::{Ipv4Addr, TcpListener};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::thread;
-use std::time::Duration;
-use symbiote_providers::github::agent;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use symbiote_providers::github::quiet;
+use ureq::http::{Request, Response};
+use ureq::middleware::MiddlewareNext;
+use ureq::{Agent, Body, SendBody};
 
 const REFUSED: &str = "Resource not accessible by integration";
 const LIMITED: &str = "You have exceeded a secondary rate limit";
-const PAUSE: Duration = Duration::from_millis(1_100);
-
 pub(super) fn replay() -> Result<()> {
     for (code, hint, text, is_pause) in [
         (403, "X-RateLimit-Remaining: 9", REFUSED, false),
@@ -26,52 +23,52 @@ pub(super) fn replay() -> Result<()> {
         ),
     ] {
         let head = format!("{code} Any\r\n{hint}");
-        assert_eq!(asked(&head, text, Duration::ZERO)?, !is_pause, "{head}");
+        assert_eq!(asked(&head, text, 0)?, !is_pause, "{head}");
     }
     assert!(
-        asked("403 Any\r\nRetry-After: 1", "", PAUSE)?,
+        asked("403 Any\r\nRetry-After: 1", "", 1_100)?,
         "never again"
     );
     Ok(())
 }
 
-fn asked(head: &str, text: &str, wait: Duration) -> Result<bool> {
-    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
-    let url = format!("http://{}/", listener.local_addr()?);
-    let answer = |head: &str, text: &str| -> Result<()> {
-        let (mut stream, _) = listener.accept()?;
-        read(&stream)?;
-        let size = format!("Content-Length: {}\r\nConnection: close", text.len());
-        write!(stream, "HTTP/1.1 {head}\r\n{size}\r\n\r\n{text}")?;
-        Ok(())
-    };
-    let agent = agent();
-    let done = AtomicBool::new(false);
-    thread::scope(|scope| {
-        let first = scope.spawn(|| answer(head, text));
-        let told = agent.get(&url).call();
-        first.join().expect("the host stopped")?;
-        let why = told.err().map(|why| why.to_string()).unwrap_or_default();
-        thread::sleep(wait);
-        listener.set_nonblocking(true)?;
-        let second = scope.spawn(|| {
-            for _ in 0..100 {
-                let finished = done.load(Ordering::Acquire);
-                if answer("200 Any", "").is_ok() {
-                    return true;
-                }
-                if finished {
-                    break;
-                }
-                thread::sleep(Duration::from_millis(5));
+fn asked(head: &str, text: &str, wait: u64) -> Result<bool> {
+    let clock = Arc::new(AtomicU64::new(1000));
+    let now = clock.clone();
+    let count = Arc::new(AtomicUsize::new(0));
+    let calls = count.clone();
+    let (status, hints) = head.split_once(" Any").expect("status");
+    let status = status.parse::<u16>()?;
+    let hints = hints.to_owned();
+    let body = text.to_owned();
+    let play = move |_: Request<SendBody<'_>>, _: MiddlewareNext<'_>| {
+        let at = calls.fetch_add(1, Ordering::Relaxed);
+        assert!(at <= 1);
+        let mut reply = Response::builder();
+        if at == 0 {
+            reply = reply.status(status);
+            for line in hints.lines().filter(|line| !line.is_empty()) {
+                let (name, value) = line.split_once(": ").expect("hint");
+                reply = reply.header(name, value);
             }
-            false
-        });
-        let is_told = agent.get(&url).call().is_ok();
-        done.store(true, Ordering::Release);
-        let is_asked = second.join().expect("the host stopped");
-        ensure!(is_told == is_asked, "{why}: an answer without a question");
-        ensure!(is_told || why.contains("asked for a pause"), "{why}");
-        Ok(is_told)
-    })
+        }
+        Ok(reply.body(Body::builder().data(body.clone()))?)
+    };
+    let config = Agent::config_builder()
+        .http_status_as_error(false)
+        .middleware(quiet(move || Ok(now.load(Ordering::Relaxed))))
+        .middleware(play)
+        .build();
+    let agent = Agent::new_with_config(config);
+    let ask = || agent.get("https://example.invalid/").call();
+    let why = ask().expect_err("expected a refusal").to_string();
+    assert_eq!(count.load(Ordering::Relaxed), 1);
+    clock.fetch_add(wait, Ordering::Relaxed);
+    let told = ask().is_ok();
+    ensure!(
+        told == (count.load(Ordering::Relaxed) == 2),
+        "{why}: an answer without a question"
+    );
+    ensure!(told || why.contains("asked for a pause"), "{why}");
+    Ok(told)
 }

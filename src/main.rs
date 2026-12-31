@@ -277,6 +277,9 @@ fn simulation(seed: u64, runs: u32, scenes: Scenes, json: bool) -> Result<()> {
         played
     } else {
         let result = simulate(seed, runs)?;
+        if scenes.e2e {
+            symbiote_simulation::end_to_end()?;
+        }
         assert_eq!(result.seed, seed);
         assert_eq!(result.runs, runs);
         assert_eq!(result.rejected.checked_add(result.verified), Some(runs));
@@ -312,6 +315,8 @@ struct Cli {
 
 #[derive(Args)]
 struct Scenes {
+    #[arg(long, conflicts_with_all=["fixture","restart"],help="Run the offline end-to-end harness")]
+    e2e: bool,
     #[arg(long,help=help::FIXTURE)]
     fixture: bool,
     #[arg(long,requires="fixture",help=help::FIXTURE_RUNTIME)]

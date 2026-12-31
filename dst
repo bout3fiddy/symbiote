@@ -1,0 +1,18 @@
+#!/bin/sh
+set -eu
+cd "$(dirname "$0")"
+export CARGO_NET_OFFLINE=true
+export CARGO_BUILD_JOBS=${CARGO_BUILD_JOBS:-3}
+cargo build --offline --locked --profile dst --bin symbiote
+box=$(mktemp -d /tmp/symbiote.XXXXXXXX)
+box=$(cd "$box" && pwd -P)
+trap 'python3 -I -c "import shutil,sys; shutil.rmtree(sys.argv[1])" "$box"' EXIT
+mkdir -p "$box/.symbiote"
+bin="${CARGO_TARGET_DIR:-target}/dst/symbiote"
+seed=${1:-42}
+set -- "$bin" simulate --seed "$seed" --e2e
+if [ "$(uname)" = Darwin ]; then
+    set -- /usr/bin/sandbox-exec -p '(version 1)(allow default)(deny network*)' "$@"
+fi
+env -i HOME="$box" TMPDIR="$box" PATH="$PATH" LC_ALL=C GIT_CONFIG_NOSYSTEM=1 \
+    GIT_ALLOW_PROTOCOL=file GIT_TERMINAL_PROMPT=0 CARGO_NET_OFFLINE=true "$@"

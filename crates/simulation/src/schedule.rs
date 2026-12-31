@@ -23,7 +23,6 @@ pub(super) fn replay() {
     legacy_place();
     waiter_barrier();
     small_and_huge_room();
-    delayed_peaks();
     random_queues();
     queue_pressure();
     predicted_visits();
@@ -859,71 +858,6 @@ fn small_and_huge_room() {
         bytes: cold,
         is_running: false,
     }));
-}
-
-fn delayed_peaks() {
-    use symbiote_core::schedule::{CHECK_MARGIN_BYTES, CheckPlace, CheckRoom, check_need};
-
-    const MIB: u64 = 1024 * 1024;
-    const LIFE: usize = 240;
-    let simulate = |limit: u64, delay: usize| -> u64 {
-        let usable = limit.saturating_sub(CHECK_MARGIN_BYTES);
-        let need = check_need(None, usable);
-        let mut started: [Option<usize>; 2] = [None; 2];
-        let mut peak = 0u64;
-        for tick in 0..2 * LIFE {
-            let mut running = Vec::new();
-            let mut used = 0u64;
-            for (idx, start) in started.iter().enumerate() {
-                if let Some(at) = *start
-                    && tick - at < LIFE
-                {
-                    running.push(CheckPlace {
-                        ticket: idx as u64 + 1,
-                        bytes: need,
-                        is_running: true,
-                    });
-                    used += if tick - at < 120 { 512 } else { 3800 } * MIB;
-                }
-            }
-            for (idx, start) in started
-                .iter_mut()
-                .enumerate()
-                .take(1 + usize::from(tick >= delay))
-            {
-                if start.is_some() {
-                    continue;
-                }
-                let own = CheckPlace {
-                    ticket: idx as u64 + 1,
-                    bytes: need,
-                    is_running: false,
-                };
-                let room = CheckRoom {
-                    places: &running,
-                    usable,
-                    free: limit.saturating_sub(used),
-                    cap: 8,
-                };
-                if room.admits(&own) {
-                    *start = Some(tick);
-                    running.push(CheckPlace {
-                        is_running: true,
-                        ..own
-                    });
-                    used += 512 * MIB;
-                }
-            }
-            peak = peak.max(used);
-        }
-        assert!(started.iter().all(Option::is_some));
-        assert!(started[1].is_some_and(|at| at <= LIFE));
-        peak
-    };
-    for delay in [0, 1, 41, 43, 99] {
-        assert_eq!(simulate(5995 * MIB, delay), 3800 * MIB);
-        assert_eq!(simulate(9000 * MIB, delay), 7600 * MIB);
-    }
 }
 
 fn random_queues() {

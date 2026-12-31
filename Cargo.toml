@@ -70,3 +70,9 @@ syn = { version = "3", features = ["full", "visit"] }
 [[test]]
 name = "tiger_style"
 harness = false
+
+[profile.dst]
+inherits = "dev"
+opt-level = 1
+debug = false
+incremental = true

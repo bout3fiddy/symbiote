@@ -17,4 +17,4 @@ serde_json.workspace = true
 tempfile.workspace = true
 sha2.workspace = true
 rusqlite.workspace = true
-rustix = { version = "1", features = ["event", "fs"] }
+rustix = { version = "1", features = ["event", "fs", "process"] }

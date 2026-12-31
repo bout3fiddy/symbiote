@@ -74,7 +74,11 @@ pub struct Identity {
 #[derive(Clone)]
 pub(super) struct Api(pub(super) ureq::Agent);
 
-struct Quiet(AtomicU64);
+struct Quiet<F>(AtomicU64, F);
+
+pub fn quiet(clock: impl Fn() -> Result<u64> + Send + Sync + 'static) -> impl Middleware {
+    Quiet(AtomicU64::new(0), clock)
+}
 
 #[derive(Debug)]
 pub struct BranchRule;
@@ -112,13 +116,13 @@ fn quiet_until(status: u16, hints: [Option<u64>; 3], told: &str, at_ms: u64) -> 
     Some(until_ms)
 }
 
-impl Middleware for Quiet {
+impl<F: Fn() -> Result<u64> + Send + Sync + 'static> Middleware for Quiet<F> {
     fn handle(
         &self,
         request: Request<SendBody<'_>>,
         next: MiddlewareNext<'_>,
     ) -> Result<Response<Body>, ureq::Error> {
-        let now = || now_ms().map_err(|error| ureq::Error::Other(error.into()));
+        let now = || (self.1)().map_err(|error| ureq::Error::Other(error.into()));
         let asked =
             |ms| ureq::Error::Other(RetryAt(Instant::now() + Duration::from_millis(ms)).into());
         let left_ms = self.0.load(Ordering::Relaxed).saturating_sub(now()?);
@@ -168,7 +172,7 @@ pub fn agent() -> ureq::Agent {
         .timeout_global(Some(Duration::from_secs(TIMEOUT_SECS)))
         .max_redirects(0)
         .http_status_as_error(false)
-        .middleware(Quiet(AtomicU64::new(0)))
+        .middleware(quiet(now_ms))
         .user_agent("Symbiote CLI")
         .build();
     assert_eq!(config.max_redirects(), 0);
