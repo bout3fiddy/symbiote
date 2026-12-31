@@ -194,13 +194,13 @@ export function Pipeline({ facts, now, narrow, ends, chart }: { facts: Facts; no
   const grown = agent ? kept_at.current : open
   const branch = stops.findIndex(({ action }) => action === grown)
   const crowd = useMemo(() => <Crowd stops={stops} spots={spots} at={at} centred={!narrow} held={{ stop: piled, seats }} grow={grow} />, [stops, spots, narrow, seats.join(), grow])
-  const metro = useMemo(() => stops.map(({ action, waiting, working }, k) => {
+  const metro = useMemo(() => stops.map(({ action, waiting, working, bugs }, k) => {
     const is_pile = action === pile
     const name = is_pile ? 'Pile' : step_names[action]!
     const is_last = action === 'publish'
-    const by = is_last ? landed.now - landed.before : waiting.length - before[k]!.waiting.length
-    const hour = is_last ? `${landed.now} merged in the last hour, ${turned(by)} than the hour before` : `${turned(by)} waiting than an hour ago`
-    const says = is_pile ? `Pile: ${many(waiting.length, 'proven bug')} waiting for others in the same file or with the same rule, ${hour}` : `${name}, ${stage_means[action]!.toLowerCase()}: ${waiting.length} waiting, ${working.length} at work. ${hour}`
+    const by = is_last ? landed.now - landed.before : bugs - before[k]!.bugs
+    const hour = is_last ? `${landed.now} merged in the last hour, ${turned(by)} than the hour before` : `${turned(by)} than an hour ago`
+    const says = is_pile ? `Pile: ${many(waiting.length, 'proven bug')} waiting for others in the same file or with the same rule, ${hour}` : `${name}, ${stage_means[action]!.toLowerCase()}: ${bugs} here, ${waiting.length} of them waiting, ${many(working.length, 'agent')} at work. ${hour}`
     const press = () => {
       follow(0)
       turn(open === action && !followed ? '' : action)
@@ -212,7 +212,7 @@ export function Pipeline({ facts, now, narrow, ends, chart }: { facts: Facts; no
       <li key={action} class="station" data-grown={grown === action ? '' : undefined} data-on={working.length ? '' : undefined} data-pile={is_pile ? '' : undefined} data-end={k === 0 ? 'first' : is_last ? 'last' : undefined}>
         <button class="sign" onClick={press} tabIndex={-1} title={says}>
           <Words firm>{name}</Words>
-          <span class="count"><Words kind="figure">{String(waiting.length)}</Words><span class="turns-by" data-off={plays ? '' : undefined}>{is_last && <Landed count={landed.now} />}<Change by={by} more_is_good={is_last} /></span></span>
+          <span class="count"><Words kind="figure">{String(bugs)}</Words><span class="turns-by" data-off={plays ? '' : undefined}>{is_last && <Landed count={landed.now} />}<Change by={by} more_is_good={is_last} /></span></span>
         </button>
         <div class="queue" style={{ height: narrow ? deep[k] : deepest }} />
         <button class="stop" onClick={press} aria-expanded={grown === action} aria-label={says}><i /></button>

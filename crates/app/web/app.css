@@ -590,13 +590,12 @@ input::placeholder { color: var(--color-quiet); }
   .metro { display: block; }
   .station { grid-template: auto auto / 36px minmax(0, 1fr) auto; justify-items: start; column-gap: 12px; min-height: 56px; }
   .station[data-pile] { grid-template-rows: auto auto auto; }
-  .stage { position: relative; margin: 0; padding: var(--spacing-s) 0; border: 0; }
-  .station ~ .stage { padding-left: 48px; }
-  .station ~ .stage::before { content: ''; position: absolute; left: 14px; top: 0; bottom: -20px; width: 8px; background: var(--color-ink); }
+  .stage { margin: 0 0 var(--spacing-s); padding: var(--spacing-s) 0; }
+  .station ~ .stage { margin-top: var(--spacing-l); }
   .stop { grid-area: 1 / 1 / 4 / 2; place-items: start center; width: 36px; height: 100%; min-height: 56px; padding-top: var(--spacing-s); }
   .stop::before { inset: 0 14px !important; }
-  [data-end='first'] > .stop::before { top: 20px !important; }
-  [data-end='last'] > .stop::before { bottom: auto !important; height: 20px; }
+  .stage + .station > .stop::before { top: 20px !important; }
+  .station:is([data-end='last'], :has(+ .stage)) > .stop::before { bottom: auto !important; height: 20px; }
   .sign { grid-area: 1 / 2; flex-direction: row; align-items: center; gap: var(--spacing-s); padding: 0; text-align: left; }
   .sign > :first-child { flex: 0 0 56px; }
   .sign, .platform { height: 42px; }
@@ -610,7 +609,7 @@ input::placeholder { color: var(--color-quiet); }
   .piled > a { min-height: 24px; align-items: center; }
   .opened { position: relative; padding: var(--spacing-s) 0 var(--spacing-l); animation: appear 300ms ease-out backwards; }
   .opened::before { content: ''; position: absolute; left: 14px; top: 0; bottom: 0; width: 8px; background: var(--color-ink); }
-  .opened:last-child::before { bottom: 50%; }
+  .opened:is(:last-child, :has(+ .stage))::before { bottom: 50%; }
   .station[data-end='last']:has(+ .opened) > .stop::before { height: auto; bottom: 0 !important; }
   .opened > .twigs { position: relative; gap: var(--spacing-m); }
   .opened .map { display: flex; flex-direction: column; gap: var(--spacing-m); }

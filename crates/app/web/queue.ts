@@ -4,9 +4,9 @@ import type { BugRow, Run, Yard } from './store'
 import type { Tag } from './ties'
 
 export type Wait = { row: BugRow; action: string; from_ms: number; until_ms: number; title: string; file: string }
-type Stay = { run: Run; action: string; from_ms: number; until_ms: number }
+type Stay = { run: Run; action: string; from_ms: number; until_ms: number; bugs?: number }
 export type Log = { waits: Wait[]; stays: Stay[]; landed: number[] }
-export type Stop = { action: string; waiting: Wait[]; working: Run[] }
+export type Stop = { action: string; waiting: Wait[]; working: Run[]; bugs: number }
 
 export const pile = 'pile'
 export const stops = order.flatMap((action) => (action === 'repair' ? [pile, action] : [action]))
@@ -59,7 +59,13 @@ export function log_of(facts: Facts, now: number): Log {
     return waits_of(row, drafted < 0 ? own : [...own, ...shared.slice(drafted)], live.has(lead?.id ?? row.run ?? 0), (lead ? steps.get(lead.id) : row.step) ?? '', now)
   })
   const landed = facts.yard.rows.filter(({ outcome }) => outcome === 'landed').map(({ settled_ms }) => settled_ms ?? 0)
-  const once = new Map(every.map((stay) => [stay.until_ms === Infinity ? `${stay.run.id}` : `${stay.action} ${stay.from_ms} ${stay.until_ms}`, stay]))
+  const once = new Map<string, Stay>()
+  const copies = new Map<string, number>()
+  for (const stay of every) {
+    const key = stay.until_ms === Infinity ? `${stay.run.id}` : `${stay.action} ${stay.from_ms} ${stay.until_ms}`
+    copies.set(key, (copies.get(key) ?? 0) + 1)
+    once.set(key, { ...stay, bugs: Math.max(copies.get(key)!, once.get(key)?.bugs ?? 0, 1 + (stay.run.with?.length ?? 0)) })
+  }
   return { waits, stays: [...once.values()], landed }
 }
 
@@ -67,7 +73,10 @@ export const landed_in = ({ landed }: Log, from: number, to: number) => landed.f
 
 export function stops_at({ waits, stays }: Pick<Log, 'waits' | 'stays'>, at: number): Stop[] {
   const [waiting, working] = [waits.filter(covers(at)).sort((a, b) => a.from_ms - b.from_ms), stays.filter(covers(at)).sort((a, b) => b.from_ms - a.from_ms)]
-  return stops.map((action) => ({ action, waiting: waiting.filter((each) => each.action === action), working: working.filter((each) => each.action === action).map(({ run }) => run) }))
+  return stops.map((action) => {
+    const [own, busy] = [waiting.filter((each) => each.action === action), working.filter((each) => each.action === action)]
+    return { action, waiting: own, working: busy.map(({ run }) => run), bugs: busy.reduce((sum, { bugs = 1 }) => sum + bugs, own.length) }
+  })
 }
 
 export type Box = { id: number; file: string; waits: Wait[]; tag?: Tag | undefined }
