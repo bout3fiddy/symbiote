@@ -51,8 +51,8 @@ impl Repo {
         history.proven = self.proven(&window)?;
         history.open = db.read(&db.merged.holding(OPEN), [])?;
         let reported: BTreeSet<_> = db.read::<u64>(REPORTED, [])?.into_iter().collect();
-        let results = current
-            .map(|base| searches(db, Some(&base.branch), &history.proven.returned))
+        let rows = current
+            .map(|base| search::rows(db, Some(&base.branch), search::UNPAID))
             .transpose()?;
         let mut survey = Survey::default();
         let mut episodes = Episodes::default();
@@ -63,8 +63,8 @@ impl Repo {
             }
             seed += trace.run.id + trace.stages.len() as u64;
             episodes.record(&trace, &history.proven, now_ms, need);
-            if let Some(results) = &results {
-                let hunt = history.proven.hunt(&trace, &reported, results, now_ms);
+            if rows.is_some() {
+                let hunt = trace.unpaid_hunt(&reported, now_ms);
                 survey.record(&trace, hunt, now_ms);
             }
             let age_ms = now_ms.saturating_sub(trace.finished_ms.unwrap_or(now_ms));
@@ -79,8 +79,8 @@ impl Repo {
                 history.record(trace, outcome, &base, is_free);
             }
         })?;
-        if let Some(results) = results {
-            survey.finish(&mut history, results);
+        if let Some(rows) = rows {
+            survey.finish(&mut history, rows)?;
         }
         let empty = BTreeMap::new();
         let starts = policy.starts.get(&Action::Repair).unwrap_or(&empty);
@@ -97,41 +97,42 @@ impl Repo {
     }
 }
 
-impl Proven {
-    fn hunt(
-        &self,
-        trace: &Trace,
-        reported: &BTreeSet<u64>,
-        results: &search::Results,
-        now_ms: u64,
-    ) -> Option<Hunt> {
-        assert!(trace.run.id > 0);
-        assert!(results.judged.len() as u64 <= journal::WINDOW_MAX);
-        let id = trace.run.id;
-        let row = trace.run.row?;
-        if reported.contains(&row) || trace.harness_epoch < HARNESS_EPOCH {
+impl Trace {
+    fn unpaid_hunt(&self, reported: &BTreeSet<u64>, now_ms: u64) -> Option<Hunt> {
+        assert!(self.run.id > 0);
+        assert!(now_ms > 0);
+        let row = self.run.row?;
+        if reported.contains(&row) || self.harness_epoch < HARNESS_EPOCH {
             return None;
         }
-        if matches!(trace.outcome?, Outcome::Interrupted | Outcome::Stale) {
+        if matches!(self.outcome?, Outcome::Interrupted | Outcome::Stale) {
             return None;
         }
-        if trace.run.bug.is_some() || !trace.stages.iter().any(|s| s.action == Action::Hunt) {
+        if self.run.bug.is_some() || !self.stages.iter().any(|s| s.action == Action::Hunt) {
             return None;
         }
-        let total = results.totals.get(&id)?;
-        let finds = self.finds.get(&id).into_iter().flatten();
-        for (bug, done) in finds {
-            if !done && !results.judged.contains(bug) {
-                return None;
-            }
-        }
-        let age = now_ms.saturating_sub(trace.finished_ms?);
+        let age = now_ms.saturating_sub(self.finished_ms?);
         Some(Hunt {
-            lens: trace.lens?,
-            run: id,
+            lens: self.lens?,
+            run: self.run.id,
+            nano_usd: 0,
+            serious: 0,
+            weight: weight(age),
+        })
+    }
+}
+
+impl Proven {
+    fn hunt(&self, hunt: Hunt, results: &search::Results) -> Option<Hunt> {
+        assert!(hunt.nano_usd == 0 && hunt.serious == 0);
+        assert!(results.judged.len() as u64 <= journal::WINDOW_MAX);
+        let total = results.totals.get(&hunt.run)?;
+        let mut finds = self.finds.get(&hunt.run).into_iter().flatten();
+        let is_settled = finds.all(|(bug, done)| *done || results.judged.contains(bug));
+        is_settled.then_some(Hunt {
             nano_usd: total.cost,
             serious: total.serious,
-            weight: weight(age),
+            ..hunt
         })
     }
 }
@@ -294,6 +295,7 @@ struct Survey {
     hunts: Vec<Hunt>,
     grades: BTreeMap<u64, symbiote_core::Severity>,
     maps: Vec<(u64, String, f64)>,
+    paid: Vec<(u64, search::Paid)>,
 }
 
 impl Survey {
@@ -304,6 +306,7 @@ impl Survey {
         }
         assert!(id > 0);
         assert!(id <= self.seed);
+        self.paid.push((id, search::Paid::of(run)));
         self.hunts.extend(hunt);
         if let Some((_, grade)) = run.confirmed() {
             self.grades.insert(id, grade);
@@ -321,8 +324,9 @@ impl Survey {
         }
     }
 
-    fn finish(self, history: &mut History, results: search::Results) {
+    fn finish(self, history: &mut History, rows: Vec<search::ResultRow>) -> Result<()> {
         let count = self.maps.len();
+        let results = search::settle(rows, self.paid, &history.proven.returned)?;
         history.looks = self
             .maps
             .into_iter()
@@ -336,9 +340,12 @@ impl Survey {
                 Some((model, grade, weight))
             })
             .collect();
-        history.lens = Lens::choose(self.seed, self.hunts.into_iter());
+        let hunts = self.hunts.into_iter();
+        let hunts = hunts.filter_map(|hunt| history.proven.hunt(hunt, &results));
+        history.lens = Lens::choose(self.seed, hunts);
         history.searches = results.searches;
         assert!(history.looks.len() <= count);
         assert!(history.looks.iter().all(|(_, _, weight)| *weight <= 1.0));
+        Ok(())
     }
 }

@@ -1,12 +1,15 @@
 use crate::{Trace, database::Reader, journal::WINDOW_MAX, state::Search};
 use anyhow::Result;
 use serde::Deserialize;
+use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use symbiote_core::{Action, Feedback, Outcome, Severity, economy::Searches};
 
-const RESULTS: &str = "WITH recent AS (
-        SELECT max(id) - ?1 AS oldest FROM run
-    ), paid AS (
+const RECENT: &str = "WITH recent AS (SELECT max(id) - ?1 AS oldest FROM run), ";
+pub(super) const UNPAID: &str = "totals (run, cost, hunted, proved, approved, harm) AS (
+        SELECT 0, 0, 0, 0, 0, NULL
+    )";
+const PAID: &str = "paid AS (
         SELECT run, record, 1 AS current FROM stage WHERE run > (SELECT oldest FROM recent)
         UNION ALL SELECT run, record, 0 FROM attempt WHERE run > (SELECT oldest FROM recent)
     ), totals AS (
@@ -23,14 +26,15 @@ const RESULTS: &str = "WITH recent AS (
                 THEN record ->> '$.meter.severity' END) AS harm
         FROM paid WHERE record ->> '$.duration_ms' IS NOT NULL
             AND record ->> '$.action' IN ('hunt', 'prove', 'judge') GROUP BY run
-    )
-    SELECT json_array(r.id, r.record -> '$.run.search',
+    )";
+const RESULTS: &str = " SELECT json_array(r.id, r.record -> '$.run.search',
         iif(rule.id IS NULL OR place.body -> '$.files' IS NULL, NULL,
             json_array(rule.id, rule.harm, place.body -> '$.files')),
         coalesce(r.record ->> '$.run.hunt', bug.body ->> '$.hunt', r.id),
         r.record ->> '$.run.bug', r.record ->> '$.feedback',
-        CASE WHEN proved AND approved THEN coalesce(t.harm, bug.harm) END, coalesce(cost, 0),
-        coalesce(hunted, 0), r.record ->> '$.outcome', bug.same, r.record ->> '$.fingerprint',
+        bug.harm, json_array(coalesce(cost, 0), coalesce(hunted, 0), coalesce(proved, 0),
+            coalesce(approved, 0), t.harm),
+        r.record ->> '$.outcome', bug.same, r.record ->> '$.fingerprint',
         coalesce(r.record ->> '$.landed_under', r.id), r.record ->> '$.run.target')
     FROM run r LEFT JOIN totals t ON t.run = r.id
     LEFT JOIN line bug ON bug.id = r.record ->> '$.run.bug'
@@ -46,22 +50,74 @@ pub(crate) struct File {
     pub(crate) path: String,
 }
 
+#[derive(Default, Deserialize)]
+pub(super) struct Paid {
+    cost: u64,
+    hunted: u8,
+    proved: u8,
+    approved: u8,
+    harm: Option<String>,
+}
+
 #[derive(Deserialize)]
-struct ResultRow {
+pub(super) struct ResultRow {
     id: u64,
     search: Option<Search>,
     old: Option<(u64, Option<Severity>, Vec<File>)>,
     hunt: u64,
     bug: Option<u64>,
     feedback: Option<Feedback>,
-    harm: Option<Severity>,
-    cost: u64,
-    hunted: u8,
+    claimed: Option<Value>,
+    paid: Paid,
     outcome: Option<Outcome>,
     same: Option<String>,
     fingerprint: Option<String>,
     landing: u64,
     target: String,
+    #[serde(skip)]
+    harm: Option<Severity>,
+}
+
+impl Paid {
+    pub(super) fn of(trace: &Trace) -> Self {
+        assert!(trace.run.id > 0);
+        let mut paid = Self::default();
+        let current = trace.stages.iter().map(|stage| (stage, true));
+        let prior = trace.prior_attempts.iter().map(|stage| (stage, false));
+        let ended = current
+            .chain(prior)
+            .filter(|(stage, _)| stage.duration_ms.is_some());
+        for (stage, is_current) in ended {
+            match stage.action {
+                Action::Hunt => paid.hunted = 1,
+                Action::Prove if is_current && stage.result == "reproduced" => paid.proved = 1,
+                Action::Judge if is_current && stage.result == "approved" => {
+                    paid.approved = 1;
+                    let harm = stage.meter.severity.map(|harm| json!(harm));
+                    let harm = harm.and_then(|harm| harm.as_str().map(str::to_owned));
+                    paid.harm = paid.harm.max(harm);
+                }
+                Action::Prove | Action::Judge => {}
+                _ => continue,
+            }
+            paid.cost = paid.cost.saturating_add(stage.meter.nano_usd());
+        }
+        assert!(paid.harm.is_none() || paid.approved == 1);
+        paid
+    }
+}
+
+impl ResultRow {
+    fn graded(&self) -> Result<Option<Severity>> {
+        assert!(self.id > 0);
+        assert!(self.paid.harm.is_none() || self.paid.approved == 1);
+        if self.paid.proved == 0 || self.paid.approved == 0 {
+            return Ok(None);
+        }
+        let judged = self.paid.harm.clone().map(Value::String);
+        let harm = judged.or_else(|| self.claimed.clone());
+        Ok(harm.map(serde_json::from_value).transpose()?)
+    }
 }
 
 #[derive(Default)]
@@ -146,7 +202,7 @@ fn account(rows: &[ResultRow], returned: &BTreeSet<u64>) -> Results {
     results.judged.extend(false_alarms.filter_map(|r| r.bug));
     for row in rows {
         let total = results.totals.entry(row.hunt).or_default();
-        total.cost = total.cost.saturating_add(row.cost);
+        total.cost = total.cost.saturating_add(row.paid.cost);
         let Some(bug) = row.bug else { continue };
         if let Some(harm) = row.harm
             && results.judged.insert(bug)
@@ -184,10 +240,42 @@ pub(crate) fn searches(
     branch: Option<&str>,
     returned: &BTreeSet<u64>,
 ) -> Result<Results> {
-    let rows = db.read::<ResultRow>(RESULTS, (WINDOW_MAX, branch))?;
+    let rows = rows(db, branch, PAID)?;
+    let count = rows.len();
+    let results = tally(rows, returned)?;
+    assert!(results.totals.len() <= count);
+    assert!(results.cohort.len() <= count);
+    Ok(results)
+}
+
+pub(super) fn rows(db: &Reader, branch: Option<&str>, totals: &str) -> Result<Vec<ResultRow>> {
+    assert!([PAID, UNPAID].contains(&totals));
+    let sql = [RECENT, totals, RESULTS].concat();
+    let rows = db.read::<ResultRow>(&sql, (WINDOW_MAX, branch))?;
     assert!(rows.len() as u64 <= WINDOW_MAX);
+    Ok(rows)
+}
+
+pub(super) fn settle(
+    mut rows: Vec<ResultRow>,
+    paid: Vec<(u64, Paid)>,
+    returned: &BTreeSet<u64>,
+) -> Result<Results> {
+    assert_eq!(rows.len(), paid.len());
+    for (row, (id, paid)) in rows.iter_mut().zip(paid) {
+        assert_eq!(row.id, id);
+        row.paid = paid;
+    }
+    tally(rows, returned)
+}
+
+fn tally(mut rows: Vec<ResultRow>, returned: &BTreeSet<u64>) -> Result<Results> {
+    for row in &mut rows {
+        row.harm = row.graded()?;
+    }
     let mut results = account(&rows, returned);
     assert!(results.judged.len() <= rows.len());
+    assert!(results.totals.len() <= rows.len());
     for row in rows {
         let Some(total) = results.totals.get(&row.id) else {
             continue;
@@ -195,7 +283,7 @@ pub(crate) fn searches(
         if total.cost == 0 && total.serious == 0 && total.landed == 0 {
             continue;
         }
-        if row.hunted != 0 && row.id == row.hunt && (total.cost > 0 || total.landed > 0) {
+        if row.paid.hunted != 0 && row.id == row.hunt && (total.cost > 0 || total.landed > 0) {
             let special = matches!(row.search, Some(Search::Map));
             results.cohort.push((special, total.landed, total.cost));
         }
