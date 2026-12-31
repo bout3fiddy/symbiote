@@ -685,6 +685,7 @@ impl Repo {
         let parent = fix.job.parent();
         let base = (gate != Gate::Missing).then_some(parent.as_str());
         let (results, before) = compare(remote, policy, &fix.job.branch, head, base)?;
+        self.record_gate_failure(fix.id, head, parent, &results, &before)?;
         let mut failures = results.regressions(&before);
         let regression = !failures.is_empty();
         if !regression {
@@ -708,6 +709,39 @@ impl Repo {
         told.text.truncate(told.text.trim_end().len());
         let failed = Failure::Remote(told, regression);
         self.close(fix, Some(remote), Gate::Failed, failed)
+    }
+
+    fn record_gate_failure(
+        &self,
+        id: u64,
+        head: &str,
+        parent: &str,
+        candidate: &Checks,
+        before: &Checks,
+    ) -> Result<()> {
+        assert!(id > 0);
+        assert!(sha(head) && sha(parent));
+        assert_ne!(head, parent);
+        let jobs = json!({
+            "candidate": failed_jobs(candidate),
+            "parent": failed_jobs(before),
+        });
+        let save = "INSERT INTO gate_failure (run, head, parent, jobs) VALUES (?1, ?2, ?3, ?4)
+            ON CONFLICT(run) DO UPDATE SET
+                head = excluded.head, parent = excluded.parent, jobs = excluded.jobs
+            WHERE head <> excluded.head OR parent <> excluded.parent OR jobs <> excluded.jobs";
+        self.change(|db| {
+            db.execute_batch(
+                "CREATE TABLE IF NOT EXISTS gate_failure (
+                    run INTEGER PRIMARY KEY REFERENCES run(id) ON DELETE CASCADE,
+                    head TEXT NOT NULL, parent TEXT NOT NULL CHECK (parent <> head),
+                    jobs TEXT NOT NULL CHECK (json_type(jobs) = 'object')
+                ) STRICT;",
+            )?;
+            let saved = db.execute(save, (id, head, parent, jobs.to_string()))?;
+            assert!(saved <= 1);
+            Ok(())
+        })
     }
 
     fn retry_check(
@@ -983,4 +1017,26 @@ fn compare(
         _ => Checks::default(),
     };
     Ok((now, before))
+}
+
+fn failed_jobs(checks: &Checks) -> Vec<Value> {
+    let describe = |(name, failure): (&String, &Refusal)| {
+        assert!(!name.trim().is_empty());
+        let fingerprint = if failure.tests.is_empty() {
+            (!failure.text.is_empty()).then(|| journal::fingerprint(name, &failure.text))
+        } else {
+            let mut digest = Sha256::new();
+            for test in &failure.tests {
+                digest.update((test.len() as u64).to_be_bytes());
+                digest.update(test);
+            }
+            Some(format!("{:x}", digest.finalize()))
+        };
+        let name = symbiote_core::clipped(name, NAME_BYTES_MAX);
+        json!({"name": name, "fingerprint": fingerprint})
+    };
+    let failed = checks.failed.iter().take(CHECKS_MAX).map(describe);
+    let jobs: Vec<_> = failed.collect();
+    assert_eq!(jobs.len(), checks.failed.len().min(CHECKS_MAX));
+    jobs
 }

@@ -72,6 +72,7 @@ fn in_turn(open: &[Row], own: Option<u64>) -> Vec<Open> {
                 _ => job.phase.place(job.merged_nr),
             },
             priority: Priority::default(),
+            isolated_since_ms: None,
             retry: job.tries > 0 || job.batch.is_some() || job.blocked_ms.is_some(),
             is_taken: row.state == Progress::Taken,
             is_apart: is_apart(row, job),
@@ -252,6 +253,13 @@ impl Repo {
         db: &Connection,
         now_ms: u64,
     ) -> Result<impl Fn(u64) -> Priority + use<>> {
+        Self::order_on_turn(db, now_ms).map(|(order, _)| order)
+    }
+
+    fn order_on_turn(
+        db: &Connection,
+        now_ms: u64,
+    ) -> Result<(impl Fn(u64) -> Priority + use<>, bool)> {
         let sql = "WITH open AS (SELECT id, run, added_ms FROM line
                 WHERE kind = 'approval' AND state <> 'done'),
             members(id, member, approved) AS (
@@ -270,21 +278,31 @@ impl Repo {
         } else {
             0
         };
+        let ordinary = symbiote_core::schedule::ordinary_turn(starts).map(|_| now_ms);
         let bugs = rows::<(u64, Severity, u64)>(db, sql, [])?;
         assert!(bugs.len() <= OPEN_MAX as usize * LISTED_MAX);
         let mut order = BTreeMap::<u64, Priority>::new();
         for (id, harm, since) in bugs {
-            let at = Priority::new(harm, since, starts, now_ms);
+            let at = Priority::on_turn(harm, since, ordinary);
             let best = order.entry(id).or_insert(at);
             *best = (*best).min(at);
         }
         assert!(order.len() <= OPEN_MAX as usize);
-        Ok(move |id| order.get(&id).copied().unwrap_or_default())
+        let rank = move |id| order.get(&id).copied().unwrap_or_default();
+        Ok((rank, ordinary.is_some()))
     }
 
     fn prioritize(db: &Connection, open: &[Row], fixes: &mut [Open], now_ms: u64) -> Result<()> {
         assert!(fixes.len() <= open.len());
-        let order = Self::delivery_order(db, now_ms)?;
+        let (order, ordinary) = Self::order_on_turn(db, now_ms)?;
+        let mut shared = BTreeSet::new();
+        if ordinary {
+            for row in open {
+                if let Some(batch) = row.approval()?.batch.filter(|id| *id != row.id) {
+                    shared.insert(batch);
+                }
+            }
+        }
         for fix in fixes {
             let at = open
                 .binary_search_by_key(&fix.id, |row| row.id)
@@ -293,6 +311,10 @@ impl Repo {
             assert!(job.policy.is_some());
             let ranks = job.riders().iter().map(|rider| order(rider.row));
             fix.priority = ranks.fold(order(fix.id), Priority::min);
+            let alone = job.batch == Some(fix.id) && !shared.contains(&fix.id);
+            if ordinary && alone && job.tries == 0 {
+                fix.isolated_since_ms = Some(job.sent_ms.max(open[at].added_ms));
+            }
         }
         Ok(())
     }

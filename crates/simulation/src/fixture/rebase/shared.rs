@@ -684,6 +684,7 @@ pub(super) fn severity(case: Sample) -> Result<()> {
         moved_missing,
     ];
     abreast(&cases, |play| play(case))?;
+    isolated_turn(case)?;
     oldest(case)?;
     successors(case)?;
     let dir = tempdir()?;
@@ -830,6 +831,166 @@ fn moved_retry(case: Sample) -> Result<()> {
     let moved = run.step(first)?;
     assert_eq!(moved["pending"]["base"], run.host.main);
     assert_eq!(run.due()?, Some(second), "lost failure on move");
+    Ok(())
+}
+
+fn isolated_turn(case: Sample) -> Result<()> {
+    let dir = tempdir()?;
+    let (mut run, ids @ [first, second]) = two(dir.path(), case)?;
+    for id in ids {
+        assert_eq!(run.repo.write(RATE, (id, "medium", 1))?, 1);
+    }
+    run.step(first)?;
+    let head = run.host.candidate.clone();
+    let parent = run.host.main.clone();
+    for sha in [&head, &parent] {
+        run.host.told.insert(sha.clone(), Gate::Failed);
+        let shared = vec![("integration", "(fail) short lines")];
+        run.host.faults.insert(sha.clone(), shared);
+    }
+    let wait = run.step(first)?;
+    assert!(wait["pending"]["blocked_ms"].is_number());
+    assert_eq!(wait["pending"]["tries"], 0);
+    move_main(&mut run, "notes.txt", "moved")?;
+    let moved = run.step(first)?;
+    let job = &moved["pending"];
+    assert_eq!(job["phase"], "preparing");
+    assert_eq!(job["base"], run.host.main);
+    assert_eq!(job["tries"], 0);
+    assert!(job["blocked_ms"].is_null());
+    run.repo = Repo::open(dir.path())?;
+    let open = run.repo.deliveries()?;
+    assert_eq!(open.len(), 2);
+    assert_eq!(open[0].run, Some(first));
+    assert_eq!(job["batch"], open[0].id);
+    let sent = job["sent_ms"].as_u64().context("missing send time")?;
+    assert!(sent >= open[0].added_ms);
+    let now = sent + symbiote_core::pace::HOUR_MS;
+    let age = "UPDATE line SET added_ms = ?2 WHERE kind = 'approval' AND run = ?1";
+    assert_eq!(run.repo.write(age, (second, now - 1_000))?, 1);
+    assert_eq!(run.repo.write(RATE, (second, "medium", now - 1_000))?, 1);
+    assert!(open.iter().all(|row| row.after_ms < now));
+    isolated_guards(&run.repo, ids, now)?;
+    let due = run.repo.due_delivery(now, &|_| false)?;
+    assert_eq!(
+        due,
+        Some(first),
+        "fresh approval {second} starved isolated {first}"
+    );
+    let jobs = gate_failures(&run.repo, first, &head, &parent)?;
+    assert_eq!(jobs["candidate"], jobs["parent"]);
+    assert_eq!(jobs["candidate"][0]["name"], "integration");
+    assert_eq!(run.host.merges, 0);
+    land_isolated(&mut run, first, &head)?;
+    assert_eq!(fixes(&run.repo, false)?, [second]);
+    Ok(())
+}
+
+fn isolated_guards(repo: &Repo, [first, second]: [u64; 2], now: u64) -> Result<()> {
+    let due = |when| repo.due_delivery(when, &|_| false);
+    let starts = "UPDATE delivery_starts SET starts = ?1";
+    assert_eq!(repo.write(starts, [2])?, 1);
+    assert_eq!(due(now)?, Some(second), "took a fast turn");
+    assert_eq!(repo.write(starts, [3])?, 1);
+    assert_eq!(due(now - 1)?, Some(second), "used the age of the bug");
+    let age = "UPDATE line SET added_ms = ?2 WHERE kind = 'approval' AND run = ?1";
+    let sent = now - symbiote_core::pace::HOUR_MS;
+    assert_eq!(repo.write(age, (first, sent + 1))?, 1);
+    assert_eq!(due(now)?, Some(second), "ignored the approval time");
+    assert_eq!(repo.write(age, (first, sent - 1))?, 1);
+    assert_eq!(due(now - 1)?, Some(second), "ignored the latest send");
+    let defer = "UPDATE line SET after_ms = ?2 WHERE kind = 'approval' AND run = ?1";
+    assert_eq!(repo.write(defer, (first, now + 1))?, 1);
+    assert_eq!(due(now)?, Some(second), "ignored a retry delay");
+    assert_eq!(repo.write(defer, (first, 0))?, 1);
+    let tries = "UPDATE line SET body = json_set(body, '$.tries', ?2)
+        WHERE kind = 'approval' AND run = ?1";
+    assert_eq!(repo.write(tries, (first, 1))?, 1);
+    assert_eq!(due(now)?, Some(second), "promoted a failed retry");
+    assert_eq!(repo.write(tries, (first, 0))?, 1);
+    assert_eq!(repo.write(RATE, (second, "critical", now - 1_000))?, 1);
+    assert_eq!(due(now)?, Some(second), "overtook critical");
+    assert_eq!(repo.write(RATE, (second, "medium", now - 1_000))?, 1);
+    assert_eq!(repo.write(RATE, (first, "critical", 1))?, 1);
+    assert_eq!(
+        due(now)?,
+        Some(first),
+        "fresh medium overtook isolated critical"
+    );
+    let isolate = "UPDATE line SET body = json_set(body, '$.batch', id, '$.sent_ms', ?2),
+        added_ms = ?2 WHERE kind = 'approval' AND run = ?1";
+    assert_eq!(repo.write(isolate, (second, sent - 1))?, 1);
+    assert_eq!(
+        due(now)?,
+        Some(first),
+        "older isolated medium overtook critical"
+    );
+    assert_eq!(repo.write(RATE, (first, "medium", 1))?, 1);
+    assert_eq!(
+        due(now)?,
+        Some(second),
+        "ignored the older isolated approval"
+    );
+    let restore = "UPDATE line SET body = json_remove(json_set(body, '$.sent_ms', 0), '$.batch'),
+        added_ms = ?2 WHERE kind = 'approval' AND run = ?1";
+    assert_eq!(repo.write(restore, (second, now - 1_000))?, 1);
+    let phase = "UPDATE line SET body = json_set(body,
+        '$.phase', json_object(?2, body ->> '$.commit'), '$.sent_ms', ?3,
+        '$.merged_nr', iif(?2 = 'monitoring', 1, null))
+        WHERE kind = 'approval' AND run = ?1";
+    for name in ["checking", "monitoring", "publishing"] {
+        assert_eq!(repo.write(phase, (second, name, now - 1))?, 1);
+        assert_eq!(due(now)?, Some(second), "overtook {name}");
+    }
+    assert_eq!(repo.write(phase, (second, "checking", now - 1))?, 1);
+    assert_eq!(repo.write(tries, (second, 1))?, 1);
+    assert_eq!(due(now)?, Some(second), "overtook an active recheck");
+    assert_eq!(repo.write(tries, (second, 0))?, 1);
+    let reset = "UPDATE line SET body = json_set(body,
+        '$.phase', 'preparing', '$.sent_ms', 0, '$.merged_nr', null)
+        WHERE kind = 'approval' AND run = ?1";
+    assert_eq!(repo.write(reset, [second])?, 1);
+    Ok(())
+}
+
+fn gate_failures(repo: &Repo, id: u64, head: &str, parent: &str) -> Result<Value> {
+    let sql = "SELECT jobs FROM gate_failure WHERE run = ?1 AND head = ?2 AND parent = ?3";
+    let rows = repo.read::<Value>(sql, (id, head, parent))?;
+    assert_eq!(rows.len(), 1);
+    let jobs = &rows[0];
+    for side in ["candidate", "parent"] {
+        let job = &jobs[side][0];
+        let digest = job["fingerprint"].as_str().context("missing fingerprint")?;
+        assert_eq!(digest.len(), 64);
+        assert!(digest.bytes().all(|b| b.is_ascii_hexdigit()));
+        assert!(!jobs[side].to_string().contains("(fail)"));
+    }
+    Ok(rows.into_iter().next().expect("one comparison"))
+}
+
+fn land_isolated(run: &mut Burst, first: u64, old: &str) -> Result<()> {
+    run.host.branch_running = true;
+    for _ in 0..SETTLE_STEPS_MAX {
+        let next = run.step(first)?;
+        assert_eq!(run.host.merges, 0);
+        if next["gate"] == "running" && run.host.candidate != old {
+            break;
+        }
+    }
+    let head = run.host.candidate.clone();
+    assert_ne!(head, old);
+    assert_eq!(run.step(first)?["gate"], "running");
+    assert_eq!(run.host.merges, 0);
+    run.host.told.insert(head.clone(), Gate::Passed);
+    for _ in 0..SETTLE_STEPS_MAX {
+        if run.step(first)?["outcome"] == "landed" {
+            break;
+        }
+    }
+    assert_eq!(run.repo.inspect(first, false)?["outcome"], "landed");
+    assert_eq!(run.host.merges, 1);
+    assert_eq!(run.host.merged, [head]);
+    assert!(run.probe.verify_calls > 0);
     Ok(())
 }
 
@@ -1161,7 +1322,7 @@ fn regression(mut pair: Pair, head: &str, same: bool) -> Result<()> {
     host.told.insert(base.clone(), Gate::Failed);
     let job = if same { "integration" } else { "platform" };
     host.faults
-        .insert(base, vec![(job, "(fail) slow benchmark")]);
+        .insert(base.clone(), vec![(job, "(fail) slow benchmark")]);
     host.faults
         .insert(head.into(), vec![("integration", "(fail) short lines")]);
     host.told.insert(head.into(), Gate::Failed);
@@ -1175,6 +1336,13 @@ fn regression(mut pair: Pair, head: &str, same: bool) -> Result<()> {
         pair.run.repo.inspect(first, false)?["stages"]
             .to_string()
             .contains("short lines")
+    );
+    let jobs = gate_failures(&pair.run.repo, first, head, &base)?;
+    assert_eq!(jobs["candidate"][0]["name"], "integration");
+    assert_eq!(jobs["parent"][0]["name"], job);
+    assert_ne!(
+        jobs["candidate"][0]["fingerprint"],
+        jobs["parent"][0]["fingerprint"]
     );
     assert_eq!(pair.run.host.published.len(), 2);
     Ok(())

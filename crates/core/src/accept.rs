@@ -93,6 +93,7 @@ pub struct Open {
     pub place: Place,
     pub priority: Priority,
     pub retry: bool,
+    pub isolated_since_ms: Option<u64>,
     pub is_taken: bool,
     pub is_apart: bool,
     pub sent_ms: Option<u64>,
@@ -197,8 +198,17 @@ pub fn due(open: &[Open], now_ms: u64) -> Option<u64> {
 
 pub fn due_in_order(open: &[Open], now_ms: u64) -> Vec<&Open> {
     let is_due = |fix: &&Open| !fix.is_taken && fix.after_ms <= now_ms;
+    let mut due: Vec<_> = turns(open, now_ms).filter(is_due).collect();
+    let reconciling = due.iter().any(|fix| fix.in_flight(now_ms));
     let order = |fix: &&Open| {
-        let Priority { harm, since_ms } = fix.priority;
+        let isolated = fix.isolated_since_ms.filter(|&since| {
+            !reconciling && fix.place == Place::InLine && Priority::overdue(since, now_ms)
+        });
+        let priority = isolated.map_or(fix.priority, |since| {
+            Priority::on_turn(fix.priority.harm.0, since, Some(now_ms))
+        });
+        let Priority { harm, since_ms } = priority;
+        let retry = fix.retry && isolated.is_none();
         let pending = !matches!(fix.place, Place::Merged(_));
         let fresh = fix.place == Place::InLine;
         let critical = harm.0 == Severity::Critical;
@@ -206,10 +216,9 @@ pub fn due_in_order(open: &[Open], now_ms: u64) -> Vec<&Open> {
             matches!(fix.place, Place::Checking | Place::Successor) && fix.in_flight(now_ms);
         let leading = checking && fix.place == Place::Checking;
         (
-            pending, fix.retry, !leading, !critical, !checking, harm, !fresh, since_ms, fix.id,
+            pending, retry, !leading, !critical, !checking, harm, !fresh, since_ms, fix.id,
         )
     };
-    let mut due: Vec<_> = turns(open, now_ms).filter(is_due).collect();
     due.sort_unstable_by_key(order);
     assert!(due.iter().all(|fix| fix.id > 0));
     assert!(due.iter().all(|fix| !fix.is_taken));
