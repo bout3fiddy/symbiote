@@ -209,17 +209,18 @@ impl state::Search {
 
 impl Grant {
     pub(super) fn select(&self, ground: &Planning<'_>, hunters: &[&str]) -> Result<Selection> {
+        use symbiote_core::share::strongest;
         use symbiote_core::standing::{Seat, Standings, Truth};
+        let top = strongest(hunters, self.tier);
         let mut rank = Standings::default();
-        rank.starts(Action::Hunt, self.prior.0, self.prior.1);
         for (model, grade, weight) in &ground.history()?.looks {
-            let won = *grade == Some(self.share.reward);
+            let won = *grade >= Some(symbiote_core::Severity::High);
             rank.tried(Action::Hunt, model, Truth::Shown(won), won, *weight);
         }
         let model = rank
-            .pick(Action::Hunt, Seat::Known, hunters, &[])
+            .pick(Action::Hunt, Seat::Known, &top, &[])
             .context("no hunter")?;
-        assert!(hunters.contains(&model));
+        assert!(top.contains(&model));
         assert!(ground.general()?.basis.is_none());
         Ok(Selection {
             search: Some(self.start.clone()),

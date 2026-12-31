@@ -20,8 +20,12 @@ pub(super) fn replay() -> Result<()> {
     parts(&[
         field::areas,
         field::money,
+        field::legacy_account,
+        field::credits,
         field::empty,
         field::blocked,
+        field::duplicate,
+        field::guards,
         || field::entrance(true),
         || field::entrance(false),
         || three_finds(false),

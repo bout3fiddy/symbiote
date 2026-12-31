@@ -898,7 +898,7 @@ impl Conversation {
 
     fn hand_over(&mut self, task: &Exchange<'_>, meter: &mut Meter) -> Option<Profile> {
         assert!(self.tried.len() <= SPARES_MAX);
-        if self.tried.len() == SPARES_MAX {
+        if self.tried.len() == SPARES_MAX || super::context::map(task.plan).is_some() {
             return None;
         }
         self.tried.push(self.model.clone());

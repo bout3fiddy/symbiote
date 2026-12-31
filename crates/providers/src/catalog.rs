@@ -14,12 +14,7 @@ pub const MODELS: &[&str] = &[ERGO, GLM, KIMI, DEEPSEEK, INKLING, QWEN, MIMO, GL
 
 pub const GRANTS: &[symbiote_engine::Grant] = &[symbiote_engine::Grant {
     start: symbiote_engine::Search::Map,
-    share: symbiote_core::share::Share {
-        floor: 5,
-        ceiling: 20,
-        reward: symbiote_core::Severity::Critical,
-    },
-    prior: (ERGO, [1, 1]),
+    tier,
 }];
 
 const RATE_NANO_USD_MAX: u64 = 4_000;
@@ -37,6 +32,7 @@ pub const PAYLOAD_BYTES_MAX: usize = 1808 * 1024;
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct Profile {
     pub id: &'static str,
+    pub tier: u8,
     pub tokens_max: u32,
     pub context_bytes_max: usize,
     wrap: Effort,
@@ -45,18 +41,25 @@ pub struct Profile {
     output_nano: u64,
 }
 
+pub fn tier(id: &str) -> u8 {
+    assert!(!id.is_empty());
+    let level = resolve(id).map_or(0, |profile| profile.tier);
+    assert!(level <= 1);
+    level
+}
+
 pub fn resolve(id: &str) -> Option<Profile> {
     use Effort::{Low, Minimal};
     let id = *MODELS.iter().find(|model| **model == id)?;
-    let (wrap, rates) = match id {
-        ERGO => (Low, [765, 2550, 2295]),
-        GLM => (Minimal, [393, 7300, 1236]),
-        KIMI => (Effort::None, [788, 9300, 3940]),
-        DEEPSEEK => (Effort::None, [98, 200, 290]),
-        INKLING => (Minimal, [34, 680, 135]),
-        QWEN => (Effort::None, [48, 240, 288]),
-        MIMO => (Effort::None, [112, 224, 224]),
-        GLM_FLASH => (Minimal, [65, 1300, 217]),
+    let (tier, wrap, rates) = match id {
+        ERGO => (1, Low, [765, 2550, 2295]),
+        GLM => (1, Minimal, [393, 7300, 1236]),
+        KIMI => (1, Effort::None, [788, 9300, 3940]),
+        DEEPSEEK => (0, Effort::None, [98, 200, 290]),
+        INKLING => (0, Minimal, [34, 680, 135]),
+        QWEN => (0, Effort::None, [48, 240, 288]),
+        MIMO => (0, Effort::None, [112, 224, 224]),
+        GLM_FLASH => (0, Minimal, [65, 1300, 217]),
         _ => unreachable!("a model without rates"),
     };
     let [input_nano, cached_hundredths, output_nano] = rates;
@@ -67,6 +70,7 @@ pub fn resolve(id: &str) -> Option<Profile> {
     assert!(cached_hundredths < input_nano * HUNDREDTHS_PER_NANO);
     Some(Profile {
         id,
+        tier,
         wrap,
         input_nano,
         cached_hundredths,

@@ -571,8 +571,8 @@ impl<H: Host> Pool<'_, H> {
                 pile_clock: H::PILE_CLOCK,
                 turn: None,
                 grants: symbiote_providers::catalog::GRANTS,
-                spent: &|now| {
-                    symbiote_providers::budget::spent(&settings.home, &repo.project(), now)
+                spent: &|now, runs| {
+                    symbiote_providers::budget::spent(&settings.home, &repo.project(), now, runs)
                 },
                 hunts: Hunts::Follow,
                 hunts_per_day: settings.hunts_per_day,

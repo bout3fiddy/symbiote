@@ -52,7 +52,7 @@ impl Repo {
         history.open = db.read(&db.merged.holding(OPEN), [])?;
         let reported: BTreeSet<_> = db.read::<u64>(REPORTED, [])?.into_iter().collect();
         let results = current
-            .map(|base| searches(db, Some(&base.branch)))
+            .map(|base| searches(db, Some(&base.branch), &history.proven.returned))
             .transpose()?;
         let mut survey = Survey::default();
         let mut episodes = Episodes::default();

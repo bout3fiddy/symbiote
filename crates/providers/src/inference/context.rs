@@ -1,7 +1,7 @@
 use super::places::{open_files, places};
 use crate::catalog::MODELS;
 use crate::verification::{commands, probe_of, proofs};
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, bail, ensure};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use symbiote_core::economy::{Arm, Handoff};
@@ -83,24 +83,37 @@ const TESTED: &str = "The fix for this bug is merged and stays as it is, but it 
     test. The source is shown without the fix, which is put back before anything is checked. \
     Write or approve only the test, and no change to the program:";
 
+fn hunter<'a>(step: &Step, plan: &'a Plan, without: &[String]) -> Result<&'a str> {
+    if matches!(step, Step::Hunt) && plan.hunter_model.as_ref().is_some_and(String::is_empty) {
+        bail!("missing hunter model");
+    }
+    let is_free = |own: &&str| !without.iter().any(|other| other == own);
+    if matches!(step, Step::Hunt) && map(plan).is_some() {
+        let chosen = plan
+            .hunter_model
+            .as_deref()
+            .context("missing hunter model")?;
+        ensure!(is_free(&chosen), "special hunt model excluded");
+        assert!(!chosen.is_empty());
+        return Ok(chosen);
+    }
+    let hunters = plan.standings.line(Action::Hunt, MODELS, without);
+    let best = *hunters.first().context("no hunter")?;
+    assert!(MODELS.contains(&best));
+    Ok(plan.hunter_model.as_deref().filter(is_free).unwrap_or(best))
+}
+
 pub(super) fn prepare<'a>(
     step: &Step,
     plan: &'a Plan,
     sheet: &mut Sheet,
     is_mend: bool,
 ) -> Result<(Arm<'a>, Value)> {
-    if matches!(step, Step::Hunt) && plan.hunter_model.as_ref().is_some_and(String::is_empty) {
-        bail!("missing hunter model");
-    }
     let without: &[String] = match step {
         Step::Hunt => &sheet.exclude_models,
         _ => &[],
     };
-    let hunters = plan.standings.line(Action::Hunt, MODELS, without);
-    let best = *hunters.first().context("no hunter")?;
-    assert!(MODELS.contains(&best));
-    let is_free = |own: &&str| !without.iter().any(|other| other == own);
-    let hunter = plan.hunter_model.as_deref().filter(is_free).unwrap_or(best);
+    let hunter = hunter(step, plan, without)?;
     let (hunt, repair) = (hunting(plan), repairing(step.rest().len() + 1));
     let (arm, system, mut evidence) = match step {
         Step::Hunt => (

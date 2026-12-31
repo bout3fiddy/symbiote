@@ -1,9 +1,22 @@
-use crate::{Repo, Trace, journal::Window};
+use crate::database::Reader;
+use crate::journal::{WINDOW_MAX, Window};
+use crate::{Repo, Trace};
 use anyhow::Result;
+use serde::Deserialize;
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 use symbiote_core::standing::{Standings, Truth};
 use symbiote_core::{Action, Feedback, HARNESS_EPOCH, Outcome, Severity, model_family};
+
+const LANDED: &str = "SELECT json_array(id, record ->> '$.run.base.branch',
+        record ->> '$.run.base.head', record ->> '$.fingerprint',
+        record ->> '$.started_ms', record ->> '$.finished_ms',
+        record ->> '$.delivery.merged', record ->> '$.feedback')
+    FROM run WHERE id > (SELECT max(id) - ?1 FROM run)
+        AND record ->> '$.version' = 1 AND record ->> '$.outcome' = 'landed'
+        AND record ->> '$.run.undo' IS NULL
+        AND coalesce(record ->> '$.feedback', '') <> 'false-positive'
+    ORDER BY id DESC";
 
 const ROWS: &str = "SELECT json_array(line.id, line.parent, CASE
             WHEN line.added_by IN ('agent', 'symbiote') THEN NULL
@@ -49,10 +62,23 @@ type Told = (
 );
 type Written = (Action, String, u64, Truth, f64);
 
+#[derive(Deserialize)]
+struct Landed {
+    id: u64,
+    branch: String,
+    head: String,
+    fingerprint: Option<String>,
+    started_ms: u64,
+    finished_ms: Option<u64>,
+    merged: Option<String>,
+    feedback: Option<Feedback>,
+}
+
 #[derive(Debug, Default)]
 pub(crate) struct Proven {
     pub(crate) bugs: BTreeSet<u64>,
     pub(crate) flawed: BTreeSet<u64>,
+    pub(super) returned: BTreeSet<u64>,
     grades: BTreeMap<u64, Severity>,
     written: Vec<Written>,
     pub(super) finds: BTreeMap<u64, Vec<(u64, bool)>>,
@@ -93,7 +119,8 @@ impl Repo {
             }
         }
         assert!(flawed.len() <= right.len());
-        flawed.extend(self.returned(traces));
+        let returned = self.returned(traces);
+        flawed.extend(&returned);
         let is_false = |trace: &&Trace| !is_real(trace);
         let refuted = traces.iter().filter(is_false);
         let refuted: BTreeSet<_> = refuted.filter_map(|trace| trace.run.bug).collect();
@@ -120,6 +147,7 @@ impl Repo {
         let written = written.collect();
         let grades = window.grades()?;
         Ok(Proven {
+            returned,
             grades,
             bugs,
             flawed,
@@ -128,27 +156,62 @@ impl Repo {
         })
     }
 
-    fn returned(&self, traces: &[Trace]) -> BTreeSet<u64> {
+    pub(crate) fn returned_in(&self, db: &Reader) -> Result<BTreeSet<u64>> {
+        let rows: Vec<Landed> = db.read(LANDED, [WINDOW_MAX])?;
+        assert!(rows.len() as u64 <= WINDOW_MAX);
+        let returned = self.returned_fixes(&rows);
+        assert!(returned.len() <= rows.len());
+        Ok(returned)
+    }
+
+    pub(crate) fn returned(&self, traces: &[Trace]) -> BTreeSet<u64> {
         assert!(traces.is_sorted_by(|newer, older| newer.run.id > older.run.id));
         let is_repair = |run: &&Trace| {
-            let has_landed = run.outcome == Some(Outcome::Landed);
-            let is_false = run.feedback == Some(Feedback::FalsePositive);
-            has_landed && !is_false && run.run.undo.is_none() && run.fingerprint.is_some()
+            run.outcome == Some(Outcome::Landed)
+                && run.feedback != Some(Feedback::FalsePositive)
+                && run.run.undo.is_none()
         };
-        let has_begun_after = |later: &Trace, fix: &Trace| {
-            let merged = fix.delivery.as_ref().and_then(|end| end.merged.as_ref());
-            let is_over = fix.finished_ms < Some(later.started_ms);
-            merged.map_or(is_over, |commit| self.has(commit, &later.run.base.head))
-        };
-        let (mut landed, mut returned) = (BTreeMap::<_, Vec<&Trace>>::new(), BTreeSet::new());
-        for trace in traces.iter().rev().filter(is_repair) {
-            let bug = (&trace.run.base.branch, &trace.fingerprint);
-            let fixes = landed.entry(bug).or_default();
-            let undone = fixes.iter().filter(|fix| has_begun_after(trace, fix));
-            returned.extend(undone.map(|fix| fix.run.id));
-            fixes.push(trace);
-        }
+        let rows: Vec<Landed> = traces
+            .iter()
+            .filter(is_repair)
+            .map(|run| Landed {
+                id: run.run.id,
+                branch: run.run.base.branch.clone(),
+                head: run.run.base.head.clone(),
+                fingerprint: run.fingerprint.clone(),
+                started_ms: run.started_ms,
+                finished_ms: run.finished_ms,
+                merged: run.delivery.as_ref().and_then(|end| end.merged.clone()),
+                feedback: run.feedback,
+            })
+            .collect();
+        let returned = self.returned_fixes(&rows);
         assert!(returned.len() <= traces.len());
+        returned
+    }
+
+    fn returned_fixes(&self, rows: &[Landed]) -> BTreeSet<u64> {
+        assert!(rows.is_sorted_by(|newer, older| newer.id > older.id));
+        let has_begun_after = |later: &Landed, fix: &Landed| {
+            let is_over = fix.finished_ms < Some(later.started_ms);
+            fix.merged
+                .as_deref()
+                .map_or(is_over, |commit| self.has(commit, &later.head))
+        };
+        let (mut landed, mut returned) = (BTreeMap::<_, Vec<&Landed>>::new(), BTreeSet::new());
+        for row in rows.iter().rev() {
+            if row.feedback == Some(Feedback::Regressed) {
+                returned.insert(row.id);
+            }
+            if row.fingerprint.is_some() {
+                let bug = (&row.branch, &row.fingerprint);
+                let fixes = landed.entry(bug).or_default();
+                let undone = fixes.iter().filter(|fix| has_begun_after(row, fix));
+                returned.extend(undone.map(|fix| fix.id));
+                fixes.push(row);
+            }
+        }
+        assert!(returned.len() <= rows.len());
         returned
     }
 }

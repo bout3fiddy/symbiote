@@ -1,4 +1,7 @@
-SELECT json_array(id, json(record -> '$.run.account'))
+SELECT json_array(id, coalesce(record ->> '$.finished_ms', record ->> '$.started_ms'))
 FROM run
-WHERE json_type(record, '$.run.search') = 'text' AND record -> '$.run.search' = ?1
-ORDER BY id DESC LIMIT ?2
+WHERE json_type(record, '$.run.search') = 'text'
+    AND record -> '$.run.search' = ?1
+    AND (record ->> '$.started_ms' > ?2 OR record ->> '$.finished_ms' > ?2
+        OR record ->> '$.finished_ms' IS NULL)
+ORDER BY id DESC LIMIT ?3

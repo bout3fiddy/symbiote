@@ -241,11 +241,8 @@ impl<'a> Controller<'a> {
         assert!(due.is_none_or(|(run, ..)| !is_out(&run)));
         let first = look.fresh(due);
         for rank in [Rank::Urgent, Rank::Report, Rank::Asked, Rank::Own] {
-            if rank == Rank::Own && look.late[Slot::Front as usize] {
-                break;
-            }
             if rank == Rank::Own
-                && first.is_none_or(|first| first >= rank)
+                && first.is_none_or(|first| first > rank)
                 && due.is_none_or(|(_, r, _)| r >= rank)
                 && let Some(round) = self.funded(&look, hunters, ground).unwrap_or_else(|error| {
                     eprintln!("Left the funded search out: {error:#}");
@@ -253,6 +250,9 @@ impl<'a> Controller<'a> {
                 })
             {
                 return Box::new(round).begin(self, rank, hunters, pass);
+            }
+            if rank == Rank::Own && look.late[Slot::Front as usize] {
+                break;
             }
             let open = due.is_none_or(|(_, old, order)| order.is_none() && old > rank);
             let open = open && (hunts_lead || !is_fast || rank != Rank::Own);
@@ -350,6 +350,12 @@ impl<'a> Controller<'a> {
             || options.only_requested
             || hunters.is_empty()
             || options.turn == Some(Stage::Fix)
+            || look.late[Slot::Front as usize]
+            || look
+                .line
+                .waiting
+                .iter()
+                .any(|row| row.kind == Kind::Bug && !row.is_behind)
             || !look.line.seats.has(Action::Hunt)
         {
             return Ok(None);
@@ -357,7 +363,7 @@ impl<'a> Controller<'a> {
         for grant in options.grants {
             let sql = "SELECT json_quote(id) FROM run WHERE record ->> '$.outcome' IS NULL
                 AND record ->> '$.run.search' IS NOT NULL AND record -> '$.run.search' = ?1
-                AND record ->> '$.run.bug' IS NULL LIMIT 1";
+                LIMIT 1";
             let active = self
                 .repo
                 .read::<u64>(sql, [json!(grant.start).to_string()])?;
@@ -366,12 +372,12 @@ impl<'a> Controller<'a> {
             }
             let now = now_ms()?;
             let budget = self.repo.portion(grant, now, options.spent)?;
-            if budget.spent >= budget.limit {
+            if !budget.admitted {
                 continue;
             }
             let ground = self.ground(known)?;
             let mut selection = grant.select(ground, hunters)?;
-            selection.pool = Some(budget.total);
+            selection.pool = Some(budget.hours.total);
             let mut plan = ground.general()?.clone();
             plan.hunter_model.clone_from(&selection.finder);
             assert!(plan.hunter_model.is_some());
@@ -1658,19 +1664,22 @@ impl Round {
             let model = sheet.meter.model.as_deref().unwrap_or(line::SYMBIOTE);
             return line::write_down(db, (&self.ticket, &self.plan), answers, model);
         }
-        let (Some(_), None) = (self.ticket.row, self.ticket.bug) else {
+        let map = matches!(self.ticket.search, Some(Search::Map));
+        if self.ticket.bug.is_some() || self.ticket.row.is_none() && !map {
             return Ok(());
-        };
+        }
         let claim = match &*reply {
             Reply::Hunt(Some(claim)) | Reply::Recurrence(claim) => claim,
-            Reply::Hunt(None) if !sheet.meter.calls.is_empty() => {
+            Reply::Hunt(None) if !map && !sheet.meter.calls.is_empty() => {
                 return line::note_read(db, &self.ticket, &self.plan);
             }
             _ => return Ok(()),
         };
         assert!(self.ticket.proposal.is_none());
         let bug = self.finding(claim, sheet.target.take(), sheet.meter.model.clone());
-        let parent = self.ticket.row.filter(|_| !sheet.is_other);
+        let parent = self.ticket.row.filter(|_| !map && !sheet.is_other);
+        assert!(!map || bug.finder.is_some());
+        assert!(!map || bug.hunt == Some(self.ticket.id));
         sheet.meter.summary = Some(claim.title.clone());
         match bugs::list(db, &self.plan, bug, parent)?.0 {
             Reply::Listed if matches!(reply, Reply::Recurrence(_)) => {}

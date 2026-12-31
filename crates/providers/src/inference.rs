@@ -122,6 +122,9 @@ fn next(
     (writers, without, round): (&[String], &[String], usize),
     (tried, meter): (&[String], &Meter),
 ) -> Option<symbiote_core::economy::Arm<'static>> {
+    if job == Action::Hunt && context::map(plan).is_some() {
+        return None;
+    }
     let without = [tried, without].concat();
     let own = meter.calls.iter().filter_map(Meter::writer);
     let mut turns: Vec<_> = writers.iter().chain(own).cloned().collect();

@@ -9,6 +9,7 @@ use symbiote_core::pace::{
 use symbiote_core::request::{
     Charge, FLYING_MAX, GROUP_MS, HOLD_NANO_USD, LISTED_MS, LOST_NANO_USD, OPEN_MAX, Sent,
 };
+use symbiote_core::share::{PERIOD_MS, Spent};
 use symbiote_engine::database::{Database, Saving, record, rows};
 use symbiote_engine::process::MODEL_KEY;
 use symbiote_engine::{Bill, BudgetStop, Origin, now_ms};
@@ -106,12 +107,44 @@ pub(super) fn due_at(home: &Path, now: u64) -> Result<Vec<Sent>> {
     Ok(due)
 }
 
-pub fn spent(home: &Path, project: &str, now: u64) -> Result<u64> {
-    let first = now.saturating_sub(symbiote_core::share::PERIOD_MS - 1);
+pub fn spent(home: &Path, project: &str, now: u64, runs: &[u64]) -> Result<[Spent; 2]> {
     assert!(!project.is_empty());
-    assert!(first <= now);
-    let (paid, _) = charges(home, project, first, now)?;
-    Ok(paid)
+    assert!(runs.iter().all(|id| *id > 0));
+    let sql = "WITH bills AS (
+            SELECT run, at_ms, coalesce(nano_usd, ?4) AS cost
+            FROM request INDEXED BY request_cost WHERE project = ?1
+                AND at_ms > ?2 AND at_ms <= ?3 AND charge IS NOT NULL
+                AND charge IS NOT '\"refused\"'
+            UNION ALL SELECT run, at_ms, ?5 FROM request INDEXED BY request_open
+                WHERE project = ?1 AND charge IS NULL AND at_ms > ?2 AND at_ms <= ?3
+        ), costs AS (
+            SELECT cost, at_ms > ?6 AS recent,
+                run IN (SELECT value FROM json_each(?7)) AS own
+            FROM bills
+        ) SELECT json_array(coalesce(sum(cost) FILTER (WHERE recent AND own), 0),
+            coalesce(sum(cost) FILTER (WHERE recent), 0),
+            coalesce(sum(cost) FILTER (WHERE own), 0),
+            coalesce(sum(cost), 0)) FROM costs";
+    let params = (
+        project,
+        now.saturating_sub(DAY_MS),
+        now,
+        LOST_NANO_USD,
+        HOLD_NANO_USD,
+        now.saturating_sub(PERIOD_MS),
+        serde_json::to_string(runs)?,
+    );
+    let mut totals = store(home).read::<[u64; 4]>(sql, params)?;
+    let [own, total, daily, all] = totals.pop().unwrap_or_default();
+    assert!(own <= daily && total <= all);
+    assert!(own <= total && daily <= all);
+    Ok([
+        Spent { own, total },
+        Spent {
+            own: daily,
+            total: all,
+        },
+    ])
 }
 
 pub fn spent_today(home: &Path, project: &str) -> Result<f64> {

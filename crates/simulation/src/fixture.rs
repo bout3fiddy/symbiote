@@ -625,7 +625,7 @@ pub(super) fn hunting(hunts_per_day: u32) -> Options<'static> {
         pile_clock: later,
         turn: None,
         grants: &[],
-        spent: &|_| Ok(0),
+        spent: &|_, _| Ok(Default::default()),
         hunts: Hunts::Follow,
         hunts_per_day,
         runtime: None,

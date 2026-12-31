@@ -1,59 +1,43 @@
-use crate::{Repo, Search, Trace, journal::WINDOW_MAX};
-use anyhow::Result;
+use crate::{Repo, Search, journal::WINDOW_MAX};
+use anyhow::{Result, ensure};
 use symbiote_core::{
-    Action,
-    share::{Earnings, Look, Share},
+    pace::DAY_MS,
+    share::{CAP, Earnings, RESERVE, Spent, admits, earned},
 };
+
+pub type Ledger<'a> = dyn Fn(u64, &[u64]) -> Result<[Spent; 2]> + 'a;
 
 pub struct Grant {
     pub start: Search,
-    pub share: Share,
-    pub prior: (&'static str, [u8; 2]),
-}
-
-impl Trace {
-    pub(crate) fn account(&self, total: u64) -> Look {
-        assert!(self.run.id > 0);
-        let steps = self.stages.iter().chain(&self.prior_attempts);
-        let hunts = steps.filter(|step| step.action == Action::Hunt);
-        let mut bills = Vec::new();
-        for hunt in hunts {
-            for bill in hunt.meter.bills() {
-                if let Some(cost) = bill.estimated_nano_usd {
-                    bills.push((bill.started_ms.unwrap_or(hunt.started_ms), cost));
-                }
-            }
-        }
-        Look {
-            total,
-            bills,
-            confirmed: self.confirmed(),
-        }
-    }
+    pub tier: fn(&str) -> u8,
 }
 
 impl Repo {
-    pub fn portion(
-        &self,
-        grant: &Grant,
-        now: u64,
-        spending: &dyn Fn(u64) -> Result<u64>,
-    ) -> Result<Earnings> {
+    pub fn portion(&self, grant: &Grant, now: u64, spending: &Ledger<'_>) -> Result<Earnings> {
         assert!(now > 0);
         let source = serde_json::to_string(&grant.start)?;
-        let params = (source, WINDOW_MAX);
-        let saved = self.read::<(u64, Option<Look>)>(include_str!("share.sql"), params)?;
-        assert!(saved.len() as u64 <= WINDOW_MAX);
-        let mut looks = Vec::with_capacity(saved.len());
-        for (id, account) in saved.into_iter().rev() {
-            if let Some(look) = account {
-                looks.push(look);
-            } else if let Some(run) = self.trace(id)? {
-                looks.push(run.account(spending(run.started_ms)?));
-            }
+        assert!(source.starts_with('"'));
+        let params = (source, now.saturating_sub(DAY_MS), WINDOW_MAX + 1);
+        let saved = self.read::<(u64, u64)>(include_str!("share.sql"), params)?;
+        ensure!(
+            saved.len() as u64 <= WINDOW_MAX,
+            "too many searches in a day"
+        );
+        let last = saved.iter().map(|&(_, at)| at).max().unwrap_or_default();
+        let runs: Vec<_> = saved.into_iter().map(|(id, _)| id).collect();
+        let spent = spending(now, &runs)?;
+        assert!(spent[0].own <= spent[1].own && spent[0].total <= spent[1].total);
+        if !admits(spent[0], spent[1], CAP, RESERVE) {
+            return Ok(Earnings {
+                hours: spent[0],
+                day: spent[1],
+                ..Earnings::default()
+            });
         }
-        let earned = grant.share.earned(now, spending(now)?, looks);
-        assert!(earned.limit <= earned.total);
-        Ok(earned)
+        let db = self.moment("HEAD")?;
+        let returned = self.returned_in(&db)?;
+        let results = super::searches(&db, None, &returned)?;
+        assert!(results.cohort.len() as u64 <= WINDOW_MAX);
+        Ok(earned(&results.cohort, spent, now.saturating_sub(last)))
     }
 }

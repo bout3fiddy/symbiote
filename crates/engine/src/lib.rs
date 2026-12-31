@@ -169,6 +169,8 @@ pub trait Workers {
     }
 }
 
+type Spending<'a> = dyn Fn(u64, &[u64]) -> Result<[symbiote_core::share::Spent; 2]> + Sync + 'a;
+
 pub struct Options<'a> {
     pub servers: [usize; symbiote_core::schedule::POOLS],
     pub flow: Option<std::cell::OnceCell<Flow>>,
@@ -180,7 +182,7 @@ pub struct Options<'a> {
     pub pile_clock: fn() -> Result<u64>,
     pub turn: Option<symbiote_core::Stage>,
     pub grants: &'a [Grant],
-    pub spent: &'a (dyn Fn(u64) -> Result<u64> + Sync),
+    pub spent: &'a Spending<'a>,
     pub hunts: Hunts,
     pub hunts_per_day: u32,
     pub runtime: Option<Runtime>,

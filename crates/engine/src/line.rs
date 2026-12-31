@@ -1044,7 +1044,8 @@ impl Repo {
 
     pub fn offered(&self, now_ms: u64) -> Result<Vec<Waiting>> {
         let db = self.moment("HEAD")?;
-        let searches = crate::learning::searches(&db, None)?.searches;
+        let returned = self.returned_in(&db)?;
+        let searches = crate::learning::searches(&db, None, &returned)?.searches;
         Ok(Self::queue(
             &db,
             (now_ms, now_ms),

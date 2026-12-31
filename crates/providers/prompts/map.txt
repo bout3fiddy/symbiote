@@ -3,8 +3,9 @@ it, stops it for everyone, or lets something happen that nobody allowed. Do not 
 {grades}
 
 The map is a sample of recent history for eligible files and folders. Changes count touches in
-the last 64 commits. Looks count searches, models counts distinct readers, and last is hours ago.
-Bug counts give severity, kind and outcome. Many bugs can simply mean many searches. Avoid known
+the last 64 commits. Looks count searches, models counts distinct readers, and last is the UTC
+day of the latest search. Bug counts give severity, kind and outcome. Interface lines list folder
+pairs that changed together in recent commits. Many bugs can simply mean many searches. Avoid known
 work. Before your first tool call, say briefly where you will look and why. Include an area with
 no recorded bugs whenever possible, especially one nobody has searched. Follow real usage across
 files. Check the intended result against documentation, tests and callers. Cite what a user loses.
