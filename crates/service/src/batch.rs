@@ -117,7 +117,9 @@ impl<S: SignIn> Watch<'_, S> {
 
     fn active_checks(&self, steps: &[(u64, Action)]) -> usize {
         let checks = steps.iter().filter(|(_, action)| action.is_check());
-        let runs = checks.map(|(run, _)| *run).chain(self.checks.active());
+        let runs = checks
+            .map(|(run, _)| *run)
+            .chain(self.checks.active().iter().copied());
         let active: BTreeSet<u64> = runs.collect();
         assert!(!active.contains(&0));
         assert!(active.len() <= TASKS_MAX);
@@ -129,9 +131,7 @@ impl<S: SignIn> Watch<'_, S> {
         if let Some(run) = self.sending {
             asking.remove(&run);
         }
-        if let Some(run) = self.checks.active() {
-            asking.remove(&run);
-        }
+        asking.retain(|run| !self.checks.active().contains(run));
         for (run, _) in steps.iter().filter(|(_, action)| action.is_free()) {
             asking.remove(run);
         }
@@ -477,7 +477,7 @@ impl<H: Host> Pool<'_, H> {
         self.control(|control| {
             let full = flight.checks > 0 && checks >= flight.checks;
             control.options.checks = full.then_some(false);
-            control.options.rechecks = watch.checks.allows(false);
+            control.options.rechecks = watch.checks.allows(flight.checks, false);
             control.options.can_ask = places.asking < width;
             control.options.urgent_only =
                 width == 0 && places.asking == 0 && self.pace.urgent_ready()?;
@@ -502,13 +502,13 @@ impl<H: Host> Pool<'_, H> {
         hunters: &[&str],
         servers: [usize; 3],
     ) -> Result<Option<Task>> {
-        let allows = watch.checks.allows(true);
+        let allows = watch.checks.allows(servers[1], true);
         self.control(|control| {
             control.options.check_turn(watch.checks.starts());
             control.options.rechecks = allows;
             let next = self.observed(control, watch, hunters, servers)?;
-            if next.is_none() && !allows && watch.checks.allows(false) {
-                assert!(watch.checks.active().is_none());
+            if next.is_none() && !allows && watch.checks.may_fill(servers[1]) {
+                assert!(watch.checks.active().len() < servers[1]);
                 assert_eq!(control.options.checks, Some(true));
                 control.options.rechecks = true;
                 return self.observed(control, watch, hunters, servers);

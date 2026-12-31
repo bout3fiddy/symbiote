@@ -31,6 +31,15 @@ pub struct Recheck {
 
 pub(super) type Changes = BTreeMap<[String; 2], Result<String>>;
 
+fn recheck_rank(row: &Row) -> (bool, bool) {
+    let job = row.approval().expect("a ready approval");
+    assert!(job.left.id > 0);
+    assert!(!job.is_merged());
+    let checking = matches!(job.phase, Phase::Checking(_));
+    let retry = job.tries > 0 || job.batch.is_some();
+    (!checking, retry)
+}
+
 impl Approval {
     pub(super) fn can_recheck_early(&self, now_ms: u64) -> bool {
         assert_eq!(self.phase, Phase::Preparing);
@@ -271,7 +280,7 @@ impl Repo {
         let mut ready: Vec<_> = open.iter().filter(is_due).collect();
         if ready.len() > 1 {
             let order = Self::delivery_order(&self.store().open()?, now_ms)?;
-            ready.sort_by_key(|row| (!row.approval().is_ok_and(checking), order(row.id), row.id));
+            ready.sort_by_key(|row| (recheck_rank(row), order(row.id), row.id));
         }
         assert!(ready.len() <= open.len());
         let mut changes = Changes::new();

@@ -537,6 +537,8 @@ pub fn end_to_end() -> Result<()> {
         "pressure from checks",
         "pressure from merges",
         "re-check cut off",
+        "rechecks side by side",
+        "retried rechecks last",
         "broken base",
     ] {
         let choice = Choice {

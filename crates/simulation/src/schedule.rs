@@ -17,6 +17,7 @@ pub(super) fn replay() {
     crowded_wave();
     check_pressure();
     recheck_turns();
+    recheck_fill();
     room_tables();
     probe_ramp();
     no_waiter_runaway();
@@ -32,7 +33,7 @@ pub(super) fn replay() {
 fn recheck_turns() {
     use symbiote_core::schedule::CheckTurns;
 
-    for slots in 1..=3 {
+    for slots in 1..=8 {
         let mut turns = CheckTurns::default();
         let mut options = crate::fixture::hunting(0);
         options.can_ask = false;
@@ -46,7 +47,7 @@ fn recheck_turns() {
             }
             assert_eq!(turns.starts(), ordinary);
             options.check_turn(turns.starts());
-            let recheck = turns.allows(true);
+            let recheck = turns.allows(slots, true);
             assert!(!last || !recheck);
             if slots == 1 {
                 assert_eq!(recheck, run % 2 == 1);
@@ -66,28 +67,73 @@ fn recheck_turns() {
             }
             turns.start(run, recheck);
             running.push_back((run, recheck));
-            let mut active = running.iter().filter(|(_, checking)| *checking);
-            assert_eq!(turns.active(), active.next().map(|(id, _)| *id));
-            assert!(active.next().is_none());
-            assert_eq!(turns.allows(false), turns.active().is_none());
+            let active: std::collections::BTreeSet<u64> = running
+                .iter()
+                .filter(|(_, checking)| *checking)
+                .map(|(id, _)| *id)
+                .collect();
+            assert_eq!(turns.active(), &active);
+            assert!(active.len() <= CheckTurns::share(slots));
+            assert_eq!(
+                turns.allows(slots, false),
+                active.len() < CheckTurns::share(slots)
+            );
             last = recheck;
         }
         assert!((16..32).contains(&ordinary));
         for (run, _) in running {
             turns.finish(run);
         }
-        for run in 33..=36 {
-            options.check_turn(turns.starts());
-            assert!(!options.can_ask);
-            assert_eq!(options.checks, Some(true));
-            assert!(turns.allows(false));
-            turns.start(run, true);
-            assert!(!turns.allows(false));
-            turns.finish(run);
-            assert!(!turns.allows(true));
-            assert_eq!(turns.starts(), ordinary);
-        }
+        assert!(turns.active().is_empty());
     }
+}
+
+fn recheck_fill() {
+    use symbiote_core::schedule::CheckTurns;
+
+    let shares = [1, 1, 1, 1, 2, 2, 3, 3, 4];
+    let limits = [1, 1, 1, 2, 3, 4, 5, 6, 7];
+    let mut options = crate::fixture::hunting(0);
+    options.can_ask = false;
+    for slots in 0..=8 {
+        assert_eq!(CheckTurns::share(slots), shares[slots]);
+        let mut turns = CheckTurns::default();
+        for run in 1..=limits[slots] as u64 {
+            options.check_turn(turns.starts());
+            assert!(!options.can_ask && options.checks == Some(true));
+            assert_eq!(turns.allows(slots, false), (run as usize) <= shares[slots]);
+            assert!(turns.may_fill(slots));
+            turns.start(run, true);
+            assert_eq!(turns.starts(), 0);
+            assert!(!turns.allows(slots, true));
+        }
+        assert!(!turns.allows(slots, false));
+        assert!(!turns.may_fill(slots));
+        turns.finish(1);
+        assert!(turns.may_fill(slots));
+        assert!(!turns.allows(slots, true));
+        for run in 2..=limits[slots] as u64 {
+            turns.finish(run);
+        }
+        assert!(turns.active().is_empty());
+    }
+    let mut turns = CheckTurns::default();
+    for run in 1..=4 {
+        assert!(turns.allows(8, false));
+        turns.start(run, true);
+    }
+    assert!(!turns.allows(8, false) && turns.may_fill(8));
+    for run in 1..=3 {
+        assert!(!turns.allows(1, false) && !turns.allows(1, true));
+        assert!(!turns.may_fill(1));
+        turns.finish(run);
+    }
+    assert!(!turns.allows(1, false) && !turns.may_fill(1));
+    turns.finish(4);
+    assert!(turns.allows(1, false) && turns.may_fill(1));
+    assert!(!turns.allows(1, true));
+    turns.start(5, false);
+    assert!(turns.allows(1, true) && turns.starts() == 1);
 }
 
 fn predicted_visits() {

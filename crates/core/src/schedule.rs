@@ -286,46 +286,63 @@ impl Unfinished {
 #[derive(Default)]
 pub struct CheckTurns {
     starts: u64,
-    recheck: Option<u64>,
+    rechecks: BTreeSet<u64>,
     was_recheck: bool,
 }
 
 impl CheckTurns {
+    pub fn share(slots: usize) -> usize {
+        assert!(slots <= WORKERS_MAX);
+        let share = (slots / 2).max(1);
+        assert!(share <= slots.max(1));
+        share
+    }
+
     pub fn starts(&self) -> u64 {
         assert!(self.starts < u64::MAX);
-        assert!(self.starts > 0 || self.was_recheck || self.recheck.is_none());
+        assert!(self.starts > 0 || self.was_recheck || self.rechecks.is_empty());
         self.starts
     }
 
-    pub fn active(&self) -> Option<u64> {
-        assert_ne!(self.recheck, Some(0));
-        assert!(self.recheck.is_none() || self.was_recheck || self.starts > 0);
-        self.recheck
+    pub fn active(&self) -> &BTreeSet<u64> {
+        assert!(!self.rechecks.contains(&0));
+        assert!(self.rechecks.len() <= TASKS_MAX);
+        &self.rechecks
     }
 
-    pub fn allows(&self, in_turn: bool) -> bool {
-        let allowed = self.active().is_none() && !(in_turn && self.was_recheck);
-        assert!(!allowed || self.recheck.is_none());
+    pub fn allows(&self, slots: usize, in_turn: bool) -> bool {
+        let share = Self::share(slots);
+        assert!(share >= 1 && share <= slots.max(1));
+        let is_open = self.active().len() < share;
+        let allowed = is_open && !(in_turn && self.was_recheck);
+        assert!(!allowed || self.may_fill(slots));
         assert!(!allowed || !in_turn || !self.was_recheck);
         allowed
     }
 
+    pub fn may_fill(&self, slots: usize) -> bool {
+        let most = slots.saturating_sub(1).max(1);
+        assert!(most >= 1 && most <= slots.max(1));
+        assert!(Self::share(slots) <= most);
+        self.active().len() < most
+    }
+
     pub fn start(&mut self, run: u64, is_recheck: bool) {
         assert!(run > 0);
-        assert_ne!(self.recheck, Some(run));
-        assert!(!is_recheck || self.recheck.is_none());
+        assert!(!self.rechecks.contains(&run));
         if is_recheck {
-            self.recheck = Some(run);
+            self.rechecks.insert(run);
         } else {
             self.starts += 1;
         }
         self.was_recheck = is_recheck;
+        assert!(self.rechecks.len() <= TASKS_MAX);
     }
 
     pub fn finish(&mut self, run: u64) {
         assert!(run > 0);
-        self.recheck.take_if(|id| *id == run);
-        assert_ne!(self.recheck, Some(run));
+        self.rechecks.remove(&run);
+        assert!(!self.rechecks.contains(&run));
     }
 }
 

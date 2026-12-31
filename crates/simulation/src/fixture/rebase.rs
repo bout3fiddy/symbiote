@@ -52,7 +52,7 @@ enum Change {
     Untested,
 }
 
-pub(super) const SCENES: [Scene; 28] = [
+pub(super) const SCENES: [Scene; 30] = [
     ("cut off at every save", crash::replay),
     ("approved fixes", || approved::replay(bun())),
     ("file freed by a merge", || freed::replay(bun())),
@@ -73,6 +73,8 @@ pub(super) const SCENES: [Scene; 28] = [
         ])
     }),
     ("own test after a move", || tested::replay(bun())),
+    ("rechecks side by side", || tested::side_by_side(bun())),
+    ("retried rechecks last", || tested::retries_last(bun())),
     ("own test after a move and a policy change", tested::unkept),
     ("own test after a move and three cutoffs", tested::cut_off),
     (

@@ -220,7 +220,7 @@ fn pools(case: Sample) -> Result<()> {
     Ok(())
 }
 
-fn competing(root: &Path, case: Sample, pushed: usize) -> Result<(Repo, [u64; 2])> {
+fn competing_burst(root: &Path, case: Sample, pushed: usize) -> Result<(queued::Burst, [u64; 2])> {
     let (mut run, ids) = approved::two(root, case)?;
     let repo = &run.repo;
     advance(repo, case, Change::Overlap)?;
@@ -239,6 +239,13 @@ fn competing(root: &Path, case: Sample, pushed: usize) -> Result<(Repo, [u64; 2]
     for (nr, id) in ids.into_iter().enumerate() {
         assert_eq!(repo.write(shared::RATE, (id, "medium", nr + 1))?, 1);
     }
+    Ok((run, ids))
+}
+
+fn competing(root: &Path, case: Sample, pushed: usize) -> Result<(Repo, [u64; 2])> {
+    let (run, ids) = competing_burst(root, case, pushed)?;
+    assert!(ids[0] > 0 && ids[1] > 0);
+    assert_ne!(ids[0], ids[1]);
     Ok((run.repo, ids))
 }
 
@@ -253,6 +260,191 @@ fn lane_first(case: Sample) -> Result<()> {
     assert_eq!(first.map(|task| task.run), Some(newer));
     let second = control.pick(&mut held, &[])?;
     assert_eq!(second.map(|task| task.run), Some(older));
+    Ok(())
+}
+
+pub(super) fn side_by_side(case: Sample) -> Result<()> {
+    let dir = tempdir()?;
+    let (mut run, [first, second]) = competing_burst(dir.path(), case, 0)?;
+    let main = run.repo.base()?.head;
+    let mut control = controller(&run.repo);
+    control.options.can_ask = false;
+    control.options.check_turn(0);
+    let mut held = Held::new();
+    let one = control.pick(&mut held, &[])?.context("first recheck")?;
+    let two = control.pick(&mut held, &[])?.context("second recheck")?;
+    assert_eq!((one.run, two.run), (first, second));
+    let repo = &run.repo;
+    let (r1, r2) = std::thread::scope(|scope| -> Result<_> {
+        let mut p1 = RebaseProbe::new(case, Verdict::Approve)?;
+        let mut p2 = RebaseProbe::new(case, Verdict::Approve)?;
+        let work = |repo: &Repo, task, probe: &mut RebaseProbe| -> Result<_> {
+            let mut ctl = Controller {
+                repo,
+                options: options(),
+                emit: &mut |_| {},
+            };
+            let done = ctl.work(task, probe)?;
+            let record = done.break_value().context("not one step a task")?;
+            Ok((record, probe.dispatches))
+        };
+        let t1 = scope.spawn(move || work(repo, one, &mut p1));
+        let t2 = scope.spawn(move || work(repo, two, &mut p2));
+        let a = t1.join().expect("first thread")?;
+        let b = t2.join().expect("second thread")?;
+        Ok((a, b))
+    })?;
+    assert_eq!(
+        (r1.0.ticket.id, r1.0.outcome, r1.1),
+        (first, Outcome::Ready, 1)
+    );
+    assert_eq!(
+        (r2.0.ticket.id, r2.0.outcome, r2.1),
+        (second, Outcome::Ready, 1)
+    );
+    for id in [first, second] {
+        let tried = run.repo.inspect(id, false)?;
+        assert_eq!(tried["run"]["base"]["head"], main);
+        assert_eq!(
+            resume::told(&tried["prior_attempts"]),
+            json!([["prove", "reproduced"]])
+        );
+    }
+    for _ in 0..4 * SETTLE_STEPS_MAX {
+        let Some(id) = run.due()? else {
+            break;
+        };
+        run.step(id)?;
+        run.repo.git(&["reset", "-q", "--hard", &run.host.main])?;
+    }
+    assert!(run.repo.approvals()?.is_empty(), "left a fix behind");
+    assert_eq!(run.host.merges, 2);
+    for id in [first, second] {
+        assert_eq!(run.repo.inspect(id, false)?["outcome"], "landed");
+    }
+    moved_after_claim(case)?;
+    both_moved_after_claim(case)
+}
+
+fn moved_after_claim(case: Sample) -> Result<()> {
+    let dir = tempdir()?;
+    let (repo, [first, second]) = competing(dir.path(), case, 0)?;
+    let main = repo.base()?.head;
+    let mut control = controller(&repo);
+    control.options.can_ask = false;
+    control.options.check_turn(0);
+    let mut held = Held::new();
+    let pushed = control.pick(&mut held, &[])?.context("pushed recheck")?;
+    let waiting = control.pick(&mut held, &[])?.context("waiting recheck")?;
+    assert_eq!((pushed.run, waiting.run), (first, second));
+    let mut p1 = RebaseProbe::new(case, Verdict::Approve)?;
+    let done = controller(&repo)
+        .work(pushed, &mut p1)?
+        .break_value()
+        .context("pushed step")?;
+    assert_eq!(
+        (done.ticket.id, done.outcome, p1.dispatches),
+        (first, Outcome::Ready, 1)
+    );
+    advance(&repo, case, Change::Disjoint)?;
+    let mut p2 = RebaseProbe::new(case, Verdict::Approve)?;
+    let done = controller(&repo)
+        .work(waiting, &mut p2)?
+        .break_value()
+        .context("waiting step")?;
+    assert_eq!(
+        (done.ticket.id, done.outcome, p2.dispatches),
+        (second, Outcome::Interrupted, 0)
+    );
+    let kept = repo.inspect(first, false)?;
+    assert_eq!(kept["run"]["base"]["head"], main);
+    assert_eq!(
+        resume::told(&kept["prior_attempts"]),
+        json!([["prove", "reproduced"]])
+    );
+    let open = repo.deliveries()?;
+    let rested = open
+        .iter()
+        .find(|row| row.run == Some(second))
+        .context("missing waiting approval")?;
+    assert_eq!(rested.state, symbiote_engine::line::Progress::Waiting);
+    let left = &json!(rested.approval()?)["left"];
+    assert_eq!(left["cut_offs"], 0);
+    assert!(left["after_ms"].as_u64().unwrap_or(0) > 0);
+    let skipped = repo.inspect(second, false)?;
+    assert!(skipped["prior_attempts"].is_null());
+    Ok(())
+}
+
+fn both_moved_after_claim(case: Sample) -> Result<()> {
+    let dir = tempdir()?;
+    let (repo, [first, second]) = competing(dir.path(), case, 0)?;
+    let mut control = controller(&repo);
+    control.options.can_ask = false;
+    control.options.check_turn(0);
+    let mut held = Held::new();
+    let pushed = control.pick(&mut held, &[])?.context("pushed recheck")?;
+    let waiting = control.pick(&mut held, &[])?.context("waiting recheck")?;
+    assert_eq!((pushed.run, waiting.run), (first, second));
+    advance(&repo, case, Change::Disjoint)?;
+    for (task, expected) in [(pushed, first), (waiting, second)] {
+        let mut probe = RebaseProbe::new(case, Verdict::Approve)?;
+        let done = controller(&repo)
+            .work(task, &mut probe)?
+            .break_value()
+            .context("recheck step")?;
+        assert_eq!(
+            (done.ticket.id, done.outcome, probe.dispatches),
+            (expected, Outcome::Interrupted, 0)
+        );
+    }
+    let open = repo.deliveries()?;
+    assert_eq!(open.len(), 2);
+    for row in &open {
+        assert_eq!(row.state, symbiote_engine::line::Progress::Waiting);
+        let left = &json!(row.approval()?)["left"];
+        assert_eq!(left["cut_offs"], 0);
+        assert!(left["after_ms"].as_u64().unwrap_or(0) > 0);
+    }
+    Ok(())
+}
+
+pub(super) fn retries_last(case: Sample) -> Result<()> {
+    let dir = tempdir()?;
+    let (repo, [older, newer, pushed]) = queued::pending::<3>(dir.path(), case)?;
+    advance(&repo, case, Change::Overlap)?;
+    let mut host = MemHost {
+        main: repo.base()?.head,
+        ..Default::default()
+    };
+    assert_eq!(repo.write(shared::RATE, (pushed, "critical", 1))?, 1);
+    for _ in 0..2 {
+        repo.accept(pushed, || Ok(&mut host))?;
+    }
+    for (nr, id) in [older, newer, pushed].into_iter().enumerate() {
+        assert_eq!(repo.write(shared::RATE, (id, "medium", nr + 1))?, 1);
+    }
+    let mark = [
+        "UPDATE line SET body = json_set(body, '$.batch', id)
+            WHERE kind = 'approval' AND run = ?1",
+        "UPDATE line SET body = json_set(json_remove(body, '$.batch'), '$.tries', 1)
+            WHERE kind = 'approval' AND run = ?1",
+    ];
+    for sql in mark {
+        assert_eq!(repo.write(sql, [older])?, 1);
+        let mut control = controller(&repo);
+        control.options.can_ask = false;
+        control.options.check_turn(0);
+        let mut held = Held::new();
+        let first = control.pick(&mut held, &[])?;
+        assert_eq!(first.map(|task| task.run), Some(pushed));
+        let second = control.pick(&mut held, &[])?;
+        assert_eq!(second.map(|task| task.run), Some(newer));
+        assert!(repo.recover(&|run| *run == newer)?.is_empty());
+        let third = control.pick(&mut held, &[])?;
+        assert_eq!(third.map(|task| task.run), Some(older));
+        assert!(repo.recover(&|_| false)?.is_empty());
+    }
     Ok(())
 }
 
