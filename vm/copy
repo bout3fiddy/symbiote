@@ -111,8 +111,8 @@ is_base() {
 }
 
 check_room() {
-    owner=0 oom=continue oom_pref=avoid
     case $1 in SYMBIOTE_BYTES=*) memory=${1#*=} ;; *) return 0 ;; esac
+    owner=0 oom=continue oom_pref=avoid
     case $memory in "" | 0* | *[!0-9]* | ????????????????*) usage ;; esac
     file=/sys/fs/cgroup/checks.slice/memory.max
     [ -r "$file" ] && read -r limit <"$file" || return 0
@@ -123,6 +123,15 @@ check_room() {
     [ "$owner" -le 250 ] || oom_pref=none
 }
 
+talk_room() {
+    case $1 in talk-*) ;; *) return 0 ;; esac
+    file=/sys/fs/cgroup/agents.slice/memory.max
+    [ -r "$file" ] && read -r limit <"$file" || return 0
+    case $limit in "" | 0* | *[!0-9]*) return 0 ;; esac
+    [ "$limit" -ge 4 ] || return 0
+    memory=$((limit / 4 * 3))
+}
+
 run() {
     slice=$1 name=$2 copy=$3 net=$4 secs=$5
     shift 5
@@ -131,6 +140,7 @@ run() {
         [ "$memory" = infinity ] || shift
         [ $# -gt 0 ] || usage
     fi
+    [ "$verb" != run ] || talk_room "$name"
     case $secs in
         "" | 0* | *[!0-9]* | ??????*) usage ;;
     esac

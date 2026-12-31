@@ -17,7 +17,7 @@ copy() {
 }
 
 drop() {
-    for name in check-made check-base check-room check-a check-b check-c; do
+    for name in check-made check-base check-room check-a check-b check-c talk-check; do
         copy drop "$name" 2>/dev/null || true
     done
 }
@@ -170,7 +170,7 @@ shares() {
 }
 
 fill() {
-    copy "$1" check-a off 60 python3 -c "x = b'x' * $2" >"$said" 2>&1
+    copy "$1" "${3-check-a}" off 60 python3 -c "x = b'x' * $2" >"$said" 2>&1
 }
 
 memory() {
@@ -191,6 +191,22 @@ memory() {
     done
     [ "$left" -ge 1530 ] && [ "$left" -le 1540 ] && left=1536
     result "$left MB" "1536 MB" "the machine keeps memory for itself"
+    agents=$(cat /sys/fs/cgroup/agents.slice/memory.max)
+    copy from check-base talk-check
+    code=0
+    fill run $((agents / 2)) talk-check || code=$?
+    result "$code" 0 "a talk copy may use half the agents share"
+    copy run check-b off 60 sleep 5560 &
+    one=$!
+    sleep 3
+    code=0
+    fill run $((agents / 8 * 7)) talk-check || code=$?
+    result "$code $(alive 5560)" "137 alive" "an oversized talk copy dies alone"
+    copy end check-b
+    wait "$one" || :
+    code=0
+    fill run $((agents / 8 * 7)) check-a || code=$?
+    result "$code" 0 "other copies keep the full agents share"
 }
 
 scope() {
@@ -213,6 +229,12 @@ sized() {
 
 reports() {
     mb=1048576
+    code=0
+    copy check check-a off 60 printf 'verified\n' >"$said" 2>&1 || code=$?
+    exact=0
+    ! printf 'verified\n' | cmp -s - "$said" || exact=1
+    result "$code $exact $(wc -l <"$said") $(cat "$said")" "0 1 1 verified" \
+        "a check without a limit keeps stdout exact"
     refuse "a limit without a command" check check-a off 60 "SYMBIOTE_BYTES=$mb"
     refuse "a limit that is no number" check check-a off 60 SYMBIOTE_BYTES=1x true
     sized $((256 * mb)) sh -c "sleep 5558 & sleep 2; python3 -c \"x = b'x' * $((512 * mb))\""
