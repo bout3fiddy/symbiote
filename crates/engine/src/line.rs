@@ -167,7 +167,9 @@ const BEHIND: &str = "kind = 'proof' AND json_type(body, '$.step.repair') IS NOT
                 IN (SELECT path FROM blocked WHERE is_active OR NOT DRAFTED))";
 const OPENED: &str = "open (lead, kind, is_free) AS MATERIALIZED (
         SELECT run, kind, run IN (SELECT value FROM json_each('VISIBLE'))
-            OR kind = 'fix' AND state = 'waiting' AND body ->> '$.attempts.held' IS NOT NULL
+            OR run IN (SELECT run FROM line
+                WHERE kind = 'fix' AND state = 'waiting' AND run IS NOT NULL
+                    AND body ->> '$.attempts.held' IS NOT NULL)
         FROM line WHERE kind IN ('approval', 'proof', 'fix') AND state IN ('waiting', 'taken')
             AND run IS NOT NULL AND (kind <> 'proof'
                 OR json_type(body, '$.step.repair') IS NOT NULL AND NOT COLLECTED)

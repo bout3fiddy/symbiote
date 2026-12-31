@@ -251,7 +251,11 @@ pub(crate) fn store(state_dir: &Path) -> Database {
             CREATE TRIGGER IF NOT EXISTS hunt_ended AFTER UPDATE OF state ON line
             WHEN new.kind = 'bug' AND new.state = 'done' BEGIN
                 DELETE FROM hunt_context WHERE bug = new.id;
-            END",
+            END;
+            CREATE TABLE IF NOT EXISTS baseline_seen (
+                key TEXT PRIMARY KEY CHECK (key <> ''),
+                at_ms INTEGER NOT NULL CHECK (at_ms >= 0)
+            ) STRICT;",
         ..Database::new(state_dir.join(FILE), SCHEMA, SCHEMA_VERSION)
     }
 }

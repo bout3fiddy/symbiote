@@ -1,8 +1,9 @@
 use super::*;
 use crate::samples::whole;
 use symbiote_core::line::Kind;
+use symbiote_core::schedule::{Batch, Slot};
 use symbiote_core::{Candidate, Claim, Proof};
-use symbiote_engine::Sheet;
+use symbiote_engine::{Sheet, now_ms};
 use symbiote_providers::check_sandbox;
 
 const HELD: u64 = 50;
@@ -20,10 +21,14 @@ pub(super) fn replay() -> Result<()> {
         metadata: LINTED,
         ..case
     };
-    let cases: [fn(Sample) -> Result<()>; 8] = [
+    let cases: [fn(Sample) -> Result<()>; 12] = [
         |case| answered(case).context("a repair cut off after its answer"),
         |_| checks(sample(Runtime::Bun)),
         waits,
+        |case| expires(case, true).context("legacy red on the same revision"),
+        |case| expires(case, false).context("renewed red on the same revision"),
+        |case| loaded(case).context("a check in flight at expiry"),
+        |case| held_pile(case).context("an update beside a held pile"),
         |case| beside(case).context("another repair of the same file"),
         |case| crowded(case).context("more held repairs than open runs"),
         |case| gone(case, TURNED, "mended\n").map(drop),
@@ -137,6 +142,17 @@ fn judged(
         assert_eq!(sandbox.trips - before, trips, "measured main once more");
         assert!(!sheet.meter.differential_pass);
         assert_eq!(sheet.known.len(), 1);
+        if before == 0 {
+            assert_eq!(sheet.fresh.len(), 1);
+            let measured = sheet.fresh.first().context("no fresh measurement")?;
+            assert!(sheet.known.contains_key(measured));
+            if checks.len() == 2 && !sheet.known[measured].is_empty() {
+                let earlier = checks[0].replace('\'', "'\\''");
+                assert_eq!(measured, &format!("sh -c '{earlier}'"));
+            }
+        } else {
+            assert!(sheet.fresh.is_empty());
+        }
         known = sheet.known;
     }
     Ok(())
@@ -180,6 +196,229 @@ fn waits(case: Sample) -> Result<()> {
     assert_eq!(last.ticket.base, repo.base()?, "stayed on a broken main");
     assert_eq!(team.model.calls, 5, "wrote the repair again");
     assert_eq!(team.sandbox.trips, trips + 5, "took the old proof on trust");
+    Ok(())
+}
+
+const RED_MS: u64 = 15 * 60 * 1000;
+const STAMP: &str = "SELECT json_quote(at_ms) FROM baseline_seen WHERE instr(key, ' ') > 0";
+const WAKE: &str = "UPDATE line SET after_ms = 0 WHERE kind = 'fix' AND state = 'waiting'";
+
+fn expires(case: Sample, legacy: bool) -> Result<()> {
+    let dir = tempdir()?;
+    let repo = init(dir.path(), case)?;
+    let switch = tempdir()?;
+    let green = switch.path().join("green");
+    let test = format!("test -f '{}' || exit 3", green.display());
+    let mut manifest: Value = serde_json::from_str(LINTED)?;
+    manifest["scripts"]["typecheck"] = json!(test);
+    intent::commit(&repo, case.manifest, Some(&manifest.to_string()))?;
+    let base = repo.base()?;
+    let mut team = Team {
+        model: resume::AnyStage(case, "supported"),
+        sandbox: Disposable::new(case)?,
+    };
+    let mut runs = vec![];
+    for nr in 0..3 {
+        let mut bug = resume::found(case, None)?;
+        let claim = bug.claim.as_mut().context("missing claim")?;
+        claim.probe.push_str(&format!("\nconst variant = {nr}\n"));
+        claim.severity = Some(symbiote_core::Severity::Critical);
+        repo.add_row(&bug.draft())?;
+        let held = round(&repo, &mut team, true)?.context("missing held fix")?;
+        assert_eq!(held.outcome, Outcome::Interrupted);
+        says_so(&repo, held.ticket.id)?;
+        runs.push(held.ticket.id);
+    }
+    let age = "UPDATE baseline_seen SET at_ms = ?1 WHERE instr(key, ' ') > 0";
+    if legacy {
+        let forget = "DELETE FROM baseline_seen WHERE instr(key, ' ') > 0";
+        assert_eq!(repo.write(forget, [])?, 1);
+    } else {
+        for _ in 0..2 {
+            assert_eq!(repo.write(age, [now_ms()? - RED_MS])?, 1);
+            still_red(&repo, &mut team, runs[0])?;
+        }
+        assert_eq!(repo.write(age, [now_ms()? - RED_MS])?, 1);
+    }
+    fs::write(green, "")?;
+    assert_eq!(repo.write(WAKE, [])?, runs.len());
+    for nr in 0..runs.len() {
+        let ready = round(&repo, &mut team, true)?.context("never resumed")?;
+        assert_eq!(ready.outcome, Outcome::Ready);
+        assert_eq!(ready.ticket.base, base);
+        assert!(runs.contains(&ready.ticket.id));
+        if nr == 0 {
+            assert_eq!(ready.ticket.id, runs[0]);
+            assert_eq!(repo.write(WAKE, [])?, 2);
+        }
+    }
+    assert_eq!(repo.write(WAKE, [])?, 0);
+    let approvals = repo.approvals()?;
+    assert_eq!(approvals.len(), runs.len());
+    let mut approved: Vec<_> = approvals.iter().filter_map(|row| row.run).collect();
+    approved.sort_unstable();
+    assert_eq!(approved, runs);
+    assert!(repo.read::<u64>(STAMP, [])?.is_empty());
+    Ok(())
+}
+
+fn still_red(repo: &Repo, team: &mut Team<resume::AnyStage, Disposable>, id: u64) -> Result<()> {
+    let mut controller = Controller {
+        repo,
+        options: Options {
+            flow: Some(Default::default()),
+            can_ask: false,
+            checks: Some(true),
+            ..options()
+        },
+        emit: &mut |_| {},
+    };
+    let mut held = Held::new();
+    let mut batch = Batch::new(false);
+    let mut picks = vec![];
+    assert_eq!(repo.write(WAKE, [])?, 3);
+    let start = now_ms()?;
+    let task = controller
+        .pick(&mut held, team.models())?
+        .context("no probe")?;
+    let flow = controller
+        .options
+        .flow
+        .take()
+        .and_then(|cell| cell.into_inner());
+    let flow = flow.context("missing flow")?;
+    assert_eq!(flow.counts[Slot::Verify as usize], [1, 0]);
+    assert_eq!(task.run, id);
+    assert!(repo.read::<u64>(STAMP, [])?.is_empty());
+    assert_eq!(repo.write(WAKE, [])?, 2);
+    batch.start();
+    picks.push(task);
+    for _ in 0..2 {
+        if let Some(other) = controller.pick(&mut held, team.models())? {
+            batch.start();
+            picks.push(other);
+        }
+    }
+    let trips = team.sandbox.trips;
+    for task in picks {
+        let done = controller
+            .work(task, team)?
+            .break_value()
+            .context("no hold")?;
+        assert_eq!(done.outcome, Outcome::Interrupted);
+        batch.finish(done.ticket.id, Some(done.outcome));
+    }
+    assert!(!batch.draining());
+    assert_eq!(held.len(), 1);
+    assert_eq!(team.sandbox.trips, trips + 3);
+    let stamps = repo.read::<u64>(STAMP, [])?;
+    assert_eq!(stamps.len(), 1);
+    assert!(stamps[0] >= start);
+    assert_eq!(repo.write(WAKE, [])?, 3);
+    assert!(round(repo, team, false)?.is_none());
+    assert_eq!(repo.read::<u64>(STAMP, [])?, stamps);
+    assert_eq!(team.sandbox.trips, trips + 3);
+    Ok(())
+}
+
+struct Expiring<'a, W>(&'a Repo, W, u64);
+
+impl<W: Workers> Workers for Expiring<'_, W> {
+    fn models(&self) -> &'static [&'static str] {
+        self.1.models()
+    }
+
+    fn execute(
+        &mut self,
+        step: &Step,
+        plan: &Plan,
+        snapshot: &Snapshot,
+        sheet: &mut Sheet,
+    ) -> Result<Reply> {
+        if matches!(step, Step::Verify(_)) {
+            let repo = self.0;
+            assert_eq!(sheet.known, repo.known_on(plan)?);
+            assert!(!sheet.known["bun run typecheck"].is_empty());
+            let age = "UPDATE baseline_seen SET at_ms = 1 WHERE instr(key, ' ') > 0";
+            assert_eq!(repo.write(age, [])?, 1);
+            let mut controller = Controller {
+                repo,
+                options: Options {
+                    can_ask: false,
+                    checks: Some(true),
+                    ..options()
+                },
+                emit: &mut |_| {},
+            };
+            let picked = controller.pick(&mut Held::new(), self.models())?;
+            assert_eq!(picked.map(|task| task.run), Some(self.2));
+            assert!(repo.known_on(plan)?.is_empty());
+            assert!(repo.read::<u64>(STAMP, [])?.is_empty());
+        }
+        self.1.execute(step, plan, snapshot, sheet)
+    }
+}
+
+fn loaded(case: Sample) -> Result<()> {
+    let dir = tempdir()?;
+    let repo = init(dir.path(), case)?;
+    intent::commit(&repo, MARK, Some("broken\n"))?;
+    pair::waiting(&repo, case)?;
+    let first = round(&repo, &mut script(case)?, true)?.context("missing fix")?;
+    assert_eq!(first.outcome, Outcome::Interrupted);
+    let mut bug = resume::found(case, None)?;
+    let claim = bug.claim.as_mut().context("missing claim")?;
+    claim.probe.push_str("\nconst again = 1\n");
+    claim.severity = Some(symbiote_core::Severity::Critical);
+    repo.add_row(&bug.draft())?;
+    let mut team = Expiring(&repo, script(case)?, first.ticket.id);
+    team.1.model.calls = 1;
+    let other = round(&repo, &mut team, true)?.context("missing other fix")?;
+    assert_ne!(other.ticket.id, first.ticket.id);
+    assert_eq!(other.outcome, Outcome::Interrupted);
+    says_so(&repo, other.ticket.id)?;
+    let red = "SELECT json_quote(key) FROM baseline WHERE instr(key, ' ') > 0";
+    assert!(repo.read::<String>(red, [])?.is_empty());
+    assert!(repo.read::<u64>(STAMP, [])?.is_empty());
+    Ok(())
+}
+
+fn held_pile(case: Sample) -> Result<()> {
+    let dir = tempdir()?;
+    let repo = init(dir.path(), case)?;
+    intent::commit(&repo, MARK, Some("broken\n"))?;
+    pair::waiting(&repo, case)?;
+    let member = repo.last_run()?;
+    let first = round(&repo, &mut script(case)?, true)?.context("no lead")?;
+    let lead = first.ticket.id;
+    assert_ne!(lead, member);
+    assert_eq!(first.outcome, Outcome::Interrupted);
+    let proof = "SELECT json_quote(state) FROM line WHERE kind = 'proof' AND run = ?1";
+    assert_eq!(repo.read::<String>(proof, [lead])?, ["taken"]);
+    assert_eq!(repo.read::<String>(proof, [member])?, ["waiting"]);
+    let held = repo.piles()?;
+    assert!(!held.chunks.contains_key(&lead));
+    let mut visible = held.piles.iter().flat_map(|pile| &pile.bugs);
+    assert!(!visible.any(|bug| bug.run == member));
+    let update = "INSERT INTO line (kind, words, body, same, added_by)
+        VALUES ('bug', 'upgrade', json_object('claim', json('{}'),
+            'update', json_object('manifest', ?1)), 'upgrade', 'agent')";
+    assert_eq!(repo.write(update, [case.path])?, 1);
+    let offered = repo.offered(later()?)?;
+    assert!(
+        offered
+            .iter()
+            .any(|row| row.kind == Kind::Bug && row.run.is_none())
+    );
+    assert!(offered.iter().all(|row| row.run != Some(member)));
+    let take = "UPDATE line SET state = 'taken' WHERE run = ?1 AND kind = 'fix'";
+    assert_eq!(repo.write(take, [lead])?, 1);
+    assert_eq!(repo.piles()?.chunks[&lead], [lead, member]);
+    assert!(
+        repo.offered(later()?)?
+            .iter()
+            .all(|row| row.kind != Kind::Bug)
+    );
     Ok(())
 }
 

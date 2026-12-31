@@ -328,7 +328,7 @@ impl Repo {
             return Ok(true);
         }
         let gate = remote.checks(policy, &policy.branch, head)?;
-        let ours = "SELECT '1' FROM line WHERE kind = 'approval'
+        let ours = "SELECT '1' FROM line WHERE kind = 'approval' AND state <> 'done'
             AND body ->> '$.phase.monitoring' = ?1 LIMIT 1";
         let mut reports = vec![];
         let latest = match gate {

@@ -319,16 +319,19 @@ pub(crate) fn main_checks(
 }
 
 pub(crate) fn sequence(commits: Vec<(String, &'static str)>) -> (Github, Receiver<String>) {
-    sequence_with_jobs(commits, true)
+    sequence_with_jobs(commits, true, 202)
 }
 
 pub(crate) fn sequence_with_jobs(
     commits: Vec<(String, &'static str)>,
     available: bool,
+    first_post: u16,
 ) -> (Github, Receiver<String>) {
+    let status = std::sync::atomic::AtomicU16::new(first_post);
     host(move |ask| {
         if ask.starts_with("POST ") {
-            return (202, Value::Null);
+            let code = status.swap(202, std::sync::atomic::Ordering::Relaxed);
+            return (code, Value::Null);
         }
         if let Some((_, id)) = ask.split_once("https://logs.example/case-") {
             return (200, json!(format!("(fail) case-{id}")));

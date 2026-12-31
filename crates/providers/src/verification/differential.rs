@@ -143,9 +143,12 @@ pub(super) fn is_shared(
         let known = sheet.known.get(&shown(check));
         known.is_some_and(|known| !known.is_empty())
     };
-    if !sheet.known.contains_key(&command) && !checks.iter().any(is_red) {
-        let known = measured_twice(sandbox, (plan, snapshot), &checks)?;
-        sheet.known.extend(known);
+    if !sheet.known.contains_key(&command)
+        && !checks.iter().any(is_red)
+        && let Some((cmd, twice)) = measured_twice(sandbox, (plan, snapshot), &checks)?
+    {
+        sheet.fresh.insert(cmd.clone());
+        sheet.known.insert(cmd, twice);
     }
     let known = sheet.known.get(&command).map_or(&[][..], Vec::as_slice);
     let is_shared = (is_fast || !seen.suite_only_fail)

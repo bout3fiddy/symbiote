@@ -886,6 +886,7 @@ impl Remote for Github {
             let what = ["rerun-failed-jobs", "rerun"][usize::from(is_cancelled)];
             let url = endpoint(p, &format!("actions/runs/{id}/{what}"))?;
             if let Err(error) = self.dispatch(url) {
+                self.incomplete = true;
                 eprintln!("Could not rerun failed GitHub jobs: {error}");
                 continue;
             }

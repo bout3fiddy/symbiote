@@ -19,6 +19,8 @@ use tempfile::NamedTempFile;
 pub(crate) const HISTORY_MAX: usize = 50;
 pub(crate) const REASON_BYTES_MAX: usize = 2400;
 const REST_MS: u64 = 60_000;
+const RED_MS: u64 = 15 * 60 * 1000;
+const PRUNE_SEEN: &str = "DELETE FROM baseline_seen WHERE key NOT IN (SELECT key FROM baseline)";
 const PAUSED: &str = "paused";
 const CONTROLLER: &str = "controller.lock";
 const HEAD: &str = "head.lock";
@@ -342,8 +344,44 @@ impl Repo {
         Ok(known.into_iter().collect())
     }
 
+    fn expire(&self, now_ms: u64) -> Result<()> {
+        assert!(now_ms > 0);
+        let expired = "SELECT json_quote(key) FROM baseline
+            WHERE instr(key, ' ') > 0 AND json_array_length(failures) > 0
+                AND coalesce((SELECT at_ms FROM baseline_seen s WHERE s.key = baseline.key), 0)
+                    <= ?1";
+        let cutoff = now_ms.saturating_sub(RED_MS);
+        if self.read::<String>(expired, [cutoff])?.is_empty() {
+            return Ok(());
+        }
+        let until_ms = now_ms.saturating_add(REST_MS);
+        assert!(until_ms > now_ms);
+        let probe = "WITH waiting AS MATERIALIZED (
+                SELECT line.id, bug.body ->> '$.update' IS NOT NULL AS updating
+                FROM line JOIN run ON run.id = line.run
+                LEFT JOIN line AS bug ON bug.id = run.record ->> '$.run.bug'
+                WHERE line.kind = 'fix' AND line.state = 'waiting'
+                    AND line.body ->> '$.attempts.held' = substr(?1, instr(?1, ':') + 1)
+            ) UPDATE line SET after_ms = iif(
+                id = (SELECT id FROM waiting ORDER BY updating, id LIMIT 1), ?2, ?3)
+            WHERE id IN (SELECT id FROM waiting)";
+        self.change(|db| {
+            for key in rows::<String>(db, expired, [cutoff])? {
+                assert!(key.contains(' '));
+                db.execute(probe, (&key, now_ms, until_ms))?;
+                assert_eq!(
+                    db.execute("DELETE FROM baseline WHERE key = ?1", [&key])?,
+                    1
+                );
+            }
+            db.execute(PRUNE_SEEN, [])?;
+            Ok(())
+        })
+    }
+
     pub(crate) fn rest(&self, now_ms: u64) -> Result<()> {
         assert!(now_ms > 0);
+        self.expire(now_ms)?;
         let main = self.base().ok().map(|base| (base.head, base.branch));
         let (head, branch) = main.unwrap_or_default();
         let sql = "WITH held AS (
@@ -352,7 +390,10 @@ impl Repo {
                 run.record ->> '$.run.base.head' = ?1 AS same,
                 run.record ->> '$.run.base.branch' <> ?2 OR EXISTS (
                     SELECT 1 FROM baseline WHERE json_array_length(failures) > 0
-                        AND key = ?1 || ':' || (line.body ->> '$.attempts.held')) AS blocked
+                        AND key = ?1 || ':' || (line.body ->> '$.attempts.held')) OR EXISTS (
+                    SELECT 1 FROM line AS probe WHERE probe.kind = 'fix' AND probe.state = 'taken'
+                        AND probe.body ->> '$.attempts.held' = line.body ->> '$.attempts.held'
+                ) AS blocked
             FROM line JOIN run ON run.id = line.run
             LEFT JOIN line AS bug ON bug.id = run.record ->> '$.run.bug'
             WHERE line.kind = 'fix' AND line.state = 'waiting'
@@ -393,7 +434,9 @@ pub(crate) fn measured(db: &Saving<'_>, plan: &Plan, sheet: &mut Sheet) -> Resul
     }
     for (command, failures) in &sheet.known {
         assert!(!command.is_empty());
-        observed(db, &format!("{} {command}", plan.key()), failures)?;
+        if sheet.fresh.contains(command) {
+            observed(db, &format!("{} {command}", plan.key()), failures)?;
+        }
     }
     assert!(sheet.baseline_observed.is_none());
     Ok(())
@@ -404,6 +447,9 @@ pub(crate) fn observed(db: &Saving<'_>, key: &str, failures: &[[String; 2]]) -> 
     let sql = "INSERT OR REPLACE INTO baseline VALUES (?1, ?2)";
     let saved = db.execute(sql, (key, json!(failures).to_string()))?;
     assert_eq!(saved, 1);
+    let stamp = "INSERT OR REPLACE INTO baseline_seen (key, at_ms) VALUES (?1, ?2)";
+    assert_eq!(db.execute(stamp, (key, crate::now_ms()?))?, 1);
+    db.execute(PRUNE_SEEN, [])?;
     Ok(())
 }
 

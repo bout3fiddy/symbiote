@@ -20,6 +20,8 @@ pub(super) fn replay(case: Sample) -> Result<()> {
         older_pass,
         conflicting_checks,
         empty_attempt,
+        failed_rerun,
+        finished_approval,
         cancelled_parent,
         closed_across_merges,
         closed_across_pushes,
@@ -1064,6 +1066,41 @@ fn superseded_failure(case: Sample) -> Result<()> {
     Ok(())
 }
 
+fn finished_approval(case: Sample) -> Result<()> {
+    let dir = tempdir()?;
+    let (mut pair, [first, _]) = approved::two(dir.path(), case)?;
+    land(&mut pair, first, vec![])?;
+    let repo = &pair.repo;
+    let head = repo.base()?.head;
+    let done = "SELECT json_quote(run) FROM line WHERE kind = 'approval' AND state = 'done'
+        AND body ->> '$.phase.monitoring' = ?1";
+    assert_eq!(repo.read::<u64>(done, [&head])?, [first]);
+    assert!(open_bugs(repo, false)?.is_empty());
+    let (mut host, _calls) = crate::gateway::checks::main_checks(head.clone(), "failure", 1);
+    repo.watch_main(&mut host, &repo.github_policy()?, &head)?;
+    assert_eq!(open_bugs(repo, false)?.len(), 1);
+    Ok(())
+}
+
+fn failed_rerun(case: Sample) -> Result<()> {
+    let dir = tempdir()?;
+    let (repo, _) = proposed(dir.path(), case, Change::Overlap)?;
+    let policy = repo.github_policy()?;
+    let head = repo.base()?.head;
+    let runs = vec![(head.clone(), "failure")];
+    let (mut host, calls) = crate::gateway::checks::sequence_with_jobs(runs, true, 503);
+    for expected in [1, 1, 0] {
+        assert!(repo.watch_main(&mut host, &policy, &head)?);
+        let requests: Vec<_> = calls.try_iter().collect();
+        let posted = requests.iter().filter(|ask| ask.starts_with("POST "));
+        let posts: Vec<_> = posted.collect();
+        assert_eq!(posts.len(), expected, "rerun after an unchanged poll");
+        assert!(posts.iter().all(|ask| ask.ends_with("/rerun-failed-jobs")));
+        assert!(open_bugs(&repo, false)?.is_empty());
+    }
+    Ok(())
+}
+
 fn empty_attempt(case: Sample) -> Result<()> {
     let dir = tempdir()?;
     let (repo, _) = proposed(dir.path(), case, Change::Overlap)?;
@@ -1071,7 +1108,7 @@ fn empty_attempt(case: Sample) -> Result<()> {
     let parent = repo.base()?.head;
     let head = next_commit(&repo)?;
     let runs = vec![(parent, "failure"), (head.clone(), "failure")];
-    let (host, calls) = crate::gateway::checks::sequence_with_jobs(runs, false);
+    let (host, calls) = crate::gateway::checks::sequence_with_jobs(runs, false, 202);
     for _ in 0..2 {
         repo.watch_main(&mut host.clone(), &policy, &head)?;
     }

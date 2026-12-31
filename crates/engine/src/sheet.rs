@@ -1,7 +1,7 @@
 use crate::{Meter, Repo};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use symbiote_core::Reply;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -63,6 +63,8 @@ pub struct Sheet {
     pub is_gone: bool,
     #[serde(skip)]
     pub known: BTreeMap<String, Vec<[String; 2]>>,
+    #[serde(skip)]
+    pub fresh: BTreeSet<String>,
     #[serde(skip)]
     pub shared: Option<String>,
     #[serde(skip)]
