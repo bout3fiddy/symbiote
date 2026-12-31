@@ -237,6 +237,7 @@ impl Selection {
         (rank, can_ask, can_hunt, which): (Rank, bool, bool, (bool, bool)),
         checks: Option<bool>,
         tried: &mut Option<Tried>,
+        excluded: &BTreeSet<u64>,
     ) -> Result<Self> {
         let searches = &ground.history()?.searches;
         let more = if rank >= Rank::Own && can_hunt && !which.0 {
@@ -245,7 +246,8 @@ impl Selection {
             &[]
         };
         let db = repo.moment(&ground.inventory.base.head)?;
-        let line = Repo::queue(&db, now_ms()?, which, Some(searches), more)?;
+        let now = now_ms()?;
+        let line = Repo::queue(&db, (now, now), which, Some(searches), more, excluded)?;
         drop(db);
         let mut offered = line.offered;
         let is_quiet = rank == Rank::Quiet;
@@ -501,6 +503,7 @@ impl Repo {
             (Rank::Quiet, true, true, (false, true)),
             None,
             &mut None,
+            &BTreeSet::new(),
         )?;
         let row = first.bug.or(first.row).map(|id| repo.row(id)).transpose()?;
         assert_eq!(row.is_some(), first.start.is_some());

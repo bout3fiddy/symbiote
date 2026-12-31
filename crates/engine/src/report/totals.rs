@@ -54,7 +54,7 @@ struct UsageTotals {
     checks: Counts,
     sandbox_calls: u64,
     sandbox_ms: u64,
-    total_usd: f64,
+    total_nano_usd: u128,
 }
 
 #[derive(Default, Serialize)]
@@ -346,7 +346,7 @@ impl<'a> Totals<'a> {
     }
 
     fn north_star(&self) -> Value {
-        let total_usd = self.usage.total_usd;
+        let total_usd = self.usage.total_nano_usd as f64 / 1e9;
         let landed_count = self.landed_ids.len() as u64;
         let came_back_count = self.came_back_ids.len() as u64;
         let durable_fixes = landed_count.saturating_sub(came_back_count);
@@ -494,7 +494,7 @@ impl Errors {
 
 impl UsageTotals {
     fn record(&mut self, step: &Stage) -> f64 {
-        let before = self.total_usd;
+        let before = self.total_nano_usd;
         let part = self.stages.entry(name(step.action)).or_default();
         part.attempts += 1;
         add(&mut part.outcomes, &step.result);
@@ -530,17 +530,18 @@ impl UsageTotals {
             if let Some(model) = &meter.model {
                 let performance = part.models.entry(model.clone()).or_default();
                 let cost = self.models.entry(model.clone()).or_default();
-                self.total_usd += cost.bill(meter, performance, &step.result);
+                let nano = cost.bill(meter, performance, &step.result);
+                self.total_nano_usd += u128::from(nano);
             }
         }
         assert!(part.measured <= part.attempts);
         assert_eq!(part.attempts, part.outcomes.values().sum::<u64>());
-        self.total_usd - before
+        (self.total_nano_usd - before) as f64 / 1e9
     }
 }
 
 impl Usage {
-    fn bill(&mut self, m: &crate::Meter, performance: &mut Counts, result: &str) -> f64 {
+    fn bill(&mut self, m: &crate::Meter, performance: &mut Counts, result: &str) -> u64 {
         add(performance, "calls");
         add(performance, m.reason.as_deref().unwrap_or(result));
         if let Some(reason) = &m.finish_reason {
@@ -573,6 +574,6 @@ impl Usage {
         assert!(self.priced_calls <= self.calls);
         assert_eq!(self.estimated_usd.is_some(), self.estimated_calls > 0);
         assert_eq!(self.known_usd.is_some(), self.priced_calls > 0);
-        m.charged().unwrap_or_default() as f64 / 1e9
+        m.charged().unwrap_or_default()
     }
 }

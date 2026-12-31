@@ -129,7 +129,7 @@ impl Stage {
             self.duration_ms = self.duration_ms.map(own);
         }
         for bill in self.meter.bills_mut() {
-            bill.estimated_nano_usd = bill.estimated_nano_usd.map(own);
+            bill.allocate(own);
         }
     }
 
@@ -400,6 +400,16 @@ impl Meter {
         );
         let writer = self.model.as_ref();
         writer.filter(|writer| !is_idle && !writer.is_empty())
+    }
+
+    fn allocate(&mut self, share: impl Fn(u64) -> u64) {
+        assert!(self.calls.is_empty());
+        let before = self.charged();
+        if self.reported_usd.is_some() {
+            self.reported_usd = before.map(|nano| share(nano) as f64 / 1e9);
+        }
+        self.estimated_nano_usd = self.estimated_nano_usd.map(share);
+        assert!(self.charged() <= before);
     }
 
     pub(crate) fn bills(&self) -> &[Self] {
@@ -787,10 +797,7 @@ impl Trace {
                         .iter()
                         .find_map(|&(id, grade)| (id == self.run.id).then_some(grade));
                 }
-                let part = bill
-                    .estimated_nano_usd
-                    .map(|cost| cost / count as u64 * own as u64);
-                (bill.estimated_nano_usd, bill.reported_usd) = (part, None);
+                bill.allocate(|cost| cost / count as u64 * own as u64);
                 (bill.input_tokens, bill.output_tokens) = (None, None);
                 (bill.cached_tokens, bill.reasoning_tokens) = (None, None);
                 (bill.request, bill.duration_ms) = (None, None);

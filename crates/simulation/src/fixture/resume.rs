@@ -2,6 +2,7 @@ use super::*;
 use std::cell::Cell;
 use std::collections::BTreeSet;
 use symbiote_core::line::{Kind, STANDING};
+use symbiote_core::schedule::Unfinished;
 use symbiote_core::{Feedback, Severity};
 use symbiote_engine::line::{AGENT, Progress};
 use symbiote_providers::catalog::{DEEPSEEK, ERGO, GLM, KIMI, MODELS};
@@ -17,6 +18,7 @@ const STEPS: [Action; 7] = [
     Action::Publish,
 ];
 
+const TITLE: &str = "limit";
 const DAY_MS: u64 = 24 * 60 * 60 * 1000;
 
 type Spoiled = (Action, Option<&'static str>);
@@ -58,6 +60,43 @@ pub(super) fn interrupted_replay() -> Result<()> {
     abreast(&all, |part| part(sample(Runtime::Bun))).map(drop)
 }
 
+fn partner(repo: &Repo, case: Sample) -> Result<u64> {
+    let before = repo.last_run()?;
+    pair::waiting(repo, case)?;
+    let run = repo.last_run()?;
+    assert_eq!(run, before + 1);
+    Ok(run)
+}
+
+fn younger_partner(repo: &Repo, case: Sample) -> Result<u64> {
+    let run = partner(repo, case)?;
+    let since = "UPDATE line SET added_ms = added_ms + ?1 WHERE run = ?2 AND kind = 'proof'";
+    let wait = Severity::Low.wait_ms();
+    assert!(wait > 0);
+    assert_eq!(repo.write(since, (wait, run))?, 1);
+    Ok(run)
+}
+
+fn partner_again(repo: &Repo, case: Sample, own: u64) -> Result<u64> {
+    let later = symbiote_engine::now_ms()? + DAY_MS;
+    let next = "UPDATE next SET after_ms = ?1 WHERE run = ?2";
+    let row = "UPDATE line SET after_ms = ?1 WHERE run = ?2 AND state = 'waiting'";
+    let held = repo.write(next, (later, own))? + repo.write(row, (later, own))?;
+    assert!(held > 0, "nothing of run {own} waits");
+    let run = partner(repo, case)?;
+    assert!(run > own);
+    wake(repo)?;
+    Ok(run)
+}
+
+fn unfinished_beside(repo: &Repo, partner: u64) -> Result<Vec<Unfinished>> {
+    let mut runs = repo.unfinished_at(later()?)?;
+    let is_open = repo.inspect(partner, false)?["outcome"].is_null();
+    assert!(is_open, "lost the partner");
+    runs.retain(|run| run.id != partner || run.cut_offs > 0);
+    Ok(runs)
+}
+
 fn carried_on_at_each_step(case: Sample) -> Result<()> {
     let steps: Vec<_> = (1..STEPS.len() - 1).collect();
     abreast(&steps, |at| {
@@ -82,6 +121,7 @@ fn judged_after_all(case: Sample) -> Result<()> {
     abreast(&ways, |&(at, is_fixed, verdict, outcome, last)| {
         let dir = tempdir()?;
         let repo = init(dir.path(), case)?;
+        partner(&repo, case)?;
         repo.add_row(&found(case, None)?.draft())?;
         given_up(&repo, case, at, None)?;
         if is_fixed {
@@ -102,6 +142,7 @@ fn judged_after_all(case: Sample) -> Result<()> {
 fn carried_on(case: Sample, at: usize, end: End) -> Result<()> {
     let dir = tempdir()?;
     let repo = init(dir.path(), case)?;
+    let partner = partner(&repo, case)?;
     repo.add_row(&found(case, Some(GLM))?.draft())?;
     let cut_off = stopped(&repo, case, STEPS[at], end, None);
     assert_eq!(cut_off.is_err(), end == End::Restart);
@@ -110,12 +151,14 @@ fn carried_on(case: Sample, at: usize, end: End) -> Result<()> {
         let spells = repo.read::<[usize; 3]>(sql, [])?;
         let expected =
             (1..=at).map(|nr| [nr, usize::from(nr == 1 || nr == 4), usize::from(nr < at)]);
-        assert_eq!(spells, Vec::from_iter(expected));
+        let partner = [[1, 1, 1], [2, 0, 1]];
+        assert_eq!(spells, Vec::from_iter(partner.into_iter().chain(expected)));
     }
     if end == End::Stop {
         assert!(repo.recover_workers()?.is_empty(), "a pause is no try");
     }
-    let run = repo.inspect(1, false)?;
+    let own = repo.last_run()?;
+    let run = repo.inspect(own, false)?;
     assert!(repo.working()?.is_empty());
     assert!(run["outcome"].is_null());
     let lost = match end {
@@ -124,11 +167,11 @@ fn carried_on(case: Sample, at: usize, end: End) -> Result<()> {
         End::Stop => json!([]),
     };
     assert_eq!(told(&run["prior_attempts"]), lost, "{at} {end:?}");
-    let [left] = &repo.unfinished()?[..] else {
+    let [left] = &unfinished_beside(&repo, partner)?[..] else {
         bail!("lost a run")
     };
     let cuts = u32::from(end != End::Stop);
-    assert_eq!((left.id, left.cut_offs), (1, cuts));
+    assert_eq!((left.id, left.cut_offs), (own, cuts));
     assert_eq!(left.after_ms > 0, end == End::Error);
     if end == End::Error {
         let now = symbiote_engine::now_ms()?;
@@ -140,16 +183,16 @@ fn carried_on(case: Sample, at: usize, end: End) -> Result<()> {
     let ahead = symbiote_engine::now_ms()? + DAY_MS;
     let sql = "UPDATE attempt SET record = json_set(record, '$.started_ms', ?1)";
     assert_eq!(repo.write(sql, [ahead])?, usize::from(end != End::Stop));
-    let saved = saved_step(&repo)?;
+    let saved = saved_step(&repo, own)?;
     assert_eq!(saved["hunter"], GLM, "forgot who found it");
     let is_talk = saved.to_string().contains("\"Assistant\":");
     assert!(!is_talk, "kept a conversation: {at} {end:?}");
     let next = at + usize::from(end == End::Stop);
     let verdict = if next > 2 { "" } else { "supported" };
     let (run, actions) = round_of(&repo, case, verdict, 0)?;
-    assert_eq!((run.ticket.id, run.outcome), (1, Outcome::Ready));
+    assert_eq!((run.ticket.id, run.outcome), (own, Outcome::Ready));
     assert_eq!(actions, STEPS[next..], "{at} {end:?}");
-    let run = repo.inspect(1, false)?;
+    let run = repo.inspect(own, false)?;
     let later = run["stages"].as_array().context("no stages")?[next - 1..].iter();
     let mut begun = later.map(|stage| stage["started_ms"].as_u64());
     let is_ahead = begun.all(|begun| begun > Some(ahead));
@@ -158,14 +201,14 @@ fn carried_on(case: Sample, at: usize, end: End) -> Result<()> {
     let steps = done.as_array().into_iter().flatten().map(|step| &step[0]);
     assert_eq!(json!(steps.collect::<Vec<_>>()), json!(STEPS[1..]));
     assert_eq!(told(&run["prior_attempts"]), lost);
-    assert!(repo.unfinished()?.is_empty());
+    assert!(unfinished_beside(&repo, partner)?.is_empty());
     Ok(())
 }
 
-fn saved_step(repo: &Repo) -> Result<Value> {
-    let sql = "SELECT record FROM next UNION ALL
-        SELECT body FROM line WHERE state = 'waiting' AND kind IN ('proof', 'fix')";
-    let mut saved = repo.read::<Value>(sql, [])?;
+fn saved_step(repo: &Repo, run: u64) -> Result<Value> {
+    let sql = "SELECT record FROM next WHERE run = ?1 UNION ALL
+        SELECT body FROM line WHERE run = ?1 AND state = 'waiting' AND kind IN ('proof', 'fix')";
+    let mut saved = repo.read::<Value>(sql, [run])?;
     assert!(saved.len() <= 1, "a step in two places");
     saved.pop().context("nothing to go on with")
 }
@@ -176,29 +219,35 @@ pub(super) fn saved_limits() -> Result<()> {
     let repo = init(dir.path(), case)?;
     let other = Sample {
         path: "far/other.ts",
+        probe: r#"import { test, expect } from "bun:test"
+import { clampToMaximum } from "./other"
+test("limit", () => expect(clampToMaximum(12, 9)).toBe(9))"#,
         ..case
     };
     intent::commit(&repo, other.path, Some(other.source))?;
+    let left = partner(&repo, other)?;
     let mut bug = found(other, None)?;
     let claim = bug.claim.as_mut().context("missing claim")?;
-    claim.probe = case.probe.replace("./range", "./other");
     claim.severity = Some(Severity::Low);
     let id = repo.add_row(&bug.draft())?;
+    let own = left + 1;
     stopped(&repo, other, Action::Judge, End::Stop, None)?;
     let later = symbiote_engine::now_ms()? + DAY_MS;
-    let wait = "UPDATE line SET after_ms = ?1 WHERE kind = 'proof'";
-    assert_eq!(repo.write(wait, [later])?, 1);
+    let wait = "UPDATE line SET after_ms = ?1 WHERE kind = 'proof' AND run = ?2";
+    assert_eq!(repo.write(wait, (later, own))?, 1);
+    let ready_id = partner(&repo, case)? + 1;
     repo.add_row(&found(case, None)?.draft())?;
     stopped(&repo, case, Action::Review, End::Stop, None)?;
-    assert_eq!(repo.unfinished()?.len(), 2);
+    let open: Vec<_> = repo.unfinished()?.iter().map(|run| run.id).collect();
+    assert_eq!(open, [left, own, ready_id]);
 
     let rate = "UPDATE line SET body = json_set(body, '$.harm', 'high') WHERE id = ?1";
     assert_eq!(repo.write(rate, [id])?, 1);
     let more = "UPDATE line SET body = json_set(body, '$.attempts.retries.repairs', 4,
         '$.attempts.approved_proof.claim.severity', 'high',
-        '$.step.repair.claim.severity', 'high') WHERE run = 1 AND kind = 'proof'";
-    assert_eq!(repo.write(more, [])?, 1);
-    let mut run = repo.inspect(1, true)?;
+        '$.step.repair.claim.severity', 'high') WHERE run = ?1 AND kind = 'proof'";
+    assert_eq!(repo.write(more, [own])?, 1);
+    let mut run = repo.inspect(own, true)?;
     run["evidence"]["proof"]["claim"]["severity"] = json!("high");
     let judge = &mut run["stages"][1]["meter"];
     judge["severity"] = json!("high");
@@ -208,19 +257,19 @@ pub(super) fn saved_limits() -> Result<()> {
     stages.extend(vec![draft; 4]);
     keep(&repo, &run)?;
     let (ready, actions) = next_round(&repo, case, "")?;
-    assert_eq!((ready.ticket.id, ready.outcome), (2, Outcome::Ready));
+    assert_eq!((ready.ticket.id, ready.outcome), (ready_id, Outcome::Ready));
     assert_eq!(actions, [Action::Publish]);
     let merges = "SELECT json_quote(count(*)) FROM spell WHERE slot = 6 AND pool = 2";
     assert_eq!(repo.read::<u64>(merges, [])?, [0]);
-    let saved = repo.inspect(1, false)?;
+    let saved = repo.inspect(own, false)?;
     assert!(saved.to_string().len() > 1024 * 1024);
     wake(&repo)?;
     let (ended, actions) = next_round(&repo, other, "")?;
-    assert_eq!((ended.ticket.id, ended.outcome), (1, Outcome::NoRepair));
+    assert_eq!((ended.ticket.id, ended.outcome), (own, Outcome::NoRepair));
     assert!(actions.is_empty(), "paid for another draft");
     assert_eq!(json!(repo.above(id)?[0].bug()?)["harm"], "high");
-    assert!(repo.inspect(1, false)?["stages"] == saved["stages"]);
-    assert!(repo.unfinished()?.is_empty());
+    assert!(repo.inspect(own, false)?["stages"] == saved["stages"]);
+    assert!(unfinished_beside(&repo, left)?.is_empty());
     assert_eq!(repo.approvals()?.len(), 1);
     rejected_draft(case)
 }
@@ -228,6 +277,7 @@ pub(super) fn saved_limits() -> Result<()> {
 fn rejected_draft(case: Sample) -> Result<()> {
     let dir = tempdir()?;
     let repo = init(dir.path(), case)?;
+    let own = younger_partner(&repo, case)? + 1;
     let mut bug = found(case, None)?;
     bug.claim.as_mut().context("missing claim")?.severity = Some(Severity::Low);
     repo.add_row(&bug.draft())?;
@@ -238,11 +288,11 @@ fn rejected_draft(case: Sample) -> Result<()> {
     repo.write("DROP TRIGGER cut", [])?;
     assert_eq!(repo.recover_workers()?.len(), 1);
     let more = "UPDATE line SET body = json_set(body, '$.attempts.retries.repairs', 2),
-        after_ms = 0 WHERE kind = 'proof'";
-    assert_eq!(repo.write(more, [])?, 1);
+        after_ms = 0 WHERE kind = 'proof' AND run = ?1";
+    assert_eq!(repo.write(more, [own])?, 1);
     let (run, actions) = next_round(&repo, case, "regression")?;
     assert_eq!(actions, [Action::Repair, Action::Verify, Action::Review]);
-    assert_eq!(run.outcome, Outcome::Rejected);
+    assert_eq!((run.ticket.id, run.outcome), (own, Outcome::Rejected));
     let saved = repo.inspect(run.ticket.id, false)?;
     let calls = &saved["stages"][2]["meter"]["calls"];
     assert_eq!(rows_of(calls).count(), 1);
@@ -253,13 +303,15 @@ fn rejected_draft(case: Sample) -> Result<()> {
 fn cut_off_at_each_step(case: Sample) -> Result<()> {
     let dir = tempdir()?;
     let repo = init(dir.path(), case)?;
+    let partner = partner(&repo, case)?;
     repo.add_row(&found(case, None)?.draft())?;
+    let own = partner + 1;
     for at in &STEPS[1..STEPS.len() - 1] {
         stopped(&repo, case, *at, End::Error, None)?.context("missing run")?;
-        let [left] = &repo.unfinished()?[..] else {
+        let [left] = &unfinished_beside(&repo, partner)?[..] else {
             bail!("gave up a run that went on: {at:?}")
         };
-        assert_eq!((left.id, left.cut_offs), (1, 1), "{at:?}");
+        assert_eq!((left.id, left.cut_offs), (own, 1), "{at:?}");
         wake(&repo)?;
         if *at == Action::Repair {
             for _ in 0..3 {
@@ -272,7 +324,7 @@ fn cut_off_at_each_step(case: Sample) -> Result<()> {
                 let next = Repo::open(dir.path())?;
                 assert!(next.leaving()?.is_empty());
                 assert_eq!(next.recover_workers()?, [left.id]);
-                let [again] = &next.unfinished()?[..] else {
+                let [again] = &unfinished_beside(&next, partner)?[..] else {
                     bail!("updates ended a repair")
                 };
                 assert_eq!((again.id, again.cut_offs, again.after_ms), (left.id, 1, 0));
@@ -280,7 +332,7 @@ fn cut_off_at_each_step(case: Sample) -> Result<()> {
         }
     }
     let (run, actions) = next_round(&repo, case, "")?;
-    assert_eq!((run.ticket.id, run.outcome), (1, Outcome::Ready));
+    assert_eq!((run.ticket.id, run.outcome), (own, Outcome::Ready));
     assert_eq!(actions, STEPS[STEPS.len() - 2..]);
     Ok(())
 }
@@ -288,6 +340,7 @@ fn cut_off_at_each_step(case: Sample) -> Result<()> {
 fn paused(case: Sample) -> Result<()> {
     let dir = tempdir()?;
     let repo = init(dir.path(), case)?;
+    let own = partner(&repo, case)? + 1;
     repo.add_row(&found(case, None)?.draft())?;
     crate::delivery::preflight(&repo)?;
     let mut team = Team {
@@ -310,6 +363,7 @@ fn paused(case: Sample) -> Result<()> {
         let task = controller.pick(&mut held, team.models())?;
         let task = task.context("no work")?;
         let run = task.run;
+        assert_eq!(run, own);
         assert_eq!(repo.working()?[0].action, *step);
         if *step == Action::Judge {
             assert_eq!(repo.pause(true)?, [run], "hid a step at work");
@@ -327,32 +381,37 @@ fn paused(case: Sample) -> Result<()> {
     assert_eq!(begun, STEPS[1..3]);
     assert!(repo.pause(false)?.is_empty());
     let (run, actions) = next_round(&repo, case, "")?;
-    assert_eq!((run.ticket.id, run.outcome), (1, Outcome::Ready));
+    assert_eq!((run.ticket.id, run.outcome), (own, Outcome::Ready));
     assert_eq!(actions, STEPS[3..], "judged twice");
-    assert!(repo.inspect(1, false)?["prior_attempts"].is_null());
+    assert!(repo.inspect(own, false)?["prior_attempts"].is_null());
     Ok(())
 }
 
 fn paused_at_once(case: Sample) -> Result<()> {
     let dir = tempdir()?;
     let repo = init(dir.path(), case)?;
+    let hunt = partner(&repo, case)? + 1;
     crate::delivery::preflight(&repo)?;
     let mut controller = Controller {
         repo: &repo,
         options: options(),
         emit: &mut |event| {
-            if matches!(event, Event::Reserved { .. }) {
+            if let Event::Reserved { id, .. } = event {
+                assert_eq!(id, hunt);
                 assert!(repo.pause(true).expect("no pause").is_empty());
             }
         },
     };
     let next = controller.pick(&mut Held::new(), MODELS)?;
     assert!(next.is_none(), "began in a pause");
+    assert!(repo.is_paused()?);
     assert!(repo.pause(false)?.is_empty());
     let (run, actions) = next_round(&repo, case, "supported")?;
     assert_eq!((run.outcome, &actions[..]), (Outcome::Ready, &STEPS[..]));
+    assert_eq!(run.ticket.hunt, Some(hunt));
+    assert_eq!(run.ticket.id, hunt + 1);
     let begin = "UPDATE stage SET record = json_remove(record, '$.duration_ms')
-        WHERE run = 1 AND nr = 0";
+        WHERE run = ?1 AND nr = 0";
     let at_work = std::thread::scope(|scope| {
         let pause = repo.store().change(|db| {
             let pause = scope.spawn(|| repo.pause(true));
@@ -362,17 +421,20 @@ fn paused_at_once(case: Sample) -> Result<()> {
             };
             assert!((0..100).any(is_told), "looked before it told");
             std::thread::sleep(MOMENT);
-            assert_eq!(db.execute(begin, [])?, 1);
+            assert_eq!(db.execute(begin, [hunt])?, 1);
             Ok(pause)
         })?;
         pause.join().expect("no answer")
     })?;
-    assert_eq!(at_work, [1], "hid a step that began while it answered");
+    assert_eq!(at_work, [hunt], "hid a step that began while it answered");
     Ok(())
 }
 
 pub(super) fn charge_repair(repo: &Repo, amount: u64) -> Result<()> {
-    let run = repo.last_run()?;
+    charge_run(repo, repo.last_run()?, amount)
+}
+
+pub(super) fn charge_run(repo: &Repo, run: u64, amount: u64) -> Result<()> {
     let trace = repo.inspect(run, false)?;
     let stages = trace["stages"].as_array().context("no stages")?;
     let repair = stages
@@ -396,10 +458,11 @@ pub(super) fn charge_repair(repo: &Repo, amount: u64) -> Result<()> {
 fn paid_before_stop(case: Sample) -> Result<()> {
     let dir = tempdir()?;
     let repo = init(dir.path(), case)?;
+    let partner = partner(&repo, case)?;
     let mut bug = found(case, None)?;
     bug.harm = Some(Severity::High);
     let id = repo.add_row(&bug.draft())?;
-    for run in 1..=2 {
+    for run in partner + 1..=partner + 2 {
         let stop = || stopped(&repo, case, Action::Verify, End::Error, None);
         assert_eq!(stop()?.context("no run")?.ticket.id, run);
         charge_repair(&repo, Severity::High.limit_nano_usd() / 2)?;
@@ -407,7 +470,7 @@ fn paid_before_stop(case: Sample) -> Result<()> {
             wake(&repo)?;
             assert_eq!(stop()?.context("lost run")?.outcome, Outcome::Interrupted);
         }
-        assert!(repo.unfinished()?.is_empty());
+        assert!(unfinished_beside(&repo, partner)?.is_empty());
     }
     let row = oldest(&repo)?;
     assert!(row.bug()?.rest_until_ms.is_some(), "lost the first bill");
@@ -422,13 +485,13 @@ fn paid_before_stop(case: Sample) -> Result<()> {
 fn after_rest(case: Sample) -> Result<()> {
     let dir = tempdir()?;
     let repo = init(dir.path(), case)?;
+    partner(&repo, case)?;
     let id = repo.add_row(&found(case, None)?.draft())?;
     for take in 1..=3 {
-        let mut crew = hunt::Crew::new(&[], "no edit");
-        crew.severity = Some(Severity::High);
-        assert_eq!(hunt::work_as(&repo, crew)?.0, Outcome::NoRepair);
+        assert_eq!(unmended(&repo, case)?, Outcome::NoRepair);
         charge_repair(&repo, Severity::High.limit_nano_usd())?;
         assert_eq!(oldest(&repo)?.takes, take);
+        partner(&repo, case)?;
         let due = "UPDATE line SET after_ms = 0 WHERE id = ?1";
         assert_eq!(repo.write(due, [id])?, 1);
     }
@@ -441,27 +504,65 @@ fn after_rest(case: Sample) -> Result<()> {
     let row = oldest(&repo)?;
     assert_eq!((row.state, row.takes - row.tries), (Progress::Waiting, 3));
     assert_eq!(repo.case_file(id)?["attempts"], attempts);
-    assert_eq!(hunt::work(&repo, &[], "supported")?.0, Outcome::Ready);
+    let (run, actions) = next_round(&repo, case, "supported")?;
+    assert_eq!(run.outcome, Outcome::Ready);
+    assert!(
+        !actions.contains(&Action::Hunt),
+        "a hunt too many: {actions:?}"
+    );
     Ok(())
+}
+
+struct Unmended(&'static str);
+
+impl Model for Unmended {
+    fn complete(&mut self, input: Request<'_>) -> Result<Response> {
+        model::scripted(input, |q| {
+            let payload = merge_payload(&q)?;
+            if payload["evidence"]["bugs"].is_array() {
+                return Ok(response(json!({"edits":self.0})));
+            }
+            let told = payload["instructions"].as_str().context("untold")?;
+            assert!(told.contains("SKEPTICAL REFUTATION"), "{told:.70}");
+            let vote = json!({"approve":true,"reason":"supported","severity":Severity::High,
+                "summary":"The limit is exceeded."});
+            let usage = json!({"input_tokens":10,"output_tokens":5});
+            Ok(metered_response(vote, usage))
+        })
+    }
+}
+
+fn unmended(repo: &Repo, case: Sample) -> Result<Outcome> {
+    let mut team = Team {
+        model: Unmended(case.path),
+        sandbox: Disposable::new(case)?,
+    };
+    let run = intent::controller(repo, &mut |_| {}).round(&mut team)?;
+    let run = run.context("no work")?;
+    assert_eq!(run.ticket.id, repo.last_run()?);
+    Ok(run.outcome)
 }
 
 fn let_go(case: Sample) -> Result<()> {
     let dir = tempdir()?;
     let repo = init(dir.path(), case)?;
+    let partner = partner(&repo, case)?;
     let id = repo.add_row(&found(case, None)?.draft())?;
-    for (run, state, outcome) in [
+    for (nr, state, outcome) in [
         (1, Progress::Waiting, None),
         (2, Progress::Waiting, None),
         (3, Progress::Done, Some(Outcome::Interrupted)),
     ] {
+        let run = partner + nr;
         for _ in 0..3 {
             let cut_off = stopped(&repo, case, Action::Repair, End::Error, None)?;
             assert_eq!(cut_off.context("missing run")?.ticket.id, run);
             wake(&repo)?;
         }
         let row = &repo.above(id)?[0];
-        assert_eq!((row.state, row.outcome), (state, outcome), "{run}");
-        assert_eq!((u64::from(row.tries), row.run), (run, Some(run)));
+        assert_eq!((row.state, row.outcome), (state, outcome), "{nr}");
+        assert_eq!((u64::from(row.tries), row.run), (nr, Some(run)));
+        assert!(unfinished_beside(&repo, partner)?.is_empty());
     }
     Ok(())
 }
@@ -496,7 +597,7 @@ fn sleeping(case: Sample) -> Result<()> {
     let later = symbiote_engine::now_ms()? + DAY_MS;
     reschedule(&repo, later)?;
     assert_eq!(
-        repo.write(waiting, (later, saved_step(&repo)?.to_string()))?,
+        repo.write(waiting, (later, saved_step(&repo, 1)?.to_string()))?,
         50
     );
     fs::write(dir.path().join("second.ts"), case.source)?;
@@ -544,19 +645,26 @@ pub(super) fn told(stages: &Value) -> Value {
 }
 
 fn oldest(repo: &Repo) -> Result<symbiote_engine::line::Row> {
-    let bug = repo.rows(Some(Kind::Bug), None)?.pop();
+    let bugs = repo.rows(Some(Kind::Bug), None)?;
+    let bug = bugs.into_iter().rfind(|row| row.words == TITLE);
     bug.context("no bug")
 }
 
-fn given_up(repo: &Repo, case: Sample, at: Action, spoiled: Option<Spoiled>) -> Result<()> {
+fn given_up(repo: &Repo, case: Sample, at: Action, spoiled: Option<Spoiled>) -> Result<u64> {
+    let partner = repo.last_run()?;
+    let own = partner + 1;
     for cut_offs in 1..=3 {
         let run = stopped(repo, case, at, End::Error, spoiled)?.context("missing run")?;
-        assert_eq!((run.ticket.id, run.outcome), (1, Outcome::Interrupted));
-        assert_eq!(repo.unfinished()?.len(), usize::from(cut_offs < 3));
-        let is_over = !repo.inspect(1, false)?["outcome"].is_null();
+        assert_eq!((run.ticket.id, run.outcome), (own, Outcome::Interrupted));
+        let left = unfinished_beside(repo, partner)?;
+        assert_eq!(left.len(), usize::from(cut_offs < 3));
+        let is_over = !repo.inspect(own, false)?["outcome"].is_null();
         assert_eq!(is_over, cut_offs == 3);
         let row = oldest(repo)?;
-        assert_eq!((row.state == Progress::Taken, row.run), (!is_over, Some(1)));
+        assert_eq!(
+            (row.state == Progress::Taken, row.run),
+            (!is_over, Some(own))
+        );
         assert_eq!(
             tries_on(repo, case.path)?,
             is_over.then_some(1),
@@ -564,11 +672,11 @@ fn given_up(repo: &Repo, case: Sample, at: Action, spoiled: Option<Spoiled>) -> 
         );
         wake(repo)?;
     }
-    Ok(())
+    Ok(own)
 }
 
 pub(super) fn found(case: Sample, finder: Option<&str>) -> Result<Bug> {
-    let claim = json!({"title":"limit","probe":case.probe});
+    let claim = json!({"title":TITLE,"probe":case.probe});
     Ok(Bug {
         target: Some(case.path.into()),
         runtime: Some(Runtime::Bun),
@@ -616,10 +724,12 @@ fn twice(case: Sample, (first, past): (&str, Past), cut: Option<Action>) -> Resu
     let name = ["finder-a", "finder-b"][usize::from(first == KIMI)];
     let repo = rebase::prepared_copy(dir.path(), name, |root| {
         let repo = init(root, case)?;
+        partner(&repo, case)?;
         repo.add_row(&found(broken, Some(first))?.draft())?;
-        given_up(&repo, case, Action::Repair, None)
+        given_up(&repo, case, Action::Repair, None).map(drop)
     })?;
-    let mut run = repo.inspect(1, false)?;
+    let own = repo.last_run()?;
+    let mut run = repo.inspect(own, false)?;
     assert_eq!(told(&run["stages"])[1], json!(["hunt", "found"]));
     let mut finders = vec![json!(first), run["stages"][1]["meter"]["model"].clone()];
     assert_eq!(finders[0], finders[1], "somebody else mends the test");
@@ -631,12 +741,10 @@ fn twice(case: Sample, (first, past): (&str, Past), cut: Option<Action>) -> Resu
         Past::FoundAgain => {
             let voter = judge["model"].clone();
             finders.push(voter.clone());
-            repo.write(
-                "UPDATE line SET state = 'done', outcome = 'interrupted'",
-                [],
-            )?;
+            let ended = "UPDATE line SET state = 'done', outcome = 'interrupted' WHERE id = ?1";
+            assert_eq!(repo.write(ended, [oldest(&repo)?.id])?, 1);
             let mut other = run.clone();
-            (other["run"]["id"], other["fingerprint"]) = (json!(2), "0".repeat(64).into());
+            (other["run"]["id"], other["fingerprint"]) = (json!(own + 1), "0".repeat(64).into());
             other["stages"][1]["meter"]["model"] = json!(DEEPSEEK);
             finders.push(json!(DEEPSEEK));
             keep(&repo, &other)?;
@@ -790,22 +898,25 @@ fn saved_drafts(case: Sample) -> Result<()> {
     ] {
         let dir = tempdir()?;
         let repo = init(dir.path(), case)?;
+        let own = younger_partner(&repo, case)? + 1;
         let mut bug = found(case, None)?;
         bug.claim.as_mut().context("missing claim")?.severity = Some(harm);
         let id = repo.add_row(&bug.draft())?;
         stopped(&repo, case, Action::Repair, End::Error, None)?;
-        let mut next = saved_step(&repo)?;
+        let mut next = saved_step(&repo, own)?;
         assert_eq!(repo.above(id)?[0].bug()?.harm, None);
         assert_eq!(
             next["attempts"]["approved_proof"]["claim"]["severity"],
             json!(harm)
         );
         next["attempts"]["retries"]["repairs"] = json!(failed);
-        let resume = "UPDATE line SET body = ?1, after_ms = 0 WHERE kind = 'proof'";
-        assert_eq!(repo.write(resume, [next.to_string()])?, 1);
+        let resume = "UPDATE line SET body = ?1, after_ms = 0
+            WHERE kind = 'proof' AND run = ?2";
+        assert_eq!(repo.write(resume, (next.to_string(), own))?, 1);
         let result = intent::controller(&repo, &mut |_| {}).round(&mut ManyReads)?;
-        assert_eq!(result.context("no round")?.outcome, Outcome::NoRepair);
-        let run = repo.inspect(1, false)?;
+        let result = result.context("no round")?;
+        assert_eq!((result.ticket.id, result.outcome), (own, Outcome::NoRepair));
+        let run = repo.inspect(own, false)?;
         assert!(run.to_string().len() < 1024 * 1024);
         let drafts = rows_of(&run["stages"]).filter(|s| s["action"] == "repair");
         let mut paid = 0;
@@ -841,22 +952,23 @@ fn costly_bug(case: Sample) -> Result<()> {
     abreast(&lives, |&(spent, first, repairs, end)| {
         let dir = tempdir()?;
         let repo = init(dir.path(), case)?;
+        partner(&repo, case)?;
         repo.add_row(&found(case, None)?.draft())?;
-        given_up(&repo, case, Action::Repair, None)?;
-        let mut run = repo.inspect(1, false)?;
+        let own = given_up(&repo, case, Action::Repair, None)?;
+        let mut run = repo.inspect(own, false)?;
         let known = oldest(&repo)?.id;
         let probe = "another test";
         let other = repo.add_row(&found(Sample { probe, ..case }, None)?.draft())?;
         assert!(repo.hunt_shares(&[])?.is_empty());
         assert!(repo.hunt_shares(&[known, other])?.is_empty());
-        let hunted = "UPDATE line SET body = json_set(body, '$.hunt', 3),
+        let hunted = "UPDATE line SET body = json_set(body, '$.hunt', ?2),
             state = iif(id = ?1, 'done', state), outcome = iif(id = ?1, 'no_finding', outcome)
-            WHERE kind = 'bug'";
-        assert_eq!(repo.write(hunted, [other])?, 2);
+            WHERE kind = 'bug' AND id IN (?1, ?3)";
+        assert_eq!(repo.write(hunted, (other, own + 2, known))?, 2);
         for (id, bug, bill) in [
-            (2, Some(99), limit),
-            (3, None, 2 * share),
-            (1, Some(known), spent),
+            (own + 1, Some(99), limit),
+            (own + 2, None, 2 * share),
+            (own, Some(known), spent),
         ] {
             (run["run"]["id"], run["run"]["bug"]) = (json!(id), json!(bug));
             run["prior_attempts"] = json!([run["stages"][0]]);
@@ -872,7 +984,7 @@ fn costly_bug(case: Sample) -> Result<()> {
         let shares = repo.hunt_shares(&asked)?;
         assert_eq!(shares, [(known, share), (other, share)].into());
         assert_eq!(repo.hunt_shares(&[known])?, [(known, share)].into());
-        repo.feedback(1, Feedback::Useful)?;
+        repo.feedback(own, Feedback::Useful)?;
         let (run, actions) = next_round(&repo, wrong, "supported")?;
         assert_eq!(run.outcome, end, "{spent} spent");
         assert_eq!(actions.first(), Some(&first), "{spent} spent");
@@ -903,6 +1015,7 @@ test("control", () => expect(clampToMaximum(0, 0)).toBe(0))"#,
     abreast(&lives, |&(next, verdict, expected)| {
         let dir = tempdir()?;
         let repo = init(dir.path(), first)?;
+        partner(&repo, first)?;
         repo.add_row(&found(first, None)?.draft())?;
         let run = stopped(&repo, first, Action::Land, End::Error, None)?;
         let run = run.context("missing run")?;
@@ -911,9 +1024,12 @@ test("control", () => expect(clampToMaximum(0, 0)).toBe(0))"#,
         fs::write(dir.path().join(case.path), source)?;
         repo.git(&["-c", "commit.gpgSign=false", "commit", "-qam", "zero"])?;
         let run = stopped(&repo, case, Action::Hunt, End::Error, None)?;
-        assert!(run.is_some_and(|run| run.outcome == Outcome::Interrupted));
-        assert_eq!(repo.unfinished()?.len(), 1, "gave up a known bug");
-        wake(&repo)?;
+        let run = run.context("missing run")?;
+        assert_eq!(run.outcome, Outcome::Interrupted);
+        let own = run.ticket.id;
+        let left: Vec<_> = repo.unfinished()?.iter().map(|run| run.id).collect();
+        assert_eq!(left, [own], "gave up a known bug");
+        partner_again(&repo, case, own)?;
         let asked = repo.add_row(&Draft {
             parent: None,
             words: "Zero is a limit too.".into(),
@@ -929,10 +1045,11 @@ test("control", () => expect(clampToMaximum(0, 0)).toBe(0))"#,
         assert_eq!(end, Outcome::NoFinding);
         assert_eq!(repo.above(asked)?[0].outcome, Some(end));
         let (run, actions) = next_round(&repo, next, verdict)?;
-        assert_eq!((run.ticket.id, run.outcome), (2, expected.0));
+        assert_eq!((run.ticket.id, run.outcome), (own, expected.0));
         assert_eq!(actions.first(), Some(&Action::Hunt));
         assert_eq!(actions.last(), Some(&expected.1));
         if expected.0 == Outcome::NoRepair {
+            partner_again(&repo, case, own)?;
             assert_eq!(finish(&repo, case, "")?.0, Outcome::Ready);
         }
         Ok(())
@@ -957,6 +1074,7 @@ fn spoiled_panel(case: Sample) -> Result<()> {
         let spoiled = Some((action, voter));
         let dir = tempdir()?;
         let repo = init(dir.path(), case)?;
+        partner(&repo, case)?;
         repo.add_row(&found(case, Some(KIMI))?.draft())?;
         if at == Action::Repair {
             given_up(&repo, case, at, spoiled)?;
@@ -1019,12 +1137,26 @@ pub(super) fn next_round(
     round_of(repo, case, verdict, 99)
 }
 
+pub(super) fn paired_round(repo: &Repo, case: Sample) -> Result<(Record, Vec<Action>)> {
+    round_with(repo, case, "supported", 99, pair::join)
+}
+
 fn round_of(
     repo: &Repo,
     case: Sample,
     verdict: &'static str,
     hunts_per_day: u32,
 ) -> Result<(symbiote_engine::Record, Vec<Action>)> {
+    round_with(repo, case, verdict, hunts_per_day, |_, _| Ok(()))
+}
+
+fn round_with(
+    repo: &Repo,
+    case: Sample,
+    verdict: &'static str,
+    hunts_per_day: u32,
+    join: fn(&Repo, &Held) -> Result<()>,
+) -> Result<(Record, Vec<Action>)> {
     let mut actions = Vec::new();
     let mut team = Team {
         model: AnyStage(case, verdict),
@@ -1040,7 +1172,7 @@ fn round_of(
             }
         },
     }
-    .round(&mut team)?
+    .continue_round(&mut team, (0, Held::new()), |_, _, held| join(repo, held))?
     .context("missing next run")?;
     Ok((run, actions))
 }
@@ -1111,16 +1243,22 @@ impl Model for AnyStage {
     fn complete(&mut self, input: Request<'_>) -> Result<Response> {
         model::scripted(input, |q| {
             let stage = q["messages"].to_string();
-            if stage.contains("Fix ONLY the single proven") {
+            let payload = merge_payload(&q)?;
+            if stage.contains("Fix ONLY the single proven")
+                || payload["evidence"]["bugs"].is_array()
+            {
                 let usage = json!({"input_tokens":10,"output_tokens":5});
-                return Ok(metered_response(self.0.fix(), usage));
+                let answer = pair::answer(&payload, self.0.fix());
+                return Ok(metered_response(answer, usage));
             }
             Ok(response(if stage.contains("SKEPTICAL REFUTATION") {
                 assert_ne!(self.1, "", "approved bug judged again");
                 json!({"approve":self.1 == "supported","reason":self.1})
             } else if stage.contains("RAW PROPOSED") || merge_payload(&q)?["landed"].is_string() {
                 let reason = Some(self.1).filter(|v| !matches!(*v, "" | "supported"));
-                json!({"approve":reason.is_none(),"reason":reason.unwrap_or("supported")})
+                let why = reason.unwrap_or("supported");
+                let vote = json!({"approve":reason.is_none(),"reason":why});
+                pair::answer(&payload, vote)
             } else {
                 let probe = self.0.probe;
                 json!({"finding":{"title":"upper bound","probe":probe,"breaks_invariant":true}})
@@ -1155,6 +1293,7 @@ pub(super) fn search_dynamic_proven_replay() -> Result<()> {
     let policy = dir.path().join(".git/policy.json");
     fs::write(&policy, r#"{"max_files":6}"#)?;
     repo.policy(Some(&policy))?;
+    let partner = partner(&repo, case)?;
     let mut team1 = Team {
         model: DynamicModel {
             turn: 0,
@@ -1170,10 +1309,17 @@ pub(super) fn search_dynamic_proven_replay() -> Result<()> {
         emit: &mut |_| {},
     };
     let failed = ctl.round(&mut team1)?.context("missing proven-fail run")?;
-    assert!(failed.outcome == Outcome::Regression);
+    assert_eq!(failed.outcome, Outcome::Regression);
+    ctl.options.turn = Some(symbiote_core::Stage::Fix);
+    let other = ctl
+        .round(&mut team1)?
+        .context("missing partner verification")?;
+    assert_eq!(other.ticket.id, partner);
+    assert_eq!(other.outcome, Outcome::Regression);
     let known = open_bugs(&repo, true)?;
-    assert_eq!(known.len(), 1, "proven bug not retained");
-
+    let runs: Vec<_> = known.iter().map(|row| row.run).collect();
+    let expected = [Some(partner), Some(failed.ticket.id)];
+    assert_eq!(runs, expected, "proven bug not retained");
     resume(&repo, case)
 }
 
@@ -1199,7 +1345,7 @@ fn resume(repo: &Repo, case: Sample) -> Result<()> {
     }
     .round(&mut team2)?
     .context("missing resumed run")?;
-    assert!(resumed.outcome == Outcome::Ready);
+    assert_eq!(resumed.outcome, Outcome::Ready, "{actions:?}");
     assert!(!actions.contains(&Action::Hunt));
     assert!(
         open_bugs(repo, true)?.is_empty(),
@@ -1250,7 +1396,8 @@ impl Model for DynamicModel {
                             trial.contains("Expected"),
                             "lost why the trial failed: {trial}"
                         );
-                        assert_eq!(payload["judge_reasons"], json!(["mechanism holds"]));
+                        let bug = &payload["evidence"]["bugs"][0];
+                        assert_eq!(bug["judge_reasons"], json!(["mechanism holds"]));
                         self.writer = q["model"].as_str().context("no writer")?.to_owned();
                         edits(&[["helper.ts", "Math.max", "Math.max.bind(null, 50)"]])
                     }
@@ -1266,7 +1413,7 @@ impl Model for DynamicModel {
                     _ => bail!("unexpected resume-round turn {turn}"),
                 }
             };
-            Ok(response(answer))
+            Ok(response(pair::answer(&payload, answer)))
         })
     }
 }

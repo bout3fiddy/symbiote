@@ -378,20 +378,34 @@ impl Repo {
             return Ok(());
         }
         let paths = &trace.changed;
-        let probe = info["evidence"]["candidate"]["proof"]["claim"]["probe"]
-            .as_str()
-            .context("missing proof")?;
-        let existing = info["evidence"]["candidate"]["proof"]["claim"]["existing"].as_str();
-        if let Some(file) = existing {
-            let valid_test = inventory.is_test_path(runtime, file);
-            let started_ok = trace.stages.first().is_some_and(|s| {
+        let proof = &info["evidence"]["candidate"]["proof"];
+        let rest = proof["rest"].as_array().into_iter().flatten();
+        let other = rest.map(|one| (&one["proof"]["claim"], Some(&one["run"])));
+        for (claim, run) in std::iter::once((&proof["claim"], None)).chain(other) {
+            let Some(file) = claim["existing"].as_str() else {
+                continue;
+            };
+            let probe = claim["probe"].as_str().context("missing proof")?;
+            let partner;
+            let owner = if let Some(run) = run {
+                let id = run.as_u64().context("missing test owner")?;
+                partner = self.trace(id)?.context("missing test owner")?;
+                &partner
+            } else {
+                trace
+            };
+            let title = claim["title"].as_str().context("missing test title")?;
+            let key = journal::claim_fingerprint(&owner.run.target, probe, Some(file), title);
+            let started_ok = owner.stages.first().is_some_and(|s| {
                 (s.action == Action::Baseline && s.result == "existing_test")
                     || s.action == Action::Prove
             });
             ensure!(
-                valid_test
+                inventory.is_test_path(runtime, file)
                     && inventory.guidance.readable(file)
+                    && !paths.iter().any(|path| path == file)
                     && paths.len() <= inventory.guidance.max_files
+                    && owner.fingerprint.as_ref() == Some(&key)
                     && started_ok
                     && self.bytes(
                         &["cat-file", "blob", &format!("{base}:{file}")],

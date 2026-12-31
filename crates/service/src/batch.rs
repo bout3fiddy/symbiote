@@ -66,7 +66,7 @@ impl<H: Host> Service<'_, H> {
         let left_ms = pace
             .wait_ms
             .saturating_sub(since.elapsed().as_millis() as u64);
-        let unfinished = self.repo.unfinished()?.into_iter();
+        let unfinished = self.repo.unfinished_at((H::PILE_CLOCK)()?)?.into_iter();
         let later = unfinished.filter(|run| !run.is_due(now_ms));
         let wait_ms = later.fold(left_ms, |least, run| least.min(run.after_ms - now_ms));
         let secs = wait_ms.div_ceil(1000).min(DAY_SECS);
@@ -91,7 +91,7 @@ impl<H: Host> Service<'_, H> {
         if working.any(|job| !watch.is_out(&job.id)) || self.repo.is_recheck_due(now_ms) {
             return Ok(0);
         }
-        let unfinished = self.repo.unfinished()?;
+        let unfinished = self.repo.unfinished_at((H::PILE_CLOCK)()?)?;
         let first_ms = unfinished.iter().map(|run| run.after_ms).min();
         assert!(first_ms.is_some() || unfinished.is_empty());
         assert!(unfinished.iter().all(|run| run.id > 0));
@@ -525,6 +525,7 @@ impl<H: Host> Pool<'_, H> {
                 checks: None,
                 urgent_only: false,
                 only_requested: false,
+                pile_clock: H::PILE_CLOCK,
                 turn: None,
                 grants: symbiote_providers::catalog::GRANTS,
                 spent: &|now| {

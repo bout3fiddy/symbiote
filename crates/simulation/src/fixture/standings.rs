@@ -850,6 +850,7 @@ fn finished_by_another(first: u64, bug: u64) -> Result<()> {
         }
     }
     assert!(repo.write("DELETE FROM attempt", [])? > 0);
+    pair::waiting(&repo, sample(Runtime::Bun))?;
     let id = repo.add_row(&resume::found(sample(Runtime::Bun), Some(KIMI))?.draft())?;
     let moved = "UPDATE line SET id = ?1 WHERE id = ?2";
     assert_eq!(repo.write(moved, [bug, id])?, 1);
@@ -906,6 +907,7 @@ fn rescue(bug: u64, harm: Severity, next: &str) -> Result<()> {
         }
     }
     assert!(repo.write("DELETE FROM attempt", [])? > 0);
+    pair::waiting(&repo, sample(Runtime::Bun))?;
     let id = repo.add_row(&resume::found(sample(Runtime::Bun), Some(KIMI))?.draft())?;
     assert_eq!(
         repo.write("UPDATE line SET id = ?1 WHERE id = ?2", [bug, id])?,
@@ -924,10 +926,13 @@ fn rescue(bug: u64, harm: Severity, next: &str) -> Result<()> {
     let writers: Vec<_> = drafts.map(|call| call.model.as_str()).collect();
     assert_eq!(writers[0], GLM);
     assert_eq!(writers[1], next, "after refusal of {bug} at {harm:?}");
-    let run = repo.inspect(repo.last_run()?, false)?;
+    let lead = repo.above(bug)?[0].run.context("no lead")?;
+    let run = repo.inspect(lead, false)?;
     let draws = &run["knobs"]["draws"];
     if harm >= Severity::High {
-        assert_eq!(draws[0]["bugs"], json!([bug]));
+        let partner = intent::listed(&repo, Kind::Bug)?[0].id;
+        assert_ne!(partner, bug);
+        assert_eq!(draws[0]["bugs"], json!([bug, partner]), "{draws}");
         assert_eq!(draws[0]["by_chance"], next == KIMI);
         assert_eq!(draws[0]["probability"], 0.5);
     } else {

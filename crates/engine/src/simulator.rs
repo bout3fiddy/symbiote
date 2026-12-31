@@ -24,7 +24,7 @@ const GOOD_MERGES: &str = "SELECT json_quote(merged) FROM (
         SELECT id, coalesce(
             record ->> '$.delivery.merged', record ->> '$.run.proposal.commit'
         ) AS merged FROM run
-        WHERE record ->> '$.outcome' = 'landed' AND (
+        WHERE record ->> '$.landed_under' IS NULL AND record ->> '$.outcome' = 'landed' AND (
             coalesce(record ->> '$.delivery.gate', '') <> 'failed'
             OR record ->> '$.delivery.own' = 'passed'
             OR record ->> '$.delivery.before' = 'failed'

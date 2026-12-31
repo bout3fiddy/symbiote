@@ -418,7 +418,8 @@ impl Step {
             _ => return &[],
         };
         assert!(proof.rest.len() < LISTED_MAX);
-        assert!(proof.rest.is_empty() || proof.is_plain());
+        assert!(proof.rest.is_empty() || proof.update.is_none());
+        assert!(proof.rest.iter().all(|one| one.proof.update.is_none()));
         &proof.rest
     }
 

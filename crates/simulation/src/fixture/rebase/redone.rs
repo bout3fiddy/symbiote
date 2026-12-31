@@ -24,6 +24,7 @@ fn merged(root: &Path, case: Sample) -> Result<(Repo, u64)> {
     let repo = init(root, case)?;
     let mut fix = case.fix();
     fix["invariant"] = json!("The limit is never passed.");
+    pair::waiting(&repo, case)?;
     let first = round(&repo, case, fix, false)?;
     let id = first.ticket.id;
     assert!(repo.redo(id).is_err(), "it is not merged");
@@ -48,7 +49,9 @@ fn tested(case: Sample, is_known: bool) -> Result<()> {
     let dir = tempdir()?;
     let (repo, id) = merged(dir.path(), case)?;
     if !is_known {
-        let gone = repo.write("DELETE FROM line WHERE kind = 'behaviour'", [])?;
+        let sql = "DELETE FROM line WHERE kind = 'behaviour'
+            AND words = 'The cap is never exceeded'";
+        let gone = repo.write(sql, [])?;
         assert_eq!(gone, 1);
     }
     let hunt = &repo.inspect(id - 1, false)?["stages"][0]["meter"]["model"];
@@ -120,7 +123,7 @@ fn only_its_test(repo: &Repo, main: &str) -> Result<()> {
     let changed = repo.git(&["diff", "--name-only", main, "HEAD"])?;
     assert_eq!(changed.trim(), "range.test.ts", "more than the test");
     let rules = repo.rows(Some(symbiote_core::line::Kind::Behaviour), None)?;
-    assert_eq!(rules.len(), 1, "not one rule for one bug");
+    assert_eq!(rules.len(), 2, "not one rule for each bug");
     Ok(())
 }
 
@@ -165,13 +168,17 @@ pub(super) fn round(
 
 pub(super) fn team(case: Sample, edit: Value, is_redone: bool) -> Result<impl Workers> {
     Ok(Team {
-        model: Redoer {
-            case,
-            edit,
-            is_redone,
-        },
+        model: model(case, edit, is_redone),
         sandbox: Disposable::new(case)?,
     })
+}
+
+pub(super) fn model(case: Sample, edit: Value, is_redone: bool) -> impl Model {
+    Redoer {
+        case,
+        edit,
+        is_redone,
+    }
 }
 
 struct Redoer {
@@ -191,14 +198,16 @@ impl Model for Redoer {
                 told.contains("Write or approve only the test"),
                 self.is_redone
             );
-            if asked.contains("Fix ONLY the single proven") {
+            if asked.contains("Fix ONLY the single proven")
+                || payload["evidence"]["bugs"].is_array()
+            {
                 let source = payload["source"].as_str().context("missing source")?;
                 assert!(source.contains(self.case.before), "the fix is still in");
                 assert!(payload["change_diff"].is_null(), "showed the fix");
-                return Ok(response(self.edit.clone()));
+                return Ok(response(pair::answer(&payload, self.edit.clone())));
             }
             if asked.contains("Audit the RAW PROPOSED") {
-                return Ok(response(yes));
+                return Ok(response(pair::answer(&payload, yes)));
             }
             assert!(!self.is_redone, "found or judged the bug again");
             if asked.contains("SKEPTICAL REFUTATION") {

@@ -26,7 +26,7 @@ pub(super) fn replay() -> Result<()> {
         || field::entrance(false),
         || three_finds(false),
         || three_finds(true),
-        separate_finders,
+        shared_hunt,
         || finder("keep"),
         || finder("medium"),
         || finder("control"),
@@ -122,6 +122,7 @@ pub(super) fn finish(
         if let Some(end) = act(repo, held, task, team)? {
             return Ok(end);
         }
+        pair::join(repo, held)?;
         task = pick(repo, held, team)?;
         assert_eq!(task.run, run, "another run came first");
     }
@@ -198,7 +199,7 @@ fn three_finds(is_landed_first: bool) -> Result<()> {
     assert_eq!(hunt.run, run, "the hunt lost its conversation");
     let end = finish(&repo, &mut held, hunt, &mut hunters)?;
     assert_eq!(end, Outcome::Written);
-    let bugs = listed(&repo, Kind::Bug)?;
+    let bugs = findings(&repo, is_landed_first)?;
     let words = bugs.iter().map(|bug| &*bug.words).collect::<Vec<_>>();
     assert_eq!(words, ["first way", "second way"], "one twice");
     assert_eq!(files(&repo)?.state, Progress::Taken, "a find is still open");
@@ -227,7 +228,18 @@ fn three_finds(is_landed_first: bool) -> Result<()> {
     Ok(())
 }
 
-fn separate_finders() -> Result<()> {
+fn findings(repo: &Repo, is_landed_first: bool) -> Result<Vec<Row>> {
+    let mut bugs = listed(repo, Kind::Bug)?;
+    assert_eq!(bugs.len(), 2 + usize::from(is_landed_first));
+    if is_landed_first {
+        let partner = bugs.remove(1);
+        assert!(partner.parent.is_none());
+        assert_eq!(partner.outcome, Some(Outcome::Landed));
+    }
+    Ok(bugs)
+}
+
+fn shared_hunt() -> Result<()> {
     let dir = tempdir()?;
     let repo = one(dir.path())?;
     let hunts = [find("first"), find("second"), nothing()];
@@ -246,15 +258,10 @@ fn separate_finders() -> Result<()> {
     }
     assert_eq!(judges.model.steps(), ["judge", "judge"]);
     let piles = repo.piles()?.piles;
-    assert_eq!(piles.len(), 2, "the kept hunt needs its own writer");
-    assert_eq!(repo.write("DELETE FROM hunt_context", [])?, 1);
-    let joined = repo.piles()?.piles;
-    assert_eq!(
-        joined.len(),
-        1,
-        "high bugs without a kept hunt belong together"
-    );
-    assert_eq!(joined[0].bugs.len(), 2);
+    assert_eq!(piles.len(), 1);
+    assert_eq!(piles[0].bugs.len(), 2);
+    let task = pick(&repo, &mut Held::new(), &judges)?;
+    assert_eq!(repo.piles()?.chunks[&task.run].len(), 2);
     Ok(())
 }
 
@@ -319,7 +326,8 @@ fn check_finder(repo: &Repo, calls: &[hunt::Call], found: &str, case: &str) -> R
         }
     }
     let kept = matches!(case, "keep" | "refused");
-    let run = repo.inspect(repo.last_run()?, false)?;
+    let bug = listed(repo, Kind::Bug)?.remove(0);
+    let run = repo.inspect(bug.run.context("no lead")?, false)?;
     let stages = run["stages"].as_array().context("no stages")?;
     let first = stages
         .iter()
@@ -449,8 +457,9 @@ fn properties() -> Result<()> {
     assert!(repo.write(paid, [hunt])? > 0);
     let mut judges = team(&[], "supported")?;
     judges.model.severity = Some(Severity::High);
+    judges.model.partner_rule = false;
     assert_eq!(hunted(&repo, &mut judges)?, Outcome::Ready);
-    let id = repo.last_run()?;
+    let id = repo.above(row.id)?[0].run.context("no proof")?;
     let proof = repo.inspect(id, false)?;
     let first = &proof["stages"][0];
     assert_eq!(first["result"], "reproduced");
@@ -466,6 +475,7 @@ fn properties() -> Result<()> {
         assert_eq!(call.messages.contains("let seed"), own, "{}", call.step);
     }
     landed(&repo, 0)?;
+    assert_eq!(repo.last_run()?, 5);
     record(&repo, 6, 0, Outcome::Written, Value::Null)?;
     assert_eq!(repo.inspect(6, false)?["lens"], "break");
     assert_eq!(next()?.lens, Lens::Property);
@@ -586,6 +596,7 @@ fn started_anew(repo: &Repo, team: &mut Hunters) -> Result<Outcome> {
         if let Some(end) = act(repo, &mut held, task, team)? {
             return Ok(end);
         }
+        pair::join(repo, &held)?;
     }
     bail!("a run never ends")
 }
@@ -857,6 +868,7 @@ fn asked_by_a_person() -> Result<()> {
         path: "other.ts",
         ..sample(Runtime::Bun)
     };
+    pair::waiting(&repo, sample(Runtime::Bun))?;
     repo.add_row(&resume::found(lead, None)?.draft())?;
     let id = report(&repo, "The limit is not kept.", None, None)?["id"].clone();
     let mut hunters = team(&[find("first way")], "supported")?;
@@ -874,7 +886,7 @@ fn asked_by_a_person() -> Result<()> {
             "{step:?} lost the place of the report"
         );
         if state == "landed" {
-            landed(&repo, 2)?;
+            landed(&repo, 3)?;
         } else {
             hunted(&repo, &mut hunters)?;
         }
@@ -889,7 +901,7 @@ fn asked_by_a_person() -> Result<()> {
     );
     let steps = hunters.model.steps();
     assert_eq!(steps.iter().filter(|step| **step == "hunt").count(), 1);
-    assert_eq!(ends(&repo, Kind::Bug)?[0], None, "the lead went first");
+    assert_eq!(ends(&repo, Kind::Bug)?[1], None, "the lead went first");
     assert_eq!(repo.bug_counts()?["reported"], 1);
     Ok(())
 }
@@ -993,6 +1005,7 @@ fn side_by_side() -> Result<()> {
     let mut crew = team(&[], "no edit")?;
     let mut next = || -> Result<Option<String>> {
         let asked = crew.model.asked.len();
+        pair::join(&repo, &held)?;
         let task = pick(&repo, &mut held, &crew)?;
         assert_eq!(act(&repo, &mut held, task, &mut crew)?, None);
         let draft = crew.model.asked.get(asked);

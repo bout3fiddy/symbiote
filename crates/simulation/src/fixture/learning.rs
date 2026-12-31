@@ -43,7 +43,7 @@ pub(super) fn learning_scenario() -> Result<Value> {
     check_pair(&repo, choose()?)?;
     let first = land_initial(&repo, case, &policy)?;
     reintroduce(&repo, case, first)?;
-    check_report(&repo)?;
+    let calls = check_report(&repo)?;
     fs::write(&policy, r#"{"learning":false,"exclude":["clamp.py"]}"#)?;
     repo.policy(Some(&policy))?;
     let excluded = choose()?;
@@ -59,7 +59,7 @@ pub(super) fn learning_scenario() -> Result<Value> {
         "invalid_paths_blocked": 3,
         "historical_pairs": 1,
         "repeated_probe": true,
-        "reported_model_calls": 11
+        "reported_model_calls": calls
     }))
 }
 
@@ -116,6 +116,7 @@ fn land_initial(repo: &Repo, case: Sample, policy: &Path) -> Result<String> {
     let mut initial = script(case)?;
     fs::write(policy, r#"{"max_files":2}"#)?;
     repo.policy(Some(policy))?;
+    pair::waiting(repo, case)?;
     let first = land(repo, ctl.round(&mut initial)?)?;
     assert!(first.outcome == Outcome::Landed);
     assert!(repo.clean()?, "repair failed");
@@ -148,15 +149,17 @@ fn reintroduce(repo: &Repo, case: Sample, first: String) -> Result<()> {
     };
     repo.feedback(repo.last_run()?, Feedback::Regressed)?;
     let sql = "UPDATE stage SET record = json_set(record, '$.result', 'existing_test')
-        WHERE run = 1 AND record ->> '$.action' = 'hunt'";
+        WHERE run = 2 AND record ->> '$.action' = 'hunt'";
     assert_eq!(repo.write(sql, [])?, 1, "only its row names the finder");
     fs::write(root.join(case.path), case.source)?;
     fs::write(root.join("limit.py"), case.source)?;
     repo.git(&["add", case.path, "limit.py"])?;
     repo.git(&["-c", "commit.gpgSign=false", "commit", "-qm", "reintroduce"])?;
     let repeated = repo.plan(repo.discover(None)?, Runtime::Python)?;
-    assert!(repeated.guards.len() == 1);
+    assert_eq!(repeated.guards.len(), 2);
     assert!(repeated.advice.signal.regressions == 1, "lost feedback");
+    pair::waiting(repo, case)?;
+    derived(&mut ctl, case)?;
     let mut retry = script(case)?;
     retry.model.calls = 2;
     retry.model.first = first;
@@ -180,11 +183,15 @@ fn reintroduce(repo: &Repo, case: Sample, first: String) -> Result<()> {
     Ok(())
 }
 
-fn check_report(repo: &Repo) -> Result<()> {
+fn check_report(repo: &Repo) -> Result<u64> {
     let report = repo.report(50)?;
     let models = report["models"]
         .as_object()
         .context("missing model totals")?;
+    let shares = models
+        .values()
+        .map(|row| row["estimated_calls"].as_u64().unwrap_or_default());
+    assert_eq!(shares.sum::<u64>(), 14, "{models:?}");
     for (name, totals) in models {
         let (nano, reported) = match name.as_str() {
             "amazon/ergo" => (26877.0, true),
@@ -203,21 +210,28 @@ fn check_report(repo: &Repo) -> Result<()> {
             .context("missing estimate")?;
         assert!(calls > 0);
         assert!(totals["cached_tokens"] == calls * 4);
-        assert!(totals["estimated_calls"] == calls);
+        let sql = "SELECT json_quote(count(*)) FROM run JOIN stage ON run.id = stage.run,
+            json_each(stage.record, '$.meter.calls') AS bill
+            WHERE run.record -> '$.landed_under' IS NOT NULL AND bill.value ->> '$.model' = ?1
+            AND bill.value ->> '$.estimated_nano_usd' IS NOT NULL";
+        let shared = repo.read::<u64>(sql, [name])?[0];
+        assert_eq!(totals["estimated_calls"], calls + shared, "{name} {totals}");
         assert!(totals["known_usd"].is_number() == reported);
         assert!(
             (estimate * 1e9 - nano * calls as f64).abs() < 1e-6,
             "incorrect cost or cached input for {name}"
         );
     }
-    assert_eq!(report["north_star"]["came_back"], 1);
-    assert!(report["outcomes"]["landed"] == 2);
-    assert!(report["reproduced"] == 2);
+    assert_eq!(report["north_star"]["came_back"], 2);
+    assert!(report["outcomes"]["landed"] == 4);
+    assert!(report["reproduced"] == 4);
     let calls = models
         .values()
         .map(|totals| totals["metered_calls"].as_u64().unwrap_or_default());
-    assert_eq!(calls.sum::<u64>(), 8, "wrong history totals");
-    check_standings(&report)
+    let metered = calls.sum::<u64>();
+    assert_eq!(metered, 8, "wrong history totals");
+    check_standings(&report)?;
+    Ok(metered)
 }
 
 fn check_standings(report: &Value) -> Result<()> {
@@ -231,9 +245,9 @@ fn check_standings(report: &Value) -> Result<()> {
         }))
     };
     for (job, unsound, sound) in [
-        ("repair", [0.0, 1.0], [1.0; 2]),
+        ("repair", [0.0, 2.0], [2.0; 2]),
         ("judge", [0.0; 2], [1.0; 2]),
-        ("review", [0.0, 2.0], [2.0; 2]),
+        ("review", [0.0, 4.0], [4.0; 2]),
     ] {
         assert_eq!(
             of(job, "unsound")?,
@@ -258,5 +272,40 @@ fn check_standings(report: &Value) -> Result<()> {
         .as_f64()
         .context("missing bill")?;
     assert!((billed - spent).abs() < 1e-9, "a call without a job");
+    Ok(())
+}
+
+struct Learned;
+
+impl Model for Learned {
+    fn complete(&mut self, input: Request<'_>) -> Result<Response> {
+        model::scripted(input, |q| {
+            let payload = merge_payload(&q)?;
+            let told = payload["instructions"]
+                .as_str()
+                .context("missing instructions")?;
+            assert!(
+                told.contains("Write what must hold at every moment"),
+                "{told:.70}"
+            );
+            assert!(payload["request"]["behaviour"].is_string());
+            Ok(response(
+                json!({"invariants":[],"why":"Both bounds are already covered."}),
+            ))
+        })
+    }
+}
+
+pub(super) fn derived(controller: &mut Controller<'_>, case: Sample) -> Result<()> {
+    let mut team = Team {
+        model: Learned,
+        sandbox: Disposable::new(case)?,
+    };
+    for _ in 0..2 {
+        let run = controller
+            .round(&mut team)?
+            .context("missing learned behaviour")?;
+        assert_eq!(run.outcome, Outcome::NoFinding);
+    }
     Ok(())
 }

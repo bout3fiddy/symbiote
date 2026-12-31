@@ -157,6 +157,7 @@ impl Host for Stage {
     type Access = Door;
     const MACHINE: &'static dyn Machine = &ROOM;
     const LOOK_SECS: u64 = 1;
+    const PILE_CLOCK: fn() -> Result<u64> = super::later;
 
     fn access(&self) -> Door {
         Door(self.upstream.clone(), None)
@@ -1014,7 +1015,8 @@ fn single(case: Sample) -> Result<()> {
     let switches = &stage.upstream.switches;
     switches.is_down.store(false, Ordering::Relaxed);
     switches.is_asked_on.store(true, Ordering::Relaxed);
-    for (round, outcome) in [(1, Outcome::Written), (2, Outcome::Landed)] {
+    pair::waiting(&repo, case)?;
+    for (round, outcome) in [(2, Outcome::Written), (3, Outcome::Landed)] {
         symbiote_service::run(&repo, &settings, &stage)?;
         assert_eq!(repo.last_run()?, round);
         assert_eq!(repo.inspect(round, false)?["outcome"], json!(outcome));
@@ -1047,7 +1049,16 @@ fn single(case: Sample) -> Result<()> {
         seen.switches.is_down.store(false, Ordering::Relaxed);
         seen.wake()?;
         assert_eq!(seen.until("complete")?["wait_secs"], DAY_SECS);
-        assert_eq!(repo.last_run()?, 3);
+        assert_eq!(repo.last_run()?, 6);
+        for id in [4, 5] {
+            let derived = repo.inspect(id, false)?;
+            assert_eq!(derived["stages"][0]["action"], "derive");
+            assert_eq!(derived["outcome"], "no_finding");
+        }
+        let continued = repo.inspect(6, false)?;
+        assert_eq!(continued["stages"][0]["action"], "baseline");
+        assert_eq!(continued["stages"][1]["action"], "hunt");
+        assert_eq!(continued["outcome"], "no_finding");
         Ok(())
     })
 }
@@ -1078,10 +1089,11 @@ fn unattended(case: Sample) -> Result<()> {
         assert_eq!(seen.until("paused")?["wait_secs"], DAY_SECS);
         idle::until("old copies to go", || !old.iter().any(|path| path.exists()))?;
         assert_eq!(repo.last_run()?, 0, "worked in a pause");
+        pair::submit(&repo, case)?;
         repo.pause(false)?;
         seen.wake()?;
         assert!(seen.rests()?);
-        assert_eq!((repo.last_run()?, repo.hunts_today()?), (2, 1));
+        assert_eq!((repo.last_run()?, repo.hunts_today()?), (3, 1));
         assert_eq!(repo.approvals()?.len(), 1, "lost a finished fix");
         add(&repo, "other.py", case.source)?;
         seen.switches.is_fruitless.store(true, Ordering::Relaxed);
@@ -1094,7 +1106,7 @@ fn unattended(case: Sample) -> Result<()> {
         a_day_later(&repo)?;
         seen.wake()?;
         assert_eq!(seen.until("complete")?["wait_secs"], DAY_SECS);
-        assert_eq!(repo.last_run()?, 3, "no round on a new day");
+        assert_eq!(repo.last_run()?, 4, "no round on a new day");
         Ok(())
     })
 }
@@ -1137,6 +1149,7 @@ fn muddled(case: Sample) -> Result<()> {
         let dir = tempdir()?;
         let repo = Arc::new(init(dir.path(), case)?);
         add(&repo, "other.py", case.source)?;
+        pair::waiting(&repo, case)?;
         attached(stop!(), &repo, true, rounds, |seen| {
             seen.until("sandbox_unavailable")?;
             let is_fruitless = &seen.switches.is_fruitless;
@@ -1147,7 +1160,7 @@ fn muddled(case: Sample) -> Result<()> {
             let told = seen.until("ready")?;
             assert_eq!(told["wait_secs"], 0, "left a broken round for later");
             assert!(seen.rests()?);
-            assert_eq!(repo.last_run()?, u64::from(rounds) + 1);
+            assert_eq!(repo.last_run()?, u64::from(rounds) + 2);
             assert_eq!(repo.approvals()?.len(), 1);
             assert!(repo.working()?.is_empty(), "a broken round keeps its file");
             assert!(repo.unfinished()?.is_empty(), "forgot a broken round");
@@ -1174,6 +1187,7 @@ fn broken_beside(case: Sample) -> Result<()> {
         }
         assert!(!seen.switches.is_muddled.load(Ordering::Relaxed));
         assert_eq!(repo.working()?.first().map(|run| run.id), Some(1));
+        pair::submit(&repo, case)?;
         seen.switches.is_held.store(false, Ordering::Relaxed);
         seen.until("ready")?;
         let sql = "SELECT json_array(id, record ->> '$.started_ms', record ->> '$.finished_ms')
@@ -1212,6 +1226,7 @@ fn followed(case: Sample) -> Result<()> {
             assert_eq!(next.until("finished")?["run"]["id"], 2);
             assert_eq!(repo.working()?.first().map(|run| run.id), Some(1));
             assert_eq!(repo.leaving()?, BTreeSet::from([1]));
+            pair::submit(&repo, case)?;
             seen.switches.is_held.store(false, Ordering::Relaxed);
             next.until("ready")?;
             assert!(repo.leaving()?.is_empty());
@@ -1340,6 +1355,7 @@ fn inherited(case: Sample) -> Result<()> {
 fn abandoned(case: Sample) -> Result<()> {
     let dir = tempdir()?;
     let repo = Arc::new(init(dir.path(), case)?);
+    pair::waiting(&repo, case)?;
     let team = Team {
         model: resume::AnyStage(case, "supported"),
         sandbox: Checks(case),
@@ -1381,6 +1397,7 @@ fn handed_in(case: Sample) -> Result<()> {
         assert_eq!(repo.hunts_today()?, 1, "counted a search");
         let working: Vec<_> = repo.working()?.iter().map(|run| run.id).collect();
         assert_eq!(working.first(), Some(&1), "waited for the long hunt");
+        pair::submit(&repo, case)?;
         seen.switches.is_held.store(false, Ordering::Relaxed);
         seen.until("ready")?;
         assert_eq!(repo.inspect(2, false)?["run"]["row"], told["id"]);
@@ -1391,12 +1408,13 @@ fn handed_in(case: Sample) -> Result<()> {
 fn disk_wait(case: Sample) -> Result<()> {
     let dir = tempdir()?;
     let repo = Arc::new(init(dir.path(), case)?);
+    pair::waiting(&repo, case)?;
     attached(stop!(), &repo, true, 1, |seen| {
         seen.until("sandbox_unavailable")?;
         seen.switches.fill_disk.store(true, Ordering::Relaxed);
         seen.switches.is_down.store(false, Ordering::Relaxed);
         seen.wake()?;
-        assert_eq!(seen.until("dispatch")?["id"], 1);
+        assert_eq!(seen.until("dispatch")?["id"], 2);
         let notice = seen.until(Unavailable::FULL.0)?;
         assert!(
             notice["message"]
@@ -1408,7 +1426,7 @@ fn disk_wait(case: Sample) -> Result<()> {
         idle::until("a second look at the disk", || {
             seen.switches.waits.load(Ordering::Relaxed) > 0
         })?;
-        assert_eq!(repo.last_run()?, 1);
+        assert_eq!(repo.last_run()?, 2);
         assert!(repo.working()?.is_empty(), "the first step never finished");
         assert!(repo.approvals()?.is_empty(), "worked on a full disk");
         assert!(seen.heard.try_iter().all(|v| v["event"] == "finished"));
@@ -1432,7 +1450,7 @@ fn crowded(case: Sample) -> Result<()> {
         seen.switches.is_held.store(true, Ordering::Relaxed);
         seen.switches.is_down.store(false, Ordering::Relaxed);
         seen.wake()?;
-        seen.until("reserved")?;
+        let target = seen.until("reserved")?["path"].take();
         let elsewhere = Origin {
             project: "elsewhere".into(),
             run: 1,
@@ -1451,6 +1469,12 @@ fn crowded(case: Sample) -> Result<()> {
             assert_eq!(seen.until("dispatch")?["action"], "hunt", "an empty place");
         }
         assert_eq!(repo.working()?.len(), 2);
+        let paths = [case.path, "other/clamp.py", "third/clamp.py"];
+        let path = paths
+            .into_iter()
+            .find(|path| target == *path)
+            .context("unknown path")?;
+        pair::submit(&repo, Sample { path, ..case })?;
         seen.switches.is_held.store(false, Ordering::Relaxed);
         assert!(seen.rests()?);
         assert!(!repo.approvals()?.is_empty(), "the find got no place");
@@ -1515,6 +1539,7 @@ fn beside_proof(case: Sample) -> Result<()> {
         assert_eq!(seen.until("dispatch")?["action"], "prove");
         assert_eq!(seen.until("dispatch")?["action"], "hunt");
         assert_eq!(repo.working()?[0].action, Action::Prove);
+        pair::submit(&repo, case)?;
         seen.switches.holds_proof.store(false, Ordering::Relaxed);
         assert!(seen.rests()?);
         Ok(())
@@ -1524,6 +1549,7 @@ fn beside_proof(case: Sample) -> Result<()> {
 fn out_of_money(case: Sample) -> Result<()> {
     let dir = tempdir()?;
     let repo = Arc::new(init(dir.path(), case)?);
+    pair::waiting(&repo, case)?;
     attached(stop!(), &repo, true, 1, |seen| {
         seen.until("sandbox_unavailable")?;
         seen.switches.is_costly.store(true, Ordering::Relaxed);
@@ -1632,13 +1658,16 @@ fn switched(case: Sample) -> Result<()> {
         let paths: Vec<_> = paths.into_iter().filter(|path| hunt != *path).collect();
         assert_eq!(seen.until("dispatch")?["action"], "hunt");
         report(&repo, "one limit", Some(paths[0]), Some(case.probe.into()))?;
+        let partner = |path| pair::submit(&repo, Sample { path, ..case });
+        partner(paths[0])?;
         idle::until("a merge", || old.merges.load(Ordering::Relaxed) == 1)?;
         old.holds_verify.store(true, Ordering::Relaxed);
         let probe = format!("{}\nthird = 1", case.probe);
         report(&repo, "a second limit", Some(paths[1]), Some(probe))?;
+        partner(paths[1])?;
         idle::until("a verification", || {
             repo.active_steps()
-                .is_ok_and(|steps| steps.contains(&(3, Action::Verify)))
+                .is_ok_and(|steps| steps.contains(&(4, Action::Verify)))
         })?;
         let notice = repo.state_dir.join("service.json");
         let saved = fixture_bytes(&notice)?;
@@ -1648,7 +1677,7 @@ fn switched(case: Sample) -> Result<()> {
         symbiote_service::take_over(seen.home, &repo)?;
         seen.until("stopped")?;
         assert!(!seen.stop.load(Ordering::Relaxed));
-        assert_eq!(repo.inherited()?, (BTreeSet::from([1, 2, 3]), Some(2)));
+        assert_eq!(repo.inherited()?, (BTreeSet::from([1, 2, 4]), Some(2)));
         let pace = Pace::acquire_in(seen.home, None)?;
         let second = pace.send("any", None)?.ok().context("lost a request")?;
         assert!(pace.send("any", None)?.is_err(), "ignored the old request");
@@ -1673,7 +1702,7 @@ fn switched(case: Sample) -> Result<()> {
 
 fn overlap(seen: &Loop<'_>, next: &Loop<'_>) -> Result<()> {
     let repo = seen.repo;
-    assert_eq!(next.until("dispatch")?["id"], 4);
+    assert_eq!(next.until("dispatch")?["id"], 6);
     assert_eq!(repo.leaving()?.len(), 3);
     let active = "SELECT json_quote(id) FROM request WHERE run = 1 AND next_ms IS NULL
         AND charge IS NULL";
@@ -1690,7 +1719,7 @@ fn overlap(seen: &Loop<'_>, next: &Loop<'_>) -> Result<()> {
     assert_eq!(seen.switches.merges.load(Ordering::Relaxed), 1);
     assert_eq!(next.switches.merges.load(Ordering::Relaxed), 0);
     assert!(fixes(repo, true)?.contains(&2) || repo.inspect(2, false)?["delivery"].is_object());
-    for (id, action, result) in [(1, "hunt", "found"), (3, "verify", "passed")] {
+    for (id, action, result) in [(1, "hunt", "found"), (4, "verify", "passed")] {
         let run = repo.inspect(id, false)?;
         let stages = run["stages"].as_array().context("missing stages")?;
         let done: Vec<_> = stages
@@ -1717,6 +1746,7 @@ fn checked_while_working(case: Sample, local: bool) -> Result<()> {
     if local {
         rebase::project::local_policy(&repo)?;
     }
+    pair::waiting(&repo, case)?;
     let mut team = Team {
         model: resume::AnyStage(case, "supported"),
         sandbox: Checks(case),
@@ -1775,6 +1805,7 @@ fn restarted(case: Sample) -> Result<()> {
     add(&origin, "note.md", "a change")?;
     let connected = connected(&origin)?;
     let repo = Arc::new(connected.repo.clone());
+    pair::waiting(&repo, case)?;
     attached(stop!(), &repo, false, 1, |seen| {
         seen.until("ready")?;
         Ok(())
@@ -1825,8 +1856,10 @@ fn delivered(case: Sample) -> Result<()> {
     let origin = init(dir.path(), case)?;
     let connected = connected(&origin)?;
     let repo = Arc::new(connected.repo.clone());
+    pair::waiting(&repo, case)?;
     attached(stop!(), &repo, false, 1, |seen| {
         signs_in(seen)?;
+        let proposal = repo.deliveries()?[0].run.context("missing run")?;
         assert!(!seen.rests()?, "forgot a finished fix");
         add(&origin, "other.py", case.source)?;
         seen.switches.is_reachable.store(true, Ordering::Relaxed);
@@ -1839,7 +1872,7 @@ fn delivered(case: Sample) -> Result<()> {
                 keeps_quiet(seen)?;
             }
         }
-        let run = repo.inspect(repo.last_run()?, false)?;
+        let run = repo.inspect(proposal, false)?;
         assert_eq!(run["outcome"], "landed", "{}", run["prior_attempts"]);
         assert_ne!(run["prior_attempts"], Value::Null, "moved without a check");
         let approved = "SELECT json_array(state, outcome) FROM line WHERE kind = 'approval'";

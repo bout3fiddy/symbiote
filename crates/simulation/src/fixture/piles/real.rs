@@ -1,7 +1,7 @@
 use super::*;
 use symbiote_providers::{catalog::QWEN, sandbox::Unavailable};
 
-const FAR: &str = "import { late } from \"./other\"\n\
+pub(super) const FAR: &str = "import { late } from \"./other\"\n\
     export const one = 1 + late.one\n\
     export const a = 0\nexport const b = 0\nexport const c = 0\nexport const d = 0\n\
     export const e = 0\nexport const f = 0\nexport const g = 0\nexport const h = 0\n\
@@ -59,7 +59,10 @@ pub(super) fn replay() -> Result<()> {
     abreast(&ways, |way| {
         apart(&repo, way).with_context(|| format!("listed bug: {way}"))
     })?;
-    earlier(&repo).context("an earlier repair in the file of a listed bug")?;
+    abreast(&[true, false], |is_alone| {
+        let told = earlier(&repo, *is_alone);
+        told.with_context(|| format!("an earlier repair in a listed file, alone: {is_alone}"))
+    })?;
     for shift in 1..TITLES.len() {
         let dir = tempdir()?;
         let copy = duplicate(&repo.root, dir.path())?;
@@ -80,7 +83,7 @@ pub(super) fn replay() -> Result<()> {
     })?;
     type Play = (Vec<(usize, Quirk)>, Option<&'static str>, &'static [usize]);
     let plays: [Play; 8] = [
-        (vec![(1, Wrong("two"))], None, &[3, 1]),
+        (vec![(1, Wrong("two"))], None, &[3, 2]),
         (vec![(1, Misnumbered), (2, Cut)], None, &[3, 3]),
         (vec![(1, Unfixed("one")), (1, Open("three"))], None, &[3, 2]),
         (vec![(1, Unfixed("two")), (1, Open("three"))], None, &[3, 2]),
@@ -148,21 +151,30 @@ fn unseen(source: &Repo) -> Result<()> {
     let dir = tempdir()?;
     let repo = duplicate(&source.root, dir.path())?;
     crate::delivery::preflight(&repo)?;
-    tell(&repo, FAR, &ordinary()[2..])?;
-    ready(&repo, vec![], &[1])?;
+    tell(&repo, FAR, &[ordinary()[2], ("a", Severity::Medium)])?;
+    ready(&repo, vec![], &[2])?;
     let merged = "UPDATE line SET body = json_set(body, '$.merged_nr', 1,
         '$.phase', json_object('monitoring', body ->> '$.commit'))
         WHERE kind = 'approval'";
     assert_eq!(repo.write(merged, [])?, 1);
     under_rule(&repo)?;
     tell_apart(&repo, &ordinary()[..2])?;
-    prove(&repo, &mut team(vec![])?, 2)?;
-    let mut emit = |_| {};
-    let mut controller = super::super::intent::controller(&repo, &mut emit);
+    prove(&repo, &mut team(vec![])?, 3)?;
+    let mut controller = Controller {
+        repo: &repo,
+        options: hunting(0),
+        emit: &mut |_| {},
+    };
     let task = controller.pick(&mut Held::new(), MODELS)?;
-    let task = task.context("no writer")?;
-    assert_eq!(repo.inspect(task.run, false)?["title"], "two");
-    assert_eq!(left(&repo)?.last().context("no repair")?.waited.len(), 1);
+    assert!(
+        task.is_none(),
+        "work with an unavailable partner: {:?}",
+        repo.working()?
+    );
+    assert_eq!(left(&repo)?.len(), 1);
+    let chunks = repo.piles()?.chunks;
+    assert_eq!(chunks.len(), 1);
+    assert_eq!(chunks[&1], [1, 2]);
     Ok(())
 }
 
@@ -258,6 +270,8 @@ fn returned(source: &Repo, way: &str) -> Result<()> {
     team.model.reviewed.clear();
     team.model.cases.clear();
     finish(&repo, &mut team)?;
+    join(&repo, &mut team, "one")?;
+    assert_eq!(team.model.drafted, [3, 3, 2, 2]);
     all_landed(&repo)?;
     for title in TITLES {
         assert!(team.model.reviewed.iter().any(|name| name == title));
@@ -297,7 +311,8 @@ fn rule(title: &str) -> String {
 fn each_learnt(repo: &Repo) -> Result<()> {
     let rules = listed(repo, Kind::Behaviour)?;
     let bugs = listed(repo, Kind::Bug)?;
-    assert_eq!(bugs.len(), TITLES.len());
+    let is_own = |bug: &&Row| TITLES.contains(&&*bug.words);
+    assert_eq!(bugs.iter().filter(is_own).count(), TITLES.len());
     for bug in &bugs {
         let own = rules.iter().filter(|row| row.parent == Some(bug.id));
         let own: Vec<_> = own.map(|row| &*row.words).collect();
@@ -378,6 +393,9 @@ fn play(
         wake(&repo)?;
     }
     assert!(moves.is_none(), "main never moved");
+    if let [(_, Wrong(title))] = quirks {
+        join(&repo, &mut team, title)?;
+    }
     assert_eq!(team.model.drafted, drafted);
     let left = &team.model.quirks;
     assert!(left.is_empty(), "{} answers never given", left.len());
@@ -579,17 +597,32 @@ fn challenge(
     Ok(())
 }
 
-fn earlier(source: &Repo) -> Result<()> {
+fn earlier(source: &Repo, is_alone: bool) -> Result<()> {
     let dir = tempdir()?;
     let repo = duplicate(&source.root, dir.path())?;
     under_rule(&repo)?;
-    tell_apart(&repo, &ordinary()[2..])?;
-    ready(&repo, vec![], &[1])?;
+    let bugs = match is_alone {
+        true => vec![("three", Severity::Critical)],
+        false => vec![ordinary()[2], ("a", Severity::Medium)],
+    };
+    tell_apart(&repo, &bugs)?;
+    let (run, _) = ready(&repo, vec![], &[bugs.len()])?;
+    let stages = repo.inspect(run, false)?["stages"].take();
+    let stages = stages.as_array().context("no stages")?;
+    let review = stages.iter().rfind(|stage| stage["action"] == "review");
+    let review = review.context("no review")?;
+    assert_eq!(review["result"], "approved");
+    assert!(review.to_string().contains("range.ts reaches ten."));
     repo.land_latest()?.context("nothing landed")?;
-    let bug = listed(&repo, Kind::Bug)?.pop().context("missing bug")?;
+    let bugs = listed(&repo, Kind::Bug)?;
+    let bug = bugs
+        .iter()
+        .find(|row| row.words == "three")
+        .context("missing bug")?;
     let file = repo.case_file(bug.id)?;
     assert_eq!(file["edits"][0]["why"], "Values in range.ts fall short.");
-    assert_eq!(file["edits"][0]["now"], "range.ts reaches ten.");
+    let now = is_alone.then(|| json!("range.ts reaches ten."));
+    assert_eq!(file["edits"][0].get("now"), now.as_ref());
     let source = || fixture_text(repo.root.join("range.ts"));
     assert!(source()?.contains(MENDED));
     tell_apart(&repo, &ordinary()[..2])?;
@@ -597,6 +630,9 @@ fn earlier(source: &Repo) -> Result<()> {
     ready(&repo, vec![(1, Breaks)], &[2, 2])?;
     repo.land_latest()?.context("nothing landed")?;
     assert!(source()?.contains(MENDED), "an earlier bug is back");
+    if !is_alone {
+        return Ok(());
+    }
     incomplete(&repo, bug.id, bug.run.context("no run")?)
 }
 
@@ -881,11 +917,17 @@ fn parted(source: &Repo, out: &'static str) -> Result<()> {
         assert_eq!(settled, ("landed".into(), 1));
     }
     finish(&repo, &mut team)?;
+    join(&repo, &mut team, out)?;
     for bug in listed(&repo, Kind::Bug)? {
         assert_eq!(bug.outcome, Some(Outcome::Landed), "{}", bug.words);
     }
-    assert_eq!(team.model.drafted, [3, 1], "an approved part was lost");
+    assert_eq!(team.model.drafted, [3, 2], "an approved part was lost");
     let own = team.model.cases.last().context("no correction")?;
+    split_history(own, out, is_lead);
+    Ok(())
+}
+
+fn split_history(own: &Value, out: &str, is_lead: bool) {
     let told = &own["earlier_failures"][0];
     let found = told["found"].to_string();
     assert!(found.contains("a second limit"), "{told}");
@@ -896,7 +938,16 @@ fn parted(source: &Repo, out: &'static str) -> Result<()> {
         let is_there = patch.contains(&format!("-export const {title} "));
         assert_eq!(is_there, *title == out, "{patch}");
     }
-    Ok(())
+}
+
+fn join(repo: &Repo, team: &mut impl Workers, title: &str) -> Result<()> {
+    let waiting = repo.piles()?.piles;
+    assert_eq!(waiting.len(), 1, "{title} is not waiting");
+    assert_eq!(waiting[0].why, Why::Early);
+    assert_eq!(waiting[0].bugs.len(), 1);
+    assert_eq!(repo.inspect(waiting[0].bugs[0].run, false)?["title"], title);
+    tell(repo, FAR, &[("p", Severity::Medium)])?;
+    finish(repo, team)
 }
 
 fn finish(repo: &Repo, team: &mut impl Workers) -> Result<()> {
@@ -932,7 +983,11 @@ impl Model for Voice {
             let payload = merge_payload(&request)?;
             let told = payload["instructions"].as_str().unwrap_or_default();
             if told.contains("SKEPTICAL REFUTATION") {
-                let yes = json!({"approve":true,"reason":"supported","summary":OLD});
+                let title = payload["evidence"]["claim"]["title"]
+                    .as_str()
+                    .context("no title")?;
+                let why = format!("{OLD} Check {title}.");
+                let yes = json!({"approve":true,"reason":"supported","summary":why});
                 return Ok(response(yes));
             }
             let evidence = &payload["evidence"];
@@ -959,6 +1014,10 @@ impl Model for Voice {
                     assert_eq!(bug["bug"], nr);
                     assert_eq!(claim["probe"], probe(title, self.is_cached));
                     assert!(bug["failure"].is_string());
+                    let reasons = bug["judge_reasons"].as_array().context("no reasons")?;
+                    let why = format!("{OLD} Check {title}.");
+                    assert!(!reasons.is_empty());
+                    assert!(reasons.iter().all(|reason| reason == &why));
                 }
             } else if evidence["claim"].is_object() {
                 assert!(told.contains("Fix ONLY the single proven"));

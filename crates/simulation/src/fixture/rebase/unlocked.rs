@@ -265,6 +265,7 @@ fn new_policy(case: Sample) -> Result<()> {
             }
         },
     };
+    pair::waiting(&repo, case)?;
     let run = controller.round(&mut script(case)?)?.context("no run")?;
     assert_eq!(run.outcome, Outcome::Ready);
     let policy = json!(repo.github_policy()?);

@@ -314,9 +314,6 @@ pub fn replay(repo: &Repo, id: u64) -> Result<Value> {
         .to_owned();
     let mut host = host(base.head.clone(), head.clone());
     let dir = &repo.state_dir;
-    let raw = repo.inspect(id, true)?;
-    let handed_over = json!(repo.approvals()?.first()).to_string();
-
     check_evidence(repo, id)?;
     let config = dir.join("github.json");
     assert!(
@@ -329,22 +326,19 @@ pub fn replay(repo: &Repo, id: u64) -> Result<Value> {
     assert!(repo.accept(id, || Ok(&mut host)).is_err());
     assert!(host.publishes == 0, "proposal-only write");
     fs::remove_file(policy)?;
-    let reset = || -> Result<()> {
-        let sql = "UPDATE line SET state = 'waiting', outcome = NULL, after_ms = 0,
-            body = ?1 ->> '$.body' WHERE kind = 'approval'";
-        assert_eq!(repo.write(sql, [&handed_over])?, 1);
-        keep(repo, &raw)
+    let fresh = || {
+        let dir = tempfile::tempdir()?;
+        let copy = crate::fixture::duplicate(&repo.root, dir.path())?;
+        assert_eq!(copy.approvals()?, repo.approvals()?);
+        Ok((dir, copy))
     };
-
-    check_verifier(repo, id, host.clone())?;
-    reset()?;
-    configure(repo)?;
-
-    reject_failed_delivery(repo, id, &host, &reset)?;
-    replay_lost_replies(repo, id, &mut host, &head)?;
-    assert!(repo.base()? == base);
-    assert!(repo.recent()?[0].outcome == Outcome::Landed);
-    reset()?;
+    let (_dir, verifier) = fresh()?;
+    check_verifier(&verifier, id, host.clone())?;
+    reject_failed_delivery(id, &host, &fresh)?;
+    let (_dir, delivered) = fresh()?;
+    replay_lost_replies(&delivered, id, &mut host, &head)?;
+    assert_eq!(delivered.base()?, base);
+    assert_eq!(delivered.recent()?[0].outcome, Outcome::Landed);
     fs::remove_file(config)?;
     Ok(json!({
         "publishes": host.publishes,
@@ -460,11 +454,11 @@ fn check_verifier(repo: &Repo, id: u64, mut host: Host) -> Result<()> {
 }
 
 fn reject_failed_delivery(
-    repo: &Repo,
     id: u64,
     host: &Host,
-    reset: &impl Fn() -> Result<()>,
+    fresh: &impl Fn() -> Result<(tempfile::TempDir, Repo)>,
 ) -> Result<()> {
+    let (_dir, repo) = fresh()?;
     let mut failed = host.clone();
     failed.disconnect = false;
     assert!(
@@ -474,7 +468,7 @@ fn reject_failed_delivery(
     assert_eq!(repo.deliveries()?.len(), 1);
     let fix = repo.approvals()?[0].id;
     repo.refuse(fix, ("It is too wide.", false), || Ok(&mut failed))?;
-    reset()?;
+    let (_dir, repo) = fresh()?;
     let mut red = failed.clone();
     assert_eq!(repo.approvals()?.len(), 1);
     repo.accept(id, || Ok(&mut red))?;
@@ -493,20 +487,19 @@ fn reject_failed_delivery(
     red.gate = Gate::Failed;
     assert!(repo.accept(id, || Ok(&mut red))?["delivery"]["gate"] == "failed");
     assert!(repo.inbox(8)?["items"][0]["reason"] == "post_merge_failed");
-    reset()?;
+    let (_dir, repo) = fresh()?;
     repo.accept(id, || Ok(&mut failed))?;
-    for (gate, outcome) in [
-        (Gate::Failed, json!(null)),
-        (Gate::Passed, json!(null)),
-        (Gate::Failed, json!(null)),
-        (Gate::Passed, json!(null)),
-        (Gate::Failed, json!("rejected")),
-    ] {
+    for gate in [Gate::Failed, Gate::Passed, Gate::Failed, Gate::Passed] {
         failed.gate = gate;
-        assert!(repo.accept(id, || Ok(&mut failed))?["outcome"] == outcome);
+        let result = repo.accept(id, || Ok(&mut failed))?;
+        assert!(result["outcome"].is_null());
     }
+    failed.gate = Gate::Failed;
+    let result = repo.accept(id, || Ok(&mut failed))?;
+    assert!(result["outcome"].is_null());
+    assert_eq!(result["pending"]["phase"], "preparing");
+    let split = "SELECT body -> '$.split' FROM line WHERE kind = 'approval' AND run = ?1";
+    assert_eq!(repo.read::<bool>(split, [id])?, [true]);
     assert!(failed.merges == 0);
-    reset()?;
-
     Ok(())
 }

@@ -87,7 +87,9 @@ fn round_of(
             }
         },
     }
-    .round(&mut team)?
+    .continue_round(&mut team, (0, Held::new()), |_, _, held| {
+        pair::join(repo, held)
+    })?
     .context("missing run")?;
     Ok((run.outcome, actions, team.model.hunters))
 }
@@ -133,6 +135,7 @@ fn named() -> Result<()> {
         assert!(told.is_err(), "took a test of {size} bytes");
     }
     assert!(reports(&repo, None)?.is_empty(), "kept a refused report");
+    pair::waiting(&repo, case)?;
     let lead = Sample {
         path: "other.ts",
         ..case
@@ -145,7 +148,7 @@ fn named() -> Result<()> {
     let (end, actions, hunters) = search(&repo, || Reporter::new(&repo, case))?;
     assert_eq!((end, actions[0]), (Outcome::Ready, Action::Hunt));
     assert_eq!(hunters.len(), 1);
-    let fix = repo.last_run()?;
+    let fix = repo.approvals()?[0].run.context("missing ready fix")?;
     assert_eq!(repo.inspect(fix, false)?["run"]["target"], case.path);
     assert_eq!(open_bugs(&repo, false)?.len(), 1, "worked off a lead first");
     let bugs = reports(&repo, None)?;
@@ -154,7 +157,7 @@ fn named() -> Result<()> {
     };
     assert_eq!(
         (&bug["state"], &bug["runs"]),
-        (&json!("ready"), &json!([1, 2, fix]))
+        (&json!("ready"), &json!([2, 3, fix]))
     );
     assert_eq!(bug["title"], "upper bound");
     let same = report(&repo, WORDS, Some(case.path), None)?;
@@ -169,11 +172,11 @@ fn named() -> Result<()> {
     assert_eq!(repo.write(fixed, [fix])?, 1);
     repo.done(fix, None, Some(&repo.base()?.head), None)?;
     let later = "UPDATE run SET record = json_set(record, '$.run.row',
-        (SELECT id FROM line WHERE kind = 'behaviour')) WHERE id = 1";
+        (SELECT id FROM line WHERE kind = 'behaviour')) WHERE id = 2";
     assert_eq!(repo.write(later, [])?, 1);
     let over = &reports(&repo, None)?[0];
     let own = (&over["state"], &over["runs"]);
-    assert_eq!(own, (&json!("landed"), &json!([2, fix])), "a rule's looks");
+    assert_eq!(own, (&json!("landed"), &json!([3, fix])), "a rule's looks");
     let left = repo.offered(now_ms()?)?;
     assert!(left.iter().all(|row| row.rank == Rank::Own));
     let again = report(&repo, WORDS, Some(case.path), None)?;
@@ -406,7 +409,7 @@ fn rediscovered() -> Result<()> {
     let mut crew = hunt::Crew::new(&[], "no edit");
     crew.severity = Some(symbiote_core::Severity::High);
     assert_eq!(hunt::work_as(&repo, crew)?.0, Outcome::NoRepair);
-    resume::charge_repair(&repo, symbiote_core::Severity::High.limit_nano_usd())?;
+    resume::charge_run(&repo, 1, symbiote_core::Severity::High.limit_nano_usd())?;
     let before = repo.above(id)?;
     let attempts = repo.case_file(id)?["attempts"].clone();
     report(&repo, WORDS, None, None)?;
@@ -428,8 +431,10 @@ fn sleeping_child(dir: &Path, case: Sample) -> Result<(Repo, Value, Row)> {
     let mut crew = hunt::Crew::new(&[hunt::found("upper bound", case.probe)], "no edit");
     crew.severity = Some(symbiote_core::Severity::High);
     assert_eq!(hunt::work_as(&repo, crew)?.0, Outcome::NoRepair);
-    resume::charge_repair(&repo, symbiote_core::Severity::High.limit_nano_usd())?;
-    let child = repo.rows(Some(Kind::Bug), None)?.remove(0);
+    resume::charge_run(&repo, 3, symbiote_core::Severity::High.limit_nano_usd())?;
+    let rows = repo.rows(Some(Kind::Bug), None)?;
+    let child = rows.into_iter().find(|row| row.run == Some(3));
+    let child = child.context("missing child")?;
     assert!(child.bug()?.rest_until_ms.is_some());
     assert_eq!(reports(&repo, None)?[0]["state"], "waiting");
     Ok((repo, parent, child))
@@ -486,7 +491,8 @@ fn resting() -> Result<()> {
     assert_eq!(repeated["id"], parent["id"]);
     assert_eq!(repo.offered(now_ms()?)?[0].id, child.id);
     assert_eq!(round(&repo, Reporter::new(&repo, case))?.0, Outcome::Ready);
-    assert_eq!(repo.land_run(repo.last_run()?)?.outcome, Outcome::Landed);
+    let fix = repo.approvals()?[0].run.context("missing fix")?;
+    assert_eq!(repo.land_run(fix)?.outcome, Outcome::Landed);
     let answered = &reports(&repo, None)?[0];
     assert_eq!(answered["id"], parent["id"]);
     assert_eq!(answered["state"], "landed");
@@ -823,6 +829,7 @@ fn crowded() -> Result<()> {
     let case = sample(Runtime::Bun);
     let dir = tempdir()?;
     let repo = start(dir.path(), case)?;
+    pair::waiting(&repo, case)?;
     let oldest = report(&repo, WORDS, Some(case.path), None)?;
     let crowd = "WITH RECURSIVE nr(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM nr WHERE n < ?1)
         INSERT OR IGNORE INTO line (kind, same, words, added_by, body)
@@ -838,7 +845,7 @@ fn crowded() -> Result<()> {
         let ends = reports.into_iter().map(|report| report.join());
         ends.for_each(|end| end.expect("a reporter stopped").expect("a report was lost"));
     });
-    assert_eq!(repo.bug_counts()?["open"], 1 + CROWD + REPORTERS / 4);
+    assert_eq!(repo.bug_counts()?["open"], 2 + CROWD + REPORTERS / 4);
     let (mut seen, mut before) = (0, None);
     for _ in 0..=CROWD {
         let page = reports(&repo, before)?;
@@ -852,8 +859,8 @@ fn crowded() -> Result<()> {
     assert_eq!(seen, 1 + CROWD / 2 + REPORTERS / 4, "a report vanished");
     let (end, _, _) = search(&repo, || Reporter::new(&repo, case))?;
     assert_eq!(end, Outcome::Ready);
-    assert_eq!(repo.inspect(1, false)?["run"]["row"], oldest["id"]);
-    repo.write(crowd, [OPEN_MAX as usize - 2 - REPORTERS / 4])?;
+    assert_eq!(repo.inspect(2, false)?["run"]["row"], oldest["id"]);
+    repo.write(crowd, [OPEN_MAX as usize - 3 - REPORTERS / 4])?;
     for _ in 0..2 {
         assert_eq!(repo.bug_counts()?["open"], OPEN_MAX);
         let refused = report(&repo, "one too many", None, None);
@@ -869,10 +876,23 @@ fn passed_over() -> Result<()> {
     let case = sample(Runtime::Bun);
     let dir = tempdir()?;
     let repo = start(dir.path(), case)?;
-    report(&repo, WORDS, Some(case.path), Some(case.probe.to_owned()))?;
+    let bug = report(&repo, WORDS, Some(case.path), Some(case.probe.to_owned()))?;
+    let (path, line) = (case.path, case.source.trim_end());
+    let fixed = line.replace(case.before, case.after);
+    let patch = format!("--- a/{path}\n+++ b/{path}\n@@ -1 +1 @@\n-{line}\n+{fixed}\n");
+    repo.tell(&Told {
+        kind: Kind::Fix,
+        parent: bug["id"].as_u64(),
+        words: "Apply the upper bound".into(),
+        files: vec![],
+        test: None,
+        patch: Some(patch),
+        overrules: vec![],
+    })?;
     let (end, ..) = round(&repo, Reporter::new(&repo, case))?;
     assert_eq!(end, Outcome::Ready);
-    repo.done(1, None, None, Some("not wanted"))?;
+    let declined = repo.done(1, None, None, Some("not wanted"))?;
+    assert_eq!(declined.outcome, Outcome::Declined);
     let again = "WITH RECURSIVE nr(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM nr WHERE n < ?1)
         INSERT INTO line (kind, same, words, added_by, body)
         SELECT kind, n, 'again ' || n, added_by, body FROM nr, line WHERE kind = 'bug'";

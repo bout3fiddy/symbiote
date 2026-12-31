@@ -22,6 +22,7 @@ pub(super) fn recovery() -> Result<()> {
         },
         emit: &mut |_| {},
     };
+    pair::waiting(&repo, case)?;
     let mut waiting = Vec::new();
     for kind in ["length", "stop", "transport", "timeout"] {
         let mut team = Team {
@@ -36,23 +37,12 @@ pub(super) fn recovery() -> Result<()> {
         let data = repo.inspect(run.ticket.id, false)?;
         let retry = matches!(kind, "transport" | "timeout");
         let stages = if retry { "prior_attempts" } else { "stages" };
-        let stage = data[stages]
-            .as_array()
-            .and_then(|a| a.last())
-            .context("no stage")?;
-        assert!(stage["result"] == "error");
-        assert!(stage["action"] == "hunt", "wrong failure");
-        if kind == "length" {
-            assert!(stage["meter"]["calls"][0]["finish_reason"] == "length");
-            assert!(
-                stage["meter"]["calls"][0]["output_tokens"] == 8192,
-                "billing lost"
-            );
-        }
+        check_fault(&data[stages], kind)?;
         if retry {
-            let [left] = &repo.unfinished()?[..] else {
+            let [waiting, left] = &repo.unfinished()?[..] else {
                 bail!("lost a hunt after {kind}")
             };
+            assert_eq!((waiting.id, waiting.after_ms), (1, u64::MAX));
             assert_eq!(left.id, run.ticket.id);
             assert_eq!(left.cut_offs, 1 + u32::from(kind == "timeout"));
             wake(&repo)?;
@@ -71,13 +61,30 @@ pub(super) fn recovery() -> Result<()> {
         sandbox: Disposable::new(case)?,
     };
     let next = ctl.round(&mut recover_team)?.context("no next job")?;
-    assert_eq!(repo.inspect(3, false)?["outcome"], "written");
+    assert_eq!(repo.inspect(4, false)?["outcome"], "written");
     let hunter = &recover_team.model.hunter;
     assert_eq!(
         next.outcome,
         Outcome::Ready,
         "next job stalled with {hunter}"
     );
+    Ok(())
+}
+
+fn check_fault(stages: &Value, kind: &str) -> Result<()> {
+    let stage = stages
+        .as_array()
+        .and_then(|a| a.last())
+        .context("no stage")?;
+    assert!(stage["result"] == "error");
+    assert!(stage["action"] == "hunt", "wrong failure");
+    if kind == "length" {
+        assert!(stage["meter"]["calls"][0]["finish_reason"] == "length");
+        assert!(
+            stage["meter"]["calls"][0]["output_tokens"] == 8192,
+            "billing lost"
+        );
+    }
     Ok(())
 }
 
@@ -129,6 +136,7 @@ impl Model for RecoverNext {
                 3 => self.case.fix(),
                 _ => bail!("unexpected call"),
             };
+            let answer = pair::answer(&merge_payload(&request)?, answer);
             self.calls += 1;
             Ok(json!({
                 "usage": {"input_tokens": 100, "output_tokens": 20},

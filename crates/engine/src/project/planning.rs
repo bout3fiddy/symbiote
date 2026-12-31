@@ -131,7 +131,13 @@ impl Repo {
         Ok(())
     }
 
-    pub(crate) fn can_join(&self, plan: &Plan, target: &str, run: u64) -> Result<bool> {
+    pub(crate) fn can_join(
+        &self,
+        plan: &Plan,
+        target: &str,
+        run: u64,
+        claim: &symbiote_core::Claim,
+    ) -> Result<bool> {
         assert!(run > 0);
         assert!(plan.editable.contains_key(&plan.target));
         if !plan.editable.contains_key(target) {
@@ -142,7 +148,20 @@ impl Repo {
         if plan.occupied(probe) || plan.hardening.contains_key(probe) {
             return Ok(false);
         }
-        if target == plan.target || !plan.retain_regression {
+        if let Some(path) = &claim.existing {
+            let test = recipe.test_command(path, Some(&claim.title));
+            if plan.kept_test.is_ok()
+                || !plan.context.contains(path)
+                || test.is_none()
+                || test != plan.recipe.test_command(path, Some(&claim.title))
+            {
+                return Ok(false);
+            }
+            let blob = format!("{}:{path}", plan.base.head);
+            let bytes = self.bytes(&["cat-file", "blob", &blob], vec![], crate::PROBE_BYTES_MAX)?;
+            return Ok(bytes == claim.probe.as_bytes());
+        }
+        if !plan.retain_regression || target == plan.target && plan.kept_test.is_ok() {
             return Ok(true);
         }
         let inventory = self.discover_base(plan.base.clone(), Some(recipe.runtime))?;

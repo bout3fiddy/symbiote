@@ -189,6 +189,7 @@ impl Model for Asked {
         let request = encode(input)?["messages"].to_string();
         let steps = [
             ("Fix ONLY the single proven", "repair"),
+            ("Repair each entry in evidence.bugs", "repair"),
             ("SKEPTICAL REFUTATION", "judge"),
             ("RAW PROPOSED", "review"),
         ];
@@ -216,7 +217,11 @@ fn worked(repo: &Repo) -> Result<(Outcome, Asked)> {
         options: options(),
         emit: &mut |_| {},
     };
-    let run = ctl.round(&mut team)?.context("missing run")?;
+    let run = ctl
+        .continue_round(&mut team, (0, Held::new()), |_, _, held| {
+            pair::join(repo, held)
+        })?
+        .context("missing run")?;
     Ok((run.outcome, team.model))
 }
 
@@ -445,9 +450,14 @@ fn not_its_own() -> Result<()> {
     let bug = symbiote(&repo, &["bug", REPORT])?["id"].to_string();
     proven(&repo, &bug)?;
     let mut held = Held::new();
-    for nr in 1..=7 {
+    use Action::{Judge, Prove, Repair, Verify};
+    let steps = [Prove, Judge, Repair, Verify, Verify, Repair, Verify, Repair];
+    for (nr, action) in (1..).zip(steps) {
+        pair::join(&repo, &held)?;
         let task = ctl.pick(&mut held, team.models())?.context("no work")?;
         let run = task.run;
+        assert_eq!(repo.working()?[0].action, action);
+        assert_eq!(run == 2, nr == 5);
         let ControlFlow::Continue(round) = ctl.work(task, &mut team)? else {
             bail!("ended at step {nr}")
         };
@@ -459,7 +469,7 @@ fn not_its_own() -> Result<()> {
                 &["add", "fix", HOW, "--parent", &bug, "--patch", &path],
             )?;
         }
-        if nr == 6 {
+        if nr == 7 {
             team.model = Asked(case, vec![], String::new(), true);
         }
     }
@@ -486,6 +496,7 @@ fn read_by_hand(is_wrong: bool) -> Result<()> {
         options: options(),
         emit: &mut |_| {},
     };
+    pair::waiting(&repo, case)?;
     let bug = symbiote(&repo, &["bug", REPORT])?["id"].to_string();
     proven(&repo, &bug)?;
     while listed(&repo, Kind::Fix)?.is_empty() {

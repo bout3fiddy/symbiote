@@ -41,6 +41,7 @@ test("preserves equal five", () => {
         };
         let mut held = Held::new();
         let ended = loop {
+            pair::join(&repo, &held)?;
             held.clear();
             if forget == fresh {
                 repo.write("DELETE FROM talk", [])?;
@@ -60,13 +61,8 @@ test("preserves equal five", () => {
         };
         assert_eq!(ended.outcome, Outcome::Ready);
         assert_eq!(team.model.turn, [7, 12][usize::from(reject_review)]);
-        let refused = "SELECT json_quote(count(*)) FROM line
-            WHERE kind = 'fix' AND outcome = 'rejected'";
-        assert_eq!(repo.read::<u64>(refused, [])?, [2 * reject_review as u64]);
-        let finder = "SELECT json_quote(body ->> '$.finder') FROM line WHERE kind = 'bug'";
-        assert_eq!(repo.read::<String>(finder, [])?, [MIMO]);
-        assert!(resume::apart(&repo, repo.last_run()?)? >= 3);
-        metered(&repo, &team.model.told)?;
+        confirmed(&repo, ended.ticket.id, reject_review)?;
+        metered(&repo, ended.ticket.id, &team.model.told)?;
         if forget == fresh {
             handoff(&repo, case)?;
         }
@@ -75,7 +71,18 @@ test("preserves equal five", () => {
     .map(drop)
 }
 
-fn metered(repo: &Repo, told: &[usize]) -> Result<()> {
+fn confirmed(repo: &Repo, id: u64, reject_review: bool) -> Result<()> {
+    let refused = "SELECT json_quote(count(*)) FROM line
+        WHERE kind = 'fix' AND outcome = 'rejected'";
+    assert_eq!(repo.read::<u64>(refused, [])?, [2 * reject_review as u64]);
+    let finder = "SELECT json_quote(body ->> '$.finder') FROM line
+        WHERE kind = 'bug' AND parent IS NOT NULL";
+    assert_eq!(repo.read::<String>(finder, [])?, [MIMO]);
+    assert!(resume::apart(repo, id)? >= 3);
+    Ok(())
+}
+
+fn metered(repo: &Repo, id: u64, told: &[usize]) -> Result<()> {
     let sql = "SELECT json_quote(count(*)) FROM stage, json_each(record, '$.meter.calls')
         WHERE value -> '$.case_bytes' IS NOT NULL OR value -> '$.member_severities' IS NOT NULL";
     assert_eq!(
@@ -83,7 +90,7 @@ fn metered(repo: &Repo, told: &[usize]) -> Result<()> {
         [0],
         "older readers reject the meter"
     );
-    let run = repo.inspect(repo.last_run()?, false)?;
+    let run = repo.inspect(id, false)?;
     let stages = run["stages"].as_array().context("missing stages")?;
     let repairs = stages.iter().filter(|stage| stage["action"] == "repair");
     let calls = repairs.flat_map(|stage| stage["meter"]["calls"].as_array().into_iter().flatten());
@@ -101,7 +108,7 @@ fn metered(repo: &Repo, told: &[usize]) -> Result<()> {
 fn handoff(repo: &Repo, case: Sample) -> Result<()> {
     let writers = "SELECT record -> '$.meter.model' FROM stage
         WHERE record ->> '$.action' = 'repair' AND record ->> '$.result' = 'proposed'
-        ORDER BY run, nr";
+        AND run IN (SELECT run FROM line WHERE kind = 'approval') ORDER BY run, nr";
     let writers = repo.read::<String>(writers, [])?;
     assert_eq!(writers, [ERGO; 3], "a refused writer goes on");
     rebase::interrupted::read_by_others(repo, case, &[MIMO, ERGO])
@@ -112,7 +119,8 @@ fn found_by(repo: &Repo, finder: &str) -> Result<()> {
     for sql in [
         "UPDATE stage SET record = json_set(record, '$.meter.model', ?1)
             WHERE record ->> '$.action' = 'hunt'",
-        "UPDATE line SET body = json_set(body, '$.finder', ?1) WHERE kind = 'bug'",
+        "UPDATE line SET body = json_set(body, '$.finder', ?1)
+            WHERE kind = 'bug' AND parent IS NOT NULL",
     ] {
         assert!(repo.write(sql, [finder])? <= 1);
     }
@@ -178,7 +186,7 @@ impl Model for CheckRetry {
                 }
                 _ => bail!("unexpected diagnostic turn {turn}"),
             };
-            Ok(response(answer))
+            Ok(response(pair::answer(&merge_payload(&q)?, answer)))
         })
     }
 }

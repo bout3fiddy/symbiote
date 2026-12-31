@@ -32,16 +32,20 @@ pub(super) fn replay() -> Result<()> {
         },
         emit: &mut |_| {},
     };
-    let r1 = controller.round(&mut team)?;
+    let r1 = controller.continue_round(&mut team, (0, Held::new()), |_, _, held| {
+        pair::join(&repo, held)
+    })?;
     let r1 = r1.context("missing phase 0 round")?;
     assert!(r1.outcome == Outcome::Ready);
     assert_eq!(team.model.turn, ASKED.len());
     let credits = [("hunt", GLM), ("judge", KIMI), ("repair", GLM)];
-    credited(&repo, 0, &credits)?;
+    credited(&repo, r1.ticket.id, &credits)?;
     let handed = [(ERGO, GLM), (ERGO, KIMI), (ERGO, GLM)];
-    stood_in(&repo, 0, &handed)?;
-    let last = r1.ticket.id;
+    stood_in(&repo, (0, r1.ticket.id), &handed)?;
+    let last = repo.last_run()?;
+    assert_eq!(last, r1.ticket.id + 1);
     land(&repo, Some(r1))?;
+    learning::derived(&mut controller, case)?;
     fs::write(&policy, r#"{"include":["other.ts"]}"#)?;
     repo.policy(Some(&policy))?;
     team.model.phase = 1;
@@ -56,13 +60,13 @@ pub(super) fn replay() -> Result<()> {
         [1],
         "credited another model"
     );
-    stood_in(&repo, last, &[])?;
+    stood_in(&repo, (last, repo.last_run()?), &[])?;
     Ok(())
 }
 
-fn credited(repo: &Repo, last: u64, credits: &[(&str, &str)]) -> Result<()> {
-    let sql = "SELECT record FROM stage WHERE run > ?1 ORDER BY run, nr";
-    let stages = repo.read::<Value>(sql, [last])?;
+fn credited(repo: &Repo, run: u64, credits: &[(&str, &str)]) -> Result<()> {
+    let sql = "SELECT record FROM stage WHERE run <= ?1 ORDER BY run, nr";
+    let stages = repo.read::<Value>(sql, [run])?;
     for (action, model) in credits {
         let stage = stages.iter().find(|stage| stage["action"] == *action);
         let meter = &stage.context("missing stage")?["meter"];
@@ -71,12 +75,12 @@ fn credited(repo: &Repo, last: u64, credits: &[(&str, &str)]) -> Result<()> {
     Ok(())
 }
 
-fn stood_in(repo: &Repo, last: u64, expected: &[(&str, &str)]) -> Result<()> {
+fn stood_in(repo: &Repo, runs: (u64, u64), expected: &[(&str, &str)]) -> Result<()> {
     let sql = "SELECT json_array(call.value ->> '$.instead_of', call.value ->> '$.model')
         FROM stage, json_each(record, '$.meter.calls') AS call
-        WHERE run > ?1 AND call.value ->> '$.instead_of' IS NOT NULL
+        WHERE run > ?1 AND run <= ?2 AND call.value ->> '$.instead_of' IS NOT NULL
         ORDER BY run, nr, call.key";
-    let handed = repo.read::<Value>(sql, [last])?;
+    let handed = repo.read::<Value>(sql, runs)?;
     assert_eq!(json!(handed), json!(expected), "hid who took over");
     Ok(())
 }
@@ -115,6 +119,7 @@ impl Model for RolloverModel {
                     _ => (json!({"approve":true,"reason":"supported"}), 1.5),
                 };
                 let usage = json!({"prompt_tokens":10,"completion_tokens":10,"cost_usd":cost});
+                let answer = pair::answer(&merge_payload(&q)?, answer);
                 return Ok(metered_response(answer, usage));
             }
             Ok(json!({
@@ -154,6 +159,7 @@ fn mended(first: &'static str, said: &'static str) -> Result<()> {
         r#"{"include":["range.ts"],"references":["other.ts"]}"#,
     )?;
     repo.policy(Some(&policy))?;
+    pair::waiting(&repo, case)?;
     let mut team = Team {
         model: MendTurnsModel {
             saw_mend: false,
@@ -239,24 +245,21 @@ impl Model for MendTurnsModel {
             if inst.contains("SKEPTICAL REFUTATION") {
                 return self.judge(msgs);
             }
-            if inst.contains("Fix ONLY the single proven") {
-                if payload["correction"]["patch_error"]
+            if payload["evidence"]["bugs"].is_array() {
+                let fix = if payload["correction"]["patch_error"]
                     .as_str()
                     .is_some_and(|s| s.contains("your copy is unchanged"))
                 {
                     self.saw_patch_error = true;
-                    return Ok(response(self.case.fix()));
-                }
-                return Ok(response(edits(&[[
-                    self.case.path,
-                    "NONEXISTENT_TOKEN",
-                    "Math.min",
-                ]])));
+                    self.case.fix()
+                } else {
+                    edits(&[[self.case.path, "NONEXISTENT_TOKEN", "Math.min"]])
+                };
+                return Ok(response(pair::answer(&payload, fix)));
             }
             if inst.contains("Audit the RAW PROPOSED") {
-                return Ok(response(
-                    json!({"approve":true,"reason":"supported","summary":"clean fix"}),
-                ));
+                let vote = json!({"approve":true,"reason":"supported","summary":"clean fix"});
+                return Ok(response(pair::answer(&payload, vote)));
             }
             assert!(payload["places"].is_null());
             let probe = format!(

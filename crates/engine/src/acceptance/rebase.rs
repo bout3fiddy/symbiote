@@ -160,6 +160,9 @@ impl Repo {
             return Ok(false);
         };
         let trace = self.trace(fix.id)?.context("missing trace")?;
+        if fix.job.left.is_given_up() || trace.is_full() {
+            return Ok(false);
+        }
         let last = trace.last_recheck(fix.job.rechecked_after);
         let mut parts = std::mem::take(&mut fix.job.parts);
         let separate =

@@ -1,6 +1,5 @@
 use super::*;
 use crate::{Base, Trace, journal, state::Search};
-use serde_json::json;
 use symbiote_core::{Action, Feedback, HARNESS_EPOCH, Hunt, Lens, Outcome, Severity};
 use symbiote_core::{economy::Economy, standing::weight};
 
@@ -9,10 +8,12 @@ const REPORTED: &str = "WITH RECURSIVE below (id) AS (
         UNION SELECT line.id FROM below JOIN line ON line.parent = below.id
         WHERE +line.kind IN ('files', 'bug')
     ) SELECT json_quote(id) FROM below";
-const OPEN: &str = "SELECT json_array(body ->> '$.target', body ->> '$.claim.title') FROM line
+const OPEN: &str =
+    "WITH OPENED SELECT json_array(body ->> '$.target', body ->> '$.claim.title') FROM line
     WHERE kind = 'bug' AND state <> 'done' AND body ->> '$.claim' IS NOT NULL AND id NOT IN (
-        SELECT record ->> '$.run.bug' FROM run JOIN json_each(?1) ON run.id = value
-        WHERE record ->> '$.run.bug' IS NOT NULL
+        SELECT record ->> '$.run.bug' FROM run WHERE record ->> '$.run.bug' IS NOT NULL
+        AND id IN (SELECT value FROM json_each('VISIBLE')
+            UNION SELECT own FROM carried WHERE lead IN (SELECT value FROM json_each('VISIBLE')))
     ) ORDER BY id DESC";
 
 impl Repo {
@@ -48,7 +49,7 @@ impl Repo {
         let merged = db.merged.seen.clone();
         let trace_count = window.heads.len();
         history.proven = self.proven(&window)?;
-        history.open = db.read(OPEN, [json!(merged).to_string()])?;
+        history.open = db.read(&db.merged.holding(OPEN), [])?;
         let reported: BTreeSet<_> = db.read::<u64>(REPORTED, [])?.into_iter().collect();
         let results = current
             .map(|base| searches(db, Some(&base.branch)))

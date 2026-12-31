@@ -45,7 +45,8 @@ impl Script {
         if is_open && model == self.voter {
             let cached = json!({"cached_tokens":4});
             let usage = json!({"input_tokens":12,"input_tokens_details":cached,"output_tokens":9});
-            return Ok(metered_response(json!({"approve":true}), usage));
+            let vote = pair::answer(&payload, json!({"approve":true}));
+            return Ok(metered_response(vote, usage));
         }
         self.check_model(model);
         let is_told = request["messages"].to_string().contains(FIX);
@@ -94,7 +95,7 @@ impl Script {
             json!({"input_tokens":12,"input_tokens_details":{"cached_tokens":4},"output_tokens":9})
         };
         self.calls += 1;
-        Ok(metered_response(answer, usage))
+        Ok(metered_response(pair::answer(&payload, answer), usage))
     }
 }
 
@@ -112,17 +113,7 @@ impl Script {
     }
 
     fn check_prefix(&mut self, request: &Value, payload: &Value, model: &str) -> Result<()> {
-        let level = &request["reasoning_effort"];
-        if self.calls == 2 {
-            let mut levels = symbiote_core::knobs::LEVELS.iter();
-            assert!(
-                levels.any(|known| level == &json!(known)),
-                "{model}: {level}"
-            );
-        } else {
-            assert_eq!(level, "high", "{model} held back");
-        }
-        assert_eq!(request["max_tokens"], 131_072, "{model} cut short");
+        self.check_settings(request, model);
         let sys = request["messages"][0]["content"]
             .as_str()
             .context("missing system")?;
@@ -160,6 +151,14 @@ impl Script {
             sys.clone_into(&mut self.prefix_system);
             project.clone_into(known);
         }
+        if self.calls == 3 && !voted.is_empty() && payload["evidence"]["proof"]["rest"].is_array() {
+            let mut first: Value = serde_json::from_str(voted)?;
+            let review: Value = serde_json::from_str(usr)?;
+            let files = first["max_files"].as_u64().context("missing file limit")?;
+            first["max_files"] = json!(2 * files);
+            assert_eq!(first, review, "only the chunk file limit changes");
+            usr.clone_into(voted);
+        }
         if is_vote && voted.is_empty() {
             usr.clone_into(voted);
         }
@@ -171,6 +170,20 @@ impl Script {
         assert!(payload["path"] == self.case.path, "another file");
 
         Ok(())
+    }
+
+    fn check_settings(&self, request: &Value, model: &str) {
+        let level = &request["reasoning_effort"];
+        if self.calls == 2 {
+            let mut levels = symbiote_core::knobs::LEVELS.iter();
+            assert!(
+                levels.any(|known| level == &json!(known)),
+                "{model}: {level}"
+            );
+        } else {
+            assert_eq!(level, "high", "{model} held back");
+        }
+        assert_eq!(request["max_tokens"], 131_072, "{model} cut short");
     }
 
     fn check_model(&mut self, model: &str) {
@@ -336,11 +349,25 @@ impl Sandbox for Checks {
         } else {
             json!({"code":0,"output":"SYMBIOTE_PASS"})
         };
-        let suite = fixture_text(root.join(RUNNER))?.contains(r#"\"suite\":true"#);
+        let runner = fixture_text(root.join(RUNNER))?;
+        let quoted = runner.lines().nth(1).context("missing configuration")?;
+        let quoted = quoted
+            .strip_prefix("config = json.loads(")
+            .context("no config")?;
+        let text: String = serde_json::from_str(quoted.strip_suffix(')').context("bad config")?)?;
+        let config: Value = serde_json::from_str(&text)?;
+        let suite = config["suite"] == true;
+        let extra = config["extra"].as_array().context("missing extra probes")?;
+        ensure!(
+            extra.len() < symbiote_core::pile::LISTED_MAX,
+            "too many probes"
+        );
+        let extra = vec![vec![&probe; symbiote_core::REPLAYS]; extra.len()];
         let check = json!({"phase":"check","index":0,"code":0,"duration_ms":1});
         let result = json!({
             "checks":true,
             "probes":[probe, probe, probe],
+            "extra":extra,
             "timings":if suite { vec![check] } else { vec![] },
             "guards":[],
         });

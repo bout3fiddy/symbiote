@@ -87,6 +87,7 @@ fn revise() -> Result<()> {
         plan.editable.keys().eq([case.path]),
         "hunts in another file"
     );
+    pair::waiting(&repo, case)?;
     let mut team = Team {
         model: Repair(0, case),
         sandbox: Disposable::new(case)?,
@@ -162,7 +163,7 @@ impl Model for Repair {
                 8..=15 => rewrite(turn, &q, c)?,
                 _ => bail!("unexpected extra turn"),
             };
-            Ok(response(answer))
+            Ok(response(pair::answer(&merge_payload(&q)?, answer)))
         })
     }
 }
@@ -226,12 +227,7 @@ fn rewrite(turn: usize, q: &Value, c: Sample) -> Result<Value> {
             edits(&[[c.path, c.before, "= Math.max.bind(null, 30)"]])
         }
         9 => {
-            corrected(
-                q,
-                ERGO,
-                "Math.max.bind(null, 30)",
-                "\"probe_output\":\"error",
-            )?;
+            corrected(q, ERGO, "Math.max.bind(null, 30)", "Received: 30")?;
             edits(&[[c.path, "NONEXISTENT", c.after]])
         }
         10 => {

@@ -167,6 +167,7 @@ pub(super) fn simulator_seeds_replay() -> Result<()> {
 }
 
 fn land_repair(repo: &Repo, case: Sample) -> Result<()> {
+    pair::submit(repo, case)?;
     let mut actions = Vec::new();
     let run = Controller {
         repo,
@@ -260,7 +261,9 @@ fn record_covered(repo: &Repo, ledger: &mut Value) -> Result<()> {
     repo.git(&["add", "sim/check.py"])?;
     repo.git(&["-c", "commit.gpgSign=false", "commit", "-qm", "sim check"])?;
     let landed = "UPDATE run SET record = json_set(record, '$.run.proposal.commit', ?1)
-        WHERE record ->> '$.outcome' = 'landed'";
+        WHERE record ->> '$.outcome' = 'landed' AND record ->> '$.landed_under' IS NULL";
+    let parts = "SELECT json_quote(count(*)) FROM run WHERE record ->> '$.outcome' = 'landed'";
+    assert_eq!(repo.read::<u64>(parts, [])?, [2]);
     let [plain] = &repo.good_merges()?[..] else {
         bail!("not one fix landed");
     };

@@ -193,6 +193,9 @@ impl Attempts {
             "failed_tests": failed_tests,
             "failed_guard": details["failed_guard"],
         }));
+        if matches!(step, Step::Review(_)) {
+            self.regroup();
+        }
         Some(revise)
     }
 

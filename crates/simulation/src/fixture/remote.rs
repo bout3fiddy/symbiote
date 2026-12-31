@@ -15,7 +15,7 @@ pub(super) fn remote_scenario() -> Result<bool> {
     let repo = &connected.repo;
     let base = origin.base()?;
 
-    select_runtime(repo, case)?;
+    let proposal = select_runtime(repo, case)?;
     assert!(origin.base()? == base);
     assert!(
         origin.git(&["branch", "--list", "symbiote/*"])?.is_empty(),
@@ -29,7 +29,7 @@ pub(super) fn remote_scenario() -> Result<bool> {
         "-qm",
         "advance",
     ])?;
-    assert!(repo.land_run(1).is_err());
+    assert!(repo.land_run(proposal).is_err());
     assert!(repo.base()? == base, "upstream moved");
     fs::write(repo.root.join("pending"), "local")?;
     assert!(repo.refresh().is_err());
@@ -37,7 +37,7 @@ pub(super) fn remote_scenario() -> Result<bool> {
     fs::remove_file(repo.root.join("pending"))?;
     repo.refresh()?;
     assert!(repo.base()? == origin.base()?);
-    assert!(repo.land_run(1).is_err(), "refresh or stale guard");
+    assert!(repo.land_run(proposal).is_err(), "refresh or stale guard");
     updated_at_once(&origin, repo)?;
     let checkout = repo.root.clone();
     drop(connected);
@@ -62,7 +62,7 @@ fn updated_at_once(origin: &Repo, repo: &Repo) -> Result<()> {
     Ok(())
 }
 
-fn select_runtime(repo: &Repo, case: Sample) -> Result<()> {
+fn select_runtime(repo: &Repo, case: Sample) -> Result<u64> {
     let mut inventory = repo.discover(None)?;
     assert_eq!(inventory.choices.len(), 2, "missed a language");
     assert_eq!(inventory.selection(), case.runtime);
@@ -70,6 +70,7 @@ fn select_runtime(repo: &Repo, case: Sample) -> Result<()> {
     let zig = inventory.choices.iter_mut().find(zig);
     zig.context("missed Zig")?.sources += 2;
     assert_eq!(inventory.selection(), Runtime::Zig, "took the smaller part");
+    pair::waiting(repo, case)?;
     let test = Some(case.probe.to_owned());
     report(
         repo,
@@ -89,5 +90,5 @@ fn select_runtime(repo: &Repo, case: Sample) -> Result<()> {
     team.model.calls = 1;
     let record = ctl.round(&mut team)?.context("expected remote round")?;
     assert!(record.outcome == Outcome::Ready);
-    Ok(())
+    Ok(record.ticket.id)
 }

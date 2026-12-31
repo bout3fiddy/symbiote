@@ -35,7 +35,25 @@ pub(super) fn replay(case: Sample) -> Result<()> {
 }
 
 pub(super) fn two(root: &Path, case: Sample) -> Result<(Burst, [u64; 2])> {
-    let (repo, [first, second]) = pending(root, case)?;
+    burst(pending(root, case)?, case)
+}
+
+pub(super) fn grouped(root: &Path, case: Sample) -> Result<(Burst, [u64; 2])> {
+    burst(grouped_queue(root, case)?, case)
+}
+
+pub(super) fn grouped_queue<const N: usize>(root: &Path, case: Sample) -> Result<(Repo, [u64; N])> {
+    queued::prepare(root, case, "grouped", |repo, sample| {
+        pair::waiting(repo, sample)?;
+        let run = intent::controller(repo, &mut |_| {}).round(&mut script(sample)?)?;
+        let run = run.context("missing candidate")?;
+        assert_eq!(run.outcome, Outcome::Ready);
+        assert_eq!(fixes(repo, false)?.last(), Some(&run.ticket.id));
+        Ok(run.ticket.id)
+    })
+}
+
+fn burst((repo, [first, second]): (Repo, [u64; 2]), case: Sample) -> Result<(Burst, [u64; 2])> {
     let run = Burst {
         host: MemHost {
             main: repo.base()?.head,
@@ -65,6 +83,7 @@ fn by_hand(case: Sample) -> Result<()> {
     let policy = repo.state_dir.join("github.json");
     let kept = fixture_text(&policy)?;
     fs::remove_file(&policy)?;
+    pair::waiting(&repo, case)?;
     let run = Controller {
         repo: &repo,
         options: options(),

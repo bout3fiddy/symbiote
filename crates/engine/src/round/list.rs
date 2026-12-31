@@ -3,41 +3,39 @@ use super::*;
 use crate::Shown;
 use database::rows;
 use std::collections::BTreeMap;
-use symbiote_core::pile::{Collected, LISTED_MAX, Left, Listed, Pile, PileKey, chunk};
+use symbiote_core::pile::{Collected, LISTED_MAX, Left, Listed, Pile, PileKey, Why};
 use symbiote_core::schedule::kept_for_finding;
 use symbiote_core::{Candidate, Stage};
 
-pub(super) const READY: &str = "WITH HELD, own AS (
-    SELECT run, body FROM line WHERE COLLECTED AND NOT (BEHIND))";
+const WAITING: &str = "SELECT id, run, body FROM line
+    WHERE COLLECTED AND NOT (BEHIND) AND after_ms <= ?1";
 const ACTIVE: &str = "WITH HELD, active AS (
     SELECT lead, own FROM carried WHERE NOT is_free
     UNION SELECT lead, lead FROM open JOIN run ON run.id = lead
         WHERE NOT is_free AND record ->> '$.left.why' <> 'urgent'
     UNION SELECT lead, lead FROM carried WHERE NOT is_free)";
 const SHOW: &str = "own AS (
-    SELECT run, body FROM line WHERE COLLECTED AND NOT (BEHIND)
-    UNION SELECT own, '{}' FROM active)";
-pub(super) const BUGS: &str = "SELECT json_object('run', own.run, 'bug', bug.id,
-        'scope', concat_ws(' ', run.record ->> '$.runtime', run.record ->> '$.run.base.branch',
-            hunt.bug),
+    WAITING
+    UNION SELECT NULL, own, '{}' FROM active)";
+const BUGS: &str = "SELECT json_object('run', own.run, 'bug', bug.id,
+        'supplied', (SELECT max(id) FROM line AS given WHERE given.kind = 'fix'
+            AND given.parent = bug.id AND given.run IS NULL AND given.state = 'waiting'),
+        'scope', concat_ws(' ', run.record ->> '$.runtime', run.record ->> '$.run.base.branch'),
         'target', run.record ->> '$.run.target', 'harm', coalesce(bug.harm, 'medium'),
         'rule', (SELECT rule.id FROM line AS rule
             WHERE rule.id = files.parent AND rule.kind = 'invariant'
                 AND rule.added_by <> 'symbiote'),
         'rest_until_ms', bug.body ->> '$.rest_until_ms',
-        'since_ms', coalesce((SELECT min(added_ms) FROM line
-            WHERE parent = bug.id AND kind = 'proof'), bug.added_ms),
-        'is_urgent', json(iif(bug.harm IS 'critical', 'true', 'false')),
+        'since_ms', coalesce((SELECT added_ms FROM line WHERE run = own.run
+            AND kind = 'proof' ORDER BY id DESC LIMIT 1), bug.added_ms),
         'is_asked', json(iif(EXISTS (SELECT 1 FROM line AS near WHERE near.added_by = 'agent'
             AND near.kind IN ('bug', 'files') AND near.id IN (bug.id, files.id, files.parent)),
+            'true', 'false')),
+        'is_urgent', json(iif(bug.harm IS 'critical' OR
+            coalesce(bug.body ->> '$.update', bug.body ->> '$.undo') IS NOT NULL,
             'true', 'false')))
     FROM own JOIN run ON run.id = own.run JOIN line AS bug ON bug.id = run.record ->> '$.run.bug'
-    LEFT JOIN hunt_context AS hunt ON bug.harm IS 'high' AND hunt.bug = bug.id
-    LEFT JOIN line AS files ON files.id = bug.parent AND files.kind = 'files'
-    WHERE own.body ->> '$.step.repair.claim.existing' IS NULL
-        AND bug.body ->> '$.update' IS NULL AND bug.body ->> '$.undo' IS NULL
-        AND NOT EXISTS (SELECT 1 FROM line AS given WHERE given.kind = 'fix'
-            AND given.parent = bug.id AND given.run IS NULL AND given.state = 'waiting')";
+    LEFT JOIN line AS files ON files.id = bug.parent AND files.kind = 'files'";
 pub(crate) const STALE: &str = "The earlier patch has not been confirmed on this revision.";
 pub(crate) const CHUNK: &str = "SELECT proof -> '$.candidate' FROM run
     WHERE id = ?1 AND json_array_length(proof, '$.candidate.proof.rest') > 0";
@@ -50,13 +48,68 @@ pub struct Piles {
     pub kept_for_finding: usize,
 }
 
+pub(super) fn ready(merged: &line::Merged) -> String {
+    let asked = line::climbing(
+        "SELECT id FROM own",
+        "SELECT id FROM up WHERE parent IS NULL AND asked IN (1, 2)",
+    );
+    let sql = format!("WITH HELD, own AS ({WAITING}) {BUGS} WHERE NOT ?2 OR own.id IN ({asked})");
+    merged.holding(&sql)
+}
+
+#[derive(Default)]
+pub(crate) struct Collection {
+    pub(crate) by_run: BTreeMap<u64, (u64, u64)>,
+    pub(crate) rows: Vec<Collected>,
+}
+
+impl database::Reader {
+    pub(crate) fn collecting(
+        &self,
+        now: u64,
+        only_requested: bool,
+        excluded: &BTreeSet<u64>,
+    ) -> Result<Collection> {
+        let sql = ready(&self.merged);
+        let mut all = self.read::<Collected>(&sql, (now, false))?;
+        all.retain(|bug| !excluded.contains(&bug.run));
+        let requested = if only_requested {
+            let asked = self.read::<Collected>(&sql, (now, true))?;
+            BTreeSet::from_iter(asked.into_iter().map(|bug| bug.run))
+        } else {
+            BTreeSet::new()
+        };
+        let count = all.len();
+        let mut by_run = BTreeMap::new();
+        let mut rows = Vec::with_capacity(count);
+        for pile in Pile::all(all, now) {
+            let lead = &pile.bugs[0];
+            let mixed = only_requested && pile.bugs.iter().any(|b| !requested.contains(&b.run));
+            let alone = pile.why == Why::Early && pile.bugs.len() == 1;
+            let due = if mixed || alone && lead.supplied.is_none() {
+                u64::MAX
+            } else if pile.why == Why::Early && !alone {
+                pile.leaves_ms
+            } else {
+                0
+            };
+            assert!(lead.run > 0);
+            by_run.extend(pile.bugs.iter().map(|bug| (bug.run, (lead.run, due))));
+            rows.extend(pile.bugs);
+        }
+        assert_eq!(by_run.len(), count);
+        assert_eq!(rows.len(), count);
+        Ok(Collection { by_run, rows })
+    }
+}
+
 impl Repo {
     pub fn piles(&self) -> Result<Piles> {
         let now = now_ms()?;
         let db = self.moment("HEAD")?;
         let merged = &db.merged;
-        let show = format!("{ACTIVE}, {SHOW} {BUGS}");
-        let ready = db.read::<Collected>(&merged.holding(&show), [])?;
+        let show = format!("{ACTIVE}, {SHOW} {BUGS}").replace("WAITING", WAITING);
+        let ready = db.read::<Collected>(&merged.holding(&show), [now])?;
         let sql = format!("{ACTIVE} SELECT json_array(lead, own) FROM active ORDER BY lead <> own");
         let mut chunks = BTreeMap::new();
         for (lead, run) in db.read::<(u64, u64)>(&merged.holding(&sql), [])? {
@@ -83,7 +136,15 @@ impl Repo {
     }
 }
 
-type Checked = BTreeMap<u64, (Base, Basis)>;
+#[derive(Default)]
+pub(super) struct Checked {
+    merged: line::Merged,
+    base: Option<Base>,
+    ready: Vec<Collected>,
+    members: BTreeMap<u64, (Base, Basis, Row)>,
+    pub(super) changed: Vec<u64>,
+    pub(super) paths: Option<acceptance::Companions>,
+}
 
 pub(super) struct Pruned {
     step: Step,
@@ -126,7 +187,7 @@ fn context_bytes(proof: &Proof, rule: &Basis) -> usize {
     json!(content).to_string().len() + crate::PAGE_BYTES + crate::PLACES_BYTES_MAX
 }
 
-fn waiting(db: &Saving<'_>, run: u64) -> Result<Option<(Trace, Row, Next)>> {
+fn waiting(db: &rusqlite::Connection, run: u64) -> Result<Option<(Trace, Row, Next)>> {
     let trace = journal::trace(db, run)?.context("missing trace")?;
     let row = line::open(db, run)?.filter(|row| row.state == Progress::Waiting);
     let Some(row) = row.filter(|_| trace.outcome.is_none()) else {
@@ -305,7 +366,10 @@ impl Cut {
             .told
             .iter()
             .filter(|(at, _, why)| *at == nr && !why.is_empty());
-        let why: Vec<_> = own.map(|(_, _, why)| &**why).collect();
+        let mut seen = BTreeSet::new();
+        let reasons = own.map(|(_, _, why)| why.as_str());
+        let why: Vec<_> = reasons.filter(|why| seen.insert(*why)).collect();
+        assert_eq!(why.len(), seen.len());
         assert!(why.len() <= self.told.len());
         why
     }
@@ -464,15 +528,13 @@ impl Round {
         }
         if let Some(bug) = self.ticket.bug
             && self.plan.update.is_none()
-            && repo
-                .rule_for(&self.plan, bug, step.rest().is_empty())?
-                .is_none()
+            && repo.rule_for(&self.plan, bug, true)?.is_none()
         {
             self.next.step = Step::Stop(Outcome::Stale);
             return Ok(None);
         }
         let mut rest = step.rest();
-        if matches!(step, Step::Review(_)) {
+        if matches!(step, Step::Review(_) | Step::Repair(_)) {
             let mut kin = vec![];
             for (at, one) in rest.iter().enumerate() {
                 let trace = repo.trace(one.run)?.context("missing trace")?;
@@ -534,129 +596,267 @@ impl Round {
         Ok(())
     }
 
+    pub(super) fn retained(
+        &self,
+        db: &Saving<'_>,
+        options: &Options,
+        excluded: &BTreeSet<u64>,
+    ) -> Result<bool> {
+        let rest = self.next.step.rest();
+        assert!(!rest.is_empty());
+        assert!(rest.len() < LISTED_MAX);
+        let id = self.ticket.id;
+        if line::open(db, id)? != self.row {
+            return Ok(false);
+        }
+        let mut ids = vec![id];
+        for one in rest {
+            if excluded.contains(&one.run) {
+                return Ok(false);
+            }
+            let Some((trace, row, next)) = waiting(db, one.run)? else {
+                return Ok(false);
+            };
+            if row.after_ms > now_ms()?
+                || trace.run.target != one.target
+                || !matches!(next.step, Step::Repair(_))
+            {
+                return Ok(false);
+            }
+            ids.push(one.run);
+        }
+        if !options.only_requested {
+            return Ok(true);
+        }
+        let sql = line::climbing(
+            "SELECT id FROM line WHERE kind = 'proof' AND run IN (SELECT value FROM json_each(?1))
+                AND state = 'waiting'",
+            "SELECT json_quote(count(*)) FROM up WHERE parent IS NULL AND asked IN (1, 2)",
+        );
+        let count = rows::<usize>(db, &sql, [json!(ids).to_string()])?;
+        Ok(count == [ids.len()])
+    }
+
+    pub(super) fn needs_queue(&self, pruned: bool) -> bool {
+        assert!(matches!(self.next.step, Step::Repair(_)));
+        assert!(self.ticket.id > 0);
+        pruned
+            || self
+                .row
+                .as_ref()
+                .is_none_or(|row| row.body.kind() != Kind::Proof)
+    }
+
+    pub(super) fn requeue(&mut self, repo: &Repo, pruned: Option<Pruned>) -> Result<()> {
+        let id = self.ticket.id;
+        assert!(matches!(self.next.step, Step::Repair(_)));
+        assert!(id > 0);
+        repo.change(|db| {
+            self.claim(db)?;
+            journal::update(db, id, |trace| {
+                if let Some(old) = pruned {
+                    self.removed(db, trace, old)?;
+                }
+                trace.run.base.clone_from(&self.ticket.base);
+                Ok(())
+            })?;
+            self.evidence(db, &self.next.step)?;
+            self.hand_on(db, Outcome::Stale, false)
+        })
+    }
+
     fn ready(
         &self,
         db: &rusqlite::Connection,
         merged: &line::Merged,
         only_requested: bool,
-        now: u64,
-    ) -> Result<Option<(Vec<Collected>, PileKey)>> {
+        excluded: &BTreeSet<u64>,
+    ) -> Result<Option<Pile>> {
         let id = self.ticket.id;
         assert!(id > 0);
-        let mut ready = rows::<Collected>(db, &merged.holding(&format!("{READY} {BUGS}")), [])?;
-        ready.retain(|row| self.plan.editable.contains_key(&row.target));
-        ready.retain(|row| !only_requested || row.is_asked || row.run == id);
-        if !ready.iter().any(|row| row.run == id) {
+        let sql = ready(merged);
+        let now = now_ms()?;
+        let mut all = rows::<Collected>(db, &sql, (now, false))?;
+        all.retain(|bug| !excluded.contains(&bug.run));
+        let mut piles = Pile::all(all, now).into_iter();
+        let Some(pile) = piles.find(|pile| pile.bugs[0].run == id) else {
+            return Ok(None);
+        };
+        if only_requested {
+            let asked = rows::<Collected>(db, &sql, (now, true))?;
+            let asked = BTreeSet::from_iter(asked.into_iter().map(|bug| bug.run));
+            if pile.bugs.iter().any(|bug| !asked.contains(&bug.run)) {
+                return Ok(None);
+            }
+        }
+        assert!(!pile.bugs.is_empty());
+        Ok(Some(pile))
+    }
+
+    fn partner(
+        &self,
+        repo: &Repo,
+        trace: &mut Trace,
+        next: &Next,
+        changed: &mut Vec<u64>,
+    ) -> Result<Option<(Basis, usize)>> {
+        let Step::Repair(proof) = &next.step else {
+            return Ok(None);
+        };
+        assert!(proof.rest.is_empty());
+        assert_ne!(trace.run.id, self.ticket.id);
+        let run = &trace.run;
+        if proof.update.is_some()
+            || run.undo.is_some()
+            || next.attempts.retries.repairs >= next.step.severity().rounds()
+            || !trace.matches_rules(&self.plan.file_rules)
+            || !repo
+                .can_join(&self.plan, &run.target, run.id, &proof.claim)
+                .unwrap_or(false)
+        {
             return Ok(None);
         }
-        let show = format!("{ACTIVE}, {SHOW} {BUGS}");
-        let all = rows(db, &merged.holding(&show), [])?;
-        let mut piles = Pile::all(all, now).into_iter();
-        let own = piles.find(|pile| pile.bugs.iter().any(|bug| bug.run == id));
-        let pile = own.context("missing pile")?;
-        ready.retain(|row| pile.bugs.iter().any(|bug| bug.run == row.run));
-        assert!(ready.iter().any(|row| row.run == id));
-        assert!(ready.len() <= pile.bugs.len());
-        Ok(Some((ready, pile.key())))
+        let bug = run.bug.context("a proof without a bug")?;
+        let Some(rule) = repo.rule_for(&self.plan, bug, false)? else {
+            return Ok(None);
+        };
+        if run.base != self.ticket.base && !trace.has_draft() {
+            let earlier = std::mem::replace(&mut trace.run.base, self.ticket.base.clone());
+            let moved = repo.moved(trace, &earlier.head);
+            trace.run.base = earlier;
+            if !moved.is_ok_and(|paths| !paths.contains(&trace.run.target)) {
+                changed.push(trace.run.id);
+                return Ok(None);
+            }
+        }
+        let bytes = context_bytes(proof, &rule) + next.attempts.case_bytes();
+        Ok(Some((rule, bytes)))
     }
 
     pub(super) fn compared(
         &self,
-        repo: &Repo,
-        only_requested: bool,
+        controller: &Controller<'_>,
         models: &[&str],
-    ) -> Result<(line::Merged, Checked)> {
-        let (id, base) = (self.ticket.id, &self.ticket.base);
+        excluded: &BTreeSet<u64>,
+    ) -> Result<Checked> {
         let Step::Repair(proof) = &self.next.step else {
-            return Ok(Default::default());
+            return Ok(Checked::default());
         };
-        if !proof.rest.is_empty() || !proof.is_plain() {
-            return Ok(Default::default());
+        if !proof.rest.is_empty() {
+            return Ok(Checked::default());
         }
+        let (repo, id) = (controller.repo, self.ticket.id);
         let db = repo.store().open()?;
         let merged = repo.merged_runs(&db, "HEAD")?;
-        let Some((ready, _)) = self.ready(&db, &merged, only_requested, now_ms()?)? else {
-            return Ok(Default::default());
+        let Some(pile) = self.ready(&db, &merged, controller.options.only_requested, excluded)?
+        else {
+            return Ok(Checked::default());
         };
-        let mut checked = Checked::new();
+        let mut checked = Checked {
+            merged,
+            base: Some(journal::trace(&db, id)?.context("missing lead")?.run.base),
+            ready: pile.bugs,
+            ..Checked::default()
+        };
+        if checked.ready.len() == 1 || proof.update.is_some() || self.ticket.undo.is_some() {
+            return Ok(checked);
+        }
+        let Some(rule) = repo.rule_for(&self.plan, checked.ready[0].bug, true)? else {
+            return Ok(Checked::default());
+        };
+        let mut bytes = context_bytes(proof, &rule) + self.next.attempts.case_bytes();
+        let files = crate::learning::FILES_PER_REPAIR / self.plan.files_max(1);
         let mut kin = vec![];
-        for run in chunk(&ready, id) {
-            let mut trace = journal::trace(&db, run)?.context("missing trace")?;
-            let target = &trace.run.target;
-            let joins = || repo.can_join(&self.plan, target, run).unwrap_or(false);
-            if run != id && (!trace.matches_rules(&self.plan.file_rules) || !joins()) {
-                continue;
+        for bug in &checked.ready[1..] {
+            if checked.members.len() + 1 >= files.min(LISTED_MAX) {
+                break;
             }
-            let bug = trace.run.bug.context("a proof without a bug")?;
-            let Some(rule) = repo.rule_for(&self.plan, bug, false)? else {
-                if run == id {
-                    return Ok(Default::default());
-                }
+            let run = bug.run;
+            let Some((mut trace, row, next)) = waiting(&db, run)? else {
                 continue;
             };
-            let earlier = std::mem::replace(&mut trace.run.base, base.clone());
-            let current = run == id
-                || earlier == *base
-                || trace.has_draft()
-                || repo
-                    .moved(&trace, &earlier.head)
-                    .is_ok_and(|moved| !moved.contains(&trace.run.target));
-            if current && (run == id || self.can_add(repo, models, &mut kin, &trace)?) {
-                checked.insert(run, (earlier, rule));
+            let partner = self.partner(repo, &mut trace, &next, &mut checked.changed)?;
+            let Some((rule, size)) = partner else {
+                continue;
+            };
+            if bytes + size > crate::CONTEXT_BYTES_MAX / 2 {
+                continue;
             }
+            let paths = repo.companions(&self.plan, id, [run].into_iter(), None)?;
+            if !paths.paths.contains_key(&run) || !self.can_add(repo, models, &mut kin, &trace)? {
+                continue;
+            }
+            bytes += size;
+            checked
+                .paths
+                .get_or_insert_default()
+                .paths
+                .extend(paths.paths);
+            checked.members.insert(run, (trace.run.base, rule, row));
         }
-        ensure!(checked.contains_key(&id), "the lead rule changed");
-        assert!(checked.len() <= LISTED_MAX);
-        Ok((merged, checked))
+        assert!(checked.members.len() < LISTED_MAX);
+        assert!(!checked.members.contains_key(&id));
+        Ok(checked)
     }
 
     pub(super) fn gather(
         &mut self,
-        merged: &line::Merged,
         db: &Saving<'_>,
-        (checked, only_requested): (&Checked, bool),
+        checked: &mut Checked,
+        options: &Options,
+        excluded: &BTreeSet<u64>,
     ) -> Result<Option<(Left, PileKey)>> {
-        let (id, base) = (self.ticket.id, &self.ticket.base);
-        if checked.is_empty() {
+        if checked.ready.is_empty() {
             return Ok(None);
         }
-        let now = now_ms()?;
-        let Some((ready, key)) = self.ready(db, merged, only_requested, now)? else {
+        let id = self.ticket.id;
+        let Some(pile) = self.ready(db, &checked.merged, options.only_requested, excluded)? else {
             return Ok(None);
         };
+        let trace = journal::trace(db, id)?.context("missing lead")?;
+        if pile.bugs != checked.ready
+            || line::open(db, id)? != self.row
+            || Some(trace.run.base) != checked.base
+        {
+            return Ok(None);
+        }
+        if let Some(row) = pile.bugs[0].supplied {
+            self.supplied = Some(line::row(db, row)?);
+            return Ok(None);
+        }
+        let runs = pile.bugs.iter().map(|bug| bug.run);
+        let runs = runs.filter(|run| *run == id || checked.members.contains_key(run));
+        let runs = Vec::from_iter(runs);
+        let left = Left::of(&pile.bugs, &runs, (options.pile_clock)()?);
+        if left.why == Why::Early {
+            return Ok(None);
+        }
         let Step::Repair(lead) = &mut self.next.step else {
             unreachable!()
         };
-        let mut is_older = false;
-        let files = crate::learning::FILES_PER_REPAIR / self.plan.files_max(1);
-        let mut bytes = context_bytes(lead, &checked[&id].1) + self.next.attempts.case_bytes();
-        let rest = &mut lead.rest;
-        for run in chunk(&ready, id).into_iter().skip(1) {
-            if let Some((earlier, rule)) = checked.get(&run)
-                && let Some((trace, _, next)) = waiting(db, run)?
-                && earlier == &trace.run.base
-                && let Step::Repair(proof) = next.step
-            {
-                bytes += context_bytes(&proof, rule) + next.attempts.case_bytes();
-                if rest.len() + 2 > files || bytes > crate::CONTEXT_BYTES_MAX / 2 {
-                    break;
-                }
-                self.plan.others.push(rule.clone());
-                let target = trace.run.target;
-                rest.push(Listed { run, target, proof });
-                is_older |= trace.run.base != *base || next.attempts.proves_again;
+        let mut rest = vec![];
+        for &run in &runs[1..] {
+            let (earlier, rule, expected) = &checked.members[&run];
+            let Some((trace, row, next)) = waiting(db, run)? else {
+                return Ok(None);
+            };
+            if earlier != &trace.run.base || expected != &row {
+                checked.changed.push(run);
+                return Ok(None);
             }
+            let Step::Repair(proof) = next.step else {
+                unreachable!()
+            };
+            let target = trace.run.target;
+            rest.push(Listed { run, target, proof });
+            self.plan.others.push(rule.clone());
+            self.next.attempts.proves_again |=
+                trace.run.base != self.ticket.base || next.attempts.proves_again;
         }
         assert_eq!(rest.len(), self.plan.others.len());
-        assert!(rest.len() < LISTED_MAX);
-        assert!(!is_older || !rest.is_empty());
-        assert!(rest.iter().all(|one| one.run != id));
-        let runs: Vec<_> = [id]
-            .into_iter()
-            .chain(rest.iter().map(|one| one.run))
-            .collect();
-        self.next.attempts.proves_again |= is_older;
-        Ok(Some((Left::of(&ready, &runs, now), key)))
+        assert_eq!(rest.len() + 1, runs.len());
+        lead.rest = rest;
+        Ok(Some((left, pile.key())))
     }
 
     pub(super) fn part(&self, db: &Saving<'_>, cut: &Cut) -> Result<()> {

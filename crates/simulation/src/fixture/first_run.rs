@@ -16,6 +16,7 @@ pub(super) fn own_code() -> Result<()> {
     }
     repo.git(&["add", "."])?;
     repo.git(&["-c", "commit.gpgSign=false", "commit", "-qm", "own code"])?;
+    pair::waiting(&repo, case)?;
     let mut workers = script(case)?;
     let options = Options {
         runtime: Some(Runtime::Python),
@@ -66,6 +67,7 @@ pub(super) fn propose_dirty(repo: &Repo, case: Sample) -> Result<Vec<Action>> {
     assert!(repo.working()?.is_empty(), "a failed worker stays");
     assert!(repo.unfinished()?.is_empty(), "a failed hunt goes on");
     fs::write(root.join(".env"), "fixture")?;
+    pair::waiting(repo, case)?;
     let mut workers = script(case)?;
     let record = ctl.round(&mut workers)?.context("missing round")?;
     assert!(
@@ -100,6 +102,7 @@ pub(super) fn check_handoff(case: Sample) -> Result<()> {
         },
         emit: &mut |_| {},
     };
+    pair::waiting(&checkout, case)?;
     automatic.round(&mut script(case)?)?;
     let recovered = Repo::open(queued.path())?;
     let [id] = fixes(&recovered, false)?[..] else {
@@ -128,7 +131,7 @@ pub(super) fn confirm_landing(repo: &Repo, case: Sample) -> Result<()> {
     assert!(repo.land_run(id).is_err(), "duplicate landing");
     assert!(repo.inspect(1, false)?["stages"][0]["result"] == "error");
     assert!(
-        repo.report(3)?["worker_errors"] == 1,
+        repo.report(4)?["worker_errors"] == 1,
         "lost interruption detail"
     );
 

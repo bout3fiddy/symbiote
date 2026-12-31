@@ -50,24 +50,39 @@ struct Keeper {
     case: Sample,
     fixes: Vec<Value>,
     told: String,
+    lead_only: bool,
 }
 
 impl Model for Keeper {
     fn complete(&mut self, input: Request<'_>) -> Result<Response> {
         model::scripted(input, |q| {
             let stage = q["messages"].to_string();
-            Ok(response(if stage.contains("Fix ONLY the single proven") {
+            let payload = merge_payload(&q)?;
+            let answer = if payload["evidence"]["bugs"].is_array()
+                || stage.contains("Fix ONLY the single proven")
+            {
                 let last = q["messages"].as_array().and_then(|all| all.last());
                 self.told += &last.context("no question")?["content"].to_string();
                 let is_last = self.fixes.len() == 1;
-                let fix = self.fixes[0].clone();
+                let mut fix = self.fixes[0].clone();
                 self.fixes.drain(..usize::from(!is_last));
+                if self.lead_only && payload["evidence"]["bugs"].is_array() {
+                    let count = fix["edits"].as_array().context("missing edits")?.len();
+                    let pieces = Vec::from_iter(0..count);
+                    let name = fix["test"].take();
+                    fix["bugs"] = json!([
+                        {"bug":0,"pieces":pieces,"test":name},
+                        {"bug":1,"unfixed":"The second input needs its own test."}
+                    ]);
+                    return Ok(response(fix));
+                }
                 fix
             } else if stage.contains("SKEPTICAL REFUTATION") || stage.contains("RAW PROPOSED") {
                 json!({"approve":true,"reason":"supported"})
             } else {
                 json!({"finding":{"title":"upper bound","probe":self.case.probe}})
-            }))
+            };
+            Ok(response(pair::answer(&payload, answer)))
         })
     }
 }
@@ -87,8 +102,10 @@ fn keep(case: Sample, tests: &str, fixes: &[Value], told: &str) -> Result<Vec<St
         repo.git(&["-c", "commit.gpgSign=false", "commit", "-qm", "tests"])?;
     }
     switch_on(&repo)?;
+    pair::waiting(&repo, case)?;
     let model = Keeper {
         case,
+        lead_only: fixes.len() > 1,
         fixes: fixes.to_vec(),
         told: String::new(),
     };
@@ -128,10 +145,12 @@ pub(super) fn switch_on(repo: &Repo) -> Result<()> {
 fn asked_again(case: Sample, test: &str) -> Result<()> {
     let dir = tempdir()?;
     let repo = init(dir.path(), case)?;
+    pair::waiting(&repo, case)?;
     repo.add_row(&resume::found(case, None)?.draft())?;
     let whole = named(case, [TEST, NAME, test]);
     let model = Keeper {
         case,
+        lead_only: false,
         fixes: vec![case.fix(), whole],
         told: String::new(),
     };
@@ -145,6 +164,15 @@ fn asked_again(case: Sample, test: &str) -> Result<()> {
     let mut is_on = false;
     let run = loop {
         let task = ctl.pick(&mut Held::new(), team.models())?;
+        let task = if task.is_none() && is_on {
+            let proofs = repo.rows(Some(Kind::Proof), None)?;
+            assert_eq!(proofs.len(), 2);
+            let waiting = symbiote_engine::line::Progress::Waiting;
+            assert!(proofs.iter().all(|proof| proof.state == waiting));
+            ctl.pick(&mut Held::new(), team.models())?
+        } else {
+            task
+        };
         let task = task.context("no step")?;
         if let ControlFlow::Break(run) = ctl.work(task, &mut team)? {
             break run;
@@ -441,6 +469,7 @@ pub(super) fn full_disk() -> Result<()> {
     let dir = tempdir()?;
     let case = sample(Runtime::Bun);
     let repo = init(dir.path(), case)?;
+    pair::waiting(&repo, case)?;
     repo.add_row(&resume::found(case, None)?.draft())?;
     let mut team = Team {
         model: resume::AnyStage(case, "supported"),
@@ -455,11 +484,12 @@ pub(super) fn full_disk() -> Result<()> {
     NAMES.set(vec!["temp-in-use".into()]);
     for _ in 0..4 {
         let run = ctl.round(&mut team)?.context("no retry")?;
-        assert_eq!((run.ticket.id, run.outcome), (1, Outcome::Interrupted));
-        let [left] = &repo.unfinished()?[..] else {
+        assert_eq!((run.ticket.id, run.outcome), (2, Outcome::Interrupted));
+        let [waiting, left] = &repo.unfinished()?[..] else {
             bail!("gave up on a full disk")
         };
-        assert_eq!((left.id, left.cut_offs), (1, 0));
+        assert_eq!(waiting.after_ms, u64::MAX);
+        assert_eq!((left.id, left.cut_offs), (2, 0));
         assert!(left.after_ms > 0);
         assert_eq!(
             repo.rows(Some(Kind::Bug), None)?[0].tries,
@@ -470,7 +500,7 @@ pub(super) fn full_disk() -> Result<()> {
     }
     caches()?;
     let (run, actions) = resume::next_round(&repo, case, "supported")?;
-    assert_eq!((run.ticket.id, run.outcome), (1, Outcome::Ready));
+    assert_eq!((run.ticket.id, run.outcome), (2, Outcome::Ready));
     assert_eq!(actions.first(), Some(&Action::Prove));
     desk::kept_on_disk()
 }
@@ -635,6 +665,22 @@ impl Sandbox for Broken {
         self.trips += 1;
         if let Some((_, [before, after, _])) = self.due() {
             let runner = fixture_text(root.join(RUNNER))?;
+            let before = if before == "CHECK_SECS = 3000" {
+                let limit = runner
+                    .lines()
+                    .find(|line| line.starts_with("CHECK_SECS = "))
+                    .context("no limit")?;
+                assert!(
+                    matches!(
+                        limit,
+                        "CHECK_SECS = 3000" | "CHECK_SECS = 3900" | "CHECK_SECS = 4800"
+                    ),
+                    "{limit}"
+                );
+                limit
+            } else {
+                before
+            };
             assert_eq!(runner.matches(before).count(), 1, "{before}");
             fs::write(root.join(RUNNER), runner.replace(before, after))?;
         }
@@ -767,7 +813,7 @@ fn endless_test(case: Sample, fixes: &[Value], at: usize, why: &str) -> Result<(
     let (trips, stages, lost, told) = checked_on(case, fixes, Some((at, short)))?;
     assert_eq!(lost, [""; 0], "the machine took the blame");
     let failed = json!(["verify", "checks_failed"]);
-    assert_eq!(stages.iter().filter(|stage| **stage == failed).count(), 1);
+    assert_eq!(stages.iter().filter(|stage| **stage == failed).count(), 2);
     assert!(told.contains("did not end") && told.contains(why), "{told}");
     assert_eq!(trips, at + 2, "repeated a stopped test");
     Ok(())
@@ -783,8 +829,10 @@ fn checked_on(
     let dir = tempdir()?;
     let repo = init(dir.path(), case)?;
     switch_on(&repo)?;
+    pair::waiting(&repo, case)?;
     let model = Keeper {
         case,
+        lead_only: fixes.len() > 1,
         fixes: fixes.to_vec(),
         told: String::new(),
     };
@@ -823,6 +871,10 @@ fn checked_on(
     let told = repo.read::<String>(summary, [])?.join("\n");
     if matches!(fault, Some((_, [_, _, "endless"]))) {
         assert!(team.model.told.contains("did not end"));
+        let failed = "SELECT json_array(count(*), count(DISTINCT run),
+            count(DISTINCT record ->> '$.started_ms'), count(DISTINCT record ->> '$.meter.summary'))
+            FROM stage WHERE record ->> '$.result' = 'checks_failed'";
+        assert_eq!(repo.read::<[usize; 4]>(failed, [])?, [[2, 2, 1, 1]]);
     }
     let pauses = &repo.inspect(run.ticket.id, false)?["prior_attempts"];
     let pauses = pauses.as_array().map_or(0, Vec::len);
@@ -934,6 +986,7 @@ pub(super) fn hardening_replay() -> Result<()> {
     install_checks(&repo)?;
     reject_weakened(&repo)?;
     shelf(case)?;
+    pair::waiting(&repo, case)?;
     let mut team = Team {
         model: HardenModel {
             turn: 0,
@@ -1050,7 +1103,7 @@ impl Model for HardenModel {
                 }
                 _ => bail!("unexpected hardening turn {turn}"),
             };
-            Ok(response(answer))
+            Ok(response(pair::answer(&merge_payload(&q)?, answer)))
         })
     }
 }

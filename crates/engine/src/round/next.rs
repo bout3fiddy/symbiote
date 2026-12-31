@@ -142,7 +142,7 @@ impl Look {
         if !matches!(options.hunts, Hunts::Balance(_)) {
             return (options.hunts == Hunts::Lead, begun);
         }
-        let repairs = self.repairs(is_out);
+        let repairs = self.repairs(self.line.offered.iter(), is_out);
         let hunts_lead = self.leads(options.hunts, &repairs, is_out);
         if !repairs.collecting.contains(&run) {
             return (hunts_lead, begun);
@@ -154,20 +154,15 @@ impl Look {
         (hunts_lead, due.or(begun))
     }
 
-    fn repairs(&self, is_out: &impl Fn(&u64) -> bool) -> Repairs {
-        self.group(self.line.offered.iter(), &self.collected, is_out)
-    }
-
-    fn group<'a>(
+    fn repairs<'a>(
         &self,
         rows: impl Iterator<Item = &'a Waiting>,
-        collected: &[Collected],
         is_out: &impl Fn(&u64) -> bool,
     ) -> Repairs {
         let offered = rows.filter(|row| row.collecting_since_ms.is_some());
         let offered = offered.filter_map(|row| Some((row.run?, row.demand(self.now_ms))));
         let own: BTreeMap<_, _> = offered.filter(|(run, _)| !is_out(run)).collect();
-        let (rows, now_ms) = (collected.iter(), self.now_ms);
+        let (rows, now_ms) = (self.line.piles.rows.iter(), self.now_ms);
         let rows = rows.filter(|row| own.contains_key(&row.run)).cloned();
         let mut groups = chunks(rows.collect(), now_ms);
         let grouped: BTreeSet<_> = groups.iter().flatten().copied().collect();
@@ -200,7 +195,13 @@ impl Look {
             (!is_out(&run)).then(|| row.demand(self.now_ms))
         });
         let ready = std::iter::repeat_n(Demand::Ready(Action::Repair), repairs.ready);
-        let waits = !repairs.has_full && !repairs.collecting.is_empty();
+        let waiting = self
+            .line
+            .piles
+            .by_run
+            .values()
+            .any(|&(lead, due)| due != 0 && due != u64::MAX && !is_out(&lead));
+        let waits = !repairs.has_full && (waiting || !repairs.collecting.is_empty());
         let waits = waits.then_some(Demand::Collecting);
         let offered = offered.chain(ready).chain(waits);
         let paused = self.paused.iter().filter_map(|(run, action, ..)| {
@@ -244,7 +245,14 @@ impl Look {
         let mut due = Vec::from_iter(begun.filter_map(|row| {
             let rank = row.rank.min(Rank::Proven).with_urgent(row.is_urgent());
             let open = is_open(row.step, rank) && is_turn(Some(row.step), rank);
-            open.then_some((row.run?, rank, Some(row.order(self.ordinary_ms))))
+            let run = row.run?;
+            let lead = self
+                .line
+                .piles
+                .by_run
+                .get(&run)
+                .map_or(run, |&(lead, _)| lead);
+            open.then_some((lead, rank, Some(row.order(self.ordinary_ms))))
         }));
         for (run, step, rank, order) in &self.paused {
             let has_seat = |step| *rank == Rank::Urgent || self.line.seats.has(step);
@@ -271,7 +279,7 @@ pub struct Flow {
 }
 
 impl Look {
-    pub(super) fn flow(&self, db: &Reader, hunts: Hunts) -> Result<Flow> {
+    pub(super) fn flow(&self, db: &Reader) -> Result<Flow> {
         let mut counts = [[0; 2]; SLOTS];
         let open = db.approvals()?;
         let lane = acceptance::Occupancy::of(&open)?;
@@ -307,20 +315,10 @@ impl Look {
                 add(*step);
             }
         }
-        let extra;
-        let collected = if !matches!(hunts, Hunts::Balance(_))
-            && waiting.iter().any(|row| row.collecting_since_ms.is_some())
-        {
-            let ready = format!("{} {}", list::READY, list::BUGS);
-            extra = db.read::<Collected>(&db.merged.holding(&ready), [])?;
-            &extra
-        } else {
-            &self.collected
-        };
         let rows = waiting
             .iter()
             .filter(|row| !row.is_behind && row.kind != Kind::Approval);
-        let repairs = self.group(rows, collected, &|run| busy.contains(run));
+        let repairs = self.repairs(rows, &|run| busy.contains(run));
         counts[Slot::Repair as usize][0] += repairs.ready;
         assert_eq!(counts[Slot::Front as usize][0], 0);
         assert!(self.now_ms > 0);
@@ -411,8 +409,20 @@ impl Repo {
     }
 
     pub fn unfinished(&self) -> Result<Vec<Unfinished>> {
+        self.unfinished_at(now_ms()?)
+    }
+
+    pub fn unfinished_at(&self, pile_ms: u64) -> Result<Vec<Unfinished>> {
         let db = self.moment("HEAD")?;
-        let runs = db.read::<Unfinished>(&db.merged.holding(UNFINISHED), [])?;
+        let mut runs = db.read::<Unfinished>(&db.merged.holding(UNFINISHED), [])?;
+        let collecting = db.collecting(now_ms()?, false, &BTreeSet::new())?;
+        for run in &mut runs {
+            if let Some(&(_, due)) = collecting.by_run.get(&run.id)
+                && due > pile_ms
+            {
+                run.after_ms = run.after_ms.max(due);
+            }
+        }
         assert!(runs.iter().all(|run| run.id > 0));
         assert!(runs.windows(2).all(|two| two[0].id < two[1].id));
         Ok(runs)

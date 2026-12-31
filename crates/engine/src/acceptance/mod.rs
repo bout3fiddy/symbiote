@@ -7,6 +7,7 @@ mod turn;
 mod verification;
 pub use evidence::Bundle;
 pub(crate) use evidence::{seal, validate};
+pub(crate) use rebase::Companions;
 pub use rebase::Recheck;
 use shared::{MEMBERS_MAX, Member, carried};
 pub use turn::Lane;

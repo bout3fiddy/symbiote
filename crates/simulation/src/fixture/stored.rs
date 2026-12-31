@@ -16,6 +16,7 @@ pub(super) fn replay() -> Result<()> {
     let case = sample(Runtime::Python);
     let repo = init(dir.path(), case)?;
     verdicts(&repo, case)?;
+    pair::waiting(&repo, case)?;
     let mut team = script(case)?;
     let fixed = round(&repo, &mut team)?;
     let older = "UPDATE run SET record = json_set(record, '$.harness_epoch', 2)";
@@ -23,7 +24,8 @@ pub(super) fn replay() -> Result<()> {
     let landed = land(&repo, fixed)?;
     assert_eq!(landed.outcome, Outcome::Landed);
     let plan = repo.plan(repo.discover(None)?, case.runtime)?;
-    assert_eq!(plan.guards.len(), 1, "the test of an older run is lost");
+    assert_eq!(plan.guards.len(), 2, "the test of an older run is lost");
+    learning::derived(&mut intent::controller(&repo, &mut |_| {}), case)?;
     stale_delivery(&repo, case, landed.ticket.id)?;
     packages(&repo, case)?;
     project_checks()?;
@@ -47,7 +49,12 @@ fn stale_delivery(source: &Repo, case: Sample, guard: u64) -> Result<()> {
         probe: "from clamp import clamp\nassert clamp(20, 10) == 10, 'too large'",
         ..case
     };
-    let team = script(case)?;
+    pair::waiting(&repo, case)?;
+    let mut upper = resume::found(case, None)?;
+    upper.runtime = Some(case.runtime);
+    repo.add_row(&upper.draft())?;
+    let mut team = script(case)?;
+    team.model.calls = 1;
     let mut team = Team {
         model: team.model,
         sandbox: Short(team.sandbox),
@@ -347,12 +354,12 @@ fn packages(source: &Repo, case: Sample) -> Result<()> {
     let guard = &back.correction.context("no regression")?["failed_guard"];
     assert_eq!(guard["path"], "clamp_symbiote.py");
     assert_eq!(guard["command"], "python3 ./clamp_symbiote.py");
-    assert!(back.meter.guards.values().eq(["failed"]));
+    assert!(back.meter.guards.values().eq(["failed"; 2]));
     intent::commit(&repo, "NOTICE", Some("moved"))?;
     let (failed, good) = check("value = 1", false, true)?;
     assert!(!failed, "{:?}", good.correction);
     assert!(good.refused.is_empty());
-    assert!(good.meter.guards.values().eq(["pass"]));
+    assert!(good.meter.guards.values().eq(["pass"; 2]));
     assert_eq!(good.passed.len(), 1);
     Ok(())
 }
@@ -487,9 +494,9 @@ fn beside(source: &Repo, case: Sample) -> Result<()> {
     let at = (&plan, &snapshot);
     assert!(look(at, &alone, (&[PASSED], &[PASSED])).is_err());
     for (answer, is_back) in [(PASSED, false), (BROKEN, true)] {
-        let (reply, sheet) = look(at, &both, (&[answer], &[PASSED]))?;
+        let (reply, sheet) = look(at, &both, (&[answer; 2], &[PASSED; 2]))?;
         assert_eq!(reply.repair_failed(), is_back, "{answer:?}");
-        assert_eq!(sheet.meter.guards.len(), 1);
+        assert_eq!(sheet.meter.guards.len(), 2);
     }
     let mut list = alone.clone();
     if let Step::Verify(fix) = &mut list {
@@ -500,7 +507,10 @@ fn beside(source: &Repo, case: Sample) -> Result<()> {
             proof,
         });
     }
-    let landed = look(at, &list, (&[PASSED], &[PASSED]))?.1.meter.guards;
+    let landed = look(at, &list, (&[PASSED; 2], &[PASSED; 2]))?
+        .1
+        .meter
+        .guards;
     let mut full = plan.clone();
     let Step::Verify(fix) = &alone else {
         bail!("another step")
@@ -508,12 +518,12 @@ fn beside(source: &Repo, case: Sample) -> Result<()> {
     full.guards = (1000..1024)
         .map(|run| (run, fix.proof.claim.clone()))
         .collect();
-    let answers = [PASSED; 25];
+    let answers = [PASSED; 26];
     let guards = look((&full, &snapshot), &list, (&answers, &answers))?
         .1
         .meter
         .guards;
-    assert_eq!(guards.len(), 25, "its own tests gave way");
+    assert_eq!(guards.len(), 26, "its own tests gave way");
     let is_there = landed.keys().all(|run| guards.contains_key(run));
     assert!(is_there, "pushed out");
     crowded(at, &alone, &fix.proof.claim)
@@ -536,6 +546,7 @@ fn came_back(repo: &Repo, case: Sample, finder: String) -> Result<()> {
     repo.git(&["add", case.path])?;
     repo.git(&["-c", "commit.gpgSign=false", "commit", "-qm", "back"])?;
     let mut team = script(case)?;
+    pair::waiting(repo, case)?;
     (team.model.calls, team.model.first) = (2, finder);
     let fixed = round(repo, &mut team)?;
     land(repo, fixed)?;
@@ -547,7 +558,7 @@ fn fell_silent(repo: &Repo, case: Sample) -> Result<()> {
         let plan = repo.plan(repo.discover(None)?, case.runtime)?;
         Ok::<_, anyhow::Error>(plan.guards.len())
     };
-    assert_eq!(count()?, 1);
+    assert_eq!(count()?, 2);
     for (answer, is_kept) in [
         (SILENT, true),
         (PASSED, true),
@@ -555,10 +566,10 @@ fn fell_silent(repo: &Repo, case: Sample) -> Result<()> {
         (SILENT, false),
     ] {
         look_again(repo)?;
-        let run = round(repo, &mut Quiet(Stored(vec![], vec![answer])))?;
+        let run = round(repo, &mut Quiet(Stored(vec![], vec![answer; 2])))?;
         let run = run.context("missing round")?;
         assert_eq!(run.outcome, Outcome::NoFinding, "stopped by {answer:?}");
-        assert_eq!(count()?, usize::from(is_kept), "after {answer:?}");
+        assert_eq!(count()?, 2 * usize::from(is_kept), "after {answer:?}");
     }
     retold(repo, count)?;
     look_again(repo)?;
@@ -594,7 +605,7 @@ fn retold(repo: &Repo, count: impl Fn() -> Result<usize>) -> Result<()> {
             (run["prior_attempts"], run["stages"]) = (json!(earlier), json!(stages));
             keep(repo, &run)?;
         }
-        assert_eq!(count()?, kept, "{action} {label}");
+        assert_eq!(count()?, 2 * kept, "{action} {label}");
     }
     Ok(())
 }

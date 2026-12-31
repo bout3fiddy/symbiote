@@ -61,6 +61,7 @@ mod pipes;
 mod prepared;
 mod preview;
 mod rebase;
+pub(crate) use rebase::duplicate;
 mod recovery;
 mod redaction;
 mod refused;
@@ -198,7 +199,7 @@ const BASICS: [Scene; 6] = [
     ("concurrent work", recovery::queue_replay),
 ];
 
-const SCENES: [Scene; 68] = [
+const SCENES: [Scene; 74] = [
     ("git objects", objects::replay),
     ("subprocess pipes", pipes::replay),
     ("broken base", broken_base::replay),
@@ -211,6 +212,7 @@ const SCENES: [Scene; 68] = [
     ("project spending", service::project_spending),
     ("interrupted bug", resume::interrupted_replay),
     ("saved repair limits", resume::saved_limits),
+    ("existing assertion partner", checks::existing_partner),
     ("existing assertion history", checks::existing_test_history),
     ("existing assertion", checks::failing_suite),
     ("odd existing tests", checks::odd_tests),
@@ -230,6 +232,11 @@ const SCENES: [Scene; 68] = [
     ("mend turns", rollover::mend_turns_and_patch_error_replay),
     ("handoff", handoff::episodic_handoff_and_diff_replay),
     ("piles", piles::replay),
+    ("pile behind existing test", piles::behind_existing),
+    ("pile behind folder mismatch", piles::behind_folder),
+    ("pile votes per bug", piles::split_votes),
+    ("pile retry after a move", piles::urgent_requeue),
+    ("pile retry during comparison", piles::changed_during_diff),
     ("pipelining", pipeline::pipelining_and_recovery_replay),
     ("neighbours", near::neighbours),
     ("panel", panel::efficiency_pool_and_panel_replay),
@@ -565,7 +572,7 @@ fn whole_round(runtime: Runtime, complete: bool) -> Result<Replay> {
         interrupted: true,
         stale_blocked: true,
         remote_refresh: complete.then(remote::remote_scenario).transpose()?,
-        learning: complete.then(learning::learning_scenario).transpose()?,
+        learning: Some(learning::learning_scenario()?),
         landed: true,
     })
 }
@@ -598,6 +605,10 @@ fn options() -> Options<'static> {
     hunting(99)
 }
 
+fn later() -> Result<u64> {
+    Ok(symbiote_engine::now_ms()? + symbiote_core::Severity::Medium.wait_ms())
+}
+
 fn hunting(hunts_per_day: u32) -> Options<'static> {
     Options {
         flow: None,
@@ -605,6 +616,7 @@ fn hunting(hunts_per_day: u32) -> Options<'static> {
         checks: None,
         urgent_only: false,
         only_requested: false,
+        pile_clock: later,
         turn: None,
         grants: &[],
         spent: &|_| Ok(0),
@@ -660,4 +672,336 @@ fn metered_response(answer: Value, usage: Value) -> Value {
     let mut reply = response(answer);
     reply["usage"] = usage;
     reply
+}
+
+mod pair {
+    use super::*;
+
+    const LARGE: &str = "A large balance exceeds the cap";
+    pub(super) const FLOOR: &str = "Values above the floor stay unchanged";
+    pub(super) const TITLE: &str = "Negative balances are raised to a positive cap";
+
+    pub(super) const PYTHON: &str = "from clamp import clamp\nactual = clamp(-3, 9)\n\
+                assert actual == -3, f'{actual} != -3'";
+
+    struct Judge;
+
+    fn companion(title: &Value) -> bool {
+        title == TITLE || title == MISSING || title == FLOOR || title == LARGE
+    }
+
+    impl Model for Judge {
+        fn complete(&mut self, input: Request<'_>) -> Result<Response> {
+            model::scripted(input, |request| {
+                let payload = merge_payload(&request)?;
+                assert!(
+                    payload["instructions"]
+                        .to_string()
+                        .contains("SKEPTICAL REFUTATION")
+                );
+                let evidence = payload["evidence"].to_string();
+                let titles = [TITLE, MISSING, LARGE, FLOOR];
+                assert!(titles.iter().any(|title| evidence.contains(title)));
+                Ok(response(json!({"approve":true,"reason":"supported"})))
+            })
+        }
+    }
+
+    fn clamp_name(source: &str) -> Result<&str> {
+        let (_, declaration) = source
+            .split_once("export const ")
+            .context("missing clamp")?;
+        let name = declaration
+            .split_whitespace()
+            .next()
+            .context("missing name")?;
+        assert!(!name.is_empty());
+        assert!(source.contains(name));
+        Ok(name)
+    }
+
+    pub(super) fn submit(repo: &Repo, case: Sample) -> Result<()> {
+        negative(repo, case, "low")
+    }
+
+    fn negative(repo: &Repo, case: Sample, harm: &str) -> Result<()> {
+        let probe = match case.runtime {
+            Runtime::Python => PYTHON.to_owned(),
+            Runtime::Bun => {
+                let imports = case.probe.split_once("test(").context("missing imports")?.0;
+                let name = clamp_name(case.source)?;
+                format!("{imports}test('negative balance', () => expect({name}(-3, 9)).toBe(-3))")
+            }
+            Runtime::Node | Runtime::Rust => case.probe.replace("12, 9), 9", "-3, 9), -3"),
+            Runtime::Zig => case
+                .probe
+                .replace("i32, 9), range.clamp(12", "i32, -3), range.clamp(-3"),
+            Runtime::Go => case
+                .probe
+                .replace("12, 9", "-3, 9")
+                .replace("!= 9", "!= -3")
+                .replace("want 9", "want -3"),
+            Runtime::Custom => case
+                .probe
+                .replace("12, 9", "-3, 9")
+                .replace("!= 9", "!= -3"),
+        };
+        add(
+            repo,
+            case,
+            (TITLE, harm),
+            &probe,
+            "A balance below the cap must remain unchanged.",
+        )
+    }
+
+    const MISSING: &str = "A missing cap erases negative balances";
+
+    pub(super) fn without_limit(repo: &Repo, case: Sample, held: &Held) -> Result<()> {
+        let pending = repo.piles()?;
+        let Some(lead) = pending.piles.iter().find_map(|pile| {
+            let [lead] = &pile.bugs[..] else {
+                return None;
+            };
+            (held.contains_key(&lead.run) && !pending.chunks.contains_key(&lead.run))
+                .then_some(lead.run)
+        }) else {
+            return Ok(());
+        };
+        assert_eq!(case.runtime, Runtime::Bun);
+        let imports = case.probe.split_once("test(").context("missing imports")?.0;
+        let name = clamp_name(case.source)?;
+        let probe = format!("{imports}test('no cap', () => expect({name}(-3, NaN)).toBe(-3))");
+        add(
+            repo,
+            case,
+            (MISSING, "low"),
+            &probe,
+            "Without a cap the balance is unchanged.",
+        )?;
+        lodged(repo, case, Some(lead))
+    }
+
+    pub(super) fn large(repo: &Repo, case: Sample) -> Result<()> {
+        let probe = case.probe.replace("12, 9", "42, 9");
+        let claim = "The limit must also cap large inputs.";
+        add(repo, case, (LARGE, "low"), &probe, claim)?;
+        lodged(repo, case, None)
+    }
+
+    pub(super) fn floor(repo: &Repo, case: Sample, probe: &str) -> Result<()> {
+        add(repo, case, (FLOOR, "low"), probe, FLOOR)?;
+        lodged(repo, case, None)
+    }
+
+    pub(super) fn balance(repo: &Repo, case: Sample, probe: &str) -> Result<()> {
+        let claim = "Negative values stay below the cap.";
+        add(repo, case, (TITLE, "low"), probe, claim)?;
+        lodged(repo, case, None)
+    }
+
+    fn add(
+        repo: &Repo,
+        case: Sample,
+        (title, severity): (&str, &str),
+        probe: &str,
+        claim: &str,
+    ) -> Result<()> {
+        let claim = json!({"title":title,"severity":severity,"probe":probe,"claim":claim});
+        let bug = Bug {
+            target: Some(case.path.into()),
+            runtime: Some(case.runtime),
+            claim: Some(serde_json::from_value(claim)?),
+            ..Bug::default()
+        };
+        repo.add_row(&bug.draft())?;
+        Ok(())
+    }
+
+    pub(super) fn waiting(repo: &Repo, case: Sample) -> Result<()> {
+        submit(repo, case)?;
+        lodged(repo, case, None)
+    }
+
+    pub(super) fn join(repo: &Repo, held: &Held) -> Result<()> {
+        join_for(repo, held, sample(Runtime::Bun))
+    }
+
+    pub(super) fn join_for(repo: &Repo, held: &Held, case: Sample) -> Result<()> {
+        if held.is_empty() {
+            return Ok(());
+        }
+        let pending = repo.piles()?;
+        let offered = repo.offered(later()?)?;
+        let due = |r: &symbiote_core::line::Waiting| {
+            r.run.is_some_and(|id| held.contains_key(&id)) || r.kind == Kind::Fix
+        };
+        if offered.iter().any(due) {
+            return Ok(());
+        }
+        for pile in pending.piles {
+            let [lead] = &pile.bugs[..] else {
+                continue;
+            };
+            let active = pending.chunks.values().any(|ids| ids.contains(&lead.run));
+            if active || !held.contains_key(&lead.run) || lead.is_urgent || lead.supplied.is_some()
+            {
+                continue;
+            }
+            let free = repo.unfinished_at(later()?)?;
+            if !free
+                .iter()
+                .any(|job| job.id == lead.run && job.after_ms == u64::MAX)
+            {
+                continue;
+            }
+            assert_ne!(lead.harm, symbiote_core::Severity::Critical);
+            assert!(!pending.chunks.contains_key(&lead.run));
+            let bug = repo.above(lead.bug)?[0].bug()?.clone();
+            let existing = bug.claim.is_some_and(|claim| claim.existing.is_some());
+            negative(repo, case, if existing { "medium" } else { "low" })?;
+            return lodged(repo, case, Some(lead.run));
+        }
+        Ok(())
+    }
+
+    fn lodged(repo: &Repo, case: Sample, lead: Option<u64>) -> Result<()> {
+        let before = repo.piles()?.chunks;
+        let mut team = Team {
+            model: Judge,
+            sandbox: Disposable::new(case)?,
+        };
+        let mut controller = Controller {
+            repo,
+            options: hunting(0),
+            emit: &mut |_| {},
+        };
+        let mut held = Held::new();
+        for action in [Action::Prove, Action::Judge] {
+            let task = controller
+                .pick(&mut held, team.models())?
+                .context("no partner")?;
+            let run = task.run;
+            let working = repo.working()?;
+            let active = working
+                .iter()
+                .find(|job| job.id == run)
+                .context("not working")?;
+            assert_eq!(active.action, action);
+            let work = controller.work(task, &mut team)?;
+            held.insert(run, Some(work.continue_value().context("lost partner")?));
+            let piles = repo.piles()?.piles;
+            if piles.iter().flat_map(|p| &p.bugs).any(|bug| bug.run == run) {
+                break;
+            }
+        }
+        assert_eq!(held.len(), 1);
+        let id = *held.keys().next().context("no partner")?;
+        let pending = repo.piles()?;
+        assert_eq!(pending.chunks, before);
+        let own = pending
+            .piles
+            .iter()
+            .find(|p| p.bugs.iter().any(|b| b.run == id));
+        let own = own.context("partner is not waiting")?;
+        let free = own
+            .bugs
+            .iter()
+            .filter(|bug| !before.values().any(|runs| runs.contains(&bug.run)));
+        let runs = free.map(|bug| bug.run).collect::<Vec<_>>();
+        if let Some(lead) = lead {
+            assert_eq!(runs, [lead, id]);
+            return Ok(());
+        }
+        assert_eq!(runs, [id]);
+        let runs = repo.unfinished_at(later()?)?;
+        let waiting = runs
+            .iter()
+            .find(|run| run.id == id)
+            .context("lost partner")?;
+        assert_eq!(waiting.after_ms, u64::MAX);
+        Ok(())
+    }
+
+    pub(super) fn answer(payload: &Value, mut answer: Value) -> Value {
+        let evidence = &payload["evidence"];
+        if let Some(bugs) = evidence["bugs"].as_array() {
+            assert_eq!(bugs.len(), 2);
+            assert!(
+                companion(&bugs[1]["claim"]["title"]),
+                "pair {} and {}",
+                bugs[0]["claim"]["title"],
+                bugs[1]["claim"]["title"]
+            );
+            if answer["unfixed"].is_string() && answer["edits"].is_null() {
+                return answer;
+            }
+            let count = answer["edits"].as_array().map_or(1, Vec::len);
+            assert!(count > 0);
+            let pieces = Vec::from_iter(0..count);
+            let rule = match bugs[1]["claim"]["title"].as_str() {
+                Some(LARGE) => "Large inputs stay within the cap",
+                Some(FLOOR) => FLOOR,
+                _ => "A negative balance stays unchanged",
+            };
+            answer["bugs"] = json!([
+                {"bug":0,"pieces":pieces,"invariant":"The cap is never exceeded"},
+                {"bug":1,"pieces":pieces,"invariant":rule}
+            ]);
+            if answer["test"].is_string() {
+                retained(&mut answer, &bugs[1]["claim"]["probe"]);
+            }
+        } else if let Some(rest) = evidence["proof"]["rest"].as_array() {
+            assert_eq!(rest.len(), 1);
+            assert!(companion(&rest[0]["proof"]["claim"]["title"]));
+            let instructions = payload["instructions"].as_str().expect("review");
+            if instructions.contains("still happen with this patch?")
+                || instructions.contains("ADVERSARIAL CHECKLIST")
+            {
+                let mut other = answer.clone();
+                answer["nr"] = json!(0);
+                other["nr"] = json!(1);
+                return json!({"bugs":[answer, other]});
+            }
+            answer["bugs"] = if answer["approve"] == true {
+                json!([])
+            } else {
+                json!([0, 1])
+            };
+        }
+        answer
+    }
+
+    fn retained(answer: &mut Value, probe: &Value) {
+        let name = answer["test"].take();
+        let test = probe.as_str().expect("missing probe");
+        let (test, new) = retained_test(test);
+        let edits = answer["edits"].as_array_mut().expect("missing edits");
+        let file = edits.iter_mut().find(|edit| edit["before"] == "");
+        let file = file.expect("missing regression test file");
+        let first = file["after"].as_str().expect("missing test body");
+        file["after"] = json!(format!("{first}\n\n{test}\n"));
+        answer["bugs"][0]["test"] = name;
+        answer["bugs"][1]["test"] = json!(new);
+        assert_ne!(answer["bugs"][0]["test"], answer["bugs"][1]["test"]);
+    }
+
+    fn retained_test(test: &str) -> (String, &'static str) {
+        if test == PYTHON {
+            let body = test.replace('\n', "\n    ");
+            let name = "test_negative_balance";
+            return (format!("def {name}():\n    {body}"), name);
+        }
+        let (marker, old, new) = if test.starts_with("package ") {
+            ("func Test", "TestSymbiote", "TestNegativeBalance")
+        } else if test.starts_with("#[test]") {
+            ("#[test]", "symbiote_probe", "negative_balance")
+        } else if test.starts_with("const std") {
+            ("test \"", "symbiote_probe", "negative balance")
+        } else {
+            ("test(", "symbiote_probe", "negative balance")
+        };
+        let start = test.find(marker).expect("missing test");
+        (test[start..].replace(old, new), new)
+    }
 }

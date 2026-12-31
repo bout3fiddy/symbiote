@@ -89,22 +89,24 @@ impl<'a> Chunk<'a> {
     fn read(merged: &line::Merged, db: &Connection, run: &'a Trace, ids: &[u64]) -> Result<Self> {
         let bugs = members(db, ids)?;
         assert_eq!(bugs.first().copied(), run.run.bug);
-        let ready = merged.holding(&format!("{} {}", list::READY, list::BUGS));
-        let ready = rows::<Collected>(db, &ready, [])?;
-        let pile = if ready.iter().any(|row| row.run == run.run.id) {
-            Pile::all(ready.clone(), now_ms()?)
-                .iter()
+        let ready = list::ready(merged);
+        let now = now_ms()?;
+        let ready = rows::<Collected>(db, &ready, (now, false))?;
+        let current = ready.iter().any(|row| row.run == run.run.id);
+        let (pile, waiting) = if current {
+            let pile = Pile::all(ready, now)
+                .into_iter()
                 .find(|p| p.bugs.iter().any(|b| b.run == run.run.id))
-                .map(Pile::key)
+                .expect("waiting lead");
+            (Some(pile.key()), pile.bugs.len())
         } else {
-            run.pile.clone()
+            let runtime = json!(run.runtime);
+            let branch = &run.run.base.branch;
+            let scope = format!("{} {branch}", runtime.as_str().unwrap_or(""));
+            let waiting = ready.iter().filter(|row| row.scope == scope);
+            let matches = |row: &&Collected| run.pile.as_ref().is_some_and(|key| key.includes(row));
+            (run.pile.clone(), waiting.filter(matches).count())
         };
-        let runtime = json!(run.runtime);
-        let scope = format!("{} {}", runtime.as_str().unwrap_or(""), run.run.base.branch);
-        let waiting = ready
-            .iter()
-            .filter(|row| row.scope == scope && pile.as_ref().is_some_and(|key| key.includes(row)))
-            .count();
         assert!(waiting == 0 || pile.is_some());
         Ok(Self {
             lead: Some(run),
@@ -413,6 +415,15 @@ impl Repo {
             .chain(step.rest().iter().map(|one| one.run));
         let merged = self.merged_runs(&db, "HEAD")?;
         let chunk = Chunk::read(&merged, &db, run, &Vec::from_iter(ids))?;
+        if matches!(step, Step::Review(_)) {
+            assert!(sheet.correction.is_none());
+            for member in step.rest() {
+                assert_ne!(member.run, run.run.id);
+                if let Some(case) = Case::saved(&db, member.run)? {
+                    case.add_tests(&mut sheet.tests);
+                }
+            }
+        }
         if matches!(step, Step::Review(_))
             && step.severity() >= symbiote_core::Severity::High
             && let Some(finder) = &run.run.finder

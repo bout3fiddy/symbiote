@@ -11,7 +11,7 @@ pub(super) mod charges;
 pub(super) mod crash;
 mod entered;
 mod freed;
-mod gates;
+pub(super) mod gates;
 mod independent;
 pub(super) mod interrupted;
 mod lost;
@@ -63,11 +63,13 @@ pub(super) const SCENES: [Scene; 28] = [
     ("twisted change", || twisted::replay(bun())),
     ("patient host", || patient::replay(bun())),
     ("moved base", || {
-        saved_python_test()?;
-        measured_rechecks(bun())?;
-        moved_approval(bun(), false)?;
-        moved_approval(bun(), true)?;
-        moved_base(bun())
+        parts(&[
+            saved_python_test,
+            || measured_rechecks(bun()),
+            || moved_approval(bun(), false),
+            || moved_approval(bun(), true),
+            || moved_base(bun()),
+        ])
     }),
     ("own test after a move", || tested::replay(bun())),
     ("own test after a move and a policy change", tested::unkept),
@@ -96,7 +98,7 @@ pub(super) const SCENES: [Scene; 28] = [
     ("entered charges", || entered::replay(bun())),
 ];
 
-pub(super) fn duplicate(source: &Path, root: &Path) -> Result<Repo> {
+pub(crate) fn duplicate(source: &Path, root: &Path) -> Result<Repo> {
     assert!(root.is_absolute());
     assert!(fs::read_dir(root)?.next().is_none());
     let destination = root.to_str().context("fixture path")?;
@@ -178,9 +180,14 @@ fn saved_python_test() -> Result<()> {
         manifest: "pytest.py",
         metadata: "from pathlib import Path
 if Path('test_clamp.py').is_file():
-    from test_clamp import test_limit
-    test_limit()
-    print('1 passed')
+    from sys import argv
+    from test_clamp import test_limit, test_negative_balance
+    tests = [test_limit, test_negative_balance]
+    if '-k' in argv:
+        tests = [test for test in tests if test.__name__ == argv[argv.index('-k') + 1]]
+    for test in tests:
+        test()
+    print(len(tests), 'passed')
 ",
         ..sample(Runtime::Python)
     };
@@ -195,6 +202,7 @@ if Path('test_clamp.py').is_file():
     ]);
     fix["test"] = json!("test_limit");
     fix["invariant"] = json!("The lower number wins.");
+    pair::waiting(&repo, case)?;
     let run = redone::round(&repo, case, fix, false)?;
     assert_eq!(run.outcome, Outcome::Ready);
     let config = "[pytest]\npython_files = spec_*.py\n";
@@ -308,13 +316,14 @@ fn moved_base(case: Sample) -> Result<()> {
         assert!(host.branch.is_some());
         assert_eq!(rebaser.dispatches, 0, "checked again before the push");
         if mode == Change::Disjoint {
-            repo.accept(id, || Ok(&mut host))?;
-            let is_due = repo.is_recheck_due(symbiote_engine::now_ms()?);
-            assert!(is_due, "no worker sees what the delivery waits for");
-            assert_eq!(host.merges, 0, "merged a moved fix nobody proved again");
+            due_before_merge(&repo, id, &mut host)?;
         }
         let mut settled = deliver(&repo, id, &mut host, &mut rebaser)?;
         let refused = matches!(mode, Change::RejectedReview | Change::Moot);
+        if mode == Change::Moot {
+            assert!(settled["pending"].is_object());
+            settled = finish_split(&repo, id, &mut host, &mut rebaser)?;
+        }
         if refused {
             check_refused(&repo, id, mode, &settled, (&rebaser, &host))?;
         }
@@ -335,16 +344,38 @@ fn moved_base(case: Sample) -> Result<()> {
         assert!(settled["outcome"] == "landed");
         if mode == Change::Overlap {
             assert!(!repo.state_dir.join("verify-count").exists());
-            assert_eq!(intent::quarters(&repo, "review")?, [0, 8, 0]);
+            assert_eq!(intent::quarters(&repo, "review")?, [0, 2 * 8, 0]);
         }
         assert!(host.merges == 1 && host.branch.is_none());
-        assert!(
-            host.deletes >= 1,
-            "{mode:?} rebase failed to land or clean temp branch: {settled}"
-        );
+        assert!(host.deletes >= 1, "{mode:?} left a temporary branch");
         Ok(())
     })
     .map(drop)
+}
+
+fn due_before_merge(repo: &Repo, id: u64, host: &mut MemHost) -> Result<()> {
+    repo.accept(id, || Ok(&mut *host))?;
+    let is_due = repo.is_recheck_due(symbiote_engine::now_ms()?);
+    assert!(is_due, "no worker sees what the delivery waits for");
+    assert_eq!(host.merges, 0, "merged a moved fix nobody proved again");
+    Ok(())
+}
+
+fn finish_split(
+    repo: &Repo,
+    id: u64,
+    host: &mut MemHost,
+    probe: &mut RebaseProbe,
+) -> Result<Value> {
+    for _ in 0..SETTLE_STEPS_MAX {
+        let step = deliver(repo, id, host, probe)?;
+        assert_eq!(host.merges, 0);
+        if step["outcome"].is_string() {
+            return Ok(step);
+        }
+        assert!(step["pending"].is_object());
+    }
+    bail!("split never settled")
 }
 
 fn check_refused(
@@ -360,13 +391,13 @@ fn check_refused(
     assert_eq!(host.merges, 0, "{mode:?} merged");
     assert!(host.branch.is_none());
     let blamed = super::intent::quarters(repo, "repair")?;
-    assert_eq!(blamed, [0, 0, 4], "a vote alone is no proof");
+    assert_eq!(blamed, [0, 0, 2 * 4], "a vote alone is no proof");
     reopened::check_reopened(repo, id)
 }
 
 fn refused(case: Sample, moved: bool) -> Result<()> {
     let dir = tempdir()?;
-    let (repo, id) = proposed(dir.path(), case, Change::Disjoint)?;
+    let (repo, id) = gates::survivor(dir.path(), case, true)?;
     if moved {
         advance(&repo, case, Change::Disjoint)?;
     } else {
@@ -409,6 +440,43 @@ fn refused(case: Sample, moved: bool) -> Result<()> {
     reopened::told_why(&repo, case, &["1.99 of 2 assertions"])
 }
 
+fn lead_share(original: &Value) -> Result<Value> {
+    let mut stages = original["stages"].clone();
+    let all = stages.as_array_mut().context("missing stages")?;
+    let first = all.iter().position(|stage| stage["action"] == "repair");
+    let start = first.context("no shared draft")?;
+    assert!(start > 0);
+    let half = |value: &mut Value| {
+        if let Some(total) = value.as_u64() {
+            *value = json!(total.div_ceil(2));
+        }
+    };
+    let apportion = |bill: &mut Value| {
+        if bill.get("estimated_nano_usd").is_some() {
+            half(&mut bill["estimated_nano_usd"]);
+        }
+        if let Some(price) = bill["reported_usd"].as_f64() {
+            let nano = (price * 1e9).round() as u64;
+            bill["reported_usd"] = json!(nano.div_ceil(2) as f64 / 1e9);
+        }
+    };
+    for stage in &mut all[start..] {
+        if stage["action"] != "publish" {
+            half(&mut stage["duration_ms"]);
+        }
+        let meter = &mut stage["meter"];
+        let calls = meter.get_mut("calls").and_then(Value::as_array_mut);
+        if let Some(calls) = calls.filter(|calls| !calls.is_empty()) {
+            for call in calls {
+                apportion(call);
+            }
+        } else {
+            apportion(meter);
+        }
+    }
+    Ok(stages)
+}
+
 fn check_history(
     repo: &Repo,
     id: u64,
@@ -427,7 +495,7 @@ fn check_history(
     assert_eq!(history[1]["action"], "verify");
     if repeated_review {
         assert_eq!(history[2]["action"], "review");
-        assert_eq!(intent::quarters(repo, "review")?, [0, 0, 8]);
+        assert_eq!(intent::quarters(repo, "review")?, [2, 0, 2 * 8]);
         assert_eq!(
             history[2]["meter"]["calls"].as_array().map(Vec::len),
             Some(reviews)
@@ -435,7 +503,7 @@ fn check_history(
     }
     if mode == Change::RejectedReview {
         assert_eq!(history[2]["result"], "rejected");
-        assert_eq!(trace["stages"], original["stages"]);
+        assert_eq!(trace["stages"], lead_share(original)?);
     } else {
         let stages = original["stages"]
             .as_array()
@@ -476,6 +544,7 @@ fn proposal(repo: &Repo, case: Sample, mode: Change) -> Result<symbiote_engine::
         options: options(),
         emit: &mut |_| {},
     };
+    pair::waiting(repo, case)?;
     let run = if mode == Change::CatalogShift {
         let mut team = Team {
             model: CatalogShiftModel { case, calls: 0 },
@@ -752,17 +821,19 @@ impl Model for ReviewCounter {
             self.reviews += 1;
             assert!(self.reviews <= 1 + interrupted::CUT_OFFS as usize);
             let yes = json!({"approve":true,"reason":"supported"});
+            let payload = merge_payload(&q)?;
+            let yes = pair::answer(&payload, yes);
             match self.verdict {
                 Verdict::Full => {
-                    let payload = merge_payload(&q)?;
                     let told = payload["instructions"].as_str().context("missing prompt")?;
                     assert!(told.contains("CLAIM CHECK"));
                     Ok(response(yes))
                 }
-                Verdict::Reject => Ok(response(
+                Verdict::Reject => Ok(response(pair::answer(
+                    &payload,
                     json!({"approve":false,"reason":"regression","summary":"too narrow",
                         "differences":[{"who":"one more","where":"range.ts:1","worse":true}]}),
-                )),
+                ))),
                 Verdict::Approve => Ok(response(yes)),
                 Verdict::Interrupted if self.reviews == 1 => Ok(metered_response(
                     yes,
@@ -1112,7 +1183,7 @@ struct CatalogShiftModel {
 
 impl Model for CatalogShiftModel {
     fn complete(&mut self, input: Request<'_>) -> Result<Response> {
-        model::scripted(input, |_| {
+        model::scripted(input, |q| {
             let call = self.calls;
             self.calls += 1;
             let answer = match call {
@@ -1132,7 +1203,7 @@ impl Model for CatalogShiftModel {
                 3 => self.case.fix(),
                 _ => bail!("unexpected call {call}"),
             };
-            Ok(response(answer))
+            Ok(response(pair::answer(&merge_payload(&q)?, answer)))
         })
     }
 }

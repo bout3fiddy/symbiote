@@ -26,10 +26,10 @@ pub(super) fn ucb_memory_guards_replay() -> Result<()> {
         sandbox: Disposable::new(case)?,
     };
     let r1 = run_phase(&repo, 0, &mut team)?;
-    assert!(r1.outcome == Outcome::Landed);
+    assert_eq!(r1.outcome, Outcome::Landed, "turn {}", team.model.turn);
     assert!(r1.ticket.target == "other.ts");
     assert!(team.model.saw_third, "phase 0 failed: {:?}", r1.outcome);
-    assert_eq!(team.sandbox.trips, 3, "a repeated patch was tried again");
+    assert_eq!(team.sandbox.trips, 4, "a repeated patch was tried again");
 
     check_first(&repo)?;
     fs::write(
@@ -60,6 +60,14 @@ fn run_phase(
     phase: usize,
     team: &mut Team<EpisodicModel, Disposable>,
 ) -> Result<symbiote_engine::Record> {
+    if phase != 1 {
+        let case = Sample {
+            path: "other.ts",
+            ..sample(Runtime::Bun)
+        };
+        let other = probe(phase.max(1)).replace("12, 9)).toBe(9)", "-3, 9)).toBe(-3)");
+        pair::balance(repo, case, &other)?;
+    }
     team.model.phase = phase;
     team.model.turn = 0;
     let run = Controller {
@@ -93,9 +101,16 @@ fn check_first(repo: &Repo) -> Result<()> {
 fn check_guards(repo: &Repo) -> Result<()> {
     let plan = repo.plan(repo.discover(Some(Runtime::Bun))?, Runtime::Bun)?;
     assert_eq!(plan.target, "other.ts");
-    assert!(plan.guards.len() == 4);
-    assert!(plan.advice.fixed_here.len() == 4);
-    assert!(plan.advice.covered_rules.len() == 4);
+    assert_eq!(plan.guards.len(), 8);
+    assert_eq!(plan.advice.fixed_here.len(), 5);
+    assert_eq!(plan.advice.covered_rules.len(), 5);
+    for nr in 1..=4 {
+        assert!(
+            plan.advice
+                .fixed_here
+                .contains(&format!("f{nr} returns max"))
+        );
+    }
     assert!(
         plan.advice
             .refuted_claims
@@ -162,6 +177,12 @@ impl Model for EpisodicModel {
                 }
                 _ => bail!("unexpected phase"),
             };
+            let mut answer = pair::answer(&merge_payload(&q)?, answer);
+            if answer["edits"].is_array() {
+                for bug in answer["bugs"].as_array_mut().context("missing members")? {
+                    bug["invariant"] = Value::Null;
+                }
+            }
             Ok(metered_response(answer, usage))
         })
     }

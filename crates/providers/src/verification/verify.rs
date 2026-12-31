@@ -680,6 +680,17 @@ struct Verification<'a> {
 }
 
 impl Verification<'_> {
+    fn probe_output(&self, verdict: &ResultSet) -> Option<String> {
+        let candidate = self.candidate;
+        let claim = &candidate.proof.claim;
+        let probe_output = match verdict.probes.last() {
+            Some(p) if p.timed_out => Some(format!("{:?}: {}", claim.title, p.diagnostic())),
+            _ => verdict.probes.first().map(Probe::diagnostic),
+        };
+        let output = probe_output.filter(|s| !s.is_empty());
+        output.map(|s| told_of(&candidate.proof, 0, s))
+    }
+
     fn finish(
         self,
         sandbox: &mut impl Sandbox,
@@ -690,12 +701,7 @@ impl Verification<'_> {
     ) -> Result<Reply> {
         let (plan, snapshot, candidate) = (self.plan, self.snapshot, self.candidate);
         let claim = &candidate.proof.claim;
-        let probe_output = match verdict.probes.last() {
-            Some(p) if p.timed_out => Some(format!("{:?}: {}", claim.title, p.diagnostic())),
-            _ => verdict.probes.first().map(Probe::diagnostic),
-        };
-        let output = probe_output.filter(|s| !s.is_empty());
-        let probe_output = output.map(|s| told_of(&candidate.proof, 0, s));
+        let probe_output = self.probe_output(&verdict);
         let probes = verdict.observations(claim, plan)?;
         let stopped = probes.contains(&Observation::TimedOut);
         let passed = probes.iter().all(|p| *p == Observation::Pass);
@@ -718,11 +724,16 @@ impl Verification<'_> {
             let why = plan.kept_test.as_ref().err().filter(|_| checks);
             let why = why.map(|why| format!("No test of its own: {why}."));
             sheet.meter.summary = sheet.meter.summary.take().or(why);
-        } else if listed && passed && !verdict.extra.is_empty() {
-            self.check_extra(&verdict.extra, sheet);
-        } else if sheet.proves_again && sheet.shared.is_none() && !stopped {
-            let (proof, seen) = (&candidate.proof, verdict.check_diagnostic.take());
-            verdict.check_diagnostic = with_lost(sandbox, (plan, snapshot), (proof, seen), sheet)?;
+        } else {
+            if listed && passed && !verdict.extra.is_empty() {
+                self.check_extra(&verdict.extra, sheet);
+            }
+            if sheet.proves_again && sheet.shared.is_none() && !stopped && sheet.refused.is_empty()
+            {
+                let seen = verdict.check_diagnostic.take();
+                let prior = (&candidate.proof, seen);
+                verdict.check_diagnostic = with_lost(sandbox, (plan, snapshot), prior, sheet)?;
+            }
         }
         let failed = listed && sheet.refused.is_empty();
         if failed && let Some(why) = fault_of(&probes, true) {

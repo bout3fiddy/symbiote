@@ -34,7 +34,12 @@ pub(super) fn replay() -> Result<()> {
             options: options(),
             emit: &mut |_| {},
         };
-        let run = controller.round(&mut script(case)?)?;
+        pair::waiting(&repo, case)?;
+        let mut team = Team {
+            model: rebase::gates::Limited(script::Script::new(case), false),
+            sandbox: Disposable::new(case)?,
+        };
+        let run = controller.round(&mut team)?;
         let run = run.context("missing run")?;
         assert_eq!(run.outcome, Outcome::Ready);
         let id = run.ticket.id;
@@ -87,12 +92,16 @@ fn local() -> Result<()> {
 fn proposed(root: &Path) -> Result<(Repo, u64, String)> {
     let case = sample(Runtime::Python);
     let repo = init(root, case)?;
+    pair::waiting(&repo, case)?;
     let run = Controller {
         repo: &repo,
         options: options(),
         emit: &mut |_| {},
     }
-    .round(&mut script(case)?)?
+    .round(&mut Team {
+        model: rebase::gates::Limited(script::Script::new(case), false),
+        sandbox: Disposable::new(case)?,
+    })?
     .context("missing candidate")?;
     assert_eq!(run.outcome, Outcome::Ready);
     let fix = run.ticket.proposal.context("missing proposal")?;
@@ -249,8 +258,9 @@ fn settle(repo: &Repo, id: u64, claim: Option<u32>, commit: Option<&str>) -> Res
     assert_eq!(told.and_then(|claim| claim.reason.as_deref()), why);
     let known = wrong(repo)?;
     refuse(repo, before[0].id, "It breaks the floor.", false)?;
-    let is_new = wrong(repo)?.map(|now| now - known[0]);
-    assert_eq!((known, is_new), ([0.0; 2], [1.0, 2.0]), "a person's word");
+    let [repair, review] = wrong(repo)?;
+    let is_new = [repair - known[0], review - known[1]];
+    assert_eq!((known, is_new), ([1.0, 0.0], [1.0, 2.0]), "a person's word");
     Ok(())
 }
 

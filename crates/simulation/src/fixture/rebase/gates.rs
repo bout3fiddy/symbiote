@@ -1,4 +1,4 @@
-use super::approved::two;
+use super::approved::grouped as two;
 use super::*;
 use crate::fixture::hunt::{at_once, found, one, work};
 use crate::fixture::intent::listed;
@@ -79,6 +79,94 @@ fn flakes(case: Sample, denied: bool) -> Result<()> {
     .map(drop)
 }
 
+pub(in crate::fixture) struct Limited<M>(pub(in crate::fixture) M, pub(in crate::fixture) bool);
+
+impl<M: Model> Model for Limited<M> {
+    fn need(&self) -> f64 {
+        self.0.need()
+    }
+
+    fn complete(&mut self, input: Request<'_>) -> Result<Response> {
+        let q = symbiote_providers::boundless::encode(input)?;
+        let payload = merge_payload(&q)?;
+        if !payload["evidence"]["bugs"].is_array() {
+            return self.0.complete(input);
+        }
+        let mut reply = self.0.complete(Request {
+            keep: None,
+            ..input
+        })?;
+        let mut answer: Value = serde_json::from_str(&reply.text)?;
+        assert_eq!(answer["bugs"][0]["bug"], 0);
+        assert_eq!(answer["bugs"][1]["bug"], 1);
+        if answer["bugs"][1]["test"].is_string() {
+            let edits = answer["edits"].as_array_mut().context("missing edits")?;
+            let test = edits
+                .iter_mut()
+                .find(|e| e["before"] == "")
+                .context("missing test")?;
+            let text = test["after"].as_str().context("no test")?;
+            let (own, _) = text
+                .rsplit_once("\n\ntest(")
+                .context("missing partner test")?;
+            test["after"] = json!(own);
+            copies::hand_in(&answer);
+        }
+        answer["bugs"][1] = json!({"bug":1,
+            "unfixed":"The public balance API does not specify negative inputs."});
+        self.1 = true;
+        reply.text = answer.to_string();
+        input.kept(&reply)?;
+        Ok(reply)
+    }
+}
+
+fn reviewed(repo: &Repo, case: Sample, counted: bool) -> Result<u64> {
+    if counted {
+        counted_preflight(repo)?;
+    } else {
+        crate::delivery::preflight(repo)?;
+    }
+    approved_part(repo, case, script::Script::new(case)).map(|(id, _)| id)
+}
+
+pub(super) fn approved_part(repo: &Repo, case: Sample, model: impl Model) -> Result<(u64, u64)> {
+    pair::waiting(repo, case)?;
+    waiting_part(repo, case, model)
+}
+
+pub(super) fn waiting_part(repo: &Repo, case: Sample, model: impl Model) -> Result<(u64, u64)> {
+    let partner = repo.last_run()?;
+    let mut team = Team {
+        model: Limited(model, false),
+        sandbox: Disposable::new(case)?,
+    };
+    let run = intent::controller(repo, &mut |_| {}).round(&mut team)?;
+    let run = run.context("missing candidate")?;
+    assert_eq!(run.outcome, Outcome::Ready, "{}", case.path);
+    assert!(team.model.1);
+    assert!(run.ticket.undo.is_none(), "took the wrong work");
+    assert_ne!(partner, run.ticket.id);
+    let stages = repo.inspect(partner, false)?["stages"].clone();
+    let last = stages.as_array().and_then(|all| all.last());
+    assert_eq!(last.context("no shared draft")?["result"], "no_valid_edit");
+    Ok((run.ticket.id, partner))
+}
+
+pub(super) fn survivor(root: &Path, case: Sample, counted: bool) -> Result<(Repo, u64)> {
+    let name = if counted {
+        "counted survivor"
+    } else {
+        "survivor"
+    };
+    let (repo, ids) = prepared(root, name, |dir| {
+        let repo = init(dir, case)?;
+        Ok(vec![reviewed(&repo, case, counted)?])
+    })?;
+    assert_eq!(ids.len(), 1);
+    Ok((repo, ids[0]))
+}
+
 fn flaky(
     case: Sample,
     merged: bool,
@@ -87,7 +175,7 @@ fn flaky(
     (naming, known, passes): (Naming, bool, bool),
 ) -> Result<()> {
     let dir = tempdir()?;
-    let (repo, id) = proposed(dir.path(), case, Change::Overlap)?;
+    let (repo, id) = survivor(dir.path(), case, false)?;
     let mut host = MemHost {
         main: repo.base()?.head,
         naming,
@@ -161,8 +249,20 @@ fn sent_back(case: Sample, is_moved: bool) -> Result<()> {
         at_once(&repo)?;
     }
     for state in &[Progress::Waiting, Progress::Done][usize::from(is_moved)..] {
-        assert_eq!(work(&repo, &[], "supported")?.0, Outcome::Ready);
-        let id = repo.last_run()?;
+        let mut team = Team {
+            model: Limited(hunt::Crew::new(&[], "supported"), false),
+            sandbox: Disposable::new(case)?,
+        };
+        let mut emit = |_| {};
+        let mut ctl = intent::controller(&repo, &mut emit);
+        let run = ctl.continue_round(&mut team, (0, Held::new()), |team, _, held| {
+            if team.model.1 {
+                return Ok(());
+            }
+            pair::join(&repo, held)
+        })?;
+        assert_eq!(run.context("missing retry")?.outcome, Outcome::Ready);
+        let id = fixes(&repo, false)?[0];
         let earlier = intent::quarters(&repo, "review")?;
         let verdict = if is_moved {
             advance(&repo, case, Change::RejectedReview)?;
@@ -182,7 +282,11 @@ fn sent_back(case: Sample, is_moved: bool) -> Result<()> {
         if is_moved {
             assert_eq!(intent::quarters(&repo, "review")?, earlier);
         }
-        let bug = listed(&repo, Kind::Bug)?.pop().context("no bug")?;
+        let bugs = listed(&repo, Kind::Bug)?;
+        let bug = bugs
+            .iter()
+            .find(|row| row.run == Some(id))
+            .context("no bug")?;
         assert_eq!(bug.state, *state, "one more round, and only one");
         at_once(&repo)?;
     }
@@ -211,7 +315,7 @@ fn mended(case: Sample) -> Result<()> {
         after: LONG_FIX,
         ..case
     };
-    let id = proposal(&repo, long, Change::Overlap)?.ticket.id;
+    let id = reviewed(&repo, long, false)?;
     let mut host = MemHost {
         main: repo.base()?.head,
         failures: 2,
@@ -236,7 +340,10 @@ fn mended(case: Sample) -> Result<()> {
         options: options(),
         emit: &mut |_| {},
     };
-    let run = ctl.round(&mut team)?.context("missing mended run")?;
+    let run = ctl.continue_round(&mut team, (0, Held::new()), |_, _, held| {
+        pair::join(&repo, held)
+    })?;
+    let run = run.context("missing mended run")?;
     assert_eq!(run.outcome, Outcome::Ready);
     assert_eq!(
         team.model.turn, 4,
@@ -276,7 +383,7 @@ fn taken_over(case: Sample) -> Result<()> {
         ..case
     };
     let repo = init(dir.path(), twice)?;
-    let id = proposal(&repo, twice, Change::Overlap)?.ticket.id;
+    let id = reviewed(&repo, twice, false)?;
     let mut host = MemHost {
         main: repo.base()?.head,
         real: Some(repo.clone()),
@@ -313,7 +420,7 @@ impl Model for Mender {
             let payload = merge_payload(&q)?;
             self.turn += 1;
             let edit = |after: &str| edits(&[[self.case.path, self.case.before, after]]);
-            Ok(response(match self.turn {
+            let answer = match self.turn {
                 1 => {
                     let told = &payload["correction"];
                     let patch = told["prior"]["approved_patch"].as_str();
@@ -329,7 +436,8 @@ impl Model for Mender {
                 }
                 3 | 4 => json!({"approve":true,"reason":"supported"}),
                 turn => bail!("unexpected call {turn}"),
-            }))
+            };
+            Ok(response(pair::answer(&payload, answer)))
         })
     }
 }
@@ -396,16 +504,28 @@ fn beside_main(case: Sample, before: Gate, own: Gate) -> Result<()> {
             "blamed for a red main at {id} with {receipt}"
         );
     }
-    let came_back = &run.repo.report(200)?["north_star"]["came_back"];
     let is_first = !first_fits && own != Gate::Missing;
-    assert_eq!(*came_back, u32::from(is_first) + u32::from(!second_fits));
+    let regressed = u32::from(is_first) + u32::from(!second_fits);
+    check_regressions(&run.repo, [first, second], regressed)
+}
+
+fn check_regressions(repo: &Repo, leads: [u64; 2], regressed: u32) -> Result<()> {
+    let came_back = &repo.report(200)?["north_star"]["came_back"];
+    for id in leads {
+        let riders = "SELECT json_quote(id) FROM run WHERE record ->> '$.landed_under' = ?1";
+        let riders = repo.read::<u64>(riders, [id])?;
+        assert_eq!(riders.len(), 1);
+        let receipt = &repo.inspect(id, false)?["delivery"];
+        assert_eq!(*receipt, repo.inspect(riders[0], false)?["delivery"]);
+    }
+    assert_eq!(*came_back, 2 * regressed);
     Ok(())
 }
 
 fn local_checks(case: Sample) -> Result<()> {
     for rejected in [false, true] {
         let dir = tempdir()?;
-        let (repo, id) = proposed(dir.path(), case, Change::Disjoint)?;
+        let (repo, id) = survivor(dir.path(), case, true)?;
         let file = repo.state_dir.join("github.json");
         let mut policy: Value = serde_json::from_slice(&fixture_bytes(&file)?)?;
         policy["checks"] = json!([]);
@@ -509,7 +629,7 @@ fn regressions(case: Sample) -> Result<()> {
 }
 
 fn correction(case: Sample) -> Result<()> {
-    use crate::fixture::hunt::{Crew, work_as};
+    use crate::fixture::hunt::Crew;
     let dir = tempdir()?;
     let (repo, first) = proposed(dir.path(), case, Change::Overlap)?;
     let mut run = queued::Burst {
@@ -529,8 +649,18 @@ fn correction(case: Sample) -> Result<()> {
     let fix = "Number.isNaN(limit) ? n : Math.min(n, limit)";
     crew.fixes
         .push(edits(&[[case.path, "Math.min(n, limit)", fix]]));
-    let (end, crew) = work_as(&run.repo, crew)?;
-    assert_eq!(end, Outcome::Ready);
+    let mut team = Team {
+        model: crew,
+        sandbox: Disposable::new(case)?,
+    };
+    let mut emit = |_| {};
+    let mut ctl = intent::controller(&run.repo, &mut emit);
+    let next = ctl.continue_round(&mut team, (0, Held::new()), |_, _, held| {
+        pair::without_limit(&run.repo, case, held)
+    })?;
+    let next = next.context("missing correction")?;
+    assert_eq!(next.outcome, Outcome::Ready);
+    let crew = team.model;
     for step in ["repair", "review"] {
         let call = crew
             .asked
@@ -541,7 +671,7 @@ fn correction(case: Sample) -> Result<()> {
             assert!(call.messages.contains(text), "{step} missed {text}");
         }
     }
-    let next = run.repo.last_run()?;
+    let next = next.ticket.id;
     assert_eq!(run.repo.inspect(next, false)?["run"]["base"]["head"], base);
     land(&mut run, next, vec![PLATFORM])?;
     assert_eq!(run.host.reruns, 1);
@@ -592,13 +722,11 @@ fn confirmed(case: Sample) -> Result<()> {
     run.host.faults.remove(&head);
     let end = run.step(id)?;
 
-    let dir = tempdir()?;
-    let (mut pair, [a, b]) = two(dir.path(), case)?;
-    land(&mut pair, a, vec![("platform", "(fail) first")])?;
-    land(&mut pair, b, vec![("platform", "(fail) next")])?;
-    let repeated = open_bugs(&pair.repo, false)?;
-    assert_eq!(pair.host.reruns, 1);
-    assert_eq!(pair.repo.report(200)?["north_star"]["came_back"], 1);
+    let repeated = repeated_failure(case, true)?;
+    let single = repeated_failure(case, false)?;
+    assert_eq!(single.len(), 1);
+    assert!(single[0].words.contains("(fail) first"));
+    assert!(single[0].words.ends_with("(fail) next"));
 
     let dir = tempdir()?;
     let (mut pushed, [waiting, _]) = two(dir.path(), case)?;
@@ -636,6 +764,22 @@ fn confirmed(case: Sample) -> Result<()> {
     assert!(open_bugs(&pushed.repo, false)?.is_empty());
     assert_eq!(pushed.repo.report(200)?["north_star"]["came_back"], 0);
     Ok(())
+}
+
+fn repeated_failure(case: Sample, grouped: bool) -> Result<Vec<symbiote_engine::line::Row>> {
+    let dir = tempdir()?;
+    let prepare = if grouped { two } else { approved::two };
+    let (mut pair, [a, b]) = prepare(dir.path(), case)?;
+    land(&mut pair, a, vec![("platform", "(fail) first")])?;
+    land(&mut pair, b, vec![("platform", "(fail) next")])?;
+    let repeated = open_bugs(&pair.repo, false)?;
+    assert_eq!(pair.host.reruns, 1);
+    if grouped {
+        check_regressions(&pair.repo, [a, b], 1)?;
+    } else {
+        assert_eq!(pair.repo.report(200)?["north_star"]["came_back"], 1);
+    }
+    Ok(repeated)
 }
 
 const STATUS: &str = "SELECT json_quote(coalesce(outcome, state)) FROM line WHERE id = ?1";
@@ -1032,7 +1176,7 @@ fn closed_across_pushes(case: Sample) -> Result<()> {
 
 fn closed_across_merges(case: Sample) -> Result<()> {
     let dir = tempdir()?;
-    let (repo, [first, second, third]) = queued::pending(dir.path(), case)?;
+    let (repo, [first, second, third]) = approved::grouped_queue(dir.path(), case)?;
     let mut run = queued::Burst {
         host: MemHost::at(repo.base()?.head),
         probe: RebaseProbe::new(case, Verdict::Approve)?,
@@ -1084,7 +1228,7 @@ fn per_job(case: Sample) -> Result<()> {
 fn compare_job(case: Sample, parent: crate::gateway::checks::Parent) -> Result<()> {
     use crate::gateway::checks::Parent::*;
     let dir = tempdir()?;
-    let (mut run, [first, second]) = two(dir.path(), case)?;
+    let (mut run, [first, second]) = approved::two(dir.path(), case)?;
     run.step(first)?;
     let (branch, head) = run.host.branch.take().context("missing branch")?;
     let repo = &run.repo;

@@ -11,7 +11,7 @@ pub(super) fn replay(case: Sample) -> Result<()> {
     outrun(case, false).context("main moved before the work began")?;
     outrun(case, true).context("a pause before the work began")?;
     let case = with_tests(case);
-    mended(case)?;
+    mended(case).context("mended")?;
     for (change, failures, end, paid) in [
         (Change::Disjoint, 0, "landed", 0),
         (Change::Disjoint, 2, "rejected", 0),
@@ -62,6 +62,9 @@ fn mended(case: Sample) -> Result<()> {
     let end = ctl.round(&mut team)?.context("missing final proof")?;
     assert_eq!(end.ticket.bug, run.ticket.bug);
     assert_eq!(end.outcome, Outcome::Unproven);
+    let partner = ctl.round(&mut team)?.context("missing partner proof")?;
+    assert_ne!(partner.ticket.bug, run.ticket.bug);
+    assert_eq!(partner.outcome, Outcome::Unproven);
     assert!(open_bugs(&repo, true)?.is_empty());
     assert!(repo.deliveries()?.is_empty());
     Ok(())
@@ -78,6 +81,7 @@ fn joined(case: Sample, [old, new]: [&str; 2], end: &str) -> Result<()> {
     let mut edit = edits(&[[case.path, case.before, case.after], [path, "", &own]]);
     edit["test"] = json!(title);
     edit["invariant"] = json!("The lower number wins.");
+    pair::waiting(&repo, case)?;
     let id = redone::round(&repo, case, edit, false)?.ticket.id;
     commit(&repo, path, Some(new))?;
     let mut host = MemHost {
@@ -88,25 +92,34 @@ fn joined(case: Sample, [old, new]: [&str; 2], end: &str) -> Result<()> {
     let settled = follow(&repo, id, &mut host, &mut probe)?;
     assert_eq!(settled.0, end);
     assert_eq!(host.merges, u32::from(end == "landed"));
-    assert_eq!(probe.verify_calls, 1, "never ran the test again");
+    let after_split = u32::from(end == "stale");
+    assert_eq!(probe.verify_calls, 1 + after_split, "missed a test recheck");
     if end == "landed" {
         repo.git(&["reset", "-q", "--hard", &host.main])?;
-        assert_eq!(
-            replayed(&repo, case)?,
-            0,
-            "the project has a test of its own"
-        );
+        let guarded = replayed(&repo, case)?;
+        assert!(guarded.is_empty(), "the project has tests of its own");
         commit(&repo, path, None)?;
-        assert_eq!(replayed(&repo, case)?, 1, "nobody tests the old bug");
+        let guards = replayed(&repo, case)?;
+        assert_eq!(guards.len(), 2, "both bugs need their saved probes");
+        assert!(guards.iter().any(|probe| probe == case.probe));
+        assert!(
+            guards
+                .iter()
+                .any(|probe| probe.contains("negative balance"))
+        );
     }
     Ok(())
 }
 
-fn replayed(repo: &Repo, case: Sample) -> Result<usize> {
+fn replayed(repo: &Repo, case: Sample) -> Result<Vec<String>> {
     let found = repo.discover(None)?;
     let plan = repo.plan_for_target(found, case.runtime, case.path, None, None)?;
     assert_eq!(plan.target, case.path);
-    Ok(plan.guards.len())
+    Ok(plan
+        .guards
+        .into_iter()
+        .map(|(_, claim)| claim.probe)
+        .collect())
 }
 
 fn unproven(root: &Path, case: Sample) -> Result<(Repo, u64, RebaseProbe)> {
@@ -280,8 +293,7 @@ fn overtaken(case: Sample, change: Change, is_elsewhere: bool, is_renewed: bool)
             ..case
         };
         let mut writer = redone::team(moved, own_test(moved), false)?;
-        let task = controller(&repo).pick(&mut Held::new(), writer.models())?;
-        let task = task.context("missing replacement")?;
+        let task = replacement(&repo, &writer)?;
         assert_eq!(repo.working()?[0].action, Action::Repair);
         let proof = repo.rows(Some(Kind::Proof), None)?.remove(0);
         let saved = json!(proof)["body"]["attempts"].clone();
@@ -321,6 +333,19 @@ pub(super) fn with_tests(case: Sample) -> Sample {
     }
 }
 
+fn replacement(repo: &Repo, writer: &impl Workers) -> Result<symbiote_engine::Task> {
+    let mut ctl = controller(repo);
+    let mut held = Held::new();
+    if let Some(task) = ctl.pick(&mut held, writer.models())? {
+        return Ok(task);
+    }
+    let pending = repo.piles()?;
+    assert_eq!(pending.piles.len(), 1);
+    assert_eq!(pending.piles[0].bugs.len(), 2);
+    ctl.pick(&mut held, writer.models())?
+        .context("no replacement")
+}
+
 fn spent(case: Sample, paid: bool) -> Result<()> {
     let dir = tempdir()?;
     let (repo, _) = written(case, dir.path())?;
@@ -340,9 +365,7 @@ fn spent(case: Sample, paid: bool) -> Result<()> {
             case
         };
         let mut writer = redone::team(now, own_test(now), false)?;
-        let task = ctl
-            .pick(&mut Held::new(), writer.models())?
-            .context("no result")?;
+        let task = replacement(&repo, &writer)?;
         if conflict == limit {
             assert!(repo.working()?.is_empty(), "another writer after the limit");
             let end = ctl
@@ -391,9 +414,11 @@ pub(super) fn exhaust(repo: &Repo, id: u64) -> Result<()> {
 pub(super) fn cut_off() -> Result<()> {
     let dir = tempdir()?;
     let case = with_tests(bun());
-    spent(case, true)?;
-    spent(case, false)?;
-    unpaid(case)?;
+    parts(&[
+        || spent(with_tests(bun()), true),
+        || spent(with_tests(bun()), false),
+        || unpaid(with_tests(bun())),
+    ])?;
     let (repo, team) = written(case, dir.path())?;
     let fix = repo.rows(Some(Kind::Fix), None)?.remove(0);
     let id = fix.run.context("no waiting round")?;
@@ -503,7 +528,11 @@ fn controller(repo: &Repo) -> Controller<'_> {
 }
 
 fn finished(repo: &Repo, team: &mut impl Workers) -> Result<Record> {
-    controller(repo).round(team)?.context("missing round")
+    let mut ctl = controller(repo);
+    if let Some(run) = ctl.round(team)? {
+        return Ok(run);
+    }
+    ctl.round(team)?.context("missing round after regrouping")
 }
 
 fn written(case: Sample, root: &Path) -> Result<(Repo, impl Workers + use<>)> {
@@ -514,6 +543,7 @@ fn drafted(case: Sample, root: &Path, edit: Value) -> Result<(Repo, impl Workers
     let repo = init(root, case)?;
     switch_on(&repo)?;
     crate::delivery::preflight(&repo)?;
+    pair::waiting(&repo, case)?;
     let mut team = redone::team(case, edit, false)?;
     for _ in 0..STEPS_MAX {
         if !repo.rows(Some(Kind::Fix), None)?.is_empty() {
@@ -540,6 +570,7 @@ fn moved(case: Sample, change: Change, failures: u32, (end, paid): (&str, u32)) 
     let repo = init(dir.path(), case)?;
     switch_on(&repo)?;
     crate::delivery::preflight(&repo)?;
+    pair::waiting(&repo, case)?;
     let id = redone::round(&repo, case, own_test(case), false)?.ticket.id;
     advance(&repo, case, change)?;
     let main = repo.base()?.head;
@@ -561,11 +592,25 @@ fn moved(case: Sample, change: Change, failures: u32, (end, paid): (&str, u32)) 
         assert_eq!(probe.dispatches, 0);
     }
     let repo = Repo::open(&repo.root)?;
+    if failures > 0 {
+        assert_eq!(change, Change::Disjoint);
+        for _ in 0..SETTLE_STEPS_MAX {
+            if repo.is_recheck_due(ANY_TIME) {
+                break;
+            }
+            deliver(&repo, id, &mut host, &mut probe)?;
+        }
+        assert_eq!((probe.dispatches, probe.verify_calls), (0, 0));
+        assert_eq!(host.merges, 0);
+        assert!(repo.is_recheck_due(ANY_TIME));
+    }
     let settled = follow(&repo, id, &mut host, &mut probe)?;
     assert_eq!(settled, (end.to_owned(), 0));
     assert_eq!(host.merges, u32::from(end == "landed"));
     let checks = (probe.dispatches, probe.verify_calls);
-    assert_eq!(checks, (2 * paid, paid), "missed a change to the source");
+    let split = u32::from(failures > 0);
+    assert_eq!(checks, (2 * paid + 3 * split, paid + split));
+    assert_eq!(probe.inner.model.reviews, 2 * split as usize);
     let pushed_on = &repo.inspect(id, false)?["run"]["base"]["head"];
     assert_eq!(*pushed_on, main, "never moved to the newer main");
     Ok(())

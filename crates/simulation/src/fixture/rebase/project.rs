@@ -60,6 +60,7 @@ fn local() -> Result<()> {
     let repo = init(dir.path(), bun())?;
     counted_preflight(&repo)?;
     local_policy(&repo)?;
+    pair::waiting(&repo, bun())?;
     let mut team = script(bun())?;
     let run = intent::controller(&repo, &mut |_| {}).round(&mut team)?;
     let id = run.context("no fix")?.ticket.id;
@@ -100,6 +101,7 @@ fn retry(why: &'static str) -> Result<()> {
     let check = if why == SLOW { slow } else { ":" };
     let script = format!("cat >/dev/null; echo rejected; echo '{why}'; {check}");
     install(&repo, &script)?;
+    pair::waiting(&repo, case)?;
     let mut team = Team {
         model: Writer { turn: 0, why },
         sandbox: Disposable::new(case)?,
@@ -158,7 +160,7 @@ impl Model for Writer {
                 }
                 _ => bail!("paid for another call"),
             };
-            Ok(response(answer))
+            Ok(response(pair::answer(&merge_payload(&q)?, answer)))
         })
     }
 }

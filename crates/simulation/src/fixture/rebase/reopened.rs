@@ -105,7 +105,13 @@ pub(super) fn displaced(repo: &Repo, case: Sample, id: u64) -> Result<()> {
         );
         check_reopened(repo, run.ticket.id)?;
     }
-    let run = redone::round(repo, case, case.fix(), false)?;
+    let mut team = redone::team(case, case.fix(), false)?;
+    let mut emit = |_| {};
+    let mut ctl = intent::controller(repo, &mut emit);
+    let run = ctl.continue_round(&mut team, (0, Held::new()), |_, _, held| {
+        pair::join(repo, held)
+    })?;
+    let run = run.context("missing final draft")?;
     assert_eq!(json!(run.ticket.bug), bug);
     let dir = tempdir()?;
     let spent = duplicate(&repo.root, dir.path())?;
@@ -140,7 +146,10 @@ pub(super) fn told_why(repo: &Repo, case: Sample, expected: &[&str]) -> Result<(
         options: options(),
         emit: &mut |_| {},
     };
-    let run = controller.round(&mut team)?.context("missing round")?;
+    let run = controller.continue_round(&mut team, (0, Held::new()), |_, _, held| {
+        pair::join(repo, held)
+    })?;
+    let run = run.context("missing round")?;
     assert_eq!(run.outcome, Outcome::Ready);
     assert!(team.model.is_told, "nobody mended the refused fix");
     Ok(())
@@ -155,15 +164,17 @@ struct Heeder<'a> {
 impl Model for Heeder<'_> {
     fn complete(&mut self, input: Request<'_>) -> Result<Response> {
         model::scripted(input, |q| {
+            let payload = merge_payload(&q)?;
             if self.is_told {
-                return Ok(response(json!({"approve":true,"reason":"supported"})));
+                let yes = json!({"approve":true,"reason":"supported"});
+                return Ok(response(pair::answer(&payload, yes)));
             }
-            let told = merge_payload(&q)?["correction"]["earlier_failures"].to_string();
+            let told = payload["correction"]["earlier_failures"].to_string();
             for detail in self.expected {
                 assert!(told.contains(detail), "lost {detail}: {told}");
             }
             self.is_told = true;
-            Ok(response(self.case.fix()))
+            Ok(response(pair::answer(&payload, self.case.fix())))
         })
     }
 }

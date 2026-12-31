@@ -231,7 +231,10 @@ impl Model for Worker<'_> {
             let answer = self.answer((stage, asked, place), &told)?;
             lives.votes += usize::from(answer["approve"].is_boolean());
             let Value::Array(commands) = &answer else {
-                return Ok(response(answer));
+                if answer.get("command").is_some() || !told.is_empty() && is_hunt(stage) {
+                    return Ok(response(answer));
+                }
+                return Ok(response(pair::answer(&payload, answer)));
             };
             let calls = commands.iter().map(|one| ("run", json!({"command":one})));
             Ok(tool_calls(&calls.collect::<Vec<_>>()))
@@ -248,7 +251,7 @@ fn is_vote(stage: &str) -> bool {
 }
 
 fn is_hunt(stage: &str) -> bool {
-    !is_vote(stage) && !stage.contains("Fix ONLY the single proven")
+    !is_vote(stage) && !stage.contains("Repair each entry in evidence.bugs")
 }
 
 impl Worker<'_> {
@@ -416,7 +419,8 @@ fn tidied(root: &Path, message: &str) -> Result<()> {
     let command = format!("echo '{TIDY}' >>clamp.py");
     let after = json!({"after":{"repair":["bash","-c",command]}});
     fs::write(&policy, after.to_string())?;
-    repo.policy(Some(&policy)).map(drop)
+    repo.policy(Some(&policy))?;
+    pair::waiting(&repo, sample(Runtime::Python))
 }
 
 fn started(root: &Path, end: End, message: &str) -> Result<Fragile> {
@@ -501,7 +505,11 @@ fn lives(end: End, turn: Option<&Turn>, turns: &mut Vec<Turn>) -> Result<Lives> 
         }
         Ok(())
     });
-    if !is_done.unwrap_or_default() {
+    let done = match end {
+        End::Never => is_done?,
+        _ => is_done.unwrap_or_default(),
+    };
+    if !done {
         assert_ne!(end, End::Never);
         let tries = Repo::open(dir.path())?.read::<u64>(TRIES, [])?;
         let is_free = !matches!(end, End::NoStart(_)) || tries.iter().all(|tries| *tries == 0);
@@ -601,9 +609,15 @@ fn unanswered() -> Result<()> {
         .read::<String>(first, [])?
         .pop()
         .context("no handover")?;
-    assert_eq!(repo.unfinished()?[0].cut_offs, 0, "ignored the tool work");
+    let cut_offs = || -> Result<u32> {
+        let unfinished = repo.unfinished()?;
+        let writer = unfinished.last().context("missing writer")?;
+        assert_eq!(writer.id, repo.last_run()?);
+        Ok(writer.cut_offs)
+    };
+    assert_eq!(cut_offs()?, 0, "ignored the tool work");
     assert!(!live(root, &mut crew(&own, &lives, End::Unanswered))?);
-    assert_eq!(repo.unfinished()?[0].cut_offs, 1, "no new work");
+    assert_eq!(cut_offs()?, 1, "no new work");
     let at = lives.borrow().asked.len();
     assert!(live(root, &mut crew(&own, &lives, End::Never))?);
     assert!(
@@ -619,7 +633,7 @@ fn unanswered() -> Result<()> {
 }
 
 fn another_name(whole: &Lives) -> Result<()> {
-    let is_writer = |text: &String| text.contains("Fix ONLY the single proven");
+    let is_writer = |text: &String| text.contains("Repair each entry in evidence.bugs");
     let writer = whole.asked.iter().position(is_writer);
     let end = End::BeforeReply(writer.context("no writer")? + 3);
     let dir = tempdir()?;
@@ -636,7 +650,8 @@ fn another_name(whole: &Lives) -> Result<()> {
     let [old, new] = ["clamp.symbiote.py", "clamp_symbiote.py"];
     let [before, now] = [old, new].map(|name| {
         let probe = format!("{}\n", sample(Runtime::Python).probe);
-        kept(&origin, "repair", &[(name.into(), probe)].into())
+        let other = (format!("{name}.1"), pair::PYTHON.into());
+        kept(&origin, "repair", &[(name.into(), probe), other].into())
     });
     let place = FOLDERS.project(&before);
     let of = |path: &Path| path.ancestors().nth(2).map(Path::to_owned);
@@ -647,8 +662,10 @@ fn another_name(whole: &Lives) -> Result<()> {
     fs::rename(from, to)?;
     let rename = format!(
         "set -e; own=(-c core.hooksPath=/dev/null -c user.name=a -c user.email=a@b)
-        git \"${{own[@]}}\" mv {new} {old}; git \"${{own[@]}}\" commit -q --amend --no-edit
-        rm {old}; git rev-parse HEAD"
+        git \"${{own[@]}}\" mv {new} {old}
+        git \"${{own[@]}}\" mv {new}.1 {old}.1
+        git \"${{own[@]}}\" commit -q --amend --no-edit
+        rm {old} {old}.1; git rev-parse HEAD"
     );
     let mut shell = Command::new("bash");
     let shell = shell.args(["-c", &rename]).current_dir(place);

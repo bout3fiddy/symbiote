@@ -429,6 +429,9 @@ fn closed_under_a_bug(closed: &str, verdict: &'static str) -> Result<()> {
     let repo = one(dir.path())?;
     told_otherwise(&repo)?;
     let mut held = Held::new();
+    if verdict == "supported" {
+        pair::waiting(&repo, sample(Runtime::Bun))?;
+    }
     let mut hunters = team(&[find("first way"), nothing()], "")?;
     let hunt = pick(&repo, &mut held, &hunters)?;
     assert_eq!(act(&repo, &mut held, hunt, &mut hunters)?, None);
@@ -441,7 +444,7 @@ fn closed_under_a_bug(closed: &str, verdict: &'static str) -> Result<()> {
     act(&repo, &mut held, hunt, &mut hunters)?;
     if verdict == "supported" {
         assert_eq!(end, Outcome::Ready, "{closed}");
-        landed(&repo, 0)?;
+        landed(&repo, 1)?;
     }
     drop(tried(&repo, covers)?);
     let places = listed(&repo, Kind::Files)?;

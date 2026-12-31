@@ -412,16 +412,25 @@ pub(super) fn another(case: Sample, name: &str) -> Sample {
 }
 
 pub(super) fn pending<const N: usize>(root: &Path, case: Sample) -> Result<(Repo, [u64; N])> {
+    prepare(root, case, "plain", propose)
+}
+
+pub(super) fn prepare<const N: usize>(
+    root: &Path,
+    case: Sample,
+    name: &str,
+    proposal: fn(&Repo, Sample) -> Result<u64>,
+) -> Result<(Repo, [u64; N])> {
     assert_eq!(case, bun());
     assert!((2..=4).contains(&N));
-    let (repo, ids) = prepared(root, &format!("plain-{N}"), |dir| {
+    let (repo, ids) = prepared(root, &format!("{name}-{N}"), |dir| {
         let repo = init(dir, case)?;
         let more = ["other", "third", "fourth"].map(|name| another(case, name));
         let more = &more[..N - 1];
         fill(&repo, more)?;
         let samples = more.iter().copied().chain([case]);
         let ids = samples
-            .map(|sample| propose(&repo, sample))
+            .map(|sample| proposal(&repo, sample))
             .collect::<Result<_>>()?;
         entangle(&repo)?;
         Ok(ids)
@@ -448,15 +457,22 @@ pub(super) fn entangle(repo: &Repo) -> Result<()> {
 }
 
 pub(super) fn propose(repo: &Repo, case: Sample) -> Result<u64> {
-    let mut ctl = Controller {
-        repo,
-        options: options(),
-        emit: &mut |_| {},
-    };
-    let run = ctl
-        .round(&mut script(case)?)?
-        .context("missing candidate")?;
-    assert_eq!(run.outcome, Outcome::Ready);
-    assert_eq!(fixes(repo, false)?.last(), Some(&run.ticket.id));
-    Ok(run.ticket.id)
+    independent(repo, case, script::Script::new(case))
+}
+
+pub(super) fn independent(repo: &Repo, case: Sample, model: impl Model) -> Result<u64> {
+    rest(repo, gates::approved_part(repo, case, model)?)
+}
+
+pub(super) fn rest(repo: &Repo, (id, partner): (u64, u64)) -> Result<u64> {
+    pause(repo, partner)?;
+    assert_eq!(fixes(repo, false)?.last(), Some(&id));
+    Ok(id)
+}
+
+pub(super) fn pause(repo: &Repo, partner: u64) -> Result<()> {
+    let rest = "UPDATE line SET after_ms = (unixepoch() + 3600) * 1000
+        WHERE run = ?1 AND state = 'waiting' AND kind IN ('proof', 'fix')";
+    assert_eq!(repo.write(rest, [partner])?, 1);
+    Ok(())
 }

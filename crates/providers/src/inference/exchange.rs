@@ -545,9 +545,10 @@ impl Conversation {
         word: Option<Effort>,
     ) -> Option<Self> {
         assert_eq!(task.who, "repair");
-        assert!(stage["evidence"]["claim"].is_object());
+        let evidence = &stage["evidence"];
+        assert!(evidence["claim"].is_object() || evidence["bugs"][0]["claim"].is_object());
         let id = resolve(&self.model)?.id;
-        if !self.can_carry_on(task, stage, desk) {
+        if !self.can_reuse(task, desk) {
             return None;
         }
         let effort = task.plan.economy.level(id, 0, word);
@@ -628,15 +629,16 @@ impl Conversation {
     fn can_carry_on(&self, task: &Exchange<'_>, stage: &Value, desk: &Desk<'_>) -> bool {
         assert!(!self.messages.is_empty());
         assert!(!self.base.is_empty());
+        let first = self.prompts().next_back().unwrap_or_default();
+        self.can_reuse(task, desk) && first["evidence"]["bugs"] == stage["evidence"]["bugs"]
+    }
+
+    fn can_reuse(&self, task: &Exchange<'_>, desk: &Desk<'_>) -> bool {
         let is_excluded = task.without.contains(&self.model);
         let is_long = json!(self.messages).to_string().len() > REUSED_BYTES_MAX;
         let answered = matches!(self.messages.last(), Some(Message::Assistant(_)));
         let is_open = self.answer.is_some() && answered && self.base == desk.base();
-        let matches = || {
-            let first = self.prompts().next_back().unwrap_or_default();
-            first["evidence"]["bugs"] == stage["evidence"]["bugs"]
-        };
-        is_open && !is_excluded && !is_long && matches()
+        is_open && !is_excluded && !is_long
     }
 
     fn said(&self) -> Vec<&str> {

@@ -22,7 +22,6 @@ use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::ControlFlow;
 use symbiote_core::line::{Kind, Order, Rank, Waiting};
-use symbiote_core::pile::Collected;
 use symbiote_core::schedule::{CutOff, Hunts, Pool, Slot, WORKERS_MAX};
 use symbiote_core::{Claim, Lens, Proof, Slice, Stage, Verdict};
 
@@ -31,6 +30,11 @@ const MISSES_MAX: usize = 3;
 const PASSES_MAX: usize = 3;
 
 pub type Held = BTreeMap<u64, Option<Box<Round>>>;
+
+struct Pass {
+    excluded: BTreeSet<u64>,
+    retry: bool,
+}
 
 pub struct Task {
     pub run: u64,
@@ -48,7 +52,6 @@ type Paused = (u64, Option<Action>, Rank, Option<Order>);
 struct Look {
     now_ms: u64,
     line: line::Queue,
-    collected: Vec<Collected>,
     paused: Vec<Paused>,
     ordinary_ms: Option<u64>,
     can_hunt: bool,
@@ -67,6 +70,7 @@ pub struct Round {
     snapshot: Snapshot,
     next: Next,
     row: Option<Row>,
+    supplied: Option<Row>,
 }
 
 impl Task {
@@ -157,13 +161,23 @@ impl<'a> Controller<'a> {
     ) -> Result<Option<Turn>> {
         assert!(tried.is_none());
         let mut ground = None;
-        for _ in 0..PASSES_MAX {
-            let chosen = self.choose(held, hunters, tried, &mut ground)?;
+        let busy = held
+            .iter()
+            .filter_map(|(&run, slot)| slot.is_none().then_some(run));
+        let mut pass = Pass {
+            excluded: busy.collect(),
+            retry: false,
+        };
+        for _ in 0..PASSES_MAX + 2 * symbiote_core::line::OPEN_MAX as usize {
+            let chosen = self.choose(held, hunters, tried, &mut ground, &mut pass)?;
             let options = &mut self.options;
             if chosen.is_some() {
                 return Ok(chosen);
             }
             *tried = None;
+            if std::mem::take(&mut pass.retry) {
+                continue;
+            }
             if options.hunts == Hunts::Wait {
                 options.hunts = Hunts::Follow;
                 continue;
@@ -181,22 +195,24 @@ impl<'a> Controller<'a> {
         hunters: &[&str],
         tried: &mut Option<Tried>,
         ground: &mut Ground<'a>,
+        pass: &mut Pass,
     ) -> Result<Option<Turn>> {
         if (self.options.stop)() || self.repo.is_paused()? {
             return Ok(None);
         }
         self.repo.rest(now_ms()?)?;
-        let is_out = |run: &u64| held.get(run).is_some_and(Option::is_none);
-        let is_fast = self.options.turn.is_none();
-        let mut look = self.look()?;
+        let (excluded, is_fast) = (&pass.excluded, self.options.turn.is_none());
+        let is_out = |run: &u64| excluded.contains(run);
+        let mut look = self.look(excluded)?;
         let begun = look.due(&self.options, None, &is_out);
-        if look.fresh(begun) == Some(Rank::Urgent)
-            && let Some(round) = self.start(&mut look, hunters, Rank::Urgent, tried, ground)?
+        let urgent = Rank::Urgent;
+        if look.fresh(begun) == Some(urgent)
+            && let Some(round) = self.start(&mut look, hunters, urgent, tried, ground, excluded)?
         {
-            return Box::new(round).begin(self, Rank::Urgent, hunters);
+            return Box::new(round).begin(self, Rank::Urgent, hunters, pass);
         }
         if let Some((id, Rank::Urgent, _)) = begun {
-            return self.go_on(held, (id, Rank::Urgent), hunters, tried);
+            return self.go_on(held, (id, Rank::Urgent), hunters, tried, pass);
         }
         if let Some(fix) = self.recheck(&look, &is_out)? {
             return Ok(Some(Turn::Recheck(Box::new(fix))));
@@ -205,7 +221,7 @@ impl<'a> Controller<'a> {
         if self.options.turn == Some(Stage::Fix)
             && let Some((id, rank, _)) = ready(Some(Stage::Fix))
         {
-            return self.go_on(held, (id, rank), hunters, tried);
+            return self.go_on(held, (id, rank), hunters, tried, pass);
         }
         let (hunts_lead, begun) = look.lead(&self.options, begun, &is_out);
         let due = if hunts_lead {
@@ -224,23 +240,24 @@ impl<'a> Controller<'a> {
                     None
                 })
             {
-                return Box::new(round).begin(self, rank, hunters);
+                return Box::new(round).begin(self, rank, hunters, pass);
             }
             let open = due.is_none_or(|(_, old, order)| order.is_none() && old > rank);
             let open = open && (hunts_lead || !is_fast || rank != Rank::Own);
             if (first == Some(rank) || first.is_none() && open)
-                && let Some(round) = self.start(&mut look, hunters, rank, tried, ground)?
+                && let Some(round) =
+                    self.start(&mut look, hunters, rank, tried, ground, excluded)?
             {
-                return Box::new(round).begin(self, rank, hunters);
+                return Box::new(round).begin(self, rank, hunters, pass);
             }
         }
         let Some((id, rank, _)) = due.or(begun) else {
             if self.options.checks == Some(true) || self.options.only_requested || !is_fast {
                 return Ok(None);
             }
-            return self.idle(look, hunters, tried, ground);
+            return self.idle(look, hunters, tried, ground, pass);
         };
-        self.go_on(held, (id, rank), hunters, tried)
+        self.go_on(held, (id, rank), hunters, tried, pass)
     }
 
     fn recheck(&self, look: &Look, is_out: &impl Fn(&u64) -> bool) -> Result<Option<Recheck>> {
@@ -277,6 +294,7 @@ impl<'a> Controller<'a> {
         hunters: &[&str],
         tried: &mut Option<Tried>,
         ground: &mut Ground<'a>,
+        pass: &mut Pass,
     ) -> Result<Option<Turn>> {
         assert!(!self.options.only_requested);
         assert!(self.options.turn.is_none());
@@ -285,11 +303,18 @@ impl<'a> Controller<'a> {
             None
         });
         let round = match round {
-            None => self.start(&mut look, hunters, Rank::Quiet, tried, ground)?,
+            None => self.start(
+                &mut look,
+                hunters,
+                Rank::Quiet,
+                tried,
+                ground,
+                &pass.excluded,
+            )?,
             round => round,
         };
         round.map_or(Ok(None), |round| {
-            Box::new(round).begin(self, Rank::Quiet, hunters)
+            Box::new(round).begin(self, Rank::Quiet, hunters, pass)
         })
     }
 
@@ -341,8 +366,10 @@ impl<'a> Controller<'a> {
         (id, rank): (u64, Rank),
         hunters: &[&str],
         tried: &mut Option<Tried>,
+        pass: &mut Pass,
     ) -> Result<Option<Turn>> {
         assert!(id > 0);
+        assert!(!pass.excluded.contains(&id));
         assert!(held.get(&id).is_none_or(Option::is_some));
         *tried = None;
         self.repo.seed()?;
@@ -356,7 +383,7 @@ impl<'a> Controller<'a> {
         let current = run.matches_rules(&self.repo.file_rules()?);
         if current && let Some(mut round) = known.filter(|round| json!(round.next) == next) {
             round.row = row;
-            return round.begin(self, rank, hunters);
+            return round.begin(self, rank, hunters, pass);
         }
         let resume = current.then_some(next).context("file rules changed");
         let (plan, snapshot, next) = match resume.and_then(|next| self.again(&run, next)) {
@@ -377,8 +404,9 @@ impl<'a> Controller<'a> {
             snapshot,
             next,
             row,
+            supplied: None,
         };
-        Box::new(round).begin(self, rank, hunters)
+        Box::new(round).begin(self, rank, hunters, pass)
     }
 
     pub fn work(
@@ -422,7 +450,13 @@ impl<'a> Controller<'a> {
                 assert!(round.ticket.id > 0);
                 assert!(round.row.is_some());
                 if (self.options.stop)()
-                    || !round.enter(self, Action::Publish, (false, None), &[])?
+                    || !round.enter(
+                        self,
+                        Action::Publish,
+                        (false, None),
+                        &[],
+                        &mut BTreeSet::new(),
+                    )?
                 {
                     Turn::Step(round)
                 } else {
@@ -490,22 +524,21 @@ impl<'a> Controller<'a> {
         Ok((plan, snapshot))
     }
 
-    fn look(&self) -> Result<Look> {
+    fn look(&self, excluded: &BTreeSet<u64>) -> Result<Look> {
         let (now_ms, options) = (now_ms()?, &self.options);
         let (only_requested, is_fast) = (options.only_requested, options.turn.is_none());
         let which = (only_requested, is_fast);
         let db = self.repo.moment("HEAD")?;
-        let collected = match options.hunts {
-            Hunts::Balance(_) => {
-                let ready = format!("{} {}", list::READY, list::BUGS);
-                db.read::<Collected>(&db.merged.holding(&ready), [])?
-            }
-            _ => vec![],
-        };
         let mut look = Look {
             now_ms,
-            collected,
-            line: Repo::queue(&db, now_ms, which, None, &[])?,
+            line: Repo::queue(
+                &db,
+                (now_ms, (options.pile_clock)()?),
+                which,
+                None,
+                &[],
+                excluded,
+            )?,
             paused: Repo::paused(&db, now_ms, which)?,
             ordinary_ms: (!is_fast).then_some(now_ms),
             can_hunt: options.can_ask && Repo::hunts(&db, now_ms)? < options.hunts_per_day,
@@ -513,7 +546,7 @@ impl<'a> Controller<'a> {
         if let Some(sample) = &options.flow
             && sample.get().is_none()
         {
-            match look.flow(&db, options.hunts) {
+            match look.flow(&db) {
                 Ok(flow) => assert!(sample.set(flow).is_ok()),
                 Err(_) => eprintln!("Could not measure the queue"),
             }
@@ -556,6 +589,7 @@ impl<'a> Controller<'a> {
         rank: Rank,
         tried: &mut Option<Tried>,
         ground: &mut Ground<'a>,
+        excluded: &BTreeSet<u64>,
     ) -> Result<Option<Round>> {
         let (line, can_ask, can_hunt) = (
             &look.line,
@@ -577,10 +611,17 @@ impl<'a> Controller<'a> {
         let options = &self.options;
         let which = (options.only_requested, options.turn.is_none());
         let may = (rank, can_ask, can_hunt, which);
-        let mut selection =
-            Selection::resolve(self.repo, ground, hunters, may, options.checks, tried)?;
+        let mut selection = Selection::resolve(
+            self.repo,
+            ground,
+            hunters,
+            may,
+            options.checks,
+            tried,
+            excluded,
+        )?;
         let Some(step) = selection.start.take() else {
-            *look = self.look()?;
+            *look = self.look(excluded)?;
             return Ok(None);
         };
         let plan = selection.plan.take().context("a step without a plan")?;
@@ -639,6 +680,7 @@ impl<'a> Controller<'a> {
             snapshot: self.repo.snapshot(&plan)?,
             next: Next::first(&plan, step),
             row: None,
+            supplied: None,
             plan,
         };
         round.reserve(self, selection)?;
@@ -700,7 +742,7 @@ fn after_refusal(
     let others = run.refused_by().filter(|model| Some(*model) != last);
     sheet.exclude_models = others.cloned().collect();
     sheet.refusals = refusals;
-    let keep = rest.is_empty()
+    let keep = run.run.id == lead.run.id
         && step.severity() >= symbiote_core::Severity::High
         && finder(repo, run, sheet)?;
     if run.is_just_refused() {
@@ -871,6 +913,7 @@ impl Round {
             snapshot,
             next,
             row: self.row.clone(),
+            supplied: self.supplied.clone(),
         })
     }
 
@@ -996,6 +1039,7 @@ impl Round {
         controller: &mut Controller<'_>,
         rank: Rank,
         models: &[&str],
+        pass: &mut Pass,
     ) -> Result<Option<Turn>> {
         if self.next.step.action().is_none() {
             return self.finish(controller).map(Some);
@@ -1018,8 +1062,21 @@ impl Round {
         let Some(action) = is_open(&self.next.step) else {
             return Ok(None);
         };
-        let is_begun = self.enter(controller, action, (is_moved, pruned), models)?;
-        Ok(is_begun.then_some(Turn::Step(self)))
+        if action == Action::Repair && self.needs_queue(pruned.is_some()) {
+            self.requeue(controller.repo, pruned)?;
+        } else if self.enter(
+            controller,
+            action,
+            (is_moved, pruned),
+            models,
+            &mut pass.excluded,
+        )? {
+            return Ok(Some(Turn::Step(self)));
+        } else {
+            assert!(pass.excluded.insert(self.ticket.id));
+        }
+        pass.retry = true;
+        Ok(None)
     }
 
     fn enter(
@@ -1028,47 +1085,49 @@ impl Round {
         action: Action,
         (is_moved, pruned): (bool, Option<list::Pruned>),
         models: &[&str],
+        excluded: &mut BTreeSet<u64>,
     ) -> Result<bool> {
         let is_moved = is_moved || pruned.is_some();
         let (repo, id) = (controller.repo, self.ticket.id);
         assert!(id > 0);
         assert_eq!(self.next.step.action(), Some(action));
-        let only_requested = controller.options.only_requested;
-        let (merged, mut checked) = self.compared(repo, only_requested, models)?;
+        let mut checked = self.compared(controller, models, excluded)?;
         let rest = self.next.step.rest();
-        let gathering = action == Action::Repair && (checked.len() > 1 || !rest.is_empty());
-        let companions = if is_moved || gathering || action == Action::Publish {
-            let listed = rest.iter().map(|one| one.run);
-            let runs = listed.chain(checked.keys().copied());
+        let retained = !rest.is_empty() && action == Action::Repair;
+        let companions = if checked.paths.is_some() {
+            checked.paths.take()
+        } else if is_moved || retained || action == Action::Publish {
+            let runs = rest.iter().map(|one| one.run);
             let all = repo.companions(&self.plan, id, runs, None)?;
-            checked.retain(|run, _| all.paths.contains_key(run));
+            if retained && rest.iter().any(|one| !all.paths.contains_key(&one.run)) {
+                return Ok(false);
+            }
             Some(all)
         } else {
             None
         };
         let is_begun = repo.change(|db| {
-            if repo.is_paused()? {
+            if repo.is_paused()? || retained && !self.retained(db, &controller.options, excluded)? {
                 return Ok(false);
             }
-            let left = self.gather(&merged, db, (&checked, only_requested))?;
+            let left = self.gather(db, &mut checked, &controller.options, excluded)?;
+            if action == Action::Repair
+                && left.is_none()
+                && self.supplied.is_none()
+                && self.next.step.rest().is_empty()
+            {
+                return Ok(false);
+            }
             self.claim(db)?;
             self.drop_row(db, Outcome::Stale, false)?;
             let is_list = !self.next.step.rest().is_empty();
             journal::update(db, id, |trace| {
-                if let Some((base, _)) = checked.get(&id) {
-                    ensure!(&trace.run.base == base, "the lead proof moved");
-                }
                 if let Some(old) = pruned {
                     self.removed(db, trace, old)?;
                 }
                 if let Some((left, key)) = left {
-                    if is_list || !trace.has_draft() {
-                        trace.left = Some(left);
-                    }
+                    trace.left = Some(left);
                     trace.pile = Some(key);
-                } else if action == Action::Repair && !trace.has_draft() {
-                    let path = self.ticket.target.clone();
-                    trace.pile = Some(symbiote_core::pile::PileKey::Alone(path));
                 }
                 if is_moved || action == Action::Repair && is_list {
                     self.renewed(db, trace)?;
@@ -1082,6 +1141,8 @@ impl Round {
         })?;
         if is_begun {
             (controller.emit)(Event::Dispatch { id, action });
+        } else {
+            excluded.extend(checked.changed);
         }
         assert!(self.ticket.proposal.is_none());
         Ok(is_begun)
@@ -1125,7 +1186,7 @@ impl Round {
         let nth = (&step, run.stages.len(), &self.plan);
         sheet.origin = Some(Origin::new(repo, (run.run.id, run.latest()), nth));
         let given = match step {
-            Step::Repair(_) => repo.given(Kind::Fix, self.ticket.bug)?,
+            Step::Repair(_) => self.supplied.take(),
             Step::Review(_) => repo.given(Kind::Approval, self.row.as_ref().map(|row| row.id))?,
             _ => None,
         };

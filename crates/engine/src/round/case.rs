@@ -139,18 +139,31 @@ impl Case {
     }
 
     pub(crate) fn tests(&self) -> Vec<String> {
-        let mut told: Vec<String> = vec![];
-        let mut room = TESTS_BYTES_MAX;
+        let mut told = vec![];
+        self.add_tests(&mut told);
+        assert!(told.iter().all(|test| !test.is_empty()));
+        assert!(told.iter().map(String::len).sum::<usize>() <= TESTS_BYTES_MAX);
+        told
+    }
+
+    pub(super) fn add_tests(&self, told: &mut Vec<String>) {
+        assert!(self.0.len() <= TRIED_MAX);
+        let start = told.len();
+        let used = told.iter().map(String::len).sum::<usize>();
+        assert!(used <= TESTS_BYTES_MAX);
+        let mut room = TESTS_BYTES_MAX - used;
         for test in self.0.iter().rev().flat_map(|one| &one.shown.tests) {
             if test.len() <= room && !told.contains(test) {
+                assert!(!test.is_empty());
                 room -= test.len();
                 told.push(test.clone());
             }
         }
-        told.reverse();
-        assert!(told.iter().all(|test| !test.is_empty()));
-        assert!(told.iter().map(String::len).sum::<usize>() <= TESTS_BYTES_MAX);
-        told
+        told[start..].reverse();
+        assert_eq!(
+            told.iter().map(String::len).sum::<usize>() + room,
+            TESTS_BYTES_MAX
+        );
     }
 
     pub(crate) fn saved(db: &Connection, run: u64) -> Result<Option<Self>> {

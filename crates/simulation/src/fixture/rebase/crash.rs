@@ -128,7 +128,11 @@ fn check(whole: &Life, cut: &Life) -> Result<()> {
     let runs = &cut.tally.runs;
     ensure!(*runs == whole.tally.runs, "{runs:?}, not {all:?}");
     ensure!(cut.end == whole.end, "{}, not {}", cut.end, whole.end);
-    ensure!(cut.bugs == json!([[1, "landed"]]), "{}", cut.bugs);
+    ensure!(
+        cut.bugs == json!([[1, "landed"], [1, "landed"]]),
+        "{}",
+        cut.bugs
+    );
     let paid = [
         cut.requests + cut.tally.reused,
         whole.requests + cut.unsaved,
@@ -271,6 +275,7 @@ impl Scene {
         let one = "UPDATE line SET state = 'done', outcome = 'no_finding'
             WHERE id = (SELECT max(id) FROM line WHERE kind = 'files')";
         assert_eq!(repo.write(one, [])?, 1);
+        pair::waiting(&repo, case)?;
         fuse::light(&repo.store(), &TABLES, Cut::AtSave)?;
         fuse::guard(&repo.store(), "talk")
     }
@@ -313,10 +318,14 @@ impl Scene {
 
     fn bills(&self) -> Result<[Vec<(u64, u64)>; 2]> {
         let paid = "SELECT json_array(id, coalesce(nano_usd, ?1)) FROM request ORDER BY id";
-        let told = "SELECT json_array(value -> '$.request', value -> '$.estimated_nano_usd')
-            FROM (SELECT record FROM stage UNION ALL SELECT record FROM attempt) AS step,
-                json_each(step.record, '$.meter.calls')
-            WHERE value ->> '$.request' IS NOT NULL ORDER BY value ->> '$.request'";
+        let told = "WITH calls AS (
+            SELECT coalesce(run.record ->> '$.landed_under', step.run) AS owner,
+                step.record ->> '$.started_ms' AS at, step.record ->> '$.action' AS action,
+                key, value ->> '$.estimated_nano_usd' AS cost, value ->> '$.request' AS bill
+            FROM (SELECT run, record FROM stage UNION ALL SELECT run, record FROM attempt) step
+            JOIN run ON run.id = step.run, json_each(step.record, '$.meter.calls'))
+            SELECT json_array(max(bill), sum(cost)) FROM calls
+            GROUP BY owner, at, action, key HAVING count(bill) > 0 ORDER BY max(bill)";
         let paid = self.team.team.model.books().read(paid, [LOST_NANO_USD])?;
         Ok([paid, self.repo.read(told, [])?])
     }
@@ -352,7 +361,8 @@ impl Scene {
 
     fn done(&self) -> Result<Vec<Value>> {
         let sql = "SELECT record -> '$.action' FROM stage
-            WHERE record ->> '$.duration_ms' IS NOT NULL
+            WHERE run <> (SELECT min(run) FROM line WHERE kind = 'bug')
+                AND record ->> '$.duration_ms' IS NOT NULL
                 AND run NOT IN (SELECT run FROM attempt)
             ORDER BY run, nr";
         self.repo.read(sql, [])
@@ -459,10 +469,16 @@ impl Scene {
     }
 
     fn landed(&self) -> Result<Option<u64>> {
-        let sql = "SELECT json_quote(id) FROM run WHERE record ->> '$.outcome' = 'landed'";
+        let sql = "SELECT json_quote(id) FROM run WHERE record ->> '$.outcome' = 'landed'
+            ORDER BY record ->> '$.landed_under' IS NOT NULL";
         let landed = self.repo.read::<u64>(sql, [])?;
-        assert!(landed.len() <= 1, "one bug landed twice: {landed:?}");
-        Ok(landed.first().copied())
+        if landed.is_empty() {
+            return Ok(None);
+        }
+        assert_eq!(landed.len(), 2, "wrong chunk: {landed:?}");
+        let linked = "SELECT record -> '$.landed_under' FROM run WHERE id = ?1";
+        assert_eq!(self.repo.read::<u64>(linked, [landed[1]])?, [landed[0]]);
+        Ok(Some(landed[0]))
     }
 
     fn end(&self) -> Result<Value> {
@@ -491,11 +507,20 @@ impl Scene {
         assert_eq!(merged, merged.map(|_| &*self.host.main), "merged another");
         let next = "SELECT json_quote(run) FROM next WHERE run = ?1";
         assert!(self.repo.read::<u64>(next, [id])?.is_empty());
-        let left = "SELECT json_array(kind, run, tries) FROM line WHERE state <> 'done'";
+        let left = "SELECT json_array(kind, run, tries) FROM line
+            WHERE state <> 'done' ORDER BY kind, run";
         let left = self.repo.read::<Value>(left, [])?;
-        let is_later = |row: &Value| *row == json!(["files", null, 0]);
-        ensure!(!left.is_empty(), "no look after the fix");
-        ensure!(left.iter().all(is_later), "left behind: {left:?}");
+        let member = "SELECT json_quote(id) FROM run WHERE record ->> '$.landed_under' = ?1";
+        let peers = self.repo.read::<u64>(member, [id])?;
+        let [peer] = &peers[..] else {
+            bail!("expected a single landed partner")
+        };
+        let expected = [
+            json!(["behaviour", peer, 0]),
+            json!(["behaviour", id, 0]),
+            json!(["files", null, 0]),
+        ];
+        ensure!(left == expected, "left behind: {left:?}");
         let approved = "SELECT json_array(json(iif(run = ?1, 'true', 'false')), state, outcome,
             (SELECT kind FROM line AS above WHERE above.id = line.parent))
             FROM line WHERE kind = 'approval' ORDER BY id";

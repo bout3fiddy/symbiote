@@ -66,10 +66,18 @@ fn as_told() -> Result<()> {
         (deleted + 1 + added, true),
         (deleted + 2 + added, false),
     ] {
-        let edit = whole(
+        let mut edit = whole(
             snapshot.path(),
             edits(&[["big.ts", &before, &source(lines)]]),
         )?;
+        edit.parts = vec![
+            symbiote_core::pile::Part {
+                pieces: vec![0],
+                test: None,
+                invariant: None,
+            };
+            2
+        ];
         let why = snapshot.try_patched(&plan, &edit).err();
         assert_eq!(why.is_none(), is_taken, "{lines} lines, {why:?}");
     }
@@ -117,8 +125,18 @@ fn most_often() -> Result<()> {
 }
 
 fn ready(root: &Path, kind: Kind) -> Result<(Repo, u64)> {
-    let repo = rebase::prepared_copy(root, "refusable", |dir| {
+    prepared(root, kind, "refusable", pair::waiting)
+}
+
+fn prepared(
+    root: &Path,
+    kind: Kind,
+    name: &'static str,
+    partner: fn(&Repo, Sample) -> Result<()>,
+) -> Result<(Repo, u64)> {
+    let repo = rebase::prepared_copy(root, name, |dir| {
         let repo = one(dir)?;
+        partner(&repo, sample(Runtime::Bun))?;
         let hunt = found("upper bound", sample(Runtime::Bun).probe);
         assert_eq!(work(&repo, &[hunt], "supported")?.0, Outcome::Ready);
         Ok(())
@@ -224,7 +242,7 @@ fn overtaken_by(writer: Option<&str>) -> Result<String> {
     if let Some(writer) = writer {
         let wrote = "UPDATE stage SET record = json_set(record, '$.meter.model', ?1)
             WHERE record ->> '$.action' = 'repair'";
-        assert_eq!(repo.write(wrote, [writer])?, 1);
+        assert_eq!(repo.write(wrote, [writer])?, 2);
     }
     at_once(&repo)?;
     let (outcome, crew) = work(&repo, &[], "supported")?;
@@ -263,6 +281,7 @@ fn spent(harm: Severity) -> Result<()> {
     let dir = tempdir()?;
     let repo = one(dir.path())?;
     let case = sample(Runtime::Bun);
+    pair::waiting(&repo, case)?;
     let mut hunt = found("upper bound", case.probe);
     hunt["finding"]["target"] = json!(case.path);
     let mut crew = Crew::new(std::slice::from_ref(&hunt), "incomplete");
@@ -277,7 +296,10 @@ fn spent(harm: Severity) -> Result<()> {
         .collect();
     let (outcome, crew) = hunt::work_as(&repo, crew)?;
     assert_eq!((outcome, crew.fixes.len()), (Outcome::Rejected, 0));
-    let known = last(&repo, Kind::Bug)?;
+    let known = listed(&repo, Kind::Bug)?
+        .into_iter()
+        .find(|b| b.parent.is_some())
+        .context("no lead")?;
     assert_eq!(known.takes, 1);
     if harm >= Severity::High {
         assert_eq!(known.state, Progress::Waiting);
@@ -288,13 +310,19 @@ fn spent(harm: Severity) -> Result<()> {
     let earlier = "UPDATE run SET record = json_set(record, '$.finished_ms',
         record ->> '$.finished_ms' - ?1) WHERE id = ?2";
     assert_eq!(repo.write(earlier, (3 * DAY_MS, run))?, 1);
+    let ids = "SELECT json_quote(id) FROM line WHERE kind = 'bug' ORDER BY id";
+    let before = repo.read::<u64>(ids, [])?;
+    assert_eq!(before.len(), 3);
     let (_, crew) = hunt::work_as(&repo, Crew::new(&[hunt, nothing()], ""))?;
     assert!(!crew.steps().contains(&"repair"), "back before its time");
     assert_eq!(
-        listed(&repo, Kind::Bug)?.len(),
-        1,
+        repo.read::<u64>(ids, [])?,
+        before,
         "began anew beside its twin"
     );
+    let bugs = listed(&repo, Kind::Bug)?;
+    let found = bugs.iter().filter(|row| row.parent.is_some());
+    assert_eq!(found.map(|row| row.id).collect::<Vec<_>>(), [known.id]);
     assert_eq!(repo.write(earlier, (2 * DAY_MS, run))?, 1);
     assert_eq!(work(&repo, &[], "supported")?.0, Outcome::Ready);
     Ok(())
@@ -302,7 +330,8 @@ fn spent(harm: Severity) -> Result<()> {
 
 fn returns(repo: &Repo, bug: Row) -> Result<()> {
     assert_eq!(bug.after_ms, 0);
-    resume::charge_repair(repo, Severity::High.limit_nano_usd())?;
+    let run = row_of(repo, bug.id)?.run.context("no run")?;
+    resume::charge_run(repo, run, Severity::High.limit_nano_usd())?;
     let delay = "SELECT json_quote(body ->> '$.rest_until_ms' - (run.record ->> '$.finished_ms'))
         FROM line JOIN run ON run.id = line.run WHERE line.id = ?1";
     assert_eq!(repo.read::<u64>(delay, [bug.id])?, [DAY_MS]);
@@ -321,7 +350,8 @@ fn returns(repo: &Repo, bug: Row) -> Result<()> {
     let (end, crew) = work(repo, &[], "no edit")?;
     assert_eq!(end, Outcome::NoRepair);
     assert!(heard(&crew, "repair", ".bind(null)").contains(&true));
-    resume::charge_repair(repo, Severity::High.limit_nano_usd())?;
+    let run = row_of(repo, bug.id)?.run.context("no run")?;
+    resume::charge_run(repo, run, Severity::High.limit_nano_usd())?;
     let again = row_of(repo, bug.id)?;
     assert_eq!((again.state, again.takes), (Progress::Waiting, 2));
     assert_eq!(repo.read::<u64>(delay, [bug.id])?, [2 * DAY_MS]);
@@ -357,6 +387,7 @@ fn returns(repo: &Repo, bug: Row) -> Result<()> {
 fn last_round() -> Result<()> {
     let dir = tempdir()?;
     let repo = one(dir.path())?;
+    pair::waiting(&repo, sample(Runtime::Bun))?;
     let mut hunts = vec![found("upper bound", sample(Runtime::Bun).probe)];
     for (verdict, end) in [
         ("incomplete", Outcome::Rejected),
@@ -389,20 +420,23 @@ fn last_round() -> Result<()> {
 fn rested(repo: &Repo) -> Result<()> {
     let earlier = "UPDATE run SET record = json_set(record, '$.finished_ms',
         record ->> '$.finished_ms' - ?1) WHERE id = ?2";
-    let known = last(repo, Kind::Bug)?;
+    let known = listed(repo, Kind::Bug)?
+        .into_iter()
+        .find(|b| b.parent.is_some())
+        .context("no lead")?;
     assert_eq!((known.state, known.takes), (Progress::Done, 4));
     let run = known.run.context("no run")?;
     assert_eq!(repo.write(earlier, (7 * DAY_MS, run))?, 1);
     let (_, crew) = hunt::work_as(repo, Crew::new(&[nothing()], ""))?;
     assert!(!crew.steps().contains(&"repair"), "back before its time");
-    assert_eq!(last(repo, Kind::Bug)?.state, Progress::Done);
+    assert_eq!(row_of(repo, known.id)?.state, Progress::Done);
     assert_eq!(repo.write(earlier, (2 * DAY_MS, run))?, 1);
     let (outcome, crew) = work(repo, &[], "supported")?;
     assert_eq!(outcome, Outcome::Ready);
     assert_eq!(crew.steps().first(), Some(&"repair"), "judged anew");
     let fix = last(repo, Kind::Fix)?.id.to_string();
     symbiote(repo, &["refuse", &fix, "--because", WHY])?;
-    let run = last(repo, Kind::Bug)?.run.context("no run")?;
+    let run = row_of(repo, known.id)?.run.context("no run")?;
     assert_eq!(repo.write(earlier, (17 * DAY_MS, run))?, 1);
     let fixed = sample(Runtime::Bun);
     commit(
@@ -416,10 +450,10 @@ fn rested(repo: &Repo) -> Result<()> {
     let rejected = "UPDATE line SET outcome = 'rejected' WHERE id = ?1 AND state = 'done'";
     assert_eq!(repo.write(rejected, [known.id])?, 1);
     symbiote(repo, &["refuse", &known.id.to_string(), "--because", WHY])?;
-    let run = last(repo, Kind::Bug)?.run.context("no run")?;
+    let run = row_of(repo, known.id)?.run.context("no run")?;
     assert_eq!(repo.write(earlier, (40 * DAY_MS, run))?, 1);
     hunt::work_as(repo, Crew::new(&[nothing()], ""))?;
-    let row = last(repo, Kind::Bug)?;
+    let row = row_of(repo, known.id)?;
     let end = (row.id, row.takes, row.outcome);
     assert_eq!(end, (known.id, 6, Some(Outcome::Rejected)), "refused");
     Ok(())
@@ -480,7 +514,7 @@ fn tell(repo: &Repo, told: &Told) -> Result<u64> {
 
 fn merged() -> Result<()> {
     let dir = tempdir()?;
-    let (repo, row) = ready(dir.path(), Kind::Fix)?;
+    let (repo, row) = prepared(dir.path(), Kind::Fix, "merged", pair::large)?;
     let bug = last(&repo, Kind::Bug)?;
     let flaw = |parent| told(Kind::Bug, Some(parent), FLAW);
     assert!(repo.tell(&flaw(row)).is_err(), "it is not merged yet");

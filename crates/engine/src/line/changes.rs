@@ -309,7 +309,14 @@ impl Repo {
         hunters: &[&str],
     ) -> Result<Option<Waiting>> {
         let now = crate::now_ms()?;
-        let line = Self::queue(&self.moment("HEAD")?, now, (false, true), None, &[])?;
+        let line = Self::queue(
+            &self.moment("HEAD")?,
+            (now, now),
+            (false, true),
+            None,
+            &[],
+            &BTreeSet::new(),
+        )?;
         if !line.seats.has(Action::Hunt) || !line.is_quiet(tried, true) {
             return Ok(None);
         }

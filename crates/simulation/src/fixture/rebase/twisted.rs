@@ -47,7 +47,7 @@ pub(super) fn replay(case: Sample) -> Result<()> {
     ];
     abreast(&lives, |&(twist, end, errors, verified)| {
         let dir = tempdir()?;
-        let (repo, id) = proposed(dir.path(), case, Change::Overlap)?;
+        let (repo, id) = gates::survivor(dir.path(), case, false)?;
         advance(&repo, case, Change::Overlap)?;
         let mut host = MemHost {
             main: repo.base()?.head,

@@ -419,14 +419,20 @@ fn outlived() -> Result<()> {
     };
     team.model.fixes = vec![rewrite("expect(clampToMaximum(20, 10)).toBe(10)", &[])];
     let mut run = None;
+    let mut held = Held::new();
     while run.is_none() {
+        pair::join(&repo, &held)?;
         let mut ctl = Controller {
             repo: &Repo::open(dir.path())?,
             options: options(),
             emit: &mut |_| {},
         };
-        let task = ctl.pick(&mut Held::new(), team.models())?;
-        run = ctl.work(task.context("no step")?, &mut team)?.break_value();
+        let task = ctl.pick(&mut held, team.models())?.context("no step")?;
+        let id = task.run;
+        match ctl.work(task, &mut team)? {
+            ControlFlow::Break(done) => run = Some(done),
+            ControlFlow::Continue(round) => drop(held.insert(id, Some(round))),
+        }
     }
     assert_eq!(run.context("no run")?.outcome, Outcome::Ready);
     for call in &team.model.asked {
@@ -496,7 +502,8 @@ fn fixed_already() -> Result<()> {
     assert_eq!(ends[2], Some(Outcome::Written));
     assert!(ends[1].is_some(), "the files never end");
     let bugs = repo.listed(Some(Kind::Bug), None, true)?;
-    assert_eq!((bugs.len(), &bugs[1]["same_as"]), (2, &json!(own)));
+    assert_eq!(bugs.len(), 3);
+    assert_eq!(bugs[2]["same_as"], own);
     assert_eq!(three(&repo, find)?[0], Some(Outcome::Duplicate));
     Ok(())
 }
@@ -505,6 +512,8 @@ fn one_bug(reached: &str) -> Result<Vec<&'static str>> {
     let dir = tempdir()?;
     let (repo, find) = dispute(dir.path())?;
     let test = sample(Runtime::Bun).probe.replace("12, 9", "15, 9");
+    pair::waiting(&repo, sample(Runtime::Bun))?;
+    let partner = listed(&repo, Kind::Bug)?.pop().context("no partner")?;
     let own = report(&repo, WORDS, Some("other.ts"), Some(test.clone()))?["id"].take();
     let own = own.as_u64().context("no number")?;
     let mut team = Team {
@@ -526,7 +535,11 @@ fn one_bug(reached: &str) -> Result<Vec<&'static str>> {
     }
     let shown = repo.listed(Some(Kind::Bug), None, true)?;
     let shown = shown.iter().map(|bug| (&bug["id"], &bug["same_as"]));
-    let due = [(&json!(own), &Value::Null), (&json!(find), &json!(own))];
+    let due = [
+        (&json!(own), &Value::Null),
+        (&json!(partner.id), &Value::Null),
+        (&json!(find), &json!(own)),
+    ];
     assert_eq!(shown.collect::<Vec<_>>(), due);
     assert_eq!(three(&repo, own)?, [None, None, Some(Outcome::Written)]);
     let run = match run {
@@ -538,6 +551,6 @@ fn one_bug(reached: &str) -> Result<Vec<&'static str>> {
     assert_eq!(repo.land_run(run.ticket.id)?.outcome, Outcome::Landed);
     let ends = [Outcome::Landed, Outcome::Written, Outcome::Written];
     assert_eq!(three(&repo, own)?, ends.map(Some));
-    assert_eq!(listed(&repo, Kind::Bug)?.len(), 2, "a third bug");
+    assert_eq!(listed(&repo, Kind::Bug)?.len(), 3, "a fourth bug");
     Ok(team.model.steps())
 }

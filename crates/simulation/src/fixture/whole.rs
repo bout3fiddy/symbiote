@@ -393,9 +393,10 @@ fn hunted(repo: &Repo, rule: u64) -> Result<()> {
             assert!(call.request.contains(words), "without {words}");
         }
     }
-    let [bug] = &listed(repo, Kind::Bug)?[..] else {
-        bail!("not one bug")
+    let [bug, partner] = &listed(repo, Kind::Bug)?[..] else {
+        bail!("missing rule bug or partner")
     };
+    assert!(partner.parent.is_none());
     assert_eq!(bug.parent, Some(rows[1].id));
     assert_eq!(
         repo.land_run(bug.run.context("no run")?)?.outcome,

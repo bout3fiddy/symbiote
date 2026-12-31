@@ -25,7 +25,7 @@ const LEFT: &str = "If you refuse and have a failing test, leave only the test i
     without a written verdict. For several bugs, leave each test at probe_path with .n appended \
     for bug n, including .0 for the first. Only these numbered files are shared for a list. \
     Write a test only if you need it.";
-const EARLIER: &str = "Each of tests is what a reviewer of an earlier patch for this bug left in \
+const EARLIER: &str = "Each test is a change a reviewer of an earlier patch for these bugs left in \
     its copy, as a difference to that copy. It is no verdict on this patch, and what it expects \
     may be wrong. Run here what helps you.";
 const REPORTED: &str = "This work is about one bug that someone who uses this project reported. \
@@ -215,6 +215,8 @@ fn repairing(bugs: usize) -> String {
         told.replace(name, &max.to_string())
     });
     assert!(!told.contains("_max}"));
+    assert!(!told.contains("{count}"));
+    assert!(!told.contains("{workflow}"));
     told
 }
 
@@ -285,7 +287,7 @@ fn message(step: &Step, plan: &Plan, system: &str, evidence: Value, sheet: &mut 
         "{system}\nprobe_format\n{}",
         if plan.update.is_some() {
             "An update has no probe."
-        } else if existing {
+        } else if existing && step.rest().is_empty() {
             "The probe is the original tracked test file. Its named test failed three times on \
                 the unchanged revision. Treat the assertions as fixed. Preserve all supported \
                 behavior and reject changes that drop features, suppress failures or special-case \
@@ -328,6 +330,7 @@ fn message(step: &Step, plan: &Plan, system: &str, evidence: Value, sheet: &mut 
         stage["passed"] = json!(sheet.passed);
     }
     if matches!(step, Step::Review(_)) && !sheet.tests.is_empty() {
+        assert!(sheet.tests.iter().all(|test| !test.is_empty()));
         stage["earlier_tests"] = json!({"rule": EARLIER, "tests": sheet.tests});
     }
     if matches!(step, Step::Review(_)) && plan.update.is_none() {
@@ -476,6 +479,22 @@ pub(super) fn prefix(
         let docs = docs.map(|(path, text)| json!({"path": path, "excerpt": text}));
         project["repo_docs"] = docs.collect();
     }
+    if !step.rest().is_empty() {
+        assert!(step.claim().is_some());
+        let others = step.rest().iter().map(|one| &one.proof.claim);
+        let claims = step.claim().into_iter().chain(others);
+        let mut tracked = vec![];
+        for (bug, claim) in claims.enumerate() {
+            if let Some(existing) = &claim.existing {
+                let (path, command) = probe_of(plan, Some(claim))?;
+                assert_eq!(path, existing);
+                tracked.push(json!({"bug":bug,"path":path,"command":shown(&command)}));
+            }
+        }
+        if !tracked.is_empty() {
+            project["tracked_tests"] = json!(tracked);
+        }
+    }
     let mut prefix = project.to_string();
     if !matches!(step, Step::Find) && plan.update.is_none() {
         let focused = focused(plan, snapshot, step, is_fast, reading)?.to_string();
@@ -508,12 +527,12 @@ fn focused(
     is_fast: bool,
     reading: &[Value],
 ) -> Result<Value> {
-    let (probe_path, probe_command) = probe_of(plan, step.claim())?;
+    let single = step.claim().filter(|_| step.rest().is_empty());
+    let (probe_path, probe_command) = probe_of(plan, single)?;
     let checks = commands(plan, snapshot, step.claim(), is_fast);
     let has_test = step.claim().is_some_and(|claim| claim.existing.is_some());
     let nearby = (is_fast && !has_test).then(|| NEARBY.to_owned());
-    let checks = checks.iter().map(|command| shown(command)).chain(nearby);
-    let checks: Vec<_> = checks.collect();
+    let checks = Vec::from_iter(checks.iter().map(|command| shown(command)).chain(nearby));
     if map(plan).is_some() {
         return Ok(json!({"path":plan.target,"probe_path":probe_path,
             "probe_command":shown(&probe_command),"checks":checks}));

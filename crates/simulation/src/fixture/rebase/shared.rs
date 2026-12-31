@@ -495,9 +495,10 @@ pub(super) fn tested(repo: &Repo, case: Sample) -> Result<u64> {
     let name = name.split(['\'', '"']).nth(1).context("no name")?;
     edit["test"] = json!(name);
     edit["invariant"] = json!(format!("The lower number wins in {}.", case.path));
-    let run = redone::round(repo, case, edit, false)?;
-    assert_eq!(run.outcome, Outcome::Ready);
-    Ok(run.ticket.id)
+    pair::waiting(repo, case)?;
+    repo.add_row(&resume::found(case, None)?.draft())?;
+    let model = redone::model(case, edit, false);
+    queued::rest(repo, gates::waiting_part(repo, case, model)?)
 }
 
 fn untested(case: Sample) -> Result<()> {
@@ -804,7 +805,8 @@ pub(super) fn severity(case: Sample) -> Result<()> {
         moved_missing,
     ];
     abreast(&cases, |play| play(case))?;
-    isolated_turn(case)?;
+    isolated_turn(case, false)?;
+    isolated_turn(case, true)?;
     oldest(case)?;
     successors(case)?;
     let dir = tempdir()?;
@@ -954,11 +956,24 @@ fn moved_retry(case: Sample) -> Result<()> {
     Ok(())
 }
 
-fn isolated_turn(case: Sample) -> Result<()> {
+fn rate_chunk(repo: &Repo, id: u64, added_ms: u64, grouped: bool) -> Result<()> {
+    let sql = "SELECT json_quote(value ->> '$.run') FROM run,
+        json_each(proof, '$.candidate.proof.rest') WHERE run.id = ?1";
+    let rest = repo.read::<u64>(sql, [id])?;
+    assert_eq!(rest.len(), usize::from(grouped));
+    assert!(!rest.contains(&id));
+    for run in std::iter::once(id).chain(rest) {
+        assert_eq!(repo.write(RATE, (run, "medium", added_ms))?, 1);
+    }
+    Ok(())
+}
+
+fn isolated_turn(case: Sample, grouped: bool) -> Result<()> {
     let dir = tempdir()?;
-    let (mut run, ids @ [first, second]) = two(dir.path(), case)?;
+    let prepare = if grouped { approved::grouped } else { two };
+    let (mut run, ids @ [first, second]) = prepare(dir.path(), case)?;
     for id in ids {
-        assert_eq!(run.repo.write(RATE, (id, "medium", 1))?, 1);
+        rate_chunk(&run.repo, id, 1, grouped)?;
     }
     run.step(first)?;
     let head = run.host.candidate.clone();
@@ -988,7 +1003,7 @@ fn isolated_turn(case: Sample) -> Result<()> {
     let now = sent + symbiote_core::pace::HOUR_MS;
     let age = "UPDATE line SET added_ms = ?2 WHERE kind = 'approval' AND run = ?1";
     assert_eq!(run.repo.write(age, (second, now - 1_000))?, 1);
-    assert_eq!(run.repo.write(RATE, (second, "medium", now - 1_000))?, 1);
+    rate_chunk(&run.repo, second, now - 1_000, grouped)?;
     assert!(open.iter().all(|row| row.after_ms < now));
     isolated_guards(&run.repo, ids, now)?;
     let due = run.repo.due_delivery(now, &|_| false)?;
@@ -1552,13 +1567,7 @@ pub(super) fn dozen(case: Sample, name: Option<&'static str>) -> Result<()> {
         fill(&repo, &samples)?;
         switch_on(&repo)?;
         samples.push(case);
-        samples
-            .into_iter()
-            .map(|one| {
-                repo.add_row(&resume::found(one, None)?.draft())?;
-                tested(&repo, one)
-            })
-            .collect()
+        samples.into_iter().map(|one| tested(&repo, one)).collect()
     })?;
     let mut pair = Pair {
         run: burst(repo, case)?,

@@ -191,7 +191,11 @@ impl<M> Paid<M> {
         let rows = self.rows(&repo.project())?;
         let (mut tally, mut paid, mut hunt) = (Tally::default(), vec![], vec![]);
         for id in 1..=repo.last_run()? {
-            let run = repo.inspect(id, false)?;
+            let mut run = repo.inspect(id, false)?;
+            if run["landed_under"].is_number() {
+                continue;
+            }
+            join_costs(repo, id, &mut run)?;
             let list = |name: &str| run[name].as_array().into_iter().flatten();
             let mut told = |stage: &&Value| -> Result<Option<Value>> {
                 let mut asked = vec![];
@@ -270,6 +274,54 @@ impl<M> Paid<M> {
         assert_eq!(begun, Some(row.attempt), "charged to another attempt");
         Ok(Some(nr))
     }
+}
+
+fn join_costs(repo: &Repo, id: u64, run: &mut Value) -> Result<()> {
+    let sql = "SELECT json_quote(id) FROM run WHERE record ->> '$.landed_under' = ?1";
+    let members = repo.read::<u64>(sql, [id])?;
+    if members.is_empty() {
+        return Ok(());
+    }
+    assert_eq!(members.len(), 1);
+    let partner = repo.inspect(members[0], false)?;
+    assert_eq!(partner["landed_under"], id);
+    assert_eq!(partner["outcome"], "landed");
+    let stages = partner["stages"].as_array().context("missing stages")?;
+    let actions: Vec<_> = stages.iter().map(|stage| &stage["action"]).collect();
+    assert_eq!(actions, ["prove", "judge", "repair", "verify", "review"]);
+    assert!(
+        stages
+            .iter()
+            .all(|s| calls(&s).all(|(_, c)| c["request"].is_null()))
+    );
+    let own = run["stages"].as_array_mut().context("missing lead")?;
+    for other in &stages[2..] {
+        let stage = own.iter_mut().find(|step| {
+            step["started_ms"] == other["started_ms"] && step["action"] == other["action"]
+        });
+        let stage = stage.context("unmatched shared stage")?;
+        assert_eq!(stage["result"], other["result"]);
+        let bills = &mut stage["meter"]["calls"];
+        let shares = &other["meter"]["calls"];
+        assert_eq!(
+            bills.as_array().map(Vec::len),
+            shares.as_array().map(Vec::len)
+        );
+        for (index, bill) in bills.as_array_mut().into_iter().flatten().enumerate() {
+            let share = &shares[index];
+            assert_eq!(bill["model"], share["model"]);
+            if let Some(cost) = bill["estimated_nano_usd"].as_u64() {
+                let part = share["estimated_nano_usd"]
+                    .as_u64()
+                    .context("missing share")?;
+                assert_eq!(part, (cost + part) / 2);
+                bill["estimated_nano_usd"] = json!(cost + part);
+            } else {
+                assert!(share["estimated_nano_usd"].is_null());
+            }
+        }
+    }
+    Ok(())
 }
 
 fn calls<'a>(stage: &'a &'a Value) -> impl Iterator<Item = (&'a Value, &'a Value)> {

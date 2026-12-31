@@ -159,13 +159,20 @@ fn standing(step: &Step, plan: &Plan, snapshot: &Snapshot) -> Result<BTreeMap<St
         assert!(!files.is_empty());
     }
     if let Some(claim) = step.claim() {
-        let path = claim.existing.as_ref().unwrap_or(&snapshot.probe_path);
-        let before = files.insert(path.clone(), claim.probe.clone());
-        assert!(before.is_none() || claim.existing.is_some());
-        for (one, nr) in step.rest().iter().zip(1..) {
-            let path = format!("{}.{nr}", snapshot.probe_path);
-            let before = files.insert(path, one.proof.claim.probe.clone());
-            assert!(before.is_none());
+        let others = step.rest().iter().map(|one| &one.proof.claim);
+        for (nr, claim) in std::iter::once(claim).chain(others).enumerate() {
+            let path = match &claim.existing {
+                Some(path) => path.clone(),
+                None if nr == 0 => snapshot.probe_path.clone(),
+                None => format!("{}.{nr}", snapshot.probe_path),
+            };
+            let before = files.insert(path, claim.probe.clone());
+            if let Some(before) = before {
+                ensure!(
+                    claim.existing.is_some() && before == claim.probe,
+                    "conflicting tests"
+                );
+            }
         }
     }
     Ok(files)

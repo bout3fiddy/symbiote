@@ -274,6 +274,7 @@ pub(super) fn piles() {
         since_ms: run,
         is_urgent: harm == Severity::Critical,
         is_asked: false,
+        supplied: None,
     };
     let rows = [
         row(1, "a/one.ts", Some(7), Severity::Low),
@@ -287,10 +288,10 @@ pub(super) fn piles() {
         row(9, "a/three.ts", Some(7), Severity::Medium),
     ];
     for (first, due) in [
-        (1, vec![1, 3, 4, 2, 9]),
-        (2, vec![2, 3, 4, 9, 1]),
-        (3, vec![3, 4, 2, 9, 1]),
-        (4, vec![4, 5, 9, 1]),
+        (1, vec![1, 3, 2, 4, 5, 9]),
+        (2, vec![2, 3, 1, 4, 9]),
+        (3, vec![3, 2, 1, 4, 9]),
+        (4, vec![4, 5, 9, 1, 3, 2]),
         (5, vec![5, 4, 9, 1]),
         (6, vec![6]),
         (7, vec![7, 8]),
@@ -301,13 +302,18 @@ pub(super) fn piles() {
     }
     let mut apart = rows.to_vec();
     apart[1].scope = "two".into();
-    assert_eq!(chunk(&apart, 1), [1, 3, 4, 9], "piled across branches");
+    assert_eq!(chunk(&apart, 1), [1, 3, 4, 5, 9], "piled across branches");
     let mut many = rows.to_vec();
     many.extend((10..=15).map(|id| row(id, "a/four.ts", None, Severity::Low)));
-    assert_eq!(chunk(&many, 1), [1, 3, 4, 2, 9, 10, 11, 12]);
+    assert_eq!(chunk(&many, 1), [1, 3, 2, 4, 5, 9, 10, 11]);
     assert_eq!(Left::of(&many, &chunk(&many, 1), 15).why, Why::Full);
     many.push(row(16, "a/two.ts", None, Severity::Low));
-    assert_eq!(chunk(&many, 1), [1, 3, 4, 2, 9, 16, 10, 11]);
+    assert_eq!(chunk(&many, 1), [1, 3, 2, 4, 5, 9, 16, 10]);
+    deadlines(&rows);
+    isolated(&rows);
+}
+
+fn deadlines(rows: &[Collected]) {
     let minutes = |count: u64| count * 60_000;
     for (first, now_ms, due) in [
         (1, 9, Why::Early),
@@ -316,7 +322,7 @@ pub(super) fn piles() {
         (7, 6 + minutes(60), Why::Early),
         (7, 7 + minutes(60), Why::Due),
     ] {
-        let found = Left::of(&rows, &chunk(&rows, first), now_ms);
+        let found = Left::of(rows, &chunk(rows, first), now_ms);
         assert_eq!(found.why, due, "{first} at {now_ms}");
     }
     let mut two = [rows[3].clone(), rows[8].clone()];
@@ -331,4 +337,14 @@ pub(super) fn piles() {
     assert_eq!(Left::of(&two, &[4, 9], deadline).why, Why::Due);
     two[1].is_asked = true;
     assert_eq!(Left::of(&two, &[9, 4], deadline - 1).why, Why::Asked);
+}
+
+fn isolated(rows: &[Collected]) {
+    let after = 61 * 60_000;
+    assert_eq!(Left::of(rows, &[3], after).why, Why::Early);
+    assert_eq!(Left::of(rows, &[2], after).why, Why::Early);
+    assert_eq!(Left::of(rows, &[2, 6], after).why, Why::Early);
+    let mut advisory = rows[1].clone();
+    advisory.is_urgent = true;
+    assert_eq!(Left::of(&[advisory], &[2], 3).why, Why::Urgent);
 }

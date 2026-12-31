@@ -89,6 +89,7 @@ pub(super) struct Call {
 pub(super) struct Crew<'a> {
     pub(super) hunts: Vec<Value>,
     pub(super) fixes: Vec<Value>,
+    pub(super) partner_rule: bool,
     pub(super) severity: Option<symbiote_core::Severity>,
     verdict: &'static str,
     pub(super) asked: Vec<Call>,
@@ -100,6 +101,7 @@ impl Crew<'_> {
         Self {
             hunts: hunts.to_vec(),
             fixes: vec![],
+            partner_rule: true,
             severity: None,
             verdict,
             asked: vec![],
@@ -111,6 +113,7 @@ impl Crew<'_> {
         let step = [
             ("SKEPTICAL REFUTATION", "judge"),
             ("Fix ONLY the single proven", "repair"),
+            ("Repair each entry in evidence.bugs", "repair"),
             ("RAW PROPOSED", "review"),
             ("behaviours\":[", "read"),
             ("invariants\":[", "derive"),
@@ -173,8 +176,8 @@ impl Model for Crew<'_> {
             }
             "repair" => {
                 let told = request["messages"].to_string();
-                let mut fix = self.fixes.pop().unwrap_or_else(|| draft(&told));
-                fix["invariant"] = json!(LEARNT);
+                let fix = self.fixes.pop().unwrap_or_else(|| draft(&told));
+                let fix = with_rule(&stage, fix, self.partner_rule);
                 decode(input.profile, metered_response(fix, paid))
             }
             "judge" if self.severity.is_some() => {
@@ -223,6 +226,31 @@ pub(super) fn drafted(told: &str) -> String {
         "Math.min{}",
         ".bind(null)".repeat(told.matches(TWICE).count())
     )
+}
+
+fn with_rule(stage: &Value, mut fix: Value, partner_rule: bool) -> Value {
+    if stage["evidence"]["bugs"].is_array() {
+        fix = pair::answer(stage, fix);
+        if fix["bugs"].is_array() {
+            fix["bugs"][0]["invariant"] = json!(LEARNT);
+            if !partner_rule {
+                fix["bugs"][1]["invariant"] = Value::Null;
+            }
+            if fix["bugs"][0]["test"].is_string() {
+                let edits = fix["edits"].as_array().expect("no edits");
+                let paths = edits
+                    .iter()
+                    .map(|edit| edit["path"].as_str().expect("no file"));
+                let count = paths.collect::<std::collections::BTreeSet<_>>().len();
+                for bug in fix["bugs"].as_array_mut().expect("no members") {
+                    bug["pieces"] = json!(Vec::from_iter(0..count));
+                }
+            }
+        }
+    } else {
+        fix["invariant"] = json!(LEARNT);
+    }
+    fix
 }
 
 fn draft(told: &str) -> Value {
@@ -333,7 +361,9 @@ fn work_within<'a>(
         options: hunting(hunts_per_day),
         emit: &mut |_| {},
     }
-    .round(&mut team)?
+    .continue_round(&mut team, (0, Held::new()), |_, _, held| {
+        pair::join(repo, held)
+    })?
     .context("no work")?;
     Ok((run.outcome, team.model))
 }
@@ -455,9 +485,11 @@ fn hunted_out() -> Result<()> {
 }
 
 fn landed(repo: &Repo) -> Result<()> {
-    let [bug] = &listed(repo, Kind::Bug)?[..] else {
-        bail!("not one bug")
+    let bugs = listed(repo, Kind::Bug)?;
+    let [bug, partner] = &bugs[..] else {
+        bail!("missing pair")
     };
+    assert!(partner.bug()?.hunt.is_none());
     let run = bug.run.context("no run")?;
     let above = repo.above(bug.id)?;
     let proof = &repo.inspect(run, false)?["run"];
@@ -493,7 +525,13 @@ fn landed(repo: &Repo) -> Result<()> {
     assert_eq!(looks, after, "no look after a fix");
     assert_eq!(files(repo)?.parent, above[1].parent);
     let promises = ends(repo, Kind::Behaviour)?;
-    assert_eq!(promises, [Some(Written)], "a rule from the bug of a rule");
+    assert_eq!(promises, [Some(Written), None]);
+    let rules = listed(repo, Kind::Behaviour)?;
+    assert_eq!(
+        rules[1].parent,
+        Some(partner.id),
+        "learnt from a known rule"
+    );
     Ok(())
 }
 
@@ -1180,9 +1218,9 @@ fn in_two_places() -> Result<()> {
                 work(&repo, std::slice::from_ref(&hunt), "supported")?.0,
                 Outcome::Ready
             );
-            let bug = listed(&repo, Kind::Bug)?.pop().context("no bug")?;
+            let fix = repo.approvals()?[0].run.context("missing fix")?;
             is_open("before the fix is in")?;
-            repo.land_run(bug.run.context("no run")?).map(drop)
+            repo.land_run(fix).map(drop)
         };
         let later = "UPDATE line SET after_ms = 1 << 52
             WHERE state = 'waiting' AND body ->> '$.files[0].path' = ?1 AND added_by <> 'symbiote'";
@@ -1332,7 +1370,11 @@ fn refused_test() -> Result<()> {
         let hunts = [found("upper bound", probe), found("upper bound", &second)];
         let (end, crew) = work(&repo, &hunts, "wrong test")?;
         assert_eq!(end, outcome);
-        assert_eq!(ends(&repo, Kind::Proof)?, [refused, outcome].map(Some));
+        let mut proofs = vec![Some(refused), Some(outcome)];
+        if outcome == Outcome::Ready {
+            proofs.push(None);
+        }
+        assert_eq!(ends(&repo, Kind::Proof)?, proofs);
         let tests = crew.asked.iter().filter(|call| call.step == "hunt");
         let tests: Vec<_> = tests.collect();
         let [first, last] = tests[..] else {
@@ -1545,17 +1587,18 @@ fn cut_at_each_save() -> Result<()> {
     abreast(&lives, |&saves| {
         let dir = tempdir()?;
         let repo = one(dir.path())?;
+        pair::waiting(&repo, sample(Runtime::Bun))?;
         cut_off(&repo, saves)?;
         let first = work_as(&repo, Crew::new(&hunt, "supported"));
         assert!(first.is_err(), "not cut off after {saves}");
         revive(&repo)?;
-        let left = &hunt[usize::from(is_answered(&repo, 0)?)..];
+        let left = &hunt[usize::from(is_answered(&repo, 1)?)..];
         let (outcome, _) = work(&repo, left, "supported")?;
         assert_eq!(outcome, Outcome::Ready, "lost after {saves}");
         let row = files(&repo)?;
         assert_eq!((row.state, row.tries), (Progress::Taken, 1));
-        let [bug] = &listed(&repo, Kind::Bug)?[..] else {
-            bail!("not one bug after {saves}")
+        let [_, bug] = &listed(&repo, Kind::Bug)?[..] else {
+            bail!("missing pair after {saves}")
         };
         assert_eq!((bug.parent, bug.bug()?.hunt), (Some(row.id), row.run));
         assert!(repo.unfinished()?.is_empty() && repo.working()?.is_empty());
@@ -1681,6 +1724,7 @@ fn led() -> Result<()> {
         if is_new {
             only_new(&repo)?;
         }
+        pair::join(&repo, &held)?;
         let (hunts, turn) = turn_at(width, hunting, starts);
         (controller.options.hunts, controller.options.turn) = (hunts, turn);
         let next = controller.pick(&mut held, team.models())?;
@@ -1716,6 +1760,7 @@ fn undocumented() -> Result<()> {
     let (mut held, mut steps) = (Held::new(), vec![]);
     while !steps.contains(&Find) || steps.last() != Some(&Hunt) {
         assert!(steps.len() < STARTS_MAX, "never got there: {steps:?}");
+        pair::join(&repo, &held)?;
         let (hunts, turn) = turn_at(8, 0, steps.len() as u64);
         (controller.options.hunts, controller.options.turn) = (hunts, turn);
         let task = controller.pick(&mut held, team.models())?;
@@ -1736,8 +1781,15 @@ fn undocumented() -> Result<()> {
     let order = order.map(|step| steps.iter().position(|one| *one == step));
     assert!(order.iter().all(Option::is_some), "left out: {steps:?}");
     assert!(order.is_sorted(), "out of order: {steps:?}");
-    assert!(listed(&repo, Kind::Project)?.is_empty(), "a document");
-    assert_eq!(ends(&repo, Kind::Bug)?, [Some(Outcome::Landed)]);
+    assert!(repo.discover(None)?.documents().is_empty(), "a document");
+    let projects = listed(&repo, Kind::Project)?;
+    assert_eq!(projects.len(), 1);
+    let Body::Project(document) = &projects[0].body else {
+        bail!("missing project")
+    };
+    assert_eq!(document.path, ".", "a document");
+    assert_eq!(projects[0].outcome, Some(Outcome::NoFinding));
+    assert_eq!(ends(&repo, Kind::Bug)?, [Some(Outcome::Landed); 2]);
     let run = repo.inspect(repo.last_run()?, false)?;
     let rows = repo.above(run["run"]["row"].as_u64().context("no row")?)?;
     let Body::Invariant(rule) = &rows[1].body else {
@@ -1749,6 +1801,14 @@ fn undocumented() -> Result<()> {
 }
 
 fn unsaid() -> Result<()> {
+    use symbiote_core::Severity::{Critical, High};
+    for severity in [High, Critical] {
+        changed_rule(severity)?;
+    }
+    Ok(())
+}
+
+fn changed_rule(severity: symbiote_core::Severity) -> Result<()> {
     let dir = tempdir()?;
     let repo = one(dir.path())?;
     let probe = sample(Runtime::Bun).probe;
@@ -1756,16 +1816,24 @@ fn unsaid() -> Result<()> {
         sandbox: Disposable::new(sample(Runtime::Bun))?,
         model: Crew::new(&[found("upper bound", probe)], "supported"),
     };
+    team.model.severity = Some(severity);
     let mut controller = Controller {
         repo: &repo,
         options: options(),
         emit: &mut |_| {},
     };
+    let mut held = Held::new();
     while listed(&repo, Kind::Fix)?.is_empty() {
-        let task = controller.pick(&mut Held::new(), team.models())?;
+        pair::join(&repo, &held)?;
+        let task = controller.pick(&mut held, team.models())?;
         let task = task.context("no work")?;
-        if let ControlFlow::Break(run) = controller.work(task, &mut OneFind(&mut team))? {
-            assert_eq!(run.outcome, Outcome::Written, "ended without a fix");
+        let id = task.run;
+        match controller.work(task, &mut OneFind(&mut team))? {
+            ControlFlow::Continue(round) => drop(held.insert(id, Some(round))),
+            ControlFlow::Break(run) => {
+                held.remove(&id);
+                assert_eq!(run.outcome, Outcome::Written, "ended without a fix");
+            }
         }
     }
     let later = "UPDATE line SET after_ms = 1 << 52 WHERE kind = 'fix' AND state = 'waiting'";
@@ -1776,8 +1844,15 @@ fn unsaid() -> Result<()> {
     let rule = repo.above(row.id)?.remove(1);
     assert_eq!(rule.outcome, Some(Outcome::Stale));
     at_once(&repo)?;
-    assert_eq!(work(&repo, &[], "supported")?.0, Outcome::Ready);
-    let run = listed(&repo, Kind::Bug)?[0].run.context("no fix")?;
+    let (end, _) = work(&repo, &[], "supported")?;
+    if severity != symbiote_core::Severity::Critical {
+        assert_eq!(end, Outcome::Stale);
+        assert_eq!(listed(&repo, Kind::Bug)?.len(), 2);
+        assert!(repo.approvals()?.is_empty());
+        return Ok(());
+    }
+    assert_eq!(end, Outcome::Ready);
+    let run = repo.approvals()?[0].run.context("no fix")?;
     assert_eq!(repo.land_run(run)?.outcome, Outcome::Landed);
     assert_eq!(ends(&repo, Kind::Bug)?, [Some(Outcome::Landed)]);
     Ok(())
@@ -1827,7 +1902,9 @@ fn stuck() -> Result<()> {
         assert_eq!(is_over, cut_offs.len() == 3, "given up at the wrong time");
         repo.write("DROP TRIGGER stuck", [])?;
         assert_eq!(work(&repo, &[], "supported")?.0, Outcome::Ready);
-        assert_eq!(listed(&repo, Kind::Bug)?.len(), 1, "lost a bug");
+        let bugs = listed(&repo, Kind::Bug)?;
+        assert_eq!(bugs.len(), 2, "lost a bug");
+        assert_eq!(bugs[0].bug()?.hunt, Some(hunt));
         Ok(())
     })
     .map(drop)
@@ -1839,12 +1916,14 @@ fn out_of_reach() -> Result<()> {
     let hunts = [found("upper bound", sample(Runtime::Bun).probe)];
     work(&repo, &hunts, "incomplete")?;
     let row = files(&repo)?;
-    let moved = "UPDATE line SET body = json_set(body, '$.runtime', 'node') WHERE kind = 'bug'";
+    let moved = "UPDATE line SET body = json_set(body, '$.runtime', 'node')
+        WHERE kind = 'bug' AND parent IS NOT NULL";
     assert_eq!((row.state, repo.write(moved, [])?), (Progress::Taken, 1));
     for _ in 0..2 {
         assert_eq!(work(&repo, &[nothing()], "")?.0, Outcome::NoFinding);
     }
-    assert_eq!(ends(&repo, Kind::Bug)?, [Some(Outcome::Stale)]);
+    let ended = [Outcome::Stale, Outcome::Rejected].map(Some);
+    assert_eq!(ends(&repo, Kind::Bug)?, ended);
     let looked = files(&repo)?;
     assert_eq!((looked.id, looked.tries), (row.id, row.tries + 1));
     assert_eq!(
@@ -1952,9 +2031,13 @@ fn learnt() -> Result<()> {
         assert!(ends(&repo, Kind::Behaviour)?.is_empty(), "learnt too early");
         let run = listed(&repo, Kind::Bug)?[0].run.context("no run")?;
         assert_eq!(repo.land_run(run)?.outcome, Outcome::Landed);
-        let [rule] = &listed(&repo, Kind::Behaviour)?[..] else {
-            bail!("not one rule");
+        let rules = listed(&repo, Kind::Behaviour)?;
+        let [other, rule] = &rules[..] else {
+            bail!("expected a rule per bug, got {rules:?}");
         };
+        assert_eq!(other.parent, Some(listed(&repo, Kind::Bug)?[1].id));
+        let done = "UPDATE line SET state = 'done', outcome = 'written' WHERE id = ?1";
+        assert_eq!(repo.write(done, [other.id])?, 1);
         let bug = &listed(&repo, Kind::Bug)?[0];
         let from = (rule.parent, rule.run, &*rule.words, Some(&rule.added_by));
         let writer = writer.map(|call| &call.model);

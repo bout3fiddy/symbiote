@@ -145,6 +145,7 @@ fn waits(case: Sample) -> Result<()> {
     let dir = tempdir()?;
     let repo = init(dir.path(), case)?;
     intent::commit(&repo, MARK, Some("broken\n"))?;
+    pair::waiting(&repo, case)?;
     let mut team = script::script(case)?;
     let first = round(&repo, &mut team, true)?.context("missing round")?;
     let id = first.ticket.id;
@@ -232,6 +233,7 @@ impl Model for Busy<'_> {
 fn answered(case: Sample) -> Result<()> {
     let dir = tempdir()?;
     let repo = init(dir.path(), case)?;
+    pair::waiting(&repo, case)?;
     let mut team = Team {
         model: Busy(&repo, script::Script::new(case)),
         sandbox: Disposable::new(case)?,
@@ -241,7 +243,7 @@ fn answered(case: Sample) -> Result<()> {
     assert_eq!(team.model.1.calls, 3, "no answer to keep");
     intent::commit(&repo, "notes.md", Some("Something else.\n"))?;
     let sql = "UPDATE line SET after_ms = 0 WHERE kind = 'proof' AND state = 'waiting'";
-    assert_eq!(repo.write(sql, [])?, 1, "no waiting repair");
+    assert_eq!(repo.write(sql, [])?, 2, "lost a waiting proof");
     let last = round(&repo, &mut team, true)?.context("lost the repair")?;
     let id = first.ticket.id;
     assert_eq!((last.ticket.id, last.outcome), (id, Outcome::Ready));
@@ -254,6 +256,7 @@ fn beside(case: Sample) -> Result<()> {
     let dir = tempdir()?;
     let repo = init(dir.path(), case)?;
     intent::commit(&repo, MARK, Some("broken\n"))?;
+    pair::waiting(&repo, case)?;
     let mut team = script::script(case)?;
     let first = round(&repo, &mut team, true)?.context("missing round")?;
     let hunts = "UPDATE line SET added_by = ?1 WHERE kind = 'files' AND state = 'waiting'";
@@ -290,6 +293,7 @@ fn crowded(case: Sample) -> Result<()> {
     let dir = tempdir()?;
     let repo = init(dir.path(), case)?;
     intent::commit(&repo, MARK, Some("broken\n"))?;
+    pair::waiting(&repo, case)?;
     let mut team = script::script(case)?;
     let first = round(&repo, &mut team, true)?.context("missing round")?;
     let id = first.ticket.id;
@@ -327,6 +331,7 @@ fn gone(case: Sample, above: &str, mark: &str) -> Result<(tempfile::TempDir, Rep
     let dir = tempdir()?;
     let repo = init(dir.path(), case)?;
     intent::commit(&repo, MARK, Some("broken\n"))?;
+    pair::waiting(&repo, case)?;
     let mut team = script::script(case)?;
     let first = round(&repo, &mut team, true)?.context("missing round")?;
     assert_eq!(first.outcome, Outcome::Interrupted);
@@ -374,7 +379,7 @@ fn says_so(repo: &Repo, id: u64) -> Result<()> {
 
 fn due(repo: &Repo) -> Result<()> {
     let sql = "UPDATE line SET after_ms = 0 WHERE kind = 'fix' AND state = 'waiting'";
-    assert_eq!(repo.write(sql, [])?, 1, "no waiting repair");
+    assert_eq!(repo.write(sql, [])?, 1, "lost the waiting fix");
     assert_eq!(repo.rows(Some(Kind::Fix), None)?.len(), 1);
     Ok(())
 }

@@ -71,7 +71,10 @@ const DONE: &str = "UPDATE line SET state = 'done', outcome = ?3,
     WHERE id = ?1 AND state = 'taken' AND takes = ?2";
 const PUT_BACK: &str = "UPDATE line SET state = 'waiting', after_ms = ?3, tries = ?4
     WHERE id = ?1 AND state = 'taken' AND takes = ?2";
-const WRITE: &str = "UPDATE line SET body = ?3 ->> '$.body', after_ms = coalesce(?4, after_ms),
+const WRITE: &str = "UPDATE line SET
+        added_ms = iif(kind = 'proof' AND body ->> '$.step.judge' IS NOT NULL
+            AND ?3 ->> '$.body.step.repair' IS NOT NULL, ?5, added_ms),
+        body = ?3 ->> '$.body', after_ms = coalesce(?4, after_ms),
         state = iif(?4 IS NULL, 'taken', 'waiting'), tries = iif(?4 IS NULL, tries, 0)
     WHERE id = ?1 AND state = 'taken' AND takes = ?2 AND kind = ?3 ->> '$.kind'";
 const REOPEN: &str = "WITH RECURSIVE below (id) AS (
@@ -147,8 +150,7 @@ const HUNTS: &str = "SELECT json_quote(count(*) + (SELECT count(*) FROM run
     WHERE up.parent IS NULL AND kind = 'files' AND asked IS NOT TRUE";
 const COLLECTED: &str = "(kind = 'proof' AND state = 'waiting'
     AND json_type(body, '$.step.repair') IS NOT NULL
-    AND (NOT DRAFTED OR body ->> '$.attempts.correction.returned' IS 1
-        AND body ->> '$.step.repair.rest' IS NULL))";
+    AND coalesce(json_array_length(body, '$.step.repair.rest'), 0) = 0)";
 const DRAFTED: &str = "(EXISTS (SELECT 1 FROM stage
         WHERE stage.run = line.run AND stage.record ->> '$.action' = 'repair')
     OR EXISTS (SELECT 1 FROM attempt
@@ -162,7 +164,7 @@ const BEHIND: &str = "kind = 'proof' AND json_type(body, '$.step.repair') IS NOT
                 WHERE value ->> '$.target' IN (SELECT path FROM unseen)))
         OR body ->> '$.step.repair.update' IS NULL AND run NOT IN (SELECT lead FROM open)
             AND (SELECT record ->> '$.run.target' FROM run WHERE id = line.run)
-                IN (SELECT path FROM blocked))";
+                IN (SELECT path FROM blocked WHERE is_active OR NOT DRAFTED))";
 const OPENED: &str = "open (lead, kind, is_free) AS MATERIALIZED (
         SELECT run, kind, run IN (SELECT value FROM json_each('VISIBLE'))
             OR kind = 'fix' AND state = 'waiting' AND body ->> '$.attempts.held' IS NOT NULL
@@ -193,10 +195,10 @@ const HELD: &str = "OPENED, busy (lead) AS (
         SELECT path FROM reserved
         UNION SELECT manifest FROM updating
         UNION SELECT lockfile FROM updating
-    ), blocked (path) AS MATERIALIZED (
-        SELECT manifest FROM updating UNION SELECT lockfile FROM updating
+    ), blocked (path, is_active) AS MATERIALIZED (
+        SELECT manifest, 1 FROM updating UNION SELECT lockfile, 1 FROM updating
         UNION
-        SELECT value FROM line, json_each(body, '$.update')
+        SELECT value, 0 FROM line, json_each(body, '$.update')
         WHERE kind = 'bug' AND state = 'waiting' AND after_ms <= 1000 * unixepoch()
             AND body ->> '$.update' IS NOT NULL AND key IN ('manifest', 'lockfile')
     )";
@@ -422,6 +424,7 @@ pub struct Row {
 pub(crate) struct Queue {
     pub(crate) waiting: Vec<Waiting>,
     pub(crate) offered: Vec<Waiting>,
+    pub(crate) piles: crate::round::list::Collection,
     pub(crate) seats: Seats,
 }
 
@@ -775,7 +778,7 @@ impl Merged {
         let told = told.replace("OPENED", OPENED).replace("RESERVED", RESERVED);
         let told = told.replace("COLLECTED", COLLECTED);
         assert!(!DRAFTED.contains("DRAFTED"));
-        assert!(told.contains("DRAFTED"));
+        assert!(!COLLECTED.contains("DRAFTED"));
         told.replace("DRAFTED", DRAFTED)
             .replace("VISIBLE", &json!(self.seen).to_string())
             .replace("MISSING", &json!(self.unseen).to_string())
@@ -862,7 +865,7 @@ pub fn write(db: &Saving<'_>, row: &Row, after_ms: Option<u64>) -> Result<()> {
     assert_eq!(row.state, Progress::Taken);
     assert!(row.takes > 0);
     let body = database::record(&row.body, ROW_BYTES_MAX)?;
-    let written = db.execute(WRITE, (row.id, row.takes, body, after_ms))?;
+    let written = db.execute(WRITE, (row.id, row.takes, body, after_ms, crate::now_ms()?))?;
     changed(written, row.id)
 }
 
@@ -976,10 +979,11 @@ impl Repo {
 
     pub(crate) fn queue(
         db: &Reader,
-        now_ms: u64,
+        (now_ms, pile_ms): (u64, u64),
         (only_requested, is_fast): (bool, bool),
         searches: Option<&Searches>,
         hunters: &[&str],
+        excluded: &BTreeSet<u64>,
     ) -> Result<Queue> {
         let ordinary_ms = (!is_fast).then_some(now_ms);
         let mut before = Last {
@@ -990,6 +994,11 @@ impl Repo {
             before.starts = db.read::<u64>(STARTS, [])?.pop().unwrap_or_default();
         }
         let rows = offers(db, now_ms, only_requested, searches, hunters, &mut before)?;
+        let collecting = if rows.iter().any(|(row, ..)| row.step == Action::Repair) {
+            db.collecting(now_ms, only_requested, excluded)?
+        } else {
+            Default::default()
+        };
         let paths = rows
             .iter()
             .filter_map(|(row, target, draft, ..)| Some((row.id, target.as_deref()?, *draft > 0)));
@@ -997,6 +1006,11 @@ impl Repo {
         let mut waiting = Vec::with_capacity(rows.len());
         for (row, _, _, rest) in &rows {
             let mut row = *row;
+            if row.step == Action::Repair
+                && let Some((_, at)) = row.run.and_then(|id| collecting.by_run.get(&id))
+            {
+                row.is_behind |= *at == u64::MAX || pile_ms < *at;
+            }
             if let Some(rest) = rest {
                 let key = |&(harm, since): &Member| {
                     Priority::on_turn(harm.unwrap_or_default(), since, ordinary_ms)
@@ -1021,6 +1035,7 @@ impl Repo {
         Ok(Queue {
             waiting,
             offered,
+            piles: collecting,
             seats,
         })
     }
@@ -1028,7 +1043,15 @@ impl Repo {
     pub fn offered(&self, now_ms: u64) -> Result<Vec<Waiting>> {
         let db = self.moment("HEAD")?;
         let searches = crate::learning::searches(&db, None)?.searches;
-        Ok(Self::queue(&db, now_ms, (false, true), Some(&searches), &[])?.offered)
+        Ok(Self::queue(
+            &db,
+            (now_ms, now_ms),
+            (false, true),
+            Some(&searches),
+            &[],
+            &BTreeSet::new(),
+        )?
+        .offered)
     }
 
     pub fn hunts_today(&self) -> Result<u32> {

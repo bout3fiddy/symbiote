@@ -53,7 +53,10 @@ pub struct Collected {
     pub rest_until_ms: Option<u64>,
     pub since_ms: u64,
     pub is_urgent: bool,
+    #[serde(default)]
     pub is_asked: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub supplied: Option<u64>,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -120,7 +123,7 @@ impl Collected {
     fn goes_alone(&self) -> bool {
         assert!(self.run > 0);
         assert!(self.bug > 0);
-        self.is_urgent || self.harm == Severity::Critical
+        self.supplied.is_some() || self.is_urgent || self.harm == Severity::Critical
     }
 
     fn folder(&self) -> Option<&str> {
@@ -199,11 +202,15 @@ impl Pile {
             };
             let rule = bugs[0].rule.filter(|_| tie != Tie::Folder);
             let why = Why::of(&bugs, now_ms);
+            let leaves_ms = match why {
+                Why::Early => bugs.iter().map(Collected::leaves_ms).min().expect("a lead"),
+                _ => now_ms,
+            };
             piles.push(Self {
                 tie,
                 rule,
                 why,
-                leaves_ms: now_ms,
+                leaves_ms,
                 bugs,
             });
         }
@@ -229,20 +236,7 @@ fn tied<'a>(own: &Collected, rows: impl Iterator<Item = &'a Collected>) -> Vec<u
         }
     }
     assert!(files.len() <= others.len());
-    let mixed = others
-        .iter()
-        .any(|(rank, row)| rank.0 == Tie::File && row.rule != own.rule);
-    let across = others.iter().any(|(_, row)| row.folder() != own.folder());
-    if across {
-        others.retain(|(_, row)| {
-            if mixed {
-                row.folder() == own.folder()
-            } else {
-                row.rule == own.rule
-            }
-        });
-    }
-    others.sort_unstable_by_key(|(rank, row)| (rank.1, rank.0, files[&row.target], *rank));
+    others.sort_unstable_by_key(|(rank, row)| (rank.0, files[&row.target], *rank));
     assert!(others.iter().all(|(rank, _)| rank.3 != own.run));
     others.into_iter().map(|(rank, _)| rank.3).collect()
 }
@@ -282,7 +276,11 @@ impl Why {
         assert!(!own.is_empty());
         assert!(now_ms > 0);
         match () {
-            () if own.iter().any(|row| row.is_urgent) => Why::Urgent,
+            () if own.len() == 1 && (own[0].is_urgent || own[0].harm == Severity::Critical) => {
+                Why::Urgent
+            }
+            () if own.iter().any(Collected::goes_alone) => Why::Early,
+            () if own.len() == 1 => Why::Early,
             () if own.len() >= LISTED_MAX => Why::Full,
             () if own.iter().any(|row| row.is_asked) => Why::Asked,
             () if own.iter().any(|row| now_ms >= row.leaves_ms()) => Why::Due,

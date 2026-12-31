@@ -69,7 +69,7 @@ fn run_once(
         },
         emit: &mut |_| {},
     }
-    .round(team)?
+    .continue_round(team, (0, Held::new()), |_, _, held| pair::join(repo, held))?
     .context("missing round")
 }
 
@@ -119,13 +119,13 @@ impl Model for HandoffModel {
             if inst.contains("SKEPTICAL REFUTATION") {
                 return Ok(response(json!({"approve": true, "reason": "supported"})));
             }
-            if inst.contains("Fix ONLY the single proven") {
-                return Ok(response(self.case.fix()));
+            if inst.contains("Fix ONLY the single proven") || payload["evidence"]["bugs"].is_array()
+            {
+                return Ok(response(pair::answer(&payload, self.case.fix())));
             }
             if inst.contains("Audit the RAW PROPOSED") {
-                return Ok(response(
-                    json!({"approve":true,"reason":"supported","summary":"ok"}),
-                ));
+                let vote = json!({"approve":true,"reason":"supported","summary":"ok"});
+                return Ok(response(pair::answer(&payload, vote)));
             }
             Ok(response(
                 json!({"finding":{"title":"upper bound","probe":self.case.probe}}),

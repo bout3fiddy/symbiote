@@ -69,7 +69,10 @@ fn cut_in_review(repo: &Repo, case: Sample, id: u64, old: bool) -> Result<(MemHo
 }
 
 pub(in crate::fixture) fn read_by_others(repo: &Repo, case: Sample, out: &[&str]) -> Result<()> {
-    let id = repo.last_run()?;
+    let [id] = &fixes(repo, false)?[..] else {
+        bail!("missing single delivery");
+    };
+    let id = *id;
     let (mut host, mut probe) = cut_in_review(repo, case, id, false)?;
     assert!(Repo::open(&repo.root)?.recover_workers()?.is_empty());
     let settled = follow(repo, id, &mut host, &mut probe)?;
@@ -179,9 +182,9 @@ fn crowded(case: Sample, stage: &str, end: &str) -> Result<()> {
     let dir = tempdir()?;
     let (repo, id) = proposed(dir.path(), case, Change::Disjoint)?;
     let sql = "INSERT INTO attempt (run, nr, record) SELECT run, ?1, record FROM stage
-        WHERE record ->> '$.action' = ?2";
+        WHERE record ->> '$.action' = ?2 AND run = ?3";
     for nr in 0..ATTEMPTS {
-        assert_eq!(repo.write(sql, (nr, stage))?, 1);
+        assert_eq!(repo.write(sql, (nr, stage, id))?, 1);
     }
     advance(&repo, case, Change::Disjoint)?;
     let mut host = MemHost {
@@ -238,6 +241,13 @@ fn cut_by_machine(case: Sample, why: &'static str, is_counted: bool) -> Result<(
         ..Default::default()
     };
     let mut probe = RebaseProbe::new(case, Verdict::Approve)?;
+    let candidate = &repo.inspect(id, true)?["evidence"]["candidate"];
+    let rest = candidate["proof"]["rest"]
+        .as_array()
+        .context("missing partner")?;
+    assert_eq!(rest.len(), 1);
+    let partner = rest[0]["run"].as_u64().context("missing partner run")?;
+    assert_ne!(id, partner);
     probe.inner.sandbox.fault = Some(why);
     for _ in 0..2 {
         deliver(&repo, id, &mut host, &mut probe)?;
@@ -262,8 +272,14 @@ fn cut_by_machine(case: Sample, why: &'static str, is_counted: bool) -> Result<(
     let end = ["landed", "stale"][usize::from(is_counted)];
     assert_eq!(last["outcome"], end, "{why}");
     assert_eq!(host.merges, u32::from(!is_counted));
+    let companion = repo.inspect(partner, false)?;
+    assert_eq!(companion["outcome"] == "landed", !is_counted);
+    assert!(host.branch.is_none());
     if is_counted {
         assert_eq!(probe.dispatches, CUT_OFFS);
+        assert!(companion["landed_under"].is_null());
+        assert_eq!(deliver(&repo, id, &mut host, &mut probe)?, last);
+        assert_eq!(probe.dispatches, CUT_OFFS, "stale pair checked again");
         reopened::check_reopened(&repo, id)?;
     }
     Ok(())
@@ -303,7 +319,7 @@ fn lost(case: Sample) -> Result<()> {
     assert_eq!(probe.verify_fast, Some(false));
     assert_eq!(probe.inner.model.reviews, 1 + CUT_OFFS as usize);
     let stopped = repo.inspect(id, false)?;
-    assert_eq!(stopped["stages"], original["stages"]);
+    assert_eq!(stopped["stages"], lead_share(&original)?);
     check_history(&stopped)?;
     let charged = cost(&repo)?;
     let paid = charged - initial_cost;
@@ -314,7 +330,7 @@ fn lost(case: Sample) -> Result<()> {
 }
 
 fn cost(repo: &Repo) -> Result<f64> {
-    repo.report(1)?["north_star"]["total_usd"]
+    repo.report(repo.last_run()?)?["north_star"]["total_usd"]
         .as_f64()
         .context("missing total spend")
 }

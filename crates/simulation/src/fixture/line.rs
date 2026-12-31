@@ -1154,7 +1154,7 @@ pub(super) fn severity() -> Result<()> {
         crew.severity = Some(harm);
         let (end, _) = hunt::work_as(&repo, crew)?;
         assert_eq!(end, Outcome::NoRepair);
-        let run = repo.inspect(repo.last_run()?, false)?;
+        let run = repo.inspect(1, false)?;
         let stages = run["stages"].as_array().context("missing stages")?;
         assert_eq!(stages[0]["action"], "prove");
         assert_eq!(stages[1]["action"], "judge");
@@ -1167,7 +1167,7 @@ pub(super) fn severity() -> Result<()> {
         assert_eq!(judge["calls"][0]["severity"], json!(harm));
         assert_eq!(judge["calls"][0]["model"], judge["model"]);
         if harm >= High {
-            resume::charge_repair(&repo, harm.limit_nano_usd())?;
+            resume::charge_run(&repo, 1, harm.limit_nano_usd())?;
         }
         let saved = repo.above(id)?;
         assert_eq!(saved[0].bug()?.harm, Some(harm));
@@ -1175,12 +1175,7 @@ pub(super) fn severity() -> Result<()> {
         let rest = saved[0].bug()?.rest_until_ms;
         assert_eq!(rest.is_some(), harm >= High);
         assert_eq!(saved[0].outcome, None);
-        let proof = json!(repo.rows(Some(Kind::Proof), None)?[0]);
-        let approved = &proof["body"]["attempts"]["approved_proof"];
-        assert_eq!(approved["claim"]["severity"], json!(harm));
-        let retries = &proof["body"]["attempts"]["retries"];
-        let saved: symbiote_core::Retries = serde_json::from_value(retries.clone())?;
-        assert_eq!(usize::from(saved.repairs), drafts);
+        saved_severity(&repo, id, harm, drafts)?;
         if let Some(until) = rest {
             assert!(until > symbiote_engine::now_ms()? + HOUR_MS);
             assert!(offered()?.iter().all(|row| row.id != id));
@@ -1192,6 +1187,18 @@ pub(super) fn severity() -> Result<()> {
         }
     }
     standings::severity();
+    Ok(())
+}
+
+fn saved_severity(repo: &Repo, id: u64, harm: Severity, drafts: usize) -> Result<()> {
+    let proofs = repo.rows(Some(Kind::Proof), None)?;
+    let proof = proofs.iter().find(|row| row.parent == Some(id));
+    let proof = json!(proof.context("missing lead proof")?);
+    let approved = &proof["body"]["attempts"]["approved_proof"];
+    assert_eq!(approved["claim"]["severity"], json!(harm));
+    let retries = &proof["body"]["attempts"]["retries"];
+    let saved: symbiote_core::Retries = serde_json::from_value(retries.clone())?;
+    assert_eq!(usize::from(saved.repairs), drafts);
     Ok(())
 }
 
