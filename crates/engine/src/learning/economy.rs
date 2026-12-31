@@ -1,6 +1,6 @@
 use super::Proven;
 use crate::{Meter, Trace, journal::Stage, line::AGENT};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use symbiote_core::economy::{Episode, Turn, price};
 use symbiote_core::{
     Action, HARNESS_EPOCH,
@@ -12,17 +12,24 @@ use symbiote_core::{
 pub(crate) struct Episodes {
     pub(crate) runs: Vec<Episode>,
     kept: BTreeSet<u64>,
+    later: BTreeMap<u64, Vec<usize>>,
 }
 
 impl Episodes {
     pub(crate) fn record(&mut self, trace: &Trace, proven: &Proven, now_ms: u64, need: f64) {
+        assert!(self.runs.last().is_none_or(|newer| newer.id > trace.run.id));
+        if let Some(bug) = trace.run.bug {
+            let refusals = trace.refusals();
+            for &at in self.later.get(&bug).into_iter().flatten() {
+                self.runs[at].refused += refusals;
+            }
+        }
         let Some(end) = trace.finished_ms else { return };
         let age = weight(now_ms.saturating_sub(end));
         let pressure = pressure(need);
         let Some(mut run) = trace.episode((age, pressure), proven) else {
             return;
         };
-        assert!(self.runs.last().is_none_or(|newer| newer.id > run.id));
         if let Some(id) = trace.run.bug.filter(|_| trace.run.undo.is_none()) {
             if self.kept.contains(&id) {
                 run.points = 0;
@@ -32,6 +39,9 @@ impl Episodes {
         }
         assert!(run.points == 0 || run.end != Some(false));
         assert!(run.turns.iter().all(|turn| turn.cost >= 0.0));
+        if let Some(bug) = trace.run.bug {
+            self.later.entry(bug).or_default().push(self.runs.len());
+        }
         self.runs.push(run);
     }
 }
@@ -137,6 +147,7 @@ impl Trace {
             points: u64::from(drafts.is_landed) * harm.quarters(),
             end: drafts.is_told.then_some(drafts.is_landed),
             cost: price(spent * pressure, minutes),
+            refused: 0,
             turns,
         })
     }

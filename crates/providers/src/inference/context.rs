@@ -252,7 +252,9 @@ fn writer(plan: &Plan, sheet: &mut Sheet) -> Result<Arm<'static>> {
         match hand {
             Handoff::Chance => plan.economy.rescue(MODELS, without).into_iter().find(open),
             Handoff::Fresh => next().filter(open),
-            Handoff::Value => Some(plan.economy.finisher(MODELS, same?, without)).filter(open),
+            Handoff::Value => {
+                Some(plan.economy.finisher(MODELS, same?, without, round)).filter(open)
+            }
         }
     });
     let writer = finisher.or(same).or_else(next).context("no writer left")?;

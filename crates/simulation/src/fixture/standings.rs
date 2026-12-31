@@ -51,6 +51,8 @@ pub(super) fn replay() -> Result<()> {
     rescue(1009, Severity::High, GLM)?;
     rescue(1001, Severity::Medium, GLM)?;
     rescue_score()?;
+    derived_offset()?;
+    finisher_by_round()?;
     remembered()?;
     finished_last()?;
     let report = repo.report(50)?;
@@ -1046,6 +1048,96 @@ fn rescue_score() -> Result<()> {
     Ok(())
 }
 
+fn derived_offset() -> Result<()> {
+    use std::collections::BTreeSet;
+    let dir = tempdir()?;
+    let repo = init(dir.path(), sample(Runtime::Bun))?;
+    let draft = |model| stage("repair", "proposed", &[(model, None, 1)]);
+    let review = |vote| stage("review", vote, &[(QWEN, Some(vote), 1)]);
+    let runs = [
+        (1, 101, None, json!([draft(GLM), review("rejected")])),
+        (
+            2,
+            101,
+            Some(Outcome::Rejected),
+            json!([draft("agent"), review("rejected")]),
+        ),
+        (
+            3,
+            101,
+            Some(Outcome::Landed),
+            json!([draft(KIMI), review("approved")]),
+        ),
+        (
+            4,
+            102,
+            Some(Outcome::Landed),
+            json!([draft(ERGO), review("approved")]),
+        ),
+    ];
+    for (id, bug, end, stages) in runs {
+        record(&repo, id, 0, end, stages)?;
+        placed(&repo, id, "bug", bug)?;
+    }
+    assert!(repo.write("DELETE FROM attempt", [])? > 0);
+    let plan = repo.plan(repo.discover(None)?, Runtime::Bun)?;
+    assert_eq!(plan.economy.books.last_round(), 2);
+    let arms: BTreeSet<_> = plan
+        .economy
+        .arms()
+        .map(|((model, _), round, _)| (model, round))
+        .collect();
+    assert_eq!(arms, BTreeSet::from([(ERGO, 0), (KIMI, 2)]));
+    Ok(())
+}
+
+fn finisher_by_round() -> Result<()> {
+    let dir = tempdir()?;
+    let repo = init(dir.path(), sample(Runtime::Bun))?;
+    let draft = |model| stage("repair", "proposed", &[(model, None, 1)]);
+    let review = |vote| stage("review", vote, &[(QWEN, Some(vote), 1)]);
+    let mut ids = 21..;
+    for model in MODELS.repeat(12) {
+        let mut save = |prior: usize, win: bool| -> Result<()> {
+            let vote = ["rejected", "approved"][usize::from(win)];
+            let end = [Outcome::Rejected, Outcome::Landed][usize::from(win)];
+            let mut stages = Vec::with_capacity(2 * prior + 2);
+            for _ in 0..prior {
+                stages.push(draft(QWEN));
+                stages.push(review("rejected"));
+            }
+            stages.push(draft(model));
+            stages.push(review(vote));
+            let id = ids.next().context("missing id")?;
+            record(&repo, id, 0, end, Value::Array(stages))
+        };
+        save(1, model == ERGO)?;
+        save(3, model == KIMI)?;
+    }
+    assert!(repo.write("DELETE FROM attempt", [])? > 0);
+    let plan = repo.plan(repo.discover(None)?, Runtime::Bun)?;
+    assert_eq!(plan.economy.books.last_round(), 3);
+    let repair = Step::Repair(symbiote_core::Proof {
+        claim: symbiote_core::Claim::default(),
+        failure: "x".into(),
+        judge_reasons: vec![],
+        ways: vec![],
+        update: None,
+        rest: vec![],
+    });
+    for (refusals, expected) in [(1, ERGO), (3, KIMI)] {
+        let sheet = symbiote_engine::Sheet {
+            writers: vec![GLM.to_owned()],
+            refusals,
+            kin: Some((symbiote_core::economy::Handoff::Value, vec![])),
+            ..Default::default()
+        };
+        let asked = unanswered(&repo, &plan, (&repair, sheet, false))?;
+        assert_eq!(asked[0].0, expected, "refusals {refusals}");
+    }
+    Ok(())
+}
+
 fn enroll(repo: &Repo, today: u64) -> Result<()> {
     let old = repo.report(5)?;
     assert_eq!(old["north_star"]["points"], 16);
@@ -1385,6 +1477,7 @@ pub(super) fn severity() {
                 points: u64::from(dear || nr % 4 == 1) * Severity::Medium.quarters(),
                 end: Some(dear || nr % 4 == 1),
                 cost: usd + 0.05,
+                refused: 0,
                 turns: vec![Turn {
                     writer: if dear && !same { ERGO } else { KIMI }.into(),
                     effort: if dear { Effort::High } else { Effort::Low },
@@ -1568,6 +1661,7 @@ fn check_capped_seeds(repo: &Repo) -> Result<()> {
                     points: u64::from(win0) * Severity::High.quarters(),
                     end: Some(win0),
                     cost: 0.02,
+                    refused: 0,
                     turns: vec![turn(model, level, 0.01)],
                 });
                 id += 1;
@@ -1582,6 +1676,7 @@ fn check_capped_seeds(repo: &Repo) -> Result<()> {
                     points: u64::from(win3) * Severity::High.quarters(),
                     end: Some(win3),
                     cost: 0.05,
+                    refused: 0,
                     turns: turns.clone(),
                 });
                 id += 1;

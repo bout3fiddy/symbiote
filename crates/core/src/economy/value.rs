@@ -2,8 +2,11 @@ use crate::{Severity, bug::NANO_USD_MAX, knobs::Effort, pace};
 
 pub const EPISODES_MAX: usize = 4096;
 const TURNS_MAX: usize = 64;
+const ROUND_LAST: usize = Severity::High.rounds() as usize - 1;
 pub const UNTRIED: f64 = Severity::Medium.quarters() as f64 * 1e9 / NANO_USD_MAX as f64;
 const PLACE_USD_HOUR: f64 = pace::USD_HOUR / pace::AT_ONCE as f64;
+
+const _: () = assert!(ROUND_LAST > 0 && ROUND_LAST < TURNS_MAX);
 
 #[derive(Clone, Debug, Default)]
 pub struct Turn {
@@ -22,6 +25,7 @@ pub struct Episode {
     pub points: u64,
     pub end: Option<bool>,
     pub cost: f64,
+    pub refused: usize,
     pub turns: Vec<Turn>,
 }
 
@@ -29,11 +33,20 @@ impl Episode {
     pub(super) fn rounds(&self) -> impl Iterator<Item = (usize, usize, &Turn)> {
         assert!(self.turns.len() <= TURNS_MAX);
         assert!(self.turns.first().is_none_or(|first| !first.stands_in));
-        let mut refused = 0;
+        let mut refused = self.refused;
         self.turns.iter().enumerate().map(move |(at, turn)| {
             refused += usize::from(at > 0 && !turn.stands_in);
-            (at, refused, turn)
+            (at, refused.min(ROUND_LAST), turn)
         })
+    }
+
+    fn step(&self, at: usize) -> (f64, Option<bool>) {
+        assert!(at < self.turns.len());
+        let later = &self.turns[at + 1..];
+        let end = at + 1 + later.iter().take_while(|turn| turn.stands_in).count();
+        let cost: f64 = self.turns[at..end].iter().map(|turn| turn.cost).sum();
+        assert!(end <= self.turns.len() && cost >= 0.0);
+        (cost, self.end.filter(|_| end == self.turns.len()))
     }
 }
 
@@ -93,7 +106,9 @@ impl Books {
             landed += run.weight * run.points as f64;
             assert!(run.cost.is_finite() && run.cost >= 0.0);
             cost += run.weight * run.cost;
-            rounds = rounds.max(run.turns.iter().filter(|turn| !turn.stands_in).count());
+            if let Some((_, last, _)) = run.rounds().last() {
+                rounds = rounds.max(last + 1);
+            }
         }
         assert!(landed >= 0.0 && cost >= 0.0);
         let mut books = Self {
@@ -107,6 +122,7 @@ impl Books {
             first_cost: Mean::default(),
         };
         for round in (0..rounds).rev() {
+            let (mut mean, mut ended) = (Mean::default(), 0.0);
             for run in runs {
                 for (at, current, turn) in run.rounds() {
                     if turn.stands_in || current != round {
@@ -115,10 +131,17 @@ impl Books {
                     if round == 0 {
                         books.first_cost.add(turn.cost, run.weight);
                     }
-                    let left = books.left(run, at);
-                    books.rounds[round].add(left, run.weight);
+                    mean.add(books.left(run, at), run.weight);
+                    if run.step(at).1.is_some() {
+                        ended += run.weight;
+                    }
                 }
             }
+            if round == ROUND_LAST && ended > 0.0 {
+                let scale = (mean.weight / ended).min(TURNS_MAX as f64);
+                mean.value = (mean.value * scale).min(books.harm.quarters() as f64);
+            }
+            books.rounds[round] = mean;
         }
         assert!(books.lambda.is_finite() && books.lambda > 0.0);
         books
@@ -150,18 +173,11 @@ impl Books {
     }
 
     pub fn left(&self, run: &Episode, at: usize) -> f64 {
-        assert!(at < run.turns.len());
-        let stand_ins = run.turns[at + 1..].iter().take_while(|turn| turn.stands_in);
-        let end = at + 1 + stand_ins.count();
-        let cost: f64 = run.turns[at..end].iter().map(|turn| turn.cost).sum();
-        let round = run.turns[..=at]
-            .iter()
-            .skip(1)
-            .filter(|turn| !turn.stands_in)
-            .count();
-        let settled = run.end.filter(|_| end == run.turns.len());
+        let (cost, settled) = run.step(at);
+        let (_, round, _) = run.rounds().nth(at).expect("turn in episode");
+        assert!(round <= ROUND_LAST);
         let next = settled.map_or_else(
-            || self.value(round + 1),
+            || self.value((round + 1).min(ROUND_LAST)),
             |landed| f64::from(landed) * self.harm.quarters() as f64,
         );
         assert!(cost >= 0.0 && next.is_finite());

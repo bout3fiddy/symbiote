@@ -212,13 +212,23 @@ impl Economy {
         again.first().copied()
     }
 
-    pub fn finisher<'a>(&self, pool: &[&'a str], last: &str, without: &[String]) -> &'a str {
+    pub fn finisher<'a>(
+        &self,
+        pool: &[&'a str],
+        last: &str,
+        without: &[String],
+        round: usize,
+    ) -> &'a str {
         assert!(!without.iter().any(|model| model == last));
         let own = pool.iter().copied().find(|model| *model == last);
         let own = own.expect("a writer from the pool");
         let others = pool.iter().copied().filter(|model| *model != last);
         let pool: Vec<_> = std::iter::once(own).chain(others).collect();
-        let next = self.line(&pool, without, 1).first().copied().unwrap_or(own);
+        let next = self
+            .line(&pool, without, round)
+            .first()
+            .copied()
+            .unwrap_or(own);
         assert!(!without.iter().any(|model| model == next));
         next
     }
