@@ -342,7 +342,7 @@ impl Repo {
             && self.read::<u64>(ours, [head])?.is_empty()
         {
             for (name, why) in &now.failed {
-                reports.push(self.regression(head, &mut [], name, why)?);
+                reports.push(self.regression(head, &mut [], name, why, None)?);
             }
         }
         let latest = latest.map(|checks| (head, checks));
@@ -372,13 +372,13 @@ impl Repo {
             if let Some(previous) = now.previous_failures.get(name) {
                 assert_ne!(previous, head);
                 assert!(sha(previous));
-                reports.push(self.regression(previous, &mut [], name, why)?);
+                reports.push(self.regression(previous, &mut [], name, why, None)?);
             } else if before.failed.contains_key(name) {
-                reports.push(self.regression(base, &mut [], name, why)?);
+                reports.push(self.regression(base, &mut [], name, why, None)?);
             } else if before.passed.contains(name) {
-                reports.push(self.regression(head, group, name, why)?);
+                reports.push(self.regression(head, group, name, why, None)?);
             } else {
-                reports.push(self.regression(head, &mut [], name, why)?);
+                reports.push(self.regression(head, &mut [], name, why, None)?);
             }
         }
         if !now.previous_failures.is_empty() {
@@ -393,12 +393,13 @@ impl Repo {
         Ok(reports)
     }
 
-    fn regression(
+    pub(super) fn regression(
         &self,
         head: &str,
         group: &mut [(Row, Receipt)],
         name: &str,
         failure: &Refusal,
+        title: Option<String>,
     ) -> Result<(Draft, Value)> {
         let sql = "SELECT json_array(json_object('target', r.record ->> '$.run.target',
                 'runtime', r.record ->> '$.runtime', 'harm', bug.harm), r.record -> '$.changed')
@@ -427,7 +428,7 @@ impl Repo {
             files.extend(paths.iter().map(String::as_str));
         }
         let key = json!({"check":name,"runs":&ids[take],"head":head});
-        let title = format!("{name} failed on main.\n");
+        let title = title.unwrap_or_else(|| format!("{name} failed on main.\n"));
         let title = clipped(&title, line::WORDS_CHARS_MAX);
         let touched;
         if group.is_empty() {

@@ -1,7 +1,7 @@
 use super::shared::still_free;
 use super::*;
 use symbiote_core::accept::{Next, is_refused, overdue, withdraw};
-use symbiote_core::{Action, Severity, Step as Check};
+use symbiote_core::{Action, Severity, Step as Check, clipped};
 
 const SETTLED_MAX: usize = 8;
 
@@ -19,6 +19,13 @@ struct Observation {
     contains_merge: bool,
     gate: Gate,
     next: Next,
+}
+
+#[derive(Deserialize, PartialEq, Eq)]
+struct Absent {
+    position: usize,
+    name: String,
+    peers: Option<String>,
 }
 
 impl Claimed {
@@ -229,8 +236,16 @@ impl Repo {
         let waiting = observed.next == Next::Wait || unproven && observed.next == Next::Merge;
         let parked = fix.job.blocked_ms.is_some() && (waiting || absent);
         if is_late || parked {
-            let gate = remote.checks(&fix.policy, &fix.policy.branch, fix.job.parent())?;
-            if main.waits(self, fix, remote, &observed.current, gate)? {
+            let (current, base) = (&observed.current, fix.job.parent());
+            let gate = remote.checks(&fix.policy, &fix.policy.branch, base)?;
+            if parked && absent && observed.gate == Gate::Failed && gate == Gate::Failed {
+                return self.settle_failure(fix, main, remote, current, Some(gate));
+            }
+            if parked && observed.gate != Gate::Passed && current == base && self.explained(fix)? {
+                fix.park(remote)?;
+                return Ok(Step::Rests(Next::Wait, Gate::Failed));
+            }
+            if main.waits(self, fix, remote, current, gate)? {
                 return Ok(Step::Rests(Next::Wait, Gate::Failed));
             }
             if !absent && !is_late {
@@ -316,7 +331,7 @@ impl Repo {
         if is_red
             && fix.job.riders().is_empty()
             && let step @ (Step::Ended(_) | Step::Rests(Next::Rebase, _)) =
-                self.settle_failure(fix, main, remote, current)?
+                self.settle_failure(fix, main, remote, current, None)?
         {
             return Ok(step);
         }
@@ -449,7 +464,7 @@ impl Repo {
                 self.record_merge(fix, main, &mut [])?;
             }
             Next::Learn => return self.settle_landing(fix, main, remote, observed),
-            Next::Reject => return self.settle_failure(fix, main, remote, &observed.current),
+            Next::Reject => return self.settle_failure(fix, main, remote, &observed.current, None),
             Next::Stale if fix.job.is_merged() => {
                 assert_eq!(main.merged.first(), Some(&fix.row));
                 let (lost, at) = (std::slice::from_ref(&fix.row), (gate, &*observed.current));
@@ -673,9 +688,13 @@ impl Repo {
         main: &Main,
         remote: &mut impl Remote,
         current: &str,
+        known: Option<Gate>,
     ) -> Result<Step> {
         assert!(matches!(fix.job.phase, Phase::Checking(_)));
-        let gate = remote.checks(&fix.policy, &fix.policy.branch, fix.job.parent())?;
+        let gate = match known {
+            Some(gate) => gate,
+            None => remote.checks(&fix.policy, &fix.policy.branch, fix.job.parent())?,
+        };
         if gate == Gate::Missing {
             if current != fix.job.parent() {
                 return Ok(Step::Rests(Next::Retry, gate));
@@ -694,8 +713,30 @@ impl Repo {
         self.record_gate_failure(fix.id, head, parent, &results, &before)?;
         let mut failures = results.regressions(&before);
         let regression = !failures.is_empty();
-        if !regression {
+        let absent = Self::blamed(&self.store().open()?, fix)?;
+        for job in &absent {
+            let failed = results
+                .failed
+                .iter()
+                .nth(job.position)
+                .context("missing failed job")?;
+            ensure!(
+                job.name == clipped(failed.0, NAME_BYTES_MAX),
+                "failed job changed"
+            );
+            if job.peers.is_some() {
+                self.report_shared(fix, failed, job)?;
+            } else if !regression {
+                failures.push(failed);
+            }
+        }
+        if failures.is_empty() {
             if fix.job.blocked_ms.is_some() && current != parent {
+                fix.park(remote)?;
+                return Ok(Step::Rests(Next::Wait, Gate::Failed));
+            }
+            if !absent.is_empty() && results.failed.len() == absent.len() {
+                fix.job.blocked_ms.get_or_insert(crate::now_ms()?);
                 fix.park(remote)?;
                 return Ok(Step::Rests(Next::Wait, Gate::Failed));
             }
@@ -704,16 +745,7 @@ impl Repo {
             }
             failures.extend(&results.failed);
         }
-        let mut told = Refusal::default();
-        for (name, why) in failures {
-            assert!(!name.is_empty());
-            let old = before.failed.get(name);
-            let fresh = |test: &&String| old.is_none_or(|f| !f.tests.contains(test));
-            told.tests.extend(why.tests.iter().filter(fresh).cloned());
-            told.text += &format!("{name}:\n{}\n\n", why.text);
-        }
-        told.text.truncate(told.text.trim_end().len());
-        let failed = Failure::Remote(told, regression);
+        let failed = remote_failure(&before, failures, regression);
         self.close(fix, Some(remote), Gate::Failed, failed)
     }
 
@@ -728,24 +760,114 @@ impl Repo {
         assert!(id > 0);
         assert!(sha(head) && sha(parent));
         assert_ne!(head, parent);
+        let passed = candidate
+            .passed
+            .iter()
+            .filter(|name| before.lacks(name))
+            .take(CHECKS_MAX)
+            .map(|name| clipped(name, NAME_BYTES_MAX))
+            .collect::<Vec<_>>();
         let jobs = json!({
             "candidate": failed_jobs(candidate, Some(before)),
             "parent": failed_jobs(before, None),
+            "passed": passed,
         });
         let save = "INSERT INTO gate_failure (run, head, parent, jobs) VALUES (?1, ?2, ?3, ?4)
             ON CONFLICT(run) DO UPDATE SET
                 head = excluded.head, parent = excluded.parent, jobs = excluded.jobs
             WHERE head <> excluded.head OR parent <> excluded.parent OR jobs <> excluded.jobs";
         self.change(|db| {
-            db.execute_batch(
-                "CREATE TABLE IF NOT EXISTS gate_failure (
-                    run INTEGER PRIMARY KEY REFERENCES run(id) ON DELETE CASCADE,
-                    head TEXT NOT NULL, parent TEXT NOT NULL CHECK (parent <> head),
-                    jobs TEXT NOT NULL CHECK (json_type(jobs) = 'object')
-                ) STRICT;",
-            )?;
             let saved = db.execute(save, (id, head, parent, jobs.to_string()))?;
             assert!(saved <= 1);
+            Ok(())
+        })
+    }
+
+    fn explained(&self, fix: &Claimed) -> Result<bool> {
+        assert!(fix.job.blocked_ms.is_some());
+        assert!(matches!(fix.job.phase, Phase::Checking(_)));
+        let jobs = Self::blamed(&self.store().open()?, fix)?;
+        Ok(!jobs.is_empty() && jobs.iter().all(|job| job.peers.is_some()))
+    }
+
+    fn blamed(db: &Connection, fix: &Claimed) -> Result<Vec<Absent>> {
+        let head = fix.job.phase.sha().context("missing checked revision")?;
+        assert_eq!(fix.row.run, Some(fix.id));
+        assert_ne!(head, fix.job.parent());
+        let sql = "WITH own(position, name, fingerprint) AS MATERIALIZED (
+                SELECT j.key, j.value ->> '$.name', j.value ->> '$.fingerprint'
+                FROM gate_failure g, json_each(g.jobs, '$.candidate') j
+                WHERE g.run = ?1 AND g.head = ?2 AND g.parent = ?3
+                    AND j.value ->> '$.parent_status' = 'absent'
+            ), passed(name, votes) AS (
+                SELECT j.value, count(DISTINCT g.head)
+                FROM gate_failure g, json_each(g.jobs, '$.passed') j
+                WHERE g.parent = ?3 AND j.value IN (SELECT name FROM own)
+                GROUP BY j.value
+            ), failed(name, fingerprint, votes, peers) AS (
+                SELECT j.value ->> '$.name', j.value ->> '$.fingerprint',
+                    count(DISTINCT g.head),
+                    group_concat('Run ' || g.run || ' on ' || (l.body ->> '$.branch'),
+                        char(10) ORDER BY g.run)
+                FROM gate_failure g JOIN line l ON l.run = g.run,
+                    json_each(g.jobs, '$.candidate') j
+                WHERE g.parent = ?3 AND l.kind = 'approval' AND l.state IN ('waiting', 'taken')
+                    AND j.value ->> '$.name' IN (SELECT name FROM own)
+                    AND j.value ->> '$.fingerprint' IS NOT NULL
+                GROUP BY 1, 2 HAVING count(DISTINCT g.head) >= 2
+            )
+            SELECT json_array(own.position, own.name, substr(max(f.peers), -?4))
+            FROM own LEFT JOIN passed p ON p.name = own.name
+            LEFT JOIN failed f ON f.name = own.name AND f.votes > coalesce(p.votes, 0)
+                AND (own.fingerprint IS NULL OR own.fingerprint = f.fingerprint)
+            GROUP BY own.position ORDER BY own.position";
+        let args = (fix.id, head, fix.job.parent(), line::WORDS_CHARS_MAX);
+        let jobs = rows::<Absent>(db, sql, args)?;
+        ensure!(jobs.len() <= CHECKS_MAX, "too many failed jobs");
+        ensure!(
+            jobs.iter().all(|job| job.position < CHECKS_MAX),
+            "invalid failed job position"
+        );
+        Ok(jobs)
+    }
+
+    fn report_shared(
+        &self,
+        fix: &Claimed,
+        (name, failure): (&String, &Refusal),
+        job: &Absent,
+    ) -> Result<()> {
+        let parent = fix.job.parent();
+        let peers = job.peers.as_ref().context("missing failing peers")?;
+        assert!(sha(parent));
+        assert!(!peers.is_empty());
+        let skip = "SELECT EXISTS (
+                SELECT 1 FROM gate_failure g JOIN line l ON l.run = g.run
+                WHERE g.parent = ?1 AND l.kind = 'approval' AND l.state IN ('waiting', 'taken')
+                    AND g.jobs -> '$.passed' IS NULL
+            ) OR EXISTS (
+                SELECT 1 FROM line WHERE kind = 'bug' AND json_valid(same)
+                    AND same ->> '$.check' = ?2 AND (state <> 'done' OR same ->> '$.head' = ?1)
+            )";
+        let known =
+            |db: &Connection| db.query_row(skip, (parent, name), |row| row.get::<_, bool>(0));
+        if known(&self.store().open()?)? {
+            return Ok(());
+        }
+        let title = format!(
+            "{} failed on pull requests.\n",
+            clipped(name, NAME_BYTES_MAX)
+        );
+        let why = Refusal {
+            text: format!("{}\n{peers}", failure.text.trim_end()),
+            tests: vec![],
+        };
+        let (draft, key) = self.regression(parent, &mut [], name, &why, Some(title))?;
+        assert_eq!(key["check"], name.as_str());
+        self.change(|db| {
+            if !known(db)? && Self::blamed(db, fix)?.contains(job) {
+                line::add_as(db, &draft, Some(&key.to_string()))?;
+            }
             Ok(())
         })
     }
@@ -1006,6 +1128,24 @@ impl Repo {
     }
 }
 
+fn remote_failure(
+    before: &Checks,
+    failures: Vec<(&String, &Refusal)>,
+    regression: bool,
+) -> Failure {
+    let mut told = Refusal::default();
+    for (name, why) in failures {
+        assert!(!name.is_empty());
+        assert_eq!(before.regressed(name, why), regression);
+        let old = before.failed.get(name);
+        let fresh = |test: &&String| old.is_none_or(|f| !f.tests.contains(test));
+        told.tests.extend(why.tests.iter().filter(fresh).cloned());
+        told.text += &format!("{name}:\n{}\n\n", why.text);
+    }
+    told.text.truncate(told.text.trim_end().len());
+    Failure::Remote(told, regression)
+}
+
 fn compare(
     remote: &mut impl Remote,
     policy: &Policy,
@@ -1045,11 +1185,14 @@ fn failed_jobs(checks: &Checks, parent: Option<&Checks>) -> Vec<Value> {
                 "failed"
             } else if before.passed.contains(name) {
                 "passed"
+            } else if before.lacks(name) {
+                "absent"
             } else {
                 "unknown"
             };
             let regression = before.regressed(name, failure);
             assert!(!regression || status != "unknown");
+            assert!(!regression || status != "absent");
             job["parent_status"] = json!(status);
             job["regression"] = json!(regression);
         }

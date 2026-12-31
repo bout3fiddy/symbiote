@@ -50,20 +50,37 @@ fn riders(case: Sample) -> Result<()> {
     let dir = tempdir()?;
     let mut pair = shared::pair(dir.path(), case)?;
     let lead = pair.ids[0];
-    pair.push()?;
+    let head = pair.push()?;
+    let parent = pair.run.host.main.clone();
+    for sha in [&head, &parent] {
+        let failed = vec![("integration", "(fail) short lines")];
+        assert!(pair.run.host.faults.insert(sha.clone(), failed).is_none());
+    }
     pair.run.host.red = true;
     pair.step(lead)?;
     assert_eq!(pair.run.repo.write(AGE, [lead])?, 1);
     pair.step(lead)?;
+    assert!(pair.run.host.branch.is_none());
+    let legacy = "UPDATE gate_failure SET jobs = json_remove(jobs, '$.passed')
+        WHERE run = ?1 AND head = ?2 AND parent = ?3 AND jobs -> '$.passed' IS NOT NULL";
+    assert_eq!(pair.run.repo.write(legacy, (lead, &head, &parent))?, 1);
     pair.run.repo = Repo::open(dir.path())?;
     for _ in 0..2 {
         let held = pair.step(lead)?;
         assert_eq!(held["pending"]["tries"], 0);
         assert!(pair.run.host.branch.is_none());
         assert_eq!(pair.run.repo.deliveries()?.len(), 2);
+        let saved = "SELECT jobs FROM gate_failure WHERE run = ?1 AND head = ?2 AND parent = ?3";
+        let jobs = pair.run.repo.read::<Value>(saved, (lead, &head, &parent))?;
+        assert_eq!(jobs.len(), 1);
+        assert_eq!(jobs[0]["passed"], json!([]));
+        assert_eq!(jobs[0]["candidate"][0]["name"], "integration");
+        assert_eq!(jobs[0]["candidate"][0]["parent_status"], "failed");
+        assert_eq!(jobs[0]["candidate"][0]["regression"], false);
     }
     assert!(pair.run.due()?.is_none(), "polled again within a minute");
     pair.run.host.red = false;
+    pair.run.host.faults.clear();
     pair.run.repo.wake_deliveries()?;
     pair.settle()?;
     for nr in 0..2 {

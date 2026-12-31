@@ -212,6 +212,16 @@ fn latest_workflow(runs: &[Value], suite: &Value) -> Option<(u64, bool)> {
     (!older).then_some((workflow, completed && resolved))
 }
 
+fn finish_results(mut results: Checks) -> Checks {
+    let failed = &results.failed;
+    let passed = &mut results.passed;
+    passed.retain(|name| !failed.contains_key(name));
+    assert!(failed.keys().all(|key| !passed.contains(key)));
+    assert!(failed.len() <= SUITES_MAX * PAGE_MAX);
+    assert!(passed.len() <= SUITES_MAX * PAGE_MAX);
+    results
+}
+
 pub fn suite_gate(suite: &Value, is_main: bool) -> Gate {
     let is_unused = suite["conclusion"] == "cancelled" && suite["latest_check_runs_count"] == 0;
     assert!(suite.is_object());
@@ -496,17 +506,21 @@ impl Github {
                 continue;
             }
             let data = self.jobs(p, head, suite)?;
-            let mut read = 0;
-            let mut seen = BTreeSet::new();
+            let (mut read, mut seen) = (0, BTreeSet::new());
             for job in page(&data, "check_runs")? {
                 let name = field(job, "name")?;
                 let key = format!("{workflow} / {name}");
                 let unique = seen.insert(name);
+                let completed = job["status"] == "completed";
+                let verdict = matches!(job["conclusion"].as_str(), Some("success" | "failure"));
+                if !name.trim().is_empty() && (!unique || !completed || !verdict) {
+                    results.unsettled.insert(key.clone());
+                }
                 if comparison && !unique {
                     results.passed.remove(&key);
                     self.incomplete = true;
                 }
-                if name.trim().is_empty() || job["status"] != "completed" {
+                if name.trim().is_empty() || !completed {
                     self.incomplete |= comparison;
                     continue;
                 }
@@ -528,13 +542,9 @@ impl Github {
                 results.failed.insert(key, failure);
             }
         }
-        let failed = &results.failed;
-        let passed = &mut results.passed;
-        passed.retain(|name| !failed.contains_key(name));
-        assert!(failed.keys().all(|key| !passed.contains(key)));
-        assert!(failed.len() <= SUITES_MAX * PAGE_MAX);
-        assert!(passed.len() <= SUITES_MAX * PAGE_MAX);
-        Ok(results)
+        assert!(results.unsettled.len() <= SUITES_MAX * PAGE_MAX);
+        assert!(results.previous_failures.is_empty());
+        Ok(finish_results(results))
     }
 
     fn failure(&mut self, p: &Policy, job: &Value, read: usize) -> Result<Refusal> {

@@ -14,6 +14,7 @@ pub struct Checks {
     pub previous_failures: BTreeMap<String, String>,
     pub passed: BTreeSet<String>,
     pub failed: BTreeMap<String, Refusal>,
+    pub unsettled: BTreeSet<String>,
 }
 
 impl Checks {
@@ -28,14 +29,43 @@ impl Checks {
     pub fn regressed(&self, name: &str, failure: &Refusal) -> bool {
         assert!(!name.trim().is_empty());
         if let Some(old) = self.failed.get(name) {
+            assert!(!self.passed.contains(name));
             return !old.tests.is_empty() && failure.tests.iter().any(|t| !old.tests.contains(t));
         }
-        let scoped = name.split_once(" / ").is_some_and(|(workflow, job)| {
-            workflow.parse::<u64>().is_ok_and(|id| id > 0) && !job.trim().is_empty()
-        });
+        let scoped = workflow(name).is_some();
         self.passed.contains(name) && (scoped || *failure != Refusal::default())
     }
+
+    pub fn lacks(&self, name: &str) -> bool {
+        let Some(scope) = workflow(name) else {
+            return false;
+        };
+        if self.passed.contains(name)
+            || self.failed.contains_key(name)
+            || self.unsettled.contains(name)
+        {
+            return false;
+        }
+        let mut verdicts = self.passed.iter().chain(self.failed.keys());
+        let Some(other) = verdicts.find(|key| workflow(key) == Some(scope)) else {
+            return false;
+        };
+        assert_ne!(other, name);
+        assert_ne!(self.passed.contains(other), self.failed.contains_key(other));
+        true
+    }
 }
+
+fn workflow(name: &str) -> Option<&str> {
+    let (workflow, job) = name.split_once(" / ")?;
+    if workflow.parse::<u64>().is_ok_and(|id| id > 0) && !job.trim().is_empty() {
+        assert!(workflow.len() < name.len());
+        assert!(!workflow.contains('/'));
+        return Some(workflow);
+    }
+    None
+}
+
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Gate {

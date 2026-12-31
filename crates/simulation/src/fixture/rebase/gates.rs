@@ -2,6 +2,7 @@ use super::approved::grouped as two;
 use super::*;
 use crate::fixture::hunt::{at_once, found, one, work};
 use crate::fixture::intent::listed;
+use crate::gateway::checks::{PULL_JOB, Parent, Trial, comparison};
 use symbiote_core::accept::TRIES_MAX;
 use symbiote_engine::line::Progress;
 
@@ -14,6 +15,16 @@ const WIDE_RULE: &str = "import { test, expect } from 'bun:test'\n\
 pub(super) fn replay(case: Sample) -> Result<()> {
     let all = [
         per_job,
+        distinct_failures,
+        shared_failure,
+        |case| mixed_regression(case, true),
+        |case| mixed_regression(case, false),
+        unknown_failure,
+        resumed_recheck,
+        passing_peers,
+        legacy_peers,
+        deleted_branch,
+        missing_fingerprint,
         consecutive,
         separate_pass,
         superseded_failure,
@@ -1280,14 +1291,15 @@ fn compare_job(case: Sample, parent: crate::gateway::checks::Parent) -> Result<(
     let (host, calls) =
         crate::gateway::checks::comparison(branch.clone(), head.clone(), base.clone(), parent);
     let regression = matches!(parent, Passed | NoLog | NewTest | Flaky);
+    let removed = regression || parent == Missing;
     let mut blocked = None;
-    for _ in 0..if regression { 1 } else { 2 } {
+    for _ in 0..if removed { 1 } else { 2 } {
         let step = repo.accept_with(first, ANY_TIME, || Ok(Some(host.clone())))?;
         assert_eq!(run.host.merges, 0);
         let requests: Vec<_> = calls.try_iter().collect();
-        evidence_reads(&requests, regression, &branch);
+        evidence_reads(&requests, removed, &branch);
         compared(repo, first, &head, &base, parent, regression)?;
-        if parent == Flaky {
+        if matches!(parent, Flaky | Missing) {
             assert_eq!(step["rerun"], true);
             assert_eq!(step["pending"]["tries"], 1);
             assert!(repo.inspect(first, false)?["delivery"].is_null());
@@ -1365,6 +1377,7 @@ fn compared(
     let status = match parent {
         Same | NewTest | Conflict => "failed",
         Passed | NoLog | Flaky => "passed",
+        Missing => "absent",
         _ => "unknown",
     };
     let name = "1 / alpha";
@@ -1390,5 +1403,342 @@ fn compared(
             json!([{"name":"1 / beta","fingerprint":null}])
         );
     }
+    Ok(())
+}
+
+struct Pull {
+    id: u64,
+    branch: String,
+    head: String,
+    parent: String,
+}
+
+impl Pull {
+    fn publish(repo: &Repo, host: &mut MemHost, id: u64) -> Result<Self> {
+        let sent = repo.accept_with(id, ANY_TIME, || Ok(Some(&mut *host)))?;
+        let (branch, head) = host.branch.take().context("missing publication")?;
+        assert_eq!(sent["pending"]["phase"]["checking"], head);
+        assert_eq!(sent["pending"]["base"], host.main);
+        assert!(sent["pending"]["on"].is_null());
+        Ok(Self {
+            id,
+            branch,
+            head,
+            parent: host.main.clone(),
+        })
+    }
+
+    fn seed(&self, repo: &Repo, legacy: bool) -> Result<()> {
+        use sha2::{Digest, Sha256};
+        let test = "(fail) fresh";
+        let mut digest = Sha256::new();
+        digest.update((test.len() as u64).to_be_bytes());
+        digest.update(test);
+        let name = format!("1 / {PULL_JOB}");
+        let mut jobs = json!({"candidate":[{
+            "name":symbiote_core::clipped(&name, 128),
+            "fingerprint":format!("{:x}", digest.finalize()),
+            "parent_status":if legacy {"unknown"} else {"absent"},
+            "regression":false
+        }],"parent":[{"name":"1 / default","fingerprint":null}]});
+        if !legacy {
+            jobs["passed"] = json!([]);
+        }
+        let save = "INSERT INTO gate_failure (run, head, parent, jobs) VALUES (?1, ?2, ?3, ?4)";
+        assert_eq!(
+            repo.write(save, (self.id, &self.head, &self.parent, jobs.to_string()))?,
+            1
+        );
+        assert_eq!(self.jobs(repo)?, jobs);
+        Ok(())
+    }
+
+    fn jobs(&self, repo: &Repo) -> Result<Value> {
+        let sql = "SELECT jobs FROM gate_failure WHERE run = ?1 AND head = ?2 AND parent = ?3";
+        let mut rows = repo.read::<Value>(sql, (self.id, &self.head, &self.parent))?;
+        assert_eq!(rows.len(), 1);
+        assert!(rows[0]["candidate"][0]["name"].is_string());
+        rows.pop().context("missing comparison")
+    }
+
+    fn poll(&self, repo: &Repo, trial: Trial) -> Result<Value> {
+        let (host, calls) = comparison(
+            self.branch.clone(),
+            self.head.clone(),
+            self.parent.clone(),
+            Parent::Peer(trial),
+        );
+        let step = repo.accept_with(self.id, ANY_TIME, || Ok(Some(host)))?;
+        let reads: Vec<_> = calls.try_iter().collect();
+        assert!(reads.iter().any(|ask| ask.contains(&self.head)));
+        assert!(reads.iter().any(|ask| ask.contains(&self.parent)));
+        Ok(step)
+    }
+
+    fn parked(&self, repo: &Repo, trial: Trial) -> Result<()> {
+        let held = self.poll(repo, trial)?;
+        assert_eq!(held["gate"], "failed");
+        assert_eq!(held["pending"]["tries"], 0);
+        assert_eq!(held["pending"]["phase"]["checking"], self.head);
+        assert!(held["pending"]["blocked_ms"].is_number());
+        assert_eq!(held["rerun"], false);
+        Ok(())
+    }
+
+    fn retry(&self, repo: &Repo, trial: Trial) -> Result<()> {
+        let retry = self.poll(repo, trial)?;
+        assert_eq!(retry["rerun"], true);
+        assert_eq!(retry["pending"]["tries"], 1);
+        assert_eq!(retry["pending"]["phase"], "preparing");
+        let jobs = self.jobs(repo)?;
+        if let Trial::Passed(test) = trial {
+            assert_eq!(jobs["candidate"][0]["name"], "1 / separate");
+            assert_eq!(
+                retry["pending"]["failed"],
+                json!([format!("(fail) {test}")])
+            );
+        }
+        assert_eq!(jobs["candidate"].as_array().map(Vec::len), Some(1));
+        assert_eq!(jobs["candidate"][0]["parent_status"], "absent");
+        assert_eq!(jobs["candidate"][0]["regression"], false);
+        assert!(jobs["passed"].is_array());
+        Ok(())
+    }
+
+    fn rejected(&self, repo: &Repo, host: &mut MemHost, trial: Trial) -> Result<()> {
+        let again = Self::publish(repo, host, self.id)?;
+        assert_ne!(again.head, self.head);
+        assert_eq!(again.branch, self.branch);
+        let end = again.poll(repo, trial)?;
+        assert_eq!(end["outcome"], "rejected");
+        assert_eq!(end["delivery"]["is_sent_back"], true);
+        assert_eq!(end["delivery"]["gate"], "failed");
+        Ok(())
+    }
+}
+
+fn distinct_failures(case: Sample) -> Result<()> {
+    let dir = tempdir()?;
+    let (repo, [first, second]) = queued::pending(dir.path(), case)?;
+    let mut host = MemHost::at(repo.base()?.head);
+    let one = Pull::publish(&repo, &mut host, first)?;
+    let two = Pull::publish(&repo, &mut host, second)?;
+    one.retry(&repo, Trial::Shared)?;
+    two.retry(&repo, Trial::Distinct)?;
+    let fingerprint = |jobs: Value| jobs["candidate"][0]["fingerprint"].clone();
+    assert_ne!(fingerprint(one.jobs(&repo)?), fingerprint(two.jobs(&repo)?));
+    one.rejected(&repo, &mut host, Trial::Shared)?;
+    two.rejected(&repo, &mut host, Trial::Distinct)?;
+    assert!(fixes(&repo, false)?.is_empty());
+    assert_eq!(host.published.len(), 4);
+    assert!(open_bugs(&repo, false)?.is_empty());
+    Ok(())
+}
+
+fn shared_failure(case: Sample) -> Result<()> {
+    let dir = tempdir()?;
+    let (repo, [first, second]) = queued::pending(dir.path(), case)?;
+    let mut host = MemHost::at(repo.base()?.head);
+    let one = Pull::publish(&repo, &mut host, first)?;
+    let two = Pull::publish(&repo, &mut host, second)?;
+    two.seed(&repo, false)?;
+    for _ in 0..3 {
+        one.parked(&repo, Trial::Shared)?;
+        two.parked(&repo, Trial::Shared)?;
+    }
+    assert_eq!(repo.write(lost::AGE, [second])?, 1);
+    two.parked(&repo, Trial::Shared)?;
+    for _ in 0..2 {
+        one.parked(&repo, Trial::Green)?;
+        two.parked(&repo, Trial::DeletedGreen)?;
+    }
+    let pure = one.jobs(&repo)?;
+    assert_eq!(pure["candidate"].as_array().map(Vec::len), Some(1));
+    assert_eq!(pure["candidate"][0]["parent_status"], "absent");
+    assert_eq!(pure["candidate"][0]["regression"], false);
+    let bugs = open_bugs(&repo, false)?;
+    assert_eq!(bugs.len(), 1);
+    let bug = &bugs[0];
+    let name = format!("1 / {PULL_JOB}");
+    let key = "SELECT same FROM line WHERE id = ?1";
+    let expected = json!({"check":name,"head":host.main,"runs":[]});
+    assert_eq!(repo.read::<Value>(key, [bug.id])?, [expected]);
+    let title = format!(
+        "{} failed on pull requests.",
+        symbiote_core::clipped(&name, 128)
+    );
+    assert!(bug.words.starts_with(&title));
+    for peer in [&one, &two] {
+        let witness = format!("Run {} on {}", peer.id, peer.branch);
+        assert!(bug.words.contains(&witness));
+    }
+    let close = "UPDATE line SET state = 'done', outcome = 'no_finding' WHERE id = ?1";
+    assert_eq!(repo.write(close, [bug.id])?, 1);
+    one.parked(&repo, Trial::Green)?;
+    assert!(open_bugs(&repo, false)?.is_empty());
+    assert_eq!(fixes(&repo, false)?, [first, second]);
+    Ok(())
+}
+
+fn mixed_regression(case: Sample, explained: bool) -> Result<()> {
+    let dir = tempdir()?;
+    let (repo, [first, second]) = queued::pending(dir.path(), case)?;
+    let mut host = MemHost::at(repo.base()?.head);
+    let one = Pull::publish(&repo, &mut host, first)?;
+    let two = Pull::publish(&repo, &mut host, second)?;
+    if explained {
+        two.seed(&repo, false)?;
+    }
+    let end = one.poll(&repo, Trial::MixedGreen)?;
+    let mixed = one.jobs(&repo)?;
+    assert_eq!(mixed["candidate"][0]["parent_status"], "absent");
+    assert_eq!(mixed["candidate"][0]["regression"], false);
+    assert_eq!(mixed["candidate"][1]["name"], "1 / regression");
+    assert_eq!(mixed["candidate"][1]["parent_status"], "passed");
+    assert_eq!(mixed["candidate"][1]["regression"], true);
+    assert_eq!(end["outcome"], "rejected", "explained = {explained}");
+    assert_eq!(end["delivery"]["is_sent_back"], true);
+    assert_eq!(end["delivery"]["gate"], "failed");
+    assert_eq!(fixes(&repo, false)?, [second]);
+    let trace = repo.inspect(first, false)?;
+    let last = trace["stages"].as_array().and_then(|stages| stages.last());
+    let failed = &last.context("missing stage")?["meter"]["summary"];
+    let reason = failed.as_str().context("missing refusal")?;
+    assert!(reason.starts_with("1 / regression:\n"));
+    assert!(reason.contains("(fail) regression"));
+    assert!(!reason.contains(PULL_JOB));
+    assert!(!reason.contains("(fail) fresh"));
+    assert_eq!(open_bugs(&repo, false)?.len(), usize::from(explained));
+    Ok(())
+}
+
+fn unknown_failure(case: Sample) -> Result<()> {
+    let dir = tempdir()?;
+    let (repo, [first, second]) = queued::pending(dir.path(), case)?;
+    let mut host = MemHost::at(repo.base()?.head);
+    let one = Pull::publish(&repo, &mut host, first)?;
+    Pull::publish(&repo, &mut host, second)?.seed(&repo, false)?;
+    let retry = one.poll(&repo, Trial::UnknownGreen)?;
+    let jobs = one.jobs(&repo)?;
+    assert_eq!(jobs["candidate"][0]["parent_status"], "absent");
+    assert_eq!(jobs["candidate"][1]["parent_status"], "unknown");
+    assert_eq!(retry["rerun"], true);
+    assert_eq!(retry["pending"]["tries"], 1);
+    assert_eq!(retry["pending"]["phase"], "preparing");
+    assert_eq!(open_bugs(&repo, false)?.len(), 1);
+    Ok(())
+}
+
+fn resumed_recheck(case: Sample) -> Result<()> {
+    let dir = tempdir()?;
+    let (repo, [first, second]) = queued::pending(dir.path(), case)?;
+    let original = repo.base()?.head;
+    advance(&repo, case, Change::Overlap)?;
+    let mut host = MemHost::at(repo.base()?.head);
+    for id in [first, second] {
+        let moved = repo.accept_with(id, ANY_TIME, || Ok(Some(&mut host)))?;
+        assert_eq!(moved["pending"]["base"], host.main);
+    }
+    let one = Pull::publish(&repo, &mut host, first)?;
+    let two = Pull::publish(&repo, &mut host, second)?;
+    one.seed(&repo, false)?;
+    two.parked(&repo, Trial::Green)?;
+    one.parked(&repo, Trial::Green)?;
+    let held = two.poll(&repo, Trial::Green)?;
+    assert_eq!(held["pending"]["proven_on"], original);
+    assert!(held["pending"]["blocked_ms"].is_number());
+    assert!(!repo.is_recheck_due(ANY_TIME));
+    let evidence = two.jobs(&repo)?;
+    host.branch = Some((two.branch.clone(), two.head.clone()));
+    let next = repo.accept_with(second, ANY_TIME, || Ok(Some(&mut host)))?;
+    assert_eq!(next["gate"], "passed");
+    assert_eq!(next["pending"]["phase"]["checking"], two.head);
+    assert_eq!(next["pending"]["proven_on"], original);
+    assert!(next["pending"]["blocked_ms"].is_null());
+    assert!(repo.is_recheck_due(ANY_TIME));
+    assert_eq!(two.jobs(&repo)?, evidence);
+    assert_eq!(host.main, two.parent);
+    assert_eq!(host.merges, 0);
+    Ok(())
+}
+
+fn passing_peers(case: Sample) -> Result<()> {
+    let dir = tempdir()?;
+    let (repo, [first, second, third, fourth]) = queued::pending(dir.path(), case)?;
+    let mut host = MemHost::at(repo.base()?.head);
+    let one = Pull::publish(&repo, &mut host, first)?;
+    let two = Pull::publish(&repo, &mut host, second)?;
+    let three = Pull::publish(&repo, &mut host, third)?;
+    let four = Pull::publish(&repo, &mut host, fourth)?;
+    let name = format!("1 / {PULL_JOB}");
+    for (peer, test) in [(&three, "third"), (&four, "fourth")] {
+        peer.retry(&repo, Trial::Passed(test))?;
+        let passed = json!([symbiote_core::clipped(&name, 128)]);
+        assert_eq!(peer.jobs(&repo)?["passed"], passed);
+    }
+    two.seed(&repo, false)?;
+    one.retry(&repo, Trial::Shared)?;
+    three.rejected(&repo, &mut host, Trial::Passed("third"))?;
+    assert_eq!(fixes(&repo, false)?, [first, second, fourth]);
+    two.retry(&repo, Trial::Shared)?;
+    four.rejected(&repo, &mut host, Trial::Passed("fourth"))?;
+    one.rejected(&repo, &mut host, Trial::Shared)?;
+    two.rejected(&repo, &mut host, Trial::Shared)?;
+    assert!(open_bugs(&repo, false)?.is_empty());
+    assert!(fixes(&repo, false)?.is_empty());
+    Ok(())
+}
+
+fn legacy_peers(case: Sample) -> Result<()> {
+    let dir = tempdir()?;
+    let (repo, [first, second]) = queued::pending(dir.path(), case)?;
+    let mut host = MemHost::at(repo.base()?.head);
+    let one = Pull::publish(&repo, &mut host, first)?;
+    let two = Pull::publish(&repo, &mut host, second)?;
+    two.seed(&repo, true)?;
+    for _ in 0..2 {
+        one.parked(&repo, Trial::Shared)?;
+        assert!(two.jobs(&repo)?.get("passed").is_none());
+        assert!(open_bugs(&repo, false)?.is_empty());
+    }
+    two.parked(&repo, Trial::Shared)?;
+    assert_eq!(two.jobs(&repo)?["passed"], json!([]));
+    assert_eq!(open_bugs(&repo, false)?.len(), 1);
+    Ok(())
+}
+
+fn deleted_branch(case: Sample) -> Result<()> {
+    let dir = tempdir()?;
+    let (repo, [first, second]) = queued::pending(dir.path(), case)?;
+    let mut host = MemHost::at(repo.base()?.head);
+    let one = Pull::publish(&repo, &mut host, first)?;
+    one.seed(&repo, true)?;
+    assert_eq!(repo.write(lost::AGE, [first])?, 1);
+    one.parked(&repo, Trial::DeletedRunning)?;
+    assert!(one.jobs(&repo)?.get("passed").is_none());
+    one.retry(&repo, Trial::Deleted)?;
+    assert_eq!(host.published.len(), 1);
+    one.rejected(&repo, &mut host, Trial::Shared)?;
+    assert_eq!(host.published.len(), 2);
+    assert_eq!(fixes(&repo, false)?, [second]);
+    Ok(())
+}
+
+fn missing_fingerprint(case: Sample) -> Result<()> {
+    let dir = tempdir()?;
+    let (repo, [first, second, third]) = queued::pending(dir.path(), case)?;
+    let mut host = MemHost::at(repo.base()?.head);
+    let one = Pull::publish(&repo, &mut host, first)?;
+    let two = Pull::publish(&repo, &mut host, second)?;
+    let three = Pull::publish(&repo, &mut host, third)?;
+    two.seed(&repo, false)?;
+    one.parked(&repo, Trial::Shared)?;
+    two.parked(&repo, Trial::Shared)?;
+    three.parked(&repo, Trial::NoLog)?;
+    let jobs = three.jobs(&repo)?;
+    assert_eq!(jobs["candidate"][0].get("fingerprint"), Some(&Value::Null));
+    assert_eq!(jobs["candidate"][0]["parent_status"], "absent");
+    assert_eq!(open_bugs(&repo, false)?.len(), 1);
+    assert_eq!(fixes(&repo, false)?, [first, second, third]);
     Ok(())
 }

@@ -569,6 +569,81 @@ pub(crate) fn mixed_jobs(
     })
 }
 
+pub(crate) const PULL_JOB: &str = "integration (debug, shared libraries, incremental builds, \
+    compatibility checks, alternate architecture, slow network, cold cache, shard 17)";
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum Trial {
+    Shared,
+    Distinct,
+    NoLog,
+    Passed(&'static str),
+    Green,
+    MixedGreen,
+    UnknownGreen,
+    Deleted,
+    DeletedGreen,
+    DeletedRunning,
+}
+
+impl Trial {
+    fn jobs(self, suite: u64, job: impl Fn(u64, &str, &str) -> Value) -> Vec<Value> {
+        assert!(matches!(suite, 1 | 2));
+        const { assert!(PULL_JOB.len() > 128) };
+        let mut jobs = vec![];
+        if self == Self::MixedGreen {
+            if suite == 1 {
+                let mut regression = job(24, "regression", "failure");
+                regression["output"]["summary"] = json!("(fail) regression");
+                jobs.push(regression);
+            } else {
+                jobs.push(job(25, "regression", "success"));
+            }
+        }
+        if self == Self::UnknownGreen {
+            if suite == 1 {
+                let mut unknown = job(26, "optional", "failure");
+                unknown["output"]["summary"] = json!("(fail) optional");
+                jobs.push(unknown);
+            } else {
+                jobs.push(job(27, "optional", "skipped"));
+            }
+        }
+        if let Self::Passed(test) = self {
+            for id in 100..164 {
+                jobs.push(job(id, &format!("build {id}"), "success"));
+            }
+            if suite == 1 {
+                jobs.push(job(21, PULL_JOB, "success"));
+                let mut other = job(23, "separate", "failure");
+                other["output"]["summary"] = json!(format!("(fail) {test}"));
+                jobs.push(other);
+                return jobs;
+            }
+        }
+        if suite == 2 {
+            let green = matches!(
+                self,
+                Self::Green | Self::MixedGreen | Self::UnknownGreen | Self::DeletedGreen
+            );
+            let end = if green { "success" } else { "failure" };
+            jobs.push(job(22, "default", end));
+        } else {
+            let mut failed = job(21, PULL_JOB, "failure");
+            if self != Self::NoLog {
+                let test = if self == Self::Distinct {
+                    "other"
+                } else {
+                    "fresh"
+                };
+                failed["output"]["summary"] = json!(format!("(fail) {test}"));
+            }
+            jobs.push(failed);
+        }
+        jobs
+    }
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum Parent {
     Passed,
@@ -583,11 +658,13 @@ pub(crate) enum Parent {
     Conflict,
     NewTest,
     Flaky,
+    Peer(Trial),
 }
 
 impl Parent {
     fn jobs(self, sha: &str, suite: u64) -> Vec<Value> {
         use Parent::*;
+        assert!(matches!(suite, 1 | 2));
         let job = |id, name: &str, end: &str| {
             let status = if end == "pending" {
                 "queued"
@@ -597,6 +674,9 @@ impl Parent {
             json!({"id":id,"name":name,"head_sha":sha,"check_suite":{"id":suite},
                 "app":{"id":123},"status":status,"conclusion":end})
         };
+        if let Peer(trial) = self {
+            return trial.jobs(suite, job);
+        }
         let mut a = job(21, "alpha", "failure");
         if self != NoLog {
             a["output"]["summary"] = json!("(fail) fresh");
@@ -633,13 +713,15 @@ pub(crate) fn comparison(
     main: String,
     parent: Parent,
 ) -> (Github, Receiver<String>) {
+    use Trial::{Deleted, DeletedGreen, DeletedRunning};
     use std::sync::atomic::{AtomicBool, Ordering};
-    let deleted = AtomicBool::new(false);
+    let gone = matches!(
+        parent,
+        Parent::Peer(Deleted | DeletedGreen | DeletedRunning)
+    );
+    let deleted = AtomicBool::new(gone);
     host(move |ask| {
-        let path = ask
-            .split_once("repos/sample/project")
-            .expect("repository")
-            .1;
+        let (_, path) = ask.split_once("repos/sample/project").expect("repository");
         let path = path.split('?').next().expect("path");
         let candidate = ask.contains(&head) || path.contains("/check-suites/1/");
         let (suite, sha, name) = if candidate {
@@ -648,6 +730,10 @@ pub(crate) fn comparison(
             (2, &main, "main")
         };
         let jobs = parent.jobs(sha, suite);
+        let passed = |job: &Value| job["conclusion"] == "success" || job["conclusion"] == "skipped";
+        let green = !candidate && jobs.iter().all(passed);
+        let end = if green { "success" } else { "failure" };
+        let running = candidate && parent == Parent::Peer(DeletedRunning);
         let data = match path {
             "" => json!({"id":1,"full_name":"sample/project","default_branch":"main"}),
             "/branches/main" => json!({"protected":true,"name":"main","commit":{"sha":main}}),
@@ -664,24 +750,21 @@ pub(crate) fn comparison(
             }
             _ if path.ends_with("/check-suites") => json!({"total_count":1,"check_suites":[{
                 "id":suite,"app":{"id":123},"head_branch":name,"head_sha":sha,
-                "latest_check_runs_count":jobs.len(),"status":"completed","conclusion":"failure"
+                "latest_check_runs_count":jobs.len(),"conclusion":end,
+                "status":if running {"queued"} else {"completed"}
             }]}),
             _ if path.ends_with("/check-runs") => {
                 json!({"total_count":jobs.len(),"check_runs":jobs})
             }
             "/actions/runs" => {
-                let workflow = if !candidate && parent == Parent::OtherWorkflow {
-                    2
-                } else {
-                    1
-                };
+                let workflow = 1 + u64::from(!candidate && parent == Parent::OtherWorkflow);
                 let cancelled = !candidate && parent == Parent::CancelledRun;
                 let unknown = !candidate && parent == Parent::Unknown;
                 json!({"total_count":1,"workflow_runs":[{
                     "id":10+suite,"workflow_id":workflow,
                     "check_suite_id":if unknown {3} else {suite},
                     "head_sha":sha,"head_branch":name,"run_attempt":4,"status":"completed",
-                    "conclusion":if cancelled {"cancelled"} else {"failure"}
+                    "conclusion":if cancelled {"cancelled"} else {end}
                 }]})
             }
             _ if path.ends_with("/jobs") => {

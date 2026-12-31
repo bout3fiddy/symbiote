@@ -255,6 +255,11 @@ pub(crate) fn store(state_dir: &Path) -> Database {
             CREATE TABLE IF NOT EXISTS baseline_seen (
                 key TEXT PRIMARY KEY CHECK (key <> ''),
                 at_ms INTEGER NOT NULL CHECK (at_ms >= 0)
+            ) STRICT;
+            CREATE TABLE IF NOT EXISTS gate_failure (
+                run INTEGER PRIMARY KEY REFERENCES run(id) ON DELETE CASCADE,
+                head TEXT NOT NULL, parent TEXT NOT NULL CHECK (parent <> head),
+                jobs TEXT NOT NULL CHECK (json_type(jobs) = 'object')
             ) STRICT;",
         ..Database::new(state_dir.join(FILE), SCHEMA, SCHEMA_VERSION)
     }
