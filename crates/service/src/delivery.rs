@@ -153,6 +153,10 @@ impl<H: Host> Service<'_, H> {
         assert!(id > 0);
         let (access, answer) = job.join().unwrap_or_else(|_| panic!("the delivery broke"));
         watch.access = access;
+        let observed = now_ms().and_then(|now| watch.lane.observe(self.repo, now));
+        if observed.is_err() {
+            eprintln!("Could not record delivery time");
+        }
         assert!(!watch.is_out(&id));
         let error = match answer {
             Ok(answer) => {

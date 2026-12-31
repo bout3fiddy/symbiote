@@ -1021,6 +1021,20 @@ fn single(case: Sample) -> Result<()> {
     }
     drop(stage);
     let told: Vec<Value> = heard.iter().collect();
+    let flows = told.iter().filter(|event| event["event"] == "flow");
+    assert!(
+        flows
+            .clone()
+            .any(|event| event["slot"] == 5 && event["pool"] == 0)
+    );
+    for flow in flows {
+        let servers: [usize; 3] = serde_json::from_value(flow["servers"].clone())?;
+        assert!(servers[0] > 0);
+        assert_eq!(servers[1..], [1, 1]);
+        let counts: [[usize; 2]; 7] = serde_json::from_value(flow["flows"].clone())?;
+        assert_eq!(counts[0][0], 0);
+        assert!(flow["at_ms"].as_u64().is_some_and(|at| at > 0));
+    }
     let landed = told.iter().filter(|told| told["event"] == "landed");
     let landed: Vec<_> = landed.map(|told| told["run"]["outcome"].clone()).collect();
     assert_eq!(landed, ["landed"], "{told:?}");

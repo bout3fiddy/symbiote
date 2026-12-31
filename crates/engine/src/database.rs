@@ -7,6 +7,8 @@ use std::collections::BTreeSet;
 use std::io::ErrorKind::AlreadyExists;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
+use symbiote_core::pace::DAY_MS;
+use symbiote_core::schedule::{Pool, Slot};
 
 pub(crate) const FILE: &str = "symbiote.db";
 const SCHEMA: &str = include_str!("database.sql");
@@ -226,7 +228,15 @@ impl Database {
 pub(crate) fn store(state_dir: &Path) -> Database {
     assert!(state_dir.is_absolute());
     Database {
-        indexes: "CREATE INDEX IF NOT EXISTS line_hunt ON line (body ->> '$.hunt')
+        indexes: "CREATE TABLE IF NOT EXISTS spell (
+              ended_ms INTEGER NOT NULL,
+              slot INTEGER NOT NULL,
+              pool INTEGER NOT NULL,
+              busy_ms INTEGER NOT NULL,
+              units INTEGER NOT NULL
+            ) STRICT;
+            CREATE INDEX IF NOT EXISTS spell_ended ON spell (ended_ms);
+            CREATE INDEX IF NOT EXISTS line_hunt ON line (body ->> '$.hunt')
             WHERE kind = 'bug';
             CREATE INDEX IF NOT EXISTS line_previous ON line (same) WHERE kind = 'bug';
             CREATE INDEX IF NOT EXISTS automatic_search ON run (id)
@@ -247,6 +257,29 @@ pub(crate) fn store(state_dir: &Path) -> Database {
 }
 
 impl Repo {
+    pub(crate) fn spell(
+        &self,
+        ended_ms: u64,
+        slot: Slot,
+        pool: Pool,
+        busy_ms: u64,
+        units: usize,
+    ) -> Result<()> {
+        assert!(ended_ms > 0);
+        assert!(slot == Slot::Merge || pool == slot.pool());
+        assert!(pool == Pool::Merge || units <= 1);
+        assert!(slot != Slot::Merge || pool == Pool::Merge || units == 0);
+        self.change(|db| {
+            let since = ended_ms.saturating_sub(2 * DAY_MS);
+            db.execute("DELETE FROM spell WHERE ended_ms < ?1", [since])?;
+            let sql = "INSERT INTO spell (ended_ms, slot, pool, busy_ms, units)
+                VALUES (?1, ?2, ?3, ?4, ?5)";
+            let saved = db.execute(sql, (ended_ms, slot as u8, pool as u8, busy_ms, units))?;
+            assert_eq!(saved, 1);
+            Ok(())
+        })
+    }
+
     pub(crate) fn moment(&self, head: &str) -> Result<Reader> {
         assert!(head == "HEAD" || crate::git::object_id(head));
         let mut reader = self.store().reader()?;

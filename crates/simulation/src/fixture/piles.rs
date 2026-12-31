@@ -2163,7 +2163,16 @@ fn checker_priority() -> Result<()> {
             emit: &mut |_| {},
         };
         let mut held = Held::new();
+        controller.options.flow = Some(Default::default());
         let task = controller.pick(&mut held, MODELS)?.context("no check")?;
+        let flow = controller
+            .options
+            .flow
+            .take()
+            .and_then(|sample| sample.into_inner());
+        let counts = flow.context("no check pressure")?.counts;
+        assert_eq!(counts[1], [1, 0]);
+        assert_eq!(counts[4], [1, 0]);
         assert_eq!(repo.working()?[0].action, expected);
         let mut hands = Hands::default();
         assert!(controller.work(task, &mut hands)?.is_continue());
@@ -2275,6 +2284,15 @@ fn stocked(root: &Path, sizes: &[usize], harm: Option<Severity>) -> Result<Repo>
 }
 
 fn two_places(repo: &Repo) -> Result<Vec<Action>> {
+    let dir = tempdir()?;
+    let copy = duplicate(&repo.root, dir.path())?;
+    let plain = pick_two(repo, false)?;
+    assert_eq!(pick_two(&copy, true)?, plain);
+    assert_eq!(copy.piles()?.chunks, repo.piles()?.chunks);
+    Ok(plain)
+}
+
+fn pick_two(repo: &Repo, observe: bool) -> Result<Vec<Action>> {
     let mut controller = Controller {
         repo,
         options: hunting(9),
@@ -2291,7 +2309,14 @@ fn two_places(repo: &Repo) -> Result<Vec<Action>> {
             asking,
             turn: None,
         });
+        controller.options.flow = observe.then(Default::default);
         let task = controller.pick(&mut held, MODELS)?.context("no work")?;
+        if let Some(sample) = controller.options.flow.take() {
+            let flow = sample.into_inner().context("missing pick")?;
+            let active = flow.counts.iter().map(|pair| pair[1]).sum::<usize>();
+            assert_eq!(active, picked.len());
+            assert_eq!(flow.counts[0][0], 0);
+        }
         let working = repo.working()?;
         let job = working.iter().find(|job| job.id == task.run);
         picked.push(job.context("no step")?.action);
@@ -2336,6 +2361,8 @@ fn review_pressure() -> Result<()> {
         .context("no review")?;
     assert_eq!(repo.working()?[0].action, Review);
     let done = controller.work(task, &mut Hands::default())?;
+    let sql = "SELECT json_array(slot, pool, units) FROM spell WHERE slot >= 4 ORDER BY rowid";
+    assert_eq!(repo.read::<[u64; 3]>(sql, [])?, [[4, 1, 1], [5, 0, 1]]);
     let outcome = done.break_value().map(|run| run.outcome);
     assert_eq!(outcome, Some(Outcome::Ready));
     let next = controller.pick(&mut Held::new(), MODELS)?;

@@ -420,7 +420,7 @@ pub struct Row {
 }
 
 pub(crate) struct Queue {
-    waiting: Vec<Waiting>,
+    pub(crate) waiting: Vec<Waiting>,
     pub(crate) offered: Vec<Waiting>,
     pub(crate) seats: Seats,
 }

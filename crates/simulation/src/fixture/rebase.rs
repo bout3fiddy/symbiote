@@ -64,6 +64,7 @@ pub(super) const SCENES: [Scene; 28] = [
     ("patient host", || patient::replay(bun())),
     ("moved base", || {
         saved_python_test()?;
+        measured_rechecks(bun())?;
         moved_approval(bun(), false)?;
         moved_approval(bun(), true)?;
         moved_base(bun())
@@ -213,6 +214,34 @@ pub(super) fn require_review(repo: &Repo, id: u64) -> Result<()> {
     let split = "UPDATE line SET body = json_set(body, '$.split', json('true'))
         WHERE kind = 'approval' AND run = ?1";
     assert_eq!(repo.write(split, [id])?, 1);
+    Ok(())
+}
+
+fn measured_rechecks(case: Sample) -> Result<()> {
+    let dir = tempdir()?;
+    let (repo, id) = proposed(dir.path(), case, Change::Overlap)?;
+    advance(&repo, case, Change::Overlap)?;
+    let mut host = MemHost::at(repo.base()?.head);
+    let mut probe = RebaseProbe::new(case, Verdict::Approve)?;
+    repo.accept(id, || Ok(&mut host))?;
+    require_review(&repo, id)?;
+    repo.accept(id, || Ok(&mut host))?;
+    let mut emit = |_| {};
+    let mut control = intent::controller(&repo, &mut emit);
+    for expected in 1..=3 {
+        let task = control.pick(&mut Held::new(), probe.models())?;
+        let task = task.context("missing recheck")?;
+        assert_eq!(task.run, id);
+        let done = control.work(task, &mut probe)?;
+        assert_eq!(
+            done.break_value().map(|run| run.outcome),
+            Some(Outcome::Ready)
+        );
+        assert_eq!(probe.dispatches, expected);
+    }
+    let sql = "SELECT json_array(pool, units) FROM spell WHERE slot = 6 ORDER BY rowid";
+    assert_eq!(repo.read::<[u64; 2]>(sql, [])?, [[1, 0], [1, 0], [0, 0]]);
+    assert_eq!(probe.verify_calls, 1);
     Ok(())
 }
 

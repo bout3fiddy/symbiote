@@ -14,7 +14,7 @@ use database::{Mark, Saving};
 use line::{Body, Bug, Draft, Progress, Row, SYMBIOTE};
 use list::Cut;
 use next::Next;
-pub use next::{Unfinished, Working};
+pub use next::{Flow, Unfinished, Working};
 use project::planning::Planning;
 use reading::Reading;
 use selection::{Known, Selection};
@@ -23,7 +23,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::ops::ControlFlow;
 use symbiote_core::line::{Kind, Order, Rank, Waiting};
 use symbiote_core::pile::Collected;
-use symbiote_core::schedule::{CutOff, Hunts, WORKERS_MAX};
+use symbiote_core::schedule::{CutOff, Hunts, Pool, Slot, WORKERS_MAX};
 use symbiote_core::{Claim, Lens, Proof, Slice, Stage, Verdict};
 
 const HELD_MAX: usize = 2 * WORKERS_MAX;
@@ -67,6 +67,23 @@ pub struct Round {
     snapshot: Snapshot,
     next: Next,
     row: Option<Row>,
+}
+
+impl Task {
+    pub fn resource(&self) -> Option<(Slot, Pool)> {
+        let slot = match &self.turn {
+            Turn::Step(round) => Slot::of(round.next.step.action()?)?,
+            Turn::Recheck(fix) => {
+                let action = fix.action;
+                assert!(action.is_check() || action == Action::Review);
+                let pool = Slot::of(action)?.pool();
+                assert_ne!(pool, Pool::Merge);
+                return Some((Slot::Merge, pool));
+            }
+            Turn::Ended(_) => return None,
+        };
+        (slot.pool() != Pool::Merge).then_some((slot, slot.pool()))
+    }
 }
 
 impl Turn {
@@ -369,6 +386,31 @@ impl<'a> Controller<'a> {
         task: Task,
         workers: &mut impl Workers,
     ) -> Result<ControlFlow<Record, Box<Round>>> {
+        let resource = task.resource();
+        let recheck = matches!(task.turn, Turn::Recheck(_));
+        let started = std::time::Instant::now();
+        let result = self.perform(task, workers);
+        if let Some((slot, pool)) = resource {
+            let finished = match &result {
+                Ok(ControlFlow::Continue(_)) => true,
+                Ok(ControlFlow::Break(run)) => run.outcome != Outcome::Interrupted,
+                Err(_) => false,
+            };
+            let units = usize::from(finished && !recheck);
+            let busy_ms = started.elapsed().as_millis() as u64;
+            let saved = now_ms().and_then(|end| self.repo.spell(end, slot, pool, busy_ms, units));
+            if saved.is_err() {
+                eprintln!("Could not record worker time");
+            }
+        }
+        result
+    }
+
+    fn perform(
+        &mut self,
+        task: Task,
+        workers: &mut impl Workers,
+    ) -> Result<ControlFlow<Record, Box<Round>>> {
         let id = task.run;
         assert!(id > 0);
         let done = match task.turn {
@@ -468,6 +510,14 @@ impl<'a> Controller<'a> {
             ordinary_ms: (!is_fast).then_some(now_ms),
             can_hunt: options.can_ask && Repo::hunts(&db, now_ms)? < options.hunts_per_day,
         };
+        if let Some(sample) = &options.flow
+            && sample.get().is_none()
+        {
+            match look.flow(&db, options.hunts) {
+                Ok(flow) => assert!(sample.set(flow).is_ok()),
+                Err(_) => eprintln!("Could not measure the queue"),
+            }
+        }
         if let Some(checks) = options.checks {
             look.line
                 .offered

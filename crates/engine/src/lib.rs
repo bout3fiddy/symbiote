@@ -22,7 +22,7 @@ pub use learning::{CHECKS_MAX, GUARDS_ALL_MAX, Guidance, NEIGHBORS_MAX, bounded}
 pub use line::Bug;
 pub use round::case::omit_known;
 pub use round::list::Piles;
-pub use round::{Held, Round, Task, Unfinished, Working};
+pub use round::{Flow, Held, Round, Task, Unfinished, Working};
 pub use sheet::{Origin, Sheet, Shown};
 pub use state::Search;
 mod remote;
@@ -170,6 +170,7 @@ pub trait Workers {
 }
 
 pub struct Options<'a> {
+    pub flow: Option<std::cell::OnceCell<Flow>>,
     pub can_ask: bool,
     pub checks: Option<bool>,
     pub urgent_only: bool,

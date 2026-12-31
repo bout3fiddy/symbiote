@@ -4,7 +4,7 @@ use line::{Body, Row};
 use symbiote_core::line::{Kind, Rank};
 use symbiote_core::pile::{LISTED_MAX, chunks};
 pub use symbiote_core::schedule::Unfinished;
-use symbiote_core::schedule::{CutOff, Demand};
+use symbiote_core::schedule::{CutOff, Demand, SLOTS};
 use symbiote_core::{Severity, Stage};
 
 const NEXT_BYTES_MAX: usize = journal::PROOF_BYTES_MAX;
@@ -155,11 +155,19 @@ impl Look {
     }
 
     fn repairs(&self, is_out: &impl Fn(&u64) -> bool) -> Repairs {
-        let offered = self.line.offered.iter();
-        let offered = offered.filter(|row| row.collecting_since_ms.is_some());
+        self.group(self.line.offered.iter(), &self.collected, is_out)
+    }
+
+    fn group<'a>(
+        &self,
+        rows: impl Iterator<Item = &'a Waiting>,
+        collected: &[Collected],
+        is_out: &impl Fn(&u64) -> bool,
+    ) -> Repairs {
+        let offered = rows.filter(|row| row.collecting_since_ms.is_some());
         let offered = offered.filter_map(|row| Some((row.run?, row.demand(self.now_ms))));
         let own: BTreeMap<_, _> = offered.filter(|(run, _)| !is_out(run)).collect();
-        let (rows, now_ms) = (self.collected.iter(), self.now_ms);
+        let (rows, now_ms) = (collected.iter(), self.now_ms);
         let rows = rows.filter(|row| own.contains_key(&row.run)).cloned();
         let mut groups = chunks(rows.collect(), now_ms);
         let grouped: BTreeSet<_> = groups.iter().flatten().copied().collect();
@@ -253,12 +261,79 @@ impl Look {
     }
 }
 
-impl Repo {
-    pub fn active_steps(&self) -> Result<Vec<(u64, Action)>> {
-        let sql = "SELECT json_array(id, action) FROM working
+const ACTIVE: &str = "SELECT json_array(id, action) FROM working
             UNION ALL SELECT json_array(run, record ->> '$.action') FROM attempt
             WHERE record ->> '$.duration_ms' IS NULL";
-        let steps = self.read::<(u64, Action)>(sql, [])?;
+
+pub struct Flow {
+    pub at_ms: u64,
+    pub counts: [[usize; 2]; SLOTS],
+}
+
+impl Look {
+    pub(super) fn flow(&self, db: &Reader, hunts: Hunts) -> Result<Flow> {
+        let mut counts = [[0; 2]; SLOTS];
+        let open = db.approvals()?;
+        let lane = acceptance::Occupancy::of(&open)?;
+        counts[Slot::Merge as usize] = lane.counts();
+        let mut busy = lane.active_runs(&open);
+        for (run, action) in db.read::<(u64, Action)>(ACTIVE, [])? {
+            if busy.insert(run)
+                && let Some(slot) = Slot::of(action)
+            {
+                counts[slot as usize][1] += 1;
+            }
+        }
+        let waiting = &self.line.waiting;
+        let mut add = |step| {
+            if let Some(slot) = Slot::of(step)
+                && slot != Slot::Front
+            {
+                counts[slot as usize][0] += 1;
+            }
+        };
+        for row in waiting {
+            if row.is_behind || row.kind == Kind::Approval || row.collecting_since_ms.is_some() {
+                continue;
+            }
+            if row.run.is_none_or(|run| !busy.contains(&run)) {
+                add(row.step);
+            }
+        }
+        for (run, step, ..) in &self.paused {
+            if let Some(step) = step
+                && !busy.contains(run)
+            {
+                add(*step);
+            }
+        }
+        let extra;
+        let collected = if !matches!(hunts, Hunts::Balance(_))
+            && waiting.iter().any(|row| row.collecting_since_ms.is_some())
+        {
+            let ready = format!("{} {}", list::READY, list::BUGS);
+            extra = db.read::<Collected>(&db.merged.holding(&ready), [])?;
+            &extra
+        } else {
+            &self.collected
+        };
+        let rows = waiting
+            .iter()
+            .filter(|row| !row.is_behind && row.kind != Kind::Approval);
+        let repairs = self.group(rows, collected, &|run| busy.contains(run));
+        counts[Slot::Repair as usize][0] += repairs.ready;
+        assert_eq!(counts[Slot::Front as usize][0], 0);
+        assert!(self.now_ms > 0);
+        Ok(Flow {
+            at_ms: self.now_ms,
+            counts,
+        })
+    }
+}
+
+impl Repo {
+    pub fn active_steps(&self) -> Result<Vec<(u64, Action)>> {
+        let steps = self.read::<(u64, Action)>(ACTIVE, [])?;
         assert!(steps.iter().all(|(run, _)| *run > 0));
         assert!(steps.iter().all(|(_, action)| *action != Action::Plan));
         Ok(steps)

@@ -1,6 +1,15 @@
 PRAGMA journal_mode = WAL;
 BEGIN;
 
+CREATE TABLE IF NOT EXISTS spell (
+  ended_ms INTEGER NOT NULL,
+  slot INTEGER NOT NULL,
+  pool INTEGER NOT NULL,
+  busy_ms INTEGER NOT NULL,
+  units INTEGER NOT NULL
+) STRICT;
+CREATE INDEX IF NOT EXISTS spell_ended ON spell (ended_ms);
+
 CREATE TABLE baseline (
   key TEXT PRIMARY KEY CHECK (key <> ''),
   failures TEXT NOT NULL CHECK (json_type(failures) = 'array')

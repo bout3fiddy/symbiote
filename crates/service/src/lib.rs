@@ -82,6 +82,7 @@ struct Watch<'a, S: SignIn> {
     leaving: BTreeSet<u64>,
     sending: Option<u64>,
     launch: delivery::Launch<'a, S>,
+    lane: symbiote_engine::acceptance::Lane,
     courier: Option<delivery::Courier<'a, S>>,
     words: Option<BTreeMap<u64, Lease>>,
 }
@@ -172,6 +173,7 @@ impl<H: Host> Service<'_, H> {
                     (access, result)
                 })
             }),
+            lane: Default::default(),
             courier: None,
             words: None,
         };

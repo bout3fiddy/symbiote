@@ -4,6 +4,56 @@ use crate::{Action, Outcome, Stage};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[repr(u8)]
+pub enum Slot {
+    Front = 0,
+    Prove = 1,
+    Judge = 2,
+    Repair = 3,
+    Verify = 4,
+    Review = 5,
+    Merge = 6,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[repr(u8)]
+pub enum Pool {
+    Seats = 0,
+    Checks = 1,
+    Merge = 2,
+}
+
+pub const SLOTS: usize = Slot::Merge as usize + 1;
+pub const POOLS: usize = Pool::Merge as usize + 1;
+
+impl Slot {
+    pub fn of(action: Action) -> Option<Self> {
+        use Action::*;
+        let slot = match action {
+            Plan | Simulate => return None,
+            Read | Derive | Find | Baseline | Hunt => Self::Front,
+            Prove => Self::Prove,
+            Judge => Self::Judge,
+            Repair => Self::Repair,
+            Verify => Self::Verify,
+            Review => Self::Review,
+            Publish | Land => Self::Merge,
+        };
+        assert_eq!(action.is_check(), slot.pool() == Pool::Checks);
+        assert_eq!(action >= Publish, slot == Self::Merge);
+        Some(slot)
+    }
+
+    pub const fn pool(self) -> Pool {
+        match self {
+            Self::Front | Self::Judge | Self::Repair | Self::Review => Pool::Seats,
+            Self::Prove | Self::Verify => Pool::Checks,
+            Self::Merge => Pool::Merge,
+        }
+    }
+}
+
 pub const WORKERS_MAX: usize = 32;
 pub const TASKS_MAX: usize = 2 * WORKERS_MAX;
 const INTERRUPTS_MAX: usize = 3;

@@ -105,6 +105,13 @@ fn carried_on(case: Sample, at: usize, end: End) -> Result<()> {
     repo.add_row(&found(case, Some(GLM))?.draft())?;
     let cut_off = stopped(&repo, case, STEPS[at], end, None);
     assert_eq!(cut_off.is_err(), end == End::Restart);
+    if end == End::Error {
+        let sql = "SELECT json_array(slot, pool, units) FROM spell ORDER BY rowid";
+        let spells = repo.read::<[usize; 3]>(sql, [])?;
+        let expected =
+            (1..=at).map(|nr| [nr, usize::from(nr == 1 || nr == 4), usize::from(nr < at)]);
+        assert_eq!(spells, Vec::from_iter(expected));
+    }
     if end == End::Stop {
         assert!(repo.recover_workers()?.is_empty(), "a pause is no try");
     }
@@ -203,6 +210,8 @@ pub(super) fn saved_limits() -> Result<()> {
     let (ready, actions) = next_round(&repo, case, "")?;
     assert_eq!((ready.ticket.id, ready.outcome), (2, Outcome::Ready));
     assert_eq!(actions, [Action::Publish]);
+    let merges = "SELECT json_quote(count(*)) FROM spell WHERE slot = 6 AND pool = 2";
+    assert_eq!(repo.read::<u64>(merges, [])?, [0]);
     let saved = repo.inspect(1, false)?;
     assert!(saved.to_string().len() > 1024 * 1024);
     wake(&repo)?;

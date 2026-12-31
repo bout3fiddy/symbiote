@@ -2,7 +2,9 @@ use super::shared::rewrite;
 use super::*;
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
+use symbiote_core::accept::CHECK_MS_MAX;
 use symbiote_core::accept::{Next, Open, Place, Priority, due_in_order, position, rest_ms, turns};
+use symbiote_core::schedule::{Pool, Slot};
 use symbiote_core::{Severity, pile::LISTED_MAX};
 
 const PARKED_MS: u64 = 300_000;
@@ -31,7 +33,10 @@ pub(super) struct Main {
 
 pub(super) fn open_approvals(db: &Connection, run: Option<u64>) -> Result<Vec<Row>> {
     assert_ne!(run, Some(0));
-    let open = rows::<Row>(db, APPROVALS, [run])?;
+    checked(rows::<Row>(db, APPROVALS, [run])?)
+}
+
+fn checked(open: Vec<Row>) -> Result<Vec<Row>> {
     for row in &open {
         row.approval()?.validate(row.run.context("missing run")?)?;
     }
@@ -84,6 +89,95 @@ fn in_turn(open: &[Row], own: Option<u64>) -> Vec<Open> {
     assert!(fixes.len() <= open.len());
     assert!(fixes.is_sorted_by_key(|fix| fix.id));
     fixes
+}
+
+#[derive(Default)]
+pub(crate) struct Occupancy {
+    ready: BTreeSet<u64>,
+    active: BTreeSet<u64>,
+    paused: BTreeSet<u64>,
+}
+
+impl crate::database::Reader {
+    pub(crate) fn approvals(&self) -> Result<Vec<Row>> {
+        let open = checked(self.read(APPROVALS, [None::<u64>])?)?;
+        assert!(open.len() <= OPEN_MAX as usize);
+        assert!(open.iter().all(|row| row.outcome.is_none()));
+        Ok(open)
+    }
+}
+
+impl Occupancy {
+    pub(crate) fn of(open: &[Row]) -> Result<Self> {
+        let mut lane = Self::default();
+        for fix in in_turn(open, None) {
+            let group = match fix.place {
+                Place::Merged(_) => continue,
+                Place::Parked => &mut lane.paused,
+                _ if fix.is_apart => &mut lane.paused,
+                Place::InLine => &mut lane.ready,
+                Place::InFlight | Place::Checking | Place::Successor | Place::Following(_) => {
+                    &mut lane.active
+                }
+            };
+            let at = open
+                .binary_search_by_key(&fix.id, |row| row.id)
+                .expect("open lead");
+            let job = open[at].approval()?;
+            let before = group.len();
+            assert!(group.insert(fix.id));
+            group.extend(job.riders().iter().map(|member| member.row));
+            assert_eq!(group.len() - before, 1 + job.riders().len());
+        }
+        assert!(lane.ready.is_disjoint(&lane.active));
+        assert!(lane.paused.is_disjoint(&lane.ready));
+        assert!(lane.paused.is_disjoint(&lane.active));
+        assert!(lane.active.len() <= OPEN_MAX as usize * MEMBERS_MAX);
+        Ok(lane)
+    }
+
+    pub(crate) fn active_runs(&self, open: &[Row]) -> BTreeSet<u64> {
+        open.iter()
+            .filter(|row| self.active.contains(&row.id))
+            .filter_map(|row| row.run)
+            .collect()
+    }
+
+    pub(crate) fn counts(&self) -> [usize; 2] {
+        [self.ready.len(), self.active.len()]
+    }
+}
+
+#[derive(Default)]
+pub struct Lane {
+    last_ms: u64,
+    busy_ms: u64,
+    active: BTreeSet<u64>,
+}
+
+impl Lane {
+    pub fn observe(&mut self, repo: &Repo, now_ms: u64) -> Result<()> {
+        assert!(now_ms > 0);
+        let lane = Occupancy::of(&repo.approvals()?)?;
+        let previous = std::mem::replace(&mut self.active, lane.active);
+        let last = std::mem::replace(&mut self.last_ms, now_ms);
+        if previous.is_empty() {
+            assert_eq!(self.busy_ms, 0);
+            return Ok(());
+        }
+        let elapsed = now_ms.saturating_sub(last).min(CHECK_MS_MAX);
+        self.busy_ms = self.busy_ms.saturating_add(elapsed);
+        let left = previous.difference(&self.active);
+        let units = left
+            .filter(|row| !lane.ready.contains(row) && !lane.paused.contains(row))
+            .count();
+        assert!(units <= previous.len());
+        if units > 0 || self.active.is_empty() {
+            let busy_ms = std::mem::take(&mut self.busy_ms);
+            repo.spell(now_ms, Slot::Merge, Pool::Merge, busy_ms, units)?;
+        }
+        Ok(())
+    }
 }
 
 pub(super) fn is_next(open: &[Row], id: u64, now_ms: u64) -> bool {

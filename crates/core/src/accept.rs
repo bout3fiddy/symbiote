@@ -72,7 +72,7 @@ pub enum Merge {
 const ATTEMPTS_MAX: u64 = 4;
 const POLL_MS: u64 = 5_000;
 const BACKOFF_MS: u64 = 30_000;
-const CHECK_MS_MAX: u64 = 600_000;
+pub const CHECK_MS_MAX: u64 = 600_000;
 pub const LEASE_MS: u64 = 2 * HOUR_MS;
 pub const TRIES_MAX: u32 = 5;
 

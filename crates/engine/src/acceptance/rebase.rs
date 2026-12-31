@@ -23,6 +23,7 @@ pub(super) const LISTED: &str = "WITH members AS (
         JOIN run ON run.id = member ->> '$.run', json_each(run.record, '$.companions')";
 
 pub struct Recheck {
+    pub(crate) action: Action,
     fix: Claimed,
     ticket: Ticket,
     head: String,
@@ -194,12 +195,17 @@ impl Repo {
         is_out: &impl Fn(&u64) -> bool,
     ) -> Option<Recheck> {
         let taken = self.next_recheck(now_ms, can_ask, is_out).and_then(|next| {
-            let Some((ticket, row, head)) = next else {
+            let Some((ticket, row, head, action)) = next else {
                 return Ok(None);
             };
             let fix = self.claim(&ticket, now_ms, Some(&row))?;
             assert_eq!(fix.id, ticket.id);
-            Ok(Some(Recheck { fix, ticket, head }))
+            Ok(Some(Recheck {
+                fix,
+                ticket,
+                head,
+                action,
+            }))
         });
         taken.unwrap_or_else(|error| {
             eprintln!("Left a moved fix for later: {error:#}");
@@ -212,7 +218,7 @@ impl Repo {
         now_ms: u64,
         can_ask: bool,
         is_out: &impl Fn(&u64) -> bool,
-    ) -> Result<Option<(Ticket, Row, String)>> {
+    ) -> Result<Option<(Ticket, Row, String, Action)>> {
         let (open, real_ms) = (self.deliveries()?, crate::now_ms()?);
         if open.is_empty() || self.is_paused()? {
             return Ok(None);
@@ -273,7 +279,7 @@ impl Repo {
                 continue;
             }
             assert_ne!(sending, Some(ticket.id));
-            return Ok(Some((ticket, row.clone(), base.head)));
+            return Ok(Some((ticket, row.clone(), base.head, action)));
         }
         Ok(None)
     }

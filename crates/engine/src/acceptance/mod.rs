@@ -9,8 +9,9 @@ pub use evidence::Bundle;
 pub(crate) use evidence::{seal, validate};
 pub use rebase::Recheck;
 use shared::{MEMBERS_MAX, Member, carried};
-pub(crate) use turn::approval;
+pub use turn::Lane;
 use turn::{Claimed, Main, Step};
+pub(crate) use turn::{Occupancy, approval};
 
 use crate::database::{Saving, rows};
 use crate::line::{self, Body, Draft, Progress, Row, SYMBIOTE};

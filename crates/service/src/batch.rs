@@ -430,11 +430,15 @@ impl<H: Host> Pool<'_, H> {
         }
         let steps = self.service.repo.active_steps()?;
         let checks = steps.iter().filter(|(_, job)| job.is_check()).count();
+        let share = settings
+            .usd_per_day
+            .map_or(width, |limit| self.pace.project_width(width, limit));
+        let servers = [share.max(1), flight.checks.max(1), 1];
         if checks < flight.checks {
             let next = self.control(|control| {
                 control.options.checks = Some(true);
                 control.options.turn = ordinary_turn(watch.checks);
-                control.pick(&mut watch.held, hunters)
+                self.observed(control, &mut watch.held, hunters, servers)
             })?;
             if next.is_some() {
                 watch.checks += 1;
@@ -447,9 +451,9 @@ impl<H: Host> Pool<'_, H> {
         let project = self.service.repo.project();
         let asking = watch.asking(&steps);
         let finding = steps.iter().filter(|(_, step)| step.uses_finding_place());
-        let mut places = Places {
+        let places = Places {
             width,
-            share: width,
+            share,
             elsewhere: 0,
             hunting: finding.count(),
             asking: asking.len(),
@@ -466,15 +470,43 @@ impl<H: Host> Pool<'_, H> {
                     symbiote_providers::budget::project_today(&settings.home, &project)?;
                 flight.is_spent = used >= limit;
                 flight.is_reserved = flight.is_spent && paid < limit;
-                places.share = self.pace.project_width(width, limit);
                 control.options.only_requested = flight.is_spent || places.is_over_share();
             }
             control.options.hunts = batch.dispatch(places);
             control.options.turn = places.turn.filter(|_| !control.options.urgent_only);
-            let task = control.pick(&mut watch.held, hunters)?;
+            let task = self.observed(control, &mut watch.held, hunters, servers)?;
             watch.starts += u64::from(task.is_some());
             Ok(task)
         })
+    }
+
+    fn observed(
+        &self,
+        control: &mut Controller<'_>,
+        held: &mut Held,
+        hunters: &[&str],
+        servers: [usize; 3],
+    ) -> Result<Option<Task>> {
+        assert_eq!(servers[2], 1);
+        assert!(servers.iter().all(|n| (1..=TASKS_MAX).contains(n)));
+        let turn = control.options.turn;
+        control.options.flow = Some(Default::default());
+        let next = control.pick(held, hunters)?;
+        if let Some(flow) = control
+            .options
+            .flow
+            .take()
+            .and_then(|cell| cell.into_inner())
+        {
+            let chosen = next.as_ref().and_then(Task::resource);
+            self.service.host.report(json!({
+                "event": "flow", "at_ms": flow.at_ms, "flows": flow.counts, "servers": servers,
+                "turn": turn, "checks": control.options.checks, "picked": next.is_some(),
+                "slot": chosen.map(|(slot, _)| slot as u8),
+                "pool": chosen.map(|(_, pool)| pool as u8),
+            }));
+        }
+        Ok(next)
     }
 
     fn control<T>(&self, act: impl FnOnce(&mut Controller<'_>) -> Result<T>) -> Result<T> {
@@ -488,6 +520,7 @@ impl<H: Host> Pool<'_, H> {
         act(&mut Controller {
             repo,
             options: Options {
+                flow: None,
                 can_ask: false,
                 checks: None,
                 urgent_only: false,

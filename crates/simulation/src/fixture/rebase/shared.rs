@@ -43,10 +43,130 @@ pub(super) struct Pair {
 }
 
 pub(super) fn replay(case: Sample) -> Result<()> {
+    occupied(case, false)?;
+    occupied(case, true)?;
     let all: [fn(Sample) -> Result<()>; 5] = [two_in_one, several_in_one, untested, lost, |case| {
         every_save(case, false)
     }];
     abreast(&all, |part| part(case)).map(drop)
+}
+
+fn occupied(case: Sample, rerun: bool) -> Result<()> {
+    use symbiote_core::accept::CHECK_MS_MAX;
+    use symbiote_core::pace::DAY_MS;
+    let dir = tempdir()?;
+    let mut pair = pair(dir.path(), case)?;
+    let repo = pair.run.repo.clone();
+    repo.write("DROP TABLE spell", [])?;
+    let index = "SELECT json_quote(name) FROM pragma_index_info('spell_ended')";
+    assert_eq!(repo.read::<String>(index, [])?, ["ended_ms"]);
+    let old = "INSERT INTO spell VALUES (1, 6, 2, 1, 1)";
+    assert_eq!(repo.write(old, [])?, 1);
+    let mut lane = symbiote_engine::acceptance::Lane::default();
+    let start = 3 * DAY_MS;
+    lane.observe(&repo, 1)?;
+    assert_eq!(merge_counts(&repo)?, [2, 0]);
+    let tip = pair.push()?;
+    let park = "UPDATE line SET body = json_set(body, '$.blocked_ms', ?1)
+        WHERE kind = 'approval' AND body ->> '$.phase.checking' IS NOT NULL";
+    assert_eq!(repo.write(park, [Some(start)])?, 1);
+    lane.observe(&repo, start - 300)?;
+    assert_eq!(merge_counts(&repo)?, [0, 0]);
+    assert_eq!(repo.write(park, [None::<u64>])?, 1);
+    lane.observe(&repo, start)?;
+    assert_eq!(merge_counts(&repo)?, [0, 2]);
+    lane.observe(&repo, start + 11)?;
+    let sql = "SELECT json_array(busy_ms, units) FROM spell ORDER BY rowid";
+    if rerun {
+        pair.run.host.told.insert(tip, Gate::Failed);
+        assert_eq!(pair.step(pair.ids[0])?["rerun"], true);
+        lane.observe(&repo, start + 31)?;
+        assert_eq!(merge_counts(&repo)?, [2, 0]);
+        assert_eq!(repo.read::<[u64; 2]>(sql, [])?, [[31, 0]]);
+        pair.push()?;
+        lane.observe(&repo, start + DAY_MS)?;
+        assert_eq!(merge_counts(&repo)?, [1, 1]);
+        pair.settle()?;
+        lane.observe(&repo, start + 2 * DAY_MS)?;
+        assert_eq!(
+            repo.read::<[u64; 2]>(sql, [])?,
+            [[31, 0], [CHECK_MS_MAX, 1]]
+        );
+    } else {
+        pair.settle()?;
+        lane.observe(&repo, start + 31)?;
+        assert_eq!(repo.read::<[u64; 2]>(sql, [])?, [[31, 2]]);
+        paused_check(case, false)?;
+        paused_check(case, true)?;
+    }
+    Ok(())
+}
+
+fn paused_check(case: Sample, apart: bool) -> Result<()> {
+    let dir = tempdir()?;
+    let mut pair = pair(dir.path(), case)?;
+    let tip = pair.push()?;
+    let repo = pair.run.repo.clone();
+    let mut lane = symbiote_engine::acceptance::Lane::default();
+    let spells = "SELECT json_array(busy_ms, units) FROM spell
+        WHERE slot = 6 AND pool = 2 ORDER BY rowid";
+    lane.observe(&repo, 100)?;
+    assert_eq!(merge_counts(&repo)?, [0, 2]);
+    let pause = "UPDATE line SET state = ?1,
+        body = json_set(body, '$.blocked_ms', ?2, '$.proven_on', ?3)
+        WHERE kind = 'approval' AND body ->> '$.phase.checking' IS NOT NULL";
+    let state = if apart { "taken" } else { "waiting" };
+    let values = (state, (!apart).then_some(111), apart.then_some(tip));
+    assert_eq!(repo.write(pause, values)?, 1);
+    lane.observe(&repo, 111)?;
+    assert_eq!(merge_counts(&repo)?, [0, 0]);
+    assert_eq!(repo.read::<[u64; 2]>(spells, [])?, [[11, 0]]);
+    if apart {
+        active_recheck(&repo, pair.ids[0])?;
+    }
+    let resume = ("waiting", None::<u64>, None::<String>);
+    assert_eq!(repo.write(pause, resume)?, 1);
+    lane.observe(&repo, 200)?;
+    assert_eq!(merge_counts(&repo)?, [0, 2]);
+    pair.settle()?;
+    assert_eq!(pair.run.host.merges, 1);
+    lane.observe(&repo, 219)?;
+    assert_eq!(merge_counts(&repo)?, [0, 0]);
+    assert_eq!(repo.read::<[u64; 2]>(spells, [])?, [[11, 0], [19, 2]]);
+    Ok(())
+}
+
+fn active_recheck(repo: &Repo, run: u64) -> Result<()> {
+    let begin = "INSERT INTO attempt VALUES (?1, 0, json_object('action', ?2))";
+    let end = "DELETE FROM attempt WHERE run = ?1 AND nr = 0";
+    for (action, slot) in [("prove", 1), ("verify", 4), ("review", 5)] {
+        assert_eq!(repo.write(begin, (run, action))?, 1);
+        let flow = approval_flow(repo)?;
+        assert_eq!(flow.counts[6], [0, 0]);
+        assert_eq!(flow.counts[slot], [0, 1], "{action}");
+        assert_eq!(repo.write(end, [run])?, 1);
+    }
+    Ok(())
+}
+
+fn merge_counts(repo: &Repo) -> Result<[usize; 2]> {
+    Ok(approval_flow(repo)?.counts[6])
+}
+
+fn approval_flow(repo: &Repo) -> Result<symbiote_engine::Flow> {
+    let mut emit = |_| {};
+    let mut control = intent::controller(repo, &mut emit);
+    control.options.checks = Some(true);
+    control.options.can_ask = false;
+    control.options.flow = Some(Default::default());
+    assert!(control.pick(&mut Held::new(), &[])?.is_none());
+    let flow = control
+        .options
+        .flow
+        .and_then(|sample| sample.into_inner())
+        .context("missing flow")?;
+    assert_eq!(flow.counts[0], [0, 0]);
+    Ok(flow)
 }
 
 fn two_in_one(case: Sample) -> Result<()> {
