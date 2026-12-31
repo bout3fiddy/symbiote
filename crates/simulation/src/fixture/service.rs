@@ -1089,6 +1089,11 @@ fn unattended(case: Sample) -> Result<()> {
         seen.switches.is_spent.store(true, Ordering::Relaxed);
         let own_prefix = "symbiote-4294967295-";
         let of_another = tempfile::Builder::new().prefix(own_prefix).tempdir()?;
+        let live = format!("verify-{}", std::process::id());
+        let kept = ["verify-main-4294967295", &live];
+        for name in kept {
+            fs::create_dir_all(ASIDE.project(name))?;
+        }
         let old = left(seen.home)?;
         seen.switches.is_down.store(false, Ordering::Relaxed);
         seen.wake()?;
@@ -1103,6 +1108,11 @@ fn unattended(case: Sample) -> Result<()> {
         assert_eq!(seen.until("paused")?["wait_secs"], DAY_SECS);
         idle::until("old copies to go", || !old.iter().any(|path| path.exists()))?;
         assert_eq!(repo.last_run()?, 0, "worked in a pause");
+        for name in kept {
+            assert!(ASIDE.project(name).is_dir(), "removed {name}");
+            ASIDE.call(&["drop", name], vec![], [0, 0], 60)?;
+            assert!(!ASIDE.project(name).exists());
+        }
         pair::submit(&repo, case)?;
         repo.pause(false)?;
         seen.wake()?;
@@ -1139,11 +1149,12 @@ fn beside(case: Sample) -> Result<()> {
     })
 }
 
-fn left(home: &Path) -> Result<[PathBuf; 3]> {
+fn left(home: &Path) -> Result<[PathBuf; 4]> {
     let copy = ASIDE.project("temp-4294967295-0");
+    let verify = ASIDE.project("verify-4294967295");
     let folders = ["temp", "repos"].map(|folder| home.join(folder));
     let [scratch, clone] = folders.map(|folder| folder.join("symbiote-4294967295-x"));
-    let left = [copy, scratch, clone];
+    let left = [copy, verify, scratch, clone];
     for folder in &left {
         fs::create_dir_all(folder)?;
     }

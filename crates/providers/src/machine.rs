@@ -33,6 +33,7 @@ const TURN_POLL: Duration = Duration::from_millis(100);
 const TURN_POLLS_MAX: u64 = 2 * CHECK_SECS_MAX * 10;
 const SPARE_BYTES: u64 = 512 * 1024 * 1024;
 const ROOM_BYTES: u64 = 8 * 1024 * 1024 * 1024;
+const TARGET_BYTES: u64 = ROOM_BYTES + 4 * 1024 * 1024 * 1024;
 const NAME_CHARS: usize = 12;
 const LOCK_CHARS: usize = "base-0000".len();
 const NOTE_BYTES_MAX: usize = 4 * 1024;
@@ -88,6 +89,7 @@ const _: () = {
     assert!(VERB_SECS < PREPARE_SECS);
     assert!(SPARE_BYTES > 0);
     assert!(SPARE_BYTES < ROOM_BYTES);
+    assert!(ROOM_BYTES < TARGET_BYTES);
 };
 
 static NEXT: AtomicU64 = AtomicU64::new(0);
@@ -137,6 +139,17 @@ pub trait Machine: Sync {
         let path = home.join("cleaning.lock");
         assert_eq!(path.parent(), Some(home.as_path()));
         Ok(File::create(path)?)
+    }
+
+    fn resting(&self) -> Vec<String> {
+        let repos = symbiote_engine::attached().unwrap_or_default();
+        let idle = repos
+            .iter()
+            .filter(|repo| matches!(repo.running(), Ok(false)));
+        let projects: Vec<_> = idle.map(|repo| repo.project()).collect();
+        assert!(projects.len() <= repos.len());
+        assert!(projects.iter().all(|p| Path::new(p).is_absolute()));
+        projects
     }
 
     fn call(&self, args: &[&str], input: Vec<u8>, kept: [usize; 2], secs: u64) -> Result<Ran>;
@@ -389,12 +402,108 @@ pub fn make_room(machine: &dyn Machine, project: Option<&str>) -> Result<bool> {
     if has_room(machine)? {
         return Ok(true);
     }
+    let mut resting = machine.resting();
+    resting.retain(|other| Some(other.as_str()) != project);
+    assert!(resting.iter().all(|other| Some(other.as_str()) != project));
+    let own = project.map(str::to_owned);
+    let is_done = ended(machine, own.as_slice())?
+        || ended(machine, &resting)?
+        || asleep(machine, &resting)?
+        || caches(machine)?
+        || asleep(machine, own.as_slice())?;
+    Ok(is_done || has_room(machine)?)
+}
+
+fn ended(machine: &dyn Machine, projects: &[String]) -> Result<bool> {
+    assert!(projects.iter().all(|project| !project.is_empty()));
+    for project in projects {
+        let prefix = talk_prefix(project);
+        let names = names(machine)?;
+        assert!(names.len() <= NAMES_BYTES_MAX);
+        let runs: Vec<_> = names
+            .iter()
+            .filter_map(|name| run_of(&prefix, name))
+            .collect();
+        if runs.is_empty() {
+            continue;
+        }
+        let Ok(done) = symbiote_engine::finished_runs(project, &runs) else {
+            eprintln!("Left copies of a project that cannot be read");
+            continue;
+        };
+        let is_closed = |name: &&String| {
+            run_of(&prefix, name).is_some_and(|run| done.binary_search(&run).is_ok())
+        };
+        for name in names.iter().rev().filter(is_closed) {
+            let Some(_held) = Lease::of(machine.talk_lock(name)?)? else {
+                continue;
+            };
+            if let Err(error) = retire(machine, name) {
+                eprintln!("Left {name}: {error:#}");
+            }
+            if free(machine)? >= TARGET_BYTES {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
+}
+
+fn asleep(machine: &dyn Machine, projects: &[String]) -> Result<bool> {
+    assert!(projects.iter().all(|project| !project.is_empty()));
+    for project in projects {
+        let prefix = talk_prefix(project);
+        let names = names(machine)?;
+        assert!(names.len() <= NAMES_BYTES_MAX);
+        if !names.iter().any(|name| name.starts_with(&prefix)) {
+            continue;
+        }
+        let Ok(copies) = symbiote_engine::sleeping_copies(project) else {
+            eprintln!("Left copies of a project that cannot be read");
+            continue;
+        };
+        for (name, original) in copies {
+            if !name.starts_with(&prefix) || !names.contains(&name) {
+                continue;
+            }
+            let Some(_held) = Lease::of(machine.talk_lock(&name)?)? else {
+                continue;
+            };
+            let copy = Copy::known(machine, name.clone());
+            let Ok(patch) = crate::desk::changes(&copy, &original) else {
+                continue;
+            };
+            let Ok(true) = symbiote_engine::save_copy(project, &name, &original, &patch) else {
+                continue;
+            };
+            if let Err(error) = retire(machine, &name) {
+                eprintln!("Left {name}: {error:#}");
+            }
+            if free(machine)? >= TARGET_BYTES {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
+}
+
+fn retire(machine: &dyn Machine, name: &str) -> Result<()> {
+    assert!(name.starts_with("talk-"));
+    assert!(!name.contains('/'));
+    let gone = format!("base-{}", passing());
+    assert!(gone.len() <= 64);
+    if verb(machine, &["publish", name, &gone]).is_ok() {
+        return verb(machine, &["drop", &gone]).map(drop);
+    }
+    Copy::known(machine, name.to_owned()).drop()
+}
+
+fn caches(machine: &dyn Machine) -> Result<bool> {
     let names = names(machine)?;
     assert!(names.len() <= NAMES_BYTES_MAX);
     let oldest = names.iter().rev();
     let bases = oldest.clone().filter(|name| name.starts_with("base-"));
     let resting = oldest.filter(|name| name.starts_with("talk-"));
-    let mut in_use = false;
     for name in bases.chain(resting) {
         let base = name.starts_with("base-");
         let lock = if base {
@@ -403,7 +512,6 @@ pub fn make_room(machine: &dyn Machine, project: Option<&str>) -> Result<bool> {
             machine.talk_lock(name)?
         };
         let Some(_held) = Lease::of(lock)? else {
-            in_use |= !base;
             continue;
         };
         if base {
@@ -420,65 +528,17 @@ pub fn make_room(machine: &dyn Machine, project: Option<&str>) -> Result<bool> {
             };
             let _ = copy.run(CLEAR, vec![], limits);
         }
-        if has_room(machine)? {
+        if free(machine)? >= TARGET_BYTES {
             return Ok(true);
         }
     }
-    if in_use {
-        return Ok(false);
-    }
-    project.map_or(Ok(false), |project| discard(machine, project))
+    Ok(false)
 }
 
 fn run_of(prefix: &str, name: &str) -> Option<u64> {
     assert!(prefix.starts_with("talk-"));
     assert!(prefix.ends_with('-'));
     name.strip_prefix(prefix)?.split_once('-')?.0.parse().ok()
-}
-
-fn discard(machine: &dyn Machine, project: &str) -> Result<bool> {
-    let gate = File::create(locks()?.join("copies.lock"))?;
-    gate.lock()?;
-    let names = names(machine)?;
-    assert!(names.len() <= NAMES_BYTES_MAX);
-    for name in &names {
-        if name.starts_with("temp-")
-            || name.starts_with("talk-") && Lease::of(machine.talk_lock(name)?)?.is_none()
-        {
-            return Ok(false);
-        }
-    }
-    let prefix = talk_prefix(project);
-    let runs = names.iter().filter_map(|name| run_of(&prefix, name));
-    let done = symbiote_engine::finished_runs(project, &Vec::from_iter(runs))?;
-    let closed =
-        |name: &&String| run_of(&prefix, name).is_some_and(|run| done.binary_search(&run).is_ok());
-    for name in names.iter().rev().filter(closed) {
-        if has_room(machine)? {
-            return Ok(true);
-        }
-        assert!(!name.starts_with("base-"));
-        verb(machine, &["discard", name])?;
-    }
-    if has_room(machine)? {
-        return Ok(true);
-    }
-    for (name, original) in symbiote_engine::sleeping_copies(project)? {
-        if !name.starts_with(&prefix) || !names.contains(&name) {
-            continue;
-        }
-        let copy = Copy::known(machine, name.clone());
-        let Ok(patch) = crate::desk::changes(&copy, &original) else {
-            continue;
-        };
-        if symbiote_engine::save_copy(project, &name, &original, &patch)? {
-            verb(machine, &["discard", &name])?;
-            if has_room(machine)? {
-                return Ok(true);
-            }
-        }
-    }
-    Ok(false)
 }
 
 pub(crate) fn prepare(machine: &dyn Machine, plan: &Plan, snapshot: &Snapshot) -> Result<()> {
@@ -625,11 +685,14 @@ pub fn tidy(machine: &dyn Machine, project: &str, run: Option<u64>) -> Result<()
     assert!(open.iter().all(|name| name.starts_with(&own)));
     let is_of_another =
         |name: &str| run_of(&own, name).is_none_or(|nr| run != Some(nr) && runs.contains(&nr));
+    let kinds = ["temp", "verify"];
+    let kinds = &kinds[..1 + usize::from(std::env::var_os(AWAY).is_none())];
+    assert!(kinds.contains(&"temp"));
     let is_left = |name: &&String| {
         let mut parts = name.split('-');
         let maker = parts
             .next()
-            .filter(|kind| *kind == "temp")
+            .filter(|kind| kinds.contains(kind))
             .and(parts.next());
         !is_of_another(name) && !open.contains(name) || maker.is_some_and(is_gone)
     };

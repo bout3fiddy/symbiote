@@ -4,7 +4,8 @@ use std::ops::ControlFlow;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 use symbiote_core::line::Kind;
-use symbiote_engine::{Held, SOURCE_BYTES_MAX, Sheet};
+use symbiote_engine::process::Ran;
+use symbiote_engine::{Held, Lease, SOURCE_BYTES_MAX, Sheet};
 use symbiote_providers::catalog::ERGO;
 use symbiote_providers::known_failures;
 use symbiote_providers::machine::{check_name, make_room};
@@ -268,6 +269,7 @@ thread_local! {
     static DISK: tempfile::TempDir = tempdir().expect("shelf directory");
     static INHERITED: RefCell<Option<fs::File>> = const { RefCell::new(None) };
     static NAMES: RefCell<Vec<String>> = const { RefCell::new(vec![]) };
+    static RESTING: RefCell<Vec<String>> = const { RefCell::new(vec![]) };
     static FREE_GB: Cell<u64> = const { Cell::new(99) };
     static FAILS: Cell<(&str, i32)> = const { Cell::new(("", 0)) };
 }
@@ -281,6 +283,10 @@ impl Machine for Shelf {
         DISK.with(|disk| Ok(fs::File::create(disk.path().join("cleaning.lock"))?))
     }
 
+    fn resting(&self) -> Vec<String> {
+        RESTING.with_borrow(Clone::clone)
+    }
+
     fn talk_lock(&self, name: &str) -> Result<fs::File> {
         assert!(name.starts_with("talk-"));
         assert!(!name.contains('/'));
@@ -291,13 +297,7 @@ impl Machine for Shelf {
         Ok(lock)
     }
 
-    fn call(
-        &self,
-        args: &[&str],
-        input: Vec<u8>,
-        kept: [usize; 2],
-        secs: u64,
-    ) -> Result<process::Ran> {
+    fn call(&self, args: &[&str], input: Vec<u8>, kept: [usize; 2], secs: u64) -> Result<Ran> {
         if let ["run", name, "off", ..] = args
             && name.starts_with("talk-")
         {
@@ -306,14 +306,18 @@ impl Machine for Shelf {
             let built = output.exists();
             let ran = FOLDERS.call(args, input, kept, secs)?;
             if built && !output.exists() {
-                FREE_GB.set(10);
+                FREE_GB.set(13);
             }
             return Ok(ran);
         }
-        if let ["discard", name] = args {
+        if let ["publish", name, base] = args
+            && name.starts_with("talk-")
+        {
             NAMES.with_borrow_mut(|names| {
-                assert!(names.iter().all(|one| one.starts_with("talk-")));
+                assert!(base.starts_with("base-temp-"));
+                assert!(!names.iter().any(|one| one == base));
                 assert_eq!(names.extract_if(.., |one| one == name).count(), 1);
+                names.insert(0, (*base).into());
             });
             FREE_GB.set(10);
             return FOLDERS.call(&["drop", name], input, kept, secs);
@@ -323,7 +327,10 @@ impl Machine for Shelf {
         let code = [0, code][usize::from(args[0] == verb)];
         NAMES.with_borrow_mut(|names| match args {
             ["list"] => said = names.iter().map(|name| format!("{name}\n")).collect(),
-            ["free"] => said = format!("{}000000000\n", FREE_GB.get()),
+            ["free"] => {
+                assert!(!names.iter().any(|name| name.starts_with("base-temp-")));
+                said = format!("{}000000000\n", FREE_GB.get());
+            }
             ["run", ..] => said += "symbiote:started\n",
             ["check", ..] => {
                 let running = CHECKS.fetch_add(1, Ordering::SeqCst) + 1;
@@ -349,7 +356,7 @@ impl Machine for Shelf {
             }
             _ => panic!("{args:?}"),
         });
-        Ok(process::Ran {
+        Ok(Ran {
             code,
             size: said.len(),
             head: said.into(),
@@ -399,6 +406,8 @@ fn shelf(case: Sample) -> Result<()> {
     let old: Vec<_> = (0..9).map(|nr| format!("base-old{nr}")).collect();
     let mut names = prepared("one", &old, 99)?;
     assert_eq!(names[1..], old, "took a base with enough room");
+    assert_eq!(prepared("one", &names, 10)?, names);
+    assert_eq!(prepared("one", &old[..3], 1)?, names[..1]);
     names.rotate_left(1);
     let cleaning = Shelf.cleaning_lock()?;
     cleaning.lock()?;
@@ -409,9 +418,9 @@ fn shelf(case: Sample) -> Result<()> {
             .try_lock()
             .context("another disk blocks eviction")?;
         let left = prepared("two", &names, 1)?;
-        assert_eq!(left[1..], [&names[..6], &names[9..]].concat());
+        assert_eq!(left[1..], [&names[..5], &names[9..]].concat());
         let again = prepared("two", &left, 1)?;
-        assert_eq!(again, [&left[..4], &left[7..]].concat());
+        assert_eq!(again, [&left[..2], &left[6..]].concat());
         Ok(())
     };
     fs::write(snapshot.path().join(RUNNER), "")?;
@@ -567,15 +576,13 @@ pub(super) fn evict(repo: &Repo, name: &str) -> Result<()> {
     fs::create_dir_all(FOLDERS.project(NEWEST))?;
     FREE_GB.set(3);
     NAMES.set(vec![NEWEST.into(), name.into(), "temp-in-use".into()]);
+    let held = Lease::shared(Shelf.talk_lock(name)?)?;
     assert!(
         !make_room(&Shelf, Some(&repo.project()))?,
-        "discarded while another copy was in use"
+        "evicted a leased copy"
     );
     assert!(FOLDERS.project(name).exists());
-    assert_eq!(
-        NAMES.with_borrow_mut(Vec::pop).as_deref(),
-        Some("temp-in-use")
-    );
+    NAMES.with_borrow(|names| assert_eq!(names, &[NEWEST, name, "temp-in-use"]));
     let done = "INSERT INTO run (id, record, written)
         SELECT ?1, json_set(record, '$.outcome', 'interrupted'), -?1 FROM run WHERE id = 1";
     let [closed, saved] = [2, 3].map(|id| name.replacen("-1-", &format!("-{id}-"), 1));
@@ -589,6 +596,10 @@ pub(super) fn evict(repo: &Repo, name: &str) -> Result<()> {
     assert_eq!(repo.write(keep, [&saved])?, 1);
     assert!(make_room(&Shelf, Some(&repo.project()))?);
     assert!(!FOLDERS.project(&closed).exists(), "left the finished copy");
+    assert_eq!(FREE_GB.get(), 13);
+    assert!(FOLDERS.project(name).exists());
+    assert!(FOLDERS.project(&saved).exists());
+    drop(held);
     let younger = name.replacen("-1-", "-4-", 1);
     let another = "INSERT INTO run (id, record, written)
         SELECT 4, json_set(record, '$.run.id', 4), written + 1 FROM run WHERE id = 1";
@@ -601,10 +612,11 @@ pub(super) fn evict(repo: &Repo, name: &str) -> Result<()> {
     FOLDERS.call(&["from", name, &younger], vec![], [0, 0], 60)?;
     NAMES.with_borrow_mut(|names| names.push(younger.clone()));
     FREE_GB.set(3);
-    assert!(
-        make_room(&Shelf, Some(&repo.project()))?,
-        "a sleeping run blocks the disk"
-    );
+    RESTING.set(vec![repo.project()]);
+    let reclaimed = make_room(&Shelf, None);
+    RESTING.take();
+    assert!(reclaimed?, "a sleeping run blocks the disk");
+    assert_eq!(FREE_GB.get(), 13);
     assert!(!FOLDERS.project(name).exists());
     assert!(FOLDERS.project(&younger).exists());
     assert_eq!(repo.write("DELETE FROM next WHERE run = 4", [])?, 1);
@@ -613,7 +625,11 @@ pub(super) fn evict(repo: &Repo, name: &str) -> Result<()> {
     FOLDERS.call(&["drop", &younger], vec![], [0, 0], 60)?;
     assert_eq!(repo.unfinished()?.len(), 1);
     assert!(INHERITED.take().is_some());
-    assert_eq!(NAMES.take(), [saved.as_str(), NEWEST, &younger]);
+    assert_eq!(
+        NAMES.take(),
+        [saved.as_str(), NEWEST, "temp-in-use", &younger]
+    );
+    assert!(FOLDERS.project(NEWEST).exists());
     assert!(FOLDERS.project(&saved).exists(), "lost a saved answer");
     assert_eq!(repo.write("DELETE FROM talk WHERE run = 3", [])?, 1);
     assert_eq!(repo.write("DELETE FROM run WHERE id IN (2, 3)", [])?, 2);
