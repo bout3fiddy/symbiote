@@ -22,7 +22,7 @@ use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::ControlFlow;
 use symbiote_core::line::{Kind, Order, Rank, Waiting};
-use symbiote_core::schedule::{CutOff, Hunts, Pool, Slot, WORKERS_MAX};
+use symbiote_core::schedule::{CutOff, Hunts, Pool, SLOTS, Slot, WORKERS_MAX};
 use symbiote_core::{Claim, Lens, Proof, Slice, Stage, Verdict};
 
 const HELD_MAX: usize = 2 * WORKERS_MAX;
@@ -55,6 +55,7 @@ struct Look {
     paused: Vec<Paused>,
     ordinary_ms: Option<u64>,
     can_hunt: bool,
+    late: [bool; SLOTS],
 }
 
 type Ground<'a> = Option<(Planning<'a>, Option<Mark>)>;
@@ -103,6 +104,14 @@ impl Turn {
 }
 
 impl Options<'_> {
+    pub fn check_turn(&mut self, starts: u64) {
+        assert!(!self.can_ask && !self.urgent_only);
+        assert!(!self.only_requested);
+        self.checks = Some(true);
+        self.hunts = [Hunts::Follow, Hunts::Lead][(starts % 2) as usize];
+        self.turn = symbiote_core::schedule::ordinary_turn(starts).map(|_| Stage::Find);
+    }
+
     fn may_ask(&self, rank: Rank) -> bool {
         assert!(!self.urgent_only || !self.can_ask);
         assert!(!self.urgent_only || self.turn.is_none());
@@ -224,14 +233,17 @@ impl<'a> Controller<'a> {
             return self.go_on(held, (id, rank), hunters, tried, pass);
         }
         let (hunts_lead, begun) = look.lead(&self.options, begun, &is_out);
-        let due = if hunts_lead {
-            ready(Some(Stage::Find))
-        } else {
-            begun
+        assert!(!hunts_lead || !look.late[Slot::Front as usize]);
+        let due = match hunts_lead {
+            true => ready(Some(Stage::Find)),
+            false => begun,
         };
         assert!(due.is_none_or(|(run, ..)| !is_out(&run)));
         let first = look.fresh(due);
         for rank in [Rank::Urgent, Rank::Report, Rank::Asked, Rank::Own] {
+            if rank == Rank::Own && look.late[Slot::Front as usize] {
+                break;
+            }
             if rank == Rank::Own
                 && first.is_none_or(|first| first >= rank)
                 && due.is_none_or(|(_, r, _)| r >= rank)
@@ -252,9 +264,6 @@ impl<'a> Controller<'a> {
             }
         }
         let Some((id, rank, _)) = due.or(begun) else {
-            if self.options.checks == Some(true) || self.options.only_requested || !is_fast {
-                return Ok(None);
-            }
             return self.idle(look, hunters, tried, ground, pass);
         };
         self.go_on(held, (id, rank), hunters, tried, pass)
@@ -296,6 +305,14 @@ impl<'a> Controller<'a> {
         ground: &mut Ground<'a>,
         pass: &mut Pass,
     ) -> Result<Option<Turn>> {
+        let options = &self.options;
+        if options.checks == Some(true)
+            || options.only_requested
+            || options.turn.is_some()
+            || look.late[Slot::Front as usize]
+        {
+            return Ok(None);
+        }
         assert!(!self.options.only_requested);
         assert!(self.options.turn.is_none());
         let round = self.simulate(&look).unwrap_or_else(|error| {
@@ -531,6 +548,7 @@ impl<'a> Controller<'a> {
         let db = self.repo.moment("HEAD")?;
         let mut look = Look {
             now_ms,
+            late: [false; SLOTS],
             line: Repo::queue(
                 &db,
                 (now_ms, (options.pile_clock)()?),
@@ -546,10 +564,19 @@ impl<'a> Controller<'a> {
         if let Some(sample) = &options.flow
             && sample.get().is_none()
         {
-            match look.flow(&db) {
+            match look.flow(&db, options.servers) {
                 Ok(flow) => assert!(sample.set(flow).is_ok()),
                 Err(_) => eprintln!("Could not measure the queue"),
             }
+        }
+        let flow = options.flow.as_ref().and_then(|cell| cell.get());
+        let flow = flow.filter(|_| options.checks != Some(true));
+        look.late = flow.map_or([false; SLOTS], |flow| flow.late);
+        assert!(options.checks != Some(true) || !look.late.contains(&true));
+        if look.late[Slot::Front as usize] {
+            look.paused.retain(|(_, step, rank, _)| {
+                *rank != Rank::Own || step.and_then(Slot::of) != Some(Slot::Front)
+            });
         }
         if let Some(checks) = options.checks {
             look.line

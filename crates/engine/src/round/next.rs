@@ -4,7 +4,7 @@ use line::{Body, Row};
 use symbiote_core::line::{Kind, Rank};
 use symbiote_core::pile::{LISTED_MAX, chunks};
 pub use symbiote_core::schedule::Unfinished;
-use symbiote_core::schedule::{CutOff, Demand, SLOTS};
+use symbiote_core::schedule::{Counts, CutOff, Demand, Load, POOLS, Queues};
 use symbiote_core::{Severity, Stage};
 
 const NEXT_BYTES_MAX: usize = journal::PROOF_BYTES_MAX;
@@ -139,16 +139,22 @@ impl Look {
         };
         assert_ne!(rank, Rank::Urgent);
         assert!(!is_out(&run));
+        let is_held = self.late[Slot::Front as usize];
         if !matches!(options.hunts, Hunts::Balance(_)) {
-            return (options.hunts == Hunts::Lead, begun);
+            return (options.hunts == Hunts::Lead && !is_held, begun);
         }
         let repairs = self.repairs(self.line.offered.iter(), is_out);
-        let hunts_lead = self.leads(options.hunts, &repairs, is_out);
-        if !repairs.collecting.contains(&run) {
-            return (hunts_lead, begun);
-        }
-        let is_kept = |run: &u64| is_out(run) || repairs.collecting.contains(run);
-        let due = self.due(options, None, &is_kept);
+        let hunts_lead = !is_held && self.leads(options.hunts, &repairs, is_out);
+        let due = [Slot::Repair, Slot::Review].into_iter().find_map(|from| {
+            let late = self.late_runs(from);
+            let is_kept =
+                |id: &u64| is_out(id) || repairs.collecting.contains(id) || late.contains(id);
+            if is_kept(&run) {
+                self.due(options, None, &is_kept)
+            } else {
+                begun
+            }
+        });
         assert!(due.is_none_or(|(run, ..)| !repairs.collecting.contains(&run)));
         assert!(due.is_none_or(|(_, rank, _)| rank != Rank::Urgent));
         (hunts_lead, due.or(begun))
@@ -208,7 +214,34 @@ impl Look {
             let step = (*action)?;
             (!is_out(run) && self.line.seats.has(step)).then_some(Demand::Ready(step))
         });
-        hunts.leads(offered.chain(paused))
+        let is_late = |step| Slot::of(step).is_some_and(|slot| self.late[slot as usize]);
+        let demand = offered.chain(paused);
+        assert!(!self.late[Slot::Front as usize]);
+        assert!(!self.late[Slot::Judge as usize]);
+        hunts.leads(demand.filter(|job| !matches!(job, Demand::Ready(step) if is_late(*step))))
+    }
+
+    fn late_runs(&self, from: Slot) -> BTreeSet<u64> {
+        let is_late = |step| {
+            Slot::of(step)
+                .is_some_and(|slot| slot as usize >= from as usize && self.late[slot as usize])
+        };
+        let rows = self
+            .line
+            .offered
+            .iter()
+            .filter(|row| row.rank > Rank::Asked);
+        let rows = rows
+            .filter(|row| is_late(row.step))
+            .filter_map(|row| row.run);
+        let paused = self
+            .paused
+            .iter()
+            .filter(|(_, step, rank, _)| *rank > Rank::Asked && step.is_some_and(is_late));
+        let runs: BTreeSet<_> = rows.chain(paused.map(|(run, ..)| *run)).collect();
+        assert!(runs.len() <= self.line.offered.len() + self.paused.len());
+        assert!(runs.iter().all(|run| *run > 0));
+        runs
     }
 
     pub(super) fn fresh(&self, begun: Option<Due>) -> Option<Rank> {
@@ -273,25 +306,51 @@ const ACTIVE: &str = "SELECT json_array(id, action) FROM working
             UNION ALL SELECT json_array(run, record ->> '$.action') FROM attempt
             WHERE record ->> '$.duration_ms' IS NULL";
 
+const LOAD: &str = "SELECT json_array(slot, pool, sum(busy_ms), count(*)) FROM spell
+    WHERE ended_ms >= ?1 GROUP BY slot, pool";
+const PROBES: &str = "SELECT json_array(run, body ->> '$.attempts.held') FROM line
+    WHERE kind = 'fix' AND state = 'waiting' AND run IS NOT NULL
+        AND body ->> '$.attempts.held' IS NOT NULL";
+
 pub struct Flow {
     pub at_ms: u64,
-    pub counts: [[usize; 2]; SLOTS],
+    pub counts: Counts,
+    pub rechecks: usize,
+    pub held: usize,
+    pub late: [bool; SLOTS],
 }
 
 impl Look {
-    pub(super) fn flow(&self, db: &Reader) -> Result<Flow> {
-        let mut counts = [[0; 2]; SLOTS];
+    fn active(db: &Reader, counts: &mut Counts) -> Result<(BTreeSet<u64>, usize)> {
         let open = db.approvals()?;
         let lane = acceptance::Occupancy::of(&open)?;
         counts[Slot::Merge as usize] = lane.counts();
+        let approved: BTreeSet<u64> = open.iter().filter_map(|row| row.run).collect();
         let mut busy = lane.active_runs(&open);
+        let mut rechecked = BTreeSet::new();
+        let mut counted = BTreeSet::new();
         for (run, action) in db.read::<(u64, Action)>(ACTIVE, [])? {
-            if busy.insert(run)
-                && let Some(slot) = Slot::of(action)
+            busy.insert(run);
+            let is_again = approved.contains(&run);
+            if is_again && action.is_check() {
+                rechecked.insert(run);
+            } else if let Some(slot) = Slot::of(action)
+                && slot != Slot::Merge
+                && counted.insert(run)
             {
                 counts[slot as usize][1] += 1;
             }
         }
+        assert!(rechecked.is_subset(&approved));
+        assert!(counted.is_subset(&busy));
+        Ok((busy, rechecked.len()))
+    }
+
+    pub(super) fn flow(&self, db: &Reader, servers: [usize; POOLS]) -> Result<Flow> {
+        let mut counts = [[0; 2]; SLOTS];
+        let (busy, rechecks) = Self::active(db, &mut counts)?;
+        let probes = BTreeMap::from_iter(db.read::<(u64, String)>(PROBES, [])?);
+        let (mut known, mut held) = (BTreeSet::new(), 0);
         let waiting = &self.line.waiting;
         let mut add = |step| {
             if let Some(slot) = Slot::of(step)
@@ -304,9 +363,17 @@ impl Look {
             if row.is_behind || row.kind == Kind::Approval || row.collecting_since_ms.is_some() {
                 continue;
             }
-            if row.run.is_none_or(|run| !busy.contains(&run)) {
-                add(row.step);
+            if row.run.is_some_and(|run| busy.contains(&run)) {
+                continue;
             }
+            if row.step == Action::Verify
+                && let Some(key) = row.run.and_then(|run| probes.get(&run))
+                && !known.insert(key)
+            {
+                held += 1;
+                continue;
+            }
+            add(row.step);
         }
         for (run, step, ..) in &self.paused {
             if let Some(step) = step
@@ -322,9 +389,19 @@ impl Look {
         counts[Slot::Repair as usize][0] += repairs.ready;
         assert_eq!(counts[Slot::Front as usize][0], 0);
         assert!(self.now_ms > 0);
+        let since = self.now_ms.saturating_sub(symbiote_core::pace::DAY_MS);
+        let line = Queues {
+            counts,
+            rechecks,
+            servers,
+        };
+        let late = Load::of(&db.read(LOAD, [since])?).late(&line);
         Ok(Flow {
             at_ms: self.now_ms,
             counts,
+            rechecks,
+            held,
+            late,
         })
     }
 }

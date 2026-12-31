@@ -112,6 +112,7 @@ fn paused_check(case: Sample, apart: bool) -> Result<()> {
         WHERE slot = 6 AND pool = 2 ORDER BY rowid";
     lane.observe(&repo, 100)?;
     assert_eq!(merge_counts(&repo)?, [0, 2]);
+    overlapping_actions(&repo, pair.ids[0])?;
     let pause = "UPDATE line SET state = ?1,
         body = json_set(body, '$.blocked_ms', ?2, '$.proven_on', ?3)
         WHERE kind = 'approval' AND body ->> '$.phase.checking' IS NOT NULL";
@@ -136,6 +137,23 @@ fn paused_check(case: Sample, apart: bool) -> Result<()> {
     Ok(())
 }
 
+fn overlapping_actions(repo: &Repo, run: u64) -> Result<()> {
+    let begin = "INSERT INTO attempt VALUES (?1, ?2, json_object('action', ?3))";
+    for (nr, action) in ["publish", "verify", "verify", "repair"]
+        .into_iter()
+        .enumerate()
+    {
+        assert_eq!(repo.write(begin, (run, nr, action))?, 1);
+    }
+    let flow = approval_flow(repo)?;
+    assert_eq!(flow.rechecks, 1);
+    assert_eq!(flow.counts[6], [0, 2]);
+    assert_eq!(flow.counts[4], [0, 0]);
+    assert_eq!(flow.counts[3], [0, 1]);
+    assert_eq!(repo.write("DELETE FROM attempt WHERE run = ?1", [run])?, 4);
+    Ok(())
+}
+
 fn active_recheck(repo: &Repo, run: u64) -> Result<()> {
     let begin = "INSERT INTO attempt VALUES (?1, 0, json_object('action', ?2))";
     let end = "DELETE FROM attempt WHERE run = ?1 AND nr = 0";
@@ -143,7 +161,10 @@ fn active_recheck(repo: &Repo, run: u64) -> Result<()> {
         assert_eq!(repo.write(begin, (run, action))?, 1);
         let flow = approval_flow(repo)?;
         assert_eq!(flow.counts[6], [0, 0]);
-        assert_eq!(flow.counts[slot], [0, 1], "{action}");
+        let check = usize::from(action != "review");
+        assert_eq!(flow.counts[slot], [0, 1 - check], "{action}");
+        assert_eq!(flow.rechecks, check);
+        assert_eq!(flow.counts[slot][1] + flow.rechecks, 1, "{action}");
         assert_eq!(repo.write(end, [run])?, 1);
     }
     Ok(())

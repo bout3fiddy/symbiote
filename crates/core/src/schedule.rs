@@ -27,7 +27,27 @@ pub enum Pool {
 pub const SLOTS: usize = Slot::Merge as usize + 1;
 pub const POOLS: usize = Pool::Merge as usize + 1;
 
+pub type Counts = [[usize; 2]; SLOTS];
+
 impl Slot {
+    pub const ALL: &'static [Self; SLOTS] = &[
+        Self::Front,
+        Self::Prove,
+        Self::Judge,
+        Self::Repair,
+        Self::Verify,
+        Self::Review,
+        Self::Merge,
+    ];
+
+    fn path(self, pool: Pool) -> Option<(&'static [Self], Self)> {
+        assert_eq!(self.pool(), Pool::Seats);
+        assert_ne!(pool, Pool::Seats);
+        let rest = &Self::ALL[self as usize..];
+        let at = rest.iter().position(|next| next.pool() == pool)?;
+        Some((&rest[..at], rest[at]))
+    }
+
     pub fn of(action: Action) -> Option<Self> {
         use Action::*;
         let slot = match action {
@@ -51,6 +71,121 @@ impl Slot {
             Self::Prove | Self::Verify => Pool::Checks,
             Self::Merge => Pool::Merge,
         }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub struct Queues {
+    pub counts: Counts,
+    pub rechecks: usize,
+    pub servers: [usize; POOLS],
+}
+
+impl Queues {
+    pub fn is_full(&self, pool: Pool) -> bool {
+        let servers = self.servers[pool as usize];
+        assert!(servers > 0);
+        assert_ne!(pool, Pool::Seats);
+        let own = Slot::ALL.iter().filter(|slot| slot.pool() == pool);
+        let [ready, active] = own.fold([0, 0], |sum, slot| {
+            let [ready, active] = self.counts[*slot as usize];
+            [sum[0] + ready, sum[1] + active]
+        });
+        let again = usize::from(pool == Pool::Checks) * self.rechecks;
+        ready > 0 && active + again >= servers
+    }
+}
+
+#[derive(Clone, Copy, Default)]
+pub struct Load {
+    busy_ms: [[u64; POOLS]; SLOTS],
+    spells: [[u64; POOLS]; SLOTS],
+}
+
+impl Load {
+    pub fn of(rows: &[(usize, usize, u64, u64)]) -> Self {
+        let mut load = Self::default();
+        for &(slot, pool, busy_ms, spells) in rows {
+            assert!(slot < SLOTS && pool < POOLS);
+            assert!(spells > 0);
+            load.busy_ms[slot][pool] = busy_ms;
+            load.spells[slot][pool] = spells;
+        }
+        load
+    }
+
+    fn each(&self, slot: Slot, pool: Pool) -> u64 {
+        let busy_ms = self.busy_ms[slot as usize][pool as usize];
+        let spells = self.spells[slot as usize][pool as usize];
+        assert!(spells > 0 || busy_ms == 0);
+        let each = busy_ms.checked_div(spells).unwrap_or(0);
+        assert!(each <= busy_ms);
+        each
+    }
+
+    pub fn visits(&self, from: Slot, to: Slot, ms: u64) -> u64 {
+        let [from, to] = [from, to].map(|slot| self.spells[slot as usize][slot.pool() as usize]);
+        let share = (ms as u128 * to.min(from) as u128)
+            .checked_div(from as u128)
+            .unwrap_or(0) as u64;
+        assert!(share <= ms);
+        assert!(from > 0 || share == 0);
+        share
+    }
+
+    pub fn standing_ms(&self, line: &Queues, pool: Pool) -> u64 {
+        assert_ne!(pool, Pool::Seats);
+        assert!(line.servers.iter().all(|count| *count > 0));
+        let own = Slot::ALL.iter().filter(|slot| slot.pool() == pool);
+        let work = own.map(|slot| {
+            let jobs: usize = line.counts[*slot as usize].iter().sum();
+            jobs as u64 * self.each(*slot, pool)
+        });
+        let again = usize::from(pool == Pool::Checks) * line.rechecks;
+        work.sum::<u64>() + again as u64 * self.each(Slot::Merge, Pool::Checks)
+    }
+
+    fn drain_ms(&self, line: &Queues, path: &[Slot], next: Slot) -> u64 {
+        let pool = next.pool();
+        let servers = line.servers[pool as usize];
+        assert!(servers > 0);
+        assert!(!path.is_empty());
+        let coming = path.iter().map(|step| {
+            let active = line.counts[*step as usize][1] as u64;
+            self.visits(*step, next, active * self.each(next, pool))
+        });
+        (self.standing_ms(line, pool) + coming.sum::<u64>()) / servers as u64
+    }
+
+    fn is_late(&self, line: &Queues, slot: Slot, pool: Pool, until: Pool) -> bool {
+        assert_eq!(slot.pool(), Pool::Seats);
+        assert!(pool as usize <= until as usize);
+        let Some(((path, next), (whole, _))) = slot.path(pool).zip(slot.path(until)) else {
+            return false;
+        };
+        let lead = whole
+            .iter()
+            .map(|step| self.visits(slot, *step, self.each(*step, step.pool())));
+        let is_known = self.spells[slot as usize][Pool::Seats as usize] > 0;
+        is_known && line.is_full(pool) && self.drain_ms(line, path, next) > lead.sum::<u64>()
+    }
+
+    pub fn late(&self, line: &Queues) -> [bool; SLOTS] {
+        let ready = |slot: Slot| line.counts[slot as usize][0];
+        let is_late = |slot, pool| self.is_late(line, slot, pool, pool);
+        let is_stuck = self.is_late(line, Slot::Repair, Pool::Checks, Pool::Merge);
+        let feeds = ready(Slot::Merge) > 0 && !is_stuck;
+        let front = is_late(Slot::Front, Pool::Checks);
+        let only_fixes = ready(Slot::Judge) == 0 && ready(Slot::Repair) + ready(Slot::Review) > 0;
+        let mut late = [false; SLOTS];
+        late[Slot::Front as usize] = front && !(feeds && only_fixes);
+        late[Slot::Repair as usize] = front && feeds
+            || is_late(Slot::Repair, Pool::Checks)
+            || is_late(Slot::Repair, Pool::Merge);
+        late[Slot::Review as usize] = front && feeds || is_late(Slot::Review, Pool::Merge);
+        assert!(!late[Slot::Front as usize] || line.is_full(Pool::Checks));
+        assert!(!late[Slot::Judge as usize] && !late[Slot::Merge as usize]);
+        late
     }
 }
 

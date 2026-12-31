@@ -636,15 +636,12 @@ fn beside(case: Sample) -> Result<()> {
     Ok(())
 }
 
-fn crowded(case: Sample) -> Result<()> {
-    let dir = tempdir()?;
-    let repo = init(dir.path(), case)?;
-    intent::commit(&repo, MARK, Some("broken\n"))?;
-    pair::waiting(&repo, case)?;
-    let mut team = script::script(case)?;
-    let first = round(&repo, &mut team, true)?.context("missing round")?;
-    let id = first.ticket.id;
-    for nr in 1..=HELD {
+pub(super) fn more_fixes(repo: &Repo, id: u64, count: u64) -> Result<()> {
+    assert!((1..=HELD).contains(&count));
+    let last = repo.last_run()?;
+    assert!((1..=last).contains(&id));
+    for nr in 1..=count {
+        let offset = last - id + nr;
         let run = "INSERT INTO run (id, record, proof, written)
             SELECT id + ?2, json_set(record, '$.run.id', id + ?2), proof,
                 (SELECT max(written) + 1 FROM run)
@@ -653,9 +650,21 @@ fn crowded(case: Sample) -> Result<()> {
             SELECT kind, parent, words, body, same || ?2, added_by, after_ms, run + ?2
             FROM line WHERE kind = 'fix' AND run = ?1";
         for copy in [run, fix] {
-            assert_eq!(repo.write(copy, (id, nr))?, 1);
+            assert_eq!(repo.write(copy, (id, offset))?, 1);
         }
     }
+    Ok(())
+}
+
+fn crowded(case: Sample) -> Result<()> {
+    let dir = tempdir()?;
+    let repo = init(dir.path(), case)?;
+    intent::commit(&repo, MARK, Some("broken\n"))?;
+    pair::waiting(&repo, case)?;
+    let mut team = script::script(case)?;
+    let first = round(&repo, &mut team, true)?.context("missing round")?;
+    let id = first.ticket.id;
+    more_fixes(&repo, id, HELD)?;
     intent::commit(&repo, "other.ts", Some("export const other = 1\n"))?;
     let mut controller = Controller {
         repo: &repo,
@@ -669,8 +678,16 @@ fn crowded(case: Sample) -> Result<()> {
     intent::commit(&repo, MARK, Some("mended\n"))?;
     let sql = "UPDATE line SET after_ms = 0 WHERE kind = 'fix'";
     assert_eq!(repo.write(sql, [])? as u64, HELD + 1);
+    let another = "UPDATE line SET body = json_set(body, '$.attempts.held', 'Bun bun test')
+        WHERE kind = 'fix' AND run > ?1";
+    assert_eq!(repo.write(another, [id + HELD - 2])?, 2);
+    controller.options.flow = Some(Default::default());
     let woken = controller.pick(&mut held, team.models())?;
     assert_eq!(woken.map(|task| task.run), Some(id), "lost a held repair");
+    let sample = controller.options.flow.and_then(|cell| cell.into_inner());
+    let flow = sample.context("missing probe pressure")?;
+    assert_eq!(flow.counts[Slot::Verify as usize], [2, 0]);
+    assert_eq!(flow.held, HELD as usize - 1);
     Ok(())
 }
 

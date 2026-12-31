@@ -170,6 +170,7 @@ pub trait Workers {
 }
 
 pub struct Options<'a> {
+    pub servers: [usize; symbiote_core::schedule::POOLS],
     pub flow: Option<std::cell::OnceCell<Flow>>,
     pub can_ask: bool,
     pub checks: Option<bool>,

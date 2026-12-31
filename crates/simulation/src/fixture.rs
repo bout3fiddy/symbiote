@@ -199,7 +199,7 @@ const BASICS: [Scene; 6] = [
     ("concurrent work", recovery::queue_replay),
 ];
 
-const SCENES: [Scene; 76] = [
+const SCENES: [Scene; 78] = [
     ("git objects", objects::replay),
     ("subprocess pipes", pipes::replay),
     ("broken base", broken_base::replay),
@@ -233,6 +233,8 @@ const SCENES: [Scene; 76] = [
     ("mend turns", rollover::mend_turns_and_patch_error_replay),
     ("handoff", handoff::episodic_handoff_and_diff_replay),
     ("piles", piles::replay),
+    ("pressure from checks", piles::saturated_checks),
+    ("pressure from merges", piles::merge_backlog),
     ("pile behind existing test", piles::behind_existing),
     ("pile behind folder mismatch", piles::behind_folder),
     ("pile votes per bug", piles::split_votes),
@@ -613,6 +615,7 @@ fn later() -> Result<u64> {
 
 fn hunting(hunts_per_day: u32) -> Options<'static> {
     Options {
+        servers: [1; 3],
         flow: None,
         can_ask: true,
         checks: None,

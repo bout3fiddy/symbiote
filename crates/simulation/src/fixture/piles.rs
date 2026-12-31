@@ -2557,6 +2557,240 @@ fn search(repo: &Repo, rule_by: &str, path: &str, title: &str) -> Result<()> {
     Ok(())
 }
 
+pub(super) fn saturated_checks() -> Result<()> {
+    use symbiote_core::schedule::Slot;
+
+    let dir = tempdir()?;
+    let repo = project(dir.path(), SOURCE, &ordinary()[..2])?;
+    commit(&repo, "other.ts", Some(SOURCE))?;
+    prove(&repo, &mut Hands::default(), 2)?;
+    assert_eq!(first_with(&repo, hunting(0))?, (Repair, 2));
+    let mut controller = Controller {
+        repo: &repo,
+        options: options(),
+        emit: &mut |_| {},
+    };
+    let mut held = Held::new();
+    let check = controller.pick(&mut held, MODELS)?.context("no check")?;
+    assert_eq!(check.resource().map(|r| r.0), Some(Slot::Verify));
+    tell(&repo, SOURCE, &ordinary()[2..])?;
+    let spells = "INSERT INTO spell VALUES (?1, 0, 0, 10, 1), (?1, 4, 1, 100, 1),
+        (1, 0, 0, 10000000, 1)";
+    assert_eq!(repo.write(spells, [symbiote_engine::now_ms()?])?, 3);
+    controller.options.checks = Some(false);
+    controller.options.hunts = Hunts::Balance(2);
+    controller.options.flow = Some(Default::default());
+    assert!(controller.pick(&mut held, MODELS)?.is_none());
+    let flow = controller
+        .options
+        .flow
+        .take()
+        .and_then(|cell| cell.into_inner());
+    let flow = flow.context("no check sample")?;
+    assert_eq!(flow.counts[Slot::Prove as usize], [1, 0]);
+    assert_eq!(flow.counts[Slot::Verify as usize], [0, 1]);
+    assert!(flow.late[Slot::Front as usize]);
+    priority_hunts(&repo)?;
+    check_turns(&repo, check.run)?;
+    let id = check.run;
+    let hunt = controller
+        .pick(&mut held, MODELS)?
+        .context("no ordinary hunt")?;
+    assert_eq!(hunt.resource().map(|r| r.0), Some(Slot::Front));
+    assert_eq!(repo.recover(&|run| *run == id)?, [hunt.run]);
+    assert!(held.remove(&hunt.run).is_some());
+    wake(&repo)?;
+    controller.options.flow = Some(Default::default());
+    assert!(
+        controller.pick(&mut held, MODELS)?.is_none(),
+        "resumed while full"
+    );
+    assert!(controller.work(check, &mut Hands::default())?.is_continue());
+    assert!(held.remove(&id).is_some());
+    controller.options.flow = Some(Default::default());
+    let task = controller
+        .pick(&mut held, MODELS)?
+        .context("did not wake")?;
+    assert_eq!(task.resource().map(|r| r.0), Some(Slot::Front));
+    assert_eq!(task.run, hunt.run);
+    let flow = controller.options.flow.and_then(|cell| cell.into_inner());
+    assert!(!flow.context("no wake sample")?.late[Slot::Front as usize]);
+    Ok(())
+}
+
+fn check_turns(source: &Repo, active: u64) -> Result<()> {
+    let base = tempdir()?;
+    let queue = duplicate(&source.root, base.path())?;
+    broken_base::more_fixes(&queue, active, 4)?;
+    for starts in 0..8 {
+        let dir = tempdir()?;
+        let repo = duplicate(&queue.root, dir.path())?;
+        let mut controller = Controller {
+            repo: &repo,
+            options: Options {
+                flow: Some(Default::default()),
+                can_ask: false,
+                ..options()
+            },
+            emit: &mut |_| {},
+        };
+        controller.options.check_turn(starts);
+        let task = controller
+            .pick(&mut Held::new(), MODELS)?
+            .context("no check")?;
+        let flow = controller.options.flow.and_then(|cell| cell.into_inner());
+        let flow = flow.context("no check pressure")?;
+        assert_eq!(flow.counts[1], [1, 0]);
+        assert_eq!(flow.counts[4], [4, 1]);
+        assert!(flow.late[0]);
+        let expected = if starts % 2 == 0 { Verify } else { Prove };
+        let working = repo.working()?;
+        let job = working.iter().find(|job| job.id == task.run);
+        assert_eq!(job.context("no active check")?.action, expected);
+    }
+    Ok(())
+}
+
+fn priority_hunts(source: &Repo) -> Result<()> {
+    use symbiote_core::line::Rank;
+
+    for rank in [Rank::Urgent, Rank::Report, Rank::Asked] {
+        let dir = tempdir()?;
+        let repo = duplicate(&source.root, dir.path())?;
+        if rank == Rank::Asked {
+            repo.add_row(&Draft {
+                parent: None,
+                words: "Check the upper bound.".into(),
+                body: Body::rule(None, Severity::Medium, vec![]),
+                added_by: "agent".into(),
+                run: None,
+            })?;
+        } else {
+            report(&repo, "The upper bound is ignored", Some("other.ts"), None)?;
+            if rank == Rank::Urgent {
+                let sql = "UPDATE line SET body = json_set(body, '$.harm', 'critical')
+                    WHERE kind = 'bug' AND added_by = 'agent'";
+                assert_eq!(repo.write(sql, [])?, 1);
+            }
+        }
+        let rows = repo.offered(later()?)?;
+        assert!(
+            rows.iter()
+                .any(|row| row.step == Action::Find && row.turn() == rank)
+        );
+        let mut controller = Controller {
+            repo: &repo,
+            options: Options {
+                flow: Some(Default::default()),
+                checks: Some(false),
+                ..options()
+            },
+            emit: &mut |_| {},
+        };
+        let next = controller.pick(&mut Held::new(), MODELS)?;
+        let task = next.context("priority hunt held")?;
+        assert!(
+            repo.working()?
+                .iter()
+                .any(|w| w.id == task.run && w.action == Action::Find)
+        );
+        let flow = controller.options.flow.and_then(|cell| cell.into_inner());
+        assert!(flow.context("no pressure")?.late[0]);
+    }
+    Ok(())
+}
+
+pub(super) fn merge_backlog() -> Result<()> {
+    let dir = tempdir()?;
+    let repo = stocked(dir.path(), &[2, 2, 2, 2], None)?;
+    age(&repo, 61)?;
+    crate::delivery::preflight(&repo)?;
+    let mut hands = Hands {
+        chunks: true,
+        ..Hands::default()
+    };
+    let mut control = Controller {
+        repo: &repo,
+        options: hunting(0),
+        emit: &mut |_| {},
+    };
+    for _ in 0..2 {
+        let run = control.round(&mut hands)?.context("no approval")?;
+        assert_eq!(run.outcome, Outcome::Ready);
+    }
+    let busy = "UPDATE line SET body = json_set(body, '$.phase',
+        json_object('checking', body ->> '$.commit'))
+        WHERE id = (SELECT min(id) FROM line WHERE kind = 'approval')";
+    assert_eq!(repo.write(busy, [])?, 1);
+    for action in [Repair, Verify, Prove] {
+        if action == Prove {
+            tell(&repo, MANY, &[("const", Severity::Medium)])?;
+            control.options.hunts = Hunts::Lead;
+        }
+        let next = control.pick(&mut Held::new(), MODELS)?.context("no step")?;
+        assert_eq!(repo.working()?[0].action, action);
+        assert!(control.work(next, &mut hands)?.is_continue());
+    }
+    let spell = "INSERT INTO spell VALUES (?1, 6, 2, 1000000, 1)";
+    assert_eq!(repo.write(spell, [symbiote_engine::now_ms()?])?, 1);
+    let mut held = Held::new();
+    control.options.hunts = Hunts::Balance(1);
+    for action in [Action::Judge, Repair, Review] {
+        control.options.flow = Some(Default::default());
+        let next = control.pick(&mut held, MODELS)?.context("idle seat")?;
+        let working = repo.working()?;
+        let job = working.iter().find(|job| job.id == next.run);
+        assert_eq!(job.context("no active seat")?.action, action);
+        if action == Action::Judge {
+            let flow = control
+                .options
+                .flow
+                .take()
+                .and_then(|cell| cell.into_inner());
+            let flow = flow.context("no merge sample")?;
+            assert_eq!(flow.counts[6], [1, 1]);
+            assert_eq!(flow.counts[3][0], 1);
+            assert_eq!(flow.counts[5][0], 1);
+            assert!(flow.late[3] && flow.late[5]);
+            upstream_hunt(&repo)?;
+        }
+    }
+    Ok(())
+}
+
+fn upstream_hunt(source: &Repo) -> Result<()> {
+    for paused in [false, true] {
+        let dir = tempdir()?;
+        let repo = duplicate(&source.root, dir.path())?;
+        if paused {
+            let pause = "INSERT INTO next (run, record) SELECT run, body FROM line
+                WHERE kind = 'fix' AND state = 'waiting'";
+            assert_eq!(repo.write(pause, [])?, 1);
+            let close = "UPDATE line SET state = 'done', outcome = 'interrupted'
+                WHERE kind = 'fix' AND state = 'waiting'";
+            assert_eq!(repo.write(close, [])?, 1);
+        }
+        let mut control = Controller {
+            repo: &repo,
+            options: Options {
+                flow: Some(Default::default()),
+                hunts: Hunts::Balance(1),
+                ..hunting(9)
+            },
+            emit: &mut |_| {},
+        };
+        let task = control.pick(&mut Held::new(), MODELS)?.context("no hunt")?;
+        let working = repo.working()?;
+        let job = working.iter().find(|job| job.id == task.run);
+        assert_eq!(job.context("missing hunt")?.action, Action::Hunt);
+        let flow = control.options.flow.and_then(|cell| cell.into_inner());
+        let flow = flow.context("no merge sample")?;
+        assert_eq!(flow.counts[5], [1, 0]);
+        assert!(flow.late[3] && flow.late[5]);
+    }
+    Ok(())
+}
+
 fn checker_priority() -> Result<()> {
     use symbiote_core::schedule::{Demand, ordinary_turn};
     for (harm, expected) in [(Severity::Medium, Verify), (Severity::Critical, Prove)] {
@@ -2689,7 +2923,10 @@ fn stocked(root: &Path, sizes: &[usize], harm: Option<Severity>) -> Result<Repo>
     let source = lines.collect::<String>();
     let repo = project(root, MANY, &[])?;
     let mut left = titles.iter();
-    for (path, size) in ["range.ts", "b/other.ts", "c/third.ts"].iter().zip(sizes) {
+    for (path, size) in ["range.ts", "b/other.ts", "c/third.ts", "d/fourth.ts"]
+        .iter()
+        .zip(sizes)
+    {
         commit(&repo, path, Some(&source))?;
         for title in left.by_ref().take(*size) {
             tell(&repo, &source, &[(title, Severity::Medium)])?;

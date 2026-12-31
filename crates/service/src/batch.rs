@@ -439,8 +439,7 @@ impl<H: Host> Pool<'_, H> {
         let servers = [share.max(1), flight.checks.max(1), 1];
         if checks < flight.checks {
             let next = self.control(|control| {
-                control.options.checks = Some(true);
-                control.options.turn = ordinary_turn(watch.checks);
+                control.options.check_turn(watch.checks);
                 self.observed(control, &mut watch.held, hunters, servers)
             })?;
             if next.is_some() {
@@ -493,6 +492,7 @@ impl<H: Host> Pool<'_, H> {
         assert_eq!(servers[2], 1);
         assert!(servers.iter().all(|n| (1..=TASKS_MAX).contains(n)));
         let turn = control.options.turn;
+        control.options.servers = servers;
         control.options.flow = Some(Default::default());
         let next = control.pick(held, hunters)?;
         if let Some(flow) = control
@@ -504,6 +504,7 @@ impl<H: Host> Pool<'_, H> {
             let chosen = next.as_ref().and_then(Task::resource);
             self.service.host.report(json!({
                 "event": "flow", "at_ms": flow.at_ms, "flows": flow.counts, "servers": servers,
+                "rechecks": flow.rechecks, "held": flow.held, "late": flow.late,
                 "turn": turn, "checks": control.options.checks, "picked": next.is_some(),
                 "slot": chosen.map(|(slot, _)| slot as u8),
                 "pool": chosen.map(|(_, pool)| pool as u8),
@@ -523,6 +524,7 @@ impl<H: Host> Pool<'_, H> {
         act(&mut Controller {
             repo,
             options: Options {
+                servers: [1; 3],
                 flow: None,
                 can_ask: false,
                 checks: None,

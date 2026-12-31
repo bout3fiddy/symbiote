@@ -1035,6 +1035,10 @@ fn single(case: Sample) -> Result<()> {
         assert_eq!(servers[1..], [1, 1]);
         let counts: [[usize; 2]; 7] = serde_json::from_value(flow["flows"].clone())?;
         assert_eq!(counts[0][0], 0);
+        let late: [bool; 7] = serde_json::from_value(flow["late"].clone())?;
+        assert!(!late[2] && !late[6]);
+        assert_eq!(flow["held"], 0);
+        assert_eq!(flow["rechecks"], 0);
         assert!(flow["at_ms"].as_u64().is_some_and(|at| at > 0));
     }
     let landed = told.iter().filter(|told| told["event"] == "landed");

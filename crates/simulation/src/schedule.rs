@@ -16,7 +16,86 @@ pub(super) fn replay() {
     batch_limits();
     crowded_wave();
     check_pressure();
+    queue_pressure();
+    predicted_visits();
     retry_delays();
+}
+
+fn predicted_visits() {
+    use symbiote_core::schedule::{Load, Pool, Queues, SLOTS, Slot::*};
+
+    let load = Load::of(&[
+        (0, 0, 400, 4),
+        (1, 1, 240, 4),
+        (5, 0, 15, 3),
+        (6, 2, 900, 9),
+    ]);
+    assert_eq!(load.visits(Front, Review, u64::MAX), u64::MAX / 4 * 3 + 2);
+    assert_eq!(load.visits(Review, Merge, u64::MAX), u64::MAX);
+    assert_eq!(load.visits(Review, Merge, 600), 600);
+    assert_eq!(load.visits(Judge, Review, 600), 0);
+    let mut line = Queues {
+        counts: [[0; 2]; SLOTS],
+        rechecks: 0,
+        servers: [4, 2, 1],
+    };
+    line.counts[Prove as usize] = [1, 2];
+    line.counts[Review as usize] = [0, 6];
+    assert_eq!(load.standing_ms(&line, Pool::Checks), 180);
+    assert!(!load.late(&line)[Front as usize]);
+    line.counts[Front as usize][1] = 1;
+    assert!(load.late(&line)[Front as usize]);
+    line.counts[Prove as usize][0] = 0;
+    assert!(!line.is_full(Pool::Checks));
+    assert!(!load.late(&line)[Front as usize]);
+}
+
+fn queue_pressure() {
+    use symbiote_core::schedule::{Load, Pool, Queues, SLOTS, Slot::*};
+
+    let load = Load::of(&[
+        (0, 0, 50, 1),
+        (1, 1, 60, 1),
+        (3, 0, 150, 1),
+        (4, 1, 40, 1),
+        (5, 0, 10, 1),
+        (6, 1, 80, 2),
+        (6, 2, 900, 3),
+    ]);
+    let mut line = Queues {
+        counts: [[0; 2]; SLOTS],
+        rechecks: 1,
+        servers: [4, 1, 1],
+    };
+    line.counts[Prove as usize] = [1, 0];
+    assert!(line.is_full(Pool::Checks));
+    assert_eq!(load.standing_ms(&line, Pool::Checks), 100);
+    assert!(load.late(&line)[Front as usize]);
+    line.counts[Merge as usize] = [2, 0];
+    assert!(!line.is_full(Pool::Merge));
+    line.counts[Repair as usize] = [1, 0];
+    let yields = [false, false, false, true, false, true, false];
+    assert_eq!(load.late(&line), yields);
+    line.counts[Judge as usize] = [1, 0];
+    assert!(load.late(&line)[Front as usize]);
+    line.counts[Judge as usize] = [0, 0];
+    line.rechecks = 0;
+    line.counts[Merge as usize][1] = 1;
+    assert_eq!(load.standing_ms(&line, Pool::Merge), 900);
+    assert_eq!(load.standing_ms(&line, Pool::Checks), 60);
+    assert_eq!(load.late(&line), yields);
+    line.counts[Verify as usize] = [0, 1];
+    line.counts[Prove as usize][0] = 8;
+    assert_eq!(
+        load.late(&line),
+        [true, false, false, true, false, true, false]
+    );
+    for servers in 2..=WORKERS_MAX {
+        line.servers[1] = servers;
+        assert!(!line.is_full(Pool::Checks));
+        assert_eq!(load.late(&line), yields);
+    }
+    assert_eq!(Load::default().late(&line), [false; SLOTS]);
 }
 
 fn crowded_wave() {
