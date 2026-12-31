@@ -14,14 +14,51 @@ reserve_mb=1536
 ended=/run/copy-idle.ended
 checks=/run/copy-checks.lock
 memory=infinity
+oom=kill
+oom_pref=none
 guard='
-"$@"
-status=$?
 group=$(sed -n "s|^0::||p" /proc/self/cgroup)
-peak=/sys/fs/cgroup$group/memory.peak
-if [ -n "$group" ] && [ -r "$peak" ]; then
-    read -r bytes <"$peak" && logger -t copy -- "${group##*/} peak_bytes=$bytes exit=$status"
+group=/sys/fs/cgroup${group:-/none}
+peak=0 status=0 more=
+if [ "$0" = - ]; then
+    "$@" || status=$?
+else
+    used=$(mktemp /run/copy-used.XXXXXX) || exit 75
+    exec 3>"$used" 4<"$used"
+    rm -f "$used"
+    echo 1 >"$group/memory.oom.group"
+    echo -1000 >/proc/self/oom_score_adj
+    (
+        trap "kill \$nap; exit 0" TERM
+        most=0
+        while :; do
+            sleep 1 &
+            nap=$!
+            wait "$nap"
+            echo 1 >"$group/memory.oom.group"
+            now=$(awk "
+                /^(anon|shmem|kernel_stack|pagetables|slab_unreclaimable) / { sum += \$2 }
+                END { printf \"%.0f\", sum }" "$group/memory.stat")
+            [ "${now:-0}" -le "$most" ] || { most=$now && echo "$most" >&3; }
+        done
+    ) </dev/null >/dev/null 2>&1 4<&- 6<&- 7<&- 9<&- &
+    sampler=$!
+    /bin/sh -c "echo \$0 >/proc/self/oom_score_adj; exec \"\$@\"" "$0" "$@" 3>&- 4<&- ||
+        status=$?
+    kill "$sampler" 2>/dev/null || :
+    wait "$sampler" 2>/dev/null || :
 fi
+[ ! -r "$group/memory.peak" ] || read -r peak <"$group/memory.peak"
+if [ "$0" != - ]; then
+    held=$(tail -n 1 <&4)
+    held=${held:-$peak}
+    own=0
+    events=$group/memory.events.local
+    [ ! -r "$events" ] || own=$(awk "\$1 == \"oom\" { print \$2 }" "$events")
+    more=" held_bytes=$held own_oom=${own:-0}"
+fi
+[ "$peak" = 0 ] || logger -t copy -- "${group##*/} peak_bytes=$peak$more exit=$status"
+[ -z "$more" ] || printf "\nsymbiote:memory %s %s %s\n" "$held" "$peak" "${own:-0}"
 exit "$status"'
 owner=-
 
@@ -73,21 +110,27 @@ is_base() {
     [ "$(btrfs property get -ts "$1" ro)" = ro=true ]
 }
 
-check_memory() {
+check_room() {
+    owner=0 oom=continue oom_pref=avoid
+    case $1 in SYMBIOTE_BYTES=*) memory=${1#*=} ;; *) return 0 ;; esac
+    case $memory in "" | 0* | *[!0-9]* | ????????????????*) usage ;; esac
     file=/sys/fs/cgroup/checks.slice/memory.max
-    [ -r "$file" ] || return 0
-    read -r limit <"$file" || return 0
+    [ -r "$file" ] && read -r limit <"$file" || return 0
     case $limit in "" | *[!0-9]*) return 0 ;; esac
     usable=$((limit - 512 * 1024 * 1024))
-    [ "$usable" -gt 0 ] || return 0
-    slots=$((usable / (4 * 1024 * 1024 * 1024)))
-    [ "$slots" -gt 0 ] || slots=1
-    memory=$((usable / slots))
+    [ "$memory" -lt "$usable" ] || return 0
+    owner=$((1000 - memory * 1000 / usable))
+    [ "$owner" -le 250 ] || oom_pref=none
 }
 
 run() {
     slice=$1 name=$2 copy=$3 net=$4 secs=$5
     shift 5
+    if [ "$verb" = check ]; then
+        check_room "$1"
+        [ "$memory" = infinity ] || shift
+        [ $# -gt 0 ] || usage
+    fi
     case $secs in
         "" | 0* | *[!0-9]* | ??????*) usage ;;
     esac
@@ -114,7 +157,8 @@ run() {
     tools=$own:/opt/tools/bin:/opt/tools/node/bin:/usr/local/cargo/bin:/usr/local/go/bin
     exec systemd-run --quiet --scope --collect --slice="$slice" \
         -p "MemoryMax=$memory" --unit="copy-$name.$$" \
-        -p TimeoutStopSec=5 -p TasksMax=2048 -p OOMPolicy=kill -- \
+        -p TimeoutStopSec=5 -p TasksMax=2048 \
+        -p "OOMPolicy=$oom" -p "ManagedOOMPreference=$oom_pref" -- \
         /bin/sh -c "$guard" "$owner" \
         timeout --kill-after=5 "$secs" \
         bwrap --unshare-ipc --unshare-pid --unshare-uts --unshare-cgroup \
@@ -202,7 +246,6 @@ case "$verb $#" in
             run) slice=agents ;;
             check)
                 slice=checks
-                check_memory
                 exec 7>>"$checks"
                 flock --shared 7
                 touch "$ended"

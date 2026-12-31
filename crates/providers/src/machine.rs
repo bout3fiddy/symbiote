@@ -5,12 +5,16 @@ use sha2::{Digest, Sha256};
 use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::fs::File;
+use std::ops::ControlFlow;
 use std::os::unix::fs::FileExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
-use symbiote_core::schedule::{CheckResult, CheckWindow};
+use symbiote_core::schedule::{
+    CHECK_BYTES_END, CHECK_MARGIN_BYTES, CheckPlace, CheckResult, CheckRoom, CheckWindow, REACHES,
+    Reach, WORKERS_MAX, check_limit, check_need, learned_peak,
+};
 use symbiote_engine::process::{self, KILLED, Ran, TIMED_OUT, is_gone};
 use symbiote_engine::{
     Lease, Origin, Plan, RUNNER, Snapshot, forget_closed, open_copies, open_runs, storage_home,
@@ -85,6 +89,9 @@ const CHECK: &str = "set -e; umask 022
     rm -rf \"$new\" \"$new.index\"; exec python3 .symbiote-run.py";
 const RESOLVE: &str = "set -e; cat >.symbiote-resolve.py; python3 -I .symbiote-resolve.py";
 const RESOLVED_BYTES_MAX: usize = 4 * 1024 * 1024;
+const MEMORY: &[u8] = b"\nsymbiote:memory ";
+const MEMORY_LINE_MAX: usize = 128;
+const PEAKS_BYTES: usize = REACHES * 8;
 const _: () = {
     assert!(RUNNER.len() == ".symbiote-run.py".len());
     assert!(WAIT_SECS < VERB_SECS);
@@ -93,6 +100,8 @@ const _: () = {
     assert!(SPARE_BYTES > 0);
     assert!(SPARE_BYTES < ROOM_BYTES);
     assert!(ROOM_BYTES < TARGET_BYTES);
+    assert!(PEAKS_BYTES == 32);
+    assert!(MEMORY_LINE_MAX > MEMORY.len());
 };
 
 static NEXT: AtomicU64 = AtomicU64::new(0);
@@ -182,10 +191,18 @@ pub(crate) struct Limits {
     pub is_online: bool,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Used {
+    pub held: u64,
+    pub own_oom: u64,
+}
+
 pub(crate) struct Copy<'a> {
     machine: &'a dyn Machine,
     pub name: String,
     pub verb: &'static str,
+    pub limit: Option<u64>,
+    pub used: Cell<Option<Used>>,
 }
 
 pub(crate) fn digest(value: &Value) -> String {
@@ -253,6 +270,8 @@ impl<'a> Copy<'a> {
             machine,
             name,
             verb: "run",
+            limit: None,
+            used: Cell::new(None),
         }
     }
 
@@ -289,12 +308,16 @@ impl<'a> Copy<'a> {
             secs,
             is_online,
         } = limits;
+        let is_check = self.verb == "check";
+        assert!(!is_check || tail == 0);
+        let spare = if is_check { MEMORY_LINE_MAX } else { 0 };
         let net = ["off", "on"][usize::from(is_online)];
         let shown = secs.to_string();
-        let args = [
-            self.verb, &self.name, net, &shown, "bash", "-c", START, "bash", command,
-        ];
-        let kept = [head + STARTED.len(), tail];
+        let bound = self.limit.map(|bytes| format!("SYMBIOTE_BYTES={bytes}"));
+        let mut args = vec![self.verb, &self.name, net, &shown];
+        args.extend(bound.as_deref().filter(|_| is_check));
+        args.extend(["bash", "-c", START, "bash", command]);
+        let kept = [head + STARTED.len() + spare, tail.max(spare)];
         let ran = self.machine.call(&args, input, kept, secs + WAIT_SECS);
         let mut ran = ran.context(MACHINE)?;
         let is_fault = String::from_utf8_lossy(&ran.head).contains(FAULT);
@@ -304,6 +327,9 @@ impl<'a> Copy<'a> {
         ensure!(ran.head.starts_with(STARTED), MACHINE);
         ran.head.drain(..STARTED.len());
         ran.size -= STARTED.len();
+        if is_check {
+            self.used.set(report(&mut ran, head));
+        }
         assert!(ran.head.len() <= head);
         assert!(ran.head.len() <= ran.size);
         if ran.code != 0 && free(self.machine)? < SPARE_BYTES {
@@ -708,14 +734,72 @@ pub fn tidy(machine: &dyn Machine, project: &str, run: Option<u64>) -> Result<()
     Ok(())
 }
 
-fn window(home: &Path, turns: usize) -> Result<(File, CheckWindow)> {
-    assert!(home.is_absolute());
-    let file = File::options()
+fn reported(bytes: &[u8]) -> Option<(usize, Used)> {
+    assert!(MEMORY_LINE_MAX > MEMORY.len());
+    let start = bytes.len().saturating_sub(MEMORY_LINE_MAX);
+    assert!(start <= bytes.len());
+    let end = &bytes[start..];
+    let offset = end.windows(MEMORY.len()).rposition(|part| part == MEMORY)?;
+    let rest = end[offset + MEMORY.len()..].strip_suffix(b"\n")?;
+    if !rest
+        .iter()
+        .all(|byte| byte.is_ascii_digit() || *byte == b' ')
+    {
+        return None;
+    }
+    let mut parts = std::str::from_utf8(rest).ok()?.split(' ');
+    let held = parts.next()?.parse().ok()?;
+    let _peak: u64 = parts.next()?.parse().ok()?;
+    let own_oom = parts.next()?.parse().ok()?;
+    parts
+        .next()
+        .is_none()
+        .then_some((start + offset, Used { held, own_oom }))
+}
+
+pub fn report(ran: &mut Ran, head: usize) -> Option<Used> {
+    assert!(ran.head.len() <= ran.size);
+    if ran.size == ran.head.len() + ran.tail.len() {
+        ran.head.append(&mut ran.tail);
+    }
+    let end = if ran.tail.is_empty() {
+        &mut ran.head
+    } else {
+        &mut ran.tail
+    };
+    let found = reported(end);
+    if let Some((at, _)) = found {
+        ran.size -= end.len() - at;
+        end.truncate(at);
+    }
+    ran.tail.clear();
+    ran.head.truncate(head);
+    assert!(ran.head.len() <= head);
+    assert!(ran.head.len() <= ran.size);
+    found.map(|(_, used)| used)
+}
+
+fn kept_file(path: &Path) -> Result<File> {
+    assert!(path.is_absolute());
+    assert!(path.file_name().is_some());
+    Ok(File::options()
         .create(true)
         .truncate(false)
         .read(true)
         .write(true)
-        .open(home.join("check-window.lock"))?;
+        .open(path)?)
+}
+
+fn usable_bytes(limit: u64) -> u64 {
+    let usable = limit.saturating_sub(CHECK_MARGIN_BYTES);
+    assert!(usable <= limit);
+    assert!(usable == 0 || usable + CHECK_MARGIN_BYTES == limit);
+    usable
+}
+
+fn window(home: &Path, turns: usize) -> Result<(File, CheckWindow)> {
+    assert!(home.is_absolute());
+    let file = kept_file(&home.join("check-window.lock"))?;
     file.lock()?;
     let mut saved = [0; 2];
     let count = file.read_at(&mut saved, 0)?;
@@ -723,62 +807,243 @@ fn window(home: &Path, turns: usize) -> Result<(File, CheckWindow)> {
     Ok((file, CheckWindow::load(saved, turns)))
 }
 
-pub fn check_slots(machine: &dyn Machine) -> Result<usize> {
+fn peaks_file(home: &Path, project: &str) -> Result<File> {
+    assert!(home.is_absolute());
+    assert!(!project.is_empty());
+    let name = format!("check-peaks-{}.lock", digest(&json!(project)));
+    let file = kept_file(&home.join(name))?;
+    file.lock()?;
+    Ok(file)
+}
+
+fn read_peaks(file: &File) -> Result<[Option<u64>; REACHES]> {
+    let mut saved = [0; PEAKS_BYTES];
+    let count = file.read_at(&mut saved, 0)?;
+    assert!(count <= saved.len());
+    if count < saved.len() {
+        return Ok([None; REACHES]);
+    }
+    let peaks = std::array::from_fn(|at| {
+        let bytes = u64::from_le_bytes(saved[at * 8..(at + 1) * 8].try_into().expect("peak"));
+        (bytes > 0 && bytes < CHECK_BYTES_END).then_some(bytes)
+    });
+    assert!(
+        peaks
+            .iter()
+            .flatten()
+            .all(|&b| b > 0 && b < CHECK_BYTES_END)
+    );
+    Ok(peaks)
+}
+
+fn project_peak(home: &Path, project: &str, reach: Reach) -> Result<Option<u64>> {
+    assert!((reach as usize) < REACHES);
+    let file = peaks_file(home, project)?;
+    let peaks = read_peaks(&file)?;
+    assert!(peaks[reach as usize].is_none_or(|b| b < CHECK_BYTES_END));
+    Ok(peaks[reach as usize])
+}
+
+fn learn_peak(home: &Path, project: &str, reach: Reach, sample: u64, smooth: bool) -> Result<()> {
+    assert!(sample > 0);
+    assert!((reach as usize) < REACHES);
+    let file = peaks_file(home, project)?;
+    let mut peaks = read_peaks(&file)?;
+    let prev = peaks[reach as usize];
+    let next = if smooth {
+        learned_peak(prev, sample)
+    } else {
+        prev.map_or(sample, |prev| prev.max(sample))
+    };
+    if next == 0 || next >= CHECK_BYTES_END {
+        return Ok(());
+    }
+    peaks[reach as usize] = Some(next);
+    let mut saved = [0; PEAKS_BYTES];
+    for (at, value) in peaks.into_iter().enumerate() {
+        saved[at * 8..(at + 1) * 8].copy_from_slice(&value.unwrap_or(0).to_le_bytes());
+    }
+    file.write_all_at(&saved, 0)?;
+    Ok(())
+}
+
+fn read_place(file: &File, usable: u64) -> Result<CheckPlace> {
+    let mut raw = [0; 17];
+    let count = file.read_at(&mut raw, 0)?;
+    assert!(count <= raw.len());
+    let place = CheckPlace::load(&raw[..count], usable);
+    assert!(place.bytes > 0);
+    Ok(place)
+}
+
+fn write_place(file: &File, place: CheckPlace) -> Result<()> {
+    assert!(place.bytes > 0);
+    let saved = place.save();
+    assert_eq!(saved.len(), 17);
+    file.write_all_at(&saved, 0)?;
+    Ok(())
+}
+
+fn scan(home: &Path, turns: usize, skip: Option<usize>, usable: u64) -> Result<Vec<CheckPlace>> {
+    assert!(home.is_absolute());
+    assert!((1..=WORKERS_MAX).contains(&turns));
+    let mut places = Vec::with_capacity(turns);
+    for place in 0..turns {
+        if skip == Some(place) {
+            continue;
+        }
+        let file = kept_file(&home.join(format!("check-{place}.lock")))?;
+        let view = file.try_clone()?;
+        if Lease::of(file)?.is_none() {
+            places.push(read_place(&view, usable)?);
+        }
+    }
+    assert!(places.len() <= turns);
+    Ok(places)
+}
+
+struct Turn {
+    _lease: Lease,
+    file: File,
+    place: usize,
+    own: CheckPlace,
+    usable: u64,
+    seen: usize,
+}
+
+fn claim(home: &Path, turns: usize, usable: u64, need: u64) -> Result<Option<Turn>> {
+    assert!(home.is_absolute());
+    assert!((1..=WORKERS_MAX).contains(&turns));
+    let line = kept_file(&home.join("check.lock"))?;
+    line.lock()?;
+    let (_gate, current) = window(home, turns)?;
+    let mut free = None;
+    let mut highest = 0u64;
+    for place in 0..turns {
+        let file = kept_file(&home.join(format!("check-{place}.lock")))?;
+        let view = file.try_clone()?;
+        if let Some(lease) = Lease::of(file)? {
+            free.get_or_insert((lease, view, place));
+        } else {
+            highest = highest.max(read_place(&view, usable)?.ticket);
+        }
+    }
+    let Some((lease, file, place)) = free else {
+        return Ok(None);
+    };
+    let own = CheckPlace {
+        ticket: highest.saturating_add(1),
+        bytes: need.clamp(1, usable.max(1)),
+        is_running: false,
+    };
+    write_place(&file, own)?;
+    assert!(place < turns);
+    Ok(Some(Turn {
+        _lease: lease,
+        file,
+        place,
+        own,
+        usable,
+        seen: current.cap(),
+    }))
+}
+
+fn starts(
+    machine: &dyn Machine,
+    home: &Path,
+    turns: usize,
+    turn: &mut Turn,
+    need: u64,
+) -> Result<bool> {
+    assert!(!turn.own.is_running);
+    assert!(turn.place < turns);
+    let (_gate, current) = window(home, turns)?;
+    let (free, limit) = machine.check_room();
+    let usable = usable_bytes(limit);
+    let places = scan(home, turns, Some(turn.place), usable)?;
+    turn.usable = usable;
+    turn.seen = current.cap();
+    turn.own.bytes = need.clamp(1, usable.max(1));
+    let room = CheckRoom {
+        places: &places,
+        usable,
+        free,
+        cap: turn.seen,
+    };
+    turn.own.is_running = room.admits(&turn.own);
+    write_place(&turn.file, turn.own)?;
+    Ok(turn.own.is_running)
+}
+
+pub fn check_slots(machine: &dyn Machine, project: &str) -> Result<usize> {
+    assert!(!project.is_empty());
+    let home = machine.check_home()?;
     let turns = symbiote_engine::check_turns()?;
-    let (_, current) = window(&machine.check_home()?, turns)?;
-    let (available, limit) = machine.check_room();
-    let slots = current.reserved(available, limit);
-    assert!(slots > 0);
-    assert!(slots <= turns);
+    let named = project_peak(&home, project, Reach::Named)?;
+    let (_gate, current) = window(&home, turns)?;
+    let (free, limit) = machine.check_room();
+    let usable = usable_bytes(limit);
+    let places = scan(&home, turns, None, usable)?;
+    let room = CheckRoom {
+        places: &places,
+        usable,
+        free,
+        cap: current.cap(),
+    };
+    let slots = room.slots(check_need(named, usable));
+    assert!((1..=turns).contains(&slots));
     Ok(slots)
 }
 
-fn turn(machine: &dyn Machine) -> Result<(Lease, usize, usize)> {
+fn turn(machine: &dyn Machine, need: u64) -> Result<Turn> {
     let home = machine.check_home()?;
     let turns = symbiote_engine::check_turns()?;
-    assert!(turns > 0);
-    let line = File::create(home.join("check.lock"))?;
-    line.lock()?;
+    assert!((1..=WORKERS_MAX).contains(&turns));
+    assert!(need > 0);
+    let mut held = None;
     for _ in 0..TURN_POLLS_MAX {
-        let mut busy = 0;
-        let mut free = None;
-        for place in 0..turns {
-            let turn = File::create(home.join(format!("check-{place}.lock")))?;
-            if let Some(lease) = Lease::of(turn)? {
-                free.get_or_insert((lease, place));
-            } else {
-                busy += 1;
+        if held.is_none() {
+            let usable = usable_bytes(machine.check_room().1);
+            held = claim(&home, turns, usable, need)?;
+        }
+        if let Some(mut turn) = held.take() {
+            if starts(machine, &home, turns, &mut turn, need)? {
+                return Ok(turn);
             }
+            held = Some(turn);
         }
-        assert!(busy <= turns);
-        assert!(free.is_some() == (busy < turns));
-        let (_, current) = window(&home, turns)?;
-        let (available, limit) = machine.check_room();
-        let slots = current.reserved(available, limit);
-        assert!(slots > 0);
-        assert!(slots <= turns);
-        if busy < slots
-            && let Some((lease, place)) = free
-        {
-            assert!(place < turns);
-            return Ok((lease, place, slots));
-        }
-        drop(free);
         std::thread::sleep(TURN_POLL);
     }
     Err(Unavailable::BUSY.into())
 }
 
-fn finished(machine: &dyn Machine, slots: usize, output: &Result<Vec<u8>>) -> Result<()> {
-    let result = match output {
-        Ok(_) => CheckResult::Completed,
-        Err(error) if error.downcast_ref() == Some(&CROWDED) => CheckResult::Crowded,
-        Err(_) => CheckResult::Interrupted,
-    };
+fn finished(
+    machine: &dyn Machine,
+    turn: &Turn,
+    killed: bool,
+    is_own: bool,
+    ok: bool,
+) -> Result<()> {
+    assert!(turn.own.is_running);
+    assert!(!is_own || killed);
+    let home = machine.check_home()?;
     let turns = symbiote_engine::check_turns()?;
-    let (file, mut current) = window(&machine.check_home()?, turns)?;
+    let (file, mut current) = window(&home, turns)?;
+    let (free, limit) = machine.check_room();
+    let usable = usable_bytes(limit);
+    let places = scan(&home, turns, Some(turn.place), usable)?;
+    let together = places.iter().filter(|place| place.is_running).count() + 1;
+    let result = if ok {
+        CheckResult::Completed
+    } else if !killed || is_own {
+        CheckResult::Interrupted
+    } else if together > 1 {
+        CheckResult::Crowded
+    } else {
+        CheckResult::Interrupted
+    };
     let before = current;
-    current.finish(slots, result, turns, machine.check_room().0);
+    current.finish(turn.seen, together, result, turns, free >= turn.own.bytes);
     if current != before {
         let saved = current.save();
         assert!(CheckWindow::load(saved, turns) == current);
@@ -797,35 +1062,106 @@ pub fn check_name(project: &str, place: usize) -> String {
     )
 }
 
-pub(crate) fn check(machine: &dyn Machine, plan: &Plan, root: &Path) -> Result<Vec<u8>> {
+fn record_peak(
+    home: &Path,
+    project: &str,
+    reach: Reach,
+    used: Option<Used>,
+    (usable, limit, is_own, ok): (u64, u64, bool, bool),
+) -> Result<()> {
+    assert!(!project.is_empty());
+    assert!(limit <= usable);
+    let Some(used) = used.filter(|used| used.held > 0) else {
+        return Ok(());
+    };
+    let held = used.held.min(usable);
+    let sample = if is_own { held.max(limit) } else { held };
+    if sample > 0 {
+        learn_peak(home, project, reach, sample, ok)?;
+    }
+    Ok(())
+}
+
+fn sized(
+    machine: &dyn Machine,
+    plan: &Plan,
+    root: &Path,
+    reach: Reach,
+    alone: bool,
+) -> Result<ControlFlow<Result<Vec<u8>>>> {
     assert!(root.join(RUNNER).is_file());
-    let limits = Limits {
-        kept: [OUTPUT_BYTES_MAX, 0],
-        secs: CHECK_SECS_MAX,
-        is_online: false,
-    };
-    let _build = if plan.recipe.build.is_empty() {
-        None
+    let home = machine.check_home()?;
+    let need = if alone {
+        u64::MAX
     } else {
-        std::fs::create_dir_all(&plan.project)?;
-        let build = File::create(Path::new(&plan.project).join("check.lock"))?;
-        build.lock()?;
-        Some(build)
+        let peak = project_peak(&home, &plan.project, reach)?;
+        check_need(peak, usable_bytes(machine.check_room().1))
     };
-    let (_turn, place, slots) = turn(machine)?;
+    let turn = turn(machine, need)?;
     let files = archive(root)?;
     assert!(!files.is_empty());
-    let name = check_name(&plan.project, place);
+    let name = check_name(&plan.project, turn.place);
     if names(machine)?.contains(&name) {
         Copy::known(machine, name.clone()).drop()?;
     }
     let mut copy = Copy::of(machine, plan, name)?;
     copy.verb = "check";
+    copy.limit = check_limit(turn.own.bytes, turn.usable);
+    let limits = Limits {
+        kept: [OUTPUT_BYTES_MAX, 0],
+        secs: CHECK_SECS_MAX,
+        is_online: false,
+    };
     let output = copy.must(CHECK, files, limits);
-    let feedback = finished(machine, slots, &output);
+    let killed = output
+        .as_ref()
+        .is_err_and(|error| error.downcast_ref() == Some(&CROWDED));
+    let used = copy.used.get();
+    let is_own = killed && used.is_some_and(|used| used.own_oom > 0);
+    let limit = turn.own.bytes.saturating_mul(2).min(turn.usable);
+    let learned = record_peak(
+        &home,
+        &plan.project,
+        reach,
+        used,
+        (turn.usable, limit, is_own, output.is_ok()),
+    );
+    let feedback = finished(machine, &turn, killed, is_own, output.is_ok());
+    let under = if is_own { limit } else { turn.own.bytes } < turn.usable;
     copy.drop()?;
+    drop(turn);
+    learned?;
     feedback?;
-    output
+    Ok(if !alone && killed && under {
+        ControlFlow::Continue(())
+    } else {
+        ControlFlow::Break(output)
+    })
+}
+
+pub(crate) fn check(
+    machine: &dyn Machine,
+    plan: &Plan,
+    root: &Path,
+    reach: Reach,
+) -> Result<Vec<u8>> {
+    assert!(root.join(RUNNER).is_file());
+    assert!((reach as usize) < REACHES);
+    let _build = if plan.recipe.build.is_empty() {
+        None
+    } else {
+        std::fs::create_dir_all(&plan.project)?;
+        let build = kept_file(&Path::new(&plan.project).join("check.lock"))?;
+        build.lock()?;
+        Some(build)
+    };
+    match sized(machine, plan, root, reach, false)? {
+        ControlFlow::Break(output) => output,
+        ControlFlow::Continue(()) => match sized(machine, plan, root, reach, true)? {
+            ControlFlow::Break(output) => output,
+            ControlFlow::Continue(()) => unreachable!("alone check asked to rerun"),
+        },
+    }
 }
 
 struct DropCopy<'a>(Option<Copy<'a>>);

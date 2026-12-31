@@ -10,6 +10,7 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
 use std::time::Instant;
+use symbiote_core::schedule::Reach;
 use symbiote_core::{Candidate, Claim, Observation, Proof};
 use symbiote_core::{REPLAYS, Reply, Step, reproduced};
 use symbiote_engine::process::KILLED;
@@ -238,9 +239,9 @@ fn run(
     assert!(!paths.is_empty());
     assert_eq!(originals.is_empty(), !matches!(step, Step::Verify(_)));
     let ready = configuration(plan, snapshot, step, &paths, options);
-    let outcome = ready.and_then(|mut config| {
+    let outcome = ready.and_then(|(mut config, reach)| {
         config["proving"] = json!(matches!(step, Step::Prove(_)));
-        let mut seen = run_once(sandbox, (plan, snapshot), &config)?;
+        let mut seen = run_once(sandbox, (plan, snapshot), &config, reach)?;
         if config["suite"] == json!(true) {
             seen.ran = serde_json::from_value(config["recipe"]["checks"].take())?;
             seen.name_tests(plan);
@@ -360,7 +361,7 @@ fn configuration(
     step: &Step,
     paths: &[String],
     options: Checks<'_>,
-) -> Result<serde_json::Value> {
+) -> Result<(serde_json::Value, Reach)> {
     let probe = step.claim().map(|claim| &claim.probe);
     assert!(!options.hardening || matches!(step, Step::Verify(_)));
     assert!(!options.is_fast || matches!(step, Step::Verify(_)));
@@ -397,13 +398,15 @@ fn configuration(
         extra.push(case);
     }
     assert_eq!(extra.len(), options.extra.len());
+    let is_suite = matches!(step, Step::Verify(_)) || plan.installed.is_some();
+    let reach = super::reach(&plan.recipe, &recipe, is_suite);
     let config = json!({
         "expected": expected,
         "existing": existing,
         "extra": extra,
         "guards": guards.collect::<Vec<_>>(),
         "recipe": recipe,
-        "suite": matches!(step, Step::Verify(_)) || plan.installed.is_some(),
+        "suite": is_suite,
         "replays": REPLAYS,
         "probe": probe,
         "probe_path": snapshot.probe_path,
@@ -413,7 +416,7 @@ fn configuration(
 
     assert_eq!(config["probe"].is_null(), matches!(step, Step::Baseline));
     assert!(!is_proving || config["guards"] == json!([]));
-    Ok(config)
+    Ok((config, reach))
 }
 
 fn told_of(proof: &Proof, nr: usize, told: String) -> String {
@@ -445,7 +448,8 @@ pub(crate) fn observed(
         ..Checks::default()
     };
     let config = configuration(plan, snapshot, &step, target, options);
-    let ran = config.and_then(|config| run_once(sandbox, (plan, snapshot), &config));
+    let ran =
+        config.and_then(|(config, reach)| run_once(sandbox, (plan, snapshot), &config, reach));
     restore_files(snapshot, originals)?;
     let mut ran = ran?;
     if let Some(nr) = ran.stopped {

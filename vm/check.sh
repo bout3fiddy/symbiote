@@ -193,6 +193,50 @@ memory() {
     result "$left MB" "1536 MB" "the machine keeps memory for itself"
 }
 
+scope() {
+    cat "/sys/fs/cgroup$(told check-a ControlGroup)/$1"
+}
+
+sized() {
+    bytes=$1
+    shift
+    code=0
+    copy check check-a off 60 "SYMBIOTE_BYTES=$bytes" "$@" >"$said" 2>&1 || code=$?
+    line=$(tail -n 1 "$said")
+    held=0 peak=0 own=0
+    case $line in "symbiote:memory "*) ;; *) return 0 ;; esac
+    line=${line#* }
+    held=${line%% *} own=${line##* }
+    line=${line#* }
+    peak=${line%% *}
+}
+
+reports() {
+    mb=1048576
+    refuse "a limit without a command" check check-a off 60 "SYMBIOTE_BYTES=$mb"
+    refuse "a limit that is no number" check check-a off 60 SYMBIOTE_BYTES=1x true
+    sized $((256 * mb)) sh -c "sleep 5558 & sleep 2; python3 -c \"x = b'x' * $((512 * mb))\""
+    result "$code $((own > 0)) $(alive 5558)" "137 1 gone" \
+        "a check over its own limit dies whole and still reports"
+    sized $((1024 * mb)) python3 -c "import time
+x = b'x' * $((256 * mb))
+with open('large', 'wb') as file:
+    for _ in range(640):
+        file.write(bytes($mb))
+time.sleep(3)"
+    result "$code $((held >= 256 * mb)) $((held < 384 * mb)) $((peak > 640 * mb))" "0 1 1 1" \
+        "the report tells held memory from cached files"
+    copy check check-a off 60 "SYMBIOTE_BYTES=$((256 * mb))" sleep 5559 >/dev/null &
+    one=$!
+    sleep 3
+    score=$(cat "/proc/$(pgrep -xf 'sleep 5559')/oom_score_adj")
+    result "$((score > 250)) $(scope memory.oom.group)" "1 1" \
+        "a small check goes first and goes whole"
+    copy end check-a
+    wait "$one" || :
+    result "$(find /run -maxdepth 1 -name 'copy-used.*' | wc -l)" 0 "no sample is left behind"
+}
+
 idle() {
     code=0
     copy idle "$@" 2>/dev/null || code=$?
@@ -303,6 +347,7 @@ ends() {
     spares
     shares
     memory
+    reports
     copy end check-a
     result "$?" 0 "nothing to end is no fault"
     copy drop check-c 2>/dev/null || true

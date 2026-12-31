@@ -160,6 +160,11 @@ impl Machine for Folders {
         Ok(home)
     }
 
+    fn check_room(&self) -> (u64, u64) {
+        assert!(!self.0.is_empty());
+        (u64::MAX, 0)
+    }
+
     fn call(&self, args: &[&str], input: Vec<u8>, kept: [usize; 2], secs: u64) -> Result<Ran> {
         assert!(!args.is_empty());
         assert!(secs > 0);
@@ -173,6 +178,14 @@ impl Machine for Folders {
                 _,
                 command @ ..,
             ] => {
+                let command = match command {
+                    [first, rest @ ..]
+                        if *verb == "check" && first.starts_with("SYMBIOTE_BYTES=") =>
+                    {
+                        rest
+                    }
+                    _ => command,
+                };
                 let is_check = command[command.len() - 1].ends_with(CHECK);
                 assert!(
                     *verb == "idle" || (*verb == "check") == is_check,

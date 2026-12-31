@@ -2,6 +2,7 @@ use crate::{Sandbox, machine::script};
 use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
 use std::fs;
+use symbiote_core::schedule::Reach;
 use symbiote_core::{Reply, Slice, Verdict};
 use symbiote_engine::{Plan, RUNNER, Snapshot};
 
@@ -24,7 +25,7 @@ pub(crate) fn simulate(
         "seeds_mutant": slice.undone.is_some(),
     });
     fs::write(root.join(RUNNER), script(&config)?)?;
-    let text = String::from_utf8(vm.run(plan, root)?)?;
+    let text = String::from_utf8(vm.run_for(plan, root, Reach::Seeds)?)?;
     let mut lines = text.lines().filter_map(|line| line.strip_prefix("SEEDS="));
     let line = lines.next().context("invalid simulation output")?;
     ensure!(lines.next().is_none(), "multiple simulation outputs");

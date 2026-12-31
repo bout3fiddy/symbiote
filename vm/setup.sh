@@ -61,9 +61,11 @@ UNIT
 
 limits() {
     memory_mb=$(awk '/^MemTotal/ {print int($2 / 1024)}' /proc/meminfo)
-    checks_mb=$((memory_mb * 3 / 8))
-    share checks "$checks_mb" 400
-    share agents $((memory_mb - checks_mb - 1536)) 50
+    pool_mb=$((memory_mb - 1536))
+    agents_mb=$((pool_mb * 2 / 5))
+    [ "$agents_mb" -le 5632 ] || agents_mb=5632
+    share checks $((pool_mb - agents_mb)) 400
+    share agents "$agents_mb" 50
     share idle 2048 1
     command -v oomctl >/dev/null || apt-get install -yqq systemd-oomd >/dev/null
     install -d /etc/systemd/oomd.conf.d

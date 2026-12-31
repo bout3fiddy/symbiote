@@ -4,7 +4,7 @@ use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
 use std::path::Path;
 use symbiote_core::pace::{DAY_MS, MAX_PERIOD_MS, Month};
-use symbiote_core::schedule::WORKERS_MAX;
+use symbiote_core::schedule::{REACHES, Reach, WORKERS_MAX};
 pub use symbiote_engine::Unavailable;
 use symbiote_engine::{Plan, Snapshot, process};
 
@@ -16,6 +16,11 @@ const ARCHIVE_TIMEOUT_SECS: u64 = 120;
 
 pub trait Sandbox: Send {
     fn run(&mut self, plan: &Plan, root: &Path) -> Result<Vec<u8>>;
+    fn run_for(&mut self, plan: &Plan, root: &Path, reach: Reach) -> Result<Vec<u8>> {
+        assert!((reach as usize) < REACHES);
+        assert!(!plan.base.head.is_empty());
+        self.run(plan, root)
+    }
     fn machine(&self) -> &dyn Machine;
     fn prepare(&mut self, plan: &Plan, snapshot: &Snapshot) -> Result<()> {
         assert_eq!(plan.recipe.probe_path, snapshot.probe_path);
@@ -30,7 +35,13 @@ impl Sandbox for Local {
     fn run(&mut self, plan: &Plan, root: &Path) -> Result<Vec<u8>> {
         assert!(root.is_absolute());
         assert!(!plan.base.head.is_empty());
-        machine::check(self.machine(), plan, root)
+        self.run_for(plan, root, Reach::Whole)
+    }
+
+    fn run_for(&mut self, plan: &Plan, root: &Path, reach: Reach) -> Result<Vec<u8>> {
+        assert!(root.is_absolute());
+        assert!(!plan.base.head.is_empty());
+        machine::check(self.machine(), plan, root, reach)
     }
 
     fn machine(&self) -> &dyn Machine {

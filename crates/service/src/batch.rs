@@ -238,8 +238,11 @@ impl Flight {
         if service.stopped() || batch.draining() {
             return Ok(0);
         }
+        let project = service.repo.project();
         if self.checks > 0 {
-            self.checks = check_slots(H::MACHINE)?;
+            let before = self.checks;
+            self.checks = check_slots(H::MACHINE, &project)?;
+            self.is_due |= self.checks > before;
         }
         service.follow(watch)?;
         self.is_due |= watch.has_news;
@@ -247,7 +250,6 @@ impl Flight {
             self.delivery = service.send(watch)?;
             service.sync(watch, self.delivery)?;
         }
-        let project = service.repo.project();
         let asking = watch.asking(&service.repo.active_steps()?);
         let width = pool.pace.live_width_for(&project, &asking)?;
         assert!(H::LOOK_SECS >= TICK_SECS);
@@ -274,7 +276,7 @@ impl<H: Host> Pool<'_, H> {
             checks: if settings.once || settings.auto_land {
                 0
             } else {
-                check_slots(H::MACHINE)?
+                check_slots(H::MACHINE, &repo.project())?
             },
         };
         let result = self.execute(watch, &mut flight);

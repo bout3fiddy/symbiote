@@ -9,8 +9,9 @@ use anyhow::{Context, Result, ensure};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::fs;
+use symbiote_core::schedule::Reach;
 use symbiote_core::{Proof, REPLAYS};
-use symbiote_engine::{Check, Plan, RUNNER, SOURCE_BYTES_MAX, Snapshot, bounded};
+use symbiote_engine::{Check, Plan, RUNNER, Recipe, SOURCE_BYTES_MAX, Snapshot, bounded};
 
 pub use differential::known_failures;
 pub use verify::check;
@@ -86,10 +87,23 @@ fn results(output: Vec<u8>) -> Result<ResultSet> {
     Ok(verdict)
 }
 
+pub fn reach(project: &Recipe, ran: &Recipe, is_suite: bool) -> Reach {
+    assert_eq!(project.runtime, ran.runtime);
+    let (project, ran) = (project.patient().checks, ran.patient().checks);
+    let kind = match project.last() {
+        _ if !is_suite => Reach::Probe,
+        Some(suite) if ran.contains(suite) => Reach::Whole,
+        _ => Reach::Named,
+    };
+    assert_eq!(kind == Reach::Probe, !is_suite);
+    kind
+}
+
 fn run_once(
     sandbox: &mut impl Sandbox,
     (plan, snapshot): (&Plan, &Snapshot),
     config: &serde_json::Value,
+    reach: Reach,
 ) -> Result<ResultSet> {
     assert!(config.is_object());
     assert!(config["expected"].is_object());
@@ -108,7 +122,7 @@ fn run_once(
         fs::remove_file(file)?;
         return Err(error.into());
     }
-    let output = sandbox.run(plan, snapshot.path());
+    let output = sandbox.run_for(plan, snapshot.path(), reach);
     fs::remove_file(file)?;
     let seen = results(output?)?;
     let due = seen.checks || seen.suite_only_fail;

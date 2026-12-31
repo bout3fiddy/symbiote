@@ -448,13 +448,16 @@ fn shelf(case: Sample) -> Result<()> {
     for (limit, slots) in [(5995, 1), (8704, 2)] {
         LIMIT.store(limit * 1024 * 1024, Ordering::SeqCst);
         let width = turns.min(slots);
-        assert_eq!(symbiote_providers::machine::check_slots(&Shelf)?, width);
+        assert_eq!(
+            symbiote_providers::machine::check_slots(&Shelf, &plan.project)?,
+            width
+        );
         two_projects(&plan, snapshot.path(), width)?;
     }
     LIMIT.store(usize::MAX, Ordering::SeqCst);
-    for (free, slots) in [(1024, 1), (1536, 1), (2048, 2), (2560, 2), (0, 1)] {
+    for (free, slots) in [(4095, 1), (4096, turns), (0, 1)] {
         MEMORY.store(free * 1024 * 1024, Ordering::SeqCst);
-        two_projects(&plan, snapshot.path(), light.min(slots))?;
+        two_projects(&plan, snapshot.path(), slots)?;
     }
     drop(cleaning);
     check_failures(&plan, snapshot.path(), turns)

@@ -238,6 +238,21 @@ impl EpisodicModel {
     }
 }
 
+fn machine_verb(verb: &str) -> process::Ran {
+    assert!(!verb.is_empty());
+    assert_ne!(verb, "check");
+    let text = match verb {
+        "free" => "99000000000\n",
+        _ => "",
+    };
+    process::Ran {
+        code: 0,
+        size: text.len(),
+        head: text.into(),
+        tail: vec![],
+    }
+}
+
 struct Pressure;
 
 static ARRIVED: AtomicUsize = AtomicUsize::new(0);
@@ -257,29 +272,310 @@ impl Machine for Pressure {
     fn call(
         &self,
         args: &[&str],
-        input: Vec<u8>,
-        kept: [usize; 2],
-        secs: u64,
+        _input: Vec<u8>,
+        _kept: [usize; 2],
+        _secs: u64,
     ) -> Result<process::Ran> {
         if args[0] != "check" {
-            return hardening::Shelf.call(args, input, kept, secs);
+            return Ok(machine_verb(args[0]));
         }
         let count = TOGETHER.load(Ordering::SeqCst);
         let index = ARRIVED.fetch_add(1, Ordering::SeqCst);
-        assert!(index < count);
-        let ready = |_| {
-            std::thread::sleep(Duration::from_millis(10));
-            ARRIVED.load(Ordering::SeqCst) == count
-        };
-        assert!((0..3000).any(ready), "checks did not run together");
+        if index < count {
+            let ready = |_| {
+                std::thread::sleep(Duration::from_millis(10));
+                ARRIVED.load(Ordering::SeqCst) >= count
+            };
+            assert!((0..3000).any(ready), "checks did not run together");
+        }
         let text = "symbiote:started\n";
         Ok(process::Ran {
-            code: if count > 1 { process::KILLED } else { 0 },
+            code: if count > 1 || index >= count {
+                process::KILLED
+            } else {
+                0
+            },
             size: text.len(),
             head: text.into(),
             tail: vec![],
         })
     }
+}
+
+struct OwnLimit;
+
+static OWN_CALLS: AtomicUsize = AtomicUsize::new(0);
+
+impl Machine for OwnLimit {
+    fn check_home(&self) -> Result<std::path::PathBuf> {
+        Ok(std::env::temp_dir().join(format!("check-own-limit-{}", std::process::id())))
+    }
+
+    fn check_room(&self) -> (u64, u64) {
+        (u64::MAX, u64::MAX)
+    }
+
+    fn call(
+        &self,
+        args: &[&str],
+        _input: Vec<u8>,
+        _kept: [usize; 2],
+        _secs: u64,
+    ) -> Result<process::Ran> {
+        if args[0] != "check" {
+            return Ok(machine_verb(args[0]));
+        }
+        let call = OWN_CALLS.fetch_add(1, Ordering::SeqCst);
+        let bound = args.iter().find(|arg| arg.starts_with("SYMBIOTE_BYTES="));
+        let (code, text) = match call {
+            0 => {
+                assert_eq!(bound, Some(&"SYMBIOTE_BYTES=8589934592"));
+                (
+                    process::KILLED,
+                    "symbiote:started\n\nsymbiote:memory 1073741824 1073741824 1\n",
+                )
+            }
+            1 => {
+                assert_eq!(bound, None);
+                (
+                    0,
+                    "symbiote:started\n\nsymbiote:memory 1073741824 1073741824 0\n",
+                )
+            }
+            2 => {
+                assert!(bound.is_some());
+                (process::KILLED, "symbiote:started\n")
+            }
+            3 => {
+                assert_eq!(bound, None);
+                (0, "symbiote:started\n")
+            }
+            _ => bail!("unexpected own-limit call {call}"),
+        };
+        Ok(process::Ran {
+            code,
+            size: text.len(),
+            head: text.into(),
+            tail: vec![],
+        })
+    }
+}
+
+fn peak_slots(home: &Path) -> Result<[u64; 4]> {
+    let peaks = fs::read_dir(home)?
+        .filter_map(Result::ok)
+        .map(|entry| entry.path())
+        .find(|path| {
+            path.file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| name.starts_with("check-peaks-"))
+        })
+        .context("missing peaks file")?;
+    let raw = symbiote_engine::bounded(&peaks, 64)?;
+    assert_eq!(raw.len(), 32);
+    assert!(peaks.starts_with(home));
+    Ok(std::array::from_fn(|at| {
+        u64::from_le_bytes(raw[at * 8..(at + 1) * 8].try_into().expect("peak"))
+    }))
+}
+
+fn check_own_limit(plan: &Plan, path: &Path) -> Result<()> {
+    use symbiote_providers::machine::check_slots;
+    use symbiote_providers::sandbox::Local;
+
+    let home = OwnLimit.check_home()?;
+    fs::create_dir(&home)?;
+    OWN_CALLS.store(0, Ordering::SeqCst);
+    let before = check_slots(&OwnLimit, &plan.project)?;
+    let output = Local(&OwnLimit).run(plan, path)?;
+    assert!(output.is_empty());
+    assert_eq!(OWN_CALLS.load(Ordering::SeqCst), 2);
+    assert_eq!(check_slots(&OwnLimit, &plan.project)?, before);
+    assert_eq!(peak_slots(&home)?, [0, 0, 7_650_410_496, 0]);
+    let output = Local(&OwnLimit).run(plan, path)?;
+    assert!(output.is_empty());
+    assert_eq!(OWN_CALLS.load(Ordering::SeqCst), 4);
+    assert_eq!(check_slots(&OwnLimit, &plan.project)?, before);
+    fs::remove_dir_all(home)?;
+    Ok(())
+}
+
+struct ProbePeak;
+
+static REACH_CALLS: AtomicUsize = AtomicUsize::new(0);
+
+impl Machine for ProbePeak {
+    fn check_home(&self) -> Result<std::path::PathBuf> {
+        Ok(std::env::temp_dir().join(format!("check-reach-{}", std::process::id())))
+    }
+
+    fn check_room(&self) -> (u64, u64) {
+        (u64::MAX, u64::MAX)
+    }
+
+    fn call(
+        &self,
+        args: &[&str],
+        _input: Vec<u8>,
+        _kept: [usize; 2],
+        _secs: u64,
+    ) -> Result<process::Ran> {
+        if args[0] != "check" {
+            return Ok(machine_verb(args[0]));
+        }
+        let text = match REACH_CALLS.fetch_add(1, Ordering::SeqCst) {
+            0 => concat!(
+                "symbiote:started\n",
+                "SYMBIOTE_RESULT={\"stopped\":null,\"checks\":true,\"probes\":",
+                "[{\"code\":1,\"output\":\"error: expect(1).toBe(2)\"},",
+                "{\"code\":1,\"output\":\"error: expect(1).toBe(2)\"},",
+                "{\"code\":1,\"output\":\"error: expect(1).toBe(2)\"}],",
+                "\"timings\":[],\"guards\":[]}\n\n",
+                "symbiote:memory 268435456 268435456 0\n"
+            ),
+            1 => concat!(
+                "symbiote:started\n",
+                "SEEDS={\"skipped\":true}\n\n",
+                "symbiote:memory 536870912 536870912 0\n"
+            ),
+            call => bail!("unexpected reach call {call}"),
+        };
+        Ok(process::Ran {
+            code: 0,
+            size: text.len(),
+            head: text.into(),
+            tail: vec![],
+        })
+    }
+}
+
+struct Ready(symbiote_providers::sandbox::Local);
+
+impl Sandbox for Ready {
+    fn run(&mut self, plan: &Plan, root: &Path) -> Result<Vec<u8>> {
+        self.0.run(plan, root)
+    }
+
+    fn run_for(
+        &mut self,
+        plan: &Plan,
+        root: &Path,
+        reach: symbiote_core::schedule::Reach,
+    ) -> Result<Vec<u8>> {
+        self.0.run_for(plan, root, reach)
+    }
+
+    fn machine(&self) -> &dyn Machine {
+        self.0.machine()
+    }
+}
+
+fn check_reach(plan: &Plan, snapshot: &symbiote_engine::Snapshot) -> Result<()> {
+    use symbiote_core::schedule::Reach;
+    use symbiote_core::{Claim, Reply, Slice, Step, Verdict};
+    use symbiote_engine::{Sheet, Workers};
+    use symbiote_providers::sandbox::Local;
+
+    let project = plan.recipe.clone();
+    let mut named = project.clone();
+    named.checks = vec![vec!["bun".into(), "test".into(), "./a.test.ts".into()]];
+    let mut empty = project.clone();
+    empty.checks.clear();
+    let patient = project.patient();
+    for (base, ran, is_suite, expected) in [
+        (&project, &project, false, Reach::Probe),
+        (&project, &named, false, Reach::Probe),
+        (&project, &named, true, Reach::Named),
+        (&project, &empty, true, Reach::Named),
+        (&project, &project, true, Reach::Whole),
+        (&project, &patient, true, Reach::Whole),
+        (&empty, &project, true, Reach::Named),
+    ] {
+        assert_eq!(symbiote_providers::reach(base, ran, is_suite), expected);
+    }
+    fs::remove_file(snapshot.path().join(RUNNER))?;
+    let home = ProbePeak.check_home()?;
+    fs::create_dir(&home)?;
+    REACH_CALLS.store(0, Ordering::SeqCst);
+    let claim = Claim {
+        title: "probe".into(),
+        probe: probe(1),
+        ..Claim::default()
+    };
+    let mut sheet = Sheet::default();
+    let reply = symbiote_providers::check_sandbox(
+        &mut Local(&ProbePeak),
+        &Step::Prove(claim),
+        plan,
+        snapshot,
+        &mut sheet,
+    )?;
+    assert!(matches!(reply, Reply::Prove(_)));
+    let slice = Slice {
+        first: 0,
+        count: 4,
+        command: Some(vec!["sim".into()]),
+        undone: None,
+    };
+    let mut team = Team {
+        model: EpisodicModel {
+            phase: 0,
+            turn: 0,
+            saw_third: false,
+        },
+        sandbox: Ready(Local(&ProbePeak)),
+    };
+    let reply = team.execute(&Step::Simulate(slice), plan, snapshot, &mut sheet)?;
+    assert_eq!(reply, Reply::Simulate(Verdict::Skipped));
+    assert_eq!(REACH_CALLS.load(Ordering::SeqCst), 2);
+    let slots = peak_slots(&home)?;
+    assert_eq!(slots[Reach::Probe as usize], 268_435_456);
+    assert_eq!(slots[Reach::Named as usize], 0);
+    assert_eq!(slots[Reach::Whole as usize], 0);
+    assert_eq!(slots[Reach::Seeds as usize], 536_870_912);
+    fs::remove_dir_all(home)?;
+    Ok(())
+}
+
+fn check_reports() {
+    use symbiote_providers::machine::{Used, report};
+
+    let ran = |head: Vec<u8>, tail: Vec<u8>, size: usize| process::Ran {
+        code: 0,
+        head,
+        tail,
+        size,
+    };
+    let used = |held, own_oom| Some(Used { held, own_oom });
+    let mut plain = ran(b"hello\n".into(), vec![], 6);
+    assert_eq!(report(&mut plain, 64), None);
+    assert_eq!((plain.head.as_slice(), plain.size), (&b"hello\n"[..], 6));
+
+    let body = b"0123456789abcdef";
+    let line = b"\nsymbiote:memory 100 200 0\n";
+    let mut exact = ran([body.as_slice(), line].concat(), vec![], 16 + line.len());
+    assert_eq!(report(&mut exact, 16), used(100, 0));
+    assert_eq!((exact.head.as_slice(), exact.size), (&body[..], 16));
+
+    let line = b"\nsymbiote:memory 300 400 1\n";
+    let head = [body.as_slice(), &line[..10]].concat();
+    let mut split = ran(head, line[10..].into(), 16 + line.len());
+    assert_eq!(report(&mut split, 16), used(300, 1));
+    assert_eq!((split.head.as_slice(), split.size), (&body[..], 16));
+    assert!(split.tail.is_empty());
+
+    let line = b"\nsymbiote:memory 500 600 0\n";
+    let tail = [vec![b'b'; 128 - line.len()], line.into()].concat();
+    let mut over = ran(vec![b'a'; 144], tail, 1000 + line.len());
+    assert_eq!(report(&mut over, 16), used(500, 0));
+    assert_eq!((over.head.as_slice(), over.size), (&[b'a'; 16][..], 1000));
+    assert!(over.tail.is_empty());
+
+    let raw: &[u8] = &[0xff, 0xfe, 0x00, 0x80];
+    let line = b"\nsymbiote:memory 700 800 0\n";
+    let mut bin = ran([raw, line].concat(), vec![], raw.len() + line.len());
+    assert_eq!(report(&mut bin, 64), used(700, 0));
+    assert_eq!((bin.head.as_slice(), bin.size), (raw, raw.len()));
 }
 
 pub(super) fn oom_backoff() -> Result<()> {
@@ -296,6 +592,7 @@ pub(super) fn oom_backoff() -> Result<()> {
     let home = Pressure.check_home()?;
     fs::create_dir(&home)?;
     let turns = symbiote_engine::check_turns()?;
+    let slots = || check_slots(&Pressure, &plan.project);
     let wave = |count| {
         TOGETHER.store(count, Ordering::SeqCst);
         ARRIVED.store(0, Ordering::SeqCst);
@@ -313,30 +610,34 @@ pub(super) fn oom_backoff() -> Result<()> {
                 });
             }
         });
-        assert_eq!(ARRIVED.load(Ordering::SeqCst), count);
+        let expected = count * (1 + usize::from(count > 1));
+        assert_eq!(ARRIVED.load(Ordering::SeqCst), expected);
     };
-    assert_eq!(check_slots(&Pressure)?, turns);
+    assert_eq!(slots()?, turns);
     let mut cap = turns;
     while cap > 1 {
         wave(cap);
         cap = cap.div_ceil(2);
-        assert_eq!(check_slots(&Pressure)?, cap, "backed off twice in one wave");
+        assert_eq!(slots()?, cap, "backed off twice in one wave");
     }
-    assert_eq!(check_slots(&Pressure)?, 1, "refilled after repeated OOM");
+    assert_eq!(slots()?, 1, "refilled after repeated OOM");
     FREE_BYTES.store(0, Ordering::SeqCst);
     for _ in 0..4 {
         wave(1);
-        assert_eq!(check_slots(&Pressure)?, 1);
+        assert_eq!(slots()?, 1);
     }
     FREE_BYTES.store(usize::MAX, Ordering::SeqCst);
     for cap in 1..turns {
         for _ in 0..4 * cap {
-            assert_eq!(check_slots(&Pressure)?, cap);
+            assert_eq!(slots()?, cap);
             wave(1);
         }
-        assert_eq!(check_slots(&Pressure)?, cap + 1);
+        assert_eq!(slots()?, cap + 1);
     }
-    assert_eq!(check_slots(&Pressure)?, turns);
+    assert_eq!(slots()?, turns);
     fs::remove_dir_all(home)?;
+    check_own_limit(&plan, path)?;
+    check_reach(&plan, &snapshot)?;
+    check_reports();
     Ok(())
 }

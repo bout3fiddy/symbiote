@@ -406,6 +406,175 @@ impl Places {
     }
 }
 
+const MIB: u64 = 1024 * 1024;
+const COLD_BYTES: u64 = 4096 * MIB;
+const STEP_BYTES: u64 = 256 * MIB;
+pub const CHECK_MARGIN_BYTES: u64 = 512 * MIB;
+pub const CHECK_BYTES_END: u64 = 1_000_000_000_000_000;
+
+const _: () = {
+    assert!(MIB == 1024 * 1024);
+    assert!(STEP_BYTES > 0);
+    assert!(COLD_BYTES.is_multiple_of(STEP_BYTES));
+    assert!(CHECK_MARGIN_BYTES > 0);
+    assert!(CHECK_BYTES_END > COLD_BYTES);
+};
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[repr(u8)]
+pub enum Reach {
+    Probe = 0,
+    Named = 1,
+    Whole = 2,
+    Seeds = 3,
+}
+
+pub const REACHES: usize = Reach::Seeds as usize + 1;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct CheckPlace {
+    pub ticket: u64,
+    pub bytes: u64,
+    pub is_running: bool,
+}
+
+impl CheckPlace {
+    pub fn save(self) -> [u8; 17] {
+        assert!(self.bytes > 0);
+        assert!(self.ticket > 0 || self.is_running);
+        let mut saved = [0; 17];
+        saved[..8].copy_from_slice(&self.ticket.to_le_bytes());
+        saved[8..16].copy_from_slice(&self.bytes.to_le_bytes());
+        saved[16] = u8::from(self.is_running);
+        saved
+    }
+
+    pub fn load(raw: &[u8], usable: u64) -> Self {
+        let place = match <[u8; 17]>::try_from(raw) {
+            Ok(raw) if raw[16] <= 1 => {
+                let ticket = u64::from_le_bytes(raw[..8].try_into().expect("ticket"));
+                let bytes = u64::from_le_bytes(raw[8..16].try_into().expect("bytes"));
+                if ticket > 0 && bytes > 0 {
+                    Self {
+                        ticket,
+                        bytes: bytes.min(usable.max(1)),
+                        is_running: raw[16] == 1,
+                    }
+                } else {
+                    Self {
+                        ticket: 0,
+                        bytes: check_need(None, usable),
+                        is_running: true,
+                    }
+                }
+            }
+            _ => Self {
+                ticket: 0,
+                bytes: check_need(None, usable),
+                is_running: true,
+            },
+        };
+        assert!(place.bytes > 0);
+        assert!(place.bytes <= usable.max(1));
+        place
+    }
+}
+
+pub fn check_need(peak: Option<u64>, usable: u64) -> u64 {
+    let raw = match peak {
+        None => usable / (usable / COLD_BYTES).max(1),
+        Some(peak) => peak
+            .saturating_add(peak.div_ceil(8))
+            .saturating_add(STEP_BYTES)
+            .div_ceil(STEP_BYTES)
+            .saturating_mul(STEP_BYTES),
+    };
+    let need = raw.clamp(1, usable.max(1));
+    assert!(need > 0);
+    assert!(need <= usable.max(1));
+    need
+}
+
+pub fn learned_peak(peak: Option<u64>, sample: u64) -> u64 {
+    let learned = match peak {
+        Some(prev) if sample < prev => prev - (prev - sample) / 8,
+        _ => sample,
+    };
+    assert!(learned >= sample);
+    assert!(peak.is_none_or(|prev| learned <= prev.max(sample)));
+    learned
+}
+
+pub fn check_limit(need: u64, usable: u64) -> Option<u64> {
+    assert!(need > 0);
+    let limit = need.saturating_mul(2).min(usable);
+    let bounded = (limit > 0 && limit < CHECK_BYTES_END).then_some(limit);
+    assert!(bounded.is_none_or(|bytes| bytes <= usable && bytes < CHECK_BYTES_END));
+    bounded
+}
+
+pub struct CheckRoom<'a> {
+    pub places: &'a [CheckPlace],
+    pub usable: u64,
+    pub free: u64,
+    pub cap: usize,
+}
+
+impl CheckRoom<'_> {
+    fn running(&self, after: Option<u64>) -> (usize, u128) {
+        assert!((1..=WORKERS_MAX).contains(&self.cap));
+        let after = |place: &&CheckPlace| after.is_none_or(|ticket| place.ticket > ticket);
+        let running = self
+            .places
+            .iter()
+            .filter(|place| place.is_running)
+            .filter(after);
+        let (count, bytes) = running.fold((0, 0), |(count, bytes), place| {
+            (count + 1, bytes + u128::from(place.bytes))
+        });
+        assert!(count <= self.places.len());
+        (count, bytes)
+    }
+
+    fn fits(&self, place: &CheckPlace, after: Option<u64>, extra: Option<u64>) -> bool {
+        assert!(place.bytes > 0);
+        assert!(place.bytes <= self.usable.max(1));
+        let (count, bytes) = self.running(after);
+        let bytes = bytes + u128::from(place.bytes) + u128::from(extra.unwrap_or(0));
+        count + 1 + usize::from(extra.is_some()) <= self.cap
+            && bytes <= u128::from(self.usable.max(1))
+    }
+
+    pub fn admits(&self, own: &CheckPlace) -> bool {
+        assert!(!own.is_running);
+        assert!(own.bytes > 0);
+        assert!(own.bytes <= self.usable.max(1));
+        let is_older = |place: &&CheckPlace| !place.is_running && place.ticket < own.ticket;
+        let is_next = self.places.iter().filter(is_older).all(|older| {
+            !self.fits(older, None, None) && self.fits(older, Some(older.ticket), Some(own.bytes))
+        });
+        let is_empty = self.running(None).0 == 0;
+        is_next && (is_empty || self.fits(own, None, None) && self.free >= own.bytes)
+    }
+
+    pub fn slots(&self, typical: u64) -> usize {
+        assert!((1..=WORKERS_MAX).contains(&self.cap));
+        let (count, bytes) = self.running(None);
+        let usable = u128::from(self.usable);
+        let waiting = self.places.iter().filter(|place| !place.is_running);
+        let left = waiting.map(|place| {
+            usable.saturating_sub(u128::from(place.bytes) + self.running(Some(place.ticket)).1)
+        });
+        let room = left.fold(usable.saturating_sub(bytes), u128::min);
+        let mean = bytes.checked_div(count as u128).unwrap_or(u128::MAX);
+        let unit = mean.min(typical.into()).max(1);
+        let slots = count as u128 + room.min(self.free.into()) / unit;
+        let slots = slots.clamp(1, self.cap as u128) as usize;
+        assert!((1..=self.cap).contains(&slots));
+        slots
+    }
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct CheckWindow {
     cap: usize,
@@ -421,7 +590,12 @@ pub enum CheckResult {
 
 impl CheckWindow {
     const CLEAN_ROUNDS: usize = 4;
-    const EXTRA_SLOT_BYTES: u64 = 2 * 1024 * 1024 * 1024;
+
+    pub fn cap(self) -> usize {
+        assert!((1..=WORKERS_MAX).contains(&self.cap));
+        assert!(self.clean < Self::CLEAN_ROUNDS * self.cap);
+        self.cap
+    }
 
     pub fn load([cap, clean]: [u8; 2], turns: usize) -> Self {
         assert!((1..=WORKERS_MAX).contains(&turns));
@@ -446,49 +620,40 @@ impl CheckWindow {
         [self.cap as u8, self.clean as u8]
     }
 
-    pub fn reserved(self, free: u64, limit: u64) -> usize {
-        const CHECK_BYTES: u64 = 4 * 1024 * 1024 * 1024;
-        const MARGIN_BYTES: u64 = 512 * 1024 * 1024;
-        let usable = limit.saturating_sub(MARGIN_BYTES);
-        let places = (usable / CHECK_BYTES).clamp(1, WORKERS_MAX as u64);
-        let slots = self.slots(free).min(places as usize);
-        assert!(slots > 0 && slots <= self.cap);
-        assert!(slots == 1 || slots as u64 * CHECK_BYTES <= usable);
-        slots
-    }
-
-    pub fn slots(self, bytes: u64) -> usize {
-        let extra = bytes / Self::EXTRA_SLOT_BYTES;
-        let slots = self.cap.min(1 + extra.min(WORKERS_MAX as u64) as usize);
-        assert!(slots > 0);
-        assert!(slots <= self.cap);
-        slots
-    }
-
-    pub fn finish(&mut self, slots: usize, result: CheckResult, turns: usize, bytes: u64) {
-        assert!((1..=WORKERS_MAX).contains(&slots));
+    pub fn finish(
+        &mut self,
+        seen: usize,
+        together: usize,
+        result: CheckResult,
+        turns: usize,
+        has_headroom: bool,
+    ) {
+        assert!((1..=WORKERS_MAX).contains(&seen));
+        assert!((1..=WORKERS_MAX).contains(&together));
         assert!((1..=turns).contains(&self.cap));
         match result {
+            CheckResult::Crowded if seen != self.cap => {}
             CheckResult::Crowded => {
-                let down = if slots <= 2 { 1 } else { slots.div_ceil(2) };
+                let down = if together <= 2 {
+                    1
+                } else {
+                    together.div_ceil(2)
+                };
                 if down < self.cap {
                     self.cap = down;
                 }
                 self.clean = 0;
             }
             CheckResult::Interrupted => self.clean = 0,
-            CheckResult::Completed if slots != self.cap => {}
+            CheckResult::Completed if seen != self.cap => {}
             CheckResult::Completed => {
-                let next = Self {
-                    cap: self.cap + 1,
-                    clean: 0,
-                };
-                if self.cap == turns || next.slots(bytes) < next.cap {
+                if self.cap == turns || !has_headroom {
                     self.clean = 0;
                 } else {
                     self.clean += 1;
                     if self.clean == Self::CLEAN_ROUNDS * self.cap {
-                        *self = next;
+                        self.cap += 1;
+                        self.clean = 0;
                     }
                 }
             }

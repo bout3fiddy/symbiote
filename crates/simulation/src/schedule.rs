@@ -17,7 +17,14 @@ pub(super) fn replay() {
     crowded_wave();
     check_pressure();
     recheck_turns();
+    room_tables();
+    probe_ramp();
+    no_waiter_runaway();
+    legacy_place();
+    waiter_barrier();
+    small_and_huge_room();
     delayed_peaks();
+    random_queues();
     queue_pressure();
     predicted_visits();
     retry_delays();
@@ -166,59 +173,49 @@ fn crowded_wave() {
 
     let mut window = CheckWindow::load([5, 1], 5);
     for _ in 0..4 {
-        window.finish(5, Crowded, 5, u64::MAX);
+        window.finish(5, 5, Crowded, 5, true);
         assert_eq!(window.save(), [3, 0]);
         window = CheckWindow::load(window.save(), 5);
     }
-    window.finish(3, Crowded, 5, u64::MAX);
+    window.finish(3, 3, Crowded, 5, true);
     assert_eq!(window.save(), [2, 0]);
-    window.finish(5, Crowded, 5, u64::MAX);
+    window.finish(5, 5, Crowded, 5, true);
     assert_eq!(window.save(), [2, 0], "late result raised the cap");
-    window.finish(2, Crowded, 5, u64::MAX);
+    window.finish(2, 2, Crowded, 5, true);
     assert_eq!(window.save(), [1, 0]);
 }
 
 fn check_pressure() {
     use symbiote_core::schedule::{CheckResult::*, CheckWindow};
 
-    const GIB: u64 = 1024 * 1024 * 1024;
-    let open = CheckWindow::load([0, 0], WORKERS_MAX);
-    assert_eq!(open.slots(585 * GIB / 100), 3);
-    assert_eq!(open.slots(38 * GIB / 10), 2);
-    assert_eq!(open.slots(18 * GIB / 10), 1);
     for turns in 1..=WORKERS_MAX {
         let mut window = CheckWindow::load([0, 0], turns);
-        let slots = |window: CheckWindow| window.slots(u64::MAX);
-        assert_eq!(slots(window), turns);
-        assert_eq!(window.slots(0), 1);
-        assert_eq!(window.slots(GIB - 1), 1);
-        assert_eq!(window.slots(GIB), 1);
-        assert_eq!(window.slots(2 * GIB - 1), 1);
-        assert_eq!(window.slots(2 * GIB), turns.min(2));
+        assert_eq!(window.cap(), turns);
         for _ in 0..turns {
-            let before = slots(window);
-            window.finish(before, Crowded, turns, u64::MAX);
-            assert_eq!(slots(window), before.div_ceil(2));
+            let before = window.cap();
+            window.finish(before, before, Crowded, turns, true);
+            let expected = if before <= 2 { 1 } else { before.div_ceil(2) };
+            assert_eq!(window.cap(), expected);
         }
-        assert_eq!(slots(window), 1);
+        assert_eq!(window.cap(), 1);
         for cap in 1..turns {
             for _ in 1..4 * cap {
-                window.finish(cap, Completed, turns, u64::MAX);
+                window.finish(cap, cap, Completed, turns, true);
             }
-            window.finish(turns, Completed, turns, u64::MAX);
-            assert_eq!(slots(window), cap, "counted an old completion");
-            window.finish(cap, Interrupted, turns, u64::MAX);
+            window.finish(turns, turns, Completed, turns, true);
+            assert_eq!(window.cap(), cap, "counted an old completion");
+            window.finish(cap, cap, Interrupted, turns, true);
             for _ in 1..4 * cap {
-                window.finish(cap, Completed, turns, u64::MAX);
+                window.finish(cap, cap, Completed, turns, true);
             }
-            window.finish(cap, Completed, turns, 0);
-            assert_eq!(slots(window), cap, "grew without headroom");
+            window.finish(cap, cap, Completed, turns, false);
+            assert_eq!(window.cap(), cap, "grew without headroom");
             for _ in 0..4 * cap {
                 window = CheckWindow::load(window.save(), turns);
-                assert_eq!(slots(window), cap, "grew before four clean rounds");
-                window.finish(cap, Completed, turns, u64::MAX);
+                assert_eq!(window.cap(), cap, "grew before four clean rounds");
+                window.finish(cap, cap, Completed, turns, true);
             }
-            assert_eq!(slots(window), cap + 1);
+            assert_eq!(window.cap(), cap + 1);
         }
     }
 }
@@ -555,58 +552,417 @@ fn isolated(rows: &[Collected]) {
     assert_eq!(Left::of(&[advisory], &[2], 3).why, Why::Urgent);
 }
 
-fn delayed_peaks() {
-    use symbiote_core::schedule::CheckWindow;
-
-    const MIB: u64 = 1024 * 1024;
-    let window = CheckWindow::load([0, 0], 8);
-    let limit = 5995 * MIB;
-    assert_eq!(window.reserved(0, 0), 1);
-    assert_eq!(window.reserved(limit, limit), 1);
-    assert_eq!(window.reserved(8704 * MIB - 1, 8704 * MIB - 1), 1);
-    assert_eq!(window.reserved(8704 * MIB, 8704 * MIB), 2);
-    for delay in [0, 1, 41, 43, 99] {
-        let old = pressure_run(window, limit, delay, false);
-        let guarded = pressure_run(window, limit, delay, true);
-        assert!(old > limit);
-        assert_eq!(guarded, 3800 * MIB);
-        assert_eq!(pressure_run(window, 9000 * MIB, delay, true), old);
+fn place(ticket: u64, mib: u64, is_running: bool) -> symbiote_core::schedule::CheckPlace {
+    assert!(mib > 0);
+    assert!(ticket > 0 || is_running);
+    symbiote_core::schedule::CheckPlace {
+        ticket,
+        bytes: mib * 1024 * 1024,
+        is_running,
     }
 }
 
-fn pressure_run(
-    window: symbiote_core::schedule::CheckWindow,
-    limit: u64,
-    delay: usize,
-    reserve: bool,
-) -> u64 {
+fn room_of(
+    places: &[symbiote_core::schedule::CheckPlace],
+    usable: u64,
+    cap: usize,
+) -> symbiote_core::schedule::CheckRoom<'_> {
+    assert!(cap > 0);
+    assert!(places.iter().all(|place| place.bytes > 0));
+    symbiote_core::schedule::CheckRoom {
+        places,
+        usable,
+        free: usable,
+        cap,
+    }
+}
+
+fn room_tables() {
+    use symbiote_core::schedule::{check_limit, check_need};
+
+    const MIB: u64 = 1024 * 1024;
+    let usable = 8256 * MIB;
+    for (peak, need, limit, alone) in [
+        (None, 4128, 8256, 2usize),
+        (Some(549), 1024, 2048, 8),
+        (Some(1757), 2304, 4608, 3),
+        (Some(3309), 4096, 8192, 2),
+        (Some(4547), 5376, 8256, 1),
+    ] {
+        let got = check_need(peak.map(|m| m * MIB), usable);
+        assert_eq!(got, need * MIB);
+        assert_eq!(check_limit(got, usable), Some(limit * MIB));
+        let running: Vec<_> = (1..=alone as u64).map(|t| place(t, need, true)).collect();
+        let next = place(alone as u64 + 1, need, false);
+        assert!(room_of(&running[..alone - 1], usable, 8).admits(&next));
+        assert!(!room_of(&running, usable, 8).admits(&next));
+    }
+    let named_3: Vec<_> = (1..=3).map(|t| place(t, 2304, true)).collect();
+    assert!(room_of(&named_3, usable, 8).admits(&place(4, 1024, false)));
+    assert!(room_of(&[place(1, 5376, true)], usable, 8).admits(&place(2, 2304, false)));
+    let one_probe = [place(1, 5376, true), place(2, 1024, true)];
+    assert!(room_of(&one_probe, usable, 8).admits(&place(3, 1024, false)));
+    let two_probes = [
+        place(1, 5376, true),
+        place(2, 1024, true),
+        place(3, 1024, true),
+    ];
+    assert!(!room_of(&two_probes, usable, 8).admits(&place(4, 1024, false)));
+    slot_tables(usable);
+}
+
+fn slot_tables(usable: u64) {
+    use symbiote_core::schedule::{CheckPlace, CheckRoom};
+
+    const MIB: u64 = 1024 * 1024;
+    let slots = |places: &[CheckPlace]| {
+        CheckRoom {
+            places,
+            usable,
+            free: usable,
+            cap: 8,
+        }
+        .slots(2304 * MIB)
+    };
+    assert_eq!(slots(&[]), 3);
+    let probes: Vec<_> = (1..=8).map(|t| place(t, 1024, true)).collect();
+    assert_eq!(slots(&probes[..3]), 8);
+    assert_eq!(slots(&probes), 8);
+    assert_eq!(slots(&[place(1, 5376, true)]), 2);
+    assert_eq!(slots(&[place(1, 5376, true), place(2, 5376, false)]), 2);
+    let waiting_3 = [
+        place(1, 5376, true),
+        place(2, 5376, false),
+        place(3, 5376, false),
+        place(4, 5376, false),
+    ];
+    assert_eq!(slots(&waiting_3), 2);
+}
+
+fn probe_ramp() {
+    const MIB: u64 = 1024 * 1024;
+    let usable = 8256 * MIB;
+    let mut places = Vec::new();
+    assert_eq!(room_of(&places, usable, 8).slots(2304 * MIB), 3);
+    for ticket in 1..=8u64 {
+        let probe = place(ticket, 1024, false);
+        assert!(room_of(&places, usable, 8).admits(&probe));
+        places.push(place(ticket, 1024, true));
+    }
+    assert_eq!(room_of(&places, usable, 8).slots(2304 * MIB), 8);
+    assert_eq!(room_of(&places[..3], usable, 8).slots(2304 * MIB), 8);
+    assert!(!room_of(&places, usable, 8).admits(&place(9, 1024, false)));
+}
+
+fn no_waiter_runaway() {
+    use symbiote_core::schedule::CheckRoom;
+
+    const MIB: u64 = 1024 * 1024;
+    let usable = 8256 * MIB;
+    let mut places = vec![place(1, 5376, true)];
+    for ticket in 2..=8u64 {
+        let waiting = place(ticket, 5376, false);
+        let room = CheckRoom {
+            places: &places,
+            usable,
+            free: usable,
+            cap: 8,
+        };
+        assert!(!room.admits(&waiting));
+        places.push(waiting);
+        let after = CheckRoom {
+            places: &places,
+            usable,
+            free: usable,
+            cap: 8,
+        };
+        assert_eq!(after.slots(2304 * MIB), 2);
+    }
+}
+
+fn legacy_place() {
+    use symbiote_core::schedule::{CheckPlace, CheckRoom, check_need};
+
+    const MIB: u64 = 1024 * 1024;
+    let usable = 8256 * MIB;
+    let cold = check_need(None, usable);
+    for bad in [&[][..], &[0; 17][..], &[1; 17][..]] {
+        let mut raw = bad.to_vec();
+        if raw.len() == 17 && raw[16] == 1 {
+            raw[16] = 2;
+        }
+        let legacy = CheckPlace::load(&raw, usable);
+        assert_eq!(
+            legacy,
+            CheckPlace {
+                ticket: 0,
+                bytes: cold,
+                is_running: true,
+            }
+        );
+    }
+    let saved = place(7, 2304, false);
+    assert_eq!(CheckPlace::load(&saved.save(), usable), saved);
+    let legacy = CheckPlace::load(&[], usable);
+    let room = CheckRoom {
+        places: &[legacy],
+        usable,
+        free: usable,
+        cap: 8,
+    };
+    assert!(room.admits(&place(1, 4128, false)));
+    assert!(!room.admits(&place(1, 4129, false)));
+    let one = CheckRoom {
+        places: &[legacy],
+        usable,
+        free: usable,
+        cap: 1,
+    };
+    assert!(!one.admits(&place(1, 1024, false)));
+}
+
+fn admit_ready(
+    running: &mut Vec<(symbiote_core::schedule::CheckPlace, usize)>,
+    waiting: &mut Vec<(symbiote_core::schedule::CheckPlace, usize)>,
+    usable: u64,
+    cap: usize,
+    use_free: bool,
+) -> Vec<u64> {
+    use symbiote_core::schedule::CheckRoom;
+
+    assert!(cap > 0);
+    let mut started = Vec::new();
+    let mut idx = 0;
+    while idx < waiting.len() {
+        let own = waiting[idx].0;
+        let rest = waiting
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| *i != idx)
+            .map(|(_, (place, _))| *place);
+        let others: Vec<_> = running
+            .iter()
+            .map(|(place, _)| *place)
+            .chain(rest)
+            .collect();
+        let used: u64 = running.iter().map(|(place, _)| place.bytes).sum();
+        let free = if use_free {
+            usable.saturating_sub(used)
+        } else {
+            usable
+        };
+        let room = CheckRoom {
+            places: &others,
+            usable,
+            free,
+            cap,
+        };
+        if room.admits(&own) {
+            let (mut admitted, dur) = waiting.remove(idx);
+            admitted.is_running = true;
+            started.push(admitted.ticket);
+            running.push((admitted, dur));
+        } else {
+            idx += 1;
+        }
+    }
+    assert!(running.len() <= cap);
+    started
+}
+
+fn waiter_barrier() {
+    const MIB: u64 = 1024 * 1024;
+    let usable = 8256 * MIB;
+    let barrier = [place(1, 1024, true), place(2, 8256, false)];
+    assert!(!room_of(&barrier, usable, 8).admits(&place(3, 1024, false)));
+    let mut running = vec![
+        (place(1, 1024, true), 3usize),
+        (place(2, 1024, true), 3),
+        (place(3, 1024, true), 3),
+        (place(4, 1024, true), 3),
+    ];
+    let mut waiting = vec![(place(5, 5376, false), 5usize)];
+    let mut whole_started = None;
+    for (next_ticket, tick) in (6u64..).zip(0..20usize) {
+        running.retain_mut(|(_, left)| {
+            *left -= 1;
+            *left > 0
+        });
+        waiting.push((place(next_ticket, 1024, false), 3));
+        let started = admit_ready(&mut running, &mut waiting, usable, 8, false);
+        if started.contains(&5) {
+            whole_started = Some(tick);
+        }
+    }
+    assert!(whole_started.is_some_and(|tick| tick <= 4));
+}
+
+fn small_and_huge_room() {
+    use symbiote_core::schedule::{
+        CHECK_MARGIN_BYTES, CheckPlace, CheckRoom, check_limit, check_need, learned_peak,
+    };
+
+    const MIB: u64 = 1024 * 1024;
+    for usable in [0u64, 1, 2164 * MIB] {
+        let need = check_need(None, usable);
+        assert_eq!(need, usable.max(1));
+        let first = CheckPlace {
+            ticket: 1,
+            bytes: need,
+            is_running: false,
+        };
+        let empty = CheckRoom {
+            places: &[],
+            usable,
+            free: usable,
+            cap: 8,
+        };
+        assert_eq!(empty.slots(need), 1);
+        assert!(empty.admits(&first));
+        let busy = CheckPlace {
+            is_running: true,
+            ..first
+        };
+        let one = CheckRoom {
+            places: &[busy],
+            usable,
+            free: usable,
+            cap: 8,
+        };
+        assert_eq!(one.slots(need), 1);
+        assert!(!one.admits(&CheckPlace { ticket: 2, ..first }));
+    }
+    let huge = u64::MAX - CHECK_MARGIN_BYTES;
+    let cold = check_need(None, huge);
+    assert_eq!(cold, 4096 * MIB);
+    assert_eq!(check_need(Some(u64::MAX), huge), huge);
+    assert_eq!(check_limit(cold, huge), Some(8192 * MIB));
+    assert_eq!(check_limit(huge, huge), None);
+    assert_eq!(learned_peak(Some(u64::MAX), u64::MAX), u64::MAX);
+    assert!(learned_peak(Some(u64::MAX), 0) < u64::MAX);
+    let many: Vec<_> = (1..=8u64)
+        .map(|ticket| CheckPlace {
+            ticket,
+            bytes: cold,
+            is_running: true,
+        })
+        .collect();
+    let huge_room = CheckRoom {
+        places: &many,
+        usable: huge,
+        free: huge,
+        cap: 8,
+    };
+    assert_eq!(huge_room.slots(cold), 8);
+    assert!(!huge_room.admits(&CheckPlace {
+        ticket: 9,
+        bytes: cold,
+        is_running: false,
+    }));
+}
+
+fn delayed_peaks() {
+    use symbiote_core::schedule::{CHECK_MARGIN_BYTES, CheckPlace, CheckRoom, check_need};
+
     const MIB: u64 = 1024 * 1024;
     const LIFE: usize = 240;
-    let mut started = [None; 2];
-    let mut peak = 0;
-    for tick in 0..2 * LIFE {
-        let mut busy = 0;
-        let mut used = 0;
-        for start in started.iter_mut().take(1 + usize::from(tick >= delay)) {
-            let free = limit.saturating_sub(used);
-            let slots = if reserve {
-                window.reserved(free, limit)
-            } else {
-                window.slots(free)
-            };
-            if start.is_none() && busy < slots {
-                *start = Some(tick);
+    let simulate = |limit: u64, delay: usize| -> u64 {
+        let usable = limit.saturating_sub(CHECK_MARGIN_BYTES);
+        let need = check_need(None, usable);
+        let mut started: [Option<usize>; 2] = [None; 2];
+        let mut peak = 0u64;
+        for tick in 0..2 * LIFE {
+            let mut running = Vec::new();
+            let mut used = 0u64;
+            for (idx, start) in started.iter().enumerate() {
+                if let Some(at) = *start
+                    && tick - at < LIFE
+                {
+                    running.push(CheckPlace {
+                        ticket: idx as u64 + 1,
+                        bytes: need,
+                        is_running: true,
+                    });
+                    used += if tick - at < 120 { 512 } else { 3800 } * MIB;
+                }
             }
-            if let Some(at) = *start
-                && tick - at < LIFE
+            for (idx, start) in started
+                .iter_mut()
+                .enumerate()
+                .take(1 + usize::from(tick >= delay))
             {
-                busy += 1;
-                used += if tick - at < 120 { 512 } else { 3800 } * MIB;
+                if start.is_some() {
+                    continue;
+                }
+                let own = CheckPlace {
+                    ticket: idx as u64 + 1,
+                    bytes: need,
+                    is_running: false,
+                };
+                let room = CheckRoom {
+                    places: &running,
+                    usable,
+                    free: limit.saturating_sub(used),
+                    cap: 8,
+                };
+                if room.admits(&own) {
+                    *start = Some(tick);
+                    running.push(CheckPlace {
+                        is_running: true,
+                        ..own
+                    });
+                    used += 512 * MIB;
+                }
+            }
+            peak = peak.max(used);
+        }
+        assert!(started.iter().all(Option::is_some));
+        assert!(started[1].is_some_and(|at| at <= LIFE));
+        peak
+    };
+    for delay in [0, 1, 41, 43, 99] {
+        assert_eq!(simulate(5995 * MIB, delay), 3800 * MIB);
+        assert_eq!(simulate(9000 * MIB, delay), 7600 * MIB);
+    }
+}
+
+fn random_queues() {
+    use symbiote_core::schedule::CheckPlace;
+
+    const MIB: u64 = 1024 * 1024;
+    let usable = 8256 * MIB;
+    let sizes = [1024u64, 2304, 4096, 5376, 8256];
+    let mut state = 42u64;
+    let mut next = || {
+        state = state
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        state
+    };
+    for cap in [2usize, 4, 8] {
+        let mut waiting: Vec<(CheckPlace, usize)> = (1..=48u64)
+            .map(|ticket| {
+                let mib = sizes[(next() as usize) % sizes.len()];
+                let dur = 1 + (next() as usize) % 5;
+                (place(ticket, mib, false), dur)
+            })
+            .collect();
+        let mut running: Vec<(CheckPlace, usize)> = Vec::new();
+        let mut done = 0usize;
+        for _ in 0..400 {
+            running.retain_mut(|(_, left)| {
+                *left -= 1;
+                done += usize::from(*left == 0);
+                *left > 0
+            });
+            admit_ready(&mut running, &mut waiting, usable, cap, true);
+            let total: u128 = running.iter().map(|(p, _)| u128::from(p.bytes)).sum();
+            assert!(running.len() <= cap && total <= u128::from(usable));
+            assert!(waiting.is_empty() || !running.is_empty());
+            if waiting.is_empty() && running.is_empty() {
+                break;
             }
         }
-        peak = peak.max(used);
+        assert_eq!(done, 48);
     }
-    assert!(started.iter().all(Option::is_some));
-    assert!(started[1].is_some_and(|at| at <= LIFE));
-    peak
 }

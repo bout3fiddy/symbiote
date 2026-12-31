@@ -256,6 +256,7 @@ fn run_suite(
     let expected = hashes(snapshot, paths)?;
     assert_eq!(recipe.runtime, plan.recipe.runtime);
     assert!(!expected.is_empty());
+    let reach = super::reach(&plan.recipe, &recipe, true);
     let mut plan = plan.clone();
     plan.recipe = recipe;
     let config = json!({
@@ -269,7 +270,7 @@ fn run_suite(
         "probe_path": snapshot.probe_path,
         "target": plan.target,
     });
-    let mut seen = run_once(sandbox, (&plan, snapshot), &config)?;
+    let mut seen = run_once(sandbox, (&plan, snapshot), &config, reach)?;
     seen.ran = plan.recipe.checks;
     assert!(!seen.ran.is_empty());
     Ok(seen)
