@@ -21,9 +21,10 @@ pub(super) fn replay() -> Result<()> {
         metadata: LINTED,
         ..case
     };
-    let cases: [fn(Sample) -> Result<()>; 12] = [
+    let cases: [fn(Sample) -> Result<()>; 13] = [
         |case| answered(case).context("a repair cut off after its answer"),
         |_| checks(sample(Runtime::Bun)),
+        |case| patient_only(case).context("a check that passes only when patient"),
         waits,
         |case| expires(case, true).context("legacy red on the same revision"),
         |case| expires(case, false).context("renewed red on the same revision"),
@@ -54,7 +55,7 @@ fn checks(case: Sample) -> Result<()> {
     );
     fresh(&[&is_patched], None, [3, 2]).context("a draft that breaks a check")?;
     let shared = Some("sh -c 'exit 3'");
-    fresh(&["exit 3"], shared, [3, 1]).context("a check that fails on main")?;
+    fresh(&["exit 3"], shared, [4, 1]).context("a check that fails on main")?;
     let patched = format!("grep -qF {} {}", case.after, case.path);
     let timed = format!("t=1; {patched} && t=2; echo a rule: failed in $t.05s; exit 1");
     let extra = format!("{patched} && echo another: failed; {timed}");
@@ -64,7 +65,7 @@ fn checks(case: Sample) -> Result<()> {
     let command = format!("sh -c '{timed}'");
     let mut clean = Sheet::default();
     clean.known.insert(command.clone(), vec![]);
-    judged(case, &[&timed], Some(&command), [3, 1], clean)
+    judged(case, &[&timed], Some(&command), [4, 1], clean)
         .context("the same rule at another speed after a clean run")?;
     let dir = tempdir()?;
     let seen = dir.path().join("seen");
@@ -314,12 +315,12 @@ fn waits(case: Sample) -> Result<()> {
         (id, Outcome::Interrupted)
     );
     assert_eq!(second.ticket.base, repo.base()?);
-    assert_eq!(team.sandbox.trips, trips + 3, "one draft and main twice");
+    assert_eq!(team.sandbox.trips, trips + 4, "two drafts and main twice");
     due(&repo)?;
     assert!(round(&repo, &mut team, false)?.is_none());
     assert_eq!(
         team.sandbox.trips,
-        trips + 3,
+        trips + 4,
         "paid again for a broken main"
     );
     intent::commit(&repo, MARK, Some("mended\n"))?;
@@ -328,7 +329,7 @@ fn waits(case: Sample) -> Result<()> {
     assert_eq!((last.ticket.id, last.outcome), (id, Outcome::Ready));
     assert_eq!(last.ticket.base, repo.base()?, "stayed on a broken main");
     assert_eq!(team.model.calls, 5, "wrote the repair again");
-    assert_eq!(team.sandbox.trips, trips + 5, "took the old proof on trust");
+    assert_eq!(team.sandbox.trips, trips + 6, "took the old proof on trust");
     Ok(())
 }
 
@@ -548,7 +549,7 @@ fn still_red(repo: &Repo, team: &mut Team<resume::AnyStage, Disposable>, id: u64
     }
     assert!(!batch.draining());
     assert_eq!(held.len(), 1);
-    assert_eq!(team.sandbox.trips, trips + 3);
+    assert_eq!(team.sandbox.trips, trips + 4);
     let stamps = repo.read::<u64>(STAMP, [])?;
     assert_eq!(stamps.len(), 1);
     assert!(stamps[0] >= start);
@@ -557,7 +558,7 @@ fn still_red(repo: &Repo, team: &mut Team<resume::AnyStage, Disposable>, id: u64
     assert_eq!(repo.write(WAKE, [])?, 3);
     assert!(round(repo, team, false)?.is_none());
     assert_eq!(repo.read::<u64>(STAMP, [])?, stamps);
-    assert_eq!(team.sandbox.trips, trips + 3);
+    assert_eq!(team.sandbox.trips, trips + 4);
     Ok(())
 }
 
@@ -878,5 +879,75 @@ fn due(repo: &Repo) -> Result<()> {
     let sql = "UPDATE line SET after_ms = 0 WHERE kind = 'fix' AND state = 'waiting'";
     assert_eq!(repo.write(sql, [])?, 1, "lost the waiting fix");
     assert_eq!(repo.rows(Some(Kind::Fix), None)?.len(), 1);
+    Ok(())
+}
+
+struct PatientOnly {
+    inner: Disposable,
+    calls: usize,
+}
+
+impl Sandbox for PatientOnly {
+    fn machine(&self) -> &dyn Machine {
+        self.inner.machine()
+    }
+
+    fn run(&mut self, plan: &Plan, root: &Path) -> Result<Vec<u8>> {
+        assert!(!plan.target.is_empty());
+        assert!(root.is_absolute());
+        let runner = fixture_text(root.join(RUNNER))?;
+        if runner.contains(r#"\"suite\":true"#) {
+            self.calls += 1;
+            if !plan.recipe.is_patient {
+                let passed = json!({
+                    "code": 0,
+                    "output": "bun test v1.3.5\n(pass) limit\n 1 pass\n 0 fail\n 3 expect() calls\n"
+                });
+                let result = json!({
+                    "checks": false,
+                    "suite_only_fail": false,
+                    "probes": [passed, passed, passed],
+                    "extra": [],
+                    "timings": [{"phase": "check", "index": 0, "code": 1, "duration_ms": 10}],
+                    "guards": [],
+                    "check_diagnostic": "timed out on a busy machine",
+                    "failed_tests": [],
+                });
+                return Ok(format!("SYMBIOTE_RESULT={result}\n").into_bytes());
+            }
+        }
+        self.inner.run(plan, root)
+    }
+}
+
+fn patient_only(case: Sample) -> Result<()> {
+    let dir = tempdir()?;
+    let repo = init(dir.path(), case)?;
+    let mut plan = repo.plan(repo.discover(Some(case.runtime))?, case.runtime)?;
+    plan.recipe.checks = vec![vec!["sh".into(), "-c".into(), "true".into()]];
+    let snapshot = repo.snapshot(&plan)?;
+    let step = candidate(&snapshot, case)?;
+    let mut sandbox = PatientOnly {
+        inner: Disposable::new(case)?,
+        calls: 0,
+    };
+    let mut sheet = Sheet {
+        fast: true,
+        ..Sheet::default()
+    };
+    let reply = check_sandbox(&mut sandbox, &step, &plan, &snapshot, &mut sheet)?;
+    assert!(matches!(reply, Reply::Verify { checks: true, .. }));
+    assert_eq!(sandbox.calls, 2);
+    assert!(sheet.shared.is_none());
+    assert!(sheet.known.is_empty());
+    assert!(sheet.fresh.is_empty());
+    assert!(!sheet.meter.differential_pass);
+    assert!(
+        sheet
+            .meter
+            .summary
+            .as_deref()
+            .is_some_and(|text| text.contains("passed when it ran again"))
+    );
     Ok(())
 }

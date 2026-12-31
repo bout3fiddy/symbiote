@@ -729,8 +729,8 @@ test("transient flake", () => expect(clampToMaximum(5, 5)).toBe(5))
             assert_eq!(calls, 2);
             return differential_proposal(&repo, run.ticket.id);
         }
-        let targeted = file == Some("range.test.ts");
-        assert_eq!(calls, 3 + usize::from(targeted));
+        let extra = usize::from(file.is_some()) + usize::from(file == Some("range.test.ts"));
+        assert_eq!(calls, 2 + extra);
         if file.is_some() {
             let fixes = &repo.report(1)?["north_star"];
             assert_eq!(fixes["differential_ready"], 0);
@@ -742,8 +742,8 @@ test("transient flake", () => expect(clampToMaximum(5, 5)).toBe(5))
         assert!(told.contains("failed once and passed when it ran again"));
         return Ok(());
     }
-    let due = [3, 1][usize::from(!flaky_calls.contains(&1))];
-    assert_eq!(calls, due, "one main and one more run for a failure alone");
+    let due = [2, 1][usize::from(!flaky_calls.contains(&1))];
+    assert_eq!(calls, due, "one more run for a failure alone");
     let sql = "SELECT failures FROM baseline WHERE instr(key, ' ') = 0";
     let known = repo.read::<Value>(sql, [])?;
     assert!(known.is_empty(), "a quick check is no baseline");

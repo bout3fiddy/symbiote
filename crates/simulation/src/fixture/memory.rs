@@ -400,6 +400,89 @@ fn check_own_limit(plan: &Plan, path: &Path) -> Result<()> {
     Ok(())
 }
 
+struct SoloPlace;
+
+static SOLO_CALLS: AtomicUsize = AtomicUsize::new(0);
+static SOLO_BYTES: [std::sync::atomic::AtomicU64; 4] = [
+    std::sync::atomic::AtomicU64::new(0),
+    std::sync::atomic::AtomicU64::new(0),
+    std::sync::atomic::AtomicU64::new(0),
+    std::sync::atomic::AtomicU64::new(0),
+];
+
+impl Machine for SoloPlace {
+    fn check_home(&self) -> Result<std::path::PathBuf> {
+        Ok(std::env::temp_dir().join(format!("check-solo-{}", std::process::id())))
+    }
+
+    fn check_room(&self) -> (u64, u64) {
+        (10_737_418_240, 10_737_418_240)
+    }
+
+    fn call(
+        &self,
+        args: &[&str],
+        _input: Vec<u8>,
+        _kept: [usize; 2],
+        _secs: u64,
+    ) -> Result<process::Ran> {
+        if args[0] != "check" {
+            return Ok(machine_verb(args[0]));
+        }
+        let call = SOLO_CALLS.fetch_add(1, Ordering::SeqCst);
+        assert!(call < SOLO_BYTES.len());
+        let place = args[1].rsplit('-').next().context("missing place")?;
+        let lock = self.check_home()?.join(format!("check-{place}.lock"));
+        let raw = symbiote_engine::bounded(&lock, 32)?;
+        assert_eq!(raw.len(), 17);
+        assert_eq!(raw[16], 1);
+        let bytes = u64::from_le_bytes(raw[8..16].try_into().expect("bytes"));
+        SOLO_BYTES[call].store(bytes, Ordering::SeqCst);
+        let text = if call == 0 {
+            "symbiote:started\n\nsymbiote:memory 1073741824 1073741824 0\n"
+        } else {
+            "symbiote:started\n"
+        };
+        Ok(process::Ran {
+            code: 0,
+            size: text.len(),
+            head: text.into(),
+            tail: vec![],
+        })
+    }
+}
+
+fn check_solo(plan: &Plan, path: &Path) -> Result<()> {
+    use symbiote_core::schedule::Reach;
+    use symbiote_providers::sandbox::Local;
+
+    let home = SoloPlace.check_home()?;
+    fs::create_dir(&home)?;
+    SOLO_CALLS.store(0, Ordering::SeqCst);
+    for slot in &SOLO_BYTES {
+        slot.store(0, Ordering::SeqCst);
+    }
+    let mut patient = plan.clone();
+    patient.recipe = plan.recipe.patient();
+    let mut local = Local(&SoloPlace);
+    for (current, reach) in [
+        (plan, Reach::Named),
+        (plan, Reach::Named),
+        (&patient, Reach::Named),
+        (&patient, Reach::Whole),
+    ] {
+        let output = local.run_for(current, path, reach)?;
+        assert!(output.is_empty());
+    }
+    assert_eq!(SOLO_CALLS.load(Ordering::SeqCst), 4);
+    let reserved: [u64; 4] = std::array::from_fn(|at| SOLO_BYTES[at].load(Ordering::SeqCst));
+    assert_eq!(reserved[1], 1_610_612_736);
+    assert_eq!(reserved[2], 10_200_547_328);
+    assert_eq!(reserved[3], 5_100_273_664);
+    fs::remove_dir_all(home)?;
+    Ok(())
+}
+
 struct ProbePeak;
 
 static REACH_CALLS: AtomicUsize = AtomicUsize::new(0);
@@ -637,6 +720,7 @@ pub(super) fn oom_backoff() -> Result<()> {
     assert_eq!(slots()?, turns);
     fs::remove_dir_all(home)?;
     check_own_limit(&plan, path)?;
+    check_solo(&plan, path)?;
     check_reach(&plan, &snapshot)?;
     check_reports();
     Ok(())

@@ -1155,7 +1155,8 @@ pub(crate) fn check(
         build.lock()?;
         Some(build)
     };
-    match sized(machine, plan, root, reach, false)? {
+    let alone = plan.recipe.is_patient && reach == Reach::Named;
+    match sized(machine, plan, root, reach, alone)? {
         ControlFlow::Break(output) => output,
         ControlFlow::Continue(()) => match sized(machine, plan, root, reach, true)? {
             ControlFlow::Break(output) => output,

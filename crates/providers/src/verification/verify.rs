@@ -181,7 +181,11 @@ fn steady(
         return Ok(first);
     }
     let place = (plan, snapshot);
-    if is_shared(sandbox, place, (&first, &commands[..=at]), is_fast, sheet)? {
+    let is_red = sheet
+        .known
+        .get(&command)
+        .is_some_and(|known| !known.is_empty());
+    if is_red && is_shared(sandbox, place, (&first, &commands[..=at]), is_fast, sheet)? {
         return Ok(first);
     }
     let mut patient = plan.clone();
