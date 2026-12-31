@@ -74,6 +74,8 @@ pub struct Sheet {
     #[serde(skip)]
     pub unreal: Vec<(usize, Reply)>,
     #[serde(skip)]
+    pub reasons: Vec<Option<String>>,
+    #[serde(skip)]
     pub shown: BTreeMap<usize, Shown>,
     #[serde(skip)]
     pub tests: Vec<String>,

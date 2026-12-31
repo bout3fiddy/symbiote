@@ -242,7 +242,7 @@ fn writer(plan: &Plan, sheet: &mut Sheet) -> Result<Arm<'static>> {
         .last()
         .and_then(|last| MODELS.iter().find(|model| *model == last))
         .copied();
-    let round = sheet.refusals;
+    let round = sheet.refusals.min(plan.economy.books.last_round());
     let next = || plan.economy.next(MODELS, turns, without, round);
     let finisher = sheet.kin.as_ref().and_then(|(hand, kin)| {
         let open = |model: &&str| {

@@ -1420,3 +1420,263 @@ pub(super) fn severity() {
         assert_eq!(picks, [KIMI, ERGO], "{job:?}");
     }
 }
+
+fn seed_round_history(repo: &Repo, rounds: usize) -> Result<()> {
+    assert!(rounds > 0);
+    let draft = |model| stage("repair", "proposed", &[(model, None, 1)]);
+    let review = |vote| stage("review", vote, &[(QWEN, Some(vote), 1)]);
+    let mut ids = 21..;
+    for model in MODELS.repeat(12) {
+        let first_vote = if model == GLM { "approved" } else { "rejected" };
+        let first_end = if model == GLM {
+            Outcome::Landed
+        } else {
+            Outcome::Rejected
+        };
+        let mut escalated = Vec::with_capacity(2 * rounds + 2);
+        for _ in 0..rounds {
+            escalated.push(draft(QWEN));
+            escalated.push(review("rejected"));
+        }
+        let late_vote = if model == KIMI {
+            "approved"
+        } else {
+            "rejected"
+        };
+        let late_end = if model == KIMI {
+            Outcome::Landed
+        } else {
+            Outcome::Rejected
+        };
+        escalated.push(draft(model));
+        escalated.push(review(late_vote));
+        let first = json!([draft(model), review(first_vote)]);
+        for (stages, end) in [(first, first_end), (Value::Array(escalated), late_end)] {
+            record(repo, ids.next().context("missing id")?, 0, end, stages)?;
+        }
+    }
+    assert!(repo.write("DELETE FROM attempt", [])? > 0);
+    Ok(())
+}
+
+pub(super) fn writer_round_across_runs() -> Result<()> {
+    let dir = tempdir()?;
+    let repo = init(dir.path(), sample(Runtime::Bun))?;
+    let rounds = usize::from(Severity::Critical.rounds());
+    seed_round_history(&repo, rounds)?;
+    let mut found = resume::found(sample(Runtime::Bun), None)?;
+    found.harm = Some(Severity::Critical);
+    let bug = repo.add_row(&found.draft())?;
+    let mut first = hunt::Crew::new(&[], "incomplete");
+    first.severity = Some(Severity::Critical);
+    for nr in (0..rounds).rev() {
+        let mut fix = sample(Runtime::Bun).fix();
+        fix["edits"][0]["after"] = json!(format!("Math.min{}", ".bind(null)".repeat(nr)));
+        first.fixes.push(fix);
+    }
+    let (end, first) = hunt::work_as(&repo, first)?;
+    assert_eq!(end, Outcome::Rejected);
+    let drafts: Vec<_> = first.asked.iter().filter(|c| c.step == "repair").collect();
+    assert_eq!(drafts.len(), rounds);
+    assert_eq!(drafts[0].model, GLM, "round 0 did not pick round-0 writer");
+    let state = repo.read::<(String, u32)>(
+        "SELECT json_array(state, tries) FROM line WHERE id = ?1",
+        [bug],
+    )?;
+    assert_eq!(state, [("waiting".into(), 1)]);
+    let mut second = hunt::Crew::new(&[], "supported");
+    second.severity = Some(Severity::Critical);
+    let mut fix = sample(Runtime::Bun).fix();
+    fix["edits"][0]["after"] = json!(format!("Math.min{}", ".bind(null)".repeat(rounds + 1)));
+    second.fixes.push(fix);
+    let (end, second) = hunt::work_as(&repo, second)?;
+    assert_eq!(end, Outcome::Ready);
+    let drafts: Vec<_> = second.asked.iter().filter(|c| c.step == "repair").collect();
+    assert_eq!(drafts.len(), 1);
+    assert_eq!(
+        drafts[0].model, KIMI,
+        "new run with {rounds} prior refusals restarted at round 0"
+    );
+    Ok(())
+}
+
+fn seed_capped_history(repo: &Repo, rounds: usize) -> Result<()> {
+    assert!(rounds > 0);
+    let draft = |model, effort, usd| {
+        let mut step = stage("repair", "proposed", &[(model, None, usd)]);
+        step["meter"]["effort"] = json!(effort);
+        step["meter"]["calls"][0]["effort"] = json!(effort);
+        step
+    };
+    let review = |vote| stage("review", vote, &[(QWEN, Some(vote), 1)]);
+    let mut ids = 21..;
+    for &model in MODELS {
+        for level in LEVELS {
+            let win0 = model == GLM && level == Effort::Low;
+            let (vote0, end0) = if win0 {
+                ("approved", Outcome::Landed)
+            } else {
+                ("rejected", Outcome::Rejected)
+            };
+            let first = json!([draft(model, level, 1), review(vote0)]);
+            for _ in 0..12 {
+                let id = ids.next().context("missing id")?;
+                record(repo, id, 0, end0, first.clone())?;
+            }
+            let win3 = model == KIMI && level == Effort::High;
+            let (vote3, end3) = if win3 {
+                ("approved", Outcome::Landed)
+            } else {
+                ("rejected", Outcome::Rejected)
+            };
+            let mut late = Vec::with_capacity(2 * rounds + 2);
+            for _ in 0..rounds {
+                late.push(draft(QWEN, Effort::High, 1));
+                late.push(review("rejected"));
+            }
+            late.push(draft(model, level, 1));
+            late.push(review(vote3));
+            let late = Value::Array(late);
+            for _ in 0..8 {
+                let id = ids.next().context("missing id")?;
+                record(repo, id, 0, end3, late.clone())?;
+            }
+        }
+    }
+    assert!(repo.write("DELETE FROM attempt", [])? > 0);
+    Ok(())
+}
+
+fn check_capped_seeds(repo: &Repo) -> Result<()> {
+    use std::collections::BTreeMap;
+    use symbiote_core::economy::{Economy, Episode, Turn};
+    let turn = |writer: &str, effort, cost| Turn {
+        writer: writer.into(),
+        effort,
+        cost,
+        ..Turn::default()
+    };
+    let mut episodes = Vec::new();
+    let mut id = 1_u64;
+    for &model in MODELS {
+        for level in LEVELS {
+            let win0 = model == GLM && level == Effort::Low;
+            for _ in 0..40 {
+                episodes.push(Episode {
+                    id,
+                    weight: 1.0,
+                    points: u64::from(win0) * Severity::High.quarters(),
+                    end: Some(win0),
+                    cost: 0.02,
+                    turns: vec![turn(model, level, 0.01)],
+                });
+                id += 1;
+            }
+            let mut turns = vec![turn(QWEN, Effort::High, 0.01); 3];
+            turns.push(turn(model, level, 0.01));
+            for nr in 0..20 {
+                let win3 = level == Effort::High && (model == KIMI || model == ERGO && nr < 10);
+                episodes.push(Episode {
+                    id,
+                    weight: 1.0,
+                    points: u64::from(win3) * Severity::High.quarters(),
+                    end: Some(win3),
+                    cost: 0.05,
+                    turns: turns.clone(),
+                });
+                id += 1;
+            }
+        }
+    }
+    let mut plan = repo.plan(repo.discover(None)?, Runtime::Bun)?;
+    let repair = Step::Repair(symbiote_core::Proof {
+        claim: symbiote_core::Claim::default(),
+        failure: "x".into(),
+        judge_reasons: vec![],
+        ways: vec![],
+        update: None,
+        rest: vec![],
+    });
+    for seed in 0..24 {
+        let starts = BTreeMap::new();
+        plan.economy = Economy::new(episodes.clone(), &starts, Some(seed), Severity::High);
+        assert_eq!(plan.economy.books.last_round(), 3);
+        let zero = unanswered(repo, &plan, (&repair, Default::default(), false))?;
+        assert_eq!(zero[0], (GLM.to_owned(), Effort::Low), "seed {seed}");
+        for prior in [5, 8] {
+            let sheet = symbiote_engine::Sheet {
+                refusals: prior,
+                ..Default::default()
+            };
+            let asked = unanswered(repo, &plan, (&repair, sheet, false))?;
+            assert_eq!(asked[0], (KIMI.to_owned(), Effort::High), "seed {seed}");
+            assert_eq!(asked[1], (ERGO.to_owned(), Effort::High), "seed {seed}");
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn capped_writer_round() -> Result<()> {
+    assert_eq!(symbiote_core::economy::Books::default().last_round(), 0);
+    let dir = tempdir()?;
+    let repo = init(dir.path(), sample(Runtime::Bun))?;
+    let rounds = usize::from(Severity::High.rounds());
+    assert_eq!(rounds, 4);
+    seed_capped_history(&repo, rounds - 1)?;
+    let last = || -> Result<usize> {
+        Ok(repo
+            .plan(repo.discover(None)?, Runtime::Bun)?
+            .economy
+            .books
+            .last_round())
+    };
+    assert_eq!(last()?, 3);
+    let mut found = resume::found(sample(Runtime::Bun), None)?;
+    found.harm = Some(Severity::High);
+    let bug = repo.add_row(&found.draft())?;
+    let patch = |nr| {
+        let mut fix = sample(Runtime::Bun).fix();
+        fix["edits"][0]["after"] = json!(format!("Math.min{}", ".bind(null)".repeat(nr)));
+        fix
+    };
+    let mut first = hunt::Crew::new(&[], "incomplete");
+    first.severity = Some(Severity::High);
+    first.fixes = (0..rounds).rev().map(patch).collect();
+    let (end, first) = hunt::work_as(&repo, first)?;
+    assert_eq!(end, Outcome::Rejected);
+    let drafts: Vec<_> = first.asked.iter().filter(|c| c.step == "repair").collect();
+    assert_eq!(drafts.len(), rounds);
+    assert_eq!(
+        (drafts[0].model.as_str(), drafts[0].effort),
+        (GLM, Effort::Low)
+    );
+    assert_eq!(last()?, 3);
+    let mut second = hunt::Crew::new(&[], "incomplete");
+    second.severity = Some(Severity::High);
+    second.fixes = vec![json!({"unfixed": "blocked"}), patch(6), patch(5)];
+    let (end, second) = hunt::work_as(&repo, second)?;
+    assert_eq!(end, Outcome::NoRepair);
+    let drafts: Vec<_> = second.asked.iter().filter(|c| c.step == "repair").collect();
+    assert_eq!(
+        (drafts[0].model.as_str(), drafts[0].effort),
+        (KIMI, Effort::High)
+    );
+    assert_eq!(last()?, 3);
+    let state = repo.read::<(String, u32)>(
+        "SELECT json_array(state, tries) FROM line WHERE id = ?1",
+        [bug],
+    )?;
+    assert_eq!(state, [("waiting".into(), 2)]);
+    let mut third = hunt::Crew::new(&[], "supported");
+    third.severity = Some(Severity::High);
+    third.fixes = vec![patch(7)];
+    let (end, third) = hunt::work_as(&repo, third)?;
+    assert_eq!(end, Outcome::Ready);
+    let drafts: Vec<_> = third.asked.iter().filter(|c| c.step == "repair").collect();
+    assert_eq!(drafts.len(), 1);
+    assert_eq!(
+        (drafts[0].model.as_str(), drafts[0].effort),
+        (KIMI, Effort::High)
+    );
+    check_capped_seeds(&repo)
+}

@@ -200,7 +200,6 @@ pub(crate) fn keep(
     };
     let now = now_ms()?;
     let draft = serde_json::to_string(&fix.edit)?;
-    let reason = sheet.meter.reason.as_deref().unwrap_or("");
     for nr in numbers {
         let member = if nr == 0 {
             run
@@ -210,6 +209,12 @@ pub(crate) fn keep(
         let Some(bug) = bug_of(db, member)? else {
             continue;
         };
+        let reason = sheet
+            .reasons
+            .get(nr)
+            .map(Option::as_deref)
+            .unwrap_or(sheet.meter.reason.as_deref())
+            .unwrap_or("");
         let saved = save_row(
             db,
             (run, at_ms, nr, bug),

@@ -111,6 +111,64 @@ pub(super) fn replay() -> Result<()> {
     .map(drop)
 }
 
+pub(crate) fn parted_review_reasons() -> Result<()> {
+    check_parted_reasons(
+        &[(1, Open("two")), (1, Worse(Some("three")))],
+        &[
+            ("one", "approved", "supported"),
+            ("two", "rejected", "incomplete"),
+            ("three", "rejected", "regression"),
+        ],
+    )?;
+    check_parted_reasons(
+        &[(1, Open("one")), (1, Worse(Some("three")))],
+        &[
+            ("one", "rejected", "incomplete"),
+            ("two", "approved", "supported"),
+            ("three", "rejected", "regression"),
+        ],
+    )
+}
+
+fn check_parted_reasons(quirks: &[(usize, Quirk)], expected: &[(&str, &str, &str)]) -> Result<()> {
+    let dir = tempdir()?;
+    let repo = project(dir.path(), FAR, &ordinary())?;
+    commit(&repo, "other.ts", Some(&late(None)))?;
+    prove(&repo, &mut team(vec![])?, TITLES.len())?;
+    let mut team = team(quirks.to_vec())?;
+    let mut controller = Controller {
+        repo: &repo,
+        options: hunting(0),
+        emit: &mut |_| {},
+    };
+    let run = controller.round(&mut team)?.context("no parted review")?;
+    assert_eq!(run.outcome, Outcome::Ready);
+    assert!(team.model.quirks.is_empty());
+    let sql = "SELECT json_array(run.record ->> '$.title', stage.record ->> '$.result',
+            stage.record ->> '$.meter.reason')
+        FROM stage JOIN run ON run.id = stage.run
+        WHERE stage.record ->> '$.action' = 'review'
+        ORDER BY CAST(stage.record ->> '$.started_ms' AS INTEGER), run.id";
+    let mut seen = repo.read::<(String, String, String)>(sql, [])?;
+    seen.truncate(expected.len());
+    let want: Vec<_> = expected
+        .iter()
+        .map(|&(t, r, why)| (t.to_owned(), r.to_owned(), why.to_owned()))
+        .collect();
+    assert_eq!(seen, want, "per-member review reasons leaked across bugs");
+    let replays = "SELECT json_array(line.words, replay.reason)
+        FROM replay JOIN line ON line.id = replay.bug
+        ORDER BY replay.nr";
+    let replays = repo.read::<(String, String)>(replays, [])?;
+    let want_replays: Vec<_> = expected
+        .iter()
+        .filter(|&&(_, result, _)| result == "rejected")
+        .map(|&(t, _, why)| (t.to_owned(), why.to_owned()))
+        .collect();
+    assert_eq!(replays, want_replays, "replay reasons leaked across bugs");
+    Ok(())
+}
+
 pub(crate) fn ways() -> Result<()> {
     for (count, start) in [(1, 21), (1, 22), (2, 21), (3, 22)] {
         let dir = tempdir()?;

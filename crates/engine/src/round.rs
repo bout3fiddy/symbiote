@@ -760,6 +760,21 @@ fn writer_ways(proof: &mut Proof, lead: &Trace, rest: &[Trace], meter: &mut Mete
     }
 }
 
+fn bug_refusals(db: &rusqlite::Connection, trace: &Trace) -> Result<usize> {
+    let own = trace.refusals();
+    let Some(bug) = trace.run.bug else {
+        return Ok(own);
+    };
+    let row = line::row(db, bug)?;
+    let runs = bugs::runs_on(db, bug)?;
+    let tried = bugs::tried(db, &row, &runs)?;
+    let total: usize = tried.iter().map(|run| run.refusals).sum();
+    assert!(total >= own || row.tries == 0);
+    let refusals = total.max(own);
+    assert!(refusals >= own);
+    Ok(refusals)
+}
+
 fn after_refusal(
     repo: &Repo,
     lead: &Trace,
@@ -771,8 +786,10 @@ fn after_refusal(
     assert!(sheet.kin.is_none());
     assert!(rest.len() < symbiote_core::pile::LISTED_MAX);
     assert!(sheet.writers.is_empty());
+    let db = repo.store().open()?;
     let mut run = lead;
     let mut grade = step.claim().and_then(|claim| claim.severity);
+    let mut prior = bug_refusals(&db, lead)?;
     for (nr, member) in rest.iter().enumerate() {
         assert_ne!(member.run.id, lead.run.id);
         let rank = |trace: &Trace| {
@@ -785,7 +802,8 @@ fn after_refusal(
             run = member;
             grade = step.rest()[nr].proof.claim.severity;
         }
-        if let Some(case) = Case::saved(&repo.store().open()?, member.run.id)? {
+        prior = prior.max(bug_refusals(&db, member)?);
+        if let Some(case) = Case::saved(&db, member.run.id)? {
             let told = sheet.correction.get_or_insert_with(|| json!({}));
             let own = &mut told["members"][(nr + 1).to_string()];
             *own = json!({});
@@ -800,7 +818,7 @@ fn after_refusal(
     let (last, refusals) = (sheet.writers.last(), run.refusals());
     let others = run.refused_by().filter(|model| Some(*model) != last);
     sheet.exclude_models = others.cloned().collect();
-    sheet.refusals = refusals;
+    sheet.refusals = prior;
     let keep = run.run.id == lead.run.id
         && step.severity() >= symbiote_core::Severity::High
         && finder(repo, run, sheet)?;

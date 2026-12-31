@@ -200,7 +200,7 @@ const BASICS: [Scene; 6] = [
     ("concurrent work", recovery::queue_replay),
 ];
 
-const SCENES: [Scene; 79] = [
+const SCENES: [Scene; 82] = [
     ("git objects", objects::replay),
     ("subprocess pipes", pipes::replay),
     ("broken base", broken_base::replay),
@@ -241,12 +241,18 @@ const SCENES: [Scene; 79] = [
     ("pile votes per bug", piles::split_votes),
     ("pile retry after a move", piles::urgent_requeue),
     ("pile retry during comparison", piles::changed_during_diff),
+    ("parted review reasons", piles::parted_review_reasons),
     ("repair ways hidden from review", piles::ways),
     ("pipelining", pipeline::pipelining_and_recovery_replay),
     ("neighbours", near::neighbours),
     ("panel", panel::efficiency_pool_and_panel_replay),
     ("durability", durability::north_star_durability_replay),
     ("standings", standings::replay),
+    (
+        "writer round across runs",
+        standings::writer_round_across_runs,
+    ),
+    ("capped writer round", standings::capped_writer_round),
     ("command line", desk::replay),
     ("killed in conversation", talk::replay),
     ("line of rows", line::replay),

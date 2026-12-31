@@ -82,6 +82,7 @@ pub(super) fn replay() -> Result<()> {
 pub(super) struct Call {
     pub(super) step: &'static str,
     pub(super) model: String,
+    pub(super) effort: symbiote_core::knobs::Effort,
     pub(super) request: String,
     pub(super) messages: String,
 }
@@ -159,6 +160,7 @@ impl Model for Crew<'_> {
         self.asked.push(Call {
             step,
             model: request["model"].as_str().context("no model")?.to_owned(),
+            effort: input.effort,
             request: stage["request"].as_str().unwrap_or_default().to_owned(),
             messages: request["messages"].to_string(),
         });

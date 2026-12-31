@@ -469,6 +469,7 @@ fn conclude(
     mark_votes(&ballots, step, &mut sheet.meter);
     let count = ballots.len();
     assert!((1..=LISTED_MAX).contains(&count));
+    assert!(sheet.reasons.is_empty());
     let mut refused = vec![];
     let known = |nr, reply| match reply {
         Reply::WrongInvariant | Reply::SourcesDisagree if !has_rule(nr) => match nr {
@@ -483,17 +484,22 @@ fn conclude(
         if shown != Shown::default() {
             sheet.shown.insert(nr, shown);
         }
-        if count > 1 && verdict != Reply::Review(true) {
-            refused.push(nr);
-            let unreal = Some(known(nr, verdict)).filter(|reply| *reply != Reply::Review(false));
-            sheet.unreal.extend(unreal.map(|reply| (nr, reply)));
-            sheet
-                .refused
-                .extend(ballot.told().map(|(by, why)| (nr, by, why)));
+        if count > 1 {
+            sheet.reasons.push(ballot.reason(&verdict));
+            if verdict != Reply::Review(true) {
+                refused.push(nr);
+                let unreal =
+                    Some(known(nr, verdict)).filter(|reply| *reply != Reply::Review(false));
+                sheet.unreal.extend(unreal.map(|reply| (nr, reply)));
+                sheet
+                    .refused
+                    .extend(ballot.told().map(|(by, why)| (nr, by, why)));
+            }
         }
     }
     assert!(refused.is_sorted_by(|one, next| one < next));
     assert_eq!(refused.is_empty(), sheet.refused.is_empty());
+    assert_eq!(sheet.reasons.len(), if count > 1 { count } else { 0 });
     let own = ballots.swap_remove(0).conclude(sheet)?;
     Ok(match refused.len() {
         _ if count == 1 => known(0, own),
@@ -1156,23 +1162,32 @@ impl Ballot {
         }))
     }
 
+    fn reason(&self, reply: &Reply) -> Option<String> {
+        assert_eq!(self.votes.len(), self.summaries.len());
+        let approved = matches!(reply, Reply::Judge(true) | Reply::Review(true));
+        let mut winners = self.votes.iter().filter(|vote| vote.approve == approved);
+        let leading = if self.is_final {
+            winners.next()
+        } else {
+            winners.next_back()
+        };
+        let reason = leading.and_then(|vote| vote.reason);
+        let reason = json!(reason).as_str().map(str::to_owned);
+        assert!(reason.as_ref().is_none_or(|why| !why.is_empty()));
+        reason
+    }
+
     fn conclude(self, sheet: &mut Sheet) -> Result<Reply> {
         let reply = self.verdict().context("unresolved panel")?;
         assert!(self.votes.len() <= VOTERS_MAX + usize::from(self.is_final));
         assert_eq!(self.votes.len(), self.summaries.len());
         let approved = matches!(reply, Reply::Judge(true) | Reply::Review(true));
+        sheet.meter.reason = self.reason(&reply);
         let winners = self.votes.iter().zip(self.summaries);
-        let winners: Vec<_> = winners
+        let summaries: Vec<String> = winners
             .filter(|(vote, _)| vote.approve == approved)
+            .filter_map(|(_, said)| said)
             .collect();
-        let leading = if self.is_final {
-            winners.first()
-        } else {
-            winners.last()
-        };
-        let reason = leading.and_then(|(vote, _)| vote.reason);
-        sheet.meter.reason = json!(reason).as_str().map(str::to_owned);
-        let summaries: Vec<String> = winners.into_iter().filter_map(|(_, said)| said).collect();
         if !summaries.is_empty() {
             let joined = summaries.join(" | ");
             let joined = joined.chars().take(MAJORITY * SUMMARY_CHARS_MAX).collect();

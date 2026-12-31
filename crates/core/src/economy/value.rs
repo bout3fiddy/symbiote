@@ -124,6 +124,13 @@ impl Books {
         books
     }
 
+    pub fn last_round(&self) -> usize {
+        let last = self.rounds.len().saturating_sub(1);
+        assert!(last < TURNS_MAX);
+        assert!(self.rounds.is_empty() || last + 1 == self.rounds.len());
+        last
+    }
+
     pub fn value(&self, round: usize) -> f64 {
         assert!(round <= TURNS_MAX);
         let value = self.rounds.get(round).map_or(0.0, |mean| mean.value);

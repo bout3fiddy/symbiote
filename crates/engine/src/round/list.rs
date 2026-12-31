@@ -157,6 +157,7 @@ pub(super) struct Cut {
     refused: Vec<usize>,
     told: Vec<(usize, String, String)>,
     unreal: Vec<(usize, Reply)>,
+    reasons: Vec<Option<String>>,
     shown: BTreeMap<usize, Shown>,
     kept: Reply,
     is_gone: bool,
@@ -272,12 +273,15 @@ impl Cut {
                 .flat_map(|nr| all.iter().map(|why| (*nr, String::new(), (*why).into())));
             told.extend(each);
         }
+        let reasons = std::mem::take(&mut sheet.reasons);
+        assert!(reasons.is_empty() || reasons.len() == bugs);
         let cut = Self {
             whole: step.clone(),
             is_gone: std::mem::take(&mut sheet.is_gone),
             proves_again: round.next.attempts.proves_again,
             told,
             unreal: std::mem::take(&mut sheet.unreal),
+            reasons,
             shown: sheet.shown.clone(),
             refused,
             kept,
@@ -376,6 +380,10 @@ impl Cut {
 
     fn mark(&self, nr: usize, meter: &mut Meter) {
         assert!(nr <= self.whole.rest().len());
+        assert!(self.reasons.is_empty() || self.reasons.len() == self.whole.rest().len() + 1);
+        if let Some(reason) = self.reasons.get(nr) {
+            meter.reason.clone_from(reason);
+        }
         if !self.refused.contains(&nr) {
             if let Step::Verify(fix) | Step::Review(fix) = &self.whole
                 && !self.is_parted()
@@ -1055,6 +1063,7 @@ pub(crate) fn split(
             .map(|(nr, why)| (*nr, String::new(), why.clone()))
             .collect(),
         unreal: vec![],
+        reasons: vec![],
         shown: BTreeMap::new(),
         kept: Reply::Parted {
             fits: whole.part(&refused).is_some(),

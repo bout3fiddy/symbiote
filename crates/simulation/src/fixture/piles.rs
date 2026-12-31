@@ -1,5 +1,5 @@
 mod real;
-pub(super) use real::ways;
+pub(super) use real::{parted_review_reasons, ways};
 
 use super::intent::{commit, cut_off, listed, revive};
 use super::rebase::duplicate;
