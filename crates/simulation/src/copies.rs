@@ -154,6 +154,12 @@ fn hand(folder: &Path, original: &str) -> Result<()> {
 }
 
 impl Machine for Folders {
+    fn check_home(&self) -> Result<PathBuf> {
+        let home = self.root().join("checks");
+        fs::create_dir_all(&home)?;
+        Ok(home)
+    }
+
     fn call(&self, args: &[&str], input: Vec<u8>, kept: [usize; 2], secs: u64) -> Result<Ran> {
         assert!(!args.is_empty());
         assert!(secs > 0);

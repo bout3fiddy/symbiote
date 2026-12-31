@@ -7,7 +7,7 @@ use symbiote_core::schedule::{
     delay, ordinary_turn, sync_due,
 };
 use symbiote_engine::{Controller, Options, Record, Round, Task, now_ms};
-use symbiote_providers::machine::{has_room, make_room};
+use symbiote_providers::machine::{check_slots, has_room, make_room};
 
 pub(super) const TICK_SECS: u64 = 1;
 pub(super) const LOOK_SECS: u64 = 15;
@@ -224,6 +224,9 @@ impl Flight {
         if service.stopped() || batch.draining() {
             return Ok(0);
         }
+        if self.checks > 0 {
+            self.checks = check_slots(H::MACHINE)?;
+        }
         service.follow(watch)?;
         self.is_due |= watch.has_news;
         if batch.active() > 0 {
@@ -257,7 +260,7 @@ impl<H: Host> Pool<'_, H> {
             checks: if settings.once || settings.auto_land {
                 0
             } else {
-                symbiote_engine::check_turns()?
+                check_slots(H::MACHINE)?
             },
         };
         let result = self.execute(watch, &mut flight);
@@ -316,14 +319,12 @@ impl<H: Host> Pool<'_, H> {
     ) -> Result<Option<Completion>> {
         let Service { settings, host, .. } = self.service;
         let single = settings.once || settings.auto_land;
-        let room = self.pace.room + flight.checks;
         if !watch.is_full {
             self.service.mark("working", 0)?;
         }
         let hunters = host.workers(self.pace)?.models();
         let mut batch = Batch::new(single);
         let (mut width, mut broken) = (self.pace.width(), Broken::default());
-        assert!((1..=TASKS_MAX).contains(&room));
         assert_eq!(width == 0, self.pace.wait_ms > 0);
         std::thread::scope(|scope| -> Result<()> {
             let (sender, receiver) = mpsc::sync_channel::<Message>(TASKS_MAX);
@@ -344,6 +345,8 @@ impl<H: Host> Pool<'_, H> {
                         self.service.leave(watch)?;
                     }
                 }
+                let room = self.pace.room + flight.checks;
+                assert!((1..=TASKS_MAX).contains(&room));
                 let room = room.saturating_sub(watch.workers(&watch.leaving));
                 if flight.is_due && batch.has_room(room) {
                     watch.has_news = false;

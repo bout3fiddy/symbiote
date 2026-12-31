@@ -225,6 +225,84 @@ impl Places {
     }
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct CheckWindow {
+    cap: usize,
+    clean: usize,
+}
+
+#[derive(Clone, Copy, Eq, PartialEq)]
+pub enum CheckResult {
+    Completed,
+    Crowded,
+    Interrupted,
+}
+
+impl CheckWindow {
+    const CLEAN_ROUNDS: usize = 2;
+    const EXTRA_SLOT_BYTES: u64 = 1024 * 1024 * 1024;
+
+    pub fn load([cap, clean]: [u8; 2], turns: usize) -> Self {
+        assert!((1..=WORKERS_MAX).contains(&turns));
+        let cap = match usize::from(cap) {
+            0 => turns,
+            cap => cap.min(turns),
+        };
+        let clean = usize::from(clean);
+        let clean = if clean < Self::CLEAN_ROUNDS * cap {
+            clean
+        } else {
+            0
+        };
+        assert!((1..=turns).contains(&cap));
+        Self { cap, clean }
+    }
+
+    pub fn save(self) -> [u8; 2] {
+        const { assert!(Self::CLEAN_ROUNDS * WORKERS_MAX <= u8::MAX as usize) };
+        assert!((1..=WORKERS_MAX).contains(&self.cap));
+        assert!(self.clean < Self::CLEAN_ROUNDS * self.cap);
+        [self.cap as u8, self.clean as u8]
+    }
+
+    pub fn slots(self, bytes: u64) -> usize {
+        let extra = bytes / Self::EXTRA_SLOT_BYTES;
+        let slots = self.cap.min(1 + extra.min(WORKERS_MAX as u64) as usize);
+        assert!(slots > 0);
+        assert!(slots <= self.cap);
+        slots
+    }
+
+    pub fn finish(&mut self, slots: usize, result: CheckResult, turns: usize, bytes: u64) {
+        assert!((1..=WORKERS_MAX).contains(&slots));
+        assert!((1..=turns).contains(&self.cap));
+        match result {
+            CheckResult::Crowded => {
+                self.cap = (self.cap.min(slots) / 2).max(1);
+                self.clean = 0;
+            }
+            CheckResult::Interrupted => self.clean = 0,
+            CheckResult::Completed if slots != self.cap => {}
+            CheckResult::Completed => {
+                let next = Self {
+                    cap: self.cap + 1,
+                    clean: 0,
+                };
+                if self.cap == turns || next.slots(bytes) < next.cap {
+                    self.clean = 0;
+                } else {
+                    self.clean += 1;
+                    if self.clean == Self::CLEAN_ROUNDS * self.cap {
+                        *self = next;
+                    }
+                }
+            }
+        }
+        assert!((1..=turns).contains(&self.cap));
+        assert!(self.clean < Self::CLEAN_ROUNDS * self.cap);
+    }
+}
+
 #[derive(Default)]
 pub struct Batch {
     is_single: bool,

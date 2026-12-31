@@ -199,7 +199,7 @@ const BASICS: [Scene; 6] = [
     ("concurrent work", recovery::queue_replay),
 ];
 
-const SCENES: [Scene; 74] = [
+const SCENES: [Scene; 75] = [
     ("git objects", objects::replay),
     ("subprocess pipes", pipes::replay),
     ("broken base", broken_base::replay),
@@ -223,6 +223,7 @@ const SCENES: [Scene; 74] = [
     ("flake and lru", checks::flake_and_lru_replay),
     ("proven search", resume::search_dynamic_proven_replay),
     ("hardening", hardening::hardening_replay),
+    ("oom backoff", memory::oom_backoff),
     ("full disk", hardening::full_disk),
     ("simulator seeds", seeds::simulator_seeds_replay),
     ("memory guards", memory::ucb_memory_guards_replay),

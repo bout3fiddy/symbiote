@@ -436,6 +436,10 @@ fn shelf(case: Sample) -> Result<()> {
     two_projects(&plan, snapshot.path(), turns)?;
     MEMORY.store(1024 * 1024 * 1024, Ordering::SeqCst);
     two_projects(&plan, snapshot.path(), light.min(2))?;
+    MEMORY.store(1536 * 1024 * 1024, Ordering::SeqCst);
+    two_projects(&plan, snapshot.path(), light.min(2))?;
+    MEMORY.store(0, Ordering::SeqCst);
+    two_projects(&plan, snapshot.path(), 1)?;
     drop(cleaning);
     check_failures(&plan, snapshot.path(), turns)
 }

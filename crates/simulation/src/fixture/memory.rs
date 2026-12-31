@@ -237,3 +237,100 @@ impl EpisodicModel {
         })
     }
 }
+
+struct Pressure;
+
+static ARRIVED: AtomicUsize = AtomicUsize::new(0);
+static TOGETHER: AtomicUsize = AtomicUsize::new(1);
+static FREE_BYTES: AtomicUsize = AtomicUsize::new(usize::MAX);
+
+impl Machine for Pressure {
+    fn check_home(&self) -> Result<std::path::PathBuf> {
+        Ok(std::env::temp_dir().join(format!("check-pressure-{}", std::process::id())))
+    }
+
+    fn check_bytes(&self) -> u64 {
+        FREE_BYTES.load(Ordering::SeqCst) as u64
+    }
+
+    fn call(
+        &self,
+        args: &[&str],
+        input: Vec<u8>,
+        kept: [usize; 2],
+        secs: u64,
+    ) -> Result<process::Ran> {
+        if args[0] != "check" {
+            return hardening::Shelf.call(args, input, kept, secs);
+        }
+        let count = TOGETHER.load(Ordering::SeqCst);
+        let index = ARRIVED.fetch_add(1, Ordering::SeqCst);
+        assert!(index < count);
+        let ready = |_| {
+            std::thread::sleep(Duration::from_millis(10));
+            ARRIVED.load(Ordering::SeqCst) == count
+        };
+        assert!((0..3000).any(ready), "checks did not run together");
+        let text = "symbiote:started\n";
+        Ok(process::Ran {
+            code: if count > 1 { process::KILLED } else { 0 },
+            size: text.len(),
+            head: text.into(),
+            tail: vec![],
+        })
+    }
+}
+
+pub(super) fn oom_backoff() -> Result<()> {
+    use symbiote_providers::machine::check_slots;
+    use symbiote_providers::sandbox::{Local, Unavailable};
+
+    let dir = tempdir()?;
+    let case = sample(Runtime::Bun);
+    let repo = init(dir.path(), case)?;
+    let plan = repo.plan(repo.discover(Some(case.runtime))?, case.runtime)?;
+    let snapshot = repo.snapshot(&plan)?;
+    let path = snapshot.path();
+    fs::write(path.join(RUNNER), "")?;
+    let home = Pressure.check_home()?;
+    fs::create_dir(&home)?;
+    let turns = symbiote_engine::check_turns()?;
+    let wave = |count| {
+        TOGETHER.store(count, Ordering::SeqCst);
+        ARRIVED.store(0, Ordering::SeqCst);
+        std::thread::scope(|scope| {
+            for _ in 0..count {
+                scope.spawn(|| {
+                    let output = Local(&Pressure).run(&plan, path);
+                    if count == 1 {
+                        output.expect("a lone check");
+                    } else {
+                        let error = output.expect_err("an overloaded machine");
+                        let why = error.downcast_ref::<Unavailable>().expect("a fault");
+                        assert_eq!(why.0, "machine_out_of_memory");
+                    }
+                });
+            }
+        });
+        assert_eq!(ARRIVED.load(Ordering::SeqCst), count);
+    };
+    assert_eq!(check_slots(&Pressure)?, turns);
+    wave(turns);
+    assert_eq!(check_slots(&Pressure)?, 1, "refilled after repeated OOM");
+    FREE_BYTES.store(0, Ordering::SeqCst);
+    for _ in 0..3 {
+        wave(1);
+        assert_eq!(check_slots(&Pressure)?, 1);
+    }
+    FREE_BYTES.store(usize::MAX, Ordering::SeqCst);
+    for cap in 1..turns {
+        for _ in 0..2 * cap {
+            assert_eq!(check_slots(&Pressure)?, cap);
+            wave(1);
+        }
+        assert_eq!(check_slots(&Pressure)?, cap + 1);
+    }
+    assert_eq!(check_slots(&Pressure)?, turns);
+    fs::remove_dir_all(home)?;
+    Ok(())
+}

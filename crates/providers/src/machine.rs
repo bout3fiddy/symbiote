@@ -5,10 +5,12 @@ use sha2::{Digest, Sha256};
 use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::fs::File;
+use std::os::unix::fs::FileExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
+use symbiote_core::schedule::{CheckResult, CheckWindow};
 use symbiote_engine::process::{self, KILLED, Ran, TIMED_OUT, is_gone};
 use symbiote_engine::{
     Lease, Origin, Plan, RUNNER, Snapshot, forget_closed, open_copies, open_runs, storage_home,
@@ -93,6 +95,10 @@ static NEXT: AtomicU64 = AtomicU64::new(0);
 thread_local!(static NEEDED: Cell<Option<Lease>> = const { Cell::new(None) });
 
 pub trait Machine: Sync {
+    fn check_home(&self) -> Result<PathBuf> {
+        locks()
+    }
+
     fn check_bytes(&self) -> u64 {
         let read = |file: &Path| {
             let bytes = symbiote_engine::bounded(file, NOTE_BYTES_MAX).ok()?;
@@ -114,6 +120,7 @@ pub trait Machine: Sync {
         let cache = field(&slice.join("memory.stat"), "inactive_file ").unwrap_or_default();
         let left = limit.saturating_sub(usage.saturating_sub(cache));
         assert!(left >= limit.saturating_sub(usage));
+        assert!(left <= limit.saturating_sub(usage).saturating_add(cache));
         assert!(left <= limit);
         available.min(left)
     }
@@ -634,15 +641,37 @@ pub fn tidy(machine: &dyn Machine, project: &str, run: Option<u64>) -> Result<()
     Ok(())
 }
 
-fn turn(machine: &dyn Machine) -> Result<(Lease, usize)> {
-    const CHECK_BYTES: u64 = 512 * 1024 * 1024;
-    let home = locks()?;
+fn window(home: &Path, turns: usize) -> Result<(File, CheckWindow)> {
+    assert!(home.is_absolute());
+    let file = File::options()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(home.join("check-window.lock"))?;
+    file.lock()?;
+    let mut saved = [0; 2];
+    let count = file.read_at(&mut saved, 0)?;
+    assert!(count <= saved.len());
+    Ok((file, CheckWindow::load(saved, turns)))
+}
+
+pub fn check_slots(machine: &dyn Machine) -> Result<usize> {
+    let turns = symbiote_engine::check_turns()?;
+    let (_, current) = window(&machine.check_home()?, turns)?;
+    let slots = current.slots(machine.check_bytes());
+    assert!(slots > 0);
+    assert!(slots <= turns);
+    Ok(slots)
+}
+
+fn turn(machine: &dyn Machine) -> Result<(Lease, usize, usize)> {
+    let home = machine.check_home()?;
     let turns = symbiote_engine::check_turns()?;
     assert!(turns > 0);
     let line = File::create(home.join("check.lock"))?;
     line.lock()?;
     for _ in 0..TURN_POLLS_MAX {
-        let room = (machine.check_bytes() / CHECK_BYTES).max(1);
         let mut busy = 0;
         let mut free = None;
         for place in 0..turns {
@@ -654,15 +683,39 @@ fn turn(machine: &dyn Machine) -> Result<(Lease, usize)> {
             }
         }
         assert!(busy <= turns);
-        if (busy as u64) < room
-            && let Some(turn) = free
+        assert!(free.is_some() == (busy < turns));
+        let (_, current) = window(&home, turns)?;
+        let slots = current.slots(machine.check_bytes());
+        assert!(slots > 0);
+        assert!(slots <= turns);
+        if busy < slots
+            && let Some((lease, place)) = free
         {
-            return Ok(turn);
+            assert!(place < turns);
+            return Ok((lease, place, slots));
         }
         drop(free);
         std::thread::sleep(TURN_POLL);
     }
     Err(Unavailable::BUSY.into())
+}
+
+fn finished(machine: &dyn Machine, slots: usize, output: &Result<Vec<u8>>) -> Result<()> {
+    let result = match output {
+        Ok(_) => CheckResult::Completed,
+        Err(error) if error.downcast_ref() == Some(&CROWDED) => CheckResult::Crowded,
+        Err(_) => CheckResult::Interrupted,
+    };
+    let turns = symbiote_engine::check_turns()?;
+    let (file, mut current) = window(&machine.check_home()?, turns)?;
+    let before = current;
+    current.finish(slots, result, turns, machine.check_bytes());
+    if current != before {
+        let saved = current.save();
+        assert!(CheckWindow::load(saved, turns) == current);
+        file.write_all_at(&saved, 0)?;
+    }
+    Ok(())
 }
 
 pub fn check_name(project: &str, place: usize) -> String {
@@ -692,7 +745,7 @@ pub(crate) fn check(machine: &dyn Machine, plan: &Plan, root: &Path) -> Result<V
         build.lock()?;
         Some(build)
     };
-    let (_turn, place) = turn(machine)?;
+    let (_turn, place, slots) = turn(machine)?;
     let name = check_name(&plan.project, place);
     if names(machine)?.contains(&name) {
         Copy::known(machine, name.clone()).drop()?;
@@ -700,6 +753,8 @@ pub(crate) fn check(machine: &dyn Machine, plan: &Plan, root: &Path) -> Result<V
     let mut copy = Copy::of(machine, plan, name)?;
     copy.verb = "check";
     let output = copy.must(CHECK, files, limits);
+    let feedback = finished(machine, slots, &output);
     copy.drop()?;
+    feedback?;
     output
 }
