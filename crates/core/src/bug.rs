@@ -134,3 +134,14 @@ pub fn closes(is_reported: bool, runs: &[Tried], harm: Severity) -> Option<Outco
         || exhausted(runs, harm);
     (is_settled || is_given_up).then_some(last)
 }
+
+pub fn can_resume(runs: &[Tried], harm: Severity) -> bool {
+    assert!(!runs.is_empty());
+    assert!(runs.len() < usize::from(harm.rounds()));
+    runs.iter().all(|run| {
+        run.outcome == Some(Outcome::Rejected)
+            && !run.is_sent_back
+            && !run.is_refused
+            && run.nano_usd > 0
+    }) && closes(false, runs, harm).is_none()
+}

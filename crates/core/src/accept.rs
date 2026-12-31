@@ -11,23 +11,29 @@ pub struct Refusal {
 
 #[derive(Default)]
 pub struct Checks {
+    pub previous_failures: BTreeMap<String, String>,
     pub passed: BTreeSet<String>,
     pub failed: BTreeMap<String, Refusal>,
 }
 
 impl Checks {
     pub fn regressions<'a>(&'a self, before: &Self) -> Vec<(&'a String, &'a Refusal)> {
-        let new = |&(name, failure): &(&String, &Refusal)| {
-            if let Some(old) = before.failed.get(name) {
-                return !old.tests.is_empty()
-                    && failure.tests.iter().any(|t| !old.tests.contains(t));
-            }
-            before.passed.contains(name) && *failure != Refusal::default()
-        };
+        let new = |&(name, failure): &(&String, &Refusal)| before.regressed(name, failure);
         let found = self.failed.iter().filter(new).collect::<Vec<_>>();
         assert!(found.len() <= self.failed.len());
         assert!(found.iter().all(|(name, _)| !name.is_empty()));
         found
+    }
+
+    pub fn regressed(&self, name: &str, failure: &Refusal) -> bool {
+        assert!(!name.trim().is_empty());
+        if let Some(old) = self.failed.get(name) {
+            return !old.tests.is_empty() && failure.tests.iter().any(|t| !old.tests.contains(t));
+        }
+        let scoped = name.split_once(" / ").is_some_and(|(workflow, job)| {
+            workflow.parse::<u64>().is_ok_and(|id| id > 0) && !job.trim().is_empty()
+        });
+        self.passed.contains(name) && (scoped || *failure != Refusal::default())
     }
 }
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Serialize, Deserialize)]

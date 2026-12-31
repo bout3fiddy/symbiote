@@ -219,20 +219,40 @@ const REPORTS: &str = "SELECT json_array(id, same ->> '$.check', state = 'waitin
     FROM line WHERE kind = 'bug' AND state IN ('waiting', 'taken') AND json_valid(same)
         AND same ->> '$.check' IS NOT NULL";
 
+fn workflow_job(name: &str) -> Option<&str> {
+    let (workflow, job) = name.split_once(" / ")?;
+    workflow.parse::<u64>().ok()?;
+    Some(job)
+}
+
 pub(super) fn update(
     db: &Saving<'_>,
-    gate: Gate,
+    (gate, current): (Gate, &str),
+    green: &Checks,
     latest: Option<(&str, Checks)>,
     reports: Vec<(Draft, Value)>,
 ) -> Result<bool> {
     assert!(latest.is_none() || gate == Gate::Failed);
+    assert!(green.previous_failures.is_empty());
+    assert!(green.passed.is_empty() || gate == Gate::Passed);
+    assert!(green.failed.is_empty() || gate == Gate::Passed);
     assert!(reports.is_empty() || latest.is_some());
     let mut complete = true;
+    let mut open = std::collections::BTreeSet::new();
     if gate == Gate::Passed || latest.is_some() {
         for (id, name, idle) in rows::<(u64, String, u8)>(db, REPORTS, [])? {
-            if let Some((_, now)) = &latest
-                && (!now.passed.contains(&name) || now.failed.contains_key(&name))
+            if gate == Gate::Passed
+                && workflow_job(&name).is_some()
+                && (!green.passed.contains(&name) || green.failed.contains_key(&name))
             {
+                continue;
+            }
+            if let Some((head, now)) = &latest
+                && (*head != current
+                    || !now.passed.contains(&name)
+                    || now.failed.contains_key(&name))
+            {
+                open.insert(name);
                 continue;
             }
             if idle == 1 {
@@ -245,8 +265,9 @@ pub(super) fn update(
     let Some((head, now)) = latest else {
         return Ok(complete);
     };
-    let closed = "SELECT EXISTS(SELECT 1 FROM line WHERE kind = 'bug' AND state = 'done'
-        AND json_valid(same) AND same ->> '$.check' = ?1 AND same ->> '$.head' = ?2)";
+    let closed = "UPDATE line SET same = json_set(same, '$.head', ?2)
+        WHERE kind = 'bug' AND state = 'done' AND json_valid(same)
+        AND same ->> '$.check' = ?1 AND same ->> '$.head' IN (?2, ?3, ?4)";
     let append = "UPDATE line SET same = json_set(same, '$.head', ?4),
         words = iif(instr(words, ?1), words,
             substr(words, 1, instr(words, char(10))) ||
@@ -254,11 +275,19 @@ pub(super) fn update(
                 instr(words, char(10)) - ?3))
         WHERE kind = 'bug' AND state <> 'done' AND json_valid(same) AND same ->> '$.check' = ?2";
     for (name, why) in now.failed {
+        if let Some(job) = workflow_job(&name)
+            && open.contains(job)
+        {
+            continue;
+        }
         let args = (why.text, &name, line::WORDS_CHARS_MAX, head);
+        let previous = now.previous_failures.get(&name);
         if db.execute(append, args)? == 0
             && let Some((draft, key)) = reports.iter().find(|(_, key)| key["check"] == name)
-            && !db.query_row(closed, (&name, head), |row| row.get::<_, bool>(0))?
+            && db.execute(closed, (&name, head, key["head"].as_str(), previous))? == 0
         {
+            let mut key = key.clone();
+            key["head"] = json!(head);
             line::add_as(db, draft, Some(&key.to_string()))?;
         }
     }
@@ -266,6 +295,23 @@ pub(super) fn update(
 }
 
 impl Repo {
+    pub(super) fn green_reports(
+        &self,
+        gate: Gate,
+        remote: &mut impl Remote,
+        policy: &Policy,
+        head: &str,
+    ) -> Result<Checks> {
+        assert!(sha(head));
+        if gate == Gate::Passed {
+            let open = self.read::<(u64, String, u8)>(REPORTS, [])?;
+            if open.iter().any(|(_, name, _)| workflow_job(name).is_some()) {
+                return remote.main_results(policy, head);
+            }
+        }
+        Ok(Checks::default())
+    }
+
     pub fn watch_main(
         &self,
         remote: &mut impl Remote,
@@ -286,7 +332,10 @@ impl Repo {
             AND body ->> '$.phase.monitoring' = ?1 LIMIT 1";
         let mut reports = vec![];
         let latest = match gate {
-            Gate::Failed => remote.rerun(policy, head)?,
+            Gate::Failed => {
+                let past = self.main_history(head);
+                remote.rerun(policy, head, &past.lines().collect::<Vec<_>>())?
+            }
             _ => None,
         };
         if let Some(now) = &latest
@@ -297,14 +346,54 @@ impl Repo {
             }
         }
         let latest = latest.map(|checks| (head, checks));
-        let complete = self.change(|db| update(db, gate, latest, reports))?;
+        let green = self.green_reports(gate, remote, policy, head)?;
+        let complete = self.change(|db| update(db, (gate, head), &green, latest, reports))?;
         if complete {
             remote.remember(policy, parked)?;
         }
         Ok(complete)
     }
 
-    pub(super) fn regression(
+    pub(super) fn main_reports(
+        &self,
+        (head, base): (&str, &str),
+        group: &mut [(Row, Receipt)],
+        now: &Checks,
+        last: &Checks,
+        before: &Checks,
+    ) -> Result<Vec<(Draft, Value)>> {
+        assert_ne!(head, base);
+        assert!(!group.is_empty());
+        let mut reports = vec![];
+        for (name, why) in &now.failed {
+            if !last.failed.contains_key(name) {
+                continue;
+            }
+            if let Some(previous) = now.previous_failures.get(name) {
+                assert_ne!(previous, head);
+                assert!(sha(previous));
+                reports.push(self.regression(previous, &mut [], name, why)?);
+            } else if before.failed.contains_key(name) {
+                reports.push(self.regression(base, &mut [], name, why)?);
+            } else if before.passed.contains(name) {
+                reports.push(self.regression(head, group, name, why)?);
+            } else {
+                reports.push(self.regression(head, &mut [], name, why)?);
+            }
+        }
+        if !now.previous_failures.is_empty() {
+            for (_, receipt) in group.iter_mut() {
+                receipt.before = Some(Gate::Failed);
+            }
+        }
+        let receipt = &mut group[0].1;
+        if !receipt.shared && !receipt.is_sent_back && receipt.before != Some(Gate::Failed) {
+            receipt.own = Some(Gate::Missing);
+        }
+        Ok(reports)
+    }
+
+    fn regression(
         &self,
         head: &str,
         group: &mut [(Row, Receipt)],

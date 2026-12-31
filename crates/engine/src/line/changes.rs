@@ -45,6 +45,23 @@ const RESTED: &str = "WITH resting AS (
         body = iif(until_ms IS NULL, body, json_set(body, '$.rest_until_ms', until_ms))
     FROM resting WHERE id = bug AND (until_ms IS NOT NULL
         OR finished + (?2 << min(max(takes, 3), 16) - 1) <= ?1)";
+const EARLY: &str = "SELECT json_quote(line.id) FROM line INDEXED BY line_state
+    JOIN run ON run.id = line.run
+    JOIN run AS hunt ON hunt.id = line.body ->> '$.hunt'
+    WHERE kind = 'bug' AND state = 'waiting' AND tries = 0 AND misses = 0
+        AND takes > 0 AND takes < ?3 AND harm = 'critical' AND added_by <> 'agent'
+        AND body ->> '$.claim' IS NOT NULL AND body ->> '$.update' IS NULL
+        AND after_ms > ?1 AND after_ms = body ->> '$.rest_until_ms'
+        AND after_ms = (run.record ->> '$.finished_ms') + ?2 * takes
+        AND run.record ->> '$.outcome' = 'rejected'
+        AND hunt.record ->> '$.finished_ms' IS NOT NULL
+        AND coalesce(hunt.record ->> '$.run.bug', line.id) = line.id
+        AND hunt.record ->> '$.feedback' IS NOT 'false-positive'
+        AND NOT EXISTS (SELECT 1 FROM line AS other
+            WHERE other.kind = 'bug' AND other.same = line.same AND other.id <> line.id)
+        AND takes = (SELECT count(*) FROM (SELECT 1 FROM run AS history
+            WHERE history.record ->> '$.run.bug' = line.id LIMIT ?3))
+    ORDER BY line.id LIMIT ?4";
 const RESTING: &str = "SELECT count(*) FILTER (WHERE line.state = 'done'
         AND (line.outcome = 'declined'
             OR run.record ->> '$.feedback' <> 'useful'
@@ -117,6 +134,20 @@ pub(crate) fn restore_bugs(db: &Saving<'_>) -> Result<()> {
     assert!(now > DAY_MS);
     assert!(!db.is_autocommit());
     db.execute(RESTED, (now, DAY_MS))?;
+    let limit = Severity::Critical.rounds();
+    let candidates = rows::<u64>(db, EARLY, (now, DAY_MS, limit, LISTED_MAX))?;
+    assert!(candidates.len() <= LISTED_MAX);
+    for id in candidates {
+        let mut bug = row(db, id)?;
+        assert_eq!(bug.tries, 0);
+        assert!(bug.after_ms > now);
+        bug.tries = bug.takes;
+        if crate::bugs::can_resume(db, &bug)? {
+            let resume = "UPDATE line SET tries = takes, after_ms = 0
+                WHERE id = ?1 AND state = 'waiting' AND tries = 0 AND after_ms = ?2";
+            changed(db.execute(resume, (id, bug.after_ms))?, id)?;
+        }
+    }
     Ok(())
 }
 

@@ -998,7 +998,10 @@ fn isolated_turn(case: Sample) -> Result<()> {
         "fresh approval {second} starved isolated {first}"
     );
     let jobs = gate_failures(&run.repo, first, &head, &parent)?;
-    assert_eq!(jobs["candidate"], jobs["parent"]);
+    let mut expected = jobs["parent"].clone();
+    expected[0]["parent_status"] = json!("failed");
+    expected[0]["regression"] = json!(false);
+    assert_eq!(jobs["candidate"], expected);
     assert_eq!(jobs["candidate"][0]["name"], "integration");
     assert_eq!(run.host.merges, 0);
     land_isolated(&mut run, first, &head)?;
@@ -1137,7 +1140,7 @@ fn parked(case: Sample) -> Result<()> {
     let version = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
     let (host, calls) =
         crate::gateway::checks::parked(branch, head, run.host.main, version.clone());
-    for (update, expected) in [(0, 9), (0, 3), (1, 9), (1, 3), (2, 9), (3, 8), (3, 3)] {
+    for (update, expected) in [(0, 13), (0, 3), (1, 11), (1, 3), (2, 11), (3, 10), (3, 3)] {
         version.store(update, std::sync::atomic::Ordering::Relaxed);
         let now = symbiote_engine::now_ms()?;
         let wait = run
@@ -1154,8 +1157,10 @@ fn parked(case: Sample) -> Result<()> {
         let asks = calls
             .try_iter()
             .filter(|ask| ask.contains("api.github.com"))
-            .count();
-        assert_eq!(asks, expected, "host calls while parked");
+            .collect::<Vec<_>>();
+        let runs = asks.iter().filter(|ask| ask.contains("/actions/runs?"));
+        assert_eq!(runs.count(), if expected == 3 { 0 } else { 2 });
+        assert_eq!(asks.len(), expected, "host calls while parked at {update}");
     }
     Ok(())
 }

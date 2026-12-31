@@ -478,7 +478,7 @@ pub trait Remote {
     fn verify(&mut self, policy: &Policy, head: &str, tree: &str, base: &str) -> Result<()>;
     fn contains(&mut self, policy: &Policy, head: &str, tip: &str) -> Result<bool>;
     fn merge(&mut self, policy: &Policy, head: &str) -> Result<Merge>;
-    fn rerun(&mut self, _: &Policy, _: &str) -> Result<Option<Checks>> {
+    fn rerun(&mut self, _: &Policy, _: &str, _: &[&str]) -> Result<Option<Checks>> {
         Ok(Some(Checks::default()))
     }
     fn results(
@@ -489,6 +489,9 @@ pub trait Remote {
         _: Option<&Checks>,
     ) -> Result<Checks> {
         Ok(Checks::default())
+    }
+    fn main_results(&mut self, policy: &Policy, head: &str) -> Result<Checks> {
+        self.results(policy, &policy.branch, head, Some(&Checks::default()))
     }
     fn cancel(&mut self, _: &Policy, _branch: &str, _head: &str) -> Result<()> {
         Ok(())

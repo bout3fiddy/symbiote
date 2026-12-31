@@ -13,9 +13,22 @@ const WIDE_RULE: &str = "import { test, expect } from 'bun:test'\n\
 
 pub(super) fn replay(case: Sample) -> Result<()> {
     let all = [
+        per_job,
+        consecutive,
+        separate_pass,
+        superseded_failure,
+        older_pass,
+        conflicting_checks,
+        empty_attempt,
+        cancelled_parent,
+        closed_across_merges,
+        closed_across_pushes,
+        overtaken,
         missing_history,
         parked_search,
         missing_log,
+        legacy_report,
+        other_workflow_green,
         busy_search,
         confirmed,
         beside_red,
@@ -531,7 +544,7 @@ fn correction(case: Sample) -> Result<()> {
     let next = run.repo.last_run()?;
     assert_eq!(run.repo.inspect(next, false)?["run"]["base"]["head"], base);
     land(&mut run, next, vec![PLATFORM])?;
-    assert_eq!(run.host.reruns, 2);
+    assert_eq!(run.host.reruns, 1);
     assert!(
         open_bugs(&run.repo, false)?.is_empty(),
         "reopened an unchanged failure"
@@ -584,6 +597,8 @@ fn confirmed(case: Sample) -> Result<()> {
     land(&mut pair, a, vec![("platform", "(fail) first")])?;
     land(&mut pair, b, vec![("platform", "(fail) next")])?;
     let repeated = open_bugs(&pair.repo, false)?;
+    assert_eq!(pair.host.reruns, 1);
+    assert_eq!(pair.repo.report(200)?["north_star"]["came_back"], 1);
 
     let dir = tempdir()?;
     let (mut pushed, [waiting, _]) = two(dir.path(), case)?;
@@ -630,20 +645,47 @@ fn missing_log(case: Sample) -> Result<()> {
     let (repo, _) = proposed(dir.path(), case, Change::Overlap)?;
     let policy = repo.github_policy()?;
     let head = repo.base()?.head;
-    let (host, calls) = crate::gateway::checks::main_checks(head.clone(), "failure");
-    repo.watch_main(&mut host.clone(), &policy, &head)?;
+    let (mut host, calls) = crate::gateway::checks::main_checks(head.clone(), "failure", 1);
+    repo.watch_main(&mut host, &policy, &head)?;
     assert!(calls.try_iter().any(|ask| ask.ends_with("/logs")));
-    let row = open_bugs(&repo, false)?.pop().context("missing red job")?;
-    for _ in 0..symbiote_core::line::LOOKS_MAX {
-        at_once(&repo)?;
-        assert_eq!(work(&repo, &[], "gone")?.0, Outcome::NoFinding);
-    }
-    assert_eq!(repo.read::<String>(STATUS, [row.id])?, ["no_finding"]);
-    repo.watch_main(&mut host.clone(), &policy, &head)?;
+    close_report(&repo)?;
+    repo.watch_main(&mut host, &policy, &head)?;
+    assert!(calls.try_iter().any(|ask| ask.ends_with("/logs")));
     assert!(
         open_bugs(&repo, false)?.is_empty(),
         "reopened without a log"
     );
+    Ok(())
+}
+
+fn other_workflow_green(case: Sample) -> Result<()> {
+    let dir = tempdir()?;
+    let (repo, _) = proposed(dir.path(), case, Change::Overlap)?;
+    let policy = repo.github_policy()?;
+    for (workflow, end, count) in [(1, "failure", 1), (2, "success", 1), (1, "success", 0)] {
+        let head = next_commit(&repo)?;
+        let (mut host, _calls) = crate::gateway::checks::main_checks(head.clone(), end, workflow);
+        repo.watch_main(&mut host, &policy, &head)?;
+        assert_eq!(open_bugs(&repo, false)?.len(), count, "workflow {workflow}");
+    }
+    Ok(())
+}
+
+fn legacy_report(case: Sample) -> Result<()> {
+    let dir = tempdir()?;
+    let (repo, _) = proposed(dir.path(), case, Change::Overlap)?;
+    let policy = repo.github_policy()?;
+    let head = repo.base()?.head;
+    let (host, _calls) = crate::gateway::checks::main_checks(head.clone(), "failure", 1);
+    repo.watch_main(&mut host.clone(), &policy, &head)?;
+    let row = open_bugs(&repo, false)?.pop().context("missing report")?;
+    let legacy = "UPDATE line SET same = json_set(same, '$.check', 'default') WHERE id = ?1";
+    assert_eq!(repo.write(legacy, [row.id])?, 1);
+    repo.watch_main(&mut host.clone(), &policy, &head)?;
+    let active = open_bugs(&repo, false)?;
+    assert_eq!(active.len(), 1);
+    assert_eq!(active[0].id, row.id);
+    assert_eq!(active[0].words, row.words);
     Ok(())
 }
 
@@ -654,7 +696,7 @@ fn busy_search(case: Sample) -> Result<()> {
     let repo = &run.repo;
     let policy = repo.github_policy()?;
     let head = repo.base()?.head;
-    let (host, _calls) = crate::gateway::checks::main_checks(head.clone(), "success");
+    let (host, _calls) = crate::gateway::checks::main_checks(head.clone(), "success", 1);
     during_search(repo, || {
         repo.watch_main(&mut host.clone(), &policy, &head).map(drop)
     })
@@ -701,6 +743,9 @@ fn parked_search(case: Sample) -> Result<()> {
     run.step(second)?;
     let (branch, head) = run.host.branch.take().context("missing branch")?;
     let repo = &run.repo;
+    let row = open_bugs(repo, false)?.pop().context("missing report")?;
+    let scoped = "UPDATE line SET same = json_set(same, '$.check', '1 / platform') WHERE id = ?1";
+    assert_eq!(repo.write(scoped, [row.id])?, 1);
     let version = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(4));
     let (host, calls) = crate::gateway::checks::parked(branch, head, run.host.main, version);
     during_search(repo, || {
@@ -709,4 +754,460 @@ fn parked_search(case: Sample) -> Result<()> {
         assert!(calls.try_iter().any(|ask| ask.contains("/jobs?")));
         Ok(())
     })
+}
+
+fn consecutive(case: Sample) -> Result<()> {
+    let mut counts = vec![];
+    for history in [
+        vec!["failure"],
+        vec!["failure", "success", "failure"],
+        vec!["failure", "failure"],
+        vec!["cancelled", "failure"],
+        vec!["failure", "skipped", "failure"],
+    ] {
+        let dir = tempdir()?;
+        let (repo, _) = proposed(dir.path(), case, Change::Overlap)?;
+        let policy = repo.github_policy()?;
+        let mut commits = vec![];
+        for &result in &history {
+            commits.push((next_commit(&repo)?, result));
+        }
+        let head = repo.base()?.head;
+        let (host, calls) = crate::gateway::checks::sequence(commits);
+        repo.watch_main(&mut host.clone(), &policy, &head)?;
+        let reads: Vec<_> = calls.try_iter().collect();
+        let posts = reads.iter().filter(|ask| ask.starts_with("POST ")).count();
+        let bugs = open_bugs(&repo, false)?;
+        repo.watch_main(&mut host.clone(), &policy, &head)?;
+        let again = calls.try_iter().count();
+        eprintln!("main {history:?}: {} then {again} calls", reads.len());
+        counts.push((posts, bugs.len(), again));
+        if let Some(bug) = bugs.first() {
+            assert_eq!(bug.parent, None);
+            assert!(bug.words.contains("case-1"), "{}", bug.words);
+            assert!(bug.words.contains(&format!("case-{}", history.len())));
+        }
+    }
+    assert_eq!(
+        counts,
+        [(1, 0, 1), (1, 0, 1), (0, 1, 1), (0, 1, 1), (0, 1, 1)]
+    );
+    Ok(())
+}
+
+fn overtaken(case: Sample) -> Result<()> {
+    let dir = tempdir()?;
+    let (mut run, ids) = two(dir.path(), case)?;
+    run.host.main_running = true;
+    for id in ids {
+        for _ in 0..SETTLE_STEPS_MAX {
+            run.step(id)?;
+        }
+        run.repo.git(&["reset", "-q", "--hard", &run.host.main])?;
+        run.host
+            .faults
+            .insert(run.host.main.clone(), vec![PLATFORM]);
+    }
+    assert_eq!(run.host.merges, 2);
+    run.host.main_running = false;
+    for sha in &run.host.merged {
+        run.host.told.insert(sha.clone(), Gate::Failed);
+    }
+    for _ in 0..SETTLE_STEPS_MAX {
+        if run.step(ids[1])?["outcome"] == "landed" {
+            break;
+        }
+    }
+    assert_eq!(run.host.reruns, 0, "queued behind the newer main");
+    let bugs = open_bugs(&run.repo, false)?;
+    assert_eq!(bugs.len(), 1);
+    assert_eq!(bugs[0].parent, None);
+    Ok(())
+}
+
+fn next_commit(repo: &Repo) -> Result<String> {
+    let change = ["commit", "--allow-empty", "-qm", "next"];
+    repo.git(&[&["-c", "commit.gpgSign=false"], &change[..]].concat())?;
+    Ok(repo.base()?.head)
+}
+
+fn older_pass(case: Sample) -> Result<()> {
+    let dir = tempdir()?;
+    let (repo, id) = proposed(dir.path(), case, Change::Overlap)?;
+    let policy = repo.github_policy()?;
+    let parent = repo.base()?.head;
+    let mut host = MemHost::at(parent.clone());
+    for _ in 0..2 {
+        repo.accept_with(id, ANY_TIME, || Ok(Some(&mut host)))?;
+    }
+    assert_eq!(host.merges, 1);
+    repo.git(&["merge", "--ff-only", &host.main])?;
+    let tip = next_commit(&repo)?;
+    let (remote, calls) = crate::gateway::checks::sequence(vec![
+        (parent, "success"),
+        (host.main.clone(), "failure"),
+        (host.main, "success"),
+        (tip.clone(), "failure"),
+        (tip.clone(), "failure"),
+    ]);
+    repo.watch_main(&mut remote.clone(), &policy, &tip)?;
+    let active = open_bugs(&repo, false)?;
+    assert_eq!(active.len(), 1);
+    let done = repo.accept_with(id, ANY_TIME, || Ok(Some(remote.clone())))?;
+    assert_eq!(done["outcome"], "landed");
+    repo.watch_main(&mut remote.clone(), &policy, &tip)?;
+    let kept = open_bugs(&repo, false)?;
+    assert_eq!(kept.len(), 1, "older pass retired current report");
+    assert_eq!(kept[0].id, active[0].id);
+    assert!(calls.try_iter().all(|ask| !ask.starts_with("POST ")));
+    Ok(())
+}
+
+fn conflicting_checks(case: Sample) -> Result<()> {
+    let mut kept = vec![];
+    for (end, jobs, previous) in [
+        ("failure", ["success", "failure"], "success"),
+        ("failure", ["failure", "success"], "success"),
+        ("cancelled", ["success", "success"], "success"),
+        ("failure", ["failure", "success"], "failure"),
+    ] {
+        let dir = tempdir()?;
+        let (repo, _) = proposed(dir.path(), case, Change::Overlap)?;
+        let policy = repo.github_policy()?;
+        let red = repo.base()?.head;
+        let (mut host, _calls) = crate::gateway::checks::main_checks(red.clone(), "failure", 1);
+        repo.watch_main(&mut host, &policy, &red)?;
+        let active = open_bugs(&repo, false)?;
+        assert_eq!(active.len(), 1);
+        let head = next_commit(&repo)?;
+        let (mut remote, calls) =
+            crate::gateway::checks::mixed_jobs(head.clone(), end, jobs, previous);
+        repo.watch_main(&mut remote, &policy, &head)?;
+        assert!(calls.try_iter().all(|ask| !ask.starts_with("POST ")));
+        let bugs = open_bugs(&repo, false)?;
+        if let Some(row) = bugs.first() {
+            assert_eq!(row.id, active[0].id);
+            assert_eq!(row.words.contains("mixed"), previous == "failure");
+        }
+        kept.push(bugs.len());
+    }
+    assert_eq!(kept, [1, 1, 1, 1], "conflicting or cancelled checks");
+    Ok(())
+}
+
+fn superseded_failure(case: Sample) -> Result<()> {
+    let dir = tempdir()?;
+    let (repo, _) = proposed(dir.path(), case, Change::Overlap)?;
+    let policy = repo.github_policy()?;
+    let first = repo.base()?.head;
+    let red = next_commit(&repo)?;
+    let history = vec![(first, "failure"), (red.clone(), "failure")];
+    let (mut host, _calls) = crate::gateway::checks::sequence(history);
+    repo.watch_main(&mut host, &policy, &red)?;
+    assert_eq!(open_bugs(&repo, false)?.len(), 1);
+    let head = next_commit(&repo)?;
+    let runs = vec![(head.clone(), "failure"), (head.clone(), "success")];
+    let (host, calls) = crate::gateway::checks::sequence(runs);
+    for _ in 0..2 {
+        repo.watch_main(&mut host.clone(), &policy, &head)?;
+    }
+    let reads: Vec<_> = calls.try_iter().collect();
+    assert!(reads.iter().all(|ask| ask.starts_with("GET ")));
+    let runs = reads.iter().filter(|ask| ask.contains("/actions/runs?"));
+    assert_eq!(runs.count(), 1);
+    let bugs = open_bugs(&repo, false)?;
+    assert!(bugs.is_empty(), "kept superseded failure");
+    Ok(())
+}
+
+fn empty_attempt(case: Sample) -> Result<()> {
+    let dir = tempdir()?;
+    let (repo, _) = proposed(dir.path(), case, Change::Overlap)?;
+    let policy = repo.github_policy()?;
+    let parent = repo.base()?.head;
+    let head = next_commit(&repo)?;
+    let runs = vec![(parent, "failure"), (head.clone(), "failure")];
+    let (host, calls) = crate::gateway::checks::sequence_with_jobs(runs, false);
+    for _ in 0..2 {
+        repo.watch_main(&mut host.clone(), &policy, &head)?;
+    }
+    assert!(open_bugs(&repo, false)?.is_empty());
+    let reads: Vec<_> = calls.try_iter().collect();
+    assert!(reads.iter().any(|ask| ask.contains("/attempts/1/jobs?")));
+    let posts: Vec<_> = reads
+        .iter()
+        .filter(|ask| ask.starts_with("POST "))
+        .collect();
+    assert_eq!(posts.len(), 1, "empty attempt retry");
+    assert!(posts[0].ends_with("/actions/runs/2/rerun-failed-jobs"));
+    Ok(())
+}
+
+fn separate_pass(case: Sample) -> Result<()> {
+    let dir = tempdir()?;
+    let (repo, _) = proposed(dir.path(), case, Change::Overlap)?;
+    let parent = repo.base()?.head;
+    let head = next_commit(&repo)?;
+    let (mut host, calls) = crate::gateway::checks::sequence(vec![
+        (parent.clone(), "failure"),
+        (head.clone(), "success"),
+        (head.clone(), "failure"),
+    ]);
+    repo.watch_main(&mut host, &repo.github_policy()?, &head)?;
+    let bugs = open_bugs(&repo, false)?;
+    assert!(bugs.is_empty(), "ignored a separate pass");
+    let reads: Vec<_> = calls.try_iter().collect();
+    assert!(!reads.iter().any(|ask| ask.contains(&parent)));
+    let posts = reads.iter().filter(|ask| ask.starts_with("POST ")).count();
+    assert_eq!(posts, 1);
+    Ok(())
+}
+
+fn cancelled_parent(case: Sample) -> Result<()> {
+    let dir = tempdir()?;
+    let repo = init(dir.path(), case)?;
+    let green = repo.base()?.head;
+    let parent = next_commit(&repo)?;
+    let id = proposal(&repo, case, Change::Overlap)?.ticket.id;
+    let mut host = MemHost::at(parent.clone());
+    for _ in 0..2 {
+        repo.accept_with(id, ANY_TIME, || Ok(Some(&mut host)))?;
+    }
+    assert_eq!(host.merges, 1);
+    let (remote, calls) = crate::gateway::checks::sequence(vec![
+        (green, "success"),
+        (parent, "cancelled"),
+        (host.main, "failure"),
+    ]);
+    let done = repo.accept_with(id, ANY_TIME, || Ok(Some(remote)))?;
+    assert_eq!(done["outcome"], "landed");
+    assert_eq!(done["delivery"]["before"], "failed");
+    assert_eq!(repo.report(200)?["north_star"]["came_back"], 0);
+    assert_eq!(open_bugs(&repo, false)?.len(), 1);
+    assert!(calls.try_iter().all(|ask| !ask.starts_with("POST ")));
+    Ok(())
+}
+
+fn closed_across_pushes(case: Sample) -> Result<()> {
+    let dir = tempdir()?;
+    let (repo, _) = proposed(dir.path(), case, Change::Overlap)?;
+    let policy = repo.github_policy()?;
+    let mut parent = repo.base()?.head;
+    for index in 0..3 {
+        let head = next_commit(&repo)?;
+        let commits = vec![(parent, "failure"), (head.clone(), "failure")];
+        let (mut host, calls) = crate::gateway::checks::sequence(commits);
+        repo.watch_main(&mut host, &policy, &head)?;
+        assert!(calls.try_iter().all(|ask| !ask.starts_with("POST ")));
+        let bugs = open_bugs(&repo, false)?;
+        assert_eq!(bugs.len(), usize::from(index == 0), "reopened at {index}");
+        if index == 0 {
+            close_report(&repo)?;
+        }
+        parent = head;
+    }
+    let green = next_commit(&repo)?;
+    let first = next_commit(&repo)?;
+    let mut history = vec![
+        (parent, "failure"),
+        (green, "success"),
+        (first.clone(), "failure"),
+    ];
+    let (mut host, calls) = crate::gateway::checks::sequence(history.clone());
+    repo.watch_main(&mut host, &policy, &first)?;
+    assert!(open_bugs(&repo, false)?.is_empty());
+    let posts = calls
+        .try_iter()
+        .filter(|ask| ask.starts_with("POST "))
+        .count();
+    assert_eq!(posts, 1);
+    let next = next_commit(&repo)?;
+    history.push((next.clone(), "failure"));
+    let (mut host, calls) = crate::gateway::checks::sequence(history);
+    repo.watch_main(&mut host, &policy, &next)?;
+    assert_eq!(open_bugs(&repo, false)?.len(), 1);
+    assert!(calls.try_iter().all(|ask| !ask.starts_with("POST ")));
+    Ok(())
+}
+
+fn closed_across_merges(case: Sample) -> Result<()> {
+    let dir = tempdir()?;
+    let (repo, [first, second, third]) = queued::pending(dir.path(), case)?;
+    let mut run = queued::Burst {
+        host: MemHost::at(repo.base()?.head),
+        probe: RebaseProbe::new(case, Verdict::Approve)?,
+        repo,
+    };
+    land(&mut run, first, vec![PLATFORM])?;
+    assert_eq!(open_bugs(&run.repo, false)?.len(), 1);
+    close_report(&run.repo)?;
+    for id in [second, third] {
+        land(&mut run, id, vec![PLATFORM])?;
+        assert!(open_bugs(&run.repo, false)?.is_empty(), "reopened at {id}");
+    }
+    Ok(())
+}
+
+fn close_report(repo: &Repo) -> Result<()> {
+    let row = open_bugs(repo, false)?.pop().context("missing red job")?;
+    for _ in 0..symbiote_core::line::LOOKS_MAX {
+        at_once(repo)?;
+        assert_eq!(work(repo, &[], "gone")?.0, Outcome::NoFinding);
+    }
+    assert_eq!(repo.read::<String>(STATUS, [row.id])?, ["no_finding"]);
+    assert!(open_bugs(repo, false)?.is_empty());
+    Ok(())
+}
+
+fn per_job(case: Sample) -> Result<()> {
+    use crate::gateway::checks::Parent::*;
+    let ways = [
+        Passed,
+        NoLog,
+        Same,
+        Missing,
+        Pending,
+        Cancelled,
+        CancelledRun,
+        OtherWorkflow,
+        Unknown,
+        Conflict,
+        NewTest,
+        Flaky,
+    ];
+    abreast(&ways, |&parent| {
+        compare_job(case, parent).with_context(|| format!("parent {parent:?}"))
+    })
+    .map(drop)
+}
+
+fn compare_job(case: Sample, parent: crate::gateway::checks::Parent) -> Result<()> {
+    use crate::gateway::checks::Parent::*;
+    let dir = tempdir()?;
+    let (mut run, [first, second]) = two(dir.path(), case)?;
+    run.step(first)?;
+    let (branch, head) = run.host.branch.take().context("missing branch")?;
+    let repo = &run.repo;
+    if parent == Flaky {
+        let known =
+            "UPDATE run SET record = json_set(record, '$.flaky', json_array('(fail) fresh'))
+            WHERE id = ?1";
+        assert_eq!(repo.write(known, [first])?, 1);
+        assert!(repo.flaky()?.contains(&"(fail) fresh".into()));
+    }
+    let base = run.host.main;
+    let (host, calls) =
+        crate::gateway::checks::comparison(branch.clone(), head.clone(), base.clone(), parent);
+    let regression = matches!(parent, Passed | NoLog | NewTest | Flaky);
+    let mut blocked = None;
+    for _ in 0..if regression { 1 } else { 2 } {
+        let step = repo.accept_with(first, ANY_TIME, || Ok(Some(host.clone())))?;
+        assert_eq!(run.host.merges, 0);
+        let requests: Vec<_> = calls.try_iter().collect();
+        evidence_reads(&requests, regression, &branch);
+        compared(repo, first, &head, &base, parent, regression)?;
+        if parent == Flaky {
+            assert_eq!(step["rerun"], true);
+            assert_eq!(step["pending"]["tries"], 1);
+            assert!(repo.inspect(first, false)?["delivery"].is_null());
+        } else if regression {
+            assert_eq!(step["outcome"], "rejected", "{parent:?}");
+            assert_eq!(step["delivery"]["gate"], "failed");
+            assert_eq!(step["delivery"]["is_sent_back"], true);
+            assert_eq!(fixes(repo, false)?, [second]);
+            assert!(repo.approvals()?.iter().all(|row| row.run != Some(first)));
+        } else {
+            let job = &step["pending"];
+            assert_eq!(job["phase"]["checking"], head, "{parent:?}");
+            assert_eq!(job["tries"], 0);
+            let since = job["blocked_ms"].as_u64().context("missing block time")?;
+            assert_eq!(since, *blocked.get_or_insert(since));
+            assert!(repo.inspect(first, false)?["delivery"].is_null());
+        }
+    }
+    Ok(())
+}
+
+fn evidence_reads(requests: &[String], removed: bool, branch: &str) {
+    let mut seen = std::collections::BTreeSet::new();
+    let mut deleted = false;
+    let mut absent = false;
+    for request in requests {
+        if request.starts_with("DELETE ") {
+            assert!(request.ends_with(&format!("/git/refs/heads/{branch}")));
+            assert!(!deleted);
+            deleted = true;
+            continue;
+        }
+        assert!(request.starts_with("GET "), "unexpected mutation");
+        if request.ends_with(&format!("/git/ref/heads/{branch}")) {
+            absent |= deleted;
+        }
+        if request.contains("/actions/") || request.contains("/check-") {
+            assert!(seen.insert(request), "repeated evidence read {request}");
+        }
+    }
+    assert_eq!(deleted, removed);
+    assert_eq!(absent, removed);
+    assert_eq!(
+        seen.iter()
+            .filter(|url| url.contains("/actions/runs?"))
+            .count(),
+        2
+    );
+    assert_eq!(
+        seen.iter()
+            .filter(|url| url.contains("/check-suites?"))
+            .count(),
+        2
+    );
+    assert!(
+        seen.iter()
+            .any(|url| url.ends_with("/actions/jobs/21/logs"))
+    );
+}
+
+fn compared(
+    repo: &Repo,
+    first: u64,
+    head: &str,
+    base: &str,
+    parent: crate::gateway::checks::Parent,
+    regression: bool,
+) -> Result<()> {
+    use crate::gateway::checks::Parent::*;
+    let query = "SELECT jobs FROM gate_failure WHERE run = ?1 AND head = ?2 AND parent = ?3";
+    let rows = repo.read::<Value>(query, (first, head, base))?;
+    assert_eq!(rows.len(), 1);
+    let jobs = &rows[0];
+    assert!(!jobs.to_string().contains("(fail)"));
+    let status = match parent {
+        Same | NewTest | Conflict => "failed",
+        Passed | NoLog | Flaky => "passed",
+        _ => "unknown",
+    };
+    let name = "1 / alpha";
+    let candidate = jobs["candidate"]
+        .as_array()
+        .context("missing candidate jobs")?;
+    assert_eq!(candidate.len(), 1);
+    let job = &candidate[0];
+    assert_eq!(job["name"], name);
+    assert_eq!(job["parent_status"], status, "{parent:?}");
+    assert_eq!(job["regression"], regression, "{parent:?}");
+    let hash = job.get("fingerprint").context("missing fingerprint")?;
+    if parent == NoLog {
+        assert_eq!(hash, &Value::Null);
+    } else {
+        let digest = hash.as_str().context("missing digest")?;
+        assert_eq!(digest.len(), 64);
+        assert!(digest.bytes().all(|b| b.is_ascii_hexdigit()));
+    }
+    if status == "passed" {
+        assert_eq!(
+            jobs["parent"],
+            json!([{"name":"1 / beta","fingerprint":null}])
+        );
+    }
+    Ok(())
 }

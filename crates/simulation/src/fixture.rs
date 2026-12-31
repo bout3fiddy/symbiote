@@ -198,7 +198,7 @@ const BASICS: [Scene; 6] = [
     ("concurrent work", recovery::queue_replay),
 ];
 
-const SCENES: [Scene; 67] = [
+const SCENES: [Scene; 68] = [
     ("git objects", objects::replay),
     ("subprocess pipes", pipes::replay),
     ("broken base", broken_base::replay),
@@ -248,6 +248,7 @@ const SCENES: [Scene; 67] = [
     ("rules searched together", together::replay),
     ("from files to a fix", hunt::replay),
     ("refused rows", refused::replay),
+    ("legacy critical rest", refused::legacy),
     ("overruled tests", overruled::replay),
     ("several finds", finds::replay),
     ("rules of the whole application", whole::replay),

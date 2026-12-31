@@ -991,12 +991,23 @@ impl symbiote_engine::acceptance::Remote for &mut MemHost {
     fn rerun(
         &mut self,
         policy: &symbiote_engine::acceptance::Policy,
-        head: &str,
+        tip: &str,
+        history: &[&str],
     ) -> Result<Option<symbiote_core::accept::Checks>> {
+        let (&head, earlier) = history.split_first().context("missing head")?;
+        let mut now = self.results(policy, &policy.branch, head, None)?;
         if let Some(first) = self.attempts.get(head).cloned() {
-            let mut now = self.results(policy, &policy.branch, head, None)?;
             now.failed.retain(|name, _| first.contains(name));
             return Ok(Some(now));
+        }
+        if let Some(base) = earlier.first() {
+            let before = self.results(policy, &policy.branch, base, None)?;
+            if !now.failed.is_empty() && now.failed.keys().all(|k| before.failed.contains_key(k)) {
+                return Ok(Some(now));
+            }
+        }
+        if head != tip {
+            return Ok(Some(Default::default()));
         }
         self.reruns += 1;
         self.rerun = Some(head.to_owned());

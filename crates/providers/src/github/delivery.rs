@@ -42,9 +42,32 @@ const _: () = {
 pub struct Github {
     pub(super) api: Api,
     pub(super) token: String,
-    snapshot: BTreeMap<String, Arc<Value>>,
+    snapshot: BTreeMap<(u64, String), Arc<Value>>,
+    logs: BTreeMap<(u64, u64), Option<Arc<Diagnostics>>>,
+    watching: bool,
     incomplete: bool,
     parked: Arc<[AtomicU64; PARKED_MAX]>,
+}
+
+struct Diagnostics {
+    failure: Refusal,
+    first: String,
+}
+
+fn diagnostics(log: &str) -> Diagnostics {
+    let [lines, tests] = symptoms(log);
+    let last = log.lines().next_back().unwrap_or_default();
+    let first = lines.first().cloned().unwrap_or_else(|| plain(last));
+    let tail = log.lines().rev().take(SYMPTOMS_MAX).map(plain);
+    let mut tail: Vec<_> = tail.collect();
+    tail.reverse();
+    let text = [lines, tail].concat().join("\n");
+    assert!(tests.len() <= SYMPTOMS_MAX);
+    assert!(first.chars().count() <= SYMPTOM_CHARS_MAX);
+    Diagnostics {
+        failure: Refusal { text, tests },
+        first,
+    }
 }
 
 fn endpoint(policy: &Policy, path: &str) -> Result<String> {
@@ -176,6 +199,19 @@ fn page<'a>(v: &'a Value, name: &str) -> Result<&'a [Value]> {
     Ok(list)
 }
 
+fn latest_workflow(runs: &[Value], suite: &Value) -> Option<(u64, bool)> {
+    assert!(runs.len() <= SUITES_MAX);
+    let at = runs
+        .iter()
+        .position(|run| run["check_suite_id"] == suite["id"])?;
+    let workflow = runs[at]["workflow_id"].as_u64()?;
+    assert!(workflow > 0);
+    let older = runs[..at].iter().any(|r| r["workflow_id"] == workflow);
+    let completed = runs[at]["status"] == "completed" && suite["conclusion"] != "cancelled";
+    let resolved = matches!(runs[at]["conclusion"].as_str(), Some("success" | "failure"));
+    (!older).then_some((workflow, completed && resolved))
+}
+
 pub fn suite_gate(suite: &Value, is_main: bool) -> Gate {
     let is_unused = suite["conclusion"] == "cancelled" && suite["latest_check_runs_count"] == 0;
     assert!(suite.is_object());
@@ -201,6 +237,8 @@ impl Github {
             api: Api(agent),
             token: token.to_owned(),
             snapshot: BTreeMap::new(),
+            logs: BTreeMap::new(),
+            watching: false,
             incomplete: false,
             parked: Arc::new(std::array::from_fn(|_| AtomicU64::new(0))),
         }
@@ -240,12 +278,17 @@ impl Github {
     }
 
     fn once(&mut self, p: &Policy, path: &str) -> Result<Arc<Value>> {
-        assert!(path.starts_with("commits/") || path.starts_with("check-suites/"));
-        if let Some(data) = self.snapshot.get(path) {
+        assert!(
+            path.starts_with("commits/")
+                || path.starts_with("check-suites/")
+                || path.starts_with("actions/runs")
+        );
+        let key = (p.repository_id, path.to_owned());
+        if let Some(data) = self.snapshot.get(&key) {
             return Ok(data.clone());
         }
         let data = Arc::new(self.get(p, path)?);
-        assert!(self.snapshot.insert(path.into(), data.clone()).is_none());
+        assert!(self.snapshot.insert(key, data.clone()).is_none());
         Ok(data)
     }
 
@@ -289,25 +332,240 @@ impl Github {
         Ok(data)
     }
 
+    fn workflow_list(&mut self, p: &Policy, branch: &str, head: &str) -> Result<Arc<Value>> {
+        revision(head)?;
+        if branch != p.branch {
+            candidate_ref(p, branch)?;
+        }
+        assert!(!branch.is_empty());
+        let query = format!("actions/runs?head_sha={head}&branch={branch}&per_page={PAGE_MAX}");
+        let data = self.once(p, &query)?;
+        page(&data, "workflow_runs")?;
+        Ok(data)
+    }
+
+    fn runs(&mut self, p: &Policy, branch: &str, head: &str) -> Result<Arc<Value>> {
+        let data = self.workflow_list(p, branch, head)?;
+        let runs = page(&data, "workflow_runs")?;
+        ensure!(runs.len() <= SUITES_MAX, "too many workflow runs");
+        let mut suites = BTreeSet::new();
+        let mut ids = BTreeSet::new();
+        for run in runs.iter() {
+            let positive = |key: &str| run[key].as_u64().filter(|&id| id > 0);
+            positive("workflow_id").context("missing workflow id")?;
+            let suite = positive("check_suite_id").context("missing workflow suite")?;
+            let id = positive("id").context("missing workflow run")?;
+            ensure!(suites.insert(suite), "ambiguous workflow suite");
+            ensure!(ids.insert(id), "ambiguous workflow run");
+        }
+        assert_eq!(suites.len(), runs.len());
+        assert_eq!(ids.len(), runs.len());
+        ensure!(
+            runs.iter()
+                .all(|r| r["head_sha"] == head && r["head_branch"] == branch),
+            "unexpected workflow run"
+        );
+        Ok(data)
+    }
+
     fn failures(
-        &self,
+        &mut self,
         policy: &Policy,
-        head: &str,
-        id: u64,
-        attempt: u64,
-    ) -> Result<[BTreeSet<String>; 2]> {
-        assert!(attempt > 1);
-        assert_eq!(head.len(), SHA_BYTES);
-        let mut failed = [BTreeSet::new(), BTreeSet::new()];
-        for n in 1..=attempt {
-            let path = format!("actions/runs/{id}/attempts/{n}/jobs?per_page={PAGE_MAX}");
-            for job in page(&self.get(policy, &path)?, "jobs")? {
-                if job["head_sha"] == head && job["conclusion"] == "failure" {
-                    failed[usize::from(n == attempt)].insert(field(job, "name")?.to_owned());
+        runs: &[Value],
+        earlier: &[&str],
+    ) -> Result<(usize, BTreeMap<String, Value>)> {
+        let run = &runs[0];
+        assert_eq!(run["conclusion"], "failure");
+        let mut current = BTreeSet::new();
+        let mut previous = BTreeMap::new();
+        'history: for index in 0..=earlier.len() {
+            let data;
+            let batch = if index == 0 {
+                runs
+            } else {
+                data = self.runs(policy, &policy.branch, earlier[index - 1])?;
+                page(&data, "workflow_runs")?
+            };
+            for past in batch {
+                if past["workflow_id"] != run["workflow_id"] {
+                    continue;
+                }
+                let id = past["id"].as_u64().context("missing run id")?;
+                let attempts = past["run_attempt"].as_u64().context("missing attempt")?;
+                for n in (1..=attempts).rev() {
+                    let latest = run["id"] == id && n == attempts;
+                    let path = format!("actions/runs/{id}/attempts/{n}/jobs?per_page={PAGE_MAX}");
+                    for job in page(self.once(policy, &path)?.as_ref(), "jobs")? {
+                        let failed = job["conclusion"] == "failure";
+                        let cancelled = n == attempts && past["conclusion"] == "cancelled";
+                        if job["head_sha"] != past["head_sha"]
+                            || !failed && (cancelled || job["conclusion"] != "success")
+                        {
+                            continue;
+                        }
+                        let name = field(job, "name")?;
+                        if latest && failed {
+                            current.insert(name.to_owned());
+                        } else if !latest && current.contains(name) {
+                            previous
+                                .entry(name.to_owned())
+                                .or_insert_with(|| job.clone());
+                        }
+                    }
+                    if previous.len() == current.len() {
+                        break 'history;
+                    }
                 }
             }
         }
-        Ok(failed)
+        assert!(previous.keys().all(|job| current.contains(job)));
+        previous.retain(|_, job| job["conclusion"] == "failure");
+        Ok((current.len(), previous))
+    }
+
+    fn confirmed(
+        &mut self,
+        p: &Policy,
+        head: &str,
+        runs: &[Value],
+        failed: BTreeMap<String, Value>,
+    ) -> Result<Option<Checks>> {
+        let names = Checks::default();
+        let other = failed.is_empty().then_some(&names);
+        let mut now = self.read_results(p, &p.branch, head, other, runs, false)?;
+        now.failed.retain(|name, _| failed.contains_key(name));
+        assert!(now.failed.len() <= failed.len());
+        for (index, (name, why)) in now.failed.iter_mut().enumerate() {
+            let previous = field(&failed[name], "head_sha")?;
+            if previous != head {
+                now.previous_failures.insert(name.clone(), previous.into());
+            }
+            if index >= FAILED_JOBS_MAX {
+                continue;
+            }
+            let job = &failed[name];
+            let log = job["id"]
+                .as_u64()
+                .filter(|id| *id > 0)
+                .and_then(|id| self.diagnostics(p, id));
+            let previous = log.as_ref().map(|d| d.first.clone()).or_else(|| {
+                job["output"]["summary"]
+                    .as_str()
+                    .map(|text| diagnostics(text).first)
+            });
+            if let Some(previous) = previous {
+                let latest = why.text.lines().next().unwrap_or_default();
+                if !previous.is_empty() && previous != latest {
+                    why.text += &format!("\nEarlier failure\n{previous}\nLatest failure\n{latest}");
+                }
+            }
+        }
+        let prior = &now.previous_failures;
+        assert!(prior.keys().all(|name| now.failed.contains_key(name)));
+        assert!(prior.values().all(|revision| revision != head));
+        Ok(Some(now))
+    }
+
+    fn read_results(
+        &mut self,
+        p: &Policy,
+        branch: &str,
+        head: &str,
+        other: Option<&Checks>,
+        runs: &[Value],
+        comparison: bool,
+    ) -> Result<Checks> {
+        let data = self.suites(p, head)?;
+        let suites = page(&data, "check_suites")?;
+        let mut results = Checks::default();
+        for suite in suites.iter().filter(|s| s["head_branch"] == branch) {
+            ensure!(
+                suite["head_sha"] == head && suite["app"]["id"] == p.app_id,
+                "unexpected check suite"
+            );
+            let Some((workflow, resolved)) = latest_workflow(runs, suite) else {
+                self.incomplete |= !runs.iter().any(|r| r["check_suite_id"] == suite["id"]);
+                continue;
+            };
+            if comparison
+                && (!resolved
+                    || suite["status"] != "completed"
+                    || !matches!(suite["conclusion"].as_str(), Some("success" | "failure")))
+            {
+                self.incomplete = true;
+                continue;
+            }
+            let data = self.jobs(p, head, suite)?;
+            let mut read = 0;
+            let mut seen = BTreeSet::new();
+            for job in page(&data, "check_runs")? {
+                let name = field(job, "name")?;
+                let key = format!("{workflow} / {name}");
+                let unique = seen.insert(name);
+                if comparison && !unique {
+                    results.passed.remove(&key);
+                    self.incomplete = true;
+                }
+                if name.trim().is_empty() || job["status"] != "completed" {
+                    self.incomplete |= comparison;
+                    continue;
+                }
+                if resolved && job["conclusion"] == "success" && (!comparison || unique) {
+                    results.passed.insert(key);
+                    continue;
+                }
+                if job["conclusion"] != "failure" {
+                    continue;
+                }
+                if other.is_some_and(|checks| {
+                    checks.failed.get(&key).is_none_or(|f| f.tests.is_empty())
+                }) {
+                    results.failed.entry(key).or_default();
+                    continue;
+                }
+                let failure = self.failure(p, job, read)?;
+                read += 1;
+                results.failed.insert(key, failure);
+            }
+        }
+        let failed = &results.failed;
+        let passed = &mut results.passed;
+        passed.retain(|name| !failed.contains_key(name));
+        assert!(failed.keys().all(|key| !passed.contains(key)));
+        assert!(failed.len() <= SUITES_MAX * PAGE_MAX);
+        assert!(passed.len() <= SUITES_MAX * PAGE_MAX);
+        Ok(results)
+    }
+
+    fn failure(&mut self, p: &Policy, job: &Value, read: usize) -> Result<Refusal> {
+        let id = job["id"]
+            .as_u64()
+            .filter(|id| *id > 0)
+            .context("missing job id")?;
+        assert_eq!(job["conclusion"], "failure");
+        assert!(read < PAGE_MAX);
+        if read < FAILED_JOBS_MAX
+            && let Some(data) = self.diagnostics(p, id)
+        {
+            return Ok(Refusal {
+                tests: data.failure.tests.clone(),
+                text: data.failure.text.clone(),
+            });
+        }
+        let summary = job["output"]["summary"].as_str().unwrap_or_default();
+        Ok(diagnostics(summary).failure)
+    }
+
+    fn diagnostics(&mut self, p: &Policy, id: u64) -> Option<Arc<Diagnostics>> {
+        let key = (p.repository_id, id);
+        if let Some(data) = self.logs.get(&key) {
+            assert!(data.is_some() || self.incomplete);
+            return data.clone();
+        }
+        let data = self.log(p, id).ok().map(|log| Arc::new(diagnostics(&log)));
+        self.incomplete |= data.is_none();
+        assert!(self.logs.insert(key, data.clone()).is_none());
+        data
     }
 
     fn log(&self, policy: &Policy, job: u64) -> Result<String> {
@@ -330,7 +588,13 @@ impl Github {
             .read_to_string()?)
     }
 
-    fn dispatch(&self, url: String) -> Result<(), ureq::Error> {
+    fn clear_snapshot(&mut self) {
+        self.snapshot.clear();
+        self.logs.clear();
+    }
+
+    fn dispatch(&mut self, url: String) -> Result<(), ureq::Error> {
+        self.clear_snapshot();
         let auth = format!("Bearer {}", self.token);
         let request = self.api.0.post(url).header("Authorization", auth);
         request.send_empty().map(drop)
@@ -352,10 +616,12 @@ impl Github {
 
 impl Remote for Github {
     fn unchanged(&mut self, p: &Policy, parked: Option<Parked<'_>>) -> Result<bool> {
-        if parked.is_none_or(|key| key.id != 0) {
-            self.snapshot.clear();
+        let watching = parked.is_some_and(|key| key.id == 0);
+        if !watching || self.watching {
+            self.clear_snapshot();
             self.incomplete = false;
         }
+        self.watching = watching;
         let Some(parked) = parked else {
             return Ok(false);
         };
@@ -465,6 +731,7 @@ impl Remote for Github {
         assert_ne!(body["ref"], format!("refs/heads/{}", p.branch));
         assert_eq!(body["sha"], head);
         assert!(body.get("force").is_none());
+        self.clear_snapshot();
         let reply = self.post(p, "git/refs", body)?;
         ensure!(
             reply["ref"] == name && reply["object"]["sha"] == head,
@@ -542,6 +809,7 @@ impl Remote for Github {
 
     fn merge(&mut self, p: &Policy, head: &str) -> Result<Merge> {
         revision(head)?;
+        self.clear_snapshot();
         let url = endpoint(p, &format!("git/refs/heads/{}", p.branch))?;
         let body = json!({"sha":head,"force":false});
         assert!(url.ends_with(&format!("/refs/heads/{}", p.branch)));
@@ -567,19 +835,22 @@ impl Remote for Github {
         Ok(Merge::Confirmed)
     }
 
-    fn rerun(&mut self, p: &Policy, head: &str) -> Result<Option<Checks>> {
-        revision(head)?;
-        let branch = &p.branch;
-        assert!(!branch.is_empty());
-        let query = format!("actions/runs?head_sha={head}&branch={branch}&per_page={SUITES_MAX}");
-        let data = self.get(p, &query)?;
-        let runs = data["workflow_runs"].as_array().context("missing runs")?;
-        assert!(runs.len() <= PAGE_MAX);
-        let mut failed = BTreeSet::new();
-        for run in runs {
-            ensure!(run["head_sha"] == head, "unexpected workflow run");
+    fn rerun(&mut self, p: &Policy, tip: &str, history: &[&str]) -> Result<Option<Checks>> {
+        let (&head, earlier) = history.split_first().context("missing main revision")?;
+        assert!(!earlier.contains(&head));
+        let mut failed = BTreeMap::new();
+        let data = self.runs(p, &p.branch, head)?;
+        let runs = page(&data, "workflow_runs")?;
+        for (index, run) in runs.iter().enumerate() {
+            let same = |other: &Value| other["workflow_id"] == run["workflow_id"];
+            if runs[..index].iter().any(same) {
+                continue;
+            }
             if run["status"] != "completed" {
-                return Ok(None);
+                if head == tip {
+                    return Ok(None);
+                }
+                continue;
             }
             if matches!(run["conclusion"].as_str(), Some("success" | "skipped")) {
                 continue;
@@ -587,11 +858,18 @@ impl Remote for Github {
             let attempts = run["run_attempt"].as_u64().filter(|&n| n > 0);
             let attempts = attempts.context("missing attempt")?;
             let id = run["id"].as_u64().context("missing run id")?;
-            if attempts > 1 && run["conclusion"] == "failure" {
-                match self.failures(p, head, id, attempts) {
-                    Ok([earlier, current]) => {
-                        failed.extend(current.intersection(&earlier).cloned());
-                        if current.is_subset(&earlier) {
+            let older = runs[index + 1..].iter().any(same);
+            let has_prior = attempts > 1 || !earlier.is_empty() || older;
+            if run["conclusion"] == "failure" && has_prior {
+                match self.failures(p, &runs[index..], earlier) {
+                    Ok((current, prior)) => {
+                        let confirmed = current > 0 && current == prior.len();
+                        let workflow = run["workflow_id"].as_u64().context("missing workflow")?;
+                        for (name, job) in prior {
+                            let key = format!("{workflow} / {name}");
+                            assert!(failed.insert(key, job).is_none());
+                        }
+                        if confirmed {
                             continue;
                         }
                     }
@@ -601,7 +879,7 @@ impl Remote for Github {
                     }
                 }
             }
-            if !may_rerun(attempts) {
+            if head != tip || !may_rerun(attempts) {
                 continue;
             }
             let is_cancelled = run["conclusion"] == "cancelled";
@@ -613,12 +891,7 @@ impl Remote for Github {
             }
             return Ok(None);
         }
-        if failed.is_empty() {
-            return Ok(Some(Checks::default()));
-        }
-        let mut now = self.results(p, branch, head, None)?;
-        now.failed.retain(|name, _| failed.contains(name));
-        Ok(Some(now))
+        self.confirmed(p, head, runs, failed)
     }
 
     fn results(
@@ -628,64 +901,35 @@ impl Remote for Github {
         head: &str,
         other: Option<&Checks>,
     ) -> Result<Checks> {
-        let data = self.suites(p, head)?;
-        let suites = page(&data, "check_suites")?;
-        let mut results = Checks::default();
-        for suite in suites.iter().filter(|s| s["head_branch"] == branch) {
-            ensure!(
-                suite["head_sha"] == head && suite["app"]["id"] == p.app_id,
-                "unexpected check suite"
-            );
-            let data = self.jobs(p, head, suite)?;
-            let mut read = 0;
-            for job in page(&data, "check_runs")? {
-                let name = field(job, "name")?;
-                if name.trim().is_empty() || job["status"] != "completed" {
-                    continue;
-                }
-                if job["conclusion"] == "success" {
-                    results.passed.insert(name.to_owned());
-                    continue;
-                }
-                if job["conclusion"] != "failure" {
-                    continue;
-                }
-                if other.is_some_and(|checks| {
-                    checks.failed.get(name).is_none_or(|f| f.tests.is_empty())
-                }) {
-                    results.failed.entry(name.into()).or_default();
-                    continue;
-                }
-                let id = job["id"]
-                    .as_u64()
-                    .filter(|id| *id > 0)
-                    .context("missing job id")?;
-                let summary = job["output"]["summary"].as_str();
-                let log = (read < FAILED_JOBS_MAX)
-                    .then(|| self.log(p, id).ok())
-                    .flatten();
-                self.incomplete |= read < FAILED_JOBS_MAX && log.is_none();
-                read += 1;
-                let log = log.as_deref().or(summary).unwrap_or_default();
-                let [lines, tests] = symptoms(log);
-                let tail = log.lines().rev().take(SYMPTOMS_MAX).map(plain);
-                let mut tail: Vec<_> = tail.collect();
-                tail.reverse();
-                let text = [lines, tail].concat().join("\n");
-                results.failed.insert(name.into(), Refusal { text, tests });
-            }
-        }
-        assert!(results.failed.len() <= SUITES_MAX * PAGE_MAX);
-        assert!(results.passed.len() <= SUITES_MAX * PAGE_MAX);
+        let data = self.runs(p, branch, head)?;
+        let runs = page(&data, "workflow_runs")?;
+        let results = self.read_results(p, branch, head, other, runs, true)?;
+        self.incomplete |= other.map_or_else(
+            || results.failed.is_empty(),
+            |now| {
+                now.failed
+                    .keys()
+                    .any(|key| !results.passed.contains(key) && !results.failed.contains_key(key))
+            },
+        );
         Ok(results)
+    }
+
+    fn main_results(&mut self, p: &Policy, head: &str) -> Result<Checks> {
+        let data = self.runs(p, &p.branch, head)?;
+        let runs = page(&data, "workflow_runs")?;
+        let names = Checks::default();
+        let checks = self.read_results(p, &p.branch, head, Some(&names), runs, false)?;
+        assert!(checks.failed.values().all(|why| why.text.is_empty()));
+        assert!(checks.failed.values().all(|why| why.tests.is_empty()));
+        Ok(checks)
     }
 
     fn cancel(&mut self, p: &Policy, branch: &str, head: &str) -> Result<()> {
         candidate_ref(p, branch)?;
         revision(head)?;
         assert_ne!(branch, p.branch);
-        let query = format!("actions/runs?head_sha={head}&branch={branch}&per_page={PAGE_MAX}");
-        let data = self.get(p, &query)?;
+        let data = self.workflow_list(p, branch, head)?;
         for run in page(&data, "workflow_runs")? {
             if run["head_sha"] != head
                 || run["head_branch"] != branch
@@ -707,6 +951,7 @@ impl Remote for Github {
     fn delete_branch(&mut self, p: &Policy, branch: &str) -> Result<()> {
         p.validate()?;
         let name = candidate_ref(p, branch)?;
+        self.clear_snapshot();
         let url = endpoint(p, &format!("git/{name}"))?;
         assert!(url.ends_with(&format!("/refs/heads/{branch}")));
         assert!(!url.ends_with(&format!("/refs/heads/{}", p.branch)));

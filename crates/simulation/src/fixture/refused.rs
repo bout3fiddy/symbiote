@@ -591,3 +591,100 @@ fn promised() -> Result<()> {
     assert!(crew.asked[0].messages.contains(WHY), "nobody is told why");
     Ok(())
 }
+
+pub(super) fn legacy() -> Result<()> {
+    let dir = tempdir()?;
+    let repo = one(dir.path())?;
+    let mut hunts = vec![found("upper bound", sample(Runtime::Bun).probe)];
+    for turn in 0..3 {
+        let mut crew = Crew::new(&hunts, "incomplete");
+        crew.fixes = (1..=5)
+            .map(|nr| {
+                let mut fix = sample(Runtime::Bun).fix();
+                let twists = ".bind(null)".repeat(turn * 5 + nr);
+                fix["edits"][0]["after"] = json!(format!("Math.min{twists}"));
+                fix
+            })
+            .collect();
+        crew.severity = Some(Severity::Critical);
+        let (end, _) = hunt::work_as(&repo, crew)?;
+        assert_eq!(end, Outcome::Rejected);
+        resume::charge_repair(&repo, 200_000_000)?;
+        hunts.clear();
+    }
+    let bug = last(&repo, Kind::Bug)?;
+    assert_eq!((bug.tries, bug.takes), (3, 3));
+    let rest = "UPDATE line SET tries = 0, after_ms = ?2,
+        body = json_set(body, '$.rest_until_ms', ?2) WHERE id = ?1";
+    let run = bug.run.context("no run")?;
+    let finished = repo.inspect(run, false)?["finished_ms"]
+        .as_u64()
+        .context("no finish")?;
+    let until = finished + 3 * DAY_MS;
+    assert_eq!(repo.write(rest, (bug.id, until))?, 1);
+    kept_rest(&repo, bug.id, run)?;
+    let next = repo.first(repo.discover(None)?, &[ERGO])?.1;
+    assert_eq!(next.map(|(_, row)| row.id), Some(bug.id), "legacy rest");
+    for _ in 0..2 {
+        let opened = Repo::open(dir.path())?;
+        tell(&opened, &told(Kind::Bug, None, FLAW))?;
+        let again = row_of(&opened, bug.id)?;
+        assert_eq!((again.tries, again.takes, again.after_ms), (3, 3, 0));
+        assert_eq!(again.bug()?.rest_until_ms, Some(until));
+    }
+    Ok(())
+}
+
+fn kept_rest(repo: &Repo, id: u64, run: u64) -> Result<()> {
+    let asleep = |why: &str| -> Result<()> {
+        let next = repo.first(repo.discover(None)?, &[ERGO])?.1;
+        let (_, other) = next.context("ordinary work disappeared")?;
+        assert_ne!(other.id, id, "{why}");
+        assert_ne!(other.body.kind(), Kind::Bug, "{why}");
+        assert_eq!(other.state, Progress::Waiting);
+        Ok(())
+    };
+    let bill = "UPDATE stage SET record = json_set(record, '$.meter.estimated_nano_usd', ?1)
+        WHERE run = ?2 AND record ->> '$.action' = 'prove'";
+    let cap = Severity::Critical.limit_nano_usd();
+    assert_eq!(repo.write(bill, (cap - 500_000_000, run))?, 1);
+    asleep("the first two charges count")?;
+    assert_eq!(repo.write(bill, (0, run))?, 1);
+    let missing = "UPDATE stage SET record = json_set(record, '$.meter.request', 99,
+        '$.meter.estimated_nano_usd', NULL) WHERE run = ?1 AND record ->> '$.action' = 'prove'";
+    assert_eq!(repo.write(missing, [run])?, 1);
+    asleep("unknown charge")?;
+    let known = "UPDATE stage SET record = json_remove(record, '$.meter.request')
+        WHERE run = ?1 AND record ->> '$.action' = 'prove'";
+    assert_eq!(repo.write(known, [run])?, 1);
+    let change = "UPDATE line SET after_ms = after_ms + ?1 WHERE id = ?2";
+    assert_eq!(repo.write(change, (1, id))?, 1);
+    asleep("explicit hold")?;
+    assert_eq!(repo.write(change, (-1, id))?, 1);
+    let feedback = "UPDATE run SET record = json_set(record, '$.feedback', ?1) WHERE id = ?2";
+    assert_eq!(repo.write(feedback, ("false-positive", run))?, 1);
+    asleep("refuted")?;
+    assert_eq!(repo.write(feedback, (None::<String>, run))?, 1);
+    let change = "UPDATE run SET record = json_set(record, '$.run.bug', ?1) WHERE id = ?2";
+    let first = "SELECT json_quote(min(id)) FROM run WHERE record ->> '$.run.bug' = ?1";
+    let first = repo.read::<u64>(first, [id])?[0];
+    assert_eq!(repo.write(change, (None::<u64>, first))?, 1);
+    asleep("incomplete history")?;
+    assert_eq!(repo.write(change, (id, first))?, 1);
+    let moved = "UPDATE run SET record = json_set(record, '$.outcome', 'stale',
+        '$.delivery', json_object('repository','own/fix','gate','failed','outcome','stale',
+            'is_sent_back',json('true'))) WHERE record ->> '$.run.bug' = ?1";
+    assert_eq!(repo.write(moved, [id])?, 3);
+    asleep("sent back repeatedly")?;
+    let undo = "UPDATE run SET record = json_set(json_remove(record, '$.delivery'),
+        '$.outcome', 'rejected') WHERE record ->> '$.run.bug' = ?1";
+    assert_eq!(repo.write(undo, [id])?, 3);
+    let twin = "INSERT INTO line (kind, words, body, same, added_by, state, outcome)
+        SELECT kind, words, body, same, added_by, 'done', 'duplicate' FROM line WHERE id = ?1";
+    assert_eq!(repo.write(twin, [id])?, 1);
+    asleep("duplicate")?;
+    let drop_twin = "DELETE FROM line WHERE id = (SELECT max(id) FROM line)
+        AND kind = 'bug' AND outcome = 'duplicate'";
+    assert_eq!(repo.write(drop_twin, [])?, 1);
+    Ok(())
+}

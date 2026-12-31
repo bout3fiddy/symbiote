@@ -468,7 +468,7 @@ impl Repo {
                 }
             },
             Next::Wait if fix.job.is_merged() && gate == Gate::Missing => {
-                remote.rerun(&fix.policy, &observed.current)?;
+                remote.rerun(&fix.policy, &observed.current, &[&observed.current])?;
             }
             Next::Wait => {}
         }
@@ -538,8 +538,9 @@ impl Repo {
             let mut receipt = job.receipt(Outcome::Landed, gate, Some(own))?;
             let mut parent = None;
             if receipt.is_red_after() {
-                let (before, base) = self.main_checks(remote, policy, job.parent())?;
-                parent = (is_kept && own == Gate::Failed).then_some(base);
+                let past = self.main_history(job.parent());
+                let (before, base) = self.main_checks(remote, policy, &past)?;
+                parent = (is_kept && own == Gate::Failed).then_some((base, past));
                 if [own, before].contains(&Gate::Running) {
                     return Ok(None);
                 }
@@ -560,28 +561,28 @@ impl Repo {
                 }
                 ended.push((self.row(rider.row)?, receipt.kept(is_kept || is_left)));
             }
-            if let Some(base) = parent {
-                let Some(now) = remote.rerun(policy, head)? else {
+            if let Some((base, past)) = parent {
+                let history = std::iter::once(head)
+                    .chain(past.lines())
+                    .collect::<Vec<_>>();
+                let Some(now) = remote.rerun(policy, current, &history)? else {
                     return Ok(None);
                 };
-                if now.failed.is_empty() && !receipt.shared {
-                    ended[start].1.own = Some(Gate::Missing);
-                }
-                let before = remote.results(policy, &policy.branch, &base, Some(&now))?;
-                for (name, why) in now.regressions(&before) {
-                    if latest
-                        .as_ref()
-                        .is_none_or(|(_, c)| c.failed.contains_key(name))
-                    {
-                        reports.push(self.regression(head, &mut ended[start..], name, why)?);
-                    }
-                }
+                let before = if now.failed.is_empty() {
+                    Checks::default()
+                } else {
+                    remote.main_results(policy, &base)?
+                };
+                let last = latest.as_ref().map_or(&now, |(_, checks)| checks);
+                let group = &mut ended[start..];
+                reports.extend(self.main_reports((head, &base), group, &now, last, &before)?);
                 latest.get_or_insert((head, now));
             }
         }
         assert!(ended.len() >= merged.len());
+        let green = self.green_reports(gate, remote, policy, current)?;
         self.end(&ended, |db, _| {
-            reopen::update(db, gate, latest, reports).map(drop)
+            reopen::update(db, (gate, current), &green, latest, reports).map(drop)
         })
         .map(Some)
     }
@@ -639,26 +640,31 @@ impl Repo {
         Ok(next)
     }
 
-    pub(super) fn main_checks(
+    pub(super) fn main_history(&self, base: &str) -> String {
+        assert!(sha(base));
+        let count = format!("-{SETTLED_MAX}");
+        let past = self.git(&["rev-list", "--first-parent", &count, base]);
+        let past = past.unwrap_or_else(|_| base.to_owned());
+        assert_eq!(past.lines().next(), Some(base));
+        past
+    }
+
+    fn main_checks(
         &self,
         remote: &mut impl Remote,
         policy: &Policy,
-        base: &str,
+        past: &str,
     ) -> Result<(Gate, String)> {
-        let mut at = base.to_owned();
         assert!(!policy.branch.is_empty());
-        for _ in 0..SETTLED_MAX {
-            assert!(sha(&at));
-            let gate = remote.checks(policy, &policy.branch, &at)?;
+        for at in past.lines() {
+            assert!(sha(at));
+            let gate = remote.checks(policy, &policy.branch, at)?;
             if gate != Gate::Missing {
-                return Ok((gate, at));
-            }
-            match self.git(&["rev-parse", "--verify", &format!("{at}^")]) {
-                Ok(before) => at = before,
-                Err(_) => break,
+                return Ok((gate, at.to_owned()));
             }
         }
-        Ok((Gate::Missing, at))
+        let base = past.lines().next().context("missing main history")?;
+        Ok((Gate::Missing, base.to_owned()))
     }
 
     fn settle_failure(
@@ -723,8 +729,8 @@ impl Repo {
         assert!(sha(head) && sha(parent));
         assert_ne!(head, parent);
         let jobs = json!({
-            "candidate": failed_jobs(candidate),
-            "parent": failed_jobs(before),
+            "candidate": failed_jobs(candidate, Some(before)),
+            "parent": failed_jobs(before, None),
         });
         let save = "INSERT INTO gate_failure (run, head, parent, jobs) VALUES (?1, ?2, ?3, ?4)
             ON CONFLICT(run) DO UPDATE SET
@@ -1019,7 +1025,7 @@ fn compare(
     Ok((now, before))
 }
 
-fn failed_jobs(checks: &Checks) -> Vec<Value> {
+fn failed_jobs(checks: &Checks, parent: Option<&Checks>) -> Vec<Value> {
     let describe = |(name, failure): (&String, &Refusal)| {
         assert!(!name.trim().is_empty());
         let fingerprint = if failure.tests.is_empty() {
@@ -1032,8 +1038,22 @@ fn failed_jobs(checks: &Checks) -> Vec<Value> {
             }
             Some(format!("{:x}", digest.finalize()))
         };
-        let name = symbiote_core::clipped(name, NAME_BYTES_MAX);
-        json!({"name": name, "fingerprint": fingerprint})
+        let label = symbiote_core::clipped(name, NAME_BYTES_MAX);
+        let mut job = json!({"name":label,"fingerprint":fingerprint});
+        if let Some(before) = parent {
+            let status = if before.failed.contains_key(name) {
+                "failed"
+            } else if before.passed.contains(name) {
+                "passed"
+            } else {
+                "unknown"
+            };
+            let regression = before.regressed(name, failure);
+            assert!(!regression || status != "unknown");
+            job["parent_status"] = json!(status);
+            job["regression"] = json!(regression);
+        }
+        job
     };
     let failed = checks.failed.iter().take(CHECKS_MAX).map(describe);
     let jobs: Vec<_> = failed.collect();

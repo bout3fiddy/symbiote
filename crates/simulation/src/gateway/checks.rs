@@ -17,7 +17,22 @@ pub(crate) fn replay() -> Result<()> {
     let [lines, tests] = symbiote_providers::github::symptoms(failures);
     assert_eq!(tests.join("\n"), failures);
     assert!(tests.iter().all(|test| lines.contains(test)));
-    let (mut dropped, calls) = host(|_| (202, Value::Null));
+    let (mut dropped, calls) = host(|ask| {
+        if ask.contains("/actions/runs?") {
+            return (
+                200,
+                json!({
+                    "total_count": 3,
+                    "workflow_runs": [
+                        {"id": 12, "head_sha": HEAD, "head_branch": BRANCH, "status": "completed"},
+                        {"id":13,"head_sha":HEAD,"head_branch":BRANCH,"status":"in_progress"},
+                        {"id": 14, "head_sha": HEAD, "head_branch": "main", "status": "queued"}
+                    ]
+                }),
+            );
+        }
+        (202, Value::Null)
+    });
     dropped.cancel(&policy()?, BRANCH, HEAD)?;
     let posts: Vec<_> = calls
         .try_iter()
@@ -26,6 +41,9 @@ pub(crate) fn replay() -> Result<()> {
     assert_eq!(posts.len(), 1);
     assert!(posts[0].ends_with("/actions/runs/13/cancel"));
     let (mut main, reads) = host(|url| {
+        if url.contains("/actions/runs?") {
+            return check_workflow("main");
+        }
         if url == format!("GET {ELSEWHERE}") {
             return (200, json!("compiler stopped"));
         }
@@ -33,14 +51,30 @@ pub(crate) fn replay() -> Result<()> {
     });
     let results = main.results(&policy()?, "main", HEAD, None)?;
     assert!(reads.try_iter().all(|ask| ask.starts_with("GET ")));
-    assert!(results.passed.contains("build"));
-    assert!(results.failed["test"].text.contains("compiler stopped"));
+    assert!(results.passed.contains("1 / build"));
+    assert!(results.failed["1 / test"].text.contains("compiler stopped"));
     attempts()?;
-    let (mut host, asked) = host(|_| (302, Value::Null));
+    distinct_workflows()?;
+    let (mut host, asked) = host(|url| {
+        if url.contains("/actions/runs?") {
+            return check_workflow(BRANCH);
+        }
+        (302, Value::Null)
+    });
     let told = host.results(&policy()?, BRANCH, HEAD, None)?;
-    assert_eq!(told.failed["test"].text, "", "read a log that moved on");
+    assert_eq!(told.failed["1 / test"].text, "", "read a log that moved on");
     assert_eq!(asked.try_iter().last(), Some(format!("GET {ELSEWHERE}")));
     Ok(())
+}
+
+fn check_workflow(branch: &str) -> (u16, Value) {
+    (
+        200,
+        json!({"total_count":1,"workflow_runs":[{
+            "id":12,"workflow_id":1,"check_suite_id":12,"head_sha":HEAD,"head_branch":branch,
+            "status":"completed","conclusion":"failure","run_attempt":1
+        }]}),
+    )
 }
 
 const UNREADABLE: &str = "unreadable";
@@ -53,6 +87,7 @@ fn attempts() -> Result<()> {
         (vec!["", "test", "test"], false, true),
         (vec!["test", "test"], false, true),
         (vec!["test", "", "test"], false, true),
+        (vec!["test", "passed", "test"], true, false),
         (vec!["build", "test"], true, false),
         (vec!["", "build", "", "test"], false, false),
         (vec![UNREADABLE, "test"], true, false),
@@ -62,12 +97,18 @@ fn attempts() -> Result<()> {
             .iter()
             .enumerate()
             .flat_map(|(i, name)| {
+                let (name, end) = match *name {
+                    "passed" => ("test", "success"),
+                    "" => ("test", "cancelled"),
+                    name => (name, "failure"),
+                };
                 let job = json!({"head_sha":HEAD, "name":name, "run_attempt":i+1,
-                "conclusion":if name.is_empty() {"cancelled"} else {"failure"}});
+                "conclusion":end,"id":21});
                 let mut wide = vec![job; WIDE_JOBS];
-                wide[1..]
-                    .iter_mut()
-                    .for_each(|job| job["conclusion"] = json!("success"));
+                wide[1..].iter_mut().for_each(|job| {
+                    job["name"] = json!("other");
+                    job["conclusion"] = json!("success");
+                });
                 wide
             })
             .collect::<Vec<_>>();
@@ -75,8 +116,9 @@ fn attempts() -> Result<()> {
             if ask.contains("/actions/runs?") {
                 return (
                     200,
-                    json!({"workflow_runs":[{
-                        "id":12, "head_sha":HEAD, "status":"completed",
+                    json!({"total_count":1,"workflow_runs":[{
+                        "head_branch":"main","id":12, "workflow_id":1, "check_suite_id":12,
+                        "head_sha":HEAD, "status":"completed",
                         "conclusion":"failure", "run_attempt":attempt
                     }]}),
                 );
@@ -91,7 +133,7 @@ fn attempts() -> Result<()> {
             }
             (202, Value::Null)
         });
-        let result = retry.rerun(&policy()?, HEAD)?;
+        let result = retry.rerun(&policy()?, HEAD, &[HEAD])?;
         let posts = asked
             .try_iter()
             .filter(|ask| ask.starts_with("POST "))
@@ -99,7 +141,7 @@ fn attempts() -> Result<()> {
         assert_eq!(posts, usize::from(rerun), "rerun after {history:?}");
         assert_eq!(result.is_none(), rerun);
         if let Some(now) = result {
-            assert_eq!(now.failed.contains_key("test"), confirmed);
+            assert_eq!(now.failed.contains_key("1 / test"), confirmed);
         }
     }
     Ok(())
@@ -125,7 +167,11 @@ fn host(
             return Err(ureq::Error::StatusCode(status));
         }
         let head = Response::builder().status(status);
-        let head = head.header("location", ELSEWHERE);
+        let location = reply
+            .as_str()
+            .filter(|_| status == 302)
+            .unwrap_or(ELSEWHERE);
+        let head = head.header("location", location);
         Ok(head.body(Body::builder().data(reply.to_string()))?)
     };
     let agent = Agent::config_builder().middleware(play).build();
@@ -138,21 +184,13 @@ fn answer(ask: &str) -> Option<Value> {
     let path = path.split('?').next()?;
     let suite = |branch| {
         json!({"id":12, "head_sha":HEAD, "head_branch":branch,
-        "app":{"id":7}, "latest_check_runs_count":2})
+        "app":{"id":7}, "latest_check_runs_count":2,"status":"completed","conclusion":"failure"})
     };
     let job = |id, name, end| {
         json!({"id":id, "name":name, "conclusion":end,
         "status":"completed", "app":{"id":7}, "head_sha":HEAD, "check_suite":{"id":12}})
     };
     Some(match path {
-        "actions/runs" if ask.ends_with("per_page=100") => json!({
-            "total_count": 3,
-            "workflow_runs": [
-                {"id": 12, "head_sha": HEAD, "head_branch": BRANCH, "status": "completed"},
-                {"id": 13, "head_sha": HEAD, "head_branch": BRANCH, "status": "in_progress"},
-                {"id": 14, "head_sha": HEAD, "head_branch": "main", "status": "queued"}
-            ]
-        }),
         _ if path == format!("commits/{HEAD}/check-suites") => {
             json!({"total_count":2,"check_suites":[suite("main"),suite(BRANCH)]})
         }
@@ -204,31 +242,23 @@ pub(crate) fn parked(
                     "conclusion":if id == 1 && unavailable {"success"} else {"failure"}}]})
             }
             _ if path.ends_with("/check-runs") => {
-                let (id, sha) = if path.contains("/1/") {
-                    (1, &head)
+                if path.contains("/1/") {
+                    parked_jobs(1, &head, mixed, unavailable)
                 } else {
-                    (2, &main)
-                };
-                let job = |name, end| {
-                    json!({"name":name,"head_sha":sha,
-                    "id":id,"app":{"id":123},"status":"completed","conclusion":end,
-                    "check_suite":{"id":id}})
-                };
-                let jobs = match id {
-                    1 if unavailable => vec![job("default", "success")],
-                    2 if unavailable => vec![job("default", "failure")],
-                    2 if mixed => vec![job("tests", "failure"), job("platform", "success")],
-                    _ => vec![job("tests", "failure")],
-                };
-                json!({"total_count":jobs.len(),"check_runs":jobs})
+                    parked_jobs(2, &main, mixed, unavailable)
+                }
             }
-            "/actions/runs" if mixed || unavailable => json!({"workflow_runs":[{
-                "id":12,"head_sha":main,"status":"completed","conclusion":"failure",
-                "run_attempt":2 + 2 * u8::from(unavailable)
-            }]}),
+            "/actions/runs" if ask.contains(&head) => json!({"total_count":1,"workflow_runs":[{
+                "id":11,"workflow_id":1,"check_suite_id":1,"head_sha":head,"head_branch":branch,
+                "status":"completed","conclusion":if unavailable {"success"} else {"failure"},
+                "run_attempt":2}]}),
+            "/actions/runs" => json!({"total_count":1,"workflow_runs":[{
+                "head_branch":"main",
+                "id":12,"workflow_id":1,"check_suite_id":2,"head_sha":main,
+                "status":"completed","conclusion":"failure",
+                "run_attempt":2 + 2 * u8::from(unavailable)}]}),
             _ if path.ends_with("/jobs") && unavailable => return (503, Value::Null),
             _ if path.ends_with("/jobs") => repeated(&main, "tests"),
-            "/actions/runs" => json!({"workflow_runs":[]}),
             _ if path.ends_with("/logs") => {
                 return (if update == 2 { 503 } else { 302 }, Value::Null);
             }
@@ -241,7 +271,28 @@ pub(crate) fn parked(
     })
 }
 
-pub(crate) fn main_checks(head: String, conclusion: &'static str) -> (Github, Receiver<String>) {
+fn parked_jobs(id: u64, sha: &str, mixed: bool, unavailable: bool) -> Value {
+    assert!((1..=2).contains(&id));
+    assert!(!mixed || !unavailable);
+    let job = |name, end| {
+        json!({"name":name,"head_sha":sha,
+                    "id":id,"app":{"id":123},"status":"completed","conclusion":end,
+                    "check_suite":{"id":id}})
+    };
+    let jobs = match id {
+        1 if unavailable => vec![job("default", "success")],
+        2 if unavailable => vec![job("default", "failure")],
+        2 if mixed => vec![job("tests", "failure"), job("platform", "success")],
+        _ => vec![job("tests", "failure")],
+    };
+    json!({"total_count":jobs.len(),"check_runs":jobs})
+}
+
+pub(crate) fn main_checks(
+    head: String,
+    conclusion: &'static str,
+    workflow: u64,
+) -> (Github, Receiver<String>) {
     host(move |ask| {
         let path = ask.split_once('?').map_or(ask, |(path, _)| path);
         let data = if path.ends_with("/check-suites") {
@@ -249,8 +300,10 @@ pub(crate) fn main_checks(head: String, conclusion: &'static str) -> (Github, Re
                 "head_branch":"main","head_sha":head,"latest_check_runs_count":1,
                 "status":"completed","conclusion":conclusion}]})
         } else if path.ends_with("/actions/runs") {
-            json!({"workflow_runs":[{"id":12,"head_sha":head,"status":"completed",
-                "conclusion":"failure","run_attempt":2}]})
+            json!({"total_count":1,"workflow_runs":[{
+                "head_branch":"main","id":12,"workflow_id":workflow,"check_suite_id":2,
+                "head_sha":head,"status":"completed",
+                "conclusion":conclusion,"run_attempt":2}]})
         } else if path.ends_with("/jobs") {
             repeated(&head, "default")
         } else if path.ends_with("/check-runs") {
@@ -260,6 +313,380 @@ pub(crate) fn main_checks(head: String, conclusion: &'static str) -> (Github, Re
         } else {
             assert!(path.ends_with("/logs"));
             return (503, Value::Null);
+        };
+        (200, data)
+    })
+}
+
+pub(crate) fn sequence(commits: Vec<(String, &'static str)>) -> (Github, Receiver<String>) {
+    sequence_with_jobs(commits, true)
+}
+
+pub(crate) fn sequence_with_jobs(
+    commits: Vec<(String, &'static str)>,
+    available: bool,
+) -> (Github, Receiver<String>) {
+    host(move |ask| {
+        if ask.starts_with("POST ") {
+            return (202, Value::Null);
+        }
+        if let Some((_, id)) = ask.split_once("https://logs.example/case-") {
+            return (200, json!(format!("(fail) case-{id}")));
+        }
+        if let Some((_, job)) = ask.split_once("/actions/jobs/") {
+            let id = job.trim_end_matches("/logs");
+            return (302, json!(format!("https://logs.example/case-{id}")));
+        }
+        if ask.ends_with("/sample/project") {
+            return (
+                200,
+                json!({"id":1,"full_name":"sample/project","default_branch":"main"}),
+            );
+        }
+        if ask.ends_with("/branches/main") {
+            let head = &commits.last().expect("main").0;
+            return (
+                200,
+                json!({"protected":true,"name":"main","commit":{"sha":head}}),
+            );
+        }
+        if let Some((_, pair)) = ask.split_once("/compare/") {
+            let (base, tip) = pair.split_once("...").expect("comparison");
+            assert!(tip.starts_with(&commits.last().expect("main").0));
+            assert!(commits.iter().any(|(sha, _)| sha == base));
+            return (
+                200,
+                json!({"status":"ahead","base_commit":{"sha":base},
+                    "merge_base_commit":{"sha":base}}),
+            );
+        }
+        if ask.contains("/actions/runs?") {
+            let mut runs = vec![];
+            for (i, (sha, end)) in commits.iter().enumerate().rev() {
+                if ask.contains(sha) {
+                    let attempt = 1 + u8::from(*end == "cancelled");
+                    runs.push(
+                        json!({"head_branch":"main","id":i+1,"workflow_id":1,"check_suite_id":i+1,
+                        "head_sha":sha,
+                        "status":"completed","conclusion":end,"run_attempt":attempt}),
+                    );
+                }
+            }
+            return (200, json!({"total_count":runs.len(),"workflow_runs":runs}));
+        }
+        if !available && ask.contains("/jobs?") {
+            return (200, json!({"total_count":0,"jobs":[]}));
+        }
+        sequence_jobs(ask, &commits)
+    })
+}
+
+fn sequence_jobs(ask: &str, commits: &[(String, &str)]) -> (u16, Value) {
+    if ask.contains("/check-suites?") {
+        let mut suites = vec![];
+        for (index, (sha, end)) in commits.iter().enumerate().rev() {
+            if ask.contains(sha) {
+                suites.push(json!({"id":index+1,"app":{"id":123},
+                    "head_branch":"main","head_sha":sha,"status":"completed",
+                    "latest_check_runs_count":u8::from(*end != "cancelled"),"conclusion":end}));
+            }
+        }
+        return (
+            200,
+            json!({"total_count":suites.len(),"check_suites":suites}),
+        );
+    }
+    for (index, (sha, result)) in commits.iter().enumerate().rev() {
+        let id = index + 1;
+        let run = format!("/actions/runs/{id}/");
+        let suite = format!("/check-suites/{id}/");
+        if !ask.contains(sha) && !ask.contains(&run) && !ask.contains(&suite) {
+            continue;
+        }
+        let retried = *result == "cancelled";
+        let end = if retried && ask.contains("/attempts/1/") {
+            "failure"
+        } else {
+            *result
+        };
+        let job = json!({"head_sha":sha,"name":"default","id":id,"check_suite":{"id":id},
+                "app":{"id":123},"status":"completed","conclusion":end,
+                "output":{"summary":format!("(fail) case-{id}")}});
+        let checks = ask.contains("/check-runs?");
+        assert!(checks || ask.contains("/jobs?"));
+        let key = if checks { "check_runs" } else { "jobs" };
+        let jobs = if end == "cancelled" {
+            vec![]
+        } else {
+            vec![job]
+        };
+        let reply = json!({"total_count":jobs.len(),(key):jobs});
+        return (200, reply);
+    }
+    (200, json!({"total_count":0,"check_suites":[]}))
+}
+
+fn distinct_workflows() -> Result<()> {
+    let mut policy = policy()?;
+    policy.repository = "sample/project".into();
+    for attempt in [4, 3, 5] {
+        let (mut host, calls) = host(move |ask| simultaneous(ask, attempt));
+        let now = host.rerun(&policy, HEAD, &[HEAD])?;
+        let posts: Vec<_> = calls
+            .try_iter()
+            .filter(|ask| ask.starts_with("POST "))
+            .collect();
+        if attempt == 3 {
+            assert!(now.is_none());
+            assert_eq!(posts.len(), 1);
+            assert!(posts[0].ends_with("/actions/runs/12/rerun-failed-jobs"));
+            continue;
+        }
+        assert!(posts.is_empty());
+        let now = now.expect("settled");
+        assert_eq!(now.failed.len(), if attempt == 4 { 2 } else { 1 });
+        let first = &now.failed["1 / test"].text;
+        assert!(first.contains("case-11") && first.contains("case-12"));
+        assert!(!first.contains("case-2"));
+        if attempt == 4 {
+            let second = &now.failed["2 / test"].text;
+            assert!(second.contains("case-23") && second.contains("case-24"));
+            assert!(!second.contains("case-1"));
+        } else {
+            assert!(now.passed.contains("2 / test"));
+            assert!(!now.passed.contains("1 / test"));
+        }
+    }
+    for (field, invalid) in [
+        ("workflow_id", None),
+        ("workflow_id", Some(0)),
+        ("check_suite_id", None),
+        ("check_suite_id", Some(11)),
+        ("id", Some(11)),
+    ] {
+        let (mut host, calls) = host(move |ask| {
+            let (code, mut data) = simultaneous(ask, 4);
+            if ask.contains("/actions/runs?") {
+                data["workflow_runs"][1][field] = json!(invalid);
+            }
+            (code, data)
+        });
+        assert!(host.rerun(&policy, HEAD, &[HEAD]).is_err());
+        assert!(calls.try_iter().all(|ask| ask.starts_with("GET ")));
+    }
+    Ok(())
+}
+
+fn simultaneous(ask: &str, attempt: u8) -> (u16, Value) {
+    if ask.starts_with("POST ") {
+        return (202, Value::Null);
+    }
+    if ask.ends_with("/logs") {
+        return (503, Value::Null);
+    }
+    let end = if matches!(attempt, 2 | 5) {
+        "success"
+    } else {
+        "failure"
+    };
+    if ask.contains("/actions/runs?") {
+        return (
+            200,
+            json!({"total_count":2,"workflow_runs":[
+            {"head_branch":"main","id":11,"workflow_id":1,"check_suite_id":11,"head_sha":HEAD,
+                "status":"completed","conclusion":"failure","run_attempt":2},
+            {"head_branch":"main","id":12,"workflow_id":2,"check_suite_id":12,"head_sha":HEAD,
+                "status":"completed","conclusion":end,"run_attempt":attempt}]}),
+        );
+    }
+    if ask.contains("/check-suites?") {
+        let suites = [11, 12].map(|id| {
+            json!({"id":id,"app":{"id":7},"head_sha":HEAD,"head_branch":"main",
+                "latest_check_runs_count":1})
+        });
+        return (200, json!({"total_count":2,"check_suites":suites}));
+    }
+    let checks = ask.contains("/check-runs?");
+    let second = ask.contains("/12/");
+    let suite = if second { 12 } else { 11 };
+    let latest = if second { attempt } else { 2 };
+    let n = (1..=latest)
+        .find(|n| ask.contains(&format!("/attempts/{n}/")))
+        .unwrap_or(latest);
+    let id = if second { 20 + n } else { 10 + n };
+    let end = if second && matches!(n, 2 | 5) {
+        "success"
+    } else {
+        "failure"
+    };
+    let job = json!({"head_sha":HEAD,"name":"test","id":id,"check_suite":{"id":suite},
+        "app":{"id":7},"status":"completed","conclusion":end,
+        "output":{"summary":format!("(fail) case-{id}")}});
+    let key = if checks { "check_runs" } else { "jobs" };
+    (200, json!({"total_count":1,(key):[job]}))
+}
+
+pub(crate) fn mixed_jobs(
+    head: String,
+    end: &'static str,
+    jobs: [&'static str; 2],
+    previous: &'static str,
+) -> (Github, Receiver<String>) {
+    host(move |ask| {
+        let path = ask.split_once('?').map_or(ask, |(path, _)| path);
+        if path.ends_with("/check-suites") {
+            let suite = json!({"id":2,"app":{"id":123},"head_branch":"main","head_sha":head,
+                "latest_check_runs_count":2,"status":"completed","conclusion":end});
+            return (200, json!({"total_count":1,"check_suites":[suite]}));
+        }
+        if path.ends_with("/actions/runs") {
+            let run = json!({"head_branch":"main","id":12,"workflow_id":1,
+                "check_suite_id":2,"head_sha":head,
+                "status":"completed","conclusion":end,"run_attempt":4});
+            return (200, json!({"total_count":1,"workflow_runs":[run]}));
+        }
+        if path.ends_with("/logs") {
+            return (503, Value::Null);
+        }
+        let job = |id, conclusion: &str| {
+            json!({"id":id,"name":"default","head_sha":head,"check_suite":{"id":2},
+                "app":{"id":123},"status":"completed","conclusion":conclusion,
+                "output":{"summary":"(fail) mixed"}})
+        };
+        let latest = [job(21, jobs[0]), job(22, jobs[1])];
+        if path.ends_with("/check-runs") {
+            return (200, json!({"total_count":2,"check_runs":latest}));
+        }
+        assert!(path.ends_with("/jobs"));
+        if path.contains("/attempts/4/") {
+            return (200, json!({"total_count":2,"jobs":latest}));
+        }
+        assert!(path.contains("/attempts/3/"));
+        (200, json!({"total_count":1,"jobs":[job(20, previous)]}))
+    })
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum Parent {
+    Passed,
+    NoLog,
+    Same,
+    Missing,
+    Pending,
+    Cancelled,
+    CancelledRun,
+    OtherWorkflow,
+    Unknown,
+    Conflict,
+    NewTest,
+    Flaky,
+}
+
+impl Parent {
+    fn jobs(self, sha: &str, suite: u64) -> Vec<Value> {
+        use Parent::*;
+        let job = |id, name: &str, end: &str| {
+            let status = if end == "pending" {
+                "queued"
+            } else {
+                "completed"
+            };
+            json!({"id":id,"name":name,"head_sha":sha,"check_suite":{"id":suite},
+                "app":{"id":123},"status":status,"conclusion":end})
+        };
+        let mut a = job(21, "alpha", "failure");
+        if self != NoLog {
+            a["output"]["summary"] = json!("(fail) fresh");
+        }
+        if suite == 1 {
+            return vec![a];
+        }
+        assert_eq!(suite, 2);
+        let mut jobs = vec![job(22, "beta", "failure")];
+        if self != Missing {
+            let end = match self {
+                Same | NewTest | Conflict => "failure",
+                Pending => "pending",
+                Cancelled => "cancelled",
+                _ => "success",
+            };
+            let mut parent = job(23, "alpha", end);
+            if end == "failure" {
+                let test = if self == NewTest { "old" } else { "fresh" };
+                parent["output"]["summary"] = json!(format!("(fail) {test}"));
+            }
+            jobs.push(parent);
+        }
+        if self == Conflict {
+            jobs.push(job(24, "alpha", "success"));
+        }
+        jobs
+    }
+}
+
+pub(crate) fn comparison(
+    branch: String,
+    head: String,
+    main: String,
+    parent: Parent,
+) -> (Github, Receiver<String>) {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let deleted = AtomicBool::new(false);
+    host(move |ask| {
+        let path = ask
+            .split_once("repos/sample/project")
+            .expect("repository")
+            .1;
+        let path = path.split('?').next().expect("path");
+        let candidate = ask.contains(&head) || path.contains("/check-suites/1/");
+        let (suite, sha, name) = if candidate {
+            (1, &head, branch.as_str())
+        } else {
+            (2, &main, "main")
+        };
+        let jobs = parent.jobs(sha, suite);
+        let data = match path {
+            "" => json!({"id":1,"full_name":"sample/project","default_branch":"main"}),
+            "/branches/main" => json!({"protected":true,"name":"main","commit":{"sha":main}}),
+            _ if path == format!("/git/refs/heads/{branch}") => {
+                assert!(ask.starts_with("DELETE "));
+                assert!(!deleted.swap(true, Ordering::Relaxed));
+                return (204, Value::Null);
+            }
+            _ if path == format!("/git/ref/heads/{branch}") => {
+                if deleted.load(Ordering::Relaxed) {
+                    return (404, Value::Null);
+                }
+                json!({"ref":format!("refs/heads/{branch}"),"object":{"sha":head}})
+            }
+            _ if path.ends_with("/check-suites") => json!({"total_count":1,"check_suites":[{
+                "id":suite,"app":{"id":123},"head_branch":name,"head_sha":sha,
+                "latest_check_runs_count":jobs.len(),"status":"completed","conclusion":"failure"
+            }]}),
+            _ if path.ends_with("/check-runs") => {
+                json!({"total_count":jobs.len(),"check_runs":jobs})
+            }
+            "/actions/runs" => {
+                let workflow = if !candidate && parent == Parent::OtherWorkflow {
+                    2
+                } else {
+                    1
+                };
+                let cancelled = !candidate && parent == Parent::CancelledRun;
+                let unknown = !candidate && parent == Parent::Unknown;
+                json!({"total_count":1,"workflow_runs":[{
+                    "id":10+suite,"workflow_id":workflow,
+                    "check_suite_id":if unknown {3} else {suite},
+                    "head_sha":sha,"head_branch":name,"run_attempt":4,"status":"completed",
+                    "conclusion":if cancelled {"cancelled"} else {"failure"}
+                }]})
+            }
+            _ if path.ends_with("/jobs") => {
+                assert!(path.starts_with("/actions/runs/12/attempts/"));
+                json!({"total_count":jobs.len(),"jobs":jobs})
+            }
+            _ if path.ends_with("/logs") => return (503, Value::Null),
+            _ => panic!("unexpected comparison operation {path}"),
         };
         (200, data)
     })

@@ -112,6 +112,36 @@ pub(crate) fn tried(db: &Connection, row: &Row, runs: &[Trace]) -> Result<Vec<Tr
     Ok(tried)
 }
 
+pub(crate) fn can_resume(db: &Connection, row: &Row) -> Result<bool> {
+    let harm = Severity::Critical;
+    assert_eq!(row.bug()?.severity(), Some(harm));
+    assert!(row.tries > 0);
+    assert!(row.tries < u32::from(harm.rounds()));
+    let runs = runs_on(db, row.id)?;
+    if runs.len() != row.tries as usize || runs.last().map(|run| run.run.id) != row.run {
+        return Ok(false);
+    }
+    let complete = |run: &Trace| {
+        let stages = run.stages.iter().chain(&run.prior_attempts);
+        let mut calls = stages.flat_map(|stage| stage.meter.bills());
+        !run.is_pending()
+            && calls.all(|bill| bill.request.is_none() || bill.estimated_nano_usd.is_some())
+    };
+    if !runs.iter().all(|run| run.nano_usd() > 0 && complete(run)) {
+        return Ok(false);
+    }
+    let hunt = row.bug()?.hunt.context("missing hunt")?;
+    if !runs.iter().any(|run| run.run.id == hunt)
+        && !crate::journal::trace(db, hunt)?
+            .as_ref()
+            .is_some_and(complete)
+    {
+        return Ok(false);
+    }
+    let history = tried(db, row, &runs)?;
+    Ok(symbiote_core::bug::can_resume(&history, harm))
+}
+
 pub(crate) fn settle(db: &Saving<'_>, bug: u64, run: u64) -> Result<()> {
     assert!(bug > 0);
     assert!(run > 0);
