@@ -129,6 +129,7 @@ function bugs_of(runs: Run[], yard: Yard): Bug[] {
     groups.set(key, [...(groups.get(key) ?? []), run])
   }
   const waiting = yard.rows.filter((row) => !row.is_over).map((row) => [known(row.id), row] as const)
+  const paths = new Set(yard.code?.files.map(({ path }) => path))
   return [...groups].map(([key, group]) => {
     const proved = group.some((r) => r.steps.some((s) => s.action === 'prove' && s.result === 'reproduced'))
     const tests = (run: Run | undefined) => group.filter((r) => r.test && r.test === run?.test).flatMap((r) => r.steps.findLast((s) => s.action === 'prove')?.result ?? []).filter((said) => ['reproduced', 'did_not_fail'].includes(said))
@@ -143,7 +144,7 @@ function bugs_of(runs: Run[], yard: Yard): Bug[] {
     const [kind, word] = heard[0] !== 'open' || proved ? heard : ['quiet', 'Not proved'] as const
     const said = group.findLast((r) => r.story) ?? group.at(-1)!
     return {
-      id: group[0]!.id, title: said.title!, file: said.home, kind, word, story: said.story ?? '', severity: said.severity ?? '', runs: group,
+      id: group[0]!.id, title: said.title!, file: paths.size && !paths.has(said.home) ? said.file : said.home, kind, word, story: said.story ?? '', severity: said.severity ?? '', runs: group,
       first_ms: group[0]!.started_ms, last_ms: Math.max(...group.map((r) => r.finished_ms ?? r.started_ms)), fixed_ms: kind === 'fixed' ? last?.finished_ms ?? 0 : 0, row: waiting.findLast(([of]) => of === key)?.[1], rests_until_ms: row?.rests_until_ms,
     }
   })

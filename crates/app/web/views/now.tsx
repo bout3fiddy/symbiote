@@ -96,7 +96,7 @@ export function Now({ facts, focus, size }: { facts: Facts; focus: string; size:
       </div>
   const day_panel = <Panel title="Last 24 hours" note="">
           <Probe count={24}>{(at) => <Columns columns={hours} at={at} height={narrow ? 150 : 200} names={[{ name: 'Nothing found', tone: 'dim' }, { name: 'New bugs', tone: 'bug' }, { name: 'Bugs fixed', tone: 'good' }]} />}</Probe>
-          {purse.cap > 0 && <Meter label="Spent today" value={`${money(purse.spent)} of ${money(purse.cap)}`} share={purse.spent / purse.cap} />}
+          {purse.cap > 0 && <Meter label={`Spent since ${time(now - (now % 86_400_000))}`} value={`${money(purse.spent)} of ${money(purse.cap)}`} share={purse.spent / purse.cap} />}
           {purse.machines_max > 0 && <Meter label="Test machines running" value={`${purse.machines} of ${purse.machines_max}`} share={purse.machines / purse.machines_max} />}
         </Panel>
   const latest_panel = <Panel title="Latest" note="">

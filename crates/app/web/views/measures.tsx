@@ -16,7 +16,7 @@ const lost = (run: Run) => run.end.kind === 'lost' || run.end.kind === 'paused'
 
 function measured(facts: Facts, now: number) {
   const ended = (r: Run) => !facts.yard.active.includes(r.id)
-  const [every, runs] = [facts.every.filter(ended), facts.runs.filter(ended)]
+  const [every, runs] = [facts.every.filter(ended), facts.runs.filter((r) => ended(r) && r.finished_ms !== null)]
   const total = every.reduce((sum, r) => sum + spent(r), 0)
   const fixed = every.filter(has_landed).length
   const real = facts.bugs.filter((b) => b.kind !== 'quiet').length
