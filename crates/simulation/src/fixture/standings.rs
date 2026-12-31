@@ -301,11 +301,11 @@ fn drafts() -> Result<()> {
     let each = [
         ("hunt", DEEPSEEK, [0, 0], [0, 0], 0, 5),
         ("repair", KIMI, [0, 0], [0, 0], 0, 1),
-        ("repair", QWEN, [0, 0], [0, 0], 8, 2),
+        ("repair", QWEN, [0, 4], [0, 0], 4, 2),
         ("repair", MIMO, [0, 4], [0, 0], 0, 1),
         ("repair", DEEPSEEK, [0, 4], [0, 0], 0, 1),
         ("repair", INKLING, [0, 0], [0, 0], 4, 1),
-        ("repair", ERGO, [0, 4], [4, 4], 4, 7),
+        ("repair", ERGO, [0, 20], [4, 4], 4, 7),
         ("repair", GLM, [0, 4], [0, 0], 0, 1),
         ("review", KIMI, [0, 3], [8, 8], 0, 6),
         ("review", INKLING, [3, 3], [0, 0], 0, 3),
@@ -345,15 +345,34 @@ fn resumed_cost() -> Result<()> {
     }
     let plan = repo.plan(repo.discover(None)?, Runtime::Bun)?;
     let books = plan.economy.books;
-    let total = 0.058;
+    let total = price(0.058, 2.0);
     assert!((books.lambda * total - 2.0).abs() < 1e-9);
-    assert!((books.value(0) + 2.0 * price(0.0, 2.0) / total).abs() < 1e-9);
-    assert!((books.value(1) - 2.0 * (0.018 - price(0.0, 1.0)) / total).abs() < 1e-9);
+    assert!(books.value(0).abs() < 1e-9);
+    assert!((books.value(1) - 2.0 * price(0.018, 1.0) / total).abs() < 1e-9);
     let mut rows = plan.standings.rows();
     let lost = rows.find(|(job, model, ..)| (*job, *model) == (Action::Repair, MIMO));
     let lost = lost.context("missing failed repair")?.2;
     assert_eq!(lost.tries, [0.0; 2]);
     assert!(lost.open > 0.0);
+    let draft = stage("repair", "proposed", &[(KIMI, None, 2)]);
+    let stopped = json!([
+        draft,
+        stage("verify", "checks_failed", &[]),
+        draft,
+        stage("review", "rejected", &[(GLM, Some("rejected"), 3)]),
+        stage("repair", "proposed", &[(ERGO, None, 11)]),
+        stage("repair", "interrupted", &[(MIMO, None, 13)]),
+    ]);
+    record(&repo, 2, 0, Outcome::Interrupted, stopped)?;
+    let tie = "UPDATE run SET record = json_set(record, '$.finished_ms',
+        (SELECT record ->> '$.finished_ms' FROM run WHERE id = 1)) WHERE id = 2";
+    assert_eq!(repo.write(tie, [])?, 1);
+    let books = repo.plan(repo.discover(None)?, Runtime::Bun)?.economy.books;
+    let spent = total + price(0.031, 6.0 / 60_000.0);
+    let first = (price(0.018, 1.0) + price(0.007, 4.0 / 60_000.0)) / 2.0;
+    assert!((books.lambda * spent - 2.0).abs() < 1e-9);
+    assert!((books.value(1) + books.lambda * price(0.040, 1.0) - 2.0).abs() < 1e-9);
+    assert!((books.value(0) + books.lambda * first - books.value(1)).abs() < 1e-9);
     Ok(())
 }
 
@@ -973,9 +992,10 @@ fn rescue_score() -> Result<()> {
     let rate = days[0]["points_per_usd"].as_f64().context("missing rate")?;
     assert!((rate - 8.0 / 0.110).abs() < 1e-9);
     let books = repo.plan(repo.discover(None)?, Runtime::Bun)?.economy.books;
-    assert!((rate - books.lambda).abs() < 1e-9);
-    let cost = symbiote_core::economy::price(0.039, 6.5 / 60_000.0);
-    assert!((books.value(1) - (1.0 - rate * cost)).abs() < 1e-9);
+    let total = symbiote_core::economy::price(0.110, 19.0 / 60_000.0);
+    assert!((books.lambda - 8.0 / total).abs() < 1e-9);
+    let cost = symbiote_core::economy::price(0.015, 2.0 / 60_000.0);
+    assert!((books.value(1) + books.lambda * cost).abs() < 1e-9);
     repo.feedback(23, Feedback::FalsePositive)?;
     repo.feedback(24, Feedback::FalsePositive)?;
     assert_eq!(repo.report(5)?["north_star"]["points"], 0);
@@ -1118,7 +1138,7 @@ const TALLIES: [Row<'_>; 22] = [
     ("judge", QWEN, [0, 0], [0, 0], 4, 1),
     ("repair", DEEPSEEK, [0, 4], [0, 0], 0, 1),
     ("repair", ERGO, [0, 0], [4, 4], 0, 70),
-    ("repair", GLM, [0, 12], [0, 0], 4, 42),
+    ("repair", GLM, [0, 16], [0, 0], 0, 42),
     ("repair", INKLING, [0, 0], [0, 0], 4, 4),
     ("repair", KIMI, [0, 0], [0, 0], 4, 50),
     ("repair", MIMO, [0, 4], [0, 0], 0, 1),
@@ -1318,8 +1338,8 @@ pub(super) fn severity() {
                 id: nr + 1,
                 weight: 1.0,
                 points: u64::from(dear || nr % 4 == 1) * Severity::Medium.quarters(),
-                is_landed: dear || nr % 4 == 1,
-                spent: usd + 0.05,
+                end: Some(dear || nr % 4 == 1),
+                cost: usd + 0.05,
                 turns: vec![Turn {
                     writer: if dear && !same { ERGO } else { KIMI }.into(),
                     effort: if dear { Effort::High } else { Effort::Low },

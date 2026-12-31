@@ -101,7 +101,7 @@ fn drafted(later: &[Stage], fate: Fate) -> Truth {
         (Action::Review, _) if stage.is_vetoed() && stage.votes("approved") > 0 => {
             Some(Truth::Open)
         }
-        (Action::Review, _) if held == Truth::Shown(true) => Some(Truth::Shown(false)),
+        (Action::Review, _) if stage.is_refusal() => Some(Truth::Shown(false)),
         _ => None,
     });
     verdict.unwrap_or(Truth::Open)
@@ -256,9 +256,7 @@ impl Trace {
                 };
                 let heard = heard(stage);
                 let model = &stage.meter.model;
-                let is_next = |s: &Stage| (s.action, &s.meter.model) == (Action::Repair, model);
-                let is_mended = job == Action::Repair && later.iter().any(is_next);
-                if self.outcome != Some(Outcome::Written) && !is_mended {
+                if self.outcome != Some(Outcome::Written) {
                     standings.weighted_votes(job, &heard, truth, weight, confidence);
                 }
                 let is_silent = |model: &&str| !heard.iter().any(|(known, _)| known == model);

@@ -20,8 +20,8 @@ pub struct Episode {
     pub id: u64,
     pub weight: f64,
     pub points: u64,
-    pub is_landed: bool,
-    pub spent: f64,
+    pub end: Option<bool>,
+    pub cost: f64,
     pub turns: Vec<Turn>,
 }
 
@@ -48,6 +48,7 @@ pub struct Books {
     pub lambda: f64,
     pub harm: Severity,
     rounds: Vec<Mean>,
+    first_cost: Mean,
 }
 
 impl Default for Books {
@@ -84,29 +85,39 @@ impl Mean {
 impl Books {
     pub fn new(runs: &[Episode], harm: Severity) -> Self {
         assert!(runs.len() <= EPISODES_MAX);
-        let (mut landed, mut spent) = (0.0, 0.0);
+        let (mut landed, mut cost) = (0.0, 0.0);
+        let mut rounds = 0;
         for run in runs {
             assert!(run.turns.len() <= TURNS_MAX);
             assert!((0.0..=1.0).contains(&run.weight));
             landed += run.weight * run.points as f64;
-            spent += run.weight * run.spent;
+            assert!(run.cost.is_finite() && run.cost >= 0.0);
+            cost += run.weight * run.cost;
+            rounds = rounds.max(run.turns.iter().filter(|turn| !turn.stands_in).count());
         }
-        assert!(landed >= 0.0 && spent >= 0.0);
+        assert!(landed >= 0.0 && cost >= 0.0);
         let mut books = Self {
             harm,
-            lambda: if landed > 0.0 && spent > 0.0 {
-                landed / spent
+            lambda: if landed > 0.0 && cost > 0.0 {
+                landed / cost
             } else {
                 UNTRIED
             },
-            rounds: Vec::new(),
+            rounds: vec![Mean::default(); rounds],
+            first_cost: Mean::default(),
         };
-        for run in runs {
-            for (at, round, _) in run.rounds() {
-                let rounds = books.rounds.len().max(round + 1);
-                books.rounds.resize(rounds, Mean::default());
-                let left = books.left(run, at);
-                books.rounds[round].add(left, run.weight);
+        for round in (0..rounds).rev() {
+            for run in runs {
+                for (at, current, turn) in run.rounds() {
+                    if turn.stands_in || current != round {
+                        continue;
+                    }
+                    if round == 0 {
+                        books.first_cost.add(turn.cost, run.weight);
+                    }
+                    let left = books.left(run, at);
+                    books.rounds[round].add(left, run.weight);
+                }
             }
         }
         assert!(books.lambda.is_finite() && books.lambda > 0.0);
@@ -120,10 +131,33 @@ impl Books {
         value
     }
 
+    pub fn start(&self, is_right: bool) -> f64 {
+        let next = if is_right {
+            self.harm.quarters() as f64
+        } else {
+            self.value(1)
+        };
+        assert!(self.first_cost.value >= 0.0);
+        assert!(next.is_finite());
+        next - self.lambda * self.first_cost.value
+    }
+
     pub fn left(&self, run: &Episode, at: usize) -> f64 {
         assert!(at < run.turns.len());
-        let cost: f64 = run.turns[at..].iter().map(|turn| turn.cost).sum();
-        assert!(cost >= 0.0);
-        score(f64::from(run.is_landed), self.harm, self.lambda, cost)
+        let stand_ins = run.turns[at + 1..].iter().take_while(|turn| turn.stands_in);
+        let end = at + 1 + stand_ins.count();
+        let cost: f64 = run.turns[at..end].iter().map(|turn| turn.cost).sum();
+        let round = run.turns[..=at]
+            .iter()
+            .skip(1)
+            .filter(|turn| !turn.stands_in)
+            .count();
+        let settled = run.end.filter(|_| end == run.turns.len());
+        let next = settled.map_or_else(
+            || self.value(round + 1),
+            |landed| f64::from(landed) * self.harm.quarters() as f64,
+        );
+        assert!(cost >= 0.0 && next.is_finite());
+        next - self.lambda * cost
     }
 }

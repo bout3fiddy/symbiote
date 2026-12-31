@@ -1,6 +1,6 @@
 use super::Proven;
 use crate::{Meter, Trace, journal::Stage, line::AGENT};
-use std::collections::BTreeMap;
+use std::collections::BTreeSet;
 use symbiote_core::economy::{Episode, Turn, price};
 use symbiote_core::{
     Action, HARNESS_EPOCH,
@@ -11,7 +11,7 @@ use symbiote_core::{
 #[derive(Default)]
 pub(crate) struct Episodes {
     pub(crate) runs: Vec<Episode>,
-    later: BTreeMap<u64, (bool, f64)>,
+    kept: BTreeSet<u64>,
 }
 
 impl Episodes {
@@ -19,25 +19,19 @@ impl Episodes {
         let Some(end) = trace.finished_ms else { return };
         let age = weight(now_ms.saturating_sub(end));
         let pressure = pressure(need);
-        let Some((mut run, cost)) = trace.episode((age, pressure), proven) else {
+        let Some(mut run) = trace.episode((age, pressure), proven) else {
             return;
         };
         assert!(self.runs.last().is_none_or(|newer| newer.id > run.id));
         if let Some(id) = trace.run.bug.filter(|_| trace.run.undo.is_none()) {
-            let (kept, spent) = self.later.entry(id).or_default();
-            if *kept {
+            if self.kept.contains(&id) {
                 run.points = 0;
+            } else if run.points > 0 {
+                self.kept.insert(id);
             }
-            if let Some(last) = run.turns.last_mut() {
-                last.cost += *spent;
-            }
-            run.is_landed |= *kept;
-            *kept = run.is_landed;
-            *spent += cost;
         }
-        assert!(run.points == 0 || run.is_landed);
+        assert!(run.points == 0 || run.end != Some(false));
         assert!(run.turns.iter().all(|turn| turn.cost >= 0.0));
-        assert!(cost >= run.spent * pressure);
         self.runs.push(run);
     }
 }
@@ -51,8 +45,14 @@ impl Meter {
     }
 }
 
+struct Drafts {
+    collect: bool,
+    is_told: bool,
+    is_landed: bool,
+}
+
 impl Trace {
-    fn outcome_for_writers(&self, stages: &[&Stage], proven: &Proven) -> (bool, bool) {
+    fn outcome_for_writers(&self, stages: &[&Stage], proven: &Proven) -> Drafts {
         let writers = stages.iter().filter(|stage| stage.is_draft());
         let mut writers = writers.map(|stage| stage.meter.model.as_deref().unwrap_or_default());
         let is_ours = !writers.any(|writer| ["", AGENT].contains(&writer));
@@ -60,20 +60,25 @@ impl Trace {
         let is_landed =
             self.run.undo.is_none() && fate.is_landed && !fate.is_false && !fate.is_broken;
         let is_lost = self.outcome.is_some_and(symbiote_core::bug::rests);
-        let is_told = is_ours && !fate.is_false && (is_landed || is_lost || fate.is_broken);
+        let collect = is_ours && !fate.is_false;
+        let is_told = collect && (is_landed || is_lost || fate.is_broken);
         assert!(!is_told || is_ours);
         assert!(!is_landed || !fate.is_false);
-        (is_landed, is_told)
+        Drafts {
+            collect,
+            is_told,
+            is_landed,
+        }
     }
 
-    fn episode(&self, (weight, pressure): (f64, f64), proven: &Proven) -> Option<(Episode, f64)> {
+    fn episode(&self, (weight, pressure): (f64, f64), proven: &Proven) -> Option<Episode> {
         if self.harness_epoch < HARNESS_EPOCH {
             return None;
         }
         let mut stages: Vec<_> = self.prior_attempts.iter().chain(&self.stages).collect();
         stages.sort_by_key(|stage| stage.started_ms);
-        let (is_landed, is_told) = self.outcome_for_writers(&stages, proven);
-        let mut turns = Vec::<Turn>::new();
+        let drafts = self.outcome_for_writers(&stages, proven);
+        let (mut turns, mut refused) = (Vec::<Turn>::new(), 0);
         let harm = proven.grade(self);
         let (mut word, mut is_refused) = (None, false);
         let (mut pending, mut spent, mut minutes) = (0.0, 0.0, 0.0);
@@ -83,8 +88,10 @@ impl Trace {
             }
             let mut active = stage.action != Action::Repair;
             let bills = stage.meter.bills();
+            let time = stage.minutes();
+            minutes += time;
             for (at, bill) in bills.iter().enumerate() {
-                let writer = bill.writer().filter(|_| is_told && stage.is_draft());
+                let writer = bill.writer().filter(|_| drafts.collect && stage.is_draft());
                 let is_same = |last: &Turn| !is_refused && Some(&last.writer) == writer;
                 if let Some(writer) = writer.filter(|_| !turns.last().is_some_and(is_same)) {
                     let stands_in = !std::mem::take(&mut is_refused) && !turns.is_empty();
@@ -99,12 +106,8 @@ impl Trace {
                 }
                 let usd = bill.charged().unwrap_or_default() as f64 / 1e9;
                 spent += usd;
-                let mut cost = usd * pressure;
-                if at + 1 == bills.len() {
-                    let time = stage.minutes();
-                    minutes += time;
-                    cost = price(cost, time);
-                }
+                let time = if at + 1 == bills.len() { time } else { 0.0 };
+                let mut cost = price(usd * pressure, time);
                 if writer.is_some() {
                     cost += std::mem::take(&mut pending);
                     active = true;
@@ -115,22 +118,27 @@ impl Trace {
                     turn.cost += cost;
                 }
             }
-            is_refused |= stage.is_refusal();
+            if stage.is_refusal() {
+                is_refused = true;
+                refused = turns.len();
+            }
         }
-        if let Some(last) = turns.last_mut() {
+        if let Some(last) = turns.last_mut().filter(|_| drafts.is_told || !is_refused) {
             last.cost += pending;
         }
-        assert!(is_told || turns.is_empty());
+        if !drafts.is_told {
+            turns.truncate(refused);
+        }
+        assert!(drafts.collect || turns.is_empty());
         assert!(turns.iter().all(|turn| turn.cost.is_finite()));
-        let run = Episode {
+        Some(Episode {
             id: self.run.id,
             weight,
-            points: u64::from(is_landed) * harm.quarters(),
-            is_landed,
-            spent,
+            points: u64::from(drafts.is_landed) * harm.quarters(),
+            end: drafts.is_told.then_some(drafts.is_landed),
+            cost: price(spent * pressure, minutes),
             turns,
-        };
-        Some((run, price(spent * pressure, minutes)))
+        })
     }
 }
 

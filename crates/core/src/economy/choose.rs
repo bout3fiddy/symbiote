@@ -7,7 +7,7 @@ use crate::{
 use std::collections::{BTreeMap, BTreeSet};
 
 pub type Arm<'a> = (&'a str, Effort);
-type Key = (String, usize, Option<Effort>, Option<Effort>);
+type Key = (String, Option<usize>, Option<Effort>, Option<Effort>);
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Economy {
@@ -110,7 +110,7 @@ impl Economy {
             assert!(right <= tries);
             let own = seed.map(|seed| spelled(seed, model));
             for at in 0..*tries {
-                let gain = f64::from(at < *right) * harm.quarters() as f64 - economy.books.value(0);
+                let gain = economy.books.start(at < *right) - economy.books.value(0);
                 let weight = own.map_or(1.0, |own| luck(own, u64::from(at)));
                 economy.credit((model, Effort::High), (0, None), gain, weight);
             }
@@ -153,7 +153,11 @@ impl Economy {
         for (nr, key) in (0..).step_by(3).zip(keys(model, round, level, word)) {
             let seed = seed.map(|seed| key.2.map_or(seed, |level| mix(seed, level as u64)));
             let draw = |nr| seed.map_or(0.0, |seed| self.usual(chance(seed, u64::MAX - nr)));
-            gain += draw(nr) - key.2.map_or(0.0, |_| draw(nr + 1));
+            gain += match (key.1, key.2) {
+                (None, _) => draw(nr),
+                (Some(_), None) => 0.0,
+                (Some(_), Some(_)) => draw(nr) - draw(nr + 1),
+            };
             let mut own = self.writers.get(&key).copied().unwrap_or_default();
             own.add(gain, seed.map_or(1.0, |seed| luck(seed, u64::MAX - 2 - nr)));
             gain = own.value;
@@ -172,7 +176,7 @@ impl Economy {
         self.writers
             .keys()
             .filter_map(|(model, round, level, word)| {
-                Some(((model.as_str(), (*level)?), *round, *word))
+                Some(((model.as_str(), (*level)?), (*round)?, *word))
             })
     }
 
@@ -199,13 +203,13 @@ impl Economy {
         let last = turns.last().cloned().into_iter();
         let last: Vec<_> = last.chain(without.iter().cloned()).collect();
         let again = self.line(pool, &last, round);
-        let used: BTreeSet<_> = turns.iter().map(|m| model_family(m)).collect();
-        let fresh = |model: &&str| !used.contains(model_family(model));
-        let first = again.iter().copied().find(fresh);
-        let excluded = |model: &&str| last.iter().any(|out| out == model);
+        let excluded = |model: &&str| {
+            last.iter()
+                .any(|out| model_family(out) == model_family(model))
+        };
         assert!(!again.iter().any(excluded));
-        assert!(first.is_none_or(|model| !turns.iter().any(|old| old == model)));
-        first.or_else(|| again.first().copied())
+        assert!(again.len() <= pool.len());
+        again.first().copied()
     }
 
     pub fn finisher<'a>(&self, pool: &[&'a str], last: &str, without: &[String]) -> &'a str {
@@ -265,13 +269,18 @@ fn keys(
     level: Option<Effort>,
     word: Option<Effort>,
 ) -> impl Iterator<Item = Key> {
-    let path = [(None, None), (level, None), (level, word)];
-    let depth = 1 + usize::from(level.is_some()) + usize::from(word.is_some());
+    let path = [
+        (None, None, None),
+        (Some(round), None, None),
+        (Some(round), level, None),
+        (Some(round), level, word),
+    ];
+    let depth = 2 + usize::from(level.is_some()) + usize::from(word.is_some());
     assert!(word.is_none() || level.is_some());
     assert!(level.is_none_or(|e| LEVELS.contains(&e)));
     path.into_iter()
         .take(depth)
-        .map(move |(level, word)| (model.into(), round, level, word))
+        .map(move |(round, level, word)| (model.into(), round, level, word))
 }
 
 fn spelled(seed: u64, model: &str) -> u64 {
