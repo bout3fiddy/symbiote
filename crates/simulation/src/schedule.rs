@@ -143,8 +143,11 @@ fn queue_pressure() {
     line.counts[Merge as usize] = [2, 0];
     assert!(!line.is_full(Pool::Merge));
     line.counts[Repair as usize] = [1, 0];
-    let yields = [false, false, false, true, false, true, false];
-    assert_eq!(load.late(&line), yields);
+    let both = [true, false, false, true, false, false, false];
+    assert_eq!(
+        load.late(&line),
+        [true, false, false, false, false, false, false]
+    );
     line.counts[Judge as usize] = [1, 0];
     assert!(load.late(&line)[Front as usize]);
     line.counts[Judge as usize] = [0, 0];
@@ -152,18 +155,18 @@ fn queue_pressure() {
     line.counts[Merge as usize][1] = 1;
     assert_eq!(load.standing_ms(&line, Pool::Merge), 900);
     assert_eq!(load.standing_ms(&line, Pool::Checks), 60);
-    assert_eq!(load.late(&line), yields);
+    assert_eq!(load.late(&line), [false; SLOTS]);
     line.counts[Verify as usize] = [0, 1];
     line.counts[Prove as usize][0] = 8;
-    assert_eq!(
-        load.late(&line),
-        [true, false, false, true, false, true, false]
-    );
+    assert_eq!(load.late(&line), both);
     for servers in 2..=WORKERS_MAX {
         line.servers[1] = servers;
         assert!(!line.is_full(Pool::Checks));
-        assert_eq!(load.late(&line), yields);
+        assert_eq!(load.late(&line), [false; SLOTS]);
     }
+    line.servers[1] = 1;
+    line.counts[Review as usize] = [3, 0];
+    assert_eq!(load.late(&line), both);
     assert_eq!(Load::default().late(&line), [false; SLOTS]);
 }
 

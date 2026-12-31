@@ -157,34 +157,28 @@ impl Load {
         (self.standing_ms(line, pool) + coming.sum::<u64>()) / servers as u64
     }
 
-    fn is_late(&self, line: &Queues, slot: Slot, pool: Pool, until: Pool) -> bool {
+    fn is_late(&self, line: &Queues, slot: Slot) -> bool {
         assert_eq!(slot.pool(), Pool::Seats);
-        assert!(pool as usize <= until as usize);
-        let Some(((path, next), (whole, _))) = slot.path(pool).zip(slot.path(until)) else {
+        let Some((path, next)) = slot.path(Pool::Checks) else {
             return false;
         };
-        let lead = whole
+        assert_eq!(next.pool(), Pool::Checks);
+        let lead = path
             .iter()
             .map(|step| self.visits(slot, *step, self.each(*step, step.pool())));
         let is_known = self.spells[slot as usize][Pool::Seats as usize] > 0;
-        is_known && line.is_full(pool) && self.drain_ms(line, path, next) > lead.sum::<u64>()
+        is_known
+            && line.is_full(Pool::Checks)
+            && self.drain_ms(line, path, next) > lead.sum::<u64>()
     }
 
     pub fn late(&self, line: &Queues) -> [bool; SLOTS] {
-        let ready = |slot: Slot| line.counts[slot as usize][0];
-        let is_late = |slot, pool| self.is_late(line, slot, pool, pool);
-        let is_stuck = self.is_late(line, Slot::Repair, Pool::Checks, Pool::Merge);
-        let feeds = ready(Slot::Merge) > 0 && !is_stuck;
-        let front = is_late(Slot::Front, Pool::Checks);
-        let only_fixes = ready(Slot::Judge) == 0 && ready(Slot::Repair) + ready(Slot::Review) > 0;
         let mut late = [false; SLOTS];
-        late[Slot::Front as usize] = front && !(feeds && only_fixes);
-        late[Slot::Repair as usize] = front && feeds
-            || is_late(Slot::Repair, Pool::Checks)
-            || is_late(Slot::Repair, Pool::Merge);
-        late[Slot::Review as usize] = front && feeds || is_late(Slot::Review, Pool::Merge);
-        assert!(!late[Slot::Front as usize] || line.is_full(Pool::Checks));
-        assert!(!late[Slot::Judge as usize] && !late[Slot::Merge as usize]);
+        for slot in [Slot::Front, Slot::Repair] {
+            late[slot as usize] = self.is_late(line, slot);
+        }
+        assert!(!late.contains(&true) || line.is_full(Pool::Checks));
+        assert!(!late[Slot::Review as usize]);
         late
     }
 }

@@ -2733,15 +2733,16 @@ pub(super) fn merge_backlog() -> Result<()> {
     }
     let spell = "INSERT INTO spell VALUES (?1, 6, 2, 1000000, 1)";
     assert_eq!(repo.write(spell, [symbiote_engine::now_ms()?])?, 1);
+    review_first(&repo)?;
     let mut held = Held::new();
     control.options.hunts = Hunts::Balance(1);
-    for action in [Action::Judge, Repair, Review] {
+    for action in [Review, Repair, Action::Judge] {
         control.options.flow = Some(Default::default());
         let next = control.pick(&mut held, MODELS)?.context("idle seat")?;
         let working = repo.working()?;
         let job = working.iter().find(|job| job.id == next.run);
         assert_eq!(job.context("no active seat")?.action, action);
-        if action == Action::Judge {
+        if action == Review {
             let flow = control
                 .options
                 .flow
@@ -2751,14 +2752,13 @@ pub(super) fn merge_backlog() -> Result<()> {
             assert_eq!(flow.counts[6], [1, 1]);
             assert_eq!(flow.counts[3][0], 1);
             assert_eq!(flow.counts[5][0], 1);
-            assert!(flow.late[3] && flow.late[5]);
-            upstream_hunt(&repo)?;
+            assert_eq!(flow.late, [false; 7]);
         }
     }
     Ok(())
 }
 
-fn upstream_hunt(source: &Repo) -> Result<()> {
+fn review_first(source: &Repo) -> Result<()> {
     for paused in [false, true] {
         let dir = tempdir()?;
         let repo = duplicate(&source.root, dir.path())?;
@@ -2767,8 +2767,9 @@ fn upstream_hunt(source: &Repo) -> Result<()> {
                 WHERE kind = 'fix' AND state = 'waiting'";
             assert_eq!(repo.write(pause, [])?, 1);
             let close = "UPDATE line SET state = 'done', outcome = 'interrupted'
-                WHERE kind = 'fix' AND state = 'waiting'";
-            assert_eq!(repo.write(close, [])?, 1);
+                WHERE run IN (SELECT run FROM next) AND kind IN ('proof', 'fix')
+                    AND state IN ('waiting', 'taken')";
+            assert_eq!(repo.write(close, [])?, 2);
         }
         let mut control = Controller {
             repo: &repo,
@@ -2779,14 +2780,75 @@ fn upstream_hunt(source: &Repo) -> Result<()> {
             },
             emit: &mut |_| {},
         };
-        let task = control.pick(&mut Held::new(), MODELS)?.context("no hunt")?;
+        let task = control
+            .pick(&mut Held::new(), MODELS)?
+            .context("no review")?;
         let working = repo.working()?;
         let job = working.iter().find(|job| job.id == task.run);
-        assert_eq!(job.context("missing hunt")?.action, Action::Hunt);
+        assert_eq!(job.context("missing review")?.action, Review);
         let flow = control.options.flow.and_then(|cell| cell.into_inner());
         let flow = flow.context("no merge sample")?;
         assert_eq!(flow.counts[5], [1, 0]);
-        assert!(flow.late[3] && flow.late[5]);
+        assert_eq!(flow.late, [false; 7]);
+    }
+    Ok(())
+}
+
+pub(super) fn saturated_review() -> Result<()> {
+    let dir = tempdir()?;
+    let repo = stocked(dir.path(), &[2, 2, 2, 2, 2], None)?;
+    age(&repo, 61)?;
+    crate::delivery::preflight(&repo)?;
+    let mut hands = Hands {
+        chunks: true,
+        ..Hands::default()
+    };
+    let mut control = Controller {
+        repo: &repo,
+        options: hunting(0),
+        emit: &mut |_| {},
+    };
+    for _ in 0..2 {
+        let run = control.round(&mut hands)?.context("no approval")?;
+        assert_eq!(run.outcome, Outcome::Ready);
+    }
+    let busy = "UPDATE line SET body = json_set(body, '$.phase',
+        json_object('checking', body ->> '$.commit'))
+        WHERE id = (SELECT min(id) FROM line WHERE kind = 'approval')";
+    assert_eq!(repo.write(busy, [])?, 1);
+    for (checks, action) in [(false, Repair), (false, Repair), (true, Verify)] {
+        control.options.checks = Some(checks);
+        control.options.can_ask = !checks;
+        let next = control.pick(&mut Held::new(), MODELS)?.context("no step")?;
+        assert_eq!(repo.working()?[0].action, action);
+        assert!(control.work(next, &mut hands)?.is_continue());
+    }
+    let mut held = Held::new();
+    let check = control.pick(&mut held, MODELS)?.context("no verify")?;
+    let working = repo.working()?;
+    assert_eq!((working[0].id, working[0].action), (check.run, Verify));
+    tell(&repo, MANY, &[("const", Severity::Medium)])?;
+    let high = "UPDATE line SET body = json_set(body, '$.harm', 'high')
+        WHERE kind = 'bug' AND body ->> '$.target' = 'e/fifth.ts'";
+    assert_eq!(repo.write(high, [])?, 2);
+    let spells = "INSERT INTO spell VALUES (?1, 4, 1, 1000000, 1), (?1, 6, 2, 1000000, 1)";
+    assert_eq!(repo.write(spells, [symbiote_engine::now_ms()?])?, 2);
+    control.options.checks = Some(false);
+    control.options.can_ask = true;
+    control.options.hunts = Hunts::Balance(1);
+    for (action, target) in [(Review, "c/third.ts"), (Repair, "e/fifth.ts")] {
+        control.options.flow = Some(Default::default());
+        let next = control.pick(&mut held, MODELS)?.context("idle seat")?;
+        let working = repo.working()?;
+        let job = working.iter().find(|j| j.id == next.run).context("seat")?;
+        assert_eq!((job.action, job.target.as_str()), (action, target));
+        if action == Review {
+            let flow = control.options.flow.take().and_then(|c| c.into_inner());
+            let flow = flow.context("no saturated sample")?;
+            let counts = [[0, 0], [1, 0], [0, 0], [1, 0], [0, 1], [1, 0], [1, 1]];
+            assert_eq!(flow.counts, counts);
+            assert!(flow.late[3] && !flow.late[5]);
+        }
     }
     Ok(())
 }
@@ -2923,9 +2985,15 @@ fn stocked(root: &Path, sizes: &[usize], harm: Option<Severity>) -> Result<Repo>
     let source = lines.collect::<String>();
     let repo = project(root, MANY, &[])?;
     let mut left = titles.iter();
-    for (path, size) in ["range.ts", "b/other.ts", "c/third.ts", "d/fourth.ts"]
-        .iter()
-        .zip(sizes)
+    for (path, size) in [
+        "range.ts",
+        "b/other.ts",
+        "c/third.ts",
+        "d/fourth.ts",
+        "e/fifth.ts",
+    ]
+    .iter()
+    .zip(sizes)
     {
         commit(&repo, path, Some(&source))?;
         for title in left.by_ref().take(*size) {

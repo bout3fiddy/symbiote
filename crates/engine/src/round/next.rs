@@ -145,16 +145,17 @@ impl Look {
         }
         let repairs = self.repairs(self.line.offered.iter(), is_out);
         let hunts_lead = !is_held && self.leads(options.hunts, &repairs, is_out);
-        let due = [Slot::Repair, Slot::Review].into_iter().find_map(|from| {
-            let late = self.late_runs(from);
-            let is_kept =
-                |id: &u64| is_out(id) || repairs.collecting.contains(id) || late.contains(id);
-            if is_kept(&run) {
-                self.due(options, None, &is_kept)
-            } else {
-                begun
-            }
-        });
+        let due = [self.late_repairs(), BTreeSet::new()]
+            .iter()
+            .find_map(|late| {
+                let is_kept =
+                    |id: &u64| is_out(id) || repairs.collecting.contains(id) || late.contains(id);
+                if is_kept(&run) {
+                    self.due(options, None, &is_kept)
+                } else {
+                    begun
+                }
+            });
         assert!(due.is_none_or(|(run, ..)| !repairs.collecting.contains(&run)));
         assert!(due.is_none_or(|(_, rank, _)| rank != Rank::Urgent));
         (hunts_lead, due.or(begun))
@@ -221,11 +222,8 @@ impl Look {
         hunts.leads(demand.filter(|job| !matches!(job, Demand::Ready(step) if is_late(*step))))
     }
 
-    fn late_runs(&self, from: Slot) -> BTreeSet<u64> {
-        let is_late = |step| {
-            Slot::of(step)
-                .is_some_and(|slot| slot as usize >= from as usize && self.late[slot as usize])
-        };
+    fn late_repairs(&self) -> BTreeSet<u64> {
+        let is_late = |step| step == Action::Repair && self.late[Slot::Repair as usize];
         let rows = self
             .line
             .offered

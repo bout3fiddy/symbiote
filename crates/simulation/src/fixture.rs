@@ -200,7 +200,7 @@ const BASICS: [Scene; 6] = [
     ("concurrent work", recovery::queue_replay),
 ];
 
-const SCENES: [Scene; 82] = [
+const SCENES: [Scene; 83] = [
     ("git objects", objects::replay),
     ("subprocess pipes", pipes::replay),
     ("broken base", broken_base::replay),
@@ -236,6 +236,7 @@ const SCENES: [Scene; 82] = [
     ("piles", piles::replay),
     ("pressure from checks", piles::saturated_checks),
     ("pressure from merges", piles::merge_backlog),
+    ("saturated review", piles::saturated_review),
     ("pile behind existing test", piles::behind_existing),
     ("pile behind folder mismatch", piles::behind_folder),
     ("pile votes per bug", piles::split_votes),
