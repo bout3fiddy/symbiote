@@ -401,7 +401,7 @@ pub fn restart(root: &Path) -> Result<()> {
             lives: &lives,
             end: End::Never,
         },
-        sandbox: Local(Box::leak(Box::new(Real(mark)))),
+        sandbox: Local(Box::leak(Box::new(Real(mark))), || false),
     };
     assert!(live(&project, &mut team)?, "a fault of the machine");
     ensure!(!is_first, "nothing restarted the machine");

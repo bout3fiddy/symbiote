@@ -399,7 +399,7 @@ fn tried(repo: &Repo, holes: &[Hole]) -> Result<Resolved> {
     let plan = repo.plan(repo.discover(None)?, Runtime::Bun)?;
     let snapshot = repo.snapshot(&plan)?;
     let mut source = Known(holes.to_vec());
-    let mut sandbox = Local(&REGISTRY);
+    let mut sandbox = Local(&REGISTRY, || false);
     let asked = (&base, &*update);
     resolve(&mut sandbox, &snapshot, asked, &mut source)?.map_err(anyhow::Error::msg)
 }

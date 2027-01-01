@@ -505,7 +505,7 @@ impl<'a> Boundless<'a> {
             let error = anyhow::anyhow!("Boundless stream stalled").context(StreamFailure);
             error.context(Fault::Rejected)
         } else if self.cancelled() {
-            error.context(Fault::Rejected)
+            error.context(BudgetStop::CANCELLED)
         } else if known.is_some() {
             error.context(Fault::Lost)
         } else {

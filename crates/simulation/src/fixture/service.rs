@@ -1981,3 +1981,670 @@ fn delivered(case: Sample) -> Result<()> {
         keeps_quiet(seen)
     })
 }
+
+struct ReloadMachine;
+
+static RELOAD_SEQ: AtomicU64 = AtomicU64::new(0);
+static RELOAD_CHECKS: AtomicUsize = AtomicUsize::new(0);
+
+impl Machine for ReloadMachine {
+    fn check_home(&self) -> Result<PathBuf> {
+        let seq = RELOAD_SEQ.load(Ordering::Acquire);
+        Ok(std::env::temp_dir().join(format!("check-reload-{}-{seq}", std::process::id())))
+    }
+
+    fn check_room(&self) -> (u64, u64) {
+        (10_737_418_240, 10_737_418_240)
+    }
+
+    fn call(
+        &self,
+        args: &[&str],
+        input: Vec<u8>,
+        kept: [usize; 2],
+        secs: u64,
+    ) -> Result<process::Ran> {
+        if args[0] == "check" {
+            RELOAD_CHECKS.fetch_add(1, Ordering::SeqCst);
+        }
+        FOLDERS.call(args, input, kept, secs)
+    }
+}
+
+#[derive(Default)]
+struct StubState {
+    stop_server: AtomicBool,
+    in_replacement: AtomicBool,
+    drop_turn1: AtomicBool,
+    turn1_started: AtomicBool,
+    release_turn1: AtomicBool,
+    saw_noted: AtomicBool,
+    old_turn1: AtomicUsize,
+    old_turn2: AtomicUsize,
+    new_turn1: AtomicUsize,
+    new_turn2: AtomicUsize,
+}
+
+struct ReloadHost {
+    home: PathBuf,
+    api: String,
+    stop_flag: &'static AtomicBool,
+    stop: fn() -> bool,
+    upstream: Upstream,
+    told: SyncSender<Value>,
+    lease: Option<Lease>,
+}
+
+impl Host for ReloadHost {
+    type Access = Door;
+    const MACHINE: &'static dyn Machine = &ReloadMachine;
+    const LOOK_SECS: u64 = 1;
+    const PILE_CLOCK: fn() -> Result<u64> = super::later;
+
+    fn access(&self) -> Door {
+        Door(self.upstream.clone(), None)
+    }
+
+    fn pace(&self) -> Result<Pace> {
+        Pace::acquire_in(&self.home, Some(Box::new(Offer::Three)))
+    }
+
+    fn workers<'a>(&self, pace: &'a Pace) -> Result<impl Workers + 'a> {
+        use symbiote_providers::boundless as api;
+        use symbiote_providers::sandbox::Local;
+
+        let auth = api::Keys::from([(
+            symbiote_engine::process::MODEL_KEY.to_owned(),
+            "stub-key".to_owned(),
+        )]);
+        let team = Team {
+            model: api::Boundless::at(&self.api, auth, pace, self.stop),
+            sandbox: Local(&ReloadMachine, self.stop),
+        };
+        Ok(symbiote_providers::Updating {
+            team,
+            source: advisory::Feed::Silent,
+        })
+    }
+
+    fn settle_due(&self, _due: Vec<symbiote_core::request::Sent>) -> Result<bool> {
+        Ok(false)
+    }
+
+    fn tidy(&self, project: &str) -> Result<()> {
+        machine::tidy(&ReloadMachine, project, None)
+    }
+
+    fn advisories(&self) -> impl AdvisorySource + Send + 'static {
+        advisory::Feed::Silent
+    }
+
+    fn show(&self, event: Event) {
+        self.report(json!(event));
+    }
+
+    fn report(&self, value: Value) {
+        let sent = self.told.try_send(value);
+        let is_full = matches!(sent, Err(TrySendError::Full(_)));
+        assert!(!is_full, "the reload loop talks without end");
+    }
+
+    fn leave(&self) -> Result<()> {
+        self.lease.iter().try_for_each(Lease::end)?;
+        self.stop_flag.store(true, Ordering::Release);
+        assert!((self.stop)());
+        Ok(())
+    }
+}
+
+fn read_http_request(stream: &mut std::net::TcpStream) -> Result<(String, Vec<u8>)> {
+    use std::io::Read;
+
+    const HEAD_MAX: usize = 64 * 1024;
+    const BODY_MAX: usize = 2 * 1024 * 1024;
+    stream.set_nonblocking(false)?;
+    stream.set_read_timeout(Some(Duration::from_secs(10)))?;
+    let mut buf = Vec::new();
+    let mut chunk = [0u8; 4096];
+    let mut header_end = None;
+    while header_end.is_none() {
+        let n = stream.read(&mut chunk)?;
+        ensure!(n > 0, "closed before headers");
+        buf.extend_from_slice(&chunk[..n]);
+        ensure!(buf.len() <= HEAD_MAX + BODY_MAX, "oversized request");
+        header_end = buf
+            .windows(4)
+            .position(|w| w == b"\r\n\r\n")
+            .map(|pos| pos + 4);
+    }
+    let header_end = header_end.expect("header boundary");
+    let head = std::str::from_utf8(&buf[..header_end])?;
+    let line = head
+        .lines()
+        .next()
+        .context("missing request line")?
+        .to_owned();
+    let content_len = head
+        .lines()
+        .skip(1)
+        .find_map(|l| {
+            let (name, val) = l.split_once(':')?;
+            name.trim()
+                .eq_ignore_ascii_case("content-length")
+                .then(|| val.trim().parse::<usize>().ok())
+                .flatten()
+        })
+        .unwrap_or(0);
+    ensure!(content_len <= BODY_MAX, "oversized body");
+    while buf.len() - header_end < content_len {
+        let n = stream.read(&mut chunk)?;
+        ensure!(n > 0, "closed mid body");
+        buf.extend_from_slice(&chunk[..n]);
+    }
+    assert!(buf.len() >= header_end + content_len);
+    Ok((line, buf[header_end..header_end + content_len].to_vec()))
+}
+
+fn serve_turn1(mut stream: std::net::TcpStream, state: &StubState) -> Result<()> {
+    use std::io::Write;
+
+    let drop_now = state.drop_turn1.load(Ordering::Acquire);
+    if !drop_now {
+        let head = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\
+            Connection: close\r\n\r\n: keepalive\n\n";
+        stream.write_all(head.as_bytes())?;
+        stream.flush()?;
+    }
+    state.turn1_started.store(true, Ordering::Release);
+    for _ in 0..POLLS_MAX {
+        if state.release_turn1.load(Ordering::Acquire) || state.stop_server.load(Ordering::Acquire)
+        {
+            break;
+        }
+        std::thread::sleep(POLL);
+    }
+    if drop_now {
+        return Ok(());
+    }
+    let call = json!({
+        "choices": [{
+            "delta": {"tool_calls": [{
+                "index": 0, "id": "call_0", "type": "function",
+                "function": {"name": "run", "arguments": "{\"command\":\"echo noted\"}"}
+            }]},
+            "finish_reason": "tool_calls"
+        }]
+    });
+    let usage = json!({
+        "choices": [],
+        "usage": {"prompt_tokens": 1000, "completion_tokens": 50,
+            "prompt_tokens_details": {"cached_tokens": 200}}
+    });
+    let tail = format!("data: {call}\n\ndata: {usage}\n\ndata: [DONE]\n\n");
+    stream.write_all(tail.as_bytes())?;
+    Ok(stream.flush()?)
+}
+
+fn serve_turn2(mut stream: std::net::TcpStream, payload: &Value, state: &StubState) -> Result<()> {
+    use std::io::Write;
+
+    if payload["messages"].to_string().contains("noted") {
+        state.saw_noted.store(true, Ordering::Release);
+    }
+    let reply = json!({"choices": [{"delta": {"content": "{\"finding\":null}"},
+        "finish_reason": "stop"}]});
+    let usage = json!({"choices": [], "usage": {"prompt_tokens": 1200, "completion_tokens": 20,
+        "prompt_tokens_details": {"cached_tokens": 800}}});
+    let out = format!(
+        "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n\
+         data: {reply}\n\ndata: {usage}\n\ndata: [DONE]\n\n"
+    );
+    stream.write_all(out.as_bytes())?;
+    Ok(stream.flush()?)
+}
+
+fn handle_stub_connection(mut stream: std::net::TcpStream, state: &StubState) -> Result<()> {
+    use std::io::Write;
+
+    let (line, body) = read_http_request(&mut stream)?;
+    if line.starts_with("GET /v1/requests") {
+        let empty = r#"{"data":[],"has_more":false}"#;
+        let reply = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\n\
+             Content-Length: {}\r\n\r\n{empty}",
+            empty.len()
+        );
+        stream.write_all(reply.as_bytes())?;
+        return Ok(stream.flush()?);
+    }
+    ensure!(line.starts_with("POST /v1/chat/completions"), "odd {line}");
+    let payload: Value = serde_json::from_slice(&body)?;
+    let has_tool = payload["messages"]
+        .as_array()
+        .is_some_and(|msgs| msgs.iter().any(|m| m["role"] == "tool"));
+    let is_new = state.in_replacement.load(Ordering::Acquire);
+    let counter = match (is_new, has_tool) {
+        (false, false) => &state.old_turn1,
+        (false, true) => &state.old_turn2,
+        (true, false) => &state.new_turn1,
+        (true, true) => &state.new_turn2,
+    };
+    counter.fetch_add(1, Ordering::SeqCst);
+    if has_tool {
+        serve_turn2(stream, &payload, state)
+    } else {
+        serve_turn1(stream, state)
+    }
+}
+
+struct StopStub<'a>(&'a StubState);
+
+impl Drop for StopStub<'_> {
+    fn drop(&mut self) {
+        self.0.release_turn1.store(true, Ordering::Release);
+        self.0.stop_server.store(true, Ordering::Release);
+    }
+}
+
+fn with_reload_stub(
+    drop_turn1: bool,
+    act: impl FnOnce(String, &Arc<StubState>) -> Result<()>,
+) -> Result<()> {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
+    let addr = listener.local_addr()?;
+    assert!(addr.port() > 0);
+    listener.set_nonblocking(true)?;
+    let state = Arc::new(StubState::default());
+    state.drop_turn1.store(drop_turn1, Ordering::Release);
+    let api = format!("http://{addr}/v1");
+    let server_state = state.clone();
+    std::thread::scope(|scope| {
+        let server = scope.spawn(move || {
+            std::thread::scope(|conns| {
+                for _ in 0..POLLS_MAX {
+                    if server_state.stop_server.load(Ordering::Acquire) {
+                        break;
+                    }
+                    match listener.accept() {
+                        Ok((stream, _)) => {
+                            let s = server_state.clone();
+                            conns.spawn(move || {
+                                if let Err(err) = handle_stub_connection(stream, &s) {
+                                    eprintln!("stub error: {err:#}");
+                                }
+                            });
+                        }
+                        Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                            std::thread::sleep(POLL);
+                        }
+                        Err(_) => break,
+                    }
+                }
+            });
+        });
+        let _guard = StopStub(&state);
+        let result = act(api, &state);
+        drop(_guard);
+        server.join().expect("stub server");
+        result
+    })
+}
+
+fn run_reload_loop(
+    (flag, stop): Stop,
+    repo: &Arc<Repo>,
+    home: &Path,
+    api: &str,
+    hunts_per_day: u32,
+    setup: impl FnOnce(&Switches),
+    act: impl FnOnce(&Loop<'_>) -> Result<()>,
+) -> Result<()> {
+    let (told, heard) = sync_channel(EVENTS_MAX);
+    let switches = Arc::new(Switches::default());
+    setup(&switches);
+    let upstream = Upstream {
+        repo: repo.clone(),
+        stop: Some(flag),
+        switches,
+    };
+    let host = ReloadHost {
+        home: home.to_owned(),
+        api: api.to_owned(),
+        stop_flag: flag,
+        stop,
+        upstream,
+        told,
+        lease: Some(repo.lease(LEASE_WAIT)?),
+    };
+    let settings = Settings {
+        hunts_per_day,
+        stop,
+        ..settings(home)
+    };
+    let seen = Loop {
+        repo,
+        home,
+        switches: &host.upstream.switches,
+        heard,
+        stop: flag,
+    };
+    std::thread::scope(|scope| {
+        let service = scope.spawn(|| symbiote_service::run(repo, &settings, &host));
+        let acted = act(&seen);
+        drop(seen);
+        let ended = service.join();
+        ended.map_err(|_| anyhow::anyhow!("reload loop panicked"))??;
+        acted
+    })
+}
+
+fn lock_check_slot_zero() -> Result<(PathBuf, Lease)> {
+    use std::io::Write;
+    use symbiote_core::schedule::{CHECK_MARGIN_BYTES, CheckPlace};
+
+    RELOAD_SEQ.fetch_add(1, Ordering::SeqCst);
+    RELOAD_CHECKS.store(0, Ordering::SeqCst);
+    let check_home = ReloadMachine.check_home()?;
+    let _ = fs::remove_dir_all(&check_home);
+    fs::create_dir(&check_home)?;
+    let usable = 10_737_418_240 - CHECK_MARGIN_BYTES;
+    let mut file0 = fs::File::options()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(check_home.join("check-0.lock"))?;
+    let held0 = Lease::of(file0.try_clone()?)?.context("missing check-0.lock")?;
+    file0.write_all(
+        &CheckPlace {
+            ticket: 1,
+            bytes: usable,
+            is_running: true,
+        }
+        .save(),
+    )?;
+    assert!(check_home.is_dir());
+    Ok((check_home, held0))
+}
+
+fn verify_overlap_saved(
+    repo: &Repo,
+    home: &Path,
+    (merge_run, prove_run, hunt_run): (u64, u64, u64),
+    stub: &StubState,
+) -> Result<()> {
+    assert_eq!(stub.old_turn1.load(Ordering::SeqCst), 1);
+    assert_eq!(stub.old_turn2.load(Ordering::SeqCst), 0);
+    assert_eq!(RELOAD_CHECKS.load(Ordering::SeqCst), 0);
+    let talk = repo.read::<Value>(
+        "SELECT record FROM talk WHERE run = ?1 AND who = 'hunt'",
+        [hunt_run],
+    )?;
+    assert_eq!(talk.len(), 1, "missing hunt talk row");
+    let text = talk[0].to_string();
+    assert!(text.contains("echo noted"), "missing turn 1 reply: {text}");
+    assert!(text.contains("noted"), "missing tool output: {text}");
+    let charges = store(home).read::<Charge>(
+        "SELECT charge FROM request WHERE run = ?1 AND charge IS NOT NULL",
+        [hunt_run],
+    )?;
+    assert_eq!(charges.len(), 1, "missing turn 1 ledger charge");
+    assert!(matches!(charges[0], Charge::Answered(n) if n > 0));
+    let sql = "SELECT json_array(cut_offs, after_ms) FROM next WHERE run = ?1";
+    assert_eq!(repo.read::<[u64; 2]>(sql, [hunt_run])?, [[0, 0]]);
+    assert_eq!(repo.read::<[u64; 2]>(sql, [prove_run])?, [[0, 0]]);
+    let landed = repo.inspect(merge_run, false)?;
+    let is_merged = fixes(repo, true)?.contains(&merge_run)
+        || (landed["delivery"]["outcome"] == "landed" && landed["delivery"]["merged"].is_string());
+    assert!(is_merged, "in-flight merge lost: {landed}");
+    Ok(())
+}
+
+fn prepare_overlap_repo(origin_dir: &Path, home: &Path) -> Result<(Connection, u64)> {
+    use symbiote_providers::sandbox::Local;
+
+    let case = sample(Runtime::Python);
+    let origin = init(origin_dir, case)?;
+    add(&origin, "other.py", case.source)?;
+    add(&origin, "third.py", case.source)?;
+    let connected = connected(&origin)?;
+    let repo = &connected.repo;
+    pair::waiting(repo, case)?;
+    let mut prep_team = Team {
+        model: resume::AnyStage(case, "supported"),
+        sandbox: Checks(case),
+    };
+    let ready = controller(repo, &mut |_| {})
+        .round(&mut prep_team)?
+        .context("missing approval")?;
+    assert_eq!(ready.outcome, Outcome::Ready);
+    let later = symbiote_engine::now_ms()? + 3_600_000;
+    repo.write(
+        "UPDATE line SET after_ms = ?1 WHERE kind = 'approval'",
+        [later],
+    )?;
+    let plan = repo.plan(repo.discover(Some(Runtime::Python))?, Runtime::Python)?;
+    Local(&ReloadMachine, || false).prepare(&plan, &repo.snapshot(&plan)?)?;
+    let limit = r#"{"BOUNDLESS_API_KEY":{"requests_at_once":3}}"#;
+    fs::write(home.join("budget.json"), limit)?;
+    Ok((connected, ready.ticket.id))
+}
+
+fn wait_for_overlap_active(
+    seen: &Loop<'_>,
+    stub: &StubState,
+    lock1: &Path,
+    turns: usize,
+) -> Result<(u64, u64)> {
+    idle::until("hunt turn 1 open", || {
+        stub.turn1_started.load(Ordering::Acquire)
+    })?;
+    let hunt_run = seen
+        .repo
+        .active_steps()?
+        .into_iter()
+        .find(|(_, a)| *a == Action::Hunt)
+        .context("missing active hunt")?
+        .0;
+    let hunt_target = seen.repo.inspect(hunt_run, false)?["run"]["target"]
+        .as_str()
+        .unwrap_or("")
+        .to_owned();
+    let prove_path = if hunt_target == "third.py" {
+        "other.py"
+    } else {
+        "third.py"
+    };
+    seen.repo
+        .write("UPDATE line SET after_ms = 0 WHERE kind = 'approval'", [])?;
+    report(
+        seen.repo,
+        "queued check",
+        Some(prove_path),
+        Some("assert True".into()),
+    )?;
+    seen.wake()?;
+    idle::until("in-flight merge", || {
+        seen.switches.merges.load(Ordering::Relaxed) == 1
+    })?;
+    idle::until("prove queued", || {
+        seen.repo
+            .active_steps()
+            .is_ok_and(|steps| steps.iter().any(|(_, a)| *a == Action::Prove))
+    })?;
+    if turns > 1 {
+        idle::until("check-1.lock held", || {
+            fs::File::open(lock1)
+                .ok()
+                .and_then(|f| Lease::of(f).ok())
+                .is_some_and(|l| l.is_none())
+        })?;
+    }
+    let prove_run = seen
+        .repo
+        .active_steps()?
+        .into_iter()
+        .find(|(_, a)| *a == Action::Prove)
+        .context("missing active prove")?
+        .0;
+    assert!(hunt_run > 0 && prove_run > 0);
+    Ok((prove_run, hunt_run))
+}
+
+fn drive_old_overlap(
+    seen: &Loop<'_>,
+    stub: &StubState,
+    lock1: &Path,
+    turns: usize,
+) -> Result<(u64, u64, u64)> {
+    let (prove_run, hunt_run) = wait_for_overlap_active(seen, stub, lock1, turns)?;
+    symbiote_service::take_over(seen.home, seen.repo)?;
+    seen.until("stopped")?;
+    idle::until("leave set stop", || seen.stop.load(Ordering::Acquire))?;
+    assert!(seen.stop.load(Ordering::Acquire));
+    idle::until("prove exited turn wait", || {
+        seen.repo
+            .leaving()
+            .is_ok_and(|left| !left.contains(&prove_run))
+    })?;
+    assert_eq!(RELOAD_CHECKS.load(Ordering::SeqCst), 0);
+    if turns > 1 {
+        assert!(Lease::of(fs::File::open(lock1)?)?.is_some());
+    }
+    stub.release_turn1.store(true, Ordering::Release);
+    seen.switches.holds_merge.store(false, Ordering::Relaxed);
+    idle::until("old loop left", || {
+        seen.repo.leaving().is_ok_and(|left| left.is_empty())
+    })?;
+    Ok((
+        prove_run,
+        hunt_run,
+        seen.switches.merges.load(Ordering::Relaxed),
+    ))
+}
+
+fn switched_stops_overlap() -> Result<()> {
+    let (dir, home) = (tempdir()?, tempdir()?);
+    let (connected, merge_run) = prepare_overlap_repo(dir.path(), home.path())?;
+    let repo = Arc::new(connected.repo.clone());
+    let (check_home, held0) = lock_check_slot_zero()?;
+    let turns = symbiote_engine::check_turns()?;
+    let lock1 = check_home.join("check-1.lock");
+    let hunts_limit = repo.hunts_today()? + 1;
+    with_reload_stub(false, |api, stub| {
+        let mut seen_runs = (0, 0, 0);
+        run_reload_loop(
+            stop!(),
+            &repo,
+            home.path(),
+            &api,
+            hunts_limit,
+            |sw| {
+                sw.holds_merge.store(true, Ordering::Relaxed);
+                sw.revision.store(1, Ordering::Relaxed);
+                sw.is_reachable.store(true, Ordering::Relaxed);
+            },
+            |seen| {
+                seen_runs = drive_old_overlap(seen, stub, &lock1, turns)?;
+                Ok(())
+            },
+        )?;
+        let (prove_run, hunt_run, old_merges) = seen_runs;
+        assert_eq!(old_merges, 1);
+        verify_overlap_saved(&repo, home.path(), (merge_run, prove_run, hunt_run), stub)?;
+        drop(held0);
+        stub.in_replacement.store(true, Ordering::Release);
+        run_reload_loop(
+            stop!(),
+            &repo,
+            home.path(),
+            &api,
+            hunts_limit,
+            |sw| {
+                sw.revision.store(1, Ordering::Relaxed);
+                sw.is_reachable.store(true, Ordering::Relaxed);
+            },
+            |next| {
+                idle::until("hunt completed at turn 2", || {
+                    repo.inspect(hunt_run, false)
+                        .is_ok_and(|run| run["outcome"] == "no_finding")
+                })?;
+                assert_eq!(next.switches.merges.load(Ordering::Relaxed), 0);
+                Ok(())
+            },
+        )?;
+        assert_eq!(stub.new_turn1.load(Ordering::SeqCst), 0);
+        assert_eq!(stub.new_turn2.load(Ordering::SeqCst), 1);
+        assert!(stub.saw_noted.load(Ordering::Acquire));
+        Ok(())
+    })?;
+    let _ = fs::remove_dir_all(&check_home);
+    Ok(())
+}
+
+fn switched_stops_transport_error() -> Result<()> {
+    use symbiote_providers::sandbox::Local;
+
+    let case = sample(Runtime::Python);
+    let (dir, home) = (tempdir()?, tempdir()?);
+    let repo = Arc::new(init(dir.path(), case)?);
+    let plan = repo.plan(repo.discover(Some(Runtime::Python))?, Runtime::Python)?;
+    Local(&ReloadMachine, || false).prepare(&plan, &repo.snapshot(&plan)?)?;
+    let limit = r#"{"BOUNDLESS_API_KEY":{"requests_at_once":2}}"#;
+    fs::write(home.path().join("budget.json"), limit)?;
+    RELOAD_SEQ.fetch_add(1, Ordering::SeqCst);
+    let check_home = ReloadMachine.check_home()?;
+    let _ = fs::remove_dir_all(&check_home);
+    fs::create_dir(&check_home)?;
+    let out = with_reload_stub(true, |api, stub| {
+        let mut hunt_run = 0;
+        run_reload_loop(
+            stop!(),
+            &repo,
+            home.path(),
+            &api,
+            1,
+            |_| {},
+            |seen| {
+                idle::until("hunt turn 1 open", || {
+                    stub.turn1_started.load(Ordering::Acquire)
+                })?;
+                hunt_run = repo
+                    .active_steps()?
+                    .into_iter()
+                    .find(|(_, a)| *a == Action::Hunt)
+                    .context("missing active hunt")?
+                    .0;
+                symbiote_service::take_over(home.path(), &repo)?;
+                seen.until("stopped")?;
+                idle::until("leave set stop", || seen.stop.load(Ordering::Acquire))?;
+                assert!(seen.stop.load(Ordering::Acquire));
+                stub.release_turn1.store(true, Ordering::Release);
+                idle::until("old loop left", || {
+                    repo.leaving().is_ok_and(|left| left.is_empty())
+                })
+            },
+        )?;
+        assert_eq!(stub.old_turn1.load(Ordering::SeqCst), 1);
+        assert_eq!(stub.old_turn2.load(Ordering::SeqCst), 0);
+        let talk = repo.read::<Value>(
+            "SELECT record FROM talk WHERE run = ?1 AND who = 'hunt'",
+            [hunt_run],
+        )?;
+        assert_eq!(talk.len(), 1, "talk lost on transport error after stop");
+        let tried = talk[0]["tried"].as_array().context("missing tried")?;
+        assert!(tried.is_empty(), "model handed over after stop: {tried:?}");
+        assert!(talk[0]["instead_of"].is_null());
+        assert!(talk[0]["model"].is_string());
+        let sql = "SELECT json_array(cut_offs, after_ms) FROM next WHERE run = ?1";
+        assert_eq!(repo.read::<[u64; 2]>(sql, [hunt_run])?, [[0, 0]]);
+        Ok(())
+    });
+    let _ = fs::remove_dir_all(&check_home);
+    out
+}
+
+pub(super) fn switched_stops_model() -> Result<()> {
+    switched_stops_overlap().context("overlap")?;
+    switched_stops_transport_error().context("transport error after stop")
+}

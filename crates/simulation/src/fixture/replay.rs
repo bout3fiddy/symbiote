@@ -313,7 +313,7 @@ fn survives() -> Result<()> {
             draft_turn: 0,
             wrote_file: false,
         },
-        sandbox: Local(&FOLDERS),
+        sandbox: Local(&FOLDERS, || false),
     };
     let mut ctl = Controller {
         repo: &repo,
@@ -371,7 +371,7 @@ fn denominator() -> Result<()> {
             repo.git(&["-c", "commit.gpgSign=false", "commit", "-qm", "test"])?;
         }
         let plan = repo.plan(repo.discover(Some(runtime))?, runtime)?;
-        Local(&FOLDERS).prepare(&plan, &repo.snapshot(&plan)?)?;
+        Local(&FOLDERS, || false).prepare(&plan, &repo.snapshot(&plan)?)?;
         add_critical_bug(&repo, case)?;
         let mut team = Team {
             model: ReviewFlow {
@@ -380,7 +380,7 @@ fn denominator() -> Result<()> {
                 draft_turn: 0,
                 wrote_file: false,
             },
-            sandbox: Local(&FOLDERS),
+            sandbox: Local(&FOLDERS, || false),
         };
         let mut ctl = Controller {
             repo: &repo,
@@ -440,7 +440,7 @@ fn check_expiry() -> Result<()> {
             draft_turn: 0,
             wrote_file: false,
         },
-        sandbox: Local(&FOLDERS),
+        sandbox: Local(&FOLDERS, || false),
     };
     let mut ctl = Controller {
         repo: &repo,
@@ -1135,7 +1135,7 @@ fn chunk_review_team(probe: &str, test: &str) -> Team<ChunkModel, Local> {
             test: test.into(),
             turn: 0,
         },
-        sandbox: Local(&FOLDERS),
+        sandbox: Local(&FOLDERS, || false),
     }
 }
 

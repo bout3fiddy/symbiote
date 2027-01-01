@@ -11,7 +11,7 @@ use symbiote_core::advisory::AdvisoryRecord;
 use symbiote_engine::advisory::{AdvisoryLedger, AdvisorySource, Reachability, Verdict, scan};
 use symbiote_engine::{Plan, Repo, Runtime, Snapshot, Workers};
 
-const LOCAL: Local = Local(MACHINE);
+const LOCAL: Local = Local(MACHINE, || false);
 pub const MACHINE: &dyn Machine = &Vm;
 
 pub const ADVISORIES_HELP: &str =
@@ -24,7 +24,7 @@ pub const BUDGET_HELP: &str = "Show estimated model allowance and sandbox provid
 pub fn workers(pace: &Pace, stop: fn() -> bool) -> Result<impl Workers + '_> {
     let team = Team {
         model: Boundless::from_env(pace, stop)?,
-        sandbox: LOCAL,
+        sandbox: Local(MACHINE, stop),
     };
     Ok(Updating { team, source: Osv })
 }

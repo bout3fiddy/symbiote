@@ -57,7 +57,7 @@ fn checked(spoiling: Option<&str>) -> Result<()> {
             ["sh".into(), "-c".into(), BUILD.into(), "build".into()],
         );
     }
-    let mut local = Local(&FOLDERS);
+    let mut local = Local(&FOLDERS, || false);
     local.prepare(&plan, &snapshot)?;
     local.prepare(&plan, &snapshot)?;
     let source = root.join(case.path);

@@ -57,12 +57,15 @@ impl Host for Live {
     }
 
     fn leave(&self) -> Result<()> {
-        self.lease.end()
+        self.lease.end()?;
+        STOP.store(true, Ordering::Release);
+        assert!(stopped());
+        Ok(())
     }
 }
 
 fn stopped() -> bool {
-    STOP.load(Ordering::Relaxed)
+    STOP.load(Ordering::Acquire)
 }
 
 pub(super) fn run(args: Attach, json: bool) -> Result<()> {

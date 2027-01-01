@@ -136,7 +136,7 @@ pub(super) fn until(what: &str, is_so: impl Fn() -> bool) -> Result<()> {
 pub(super) fn prepare(repo: &Repo) -> Result<Plan> {
     let plan = repo.plan(repo.discover(None)?, Runtime::Python)?;
     let snapshot = repo.snapshot(&plan)?;
-    Local(&FOLDERS).prepare(&plan, &snapshot)?;
+    Local(&FOLDERS, || false).prepare(&plan, &snapshot)?;
     Ok(plan)
 }
 

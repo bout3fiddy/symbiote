@@ -716,7 +716,7 @@ fn team(says: Says, holes: &[Hole]) -> Updating<Reviewer, Local, Known> {
                 asked: 0,
                 told_passed: false,
             },
-            sandbox: Local(&REGISTRY),
+            sandbox: Local(&REGISTRY, || false),
         },
         source: Known(holes.to_vec()),
     }
@@ -1030,7 +1030,7 @@ fn installed_anew() -> Result<()> {
     let inventory = repo.discover(Some(Runtime::Bun))?;
     let plan = repo.plan(inventory, Runtime::Bun)?;
     let snapshot = repo.snapshot(&plan)?;
-    Local(&REGISTRY).prepare(&plan, &snapshot)?;
+    Local(&REGISTRY, || false).prepare(&plan, &snapshot)?;
     listed(&repo)?;
     assert_eq!(worked(&repo, Says::Yes, &[CURED])?.outcome, Outcome::Ready);
     Ok(())

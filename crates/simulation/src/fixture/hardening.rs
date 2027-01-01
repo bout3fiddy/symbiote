@@ -374,7 +374,7 @@ fn two_projects(plan: &Plan, path: &Path, turns: usize) -> Result<()> {
     assert!(turns > 0);
     WANTED.store(turns, Ordering::SeqCst);
     MOST.store(0, Ordering::SeqCst);
-    let check = |plan| Local(&Shelf).run(plan, path).map(drop);
+    let check = |plan| Local(&Shelf, || false).run(plan, path).map(drop);
     std::thread::scope(|scope| {
         let tasks = [plan, &second].into_iter().cycle().take(2 * turns);
         let tasks = Vec::from_iter(tasks.map(|p| scope.spawn(move || check(p))));
@@ -402,7 +402,7 @@ fn shelf(case: Sample) -> Result<()> {
         plan.recipe.setup = vec![vec![setup.into()]];
         NAMES.set(names.to_vec());
         FREE_GB.set(free_gb);
-        Local(&Shelf).prepare(&plan, &snapshot)?;
+        Local(&Shelf, || false).prepare(&plan, &snapshot)?;
         Ok(NAMES.take())
     };
     let old: Vec<_> = (0..9).map(|nr| format!("base-old{nr}")).collect();
@@ -425,17 +425,17 @@ fn shelf(case: Sample) -> Result<()> {
         assert_eq!(again, [&left[..2], &left[6..]].concat());
         Ok(())
     };
-    fs::write(snapshot.path().join(RUNNER), "")?;
-    let mut compiled = plan.clone();
+    let path = snapshot.path();
+    fs::write(path.join(RUNNER), "")?;
+    let (mut compiled, mut patient) = (plan.clone(), plan.clone());
     compiled.recipe.build = vec![vec!["build".into()]];
-    let mut patient = plan.clone();
     patient.recipe = plan.recipe.patient();
     let turns = symbiote_engine::check_turns()?;
     let light = turns.min(4);
     for (plan, most) in [(&plan, light), (&compiled, 1), (&patient, light)] {
         WANTED.store(most, Ordering::SeqCst);
         MOST.store(0, Ordering::SeqCst);
-        let check = || Local(&Shelf).run(plan, snapshot.path()).map(|_| ());
+        let check = || Local(&Shelf, || false).run(plan, path).map(drop);
         std::thread::scope(|all| {
             let checks = [(); 4].map(|_| all.spawn(check));
             let others = checks.into_iter().chain([all.spawn(other)]);
@@ -466,7 +466,7 @@ fn shelf(case: Sample) -> Result<()> {
 fn check_failures(plan: &Plan, path: &Path, turns: usize) -> Result<()> {
     MEMORY.store(usize::MAX, Ordering::SeqCst);
     WANTED.store(1, Ordering::SeqCst);
-    let check = || Local(&Shelf).run(plan, path).map(drop);
+    let check = || Local(&Shelf, || false).run(plan, path).map(drop);
     if turns > 1 {
         let other = fs::File::open(symbiote_engine::storage_home()?.join("check-0.lock"))?;
         other.lock()?;
@@ -496,7 +496,7 @@ pub(super) fn full_disk() -> Result<()> {
     repo.add_row(&resume::found(case, None)?.draft())?;
     let mut team = Team {
         model: resume::AnyStage(case, "supported"),
-        sandbox: Local(&Shelf),
+        sandbox: Local(&Shelf, || false),
     };
     let mut ctl = Controller {
         repo: &repo,
@@ -655,7 +655,7 @@ pub(super) fn in_use(name: &str) -> Result<()> {
 
 pub(super) fn impatient(slow: bool) -> impl Sandbox {
     Broken {
-        own: Local(&FOLDERS),
+        own: Local(&FOLDERS, || false),
         trips: 0,
         fault: slow.then_some((1, ["PROBE_SECS = 300", "PROBE_SECS = 1", "endless"])),
         lost: vec![],
@@ -772,7 +772,7 @@ fn endless_log(case: Sample) -> Result<()> {
                 assert 1700 < seconds <= 1800, seconds
         code = launch("#;
     let mut sandbox = Broken {
-        own: Local(&FOLDERS),
+        own: Local(&FOLDERS, || false),
         trips: 0,
         fault: Some((1, [call, elapsed, ""])),
         lost: vec![],
@@ -789,7 +789,7 @@ fn endless_log(case: Sample) -> Result<()> {
         ("FILE_BYTES_MAX = 4 * 1024 * 1024\n", false),
     ] {
         let mut sandbox = Broken {
-            own: Local(&FOLDERS),
+            own: Local(&FOLDERS, || false),
             trips: 0,
             fault: Some((1, [limit, most, ""])),
             lost: vec![],
@@ -819,7 +819,7 @@ fn recheck(case: Sample, stuck: &Value) -> Result<()> {
         edit: whole(snapshot.path(), stuck.clone())?,
     });
     let mut sandbox = Broken {
-        own: Local(&FOLDERS),
+        own: Local(&FOLDERS, || false),
         trips: 0,
         fault: Some((2, ["PROBE_SECS = 300", "PROBE_SECS = 1", "endless"])),
         lost: vec![],
@@ -868,7 +868,7 @@ fn checked_on(
         told: String::new(),
     };
     let sandbox = Broken {
-        own: Local(&FOLDERS),
+        own: Local(&FOLDERS, || false),
         trips: 0,
         fault,
         lost: vec![],

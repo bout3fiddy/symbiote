@@ -17,7 +17,8 @@ use symbiote_core::schedule::{
 };
 use symbiote_engine::process::{self, KILLED, Ran, TIMED_OUT, is_gone};
 use symbiote_engine::{
-    Lease, Origin, Plan, RUNNER, Snapshot, forget_closed, open_copies, open_runs, storage_home,
+    BudgetStop, Lease, Origin, Plan, RUNNER, Snapshot, forget_closed, open_copies, open_runs,
+    storage_home,
 };
 
 const TOOL: &str = "/usr/local/sbin/copy";
@@ -995,16 +996,22 @@ pub fn check_slots(machine: &dyn Machine, project: &str) -> Result<usize> {
     Ok(slots)
 }
 
-fn turn(machine: &dyn Machine, need: u64) -> Result<Turn> {
+fn turn(machine: &dyn Machine, need: u64, stop: fn() -> bool) -> Result<Turn> {
     let home = machine.check_home()?;
     let turns = symbiote_engine::check_turns()?;
     assert!((1..=WORKERS_MAX).contains(&turns));
     assert!(need > 0);
     let mut held = None;
     for _ in 0..TURN_POLLS_MAX {
+        if stop() {
+            return Err(BudgetStop::CANCELLED.into());
+        }
         if held.is_none() {
             let usable = usable_bytes(machine.check_room().1);
             held = claim(&home, turns, usable, need)?;
+        }
+        if stop() {
+            return Err(BudgetStop::CANCELLED.into());
         }
         if let Some(mut turn) = held.take() {
             if starts(machine, &home, turns, &mut turn, need)? {
@@ -1088,6 +1095,7 @@ fn sized(
     root: &Path,
     reach: Reach,
     alone: bool,
+    stop: fn() -> bool,
 ) -> Result<ControlFlow<Result<Vec<u8>>>> {
     assert!(root.join(RUNNER).is_file());
     let home = machine.check_home()?;
@@ -1097,7 +1105,7 @@ fn sized(
         let peak = project_peak(&home, &plan.project, reach)?;
         check_need(peak, usable_bytes(machine.check_room().1))
     };
-    let turn = turn(machine, need)?;
+    let turn = turn(machine, need, stop)?;
     let files = archive(root)?;
     assert!(!files.is_empty());
     let name = check_name(&plan.project, turn.place);
@@ -1144,9 +1152,13 @@ pub(crate) fn check(
     plan: &Plan,
     root: &Path,
     reach: Reach,
+    stop: fn() -> bool,
 ) -> Result<Vec<u8>> {
     assert!(root.join(RUNNER).is_file());
     assert!((reach as usize) < REACHES);
+    if stop() {
+        return Err(BudgetStop::CANCELLED.into());
+    }
     let _build = if plan.recipe.build.is_empty() {
         None
     } else {
@@ -1156,9 +1168,9 @@ pub(crate) fn check(
         Some(build)
     };
     let alone = plan.recipe.is_patient && reach == Reach::Named;
-    match sized(machine, plan, root, reach, alone)? {
+    match sized(machine, plan, root, reach, alone, stop)? {
         ControlFlow::Break(output) => output,
-        ControlFlow::Continue(()) => match sized(machine, plan, root, reach, true)? {
+        ControlFlow::Continue(()) => match sized(machine, plan, root, reach, true, stop)? {
             ControlFlow::Break(output) => output,
             ControlFlow::Continue(()) => unreachable!("alone check asked to rerun"),
         },

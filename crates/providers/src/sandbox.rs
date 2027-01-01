@@ -29,7 +29,7 @@ pub trait Sandbox: Send {
     }
 }
 
-pub struct Local(pub &'static dyn Machine);
+pub struct Local(pub &'static dyn Machine, pub fn() -> bool);
 
 impl Sandbox for Local {
     fn run(&mut self, plan: &Plan, root: &Path) -> Result<Vec<u8>> {
@@ -41,7 +41,7 @@ impl Sandbox for Local {
     fn run_for(&mut self, plan: &Plan, root: &Path, reach: Reach) -> Result<Vec<u8>> {
         assert!(root.is_absolute());
         assert!(!plan.base.head.is_empty());
-        machine::check(self.machine(), plan, root, reach)
+        machine::check(self.machine(), plan, root, reach, self.1)
     }
 
     fn machine(&self) -> &dyn Machine {

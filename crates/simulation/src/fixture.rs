@@ -201,7 +201,7 @@ const BASICS: [Scene; 6] = [
     ("concurrent work", recovery::queue_replay),
 ];
 
-const SCENES: [Scene; 85] = [
+const SCENES: [Scene; 86] = [
     ("git objects", objects::replay),
     ("subprocess pipes", pipes::replay),
     ("broken base", broken_base::replay),
@@ -211,6 +211,7 @@ const SCENES: [Scene; 85] = [
     ("resolved update", preview::replay),
     ("sealed update", preview::sealing),
     ("service", service::replay),
+    ("switched stops model", service::switched_stops_model),
     ("project spending", service::project_spending),
     ("interrupted bug", resume::interrupted_replay),
     ("saved repair limits", resume::saved_limits),

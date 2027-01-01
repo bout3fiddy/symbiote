@@ -149,6 +149,7 @@ pub(super) fn replay() -> Result<()> {
         plays.try_for_each(|play| play.expect("a scene stopped"))
     })?;
     leaves()?;
+    leaves_unfinished()?;
     without_value()
 }
 
@@ -212,6 +213,67 @@ fn leaves() -> Result<()> {
         assert_eq!(booked(dir.path())?, (price, 0));
         Ok(())
     })
+}
+
+fn leaves_unfinished() -> Result<()> {
+    let profile = resolve(GLM).context("missing model")?;
+    let origin = origin();
+    for answer in [Cut, Status(502)] {
+        LEAVES.store(false, Ordering::Release);
+        let dir = tempdir()?;
+        let pace = Pace::at(dir.path(), now_ms()?)?;
+        let (mut model, listener) = wire(&pace, keys(), || LEAVES.load(Ordering::Acquire));
+        thread::scope(|scope| {
+            let server = scope.spawn(move || -> Result<()> {
+                let call = listener.recv_timeout(Duration::from_secs(30))?;
+                LEAVES.store(true, Ordering::Release);
+                reply(call.send, answer)?;
+                if let Ok(look) = listener.recv_timeout(Duration::from_secs(5)) {
+                    status(look.send, 200, r#"{"data":[],"has_more":false}"#)?;
+                }
+                Ok(())
+            });
+            let (outcome, spent) = ask(&mut model, profile, &origin);
+            drop(model);
+            server.join().expect("the provider stopped")?;
+            let error = outcome.err().context("failed call succeeded")?;
+            assert_eq!(error.downcast_ref(), Some(&BudgetStop::CANCELLED));
+            assert!(!error.is::<Fault>());
+            assert!(spent.is_some());
+            Ok::<_, anyhow::Error>(())
+        })?;
+    }
+    LEAVES.store(false, Ordering::Release);
+    let dir = tempdir()?;
+    let pace = Pace::at(dir.path(), now_ms()?)?;
+    let play = move |req: http::Request<SendBody<'_>>, _: MiddlewareNext<'_>| {
+        if req.method() == "POST" {
+            LEAVES.store(true, Ordering::Release);
+            return Err(ureq::Error::ConnectionFailed);
+        }
+        Ok(http::Response::builder()
+            .status(200)
+            .header("Content-Type", "application/json")
+            .body(Body::builder().data(r#"{"data":[],"has_more":false}"#))
+            .expect("list response"))
+    };
+    let config = Agent::config_builder()
+        .http_status_as_error(false)
+        .middleware(play)
+        .build();
+    let mut model = Boundless::over(
+        "https://example.invalid/v1",
+        keys(),
+        &pace,
+        || LEAVES.load(Ordering::Acquire),
+        config.into(),
+    );
+    let (outcome, spent) = ask(&mut model, profile, &origin);
+    let error = outcome.err().context("transport error succeeded")?;
+    assert_eq!(error.downcast_ref(), Some(&BudgetStop::CANCELLED));
+    assert!(!error.is::<Fault>());
+    assert!(spent.is_some());
+    Ok(())
 }
 
 fn keys() -> Keys {

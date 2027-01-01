@@ -387,12 +387,12 @@ fn check_own_limit(plan: &Plan, path: &Path) -> Result<()> {
     fs::create_dir(&home)?;
     OWN_CALLS.store(0, Ordering::SeqCst);
     let before = check_slots(&OwnLimit, &plan.project)?;
-    let output = Local(&OwnLimit).run(plan, path)?;
+    let output = Local(&OwnLimit, || false).run(plan, path)?;
     assert!(output.is_empty());
     assert_eq!(OWN_CALLS.load(Ordering::SeqCst), 2);
     assert_eq!(check_slots(&OwnLimit, &plan.project)?, before);
     assert_eq!(peak_slots(&home)?, [0, 0, 7_650_410_496, 0]);
-    let output = Local(&OwnLimit).run(plan, path)?;
+    let output = Local(&OwnLimit, || false).run(plan, path)?;
     assert!(output.is_empty());
     assert_eq!(OWN_CALLS.load(Ordering::SeqCst), 4);
     assert_eq!(check_slots(&OwnLimit, &plan.project)?, before);
@@ -464,7 +464,7 @@ fn check_solo(plan: &Plan, path: &Path) -> Result<()> {
     }
     let mut patient = plan.clone();
     patient.recipe = plan.recipe.patient();
-    let mut local = Local(&SoloPlace);
+    let mut local = Local(&SoloPlace, || false);
     for (current, reach) in [
         (plan, Reach::Named),
         (plan, Reach::Named),
@@ -587,7 +587,7 @@ fn check_reach(plan: &Plan, snapshot: &symbiote_engine::Snapshot) -> Result<()> 
     };
     let mut sheet = Sheet::default();
     let reply = symbiote_providers::check_sandbox(
-        &mut Local(&ProbePeak),
+        &mut Local(&ProbePeak, || false),
         &Step::Prove(claim),
         plan,
         snapshot,
@@ -606,7 +606,7 @@ fn check_reach(plan: &Plan, snapshot: &symbiote_engine::Snapshot) -> Result<()> 
             turn: 0,
             saw_third: false,
         },
-        sandbox: Ready(Local(&ProbePeak)),
+        sandbox: Ready(Local(&ProbePeak, || false)),
     };
     let reply = team.execute(&Step::Simulate(slice), plan, snapshot, &mut sheet)?;
     assert_eq!(reply, Reply::Simulate(Verdict::Skipped));
@@ -682,7 +682,7 @@ pub(super) fn oom_backoff() -> Result<()> {
         std::thread::scope(|scope| {
             for _ in 0..count {
                 scope.spawn(|| {
-                    let output = Local(&Pressure).run(&plan, path);
+                    let output = Local(&Pressure, || false).run(&plan, path);
                     if count == 1 {
                         output.expect("a lone check");
                     } else {
@@ -722,6 +722,145 @@ pub(super) fn oom_backoff() -> Result<()> {
     check_own_limit(&plan, path)?;
     check_solo(&plan, path)?;
     check_reach(&plan, &snapshot)?;
+    check_cancelled(&plan, path)?;
     check_reports();
+    Ok(())
+}
+
+struct StopTurn;
+
+static STOP_TURN_FLAG: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static STOP_TURN_CALLS: AtomicUsize = AtomicUsize::new(0);
+
+impl Machine for StopTurn {
+    fn check_home(&self) -> Result<std::path::PathBuf> {
+        Ok(std::env::temp_dir().join(format!("check-stop-turn-{}", std::process::id())))
+    }
+
+    fn check_room(&self) -> (u64, u64) {
+        (10_737_418_240, 10_737_418_240)
+    }
+
+    fn call(
+        &self,
+        args: &[&str],
+        _input: Vec<u8>,
+        _kept: [usize; 2],
+        _secs: u64,
+    ) -> Result<process::Ran> {
+        if args[0] == "check" {
+            STOP_TURN_CALLS.fetch_add(1, Ordering::SeqCst);
+        }
+        Ok(machine_verb(args[0]))
+    }
+}
+
+struct StopOom;
+
+static STOP_OOM_FLAG: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static STOP_OOM_CALLS: AtomicUsize = AtomicUsize::new(0);
+
+impl Machine for StopOom {
+    fn check_home(&self) -> Result<std::path::PathBuf> {
+        Ok(std::env::temp_dir().join(format!("check-stop-oom-{}", std::process::id())))
+    }
+
+    fn check_room(&self) -> (u64, u64) {
+        (10_737_418_240, 10_737_418_240)
+    }
+
+    fn call(
+        &self,
+        args: &[&str],
+        _input: Vec<u8>,
+        _kept: [usize; 2],
+        _secs: u64,
+    ) -> Result<process::Ran> {
+        if args[0] != "check" {
+            return Ok(machine_verb(args[0]));
+        }
+        STOP_OOM_CALLS.fetch_add(1, Ordering::SeqCst);
+        STOP_OOM_FLAG.store(true, Ordering::Release);
+        let text = "symbiote:started\n\nsymbiote:memory 1073741824 1073741824 0\n";
+        Ok(process::Ran {
+            code: process::KILLED,
+            size: text.len(),
+            head: text.into(),
+            tail: vec![],
+        })
+    }
+}
+
+fn check_cancelled(plan: &Plan, path: &Path) -> Result<()> {
+    use std::io::Write;
+    use symbiote_core::schedule::{CHECK_MARGIN_BYTES, CheckPlace};
+    use symbiote_engine::{BudgetStop, Lease};
+    use symbiote_providers::sandbox::Local;
+
+    let home = StopTurn.check_home()?;
+    let _ = fs::remove_dir_all(&home);
+    fs::create_dir(&home)?;
+    STOP_TURN_FLAG.store(false, Ordering::Release);
+    STOP_TURN_CALLS.store(0, Ordering::SeqCst);
+    let usable = 10_737_418_240 - CHECK_MARGIN_BYTES;
+    let mut file0 = fs::File::options()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(home.join("check-0.lock"))?;
+    let held0 = Lease::of(file0.try_clone()?)?.context("missing lock 0")?;
+    file0.write_all(
+        &CheckPlace {
+            ticket: 1,
+            bytes: usable,
+            is_running: true,
+        }
+        .save(),
+    )?;
+    let turns = symbiote_engine::check_turns()?;
+    let lock1 = home.join("check-1.lock");
+    let outcome = std::thread::scope(|scope| {
+        let worker = scope
+            .spawn(|| Local(&StopTurn, || STOP_TURN_FLAG.load(Ordering::Acquire)).run(plan, path));
+        if turns > 1 {
+            idle::until("check slot claimed", || {
+                fs::File::open(&lock1)
+                    .ok()
+                    .and_then(|file| Lease::of(file).ok())
+                    .is_some_and(|lease| lease.is_none())
+            })?;
+        } else {
+            std::thread::sleep(Duration::from_millis(200));
+        }
+        STOP_TURN_FLAG.store(true, Ordering::Release);
+        Ok::<_, anyhow::Error>(worker.join().expect("turn worker"))
+    })?;
+    let error = outcome.expect_err("cancelled turn ran");
+    assert_eq!(error.downcast_ref(), Some(&BudgetStop::CANCELLED));
+    assert_eq!(STOP_TURN_CALLS.load(Ordering::SeqCst), 0);
+    if turns > 1 {
+        let free = Lease::of(fs::File::open(&lock1)?)?;
+        assert!(free.is_some(), "check-1.lock stayed held after stop");
+    }
+    drop(held0);
+    fs::remove_dir_all(&home)?;
+    check_cancelled_oom(plan, path)
+}
+
+fn check_cancelled_oom(plan: &Plan, path: &Path) -> Result<()> {
+    use symbiote_engine::BudgetStop;
+    use symbiote_providers::sandbox::Local;
+
+    let home = StopOom.check_home()?;
+    let _ = fs::remove_dir_all(&home);
+    fs::create_dir(&home)?;
+    STOP_OOM_FLAG.store(false, Ordering::Release);
+    STOP_OOM_CALLS.store(0, Ordering::SeqCst);
+    let outcome = Local(&StopOom, || STOP_OOM_FLAG.load(Ordering::Acquire)).run(plan, path);
+    let error = outcome.expect_err("cancelled oom retry ran");
+    assert_eq!(error.downcast_ref(), Some(&BudgetStop::CANCELLED));
+    assert_eq!(STOP_OOM_CALLS.load(Ordering::SeqCst), 1);
+    fs::remove_dir_all(&home)?;
     Ok(())
 }
