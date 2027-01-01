@@ -10,7 +10,7 @@ use symbiote_engine::{Basis, PLACES_BYTES_MAX, Sheet};
 use symbiote_providers::budget;
 use symbiote_providers::catalog::{DEEPSEEK, GLM, GRANTS, INKLING, KIMI, MODELS, tier};
 
-const POOL_MILLI: u64 = 25_000;
+pub(super) const POOL_MILLI: u64 = 25_000;
 
 fn portion(repo: &Repo, now: u64) -> Result<symbiote_core::share::Earnings> {
     assert!(now > 0);
@@ -21,7 +21,7 @@ fn portion(repo: &Repo, now: u64) -> Result<symbiote_core::share::Earnings> {
     Ok(money)
 }
 
-fn bill(repo: &Repo, id: u64, when: u64, charge: &str) -> Result<()> {
+pub(super) fn bill(repo: &Repo, id: u64, when: u64, charge: &str) -> Result<()> {
     budget::index_days(&repo.state_dir)?;
     let sql = "INSERT INTO request (key, project, run, attempt, model, refusals, at_ms,
         closes_ms, ended_ms, settled_ms, charge)
@@ -35,7 +35,7 @@ fn bill(repo: &Repo, id: u64, when: u64, charge: &str) -> Result<()> {
     })
 }
 
-fn charge(repo: &Repo, id: u64, when: u64, amount: u64, result: &str) -> Result<()> {
+pub(super) fn charge(repo: &Repo, id: u64, when: u64, amount: u64, result: &str) -> Result<()> {
     bill(
         repo,
         id,
@@ -578,7 +578,7 @@ pub(super) fn credits() -> Result<()> {
     check_shuffled(case, now)
 }
 
-fn funded(repo: &Repo, held: &mut Held, crew: &Hunters) -> Result<Task> {
+pub(super) fn funded(repo: &Repo, held: &mut Held, crew: &Hunters) -> Result<Task> {
     let mut controller = Controller {
         repo,
         options: Options {

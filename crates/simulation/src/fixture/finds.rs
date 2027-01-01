@@ -1,9 +1,11 @@
 mod field;
+mod special;
 use super::hunt::{Crew, PASSING, files, found, nothing, one, told_otherwise, work};
 use super::intent::{commit, cut_off, ends, killed, listed, quarters, revive};
 use super::standings::{record, stage};
 use super::told::symbiote;
 use super::*;
+pub(super) use special::replay as special_hunt;
 use symbiote_core::line::{Kind, Rank};
 use symbiote_core::{Lens, Severity};
 use symbiote_engine::line::{Body, Progress};

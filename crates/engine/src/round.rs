@@ -243,7 +243,7 @@ impl<'a> Controller<'a> {
         let first = look.fresh(due);
         for rank in [Rank::Urgent, Rank::Report, Rank::Asked, Rank::Own] {
             if rank == Rank::Own
-                && first.is_none_or(|first| first > rank)
+                && first.is_none_or(|first| first >= rank)
                 && due.is_none_or(|(_, r, _)| r >= rank)
                 && let Some(round) = self.funded(&look, hunters, ground).unwrap_or_else(|error| {
                     eprintln!("Left the funded search out: {error:#}");
@@ -347,16 +347,21 @@ impl<'a> Controller<'a> {
         known: &mut Ground<'a>,
     ) -> Result<Option<Round>> {
         let options = &self.options;
+        let blocks = |row: &Waiting| {
+            !row.is_behind
+                && row.kind <= Kind::Bug
+                && (row.rank == Rank::Report
+                    || row.kind == Kind::Bug
+                        && row
+                            .harm
+                            .is_none_or(|harm| harm >= symbiote_core::Severity::High))
+        };
         if !look.can_hunt
             || options.only_requested
             || hunters.is_empty()
             || options.turn == Some(Stage::Fix)
             || look.late[Slot::Front as usize]
-            || look
-                .line
-                .waiting
-                .iter()
-                .any(|row| row.kind == Kind::Bug && !row.is_behind)
+            || look.line.waiting.iter().any(blocks)
             || !look.line.seats.has(Action::Hunt)
         {
             return Ok(None);

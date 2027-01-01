@@ -203,7 +203,7 @@ const BASICS: [Scene; 6] = [
     ("concurrent work", recovery::queue_replay),
 ];
 
-const SCENES: [Scene; 91] = [
+const SCENES: [Scene; 92] = [
     ("git objects", objects::replay),
     ("subprocess pipes", pipes::replay),
     ("broken base", broken_base::replay),
@@ -283,6 +283,7 @@ const SCENES: [Scene; 91] = [
     ("legacy critical rest", refused::legacy),
     ("overruled tests", overruled::replay),
     ("several finds", finds::replay),
+    ("special hunt", finds::special_hunt),
     ("rules of the whole application", whole::replay),
     ("rules in books", books::replay),
     ("missing rules by action", books::actions),
@@ -559,6 +560,7 @@ pub fn end_to_end() -> Result<()> {
         "blame",
         "scarce price",
         "narrowed second review",
+        "special hunt",
     ] {
         let choice = Choice {
             runtime: Runtime::Bun,
