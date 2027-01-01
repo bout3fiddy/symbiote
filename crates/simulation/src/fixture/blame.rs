@@ -661,7 +661,9 @@ fn older_fix_guilty() -> Result<()> {
 
 fn open_verdicts() -> Result<()> {
     open_moved_and_broken()?;
-    open_created_target_and_tests()
+    open_created_target_and_tests()?;
+    later_edit_merges()?;
+    overlap_stays_open()
 }
 
 fn open_moved_and_broken() -> Result<()> {
@@ -777,6 +779,65 @@ fn open_created_target_and_tests() -> Result<()> {
     let rows = blame_rows(&repo)?;
     assert!(rows.contains(&json!({"bug": bug_new, "fix": 10, "seen": "open", "why": "moved"})));
     assert!(rows.contains(&json!({"bug": bug_test, "fix": 11, "seen": "open", "why": "tests"})));
+    Ok(())
+}
+
+fn later_edit_merges() -> Result<()> {
+    let dir = tempdir()?;
+    let old = "def one():\n    return 1\n\n\ndef two():\n    return 2\n";
+    let repo = py_repo(dir.path(), old)?;
+    let base = repo.base()?;
+    let now = symbiote_engine::now_ms()?;
+    let first = add_bug_row(&repo, "app.py", "first", "assert True\n", now - 30_000)?;
+    let sha = commit_file(&repo, "app.py", &old.replace("1", "99"), "fix")?;
+    let fix = landed_fix(10, Some(first), "app.py", &sha, now - 25_000, WRITER_A);
+    keep_fix(&repo, &base, fix)?;
+    let later = old.replace("1", "99").replace("two", "three");
+    commit_file(&repo, "app.py", &later, "later edit")?;
+    let parent = format!("{sha}^");
+    let limit = symbiote_engine::SOURCE_BYTES_MAX;
+    let patch = repo.bytes(&["diff", &parent, &sha, "--", "app.py"], vec![], limit)?;
+    let strict = repo.bytes(&["apply", "--reverse", "--check", "-"], patch, limit);
+    assert!(strict.is_err());
+    idle::prepare(&repo)?;
+    let probe = "from app import one\nassert one() == 1\n";
+    let bug = add_bug_row(&repo, "app.py", "one", probe, now - 10_000)?;
+    open_proof(&repo, (20, bug), ("app.py", "one", probe), now - 9_000)?;
+    let due = repo.blame_due(&[])?.context("expected merged blame")?;
+    let body = String::from_utf8(fixture_bytes(due.snapshot.path().join("app.py"))?)?;
+    assert_eq!(body, old.replace("two", "three"));
+    drop(due);
+    SPY.reset();
+    assert!(matches!(run_one(&repo)?, Heard::Done));
+    let row = json!({"bug": bug, "fix": 10, "seen": "pass", "why": Value::Null});
+    assert_eq!(blame_rows(&repo)?, vec![row]);
+    Ok(())
+}
+
+fn overlap_stays_open() -> Result<()> {
+    let dir = tempdir()?;
+    let repo = py_repo(dir.path(), "def one():\n    return 1\n")?;
+    commit_file(&repo, "a_util.py", "SIZE = 1\n", "util")?;
+    let base = repo.base()?;
+    let now = symbiote_engine::now_ms()?;
+    let first = add_bug_row(&repo, "app.py", "first", "assert True\n", now - 30_000)?;
+    fs::write(repo.root.join("a_util.py"), "SIZE = 2\n")?;
+    repo.git(&["add", "-f", "--", "a_util.py"])?;
+    let sha = commit_file(&repo, "app.py", "def one():\n    return 2\n", "fix both")?;
+    let fix = landed_fix(10, Some(first), "app.py", &sha, now - 25_000, WRITER_A);
+    let changed = &["a_util.py", "app.py"];
+    keep_fix(&repo, &base, FixTrace { changed, ..fix })?;
+    commit_file(&repo, "app.py", "def one():\n    return 3\n", "overlap")?;
+    let bug = add_bug_row(&repo, "app.py", "one", "assert False\n", now - 10_000)?;
+    open_proof(
+        &repo,
+        (20, bug),
+        ("app.py", "one", "assert False\n"),
+        now - 9_000,
+    )?;
+    assert!(repo.blame_due(&[])?.is_none());
+    let row = json!({"bug": bug, "fix": 10, "seen": "open", "why": "moved"});
+    assert_eq!(blame_rows(&repo)?, vec![row]);
     Ok(())
 }
 

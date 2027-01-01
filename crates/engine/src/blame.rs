@@ -1,12 +1,13 @@
 use crate::acceptance::sha as is_commit;
 use crate::journal::WINDOW_MAX;
 use crate::replay::{SKIP_MAX, Truth, is_transient};
-use crate::{Base, Plan, Repo, Runtime, Snapshot, now_ms};
+use crate::{Base, Plan, Repo, Runtime, SOURCE_BYTES_MAX, Snapshot, now_ms};
 use anyhow::Result;
 use rusqlite::Connection;
 use std::cmp::Reverse;
 use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
 use symbiote_core::Claim;
 
 const FIXES_MAX: usize = 3;
@@ -335,7 +336,7 @@ impl Repo {
         let Some((base, runtime, claim)) = parse_bug(bug) else {
             return Ok(Prepared::Open("gone"));
         };
-        if !is_commit(&fix.sha) || !self.has(&fix.sha, &base.head) {
+        if !is_commit(&base.head) || !is_commit(&fix.sha) || !self.has(&fix.sha, &base.head) {
             return Ok(Prepared::Open("apart"));
         }
         let built = (|| -> Result<(Plan, Snapshot)> {
@@ -359,7 +360,8 @@ impl Repo {
         if sources.is_empty() {
             return Ok(Prepared::Open("tests"));
         }
-        let reverted = crate::simulator::revert(self, snapshot.path(), &fix.sha, &sources);
+        let commits = (plan.base.head.as_str(), fix.sha.as_str());
+        let reverted = self.undo(snapshot.path(), commits, &sources);
         if !reverted || !snapshot.path().join(&plan.target).is_file() {
             return Ok(Prepared::Open("moved"));
         }
@@ -370,6 +372,30 @@ impl Repo {
             plan,
             snapshot,
         })))
+    }
+
+    fn undo(&self, root: &Path, (head, fix): (&str, &str), sources: &[&str]) -> bool {
+        assert!(is_commit(head));
+        assert!(is_commit(fix));
+        assert!(!sources.is_empty());
+        if crate::simulator::revert(self, root, fix, sources) {
+            return true;
+        }
+        let parent = format!("{fix}^");
+        let merge = |path: &&str| {
+            if !root.join(path).is_file() {
+                return None;
+            }
+            let sides = [head, fix, parent.as_str()];
+            let [ours, base, theirs] = sides.map(|at| format!("{at}:{path}"));
+            let args = ["merge-file", "-p", "--object-id", &ours, &base, &theirs];
+            self.bytes(&args, vec![], SOURCE_BYTES_MAX).ok()
+        };
+        let merged: Option<Vec<_>> = sources.iter().map(merge).collect();
+        merged.is_some_and(|files| {
+            let mut pairs = sources.iter().zip(files);
+            pairs.all(|(path, body)| std::fs::write(root.join(path), body).is_ok())
+        })
     }
 
     pub fn blamed(&self, blame: &Blame, seen: Truth, why: Option<&'static str>) -> Result<()> {
