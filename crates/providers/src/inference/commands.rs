@@ -64,7 +64,7 @@ impl Batch {
     }
 }
 
-fn stage(who: &str) -> &'static str {
+pub(super) fn stage(who: &str) -> &'static str {
     let first = who.split(['_', ' ', '+']).next();
     let stages = [
         "plan", "simulate", "read", "derive", "find", "baseline", "hunt", "prove", "judge",

@@ -49,7 +49,11 @@ fn context_policy() -> Result<()> {
         messages: &[escaped],
         ..request
     };
-    assert!(encode(full).is_err());
+    let overflow = encode(full).expect_err("oversized escaped request accepted");
+    assert_eq!(
+        overflow.downcast_ref::<symbiote_core::dispatch::Fault>(),
+        Some(&symbiote_core::dispatch::Fault::ContextOverflow)
+    );
     Ok(())
 }
 

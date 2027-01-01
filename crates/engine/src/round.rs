@@ -1773,18 +1773,28 @@ impl Round {
     ) -> Result<Record> {
         assert!(self.ticket.proposal.is_none());
         let (id, ticket) = (self.ticket.id, self.ticket.clone());
-        let advanced = matches!(self.next.step, Step::Hunt | Step::Repair(_))
+        let terminal = error
+            .downcast_ref::<symbiote_core::dispatch::Fault>()
+            .is_some_and(symbiote_core::dispatch::Fault::is_terminal);
+        let advanced = !terminal
+            && matches!(self.next.step, Step::Hunt | Step::Repair(_))
             && error.is::<symbiote_core::dispatch::Fault>()
             && sheet
                 .meter
                 .calls
                 .iter()
                 .any(|call| call.finish_reason.as_deref() == Some("tool_calls"));
-        let by = match &sheet.shared {
-            Some(_) => CutOff::Paused(now_ms()?),
-            None if advanced => CutOff::Stopped,
-            None => BudgetStop::cut_off(error)?,
+        let by = if terminal {
+            CutOff::Unfit
+        } else {
+            match &sheet.shared {
+                Some(_) => CutOff::Paused(now_ms()?),
+                None if advanced => CutOff::Stopped,
+                None => BudgetStop::cut_off(error)?,
+            }
         };
+        assert!(!terminal || !advanced);
+        assert!(!terminal || by == CutOff::Unfit);
         let run = controller.repo.change(|db| {
             state::measured(db, &self.plan, &mut sheet)?;
             if let Some(command) = sheet.shared.take() {

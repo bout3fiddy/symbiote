@@ -25,7 +25,11 @@ const NEVER: usize = usize::MAX;
 const TOKENS: (u32, u32, u32) = (1_000, 800, 7);
 const EARLIER_MS: u64 = 9_000;
 const LAG_MS: u64 = 3_000;
-const BODY_BYTES_MAX: usize = 1 << 20;
+const BODY_BYTES_MAX: usize = 2 << 20;
+const CTX_400_CODE: &str =
+    r#"{"error":{"code":"context_length_exceeded","message":"too many tokens"}}"#;
+const CTX_400_MSG: &str =
+    r#"{"error":{"type":"invalid_request_error","message":"maximum context length is 1048576"}}"#;
 static LEAVES: AtomicBool = AtomicBool::new(false);
 
 #[derive(Clone, Copy, Debug)]
@@ -34,8 +38,9 @@ enum Answer {
     Unpriced,
     Cut,
     Status(u16),
+    Rejected(u16, &'static str),
 }
-use Answer::{Cut, Status, Unpriced, Whole};
+use Answer::{Cut, Rejected, Status, Unpriced, Whole};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum End {
@@ -124,6 +129,7 @@ pub(super) fn replay() -> Result<()> {
         ..scene(Status(502), 1, Stops, false, true)
     };
     let asks = |code, fault| scene(Status(code), NEVER, Asks(fault), false, false);
+    let refused = |code, body, fault| scene(Rejected(code, body), NEVER, Asks(fault), false, false);
     let scenes = [
         scene(Whole, NEVER, Answered, true, false),
         scene(Unpriced, 1, Answered, false, true),
@@ -139,6 +145,14 @@ pub(super) fn replay() -> Result<()> {
         asks(401, Fault::RateLimited(600)),
         asks(402, Fault::RateLimited(600)),
         asks(400, Fault::UnsupportedHistory),
+        asks(413, Fault::ContextOverflow),
+        refused(400, CTX_400_CODE, Fault::ContextOverflow),
+        refused(400, CTX_400_MSG, Fault::ContextOverflow),
+        refused(
+            400,
+            r#"{"error":{"code":"invalid_request"}}"#,
+            Fault::UnsupportedHistory,
+        ),
     ];
     thread::scope(|scope| {
         let plays: Vec<_> = scenes
@@ -352,13 +366,20 @@ fn converse(model: &mut Boundless<'_>, pace: &Pace, home: &Path, scene: &Scene) 
     let usage = reply.map_or(spent.unwrap_or_default(), |reply| reply.usage);
     let paid = scene.is_priced.then_some(price);
     assert_eq!(usage.estimated_nano_usd, paid);
-    let is_sent = !matches!(scene.answer, Status(400..=402 | 429));
+    let is_sent = !matches!(
+        scene.answer,
+        Status(400..=402 | 413 | 429) | Rejected(400..=402 | 413 | 429, _)
+    );
     assert_eq!(usage.request, is_sent.then_some(1));
     let booked = |home: &Path| booked_with(home, &Pace::at(home, pace.now_ms()?)?);
     let paid = paid.unwrap_or_default();
     assert_eq!(booked(home)?, (paid, u32::from(scene.is_open)));
     let held = pace.send(GLM, Some(&origin))?;
-    let waits = scene.is_open || matches!(scene.answer, Status(401 | 402 | 429));
+    let waits = scene.is_open
+        || matches!(
+            scene.answer,
+            Status(401 | 402 | 429) | Rejected(401 | 402 | 429, _)
+        );
     assert_eq!(held.is_err(), waits, "asked again blindly");
     if let Ok(other) = held {
         pace.settle(&other, &Charge::Refused)?;
@@ -475,6 +496,7 @@ fn reply(send: SyncSender<http::Response<Body>>, answer: Answer) -> Result<()> {
         Whole | Unpriced => format!("data: {text}\n\ndata: {last}\n\ndata: [DONE]\n\n"),
         Cut => format!("data: {text}\n\n"),
         Status(code) => return status(send, code, "8 requests at once"),
+        Rejected(code, body) => return status(send, code, body),
     };
     let reply = http::Response::builder()
         .header("Content-Type", "text/event-stream")

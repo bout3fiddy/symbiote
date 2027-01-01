@@ -6,8 +6,9 @@ use symbiote_core::share::strongest;
 use symbiote_providers::budget;
 use symbiote_providers::catalog::{GRANTS, MODELS, tier};
 
-const MAP_WARN: &str = "Stop reading new areas. Take your strongest suspicion, write its test and \
-    run it now. Read on only for what that test needs.";
+const MAP_WARN: &str = "Finish your strongest lead and run its probe while room remains.";
+const MAP_WARN_LEGACY: &str = "Stop reading new areas. Take your strongest suspicion, write its \
+    test and run it now. Read on only for what that test needs.";
 const ORDINARY_WARN: &str = "are left in this conversation.";
 const FINISH: &str = "You are out of turns or context.";
 const ROUTE_RULE: &str = "Take one route at a time through real usage: name the suspicion and \
@@ -16,6 +17,7 @@ const CLIP_CMD: &str = "printf '%040000d\\n' 0";
 
 pub(in crate::fixture) fn replay() -> Result<()> {
     assert!(!MAP_WARN.is_empty());
+    assert!(!MAP_WARN_LEGACY.is_empty());
     assert!(!ROUTE_RULE.is_empty());
     parts(&[
         prompt,
@@ -23,13 +25,18 @@ pub(in crate::fixture) fn replay() -> Result<()> {
         ordinary_warning,
         turn_warning,
         probe_across_warning,
+        super::special_context::byte_thresholds,
+        super::special_context::resume_and_corrections,
+        super::special_context::wire_batch_safety,
+        super::special_context::checkpoint_and_repair_bounds,
+        super::special_context::controller_terminal_rejection,
         trial,
         cost_swap,
         gate,
     ])
 }
 
-fn setup(root: &Path, case: Sample, pool: u64) -> Result<Repo> {
+pub(super) fn setup(root: &Path, case: Sample, pool: u64) -> Result<Repo> {
     assert!(pool > 0);
     let repo = init(root, case)?;
     charge(&repo, 1, now_ms()? - 1000, pool, "dry")?;
@@ -65,7 +72,7 @@ fn byte_warning() -> Result<()> {
     let dir = tempdir()?;
     let case = sample(Runtime::Bun);
     let repo = setup(dir.path(), case, POOL_MILLI)?;
-    let mut hunts = vec![json!({"command": CLIP_CMD}); 28];
+    let mut hunts = vec![json!({"command": CLIP_CMD}); 53];
     hunts.push(nothing());
     let mut crew = team(&hunts, "supported")?;
     let mut held = Held::new();
@@ -80,7 +87,12 @@ fn byte_warning() -> Result<()> {
         .iter()
         .position(|call| call.messages.contains(MAP_WARN))
         .context("missing map byte warning")?;
-    assert!(warn_at > 0 && warn_at < 18, "warned late at {warn_at}");
+    let finish_at = asked
+        .iter()
+        .position(|call| call.messages.contains(FINISH))
+        .context("missing forced finish")?;
+    assert!((44..=48).contains(&warn_at), "warned at {warn_at}");
+    assert!((50..=53).contains(&finish_at), "finished at {finish_at}");
     assert!(!asked[warn_at - 1].messages.contains(MAP_WARN));
     assert!(!asked[warn_at].messages.contains(FINISH));
     let last = &asked.last().context("no calls")?.messages;
@@ -115,7 +127,7 @@ fn turn_warning() -> Result<()> {
     let dir = tempdir()?;
     let case = sample(Runtime::Bun);
     let repo = setup(dir.path(), case, POOL_MILLI)?;
-    let mut hunts: Vec<_> = (0..61)
+    let mut hunts: Vec<_> = (0..240)
         .map(|at| json!({"command": format!(": turn {at}")}))
         .collect();
     hunts.push(nothing());
@@ -127,11 +139,25 @@ fn turn_warning() -> Result<()> {
         Some(Outcome::NoFinding)
     );
     let asked = &crew.model.asked;
-    assert_eq!(asked.len(), 62);
-    assert!(asked[..60].iter().all(|c| !c.messages.contains(MAP_WARN)));
-    assert!(asked[60].messages.contains(MAP_WARN));
-    assert_eq!(asked[61].messages.matches(MAP_WARN).count(), 1);
-    assert!(!asked[61].messages.contains(FINISH));
+    assert_eq!(asked.len(), 241);
+    assert!(
+        asked[..210]
+            .iter()
+            .all(|c| !c.messages.contains(MAP_WARN) && !c.messages.contains(FINISH))
+    );
+    assert!(asked[210].messages.contains(MAP_WARN));
+    assert!(!asked[210].messages.contains(FINISH));
+    assert!(
+        asked[211..240]
+            .iter()
+            .all(|c| c.messages.matches(MAP_WARN).count() == 1 && !c.messages.contains(FINISH))
+    );
+    assert!(asked[240].messages.contains(FINISH));
+    assert_eq!(asked[240].messages.matches(MAP_WARN).count(), 1);
+    ordinary_turn_warning()
+}
+
+fn ordinary_turn_warning() -> Result<()> {
     let other = tempdir()?;
     let plain = one(other.path())?;
     let mut ordinary: Vec<_> = (0..91)
@@ -160,10 +186,62 @@ fn turn_warning() -> Result<()> {
 }
 
 fn probe_across_warning() -> Result<()> {
-    let warn_calls = probe_crossing(13, MAP_WARN)?;
-    let finish_calls = probe_crossing(27, FINISH)?;
-    assert!(warn_calls > 13);
+    let warn_calls = probe_crossing(44, MAP_WARN)?;
+    let finish_calls = probe_crossing(51, FINISH)?;
+    probe_across_legacy_warning()?;
+    assert!(warn_calls > 44);
     assert!(finish_calls > warn_calls);
+    Ok(())
+}
+
+fn probe_across_legacy_warning() -> Result<()> {
+    let dir = tempdir()?;
+    let case = sample(Runtime::Bun);
+    let repo = setup(dir.path(), case, POOL_MILLI)?;
+    let plan = repo.plan_for_target(repo.discover(None)?, case.runtime, case.path, None, None)?;
+    let path = &plan.recipe.probe_path;
+    let write = format!("cat >{path} <<'END'\n{}\nEND", case.probe);
+    let run = plan.recipe.probe_command.join(" ");
+    let answer = json!({"finding":{"title":"upper bound","kind":"bug","target":case.path,
+        "severity":"critical"}});
+    let mut crew = team(
+        &[
+            json!({"command": write}),
+            json!({"command": run}),
+            Value::Null,
+        ],
+        "supported",
+    )?;
+    let mut held = Held::new();
+    let task = funded(&repo, &mut held, &crew)?;
+    let id = task.run;
+    assert_eq!(
+        act(&repo, &mut held, task, &mut crew)?,
+        Some(Outcome::Interrupted)
+    );
+    let raw = repo.read::<Value>(
+        "SELECT json(record) FROM talk WHERE run = ?1 AND who = 'hunt'",
+        [id],
+    )?;
+    let mut record = raw.into_iter().next().context("missing talk")?;
+    record["messages"]
+        .as_array_mut()
+        .context("missing messages")?
+        .push(json!({"User": MAP_WARN_LEGACY}));
+    let sql = "UPDATE talk SET record = ?2 WHERE run = ?1 AND who = 'hunt'";
+    assert_eq!(repo.write(sql, (id, record.to_string()))?, 1);
+    assert_eq!(
+        repo.write("UPDATE next SET after_ms = 0 WHERE run = ?1", [id])?,
+        1
+    );
+    let mut resume = team(&[answer], "supported")?;
+    let task = funded(&repo, &mut held, &resume)?;
+    assert_eq!(task.run, id);
+    assert_eq!(
+        act(&repo, &mut held, task, &mut resume)?,
+        Some(Outcome::Written)
+    );
+    assert_eq!(listed(&repo, Kind::Bug)?.len(), 1);
     Ok(())
 }
 

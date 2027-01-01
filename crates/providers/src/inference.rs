@@ -17,7 +17,7 @@ use crate::{
     },
 };
 use anyhow::{Context, Result, bail, ensure};
-use exchange::{Exchange, is_spent};
+use exchange::{Exchange, Limits, is_spent};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -81,9 +81,11 @@ pub fn ask(
     let job = (plan, step.action().context("no job")?, sheet.word, effort);
     let stand_in =
         |tried: &[String], meter: &Meter| next(job, (&writers, &without, round), (tried, meter));
+    let who = speaker(step)?;
     let task = Exchange {
         id,
-        who: &speaker(step)?,
+        who: &who,
+        limits: Limits::select(&who, plan),
         prefix: &prefix,
         effort,
         stand_in: &stand_in,
@@ -190,7 +192,7 @@ fn hunt(
 ) -> Result<Option<Claim>> {
     let is_mend = !stage["correction"].is_null();
     if let Some(own) = task.origin
-        && is_spent(own, task.who)?
+        && is_spent(own, task.who, task.limits)?
     {
         sheet.over.push(task.who.to_owned());
         return Ok(None);
@@ -878,6 +880,7 @@ pub fn check_reachability(
     let data = Exchange {
         id,
         who: "reach",
+        limits: Limits::ORDINARY,
         prefix: &prefix,
         effort,
         stand_in: &stand_in,

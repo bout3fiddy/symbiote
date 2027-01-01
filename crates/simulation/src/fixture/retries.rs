@@ -1,7 +1,8 @@
 use super::*;
 use Turn::{Answer, Fail, Read};
 use symbiote_core::dispatch::Fault::{
-    self, Capacity, Lost, RateLimited, Rejected, UnsupportedHistory,
+    self, Capacity, CheckpointTooLarge, ContextOverflow, Lost, RateLimited, Rejected,
+    UnsupportedHistory,
 };
 use symbiote_engine::{BudgetStop, Sheet};
 use symbiote_providers::{catalog::ERGO, model::Usage};
@@ -74,6 +75,13 @@ pub(super) fn replay(repo: &Repo) -> Result<()> {
     let paused = reply.err().context("went on without money")?;
     assert!(paused.is::<BudgetStop>());
     assert_eq!((model.asked.len(), sheet.meter.calls.len()), (1, 1));
+    for fault in [ContextOverflow, CheckpointTooLarge] {
+        let (model, sheet, reply) = hunt(&plan, &snapshot, vec![Fail(fault)])?;
+        let error = reply.err().context("terminal fault succeeded")?;
+        assert_eq!(error.downcast_ref::<Fault>(), Some(&fault));
+        assert_eq!((model.asked.len(), sheet.meter.calls.len()), (1, 1));
+        assert!(model.pauses.is_empty());
+    }
     Ok(())
 }
 

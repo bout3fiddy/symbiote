@@ -28,18 +28,34 @@ pub enum Fault {
     Capacity,
     RateLimited(u64),
     UnsupportedHistory,
+    ContextOverflow,
+    CheckpointTooLarge,
     Rejected,
+}
+
+impl Fault {
+    pub fn is_terminal(&self) -> bool {
+        let terminal = matches!(self, Self::ContextOverflow | Self::CheckpointTooLarge);
+        assert!(!terminal || !matches!(self, Self::Lost | Self::Capacity | Self::RateLimited(_)));
+        assert!(!terminal || *self != Self::UnsupportedHistory);
+        terminal
+    }
 }
 
 impl std::fmt::Display for Fault {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("the model gave no answer")
+        match self {
+            Self::ContextOverflow => f.write_str("context limit exceeded"),
+            Self::CheckpointTooLarge => f.write_str("checkpoint size limit exceeded"),
+            _ => f.write_str("the model gave no answer"),
+        }
     }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Decision {
     HandOver,
+    Stop,
     RetryAfter(u64),
     RemoveHistory,
 }
@@ -85,14 +101,20 @@ pub struct Attempts {
     lost: u64,
     stripped: bool,
     is_over: bool,
+    is_stopped: bool,
 }
 
 impl Attempts {
     pub fn decide(&mut self, fault: Fault) -> Decision {
         if self.is_over {
-            return Decision::HandOver;
+            return if self.is_stopped {
+                Decision::Stop
+            } else {
+                Decision::HandOver
+            };
         }
         let decision = match fault {
+            Fault::ContextOverflow | Fault::CheckpointTooLarge => Decision::Stop,
             Fault::Rejected => Decision::HandOver,
             Fault::UnsupportedHistory if !self.stripped => {
                 self.stripped = true;
@@ -105,10 +127,18 @@ impl Attempts {
         };
         match decision {
             Decision::HandOver => self.is_over = true,
+            Decision::Stop => {
+                self.is_over = true;
+                self.is_stopped = true;
+            }
             Decision::RetryAfter(seconds) => assert!((1..=WAIT_SECS_MAX).contains(&seconds)),
             Decision::RemoveHistory => assert!(self.stripped),
         }
-        assert_eq!(self.is_over, decision == Decision::HandOver);
+        assert_eq!(
+            self.is_over,
+            matches!(decision, Decision::HandOver | Decision::Stop)
+        );
+        assert_eq!(self.is_stopped, decision == Decision::Stop);
         decision
     }
 

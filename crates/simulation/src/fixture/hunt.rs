@@ -9,8 +9,9 @@ use symbiote_core::line::{Kind, LOOKS_MAX, due_again};
 use symbiote_core::schedule::{Batch, Places, ordinary_turn};
 use symbiote_engine::BudgetStop;
 use symbiote_engine::line::{AGENT, Body, Bug, Draft, Progress, Row, take};
-use symbiote_providers::boundless::{decode, encode};
+use symbiote_providers::boundless::{context_bytes, decode, encode};
 use symbiote_providers::catalog::{GLM, GLM_FLASH, MIMO, MODELS};
+use symbiote_providers::model::Message;
 
 const CUTS: u64 = 9;
 const STARTS_MAX: usize = 32;
@@ -151,6 +152,12 @@ fn check_grades(step: &str, told: &str, stage: &Value) {
 }
 
 impl Model for Crew<'_> {
+    fn context_bytes(&self, messages: &[Message]) -> Result<usize> {
+        let bytes = context_bytes(messages)?;
+        assert!(bytes >= 2);
+        Ok(bytes)
+    }
+
     fn complete(&mut self, input: Request<'_>) -> Result<Response> {
         let request = encode(input)?;
         let stage: Value = serde_json::from_str(stage_text(&request))?;

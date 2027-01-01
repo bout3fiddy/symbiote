@@ -319,6 +319,12 @@ fn dispatch() {
     let mut failed = Attempts::default();
     assert_eq!(failed.decide(Fault::Rejected), Decision::HandOver);
     assert_eq!(failed.decide(Fault::Capacity), Decision::HandOver);
+    for fault in [Fault::ContextOverflow, Fault::CheckpointTooLarge] {
+        let mut terminal = Attempts::default();
+        assert_eq!(terminal.decide(fault), Decision::Stop);
+        assert_eq!(terminal.decide(Fault::Capacity), Decision::Stop);
+        assert_eq!(terminal.decide(Fault::UnsupportedHistory), Decision::Stop);
+    }
 }
 
 fn rate_limits() {

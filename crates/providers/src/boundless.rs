@@ -10,4 +10,4 @@ pub use limits::{parse_ratelimit, refusal};
 pub use stream::parse_sse;
 pub(crate) use transport::keys;
 pub use transport::{Boundless, Keys, settle_due};
-pub use wire::{decode, encode, request_allowed};
+pub use wire::{context_bytes, decode, encode, request_allowed};

@@ -5,7 +5,7 @@ use super::{
 };
 use crate::{
     budget::{self, Pace},
-    catalog::{PAYLOAD_BYTES_MAX, Profile, resolve},
+    catalog::{PAYLOAD_BYTES_MAX, Profile, REQUEST_BYTES_MAX, resolve},
     model::{Message, ModelProvider, REPLY_BYTES_MAX, Request, Response, Usage},
 };
 use anyhow::{Context, Result, ensure};
@@ -33,7 +33,6 @@ const LEAVE_SECS: u64 = 600;
 const SHOWN_EVERY: Duration = Duration::from_millis(700);
 const LIST_BYTES_MAX: u64 = 128 * 1024;
 const LOOKS_MS: [u64; 3] = [LISTED_MS, 2_000, 5_000];
-const REQUEST_BYTES_MAX: usize = 2 * 1024 * 1024;
 const _: () = {
     assert!(CONNECT_SECS * 1000 < PATIENCE_MS);
     assert!(TIMEOUT_SECS * 1000 == CALL_MS_MAX);
@@ -294,10 +293,11 @@ impl<'a> Boundless<'a> {
         let mut payload = encode(request)?;
         payload["stream"] = json!(true);
         payload["stream_options"] = json!({"include_usage": true});
-        ensure!(
-            serde_json::to_vec(&payload)?.len() <= REQUEST_BYTES_MAX,
-            "inference request too large"
-        );
+        if serde_json::to_vec(&payload)?.len() > REQUEST_BYTES_MAX {
+            return Err(
+                anyhow::anyhow!("inference request too large").context(Fault::ContextOverflow)
+            );
+        }
         assert_eq!(payload["stream"], true);
         self.failure_usage = None;
         let asked = Instant::now();
@@ -367,7 +367,9 @@ impl<'a> Boundless<'a> {
         if code == 404 && body.to_ascii_lowercase().contains("capacity") {
             return Ok(anyhow::anyhow!("model_at_capacity").context(Fault::Capacity));
         }
-        let fault = if code == 400 {
+        let fault = if code == 413 || code == 400 && is_context_overflow(&body) {
+            Fault::ContextOverflow
+        } else if code == 400 {
             Fault::UnsupportedHistory
         } else {
             Fault::Rejected
@@ -540,6 +542,46 @@ fn error_code(body: &str) -> Option<String> {
                 && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
         })
         .map(str::to_owned)
+}
+
+fn is_context_overflow(body: &str) -> bool {
+    assert!(body.len() as u64 <= REFUSAL_BYTES_MAX);
+    const CODES: [&str; 6] = [
+        "context_length_exceeded",
+        "context_window_exceeded",
+        "prompt_too_long",
+        "input_too_long",
+        "tokens_limit_exceeded",
+        "payload_too_large",
+    ];
+    const PHRASES: [&str; 18] = [
+        "context_length_exceeded",
+        "context_window_exceeded",
+        "maximum context length",
+        "context length exceeded",
+        "context window exceeded",
+        "exceeds the context window",
+        "exceeds the maximum context",
+        "exceeds maximum context",
+        "max context length",
+        "prompt is too long",
+        "prompt too long",
+        "input is too long",
+        "too many tokens",
+        "token limit exceeded",
+        "exceeds the token limit",
+        "exceeds token limit",
+        "exceeded model token limit",
+        "maximum token limit",
+    ];
+    let by_code = error_code(body).is_some_and(|code| {
+        let lower = code.to_ascii_lowercase();
+        CODES.iter().any(|known| *known == lower)
+    });
+    let lower = body.to_ascii_lowercase();
+    let by_phrase = PHRASES.iter().any(|phrase| lower.contains(phrase));
+    assert!(lower.len() as u64 <= REFUSAL_BYTES_MAX);
+    by_code || by_phrase
 }
 
 impl ModelProvider for Boundless<'_> {

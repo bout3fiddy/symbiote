@@ -12,7 +12,7 @@ use std::time::Duration;
 use symbiote_core::Step;
 use tempfile::NamedTempFile;
 
-const TALK_BYTES_MAX: usize = 4 * 1024 * 1024;
+pub const TALK_BYTES_MAX: usize = 4 * 1024 * 1024;
 const SAVED: &str = "INSERT INTO talk (run, who, step, record) VALUES (?1, ?2, ?3, ?4)
     ON CONFLICT (run, who) DO UPDATE SET step = excluded.step, record = excluded.record";
 const ENDED: &str = "DELETE FROM talk

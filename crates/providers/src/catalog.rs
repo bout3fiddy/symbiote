@@ -28,6 +28,11 @@ const _: () = {
 pub const TOKENS_MAX: u32 = 131_072;
 pub use symbiote_engine::CONTEXT_BYTES_MAX;
 pub const PAYLOAD_BYTES_MAX: usize = 1808 * 1024;
+pub const REQUEST_BYTES_MAX: usize = 2 * 1024 * 1024;
+const _: () = {
+    assert!(CONTEXT_BYTES_MAX < PAYLOAD_BYTES_MAX);
+    assert!(PAYLOAD_BYTES_MAX < REQUEST_BYTES_MAX);
+};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct Profile {

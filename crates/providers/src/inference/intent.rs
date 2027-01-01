@@ -1,4 +1,4 @@
-use super::exchange::Exchange;
+use super::exchange::{Exchange, Limits};
 use super::panel::quoted;
 use super::{SUMMARY_CHARS_MAX, clean_summary, context, next, speaker};
 use crate::catalog::MODELS;
@@ -65,6 +65,7 @@ pub(super) fn write(
     let task = Exchange {
         id,
         who: &speaker(step)?,
+        limits: Limits::ORDINARY,
         prefix: &prefix,
         effort: KNOBS.hunt,
         stand_in: &stand_in,

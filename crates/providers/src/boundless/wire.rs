@@ -5,8 +5,9 @@ use crate::model::{
     Effort, FINISH_REASON_BYTES_MAX, Finish, Message, REASONING_ECHO_BYTES_MAX, Request, Response,
     TOOL_ARGS_BYTES_MAX, TOOL_CALLS_MAX, TOOL_NAME_BYTES_MAX, ToolCall, Usage,
 };
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result, anyhow, ensure};
 use serde_json::{Value, json};
+use symbiote_core::dispatch::Fault;
 
 const EFFORTS: [(Effort, &str); 7] = [
     (Effort::None, "none"),
@@ -55,15 +56,15 @@ pub fn encode(request: Request<'_>) -> Result<Value> {
         .find(|(effort, _)| *effort == request.effort)
         .context("invalid model effort")?;
     ensure!(!request.messages.is_empty(), "empty inference request");
-    ensure!(
-        request
-            .messages
-            .iter()
-            .map(Message::payload_bytes)
-            .sum::<usize>()
-            <= profile.context_bytes_max,
-        "context full"
-    );
+    if request
+        .messages
+        .iter()
+        .map(Message::payload_bytes)
+        .sum::<usize>()
+        > profile.context_bytes_max
+    {
+        return Err(anyhow!("context full").context(Fault::ContextOverflow));
+    }
     let mut payload = json!({
         "model": profile.id,
         "max_tokens": request.max_tokens,
@@ -71,10 +72,9 @@ pub fn encode(request: Request<'_>) -> Result<Value> {
         "stream": false,
         "messages": request.messages.iter().map(encode_message).collect::<Vec<_>>(),
     });
-    ensure!(
-        serde_json::to_vec(&payload["messages"])?.len() <= profile.context_bytes_max,
-        "context full"
-    );
+    if serde_json::to_vec(&payload["messages"])?.len() > profile.context_bytes_max {
+        return Err(anyhow!("context full").context(Fault::ContextOverflow));
+    }
     payload["tools"] = tools_schema();
     if !request.can_call {
         payload["tool_choice"] = json!("none");
@@ -93,7 +93,7 @@ pub fn encode(request: Request<'_>) -> Result<Value> {
     Ok(payload)
 }
 
-pub(super) fn context_bytes(messages: &[Message]) -> Result<usize> {
+pub fn context_bytes(messages: &[Message]) -> Result<usize> {
     let encoded = messages.iter().map(encode_message).collect::<Vec<_>>();
     let bytes = serde_json::to_vec(&encoded)?.len();
     assert_eq!(messages.len(), encoded.len());
