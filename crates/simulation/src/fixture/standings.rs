@@ -56,6 +56,9 @@ pub(super) fn replay() -> Result<()> {
     remembered()?;
     finished_last()?;
     scarce_price()?;
+    stalled_worth()?;
+    stalled_repair_turns()?;
+    stalled_turn_cap()?;
     let report = repo.report(50)?;
     check_quarters(&report["standings"], &TALLIES)?;
     let stood_in = &report["stages"]["review"]["models"][ERGO];
@@ -1351,7 +1354,7 @@ fn deciding_seat() {
         votes.voted(job, &[(model, Some(true))], Truth::Shown(true), 1.0);
     }
     let mut silent = Standings::default();
-    silent.unanswered(job, GLM, 1.0);
+    silent.unanswered(job, GLM, 1.0, 1.0, true);
     silent.took(job, GLM, 1.0, 1.0);
     assert_eq!(pick(&silent, &[]), Some(KIMI), "ignored a failed trial");
     let mut priced = votes.clone();
@@ -1935,4 +1938,140 @@ pub(super) fn scarce_price() -> Result<()> {
         "rate={rate}, lambda={lambda0}"
     );
     rebase_unlearned(sample(Runtime::Bun))
+}
+
+fn stalled_worth() -> Result<()> {
+    let dir = tempdir()?;
+    let repo = init(dir.path(), sample(Runtime::Bun))?;
+    let approved = Some("approved");
+    for id in 1..=4 {
+        let mut review = stage(
+            "review",
+            "approved",
+            &[(ERGO, approved, 1), (KIMI, approved, 1), (GLM, approved, 1)],
+        );
+        review["duration_ms"] = json!(0);
+        record(&repo, id, 0, Outcome::Landed, json!([review]))?;
+    }
+    let mut stalled = stage(
+        "review",
+        "approved",
+        &[(ERGO, Some("provider_failure"), 0), (DEEPSEEK, approved, 1)],
+    );
+    stalled["duration_ms"] = json!(0);
+    stalled["meter"]["calls"][0]["stalled"] = json!(true);
+    let mut throttled = stage(
+        "review",
+        "approved",
+        &[
+            (KIMI, Some("provider_budget_paused"), 0),
+            (DEEPSEEK, approved, 1),
+        ],
+    );
+    throttled["duration_ms"] = json!(0);
+    let mut cancelled = stage("review", "interrupted", &[(GLM, Some("interrupted"), 0)]);
+    cancelled["duration_ms"] = json!(0);
+    let stages = json!([stalled, throttled, cancelled]);
+    record(&repo, 5, 0, Outcome::Landed, stages)?;
+    assert!(repo.write("DELETE FROM attempt", [])? > 0);
+    let plan = repo.plan(repo.discover(None)?, Runtime::Bun)?;
+    let row = |model: &str| {
+        plan.standings
+            .rows()
+            .find(|(job, by, ..)| *job == Action::Review && *by == model)
+            .expect("missing reviewer")
+    };
+    let (_, _, ergo, ergo_worth) = row(ERGO);
+    let (_, _, kimi, kimi_worth) = row(KIMI);
+    let (_, _, glm, glm_worth) = row(GLM);
+    assert!(ergo.silent > 0.0, "stalled call not counted");
+    assert_eq!(kimi.silent, 0.0, "throttled call counted as dead");
+    assert_eq!(glm.silent, 0.0, "cancelled call counted as dead");
+    assert!((kimi_worth - glm_worth).abs() < 1e-9);
+    assert!(ergo_worth < kimi_worth, "stalled call did not lower worth");
+    Ok(())
+}
+
+fn stalled_repair_turns() -> Result<()> {
+    use symbiote_core::economy::price;
+    let dir = tempdir()?;
+    let repo = init(dir.path(), sample(Runtime::Bun))?;
+    let mut repair = stage(
+        "repair",
+        "proposed",
+        &[(MIMO, Some("provider_failure"), 10), (ERGO, None, 20)],
+    );
+    repair["duration_ms"] = json!(1_200_000);
+    repair["meter"]["model"] = json!(ERGO);
+    repair["meter"]["calls"][0]["stalled"] = json!(true);
+    repair["meter"]["calls"][0]["duration_ms"] = json!(960_000);
+    repair["meter"]["calls"][1]["duration_ms"] = json!(240_000);
+    let mut review = stage("review", "approved", &[(QWEN, Some("approved"), 0)]);
+    review["duration_ms"] = json!(0);
+    record(&repo, 1, 0, Outcome::Landed, json!([repair, review]))?;
+    assert!(repo.write("DELETE FROM attempt", [])? > 0);
+    let plan = repo.plan(repo.discover(None)?, Runtime::Bun)?;
+    let books = &plan.economy.books;
+    let total = price(0.03, 20.0);
+    assert!((books.lambda * total - 2.0).abs() < 1e-9);
+    assert!(books.value(0).abs() < 1e-9);
+    let writers: Vec<_> = plan.economy.arms().map(|((m, _), ..)| m).collect();
+    assert!(writers.contains(&MIMO), "stalled writer missing");
+    assert!(writers.contains(&ERGO), "stand-in writer missing");
+    let report = repo.report(50)?;
+    let worth = |model: &str| {
+        report["standings"]["repair"][model]["worth"]
+            .as_f64()
+            .expect("repair worth")
+    };
+    let expected_ergo = 0.75 * books.lambda * price(0.01, 16.0);
+    assert!(
+        worth(MIMO).abs() < 1e-9,
+        "stalled writer worth {}",
+        worth(MIMO)
+    );
+    assert!(
+        (worth(ERGO) - expected_ergo).abs() < 1e-4,
+        "stand-in worth {} vs {expected_ergo}",
+        worth(ERGO)
+    );
+    Ok(())
+}
+
+fn stalled_turn_cap() -> Result<()> {
+    use symbiote_core::economy::{TURNS_MAX, price};
+    let dir = tempdir()?;
+    let repo = init(dir.path(), sample(Runtime::Bun))?;
+    let mut repair = stage("repair", "proposed", &[(DEEPSEEK, None, 5)]);
+    repair["started_ms"] = json!(100_000);
+    repair["duration_ms"] = json!(60_000);
+    repair["meter"]["calls"][0]["duration_ms"] = json!(60_000);
+    let mut review = stage("review", "approved", &[(QWEN, Some("approved"), 0)]);
+    review["started_ms"] = json!(200_000);
+    review["duration_ms"] = json!(0);
+    record(&repo, 1, 0, Outcome::Landed, json!([repair, review]))?;
+    assert!(repo.write("DELETE FROM attempt", [])? > 0);
+    let attempts = 20_usize;
+    assert!(attempts * 4 > TURNS_MAX);
+    let models = [MIMO, ERGO, KIMI, GLM];
+    for at in 0..attempts {
+        let calls = models.map(|model| (model, Some("provider_failure"), 1));
+        let mut failed = stage("repair", "error", &calls);
+        failed["started_ms"] = json!(1 + at as u64);
+        failed["duration_ms"] = json!(240_000);
+        for nr in 0..4 {
+            failed["meter"]["calls"][nr]["stalled"] = json!(true);
+            failed["meter"]["calls"][nr]["duration_ms"] = json!(60_000);
+        }
+        let sql = "INSERT INTO attempt VALUES (1, ?1, ?2)";
+        assert_eq!(repo.write(sql, (at, failed.to_string()))?, 1);
+    }
+    let plan = repo.plan(repo.discover(None)?, Runtime::Bun)?;
+    assert!(plan.economy.arms().any(|((model, _), ..)| model == MIMO));
+    let report = repo.report(50)?;
+    assert!(report["standings"]["repair"][MIMO]["worth"].is_f64());
+    let total = price(0.005 + attempts as f64 * 0.004, 1.0 + attempts as f64 * 4.0);
+    assert!((plan.economy.books.lambda * total - 2.0).abs() < 1e-9);
+    assert!(plan.economy.books.value(0).abs() < 1e-9);
+    Ok(())
 }

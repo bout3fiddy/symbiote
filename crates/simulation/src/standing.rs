@@ -13,6 +13,7 @@ pub(super) fn replay() -> Result<()> {
         votes(job);
         unproven(job);
         newcomers(job);
+        dead_calls(job);
     }
     turns(Action::Derive);
     prices();
@@ -206,6 +207,49 @@ fn newcomers(job: Action) {
     }
     let line = flood.line(job, &[GLM, ERGO], &[]);
     assert_eq!(line[0], ERGO, "approving everything looked good");
+}
+
+fn dead_calls(job: Action) {
+    let mut standings = Standings::default();
+    for turn in 0..40 {
+        for model in [ERGO, GLM] {
+            standings.tried(job, model, Shown(turn % 2 == 0), turn % 10 < 7, 1.0);
+            standings.spent(job, model, 50_000_000, 1.0);
+        }
+    }
+    for _ in 0..20 {
+        standings.unanswered(job, GLM, 1.0, 1.0, true);
+    }
+    let line = standings.line(job, &[GLM, ERGO], &[]);
+    assert_eq!(line, [ERGO, GLM], "{job:?}: dead calls kept Known");
+    let count_picks =
+        |mut state: Standings, pool: &[&str], out: &[String], target: &str, rounds: usize| {
+            (0..rounds)
+                .filter(|_| {
+                    let next = state
+                        .pick(job, Seat::Trial, pool, out)
+                        .expect("a trial pick");
+                    state.tried(job, next, Open, true, 1.0);
+                    next == target
+                })
+                .count()
+        };
+    let dead_picks = count_picks(standings.clone(), &[ERGO, GLM], &[], GLM, 100);
+    assert!(dead_picks < 5, "{job:?}: 20 dead calls sat {dead_picks}");
+    let mut healthy = Standings::default();
+    for turn in 0..40 {
+        for (model, caught, passed) in [(ERGO, 9, 9), (GLM, 3, 7)] {
+            healthy.tried(job, model, Shown(true), turn % 10 < passed, 1.0);
+            healthy.tried(job, model, Shown(false), turn % 10 < caught, 1.0);
+            healthy.spent(job, model, 50_000_000, 1.0);
+        }
+    }
+    let out = [ERGO.to_owned()];
+    let fresh_picks = count_picks(healthy.clone(), &[ERGO, GLM, KIMI], &out, KIMI, 100);
+    assert!(fresh_picks >= 5, "{job:?}: newcomer sat {fresh_picks}");
+    healthy.unanswered(job, KIMI, 1.0, 1.0, true);
+    let one_stall = count_picks(healthy, &[ERGO, GLM, KIMI], &out, KIMI, 200);
+    assert!(one_stall > 0, "{job:?}: 1-stall newcomer locked out");
 }
 
 fn prices() {

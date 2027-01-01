@@ -40,6 +40,7 @@ pub(super) fn replay(repo: &Repo) -> Result<()> {
     assert!(!slow.stalled(2, 124_999));
     assert!(slow.stalled(2, 125_000));
     assert!(slow.stalled(3, 140_000));
+    trickle();
     let found = repo.discover(Some(Runtime::Bun))?;
     let lens = Some(symbiote_core::Lens::Break);
     let plan = repo.plan_for_target(found, Runtime::Bun, "a.ts", lens, Some(ERGO))?;
@@ -74,6 +75,18 @@ pub(super) fn replay(repo: &Repo) -> Result<()> {
     assert!(paused.is::<BudgetStop>());
     assert_eq!((model.asked.len(), sheet.meter.calls.len()), (1, 1));
     Ok(())
+}
+
+fn trickle() {
+    let mut flow = symbiote_core::dispatch::Flow::new(0);
+    let mut bytes = 0;
+    for step in 1..24 {
+        bytes += 1;
+        assert!(!flow.stalled(bytes, step * 40_000));
+    }
+    assert_eq!(flow.first_ms, Some(40_000));
+    assert!(!flow.stalled(bytes, 959_999));
+    assert!(flow.stalled(bytes + 1, 960_000));
 }
 
 fn hunt(

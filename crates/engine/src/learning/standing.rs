@@ -61,6 +61,17 @@ fn asked(stage: &Stage) -> BTreeSet<&str> {
     asked
 }
 
+fn is_dead(stage: &Stage, model: &str) -> bool {
+    assert!(!model.is_empty());
+    let bills = stage.meter.bills();
+    assert!(!bills.is_empty());
+    bills.iter().any(|call| {
+        call.stalled
+            && call.model.as_deref() == Some(model)
+            && call.reason.as_deref() != Some("discarded")
+    })
+}
+
 fn is_failed_hunt(stage: &Stage) -> bool {
     let is_own = matches!(
         stage.meter.reason.as_deref(),
@@ -269,7 +280,7 @@ impl Trace {
                     if reviewed && stage.result != "error" && last.model.as_deref() == Some(model) {
                         standings.tried(job, model, Truth::Open, false, weight);
                     } else {
-                        standings.unanswered(job, model, weight * confidence);
+                        standings.unanswered(job, model, weight, confidence, is_dead(stage, model));
                     }
                 }
             }

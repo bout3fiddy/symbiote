@@ -1,7 +1,7 @@
 use crate::{Severity, bug::NANO_USD_MAX, knobs::Effort, pace};
 
 pub const EPISODES_MAX: usize = 4096;
-const TURNS_MAX: usize = 64;
+pub const TURNS_MAX: usize = 64;
 const ROUND_LAST: usize = Severity::High.rounds() as usize - 1;
 pub const UNTRIED: f64 = Severity::Medium.quarters() as f64 * 1e9 / NANO_USD_MAX as f64;
 const PLACE_USD_HOUR: f64 = pace::USD_HOUR / pace::AT_ONCE as f64;

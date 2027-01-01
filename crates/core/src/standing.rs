@@ -268,11 +268,22 @@ impl Standings {
         assert!(tally.answers.is_finite());
     }
 
-    pub fn unanswered(&mut self, job: Action, model: &str, weight: f64) {
+    pub fn unanswered(
+        &mut self,
+        job: Action,
+        model: &str,
+        weight: f64,
+        confidence: f64,
+        is_dead: bool,
+    ) {
+        assert!((0.0..=1.0).contains(&weight));
+        assert!((0.0..=1.0).contains(&confidence));
         let tally = self.tally(job, model);
-        tally.grade(Truth::Open, false, weight);
-        tally.silent += weight;
-        assert!(tally.silent <= tally.open);
+        tally.grade(Truth::Open, false, weight * confidence);
+        if is_dead {
+            tally.silent += weight;
+        }
+        assert!(tally.silent.is_finite() && tally.silent >= 0.0);
     }
 
     pub fn voted(
@@ -326,7 +337,7 @@ impl Standings {
     fn all(&self, job: Action) -> Tally {
         let all = self.jobs.get(&job).into_iter().flat_map(BTreeMap::values);
         let all = all.fold(Tally::default(), Tally::add);
-        assert!(all.silent <= all.open);
+        assert!(all.silent.is_finite() && all.silent >= 0.0);
         assert!(all.count() <= all.tried());
         all
     }
@@ -390,11 +401,14 @@ impl Standings {
         let usd = (own.cost(self.need) + usual_usd) / (own.answers + 1.0);
         let unit = self.harm.quarters() as f64 / 2.0;
         let lambda = self.points_per_usd.unwrap_or(UNTRIED);
-        let worth = score(quality / 2.0, self.harm, lambda, usd);
+        let all_reply = chance([all.answers, all.answers + all.silent], PRIOR)[0];
+        let [reply, reply_var] = chance([own.answers, own.answers + own.silent], all_reply);
+        let worth = score(quality / 2.0 * reply, self.harm, lambda, usd);
         let doubt = DOUBT * ((all.count() + 2.0).ln() / (own.count() + 1.0)).sqrt();
+        let total_spread = reply * reply * spread + quality * quality * reply_var;
         assert!(worth.is_finite());
-        assert!(doubt > 0.0 && spread > 0.0);
-        [worth, unit * doubt, unit * spread.sqrt()]
+        assert!(doubt > 0.0 && total_spread > 0.0);
+        [worth, unit * doubt, unit * total_spread.sqrt()]
     }
 
     pub fn pick<'a>(

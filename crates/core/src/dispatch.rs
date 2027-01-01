@@ -1,3 +1,4 @@
+use crate::request::CALL_MS_MAX;
 use serde::{Deserialize, Serialize};
 
 pub const WAIT_SECS_MAX: u64 = 900;
@@ -14,6 +15,7 @@ const SILENCES_MAX: usize = 2;
 const MISREADS_MAX: usize = 3;
 const _: () = {
     assert!(SPARES_MAX > 0);
+    assert!(PATIENCE_MS < CALL_MS_MAX);
     assert!(SILENCES_MAX < CORRECTIONS_MAX);
     assert!(MISREADS_MAX > 1);
     assert!(REFUSALS_MAX * (REFUSALS_MAX + 1) / 2 <= WAIT_SECS_MAX);
@@ -62,7 +64,7 @@ impl Flow {
 
     pub fn stalled(&mut self, bytes: usize, now_ms: u64) -> bool {
         assert!(bytes >= self.bytes);
-        let stalled = now_ms >= self.until_ms;
+        let stalled = now_ms >= self.until_ms.min(CALL_MS_MAX);
         if bytes > self.bytes {
             self.first_ms = self.first_ms.or(Some(now_ms));
             if !stalled {

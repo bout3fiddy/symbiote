@@ -36,6 +36,7 @@ const LOOKS_MS: [u64; 3] = [LISTED_MS, 2_000, 5_000];
 const REQUEST_BYTES_MAX: usize = 2 * 1024 * 1024;
 const _: () = {
     assert!(CONNECT_SECS * 1000 < PATIENCE_MS);
+    assert!(TIMEOUT_SECS * 1000 == CALL_MS_MAX);
     assert!(PATIENCE_MS + REQUEST_BYTES_MAX as u64 / 10 < TIMEOUT_SECS * 1000);
     assert!(LIST_SECS < CONNECT_SECS);
     assert!(LOOKS_MS[0] >= LISTED_MS);
@@ -154,7 +155,7 @@ impl<'a> Boundless<'a> {
     pub fn at(api: &str, keys: Keys, pace: &'a Pace, stop: fn() -> bool) -> Self {
         let config = ureq::Agent::config_builder()
             .timeout_connect(Some(Duration::from_secs(CONNECT_SECS)))
-            .timeout_global(Some(Duration::from_secs(TIMEOUT_SECS)))
+            .timeout_global(Some(Duration::from_secs(TIMEOUT_SECS + 1)))
             .max_redirects(0)
             .http_status_as_error(false)
             .build();

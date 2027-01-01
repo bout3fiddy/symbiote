@@ -1,7 +1,7 @@
 use super::Proven;
 use crate::{Meter, Trace, journal::Stage, line::AGENT};
 use std::collections::{BTreeMap, BTreeSet};
-use symbiote_core::economy::{Episode, Turn, UNTRIED, price};
+use symbiote_core::economy::{Episode, TURNS_MAX, Turn, UNTRIED, price};
 use symbiote_core::{
     Action, HARNESS_EPOCH,
     knobs::Effort,
@@ -166,6 +166,17 @@ struct TurnTally {
     minutes: f64,
 }
 
+fn stalled_writer(bill: &Meter) -> Option<&String> {
+    assert!(bill.calls.is_empty());
+    let is_own = bill.stalled && bill.reason.as_deref() != Some("discarded");
+    let writer = bill
+        .model
+        .as_ref()
+        .filter(|model| is_own && !model.is_empty() && model.as_str() != AGENT);
+    assert!(writer.is_none_or(|model| !model.is_empty() && model != AGENT));
+    writer
+}
+
 impl TurnTally {
     fn add(&mut self, stage: &Stage) {
         assert!(self.pressure > 0.0);
@@ -176,10 +187,22 @@ impl TurnTally {
         let bills = stage.meter.bills();
         let time = stage.minutes();
         self.minutes += time;
+        let total_ms = bills
+            .iter()
+            .filter_map(|bill| bill.duration_ms)
+            .fold(0_u64, u64::saturating_add);
+        let can_stall = self.collect
+            && (stage.is_draft() || stage.action == Action::Repair && stage.result == "error");
         for (at, bill) in bills.iter().enumerate() {
-            let writer = bill.writer().filter(|_| self.collect && stage.is_draft());
+            let stalled = can_stall.then(|| stalled_writer(bill)).flatten();
+            let writer = bill
+                .writer()
+                .filter(|_| self.collect && stage.is_draft())
+                .or(stalled);
             let is_same = |last: &Turn| !self.is_refused && Some(&last.writer) == writer;
-            if let Some(writer) = writer.filter(|_| !self.turns.last().is_some_and(is_same)) {
+            if let Some(writer) = writer.filter(|_| !self.turns.last().is_some_and(is_same))
+                && self.turns.len() < TURNS_MAX
+            {
                 let stands_in = !std::mem::take(&mut self.is_refused) && !self.turns.is_empty();
                 self.turns.push(Turn {
                     writer: writer.clone(),
@@ -192,8 +215,14 @@ impl TurnTally {
             }
             let usd = bill.charged().unwrap_or_default() as f64 / 1e9;
             self.spent += usd;
-            let time = if at + 1 == bills.len() { time } else { 0.0 };
-            let mut cost = price(usd * self.pressure, time);
+            let bill_time = if total_ms > 0 {
+                time * (bill.duration_ms.unwrap_or(0) as f64 / total_ms as f64)
+            } else if at + 1 == bills.len() {
+                time
+            } else {
+                0.0
+            };
+            let mut cost = price(usd * self.pressure, bill_time);
             if writer.is_some() {
                 cost += std::mem::take(&mut self.pending);
                 active = true;
@@ -208,6 +237,7 @@ impl TurnTally {
             self.is_refused = true;
             self.refused = self.turns.len();
         }
+        assert!(self.turns.len() <= TURNS_MAX);
         assert!(self.refused <= self.turns.len());
     }
 }
