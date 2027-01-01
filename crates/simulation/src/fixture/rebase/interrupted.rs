@@ -317,7 +317,7 @@ fn lost(case: Sample) -> Result<()> {
         2 + CUT_OFFS,
         "a finished step was repeated"
     );
-    assert_eq!(probe.verify_fast, Some(false));
+    assert_eq!(probe.verify_fast, Some(true));
     assert_eq!(probe.inner.model.reviews, 1 + CUT_OFFS as usize);
     let stopped = repo.inspect(id, false)?;
     assert_eq!(stopped["stages"], lead_share(&original)?);

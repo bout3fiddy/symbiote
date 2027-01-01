@@ -70,6 +70,9 @@ pub(super) const SCENES: [Scene; 31] = [
             || measured_rechecks(bun()),
             || moved_approval(bun(), false),
             || moved_approval(bun(), true),
+            || reopened::split_red_main(bun(), true, true),
+            || reopened::split_red_main(bun(), true, false),
+            || reopened::split_red_main(bun(), false, true),
             || moved_base(bun()),
         ])
     }),
@@ -349,7 +352,7 @@ fn moved_base(case: Sample) -> Result<()> {
             check_refused(&repo, id, mode, &settled, (&rebaser, &host))?;
         }
         if mode != Change::Moot {
-            assert_eq!(rebaser.verify_fast, Some(mode != Change::RejectedReview));
+            assert_eq!(rebaser.verify_fast, Some(true));
             check_history(&repo, id, mode, &original, rebaser.inner.model.reviews)?;
         }
         if refused {

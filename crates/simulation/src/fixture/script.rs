@@ -212,6 +212,7 @@ pub(super) struct Disposable {
     pub(super) cache: tempfile::TempDir,
     pub(super) trips: usize,
     pub(super) fault: Option<&'static str>,
+    pub(super) reaches: Vec<symbiote_core::schedule::Reach>,
 }
 
 impl Disposable {
@@ -221,6 +222,7 @@ impl Disposable {
             cache: tempdir()?,
             trips: 0,
             fault: None,
+            reaches: vec![],
         })
     }
 }
@@ -228,6 +230,18 @@ impl Disposable {
 impl Sandbox for Disposable {
     fn machine(&self) -> &dyn Machine {
         &FOLDERS
+    }
+
+    fn run_for(
+        &mut self,
+        plan: &Plan,
+        root: &Path,
+        reach: symbiote_core::schedule::Reach,
+    ) -> Result<Vec<u8>> {
+        assert!(root.is_absolute());
+        assert!(!plan.base.head.is_empty());
+        self.reaches.push(reach);
+        self.run(plan, root)
     }
 
     fn run(&mut self, _: &Plan, root: &Path) -> Result<Vec<u8>> {

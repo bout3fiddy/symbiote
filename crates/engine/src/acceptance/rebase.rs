@@ -696,7 +696,11 @@ impl Rebase {
         assert_eq!(trace.run.id, job.left.id);
         if matches!(step, Step::Verify(_)) {
             return Ok(Sheet {
-                fast: !job.split,
+                fast: !job.split
+                    || job
+                        .policy
+                        .as_ref()
+                        .is_some_and(|policy| policy.automatic && !policy.checks.is_empty()),
                 proves_again: !step.rest().is_empty(),
                 changed_proofs: Some(vec![]),
                 known: repo.known_on(&self.plan)?,

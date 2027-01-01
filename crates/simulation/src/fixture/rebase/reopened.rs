@@ -1,5 +1,100 @@
 use super::*;
 
+pub(super) fn split_red_main(case: Sample, automatic: bool, checked: bool) -> Result<()> {
+    use symbiote_core::schedule::Reach;
+
+    let dir = tempdir()?;
+    let repo = init(dir.path(), case)?;
+    crate::delivery::preflight(&repo)?;
+    if !automatic {
+        project::local_policy(&repo)?;
+    } else if !checked {
+        project::install(&repo, "echo verified")?;
+        let mut policy = repo.github_policy()?;
+        policy.checks.clear();
+        let file = repo.state_dir.join("github.json");
+        fs::write(file, serde_json::to_vec(&policy)?)?;
+    }
+    pair::waiting(&repo, case)?;
+    let run = intent::controller(&repo, &mut |_| {})
+        .round(&mut script(case)?)?
+        .context("missing candidate")?;
+    assert_eq!(run.outcome, Outcome::Ready);
+    let id = run.ticket.id;
+    let mut host = MemHost::at(repo.base()?.head);
+    let mut probe = RebaseProbe::new(case, Verdict::Approve)?;
+    if !automatic {
+        deliver(&repo, id, &mut host, &mut probe)?;
+    }
+    advance_red_neighbor(&repo, case)?;
+    host.main = repo.base()?.head;
+    assert_eq!(
+        deliver(&repo, id, &mut host, &mut probe)?["pending"]["phase"],
+        "preparing"
+    );
+    require_review(&repo, id)?;
+    let mut last = Value::Null;
+    for _ in 0..SETTLE_STEPS_MAX {
+        last = deliver(&repo, id, &mut host, &mut probe)?;
+        if last["outcome"].is_string() {
+            break;
+        }
+    }
+    let fast = automatic && checked;
+    assert_eq!(probe.verify_fast, Some(fast));
+    assert_eq!(probe.inner.sandbox.reaches.contains(&Reach::Whole), !fast);
+    if fast {
+        assert!(probe.inner.sandbox.reaches.contains(&Reach::Named));
+        assert_eq!(last["outcome"], "landed");
+        assert_eq!(host.merges, 1);
+        assert_eq!(probe.dispatches, 3);
+        assert_eq!(probe.verify_calls, 1);
+        let report = repo.report(1)?;
+        assert_eq!(report["stages"]["prove"]["attempts"], 2);
+        assert_eq!(report["stages"]["verify"]["attempts"], 2);
+        assert_eq!(report["stages"]["review"]["attempts"], 2);
+    } else {
+        assert!(last["pending"].is_object());
+        assert_eq!(host.merges, 0);
+        let tried = &repo.inspect(id, false)?["prior_attempts"];
+        assert!(tried.to_string().contains("checks_failed"));
+    }
+    Ok(())
+}
+
+fn advance_red_neighbor(repo: &Repo, case: Sample) -> Result<()> {
+    assert_eq!(case.runtime, Runtime::Bun);
+    assert_eq!(case.path, "range.ts");
+    fs::write(
+        repo.root.join("package.json"),
+        r#"{"packageManager":"bun@1.3.5","scripts":{"test":"bun test"}}"#,
+    )?;
+    fs::write(
+        repo.root.join("other.test.ts"),
+        "import { test, expect } from 'bun:test'\n\
+        test('pre-existing failure', () => expect(1).toBe(2))\n",
+    )?;
+    fs::write(
+        repo.root.join("range.test.ts"),
+        "import { test, expect } from 'bun:test'\n\
+        import { clampToMaximum } from './range'\n\
+        test('in range', () => expect(clampToMaximum(5, 10)).toBe(5))\n",
+    )?;
+    fs::write(
+        repo.root.join("range.ts"),
+        format!("export const unrelated = 1\n{}", case.source),
+    )?;
+    repo.git(&[
+        "add",
+        "package.json",
+        "other.test.ts",
+        "range.test.ts",
+        "range.ts",
+    ])?;
+    repo.git(&["-c", "commit.gpgSign=false", "commit", "-qm", "red main"])?;
+    Ok(())
+}
+
 pub(super) fn red_main(repo: &Repo, id: u64, case: Sample) -> Result<()> {
     let mut host = MemHost {
         main: repo.base()?.head,

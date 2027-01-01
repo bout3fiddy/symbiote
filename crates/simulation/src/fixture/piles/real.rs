@@ -673,7 +673,7 @@ impl<W: Workers> Workers for Watch<W> {
             && step.rest().is_empty()
         {
             assert!(fix.edit.is_tested());
-            assert!(!sheet.fast);
+            assert!(sheet.fast);
             self.2 += 1;
         }
         if matches!(step, Step::Review(_)) {
