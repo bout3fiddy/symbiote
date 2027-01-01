@@ -35,6 +35,32 @@ const ANSWERS: u64 = 4;
 pub(super) const BAD: &str = "0 + ";
 pub(super) const RIVAL: &str = "refs/rival";
 static ROOM: idle::Room = idle::Room::new();
+static WIDE_LIMIT: AtomicU64 = AtomicU64::new(12_800 * 1024 * 1024);
+static WIDE_ROOM: WideRoom = WideRoom;
+
+struct WideRoom;
+
+impl Machine for WideRoom {
+    fn check_home(&self) -> Result<PathBuf> {
+        Ok(std::env::temp_dir().join(format!("check-wide-{}", std::process::id())))
+    }
+
+    fn check_room(&self) -> (u64, u64) {
+        let bytes = WIDE_LIMIT.load(Ordering::SeqCst);
+        assert!(bytes > 0);
+        (bytes, bytes)
+    }
+
+    fn call(
+        &self,
+        args: &[&str],
+        input: Vec<u8>,
+        kept: [usize; 2],
+        secs: u64,
+    ) -> Result<process::Ran> {
+        ROOM.call(args, input, kept, secs)
+    }
+}
 
 type Stop = (&'static AtomicBool, fn() -> bool);
 
@@ -128,7 +154,7 @@ struct Switches {
     ends_after: AtomicU64,
 }
 
-struct Stage {
+struct Stage<const WIDE: bool = false> {
     home: PathBuf,
     case: Sample,
     upstream: Upstream,
@@ -136,7 +162,7 @@ struct Stage {
     lease: Option<Lease>,
 }
 
-impl Stage {
+impl<const WIDE: bool> Stage<WIDE> {
     fn new(repo: &Arc<Repo>, home: &Path, is_down: bool) -> (Self, Receiver<Value>) {
         let (told, heard) = sync_channel(EVENTS_MAX);
         let switches = Arc::new(Switches::default());
@@ -157,9 +183,9 @@ impl Stage {
     }
 }
 
-impl Host for Stage {
+impl<const WIDE: bool> Host for Stage<WIDE> {
     type Access = Door;
-    const MACHINE: &'static dyn Machine = &ROOM;
+    const MACHINE: &'static dyn Machine = if WIDE { &WIDE_ROOM } else { &ROOM };
     const LOOK_SECS: u64 = 1;
     const PILE_CLOCK: fn() -> Result<u64> = super::later;
 
@@ -228,6 +254,9 @@ impl Host for Stage {
                 let turns = symbiote_engine::check_turns().expect("check turns");
                 assert!(checks <= turns, "too many checks: {active:?}");
                 assert!(active.len() - checks <= 3, "too many steps: {active:?}");
+                if WIDE && checks >= 3 {
+                    WIDE_LIMIT.store(4_608 * 1024 * 1024, Ordering::SeqCst);
+                }
             }
             copies::FULL.set(self.upstream.switches.fill_disk.load(Ordering::Relaxed));
         }
@@ -551,10 +580,10 @@ fn attached(
     hunts_per_day: u32,
     act: impl FnOnce(&Loop<'_>) -> Result<()>,
 ) -> Result<()> {
-    attached_with(stop, repo, is_down, hunts_per_day, false, act)
+    attached_with::<false>(stop, repo, is_down, hunts_per_day, false, act)
 }
 
-fn attached_with(
+fn attached_with<const WIDE: bool>(
     (flag, stop): Stop,
     repo: &Arc<Repo>,
     is_down: bool,
@@ -569,7 +598,7 @@ fn attached_with(
         stop,
         ..settings(home.path())
     };
-    let (mut stage, heard) = Stage::new(repo, home.path(), is_down);
+    let (mut stage, heard) = Stage::<WIDE>::new(repo, home.path(), is_down);
     stage.upstream.stop = Some(flag);
     let asker = Origin {
         project: repo.project(),
@@ -613,8 +642,8 @@ fn attached_with(
     Ok(())
 }
 
-fn serve(
-    stage: &Stage,
+fn serve<const WIDE: bool>(
+    stage: &Stage<WIDE>,
     settings: &Settings,
     seen: Loop<'_>,
     act: impl FnOnce(&Loop<'_>) -> Result<()>,
@@ -755,7 +784,7 @@ fn held_call(lost: bool) -> Result<()> {
         pace.ended(&sent)?;
         crate::pace::pass(home, symbiote_core::request::LISTED_MS)?;
     }
-    let (stage, heard) = Stage::new(&repo, home, false);
+    let (stage, heard) = Stage::<false>::new(&repo, home, false);
     let (flag, stop) = stop!();
     let settings = Settings {
         stop,
@@ -865,7 +894,7 @@ fn last_call(critical: bool) -> Result<()> {
     assert!(!waiting.urgent_ready()?);
     assert!((1..=symbiote_core::request::LISTED_MS).contains(&waiting.wait_ms));
     pace.settle(&held, &Charge::Refused)?;
-    let (stage, heard) = Stage::new(&repo, home, false);
+    let (stage, heard) = Stage::<false>::new(&repo, home, false);
     let settings = Settings {
         once: true,
         ..settings(home)
@@ -986,7 +1015,7 @@ fn spending_round(
         usd_per_day,
         ..settings(home)
     };
-    let (mut stage, heard) = Stage::new(repo, home, false);
+    let (mut stage, heard) = Stage::<false>::new(repo, home, false);
     stage.case = case;
     let switches = &stage.upstream.switches;
     switches.is_fruitless.store(true, Ordering::Relaxed);
@@ -1017,7 +1046,7 @@ fn single(case: Sample) -> Result<()> {
         ..settings(home.path())
     };
     let base = repo.base()?.head;
-    let (stage, heard) = Stage::new(&repo, home.path(), true);
+    let (stage, heard) = Stage::<false>::new(&repo, home.path(), true);
     let refused = symbiote_service::run(&repo, &settings, &stage);
     let refused = refused.expect_err("worked without a sandbox");
     assert!(refused.is::<Unavailable>(), "{refused:#}");
@@ -1272,7 +1301,7 @@ fn succeed(
     last: &Loop<'_>,
     act: impl FnOnce(&Loop<'_>) -> Result<()>,
 ) -> Result<()> {
-    let (mut stage, heard) = Stage::new(repo, last.home, false);
+    let (mut stage, heard) = Stage::<false>::new(repo, last.home, false);
     let three = last.switches.three.load(Ordering::Relaxed);
     stage
         .upstream
@@ -1357,7 +1386,7 @@ fn inherited(case: Sample) -> Result<()> {
     report(&repo, "a limit is not kept", Some(case.path), test)?;
     let mut held = Held::new();
     let mut words = Vec::new();
-    let (stage, heard) = Stage::new(&repo, home.path(), false);
+    let (stage, heard) = Stage::<false>::new(&repo, home.path(), false);
     let room = stage.pace()?.room;
     assert_eq!(room, 2);
     for _ in 0..room {
@@ -1834,7 +1863,7 @@ fn checked_while_working(case: Sample, local: bool) -> Result<()> {
     let path = [case.path, "other.py"][usize::from(run.ticket.target == case.path)];
     let (begun, go) = (repo.state_dir.join("begun"), repo.state_dir.join("go"));
     crate::delivery::check_with(&repo, [WAITS, WAITS_DIGEST])?;
-    attached_with(stop!(), &repo, false, 1, local, |seen| {
+    attached_with::<false>(stop!(), &repo, false, 1, local, |seen| {
         seen.switches.revision.store(1, Ordering::Relaxed);
         seen.switches.is_reachable.store(true, Ordering::Relaxed);
         seen.switches.holds_proof.store(true, Ordering::Relaxed);
@@ -1862,7 +1891,7 @@ fn panicked(case: Sample) -> Result<()> {
         stop,
         ..settings(home.path())
     };
-    let (stage, _heard) = Stage::new(&repo, home.path(), false);
+    let (stage, _heard) = Stage::<false>::new(&repo, home.path(), false);
     let switches = &stage.upstream.switches;
     switches.is_broken.store(true, Ordering::Relaxed);
     std::thread::scope(|scope| {
@@ -2647,4 +2676,52 @@ fn switched_stops_transport_error() -> Result<()> {
 pub(super) fn switched_stops_model() -> Result<()> {
     switched_stops_overlap().context("overlap")?;
     switched_stops_transport_error().context("transport error after stop")
+}
+
+pub(super) fn seats_beside_held_checks() -> Result<()> {
+    if symbiote_engine::check_turns()? < 3 {
+        eprintln!("SKIPPED seats beside held checks: needs 3 check turns");
+        return Ok(());
+    }
+    let home = WIDE_ROOM.check_home()?;
+    let _ = fs::remove_dir_all(&home);
+    fs::create_dir(&home)?;
+    WIDE_LIMIT.store(12_800 * 1024 * 1024, Ordering::SeqCst);
+    let case = sample(Runtime::Python);
+    let dir = tempdir()?;
+    let repo = Arc::new(init(dir.path(), case)?);
+    let extra = ["f2.py", "f3.py", "f4.py", "f5.py", "f6.py"];
+    for name in extra {
+        add(&repo, name, case.source)?;
+    }
+    for (idx, path) in [case.path, "f2.py", "f3.py"].into_iter().enumerate() {
+        let probe = format!("{}\ntag = {idx}\n", case.probe);
+        report(&repo, &format!("bug {idx}"), Some(path), Some(probe))?;
+    }
+    let result = attached_with::<true>(stop!(), &repo, true, 3, false, |seen| {
+        seen.until("sandbox_unavailable")?;
+        let budget = r#"{"BOUNDLESS_API_KEY":{"requests_at_once":3}}"#;
+        fs::write(seen.home.join("budget.json"), budget)?;
+        seen.switches.three.store(true, Ordering::Relaxed);
+        seen.switches.holds_proof.store(true, Ordering::Relaxed);
+        seen.switches.is_held.store(true, Ordering::Relaxed);
+        seen.switches.is_down.store(false, Ordering::Relaxed);
+        seen.wake()?;
+        let deadline = Instant::now() + Duration::from_secs(15);
+        while Instant::now() < deadline {
+            let active = repo.active_steps()?;
+            let proves = active.iter().filter(|(_, a)| *a == Action::Prove).count();
+            let hunts = active.iter().filter(|(_, a)| *a == Action::Hunt).count();
+            if proves == 3 && hunts == 3 {
+                assert_eq!(active.len(), 6);
+                assert_eq!(WIDE_LIMIT.load(Ordering::SeqCst), 4_608 * 1024 * 1024);
+                return Ok(());
+            }
+            std::thread::sleep(POLL);
+        }
+        let active = repo.active_steps()?;
+        bail!("expected 3 proves and 3 hunts, got {active:?}")
+    });
+    let _ = fs::remove_dir_all(&home);
+    result
 }

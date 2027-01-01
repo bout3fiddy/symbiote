@@ -26,13 +26,16 @@ pub(super) fn replay() {
     small_and_huge_room();
     spares_grid();
     random_queues();
+    drain_slots();
+    drained_line();
+    fair_checks();
     queue_pressure();
     predicted_visits();
     retry_delays();
 }
 
 fn recheck_turns() {
-    use symbiote_core::schedule::CheckTurns;
+    use symbiote_core::schedule::{CheckTurns, Slot};
 
     for slots in 1..=8 {
         let mut turns = CheckTurns::default();
@@ -46,14 +49,16 @@ fn recheck_turns() {
                 let (done, _) = running.pop_front().expect("full pool");
                 turns.finish(done);
             }
-            assert_eq!(turns.starts(), ordinary);
-            options.check_turn(turns.starts());
+            let (stage, nth) = turns.turn();
+            options.check_turn(nth, stage);
             let recheck = turns.allows(slots, true);
             assert!(!last || !recheck);
             if slots == 1 {
                 assert_eq!(recheck, run % 2 == 1);
             }
-            if !recheck {
+            let slot = if recheck {
+                Slot::Merge
+            } else {
                 let action = match options.hunts {
                     Hunts::Follow => Action::Verify,
                     Hunts::Lead => Action::Prove,
@@ -63,10 +68,15 @@ fn recheck_turns() {
                     action,
                     [Action::Verify, Action::Prove][ordinary as usize % 2]
                 );
-                assert_eq!(options.turn.is_some(), ordinary % 4 == 3);
+                assert_eq!(options.turn.is_some(), (ordinary / 2) % 4 == 3);
                 ordinary += 1;
-            }
-            turns.start(run, recheck);
+                if action == Action::Prove {
+                    Slot::Prove
+                } else {
+                    Slot::Verify
+                }
+            };
+            turns.start(run, slot, [1, 1], false);
             running.push_back((run, recheck));
             let active: std::collections::BTreeSet<u64> = running
                 .iter()
@@ -90,7 +100,7 @@ fn recheck_turns() {
 }
 
 fn recheck_fill() {
-    use symbiote_core::schedule::CheckTurns;
+    use symbiote_core::schedule::{CheckTurns, Slot};
 
     let shares = [1, 1, 1, 1, 2, 2, 3, 3, 4];
     let limits = [1, 1, 1, 2, 3, 4, 5, 6, 7];
@@ -100,12 +110,13 @@ fn recheck_fill() {
         assert_eq!(CheckTurns::share(slots), shares[slots]);
         let mut turns = CheckTurns::default();
         for run in 1..=limits[slots] as u64 {
-            options.check_turn(turns.starts());
+            let (stage, nth) = turns.turn();
+            options.check_turn(nth, stage);
             assert!(!options.can_ask && options.checks == Some(true));
             assert_eq!(turns.allows(slots, false), (run as usize) <= shares[slots]);
             assert!(turns.may_fill(slots));
-            turns.start(run, true);
-            assert_eq!(turns.starts(), 0);
+            turns.start(run, Slot::Merge, [1, 1], false);
+            assert_eq!(turns.turn(), (Stage::Fix, 0));
             assert!(!turns.allows(slots, true));
         }
         assert!(!turns.allows(slots, false));
@@ -121,7 +132,7 @@ fn recheck_fill() {
     let mut turns = CheckTurns::default();
     for run in 1..=4 {
         assert!(turns.allows(8, false));
-        turns.start(run, true);
+        turns.start(run, Slot::Merge, [1, 1], false);
     }
     assert!(!turns.allows(8, false) && turns.may_fill(8));
     for run in 1..=3 {
@@ -133,8 +144,10 @@ fn recheck_fill() {
     turns.finish(4);
     assert!(turns.allows(1, false) && turns.may_fill(1));
     assert!(!turns.allows(1, true));
-    turns.start(5, false);
-    assert!(turns.allows(1, true) && turns.starts() == 1);
+    turns.start(5, Slot::Verify, [1, 1], false);
+    assert!(turns.allows(1, true) && turns.turn() == (Stage::Find, 0));
+    turns.start(6, Slot::Prove, [1, 1], false);
+    assert_eq!(turns.turn(), (Stage::Fix, 1));
 }
 
 fn predicted_visits() {
@@ -862,6 +875,7 @@ fn admit_ready(
     usable: u64,
     cap: usize,
     use_free: bool,
+    probes: &std::collections::BTreeSet<u64>,
 ) -> Vec<u64> {
     use symbiote_core::schedule::CheckRoom;
 
@@ -892,7 +906,8 @@ fn admit_ready(
             free,
             cap,
         };
-        if room.admits(&own) {
+        let ok = room.admits(&own) || probes.contains(&own.ticket) && room.passes(&own);
+        if ok {
             let (mut admitted, dur) = waiting.remove(idx);
             admitted.is_running = true;
             started.push(admitted.ticket);
@@ -906,10 +921,14 @@ fn admit_ready(
 }
 
 fn waiter_barrier() {
+    use std::collections::BTreeSet;
+
     const MIB: u64 = 1024 * 1024;
     let usable = 8256 * MIB;
     let barrier = [place(1, 1024, true), place(2, 8256, false)];
-    assert!(!room_of(&barrier, usable, 8).admits(&place(3, 1024, false)));
+    let probe = place(3, 1024, false);
+    assert!(!room_of(&barrier, usable, 8).admits(&probe));
+    assert!(room_of(&barrier, usable, 8).passes(&probe));
     let mut running = vec![
         (place(1, 1024, true), 3usize),
         (place(2, 1024, true), 3),
@@ -918,13 +937,14 @@ fn waiter_barrier() {
     ];
     let mut waiting = vec![(place(5, 5376, false), 5usize)];
     let mut whole_started = None;
+    let none = BTreeSet::new();
     for (next_ticket, tick) in (6u64..).zip(0..20usize) {
         running.retain_mut(|(_, left)| {
             *left -= 1;
             *left > 0
         });
         waiting.push((place(next_ticket, 1024, false), 3));
-        let started = admit_ready(&mut running, &mut waiting, usable, 8, false);
+        let started = admit_ready(&mut running, &mut waiting, usable, 8, false, &none);
         if started.contains(&5) {
             whole_started = Some(tick);
         }
@@ -1019,13 +1039,14 @@ fn random_queues() {
             .collect();
         let mut running: Vec<(CheckPlace, usize)> = Vec::new();
         let mut done = 0usize;
+        let none = std::collections::BTreeSet::new();
         for _ in 0..400 {
             running.retain_mut(|(_, left)| {
                 *left -= 1;
                 done += usize::from(*left == 0);
                 *left > 0
             });
-            admit_ready(&mut running, &mut waiting, usable, cap, true);
+            admit_ready(&mut running, &mut waiting, usable, cap, true, &none);
             let total: u128 = running.iter().map(|(p, _)| u128::from(p.bytes)).sum();
             assert!(running.len() <= cap && total <= u128::from(usable));
             assert!(waiting.is_empty() || !running.is_empty());
@@ -1035,6 +1056,312 @@ fn random_queues() {
         }
         assert_eq!(done, 48);
     }
+}
+
+fn drain_slots() {
+    use symbiote_core::schedule::{CheckPlace, CheckRoom, Load, Queues, SLOTS, Slot::*};
+
+    const MIB: u64 = 1024 * 1024;
+    let usable = 8307 * MIB;
+    let cap_of = |places: &[CheckPlace], cap| {
+        let s = room_of(places, usable, cap).capacity(1812 * MIB, 757 * MIB);
+        (s.any, s.steady, s.short)
+    };
+    assert_eq!(cap_of(&[], 8), (4, 4, 8));
+    assert_eq!(
+        cap_of(&[place(1, 1812, true), place(2, 8307, false)], 8),
+        (1, 4, 8)
+    );
+    assert_eq!(
+        cap_of(&[place(1, 5789, true), place(2, 8307, false)], 8),
+        (1, 2, 5)
+    );
+    assert_eq!(
+        cap_of(&[place(2, 8307, false), place(3, 757, true)], 8),
+        (1, 1, 2)
+    );
+    assert_eq!(cap_of(&[place(2, 8307, true)], 8), (1, 1, 1));
+    let zero = CheckRoom {
+        places: &[],
+        usable: 0,
+        free: 0,
+        cap: 8,
+    }
+    .capacity(1, 1);
+    assert_eq!((zero.any, zero.steady, zero.short), (1, 1, 1));
+    let five: Vec<_> = (1..=5).map(|t| place(t, 757, true)).collect();
+    assert_eq!(cap_of(&five, 2), (2, 2, 2));
+    assert!(!room_of(&five, usable, 2).passes(&place(6, 757, false)));
+    let load = Load::of(&[(0, 0, 50_000, 1), (1, 1, 9_000, 1), (4, 1, 132_000, 1)]);
+    assert_eq!(load.costs(), [9_000, 132_000]);
+    let mut line = Queues {
+        counts: [[0; 2]; SLOTS],
+        rechecks: 0,
+        servers: [4, 1, 1],
+    };
+    line.counts[Prove as usize] = [11, 0];
+    line.counts[Verify as usize] = [0, 2];
+    assert!(load.late(&line)[Front as usize]);
+    line.servers[1] = 4;
+    assert!(!load.late(&line)[Front as usize]);
+}
+
+fn drained_line() {
+    use std::collections::BTreeSet;
+
+    const MIB: u64 = 1024 * 1024;
+    let usable = 8307 * MIB;
+    let mut running = vec![(place(1, 1812, true), 10usize)];
+    let mut waiting = vec![
+        (place(2, 8307, false), 4usize),
+        (place(3, 5789, false), 4usize),
+    ];
+    let mut probes = BTreeSet::new();
+    let (mut passed_both, mut ended_1) = (false, None);
+    let (mut started_2, mut ended_2, mut started_3) = (None, None, None);
+    for (next_ticket, tick) in (4u64..).zip(0..30usize) {
+        running.retain_mut(|(p, left)| {
+            *left -= 1;
+            if *left == 0 {
+                if p.ticket == 1 {
+                    ended_1 = Some(tick);
+                } else if p.ticket == 2 {
+                    ended_2 = Some(tick);
+                }
+            }
+            *left > 0
+        });
+        probes.insert(next_ticket);
+        waiting.push((place(next_ticket, 757, false), 3));
+        let started = admit_ready(&mut running, &mut waiting, usable, 8, true, &probes);
+        if started.contains(&2) {
+            started_2 = Some(tick);
+        }
+        if started.contains(&3) {
+            assert!(started_2.is_some());
+            started_3 = Some(tick);
+        }
+        if started_2.is_none() && started_3.is_none() && started.iter().any(|t| *t >= 4) {
+            passed_both = true;
+        }
+        if running.iter().any(|(p, _)| p.ticket == 2) {
+            assert_eq!(running.len(), 1);
+        }
+        let total: u128 = running.iter().map(|(p, _)| u128::from(p.bytes)).sum();
+        assert!(running.len() <= 8 && total <= u128::from(usable));
+    }
+    assert!(passed_both);
+    let end1 = ended_1.expect("#1 ended");
+    let start2 = started_2.expect("#2 started");
+    assert!(start2 <= end1 + 3);
+    assert_eq!(ended_2, Some(start2 + 4));
+    assert!(started_3.is_some());
+    free_only_pass();
+}
+
+fn free_only_pass() {
+    use symbiote_core::schedule::{CheckPlace, CheckRoom};
+
+    let free_only = [
+        CheckPlace {
+            ticket: 1,
+            bytes: 6,
+            is_running: false,
+        },
+        CheckPlace {
+            ticket: 2,
+            bytes: 2,
+            is_running: true,
+        },
+    ];
+    let room = CheckRoom {
+        places: &free_only,
+        usable: 10,
+        free: 4,
+        cap: 3,
+    };
+    let probe = CheckPlace {
+        ticket: 3,
+        bytes: 2,
+        is_running: false,
+    };
+    assert!(!room.passes(&probe));
+}
+
+fn fair_checks() {
+    use symbiote_core::schedule::{CheckTurns, Slot};
+
+    let costs = [9_000u64, 132_000];
+    let mut turns = CheckTurns::default();
+    let (mut proves, mut verifies) = (10usize, 5usize);
+    let (mut now, mut run, mut first, mut last_prove) = (0u64, 1u64, None, 0u64);
+    let mut active: Vec<(u64, u64)> = Vec::new();
+    while proves > 0 || verifies > 0 {
+        while active.len() < 3 && (proves > 0 || verifies > 0) {
+            let want_prove = turns.turn().0 == Stage::Find;
+            let pick_prove = want_prove && proves > 0 || verifies == 0;
+            let (slot, dur) = if pick_prove {
+                proves -= 1;
+                last_prove = now;
+                (Slot::Prove, costs[0])
+            } else {
+                verifies -= 1;
+                (Slot::Verify, costs[1])
+            };
+            first.get_or_insert(slot);
+            turns.start(run, slot, costs, false);
+            active.push((now + dur, run));
+            run += 1;
+        }
+        active.sort();
+        now = active[0].0;
+        let done: Vec<u64> = active
+            .iter()
+            .filter(|(end, _)| *end == now)
+            .map(|(_, id)| *id)
+            .collect();
+        active.retain(|(end, _)| *end > now);
+        for id in done {
+            turns.finish(id);
+        }
+    }
+    assert_eq!(first, Some(Slot::Verify));
+    assert_eq!(last_prove, 36_000);
+    fair_balance(costs);
+    fair_lane(costs);
+    fair_starve();
+}
+
+fn fair_balance(costs: [u64; 2]) {
+    use symbiote_core::schedule::{CheckTurns, Slot};
+
+    let mut endless = CheckTurns::default();
+    let (mut between, mut gap) = (Vec::new(), 0usize);
+    for id in 1..=100u64 {
+        if endless.turn().0 == Stage::Fix {
+            if id > 1 {
+                between.push(gap);
+                gap = 0;
+            }
+            endless.start(id, Slot::Verify, costs, false);
+            if between.len() == 3 {
+                break;
+            }
+        } else {
+            gap += 1;
+            endless.start(id, Slot::Prove, costs, false);
+        }
+    }
+    assert_eq!(between, [15, 15, 14]);
+    let mut clamp = CheckTurns::default();
+    clamp.start(1, Slot::Verify, costs, false);
+    clamp.start(2, Slot::Merge, [1, 1], false);
+    assert_eq!(clamp.turn(), (Stage::Find, 0));
+    clamp.start(3, Slot::Prove, [1, 1], false);
+    assert_eq!(clamp.turn(), (Stage::Fix, 1));
+    let mut equal = CheckTurns::default();
+    equal.start(1, Slot::Prove, [1, 1], false);
+    assert_eq!(equal.turn().0, Stage::Fix);
+    equal.start(2, Slot::Verify, [1, 1], false);
+    assert_eq!(equal.turn().0, Stage::Fix);
+    equal.start(3, Slot::Verify, [1, 1], false);
+    assert_eq!(equal.turn().0, Stage::Find);
+    let mut urgent = CheckTurns::default();
+    urgent.start(1, Slot::Verify, costs, false);
+    assert_eq!(urgent.turn().0, Stage::Find);
+    urgent.start(2, Slot::Verify, costs, false);
+    let mut urgent_proves = 0usize;
+    for id in 3..=30u64 {
+        if urgent.turn().0 == Stage::Fix {
+            break;
+        }
+        urgent_proves += 1;
+        urgent.start(id, Slot::Prove, costs, false);
+    }
+    assert_eq!(urgent_proves, 15);
+}
+
+fn fair_lane(costs: [u64; 2]) {
+    use symbiote_core::schedule::{CheckTurns, Slot};
+
+    let mut turns = CheckTurns::default();
+    let mut active: Vec<(usize, u64)> = (1..=5).map(|t| (t, t as u64)).collect();
+    let (mut next_id, mut streak, mut max_streak) = (10u64, 0usize, 0usize);
+    let (mut verifies, mut rechecks) = (0usize, 0usize);
+    for tick in 0..100usize {
+        active.sort();
+        let done: Vec<u64> = active
+            .iter()
+            .filter(|(end, _)| *end == tick)
+            .map(|(_, id)| *id)
+            .collect();
+        active.retain(|(end, _)| *end > tick);
+        for id in done {
+            turns.finish(id);
+        }
+        while active.len() < 4 || active.len() < 8 && turns.lends(8) {
+            let lent = active.len() >= 4;
+            let slot = if lent {
+                streak += 1;
+                max_streak = max_streak.max(streak);
+                Slot::Prove
+            } else {
+                streak = 0;
+                if turns.allows(4, true) {
+                    rechecks += 1;
+                    Slot::Merge
+                } else if turns.turn().0 == Stage::Find {
+                    Slot::Prove
+                } else {
+                    verifies += 1;
+                    Slot::Verify
+                }
+            };
+            turns.start(next_id, slot, costs, lent);
+            active.push((tick + 5, next_id));
+            next_id += 1;
+        }
+    }
+    assert!(max_streak <= 8);
+    assert!(verifies >= 3 && rechecks >= 3);
+}
+
+fn fair_starve() {
+    use symbiote_core::schedule::{CheckTurns, Slot};
+
+    let mut starve = CheckTurns::default();
+    let mut id = 1u64;
+    let mut admitted_verifies = 0usize;
+    for _ in 0..10 {
+        assert_eq!(starve.turn().0, Stage::Fix);
+        assert!(starve.allows(1, true));
+        let r = id;
+        id += 1;
+        starve.start(r, Slot::Merge, [1, 1], false);
+        assert!(starve.lends(2));
+        let p1 = id;
+        id += 1;
+        starve.start(p1, Slot::Prove, [1, 1], true);
+        starve.finish(r);
+        assert!(starve.lends(2));
+        let p2 = id;
+        id += 1;
+        starve.start(p2, Slot::Prove, [1, 1], true);
+        starve.finish(p1);
+        starve.finish(p2);
+        assert!(!starve.allows(1, true));
+        assert_eq!(starve.turn().0, Stage::Fix);
+        let v = id;
+        id += 1;
+        starve.start(v, Slot::Verify, [1, 1], false);
+        starve.finish(v);
+        let p3 = id;
+        id += 1;
+        starve.start(p3, Slot::Prove, [1, 1], false);
+        starve.finish(p3);
+        admitted_verifies += 1;
+    }
+    assert_eq!(admitted_verifies, 10);
 }
 
 fn spares_grid() {

@@ -202,7 +202,7 @@ fn pools(case: Sample) -> Result<()> {
     repo.add_row(&bug.draft())?;
     let mut control = controller(&repo);
     control.options.can_ask = false;
-    control.options.check_turn(3);
+    control.options.check_turn(3, Stage::Find);
     assert_eq!(control.options.turn, Some(Stage::Find));
     let next = control.pick(&mut Held::new(), probe.models())?;
     assert_eq!(next.map(|task| task.run), Some(id));
@@ -211,7 +211,7 @@ fn pools(case: Sample) -> Result<()> {
     assert_eq!(repo.write(shared::RATE, (newer, "critical", 2))?, 1);
     let mut control = controller(&repo);
     control.options.can_ask = false;
-    control.options.check_turn(3);
+    control.options.check_turn(3, Stage::Find);
     let mut held = Held::new();
     let urgent = control.pick(&mut held, probe.models())?;
     assert_eq!(urgent.map(|task| task.run), Some(newer));
@@ -254,7 +254,7 @@ fn lane_first(case: Sample) -> Result<()> {
     let (repo, [older, newer]) = competing(dir.path(), case, 1)?;
     let mut control = controller(&repo);
     control.options.can_ask = false;
-    control.options.check_turn(0);
+    control.options.check_turn(0, Stage::Fix);
     let mut held = Held::new();
     let first = control.pick(&mut held, &[])?;
     assert_eq!(first.map(|task| task.run), Some(newer));
@@ -269,7 +269,7 @@ pub(super) fn side_by_side(case: Sample) -> Result<()> {
     let main = run.repo.base()?.head;
     let mut control = controller(&run.repo);
     control.options.can_ask = false;
-    control.options.check_turn(0);
+    control.options.check_turn(0, Stage::Fix);
     let mut held = Held::new();
     let one = control.pick(&mut held, &[])?.context("first recheck")?;
     let two = control.pick(&mut held, &[])?.context("second recheck")?;
@@ -332,7 +332,7 @@ fn moved_after_claim(case: Sample) -> Result<()> {
     let main = repo.base()?.head;
     let mut control = controller(&repo);
     control.options.can_ask = false;
-    control.options.check_turn(0);
+    control.options.check_turn(0, Stage::Fix);
     let mut held = Held::new();
     let pushed = control.pick(&mut held, &[])?.context("pushed recheck")?;
     let waiting = control.pick(&mut held, &[])?.context("waiting recheck")?;
@@ -381,7 +381,7 @@ fn both_moved_after_claim(case: Sample) -> Result<()> {
     let (repo, [first, second]) = competing(dir.path(), case, 0)?;
     let mut control = controller(&repo);
     control.options.can_ask = false;
-    control.options.check_turn(0);
+    control.options.check_turn(0, Stage::Fix);
     let mut held = Held::new();
     let pushed = control.pick(&mut held, &[])?.context("pushed recheck")?;
     let waiting = control.pick(&mut held, &[])?.context("waiting recheck")?;
@@ -434,7 +434,7 @@ pub(super) fn retries_last(case: Sample) -> Result<()> {
         assert_eq!(repo.write(sql, [older])?, 1);
         let mut control = controller(&repo);
         control.options.can_ask = false;
-        control.options.check_turn(0);
+        control.options.check_turn(0, Stage::Fix);
         let mut held = Held::new();
         let first = control.pick(&mut held, &[])?;
         assert_eq!(first.map(|task| task.run), Some(pushed));

@@ -675,7 +675,7 @@ pub(super) fn oom_backoff() -> Result<()> {
     let home = Pressure.check_home()?;
     fs::create_dir(&home)?;
     let turns = symbiote_engine::check_turns()?;
-    let slots = || check_slots(&Pressure, &plan.project);
+    let slots = || check_slots(&Pressure, &plan.project).map(|slots| slots.any);
     let wave = |count| {
         TOGETHER.store(count, Ordering::SeqCst);
         ARRIVED.store(0, Ordering::SeqCst);
@@ -723,6 +723,7 @@ pub(super) fn oom_backoff() -> Result<()> {
     check_solo(&plan, path)?;
     check_reach(&plan, &snapshot)?;
     check_cancelled(&plan, path)?;
+    check_drain(&plan, path)?;
     check_reports();
     Ok(())
 }
@@ -863,4 +864,159 @@ fn check_cancelled_oom(plan: &Plan, path: &Path) -> Result<()> {
     assert_eq!(STOP_OOM_CALLS.load(Ordering::SeqCst), 1);
     fs::remove_dir_all(&home)?;
     Ok(())
+}
+
+struct DrainMachine;
+
+static DRAIN_CALLS: AtomicUsize = AtomicUsize::new(0);
+static DRAIN_POLLS: AtomicUsize = AtomicUsize::new(0);
+static DRAIN_STOP: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+impl Machine for DrainMachine {
+    fn check_home(&self) -> Result<std::path::PathBuf> {
+        Ok(std::env::temp_dir().join(format!("check-drain-{}", std::process::id())))
+    }
+
+    fn check_room(&self) -> (u64, u64) {
+        const LIMIT: u64 = 10_240 * 1024 * 1024;
+        DRAIN_POLLS.fetch_add(1, Ordering::SeqCst);
+        (LIMIT, LIMIT)
+    }
+
+    fn call(
+        &self,
+        args: &[&str],
+        _input: Vec<u8>,
+        _kept: [usize; 2],
+        _secs: u64,
+    ) -> Result<process::Ran> {
+        if args[0] != "check" {
+            return Ok(machine_verb(args[0]));
+        }
+        DRAIN_CALLS.fetch_add(1, Ordering::SeqCst);
+        let text = "symbiote:started\n";
+        Ok(process::Ran {
+            code: 0,
+            size: text.len(),
+            head: text.into(),
+            tail: vec![],
+        })
+    }
+}
+
+struct StopDrain;
+
+impl Drop for StopDrain {
+    fn drop(&mut self) {
+        DRAIN_STOP.store(true, Ordering::Release);
+    }
+}
+
+fn hold_place(
+    path: &Path,
+    place: symbiote_core::schedule::CheckPlace,
+) -> Result<symbiote_engine::Lease> {
+    use std::io::Write;
+    use symbiote_engine::Lease;
+
+    let mut file = fs::File::options()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(path)?;
+    let lease = Lease::of(file.try_clone()?)?.context("synthetic lock busy")?;
+    file.write_all(&place.save())?;
+    assert!(path.is_file());
+    Ok(lease)
+}
+
+fn wait_drain_barrier(lock2: &Path, usable: u64) -> Result<()> {
+    use symbiote_core::schedule::CheckPlace;
+
+    let mut seen_at = None;
+    for _ in 0..200 {
+        ensure!(
+            DRAIN_CALLS.load(Ordering::SeqCst) == 0,
+            "whole ran during poll barrier"
+        );
+        if let Ok(raw) = symbiote_engine::bounded(lock2, 32)
+            && raw.len() == 17
+        {
+            let place = CheckPlace::load(&raw, usable);
+            if place.ticket == 3 && !place.is_running {
+                let start = *seen_at.get_or_insert_with(|| DRAIN_POLLS.load(Ordering::SeqCst));
+                if DRAIN_POLLS.load(Ordering::SeqCst) >= start + 4 {
+                    assert_eq!(DRAIN_CALLS.load(Ordering::SeqCst), 0);
+                    return Ok(());
+                }
+            }
+        }
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    bail!("whole did not hold waiting ticket 3 across poll barrier")
+}
+
+fn check_drain(plan: &Plan, path: &Path) -> Result<()> {
+    use symbiote_core::schedule::{CHECK_MARGIN_BYTES, CheckPlace, Reach};
+    use symbiote_providers::sandbox::Local;
+
+    const MIB: u64 = 1024 * 1024;
+    if symbiote_engine::check_turns()? < 4 {
+        eprintln!("SKIPPED oom backoff: needs 4 check turns");
+        return Ok(());
+    }
+    let home = DrainMachine.check_home()?;
+    let _ = fs::remove_dir_all(&home);
+    fs::create_dir(&home)?;
+    let usable = 10_240 * MIB - CHECK_MARGIN_BYTES;
+    let mut plain = plan.clone();
+    plain.recipe.build.clear();
+    DRAIN_CALLS.store(0, Ordering::SeqCst);
+    DRAIN_POLLS.store(0, Ordering::SeqCst);
+    DRAIN_STOP.store(false, Ordering::Release);
+    let p0 = CheckPlace {
+        ticket: 1,
+        bytes: 256 * MIB,
+        is_running: true,
+    };
+    let p1 = CheckPlace {
+        ticket: 2,
+        bytes: usable,
+        is_running: false,
+    };
+    let held0 = hold_place(&home.join("check-0.lock"), p0)?;
+    let held1 = hold_place(&home.join("check-1.lock"), p1)?;
+    let lock2 = home.join("check-2.lock");
+    let result = std::thread::scope(|scope| -> Result<()> {
+        let _stop = StopDrain;
+        let worker = scope.spawn(|| {
+            Local(&DrainMachine, || DRAIN_STOP.load(Ordering::Acquire)).run_for(
+                &plain,
+                path,
+                Reach::Whole,
+            )
+        });
+        let probe = wait_drain_barrier(&lock2, usable).and_then(|()| {
+            let out = Local(&DrainMachine, || false).run_for(&plain, path, Reach::Probe)?;
+            assert!(out.is_empty());
+            assert_eq!(DRAIN_CALLS.load(Ordering::SeqCst), 1);
+            let raw = symbiote_engine::bounded(&lock2, 32)?;
+            let place = CheckPlace::load(&raw, usable);
+            assert!(place.ticket == 3 && !place.is_running);
+            Ok(())
+        });
+        drop((held0, held1));
+        if probe.is_err() {
+            DRAIN_STOP.store(true, Ordering::Release);
+            let _ = worker.join();
+            return probe;
+        }
+        let out = worker.join().expect("whole worker")?;
+        assert!(out.is_empty());
+        assert_eq!(DRAIN_CALLS.load(Ordering::SeqCst), 2);
+        Ok(())
+    });
+    let _ = fs::remove_dir_all(&home);
+    result
 }

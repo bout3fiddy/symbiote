@@ -12,8 +12,8 @@ use std::process::Command;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, SystemTime};
 use symbiote_core::schedule::{
-    CHECK_BYTES_END, CHECK_MARGIN_BYTES, CheckPlace, CheckResult, CheckRoom, CheckWindow, REACHES,
-    Reach, WORKERS_MAX, check_limit, check_need, learned_peak,
+    CHECK_BYTES_END, CHECK_MARGIN_BYTES, CheckPlace, CheckResult, CheckRoom, CheckSlots,
+    CheckWindow, REACHES, Reach, WORKERS_MAX, check_limit, check_need, learned_peak,
 };
 use symbiote_engine::process::{self, KILLED, Ran, TIMED_OUT, is_gone};
 use symbiote_engine::{
@@ -1050,7 +1050,7 @@ fn starts(
     home: &Path,
     turns: usize,
     turn: &mut Turn,
-    need: u64,
+    (need, may_pass): (u64, bool),
 ) -> Result<bool> {
     assert!(!turn.own.is_running);
     assert!(turn.place < turns);
@@ -1067,16 +1067,17 @@ fn starts(
         free,
         cap: turn.seen,
     };
-    turn.own.is_running = room.admits(&turn.own);
+    turn.own.is_running = room.admits(&turn.own) || may_pass && room.passes(&turn.own);
     write_place(&turn.file, turn.own)?;
     Ok(turn.own.is_running)
 }
 
-pub fn check_slots(machine: &dyn Machine, project: &str) -> Result<usize> {
+pub fn check_slots(machine: &dyn Machine, project: &str) -> Result<CheckSlots> {
     assert!(!project.is_empty());
     let home = machine.check_home()?;
     let turns = symbiote_engine::check_turns()?;
     let named = project_peak(&home, project, Reach::Named)?;
+    let probe = project_peak(&home, project, Reach::Probe)?;
     let (_gate, current) = window(&home, turns)?;
     let (free, limit) = machine.check_room();
     let usable = usable_bytes(limit);
@@ -1087,12 +1088,13 @@ pub fn check_slots(machine: &dyn Machine, project: &str) -> Result<usize> {
         free,
         cap: current.cap(),
     };
-    let slots = room.slots(check_need(named, usable));
-    assert!((1..=turns).contains(&slots));
+    let slots = room.capacity(check_need(named, usable), check_need(probe, usable));
+    assert!((1..=turns).contains(&slots.any));
+    assert!((1..=turns).contains(&slots.short));
     Ok(slots)
 }
 
-fn turn(machine: &dyn Machine, need: u64, stop: fn() -> bool) -> Result<Turn> {
+fn turn(machine: &dyn Machine, (need, may_pass): (u64, bool), stop: fn() -> bool) -> Result<Turn> {
     let home = machine.check_home()?;
     let turns = symbiote_engine::check_turns()?;
     assert!((1..=WORKERS_MAX).contains(&turns));
@@ -1110,7 +1112,7 @@ fn turn(machine: &dyn Machine, need: u64, stop: fn() -> bool) -> Result<Turn> {
             return Err(BudgetStop::CANCELLED.into());
         }
         if let Some(mut turn) = held.take() {
-            if starts(machine, &home, turns, &mut turn, need)? {
+            if starts(machine, &home, turns, &mut turn, (need, may_pass))? {
                 return Ok(turn);
             }
             held = Some(turn);
@@ -1201,7 +1203,7 @@ fn sized(
         let peak = project_peak(&home, &plan.project, reach)?;
         check_need(peak, usable_bytes(machine.check_room().1))
     };
-    let turn = turn(machine, need, stop)?;
+    let turn = turn(machine, (need, reach == Reach::Probe && !alone), stop)?;
     let files = archive(root)?;
     assert!(!files.is_empty());
     let name = check_name(&plan.project, turn.place);

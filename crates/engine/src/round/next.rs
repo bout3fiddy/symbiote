@@ -120,7 +120,7 @@ pub(crate) fn cut_off(db: &Saving<'_>, run: u64, by: CutOff) -> Result<bool> {
     Ok(!left.is_given_up())
 }
 
-type Due = (u64, Rank, Option<Order>);
+pub(super) type Due = (u64, Rank, Option<Order>);
 
 #[derive(Default)]
 struct Repairs {
@@ -318,6 +318,7 @@ pub struct Flow {
     pub rechecks: usize,
     pub held: usize,
     pub late: [bool; SLOTS],
+    pub costs: [u64; 2],
 }
 
 impl Look {
@@ -395,13 +396,16 @@ impl Look {
             rechecks,
             servers,
         };
-        let late = Load::of(&db.read(LOAD, [since])?).late(&line);
+        let load = Load::of(&db.read(LOAD, [since])?);
+        let late = load.late(&line);
+        let costs = load.costs();
         Ok(Flow {
             at_ms: self.now_ms,
             counts,
             rechecks,
             held,
             late,
+            costs,
         })
     }
 }

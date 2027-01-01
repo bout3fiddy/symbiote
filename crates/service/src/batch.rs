@@ -1,11 +1,11 @@
 use super::*;
 use std::ops::ControlFlow;
 use std::sync::mpsc::{self, RecvTimeoutError};
+use symbiote_core::schedule::Pool as Resource;
 use symbiote_core::schedule::{
-    Batch, Completion, DELIVERY_WAIT_SECS, Hunts, Places, REMOTE_WAKE_SECS, TASKS_MAX, after_batch,
-    delay, ordinary_turn, sync_due,
+    Batch, CheckSlots, Completion, DELIVERY_WAIT_SECS, Hunts, Places, REMOTE_WAKE_SECS, TASKS_MAX,
+    WORKERS_MAX, after_batch, delay, ordinary_turn, sync_due,
 };
-use symbiote_core::schedule::{Pool as Resource, Slot};
 use symbiote_core::{Action, Outcome};
 use symbiote_engine::{Controller, Options, Record, Round, Task, now_ms};
 use symbiote_providers::machine::{check_slots, has_room, make_room};
@@ -216,10 +216,23 @@ struct Flight {
     is_spent: bool,
     is_reserved: bool,
     last_look: Instant,
-    checks: usize,
+    checks: CheckSlots,
+    busy: usize,
 }
 
 impl Flight {
+    fn room(&self, seats: usize) -> usize {
+        assert!(seats > 0);
+        let extra = if self.checks.short == 0 {
+            0
+        } else {
+            self.checks.short.max(self.busy).min(WORKERS_MAX)
+        };
+        let room = seats + extra;
+        assert!((1..=TASKS_MAX).contains(&room));
+        room
+    }
+
     fn tick<H: Host>(
         &mut self,
         pool: &Pool<'_, H>,
@@ -239,10 +252,10 @@ impl Flight {
             return Ok(0);
         }
         let project = service.repo.project();
-        if self.checks > 0 {
+        if self.checks.short > 0 {
             let before = self.checks;
             self.checks = check_slots(H::MACHINE, &project)?;
-            self.is_due |= self.checks > before;
+            self.is_due |= self.checks.any > before.any || self.checks.short > before.short;
         }
         service.follow(watch)?;
         self.is_due |= watch.has_news;
@@ -250,7 +263,9 @@ impl Flight {
             self.delivery = service.send(watch)?;
             service.sync(watch, self.delivery)?;
         }
-        let asking = watch.asking(&service.repo.active_steps()?);
+        let steps = service.repo.active_steps()?;
+        self.busy = watch.active_checks(&steps);
+        let asking = watch.asking(&steps);
         let width = pool.pace.live_width_for(&project, &asking)?;
         assert!(H::LOOK_SECS >= TICK_SECS);
         if self.last_look.elapsed() >= Duration::from_secs(H::LOOK_SECS) {
@@ -274,10 +289,11 @@ impl<H: Host> Pool<'_, H> {
             is_reserved: false,
             last_look: Instant::now(),
             checks: if settings.once || settings.auto_land {
-                0
+                CheckSlots::default()
             } else {
                 check_slots(H::MACHINE, &repo.project())?
             },
+            busy: watch.active_checks(&repo.active_steps()?),
         };
         let result = self.execute(watch, &mut flight);
         self.pace.finish()?;
@@ -361,9 +377,9 @@ impl<H: Host> Pool<'_, H> {
                         self.service.leave(watch)?;
                     }
                 }
-                let room = self.pace.room + flight.checks;
-                assert!((1..=TASKS_MAX).contains(&room));
-                let room = room.saturating_sub(watch.workers(&watch.leaving));
+                let room = flight
+                    .room(self.pace.room)
+                    .saturating_sub(watch.workers(&watch.leaving));
                 if flight.is_due && batch.has_room(room) {
                     watch.has_news = false;
                     let task = self.pick(watch, hunters, &batch, width, flight, &mut broken);
@@ -438,7 +454,7 @@ impl<H: Host> Pool<'_, H> {
         broken: &mut Broken,
     ) -> Result<Option<Task>> {
         let active = batch.active() + watch.workers(&watch.leaving);
-        assert!(active < self.pace.room + flight.checks);
+        assert!(active < flight.room(self.pace.room));
         if self.is_full(watch)? {
             return Ok(None);
         }
@@ -453,9 +469,11 @@ impl<H: Host> Pool<'_, H> {
         let share = settings
             .usd_per_day
             .map_or(width, |limit| self.pace.project_width(width, limit));
-        let servers = [share.max(1), flight.checks.max(1), 1];
-        if checks < flight.checks {
-            let next = self.pick_check(watch, hunters, servers)?;
+        let slots = flight.checks;
+        let servers = [share.max(1), slots.steady.max(1), 1];
+        let lends = checks < slots.short && watch.checks.lends(slots.short);
+        if checks < slots.any || lends {
+            let next = self.pick_check(watch, hunters, servers, (checks, slots))?;
             if next.is_some() {
                 return Ok(next);
             }
@@ -475,9 +493,9 @@ impl<H: Host> Pool<'_, H> {
             turn: ordinary_turn(watch.starts),
         };
         self.control(|control| {
-            let full = flight.checks > 0 && checks >= flight.checks;
+            let full = slots.any > 0 && checks >= slots.any;
             control.options.checks = full.then_some(false);
-            control.options.rechecks = watch.checks.allows(flight.checks, false);
+            control.options.rechecks = watch.checks.allows(slots.any, false);
             control.options.can_ask = places.asking < width;
             control.options.urgent_only =
                 width == 0 && places.asking == 0 && self.pace.urgent_ready()?;
@@ -500,15 +518,21 @@ impl<H: Host> Pool<'_, H> {
         &self,
         watch: &mut Watch<H::Access>,
         hunters: &[&str],
-        servers: [usize; 3],
+        mut servers: [usize; 3],
+        (checks, slots): (usize, CheckSlots),
     ) -> Result<Option<Task>> {
-        let allows = watch.checks.allows(servers[1], true);
+        let only_proofs = checks >= slots.any;
+        servers[1] = if only_proofs { slots.short } else { slots.any };
+        assert!(checks < servers[1]);
+        let allows = !only_proofs && watch.checks.allows(slots.any, true);
+        let (stage, nth) = watch.checks.turn();
         self.control(|control| {
-            control.options.check_turn(watch.checks.starts());
+            control.options.check_turn(nth, stage);
+            control.options.only_proofs = only_proofs;
             control.options.rechecks = allows;
             let next = self.observed(control, watch, hunters, servers)?;
-            if next.is_none() && !allows && watch.checks.may_fill(servers[1]) {
-                assert!(watch.checks.active().len() < servers[1]);
+            if next.is_none() && !only_proofs && !allows && watch.checks.may_fill(slots.any) {
+                assert!(watch.checks.active().len() < slots.any);
                 assert_eq!(control.options.checks, Some(true));
                 control.options.rechecks = true;
                 return self.observed(control, watch, hunters, servers);
@@ -527,23 +551,26 @@ impl<H: Host> Pool<'_, H> {
         assert_eq!(servers[2], 1);
         assert!(servers.iter().all(|n| (1..=TASKS_MAX).contains(n)));
         let turn = control.options.turn;
+        let only_proofs = control.options.only_proofs;
         control.options.servers = servers;
         control.options.flow = Some(Default::default());
         let next = control.pick(&mut watch.held, hunters)?;
         let chosen = next.as_ref().and_then(Task::resource);
-        if let (Some(task), Some((slot, Resource::Checks))) = (&next, chosen) {
-            watch.checks.start(task.run, slot == Slot::Merge);
-        }
-        if let Some(flow) = control
+        let flow = control
             .options
             .flow
             .take()
-            .and_then(|cell| cell.into_inner())
-        {
+            .and_then(|cell| cell.into_inner());
+        if let (Some(task), Some((slot, Resource::Checks))) = (&next, chosen) {
+            let costs = flow.as_ref().map_or([1, 1], |flow| flow.costs);
+            watch.checks.start(task.run, slot, costs, only_proofs);
+        }
+        if let Some(flow) = flow {
             self.service.host.report(json!({
                 "event": "flow", "at_ms": flow.at_ms, "flows": flow.counts, "servers": servers,
                 "rechecks": flow.rechecks, "held": flow.held, "late": flow.late,
-                "turn": turn, "checks": control.options.checks, "picked": next.is_some(),
+                "turn": turn, "checks": control.options.checks, "only_proofs": only_proofs,
+                "picked": next.is_some(),
                 "slot": chosen.map(|(slot, _)| slot as u8),
                 "pool": chosen.map(|(_, pool)| pool as u8),
             }));
@@ -567,6 +594,7 @@ impl<H: Host> Pool<'_, H> {
                 flow: None,
                 can_ask: false,
                 checks: None,
+                only_proofs: false,
                 rechecks: true,
                 urgent_only: false,
                 only_requested: false,

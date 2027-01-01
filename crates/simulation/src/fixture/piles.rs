@@ -2950,10 +2950,12 @@ pub(super) fn saturated_checks() -> Result<()> {
 }
 
 fn check_turns(source: &Repo, active: u64) -> Result<()> {
+    use symbiote_core::Stage;
+
     let base = tempdir()?;
     let queue = duplicate(&source.root, base.path())?;
     broken_base::more_fixes(&queue, active, 4)?;
-    for starts in 0..8 {
+    for starts in 0..8u64 {
         let dir = tempdir()?;
         let repo = duplicate(&queue.root, dir.path())?;
         let mut controller = Controller {
@@ -2965,7 +2967,8 @@ fn check_turns(source: &Repo, active: u64) -> Result<()> {
             },
             emit: &mut |_| {},
         };
-        controller.options.check_turn(starts);
+        let stage = [Stage::Fix, Stage::Find][(starts % 2) as usize];
+        controller.options.check_turn(starts / 2, stage);
         let task = controller
             .pick(&mut Held::new(), MODELS)?
             .context("no check")?;
@@ -2978,6 +2981,148 @@ fn check_turns(source: &Repo, active: u64) -> Result<()> {
         let working = repo.working()?;
         let job = working.iter().find(|job| job.id == task.run);
         assert_eq!(job.context("no active check")?.action, expected);
+    }
+    check_turn_cases(&queue)?;
+    stale_report_fallback(&queue)
+}
+
+fn check_turn_cases(queue: &Repo) -> Result<()> {
+    use symbiote_core::Stage;
+
+    let dir = tempdir()?;
+    let repo = duplicate(&queue.root, dir.path())?;
+    let high = "UPDATE line SET body = json_set(body, '$.harm', 'high', '$.claim.severity', 'high')
+        WHERE kind = 'bug' AND state = 'waiting'";
+    assert_eq!(repo.write(high, [])?, 1);
+    let mut ctl = Controller {
+        repo: &repo,
+        options: Options {
+            can_ask: false,
+            ..options()
+        },
+        emit: &mut |_| {},
+    };
+    ctl.options.check_turn(0, Stage::Fix);
+    assert!(ctl.options.turn.is_none());
+    let task = ctl.pick(&mut Held::new(), MODELS)?.context("no verify")?;
+    let job = repo.working()?.into_iter().find(|w| w.id == task.run);
+    assert_eq!(job.context("no active verify")?.action, Verify);
+
+    let dir = tempdir()?;
+    let repo = duplicate(&queue.root, dir.path())?;
+    let mut ctl = Controller {
+        repo: &repo,
+        options: Options {
+            can_ask: false,
+            only_proofs: true,
+            ..options()
+        },
+        emit: &mut |_| {},
+    };
+    ctl.options.check_turn(0, Stage::Fix);
+    let task = ctl.pick(&mut Held::new(), MODELS)?.context("no prove")?;
+    let job = repo.working()?.into_iter().find(|w| w.id == task.run);
+    assert_eq!(job.context("no active prove")?.action, Prove);
+
+    let dir = tempdir()?;
+    let repo = duplicate(&queue.root, dir.path())?;
+    repo.write("DELETE FROM spell", [])?;
+    let spells = "INSERT INTO spell VALUES (?1, 1, 1, 9000, 1), (?1, 4, 1, 132000, 1)";
+    assert_eq!(repo.write(spells, [symbiote_engine::now_ms()?])?, 2);
+    let mut ctl = Controller {
+        repo: &repo,
+        options: Options {
+            flow: Some(Default::default()),
+            can_ask: false,
+            ..options()
+        },
+        emit: &mut |_| {},
+    };
+    ctl.options.check_turn(0, Stage::Fix);
+    assert!(ctl.pick(&mut Held::new(), MODELS)?.is_some());
+    let flow = ctl.options.flow.and_then(|cell| cell.into_inner());
+    assert_eq!(flow.context("no cost sample")?.costs, [9_000, 132_000]);
+    Ok(())
+}
+
+fn stale_report_repo(queue: &Repo, root: &Path) -> Result<(Repo, u64)> {
+    let repo = duplicate(&queue.root, root)?;
+    let high = "UPDATE line SET body = json_set(body, '$.harm', 'high', '$.claim.severity', 'high')
+        WHERE kind = 'bug' AND state <> 'waiting'";
+    assert!(repo.write(high, [])? >= 1);
+    let claim = real::claim(SOURCE, "one", Severity::High);
+    let bug = Bug {
+        target: Some("gone.ts".into()),
+        runtime: Some(Runtime::Bun),
+        claim: Some(serde_json::from_value(claim)?),
+        ..Bug::default()
+    };
+    let stale = repo.add_row(&Draft {
+        added_by: "agent".into(),
+        ..bug.draft()
+    })?;
+    let offered = repo.offered(later()?)?;
+    let first = offered.iter().find(|row| row.kind == Kind::Bug);
+    assert_eq!(first.context("no offered bug")?.id, stale);
+    Ok((repo, stale))
+}
+
+fn stale_report_fallback(queue: &Repo) -> Result<()> {
+    use symbiote_core::Stage;
+
+    let state_sql = "SELECT json_array(state, outcome) FROM line WHERE id = ?1";
+    for nth in [0u64, 3] {
+        let dir = tempdir()?;
+        let (repo, stale) = stale_report_repo(queue, dir.path())?;
+        let mut ctl = Controller {
+            repo: &repo,
+            options: Options {
+                can_ask: false,
+                ..options()
+            },
+            emit: &mut |_| {},
+        };
+        ctl.options.check_turn(nth, Stage::Find);
+        let task = ctl
+            .pick(&mut Held::new(), MODELS)?
+            .context("no own prove")?;
+        let job = repo.working()?.into_iter().find(|w| w.id == task.run);
+        assert_eq!(job.context("no active prove")?.action, Prove);
+        assert_eq!(
+            repo.read::<Value>(state_sql, [stale])?,
+            [json!(["done", "stale"])]
+        );
+    }
+    for urgent in [false, true] {
+        let dir = tempdir()?;
+        let (repo, stale) = stale_report_repo(queue, dir.path())?;
+        if urgent {
+            let crit = "UPDATE line SET body = json_set(
+                    body, '$.harm', 'critical', '$.claim.severity', 'critical')
+                WHERE kind = 'bug' AND state <> 'waiting'";
+            assert!(repo.write(crit, [])? >= 1);
+        } else {
+            let drop_own = "DELETE FROM line WHERE kind = 'bug' AND state = 'waiting' AND id <> ?1";
+            assert_eq!(repo.write(drop_own, [stale])?, 1);
+        }
+        let mut ctl = Controller {
+            repo: &repo,
+            options: Options {
+                can_ask: false,
+                ..options()
+            },
+            emit: &mut |_| {},
+        };
+        ctl.options.check_turn(0, Stage::Find);
+        let task = ctl.pick(&mut Held::new(), MODELS)?.context("no verify")?;
+        let job = repo.working()?.into_iter().find(|w| w.id == task.run);
+        assert_eq!(job.context("no active verify")?.action, Verify);
+        let expected = if urgent {
+            json!(["waiting", null])
+        } else {
+            json!(["done", "stale"])
+        };
+        assert_eq!(repo.read::<Value>(state_sql, [stale])?, [expected]);
     }
     Ok(())
 }

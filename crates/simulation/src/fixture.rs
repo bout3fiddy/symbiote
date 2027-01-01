@@ -203,7 +203,7 @@ const BASICS: [Scene; 6] = [
     ("concurrent work", recovery::queue_replay),
 ];
 
-const SCENES: [Scene; 95] = [
+const SCENES: [Scene; 96] = [
     ("git objects", objects::replay),
     ("subprocess pipes", pipes::replay),
     ("broken base", broken_base::replay),
@@ -215,6 +215,10 @@ const SCENES: [Scene; 95] = [
     ("service", service::replay),
     ("switched stops model", service::switched_stops_model),
     ("project spending", service::project_spending),
+    (
+        "seats beside held checks",
+        service::seats_beside_held_checks,
+    ),
     ("interrupted bug", resume::interrupted_replay),
     ("saved repair limits", resume::saved_limits),
     ("existing assertion partner", checks::existing_partner),
@@ -693,6 +697,7 @@ pub(super) fn hunting(hunts_per_day: u32) -> Options<'static> {
         flow: None,
         can_ask: true,
         checks: None,
+        only_proofs: false,
         rechecks: true,
         urgent_only: false,
         only_requested: false,

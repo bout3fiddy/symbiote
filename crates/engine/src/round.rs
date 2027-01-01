@@ -13,7 +13,7 @@ use case::Case;
 use database::{Mark, Saving};
 use line::{Body, Bug, Draft, Progress, Row, SYMBIOTE};
 use list::Cut;
-use next::Next;
+use next::{Due, Next};
 pub use next::{Flow, Unfinished, Working};
 use project::planning::Planning;
 use reading::Reading;
@@ -105,12 +105,15 @@ impl Turn {
 }
 
 impl Options<'_> {
-    pub fn check_turn(&mut self, starts: u64) {
+    pub fn check_turn(&mut self, nth: u64, stage: Stage) {
         assert!(!self.can_ask && !self.urgent_only);
         assert!(!self.only_requested);
         self.checks = Some(true);
-        self.hunts = [Hunts::Follow, Hunts::Lead][(starts % 2) as usize];
-        self.turn = symbiote_core::schedule::ordinary_turn(starts).map(|_| Stage::Find);
+        self.hunts = match stage {
+            Stage::Find => Hunts::Lead,
+            Stage::Fix => Hunts::Follow,
+        };
+        self.turn = symbiote_core::schedule::ordinary_turn(nth).map(|_| stage);
     }
 
     fn may_ask(&self, rank: Rank) -> bool {
@@ -211,7 +214,7 @@ impl<'a> Controller<'a> {
             return Ok(None);
         }
         self.repo.rest(now_ms()?)?;
-        let (excluded, is_fast) = (&pass.excluded, self.options.turn.is_none());
+        let excluded = &pass.excluded;
         let is_out = |run: &u64| excluded.contains(run);
         let mut look = self.look(excluded)?;
         let begun = look.due(&self.options, None, &is_out);
@@ -228,9 +231,9 @@ impl<'a> Controller<'a> {
             return Ok(Some(Turn::Recheck(Box::new(fix))));
         }
         let ready = |stage| look.due(&self.options, stage, &is_out);
-        if self.options.turn == Some(Stage::Fix)
-            && let Some((id, rank, _)) = ready(Some(Stage::Fix))
-        {
+        let fix_leads = self.options.turn == Some(Stage::Fix)
+            || self.options.checks == Some(true) && self.options.hunts == Hunts::Follow;
+        if fix_leads && let Some((id, rank, _)) = ready(Some(Stage::Fix)) {
             return self.go_on(held, (id, rank), hunters, tried, pass);
         }
         let (hunts_lead, begun) = look.lead(&self.options, begun, &is_out);
@@ -240,34 +243,64 @@ impl<'a> Controller<'a> {
             false => begun,
         };
         assert!(due.is_none_or(|(run, ..)| !is_out(&run)));
-        let first = look.fresh(due);
+        if let Some((rank, round)) = self.fresh_start(
+            &mut look,
+            hunters,
+            tried,
+            ground,
+            excluded,
+            (due, hunts_lead),
+        )? {
+            return Box::new(round).begin(self, rank, hunters, pass);
+        }
+        let Some((id, rank, _)) = due.or(begun) else {
+            return self.idle(look, hunters, tried, ground, pass);
+        };
+        self.go_on(held, (id, rank), hunters, tried, pass)
+    }
+
+    fn fresh_start(
+        &mut self,
+        look: &mut Look,
+        hunters: &[&str],
+        tried: &mut Option<Tried>,
+        ground: &mut Ground<'a>,
+        excluded: &BTreeSet<u64>,
+        (due, hunts_lead): (Option<Due>, bool),
+    ) -> Result<Option<(Rank, Round)>> {
+        assert!(due.is_none_or(|(run, ..)| !excluded.contains(&run)));
+        assert!(!hunts_lead || !look.late[Slot::Front as usize]);
+        let is_fast = self.options.turn.is_none();
+        let mut first = look.fresh(due);
         for rank in [Rank::Urgent, Rank::Report, Rank::Asked, Rank::Own] {
             if rank == Rank::Own
                 && first.is_none_or(|first| first >= rank)
                 && due.is_none_or(|(_, r, _)| r >= rank)
-                && let Some(round) = self.funded(&look, hunters, ground).unwrap_or_else(|error| {
+                && let Some(round) = self.funded(look, hunters, ground).unwrap_or_else(|error| {
                     eprintln!("Left the funded search out: {error:#}");
                     None
                 })
             {
-                return Box::new(round).begin(self, rank, hunters, pass);
+                return Ok(Some((rank, round)));
             }
             if rank == Rank::Own && look.late[Slot::Front as usize] {
                 break;
             }
             let open = due.is_none_or(|(_, old, order)| order.is_none() && old > rank);
             let open = open && (hunts_lead || !is_fast || rank != Rank::Own);
-            if (first == Some(rank) || first.is_none() && open)
-                && let Some(round) =
-                    self.start(&mut look, hunters, rank, tried, ground, excluded)?
-            {
-                return Box::new(round).begin(self, rank, hunters, pass);
+            if first == Some(rank) || first.is_none() && open {
+                if let Some(round) = self.start(look, hunters, rank, tried, ground, excluded)? {
+                    return Ok(Some((rank, round)));
+                }
+                if self.options.checks == Some(true) {
+                    look.line
+                        .offered
+                        .retain(|row| !row.starts(rank, false, false));
+                    first = look.fresh(due);
+                }
             }
         }
-        let Some((id, rank, _)) = due.or(begun) else {
-            return self.idle(look, hunters, tried, ground, pass);
-        };
-        self.go_on(held, (id, rank), hunters, tried, pass)
+        Ok(None)
     }
 
     fn recheck(&self, look: &Look, is_out: &impl Fn(&u64) -> bool) -> Result<Option<Recheck>> {
@@ -601,6 +634,7 @@ impl<'a> Controller<'a> {
                 *rank != Rank::Own || step.and_then(Slot::of) != Some(Slot::Front)
             });
         }
+        assert!(!options.only_proofs || options.checks == Some(true));
         if let Some(checks) = options.checks {
             look.line
                 .offered
@@ -610,6 +644,11 @@ impl<'a> Controller<'a> {
             if checks {
                 assert!(!options.can_ask && !options.urgent_only);
                 assert!(!options.only_requested);
+                if options.only_proofs {
+                    look.line.offered.retain(|row| row.step != Action::Verify);
+                    look.paused
+                        .retain(|(_, action, ..)| *action != Some(Action::Verify));
+                }
                 return Ok(look);
             }
         }

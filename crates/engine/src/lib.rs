@@ -181,6 +181,7 @@ pub struct Options<'a> {
     pub flow: Option<std::cell::OnceCell<Flow>>,
     pub can_ask: bool,
     pub checks: Option<bool>,
+    pub only_proofs: bool,
     pub rechecks: bool,
     pub urgent_only: bool,
     pub only_requested: bool,

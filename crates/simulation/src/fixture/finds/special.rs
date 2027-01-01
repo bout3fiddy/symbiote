@@ -472,6 +472,7 @@ fn gate_front_late(case: Sample) -> Result<()> {
         rechecks: 0,
         held: 0,
         late: flags,
+        costs: [1; 2],
     };
     assert!(late.set(flow).is_ok());
     let spent_calls = std::sync::atomic::AtomicUsize::new(0);

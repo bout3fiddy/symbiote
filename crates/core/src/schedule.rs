@@ -181,6 +181,19 @@ impl Load {
         assert!(!late[Slot::Review as usize]);
         late
     }
+
+    pub fn costs(&self) -> [u64; 2] {
+        let prove = self.each(Slot::Prove, Pool::Checks);
+        let verify = self.each(Slot::Verify, Pool::Checks);
+        let costs = if prove > 0 && verify > 0 {
+            [prove, verify]
+        } else {
+            [1, 1]
+        };
+        assert!(costs[0] > 0 && costs[1] > 0);
+        assert!(prove == 0 || verify == 0 || costs == [prove, verify]);
+        costs
+    }
 }
 
 pub const WORKERS_MAX: usize = 32;
@@ -285,7 +298,9 @@ impl Unfinished {
 
 #[derive(Default)]
 pub struct CheckTurns {
-    starts: u64,
+    starts: [u64; 2],
+    owed_ms: i64,
+    lent: usize,
     rechecks: BTreeSet<u64>,
     was_recheck: bool,
 }
@@ -298,10 +313,22 @@ impl CheckTurns {
         share
     }
 
-    pub fn starts(&self) -> u64 {
-        assert!(self.starts < u64::MAX);
-        assert!(self.starts > 0 || self.was_recheck || self.rechecks.is_empty());
-        self.starts
+    pub fn turn(&self) -> (Stage, u64) {
+        let (stage, count) = if self.owed_ms > 0 {
+            (Stage::Find, self.starts[0])
+        } else {
+            (Stage::Fix, self.starts[1])
+        };
+        assert_eq!(stage == Stage::Find, self.owed_ms > 0);
+        assert_eq!(count, self.starts[usize::from(stage == Stage::Fix)]);
+        (stage, count)
+    }
+
+    pub fn lends(&self, short: usize) -> bool {
+        assert!(short <= WORKERS_MAX);
+        let ok = self.lent < short;
+        assert!(!ok || short > 0);
+        ok
     }
 
     pub fn active(&self) -> &BTreeSet<u64> {
@@ -327,15 +354,34 @@ impl CheckTurns {
         self.active().len() < most
     }
 
-    pub fn start(&mut self, run: u64, is_recheck: bool) {
-        assert!(run > 0);
-        assert!(!self.rechecks.contains(&run));
-        if is_recheck {
-            self.rechecks.insert(run);
+    pub fn start(&mut self, run: u64, slot: Slot, costs: [u64; 2], is_lent: bool) {
+        assert!(run > 0 && !self.rechecks.contains(&run));
+        assert!(costs.iter().all(|cost| *cost > 0));
+        assert!(!is_lent || slot == Slot::Prove);
+        let [prove, verify] = costs.map(|cost| i64::try_from(cost).unwrap_or(i64::MAX));
+        let owed = self.owed_ms.clamp(-prove, verify);
+        self.owed_ms = match slot {
+            Slot::Merge => {
+                self.rechecks.insert(run);
+                owed
+            }
+            Slot::Prove => {
+                self.starts[0] = self.starts[0].wrapping_add(1);
+                owed.max(0) - prove
+            }
+            Slot::Verify => {
+                self.starts[1] = self.starts[1].wrapping_add(1);
+                owed.min(0) + verify
+            }
+            _ => unreachable!("not a check"),
+        };
+        self.was_recheck = if is_lent {
+            self.was_recheck
         } else {
-            self.starts += 1;
-        }
-        self.was_recheck = is_recheck;
+            slot == Slot::Merge
+        };
+        self.lent = if is_lent { self.lent + 1 } else { 0 };
+        assert!((-prove..=verify).contains(&self.owed_ms));
         assert!(self.rechecks.len() <= TASKS_MAX);
     }
 
@@ -535,6 +581,13 @@ pub fn check_limit(need: u64, usable: u64) -> Option<u64> {
     bounded
 }
 
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct CheckSlots {
+    pub any: usize,
+    pub steady: usize,
+    pub short: usize,
+}
+
 pub struct CheckRoom<'a> {
     pub places: &'a [CheckPlace],
     pub usable: u64,
@@ -579,6 +632,27 @@ impl CheckRoom<'_> {
         is_next && (is_empty || self.fits(own, None, None) && self.free >= own.bytes)
     }
 
+    fn drains(&self, older: &CheckPlace) -> bool {
+        assert!(!older.is_running);
+        assert!(older.bytes > 0);
+        self.places
+            .iter()
+            .any(|p| p.is_running && p.ticket < older.ticket)
+    }
+
+    pub fn passes(&self, own: &CheckPlace) -> bool {
+        assert!(!own.is_running);
+        assert!(own.bytes > 0);
+        let mut older = self
+            .places
+            .iter()
+            .filter(|p| !p.is_running && p.ticket < own.ticket);
+        let is_next = older.all(|older| self.drains(older) && !self.admits(older));
+        let is_open = is_next && self.fits(own, None, None) && self.free >= own.bytes;
+        assert!(!is_open || self.running(None).0 < self.cap);
+        is_open
+    }
+
     pub fn spares(&self, bytes: u64, typical: u64) -> bool {
         assert!(bytes > 0);
         assert!(typical > 0);
@@ -591,21 +665,50 @@ impl CheckRoom<'_> {
         is_open
     }
 
-    pub fn slots(&self, typical: u64) -> usize {
-        assert!((1..=WORKERS_MAX).contains(&self.cap));
-        let (count, bytes) = self.running(None);
+    fn left(&self, drained: bool) -> u128 {
+        let (_, bytes) = self.running(None);
         let usable = u128::from(self.usable);
-        let waiting = self.places.iter().filter(|place| !place.is_running);
+        let waiting = self
+            .places
+            .iter()
+            .filter(|place| !place.is_running && (!drained || !self.drains(place)));
         let left = waiting.map(|place| {
             usable.saturating_sub(u128::from(place.bytes) + self.running(Some(place.ticket)).1)
         });
         let room = left.fold(usable.saturating_sub(bytes), u128::min);
+        let free = room.min(self.free.into());
+        assert!(free <= usable);
+        assert!(free <= u128::from(self.free));
+        free
+    }
+
+    fn filled(&self, typical: u64, drained: bool) -> usize {
+        assert!((1..=WORKERS_MAX).contains(&self.cap));
+        let (count, bytes) = self.running(None);
         let mean = bytes.checked_div(count as u128).unwrap_or(u128::MAX);
         let unit = mean.min(typical.into()).max(1);
-        let slots = count as u128 + room.min(self.free.into()) / unit;
+        let slots = count as u128 + self.left(drained) / unit;
         let slots = slots.clamp(1, self.cap as u128) as usize;
         assert!((1..=self.cap).contains(&slots));
         slots
+    }
+
+    pub fn slots(&self, typical: u64) -> usize {
+        assert!((1..=WORKERS_MAX).contains(&self.cap));
+        let slots = self.filled(typical, false);
+        assert!((1..=self.cap).contains(&slots));
+        slots
+    }
+
+    pub fn capacity(&self, named: u64, probe: u64) -> CheckSlots {
+        assert!(named > 0 && probe > 0);
+        let any = self.filled(named, false);
+        let steady = self.filled(named, true);
+        let short = self.places.len() as u128 + self.left(true) / u128::from(probe);
+        let short = short.clamp(any as u128, self.cap as u128) as usize;
+        assert!(any <= steady && steady <= self.cap);
+        assert!(any <= short && short <= self.cap);
+        CheckSlots { any, steady, short }
     }
 }
 

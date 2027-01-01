@@ -471,7 +471,7 @@ fn shelf(case: Sample) -> Result<()> {
         LIMIT.store(limit * 1024 * 1024, Ordering::SeqCst);
         let width = turns.min(slots);
         assert_eq!(
-            symbiote_providers::machine::check_slots(&Shelf, &plan.project)?,
+            symbiote_providers::machine::check_slots(&Shelf, &plan.project)?.any,
             width
         );
         two_projects(&plan, snapshot.path(), width)?;
