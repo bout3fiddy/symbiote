@@ -271,3 +271,34 @@ harness. Its application fixture needs loopback networking.
 Symbiote can push a checked fix to a branch, wait for the required checks and fast-forward the default branch. This needs a GitHub App that is installed on the repository. The app built into Symbiote belongs to its maintainer, so please use the queue with `next` and `done` instead.
 
 If the default branch moves first, the fix is made again on top of it and the required checks run there. A fix that brought its own test needs no more than that, because the required checks run the test too. A fix without one is also tested again by Symbiote. If the move changed the same files, models review the fix once more. Checks that fail there may be the fault of the default branch, so the fix waits until the branch moves again.
+
+## Command time
+
+On a Linux host running the service and its copies together, read the last 24 hours of
+repair commands from the system journal with journal access and Python 3.
+
+```sh
+python3 tools/commands.py example.service --long
+python3 tools/commands.py example.service --hours 1 --stage all --rows
+```
+
+Replace the example with the systemd unit. The first command ranks command families by
+total elapsed seconds in gaps over 30 seconds from accepting a tool reply to reserving
+the next model request in that conversation. Several short commands can share one gap.
+An unfinished or unlinked gap is counted separately and excluded by --long. Omit --long
+for all gaps. The report does not reconstruct commands issued before logging started.
+
+Only fixed command labels are emitted. Unknown commands become other. The label describes
+the first words of the shell input and never includes arbitrary arguments or output.
+Each row has a request and run number when available, a command number within the batch,
+a stage and an exit code (null for a transport error). Queue time measures waiting behind
+earlier commands in that batch. It overlaps those commands and is excluded from total time.
+Startup includes initial preparation once per batch and time until systemd starts the
+command scope, including copy locks. Run time covers scope start through runner return,
+including sandbox overhead. Neither includes model inference. Total time is measured
+independently, even when the scope is missing. Gaps can also include unmeasured work.
+
+The report matches only one scope start for the same copy within the command interval.
+Peak memory comes from the matching scope with the same exit status. Missing journal
+entries, clock changes, remote copies or killed scopes can leave fields null. The summary
+counts missing peaks and unsplit durations. Run and startup sums include only matched rows.

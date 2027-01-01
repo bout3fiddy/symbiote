@@ -11,7 +11,7 @@ use crate::{
 use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
-use std::io::BufReader;
+use std::io::{BufReader, Write};
 use std::time::{Duration, Instant};
 use symbiote_core::dispatch::{Fault, Flow, PATIENCE_MS, WAIT_SECS_MAX};
 use symbiote_core::pace::Refusal;
@@ -213,7 +213,13 @@ impl<'a> Boundless<'a> {
                 local,
             );
             let secs = match sent? {
-                Ok(sent) => return Ok(sent),
+                Ok(sent) => {
+                    if let Some(prior) = request.last_request {
+                        let at = sent.at_ms;
+                        let _ = writeln!(std::io::stderr().lock(), "tool-next-v1 {prior} {at}");
+                    }
+                    return Ok(sent);
+                }
                 Err(wait_ms) => wait_ms.div_ceil(1000),
             };
             assert!(secs > 0);

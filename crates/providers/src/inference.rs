@@ -1,3 +1,4 @@
+mod commands;
 mod context;
 pub(crate) use context::shown;
 mod exchange;

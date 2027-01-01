@@ -954,7 +954,8 @@ impl Conversation {
         (task, desk): (&Exchange<'_>, &mut Desk<'_>),
         meter: &mut Meter,
     ) -> Result<Option<Value>> {
-        self.last_request = reply.usage.request.or(self.last_request);
+        let request = reply.usage.request;
+        self.last_request = request.or(self.last_request);
         let Response {
             text,
             reasoning,
@@ -979,6 +980,7 @@ impl Conversation {
                 return Ok(answer);
             }
             let calls = self.add_tools(calls, text, reasoning, bytes);
+            let opened = (Instant::now(), now_ms().ok());
             task.save(self)?;
             if desk.original.is_none() {
                 desk.open()?;
@@ -986,7 +988,8 @@ impl Conversation {
                 task.save(self)?;
             }
             let used = self.bytes(model)?;
-            self.execute_tools(calls, used, (task, desk), meter)?;
+            let batch = super::commands::Batch::ready(request, opened);
+            self.execute_tools(calls, used, (task, desk), meter, batch)?;
             return Ok(None);
         }
         self.parse_completion(text, &finish)
@@ -1074,6 +1077,7 @@ impl Conversation {
         mut running_bytes: usize,
         (task, desk): (&Exchange<'_>, &mut Desk<'_>),
         meter: &mut Meter,
+        mut batch: super::commands::Batch,
     ) -> Result<()> {
         let count = tools.len();
         let before = self.messages.len();
@@ -1089,7 +1093,7 @@ impl Conversation {
                 }
                 Some((command, secs)) => {
                     has_run = true;
-                    let told = desk.run(&command, secs)?;
+                    let told = batch.run(task, desk, &command, secs)?;
                     self.original.clone_from(&desk.original);
                     meter.note_paths(&command, &task.plan.context);
                     told

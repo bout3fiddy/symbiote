@@ -171,7 +171,7 @@ impl<'a> Desk<'a> {
         Ok(())
     }
 
-    pub(crate) fn run(&mut self, command: &str, secs: Option<u64>) -> Result<String> {
+    pub(crate) fn run(&mut self, command: &str, secs: Option<u64>) -> Result<(String, i32)> {
         assert!(!command.is_empty());
         let limits = Limits {
             kept: [HEAD_BYTES, TAIL_BYTES],
@@ -189,7 +189,7 @@ impl<'a> Desk<'a> {
             _ => String::new(),
         };
         assert!(ran.size >= ran.head.len() + ran.tail.len());
-        Ok(told(&ran, &why))
+        Ok((told(&ran, &why), ran.code))
     }
 
     pub(crate) fn look(&self) -> Option<String> {
