@@ -19,6 +19,11 @@ impl StandIns {
         (kept, Self(paths))
     }
 
+    pub(super) fn paths(&self) -> &[String] {
+        assert!(self.0.iter().all(|path| !path.is_empty()));
+        &self.0
+    }
+
     pub(super) fn write(&self, root: &Path) -> Result<()> {
         assert!(root.is_dir());
         for path in &self.0 {

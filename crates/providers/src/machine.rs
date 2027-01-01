@@ -367,13 +367,21 @@ pub(crate) fn base(plan: &Plan) -> String {
     let undo = undo.map(|undo| &undo.commit);
     assert!(!plan.base.head.is_empty());
     assert!(recipe.setup.iter().all(|command| !command.is_empty()));
-    let mut same = json!([plan.base.head, recipe.runtime, recipe.setup, undo]);
-    if let (Some(parts), Some(installed)) = (same.as_array_mut(), &plan.installed) {
+    let mut same = vec![
+        json!(plan.base.head),
+        json!(recipe.runtime),
+        json!(recipe.setup),
+        json!(undo),
+    ];
+    if let Some(installed) = &plan.installed {
         let files = installed.files.iter();
         let files: Vec<_> = files.map(|file| (&file.path, &file.contents)).collect();
-        parts.push(json!({"setup_from": files}));
+        same.push(json!({"setup_from": files}));
     }
-    format!("base-{}", digest(&same))
+    if !plan.stand_ins().is_empty() {
+        same.push(json!({"stand_ins": plan.stand_ins()}));
+    }
+    format!("base-{}", digest(&json!(same)))
 }
 
 fn locks() -> Result<PathBuf> {

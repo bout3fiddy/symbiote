@@ -304,6 +304,10 @@ impl Plan {
         Ok(mode.mode.clone())
     }
 
+    pub fn stand_ins(&self) -> &[String] {
+        self.stand_ins.paths()
+    }
+
     pub fn key(&self) -> String {
         format!("{}:{:?}", self.base.head, self.recipe.runtime)
     }
