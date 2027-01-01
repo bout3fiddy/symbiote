@@ -225,6 +225,7 @@ impl<'a> Boundless<'a> {
             };
             assert!(delay > 0);
             waited_ms = waited_ms.saturating_add(delay);
+            assert!(waited_ms >= delay);
             if waited_ms > WAIT_SECS_MAX * 1000 {
                 return Err(BudgetStop("inference limit").into());
             }

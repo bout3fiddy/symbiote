@@ -150,7 +150,34 @@ pub(super) fn replay() -> Result<()> {
     })?;
     leaves()?;
     leaves_unfinished()?;
+    probe_delay()?;
     without_value()
+}
+
+fn probe_delay() -> Result<()> {
+    use symbiote_core::pace::Refusal;
+    let dir = tempdir()?;
+    let start = now_ms()?;
+    let before = Pace::at(dir.path(), start)?;
+    let sent = before.send(GLM, None)?.ok().context("missing request")?;
+    before.refused(&sent, Refusal::Concurrency, 1)?;
+    let pace = Pace::at(dir.path(), start + 1000)?;
+    let probe = pace.send(GLM, None)?.ok().context("missing probe")?;
+    assert_eq!(probe.at_ms, start + 1000);
+    let profile = resolve(GLM).context("missing model")?;
+    let (mut model, listener) = wire(&pace, keys(), || false);
+    thread::scope(|scope| {
+        let server = scope.spawn(move || -> Result<()> {
+            let call = listener.recv_timeout(Duration::from_secs(30))?;
+            reply(call.send, Whole)
+        });
+        let (answer, _) = ask(&mut model, profile, &origin());
+        drop(model);
+        answer?;
+        server.join().expect("the provider stopped")?;
+        assert_eq!(pace.now_ms()?, probe.at_ms + 500);
+        pace.settle(&probe, &Charge::Answered(0))
+    })
 }
 
 fn without_value() -> Result<()> {

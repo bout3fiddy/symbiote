@@ -284,11 +284,9 @@ impl Account {
     pub fn send(&mut self, key: &str, model: &str, now: u64) -> Sent {
         assert!(!key.is_empty() && !model.is_empty());
         self.advance(now);
-        if self.last_refusal.is_some()
-            && self.retry_ms > self.probe_until_ms
-            && now >= self.retry_ms
-        {
+        if self.last_refusal.is_some() && self.probe_until_ms == 0 && now >= self.retry_ms {
             self.probe_until_ms = now.saturating_add(PROBE_MS);
+            assert!(self.probe_until_ms >= self.retry_ms);
         }
         self.today.unconfirmed_calls += 1;
         self.advance(now);
@@ -404,6 +402,8 @@ impl Account {
                 midnight
             });
         }
+        assert!(until >= self.retry_ms);
+        assert!(until >= self.jar.at_ms);
         until.saturating_sub(now)
     }
 
@@ -458,6 +458,7 @@ impl Account {
         let seconds = seconds.min(RETRY_SECS_MAX);
         self.advance(now);
         self.last_refusal = Some(kind);
+        self.probe_until_ms = 0;
         self.today.refusals = self.today.refusals.saturating_add(1);
         if kind == Refusal::Concurrency {
             self.today.concurrency_refusals = self.today.concurrency_refusals.saturating_add(1);

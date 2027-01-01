@@ -36,6 +36,7 @@ pub(super) fn replay() -> Result<()> {
     pass_on()?;
     reopened()?;
     single_probe()?;
+    simultaneous_probes()?;
     run_dry()?;
     read_alike()?;
     taken_out()
@@ -226,6 +227,34 @@ fn pass_on() -> Result<()> {
     assert!((59_000..=60_000).contains(&wait_ms), "waits {wait_ms} ms");
     let held = pace.send("any", Some(&origin("a", 1)))?.err();
     assert!(held.is_some_and(|ms| ms <= 60_000), "waits for the longer");
+    Ok(())
+}
+
+fn simultaneous_probes() -> Result<()> {
+    let dir = tempdir()?;
+    write_plans(dir.path(), WIDE)?;
+    let at = |ms| Pace::at(dir.path(), HOUR_MS + ms);
+    let send_to = |ms, key: &str| at(ms)?.reserve("any", None, None, |one| one == key);
+    for key in [MODEL_KEY, OTHER] {
+        let sent = send_to(0, key)?.ok().context("missing request")?;
+        at(0)?.refused(&sent, Refusal::Concurrency, 1)?;
+    }
+    for key in [MODEL_KEY, OTHER] {
+        assert!(send_to(1000, key)?.is_ok());
+        assert_eq!(send_to(1001, key)?.unwrap_err(), 499);
+    }
+    let quota = send_to(1500, OTHER)?
+        .ok()
+        .context("missing quota response")?;
+    let hints = RateHints {
+        min_remaining: Some(1),
+        reset_secs: Some(2),
+        window_exhausted: false,
+    };
+    at(1500)?.observe_limits(&quota, hints)?;
+    assert_eq!(send_to(3499, OTHER)?.unwrap_err(), 1);
+    assert!(send_to(3500, OTHER)?.is_ok());
+    assert!(send_to(3500, OTHER)?.is_ok());
     Ok(())
 }
 
