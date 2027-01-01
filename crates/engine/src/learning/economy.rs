@@ -13,6 +13,7 @@ pub(crate) struct Episodes {
     pub(crate) runs: Vec<Episode>,
     kept: BTreeSet<u64>,
     later: BTreeMap<u64, Vec<usize>>,
+    paid: BTreeMap<u64, f64>,
 }
 
 impl Episodes {
@@ -37,9 +38,20 @@ impl Episodes {
                 self.kept.insert(id);
             }
         }
+        let caused = proven
+            .blamed
+            .get(&trace.run.id)
+            .filter(|_| run.end == Some(false));
+        run.debt = caused
+            .into_iter()
+            .flatten()
+            .filter_map(|caused_bug| self.paid.get(caused_bug))
+            .sum();
+        assert!(run.debt.is_finite() && run.debt >= 0.0);
         assert!(run.points == 0 || run.end != Some(false));
         assert!(run.turns.iter().all(|turn| turn.cost >= 0.0));
         if let Some(bug) = trace.run.bug {
+            *self.paid.entry(bug).or_default() += run.cost;
             self.later.entry(bug).or_default().push(self.runs.len());
         }
         self.runs.push(run);
@@ -88,68 +100,97 @@ impl Trace {
         let mut stages: Vec<_> = self.prior_attempts.iter().chain(&self.stages).collect();
         stages.sort_by_key(|stage| stage.started_ms);
         let drafts = self.outcome_for_writers(&stages, proven);
-        let (mut turns, mut refused) = (Vec::<Turn>::new(), 0);
-        let harm = proven.grade(self);
-        let (mut word, mut is_refused) = (None, false);
-        let (mut pending, mut spent, mut minutes) = (0.0, 0.0, 0.0);
+        let mut tally = TurnTally {
+            harm: proven.grade(self),
+            collect: drafts.collect,
+            pressure,
+            ..TurnTally::default()
+        };
         for stage in stages {
-            if stage.action == Action::Judge && stage.result == "approved" {
-                word = stage.meter.effort;
-            }
-            let mut active = stage.action != Action::Repair;
-            let bills = stage.meter.bills();
-            let time = stage.minutes();
-            minutes += time;
-            for (at, bill) in bills.iter().enumerate() {
-                let writer = bill.writer().filter(|_| drafts.collect && stage.is_draft());
-                let is_same = |last: &Turn| !is_refused && Some(&last.writer) == writer;
-                if let Some(writer) = writer.filter(|_| !turns.last().is_some_and(is_same)) {
-                    let stands_in = !std::mem::take(&mut is_refused) && !turns.is_empty();
-                    turns.push(Turn {
-                        writer: writer.clone(),
-                        harm,
-                        effort: bill.level(),
-                        word,
-                        cost: 0.0,
-                        stands_in,
-                    });
-                }
-                let usd = bill.charged().unwrap_or_default() as f64 / 1e9;
-                spent += usd;
-                let time = if at + 1 == bills.len() { time } else { 0.0 };
-                let mut cost = price(usd * pressure, time);
-                if writer.is_some() {
-                    cost += std::mem::take(&mut pending);
-                    active = true;
-                }
-                if !active {
-                    pending += cost;
-                } else if let Some(turn) = turns.last_mut() {
-                    turn.cost += cost;
-                }
-            }
-            if stage.is_refusal() {
-                is_refused = true;
-                refused = turns.len();
-            }
+            tally.add(stage);
         }
-        if let Some(last) = turns.last_mut().filter(|_| drafts.is_told || !is_refused) {
-            last.cost += pending;
+        if let Some(last) = tally
+            .turns
+            .last_mut()
+            .filter(|_| drafts.is_told || !tally.is_refused)
+        {
+            last.cost += tally.pending;
         }
         if !drafts.is_told {
-            turns.truncate(refused);
+            tally.turns.truncate(tally.refused);
         }
-        assert!(drafts.collect || turns.is_empty());
-        assert!(turns.iter().all(|turn| turn.cost.is_finite()));
+        assert!(drafts.collect || tally.turns.is_empty());
+        assert!(tally.turns.iter().all(|turn| turn.cost.is_finite()));
         Some(Episode {
             id: self.run.id,
             weight,
-            points: u64::from(drafts.is_landed) * harm.quarters(),
+            points: u64::from(drafts.is_landed) * tally.harm.quarters(),
             end: drafts.is_told.then_some(drafts.is_landed),
-            cost: price(spent * pressure, minutes),
+            cost: price(tally.spent * pressure, tally.minutes),
+            debt: 0.0,
             refused: 0,
-            turns,
+            turns: tally.turns,
         })
+    }
+}
+
+#[derive(Default)]
+struct TurnTally {
+    harm: symbiote_core::Severity,
+    collect: bool,
+    pressure: f64,
+    turns: Vec<Turn>,
+    refused: usize,
+    word: Option<Effort>,
+    is_refused: bool,
+    pending: f64,
+    spent: f64,
+    minutes: f64,
+}
+
+impl TurnTally {
+    fn add(&mut self, stage: &Stage) {
+        assert!(self.pressure > 0.0);
+        if stage.action == Action::Judge && stage.result == "approved" {
+            self.word = stage.meter.effort;
+        }
+        let mut active = stage.action != Action::Repair;
+        let bills = stage.meter.bills();
+        let time = stage.minutes();
+        self.minutes += time;
+        for (at, bill) in bills.iter().enumerate() {
+            let writer = bill.writer().filter(|_| self.collect && stage.is_draft());
+            let is_same = |last: &Turn| !self.is_refused && Some(&last.writer) == writer;
+            if let Some(writer) = writer.filter(|_| !self.turns.last().is_some_and(is_same)) {
+                let stands_in = !std::mem::take(&mut self.is_refused) && !self.turns.is_empty();
+                self.turns.push(Turn {
+                    writer: writer.clone(),
+                    harm: self.harm,
+                    effort: bill.level(),
+                    word: self.word,
+                    cost: 0.0,
+                    stands_in,
+                });
+            }
+            let usd = bill.charged().unwrap_or_default() as f64 / 1e9;
+            self.spent += usd;
+            let time = if at + 1 == bills.len() { time } else { 0.0 };
+            let mut cost = price(usd * self.pressure, time);
+            if writer.is_some() {
+                cost += std::mem::take(&mut self.pending);
+                active = true;
+            }
+            if !active {
+                self.pending += cost;
+            } else if let Some(turn) = self.turns.last_mut() {
+                turn.cost += cost;
+            }
+        }
+        if stage.is_refusal() {
+            self.is_refused = true;
+            self.refused = self.turns.len();
+        }
+        assert!(self.refused <= self.turns.len());
     }
 }
 

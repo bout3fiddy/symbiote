@@ -583,6 +583,18 @@ impl CheckRoom<'_> {
         is_next && (is_empty || self.fits(own, None, None) && self.free >= own.bytes)
     }
 
+    pub fn spares(&self, bytes: u64, typical: u64) -> bool {
+        assert!(bytes > 0);
+        assert!(typical > 0);
+        let (count, held) = self.running(None);
+        let is_quiet = count == self.places.len();
+        let both = u128::from(bytes) + u128::from(typical);
+        let has_memory = held + both <= u128::from(self.usable) && both <= u128::from(self.free);
+        let is_open = is_quiet && count + 2 <= self.cap && has_memory;
+        assert!(!is_open || self.cap >= 2);
+        is_open
+    }
+
     pub fn slots(&self, typical: u64) -> usize {
         assert!((1..=WORKERS_MAX).contains(&self.cap));
         let (count, bytes) = self.running(None);

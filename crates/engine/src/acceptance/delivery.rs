@@ -713,7 +713,7 @@ impl Repo {
         self.record_gate_failure(fix.id, head, parent, &results, &before)?;
         let mut failures = results.regressions(&before);
         let regression = !failures.is_empty();
-        let absent = Self::blamed(&self.store().open()?, fix)?;
+        let absent = Self::blamed_jobs(&self.store().open()?, fix)?;
         for job in &absent {
             let failed = results
                 .failed
@@ -786,11 +786,11 @@ impl Repo {
     fn explained(&self, fix: &Claimed) -> Result<bool> {
         assert!(fix.job.blocked_ms.is_some());
         assert!(matches!(fix.job.phase, Phase::Checking(_)));
-        let jobs = Self::blamed(&self.store().open()?, fix)?;
+        let jobs = Self::blamed_jobs(&self.store().open()?, fix)?;
         Ok(!jobs.is_empty() && jobs.iter().all(|job| job.peers.is_some()))
     }
 
-    fn blamed(db: &Connection, fix: &Claimed) -> Result<Vec<Absent>> {
+    fn blamed_jobs(db: &Connection, fix: &Claimed) -> Result<Vec<Absent>> {
         let head = fix.job.phase.sha().context("missing checked revision")?;
         assert_eq!(fix.row.run, Some(fix.id));
         assert_ne!(head, fix.job.parent());
@@ -865,7 +865,7 @@ impl Repo {
         let (draft, key) = self.regression(parent, &mut [], name, &why, Some(title))?;
         assert_eq!(key["check"], name.as_str());
         self.change(|db| {
-            if !known(db)? && Self::blamed(db, fix)?.contains(job) {
+            if !known(db)? && Self::blamed_jobs(db, fix)?.contains(job) {
                 line::add_as(db, &draft, Some(&key.to_string()))?;
             }
             Ok(())

@@ -452,7 +452,7 @@ impl Repo {
     }
 }
 
-fn is_transient(error: &anyhow::Error) -> bool {
+pub(crate) fn is_transient(error: &anyhow::Error) -> bool {
     let is_db = error.chain().any(|cause| cause.is::<rusqlite::Error>());
     let io = error
         .chain()

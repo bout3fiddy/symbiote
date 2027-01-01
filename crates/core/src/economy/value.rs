@@ -25,6 +25,7 @@ pub struct Episode {
     pub points: u64,
     pub end: Option<bool>,
     pub cost: f64,
+    pub debt: f64,
     pub refused: usize,
     pub turns: Vec<Turn>,
 }
@@ -105,6 +106,7 @@ impl Books {
             assert!((0.0..=1.0).contains(&run.weight));
             landed += run.weight * run.points as f64;
             assert!(run.cost.is_finite() && run.cost >= 0.0);
+            assert!(run.debt.is_finite() && run.debt >= 0.0);
             cost += run.weight * run.cost;
             if let Some((_, last, _)) = run.rounds().last() {
                 rounds = rounds.max(last + 1);
@@ -176,11 +178,14 @@ impl Books {
         let (cost, settled) = run.step(at);
         let (_, round, _) = run.rounds().nth(at).expect("turn in episode");
         assert!(round <= ROUND_LAST);
+        let debt = settled.map_or(0.0, |_| run.debt);
+        assert!(debt.is_finite() && debt >= 0.0);
+        assert!(debt == 0.0 || settled == Some(false));
         let next = settled.map_or_else(
             || self.value((round + 1).min(ROUND_LAST)),
             |landed| f64::from(landed) * self.harm.quarters() as f64,
         );
         assert!(cost >= 0.0 && next.is_finite());
-        next - self.lambda * cost
+        next - self.lambda * (cost + debt)
     }
 }

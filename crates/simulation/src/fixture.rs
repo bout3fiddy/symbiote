@@ -26,6 +26,7 @@ use symbiote_providers::machine::Machine;
 mod advisory;
 mod app;
 mod away;
+mod blame;
 mod books;
 mod broken_base;
 mod changes;
@@ -200,7 +201,7 @@ const BASICS: [Scene; 6] = [
     ("concurrent work", recovery::queue_replay),
 ];
 
-const SCENES: [Scene; 83] = [
+const SCENES: [Scene; 84] = [
     ("git objects", objects::replay),
     ("subprocess pipes", pipes::replay),
     ("broken base", broken_base::replay),
@@ -278,6 +279,7 @@ const SCENES: [Scene; 83] = [
     ("rows by hand", told::replay),
     ("own code", first_run::own_code),
     ("idle command", idle::replay),
+    ("blame", blame::replay),
     ("replayed tests", replay::replay),
     ("handed over", handover::replay),
     ("prepared copies", prepared::replay),
@@ -540,6 +542,7 @@ pub fn end_to_end() -> Result<()> {
         "rechecks side by side",
         "retried rechecks last",
         "broken base",
+        "blame",
     ] {
         let choice = Choice {
             runtime: Runtime::Bun,

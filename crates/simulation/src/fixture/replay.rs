@@ -51,6 +51,7 @@ struct Spy {
     mode: AtomicUsize,
     epoch: AtomicUsize,
     idle_calls: AtomicUsize,
+    room_checks: AtomicUsize,
     active: AtomicUsize,
     max_active: AtomicUsize,
     copy: AtomicUsize,
@@ -64,6 +65,7 @@ impl Spy {
             mode: AtomicUsize::new(MODE_NORMAL),
             epoch: AtomicUsize::new(0),
             idle_calls: AtomicUsize::new(0),
+            room_checks: AtomicUsize::new(0),
             active: AtomicUsize::new(0),
             max_active: AtomicUsize::new(0),
             copy: AtomicUsize::new(usize::MAX),
@@ -75,6 +77,7 @@ impl Spy {
     fn reset(&self, mode: usize) -> PathBuf {
         self.mode.store(mode, Ordering::SeqCst);
         self.idle_calls.store(0, Ordering::SeqCst);
+        self.room_checks.store(0, Ordering::SeqCst);
         self.active.store(0, Ordering::SeqCst);
         self.max_active.store(0, Ordering::SeqCst);
         self.copy.store(usize::MAX, Ordering::SeqCst);
@@ -91,7 +94,7 @@ impl Spy {
                 .project(&format!("temp-{}-{nr}", std::process::id()))
                 .exists()
     }
-    fn idle_call(
+    fn check_call(
         &self,
         mode: usize,
         args: &[&str],
@@ -99,7 +102,7 @@ impl Spy {
         kept: [usize; 2],
         secs: u64,
     ) -> Result<Ran> {
-        let call = self.idle_calls.fetch_add(1, Ordering::SeqCst) + 1;
+        self.idle_calls.fetch_add(1, Ordering::SeqCst);
         if mode == MODE_CROWDED || mode == MODE_NOT_STARTED {
             let fault = if mode == MODE_CROWDED {
                 b"symbiote:started\nSYMBIOTE_FAULT=killed\n".as_slice()
@@ -115,14 +118,6 @@ impl Spy {
         }
         if mode == MODE_PANIC {
             panic!("simulated replay panic");
-        }
-        if mode == MODE_BUSY || (mode == MODE_YIELD_SECOND && call == 2) {
-            return Ok(Ran {
-                code: 75,
-                head: vec![],
-                tail: vec![],
-                size: 0,
-            });
         }
         if mode == MODE_SHORT {
             let patch = "python3 -c 'from pathlib import Path; \
@@ -145,6 +140,16 @@ impl Machine for Spy {
             std::env::temp_dir().join(format!("symbiote-{}-replay-{epoch}", std::process::id()));
         fs::create_dir_all(&home)?;
         Ok(home)
+    }
+
+    fn check_room(&self) -> (u64, u64) {
+        const TWO_CHECKS: u64 = 16 * 1024 * 1024 * 1024;
+        let check = self.room_checks.fetch_add(1, Ordering::SeqCst) + 1;
+        let mode = self.mode.load(Ordering::SeqCst);
+        if mode == MODE_BUSY || (mode == MODE_YIELD_SECOND && check == 2) {
+            return (0, 0);
+        }
+        (TWO_CHECKS, TWO_CHECKS)
     }
 
     fn call(&self, args: &[&str], input: Vec<u8>, kept: [usize; 2], secs: u64) -> Result<Ran> {
@@ -176,8 +181,8 @@ impl Machine for Spy {
                 self.active.fetch_sub(1, Ordering::SeqCst);
             }
         }
-        if args[0] == "idle" {
-            return self.idle_call(mode, args, input, kept, secs);
+        if args[0] == "check" {
+            return self.check_call(mode, args, input, kept, secs);
         }
         FOLDERS.call(args, input, kept, secs)
     }
@@ -1262,7 +1267,8 @@ fn yields() -> Result<()> {
         error.downcast_ref::<Unavailable>(),
         Some(&Unavailable::BUSY)
     );
-    assert_eq!(SPY.idle_calls.load(Ordering::SeqCst), 2);
+    assert_eq!(SPY.idle_calls.load(Ordering::SeqCst), 1);
+    assert_eq!(SPY.room_checks.load(Ordering::SeqCst), 2);
     let unsettled = repo.read::<u64>(
         "SELECT json(count(*)) FROM replay WHERE run = ?1 AND done_ms IS NULL",
         [run_id],
@@ -1274,10 +1280,13 @@ fn yields() -> Result<()> {
     assert!(matches!(heard, Heard::Done));
     assert_eq!(
         SPY.idle_calls.load(Ordering::SeqCst),
-        4,
+        3,
         "re-ran finished tree"
     );
-    assert!(!SPY.saw_check.load(Ordering::SeqCst), "used check verb");
+    assert!(
+        SPY.saw_check.load(Ordering::SeqCst),
+        "did not use check verb"
+    );
     assert!(
         SPY.max_active.load(Ordering::SeqCst) <= 1,
         "more than 1 copy"
@@ -1288,12 +1297,29 @@ fn yields() -> Result<()> {
         vec![3u8, 2u8],
         "check window changed"
     );
-    for entry in fs::read_dir(&check_home)? {
-        let name = entry?.file_name().to_string_lossy().into_owned();
-        assert_eq!(name, "check-window.lock", "made {name}");
-    }
+    check_home_files(&check_home)?;
     let _ = fs::remove_dir_all(&check_home);
     yields_rotates()
+}
+
+fn check_home_files(check_home: &Path) -> Result<()> {
+    assert!(check_home.is_dir());
+    for entry in fs::read_dir(check_home)? {
+        let path = entry?.path();
+        let name = path
+            .file_name()
+            .context("file name")?
+            .to_string_lossy()
+            .into_owned();
+        let allowed = name == "check-window.lock"
+            || name == "check.lock"
+            || (name.starts_with("check-") && name.ends_with(".lock"));
+        assert!(allowed, "made {name}");
+        if name.starts_with("check-peaks-") {
+            assert_eq!(fs::metadata(&path)?.len(), 0, "wrote peaks");
+        }
+    }
+    Ok(())
 }
 
 fn yields_rotates() -> Result<()> {
@@ -1326,10 +1352,10 @@ fn yields_rotates() -> Result<()> {
         Some(&Unavailable::BUSY)
     );
     let key = work.key();
-    assert_eq!(key.2, 0);
+    assert!(matches!(key, replay_lane::Key::Replay(_, _, 0)));
     SPY.mode.store(MODE_NORMAL, Ordering::SeqCst);
     let other = replay_lane::start(&SPY, &repo, &[key])?.context("did not rotate to second row")?;
-    assert_eq!(other.key().2, 1);
+    assert!(matches!(other.key(), replay_lane::Key::Replay(_, _, 1)));
     assert!(matches!(finish_replay(&repo, other)?, Heard::Done));
     assert!(
         replay_lane::start(&SPY, &repo, &[key])?.is_none(),
@@ -1339,7 +1365,7 @@ fn yields_rotates() -> Result<()> {
     assert!(matches!(finish_replay(&repo, resumed)?, Heard::Done));
     assert_eq!(
         SPY.idle_calls.load(Ordering::SeqCst),
-        7,
+        6,
         "re-ran finished tree"
     );
     Ok(())
@@ -1520,7 +1546,7 @@ fn turns_hourly_during_backoff() -> Result<()> {
         });
         let checked = (|| -> Result<()> {
             idle::until("replay hit busy backoff", || {
-                SPY.idle_calls.load(Ordering::SeqCst) >= 1
+                SPY.room_checks.load(Ordering::SeqCst) >= 1
             })?;
             fs::File::open(&last)?.set_modified(std::time::UNIX_EPOCH)?;
             let started = Instant::now();

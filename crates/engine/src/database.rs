@@ -276,7 +276,16 @@ pub(crate) fn store(state_dir: &Path) -> Database {
                 PRIMARY KEY (run, at_ms, nr)
             ) STRICT;
             CREATE INDEX IF NOT EXISTS replay_due ON replay (bug) WHERE done_ms IS NULL;
-            CREATE INDEX IF NOT EXISTS replay_at ON replay (at_ms);",
+            CREATE INDEX IF NOT EXISTS replay_at ON replay (at_ms);
+            CREATE TABLE IF NOT EXISTS blame (
+                bug INTEGER NOT NULL REFERENCES line(id) ON DELETE CASCADE,
+                fix INTEGER NOT NULL REFERENCES run(id) ON DELETE CASCADE,
+                seen TEXT NOT NULL CHECK (seen IN ('pass', 'fail', 'open')),
+                why TEXT,
+                done_ms INTEGER NOT NULL CHECK (done_ms > 0),
+                PRIMARY KEY (bug, fix)
+            ) STRICT;
+            CREATE UNIQUE INDEX IF NOT EXISTS blame_pass ON blame (bug) WHERE seen = 'pass';",
         ..Database::new(state_dir.join(FILE), SCHEMA, SCHEMA_VERSION)
     }
 }

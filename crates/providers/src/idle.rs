@@ -1,6 +1,6 @@
 use crate::inference::shown;
 use crate::machine::{Copy, Limits, Machine, base, names, passing};
-use crate::replay::{self, Heard, Replay, Work};
+use crate::replay::{self, Heard, Key, Replay, Work};
 use crate::sandbox::Unavailable;
 use anyhow::{Result, anyhow};
 use std::sync::Arc;
@@ -10,7 +10,7 @@ use std::time::{Duration, Instant, SystemTime};
 use symbiote_engine::callback::Answer;
 use symbiote_engine::line::Find;
 use symbiote_engine::process::{KILLED, TIMED_OUT};
-use symbiote_engine::replay::{Key, SKIP_MAX};
+use symbiote_engine::replay::SKIP_MAX;
 use symbiote_engine::{Repo, Runtime};
 
 const DEADLINE: Duration = Duration::from_secs(240);
@@ -66,7 +66,7 @@ impl Keep {
     }
 
     fn defer(&mut self, key: Key) {
-        assert!(key.0 > 0 && key.1 > 0);
+        assert!(key.is_valid());
         if !self.deferred.contains(&key) {
             if self.deferred.len() >= SKIP_MAX {
                 self.deferred.remove(0);

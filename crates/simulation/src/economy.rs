@@ -56,6 +56,8 @@ pub(super) fn replay(seed: u64) {
     last_round();
     last_round_bounds();
     finisher_round();
+    debt_properties(&mut random);
+    debt_turns();
 }
 
 fn play(table: &Table, policy: usize, runs: &mut Vec<Episode>) -> [u64; 2] {
@@ -81,6 +83,7 @@ fn play(table: &Table, policy: usize, runs: &mut Vec<Episode>) -> [u64; 2] {
                 points: u64::from(is_landed),
                 end: Some(is_landed),
                 cost: paid as f64,
+                debt: 0.0,
                 refused: 0,
                 turns: turns.clone(),
             }));
@@ -236,6 +239,7 @@ fn newcomers() {
         points: u64::from(is_landed),
         end: Some(is_landed),
         cost: 2.0,
+        debt: 0.0,
         refused: 0,
         turns: vec![Turn {
             writer: writer.to_owned(),
@@ -275,6 +279,7 @@ fn rescued() {
         points: u64::from(is_landed),
         end: Some(is_landed),
         cost: turns.iter().map(|turn| turn.1).sum(),
+        debt: 0.0,
         refused: 0,
         turns: turns.map(turn).into(),
     });
@@ -346,6 +351,7 @@ fn dear() {
         points: u64::from(id % 4 > 0),
         end: Some(id % 4 > 0),
         cost: if id < 3 { 8.0 } else { 1.0 },
+        debt: 0.0,
         refused: 0,
         turns: match id {
             1 | 2 => vec![turn(("ash", 8.0))],
@@ -383,6 +389,7 @@ fn untried() {
         points: 0,
         end: Some(false),
         cost: 3.0,
+        debt: 0.0,
         refused: 0,
         turns: vec![Turn {
             writer: "ash".to_owned(),
@@ -419,6 +426,7 @@ fn effort(random: &mut Stream) {
                 weight: 1.0,
                 points: u64::from(need(word) == Low || effort == High),
                 cost: if effort == Low { 2.0 } else { 3.0 },
+                debt: 0.0,
                 end: Some(need(word) == Low || effort == High),
                 refused: 0,
                 turns: vec![Turn {
@@ -505,6 +513,7 @@ fn finished(runs: &mut Vec<Episode>, turns: Vec<Turn>, is_landed: bool) {
         points: u64::from(is_landed),
         end: Some(is_landed),
         cost: turns.iter().map(|turn| turn.cost).sum(),
+        debt: 0.0,
         refused: 0,
         turns,
     });
@@ -615,6 +624,7 @@ fn split_runs() {
         points: 1,
         end: Some(true),
         cost: turns.iter().map(|turn| turn.cost).sum(),
+        debt: 0.0,
         refused: 0,
         turns: turns.into(),
     };
@@ -624,20 +634,15 @@ fn split_runs() {
         points: 0,
         end: Some(false),
         cost: 3.0,
+        debt: 0.0,
         refused: 0,
         turns: vec![make(("ash", 1.0, false)), make(("oak", 2.0, false))],
     };
     let uncut = Books::new(&[whole.clone(), other.clone()], UNIT);
     assert_eq!(uncut.last_round(), 3);
-    for cut in 1..whole.turns.len() {
-        if whole.turns[cut].stands_in {
-            continue;
-        }
-        let prior = whole.turns[..cut]
-            .iter()
-            .filter(|turn| !turn.stands_in)
-            .count();
-        let spent: f64 = whole.turns[..cut].iter().map(|turn| turn.cost).sum();
+    for cut in (1..whole.turns.len()).filter(|&cut| !whole.turns[cut].stands_in) {
+        let prior = whole.turns[..cut].iter().filter(|t| !t.stands_in).count();
+        let spent: f64 = whole.turns[..cut].iter().map(|t| t.cost).sum();
         let first = Episode {
             points: 0,
             end: None,
@@ -670,6 +675,7 @@ fn last_round() {
         points: u64::from(end == Some(true)),
         end,
         cost: turns.iter().map(|turn| turn.1).sum(),
+        debt: 0.0,
         refused,
         turns: turns
             .iter()
@@ -723,6 +729,7 @@ fn last_round_bounds() {
             points: harm.quarters(),
             end: Some(true),
             cost: 0.0,
+            debt: 0.0,
             refused: 3,
             turns: vec![make("oak", 0.0)],
         },
@@ -732,6 +739,7 @@ fn last_round_bounds() {
             points: 0,
             end: None,
             cost: 0.0,
+            debt: 0.0,
             refused: 3,
             turns: vec![make("ash", 0.0)],
         },
@@ -748,6 +756,7 @@ fn last_round_bounds() {
                     points: 0,
                     end: Some(false),
                     cost,
+                    debt: 0.0,
                     refused: 3,
                     turns: vec![make("oak", cost)],
                 },
@@ -757,6 +766,7 @@ fn last_round_bounds() {
                     points: 0,
                     end: None,
                     cost,
+                    debt: 0.0,
                     refused: 3,
                     turns: vec![make("ash", cost)],
                 },
@@ -780,6 +790,7 @@ fn finisher_round() {
             points: u64::from(landed),
             end: Some(landed),
             cost: 1.0,
+            debt: 0.0,
             refused,
             turns: vec![Turn {
                 writer: writer.into(),
@@ -802,4 +813,114 @@ fn finisher_round() {
     assert_eq!(economy.finisher(&pool, "oak", &[], 3), "elm");
     let empty = Economy::new(vec![], &BTreeMap::new(), None, UNIT);
     assert_eq!(empty.finisher(&pool, "oak", &[], 1), "oak");
+}
+
+fn debt_properties(random: &mut Stream) {
+    let mut base = Vec::new();
+    for id in 1..=24u64 {
+        let writer = WRITERS[id as usize % 2];
+        let landed = id % 3 == 0;
+        let cost = 1.0 + (random.next() % 5) as f64;
+        base.push(Episode {
+            id,
+            weight: 0.25 + (random.next() % 4) as f64 * 0.25,
+            points: u64::from(landed),
+            end: Some(landed),
+            cost,
+            debt: 0.0,
+            refused: 0,
+            turns: vec![Turn {
+                writer: writer.into(),
+                cost,
+                ..Turn::default()
+            }],
+        });
+    }
+    let books_zero = Books::new(&base, UNIT);
+    let econ_zero = Economy::new(base.clone(), &BTreeMap::new(), None, UNIT);
+    let mut with_debt = base.clone();
+    let target = with_debt
+        .iter_mut()
+        .find(|run| run.end == Some(false) && run.turns[0].writer == "oak")
+        .expect("failed oak run");
+    let delta = 2.5;
+    target.debt = delta;
+    let id = target.id;
+    let books_debt = Books::new(&with_debt, UNIT);
+    assert_eq!(books_debt.lambda, books_zero.lambda);
+    let before = books_zero.left(&base[(id - 1) as usize], 0);
+    let after = books_debt.left(&with_debt[(id - 1) as usize], 0);
+    assert!(((before - after) - books_zero.lambda * delta).abs() < TOLERANCE);
+    let econ_debt = Economy::new(with_debt.clone(), &BTreeMap::new(), None, UNIT);
+    assert!(econ_debt.gain("oak", 0, None, None) < econ_zero.gain("oak", 0, None, None));
+    assert!(econ_debt.gain("oak", 0, None, None).is_finite());
+    for run in &mut with_debt {
+        if run.end == Some(false) {
+            run.debt += 1.0 + (random.next() % 4) as f64;
+        }
+    }
+    let books_all = Books::new(&with_debt, UNIT);
+    assert_eq!(books_all.lambda, books_zero.lambda);
+    for (a, b) in base.iter().zip(&with_debt) {
+        let diff = books_zero.left(a, 0) - books_all.left(b, 0);
+        assert!((diff - books_zero.lambda * b.debt).abs() < TOLERANCE);
+    }
+}
+
+fn debt_turns() {
+    let harm = symbiote_core::Severity::High;
+    let ep = |id, end: Option<bool>, debt, refused, turns: &[(&str, f64, bool)]| Episode {
+        id,
+        weight: 1.0,
+        points: u64::from(end == Some(true)) * harm.quarters(),
+        end,
+        cost: turns.iter().map(|t| t.1).sum(),
+        debt,
+        refused,
+        turns: turns
+            .iter()
+            .map(|&(writer, cost, stands_in)| Turn {
+                writer: writer.into(),
+                cost,
+                stands_in,
+                ..Turn::default()
+            })
+            .collect(),
+    };
+    let landed = ep(1, Some(true), 0.0, 0, &[("oak", 2.0, false)]);
+    let multi = ep(
+        2,
+        Some(false),
+        4.0,
+        0,
+        &[("oak", 1.0, false), ("ash", 1.5, false)],
+    );
+    let stand_in = ep(
+        3,
+        Some(false),
+        3.0,
+        0,
+        &[("oak", 1.0, false), ("ash", 0.5, true)],
+    );
+    let late_lost = ep(4, Some(false), 5.0, 3, &[("elm", 1.0, false)]);
+    let late_open = ep(5, None, 0.0, 3, &[("oak", 1.0, false)]);
+    let runs = [
+        landed,
+        multi.clone(),
+        stand_in.clone(),
+        late_lost.clone(),
+        late_open,
+    ];
+    let books = Books::new(&runs, harm);
+    assert!((books.left(&multi, 0) - (books.value(1) - books.lambda * 1.0)).abs() < TOLERANCE);
+    assert!((books.left(&multi, 1) - (-books.lambda * 5.5)).abs() < TOLERANCE);
+    assert!((books.left(&stand_in, 0) - (-books.lambda * 4.5)).abs() < TOLERANCE);
+    assert!((books.left(&late_lost, 0) - (-books.lambda * 6.0)).abs() < TOLERANCE);
+    assert!(books.value(3).is_finite() && books.value(3) <= harm.quarters() as f64);
+    let mut no_debt = runs.clone();
+    no_debt[3].debt = 0.0;
+    let plain = Books::new(&no_debt, harm);
+    assert_eq!(books.lambda, plain.lambda);
+    let diff = plain.left(&no_debt[3], 0) - books.left(&late_lost, 0);
+    assert!((diff - books.lambda * 5.0).abs() < TOLERANCE);
 }

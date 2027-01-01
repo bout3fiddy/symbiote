@@ -24,6 +24,7 @@ pub(super) fn replay() {
     legacy_place();
     waiter_barrier();
     small_and_huge_room();
+    spares_grid();
     random_queues();
     queue_pressure();
     predicted_visits();
@@ -948,4 +949,105 @@ fn random_queues() {
         }
         assert_eq!(done, 48);
     }
+}
+
+fn spares_grid() {
+    use symbiote_core::schedule::{CHECK_MARGIN_BYTES, CheckPlace, CheckRoom};
+
+    const MIB: u64 = 1024 * 1024;
+    let usable = 8192 * MIB;
+    for cap in 1..=8usize {
+        for running in 0..=cap {
+            for waiters in 0..=3usize {
+                let mut places = Vec::with_capacity(running + waiters);
+                for ticket in 1..=running as u64 {
+                    places.push(place(ticket, 1024, true));
+                }
+                for offset in 1..=waiters as u64 {
+                    places.push(place(running as u64 + offset, 1024, false));
+                }
+                let held = running as u64 * 1024 * MIB;
+                let zero = CheckRoom {
+                    places: &places,
+                    usable: 0,
+                    free: usable,
+                    cap,
+                };
+                assert!(!zero.spares(1, 1));
+                let left = usable.saturating_sub(held);
+                let probes = [
+                    (usable, 1024 * MIB, 2048 * MIB),
+                    (usable + 4096 * MIB, 1024 * MIB, 2048 * MIB),
+                    (3072 * MIB, 1024 * MIB, 2048 * MIB),
+                    (3072 * MIB - 1, 1024 * MIB, 2048 * MIB),
+                    (usable, left.saturating_sub(2048 * MIB).max(1), 2048 * MIB),
+                    (usable, left.saturating_sub(2048 * MIB) + 1, 2048 * MIB),
+                ];
+                for (free, bytes, typical) in probes {
+                    let room = CheckRoom {
+                        places: &places,
+                        usable,
+                        free,
+                        cap,
+                    };
+                    let ok = room.spares(bytes, typical);
+                    assert!(!(cap == 1 || waiters > 0) || !ok);
+                    if ok {
+                        let next = (running + waiters) as u64 + 1;
+                        let mut after = places.clone();
+                        after.push(CheckPlace {
+                            ticket: next,
+                            bytes,
+                            is_running: true,
+                        });
+                        let room_after = CheckRoom {
+                            places: &after,
+                            usable,
+                            free: free - bytes,
+                            cap,
+                        };
+                        let normal = CheckPlace {
+                            ticket: next + 1,
+                            bytes: typical,
+                            is_running: false,
+                        };
+                        assert!(room_after.admits(&normal));
+                    }
+                }
+            }
+        }
+    }
+    spares_overflow(CHECK_MARGIN_BYTES);
+}
+
+fn spares_overflow(margin: u64) {
+    use symbiote_core::schedule::{CheckPlace, CheckRoom};
+
+    let huge = u64::MAX - margin;
+    let half = huge / 2;
+    let room = CheckRoom {
+        places: &[],
+        usable: huge,
+        free: u64::MAX,
+        cap: 2,
+    };
+    assert!(room.spares(half, huge - half));
+    assert!(!room.spares(half + 1, huge - half));
+    assert!(!room.spares(u64::MAX, u64::MAX));
+    let after = [CheckPlace {
+        ticket: 1,
+        bytes: half,
+        is_running: true,
+    }];
+    let room_after = CheckRoom {
+        places: &after,
+        usable: huge,
+        free: u64::MAX - half,
+        cap: 2,
+    };
+    assert!(room_after.admits(&CheckPlace {
+        ticket: 2,
+        bytes: huge - half,
+        is_running: false,
+    }));
 }

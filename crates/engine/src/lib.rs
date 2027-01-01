@@ -1,6 +1,7 @@
 pub mod acceptance;
 pub mod advisory;
 mod bill;
+pub mod blame;
 mod bugs;
 pub mod callback;
 pub mod database;

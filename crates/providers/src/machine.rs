@@ -1185,6 +1185,64 @@ impl Drop for DropCopy<'_> {
     }
 }
 
+fn claim_spare(machine: &dyn Machine, home: &Path, project: &str) -> Result<Option<Turn>> {
+    assert!(home.is_absolute());
+    assert!(!project.is_empty());
+    let turns = symbiote_engine::check_turns()?;
+    assert!((1..=WORKERS_MAX).contains(&turns));
+    let probe = project_peak(home, project, Reach::Probe)?;
+    let named = project_peak(home, project, Reach::Named)?;
+    let whole = project_peak(home, project, Reach::Whole)?;
+    let line = kept_file(&home.join("check.lock"))?;
+    line.lock()?;
+    let (_gate, current) = window(home, turns)?;
+    let (free, limit) = machine.check_room();
+    let usable = usable_bytes(limit);
+    let bytes = check_need(probe, usable);
+    let typical = check_need(named.max(whole), usable);
+    let mut free_slot = None;
+    let mut places = Vec::with_capacity(turns);
+    let mut highest = 0u64;
+    for place in 0..turns {
+        let file = kept_file(&home.join(format!("check-{place}.lock")))?;
+        let view = file.try_clone()?;
+        if let Some(lease) = Lease::of(file)? {
+            if free_slot.is_none() {
+                free_slot = Some((lease, view, place));
+            }
+        } else {
+            let other = read_place(&view, usable)?;
+            highest = highest.max(other.ticket);
+            places.push(other);
+        }
+    }
+    let room = CheckRoom {
+        places: &places,
+        usable,
+        free,
+        cap: current.cap(),
+    };
+    if !room.spares(bytes, typical) {
+        return Ok(None);
+    }
+    let (lease, file, place) = free_slot.expect("spare check slot");
+    let own = CheckPlace {
+        ticket: highest.saturating_add(1),
+        bytes,
+        is_running: true,
+    };
+    write_place(&file, own)?;
+    assert!(place < turns);
+    Ok(Some(Turn {
+        _lease: lease,
+        file,
+        place,
+        own,
+        usable,
+        seen: current.cap(),
+    }))
+}
+
 pub(crate) fn spare(
     machine: &dyn Machine,
     plan: &Plan,
@@ -1205,8 +1263,13 @@ pub(crate) fn spare(
     if is_ended.load(Ordering::SeqCst) {
         return Err(Unavailable::BUSY.into());
     }
+    let home = machine.check_home()?;
+    let Some(turn) = claim_spare(machine, &home, &plan.project)? else {
+        return Err(Unavailable::BUSY.into());
+    };
     let mut copy = Copy::of(machine, plan, name.to_owned())?;
-    copy.verb = "idle";
+    copy.verb = "check";
+    copy.limit = check_limit(turn.own.bytes, turn.usable);
     let copy = DropCopy(Some(copy));
     if is_ended.load(Ordering::SeqCst) {
         return Err(Unavailable::BUSY.into());
@@ -1218,6 +1281,7 @@ pub(crate) fn spare(
     };
     let output = copy.0.as_ref().expect("copy").must(CHECK, files, limits);
     let dropped = copy.drop_now();
+    drop(turn);
     if output.is_ok() {
         dropped?;
     }

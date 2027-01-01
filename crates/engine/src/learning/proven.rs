@@ -78,10 +78,44 @@ struct Landed {
 pub(crate) struct Proven {
     pub(crate) bugs: BTreeSet<u64>,
     pub(crate) flawed: BTreeSet<u64>,
+    pub(super) blamed: BTreeMap<u64, Vec<u64>>,
     pub(super) returned: BTreeSet<u64>,
     grades: BTreeMap<u64, Severity>,
     written: Vec<Written>,
     pub(super) finds: BTreeMap<u64, Vec<(u64, bool)>>,
+}
+
+fn lineage(bugs: &BTreeSet<u64>, rows: &[Told]) -> (BTreeSet<u64>, BTreeSet<u64>) {
+    assert!(rows.is_sorted_by(|newer, older| newer.0 > older.0));
+    let (mut right, mut flawed) = (bugs.clone(), BTreeSet::new());
+    for (id, parent, .., fix) in rows {
+        assert!(*parent < Some(*id));
+        match fix {
+            _ if !right.contains(id) => {}
+            Some(run) => drop(flawed.insert(*run)),
+            None => right.extend(parent),
+        }
+    }
+    assert!(flawed.len() <= right.len());
+    (right, flawed)
+}
+
+fn blamed_fixes(db: &Reader, bugs: &BTreeSet<u64>) -> Result<BTreeMap<u64, Vec<u64>>> {
+    if bugs.is_empty() {
+        return Ok(BTreeMap::new());
+    }
+    let sql = "SELECT json_array(fix, bug) FROM blame
+        WHERE seen = 'pass' AND bug IN (SELECT value FROM json_each(?1))
+        ORDER BY fix, bug";
+    let ids: Vec<u64> = bugs.iter().copied().collect();
+    let rows: Vec<(u64, u64)> = db.read(sql, [serde_json::to_string(&ids)?])?;
+    assert!(rows.len() <= bugs.len());
+    let mut blamed = BTreeMap::<u64, Vec<u64>>::new();
+    for (fix, bug) in rows {
+        assert!(fix > 0 && bugs.contains(&bug));
+        blamed.entry(fix).or_default().push(bug);
+    }
+    Ok(blamed)
 }
 
 impl Repo {
@@ -108,19 +142,11 @@ impl Repo {
         };
         let rows = since.map(read).transpose()?;
         let rows: Vec<Told> = rows.unwrap_or_default();
-        assert!(rows.is_sorted_by(|newer, older| newer.0 > older.0));
-        let (mut right, mut flawed) = (bugs.clone(), BTreeSet::new());
-        for (id, parent, .., fix) in &rows {
-            assert!(*parent < Some(*id));
-            match fix {
-                _ if !right.contains(id) => {}
-                Some(run) => drop(flawed.insert(*run)),
-                None => right.extend(parent),
-            }
-        }
-        assert!(flawed.len() <= right.len());
+        let (right, mut flawed) = lineage(&bugs, &rows);
         let returned = self.returned(traces);
         flawed.extend(&returned);
+        let blamed = blamed_fixes(&window.db, &bugs)?;
+        flawed.extend(blamed.keys().copied());
         let is_false = |trace: &&Trace| !is_real(trace);
         let refuted = traces.iter().filter(is_false);
         let refuted: BTreeSet<_> = refuted.filter_map(|trace| trace.run.bug).collect();
@@ -148,6 +174,7 @@ impl Repo {
         let grades = window.grades()?;
         Ok(Proven {
             returned,
+            blamed,
             grades,
             bugs,
             flawed,

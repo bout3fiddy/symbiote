@@ -16,6 +16,7 @@ enum Change {
     CountWaveTwice,
     ForgetBackoff,
     IgnoreNewBase,
+    SkipSpareRoom,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -25,6 +26,7 @@ enum Failure {
     DoubleCut,
     LostLimit,
     StaleMerge,
+    SpareCrowded,
 }
 
 struct Job {
@@ -161,11 +163,80 @@ fn delivery(change: Change) -> Result<(), Failure> {
     Ok(())
 }
 
+fn spare_interleaving(delay: u64, change: Change) -> Result<(), Failure> {
+    let limit = 10_000 * MIB;
+    let usable = limit - CHECK_MARGIN_BYTES;
+    let typical = 3800 * MIB;
+    let small_spare = 1024 * MIB;
+    let large_spare = 2500 * MIB;
+    let running = [CheckPlace {
+        ticket: 1,
+        bytes: typical,
+        is_running: true,
+    }];
+    let free = limit - typical;
+    let room = CheckRoom {
+        places: &running,
+        usable,
+        free,
+        cap: 3,
+    };
+    assert!(room.spares(small_spare, typical));
+    let with_small = [
+        running[0],
+        CheckPlace {
+            ticket: 2,
+            bytes: small_spare,
+            is_running: true,
+        },
+    ];
+    let arrived = CheckPlace {
+        ticket: 3 + delay,
+        bytes: typical,
+        is_running: false,
+    };
+    let after_small = CheckRoom {
+        places: &with_small,
+        usable,
+        free: free - small_spare,
+        cap: 3,
+    };
+    if !after_small.admits(&arrived) {
+        return Err(Failure::Stalled);
+    }
+    let reserve = if change == Change::SkipSpareRoom {
+        1
+    } else {
+        typical
+    };
+    if room.spares(large_spare, reserve) {
+        let with_large = [
+            running[0],
+            CheckPlace {
+                ticket: 2,
+                bytes: large_spare,
+                is_running: true,
+            },
+        ];
+        let crowded = CheckRoom {
+            places: &with_large,
+            usable,
+            free: free - large_spare,
+            cap: 3,
+        };
+        if !crowded.admits(&arrived) {
+            return Err(Failure::SpareCrowded);
+        }
+    }
+    Ok(())
+}
+
 fn scenario(delay: u64, restart: u64, change: Change) -> Result<(), Failure> {
     let small = pressure(5995 * MIB, delay, restart, change)?;
     let large = pressure(9000 * MIB, delay, restart, change)?;
     assert_eq!(small, 3800 * MIB);
     assert_eq!(large, 7600 * MIB);
+    spare_interleaving(delay, change)?;
     interrupted(change)?;
     delivery(change)
 }
@@ -212,6 +283,7 @@ pub(super) fn replay(seed: u64) -> Result<usize> {
         (Change::CountWaveTwice, Failure::DoubleCut),
         (Change::ForgetBackoff, Failure::LostLimit),
         (Change::IgnoreNewBase, Failure::StaleMerge),
+        (Change::SkipSpareRoom, Failure::SpareCrowded),
     ];
     for (change, expected) in changes {
         let observed = scenario(43, 41, change);

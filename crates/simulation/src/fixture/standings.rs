@@ -1477,6 +1477,7 @@ pub(super) fn severity() {
                 points: u64::from(dear || nr % 4 == 1) * Severity::Medium.quarters(),
                 end: Some(dear || nr % 4 == 1),
                 cost: usd + 0.05,
+                debt: 0.0,
                 refused: 0,
                 turns: vec![Turn {
                     writer: if dear && !same { ERGO } else { KIMI }.into(),
@@ -1650,36 +1651,30 @@ fn check_capped_seeds(repo: &Repo) -> Result<()> {
         ..Turn::default()
     };
     let mut episodes = Vec::new();
-    let mut id = 1_u64;
+    let mut push = |win, cost, turns| {
+        let id = episodes.len() as u64 + 1;
+        episodes.push(Episode {
+            id,
+            weight: 1.0,
+            points: u64::from(win) * Severity::High.quarters(),
+            end: Some(win),
+            cost,
+            debt: 0.0,
+            refused: 0,
+            turns,
+        });
+    };
     for &model in MODELS {
         for level in LEVELS {
             let win0 = model == GLM && level == Effort::Low;
             for _ in 0..40 {
-                episodes.push(Episode {
-                    id,
-                    weight: 1.0,
-                    points: u64::from(win0) * Severity::High.quarters(),
-                    end: Some(win0),
-                    cost: 0.02,
-                    refused: 0,
-                    turns: vec![turn(model, level, 0.01)],
-                });
-                id += 1;
+                push(win0, 0.02, vec![turn(model, level, 0.01)]);
             }
             let mut turns = vec![turn(QWEN, Effort::High, 0.01); 3];
             turns.push(turn(model, level, 0.01));
             for nr in 0..20 {
                 let win3 = level == Effort::High && (model == KIMI || model == ERGO && nr < 10);
-                episodes.push(Episode {
-                    id,
-                    weight: 1.0,
-                    points: u64::from(win3) * Severity::High.quarters(),
-                    end: Some(win3),
-                    cost: 0.05,
-                    refused: 0,
-                    turns: turns.clone(),
-                });
-                id += 1;
+                push(win3, 0.05, turns.clone());
             }
         }
     }
