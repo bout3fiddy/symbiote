@@ -54,6 +54,8 @@ struct Hands {
     judged: usize,
     told: Vec<Value>,
     members: Vec<Value>,
+    corrections: Vec<Option<Value>>,
+    draft_titles: Vec<Vec<String>>,
     shown: Vec<Vec<String>>,
     rejects: bool,
     moves: bool,
@@ -259,9 +261,9 @@ impl Hands {
         Ok(())
     }
 
-    fn draft(&mut self, titles: &[String], source: &str, sheet: &mut Sheet) -> Result<Reply> {
-        self.drafts += 1;
-        std::thread::sleep(std::time::Duration::from_millis(DRAFT_MS));
+    fn record_draft(&mut self, titles: &[String], sheet: &Sheet) -> Result<()> {
+        assert!(!titles.is_empty());
+        assert_eq!(self.drafts, self.corrections.len() + 1);
         let is_noted = titles.iter().all(|t| self.refuses.contains(&t.as_str()));
         if is_noted && titles.len() == 1 && self.refusals > 0 && self.seen.len() > 1 {
             self.noted(&titles[0], sheet.correction.as_ref())?;
@@ -273,12 +275,22 @@ impl Hands {
                 assert!(why.contains(&format!("{bug} in draft 1")), "{why}");
             }
         }
-        let reviewed = self.seen.iter().any(|(step, _)| *step == Review);
         let told = sheet.correction.as_ref();
         self.told
             .extend(told.map(|told| told["earlier_failures"].clone()));
         self.members
             .extend(told.map(|told| told["members"].clone()));
+        self.corrections.push(sheet.correction.clone());
+        self.draft_titles.push(titles.to_vec());
+        Ok(())
+    }
+
+    fn draft(&mut self, titles: &[String], source: &str, sheet: &mut Sheet) -> Result<Reply> {
+        assert!(!titles.is_empty());
+        self.drafts += 1;
+        std::thread::sleep(std::time::Duration::from_millis(DRAFT_MS));
+        self.record_draft(titles, sheet)?;
+        let reviewed = self.seen.iter().any(|(step, _)| *step == Review);
         let edit = |title: &String| {
             Ok::<_, anyhow::Error>(FileEdit {
                 path: if self.apart {
@@ -317,6 +329,7 @@ impl Hands {
             invariant: None,
         });
         let parts: Vec<_> = parts.collect();
+        assert_eq!(parts.len(), titles.len());
         let is_list = titles.len() > 1;
         sheet.meter.model = Some(MODELS[0].into());
         sheet.meter.estimated_nano_usd = self.draft_nano_usd.take().or(Some(DRAFT_NANO_USD));
@@ -3950,4 +3963,79 @@ fn bridge() -> Result<()> {
     assert_eq!(left.why, Why::Full);
     assert!(left.waited.iter().map(|(run, _)| *run).eq(expected));
     Ok(())
+}
+
+pub(super) fn member_identity() -> Result<()> {
+    assert_eq!(rejoined()?, 2);
+    assert_eq!(renumbered()?, 2);
+    real::member_identity()
+}
+
+fn rejoined() -> Result<usize> {
+    let dir = tempdir()?;
+    let repo = proven(dir.path(), &ordinary()[..2])?;
+    hardening::switch_on(&repo)?;
+    let mut hands = picky(&["two"], 1);
+    drive(&repo, &mut hands)?;
+    assert_eq!(work_seen(&hands), [round_of(2), round_of(2)].concat());
+    assert_eq!(hands.draft_titles, [["one", "two"], ["one", "two"]]);
+    assert!(hands.corrections[0].is_none());
+    let told = hands.corrections[1]
+        .as_ref()
+        .context("missing parted correction")?;
+    assert_eq!(told["prior"]["repaired"], json!(["one", "two"]));
+    let error = told["patch_error"]
+        .as_str()
+        .context("missing parted error")?;
+    assert!(error.contains("prior.repaired"), "{error}");
+    assert!(!error.contains("->"), "{error}");
+    assert!(!told.to_string().contains("are out"), "{told}");
+    all_landed(&repo)?;
+    Ok(hands.drafts)
+}
+
+fn renumbered() -> Result<usize> {
+    let dir = tempdir()?;
+    let repo = project(dir.path(), SOURCE, &[])?;
+    let quote = "Each number is ten.";
+    real::under_rule(&repo)?;
+    let by = "UPDATE line SET added_by=?1 WHERE words=?2";
+    assert_eq!(repo.write(by, (MODELS[0], quote))?, 2);
+    tell(&repo, SOURCE, &ordinary())?;
+    let attach = "UPDATE line SET parent=(SELECT id FROM line WHERE kind='files' AND words=?1)
+        WHERE kind='bug' AND words='two'";
+    assert_eq!(repo.write(attach, [quote])?, 1);
+    prove(&repo, &mut Hands::default(), 3)?;
+    let mut hands = Hands {
+        fails_first: true,
+        ..Hands::default()
+    };
+    let mut declined = false;
+    drive_with(&repo, &mut hands, |hands| {
+        if !declined && hands.seen.last() == Some(&(Verify, 3)) {
+            let sql = "UPDATE line SET outcome='declined' WHERE kind='invariant' AND words=?1";
+            assert_eq!(repo.write(sql, [quote])?, 1);
+            declined = true;
+        }
+        Ok(())
+    })?;
+    assert!(declined);
+    assert_eq!(
+        work_seen(&hands),
+        [vec![(Repair, 3), (Verify, 3)], round_of(2)].concat()
+    );
+    assert_eq!(
+        hands.draft_titles,
+        [vec!["one", "two", "three"], vec!["one", "three"]]
+    );
+    assert!(hands.corrections[0].is_none());
+    let told = hands.corrections[1]
+        .as_ref()
+        .context("missing retry correction")?;
+    assert_eq!(told["prior"]["repaired"], json!(["one", "two", "three"]));
+    assert!(!told.to_string().contains("are out"), "{told}");
+    for bug in listed(&repo, Kind::Bug)? {
+        assert_eq!(bug.outcome == Some(Outcome::Landed), bug.words != "two");
+    }
+    Ok(hands.drafts)
 }

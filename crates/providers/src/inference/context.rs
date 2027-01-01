@@ -84,6 +84,13 @@ const OVERRULED: &str = "overruled has existing tests that expect the opposite o
 const TESTED: &str = "The fix for this bug is merged and stays as it is, but it came without a \
     test. The source is shown without the fix, which is put back before anything is checked. \
     Write or approve only the test, and no change to the program:";
+const MIXED: &str = "Repair every bug in evidence.bugs. Each request below speaks only for the \
+    bugs its bugs field names, even where it says this work is about one bug or one invariant. A \
+    bug that no request names rests on its own claim.";
+const REPAIRED: &str = "prior.repaired names, by claim title, the bugs that prior.replace_patch \
+    was written for, in the order of its parts. Match by claim title and evidence, never earlier \
+    numbers; treat duplicate titles as hints and match using each bug's evidence. Remove what \
+    only bugs missing from evidence needed and keep what the others need.";
 
 fn hunter<'a>(step: &Step, plan: &'a Plan, without: &[String]) -> Result<&'a str> {
     if matches!(step, Step::Hunt) && plan.hunter_model.as_ref().is_some_and(String::is_empty) {
@@ -339,6 +346,9 @@ fn message(step: &Step, plan: &Plan, system: &str, evidence: Value, sheet: &mut 
         {
             stage["correction"]["after"] = json!(format!("{} {AFTER}", shown(command)));
         }
+        if stage["correction"]["prior"]["repaired"].is_array() {
+            stage["correction"]["prior"]["rule"] = json!(REPAIRED);
+        }
         if !proof.judge_reasons.is_empty() {
             stage["judge_reasons"] = json!(proof.judge_reasons);
         }
@@ -384,6 +394,9 @@ fn rules(step: &Step, plan: &Plan, is_mend: bool) -> Vec<String> {
     }
     assert!(rules.len() <= bugs);
     assert!(plan.basis.is_none() || !rules.is_empty());
+    let mixed = matches!(step, Step::Repair(_))
+        && bugs > 1
+        && rules.first().is_some_and(|(own, _)| own.len() < bugs);
     let mut said = vec![];
     let rules = rules.into_iter().map(|(own, mut request)| {
         if let Some(map) = request["map"].as_str() {
@@ -398,7 +411,11 @@ fn rules(step: &Step, plan: &Plan, is_mend: bool) -> Vec<String> {
         }
         format!("{overruled}{told}\n{request}")
     });
-    rules.collect()
+    mixed
+        .then(|| MIXED.to_owned())
+        .into_iter()
+        .chain(rules)
+        .collect()
 }
 
 pub(super) fn read_source(snapshot: &Snapshot, path: &str) -> Result<String> {

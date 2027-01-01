@@ -203,7 +203,7 @@ const BASICS: [Scene; 6] = [
     ("concurrent work", recovery::queue_replay),
 ];
 
-const SCENES: [Scene; 94] = [
+const SCENES: [Scene; 95] = [
     ("git objects", objects::replay),
     ("subprocess pipes", pipes::replay),
     ("broken base", broken_base::replay),
@@ -261,6 +261,7 @@ const SCENES: [Scene; 94] = [
     ("narrowed second review", narrowed::replay),
     ("high collection deadline", piles::collection_deadline),
     ("high singleton recovery", piles::singleton_recovery),
+    ("member identity", piles::member_identity),
     ("durability", durability::north_star_durability_replay),
     ("standings", standings::replay),
     ("scarce price", standings::scarce_price),
@@ -565,6 +566,7 @@ pub fn end_to_end() -> Result<()> {
         "special hunt",
         "high collection deadline",
         "high singleton recovery",
+        "member identity",
     ] {
         let choice = Choice {
             runtime: Runtime::Bun,

@@ -443,7 +443,7 @@ impl Cut {
         assert!(self.is_parted());
         assert!(self.refused.len() <= self.whole.rest().len());
         if let Step::Verify(whole) | Step::Review(whole) = &self.whole {
-            attempts.part(whole, &without(whole, &self.refused));
+            attempts.part(whole);
         }
     }
 
@@ -564,7 +564,7 @@ impl Round {
                 {
                     Step::Verify(left)
                 } else {
-                    self.next.attempts.part(whole, &without(whole, &gone));
+                    self.next.attempts.part(whole);
                     Step::Repair(whole.proof.without(&gone).expect("lead remains"))
                 }
             }
@@ -1002,19 +1002,6 @@ impl Cut {
         }
         Ok(())
     }
-}
-
-fn without(whole: &Candidate, refused: &[usize]) -> String {
-    let count = whole.proof.rest.len() + 1;
-    assert!(!refused.is_empty() && refused.len() < count);
-    assert!(refused.iter().all(|nr| *nr < count));
-    let kept = (0..count).filter(|nr| !refused.contains(nr));
-    let pairs = kept.enumerate().map(|(now, old)| format!("{now} -> {old}"));
-    let map = Vec::from_iter(pairs).join(", ");
-    format!(
-        "Prior bugs {refused:?} are out. Remove only their exclusive changes and tests. Keep \
-        everything the remaining bugs need. Current bug -> prior.replace_patch.parts index: {map}."
-    )
 }
 
 pub(crate) fn refresh(fix: &mut Candidate, changed: &[(usize, String)]) -> Result<()> {

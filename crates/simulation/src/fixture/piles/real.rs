@@ -17,6 +17,9 @@ const NEW: &str = "range.ts reaches ten. range.ts:6 reaches ten. range.ts:15 now
 const DUE: usize = 10;
 const MENDED: &str = "export const three = 9 + 1";
 const ROUNDS_MAX: usize = 3;
+const MIXED_PREFIX: &str = "Repair every bug in evidence.bugs. Each request below speaks only \
+    for the bugs its bugs field names, even where it says this work is about one bug or one \
+    invariant. A bug that no request names rests on its own claim.\n\n";
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Quirk {
@@ -43,6 +46,7 @@ struct Voice {
     votes: Vec<(bool, usize)>,
     reviewed: Vec<String>,
     cases: Vec<Value>,
+    prompts: Vec<(String, Value)>,
 }
 
 pub(super) fn replay() -> Result<()> {
@@ -1286,6 +1290,7 @@ impl Model for Voice {
             let payload = merge_payload(&request)?;
             let told = payload["instructions"].as_str().unwrap_or_default();
             if told.contains("SKEPTICAL REFUTATION") {
+                self.note_prompt("judge", &request, &payload);
                 let title = payload["evidence"]["claim"]["title"]
                     .as_str()
                     .context("no title")?;
@@ -1304,34 +1309,9 @@ impl Model for Voice {
                 );
             }
             self.ran_neighbor |= payload["passed"].to_string().contains("other.test.ts");
-            if let Some(bugs) = evidence["bugs"].as_array() {
-                assert!(told.starts_with("Repair each entry in evidence.bugs in one patch"));
-                assert!(told.contains(&format!("each of the {} bugs", bugs.len())));
-                assert!(!told.contains("single proven") && !told.contains("evidence.claim"));
-                assert!(!told.contains(r#"{"invariant":"#));
-                assert!(told.contains(r#"{"bugs":[{"bug":0"#));
-                assert!(payload["judge_reasons"].is_null());
-                for (nr, bug) in bugs.iter().enumerate() {
-                    let claim = &bug["claim"];
-                    let title = claim["title"].as_str().context("missing title")?;
-                    assert_eq!(bug["bug"], nr);
-                    assert_eq!(claim["probe"], probe(title, self.is_cached));
-                    assert!(bug["failure"].is_string());
-                    let reasons = bug["judge_reasons"].as_array().context("no reasons")?;
-                    let why = format!("{OLD} Check {title}.");
-                    assert!(!reasons.is_empty());
-                    assert!(reasons.iter().all(|reason| reason == &why));
-                }
-            } else if evidence["claim"].is_object() {
-                assert!(told.contains("Fix the single proven bug at its root cause"));
-                assert!(!told.contains("evidence.bugs"));
-            }
             if evidence["bugs"].is_array() || evidence["claim"].is_object() {
-                assert_eq!(told.matches("Return raw JSON only").count(), 1);
-                assert!(!told.contains("_max}") && !told.contains("{workflow}"));
-                let all = request["messages"].to_string();
-                let count = all.matches("export const late").count();
-                assert_eq!(count, 1, "an excerpt told {count} times: {all}");
+                self.check_repair(told, &request, &payload, evidence)?;
+                self.note_prompt("repair", &request, &payload);
                 let usage = json!({"input_tokens":10,"output_tokens":5});
                 self.cases.push(payload["correction"].clone());
                 return Ok(metered_response(self.draft(&titles(evidence)?), usage));
@@ -1339,6 +1319,7 @@ impl Model for Voice {
             if told.contains("Write what must hold at every moment") {
                 return Ok(response(json!({"invariants":[],"why":"Nothing new."})));
             }
+            self.note_prompt("review", &request, &payload);
             let titles = titles(&evidence["proof"])?;
             assert!(told.contains("RAW PROPOSED"), "another question: {told}");
             let is_open = told.contains("still happen with this patch?");
@@ -1365,6 +1346,59 @@ fn titles(evidence: &Value) -> Result<Vec<String>> {
 }
 
 impl Voice {
+    fn note_prompt(&mut self, kind: &str, request: &Value, payload: &Value) {
+        assert!(!kind.is_empty());
+        assert!(payload.is_object());
+        let mut entry = payload.clone();
+        if let Some(messages) = request["messages"].as_array()
+            && messages.len() > 3
+            && let Some(text) = messages.last().and_then(|msg| msg["content"].as_str())
+            && let Some((_, tail)) = text.split_once('\n')
+            && let Ok(retry) = serde_json::from_str::<Value>(tail)
+            && retry.is_object()
+        {
+            entry["retry_correction"] = retry;
+        }
+        self.prompts.push((kind.to_owned(), entry));
+    }
+
+    fn check_repair(
+        &self,
+        told: &str,
+        request: &Value,
+        payload: &Value,
+        evidence: &Value,
+    ) -> Result<()> {
+        if let Some(bugs) = evidence["bugs"].as_array() {
+            assert!(told.starts_with("Repair each entry in evidence.bugs in one patch"));
+            assert!(told.contains(&format!("each of the {} bugs", bugs.len())));
+            assert!(!told.contains("single proven") && !told.contains("evidence.claim"));
+            assert!(!told.contains(r#"{"invariant":"#));
+            assert!(told.contains(r#"{"bugs":[{"bug":0"#));
+            assert!(payload["judge_reasons"].is_null());
+            for (nr, bug) in bugs.iter().enumerate() {
+                let claim = &bug["claim"];
+                let title = claim["title"].as_str().context("missing title")?;
+                assert_eq!(bug["bug"], nr);
+                assert_eq!(claim["probe"], probe(title, self.is_cached));
+                assert!(bug["failure"].is_string());
+                let reasons = bug["judge_reasons"].as_array().context("no reasons")?;
+                let why = format!("{OLD} Check {title}.");
+                assert!(!reasons.is_empty());
+                assert!(reasons.iter().all(|reason| reason == &why));
+            }
+        } else {
+            assert!(told.contains("Fix the single proven bug at its root cause"));
+            assert!(!told.contains("evidence.bugs"));
+        }
+        assert_eq!(told.matches("Return raw JSON only").count(), 1);
+        assert!(!told.contains("_max}") && !told.contains("{workflow}"));
+        let all = request["messages"].to_string();
+        let count = all.matches("export const late").count();
+        assert_eq!(count, 1, "an excerpt told {count} times: {all}");
+        Ok(())
+    }
+
     fn takes(&mut self, is_due: impl Fn(Quirk) -> bool) -> Option<Quirk> {
         let nr = self.drafted.len();
         let is_now = |(at, quirk): &(usize, Quirk)| *at == nr && is_due(*quirk);
@@ -1374,6 +1408,7 @@ impl Voice {
     }
 
     fn draft(&mut self, titles: &[String]) -> Value {
+        assert!(!titles.is_empty());
         self.drafted.push(titles.len());
         let nr = self.drafted.len();
         let unfixed = self.takes(|quirk| matches!(quirk, Unfixed(_)));
@@ -1437,7 +1472,7 @@ impl Voice {
         }
         assert!(!all.is_empty());
         if titles.len() == 1 {
-            return json!({"edits":all,"invariant":rule(&titles[0])});
+            return json!({"edits":all,"invariant":rule(&titles[0]),"test":bugs[0]["test"]});
         }
         bugs.reverse();
         json!({"edits":all,"bugs":bugs})
@@ -1489,4 +1524,225 @@ impl Voice {
         });
         Ok(json!({"bugs":each.collect::<Vec<_>>()}))
     }
+}
+
+pub(super) fn member_identity() -> Result<()> {
+    let dir = tempdir()?;
+    let source = project(dir.path(), FAR, &[])?;
+    commit(&source, "other.ts", Some(&late(None)))?;
+    let list_inst = mixed_rules(&source)?;
+    assert!(!list_inst.is_empty());
+    list_rule_controls(&source, &list_inst)?;
+    let single_inst = single_controls(&source)?;
+    assert_ne!(single_inst, list_inst);
+    inherited_singleton(&source, &single_inst)
+}
+
+fn tell_ruled(repo: &Repo, bugs: &[(&str, Severity)], ruled: &[&str]) -> Result<()> {
+    assert!(!bugs.is_empty() && !ruled.is_empty());
+    under_rule(repo)?;
+    let by = "UPDATE line SET added_by = ?1 WHERE words = 'Each number is ten.'";
+    assert_eq!(repo.write(by, [MODELS[0]])?, 2);
+    tell(repo, FAR, bugs)?;
+    let sql = "UPDATE line SET parent = (SELECT id FROM line WHERE kind = 'files'
+        AND words = 'Each number is ten.') WHERE kind = 'bug' AND words = ?1";
+    for title in ruled {
+        assert_eq!(repo.write(sql, [title])?, 1);
+    }
+    Ok(())
+}
+
+fn prompts_of<'a>(voice: &'a Voice, kind: &str) -> Vec<&'a Value> {
+    assert!(!kind.is_empty());
+    let found: Vec<_> = voice
+        .prompts
+        .iter()
+        .filter(|(own, _)| own == kind)
+        .map(|(_, payload)| payload)
+        .collect();
+    assert!(!found.is_empty(), "missing {kind} prompts");
+    found
+}
+
+fn mixed_rules(source: &Repo) -> Result<String> {
+    let dir = tempdir()?;
+    let repo = duplicate(&source.root, dir.path())?;
+    tell_ruled(&repo, &ordinary(), &["one"])?;
+    let mut workers = team(vec![])?;
+    prove(&repo, &mut workers, TITLES.len())?;
+    let judges = prompts_of(&workers.model, "judge");
+    assert_eq!(judges.len(), TITLES.len());
+    let ruled: Vec<_> = judges
+        .iter()
+        .filter_map(|p| p["request"].as_str())
+        .collect();
+    assert_eq!(ruled.len(), 1);
+    assert!(ruled[0].starts_with("This work is about one invariant"));
+    assert!(!ruled[0].contains("Repair every bug in evidence.bugs"));
+    assert!(!ruled[0].contains("\"bugs\":"));
+    let mut controller = Controller {
+        repo: &repo,
+        options: hunting(0),
+        emit: &mut |_| {},
+    };
+    let run = controller.round(&mut workers)?.context("no mixed repair")?;
+    assert_eq!(
+        run.outcome,
+        Outcome::Ready,
+        "{}",
+        repo.inspect(run.ticket.id, false)?
+    );
+    let repairs = prompts_of(&workers.model, "repair");
+    assert_eq!(repairs.len(), 1);
+    let req = repairs[0]["request"]
+        .as_str()
+        .context("missing mixed request")?;
+    assert!(req.starts_with(MIXED_PREFIX), "{req}");
+    let rest = req
+        .strip_prefix(MIXED_PREFIX)
+        .context("missing mixed prefix")?;
+    assert!(
+        rest.starts_with("This work is about one invariant"),
+        "{rest}"
+    );
+    assert!(rest.contains("\"bugs\":[0]"), "{rest}");
+    assert!(rest.contains("Each number is ten."), "{rest}");
+    let inst = repairs[0]["instructions"]
+        .as_str()
+        .context("missing list instructions")?;
+    assert!(!inst.contains("prior.repaired"), "{inst}");
+    let reviews = prompts_of(&workers.model, "review");
+    assert!(reviews.len() >= 2);
+    let expected_review = rest.replace(",\"harm\":\"medium\"", "");
+    for review in reviews {
+        let rreq = review["request"]
+            .as_str()
+            .context("missing mixed review request")?;
+        assert!(
+            !rreq.contains("Repair every bug in evidence.bugs"),
+            "{rreq}"
+        );
+        assert_eq!(rreq, expected_review);
+    }
+    Ok(inst.to_owned())
+}
+
+fn list_rule_controls(source: &Repo, list_inst: &str) -> Result<()> {
+    for shared in [true, false] {
+        let dir = tempdir()?;
+        let repo = duplicate(&source.root, dir.path())?;
+        if shared {
+            tell_ruled(&repo, &ordinary(), &TITLES)?;
+        } else {
+            tell(&repo, FAR, &ordinary())?;
+        }
+        prove(&repo, &mut team(vec![])?, TITLES.len())?;
+        let (_, workers) = ready(&repo, vec![], &[3])?;
+        let repairs = prompts_of(&workers.model, "repair");
+        assert_eq!(repairs.len(), 1);
+        assert_eq!(repairs[0]["instructions"].as_str(), Some(list_inst));
+        if shared {
+            let req = repairs[0]["request"]
+                .as_str()
+                .context("missing shared request")?;
+            assert!(!req.contains("Repair every bug in evidence.bugs"), "{req}");
+            assert!(req.starts_with("This work is about one invariant"), "{req}");
+            assert!(req.contains("\"bugs\":[0,1,2]"), "{req}");
+        } else {
+            assert!(repairs[0].get("request").is_none());
+        }
+    }
+    Ok(())
+}
+
+fn single_controls(source: &Repo) -> Result<String> {
+    let dir = tempdir()?;
+    let repo = duplicate(&source.root, dir.path())?;
+    tell_ruled(&repo, &[("one", Severity::Critical)], &["one"])?;
+    let mut workers = team(vec![(1, Wrong("one"))])?;
+    prove(&repo, &mut workers, 1)?;
+    let mut controller = Controller {
+        repo: &repo,
+        options: hunting(0),
+        emit: &mut |_| {},
+    };
+    let run = controller.round(&mut workers)?.context("no single retry")?;
+    assert_eq!(run.outcome, Outcome::Ready);
+    assert_eq!(workers.model.drafted, [1, 1]);
+    let repairs = prompts_of(&workers.model, "repair");
+    assert_eq!(repairs.len(), 2);
+    let inst = repairs[0]["instructions"]
+        .as_str()
+        .context("missing single instructions")?;
+    assert!(!inst.contains("evidence.bugs") && !inst.contains("prior.repaired"));
+    let req = repairs[0]["request"]
+        .as_str()
+        .context("missing single request")?;
+    assert!(req.starts_with("This work is about one invariant"), "{req}");
+    assert!(!req.contains("Repair every bug in evidence.bugs") && !req.contains("\"bugs\":"));
+    assert!(repairs[0]["correction"].is_null());
+    assert_eq!(repairs[1]["instructions"].as_str(), Some(inst));
+    assert_eq!(repairs[1]["request"].as_str(), Some(req));
+    let retry = &repairs[1]["retry_correction"];
+    let prior = retry["prior"]
+        .as_object()
+        .context("missing single retry prior")?;
+    assert!(prior.get("replace_patch").is_some_and(Value::is_object));
+    assert!(prior.get("repaired").is_none(), "{retry}");
+    assert!(prior.get("rule").is_none(), "{retry}");
+    assert_eq!(prior.len(), 1, "{retry}");
+    Ok(inst.to_owned())
+}
+
+fn inherited_singleton(source: &Repo, single_inst: &str) -> Result<()> {
+    let dir = tempdir()?;
+    let repo = duplicate(&source.root, dir.path())?;
+    tell_ruled(
+        &repo,
+        &[("one", Severity::High), ("two", Severity::High)],
+        &["two"],
+    )?;
+    prove(&repo, &mut team(vec![])?, 2)?;
+    let mut workers = team(vec![(2, Quirk::Kept)])?;
+    let mut controller = Controller {
+        repo: &repo,
+        options: hunting(0),
+        emit: &mut |_| {},
+    };
+    let task = controller
+        .pick(&mut Held::new(), MODELS)?
+        .context("no pair draft")?;
+    assert!(controller.work(task, &mut workers)?.is_continue());
+    assert_eq!(workers.model.drafted, [2]);
+    hardening::switch_on(&repo)?;
+    let sql = "UPDATE line SET outcome = 'declined' WHERE kind = 'invariant'
+        AND words = 'Each number is ten.'";
+    assert_eq!(repo.write(sql, [])?, 1);
+    drive_with(&repo, &mut workers, |_| Ok(()))?;
+    assert_eq!(workers.model.drafted, [2, 1]);
+    let repairs = prompts_of(&workers.model, "repair");
+    assert_eq!(repairs.len(), 2);
+    assert_eq!(repairs[1]["evidence"]["claim"]["title"], "one");
+    assert_eq!(repairs[1]["instructions"].as_str(), Some(single_inst));
+    let told = &repairs[1]["correction"];
+    assert_eq!(told["prior"]["repaired"], json!(["one", "two"]));
+    let rule = told["prior"]["rule"]
+        .as_str()
+        .context("missing repaired rule")?;
+    assert!(
+        rule.contains("prior.repaired") && rule.contains("duplicate titles"),
+        "{rule}"
+    );
+    assert!(!rule.contains("evidence.bugs"), "{rule}");
+    let error = told["patch_error"]
+        .as_str()
+        .context("missing patch error")?;
+    assert!(
+        !error.contains("are out") && !error.contains("evidence.bugs"),
+        "{error}"
+    );
+    for bug in listed(&repo, Kind::Bug)? {
+        assert_eq!(bug.outcome == Some(Outcome::Landed), bug.words == "one");
+    }
+    Ok(())
 }

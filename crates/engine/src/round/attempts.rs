@@ -4,6 +4,9 @@ use crate::Shown;
 use std::collections::BTreeSet;
 use symbiote_core::{Edit, Retries};
 
+const PARTED: &str = "This patch was written for the bugs in prior.repaired. It has not been \
+    confirmed for the bugs now in evidence.";
+
 #[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Attempts {
@@ -169,9 +172,7 @@ impl Attempts {
         let details = sheet.correction.as_ref().unwrap_or(&Value::Null);
         let prior = match step {
             Step::Prove(_) | Step::Judge(_) => json!({"repair_probe":step.claim()}),
-            Step::Review(candidate) | Step::Verify(candidate) => {
-                json!({"replace_patch":candidate.edit})
-            }
+            Step::Review(candidate) | Step::Verify(candidate) => prior(candidate),
             _ => json!({"invalid_edit":true}),
         };
         let probe_output = if details.is_object() {
@@ -204,15 +205,15 @@ impl Attempts {
         assert!(!why.is_empty());
         assert!(self.correction.is_none());
         self.held = None;
-        let prior = json!({"replace_patch":fix.edit});
+        let prior = prior(fix);
         let retry = self.retries.repairs;
         self.correction = Some(json!({"retry":retry,"patch_error":why,"prior":prior}));
     }
 
-    pub(super) fn part(&mut self, whole: &Candidate, why: &str) {
+    pub(super) fn part(&mut self, whole: &Candidate) {
         assert!(!whole.proof.rest.is_empty());
         self.correction = None;
-        self.untested(whole, why);
+        self.untested(whole, PARTED);
         assert!(self.correction.is_some());
     }
 
@@ -356,6 +357,19 @@ impl Round {
         self.next.attempts.last_edit_hash = Some(digest);
         Some(self.snapshot.changed(&patches))
     }
+}
+
+fn prior(fix: &Candidate) -> Value {
+    let rest = fix.proof.rest.iter().map(|one| &one.proof.claim);
+    let all = std::iter::once(&fix.proof.claim).chain(rest);
+    let titles = Vec::from_iter(all.map(|claim| &claim.title));
+    let mut prior = json!({"replace_patch": fix.edit});
+    if titles.len() > 1 {
+        prior["repaired"] = json!(titles);
+    }
+    assert!(!titles.is_empty());
+    assert_eq!(prior["repaired"].is_null(), fix.proof.rest.is_empty());
+    prior
 }
 
 fn patch_digest(patches: &[Patch]) -> String {
