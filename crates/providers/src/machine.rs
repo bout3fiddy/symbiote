@@ -1033,7 +1033,9 @@ impl ShadowLease {
 
 pub fn try_shadow_lease(machine: &dyn Machine) -> Result<Option<ShadowLease>> {
     let home = machine.check_home()?;
+    let turns = symbiote_engine::check_turns()?;
     assert!(home.is_absolute());
+    let (_gate, _current) = window(&home, turns)?;
     let file = kept_file(&home.join(SHADOW_LEASE))?;
     let view = file.try_clone()?;
     let Some(lease) = Lease::of(file)? else {
@@ -1414,45 +1416,73 @@ impl Drop for DropCopy<'_> {
     }
 }
 
-struct ClearShadow<'a> {
-    file: Option<&'a File>,
+fn release_shadow_turn(
+    home: &Path,
+    turns: usize,
+    turn: &mut Option<Turn>,
+    marker: &mut Option<&File>,
+) -> Result<()> {
+    assert!(home.is_absolute());
+    assert!((1..=WORKERS_MAX).contains(&turns));
+    if turn.is_none() && marker.is_none() {
+        return Ok(());
+    }
+    let (gate, _current) = window(home, turns)?;
+    if let Some(file) = *marker {
+        file.write_all_at(&[u8::MAX], 0)?;
+        *marker = None;
+    }
+    let _ = turn.take();
+    assert!(turn.is_none() && marker.is_none());
+    assert!(gate.metadata().is_ok());
+    drop(gate);
+    Ok(())
+}
+
+struct ShadowTurn<'a> {
+    turn: Option<Turn>,
+    marker: Option<&'a File>,
     home: &'a Path,
     turns: usize,
 }
 
-impl<'a> ClearShadow<'a> {
-    fn new(file: Option<&'a File>, home: &'a Path, turns: usize) -> Self {
+impl<'a> ShadowTurn<'a> {
+    fn new(turn: Turn, marker: Option<&'a File>, home: &'a Path, turns: usize) -> Self {
         assert!(home.is_absolute());
         assert!((1..=WORKERS_MAX).contains(&turns));
-        Self { file, home, turns }
-    }
-
-    fn clear_locked(file: &File, home: &Path, turns: usize) -> Result<()> {
-        assert!(home.is_absolute());
-        assert!((1..=WORKERS_MAX).contains(&turns));
-        let (_gate, _current) = window(home, turns)?;
-        file.write_all_at(&[u8::MAX], 0)?;
-        Ok(())
-    }
-
-    fn clear_now(mut self) -> Result<()> {
-        assert!(self.home.is_absolute());
-        if let Some(file) = self.file.take() {
-            Self::clear_locked(file, self.home, self.turns)?;
+        Self {
+            turn: Some(turn),
+            marker,
+            home,
+            turns,
         }
-        assert!(self.file.is_none());
-        Ok(())
+    }
+
+    fn limit(&self) -> Option<u64> {
+        let turn = self.turn.as_ref().expect("shadow turn");
+        assert!(turn.own.bytes > 0);
+        assert!(turn.place < self.turns);
+        check_limit(turn.own.bytes, turn.usable)
+    }
+
+    fn release_now(mut self) -> Result<()> {
+        assert!(self.home.is_absolute());
+        let result = release_shadow_turn(self.home, self.turns, &mut self.turn, &mut self.marker);
+        assert!(result.is_err() || (self.turn.is_none() && self.marker.is_none()));
+        result
     }
 }
 
-impl Drop for ClearShadow<'_> {
+impl Drop for ShadowTurn<'_> {
     fn drop(&mut self) {
-        if let Some(file) = self.file.take()
-            && let Err(error) = Self::clear_locked(file, self.home, self.turns)
+        assert!(self.home.is_absolute());
+        assert!((1..=WORKERS_MAX).contains(&self.turns));
+        if (self.turn.is_some() || self.marker.is_some())
+            && let Err(error) =
+                release_shadow_turn(self.home, self.turns, &mut self.turn, &mut self.marker)
         {
-            eprintln!("Could not clear shadow slot marker: {error:#}");
+            eprintln!("Could not release shadow slot: {error:#}");
         }
-        assert!(self.file.is_none());
     }
 }
 
@@ -1562,10 +1592,10 @@ pub(crate) fn spare_for(
     let Some(turn) = claim_spare_for(machine, &home, &plan.project, shadow_file)? else {
         return Err(Unavailable::BUSY.into());
     };
-    let clear = ClearShadow::new(shadow_file, &home, turns);
+    let held = ShadowTurn::new(turn, shadow_file, &home, turns);
     let mut copy = Copy::of(machine, plan, name.to_owned())?;
     copy.verb = "check";
-    copy.limit = check_limit(turn.own.bytes, turn.usable);
+    copy.limit = held.limit();
     let copy = DropCopy(Some(copy));
     if is_ended.load(Ordering::SeqCst) {
         return Err(Unavailable::BUSY.into());
@@ -1580,13 +1610,12 @@ pub(crate) fn spare_for(
         let _ = Copy::known(machine, name.to_owned()).end();
         Copy::known(machine, name.to_owned()).drop()
     });
-    let cleared = clear.clear_now();
-    drop(turn);
+    let released = held.release_now();
     dropped?;
     if output.is_ok() {
-        cleared?;
-    } else if let Err(error) = cleared {
-        eprintln!("Could not clear shadow slot marker: {error:#}");
+        released?;
+    } else if let Err(error) = released {
+        eprintln!("Could not release shadow slot: {error:#}");
     }
     output
 }

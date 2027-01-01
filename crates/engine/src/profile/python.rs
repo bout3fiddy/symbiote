@@ -130,6 +130,32 @@ impl Pytest {
         assert!(self.0.is_none() == value.is_null());
         Ok(value)
     }
+
+    pub(super) fn is_present(&self) -> bool {
+        let present = self.0.is_some();
+        assert_eq!(present, self.0.is_some());
+        assert!(!present || self.0.as_ref().is_some());
+        present
+    }
+
+    pub(super) fn estimated_bytes(&self) -> usize {
+        let Some(paths) = &self.0 else {
+            return 0;
+        };
+        let tests = paths
+            .tests
+            .iter()
+            .fold(0usize, |acc, path| acc.saturating_add(24 + path.len()));
+        let proposed = paths.proposed.iter().fold(0usize, |acc, (key, val)| {
+            acc.saturating_add(48)
+                .saturating_add(key.len())
+                .saturating_add(val.len())
+        });
+        let bytes = 64usize.saturating_add(tests).saturating_add(proposed);
+        assert!(bytes >= 64);
+        assert!(bytes >= tests);
+        bytes
+    }
 }
 
 impl Recipe {

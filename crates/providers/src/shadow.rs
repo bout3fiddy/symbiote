@@ -13,20 +13,19 @@ use symbiote_core::schedule::{
     ShadowWatch, shadow_admit, shadow_cancel, shadow_occupancy_ms, shadow_pressure_fresh,
 };
 use symbiote_core::{Claim, Observation, REPLAYS, reproduced};
-use symbiote_engine::shadow::budget::{ShadowBudget, ShadowReservation, load_budget, save_budget};
+use symbiote_engine::shadow::budget::{
+    ShadowBudget, ShadowReservation, has_active_reservation, load_budget, save_budget,
+};
 use symbiote_engine::shadow::{PrepareShadow, PreparedShadow, ShadowSignal};
 use symbiote_engine::{Plan, Repo, now_ms};
 
 const POLL: Duration = Duration::from_millis(SHADOW_POLL_MS);
-const STOP_POLL: Duration = Duration::from_millis(20);
-pub const SHADOW_STOP_WAIT: Duration = Duration::from_secs(8);
 type Observed = Result<Vec<(usize, [Observation; REPLAYS])>>;
 
 const _: () = {
     assert!(SHADOW_POLL_MS == 100);
     assert!(SHADOW_TEST_SECS == 10);
     assert!(SHADOW_RESERVE_MS == 15_000);
-    assert!(SHADOW_STOP_WAIT.as_secs() >= 5);
 };
 
 fn never_stop() -> bool {
@@ -56,11 +55,12 @@ impl ShadowStop {
     }
 
     pub fn is_stopped(&self) -> bool {
-        let stopped = self.switching.load(Ordering::Acquire)
-            || self.ended.load(Ordering::Acquire)
-            || (self.stop)();
-        assert!(!self.ended.load(Ordering::Acquire) || stopped);
-        assert!(!self.switching.load(Ordering::Acquire) || stopped);
+        let switching = self.switching.load(Ordering::Acquire);
+        let ended = self.ended.load(Ordering::Acquire);
+        let callback = (self.stop)();
+        let stopped = switching || ended || callback;
+        assert!(!ended || stopped);
+        assert!(!switching || stopped);
         stopped
     }
 }
@@ -116,14 +116,16 @@ pub fn start(
     if stop.is_stopped() || repo.is_paused()? {
         return Ok(None);
     }
+    let check_home = machine.check_home()?;
+    if !repo.shadow_has_pending()? && !has_active_reservation(&check_home, &repo.project())? {
+        return Ok(None);
+    }
+    let _ = signal.take_latched();
     let pressure = signal.snapshot();
     if !shadow_pressure_fresh(pressure, signal.now_ms())
         || pressure.queued_checks > 0
         || pressure.due_recheck
     {
-        return Ok(None);
-    }
-    if !repo.shadow_has_pending()? {
         return Ok(None);
     }
     let Some(lease) = machine::try_shadow_lease(machine)? else {
@@ -152,21 +154,13 @@ impl Shadow {
         assert!(Arc::strong_count(&self.is_ended) >= 1);
     }
 
-    pub fn stop_and_wait(&mut self, wait: Duration) -> bool {
+    pub fn stop_and_wait(&mut self) {
         self.cancel();
-        let Some(worker) = self.worker.take() else {
-            return true;
-        };
-        let deadline = Instant::now() + wait;
-        while !worker.is_finished() && Instant::now() < deadline {
-            thread::sleep(STOP_POLL);
-        }
-        let finished = worker.is_finished();
-        if finished {
+        if let Some(worker) = self.worker.take() {
             let _ = worker.join();
         }
         assert!(self.worker.is_none());
-        finished
+        assert!(self.is_ended.load(Ordering::SeqCst));
     }
 
     pub fn hear(&mut self) -> Result<Heard> {
@@ -188,7 +182,7 @@ impl Shadow {
 
 impl Drop for Shadow {
     fn drop(&mut self) {
-        let _ = self.stop_and_wait(SHADOW_STOP_WAIT);
+        self.stop_and_wait();
         assert!(self.worker.is_none());
         assert!(self.is_ended.load(Ordering::SeqCst));
     }
@@ -280,7 +274,9 @@ fn run_shadow(
         return Ok(false);
     };
     assert!(row.run > 0 && row.verify_ms > 0);
-    signal.clear_latch();
+    if signal.take_latched() {
+        return Ok(false);
+    }
     let stopped = is_ended.load(Ordering::Acquire) || stop.is_stopped() || repo.is_paused()?;
     let Some(window_ms) = check_admitted(machine, repo, signal, &budget, stopped, now)? else {
         return Ok(false);

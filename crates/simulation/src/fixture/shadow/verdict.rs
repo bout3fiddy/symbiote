@@ -380,7 +380,35 @@ fn parted_bills_and_bounds() -> Result<()> {
     let rows = shadow_rows(&repo)?;
     assert_eq!(rows[0]["review_nano_usd"], json!(10_000_000));
     assert_eq!(rows[1]["review_nano_usd"], json!(10_000_000));
-    assert_event_bounds(&repo, &plan, cand, now);
+    assert_event_bounds(&repo, &plan, cand.clone(), now);
+    assert_pytest_discovery_bytes(case, cand, now)?;
+    Ok(())
+}
+
+fn assert_pytest_discovery_bytes(case: Sample, cand: Candidate, now: u64) -> Result<()> {
+    let dir = tempdir()?;
+    let repo = init(dir.path(), case)?;
+    fs::write(repo.root.join("pytest.ini"), "[pytest]\n")?;
+    let deep = repo.root.join("a".repeat(80)).join("b".repeat(80));
+    fs::create_dir_all(&deep)?;
+    for i in 0..450u32 {
+        fs::write(deep.join(format!("mod_{i:04}.py")), "X = 1\n")?;
+    }
+    repo.git(&["add", "."])?;
+    repo.git(&["-c", "commit.gpgSign=false", "commit", "-qm", "many"])?;
+    let found = repo.discover_base(repo.base()?, Some(Runtime::Python))?;
+    let big_plan = repo.plan_for_target(found, Runtime::Python, case.path, None, None)?;
+    assert!(big_plan.recipe.pytest_bytes() > SHADOW_EVENT_BYTES_MAX);
+    let ev = ShadowEvent::Verified(Box::new(verified_event(
+        &repo,
+        &big_plan,
+        (1, now - 30),
+        cand,
+    )));
+    assert!(ev.estimated_bytes() > SHADOW_EVENT_BYTES_MAX);
+    let (sender, _obs) = shadow_channel(repo.state_dir.clone());
+    sender.send(ev);
+    assert_eq!(sender.counters().take()[1], 1);
     Ok(())
 }
 

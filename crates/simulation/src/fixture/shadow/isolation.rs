@@ -2,16 +2,22 @@ use super::*;
 use std::fs::File;
 use std::os::unix::fs::FileExt;
 use symbiote_core::schedule::{CheckPlace, Slot};
+use symbiote_engine::advisory::AdvisorySource;
 use symbiote_engine::shadow::{SHADOW_EVENT_BYTES_MAX, SHADOW_QUEUE_MAX, ShadowEvent};
+use symbiote_engine::{Event, LEASE_WAIT, Lease, Workers};
+use symbiote_providers::budget::Pace;
+use symbiote_providers::github;
 use symbiote_providers::idle::{self as idle_lane, ShadowControl};
 use symbiote_providers::machine::{check_slots, try_shadow_lease, waiting_check_tickets};
 use symbiote_providers::sandbox::Local;
 use symbiote_providers::shadow::ShadowStop;
+use symbiote_service::{Host, Settings};
 
 static SPY: Spy = Spy::new("isolation");
 
 pub(in crate::fixture) fn isolation() -> Result<()> {
     together_excludes_shadow().context("together excludes shadow from Crowded")?;
+    atomic_release_shadow_turn().context("atomic release_shadow_turn ordering")?;
     racing_scanner_and_error_isolation().context("racing scanner and shadow error isolation")?;
     bidirectional_takeover_drains_shadow().context("bidirectional takeover drains shadow")?;
     idle_lane_ordering().context("idle lane priority order")?;
@@ -482,8 +488,354 @@ fn assert_all_slots_free(home: &Path) -> Result<()> {
     Ok(())
 }
 
-fn bidirectional_takeover_drains_shadow() -> Result<()> {
+fn watch_window_marker_loop(home: &Path, turns: usize, stop: &AtomicBool) -> Result<()> {
+    let win = File::options()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(home.join("check-window.lock"))?;
+    let shadow = File::options()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(home.join("check-shadow.lock"))?;
+    let mut slots = Vec::with_capacity(turns);
+    for place in 0..turns {
+        slots.push(
+            File::options()
+                .create(true)
+                .truncate(false)
+                .read(true)
+                .write(true)
+                .open(home.join(format!("check-{place}.lock")))?,
+        );
+    }
+    while !stop.load(Ordering::Relaxed) {
+        win.lock()?;
+        if shadow.try_lock().is_err() {
+            let mut raw = [u8::MAX; 1];
+            let count = shadow.read_at(&mut raw, 0)?;
+            let marker = (count == 1 && (raw[0] as usize) < turns).then_some(raw[0] as usize);
+            let mut held = None;
+            for (place, file) in slots.iter().enumerate() {
+                if file.try_lock().is_err() {
+                    held = Some(place);
+                } else {
+                    let _ = file.unlock();
+                }
+            }
+            assert_eq!(
+                marker, held,
+                "shadow marker {marker:?} disagreed with held slot {held:?} under window lock"
+            );
+        } else {
+            let _ = shadow.unlock();
+        }
+        let _ = win.unlock();
+        std::thread::yield_now();
+    }
+    Ok(())
+}
+
+fn atomic_release_shadow_turn() -> Result<()> {
     let (dir, marker_dir) = (tempdir()?, tempdir()?);
+    let case = sample(Runtime::Python);
+    let repo = init(dir.path(), case)?;
+    let plan = idle::prepare(&repo)?;
+    let bug_id = add_bug(&repo, case.path, Runtime::Python, case.probe)?;
+    let now = symbiote_engine::now_ms()?;
+    seed_check_spell(&repo, now, 30_000_000, Slot::Verify)?;
+    seed_run_with_review(
+        &repo,
+        (1, bug_id, case.path),
+        (now - 5000, "rejected", json!([])),
+    )?;
+    let home = SPY.reset(MODE_NORMAL);
+    let (started, release) = (
+        marker_dir.path().join("rel-started"),
+        marker_dir.path().join("rel-release"),
+    );
+    let hold_test = hold_script(&started, &release);
+    insert_replay_row(
+        &repo,
+        (1, now - 5000, 0, bug_id),
+        (case.path, "regression", Some(&hold_test), None),
+    )?;
+    let (sender, mut obs) = shadow_channel(repo.state_dir.clone());
+    let cand = make_candidate(case.path, case.probe, whole(&repo.root, case.fix())?);
+    sender.send(ShadowEvent::Verified(Box::new(verified_event(
+        &repo,
+        &plan,
+        (1, now - 2000),
+        cand.clone(),
+    ))));
+    obs.step(now - 1900);
+    let signal = Arc::new(ShadowSignal::new());
+    signal.publish(0, false);
+    let stop = ShadowStop::from_flag(Arc::new(AtomicBool::new(false)));
+    let mut running = symbiote_providers::shadow::start(&SPY, &repo, &signal, stop)?
+        .context("shadow did not start for atomic release")?;
+    idle::until("shadow started for atomic release", || started.exists())?;
+    let win = File::options()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(home.join("check-window.lock"))?;
+    win.lock()?;
+    fs::write(&release, "1")?;
+    idle::until("copy dropped while window locked", || {
+        SPY.active.load(Ordering::SeqCst) == 0
+    })?;
+    std::thread::sleep(Duration::from_millis(40));
+    assert_eq!(fixture_bytes(home.join("check-shadow.lock"))?, vec![0u8]);
+    let slot0 = File::options()
+        .read(true)
+        .write(true)
+        .open(home.join("check-0.lock"))?;
+    assert!(Lease::of(slot0)?.is_none());
+    drop(win);
+    wait_shadow(&mut running)?;
+    assert_eq!(
+        fixture_bytes(home.join("check-shadow.lock"))?,
+        vec![u8::MAX]
+    );
+    assert_all_slots_free(&home)?;
+    stress_atomic_release(&repo, &plan, &home, (&sender, &mut obs, &signal), cand, now)?;
+    let _ = fs::remove_dir_all(&home);
+    Ok(())
+}
+
+fn stress_atomic_release(
+    repo: &Repo,
+    plan: &Plan,
+    home: &Path,
+    (sender, obs, signal): (
+        &symbiote_engine::shadow::Sender,
+        &mut Observer,
+        &Arc<ShadowSignal>,
+    ),
+    cand: Candidate,
+    now: u64,
+) -> Result<()> {
+    let turns = symbiote_engine::check_turns()?;
+    SPY.mode.store(MODE_FAST_SHADOW, Ordering::SeqCst);
+    let stop_watch = Arc::new(AtomicBool::new(false));
+    let flag = stop_watch.clone();
+    let watch_home = home.to_path_buf();
+    let watcher = std::thread::spawn(move || -> Result<()> {
+        watch_window_marker_loop(&watch_home, turns, &flag)
+    });
+    let flag2 = stop_watch.clone();
+    let watch_home2 = home.to_path_buf();
+    let watcher2 = std::thread::spawn(move || -> Result<()> {
+        watch_window_marker_loop(&watch_home2, turns, &flag2)
+    });
+    for i in 0..12u64 {
+        sender.send(ShadowEvent::Verified(Box::new(verified_event(
+            repo,
+            plan,
+            (1, now - 1500 + i),
+            cand.clone(),
+        ))));
+        obs.step(now - 1400 + i);
+        signal.publish(0, false);
+        assert_eq!(run_one_shadow(&SPY, repo, signal)?, ShadowHeard::Done);
+    }
+    stop_watch.store(true, Ordering::SeqCst);
+    watcher.join().expect("atomic release watcher panicked")?;
+    watcher2.join().expect("atomic release watcher2 panicked")?;
+    SPY.mode.store(MODE_NORMAL, Ordering::SeqCst);
+    assert_all_slots_free(home)?;
+    Ok(())
+}
+
+struct TakeoverHost {
+    home: PathBuf,
+    check_home: PathBuf,
+    case: Sample,
+    lease: Lease,
+    left: Arc<AtomicBool>,
+    clean_on_leave: Arc<AtomicBool>,
+}
+
+impl Host for TakeoverHost {
+    type Access = github::Access;
+    const MACHINE: &'static dyn Machine = &SPY;
+    const LOOK_SECS: u64 = 1;
+
+    fn access(&self) -> Self::Access {
+        github::Access::default()
+    }
+
+    fn pace(&self) -> Result<Pace> {
+        Pace::acquire_in(&self.home, Some(Box::new(crate::pace::Offer::Free)))
+    }
+
+    fn workers<'a>(&self, _pace: &'a Pace) -> Result<impl Workers + 'a> {
+        let team = Team {
+            model: script::Script::new(self.case),
+            sandbox: Local(&SPY, || false),
+        };
+        Ok(symbiote_providers::Updating {
+            team,
+            source: advisory::Feed::Silent,
+        })
+    }
+
+    fn settle_due(&self, _due: Vec<symbiote_core::request::Sent>) -> Result<bool> {
+        Ok(false)
+    }
+
+    fn tidy(&self, _project: &str) -> Result<()> {
+        Ok(())
+    }
+
+    fn advisories(&self) -> impl AdvisorySource + Send + 'static {
+        advisory::Feed::Silent
+    }
+
+    fn show(&self, _event: Event) {}
+
+    fn report(&self, _value: Value) {}
+
+    fn leave(&self) -> Result<()> {
+        let lease_free = try_shadow_lease(&SPY)?.is_some();
+        let slots_ok = assert_all_slots_free(&self.check_home).is_ok();
+        let copies_gone = SPY.active.load(Ordering::SeqCst) == 0;
+        self.clean_on_leave
+            .store(lease_free && slots_ok && copies_gone, Ordering::SeqCst);
+        self.left.store(true, Ordering::SeqCst);
+        self.lease.end()?;
+        assert!(self.clean_on_leave.load(Ordering::Acquire));
+        Ok(())
+    }
+}
+
+fn run_service_takeover(
+    repo: &Repo,
+    svc_home: &Path,
+    check_home: &Path,
+    case: Sample,
+    (started, release): (&Path, &Path),
+) -> Result<()> {
+    let lease = repo.lease(LEASE_WAIT)?;
+    let left = Arc::new(AtomicBool::new(false));
+    let clean = Arc::new(AtomicBool::new(false));
+    let host = TakeoverHost {
+        home: svc_home.to_path_buf(),
+        check_home: check_home.to_path_buf(),
+        case,
+        lease,
+        left: left.clone(),
+        clean_on_leave: clean.clone(),
+    };
+    let settings = Settings {
+        home: svc_home.to_path_buf(),
+        runtime: Some(Runtime::Python),
+        hunts_per_day: 1,
+        usd_per_day: None,
+        interval_secs: 1,
+        once: false,
+        auto_land: false,
+        stop: || false,
+    };
+    std::thread::scope(|scope| -> Result<()> {
+        let runner = scope.spawn(|| symbiote_service::run(repo, &settings, &host));
+        idle::until("shadow started under Service", || started.exists())?;
+        assert!(try_shadow_lease(&SPY)?.is_none());
+        assert!(repo.running()?);
+        symbiote_service::take_over(svc_home, repo)?;
+        idle::until("takeover triggered shadow copy end", || {
+            SPY.saw_end.load(Ordering::SeqCst)
+        })?;
+        std::thread::sleep(Duration::from_millis(200));
+        assert!(!left.load(Ordering::Acquire));
+        assert!(repo.running()?);
+        fs::write(release, "1")?;
+        runner.join().expect("service panicked")?;
+        Ok(())
+    })?;
+    assert!(left.load(Ordering::Acquire));
+    assert!(clean.load(Ordering::Acquire));
+    assert!(!repo.running()?);
+    Ok(())
+}
+
+fn run_keeper_takeover(
+    repo: &Repo,
+    check_home: &Path,
+    (started, release): (&Path, &Path),
+) -> Result<()> {
+    let signal = Arc::new(ShadowSignal::new());
+    signal.publish(0, false);
+    let switching = Arc::new(AtomicBool::new(false));
+    let ended = Arc::new(AtomicBool::new(false));
+    let done_flag = Arc::new(AtomicBool::new(false));
+    let left = Arc::new(AtomicBool::new(false));
+    let clean = Arc::new(AtomicBool::new(false));
+    let lease = repo.lease(LEASE_WAIT)?;
+    std::thread::scope(|scope| -> Result<()> {
+        let control = ShadowControl {
+            signal: signal.clone(),
+            stop: ShadowStop {
+                switching: switching.clone(),
+                ended: ended.clone(),
+                stop: || false,
+            },
+            done: done_flag.clone(),
+        };
+        let keeper = scope.spawn(|| {
+            idle_lane::keep_with_shadow(&SPY, (repo, None), Some(control), || false);
+        });
+        idle::until("shadow started for takeover", || started.exists())?;
+        assert!(try_shadow_lease(&SPY)?.is_none());
+        assert!(repo.running()?);
+        let leave = scope.spawn(|| -> Result<()> {
+            switching.store(true, Ordering::Release);
+            ended.store(true, Ordering::SeqCst);
+            while !done_flag.load(Ordering::Acquire) {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            let ok = try_shadow_lease(&SPY)?.is_some()
+                && assert_all_slots_free(check_home).is_ok()
+                && SPY.active.load(Ordering::SeqCst) == 0;
+            clean.store(ok, Ordering::SeqCst);
+            left.store(true, Ordering::SeqCst);
+            lease.end()?;
+            Ok(())
+        });
+        idle::until("takeover triggered shadow copy end", || {
+            SPY.saw_end.load(Ordering::SeqCst)
+        })?;
+        std::thread::sleep(Duration::from_millis(200));
+        assert!(!done_flag.load(Ordering::Acquire));
+        assert!(!left.load(Ordering::Acquire));
+        assert!(repo.running()?);
+        fs::write(release, "1")?;
+        leave.join().expect("leave thread panicked")?;
+        keeper.join().expect("keeper panicked");
+        Ok(())
+    })?;
+    assert!(done_flag.load(Ordering::Acquire));
+    assert!(left.load(Ordering::Acquire));
+    assert!(clean.load(Ordering::Acquire));
+    assert!(!repo.running()?);
+    Ok(())
+}
+
+fn can_bind_unix_socket(dir: &Path) -> bool {
+    let path = dir.join("probe.sock");
+    let ok = std::os::unix::net::UnixDatagram::bind(&path).is_ok();
+    let _ = fs::remove_file(&path);
+    assert!(dir.is_dir());
+    ok
+}
+
+fn bidirectional_takeover_drains_shadow() -> Result<()> {
+    let (dir, svc_dir, marker_dir) = (tempdir()?, tempdir()?, tempdir()?);
     let case = sample(Runtime::Python);
     let repo = init(dir.path(), case)?;
     let plan = idle::prepare(&repo)?;
@@ -496,8 +848,11 @@ fn bidirectional_takeover_drains_shadow() -> Result<()> {
         (now - 5000, "rejected", json!([])),
     )?;
     let home = SPY.reset(MODE_NORMAL);
-    let (started, ended) = (marker_dir.path().join("tk-started"), home.join("ended"));
-    let test = hold_script(&started, &ended);
+    let (started, release) = (
+        marker_dir.path().join("tk-started"),
+        marker_dir.path().join("tk-release"),
+    );
+    let test = hold_script(&started, &release);
     insert_replay_row(
         &repo,
         (1, now - 5000, 0, bug_id),
@@ -505,42 +860,31 @@ fn bidirectional_takeover_drains_shadow() -> Result<()> {
     )?;
     let (sender, mut obs) = shadow_channel(repo.state_dir.clone());
     let cand = make_candidate(case.path, case.probe, whole(&repo.root, case.fix())?);
-    sender.send(ShadowEvent::Verified(Box::new(verified_event(
-        &repo,
-        &plan,
-        (1, now - 1000),
-        cand,
-    ))));
+    for offset in [2000u64, 1000u64] {
+        sender.send(ShadowEvent::Verified(Box::new(verified_event(
+            &repo,
+            &plan,
+            (1, now - offset),
+            cand.clone(),
+        ))));
+    }
     obs.step(now - 900);
-    let signal = Arc::new(ShadowSignal::new());
-    signal.publish(0, false);
-    let switching = Arc::new(AtomicBool::new(false));
-    let done_flag = Arc::new(AtomicBool::new(false));
-    std::thread::scope(|scope| -> Result<()> {
-        let control = ShadowControl {
-            signal: signal.clone(),
-            stop: ShadowStop {
-                switching: switching.clone(),
-                ended: Arc::new(AtomicBool::new(false)),
-                stop: || false,
-            },
-            done: done_flag.clone(),
-        };
-        let keeper = scope.spawn(|| {
-            idle_lane::keep_with_shadow(&SPY, (&repo, None), Some(control), || false);
-        });
-        idle::until("shadow started for takeover", || started.exists())?;
-        assert!(try_shadow_lease(&SPY)?.is_none());
-        switching.store(true, Ordering::SeqCst);
-        idle::until("shadow drained before takeover lease release", || {
-            done_flag.load(Ordering::Acquire)
-        })?;
-        assert!(try_shadow_lease(&SPY)?.is_some());
-        assert_all_slots_free(&home)?;
-        assert_eq!(SPY.active.load(Ordering::SeqCst), 0);
-        keeper.join().expect("keeper panicked");
-        Ok(())
-    })?;
+    drop(obs);
+    run_keeper_takeover(&repo, &home, (&started, &release))?;
+    if can_bind_unix_socket(svc_dir.path()) {
+        let _ = fs::remove_file(&started);
+        let _ = fs::remove_file(&release);
+        SPY.saw_end.store(false, Ordering::SeqCst);
+        repo.write(
+            "UPDATE line SET state = 'done', outcome = 'fixed' WHERE id = ?1",
+            [bug_id],
+        )?;
+        repo.write(
+            "UPDATE run SET record = json_set(record, '$.run.search', 'map') WHERE id = 1",
+            [],
+        )?;
+        run_service_takeover(&repo, svc_dir.path(), &home, case, (&started, &release))?;
+    }
     let _ = fs::remove_dir_all(&home);
     Ok(())
 }

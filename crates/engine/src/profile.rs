@@ -101,6 +101,13 @@ impl Recipe {
         assert_eq!(hash.len(), 64);
         Ok(hash)
     }
+
+    pub fn pytest_bytes(&self) -> usize {
+        let bytes = self.pytest.estimated_bytes();
+        assert!(bytes == 0 || bytes >= 64);
+        assert_eq!(bytes > 0, self.pytest.is_present());
+        bytes
+    }
 }
 
 const SETUP_COMMANDS_MAX: usize = 6;

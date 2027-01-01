@@ -80,6 +80,14 @@ pub fn load_budget(check_home: &Path, project: &str) -> Result<ShadowBudget> {
     Ok(budget)
 }
 
+pub fn has_active_reservation(check_home: &Path, project: &str) -> Result<bool> {
+    assert!(check_home.is_absolute());
+    assert!(!project.is_empty());
+    let active = load_budget(check_home, project)?.active.is_some();
+    assert!(!active || budget_path(check_home, project).is_file());
+    Ok(active)
+}
+
 pub fn save_budget(check_home: &Path, project: &str, budget: &ShadowBudget) -> Result<()> {
     assert!(check_home.is_absolute());
     assert!(!project.is_empty());

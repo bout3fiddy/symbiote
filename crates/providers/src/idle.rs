@@ -2,7 +2,7 @@ use crate::inference::shown;
 use crate::machine::{Copy, Limits, Machine, base, names, passing};
 use crate::replay::{self, Heard, Key, Replay, Work};
 use crate::sandbox::Unavailable;
-use crate::shadow::{self, Heard as ShadowHeard, SHADOW_STOP_WAIT, Shadow, ShadowStop};
+use crate::shadow::{self, Heard as ShadowHeard, Shadow, ShadowStop};
 use anyhow::{Result, anyhow};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -97,7 +97,7 @@ impl Keep {
     fn stop_shadow(&mut self) {
         self.stop.ended.store(true, Ordering::SeqCst);
         if let Some(mut running) = self.shadow.take() {
-            let _ = running.stop_and_wait(SHADOW_STOP_WAIT);
+            running.stop_and_wait();
         }
         assert!(self.shadow.is_none());
         assert!(self.stop.ended.load(Ordering::SeqCst));

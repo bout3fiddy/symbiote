@@ -31,6 +31,7 @@ pub(super) const MODE_KILL_FOREGROUND: usize = 2;
 pub(super) const MODE_STUCK_COPY: usize = 3;
 pub(super) const MODE_FAIL_DROP: usize = 4;
 pub(super) const MODE_LOW_FREE_FINISH: usize = 5;
+pub(super) const MODE_FAST_SHADOW: usize = 6;
 
 pub(super) struct Spy {
     tag: &'static str,
@@ -144,6 +145,20 @@ impl Spy {
         if mode == MODE_LOW_FREE_FINISH {
             self.free_bytes.store(64 * 1024 * 1024, Ordering::SeqCst);
         }
+        if mode == MODE_FAST_SHADOW {
+            let head = b"symbiote:started\nSYMBIOTE_RESULT={\"stopped\":null,\"checks\":true,\
+                \"probes\":[],\"extra\":[[{\"code\":0,\"output\":\"SYMBIOTE_PASS\\n\"},\
+                {\"code\":0,\"output\":\"SYMBIOTE_PASS\\n\"},\
+                {\"code\":0,\"output\":\"SYMBIOTE_PASS\\n\"}]],\"timings\":[],\"guards\":[]}\n"
+                .to_vec();
+            let size = head.len();
+            return Ok(Ran {
+                code: 0,
+                head,
+                tail: vec![],
+                size,
+            });
+        }
         FOLDERS.call(args, input, kept, secs)
     }
 }
@@ -210,11 +225,17 @@ impl Machine for Spy {
         if let ["from", _, _] = args {
             let now = self.active.fetch_add(1, Ordering::SeqCst) + 1;
             self.max_active.fetch_max(now, Ordering::SeqCst);
+            if mode == MODE_FAST_SHADOW {
+                return Ok(empty_ran());
+            }
         }
         if args[0] == "drop" && !args[1].starts_with("base-") {
             let prev = self.active.load(Ordering::SeqCst);
             if prev > 0 {
                 self.active.fetch_sub(1, Ordering::SeqCst);
+            }
+            if mode == MODE_FAST_SHADOW {
+                return Ok(empty_ran());
             }
         }
         if args[0] == "check" {
@@ -222,6 +243,18 @@ impl Machine for Spy {
         }
         FOLDERS.call(args, input, kept, secs)
     }
+}
+
+fn empty_ran() -> Ran {
+    let ran = Ran {
+        code: 0,
+        head: vec![],
+        tail: vec![],
+        size: 0,
+    };
+    assert_eq!(ran.code, 0);
+    assert_eq!(ran.size, 0);
+    ran
 }
 
 pub(super) fn seed_check_spell(repo: &Repo, ended_ms: u64, busy_ms: u64, slot: Slot) -> Result<()> {

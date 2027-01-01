@@ -73,21 +73,29 @@ impl DropCounters {
 
     pub fn restore(&self, values: [u64; 4]) {
         assert_eq!(values.len(), 4);
-        self.overflow.fetch_add(values[0], Ordering::Relaxed);
-        self.oversize.fetch_add(values[1], Ordering::Relaxed);
-        self.disconnected.fetch_add(values[2], Ordering::Relaxed);
-        self.lost.fetch_add(values[3], Ordering::Relaxed);
-        assert!(self.total() >= values[0]);
+        let prev_overflow = self.overflow.fetch_add(values[0], Ordering::Relaxed);
+        let prev_oversize = self.oversize.fetch_add(values[1], Ordering::Relaxed);
+        let prev_disconnected = self.disconnected.fetch_add(values[2], Ordering::Relaxed);
+        let prev_lost = self.lost.fetch_add(values[3], Ordering::Relaxed);
+        assert!(prev_overflow <= u64::MAX - values[0]);
+        assert!(
+            prev_oversize <= u64::MAX - values[1]
+                && prev_disconnected <= u64::MAX - values[2]
+                && prev_lost <= u64::MAX - values[3]
+        );
     }
 
     pub fn total(&self) -> u64 {
-        let sum = self
-            .overflow
-            .load(Ordering::Relaxed)
-            .saturating_add(self.oversize.load(Ordering::Relaxed))
-            .saturating_add(self.disconnected.load(Ordering::Relaxed))
-            .saturating_add(self.lost.load(Ordering::Relaxed));
-        assert!(sum >= self.overflow.load(Ordering::Relaxed));
+        let overflow = self.overflow.load(Ordering::Relaxed);
+        let oversize = self.oversize.load(Ordering::Relaxed);
+        let disconnected = self.disconnected.load(Ordering::Relaxed);
+        let lost = self.lost.load(Ordering::Relaxed);
+        let sum = overflow
+            .saturating_add(oversize)
+            .saturating_add(disconnected)
+            .saturating_add(lost);
+        assert!(sum >= overflow);
+        assert!(sum >= lost);
         sum
     }
 }
@@ -244,27 +252,24 @@ pub enum ShadowEvent {
 impl ShadowEvent {
     pub fn estimated_bytes(&self) -> usize {
         let bytes = match self {
-            Self::Verified(event) => {
-                128 + event.base.head.len()
-                    + event.base.branch.len()
-                    + event.target.len()
-                    + recipe_bytes(&event.recipe)
-                    + candidate_bytes(&event.candidate)
-            }
-            Self::Reviewed(event) => {
-                160 + event.base.head.len()
-                    + event.base.branch.len()
-                    + event.target.len()
-                    + recipe_bytes(&event.recipe)
-                    + candidate_bytes(&event.candidate)
-                    + event
-                        .seats
-                        .iter()
-                        .map(|seat| 32 + seat.reason.as_ref().map_or(0, String::len))
-                        .sum::<usize>()
-                    + event.bills.len() * 24
-            }
-            Self::Billed(event) => 32 + event.items.len() * 32,
+            Self::Verified(event) => 128usize
+                .saturating_add(event.base.head.len())
+                .saturating_add(event.base.branch.len())
+                .saturating_add(event.target.len())
+                .saturating_add(recipe_bytes(&event.recipe))
+                .saturating_add(candidate_bytes(&event.candidate)),
+            Self::Reviewed(event) => 160usize
+                .saturating_add(event.base.head.len())
+                .saturating_add(event.base.branch.len())
+                .saturating_add(event.target.len())
+                .saturating_add(recipe_bytes(&event.recipe))
+                .saturating_add(candidate_bytes(&event.candidate))
+                .saturating_add(event.seats.iter().fold(0usize, |acc, seat| {
+                    acc.saturating_add(32)
+                        .saturating_add(seat.reason.as_ref().map_or(0, String::len))
+                }))
+                .saturating_add(event.bills.len().saturating_mul(24)),
+            Self::Billed(event) => 32usize.saturating_add(event.items.len().saturating_mul(32)),
         };
         assert!(bytes >= 32);
         bytes
@@ -275,23 +280,26 @@ fn recipe_bytes(recipe: &Recipe) -> usize {
     let args = |cmds: &[Vec<String>]| -> usize {
         cmds.iter()
             .flat_map(|cmd| cmd.iter())
-            .map(|arg| arg.len() + 4)
-            .sum()
+            .fold(0usize, |acc, arg| acc.saturating_add(arg.len() + 4))
     };
-    let bytes = 64
-        + args(&recipe.setup)
-        + args(&recipe.build)
-        + args(&recipe.checks)
-        + args(&recipe.probe_checks)
-        + recipe.probe_path.len()
-        + recipe
-            .probe_command
-            .iter()
-            .map(|arg| arg.len() + 4)
-            .sum::<usize>()
-        + recipe.probe_format.as_ref().map_or(0, String::len)
-        + recipe.package.as_ref().map_or(0, String::len);
+    let pytest = recipe.pytest_bytes();
+    let bytes = 64usize
+        .saturating_add(args(&recipe.setup))
+        .saturating_add(args(&recipe.build))
+        .saturating_add(args(&recipe.checks))
+        .saturating_add(args(&recipe.probe_checks))
+        .saturating_add(recipe.probe_path.len())
+        .saturating_add(
+            recipe
+                .probe_command
+                .iter()
+                .fold(0usize, |acc, arg| acc.saturating_add(arg.len() + 4)),
+        )
+        .saturating_add(recipe.probe_format.as_ref().map_or(0, String::len))
+        .saturating_add(recipe.package.as_ref().map_or(0, String::len))
+        .saturating_add(pytest);
     assert!(bytes >= 64);
+    assert!(bytes >= pytest);
     bytes
 }
 

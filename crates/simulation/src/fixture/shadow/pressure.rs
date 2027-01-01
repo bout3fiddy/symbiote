@@ -127,6 +127,7 @@ fn active_checks_admitted_without_idle_verb() -> Result<()> {
     active_file.write_all_at(&active_place.save(), 0)?;
     let _held = symbiote_engine::Lease::of(active_file)?.context("active lock")?;
     let signal = Arc::new(ShadowSignal::new());
+    signal.publish(1, false);
     signal.publish(0, false);
     assert_eq!(run_one_shadow(&SPY, &repo, &signal)?, ShadowHeard::Done);
     assert!(SPY.saw_check.load(Ordering::SeqCst));

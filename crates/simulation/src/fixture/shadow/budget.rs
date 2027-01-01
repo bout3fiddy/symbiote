@@ -6,10 +6,10 @@ use symbiote_core::schedule::{
 };
 use symbiote_engine::shadow::ShadowEvent;
 use symbiote_engine::shadow::budget::{
-    ShadowBudget, ShadowReservation, budget_path, load_budget, save_budget,
+    ShadowBudget, ShadowReservation, budget_path, has_active_reservation, load_budget, save_budget,
 };
 use symbiote_providers::machine::try_shadow_lease;
-use symbiote_providers::shadow::{Heard as ShadowHeard, ShadowStop};
+use symbiote_providers::shadow::{self as shadow_lane, Heard as ShadowHeard, ShadowStop};
 
 static SPY: Spy = Spy::new("budget");
 
@@ -17,6 +17,7 @@ pub(in crate::fixture) fn budget() -> Result<()> {
     boundary_and_expiry_and_clock().context("budget boundary and clock checks")?;
     reservation_and_cleanup_occupancy().context("reservation persisted and settled")?;
     interrupted_reservation_reconciliation().context("interrupted reservation")?;
+    restart_with_only_orphaned_reservation().context("restart with only orphaned reservation")?;
     fail_closed_and_unconfirmed_drop().context("empty budget and unconfirmed copy drop")?;
     concurrent_leases_and_timeout().context("concurrent leases and 10s deadline")
 }
@@ -238,6 +239,76 @@ fn interrupted_reservation_reconciliation() -> Result<()> {
     assert_eq!(rows[0]["state"], json!("skipped"));
     assert_eq!(rows[0]["why"], json!("interrupted"));
     assert_eq!(rows[1]["state"], json!("done"));
+    let _ = fs::remove_dir_all(&home);
+    Ok(())
+}
+
+fn restart_with_only_orphaned_reservation() -> Result<()> {
+    let dir = tempdir()?;
+    let case = sample(Runtime::Python);
+    let repo = init(dir.path(), case)?;
+    let plan = idle::prepare(&repo)?;
+    let bug_id = add_bug(&repo, case.path, Runtime::Python, case.probe)?;
+    let now = symbiote_engine::now_ms()?;
+    seed_check_spell(&repo, now, 3_000_000, Slot::Verify)?;
+    seed_run_with_review(
+        &repo,
+        (1, bug_id, case.path),
+        (now - 5000, "rejected", json!([])),
+    )?;
+    insert_replay_row(
+        &repo,
+        (1, now - 5000, 0, bug_id),
+        (case.path, "regression", Some(TEST_FAIL_CONSTANT), None),
+    )?;
+    let (sender, mut obs1) = shadow_channel(repo.state_dir.clone());
+    let cand = make_candidate(case.path, case.probe, whole(&repo.root, case.fix())?);
+    sender.send(ShadowEvent::Verified(Box::new(verified_event(
+        &repo,
+        &plan,
+        (1, now - 2000),
+        cand,
+    ))));
+    obs1.step(now - 1900);
+    assert!(repo.shadow_mark_running((1, now - 2000, 0), now - 1800, &"b".repeat(64))?);
+    let home = SPY.reset(MODE_NORMAL);
+    fs::create_dir_all(&home)?;
+    save_budget(
+        &home,
+        &repo.project(),
+        &ShadowBudget {
+            last_now_ms: now - 1800,
+            active: Some(ShadowReservation {
+                run: 1,
+                verify_ms: now - 2000,
+                seat: 0,
+                started_ms: now - 1800,
+                reserve_ms: SHADOW_RESERVE_MS,
+                copy_name: "temp-orphan-99".into(),
+            }),
+            debits: vec![],
+        },
+    )?;
+    drop(obs1);
+    let (_sender2, mut obs2) = shadow_channel(repo.state_dir.clone());
+    obs2.step(now - 500);
+    assert_eq!(shadow_rows(&repo)?[0]["state"], json!("skipped"));
+    assert_eq!(shadow_rows(&repo)?[0]["why"], json!("interrupted"));
+    assert!(!repo.shadow_has_pending()?);
+    assert!(has_active_reservation(&home, &repo.project())?);
+    let signal = Arc::new(ShadowSignal::new());
+    signal.publish(0, false);
+    let stop = ShadowStop::from_flag(Arc::new(AtomicBool::new(false)));
+    let mut running = shadow_lane::start(&SPY, &repo, &signal, stop.clone())?
+        .context("orphaned reservation did not trigger shadow start")?;
+    assert_eq!(wait_shadow(&mut running)?, ShadowHeard::Idle);
+    assert!(!has_active_reservation(&home, &repo.project())?);
+    let settled = load_budget(&home, &repo.project())?;
+    assert!(settled.active.is_none());
+    assert_eq!(settled.debits.len(), 1);
+    assert_eq!(settled.debits[0].busy_ms, SHADOW_RESERVE_MS);
+    signal.publish(0, false);
+    assert!(shadow_lane::start(&SPY, &repo, &signal, stop)?.is_none());
     let _ = fs::remove_dir_all(&home);
     Ok(())
 }

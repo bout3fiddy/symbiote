@@ -31,13 +31,12 @@ use symbiote_providers::shadow::ShadowStop;
 
 pub const DAY_SECS: u64 = DAY_MS / 1000;
 const SIGNALS_PER_TICK_MAX: usize = 64;
-const SHADOW_LEAVE_WAIT: Duration = Duration::from_secs(9);
 const SHADOW_LEAVE_POLL: Duration = Duration::from_millis(20);
 const _: () = {
     assert!(DAY_MS.is_multiple_of(1000));
     assert!(DAY_SECS > 0);
     assert!(SIGNALS_PER_TICK_MAX > 0);
-    assert!(SHADOW_LEAVE_WAIT.as_secs() > 8);
+    assert!(SHADOW_LEAVE_POLL.as_millis() > 0);
 };
 
 pub struct Settings {
@@ -291,16 +290,15 @@ impl<H: Host> Service<'_, H> {
 
     fn stop_shadow(&self) {
         self.shadow_ended.store(true, Ordering::SeqCst);
-        let deadline = Instant::now() + SHADOW_LEAVE_WAIT;
-        while !self.shadow_done.load(Ordering::Acquire) && Instant::now() < deadline {
+        while !self.shadow_done.load(Ordering::Acquire) {
             std::thread::sleep(SHADOW_LEAVE_POLL);
         }
         assert!(self.shadow_ended.load(Ordering::Acquire));
-        assert!(self.shadow_done.load(Ordering::Acquire) || Instant::now() >= deadline);
+        assert!(self.shadow_done.load(Ordering::Acquire));
     }
 
     fn stopped(&self) -> bool {
-        self.switching.load(Ordering::Relaxed) || (self.settings.stop)()
+        self.switching.load(Ordering::Acquire) || (self.settings.stop)()
     }
 
     fn mark(&self, event: &str, delay_secs: u64) -> Result<()> {
@@ -419,7 +417,7 @@ impl<S: SignIn> Watch<'_, S> {
         match self.signal.recv(&mut bytes) {
             Ok(size) => {
                 if &bytes[..size] == notice::SWITCH.as_bytes() {
-                    switching.store(true, Ordering::Relaxed);
+                    switching.store(true, Ordering::Release);
                 } else if &bytes[..size] == WORK {
                     self.access.renew();
                     self.last_sync = None;
