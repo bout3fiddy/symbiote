@@ -411,6 +411,13 @@ pub(super) fn wait_shadow(running: &mut shadow_lane::Shadow) -> Result<ShadowHea
     bail!("shadow did not finish in time")
 }
 
+pub(super) fn ready_signal() -> Arc<ShadowSignal> {
+    let signal = Arc::new(ShadowSignal::new());
+    signal.mark_ready();
+    assert!(signal.is_ready());
+    signal
+}
+
 pub(super) fn run_one_shadow(
     machine: &'static dyn Machine,
     repo: &Repo,

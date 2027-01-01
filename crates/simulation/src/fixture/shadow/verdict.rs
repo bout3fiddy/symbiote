@@ -513,7 +513,7 @@ fn drain_expiry_and_savings_sql() -> Result<()> {
     }
     obs.step(now - 3900);
     let home = SPY.reset(MODE_NORMAL);
-    let signal = Arc::new(ShadowSignal::new());
+    let signal = ready_signal();
     for _ in 0..2 {
         signal.publish(0, false);
         assert_eq!(run_one_shadow(&SPY, &repo, &signal)?, ShadowHeard::Done);

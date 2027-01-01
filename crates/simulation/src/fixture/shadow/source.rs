@@ -52,7 +52,7 @@ fn erased_draft_and_pass_fail() -> Result<()> {
     sender.send(ShadowEvent::Verified(Box::new(ev1)));
     obs.step(now - 1900);
     let home = SPY.reset(MODE_NORMAL);
-    let signal = Arc::new(ShadowSignal::new());
+    let signal = ready_signal();
     signal.publish(0, false);
     let heard = run_one_shadow(&SPY, &repo, &signal)?;
     assert_eq!(heard, ShadowHeard::Done);
@@ -279,7 +279,7 @@ fn regrouped_seat_different_target() -> Result<()> {
     ))));
     obs.step(now - 900);
     let home = SPY.reset(MODE_NORMAL);
-    let signal = Arc::new(ShadowSignal::new());
+    let signal = ready_signal();
     signal.publish(0, false);
     assert_eq!(run_one_shadow(&SPY, &repo, &signal)?, ShadowHeard::Done);
     let rows = shadow_rows(&repo)?;

@@ -209,6 +209,13 @@ impl Store {
         self.disabled
     }
 
+    pub(super) fn is_initialized(&self) -> bool {
+        let ready = self.initialized && !self.disabled;
+        assert!(!ready || self.db.is_some());
+        assert!(!ready || self.window.is_some());
+        ready
+    }
+
     pub(super) fn ensure_ready(&mut self, now_ms: u64, counters: &DropCounters) -> bool {
         assert!(now_ms > 0);
         if self.disabled {

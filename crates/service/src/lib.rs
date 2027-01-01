@@ -113,7 +113,7 @@ pub fn run<H: Host>(repo: &Repo, settings: &Settings, host: &H) -> Result<()> {
         (
             repo.with_shadow(sender)
                 .with_shadow_signal(shadow_signal.clone()),
-            Some(observer),
+            Some(observer.with_signal(shadow_signal.clone())),
         )
     };
     let switching = Arc::new(AtomicBool::new(false));

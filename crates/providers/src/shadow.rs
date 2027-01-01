@@ -113,7 +113,7 @@ pub fn start(
     stop: ShadowStop,
 ) -> Result<Option<Shadow>> {
     assert!(repo.state_dir.is_absolute());
-    if stop.is_stopped() || repo.is_paused()? {
+    if stop.is_stopped() || !signal.is_ready() || repo.is_paused()? {
         return Ok(None);
     }
     let check_home = machine.check_home()?;
@@ -263,6 +263,9 @@ fn run_shadow(
     lease: &ShadowLease,
 ) -> Result<bool> {
     assert!(repo.state_dir.is_absolute());
+    if !signal.is_ready() {
+        return Ok(false);
+    }
     let check_home = machine.check_home()?;
     let project = repo.project();
     let now = now_ms()?;

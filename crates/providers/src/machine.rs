@@ -1416,6 +1416,26 @@ impl Drop for DropCopy<'_> {
     }
 }
 
+fn clear_shadow_marker(home: &Path, file: &File) -> Result<()> {
+    assert!(home.is_absolute());
+    assert!(file.metadata().is_ok());
+    if file.write_all_at(&[u8::MAX], 0).is_ok() {
+        return Ok(());
+    }
+    if file.set_len(0).is_ok() {
+        return Ok(());
+    }
+    let path = home.join(SHADOW_LEASE);
+    assert_eq!(
+        path.file_name().and_then(|n| n.to_str()),
+        Some(SHADOW_LEASE)
+    );
+    if path.try_exists()? {
+        std::fs::remove_file(&path)?;
+    }
+    Ok(())
+}
+
 fn release_shadow_turn(
     home: &Path,
     turns: usize,
@@ -1428,15 +1448,18 @@ fn release_shadow_turn(
         return Ok(());
     }
     let (gate, _current) = window(home, turns)?;
-    if let Some(file) = *marker {
-        file.write_all_at(&[u8::MAX], 0)?;
+    drop(turn.take());
+    let cleared = match *marker {
+        Some(file) => clear_shadow_marker(home, file),
+        None => Ok(()),
+    };
+    if cleared.is_ok() {
         *marker = None;
     }
-    let _ = turn.take();
-    assert!(turn.is_none() && marker.is_none());
+    assert!(turn.is_none());
     assert!(gate.metadata().is_ok());
     drop(gate);
-    Ok(())
+    cleared
 }
 
 struct ShadowTurn<'a> {
@@ -1482,7 +1505,13 @@ impl Drop for ShadowTurn<'_> {
                 release_shadow_turn(self.home, self.turns, &mut self.turn, &mut self.marker)
         {
             eprintln!("Could not release shadow slot: {error:#}");
+            if let Some(file) = self.marker.take() {
+                let _ = clear_shadow_marker(self.home, file);
+            }
+            drop(self.turn.take());
         }
+        assert!(self.turn.is_none());
+        assert!(self.marker.is_none());
     }
 }
 

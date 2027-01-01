@@ -126,7 +126,7 @@ fn active_checks_admitted_without_idle_verb() -> Result<()> {
     };
     active_file.write_all_at(&active_place.save(), 0)?;
     let _held = symbiote_engine::Lease::of(active_file)?.context("active lock")?;
-    let signal = Arc::new(ShadowSignal::new());
+    let signal = ready_signal();
     signal.publish(1, false);
     signal.publish(0, false);
     assert_eq!(run_one_shadow(&SPY, &repo, &signal)?, ShadowHeard::Done);
@@ -216,7 +216,7 @@ fn queued_work_and_waiting_ticket_preempt() -> Result<()> {
         cand.clone(),
     ))));
     obs.step(now - 1900);
-    let signal = Arc::new(ShadowSignal::new());
+    let signal = ready_signal();
     signal.publish(0, false);
     let stop = ShadowStop::from_flag(Arc::new(AtomicBool::new(false)));
     let mut running =
@@ -326,7 +326,7 @@ fn watcher_completion_race_and_capacity() -> Result<()> {
         ))));
     }
     obs.step(now - 900);
-    let signal = Arc::new(ShadowSignal::new());
+    let signal = ready_signal();
     signal.publish(0, false);
     let switching = Arc::new(AtomicBool::new(false));
     let stop = ShadowStop {

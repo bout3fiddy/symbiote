@@ -104,6 +104,7 @@ pub struct ShadowSignal {
     origin: Instant,
     packed: AtomicU64,
     latched: AtomicBool,
+    ready: AtomicBool,
 }
 
 impl Default for ShadowSignal {
@@ -118,10 +119,25 @@ impl ShadowSignal {
             origin: Instant::now(),
             packed: AtomicU64::new(0),
             latched: AtomicBool::new(false),
+            ready: AtomicBool::new(false),
         };
         assert_eq!(signal.packed.load(Ordering::Relaxed), 0);
         assert!(!signal.latched.load(Ordering::Relaxed));
+        assert!(!signal.ready.load(Ordering::Relaxed));
         signal
+    }
+
+    pub fn mark_ready(&self) {
+        self.ready.store(true, Ordering::Release);
+        assert!(self.ready.load(Ordering::Acquire));
+        assert!(self.now_ms() > 0);
+    }
+
+    pub fn is_ready(&self) -> bool {
+        let ready = self.ready.load(Ordering::Acquire);
+        assert!(self.now_ms() > 0);
+        assert!(!ready || self.ready.load(Ordering::Acquire));
+        ready
     }
 
     pub fn now_ms(&self) -> u64 {
@@ -424,6 +440,7 @@ pub struct Observer {
     rx: Receiver<ShadowEvent>,
     counters: Arc<DropCounters>,
     store: store::Store,
+    signal: Option<Arc<ShadowSignal>>,
 }
 
 pub fn channel(state_dir: PathBuf) -> (Sender, Observer) {
@@ -438,12 +455,32 @@ pub fn channel(state_dir: PathBuf) -> (Sender, Observer) {
         rx,
         counters,
         store: store::Store::new(state_dir),
+        signal: None,
     };
     assert!(!observer.store.is_disabled());
     (sender, observer)
 }
 
 impl Observer {
+    pub fn with_signal(mut self, signal: Arc<ShadowSignal>) -> Self {
+        assert!(!signal.is_ready());
+        self.signal = Some(signal);
+        assert!(self.signal.is_some());
+        self
+    }
+
+    fn sync_ready(&self) {
+        if self.store.is_initialized()
+            && let Some(signal) = &self.signal
+        {
+            signal.mark_ready();
+        }
+        assert!(
+            !self.store.is_initialized()
+                || self.signal.as_ref().is_none_or(|signal| signal.is_ready())
+        );
+    }
+
     pub fn step(&mut self, now_ms: u64) -> bool {
         assert!(now_ms > 0);
         let mut processed = 0usize;
@@ -457,11 +494,17 @@ impl Observer {
             }
         }
         self.store.tick(now_ms, &self.counters);
+        self.sync_ready();
         assert!(processed <= SHADOW_QUEUE_MAX);
         !self.store.is_disabled()
     }
 
     pub fn run(&mut self, is_over: &impl Fn() -> bool) {
+        if !is_over()
+            && let Ok(now) = now_ms()
+        {
+            self.step(now);
+        }
         while !is_over() {
             match self.rx.recv_timeout(OBSERVER_POLL) {
                 Ok(event) => {
@@ -499,6 +542,7 @@ impl Observer {
                 self.store.handle_billed(billed, now_ms, &self.counters);
             }
         }
+        self.sync_ready();
     }
 }
 
@@ -584,6 +628,13 @@ impl Repo {
 
     pub fn shadow_next_queued(&self) -> Result<Option<QueuedShadow>> {
         assert!(self.state_dir.is_absolute());
+        if self
+            .shadow_signal
+            .as_ref()
+            .is_some_and(|signal| !signal.is_ready())
+        {
+            return Ok(None);
+        }
         let Some(db) = store::open_observer_db(&self.state_dir)? else {
             return Ok(None);
         };

@@ -63,7 +63,7 @@ fn together_excludes_shadow() -> Result<()> {
     ))));
     obs.step(now - 900);
     let slots_before = check_slots(&SPY, &repo.project())?;
-    let signal = Arc::new(ShadowSignal::new());
+    let signal = ready_signal();
     signal.publish(0, false);
     let stop = ShadowStop::from_flag(Arc::new(AtomicBool::new(false)));
     let mut running = symbiote_providers::shadow::start(&SPY, &repo, &signal, stop)?
@@ -176,7 +176,7 @@ fn idle_lane_ordering() -> Result<()> {
     let last = repo.state_dir.join("idle-turn");
     fs::write(&last, "")?;
     let home = SPY.reset(MODE_NORMAL);
-    let signal = Arc::new(ShadowSignal::new());
+    let signal = ready_signal();
     signal.publish(0, false);
     let is_over = Arc::new(AtomicBool::new(false));
     let done_flag = Arc::new(AtomicBool::new(false));
@@ -572,7 +572,7 @@ fn atomic_release_shadow_turn() -> Result<()> {
         cand.clone(),
     ))));
     obs.step(now - 1900);
-    let signal = Arc::new(ShadowSignal::new());
+    let signal = ready_signal();
     signal.publish(0, false);
     let stop = ShadowStop::from_flag(Arc::new(AtomicBool::new(false)));
     let mut running = symbiote_providers::shadow::start(&SPY, &repo, &signal, stop)?
@@ -769,7 +769,7 @@ fn run_keeper_takeover(
     check_home: &Path,
     (started, release): (&Path, &Path),
 ) -> Result<()> {
-    let signal = Arc::new(ShadowSignal::new());
+    let signal = ready_signal();
     signal.publish(0, false);
     let switching = Arc::new(AtomicBool::new(false));
     let ended = Arc::new(AtomicBool::new(false));
