@@ -562,7 +562,7 @@ impl<'a> Books<'a> {
             return Ok(());
         }
         if let Some(account) = retired.as_mut().or(self.accounts.get_mut(&sent.key)) {
-            account.settle(charge, self.now);
+            account.settle_request(sent, charge, self.now);
             assert!(account.valid());
         }
         retired.map_or(Ok(()), |account| self.save(&sent.key, &account))

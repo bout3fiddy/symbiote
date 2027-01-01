@@ -11,6 +11,7 @@ pub const RUN_USD: f64 = 0.5;
 pub const STEP_USD: f64 = 0.1;
 pub const AT_ONCE: usize = 8;
 const CAP_HOURS: f64 = 4.0;
+const PROBE_MS: u64 = 500;
 const FALLBACK_MS: u64 = 58 * 60_000;
 const OVER_PACE: f64 = 1.25;
 const STARTUP_MS: u64 = 120_000;
@@ -28,6 +29,7 @@ const _: () = {
     assert!(CAP_HOURS <= 24.0);
     assert!(USD_DAY <= USD_DAY_MAX);
     assert!(USD_DAY_MAX < MAX_DEBIT_USD);
+    assert!(PROBE_MS > 0 && PROBE_MS < 1000);
     assert!(STARTUP_MS < FALLBACK_MS);
     assert!(FALLBACK_MS < HOUR_MS);
     assert!(OVER_PACE > 1.0);
@@ -209,7 +211,8 @@ impl Daily {
 #[serde(deny_unknown_fields)]
 pub struct Account {
     pub flights: u32,
-    pub cooldown_ms: u64,
+    #[serde(rename = "cooldown_ms")]
+    probe_until_ms: u64,
     pub jar: Jar,
     pub today: Daily,
     pub resting: bool,
@@ -281,6 +284,12 @@ impl Account {
     pub fn send(&mut self, key: &str, model: &str, now: u64) -> Sent {
         assert!(!key.is_empty() && !model.is_empty());
         self.advance(now);
+        if self.last_refusal.is_some()
+            && self.retry_ms > self.probe_until_ms
+            && now >= self.retry_ms
+        {
+            self.probe_until_ms = now.saturating_add(PROBE_MS);
+        }
         self.today.unconfirmed_calls += 1;
         self.advance(now);
         Sent {
@@ -294,6 +303,17 @@ impl Account {
             is_cut: false,
             charge: None,
         }
+    }
+
+    pub fn settle_request(&mut self, sent: &Sent, charge: &Charge, now: u64) {
+        let until = self.probe_until_ms;
+        self.settle(charge, now);
+        if matches!(charge, Charge::Answered(_)) && sent.at_ms.checked_add(PROBE_MS) == Some(until)
+        {
+            self.probe_until_ms = sent.at_ms;
+        }
+        assert!(self.probe_until_ms <= until);
+        assert!(self.today.unconfirmed_calls < OPEN_MAX as u32);
     }
 
     pub fn settle(&mut self, charge: &Charge, now: u64) {
@@ -323,7 +343,7 @@ impl Account {
     pub fn new(now: u64) -> Self {
         let account = Self {
             flights: AT_ONCE as u32,
-            cooldown_ms: 0,
+            probe_until_ms: 0,
             jar: Jar::new(now, USD_HOUR),
             today: Daily::default(),
             resting: false,
@@ -371,6 +391,9 @@ impl Account {
     fn wait_ms(&self, usd: f64, now: u64) -> u64 {
         assert!(usd > 0.0);
         let mut until = self.retry_ms.max(self.jar.at_ms);
+        if self.last_refusal.is_some() && self.probe_until_ms <= now.saturating_add(PROBE_MS) {
+            until = until.max(self.probe_until_ms);
+        }
         if !self.provider_paced && self.day_left_usd() < usd {
             let midnight = self.jar.at_ms.saturating_add(DAY_MS) / DAY_MS * DAY_MS;
             let reserved = self.day_usd - self.today.estimated_usd >= usd;

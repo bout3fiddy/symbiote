@@ -198,7 +198,7 @@ impl<'a> Boundless<'a> {
     }
 
     fn reserve(&self, request: Request<'_>) -> Result<Sent> {
-        let mut waited_secs = 0;
+        let mut waited_ms: u64 = 0;
         loop {
             if let Ok(due) = self.pace.due() {
                 let _ = self.settle_due(due);
@@ -213,7 +213,7 @@ impl<'a> Boundless<'a> {
                 request.last_request,
                 local,
             );
-            let secs = match sent? {
+            let delay = match sent? {
                 Ok(sent) => {
                     if let Some(prior) = request.last_request {
                         let at = sent.at_ms;
@@ -221,15 +221,19 @@ impl<'a> Boundless<'a> {
                     }
                     return Ok(sent);
                 }
-                Err(wait_ms) => wait_ms.div_ceil(1000),
+                Err(wait_ms) => wait_ms,
             };
-            assert!(secs > 0);
-            waited_secs += secs;
-            assert!(waited_secs >= secs);
-            if waited_secs > WAIT_SECS_MAX {
+            assert!(delay > 0);
+            waited_ms = waited_ms.saturating_add(delay);
+            if waited_ms > WAIT_SECS_MAX * 1000 {
                 return Err(BudgetStop("inference limit").into());
             }
-            self.sleep_secs(secs)?;
+            if delay >= 1000 {
+                self.sleep_secs(delay / 1000)?;
+            }
+            if !delay.is_multiple_of(1000) {
+                self.pace.sleep_ms(delay % 1000);
+            }
         }
     }
 

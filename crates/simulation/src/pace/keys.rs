@@ -35,6 +35,7 @@ pub(super) fn replay() -> Result<()> {
     stay_on()?;
     pass_on()?;
     reopened()?;
+    single_probe()?;
     run_dry()?;
     read_alike()?;
     taken_out()
@@ -225,6 +226,49 @@ fn pass_on() -> Result<()> {
     assert!((59_000..=60_000).contains(&wait_ms), "waits {wait_ms} ms");
     let held = pace.send("any", Some(&origin("a", 1)))?.err();
     assert!(held.is_some_and(|ms| ms <= 60_000), "waits for the longer");
+    Ok(())
+}
+
+fn single_probe() -> Result<()> {
+    let dir = tempdir()?;
+    let home = dir.path();
+    write_plans(home, WIDE)?;
+    for key in [MODEL_KEY, OTHER] {
+        fs::write(home.join(format!("provider-paced-{key}")), "")?;
+    }
+    let at = |ms| Pace::at(home, HOUR_MS + ms);
+    let primary = |ms| at(ms)?.reserve("any", None, None, |key| key == MODEL_KEY);
+    let late = primary(0)?.ok().context("missing earlier request")?;
+    let denied = primary(0)?.ok().context("missing first refusal")?;
+    at(0)?.refused(&denied, Refusal::Allowance, 17)?;
+    assert_eq!(primary(16_999)?.unwrap_err(), 1);
+    let probe = primary(17_000)?.ok().context("missing probe")?;
+    for _ in 0..8 {
+        assert_eq!(primary(17_000)?.unwrap_err(), 500);
+    }
+    let other = at(17_010)?
+        .send("any", None)?
+        .ok()
+        .context("held both keys")?;
+    assert_eq!(other.key, OTHER);
+    at(17_020)?.settle(&late, &Charge::Answered(0))?;
+    assert_eq!(primary(17_020)?.unwrap_err(), 480);
+    at(17_300)?.refused(&probe, Refusal::Allowance, 3)?;
+    assert_eq!(primary(17_500)?.unwrap_err(), 2800);
+    assert_eq!(primary(20_299)?.unwrap_err(), 1);
+    let next = primary(20_300)?.ok().context("missing second probe")?;
+    assert_eq!(primary(20_799)?.unwrap_err(), 1);
+    let wide = primary(20_800)?.ok().context("probe stalled")?;
+    let more = primary(20_800)?.ok().context("width not restored")?;
+    at(20_801)?.refused(&more, Refusal::Concurrency, 1)?;
+    at(20_802)?.settle(&next, &Charge::Answered(0))?;
+    assert_eq!(primary(20_802)?.unwrap_err(), 999);
+    let fast = primary(21_801)?.ok().context("missing fast probe")?;
+    at(21_850)?.settle(&fast, &Charge::Answered(0))?;
+    assert!(primary(21_850)?.is_ok());
+    assert!(primary(21_850)?.is_ok());
+    at(21_850)?.settle(&wide, &Charge::Answered(0))?;
+    at(21_850)?.settle(&other, &Charge::Answered(0))?;
     Ok(())
 }
 
