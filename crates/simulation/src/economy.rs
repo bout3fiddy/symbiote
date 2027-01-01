@@ -5,7 +5,8 @@ use symbiote_core::knobs::{
     Effort::{High, Low},
     LEVELS,
 };
-use symbiote_core::{Severity::Low as UNIT, model_family};
+use symbiote_core::standing::{Seat, Standings, Truth::Shown};
+use symbiote_core::{Action, Severity, Severity::Low as UNIT, model_family};
 
 const ROUNDS: usize = 3;
 const POLICIES: usize = 1 << ROUNDS;
@@ -58,6 +59,7 @@ pub(super) fn replay(seed: u64) {
     finisher_round();
     debt_properties(&mut random);
     debt_turns();
+    scarce_votes(&mut random);
 }
 
 fn play(table: &Table, policy: usize, runs: &mut Vec<Episode>) -> [u64; 2] {
@@ -923,4 +925,53 @@ fn debt_turns() {
     assert_eq!(books.lambda, plain.lambda);
     let diff = plain.left(&no_debt[3], 0) - books.left(&late_lost, 0);
     assert!((diff - books.lambda * 5.0).abs() < TOLERANCE);
+}
+
+fn scarce_votes(random: &mut Stream) {
+    let pool = ["oak", "ash", "elm", "fir"];
+    let harms = [
+        Severity::Low,
+        Severity::Medium,
+        Severity::High,
+        Severity::Critical,
+    ];
+    let mut dropped = 0_usize;
+    for _ in 0..200 {
+        let mut standings = Standings::default();
+        let answers = 2 + (random.next() % 20) as usize;
+        let mut prices = [0_u64; 4];
+        for (at, &model) in pool.iter().enumerate() {
+            let nano_usd = (1 + random.next() % 500) * 1_000_000;
+            prices[at] = nano_usd;
+            let catch_pct = random.next() % 101;
+            let pass_pct = random.next() % 101;
+            for turn in 0..answers {
+                let is_good = turn % 2 == 0;
+                let pct = if is_good { pass_pct } else { catch_pct };
+                let right = (random.next() % 100) < pct;
+                standings.tried(Action::Review, model, Shown(is_good), right, 1.0);
+                standings.spent(Action::Review, model, nano_usd, 1.0);
+            }
+        }
+        let rate = 0.5 + (random.next() % 200) as f64 * 0.1;
+        let harm = harms[random.next() as usize % harms.len()];
+        standings.priced(rate, harm);
+        let mut prev = u64::MAX;
+        let mut first = 0;
+        for need in [-2.0, -1.0, 0.0, 1.0, 2.0] {
+            standings.pressed(need);
+            let picked = standings
+                .pick(Action::Review, Seat::Known, &pool, &[])
+                .expect("a reviewer");
+            let idx = pool.iter().position(|&m| m == picked).expect("known");
+            let usd = prices[idx];
+            if prev == u64::MAX {
+                first = usd;
+            }
+            assert!(usd <= prev, "dearer pick at need {need}: {usd} > {prev}");
+            prev = usd;
+        }
+        dropped += usize::from(prev < first);
+    }
+    assert!(dropped > 0, "scarcity never shifted a reviewer");
 }

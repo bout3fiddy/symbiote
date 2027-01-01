@@ -1,7 +1,7 @@
 use super::Proven;
 use crate::{Meter, Trace, journal::Stage, line::AGENT};
 use std::collections::{BTreeMap, BTreeSet};
-use symbiote_core::economy::{Episode, Turn, price};
+use symbiote_core::economy::{Episode, Turn, UNTRIED, price};
 use symbiote_core::{
     Action, HARNESS_EPOCH,
     knobs::Effort,
@@ -14,6 +14,7 @@ pub(crate) struct Episodes {
     kept: BTreeSet<u64>,
     later: BTreeMap<u64, Vec<usize>>,
     paid: BTreeMap<u64, f64>,
+    earned: [f64; 2],
 }
 
 impl Episodes {
@@ -28,7 +29,7 @@ impl Episodes {
         let Some(end) = trace.finished_ms else { return };
         let age = weight(now_ms.saturating_sub(end));
         let pressure = pressure(need);
-        let Some(mut run) = trace.episode((age, pressure), proven) else {
+        let Some((mut run, usual)) = trace.episode((age, pressure), proven) else {
             return;
         };
         if let Some(id) = trace.run.bug.filter(|_| trace.run.undo.is_none()) {
@@ -54,7 +55,20 @@ impl Episodes {
             *self.paid.entry(bug).or_default() += run.cost;
             self.later.entry(bug).or_default().push(self.runs.len());
         }
+        self.earned[0] += run.weight * run.points as f64;
+        self.earned[1] += run.weight * usual;
         self.runs.push(run);
+    }
+
+    pub(crate) fn points_per_usd(&self) -> f64 {
+        let [points, usd] = self.earned;
+        assert!(points.is_finite() && points >= 0.0);
+        assert!(usd.is_finite() && usd >= 0.0);
+        if points > 0.0 && usd > 0.0 {
+            points / usd
+        } else {
+            UNTRIED
+        }
     }
 }
 
@@ -93,7 +107,7 @@ impl Trace {
         }
     }
 
-    fn episode(&self, (weight, pressure): (f64, f64), proven: &Proven) -> Option<Episode> {
+    fn episode(&self, (weight, pressure): (f64, f64), proven: &Proven) -> Option<(Episode, f64)> {
         if self.harness_epoch < HARNESS_EPOCH {
             return None;
         }
@@ -121,16 +135,20 @@ impl Trace {
         }
         assert!(drafts.collect || tally.turns.is_empty());
         assert!(tally.turns.iter().all(|turn| turn.cost.is_finite()));
-        Some(Episode {
-            id: self.run.id,
-            weight,
-            points: u64::from(drafts.is_landed) * tally.harm.quarters(),
-            end: drafts.is_told.then_some(drafts.is_landed),
-            cost: price(tally.spent * pressure, tally.minutes),
-            debt: 0.0,
-            refused: 0,
-            turns: tally.turns,
-        })
+        let usual = price(tally.spent, tally.minutes);
+        Some((
+            Episode {
+                id: self.run.id,
+                weight,
+                points: u64::from(drafts.is_landed) * tally.harm.quarters(),
+                end: drafts.is_told.then_some(drafts.is_landed),
+                cost: price(tally.spent * pressure, tally.minutes),
+                debt: 0.0,
+                refused: 0,
+                turns: tally.turns,
+            },
+            usual,
+        ))
     }
 }
 

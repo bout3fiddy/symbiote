@@ -1,7 +1,7 @@
 use anyhow::Result;
 use symbiote_core::standing::Truth::{Open, Shown};
 use symbiote_core::standing::{Fate, Seat, Standings, weight};
-use symbiote_core::{Action, model_family};
+use symbiote_core::{Action, Severity, model_family};
 use symbiote_providers::catalog::{DEEPSEEK, ERGO, GLM, GLM_FLASH, KIMI, MODELS};
 
 const VOTES: [Action; 2] = [Action::Judge, Action::Review];
@@ -16,6 +16,7 @@ pub(super) fn replay() -> Result<()> {
     }
     turns(Action::Derive);
     prices();
+    scarcity();
     times();
     starts();
     refusals();
@@ -260,6 +261,29 @@ fn prices() {
         let choice = if job == Action::Review { ERGO } else { KIMI };
         assert_eq!(first(1.5, 0.0), choice, "{job:?}");
     }
+}
+
+fn scarcity() {
+    let mut standings = Standings::default();
+    let job = Action::Review;
+    for turn in 0..500 {
+        for (model, nano_usd, caught) in [(KIMI, 20_000_000, 6), (ERGO, 100_000_000, 9)] {
+            standings.tried(job, model, Shown(true), true, 1.0);
+            standings.spent(job, model, nano_usd, 1.0);
+            standings.tried(job, model, Shown(false), turn % 10 < caught, 1.0);
+            standings.spent(job, model, nano_usd, 1.0);
+        }
+    }
+    let picks = |standings: &mut Standings| {
+        [-1.0, 0.0, 1.0].map(|need| {
+            standings.pressed(need);
+            standings.line(job, &[KIMI, ERGO], &[])[0]
+        })
+    };
+    standings.priced(3.0, Severity::Medium);
+    assert_eq!(picks(&mut standings), [ERGO, ERGO, KIMI]);
+    standings.graded(Severity::High);
+    assert_eq!(picks(&mut standings), [ERGO, ERGO, ERGO]);
 }
 
 fn times() {

@@ -677,9 +677,7 @@ impl Claimed {
                     .collect();
                 return self.save(repo, |_| Ok(()));
             }
-            same.plan
-                .standings
-                .priced(same.plan.economy.books.lambda, step.severity());
+            same.plan.standings.graded(step.severity());
             same.plan.standings.pressed(workers.need());
         }
         same.attempt(repo, self, (&trace, step), workers)

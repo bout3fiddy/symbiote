@@ -84,8 +84,9 @@ impl Repo {
         }
         let empty = BTreeMap::new();
         let starts = policy.starts.get(&Action::Repair).unwrap_or(&empty);
+        let rate = episodes.points_per_usd();
         history.economy = Economy::new(episodes.runs, starts, Some(seed), harm);
-        history.standings.priced(history.economy.books.lambda, harm);
+        history.standings.priced(rate, harm);
         let weigh = |added_ms| weight(now_ms.saturating_sub(added_ms));
         history.proven.rate(&mut history.standings, weigh);
         assert!(trace_count as u64 <= journal::WINDOW_MAX);

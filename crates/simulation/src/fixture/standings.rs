@@ -55,6 +55,7 @@ pub(super) fn replay() -> Result<()> {
     finisher_by_round()?;
     remembered()?;
     finished_last()?;
+    scarce_price()?;
     let report = repo.report(50)?;
     check_quarters(&report["standings"], &TALLIES)?;
     let stood_in = &report["stages"]["review"]["models"][ERGO];
@@ -1177,6 +1178,15 @@ fn finished_last() -> Result<()> {
     assert!(repo.write("DELETE FROM attempt", [])? > 0);
     let price = || {
         let plan = repo.plan(repo.discover(None)?, Runtime::Bun)?;
+        let mut expected = plan.standings.clone();
+        expected.priced(plan.economy.books.lambda, Severity::default());
+        let rows: Vec<_> = plan.standings.rows().collect();
+        let wanted: Vec<_> = expected.rows().collect();
+        assert!(!rows.is_empty());
+        assert_eq!(rows.len(), wanted.len());
+        for (got, want) in rows.iter().zip(&wanted) {
+            assert!((got.3 - want.3).abs() < 1e-9, "rate diverged from lambda");
+        }
         anyhow::Ok(plan.economy.books.lambda)
     };
     let latest = price()?;
@@ -1769,4 +1779,160 @@ pub(super) fn capped_writer_round() -> Result<()> {
         (KIMI, Effort::High)
     );
     check_capped_seeds(&repo)
+}
+
+struct CaptureReview<W> {
+    inner: W,
+    need: f64,
+    captured: Option<(Standings, f64, Severity)>,
+    reviews: usize,
+}
+
+impl<W: Workers> Workers for CaptureReview<W> {
+    fn models(&self) -> &'static [&'static str] {
+        self.inner.models()
+    }
+    fn need(&self) -> f64 {
+        self.need
+    }
+    fn execute(
+        &mut self,
+        step: &Step,
+        plan: &Plan,
+        snapshot: &Snapshot,
+        sheet: &mut Sheet,
+    ) -> Result<Reply> {
+        if matches!(step, Step::Review(_)) {
+            self.reviews += 1;
+            self.captured = Some((
+                plan.standings.clone(),
+                plan.economy.books.lambda,
+                step.severity(),
+            ));
+        }
+        self.inner.execute(step, plan, snapshot, sheet)
+    }
+}
+
+struct ApproveModel;
+
+impl Model for ApproveModel {
+    fn complete(&mut self, input: Request<'_>) -> Result<Response> {
+        model::scripted(input, |q| {
+            let payload = merge_payload(&q)?;
+            Ok(response(pair::answer(
+                &payload,
+                json!({"approve": true, "reason": "supported"}),
+            )))
+        })
+    }
+}
+
+fn review_plan_at(root: &Path, need: f64) -> Result<(Standings, f64, Severity)> {
+    let case = sample(Runtime::Bun);
+    let repo = init(root, case)?;
+    crate::delivery::preflight(&repo)?;
+    let mut draft = stage("repair", "proposed", &[(GLM, None, 10)]);
+    let mut review = stage(
+        "review",
+        "approved",
+        &[(KIMI, Some("approved"), 1), (ERGO, Some("approved"), 10)],
+    );
+    draft["duration_ms"] = json!(0);
+    review["duration_ms"] = json!(0);
+    record(&repo, 1, 0, Outcome::Landed, json!([draft, review]))?;
+    assert!(repo.write("DELETE FROM attempt", [])? > 0);
+    pair::waiting(&repo, case)?;
+    let mut workers = CaptureReview {
+        inner: script(case)?,
+        need,
+        captured: None,
+        reviews: 0,
+    };
+    let mut ctl = Controller {
+        repo: &repo,
+        options: options(),
+        emit: &mut |_| {},
+    };
+    let run = ctl.round(&mut workers)?.context("missing candidate")?;
+    assert_eq!(run.outcome, Outcome::Ready);
+    assert_eq!(workers.reviews, 1);
+    workers.captured.context("missing review")
+}
+
+fn rebase_unlearned(case: Sample) -> Result<()> {
+    let dir = tempdir()?;
+    let repo = init(dir.path(), case)?;
+    let policy = dir.path().join(".git/guidance.json");
+    fs::write(&policy, r#"{"learning":false}"#)?;
+    repo.policy(Some(&policy))?;
+    crate::delivery::preflight(&repo)?;
+    pair::waiting(&repo, case)?;
+    let mut ctl = Controller {
+        repo: &repo,
+        options: options(),
+        emit: &mut |_| {},
+    };
+    let run = ctl
+        .round(&mut script(case)?)?
+        .context("missing candidate")?;
+    assert_eq!(run.outcome, Outcome::Ready);
+    let id = run.ticket.id;
+    fs::write(
+        repo.root.join(case.path),
+        format!("export const unrelated = 1\n{}", case.source),
+    )?;
+    repo.git(&["add", case.path])?;
+    repo.git(&["-c", "commit.gpgSign=false", "commit", "-qm", "overlap"])?;
+    let mut host = rebase::MemHost::at(repo.base()?.head);
+    repo.accept(id, || Ok(&mut host))?;
+    rebase::require_review(&repo, id)?;
+    let mut workers = CaptureReview {
+        inner: Team {
+            model: ApproveModel,
+            sandbox: Disposable::new(case)?,
+        },
+        need: 1.0,
+        captured: None,
+        reviews: 0,
+    };
+    let (end, errors) = rebase::follow(&repo, id, &mut host, &mut workers)?;
+    assert_eq!(end, "landed");
+    assert_eq!(errors, 0);
+    assert_eq!(workers.reviews, 1);
+    let (standings, ..) = workers.captured.context("missing rebase review")?;
+    assert!(standings.rows().next().is_none());
+    Ok(())
+}
+
+pub(super) fn scarce_price() -> Result<()> {
+    let dir0 = tempdir()?;
+    let (standings0, lambda0, harm0) = review_plan_at(dir0.path(), 0.0)?;
+    let dir1 = tempdir()?;
+    let (standings1, lambda1, harm1) = review_plan_at(dir1.path(), 1.0)?;
+    assert_eq!(harm0, harm1);
+    assert!(
+        (lambda0 - 4.0 * lambda1).abs() < 1e-4,
+        "{lambda0} vs {lambda1}"
+    );
+    let worth_of = |standings: &Standings, model: &str| {
+        standings
+            .rows()
+            .find(|(job, by, ..)| *job == Action::Review && *by == model)
+            .expect("missing reviewer")
+            .3
+    };
+    let gap0 = worth_of(&standings0, KIMI) - worth_of(&standings0, ERGO);
+    let gap1 = worth_of(&standings1, KIMI) - worth_of(&standings1, ERGO);
+    assert!(gap0 > 0.0);
+    assert!((gap1 / gap0 - 4.0).abs() < 1e-4, "gap0={gap0}, gap1={gap1}");
+    let mut expected = standings0.clone();
+    expected.priced(lambda0, harm0);
+    let expected_gap0 = worth_of(&expected, KIMI) - worth_of(&expected, ERGO);
+    let rate = gap0 / (expected_gap0 / lambda0);
+    assert!(
+        (rate - lambda0).abs() < 1e-9,
+        "rate={rate}, lambda={lambda0}"
+    );
+    rebase_unlearned(sample(Runtime::Bun))
 }

@@ -201,7 +201,7 @@ const BASICS: [Scene; 6] = [
     ("concurrent work", recovery::queue_replay),
 ];
 
-const SCENES: [Scene; 84] = [
+const SCENES: [Scene; 85] = [
     ("git objects", objects::replay),
     ("subprocess pipes", pipes::replay),
     ("broken base", broken_base::replay),
@@ -250,6 +250,7 @@ const SCENES: [Scene; 84] = [
     ("panel", panel::efficiency_pool_and_panel_replay),
     ("durability", durability::north_star_durability_replay),
     ("standings", standings::replay),
+    ("scarce price", standings::scarce_price),
     (
         "writer round across runs",
         standings::writer_round_across_runs,
@@ -544,6 +545,7 @@ pub fn end_to_end() -> Result<()> {
         "moved gate failures",
         "broken base",
         "blame",
+        "scarce price",
     ] {
         let choice = Choice {
             runtime: Runtime::Bun,

@@ -219,6 +219,12 @@ impl Standings {
         self.harm = harm;
     }
 
+    pub fn graded(&mut self, harm: Severity) {
+        assert!(self.points_per_usd.is_none_or(|p| p.is_finite() && p > 0.0));
+        assert!(harm.quarters() > 0);
+        self.harm = harm;
+    }
+
     pub fn pressed(&mut self, need: f64) {
         assert!(pressure(need) <= NEED * NEED);
         self.need = need;
