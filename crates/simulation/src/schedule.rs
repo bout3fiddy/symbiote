@@ -627,22 +627,32 @@ fn room_of(
 }
 
 fn room_tables() {
-    use symbiote_core::schedule::{check_limit, check_need};
+    use symbiote_core::schedule::{CheckPlace, check_limit, check_need};
 
     const MIB: u64 = 1024 * 1024;
     let usable = 8256 * MIB;
     for (peak, need, limit, alone) in [
-        (None, 4128, 8256, 2usize),
-        (Some(549), 1024, 2048, 8),
-        (Some(1757), 2304, 4608, 3),
-        (Some(3309), 4096, 8192, 2),
-        (Some(4547), 5376, 8256, 1),
+        (None, 4128 * MIB, 8256 * MIB, 2usize),
+        (Some(549), 805 * MIB, 1610 * MIB, 8),
+        (Some(1757), 2013 * MIB, 4026 * MIB, 4),
+        (Some(3309), 3_903_455_232, 7_806_910_464, 2),
+        (Some(4547), 5_363_859_456, 8256 * MIB, 1),
     ] {
         let got = check_need(peak.map(|m| m * MIB), usable);
-        assert_eq!(got, need * MIB);
-        assert_eq!(check_limit(got, usable), Some(limit * MIB));
-        let running: Vec<_> = (1..=alone as u64).map(|t| place(t, need, true)).collect();
-        let next = place(alone as u64 + 1, need, false);
+        assert_eq!(got, need);
+        assert_eq!(check_limit(got, usable), Some(limit));
+        let running: Vec<_> = (1..=alone as u64)
+            .map(|ticket| CheckPlace {
+                ticket,
+                bytes: need,
+                is_running: true,
+            })
+            .collect();
+        let next = CheckPlace {
+            ticket: alone as u64 + 1,
+            bytes: need,
+            is_running: false,
+        };
         assert!(room_of(&running[..alone - 1], usable, 8).admits(&next));
         assert!(!room_of(&running, usable, 8).admits(&next));
     }
@@ -657,7 +667,52 @@ fn room_tables() {
         place(3, 1024, true),
     ];
     assert!(!room_of(&two_probes, usable, 8).admits(&place(4, 1024, false)));
+    whole_beside_named();
     slot_tables(usable);
+}
+
+fn whole_beside_named() {
+    use symbiote_core::schedule::{CheckPlace, check_need};
+
+    const MIB: u64 = 1024 * 1024;
+    let usable = 8307 * MIB;
+    let whole = check_need(Some(5294 * MIB), usable);
+    let named = check_need(Some(1409 * MIB), usable);
+    let busy = CheckPlace {
+        ticket: 1,
+        bytes: whole,
+        is_running: true,
+    };
+    let next = CheckPlace {
+        ticket: 2,
+        bytes: named,
+        is_running: false,
+    };
+    assert!(room_of(&[busy], usable, 8).admits(&next));
+    assert_eq!(room_of(&[busy], usable, 8).slots(named), 2);
+    let paired = [
+        busy,
+        CheckPlace {
+            is_running: true,
+            ..next
+        },
+    ];
+    let second = CheckPlace { ticket: 3, ..next };
+    assert!(!room_of(&paired, usable, 8).admits(&second));
+    let heavy_whole = check_need(Some(5693 * MIB), usable);
+    let heavy_named = check_need(Some(1946 * MIB), usable);
+    let heavy = CheckPlace {
+        ticket: 1,
+        bytes: heavy_whole,
+        is_running: true,
+    };
+    let heavy_next = CheckPlace {
+        ticket: 2,
+        bytes: heavy_named,
+        is_running: false,
+    };
+    assert!(!room_of(&[heavy], usable, 8).admits(&heavy_next));
+    assert_eq!(room_of(&[heavy], usable, 8).slots(heavy_named), 1);
 }
 
 fn slot_tables(usable: u64) {

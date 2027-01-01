@@ -509,11 +509,7 @@ pub fn exhausted_verification<'a>(
 pub fn check_need(peak: Option<u64>, usable: u64) -> u64 {
     let raw = match peak {
         None => usable / (usable / COLD_BYTES).max(1),
-        Some(peak) => peak
-            .saturating_add(peak.div_ceil(8))
-            .saturating_add(STEP_BYTES)
-            .div_ceil(STEP_BYTES)
-            .saturating_mul(STEP_BYTES),
+        Some(peak) => peak.saturating_add(peak.div_ceil(8).max(STEP_BYTES)),
     };
     let need = raw.clamp(1, usable.max(1));
     assert!(need > 0);

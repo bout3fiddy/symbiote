@@ -476,7 +476,7 @@ fn check_solo(plan: &Plan, path: &Path) -> Result<()> {
     }
     assert_eq!(SOLO_CALLS.load(Ordering::SeqCst), 4);
     let reserved: [u64; 4] = std::array::from_fn(|at| SOLO_BYTES[at].load(Ordering::SeqCst));
-    assert_eq!(reserved[1], 1_610_612_736);
+    assert_eq!(reserved[1], 1_342_177_280);
     assert_eq!(reserved[2], 10_200_547_328);
     assert_eq!(reserved[3], 5_100_273_664);
     fs::remove_dir_all(home)?;
