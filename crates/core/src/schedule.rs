@@ -988,6 +988,7 @@ pub const SHADOW_PRESSURE_FRESH_MS: u64 = 30_000;
 pub const SHADOW_BUDGET_DIVISOR: u64 = 100;
 pub const SHADOW_WINDOW_MS: u64 = 60 * 60 * 1000;
 pub const SHADOW_DRAIN_MS: u64 = 6 * SHADOW_WINDOW_MS;
+pub const SHADOW_STALE_RUNNING_MS: u64 = 60_000;
 pub const SHADOW_KEEP_MS: u64 = 60 * DAY_MS;
 pub const SHADOW_POLL_MS: u64 = 100;
 
@@ -1000,6 +1001,8 @@ const _: () = {
     assert!(SHADOW_WINDOW_MS == 3_600_000);
     assert!(SHADOW_DRAIN_MS == 21_600_000);
     assert!(SHADOW_DRAIN_MS > SHADOW_WINDOW_MS);
+    assert!(SHADOW_STALE_RUNNING_MS > SHADOW_RESERVE_MS);
+    assert!(SHADOW_STALE_RUNNING_MS < SHADOW_WINDOW_MS);
     assert!(SHADOW_KEEP_MS > DAY_MS);
     assert!(SHADOW_POLL_MS == 100);
 };
@@ -1039,6 +1042,7 @@ pub struct ShadowWatch {
     pub due_recheck: bool,
     pub pressure_latched: bool,
     pub waiting_tickets: usize,
+    pub capacity_lost: bool,
     pub paused_or_stopped: bool,
     pub higher_priority: bool,
     pub elapsed_ms: u64,
@@ -1052,6 +1056,7 @@ pub struct ShadowWatch {
 pub enum ShadowCancel {
     Pressure,
     WaitingTicket,
+    CapacityLost,
     PausedOrStopped,
     HigherPriority,
     Deadline,
@@ -1061,7 +1066,9 @@ pub enum ShadowCancel {
 impl ShadowCancel {
     pub fn why(self) -> &'static str {
         let label = match self {
-            Self::Pressure | Self::WaitingTicket | Self::HigherPriority => "preempted",
+            Self::Pressure | Self::WaitingTicket | Self::CapacityLost | Self::HigherPriority => {
+                "preempted"
+            }
             Self::PausedOrStopped => "stopped",
             Self::Deadline => "timed_out",
             Self::BudgetExpired => "budget_expired",
@@ -1129,6 +1136,8 @@ pub fn shadow_cancel(input: ShadowWatch) -> Option<ShadowCancel> {
         Some(ShadowCancel::Pressure)
     } else if input.waiting_tickets > 0 {
         Some(ShadowCancel::WaitingTicket)
+    } else if input.capacity_lost {
+        Some(ShadowCancel::CapacityLost)
     } else if input.higher_priority {
         Some(ShadowCancel::HigherPriority)
     } else if !shadow_budget_allows(

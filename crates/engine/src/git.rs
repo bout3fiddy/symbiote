@@ -136,6 +136,7 @@ pub struct Repo {
     pub state_dir: PathBuf,
     pub(crate) upstream: Option<String>,
     pub(crate) shadow: Option<crate::shadow::Sender>,
+    pub(crate) shadow_signal: Option<std::sync::Arc<crate::shadow::ShadowSignal>>,
 }
 
 pub(crate) fn object_id(value: &str) -> bool {
@@ -170,6 +171,7 @@ impl Repo {
             state_dir,
             upstream: None,
             shadow: None,
+            shadow_signal: None,
         })
     }
 

@@ -617,14 +617,19 @@ impl<'a> Controller<'a> {
             ordinary_ms: (!is_fast).then_some(now_ms),
             can_hunt: options.can_ask && Repo::hunts(&db, now_ms)? < options.hunts_per_day,
         };
+        let mut latest_flow = None;
         if let Some(sample) = &options.flow
             && sample.get().is_none()
         {
             match look.flow(&db, options.servers) {
-                Ok(flow) => assert!(sample.set(flow).is_ok()),
+                Ok(flow) => {
+                    latest_flow = Some(flow);
+                    assert!(sample.set(flow).is_ok());
+                }
                 Err(_) => eprintln!("Could not measure the queue"),
             }
         }
+        self.publish_shadow_pressure(&look, &db, latest_flow);
         let flow = options.flow.as_ref().and_then(|cell| cell.get());
         let flow = flow.filter(|_| options.checks != Some(true));
         look.late = flow.map_or([false; SLOTS], |flow| flow.late);
@@ -654,6 +659,21 @@ impl<'a> Controller<'a> {
         }
         assert!(options.can_ask || !look.can_hunt);
         Ok(look)
+    }
+
+    fn publish_shadow_pressure(&self, look: &Look, db: &database::Reader, latest: Option<Flow>) {
+        let Some(signal) = &self.repo.shadow_signal else {
+            return;
+        };
+        let flow = latest.or_else(|| look.flow(db, self.options.servers).ok());
+        if let Some(flow) = flow {
+            let queued =
+                flow.counts[Slot::Prove as usize][0] + flow.counts[Slot::Verify as usize][0];
+            let due_recheck = self.repo.is_check_recheck_due(flow.at_ms);
+            signal.publish(queued, due_recheck);
+        }
+        assert!(look.now_ms > 0);
+        assert!(signal.now_ms() > 0);
     }
 
     fn simulate(&mut self, look: &Look) -> Result<Option<Round>> {
@@ -1449,7 +1469,7 @@ impl Round {
         let supplied = given.is_some();
         let observe = repo.shadow.as_ref();
         let shadow_step = observe.map(|_| self.next.step.clone());
-        let mut shadow_out: Option<Option<shadow::ShadowEvent>> = None;
+        let mut shadow_out = ShadowEmit::None;
         repo.change(|db| {
             reading.save(db, &sheet)?;
             if let Some(row) = given {
@@ -1482,9 +1502,10 @@ impl Round {
         })?;
         if let Some(sender) = observe {
             match shadow_out {
-                Some(Some(event)) => sender.send(event),
-                Some(None) => sender.counters().record_lost(),
-                None => {}
+                ShadowEmit::Send(event) => sender.send(event),
+                ShadowEmit::Oversize => sender.counters().record_oversize(),
+                ShadowEmit::Lost => sender.counters().record_lost(),
+                ShadowEmit::None => {}
             }
         }
         Ok(())
@@ -1586,17 +1607,17 @@ impl Round {
         orig: Step,
         pending_ms: Option<u64>,
         review_cap: Option<ReviewCapture>,
-    ) -> Option<Option<shadow::ShadowEvent>> {
+    ) -> ShadowEmit {
         assert!(self.ticket.id > 0);
         match orig {
             Step::Verify(_) => {
                 let Step::Review(candidate) = &self.next.step else {
-                    return None;
+                    return ShadowEmit::None;
                 };
                 let Some(verify_ms) = pending_ms else {
-                    return Some(None);
+                    return ShadowEmit::Lost;
                 };
-                Some(Some(shadow::ShadowEvent::Verified(Box::new(
+                ShadowEmit::Send(shadow::ShadowEvent::Verified(Box::new(
                     shadow::VerifiedEvent {
                         run: self.ticket.id,
                         verify_ms,
@@ -1606,20 +1627,25 @@ impl Round {
                         recipe: self.plan.recipe.clone(),
                         candidate: candidate.clone(),
                     },
-                ))))
+                )))
             }
             Step::Review(candidate) => {
-                let cap = review_cap?;
+                let Some(cap) = review_cap else {
+                    return ShadowEmit::None;
+                };
+                if cap.oversize {
+                    return ShadowEmit::Oversize;
+                }
                 let (Some(verify_ms), Some(review_ms), Some(duration_ms)) =
                     (cap.verify_ms, cap.review_ms, cap.duration_ms)
                 else {
-                    return Some(None);
+                    return ShadowEmit::Lost;
                 };
                 if cap.seats.is_empty() {
-                    return Some(None);
+                    return ShadowEmit::Lost;
                 }
                 assert_eq!(cap.seats.len(), candidate.proof.rest.len() + 1);
-                Some(Some(shadow::ShadowEvent::Reviewed(Box::new(
+                ShadowEmit::Send(shadow::ShadowEvent::Reviewed(Box::new(
                     shadow::ReviewedEvent {
                         run: self.ticket.id,
                         verify_ms,
@@ -1634,9 +1660,9 @@ impl Round {
                         review_nano_usd: cap.nano_usd,
                         bills: cap.bills,
                     },
-                ))))
+                )))
             }
-            _ => None,
+            _ => ShadowEmit::None,
         }
     }
 
@@ -2047,10 +2073,18 @@ impl PreReview {
     }
 }
 
+enum ShadowEmit {
+    None,
+    Send(shadow::ShadowEvent),
+    Oversize,
+    Lost,
+}
+
 struct ReviewCapture {
     verify_ms: Option<u64>,
     review_ms: Option<u64>,
     supplied: bool,
+    oversize: bool,
     seats: Vec<shadow::ReviewedSeat>,
     duration_ms: Option<u64>,
     nano_usd: Option<u64>,
@@ -2065,6 +2099,7 @@ impl ReviewCapture {
             verify_ms,
             review_ms,
             supplied,
+            oversize: false,
             seats: Vec::new(),
             duration_ms: None,
             nano_usd: None,
@@ -2109,11 +2144,19 @@ impl ReviewCapture {
     }
 
     fn capture_cost(&mut self, meter: &Meter) {
-        let (nano_usd, bills) = shadow::sum_meter_bills(meter);
-        assert!(!bills.is_empty());
-        self.nano_usd = nano_usd;
-        self.bills = bills;
-        assert_eq!(self.bills.len(), meter.bills().len());
+        assert!(self.bills.is_empty());
+        match shadow::sum_meter_bills(meter) {
+            Some((nano_usd, bills)) => {
+                self.nano_usd = nano_usd;
+                self.bills = bills;
+            }
+            None => {
+                self.oversize = true;
+                self.nano_usd = None;
+                self.bills.clear();
+            }
+        }
+        assert!(self.oversize || self.bills.len() == meter.bills().len());
     }
 }
 

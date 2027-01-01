@@ -1047,7 +1047,7 @@ pub fn try_shadow_lease(machine: &dyn Machine) -> Result<Option<ShadowLease>> {
     }))
 }
 
-fn shadow_place(home: &Path, turns: usize) -> Result<Option<usize>> {
+fn try_shadow_place(home: &Path, turns: usize) -> Result<Option<usize>> {
     assert!(home.is_absolute());
     assert!((1..=WORKERS_MAX).contains(&turns));
     let path = home.join(SHADOW_LEASE);
@@ -1065,15 +1065,52 @@ fn shadow_place(home: &Path, turns: usize) -> Result<Option<usize>> {
     Ok(place)
 }
 
+fn shadow_place(home: &Path, turns: usize) -> Option<usize> {
+    assert!(home.is_absolute());
+    assert!((1..=WORKERS_MAX).contains(&turns));
+    let place = try_shadow_place(home, turns).ok().flatten();
+    assert!(place.is_none_or(|slot| slot < turns));
+    place
+}
+
 pub fn waiting_check_tickets(machine: &dyn Machine) -> Result<usize> {
     let home = machine.check_home()?;
     let turns = symbiote_engine::check_turns()?;
     assert!((1..=WORKERS_MAX).contains(&turns));
+    let (_gate, _current) = window(&home, turns)?;
     let usable = usable_bytes(machine.check_room().1);
-    let places = scan(&home, turns, None, usable)?;
+    let shadow = shadow_place(&home, turns);
+    let places = scan_excluding(&home, turns, shadow, None, usable)?;
     let waiting = places.iter().filter(|place| !place.is_running).count();
     assert!(waiting <= turns);
     Ok(waiting)
+}
+
+pub fn shadow_watch_room(machine: &dyn Machine, project: &str) -> Result<(usize, bool)> {
+    assert!(!project.is_empty());
+    let home = machine.check_home()?;
+    let turns = symbiote_engine::check_turns()?;
+    assert!((1..=WORKERS_MAX).contains(&turns));
+    let probe = project_peak(&home, project, Reach::Probe)?;
+    let named = project_peak(&home, project, Reach::Named)?;
+    let whole = project_peak(&home, project, Reach::Whole)?;
+    let (_gate, current) = window(&home, turns)?;
+    let (free, limit) = machine.check_room();
+    let usable = usable_bytes(limit);
+    let shadow = shadow_place(&home, turns);
+    let places = scan_excluding(&home, turns, shadow, None, usable)?;
+    let waiting = places.iter().filter(|place| !place.is_running).count();
+    let room = CheckRoom {
+        places: &places,
+        usable,
+        free,
+        cap: current.cap(),
+    };
+    let bytes = check_need(probe, usable);
+    let typical = check_need(named.max(whole), usable);
+    let capacity_lost = !room.spares(bytes, typical);
+    assert!(waiting <= turns);
+    Ok((waiting, capacity_lost))
 }
 
 struct Turn {
@@ -1158,7 +1195,8 @@ pub fn check_slots(machine: &dyn Machine, project: &str) -> Result<CheckSlots> {
     let (_gate, current) = window(&home, turns)?;
     let (free, limit) = machine.check_room();
     let usable = usable_bytes(limit);
-    let places = scan(&home, turns, None, usable)?;
+    let shadow = shadow_place(&home, turns);
+    let places = scan_excluding(&home, turns, shadow, None, usable)?;
     let room = CheckRoom {
         places: &places,
         usable,
@@ -1213,7 +1251,7 @@ fn finished(
     let (file, mut current) = window(&home, turns)?;
     let (free, limit) = machine.check_room();
     let usable = usable_bytes(limit);
-    let shadow = shadow_place(&home, turns)?;
+    let shadow = shadow_place(&home, turns);
     let places = scan_excluding(&home, turns, Some(turn.place), shadow, usable)?;
     let together = places.iter().filter(|place| place.is_running).count() + 1;
     let result = if ok {
@@ -1225,6 +1263,9 @@ fn finished(
     } else {
         CheckResult::Interrupted
     };
+    if result == CheckResult::Completed && shadow.is_some() && free < turn.own.bytes {
+        return Ok(());
+    }
     let before = current;
     current.finish(turn.seen, together, result, turns, free >= turn.own.bytes);
     if current != before {
@@ -1373,14 +1414,45 @@ impl Drop for DropCopy<'_> {
     }
 }
 
-struct ClearShadow<'a>(Option<&'a File>);
+struct ClearShadow<'a> {
+    file: Option<&'a File>,
+    home: &'a Path,
+    turns: usize,
+}
+
+impl<'a> ClearShadow<'a> {
+    fn new(file: Option<&'a File>, home: &'a Path, turns: usize) -> Self {
+        assert!(home.is_absolute());
+        assert!((1..=WORKERS_MAX).contains(&turns));
+        Self { file, home, turns }
+    }
+
+    fn clear_locked(file: &File, home: &Path, turns: usize) -> Result<()> {
+        assert!(home.is_absolute());
+        assert!((1..=WORKERS_MAX).contains(&turns));
+        let (_gate, _current) = window(home, turns)?;
+        file.write_all_at(&[u8::MAX], 0)?;
+        Ok(())
+    }
+
+    fn clear_now(mut self) -> Result<()> {
+        assert!(self.home.is_absolute());
+        if let Some(file) = self.file.take() {
+            Self::clear_locked(file, self.home, self.turns)?;
+        }
+        assert!(self.file.is_none());
+        Ok(())
+    }
+}
 
 impl Drop for ClearShadow<'_> {
     fn drop(&mut self) {
-        if let Some(file) = self.0.take() {
-            let _ = file.write_all_at(&[u8::MAX], 0);
+        if let Some(file) = self.file.take()
+            && let Err(error) = Self::clear_locked(file, self.home, self.turns)
+        {
+            eprintln!("Could not clear shadow slot marker: {error:#}");
         }
-        assert!(self.0.is_none());
+        assert!(self.file.is_none());
     }
 }
 
@@ -1430,15 +1502,15 @@ fn claim_spare_for(
         return Ok(None);
     }
     let (lease, file, place) = free_slot.expect("spare check slot");
-    if let Some(shadow) = shadow_file {
-        shadow.write_all_at(&[place as u8], 0)?;
-    }
     let own = CheckPlace {
         ticket: highest.saturating_add(1),
         bytes,
         is_running: true,
     };
     write_place(&file, own)?;
+    if let Some(shadow) = shadow_file {
+        shadow.write_all_at(&[place as u8], 0)?;
+    }
     assert!(place < turns);
     Ok(Some(Turn {
         _lease: lease,
@@ -1486,10 +1558,11 @@ pub(crate) fn spare_for(
         return Err(Unavailable::BUSY.into());
     }
     let home = machine.check_home()?;
-    let _clear = ClearShadow(shadow_file);
+    let turns = symbiote_engine::check_turns()?;
     let Some(turn) = claim_spare_for(machine, &home, &plan.project, shadow_file)? else {
         return Err(Unavailable::BUSY.into());
     };
+    let clear = ClearShadow::new(shadow_file, &home, turns);
     let mut copy = Copy::of(machine, plan, name.to_owned())?;
     copy.verb = "check";
     copy.limit = check_limit(turn.own.bytes, turn.usable);
@@ -1503,10 +1576,17 @@ pub(crate) fn spare_for(
         is_online: false,
     };
     let output = copy.0.as_ref().expect("copy").must(CHECK, files, limits);
-    let dropped = copy.drop_now();
+    let dropped = copy.drop_now().or_else(|_| {
+        let _ = Copy::known(machine, name.to_owned()).end();
+        Copy::known(machine, name.to_owned()).drop()
+    });
+    let cleared = clear.clear_now();
     drop(turn);
+    dropped?;
     if output.is_ok() {
-        dropped?;
+        cleared?;
+    } else if let Err(error) = cleared {
+        eprintln!("Could not clear shadow slot marker: {error:#}");
     }
     output
 }

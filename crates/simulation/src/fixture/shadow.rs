@@ -18,7 +18,7 @@ use symbiote_core::schedule::{Pool, Slot};
 use symbiote_core::{Candidate, Claim, Edit, Proof, Severity};
 use symbiote_engine::process::Ran;
 use symbiote_engine::shadow::{Observer, ShadowSignal, VerifiedEvent, channel as shadow_channel};
-use symbiote_providers::shadow::{self as shadow_lane, Heard as ShadowHeard};
+use symbiote_providers::shadow::{self as shadow_lane, Heard as ShadowHeard, ShadowStop};
 
 pub(super) const TEST_FAIL_CONSTANT: &str =
     "from clamp import clamp\nactual = clamp(5, 5)\nassert actual == 5, f'{actual} != 5'\n";
@@ -29,6 +29,8 @@ pub(super) const MODE_NORMAL: usize = 0;
 pub(super) const MODE_SHORT: usize = 1;
 pub(super) const MODE_KILL_FOREGROUND: usize = 2;
 pub(super) const MODE_STUCK_COPY: usize = 3;
+pub(super) const MODE_FAIL_DROP: usize = 4;
+pub(super) const MODE_LOW_FREE_FINISH: usize = 5;
 
 pub(super) struct Spy {
     tag: &'static str,
@@ -42,6 +44,7 @@ pub(super) struct Spy {
     active: AtomicUsize,
     max_active: AtomicUsize,
     room_bytes: AtomicU64,
+    free_bytes: AtomicU64,
     end_marker: AtomicBool,
     stuck_copy: AtomicU64,
 }
@@ -60,6 +63,7 @@ impl Spy {
             active: AtomicUsize::new(0),
             max_active: AtomicUsize::new(0),
             room_bytes: AtomicU64::new(16 * 1024 * 1024 * 1024),
+            free_bytes: AtomicU64::new(16 * 1024 * 1024 * 1024),
             end_marker: AtomicBool::new(false),
             stuck_copy: AtomicU64::new(0),
         }
@@ -75,6 +79,8 @@ impl Spy {
         self.active.store(0, Ordering::SeqCst);
         self.max_active.store(0, Ordering::SeqCst);
         self.room_bytes
+            .store(16 * 1024 * 1024 * 1024, Ordering::SeqCst);
+        self.free_bytes
             .store(16 * 1024 * 1024 * 1024, Ordering::SeqCst);
         self.end_marker.store(false, Ordering::SeqCst);
         self.stuck_copy.store(0, Ordering::SeqCst);
@@ -135,6 +141,9 @@ impl Spy {
             patched.push(&rewritten);
             return FOLDERS.call(&patched, input, kept, secs);
         }
+        if mode == MODE_LOW_FREE_FINISH {
+            self.free_bytes.store(64 * 1024 * 1024, Ordering::SeqCst);
+        }
         FOLDERS.call(args, input, kept, secs)
     }
 }
@@ -149,10 +158,11 @@ impl Machine for Spy {
     }
 
     fn check_room(&self) -> (u64, u64) {
-        let bytes = self.room_bytes.load(Ordering::SeqCst);
-        assert!(bytes > 0);
+        let limit = self.room_bytes.load(Ordering::SeqCst);
+        let free = self.free_bytes.load(Ordering::SeqCst);
+        assert!(limit > 0);
         assert!(self.epoch.load(Ordering::SeqCst) > 0);
-        (bytes, bytes)
+        (free, limit)
     }
 
     fn call(&self, args: &[&str], input: Vec<u8>, kept: [usize; 2], secs: u64) -> Result<Ran> {
@@ -175,6 +185,9 @@ impl Machine for Spy {
                 tail: vec![],
                 size: 0,
             });
+        }
+        if mode == MODE_FAIL_DROP && args[0] == "drop" && !args[1].starts_with("base-") {
+            anyhow::bail!("simulated copy drop failure");
         }
         if mode == MODE_STUCK_COPY && args == ["list"] {
             let mut out = FOLDERS.call(args, input, kept, secs)?;
@@ -355,15 +368,7 @@ pub(super) fn window_rows(repo: &Repo) -> Result<Vec<Value>> {
     Ok(rows)
 }
 
-pub(super) fn run_one_shadow(
-    machine: &'static dyn Machine,
-    repo: &Repo,
-    signal: &Arc<ShadowSignal>,
-) -> Result<ShadowHeard> {
-    let is_over = Arc::new(AtomicBool::new(false));
-    let Some(mut running) = shadow_lane::start(machine, repo, signal, is_over)? else {
-        return Ok(ShadowHeard::Idle);
-    };
+pub(super) fn wait_shadow(running: &mut shadow_lane::Shadow) -> Result<ShadowHeard> {
     for _ in 0..POLLS_MAX {
         match running.hear()? {
             ShadowHeard::Busy => std::thread::sleep(POLL),
@@ -371,6 +376,18 @@ pub(super) fn run_one_shadow(
         }
     }
     bail!("shadow did not finish in time")
+}
+
+pub(super) fn run_one_shadow(
+    machine: &'static dyn Machine,
+    repo: &Repo,
+    signal: &Arc<ShadowSignal>,
+) -> Result<ShadowHeard> {
+    let stop = ShadowStop::from_flag(Arc::new(AtomicBool::new(false)));
+    let Some(mut running) = shadow_lane::start(machine, repo, signal, stop)? else {
+        return Ok(ShadowHeard::Idle);
+    };
+    wait_shadow(&mut running)
 }
 
 pub(super) fn setup_observer(repo: &Repo) -> (Repo, Observer) {

@@ -5,9 +5,11 @@ use symbiote_core::schedule::{
     ShadowWatch, Slot, shadow_admit, shadow_budget_allows, shadow_cancel, shadow_occupancy_ms,
 };
 use symbiote_engine::shadow::ShadowEvent;
-use symbiote_engine::shadow::budget::{ShadowBudget, ShadowReservation, load_budget, save_budget};
+use symbiote_engine::shadow::budget::{
+    ShadowBudget, ShadowReservation, budget_path, load_budget, save_budget,
+};
 use symbiote_providers::machine::try_shadow_lease;
-use symbiote_providers::shadow::Heard as ShadowHeard;
+use symbiote_providers::shadow::{Heard as ShadowHeard, ShadowStop};
 
 static SPY: Spy = Spy::new("budget");
 
@@ -15,6 +17,7 @@ pub(in crate::fixture) fn budget() -> Result<()> {
     boundary_and_expiry_and_clock().context("budget boundary and clock checks")?;
     reservation_and_cleanup_occupancy().context("reservation persisted and settled")?;
     interrupted_reservation_reconciliation().context("interrupted reservation")?;
+    fail_closed_and_unconfirmed_drop().context("empty budget and unconfirmed copy drop")?;
     concurrent_leases_and_timeout().context("concurrent leases and 10s deadline")
 }
 
@@ -31,6 +34,7 @@ fn boundary_and_expiry_and_clock() -> Result<()> {
         due_recheck: false,
         pressure_latched: false,
         waiting_tickets: 0,
+        capacity_lost: false,
         paused_or_stopped: false,
         higher_priority: false,
         elapsed_ms: 9_999,
@@ -141,8 +145,8 @@ fn reservation_and_cleanup_occupancy() -> Result<()> {
     obs.step(now - 900);
     let signal = Arc::new(ShadowSignal::new());
     signal.publish(0, false);
-    let is_over = Arc::new(AtomicBool::new(false));
-    let mut running = symbiote_providers::shadow::start(&SPY, &repo, &signal, is_over)?
+    let stop = ShadowStop::from_flag(Arc::new(AtomicBool::new(false)));
+    let mut running = symbiote_providers::shadow::start(&SPY, &repo, &signal, stop)?
         .context("shadow did not start")?;
     idle::until("shadow started", || started.exists())?;
     let mid = load_budget(&home, &repo.project())?;
@@ -283,6 +287,7 @@ fn concurrent_leases_and_timeout() -> Result<()> {
         due_recheck: false,
         pressure_latched: false,
         waiting_tickets: 0,
+        capacity_lost: false,
         paused_or_stopped: false,
         higher_priority: false,
         elapsed_ms: SHADOW_TEST_SECS * 1000,
@@ -295,6 +300,59 @@ fn concurrent_leases_and_timeout() -> Result<()> {
         shadow_cancel(watch_at_deadline),
         Some(ShadowCancel::Deadline)
     );
+    let _ = fs::remove_dir_all(&home);
+    Ok(())
+}
+
+fn fail_closed_and_unconfirmed_drop() -> Result<()> {
+    let dir = tempdir()?;
+    let case = sample(Runtime::Python);
+    let repo = init(dir.path(), case)?;
+    let plan = idle::prepare(&repo)?;
+    let bug_id = add_bug(&repo, case.path, Runtime::Python, case.probe)?;
+    let now = symbiote_engine::now_ms()?;
+    seed_check_spell(&repo, now, 3_000_000, Slot::Verify)?;
+    seed_run_with_review(
+        &repo,
+        (1, bug_id, case.path),
+        (now - 5000, "rejected", json!([])),
+    )?;
+    insert_replay_row(
+        &repo,
+        (1, now - 5000, 0, bug_id),
+        (case.path, "regression", Some(TEST_PASS_ALWAYS), None),
+    )?;
+    let (sender, mut obs) = shadow_channel(repo.state_dir.clone());
+    let cand = make_candidate(case.path, case.probe, whole(&repo.root, case.fix())?);
+    sender.send(ShadowEvent::Verified(Box::new(verified_event(
+        &repo,
+        &plan,
+        (1, now - 1000),
+        cand,
+    ))));
+    obs.step(now - 900);
+    let home = SPY.reset(MODE_NORMAL);
+    fs::create_dir_all(&home)?;
+    let file = budget_path(&home, &repo.project());
+    fs::write(&file, b"")?;
+    assert!(load_budget(&home, &repo.project()).is_err());
+    let signal = Arc::new(ShadowSignal::new());
+    signal.publish(0, false);
+    assert!(run_one_shadow(&SPY, &repo, &signal).is_err());
+    assert_eq!(fixture_bytes(&file)?, Vec::<u8>::new());
+    fs::remove_file(&file)?;
+    SPY.mode.store(MODE_FAIL_DROP, Ordering::SeqCst);
+    signal.publish(0, false);
+    assert_eq!(run_one_shadow(&SPY, &repo, &signal)?, ShadowHeard::Idle);
+    let preserved = load_budget(&home, &repo.project())?;
+    assert!(preserved.active.is_some());
+    assert!(preserved.debits.is_empty());
+    SPY.mode.store(MODE_NORMAL, Ordering::SeqCst);
+    signal.publish(0, false);
+    assert_eq!(run_one_shadow(&SPY, &repo, &signal)?, ShadowHeard::Idle);
+    let settled = load_budget(&home, &repo.project())?;
+    assert!(settled.active.is_none());
+    assert_eq!(settled.debits[0].busy_ms, SHADOW_RESERVE_MS);
     let _ = fs::remove_dir_all(&home);
     Ok(())
 }

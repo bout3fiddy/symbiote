@@ -5,6 +5,7 @@ pub mod store;
 use crate::{Base, Plan, Recipe, Repo, Runtime, Snapshot, now_ms};
 use anyhow::{Result, ensure};
 use rusqlite::{OptionalExtension, TransactionBehavior};
+use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -15,6 +16,7 @@ use symbiote_core::schedule::ShadowPressure;
 
 pub const SHADOW_QUEUE_MAX: usize = 64;
 pub const SHADOW_EVENT_BYTES_MAX: usize = 256 * 1024;
+pub const SHADOW_BILLS_MAX: usize = 2048;
 const OBSERVER_POLL: Duration = Duration::from_millis(250);
 const QUEUED_SCAN_MAX: usize = 16;
 const SIGNAL_QUEUED_MASK: u64 = 0x7FFF;
@@ -23,6 +25,7 @@ const SIGNAL_TIME_SHIFT: u32 = 16;
 const _: () = {
     assert!(SHADOW_QUEUE_MAX == 64);
     assert!(SHADOW_EVENT_BYTES_MAX == 256 * 1024);
+    assert!(SHADOW_BILLS_MAX == 2048);
     assert!(QUEUED_SCAN_MAX > 0);
     assert!(SIGNAL_TIME_SHIFT == 16);
 };
@@ -142,8 +145,9 @@ impl ShadowSignal {
     }
 
     pub fn latch_pressure(&self) {
-        self.latched.store(true, Ordering::Release);
-        assert!(self.latched.load(Ordering::Acquire));
+        let _ = self.latched.swap(true, Ordering::SeqCst);
+        assert!(self.now_ms() > 0);
+        assert!(self.snapshot().queued_checks <= SIGNAL_QUEUED_MASK as usize);
     }
 
     pub fn clear_latch(&self) {
@@ -175,7 +179,8 @@ impl ShadowSignal {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ReviewBill {
     pub request: Option<u64>,
     pub exact_nano_usd: Option<u64>,
@@ -290,40 +295,92 @@ fn recipe_bytes(recipe: &Recipe) -> usize {
     bytes
 }
 
+fn change_bytes(change: &symbiote_core::Change) -> usize {
+    let ids: usize = change
+        .update
+        .ids
+        .iter()
+        .fold(0usize, |acc, id| acc.saturating_add(16 + id.len()));
+    let bytes = 64usize
+        .saturating_add(ids)
+        .saturating_add(change.update.package.len())
+        .saturating_add(change.update.from.len())
+        .saturating_add(change.update.to.len())
+        .saturating_add(change.update.lockfile.len())
+        .saturating_add(change.update.manifest.len())
+        .saturating_add(change.update.section.len())
+        .saturating_add(change.update.lock.len())
+        .saturating_add(change.integrity.len())
+        .saturating_add(change.published.len())
+        .saturating_add(change.resolved.len());
+    assert!(bytes >= 64);
+    bytes
+}
+
+fn part_bytes(part: &symbiote_core::pile::Part) -> usize {
+    let pieces = part
+        .pieces
+        .len()
+        .saturating_mul(std::mem::size_of::<usize>());
+    let bytes = 32usize
+        .saturating_add(pieces)
+        .saturating_add(part.test.as_ref().map_or(0, String::len))
+        .saturating_add(part.invariant.as_ref().map_or(0, String::len));
+    assert!(bytes >= 32);
+    bytes
+}
+
 fn candidate_bytes(candidate: &Candidate) -> usize {
     let claim_len = |claim: &symbiote_core::Claim| -> usize {
-        claim.title.len()
-            + claim.probe.len()
-            + claim.existing.as_ref().map_or(0, String::len)
-            + claim.claim.as_ref().map_or(0, String::len)
-            + claim.evidence.as_ref().map_or(0, String::len)
-            + claim.fix.as_ref().map_or(0, String::len)
+        claim
+            .title
+            .len()
+            .saturating_add(claim.probe.len())
+            .saturating_add(claim.existing.as_ref().map_or(0, String::len))
+            .saturating_add(claim.claim.as_ref().map_or(0, String::len))
+            .saturating_add(claim.evidence.as_ref().map_or(0, String::len))
+            .saturating_add(claim.fix.as_ref().map_or(0, String::len))
     };
     let proof_len = |proof: &symbiote_core::Proof| -> usize {
         claim_len(&proof.claim)
-            + proof.failure.len()
-            + proof.judge_reasons.iter().map(String::len).sum::<usize>()
-            + proof.ways.iter().map(String::len).sum::<usize>()
+            .saturating_add(proof.failure.len())
+            .saturating_add(
+                proof
+                    .judge_reasons
+                    .iter()
+                    .fold(0usize, |acc, s| acc.saturating_add(16 + s.len())),
+            )
+            .saturating_add(
+                proof
+                    .ways
+                    .iter()
+                    .fold(0usize, |acc, s| acc.saturating_add(16 + s.len())),
+            )
+            .saturating_add(proof.update.as_deref().map_or(0, change_bytes))
     };
-    let rest_len: usize = candidate
-        .proof
-        .rest
-        .iter()
-        .map(|one| 32 + one.target.len() + proof_len(&one.proof))
-        .sum();
-    let edit_len: usize = candidate
+    let rest_len = candidate.proof.rest.iter().fold(0usize, |acc, one| {
+        acc.saturating_add(32)
+            .saturating_add(one.target.len())
+            .saturating_add(proof_len(&one.proof))
+    });
+    let edit_len = candidate.edit.edits.iter().fold(0usize, |acc, one| {
+        acc.saturating_add(24)
+            .saturating_add(one.path.len())
+            .saturating_add(one.before.len())
+            .saturating_add(one.after.len())
+    });
+    let parts_len = candidate
         .edit
-        .edits
+        .parts
         .iter()
-        .map(|one| 24 + one.path.len() + one.before.len() + one.after.len())
-        .sum();
-    let bytes = 64
-        + proof_len(&candidate.proof)
-        + rest_len
-        + edit_len
-        + candidate.edit.invariant.as_ref().map_or(0, String::len)
-        + candidate.edit.test.as_ref().map_or(0, String::len)
-        + candidate.edit.parts.len() * 32;
+        .fold(0usize, |acc, part| acc.saturating_add(part_bytes(part)));
+    let bytes = 64usize
+        .saturating_add(proof_len(&candidate.proof))
+        .saturating_add(rest_len)
+        .saturating_add(edit_len)
+        .saturating_add(candidate.edit.invariant.as_ref().map_or(0, String::len))
+        .saturating_add(candidate.edit.test.as_ref().map_or(0, String::len))
+        .saturating_add(parts_len);
     assert!(bytes >= 64);
     bytes
 }
@@ -476,6 +533,14 @@ impl Repo {
         cloned
     }
 
+    pub fn with_shadow_signal(&self, signal: Arc<ShadowSignal>) -> Self {
+        assert!(self.state_dir.is_absolute());
+        let mut cloned = self.clone();
+        cloned.shadow_signal = Some(signal);
+        assert!(cloned.shadow_signal.is_some());
+        cloned
+    }
+
     pub fn shadow_check_window_ms(&self, now_ms: u64) -> Result<Option<u64>> {
         assert!(self.state_dir.is_absolute());
         assert!(now_ms > 0);
@@ -483,6 +548,30 @@ impl Repo {
             return Ok(None);
         };
         budget::check_window_ms(&db, now_ms).map(Some)
+    }
+
+    pub fn shadow_has_pending(&self) -> Result<bool> {
+        assert!(self.state_dir.is_absolute());
+        let Some(db) = store::open_observer_db(&self.state_dir)? else {
+            return Ok(false);
+        };
+        let has_table: i64 = db.query_row(
+            "SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = 'shadow_review'",
+            [],
+            |row| row.get(0),
+        )?;
+        if has_table == 0 {
+            return Ok(false);
+        }
+        let found: Option<i64> = db
+            .query_row(
+                "SELECT 1 FROM shadow_review WHERE state IN ('queued', 'running') LIMIT 1",
+                [],
+                |row| row.get(0),
+            )
+            .optional()?;
+        assert!(found.is_none_or(|v| v == 1));
+        Ok(found.is_some())
     }
 
     pub fn shadow_next_queued(&self) -> Result<Option<QueuedShadow>> {
@@ -629,30 +718,38 @@ impl Repo {
         let Some(mut db) = store::open_observer_db(&self.state_dir)? else {
             return Ok(());
         };
-        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        tx.execute(
-            "UPDATE shadow_review
-             SET state = ?4, outcome = ?5, why = ?6, done_ms = ?7, duration_ms = ?8
-             WHERE run = ?1 AND verify_ms = ?2 AND seat = ?3
-               AND state IN ('queued', 'running')",
-            rusqlite::params![
-                run,
-                verify_ms,
-                seat as i64,
-                state,
-                outcome,
-                why,
-                done_ms,
-                duration_ms
-            ],
-        )?;
-        let left: i64 = tx.query_row(
-            "SELECT count(*) FROM shadow_review
-             WHERE run = ?1 AND verify_ms = ?2 AND state IN ('queued', 'running')",
-            (run, verify_ms),
-            |row| row.get(0),
-        )?;
-        tx.commit()?;
+        let left = store::retry_busy(|| {
+            let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            tx.execute(
+                "UPDATE shadow_review
+                 SET state = ?4, outcome = ?5, why = ?6, done_ms = ?7, duration_ms = ?8
+                 WHERE run = ?1 AND verify_ms = ?2 AND seat = ?3
+                   AND state IN ('queued', 'running')",
+                rusqlite::params![
+                    run,
+                    verify_ms,
+                    seat as i64,
+                    state,
+                    outcome,
+                    why,
+                    done_ms,
+                    duration_ms
+                ],
+            )?;
+            let left: i64 = tx.query_row(
+                "SELECT count(*) FROM shadow_review
+                 WHERE run = ?1 AND verify_ms = ?2 AND state IN ('queued', 'running')",
+                (run, verify_ms),
+                |row| row.get(0),
+            )?;
+            tx.commit()?;
+            Ok(left)
+        });
+        let left = match left {
+            Ok(left) => left,
+            Err(store::StoreError::Busy) => anyhow::bail!("shadow db busy"),
+            Err(store::StoreError::Permanent(err)) => return Err(err),
+        };
         if left == 0 {
             store::remove_cached_candidate(&self.state_dir, run, verify_ms);
         }
@@ -660,9 +757,12 @@ impl Repo {
     }
 }
 
-pub(crate) fn sum_meter_bills(meter: &crate::Meter) -> (Option<u64>, Vec<ReviewBill>) {
+pub(crate) fn sum_meter_bills(meter: &crate::Meter) -> Option<(Option<u64>, Vec<ReviewBill>)> {
     let bills = meter.bills();
     assert!(!bills.is_empty());
+    if bills.len() > SHADOW_BILLS_MAX {
+        return None;
+    }
     let list: Vec<ReviewBill> = bills
         .iter()
         .map(|bill| ReviewBill {
@@ -672,7 +772,7 @@ pub(crate) fn sum_meter_bills(meter: &crate::Meter) -> (Option<u64>, Vec<ReviewB
         .collect();
     let total = store::sum_exact_bills(&list);
     assert_eq!(list.len(), bills.len());
-    (total, list)
+    Some((total, list))
 }
 
 struct RawQueued {

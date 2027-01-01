@@ -6,7 +6,7 @@ use symbiote_core::schedule::{
     ShadowCancel, ShadowDeny, ShadowPressure, ShadowWatch, Slot, shadow_admit, shadow_cancel,
 };
 use symbiote_engine::shadow::ShadowEvent;
-use symbiote_providers::shadow::{self as shadow_lane, Heard as ShadowHeard};
+use symbiote_providers::shadow::{self as shadow_lane, Heard as ShadowHeard, ShadowStop};
 
 static SPY: Spy = Spy::new("pressure");
 
@@ -14,7 +14,8 @@ pub(in crate::fixture) fn pressure() -> Result<()> {
     freshness_and_quiet_staleness().context("freshness limit and quiet staleness")?;
     active_checks_admitted_without_idle_verb().context("active checks admitted")?;
     review_recheck_vs_check_recheck().context("review vs check rechecks")?;
-    queued_work_and_waiting_ticket_preempt().context("queued work and waiting ticket preempt")
+    queued_work_and_waiting_ticket_preempt().context("queued work and waiting ticket preempt")?;
+    watcher_completion_race_and_capacity().context("watcher completion race and capacity loss")
 }
 
 fn freshness_and_quiet_staleness() -> Result<()> {
@@ -54,6 +55,7 @@ fn freshness_and_quiet_staleness() -> Result<()> {
         due_recheck: false,
         pressure_latched: false,
         waiting_tickets: 0,
+        capacity_lost: false,
         paused_or_stopped: false,
         higher_priority: false,
         elapsed_ms: 5_000,
@@ -68,6 +70,12 @@ fn freshness_and_quiet_staleness() -> Result<()> {
         ..running_quiet
     };
     assert_eq!(shadow_cancel(latched), Some(ShadowCancel::Pressure));
+    let lost = ShadowWatch {
+        capacity_lost: true,
+        ..running_quiet
+    };
+    assert_eq!(shadow_cancel(lost), Some(ShadowCancel::CapacityLost));
+    assert_eq!(ShadowCancel::CapacityLost.why(), "preempted");
     Ok(())
 }
 
@@ -209,9 +217,9 @@ fn queued_work_and_waiting_ticket_preempt() -> Result<()> {
     obs.step(now - 1900);
     let signal = Arc::new(ShadowSignal::new());
     signal.publish(0, false);
-    let is_over = Arc::new(AtomicBool::new(false));
+    let stop = ShadowStop::from_flag(Arc::new(AtomicBool::new(false)));
     let mut running =
-        shadow_lane::start(&SPY, &repo, &signal, is_over)?.context("shadow did not start")?;
+        shadow_lane::start(&SPY, &repo, &signal, stop)?.context("shadow did not start")?;
     idle::until("shadow test started", || started.exists())?;
     signal.publish(1, false);
     signal.publish(0, false);
@@ -273,5 +281,106 @@ fn assert_waiting_ticket_denies(
     signal.publish(0, false);
     assert_eq!(run_one_shadow(&SPY, repo, signal)?, ShadowHeard::Idle);
     assert_eq!(shadow_rows(repo)?[1]["state"], json!("queued"));
+    Ok(())
+}
+
+fn watcher_completion_race_and_capacity() -> Result<()> {
+    let (dir, marker_dir) = (tempdir()?, tempdir()?);
+    let case = sample(Runtime::Python);
+    let repo = init(dir.path(), case)?;
+    let plan = idle::prepare(&repo)?;
+    let bug_id = add_bug(&repo, case.path, Runtime::Python, case.probe)?;
+    let now = symbiote_engine::now_ms()?;
+    seed_check_spell(&repo, now, 3_000_000, Slot::Verify)?;
+    seed_run_with_review(
+        &repo,
+        (1, bug_id, case.path),
+        (now - 5000, "rejected", json!([])),
+    )?;
+    let home = SPY.reset(MODE_NORMAL);
+    let (started, release) = (
+        marker_dir.path().join("race-started"),
+        marker_dir.path().join("race-release"),
+    );
+    let race_test = format!(
+        "from pathlib import Path\nimport time\nPath({:?}).write_text('1')\n\
+         for _ in range(500):\n    if Path({:?}).exists():\n        break\n    time.sleep(0.005)\n\
+         assert True\n",
+        started.to_string_lossy(),
+        release.to_string_lossy()
+    );
+    insert_replay_row(
+        &repo,
+        (1, now - 5000, 0, bug_id),
+        (case.path, "regression", Some(&race_test), None),
+    )?;
+    let (sender, mut obs) = shadow_channel(repo.state_dir.clone());
+    let cand = make_candidate(case.path, case.probe, whole(&repo.root, case.fix())?);
+    for offset in [2000u64, 1000u64] {
+        sender.send(ShadowEvent::Verified(Box::new(verified_event(
+            &repo,
+            &plan,
+            (1, now - offset),
+            cand.clone(),
+        ))));
+    }
+    obs.step(now - 900);
+    let signal = Arc::new(ShadowSignal::new());
+    signal.publish(0, false);
+    let switching = Arc::new(AtomicBool::new(false));
+    let stop = ShadowStop {
+        switching: switching.clone(),
+        ended: Arc::new(AtomicBool::new(false)),
+        stop: || false,
+    };
+    let mut running =
+        shadow_lane::start(&SPY, &repo, &signal, stop)?.context("shadow race did not start")?;
+    idle::until("race test started", || started.exists())?;
+    switching.store(true, Ordering::SeqCst);
+    fs::write(&release, "1")?;
+    for _ in 0..POLLS_MAX {
+        if running.hear()? != ShadowHeard::Busy {
+            break;
+        }
+        std::thread::sleep(POLL);
+    }
+    let rows = shadow_rows(&repo)?;
+    assert_eq!(rows[0]["state"], json!("skipped"));
+    assert_eq!(rows[0]["outcome"], json!("unknown"));
+    assert_eq!(rows[0]["why"], json!("stopped"));
+    verify_capacity_loss_preempts(&repo, &home, &signal, &started, &release)?;
+    let _ = fs::remove_dir_all(&home);
+    Ok(())
+}
+
+fn verify_capacity_loss_preempts(
+    repo: &Repo,
+    home: &Path,
+    signal: &Arc<ShadowSignal>,
+    started: &Path,
+    release: &Path,
+) -> Result<()> {
+    let _ = fs::remove_file(started);
+    let _ = fs::remove_file(release);
+    SPY.saw_end.store(false, Ordering::SeqCst);
+    fs::create_dir_all(home)?;
+    fs::write(home.join("check-window.lock"), [3u8, 0u8])?;
+    signal.clear_latch();
+    signal.publish(0, false);
+    let stop = ShadowStop::from_flag(Arc::new(AtomicBool::new(false)));
+    let mut running =
+        shadow_lane::start(&SPY, repo, signal, stop)?.context("shadow cap did not start")?;
+    idle::until("cap test started", || started.exists())?;
+    fs::write(home.join("check-window.lock"), [1u8, 0u8])?;
+    idle::until("capacity loss called end", || {
+        SPY.saw_end.load(Ordering::SeqCst)
+    })?;
+    fs::write(release, "1")?;
+    wait_shadow(&mut running)?;
+    let rows = shadow_rows(repo)?;
+    assert_eq!(rows[1]["state"], json!("skipped"));
+    assert_eq!(rows[1]["outcome"], json!("unknown"));
+    assert_eq!(rows[1]["why"], json!("preempted"));
+    assert!(SPY.saw_end.load(Ordering::SeqCst));
     Ok(())
 }

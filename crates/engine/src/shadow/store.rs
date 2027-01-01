@@ -1,23 +1,24 @@
 use super::source::{SourceMatch, bug_of_run, candidate_digest, lookup_source, severity_label};
 use super::{
-    BilledEvent, BilledItem, DropCounters, ReviewBill, ReviewedEvent, SHADOW_EVENT_BYTES_MAX,
-    VerifiedEvent,
+    BilledEvent, BilledItem, DropCounters, ReviewBill, ReviewedEvent, SHADOW_BILLS_MAX,
+    SHADOW_EVENT_BYTES_MAX, VerifiedEvent,
 };
 use anyhow::{Result, ensure};
 use rusqlite::{Connection, ErrorCode, OptionalExtension, TransactionBehavior};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 use symbiote_core::Candidate;
 use symbiote_core::pile::LISTED_MAX;
-use symbiote_core::schedule::{SHADOW_DRAIN_MS, SHADOW_KEEP_MS, SHADOW_WINDOW_MS};
+use symbiote_core::schedule::{
+    SHADOW_DRAIN_MS, SHADOW_KEEP_MS, SHADOW_STALE_RUNNING_MS, SHADOW_WINDOW_MS,
+};
 
 const SCHEMA_VERSION: u32 = 16;
 const BUSY_BACKOFF_MS: [u64; 5] = [5, 10, 20, 40, 80];
 const PRUNE_BATCH_MAX: i64 = 256;
 const PENDING_REVIEWS_MAX: usize = 64;
 const PENDING_BILLS_MAX: usize = 64;
-const KNOWN_BILLS_MAX: usize = 256;
 const EDITS_DIR: &str = "shadow-edits";
 const EDITS_FILES_MAX: usize = 64;
 
@@ -47,6 +48,8 @@ CREATE TABLE IF NOT EXISTS shadow_review(
  test_sha TEXT, reason TEXT, severity TEXT NOT NULL DEFAULT 'unknown',
  review_ms INTEGER, verdict TEXT CHECK(verdict IN ('approved','rejected')), next_reason TEXT,
  review_duration_ms INTEGER, review_nano_usd INTEGER,
+ price_unknown INTEGER NOT NULL DEFAULT 0 CHECK(price_unknown IN (0, 1)),
+ review_bills TEXT,
  state TEXT NOT NULL CHECK(state IN ('queued','running','done','skipped')),
  outcome TEXT NOT NULL DEFAULT 'unknown' CHECK(outcome IN ('pass','fail','unknown')),
  started_ms INTEGER, done_ms INTEGER, duration_ms INTEGER CHECK(duration_ms>=0),
@@ -183,8 +186,6 @@ pub(super) struct Store {
     window: Option<(i64, u64)>,
     pending_reviews: BTreeMap<(u64, u64), ReviewedEvent>,
     pending_bills: BTreeMap<(u64, u64), Vec<BilledItem>>,
-    known_bills: BTreeMap<(u64, u64), Vec<ReviewBill>>,
-    unknown_priced: BTreeSet<(u64, u64)>,
 }
 
 impl Store {
@@ -198,8 +199,6 @@ impl Store {
             window: None,
             pending_reviews: BTreeMap::new(),
             pending_bills: BTreeMap::new(),
-            known_bills: BTreeMap::new(),
-            unknown_priced: BTreeSet::new(),
         };
         assert!(!store.initialized && !store.disabled);
         store
@@ -392,7 +391,6 @@ impl Store {
         }
         match self.bind_reviewed(&event) {
             Ok(BindOutcome::Bound) => {
-                self.remember_bills(event.run, event.review_ms, event.bills);
                 if let Some(items) = self.pending_bills.remove(&(event.run, event.review_ms)) {
                     let billed = BilledEvent {
                         run: event.run,
@@ -442,17 +440,6 @@ impl Store {
         assert!(self.pending_reviews.len() <= PENDING_REVIEWS_MAX);
     }
 
-    fn remember_bills(&mut self, run: u64, review_ms: u64, bills: Vec<ReviewBill>) {
-        assert!(run > 0 && review_ms > 0);
-        if self.known_bills.len() >= KNOWN_BILLS_MAX
-            && let Some(oldest) = self.known_bills.keys().next().copied()
-        {
-            self.known_bills.remove(&oldest);
-        }
-        self.known_bills.insert((run, review_ms), bills);
-        assert!(self.known_bills.len() <= KNOWN_BILLS_MAX);
-    }
-
     pub(super) fn handle_billed(
         &mut self,
         event: BilledEvent,
@@ -482,25 +469,9 @@ impl Store {
     ) -> std::result::Result<(), StoreError> {
         assert!(run > 0 && review_ms > 0);
         assert!(!items.is_empty());
-        let has_unknown = items.iter().any(|item| item.exact_nano_usd.is_none());
-        if has_unknown {
-            if self.unknown_priced.len() >= KNOWN_BILLS_MAX
-                && let Some(oldest) = self.unknown_priced.iter().next().copied()
-            {
-                self.unknown_priced.remove(&oldest);
-            }
-            self.unknown_priced.insert((run, review_ms));
-        }
         let db = self.db.as_mut().expect("observer db");
-        let exists = retry_busy(|| {
-            let count: i64 = db.query_row(
-                "SELECT count(*) FROM shadow_review WHERE run = ?1 AND review_ms = ?2",
-                (run, review_ms),
-                |row| row.get(0),
-            )?;
-            Ok(count > 0)
-        })?;
-        if !exists {
+        let found = retry_busy(|| load_review_pricing(db, run, review_ms))?;
+        let Some((price_unknown, bills_json)) = found else {
             if self.pending_bills.len() >= PENDING_BILLS_MAX
                 && let Some(oldest) = self.pending_bills.keys().next().copied()
             {
@@ -511,26 +482,13 @@ impl Store {
                 .or_default()
                 .extend(items);
             return Ok(());
-        }
-        let reconciled = if self.unknown_priced.contains(&(run, review_ms)) {
-            None
-        } else if let Some(bills) = self.known_bills.get_mut(&(run, review_ms)) {
-            merge_bills(bills, &items)
-        } else {
-            let db = self.db.as_ref().expect("observer db");
-            retry_busy(|| reconstruct_bills_from_db(db, run, review_ms, &items))?
         };
+        if price_unknown {
+            return Ok(());
+        }
+        let next = compute_reconciled_pricing(bills_json.as_deref(), &items);
         let db = self.db.as_mut().expect("observer db");
-        retry_busy(|| {
-            let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-            tx.execute(
-                "UPDATE shadow_review SET review_nano_usd = ?3
-                 WHERE run = ?1 AND review_ms = ?2",
-                (run, review_ms, reconciled),
-            )?;
-            tx.commit()?;
-            Ok(())
-        })
+        retry_busy(|| save_reconciled_pricing(db, run, review_ms, &next))
     }
 
     pub(super) fn flush_unresolved(&mut self, counters: &DropCounters) {
@@ -760,6 +718,27 @@ fn load_identities(
     Ok(found)
 }
 
+fn review_pricing_payload(event: &ReviewedEvent) -> (bool, Option<u64>, Option<String>) {
+    let price_unknown = event
+        .bills
+        .iter()
+        .any(|bill| bill.request.is_none() && bill.exact_nano_usd.is_none())
+        || event.bills.len() > SHADOW_BILLS_MAX;
+    let review_nano_usd = if price_unknown {
+        None
+    } else {
+        event.review_nano_usd
+    };
+    let bills_json = if event.bills.is_empty() || price_unknown {
+        None
+    } else {
+        serde_json::to_string(&event.bills).ok()
+    };
+    assert!(!price_unknown || review_nano_usd.is_none());
+    assert!(!price_unknown || bills_json.is_none());
+    (price_unknown, review_nano_usd, bills_json)
+}
+
 fn apply_reviewed(
     tx: &rusqlite::Transaction<'_>,
     event: &ReviewedEvent,
@@ -797,12 +776,15 @@ fn apply_reviewed(
         )?;
         return Ok(BindOutcome::Bound);
     }
+    let (price_unknown, review_nano_usd, bills_json) = review_pricing_payload(event);
     let sql = "UPDATE shadow_review
                SET review_ms = ?4, verdict = ?5, next_reason = ?6,
                    review_duration_ms = ?7, review_nano_usd = ?8,
-                   ambiguity = coalesce(ambiguity, ?9)
+                   price_unknown = ?9, review_bills = ?10,
+                   ambiguity = coalesce(ambiguity, ?11)
                WHERE run = ?1 AND verify_ms = ?2 AND seat = ?3 AND review_ms IS NULL";
     for (seat, info) in event.seats.iter().enumerate() {
+        let seat_bills = (seat == 0).then_some(bills_json.as_deref()).flatten();
         tx.execute(
             sql,
             rusqlite::params![
@@ -813,7 +795,9 @@ fn apply_reviewed(
                 info.verdict,
                 info.reason.as_deref(),
                 event.review_duration_ms,
-                event.review_nano_usd,
+                review_nano_usd,
+                i64::from(price_unknown),
+                seat_bills,
                 info.ambiguity,
             ],
         )?;
@@ -828,14 +812,19 @@ fn drain_closing_windows(
 ) -> Result<()> {
     assert!(current_id > 0 && now_ms > 0);
     let expired_before = now_ms.saturating_sub(SHADOW_DRAIN_MS);
+    let stale_running_before = now_ms.saturating_sub(SHADOW_STALE_RUNNING_MS);
     tx.execute(
         "UPDATE shadow_review
          SET state = 'skipped', outcome = 'unknown',
-             why = coalesce(why, 'window_expired'), done_ms = coalesce(done_ms, ?1)
+             why = 'window_expired', done_ms = coalesce(done_ms, ?1)
          WHERE epoch IN (SELECT id FROM shadow_window WHERE id < ?2 AND closed_ms IS NULL)
            AND verify_ms <= ?3
-           AND (state = 'queued' OR (state = 'done' AND review_ms IS NULL))",
-        (now_ms, current_id, expired_before),
+           AND (
+               state = 'queued'
+               OR (state = 'running' AND coalesce(started_ms, verify_ms) <= ?4)
+               OR (state = 'done' AND review_ms IS NULL)
+           )",
+        (now_ms, current_id, expired_before, stale_running_before),
     )?;
     tx.execute(
         "UPDATE shadow_window
@@ -882,95 +871,123 @@ fn prune_expired(db: &mut Connection, cutoff_ms: u64) -> Result<()> {
     Ok(())
 }
 
-fn merge_bills(known: &mut Vec<ReviewBill>, items: &[BilledItem]) -> Option<u64> {
+struct ReconciledPricing {
+    price_unknown: bool,
+    nano_usd: Option<u64>,
+    bills_json: Option<String>,
+}
+
+fn load_review_pricing(
+    db: &Connection,
+    run: u64,
+    review_ms: u64,
+) -> Result<Option<(bool, Option<String>)>> {
+    assert!(run > 0 && review_ms > 0);
+    let found: Option<(i64, Option<String>)> = db
+        .query_row(
+            "SELECT price_unknown, review_bills FROM shadow_review
+             WHERE run = ?1 AND review_ms = ?2 AND seat = 0
+             LIMIT 1",
+            (run, review_ms),
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()?;
+    Ok(found.map(|(unknown, bills)| (unknown != 0, bills)))
+}
+
+fn compute_reconciled_pricing(bills_json: Option<&str>, items: &[BilledItem]) -> ReconciledPricing {
+    assert!(!items.is_empty());
+    if items.iter().any(|item| item.exact_nano_usd.is_none()) {
+        return ReconciledPricing {
+            price_unknown: true,
+            nano_usd: None,
+            bills_json: None,
+        };
+    }
+    let Some(raw) = bills_json else {
+        return ReconciledPricing {
+            price_unknown: true,
+            nano_usd: None,
+            bills_json: None,
+        };
+    };
+    let Ok(mut bills) = serde_json::from_str::<Vec<ReviewBill>>(raw) else {
+        return ReconciledPricing {
+            price_unknown: true,
+            nano_usd: None,
+            bills_json: None,
+        };
+    };
+    if !merge_bills(&mut bills, items) {
+        return ReconciledPricing {
+            price_unknown: true,
+            nano_usd: None,
+            bills_json: None,
+        };
+    }
+    let nano_usd = sum_exact_bills(&bills);
+    let next_json = serde_json::to_string(&bills).ok();
+    assert!(bills.len() <= SHADOW_BILLS_MAX);
+    ReconciledPricing {
+        price_unknown: next_json.is_none(),
+        nano_usd: next_json.as_ref().and(nano_usd),
+        bills_json: next_json,
+    }
+}
+
+fn save_reconciled_pricing(
+    db: &mut Connection,
+    run: u64,
+    review_ms: u64,
+    next: &ReconciledPricing,
+) -> Result<()> {
+    assert!(run > 0 && review_ms > 0);
+    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    tx.execute(
+        "UPDATE shadow_review
+         SET review_nano_usd = ?3, price_unknown = ?4
+         WHERE run = ?1 AND review_ms = ?2",
+        (run, review_ms, next.nano_usd, i64::from(next.price_unknown)),
+    )?;
+    if let Some(json) = &next.bills_json {
+        tx.execute(
+            "UPDATE shadow_review
+             SET review_bills = ?3
+             WHERE run = ?1 AND review_ms = ?2 AND seat = 0",
+            (run, review_ms, json),
+        )?;
+    }
+    tx.commit()?;
+    Ok(())
+}
+
+fn merge_bills(known: &mut Vec<ReviewBill>, items: &[BilledItem]) -> bool {
     assert!(!items.is_empty());
     for item in items {
         if let Some(existing) = known.iter_mut().find(|b| b.request == Some(item.id)) {
             existing.exact_nano_usd = item.exact_nano_usd;
-        } else {
+        } else if known.len() < SHADOW_BILLS_MAX {
             known.push(ReviewBill {
                 request: Some(item.id),
                 exact_nano_usd: item.exact_nano_usd,
             });
+        } else {
+            return false;
         }
     }
-    sum_exact_bills(known)
+    assert!(known.len() <= SHADOW_BILLS_MAX);
+    true
 }
 
 pub(super) fn sum_exact_bills(bills: &[ReviewBill]) -> Option<u64> {
-    assert!(bills.len() <= 256);
+    if bills.len() > SHADOW_BILLS_MAX {
+        return None;
+    }
     let mut total = 0u64;
     for bill in bills {
         total = total.checked_add(bill.exact_nano_usd?)?;
     }
+    assert!(bills.len() <= SHADOW_BILLS_MAX);
     assert!(bills.iter().all(|bill| bill.exact_nano_usd.is_some()));
     Some(total)
-}
-
-fn reconstruct_bills_from_db(
-    db: &Connection,
-    run: u64,
-    review_ms: u64,
-    items: &[BilledItem],
-) -> Result<Option<u64>> {
-    assert!(run > 0 && review_ms > 0);
-    if items.iter().any(|item| item.exact_nano_usd.is_none()) {
-        return Ok(None);
-    }
-    let mut member_query =
-        db.prepare("SELECT DISTINCT member FROM shadow_review WHERE run = ?1 AND review_ms = ?2")?;
-    let members: Vec<u64> = member_query
-        .query_map((run, review_ms), |row| row.get(0))?
-        .collect::<std::result::Result<_, _>>()?;
-    let mut billed_by_request: BTreeMap<u64, u64> = BTreeMap::new();
-    for item in items {
-        if let Some(nano) = item.exact_nano_usd {
-            billed_by_request.insert(item.id, nano);
-        }
-    }
-    let mut total = 0u64;
-    let mut saw_stage = false;
-    for member in members {
-        let Some(stage_json) = find_review_stage_json(db, member, review_ms)? else {
-            continue;
-        };
-        saw_stage = true;
-        let stage: crate::journal::Stage = serde_json::from_str(&stage_json)?;
-        for call in stage.meter.bills() {
-            let cost = match call.request.and_then(|id| billed_by_request.remove(&id)) {
-                Some(exact) => exact,
-                None => match call.charged() {
-                    Some(charged) => charged,
-                    None => return Ok(None),
-                },
-            };
-            let Some(next) = total.checked_add(cost) else {
-                return Ok(None);
-            };
-            total = next;
-        }
-    }
-    for (_, extra) in billed_by_request {
-        let Some(next) = total.checked_add(extra) else {
-            return Ok(None);
-        };
-        total = next;
-    }
-    Ok(saw_stage.then_some(total))
-}
-
-fn find_review_stage_json(db: &Connection, run: u64, review_ms: u64) -> Result<Option<String>> {
-    assert!(run > 0 && review_ms > 0);
-    let sql = "SELECT record FROM (
-                   SELECT record FROM stage WHERE run = ?1
-                   UNION ALL
-                   SELECT record FROM attempt WHERE run = ?1
-               )
-               WHERE record ->> '$.action' = 'review'
-                 AND CAST(record ->> '$.started_ms' AS INTEGER) = ?2
-               LIMIT 1";
-    let found: Option<String> = db
-        .query_row(sql, (run, review_ms), |row| row.get(0))
-        .optional()?;
-    Ok(found)
 }

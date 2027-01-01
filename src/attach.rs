@@ -57,8 +57,8 @@ impl Host for Live {
     }
 
     fn leave(&self) -> Result<()> {
-        self.lease.end()?;
         STOP.store(true, Ordering::Release);
+        self.lease.end()?;
         assert!(stopped());
         Ok(())
     }

@@ -74,9 +74,7 @@ pub fn load_budget(check_home: &Path, project: &str) -> Result<ShadowBudget> {
             return Err(error);
         }
     };
-    if bytes.is_empty() {
-        return Ok(ShadowBudget::default());
-    }
+    ensure!(!bytes.is_empty(), "empty shadow budget");
     let budget: ShadowBudget = serde_json::from_slice(&bytes).context("corrupt shadow budget")?;
     ensure!(budget.debits.len() <= DEBITS_MAX, "too many shadow debits");
     Ok(budget)

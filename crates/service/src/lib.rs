@@ -24,16 +24,20 @@ use symbiote_engine::advisory::AdvisorySource;
 use symbiote_engine::shadow::{ShadowSignal, channel as shadow_channel};
 use symbiote_engine::{Event, Held, Lease, Repo, Runtime, Workers, sweep};
 use symbiote_providers::budget::Pace;
-use symbiote_providers::idle;
+use symbiote_providers::idle::{self, ShadowControl};
 use symbiote_providers::machine::Machine;
 use symbiote_providers::sandbox;
+use symbiote_providers::shadow::ShadowStop;
 
 pub const DAY_SECS: u64 = DAY_MS / 1000;
 const SIGNALS_PER_TICK_MAX: usize = 64;
+const SHADOW_LEAVE_WAIT: Duration = Duration::from_secs(9);
+const SHADOW_LEAVE_POLL: Duration = Duration::from_millis(20);
 const _: () = {
     assert!(DAY_MS.is_multiple_of(1000));
     assert!(DAY_SECS > 0);
     assert!(SIGNALS_PER_TICK_MAX > 0);
+    assert!(SHADOW_LEAVE_WAIT.as_secs() > 8);
 };
 
 pub struct Settings {
@@ -67,8 +71,10 @@ struct Service<'a, H> {
     repo: &'a Repo,
     settings: &'a Settings,
     host: &'a H,
-    switching: AtomicBool,
+    switching: Arc<AtomicBool>,
     shadow: Arc<ShadowSignal>,
+    shadow_ended: Arc<AtomicBool>,
+    shadow_done: Arc<AtomicBool>,
 }
 
 struct Watch<'a, S: SignIn> {
@@ -100,19 +106,28 @@ pub fn run<H: Host>(repo: &Repo, settings: &Settings, host: &H) -> Result<()> {
         assert!(limit.is_finite() && limit > 0.0);
     }
     symbiote_providers::budget::index_days(&settings.home)?;
+    let shadow_signal = Arc::new(ShadowSignal::new());
     let (repo, observer) = if settings.once {
         (repo.clone(), None)
     } else {
         let (sender, observer) = shadow_channel(repo.state_dir.clone());
-        (repo.with_shadow(sender), Some(observer))
+        (
+            repo.with_shadow(sender)
+                .with_shadow_signal(shadow_signal.clone()),
+            Some(observer),
+        )
     };
-    let shadow_signal = Arc::new(ShadowSignal::new());
+    let switching = Arc::new(AtomicBool::new(false));
+    let shadow_ended = Arc::new(AtomicBool::new(false));
+    let shadow_done = Arc::new(AtomicBool::new(settings.once));
     let service = Service {
         repo: &repo,
         settings,
         host,
-        switching: AtomicBool::new(false),
+        switching: switching.clone(),
         shadow: shadow_signal.clone(),
+        shadow_ended: shadow_ended.clone(),
+        shadow_done: shadow_done.clone(),
     };
     let signal = notice::listen(&notice::socket(&settings.home, &repo))?;
     if settings.once {
@@ -121,44 +136,63 @@ pub fn run<H: Host>(repo: &Repo, settings: &Settings, host: &H) -> Result<()> {
     let is_over = AtomicBool::new(false);
     std::thread::scope(|scope| {
         if !settings.once {
-            let is_over = || is_over.load(Ordering::Relaxed) || service.stopped();
-            let controller = &service;
-            let repo_ref = &repo;
-            scope.spawn(move || {
-                while !is_over() {
-                    match controller.settle_due() {
-                        Ok(true) => {
-                            let _ =
-                                notice::tell(&notice::socket(&settings.home, repo_ref), b"paid");
-                        }
-                        Ok(false) => {}
-                        Err(error) => eprintln!("Checking unanswered requests: {error:#}"),
-                    }
-                    std::thread::sleep(Duration::from_secs(TICK_SECS));
-                }
-            });
-            if let Some(mut observer) = observer {
-                scope.spawn(move || observer.run(&is_over));
-            }
-            let target = (repo_ref, settings.runtime);
-            let is_ready = || !repo_ref.is_paused().unwrap_or(true);
-            let wake = move || {
-                let socket = notice::socket(&settings.home, repo_ref);
-                let _ = notice::tell(&socket, WORK);
-            };
-            let shadow_for_idle = shadow_signal.clone();
-            scope.spawn(move || {
-                idle::keep_with_shadow(H::MACHINE, target, Some(shadow_for_idle), is_over);
-            });
-            scope.spawn(move || look_out(target, || host.advisories(), wake, is_ready, is_over));
+            service.spawn_background(scope, &is_over, observer);
         }
         let watched = catch_unwind(AssertUnwindSafe(|| service.watch(signal, scope)));
+        shadow_ended.store(true, Ordering::SeqCst);
         is_over.store(true, Ordering::Relaxed);
         watched.unwrap_or_else(|panic| resume_unwind(panic))
     })
 }
 
 impl<H: Host> Service<'_, H> {
+    fn spawn_background<'a>(
+        &'a self,
+        scope: &'a std::thread::Scope<'a, '_>,
+        is_over: &'a AtomicBool,
+        observer: Option<symbiote_engine::shadow::Observer>,
+    ) {
+        assert!(!self.settings.once);
+        assert!(!self.shadow_done.load(Ordering::Acquire));
+        let stopped = move || is_over.load(Ordering::Relaxed) || self.stopped();
+        let repo_ref = self.repo;
+        let settings = self.settings;
+        scope.spawn(move || {
+            while !stopped() {
+                match self.settle_due() {
+                    Ok(true) => {
+                        let _ = notice::tell(&notice::socket(&settings.home, repo_ref), b"paid");
+                    }
+                    Ok(false) => {}
+                    Err(error) => eprintln!("Checking unanswered requests: {error:#}"),
+                }
+                std::thread::sleep(Duration::from_secs(TICK_SECS));
+            }
+        });
+        if let Some(mut observer) = observer {
+            scope.spawn(move || observer.run(&stopped));
+        }
+        let target = (repo_ref, settings.runtime);
+        let is_ready = move || !repo_ref.is_paused().unwrap_or(true);
+        let wake = move || {
+            let socket = notice::socket(&settings.home, repo_ref);
+            let _ = notice::tell(&socket, WORK);
+        };
+        let control = ShadowControl {
+            signal: self.shadow.clone(),
+            stop: ShadowStop {
+                switching: self.switching.clone(),
+                ended: self.shadow_ended.clone(),
+                stop: settings.stop,
+            },
+            done: self.shadow_done.clone(),
+        };
+        scope.spawn(move || {
+            idle::keep_with_shadow(H::MACHINE, target, Some(control), stopped);
+        });
+        let host = self.host;
+        scope.spawn(move || look_out(target, || host.advisories(), wake, is_ready, stopped));
+    }
     fn settle_due(&self) -> Result<bool> {
         let due = symbiote_providers::budget::due(&self.settings.home)?;
         if due.is_empty() {
@@ -251,7 +285,18 @@ impl<H: Host> Service<'_, H> {
         watch.words = Some(words.collect::<Result<_>>()?);
         std::fs::remove_file(notice::socket(&self.settings.home, self.repo))?;
         self.mark("stopped", 0)?;
+        self.stop_shadow();
         self.host.leave()
+    }
+
+    fn stop_shadow(&self) {
+        self.shadow_ended.store(true, Ordering::SeqCst);
+        let deadline = Instant::now() + SHADOW_LEAVE_WAIT;
+        while !self.shadow_done.load(Ordering::Acquire) && Instant::now() < deadline {
+            std::thread::sleep(SHADOW_LEAVE_POLL);
+        }
+        assert!(self.shadow_ended.load(Ordering::Acquire));
+        assert!(self.shadow_done.load(Ordering::Acquire) || Instant::now() >= deadline);
     }
 
     fn stopped(&self) -> bool {

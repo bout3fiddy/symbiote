@@ -1,10 +1,12 @@
 use super::*;
-use symbiote_core::pile::Listed;
+use symbiote_core::pile::{Listed, Part};
 use symbiote_core::request::{Charge, Listed as ListedBill};
 use symbiote_core::schedule::{SHADOW_DRAIN_MS, SHADOW_WINDOW_MS, Slot};
+use symbiote_core::{Change, Update};
 use symbiote_engine::Bill;
 use symbiote_engine::shadow::{
-    BilledEvent, BilledItem, ReviewBill, ReviewedEvent, ReviewedSeat, ShadowEvent,
+    BilledEvent, BilledItem, ReviewBill, ReviewedEvent, ReviewedSeat, SHADOW_BILLS_MAX,
+    SHADOW_EVENT_BYTES_MAX, ShadowEvent,
 };
 
 static SPY: Spy = Spy::new("verdict");
@@ -13,6 +15,7 @@ pub(in crate::fixture) fn verdict() -> Result<()> {
     mixed_and_ambiguous_seats().context("mixed, unreal, parted, supplied")?;
     changed_identity_and_out_of_order().context("changed identity and late reply")?;
     missing_and_corrected_bills().context("missing, corrected, unknown bills")?;
+    parted_bills_and_bounds().context("parted bills across restart and event bounds")?;
     drain_expiry_and_savings_sql().context("window drain expiry and savings SQL")
 }
 
@@ -297,7 +300,9 @@ fn missing_and_corrected_bills() -> Result<()> {
     assert_eq!(observed.enter(1, &[unknown])?, vec![102]);
     obs.step(now - 2700);
     assert_eq!(shadow_rows(&repo)?[0]["review_nano_usd"], Value::Null);
-    sender.send(ShadowEvent::Billed(BilledEvent {
+    drop(obs);
+    let (sender2, mut obs2) = shadow_channel(repo.state_dir.clone());
+    sender2.send(ShadowEvent::Billed(BilledEvent {
         run: 1,
         items: vec![BilledItem {
             id: 102,
@@ -305,9 +310,132 @@ fn missing_and_corrected_bills() -> Result<()> {
             exact_nano_usd: Some(9_000_000),
         }],
     }));
-    obs.step(now - 2600);
+    obs2.step(now - 2600);
     assert_eq!(shadow_rows(&repo)?[0]["review_nano_usd"], Value::Null);
     Ok(())
+}
+
+fn parted_bills_and_bounds() -> Result<()> {
+    let dir = tempdir()?;
+    let case = sample(Runtime::Python);
+    let repo = init(dir.path(), case)?;
+    let plan = idle::prepare(&repo)?;
+    let b1 = add_bug_named(&repo, case.path, Runtime::Python, "p1", case.probe)?;
+    let probe2 = "from clamp import clamp\nassert clamp(15, 9) == 9\n";
+    let b2 = add_bug_named(&repo, case.path, Runtime::Python, "p2", probe2)?;
+    let now = symbiote_engine::now_ms()?;
+    let review_ms = now - 3000;
+    for (run, bug) in [(1, b1), (2, b2)] {
+        seed_run_with_review(
+            &repo,
+            (run, bug, case.path),
+            (review_ms, "rejected", json!([])),
+        )?;
+    }
+    let mut cand = make_candidate(case.path, case.probe, whole(&repo.root, case.fix())?);
+    cand.proof.rest.push(Listed {
+        run: 2,
+        target: case.path.into(),
+        proof: cand.proof.clone(),
+    });
+    let (sender, mut obs) = shadow_channel(repo.state_dir.clone());
+    sender.send(ShadowEvent::Verified(Box::new(verified_event(
+        &repo,
+        &plan,
+        (1, now - 4000),
+        cand.clone(),
+    ))));
+    let bills = vec![
+        ReviewBill {
+            request: Some(200),
+            exact_nano_usd: Some(4_000_000),
+        },
+        ReviewBill {
+            request: Some(201),
+            exact_nano_usd: None,
+        },
+    ];
+    sender.send(reviewed_ev(
+        &plan,
+        (1, now - 4000, review_ms),
+        cand.clone(),
+        vec![
+            seat(1, Some("rejected"), Some("regression"), None),
+            seat(2, Some("rejected"), Some("regression"), None),
+        ],
+        (2500, None, bills),
+    ));
+    obs.step(now - 2900);
+    drop(obs);
+    let (sender2, mut obs2) = shadow_channel(repo.state_dir.clone());
+    sender2.send(ShadowEvent::Billed(BilledEvent {
+        run: 1,
+        items: vec![BilledItem {
+            id: 201,
+            attempt: review_ms,
+            exact_nano_usd: Some(6_000_000),
+        }],
+    }));
+    obs2.step(now - 2800);
+    let rows = shadow_rows(&repo)?;
+    assert_eq!(rows[0]["review_nano_usd"], json!(10_000_000));
+    assert_eq!(rows[1]["review_nano_usd"], json!(10_000_000));
+    assert_event_bounds(&repo, &plan, cand, now);
+    Ok(())
+}
+
+fn assert_event_bounds(repo: &Repo, plan: &Plan, cand: Candidate, now: u64) {
+    const { assert!(SHADOW_BILLS_MAX == 2048) };
+    let mut part_cand = cand.clone();
+    part_cand.edit.parts.push(Part {
+        pieces: vec![0, 1],
+        test: Some("x".repeat(SHADOW_EVENT_BYTES_MAX + 64)),
+        invariant: None,
+    });
+    let ev_part = ShadowEvent::Verified(Box::new(verified_event(
+        repo,
+        plan,
+        (1, now - 200),
+        part_cand,
+    )));
+    assert!(ev_part.estimated_bytes() > SHADOW_EVENT_BYTES_MAX);
+    let mut upd_cand = cand.clone();
+    upd_cand.proof.update = Some(Box::new(Change {
+        update: Update {
+            ids: vec!["CVE-1".into()],
+            package: "pkg".into(),
+            from: "1.0".into(),
+            to: "2.0".into(),
+            lockfile: "lock".into(),
+            manifest: "pkg.json".into(),
+            section: "deps".into(),
+            lock: "z".repeat(SHADOW_EVENT_BYTES_MAX + 64),
+        },
+        integrity: "sha".into(),
+        published: "2026".into(),
+        resolved: "https://example".into(),
+    }));
+    let ev_upd = ShadowEvent::Verified(Box::new(verified_event(
+        repo,
+        plan,
+        (1, now - 100),
+        upd_cand,
+    )));
+    assert!(ev_upd.estimated_bytes() > SHADOW_EVENT_BYTES_MAX);
+    let many: Vec<ReviewBill> = (1..=300)
+        .map(|id| ReviewBill {
+            request: Some(id),
+            exact_nano_usd: Some(1_000),
+        })
+        .collect();
+    let ev_many = reviewed_ev(
+        plan,
+        (1, now - 50, now - 40),
+        cand,
+        vec![seat(1, Some("rejected"), Some("regression"), None)],
+        (500, Some(300_000), many),
+    );
+    assert!(ev_many.estimated_bytes() < SHADOW_EVENT_BYTES_MAX);
 }
 
 fn seed_three_bugs_for_savings(repo: &Repo, case: Sample, now: u64) -> Result<()> {
@@ -377,6 +505,11 @@ fn drain_expiry_and_savings_sql() -> Result<()> {
         (40_000, Some(20_000_000), vec![]),
     ));
     obs.step(now - 1000);
+    assert!(repo.shadow_mark_running((3, now - 4000, 0), now - 900, &"a".repeat(64))?);
+    repo.write(
+        "UPDATE shadow_review SET why = 'timed_out' WHERE run = 3 AND verify_ms = ?1",
+        [now - 4000],
+    )?;
     obs.step(now + SHADOW_WINDOW_MS);
     assert!(window_rows(&repo)?[0]["closed_ms"].is_null());
     obs.step(now + SHADOW_DRAIN_MS + 1000);

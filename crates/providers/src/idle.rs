@@ -2,7 +2,7 @@ use crate::inference::shown;
 use crate::machine::{Copy, Limits, Machine, base, names, passing};
 use crate::replay::{self, Heard, Key, Replay, Work};
 use crate::sandbox::Unavailable;
-use crate::shadow::{self, Heard as ShadowHeard, Shadow};
+use crate::shadow::{self, Heard as ShadowHeard, SHADOW_STOP_WAIT, Shadow, ShadowStop};
 use anyhow::{Result, anyhow};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -17,6 +17,7 @@ use symbiote_engine::{Repo, Runtime};
 
 const DEADLINE: Duration = Duration::from_secs(240);
 const TICK: Duration = Duration::from_millis(200);
+const STOP_STEP: Duration = Duration::from_millis(20);
 const LAST: &str = "idle-turn";
 const HOUR: Duration = Duration::from_secs(3600);
 const RETRY: Duration = Duration::from_secs(30);
@@ -38,6 +39,24 @@ pub struct Idle {
     worker: Option<JoinHandle<Result<Answer>>>,
 }
 
+pub struct ShadowControl {
+    pub signal: Arc<ShadowSignal>,
+    pub stop: ShadowStop,
+    pub done: Arc<AtomicBool>,
+}
+
+struct MarkDone(Option<Arc<AtomicBool>>);
+
+impl Drop for MarkDone {
+    fn drop(&mut self) {
+        if let Some(done) = self.0.take() {
+            done.store(true, Ordering::SeqCst);
+            assert!(done.load(Ordering::SeqCst));
+        }
+        assert!(self.0.is_none());
+    }
+}
+
 struct Keep {
     idle: Option<Idle>,
     replay: Option<Replay>,
@@ -50,11 +69,11 @@ struct Keep {
     spare_after: Instant,
     said: String,
     signal: Option<Arc<ShadowSignal>>,
-    stop_flag: Arc<AtomicBool>,
+    stop: ShadowStop,
 }
 
 impl Keep {
-    fn new(signal: Option<Arc<ShadowSignal>>, stop_flag: Arc<AtomicBool>) -> Self {
+    fn new(signal: Option<Arc<ShadowSignal>>, stop: ShadowStop) -> Self {
         let now = Instant::now();
         let state = Self {
             idle: None,
@@ -68,11 +87,20 @@ impl Keep {
             spare_after: now,
             said: String::new(),
             signal,
-            stop_flag,
+            stop,
         };
         assert!(state.active_lanes() == 0);
         assert!(state.held.is_none() && state.deferred.is_empty());
         state
+    }
+
+    fn stop_shadow(&mut self) {
+        self.stop.ended.store(true, Ordering::SeqCst);
+        if let Some(mut running) = self.shadow.take() {
+            let _ = running.stop_and_wait(SHADOW_STOP_WAIT);
+        }
+        assert!(self.shadow.is_none());
+        assert!(self.stop.ended.load(Ordering::SeqCst));
     }
 
     fn active_lanes(&self) -> usize {
@@ -249,7 +277,7 @@ impl Keep {
         let Some(signal) = &self.signal else {
             return false;
         };
-        match shadow::start(machine, repo, signal, self.stop_flag.clone()) {
+        match shadow::start(machine, repo, signal, self.stop.clone()) {
             Ok(Some(run)) => {
                 self.shadow = Some(run);
                 assert!(self.active_lanes() == 1);
@@ -327,18 +355,31 @@ pub fn keep(
 pub fn keep_with_shadow(
     machine: &'static dyn Machine,
     (repo, runtime): (&Repo, Option<Runtime>),
-    signal: Option<Arc<ShadowSignal>>,
+    control: Option<ShadowControl>,
     is_over: impl Fn() -> bool,
 ) {
     assert!(repo.state_dir.is_absolute());
-    let stop_flag = Arc::new(AtomicBool::new(false));
-    let mut state = Keep::new(signal, stop_flag.clone());
-    while !is_over() {
+    let (signal, stop, done) = match control {
+        Some(control) => (Some(control.signal), control.stop, Some(control.done)),
+        None => (
+            None,
+            ShadowStop::from_flag(Arc::new(AtomicBool::new(false))),
+            None,
+        ),
+    };
+    let _mark_done = MarkDone(done);
+    let mut state = Keep::new(signal, stop.clone());
+    while !is_over() && !stop.is_stopped() {
         state.step(machine, (repo, runtime));
-        thread::sleep(TICK);
+        let mut slept = Duration::ZERO;
+        while slept < TICK && !is_over() && !stop.is_stopped() {
+            let step = STOP_STEP.min(TICK - slept);
+            thread::sleep(step);
+            slept += step;
+        }
     }
-    stop_flag.store(true, Ordering::SeqCst);
-    assert!(is_over());
+    state.stop_shadow();
+    assert!(is_over() || stop.is_stopped());
 }
 
 pub fn start(

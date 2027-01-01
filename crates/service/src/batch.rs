@@ -3,8 +3,8 @@ use std::ops::ControlFlow;
 use std::sync::mpsc::{self, RecvTimeoutError};
 use symbiote_core::schedule::Pool as Resource;
 use symbiote_core::schedule::{
-    Batch, CheckSlots, Completion, DELIVERY_WAIT_SECS, Hunts, Places, REMOTE_WAKE_SECS, TASKS_MAX,
-    WORKERS_MAX, after_batch, delay, ordinary_turn, sync_due,
+    Batch, CheckSlots, Completion, DELIVERY_WAIT_SECS, Hunts, Places, REMOTE_WAKE_SECS, Slot,
+    TASKS_MAX, WORKERS_MAX, after_batch, delay, ordinary_turn, sync_due,
 };
 use symbiote_core::{Action, Outcome};
 use symbiote_engine::{Controller, Options, Record, Round, Task, now_ms};
@@ -568,14 +568,11 @@ impl<H: Host> Pool<'_, H> {
         if let (Some(task), Some((slot, Resource::Checks))) = (&next, chosen) {
             let costs = flow.as_ref().map_or([1, 1], |flow| flow.costs);
             watch.checks.start(task.run, slot, costs, only_proofs);
+            if slot == Slot::Merge {
+                self.service.shadow.latch_pressure();
+            }
         }
         if let Some(flow) = flow {
-            let queued =
-                flow.counts[Slot::Prove as usize][0] + flow.counts[Slot::Verify as usize][0];
-            let picked_recheck = matches!(chosen, Some((Slot::Merge, Resource::Checks)));
-            let due_recheck =
-                due_before || picked_recheck || self.service.repo.is_check_recheck_due(flow.at_ms);
-            self.service.shadow.publish(queued, due_recheck);
             self.service.host.report(json!({
                 "event": "flow", "at_ms": flow.at_ms, "flows": flow.counts, "servers": servers,
                 "rechecks": flow.rechecks, "held": flow.held, "late": flow.late,

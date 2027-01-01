@@ -312,6 +312,7 @@ const PROBES: &str = "SELECT json_array(run, body ->> '$.attempts.held') FROM li
     WHERE kind = 'fix' AND state = 'waiting' AND run IS NOT NULL
         AND body ->> '$.attempts.held' IS NOT NULL";
 
+#[derive(Clone, Copy)]
 pub struct Flow {
     pub at_ms: u64,
     pub counts: Counts,

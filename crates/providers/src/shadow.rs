@@ -18,13 +18,52 @@ use symbiote_engine::shadow::{PrepareShadow, PreparedShadow, ShadowSignal};
 use symbiote_engine::{Plan, Repo, now_ms};
 
 const POLL: Duration = Duration::from_millis(SHADOW_POLL_MS);
+const STOP_POLL: Duration = Duration::from_millis(20);
+pub const SHADOW_STOP_WAIT: Duration = Duration::from_secs(8);
 type Observed = Result<Vec<(usize, [Observation; REPLAYS])>>;
 
 const _: () = {
     assert!(SHADOW_POLL_MS == 100);
     assert!(SHADOW_TEST_SECS == 10);
     assert!(SHADOW_RESERVE_MS == 15_000);
+    assert!(SHADOW_STOP_WAIT.as_secs() >= 5);
 };
+
+fn never_stop() -> bool {
+    const { assert!(SHADOW_TEST_SECS > 0) };
+    let stop = false;
+    assert!(!stop);
+    stop
+}
+
+#[derive(Clone)]
+pub struct ShadowStop {
+    pub switching: Arc<AtomicBool>,
+    pub ended: Arc<AtomicBool>,
+    pub stop: fn() -> bool,
+}
+
+impl ShadowStop {
+    pub fn from_flag(ended: Arc<AtomicBool>) -> Self {
+        let stop = Self {
+            switching: Arc::new(AtomicBool::new(false)),
+            ended,
+            stop: never_stop,
+        };
+        assert!(!stop.switching.load(Ordering::Relaxed));
+        assert!(!(stop.stop)());
+        stop
+    }
+
+    pub fn is_stopped(&self) -> bool {
+        let stopped = self.switching.load(Ordering::Acquire)
+            || self.ended.load(Ordering::Acquire)
+            || (self.stop)();
+        assert!(!self.ended.load(Ordering::Acquire) || stopped);
+        assert!(!self.switching.load(Ordering::Acquire) || stopped);
+        stopped
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Heard {
@@ -71,10 +110,10 @@ pub fn start(
     machine: &'static dyn Machine,
     repo: &Repo,
     signal: &Arc<ShadowSignal>,
-    is_over: Arc<AtomicBool>,
+    stop: ShadowStop,
 ) -> Result<Option<Shadow>> {
     assert!(repo.state_dir.is_absolute());
-    if is_over.load(Ordering::Acquire) || repo.is_paused()? {
+    if stop.is_stopped() || repo.is_paused()? {
         return Ok(None);
     }
     let pressure = signal.snapshot();
@@ -84,7 +123,7 @@ pub fn start(
     {
         return Ok(None);
     }
-    if repo.shadow_next_queued()?.is_none() {
+    if !repo.shadow_has_pending()? {
         return Ok(None);
     }
     let Some(lease) = machine::try_shadow_lease(machine)? else {
@@ -95,7 +134,7 @@ pub fn start(
     let repo = repo.clone();
     let signal = signal.clone();
     let worker = thread::spawn(move || {
-        let result = run_shadow(machine, &repo, &signal, &ended, &is_over, &lease);
+        let result = run_shadow(machine, &repo, &signal, &ended, &stop, &lease);
         drop(lease);
         result
     });
@@ -111,6 +150,23 @@ impl Shadow {
         self.is_ended.store(true, Ordering::SeqCst);
         assert!(self.is_ended.load(Ordering::SeqCst));
         assert!(Arc::strong_count(&self.is_ended) >= 1);
+    }
+
+    pub fn stop_and_wait(&mut self, wait: Duration) -> bool {
+        self.cancel();
+        let Some(worker) = self.worker.take() else {
+            return true;
+        };
+        let deadline = Instant::now() + wait;
+        while !worker.is_finished() && Instant::now() < deadline {
+            thread::sleep(STOP_POLL);
+        }
+        let finished = worker.is_finished();
+        if finished {
+            let _ = worker.join();
+        }
+        assert!(self.worker.is_none());
+        finished
     }
 
     pub fn hear(&mut self) -> Result<Heard> {
@@ -132,11 +188,9 @@ impl Shadow {
 
 impl Drop for Shadow {
     fn drop(&mut self) {
-        self.is_ended.store(true, Ordering::SeqCst);
-        let worker = self.worker.take();
+        let _ = self.stop_and_wait(SHADOW_STOP_WAIT);
         assert!(self.worker.is_none());
         assert!(self.is_ended.load(Ordering::SeqCst));
-        let _ = worker;
     }
 }
 
@@ -211,7 +265,7 @@ fn run_shadow(
     repo: &Repo,
     signal: &Arc<ShadowSignal>,
     is_ended: &Arc<AtomicBool>,
-    is_over: &Arc<AtomicBool>,
+    stop: &ShadowStop,
     lease: &ShadowLease,
 ) -> Result<bool> {
     assert!(repo.state_dir.is_absolute());
@@ -226,8 +280,8 @@ fn run_shadow(
         return Ok(false);
     };
     assert!(row.run > 0 && row.verify_ms > 0);
-    let stopped =
-        is_ended.load(Ordering::Acquire) || is_over.load(Ordering::Acquire) || repo.is_paused()?;
+    signal.clear_latch();
+    let stopped = is_ended.load(Ordering::Acquire) || stop.is_stopped() || repo.is_paused()?;
     let Some(window_ms) = check_admitted(machine, repo, signal, &budget, stopped, now)? else {
         return Ok(false);
     };
@@ -261,7 +315,7 @@ fn run_shadow(
         machine,
         repo,
         signal,
-        (is_ended, is_over),
+        (is_ended, stop),
         (lease, &check_home, &project),
         (&mut budget, prepared, copy_name),
     )
@@ -272,34 +326,65 @@ fn prelaunch_cancel(
     repo: &Repo,
     signal: &Arc<ShadowSignal>,
     is_ended: &Arc<AtomicBool>,
-    is_over: &Arc<AtomicBool>,
+    stop: &ShadowStop,
 ) -> Option<&'static str> {
-    signal.clear_latch();
-    let stopped = is_ended.load(Ordering::Acquire)
-        || is_over.load(Ordering::Acquire)
-        || repo.is_paused().unwrap_or(true);
     assert!(repo.state_dir.is_absolute());
+    let stopped =
+        is_ended.load(Ordering::Acquire) || stop.is_stopped() || repo.is_paused().unwrap_or(true);
     if stopped {
         return Some("stopped");
     }
+    let latched = signal.take_latched();
     let pressure = signal.snapshot();
-    let waiting = machine::waiting_check_tickets(machine).unwrap_or(1);
-    let pressured = pressure.queued_checks > 0 || pressure.due_recheck || waiting > 0;
-    assert!(!pressured || waiting > 0 || pressure.queued_checks > 0 || pressure.due_recheck);
+    if !shadow_pressure_fresh(pressure, signal.now_ms()) {
+        return Some("stale_pressure");
+    }
+    let (waiting, capacity_lost) =
+        machine::shadow_watch_room(machine, &repo.project()).unwrap_or((1, true));
+    let pressured = latched
+        || pressure.queued_checks > 0
+        || pressure.due_recheck
+        || waiting > 0
+        || capacity_lost;
+    assert!(
+        !pressured
+            || latched
+            || waiting > 0
+            || capacity_lost
+            || pressure.queued_checks > 0
+            || pressure.due_recheck
+    );
     pressured.then_some("preempted")
+}
+
+fn confirm_copy_gone(machine: &'static dyn Machine, copy_name: &str) -> bool {
+    assert!(copy_name.starts_with("temp-"));
+    let Ok(names) = machine::names(machine) else {
+        return false;
+    };
+    if !names.contains(&copy_name.to_owned()) {
+        return true;
+    }
+    let _ = Copy::known(machine, copy_name.to_owned()).end();
+    let _ = Copy::known(machine, copy_name.to_owned()).drop();
+    let Ok(after) = machine::names(machine) else {
+        return false;
+    };
+    assert!(after.len() <= names.len() + 1024);
+    !after.contains(&copy_name.to_owned())
 }
 
 fn execute_reserved(
     machine: &'static dyn Machine,
     repo: &Repo,
     signal: &Arc<ShadowSignal>,
-    (is_ended, is_over): (&Arc<AtomicBool>, &Arc<AtomicBool>),
+    (is_ended, stop): (&Arc<AtomicBool>, &ShadowStop),
     (lease, check_home, project): (&ShadowLease, &Path, &str),
     (budget, prepared, copy_name): (&mut ShadowBudget, PreparedShadow, String),
 ) -> Result<bool> {
     let key = (prepared.row.run, prepared.row.verify_ms, prepared.row.seat);
     let started = Instant::now();
-    if let Some(why) = prelaunch_cancel(machine, repo, signal, is_ended, is_over) {
+    if let Some(why) = prelaunch_cancel(machine, repo, signal, is_ended, stop) {
         let done_ms = now_ms()?;
         let actual_ms = shadow_occupancy_ms(started.elapsed().as_nanos());
         budget.settle(done_ms, actual_ms)?;
@@ -337,13 +422,13 @@ fn execute_reserved(
     });
     let cancel = watch_execution(
         (machine, repo, signal),
-        (is_ended, is_over),
+        (is_ended, stop),
         budget,
         (&exec, &copy_name, started),
     );
     let joined = exec.join();
-    if joined.is_err() {
-        let _ = Copy::known(machine, copy_name).drop();
+    if !confirm_copy_gone(machine, &copy_name) {
+        return Ok(false);
     }
     let done_ms = now_ms()?;
     let actual_ms = shadow_occupancy_ms(started.elapsed().as_nanos());
@@ -355,54 +440,80 @@ fn execute_reserved(
     Ok(true)
 }
 
+fn check_watch_cancel(
+    (machine, repo, signal): (&'static dyn Machine, &Repo, &Arc<ShadowSignal>),
+    (is_ended, stop): (&Arc<AtomicBool>, &ShadowStop),
+    budget: &ShadowBudget,
+    started: Instant,
+    deadline_ms: u64,
+) -> Option<ShadowCancel> {
+    assert!(deadline_ms > 0);
+    let now = now_ms().unwrap_or(0);
+    let pressure = signal.snapshot();
+    let (waiting_tickets, capacity_lost) =
+        machine::shadow_watch_room(machine, &repo.project()).unwrap_or((1, true));
+    let watch = ShadowWatch {
+        queued_checks: pressure.queued_checks,
+        due_recheck: pressure.due_recheck,
+        pressure_latched: signal.take_latched(),
+        waiting_tickets,
+        capacity_lost,
+        paused_or_stopped: is_ended.load(Ordering::Acquire)
+            || stop.is_stopped()
+            || repo.is_paused().unwrap_or(true),
+        higher_priority: crate::idle::has_hourly_due(repo).unwrap_or(false),
+        elapsed_ms: started.elapsed().as_millis() as u64,
+        deadline_ms,
+        rolling_shadow_ms: if now > 0 {
+            budget.rolling_ms(now, false).unwrap_or(u64::MAX)
+        } else {
+            u64::MAX
+        },
+        reserve_ms: SHADOW_RESERVE_MS,
+        check_window_ms: if now > 0 {
+            repo.shadow_check_window_ms(now).ok().flatten().unwrap_or(0)
+        } else {
+            0
+        },
+    };
+    assert_eq!(watch.reserve_ms, SHADOW_RESERVE_MS);
+    shadow_cancel(watch)
+}
+
 fn watch_execution(
     (machine, repo, signal): (&'static dyn Machine, &Repo, &Arc<ShadowSignal>),
-    (is_ended, is_over): (&Arc<AtomicBool>, &Arc<AtomicBool>),
+    (is_ended, stop): (&Arc<AtomicBool>, &ShadowStop),
     budget: &ShadowBudget,
     (exec, copy_name, started): (&JoinHandle<Observed>, &str, Instant),
 ) -> Option<ShadowCancel> {
     assert!(copy_name.starts_with("temp-"));
     let deadline_ms = SHADOW_TEST_SECS * 1000;
     let mut cancelled = None;
-    while !exec.is_finished() {
-        thread::sleep(POLL);
-        if exec.is_finished() {
-            break;
+    loop {
+        if !exec.is_finished() {
+            thread::sleep(POLL);
         }
-        let now = now_ms().unwrap_or(0);
-        let pressure = signal.snapshot();
-        let watch = ShadowWatch {
-            queued_checks: pressure.queued_checks,
-            due_recheck: pressure.due_recheck,
-            pressure_latched: signal.take_latched(),
-            waiting_tickets: machine::waiting_check_tickets(machine).unwrap_or(1),
-            paused_or_stopped: is_ended.load(Ordering::Acquire)
-                || is_over.load(Ordering::Acquire)
-                || repo.is_paused().unwrap_or(true),
-            higher_priority: crate::idle::has_hourly_due(repo).unwrap_or(false),
-            elapsed_ms: started.elapsed().as_millis() as u64,
-            deadline_ms,
-            rolling_shadow_ms: if now > 0 {
-                budget.rolling_ms(now, false).unwrap_or(u64::MAX)
-            } else {
-                u64::MAX
-            },
-            reserve_ms: SHADOW_RESERVE_MS,
-            check_window_ms: if now > 0 {
-                repo.shadow_check_window_ms(now).ok().flatten().unwrap_or(0)
-            } else {
-                0
-            },
-        };
-        if let Some(reason) = shadow_cancel(watch)
-            && cancelled.is_none()
+        let finished = exec.is_finished();
+        if cancelled.is_none()
+            && let Some(reason) = check_watch_cancel(
+                (machine, repo, signal),
+                (is_ended, stop),
+                budget,
+                started,
+                deadline_ms,
+            )
         {
             cancelled = Some(reason);
             is_ended.store(true, Ordering::SeqCst);
-            let name = copy_name.to_owned();
-            thread::spawn(move || {
-                let _ = Copy::known(machine, name).end();
-            });
+            if !finished {
+                let name = copy_name.to_owned();
+                thread::spawn(move || {
+                    let _ = Copy::known(machine, name).end();
+                });
+            }
+        }
+        if finished {
+            break;
         }
     }
     assert!(exec.is_finished());
