@@ -2,7 +2,7 @@ use super::*;
 use database::{Reader, rows};
 use line::{Body, Row};
 use symbiote_core::line::{Kind, Rank};
-use symbiote_core::pile::{LISTED_MAX, chunks};
+use symbiote_core::pile::{LISTED_MAX, Listed, chunks};
 pub use symbiote_core::schedule::Unfinished;
 use symbiote_core::schedule::{Counts, CutOff, Demand, Load, POOLS, Queues};
 use symbiote_core::{Severity, Stage};
@@ -27,7 +27,7 @@ impl Next {
         run: &Trace,
         plan: &Plan,
         snapshot: &Snapshot,
-    ) -> Result<()> {
+    ) -> Result<Vec<Listed>> {
         assert!(run.outcome.is_none());
         assert_eq!(run.run.base, plan.base);
         if let Step::Verify(fix) | Step::Review(fix) | Step::Publish(fix) = &self.step
@@ -41,10 +41,12 @@ impl Next {
             if drafts.saturating_sub(retries) >= usize::from(symbiote_core::REPAIRS_MAX)
                 || is_overspent(&repo.store().open()?, run.run.id, &self.step)?
             {
+                let rest = self.step.rest().to_vec();
                 self.step = Step::Stop(Outcome::NoRepair);
+                return Ok(rest);
             }
         }
-        Ok(())
+        Ok(vec![])
     }
 
     pub(crate) fn first(plan: &Plan, step: Step) -> Self {

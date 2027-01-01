@@ -28,6 +28,8 @@ pub(super) fn replay() -> Result<()> {
         last_round,
         || spent(Severity::Medium).context("a bug refused to the end"),
         || spent(Severity::High).context("a serious bug refused"),
+        interrupted_refusals,
+        approved_resets_refusals,
         || bug(Kind::Proof, false).context("a refused proof"),
         || bug(Kind::Bug, false).context("a refused bug"),
         || bug(Kind::Bug, true).context("a refused bug whose fix is merged"),
@@ -329,9 +331,8 @@ fn spent(harm: Severity) -> Result<()> {
 }
 
 fn returns(repo: &Repo, bug: Row) -> Result<()> {
-    assert_eq!(bug.after_ms, 0);
-    let run = row_of(repo, bug.id)?.run.context("no run")?;
-    resume::charge_run(repo, run, Severity::High.limit_nano_usd())?;
+    assert!(bug.after_ms > 0);
+    assert_eq!(bug.tries, 0);
     let delay = "SELECT json_quote(body ->> '$.rest_until_ms' - (run.record ->> '$.finished_ms'))
         FROM line JOIN run ON run.id = line.run WHERE line.id = ?1";
     assert_eq!(repo.read::<u64>(delay, [bug.id])?, [DAY_MS]);
@@ -720,5 +721,243 @@ fn kept_rest(repo: &Repo, id: u64, run: u64) -> Result<()> {
     let drop_twin = "DELETE FROM line WHERE id = (SELECT max(id) FROM line)
         AND kind = 'bug' AND outcome = 'duplicate'";
     assert_eq!(repo.write(drop_twin, [])?, 1);
+    Ok(())
+}
+
+struct StopAt<W> {
+    inner: W,
+    after: usize,
+    seen: usize,
+    no_repair: bool,
+}
+
+impl<W: Workers> Workers for StopAt<W> {
+    fn models(&self) -> &'static [&'static str] {
+        self.inner.models()
+    }
+    fn need(&self) -> f64 {
+        self.inner.need()
+    }
+    fn execute(
+        &mut self,
+        step: &Step,
+        plan: &Plan,
+        snapshot: &Snapshot,
+        sheet: &mut Sheet,
+    ) -> Result<Reply> {
+        if matches!(step, Step::Repair(_)) {
+            if self.seen >= self.after {
+                if self.no_repair {
+                    return Ok(Reply::Repair(None));
+                }
+                bail!("interrupted");
+            }
+            self.seen += 1;
+        }
+        self.inner.execute(step, plan, snapshot, sheet)
+    }
+}
+
+fn twist(case: Sample, nr: usize) -> Value {
+    assert!(nr > 0);
+    let mut fix = case.fix();
+    let twists = ".bind(null)".repeat(nr);
+    fix["edits"][0]["after"] = json!(format!("Math.min{twists}"));
+    assert_ne!(fix["edits"][0]["after"], case.before);
+    fix
+}
+
+fn run_alone<'a>(repo: &Repo, case: Sample, crew: Crew<'a>) -> Result<(Outcome, Crew<'a>)> {
+    let mut team = Team {
+        sandbox: Disposable::new(case)?,
+        model: crew,
+    };
+    let run = Controller {
+        repo,
+        options: hunting(0),
+        emit: &mut |_| {},
+    }
+    .continue_round(&mut team, (0, Held::new()), |_, _, held| {
+        pair::join(repo, held)
+    })?
+    .context("no work")?;
+    assert!(run.ticket.id > 0);
+    assert!(run.ticket.bug.is_some());
+    Ok((run.outcome, team.model))
+}
+
+fn cut_after_refusals(repo: &Repo, case: Sample, after: usize) -> Result<u64> {
+    assert!(after > 0 && after < usize::from(Severity::High.rounds()));
+    let mut crew = Crew::new(&[], "incomplete");
+    crew.severity = Some(Severity::High);
+    crew.fixes = (1..=after).rev().map(|nr| twist(case, nr)).collect();
+    let mut workers = StopAt {
+        inner: Team {
+            sandbox: Disposable::new(case)?,
+            model: crew,
+        },
+        after,
+        seen: 0,
+        no_repair: false,
+    };
+    let mut id = 0;
+    for _ in 0..3 {
+        let run = Controller {
+            repo,
+            options: hunting(0),
+            emit: &mut |_| {},
+        }
+        .continue_round(&mut workers, (0, Held::new()), |_, _, held| {
+            pair::join(repo, held)
+        })?
+        .context("no run")?;
+        assert_eq!(run.outcome, Outcome::Interrupted);
+        id = run.ticket.id;
+        wake(repo)?;
+    }
+    assert!(id > 0);
+    assert_eq!(workers.seen, after);
+    assert_eq!(repo.inspect(id, false)?["outcome"], "interrupted");
+    Ok(id)
+}
+
+fn interrupted_refusals() -> Result<()> {
+    let dir = tempdir()?;
+    let case = sample(Runtime::Bun);
+    let repo = init(dir.path(), case)?;
+    pair::waiting(&repo, case)?;
+    let mut found = resume::found(case, None)?;
+    found.harm = Some(Severity::High);
+    let bug = repo.add_row(&found.draft())?;
+    cut_after_refusals(&repo, case, 2)?;
+    let mid = row_of(&repo, bug)?;
+    assert_eq!(
+        (mid.state, mid.tries, mid.after_ms),
+        (Progress::Waiting, 1, 0)
+    );
+    assert_eq!(mid.bug()?.rest_until_ms, None);
+    let mut crew = Crew::new(&[], "incomplete");
+    crew.severity = Some(Severity::High);
+    crew.fixes = (3..=6).rev().map(|nr| twist(case, nr)).collect();
+    let (end, crew) = run_alone(&repo, case, crew)?;
+    assert_eq!((end, crew.fixes.len()), (Outcome::Rejected, 2));
+    let delay = "SELECT json_quote(body ->> '$.rest_until_ms' - (run.record ->> '$.finished_ms'))
+        FROM line JOIN run ON run.id = line.run WHERE line.id = ?1";
+    let parked = row_of(&repo, bug)?;
+    assert_eq!(
+        (parked.state, parked.tries, parked.takes),
+        (Progress::Waiting, 0, 1)
+    );
+    assert_eq!(parked.outcome, None);
+    assert!(parked.after_ms > 0);
+    assert_eq!(repo.read::<u64>(delay, [bug])?, [DAY_MS]);
+    assert_eq!(
+        repo.write("UPDATE line SET after_ms = 0 WHERE id = ?1", [bug])?,
+        1
+    );
+    let mut fresh = Crew::new(&[], "incomplete");
+    fresh.severity = Some(Severity::High);
+    fresh.fixes = (7..=11).rev().map(|nr| twist(case, nr)).collect();
+    let (end, fresh) = run_alone(&repo, case, fresh)?;
+    assert_eq!((end, fresh.fixes.len()), (Outcome::Rejected, 1));
+    assert_eq!(heard(&fresh, "repair", ".bind(null)").first(), Some(&true));
+    let again = row_of(&repo, bug)?;
+    assert_eq!(
+        (again.state, again.tries, again.takes),
+        (Progress::Waiting, 0, 2)
+    );
+    assert_eq!(again.outcome, None);
+    assert_eq!(repo.read::<u64>(delay, [bug])?, [2 * DAY_MS]);
+    let trace = repo.inspect(again.run.context("no run")?, false)?;
+    let stages = trace["stages"].as_array().context("no stages")?;
+    assert_eq!(
+        (&stages[0]["action"], &stages[0]["result"]),
+        (&json!("prove"), &json!("reproduced"))
+    );
+    assert_eq!(
+        stages.iter().filter(|s| s["action"] == "repair").count(),
+        usize::from(Severity::High.rounds())
+    );
+    Ok(())
+}
+
+fn go_stale(repo: &Repo, case: Sample, run: u64) -> Result<()> {
+    assert!(run > 0);
+    let moved = case
+        .source
+        .replace("Math.max(n, limit)", "Math.max(n, limit) + 0");
+    commit(repo, case.path, Some(&moved))?;
+    let mut host = rebase::MemHost::at(repo.base()?.head);
+    let mut settled = Value::Null;
+    for _ in 0..4 {
+        settled = repo.accept(run, || Ok(&mut host))?;
+        if settled["outcome"].is_string() {
+            break;
+        }
+    }
+    assert_eq!(settled["outcome"], "stale");
+    Ok(())
+}
+
+fn approved_resets_refusals() -> Result<()> {
+    let dir = tempdir()?;
+    let case = sample(Runtime::Bun);
+    let repo = init(dir.path(), case)?;
+    crate::delivery::preflight(&repo)?;
+    pair::waiting(&repo, case)?;
+    let mut found = resume::found(case, None)?;
+    found.harm = Some(Severity::High);
+    let bug = repo.add_row(&found.draft())?;
+    cut_after_refusals(&repo, case, 3)?;
+    let mid = row_of(&repo, bug)?;
+    assert_eq!(
+        (mid.state, mid.tries, mid.after_ms),
+        (Progress::Waiting, 1, 0)
+    );
+    let mut ok = Crew::new(&[], "supported");
+    ok.severity = Some(Severity::High);
+    ok.fixes = vec![twist(case, 5)];
+    let (end, _) = run_alone(&repo, case, ok)?;
+    assert_eq!(end, Outcome::Ready);
+    go_stale(&repo, case, row_of(&repo, bug)?.run.context("no run")?)?;
+    let stale = row_of(&repo, bug)?;
+    assert_eq!(
+        (stale.state, stale.tries, stale.after_ms),
+        (Progress::Waiting, 2, 0)
+    );
+    let mut third = Crew::new(&[], "incomplete");
+    third.severity = Some(Severity::High);
+    third.fixes = vec![twist(case, 6)];
+    let mut workers = StopAt {
+        inner: Team {
+            sandbox: Disposable::new(case)?,
+            model: third,
+        },
+        after: 1,
+        seen: 0,
+        no_repair: true,
+    };
+    let run3 = Controller {
+        repo: &repo,
+        options: hunting(0),
+        emit: &mut |_| {},
+    }
+    .continue_round(&mut workers, (0, Held::new()), |_, _, held| {
+        pair::join(&repo, held)
+    })?
+    .context("no third run")?;
+    assert_eq!((run3.outcome, workers.seen), (Outcome::NoRepair, 1));
+    let trace = repo.inspect(run3.ticket.id, false)?;
+    let stages = trace["stages"].as_array().context("no stages")?;
+    assert_eq!(
+        stages.iter().filter(|s| s["action"] == "repair").count(),
+        usize::from(Severity::High.rounds())
+    );
+    let open = row_of(&repo, bug)?;
+    assert_eq!(
+        (open.state, open.tries, open.after_ms),
+        (Progress::Waiting, 3, 0)
+    );
+    assert_eq!((open.outcome, open.bug()?.rest_until_ms), (None, None));
     Ok(())
 }

@@ -1720,9 +1720,9 @@ pub(super) fn capped_writer_round() -> Result<()> {
     assert_eq!(symbiote_core::economy::Books::default().last_round(), 0);
     let dir = tempdir()?;
     let repo = init(dir.path(), sample(Runtime::Bun))?;
-    let rounds = usize::from(Severity::High.rounds());
-    assert_eq!(rounds, 4);
-    seed_capped_history(&repo, rounds - 1)?;
+    let rounds = usize::from(Severity::Critical.rounds());
+    assert_eq!(rounds, 5);
+    seed_capped_history(&repo, usize::from(Severity::High.rounds()) - 1)?;
     let last = || -> Result<usize> {
         Ok(repo
             .plan(repo.discover(None)?, Runtime::Bun)?
@@ -1732,7 +1732,7 @@ pub(super) fn capped_writer_round() -> Result<()> {
     };
     assert_eq!(last()?, 3);
     let mut found = resume::found(sample(Runtime::Bun), None)?;
-    found.harm = Some(Severity::High);
+    found.harm = Some(Severity::Critical);
     let bug = repo.add_row(&found.draft())?;
     let patch = |nr| {
         let mut fix = sample(Runtime::Bun).fix();
@@ -1740,7 +1740,7 @@ pub(super) fn capped_writer_round() -> Result<()> {
         fix
     };
     let mut first = hunt::Crew::new(&[], "incomplete");
-    first.severity = Some(Severity::High);
+    first.severity = Some(Severity::Critical);
     first.fixes = (0..rounds).rev().map(patch).collect();
     let (end, first) = hunt::work_as(&repo, first)?;
     assert_eq!(end, Outcome::Rejected);
@@ -1752,7 +1752,7 @@ pub(super) fn capped_writer_round() -> Result<()> {
     );
     assert_eq!(last()?, 3);
     let mut second = hunt::Crew::new(&[], "incomplete");
-    second.severity = Some(Severity::High);
+    second.severity = Some(Severity::Critical);
     second.fixes = vec![json!({"unfixed": "blocked"}), patch(6), patch(5)];
     let (end, second) = hunt::work_as(&repo, second)?;
     assert_eq!(end, Outcome::NoRepair);
@@ -1768,7 +1768,7 @@ pub(super) fn capped_writer_round() -> Result<()> {
     )?;
     assert_eq!(state, [("waiting".into(), 2)]);
     let mut third = hunt::Crew::new(&[], "supported");
-    third.severity = Some(Severity::High);
+    third.severity = Some(Severity::Critical);
     third.fixes = vec![patch(7)];
     let (end, third) = hunt::work_as(&repo, third)?;
     assert_eq!(end, Outcome::Ready);

@@ -202,7 +202,7 @@ const BASICS: [Scene; 6] = [
     ("concurrent work", recovery::queue_replay),
 ];
 
-const SCENES: [Scene; 87] = [
+const SCENES: [Scene; 90] = [
     ("git objects", objects::replay),
     ("subprocess pipes", pipes::replay),
     ("broken base", broken_base::replay),
@@ -247,6 +247,12 @@ const SCENES: [Scene; 87] = [
     ("pile retry after a move", piles::urgent_requeue),
     ("pile retry during comparison", piles::changed_during_diff),
     ("parted review reasons", piles::parted_review_reasons),
+    ("parted refusal parks", piles::parted_refusal_parks),
+    ("mixed pile refused out", piles::mixed_pile_refused_out),
+    (
+        "refused pile stops on base move",
+        piles::refused_pile_base_move,
+    ),
     ("repair ways hidden from review", piles::ways),
     ("pipelining", pipeline::pipelining_and_recovery_replay),
     ("neighbours", near::neighbours),

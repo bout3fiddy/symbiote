@@ -22,6 +22,7 @@ use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::ControlFlow;
 use symbiote_core::line::{Kind, Order, Rank, Waiting};
+use symbiote_core::pile::Listed;
 use symbiote_core::schedule::{CutOff, Hunts, Pool, SLOTS, Slot, WORKERS_MAX};
 use symbiote_core::{Claim, Lens, Proof, Slice, Stage, Verdict};
 
@@ -413,7 +414,7 @@ impl<'a> Controller<'a> {
             return round.begin(self, rank, hunters, pass);
         }
         let resume = current.then_some(next).context("file rules changed");
-        let (plan, snapshot, next) = match resume.and_then(|next| self.again(&run, next)) {
+        let (plan, snapshot, next, rest) = match resume.and_then(|next| self.again(&run, next)) {
             Ok(rebuilt) => rebuilt,
             Err(error) => {
                 eprintln!("Run {id} can't go on: {error:#}");
@@ -433,6 +434,10 @@ impl<'a> Controller<'a> {
             row,
             supplied: None,
         };
+        if round.next.step.action().is_none() {
+            return Box::new(round).finish(self, &rest).map(Some);
+        }
+        assert!(rest.is_empty());
         Box::new(round).begin(self, rank, hunters, pass)
     }
 
@@ -504,7 +509,7 @@ impl<'a> Controller<'a> {
         Ok(done)
     }
 
-    fn again(&self, run: &Trace, next: Value) -> Result<(Plan, Snapshot, Next)> {
+    fn again(&self, run: &Trace, next: Value) -> Result<(Plan, Snapshot, Next, Vec<Listed>)> {
         assert!(run.outcome.is_none());
         assert!(run.run.id > 0);
         let mut next: Next = serde_json::from_value(next).context("saved by another version")?;
@@ -516,7 +521,7 @@ impl<'a> Controller<'a> {
         let known = row.as_ref().and_then(|row| row.bug().ok()?.claim.as_ref());
         let claim = next.step.claim().or(known);
         let (plan, snapshot) = self.rebuild(run, claim, next.hunter.as_deref())?;
-        next.check_fit(self.repo, run, &plan, &snapshot)?;
+        let mut rest = next.check_fit(self.repo, run, &plan, &snapshot)?;
         if next.attempts.is_renewed && !matches!(next.step, Step::Publish(_)) {
             ensure!(plan.kept_test.is_ok(), "missing proof on the new base");
         }
@@ -524,9 +529,12 @@ impl<'a> Controller<'a> {
             && next.attempts.retries.repairs >= next.step.severity().rounds()
             && !self.has_begun(run, &next.step, &plan)?
         {
+            if run.stages.iter().any(|s| s.action == Action::Repair) {
+                rest = next.step.rest().to_vec();
+            }
             next.step = Step::Stop(Outcome::NoRepair);
         }
-        Ok((plan, snapshot, next))
+        Ok((plan, snapshot, next, rest))
     }
 
     fn has_begun(&self, run: &Trace, step: &Step, plan: &Plan) -> Result<bool> {
@@ -948,22 +956,24 @@ fn evidence(db: &Saving<'_>, run: &Ticket, step: &Step) -> Result<()> {
 }
 
 fn is_overspent(db: &rusqlite::Connection, run: u64, next: &Step) -> Result<bool> {
-    use symbiote_core::bug::nano_usd;
+    use symbiote_core::bug::{is_refused_out, nano_usd};
     let Step::Repair(proof) = next else {
         return Ok(false);
     };
     let rest = next.rest().iter().map(|one| (one.run, &one.proof));
-    let (mut spent, mut limit) = (0, 0);
+    let (mut spent, mut limit, mut all_refused) = (0, 0, true);
     for (run, proof) in [(run, proof)].into_iter().chain(rest) {
         let run = journal::trace(db, run)?.context("missing trace")?;
         let bug = run.run.bug.context("repair without a bug")?;
         let runs = bugs::tried(db, &line::row(db, bug)?, &bugs::runs_on(db, bug)?)?;
         assert!(runs.iter().rev().skip(1).all(|run| run.outcome.is_some()));
+        let harm = proof.claim.severity.unwrap_or_default();
         spent += nano_usd(&runs);
-        limit += proof.claim.severity.unwrap_or_default().limit_nano_usd();
+        limit += harm.limit_nano_usd();
+        all_refused &= is_refused_out(&runs, harm);
     }
     assert!(limit > 0);
-    Ok(spent >= limit)
+    Ok(spent >= limit || all_refused)
 }
 
 impl Round {
@@ -1039,37 +1049,37 @@ impl Round {
         Ok(())
     }
 
-    fn renew(&mut self, controller: &Controller<'_>, can_ask: bool) -> Result<bool> {
+    fn renew(&mut self, controller: &Controller<'_>, can_ask: bool) -> Result<(bool, Vec<Listed>)> {
         if self.plan.update.is_some()
             || !matches!(self.next.step, Step::Verify(_) | Step::Repair(_))
         {
-            return Ok(false);
+            return Ok((false, vec![]));
         }
         let is_held = self.next.attempts.held.is_some();
         let (run, plan, snapshot) = match self.on_main(controller) {
             Ok(Some(moved)) => moved,
             Err(why) if is_held => return Err(why),
-            _ => return Ok(false),
+            _ => return Ok((false, vec![])),
         };
         let mut next = self.next.clone();
-        next.check_fit(controller.repo, &run, &plan, &snapshot)?;
+        let rest = next.check_fit(controller.repo, &run, &plan, &snapshot)?;
         let is_new = matches!(
             (&self.next.step, &next.step),
             (Step::Verify(_), Step::Repair(_))
         );
         if is_new && !is_held && !can_ask {
-            return Ok(false);
+            return Ok((false, vec![]));
         }
         self.next = next;
         if matches!(self.next.step, Step::Stop(_)) {
-            return Ok(false);
+            return Ok((false, rest));
         }
         let is_kept = plan.kept_test.is_ok();
         self.next.attempts.is_renewed |= is_kept;
         self.next.attempts.proves_again = true;
         assert_ne!(run.run.base, self.ticket.base);
         (self.ticket, self.plan, self.snapshot) = (run.run, plan, snapshot);
-        Ok(true)
+        Ok((true, vec![]))
     }
 
     fn on_main(&self, controller: &Controller<'_>) -> Result<Option<(Trace, Plan, Snapshot)>> {
@@ -1119,7 +1129,7 @@ impl Round {
         pass: &mut Pass,
     ) -> Result<Option<Turn>> {
         if self.next.step.action().is_none() {
-            return self.finish(controller).map(Some);
+            return self.finish(controller, &[]).map(Some);
         }
         let can_ask = controller.options.may_ask(rank);
         let is_open = |step: &Step| step.action().filter(|step| can_ask || step.is_free());
@@ -1129,13 +1139,14 @@ impl Round {
         }
         if self.is_outdated(controller.repo)? {
             self.next.step = Step::Stop(Outcome::Stale);
-            return self.finish(controller).map(Some);
+            return self.finish(controller, &[]).map(Some);
         }
-        let is_moved = self.renew(controller, can_ask)?;
+        let (is_moved, rest) = self.renew(controller, can_ask)?;
         let pruned = self.prune(controller.repo, models)?;
         if matches!(self.next.step, Step::Stop(_)) {
-            return self.finish(controller).map(Some);
+            return self.finish(controller, &rest).map(Some);
         }
+        assert!(rest.is_empty());
         let Some(action) = is_open(&self.next.step) else {
             return Ok(None);
         };
@@ -1290,7 +1301,7 @@ impl Round {
             }
         }
         match self.next.step {
-            Step::Stop(_) => self.finish(controller),
+            Step::Stop(_) => self.finish(controller, &[]),
             _ => Ok(Turn::Step(self)),
         }
     }
@@ -1771,16 +1782,20 @@ impl Round {
         Ok(run)
     }
 
-    fn finish(self: Box<Self>, controller: &mut Controller<'_>) -> Result<Turn> {
+    fn finish(self: Box<Self>, controller: &mut Controller<'_>, rest: &[Listed]) -> Result<Turn> {
         let (repo, id) = (controller.repo, self.ticket.id);
         let Step::Stop(outcome) = self.next.step else {
             anyhow::bail!("run {id} has another step to go")
         };
         assert_eq!(outcome == Outcome::Ready, self.ticket.proposal.is_some());
+        assert!(rest.is_empty() || outcome == Outcome::NoRepair);
         let run = repo.trace(id)?.context("missing trace")?;
         let (is_ready, policy) = (outcome == Outcome::Ready, repo.delivery_policy()?);
         let is_approved = is_ready && (policy.is_none() || run.can_be_sent());
         let run = repo.change(|db| {
+            if !rest.is_empty() {
+                self.spent(db, rest, false)?;
+            }
             if is_approved {
                 repo.approve(db, &run, policy)?;
             }

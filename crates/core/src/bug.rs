@@ -28,7 +28,7 @@ impl Severity {
         match self {
             Self::Low => 2,
             Self::Medium => 3,
-            Self::High => 8,
+            Self::High => 4,
             Self::Critical => 16,
         }
     }
@@ -50,7 +50,7 @@ const _: () = {
     assert!(Severity::Medium.rounds() == 3);
     assert!(Severity::Critical.rounds() == 5);
     assert!(Severity::Medium.refusals() == Severity::Medium.rounds() as usize);
-    assert!(Severity::High.refusals() == 2 * Severity::High.rounds() as usize);
+    assert!(Severity::High.refusals() == Severity::High.rounds() as usize);
     assert!(Severity::Critical.refusals() > Severity::High.refusals());
     assert!(Severity::Critical.limit_nano_usd() <= i64::MAX as u64);
     assert!(Severity::Low.limit_nano_usd() < NANO_USD_MAX);
@@ -67,6 +67,7 @@ pub struct Tried {
     pub refusals: usize,
     pub is_refused: bool,
     pub is_sent_back: bool,
+    pub is_approved: bool,
 }
 
 pub fn rests(outcome: Outcome) -> bool {
@@ -104,6 +105,22 @@ pub fn exhausted(runs: &[Tried], harm: Severity) -> bool {
     conflicts >= usize::from(crate::REPAIRS_MAX) || nano_usd(runs) >= harm.limit_nano_usd()
 }
 
+pub fn is_refused_out(runs: &[Tried], harm: Severity) -> bool {
+    assert!(harm.refusals() > 0);
+    let Some(last) = runs.last() else {
+        return false;
+    };
+    let mut refusals: usize = 0;
+    for run in runs.iter().rev() {
+        refusals = refusals.saturating_add(run.refusals);
+        if run.is_approved {
+            break;
+        }
+    }
+    assert!(refusals >= last.refusals);
+    last.outcome.is_none_or(rests) && !last.is_sent_back && refusals >= harm.refusals()
+}
+
 pub fn closes(is_reported: bool, runs: &[Tried], harm: Severity) -> Option<Outcome> {
     let is_done = |run: &Tried| run.outcome.is_some_and(|end| end != Outcome::Ready);
     assert!(runs.iter().rev().skip(1).all(is_done));
@@ -127,10 +144,8 @@ pub fn closes(is_reported: bool, runs: &[Tried], harm: Severity) -> Option<Outco
         .count();
     assert!(rounds <= runs.len());
     let extra = usize::from(runs.iter().any(|run| run.is_sent_back && !moved(run)));
-    let refusals: usize = runs.iter().map(|run| run.refusals).sum();
-    let is_sent_back = runs.last().is_some_and(|run| run.is_sent_back);
     let is_given_up = rounds >= usize::from(harm.rounds()) + extra
-        || rests(last) && !is_sent_back && refusals >= harm.refusals()
+        || is_refused_out(runs, harm)
         || exhausted(runs, harm);
     (is_settled || is_given_up).then_some(last)
 }

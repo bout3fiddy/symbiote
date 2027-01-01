@@ -1222,13 +1222,15 @@ fn reused(repo: &Repo, id: u64) -> Result<()> {
 }
 
 fn after_the_limit(mut spent: symbiote_core::bug::Tried, harm: Severity) {
-    use symbiote_core::bug::{Tried, closes};
+    use symbiote_core::bug::{Tried, closes, is_refused_out};
     assert_eq!(spent.refusals, harm.refusals());
+    assert!(!is_refused_out(&[], harm));
     spent.outcome = Some(Outcome::Rejected);
     let next = |outcome, is_sent_back| Tried {
         outcome: Some(outcome),
         refusals: 0,
         is_sent_back,
+        is_approved: false,
         ..spent
     };
     let conflicts = [next(Outcome::Stale, true); symbiote_core::REPAIRS_MAX as usize];
@@ -1244,6 +1246,31 @@ fn after_the_limit(mut spent: symbiote_core::bug::Tried, harm: Severity) {
         let end = closes(false, &runs[..], harm);
         assert_eq!(end.is_none(), harm > Severity::Low, "{harm:?} {outcome:?}");
     }
+    let prior = Tried {
+        outcome: Some(Outcome::Interrupted),
+        refusals: harm.refusals() - 1,
+        ..next(Outcome::Interrupted, false)
+    };
+    let approved = Tried {
+        is_approved: true,
+        ..next(Outcome::Stale, false)
+    };
+    let one = Tried {
+        refusals: 1,
+        ..next(Outcome::Rejected, false)
+    };
+    assert!(is_refused_out(&[prior, one], harm));
+    assert!(!is_refused_out(&[prior, approved, one], harm));
+    let late = Tried {
+        refusals: harm.refusals(),
+        is_approved: true,
+        ..next(Outcome::Rejected, false)
+    };
+    assert!(is_refused_out(&[late], harm));
+    let mut in_flight = one;
+    in_flight.outcome = None;
+    assert!(is_refused_out(&[prior, in_flight], harm));
+    assert!(!is_refused_out(&[prior, approved, in_flight], harm));
 }
 
 pub(super) fn judged() -> Result<()> {
@@ -1262,6 +1289,7 @@ pub(super) fn judged() -> Result<()> {
             refusals: 0,
             is_refused: false,
             is_sent_back: false,
+            is_approved: false,
         };
         assert_eq!(closes(false, &[attempt], harm), None);
         attempt.nano_usd += 1;

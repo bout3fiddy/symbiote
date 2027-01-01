@@ -8,7 +8,7 @@ use crate::fuse::{self, SAVES_MAX};
 use symbiote_core::pile::{Left, Part, Tie, Why};
 use symbiote_core::schedule::{Batch, Places};
 use symbiote_core::{Edit, FileEdit, Observation, REPLAYS, Severity, model_family};
-use symbiote_engine::line::{Files, Place};
+use symbiote_engine::line::{Files, Place, Progress};
 use symbiote_engine::{Check, Meter, Shown, Task};
 use symbiote_providers::catalog::MODELS;
 
@@ -45,6 +45,7 @@ struct Hands {
     is_mended: bool,
     is_split: bool,
     is_hard: bool,
+    no_repair: Option<usize>,
     proves_again: bool,
     seen: Seen,
     drafts: usize,
@@ -489,6 +490,7 @@ impl Workers for Hands {
                 sheet.meter = votes(None);
                 Reply::Judge(!self.rejects)
             }
+            Step::Repair(_) if self.no_repair == Some(self.drafts) => Reply::Repair(None),
             Step::Repair(_) if self.chunks => {
                 let mut reply = self.draft(&titles, &snapshot.source, sheet)?;
                 let Reply::Repair(Some(edit)) = &mut reply else {
@@ -1848,6 +1850,210 @@ fn each_spent() -> Result<()> {
             _ => vec![Outcome::Landed],
         };
         assert_eq!(ends, due, "a third draft in one run");
+    }
+    Ok(())
+}
+
+fn refuse_alone(
+    repo: &Repo,
+    source: &str,
+    title: &'static str,
+    peer: &'static str,
+    count: usize,
+) -> Result<u64> {
+    assert!(count == 3 || count == 4);
+    assert_ne!(title, peer);
+    let hold = symbiote_engine::now_ms()? + symbiote_core::pace::DAY_MS;
+    let hold_others = "UPDATE line SET after_ms = ?1
+        WHERE kind = 'bug' AND state = 'waiting' AND words <> ?2";
+    assert_eq!(repo.write(hold_others, (hold, title))?, 1);
+    tell(repo, source, &[(peer, Severity::High)])?;
+    prove(repo, &mut Hands::default(), 2)?;
+    let mut hands = Hands {
+        is_hard: true,
+        no_repair: (count == 3).then_some(3),
+        ..picky(&[title, peer], count)
+    };
+    let mut controller = Controller {
+        repo,
+        options: hunting(0),
+        emit: &mut |_| {},
+    };
+    let run = controller.round(&mut hands)?.context("missing run")?;
+    let due = [Outcome::NoRepair, Outcome::Rejected][usize::from(count == 4)];
+    assert_eq!(run.outcome, due);
+    let row = listed(repo, Kind::Bug)?
+        .into_iter()
+        .find(|row| row.words == title)
+        .context("missing bug")?;
+    if count == 3 {
+        assert_eq!(
+            (row.state, row.tries, row.after_ms),
+            (Progress::Waiting, 1, 0)
+        );
+        assert_eq!(row.bug()?.rest_until_ms, None);
+    } else {
+        assert_eq!((row.state, row.tries, row.takes), (Progress::Waiting, 0, 1));
+        assert!(row.after_ms > 0 && row.bug()?.rest_until_ms.is_some());
+        let open = "UPDATE line SET tries = 1, after_ms = 0,
+            body = json_remove(body, '$.rest_until_ms') WHERE id = ?1";
+        assert_eq!(repo.write(open, [row.id])?, 1);
+    }
+    let drop_peer = "UPDATE line SET state = 'done', outcome = 'declined'
+        WHERE kind = 'bug' AND words = ?1 AND state <> 'done'";
+    assert_eq!(repo.write(drop_peer, [peer])?, 1);
+    let release = "UPDATE line SET after_ms = 0
+        WHERE kind = 'bug' AND state = 'waiting' AND words <> ?1";
+    assert_eq!(repo.write(release, [title])?, 1);
+    Ok(row.id)
+}
+
+pub(super) fn parted_refusal_parks() -> Result<()> {
+    let bugs = [("one", Severity::High), ("two", Severity::High)];
+    for (old, refuses) in [
+        ("one", &["one"][..]),
+        ("two", &["two"][..]),
+        ("one", &["one", "two"][..]),
+    ] {
+        let dir = tempdir()?;
+        let repo = project(dir.path(), MANY, &bugs)?;
+        let old_id = refuse_alone(&repo, MANY, old, "three", 3)?;
+        prove(&repo, &mut Hands::default(), 2)?;
+        let mut hands = Hands {
+            is_hard: true,
+            drafts: 4,
+            ..picky(refuses, 1)
+        };
+        drive(&repo, &mut hands)?;
+        if refuses.len() == 2 {
+            let piles = repo.piles()?.piles;
+            assert_eq!(piles.len(), 1);
+            assert_eq!((piles[0].why, piles[0].bugs.len()), (Why::Early, 1));
+            tell(&repo, MANY, &[("four", Severity::Low)])?;
+            drive(&repo, &mut hands)?;
+        }
+        let rows = listed(&repo, Kind::Bug)?;
+        let parked = rows
+            .iter()
+            .find(|r| r.id == old_id)
+            .context("missing old")?;
+        let young = rows
+            .iter()
+            .find(|r| r.id != old_id && matches!(r.words.as_str(), "one" | "two"))
+            .context("missing young")?;
+        assert_eq!(
+            (parked.state, parked.tries, parked.takes),
+            (Progress::Waiting, 0, 1)
+        );
+        assert_eq!(parked.outcome, None);
+        assert!(parked.after_ms > 0 && parked.bug()?.rest_until_ms.is_some());
+        assert_eq!(young.outcome, Some(Outcome::Landed));
+        if refuses.len() == 2 {
+            assert_eq!(work_seen(&hands), [round_of(2), round_of(2)].concat());
+        } else {
+            assert_eq!(work_seen(&hands), [round_of(2), vec![(Verify, 1)]].concat());
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn mixed_pile_refused_out() -> Result<()> {
+    let bugs = [("one", Severity::High), ("two", Severity::High)];
+    for both_old in [false, true] {
+        let dir = tempdir()?;
+        let repo = project(dir.path(), MANY, &bugs)?;
+        refuse_alone(&repo, MANY, "one", "three", 4)?;
+        if both_old {
+            refuse_alone(&repo, MANY, "two", "four", 4)?;
+        }
+        prove(&repo, &mut Hands::default(), 2)?;
+        let mut hands = Hands {
+            fails_first: true,
+            drafts: 5,
+            ..Hands::default()
+        };
+        drive(&repo, &mut hands)?;
+        if !both_old {
+            let due = [vec![(Repair, 2), (Verify, 2)], round_of(2)].concat();
+            assert_eq!(work_seen(&hands), due);
+            for bug in listed(&repo, Kind::Bug)? {
+                if matches!(bug.words.as_str(), "one" | "two") {
+                    assert_eq!(bug.outcome, Some(Outcome::Landed), "{}", bug.words);
+                }
+            }
+        } else {
+            assert_eq!(work_seen(&hands), [(Repair, 2), (Verify, 2)]);
+            for bug in listed(&repo, Kind::Bug)? {
+                if matches!(bug.words.as_str(), "one" | "two") {
+                    assert_eq!(
+                        (bug.state, bug.tries, bug.outcome),
+                        (Progress::Waiting, 0, None)
+                    );
+                    assert!(bug.after_ms > 0 && bug.bug()?.rest_until_ms.is_some());
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn refused_pile_base_move() -> Result<()> {
+    let bugs = [("one", Severity::High), ("two", Severity::High)];
+    for reloaded in [false, true] {
+        let dir = tempdir()?;
+        let repo = project(dir.path(), MANY, &bugs)?;
+        refuse_alone(&repo, MANY, "one", "three", 4)?;
+        refuse_alone(&repo, MANY, "two", "four", 4)?;
+        prove(&repo, &mut Hands::default(), 2)?;
+        let mut hands = Hands {
+            drafts: 5,
+            ..Hands::default()
+        };
+        let mut held = Held::new();
+        let mut moved = false;
+        let mut controller = Controller {
+            repo: &repo,
+            options: hunting(0),
+            emit: &mut |_| {},
+        };
+        for _ in 0..STEPS_MAX {
+            if !moved && hands.seen.last() == Some(&(Repair, 2)) {
+                let text = MANY.replace("export const one = 1", "export const one = 11");
+                commit(&repo, "range.ts", Some(&text))?;
+                if reloaded {
+                    held.clear();
+                }
+                moved = true;
+            }
+            let Some(task) = controller.pick(&mut held, MODELS)? else {
+                break;
+            };
+            let run = task.run;
+            match controller.work(task, &mut hands)? {
+                ControlFlow::Continue(round) => drop(held.insert(run, Some(round))),
+                ControlFlow::Break(_) => drop(held.remove(&run)),
+            }
+        }
+        assert!(moved);
+        assert_eq!(work_seen(&hands), [(Repair, 2)]);
+        assert!(repo.piles()?.piles.is_empty());
+        assert!(repo.unfinished()?.is_empty());
+        let mut checked = 0;
+        for bug in listed(&repo, Kind::Bug)? {
+            if matches!(bug.words.as_str(), "one" | "two") {
+                assert_eq!(
+                    (bug.state, bug.tries, bug.outcome),
+                    (Progress::Waiting, 0, None)
+                );
+                assert!(bug.after_ms > 0 && bug.bug()?.rest_until_ms.is_some());
+                let trace = repo.inspect(bug.run.context("no run")?, false)?;
+                assert_eq!(trace["outcome"], "no_repair");
+                let stages = trace["stages"].as_array().context("no stages")?;
+                assert!(stages.iter().any(|s| s["action"] == "repair"));
+                checked += 1;
+            }
+        }
+        assert_eq!(checked, 2);
     }
     Ok(())
 }

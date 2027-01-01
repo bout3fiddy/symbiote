@@ -6,9 +6,9 @@ use anyhow::{Context, Result, ensure};
 use rusqlite::Connection;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
-use symbiote_core::bug::{Tried, closes, exhausted, is_miss, rests};
+use symbiote_core::bug::{Tried, closes, exhausted, is_miss, is_refused_out, rests};
 use symbiote_core::line::LOOKS_MAX;
-use symbiote_core::{Feedback, Outcome, Reply, Severity};
+use symbiote_core::{Action, Feedback, Outcome, Reply, Severity};
 
 const REFUSALS_MAX: usize = 8;
 const FINDER: &str = "SELECT above.record FROM line JOIN line AS above ON above.id = line.parent
@@ -100,6 +100,7 @@ pub(crate) fn tried(db: &Connection, row: &Row, runs: &[Trace]) -> Result<Vec<Tr
         refusals: run.refusals(),
         is_refused: run.refusal().is_some() || run.is_overtaken(),
         is_sent_back: run.delivery.as_ref().is_some_and(|end| end.is_sent_back),
+        is_approved: run.approved(Action::Review).is_some(),
     });
     let mut tried = Vec::from_iter(tried);
     assert_eq!(tried.len(), runs.len());
@@ -168,7 +169,7 @@ pub(crate) fn settle(db: &Saving<'_>, bug: u64, run: u64) -> Result<()> {
     let tried = tried(db, &row, &runs)?;
     let retry = rests(last) || matches!(last, Outcome::Interrupted | Outcome::Stale);
     let end = if may_rest && retry {
-        if exhausted(&tried, severity) {
+        if exhausted(&tried, severity) || is_refused_out(&tried, severity) {
             line::rest_bug(db, &row, trace.finished_ms.context("unfinished run")?)?;
             return answer(db, bug);
         }
