@@ -630,7 +630,7 @@ pub(super) fn empty() -> Result<()> {
         Some(Outcome::NoFinding)
     );
     assert!(crew.model.hunts.is_empty());
-    assert_eq!(crew.model.asked[0].model, KIMI);
+    assert!(strongest(MODELS, tier).contains(&crew.model.asked[0].model.as_str()));
     assert!(listed(&repo, Kind::Bug)?.is_empty());
     let map = repo.search_map(&plan)?;
     let row = map

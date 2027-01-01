@@ -338,7 +338,7 @@ pub(crate) struct History {
     pub standings: symbiote_core::standing::Standings,
     pub economy: symbiote_core::economy::Economy,
     pub searches: symbiote_core::economy::Searches,
-    pub looks: Vec<(String, Option<symbiote_core::Severity>, f64)>,
+    pub looks: Vec<(String, Option<symbiote_core::Severity>, u64, f64)>,
     pub signals: BTreeMap<String, Signals>,
     pub refusals: Vec<String>,
     pub quick: BTreeMap<String, Quick>,

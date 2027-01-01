@@ -332,13 +332,14 @@ impl Survey {
             .maps
             .into_iter()
             .filter_map(|(id, model, weight)| {
-                let judges = &results.totals.get(&id)?.judges;
-                let grade = judges
+                let total = results.totals.get(&id)?;
+                let grade = total
+                    .judges
                     .iter()
                     .filter_map(|id| self.grades.get(id))
                     .copied()
                     .max();
-                Some((model, grade, weight))
+                Some((model, grade, total.cost, weight))
             })
             .collect();
         let hunts = self.hunts.into_iter();
@@ -346,7 +347,7 @@ impl Survey {
         history.lens = Lens::choose(self.seed, hunts);
         history.searches = results.searches;
         assert!(history.looks.len() <= count);
-        assert!(history.looks.iter().all(|(_, _, weight)| *weight <= 1.0));
+        assert!(history.looks.iter().all(|(_, _, _, weight)| *weight <= 1.0));
         Ok(())
     }
 }

@@ -267,10 +267,17 @@ fn witnessed(plan: &Plan, data: &mut Value, messages: &[Message]) -> Result<()> 
 fn failed(messages: &[Message], command: &str) -> bool {
     assert!(!messages.is_empty());
     assert!(!command.is_empty());
-    let Some(Message::Tool { id, content }) = messages.last() else {
+    let Some(end) = messages
+        .iter()
+        .rposition(|message| !exchange::is_wrap_notice(message))
+    else {
         return false;
     };
-    let calls = messages.iter().rev().find_map(|message| match message {
+    let shown = &messages[..=end];
+    let Some(Message::Tool { id, content }) = shown.last() else {
+        return false;
+    };
+    let calls = shown.iter().rev().find_map(|message| match message {
         Message::Calls { calls, .. } => Some(calls),
         _ => None,
     });

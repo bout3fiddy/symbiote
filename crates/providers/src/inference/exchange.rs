@@ -49,6 +49,8 @@ const _: () = {
     assert!(TOOL_BATCH_MAX <= TOOL_CALLS_MAX);
     assert!(SPARES_MAX < MODELS.len());
     assert!(CONTEXT_WRAP_BYTES < CONTEXT_BYTES_MAX);
+    assert!(MAP_WARN_BYTES < CONTEXT_WARN_BYTES);
+    assert!(MAP_WARN_TURNS < TURNS_MAX / 4 * 3);
     assert!(TURNS_END < 2 * TURNS_MAX);
     assert!(ROOM_BYTES < CONTEXT_WRAP_BYTES);
     let slack_max = REUSED_BYTES_MAX - (CONTEXT_WRAP_BYTES - ROOM_BYTES);
@@ -60,6 +62,8 @@ const TURNS_END: usize = TURNS_MAX + CORRECTIONS_MAX * (1 + LATE_REPLIES);
 const BATCH_BYTES_MAX: usize = CONTEXT_BYTES_MAX - 24 * 1024;
 const ECHO_BYTES_MAX: usize = CONTEXT_WRAP_BYTES - 32 * 1024;
 const CONTEXT_WARN_BYTES: usize = CONTEXT_WRAP_BYTES / 4 * 3;
+const MAP_WARN_BYTES: usize = CONTEXT_WRAP_BYTES / 2;
+const MAP_WARN_TURNS: usize = TURNS_MAX / 2;
 const REUSED_BYTES_MAX: usize = 1280 * 1024;
 const ROOM_BYTES: usize = 384 * 1024;
 const CALL_HEADER_BYTES: usize = 128;
@@ -80,6 +84,8 @@ const FINISH: &str = "You are out of turns or context. Reply now with ONLY the f
     JSON object from what you already know. Do not run anything more.";
 const WARN: &str = "are left in this conversation. Finish what matters most, and keep enough of \
     both for your final required JSON answer.";
+const MAP_WARN: &str = "Stop reading new areas. Take your strongest suspicion, write its test and \
+    run it now. Read on only for what that test needs.";
 const ABSTAIN: &str = "Your reply held no answer, and the tool is off now. Do not start over: \
     conclude from what you worked out above. Reply now with ONLY the final required raw JSON \
     object. Abstain if unsure.";
@@ -198,6 +204,12 @@ fn opening(prefix: String, stage: &Value, id: &str) -> Vec<Message> {
 
 pub(super) fn can_resume(error: &anyhow::Error) -> bool {
     error.is::<BudgetStop>() || error.is::<Unavailable>()
+}
+
+pub(super) fn is_wrap_notice(message: &Message) -> bool {
+    assert!(!MAP_WARN.is_empty());
+    assert!(!FINISH.is_empty());
+    matches!(message, Message::User(text) if text == MAP_WARN || text == FINISH)
 }
 
 pub(super) fn is_spent(origin: &Origin, who: &str) -> Result<bool> {
@@ -789,8 +801,9 @@ impl Conversation {
         assert!(message_bytes <= CONTEXT_BYTES_MAX);
         let mut attempts = Attempts::default();
         let (mut call, mut asked) = (self.call(task.id), Instant::now());
+        let is_map = super::context::map(task.plan).is_some();
         for _ in 0..ATTEMPTS_MAX {
-            self.wrap_up(message_bytes);
+            self.wrap_up(message_bytes, is_map);
             let keep = |reply: &Response| task.keep(self, reply);
             let request = self.request(task, profile, &keep);
             call.assigned = (self.effort != request.effort).then_some(self.effort);
@@ -843,15 +856,33 @@ impl Conversation {
         is_changed
     }
 
-    fn wrap_up(&mut self, bytes: usize) {
+    fn wrap_up(&mut self, bytes: usize, is_map: bool) {
         let turn = self.turns;
         assert!(turn <= TURNS_END);
+        let warn_bytes = if is_map {
+            MAP_WARN_BYTES
+        } else {
+            CONTEXT_WARN_BYTES
+        };
+        let warn_turns = if is_map {
+            MAP_WARN_TURNS
+        } else {
+            TURNS_MAX / 4 * 3
+        };
         if !self.forced && (turn >= TURNS_MAX || bytes >= CONTEXT_WRAP_BYTES) {
             self.finish();
-        } else if !self.warned && (bytes >= CONTEXT_WARN_BYTES || turn >= TURNS_MAX / 4 * 3) {
+        } else if !self.forced
+            && !self.warned
+            && (!is_map || turn > 0)
+            && (bytes >= warn_bytes || turn >= warn_turns)
+        {
             self.warned = true;
-            let room = CONTEXT_WRAP_BYTES.saturating_sub(bytes) / 1024;
-            let left = format!("{} turns and {room} KB {WARN}", TURNS_MAX - turn);
+            let left = if is_map {
+                MAP_WARN.into()
+            } else {
+                let room = CONTEXT_WRAP_BYTES.saturating_sub(bytes) / 1024;
+                format!("{} turns and {room} KB {WARN}", TURNS_MAX - turn)
+            };
             self.messages.push(Message::User(left));
         }
         assert!(turn < TURNS_MAX || self.forced);

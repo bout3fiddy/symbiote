@@ -7,13 +7,15 @@ the last 64 commits. Looks count searches, models counts distinct readers, and l
 day of the latest search. Bug counts give severity, kind and outcome. Interface lines list folder
 pairs that changed together in recent commits. Many bugs can simply mean many searches. Avoid known
 work. Before your first tool call, say briefly where you will look and why. Include an area with
-no recorded bugs whenever possible, especially one nobody has searched. Follow real usage across
-files. Check the intended result against documentation, tests and callers. Cite what a user loses.
+no recorded bugs whenever possible, especially one nobody has searched. Take one route at a time
+through real usage: name the suspicion and test it before you open another area. Check the intended
+result against documentation, tests and callers. Cite what a user loses.
 
-Use path only as an example of where a test goes. Choose target from the project. Write one
-deterministic test beside target as probe_path is named beside path. Use the project's own code,
-unchanged. Follow probe_format. Run probe_command for that test alone as your final tool call.
-Report only an assertion you saw fail. The machine repeats it on a clean copy.
+Use path only as an example of where a test goes. Choose target from the project. You may run
+preliminary tests as you explore, then write one deterministic test beside target as probe_path is
+named beside path. Use the project's own code, unchanged. Follow probe_format. Run probe_command
+for that test alone as your final tool call. Report only an assertion you saw fail. The machine
+repeats it on a clean copy.
 
 Return double-quoted JSON. If nothing holds, return {"finding":null,"covered":"where and why"}.
 Otherwise return {"finding":{"kind":"bug","title":"one line","severity":"critical|high|medium|low",

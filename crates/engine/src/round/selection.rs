@@ -213,12 +213,13 @@ impl Grant {
         use symbiote_core::standing::{Seat, Standings, Truth};
         let top = strongest(hunters, self.tier);
         let mut rank = Standings::default();
-        for (model, grade, weight) in &ground.history()?.looks {
+        for (model, grade, cost, weight) in &ground.history()?.looks {
             let won = *grade >= Some(symbiote_core::Severity::High);
             rank.tried(Action::Hunt, model, Truth::Shown(won), won, *weight);
+            rank.spent(Action::Hunt, model, *cost, *weight);
         }
         let model = rank
-            .pick(Action::Hunt, Seat::Known, &top, &[])
+            .pick(Action::Hunt, Seat::Trial, &top, &[])
             .context("no hunter")?;
         assert!(top.contains(&model));
         assert!(ground.general()?.basis.is_none());
