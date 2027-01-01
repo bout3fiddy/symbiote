@@ -399,7 +399,7 @@ impl Cut {
         assert!(meter.calls.iter().all(|call| call.calls.is_empty()));
     }
 
-    fn label(&self, nr: usize) -> &'static str {
+    pub(super) fn label(&self, nr: usize) -> &'static str {
         assert!(nr <= self.whole.rest().len());
         assert!(!self.refused.is_empty());
         let is_refused = self.refused.contains(&nr);

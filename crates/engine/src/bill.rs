@@ -91,7 +91,7 @@ impl Repo {
     pub fn enter(&self, run: u64, bills: &[Bill]) -> Result<Vec<u64>> {
         assert!(bills.iter().all(|bill| bill.run == run));
         assert!(bills.is_sorted_by_key(|bill| bill.id));
-        self.change(|db| {
+        let entered = self.change(|db| {
             let mut trace = journal::trace(db, run)?.context("unknown run")?;
             let is_sound = trace.reseal(db).is_ok_and(|seal| seal == trace.seal);
             let (mut entered, mut is_changed) = (vec![], false);
@@ -113,6 +113,25 @@ impl Repo {
             }
             assert!(entered.len() <= bills.len());
             Ok(entered)
-        })
+        })?;
+        if let Some(sender) = &self.shadow
+            && !entered.is_empty()
+        {
+            let items: Vec<_> = bills
+                .iter()
+                .filter(|bill| entered.contains(&bill.id))
+                .map(|bill| crate::shadow::BilledItem {
+                    id: bill.id,
+                    attempt: bill.attempt,
+                    exact_nano_usd: bill.charge.nano_usd(),
+                })
+                .collect();
+            if !items.is_empty() {
+                sender.send(crate::shadow::ShadowEvent::Billed(
+                    crate::shadow::BilledEvent { run, items },
+                ));
+            }
+        }
+        Ok(entered)
     }
 }

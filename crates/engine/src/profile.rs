@@ -91,6 +91,18 @@ pub struct Recipe {
     pub is_patient: bool,
 }
 
+impl Recipe {
+    pub fn shadow_digest(&self) -> Result<String> {
+        use sha2::{Digest, Sha256};
+        let pytest = self.pytest.digest_value()?;
+        let payload = serde_json::to_vec(&(self, &self.build, self.is_patient, pytest))?;
+        assert!(!payload.is_empty());
+        let hash = format!("{:x}", Sha256::digest(&payload));
+        assert_eq!(hash.len(), 64);
+        Ok(hash)
+    }
+}
+
 const SETUP_COMMANDS_MAX: usize = 6;
 const CHECK_COMMANDS_MAX: usize = 8;
 const ARGUMENTS_MAX: usize = 64;

@@ -2,6 +2,7 @@ use crate::inference::shown;
 use crate::machine::{Copy, Limits, Machine, base, names, passing};
 use crate::replay::{self, Heard, Key, Replay, Work};
 use crate::sandbox::Unavailable;
+use crate::shadow::{self, Heard as ShadowHeard, Shadow};
 use anyhow::{Result, anyhow};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -11,6 +12,7 @@ use symbiote_engine::callback::Answer;
 use symbiote_engine::line::Find;
 use symbiote_engine::process::{KILLED, TIMED_OUT};
 use symbiote_engine::replay::SKIP_MAX;
+use symbiote_engine::shadow::ShadowSignal;
 use symbiote_engine::{Repo, Runtime};
 
 const DEADLINE: Duration = Duration::from_secs(240);
@@ -39,30 +41,49 @@ pub struct Idle {
 struct Keep {
     idle: Option<Idle>,
     replay: Option<Replay>,
+    shadow: Option<Shadow>,
     held: Option<Box<Work>>,
     deferred: Vec<Key>,
     hourly_after: Instant,
     replay_after: Instant,
+    shadow_after: Instant,
     spare_after: Instant,
     said: String,
+    signal: Option<Arc<ShadowSignal>>,
+    stop_flag: Arc<AtomicBool>,
 }
 
 impl Keep {
-    fn new() -> Self {
+    fn new(signal: Option<Arc<ShadowSignal>>, stop_flag: Arc<AtomicBool>) -> Self {
         let now = Instant::now();
         let state = Self {
             idle: None,
             replay: None,
+            shadow: None,
             held: None,
             deferred: vec![],
             hourly_after: now,
             replay_after: now,
+            shadow_after: now,
             spare_after: now,
             said: String::new(),
+            signal,
+            stop_flag,
         };
-        assert!(state.idle.is_none() && state.replay.is_none());
+        assert!(state.active_lanes() == 0);
         assert!(state.held.is_none() && state.deferred.is_empty());
         state
+    }
+
+    fn active_lanes(&self) -> usize {
+        let count = usize::from(self.idle.is_some())
+            + usize::from(self.replay.is_some())
+            + usize::from(self.shadow.is_some());
+        assert!(count <= 1);
+        assert!(
+            count == 0 || self.idle.is_some() || self.replay.is_some() || self.shadow.is_some()
+        );
+        count
     }
 
     fn defer(&mut self, key: Key) {
@@ -90,31 +111,31 @@ impl Keep {
     }
 
     fn step(&mut self, machine: &'static dyn Machine, (repo, runtime): (&Repo, Option<Runtime>)) {
-        assert!(self.idle.is_none() || self.replay.is_none());
+        assert!(self.active_lanes() <= 1);
         let paused = match repo.is_paused() {
             Ok(paused) => paused,
             Err(error) => {
-                (self.idle, self.replay, self.held) = (None, None, None);
+                (self.idle, self.replay, self.shadow, self.held) = (None, None, None, None);
                 self.deferred.clear();
                 self.note(&error);
                 return;
             }
         };
         if paused {
-            (self.idle, self.replay, self.held) = (None, None, None);
+            (self.idle, self.replay, self.shadow, self.held) = (None, None, None, None);
             self.deferred.clear();
             return;
         }
         if self.poll_active(repo) {
-            assert!(self.idle.is_none() || self.replay.is_none());
+            assert!(self.active_lanes() <= 1);
             return;
         }
         self.start_next(machine, (repo, runtime));
-        assert!(self.idle.is_none() || self.replay.is_none());
+        assert!(self.active_lanes() <= 1);
     }
 
     fn poll_active(&mut self, repo: &Repo) -> bool {
-        assert!(self.idle.is_none() || self.replay.is_none());
+        assert!(self.active_lanes() <= 1);
         if let Some(run) = &mut self.idle {
             let was_hourly = run.hourly.is_some();
             match run.hear(repo) {
@@ -157,7 +178,23 @@ impl Keep {
             }
             return true;
         }
-        assert!(self.idle.is_none() && self.replay.is_none());
+        if let Some(run) = &mut self.shadow {
+            match run.hear() {
+                Ok(ShadowHeard::Busy) => {}
+                Ok(ShadowHeard::Done) => self.shadow = None,
+                Ok(ShadowHeard::Idle) => {
+                    self.shadow = None;
+                    self.shadow_after = Instant::now() + RETRY;
+                }
+                Err(error) => {
+                    self.shadow = None;
+                    self.shadow_after = Instant::now() + RETRY;
+                    self.note(&error);
+                }
+            }
+            return true;
+        }
+        assert!(self.active_lanes() == 0);
         false
     }
 
@@ -166,7 +203,7 @@ impl Keep {
         machine: &'static dyn Machine,
         (repo, runtime): (&Repo, Option<Runtime>),
     ) {
-        assert!(self.idle.is_none() && self.replay.is_none());
+        assert!(self.active_lanes() == 0);
         let now = Instant::now();
         if now >= self.hourly_after {
             match hourly_due(repo) {
@@ -191,6 +228,9 @@ impl Keep {
         if now >= self.replay_after && self.start_replay(machine, repo, now) {
             return;
         }
+        if now >= self.shadow_after && self.start_shadow(machine, repo, now) {
+            return;
+        }
         if now >= self.spare_after {
             match start(machine, repo, runtime, false) {
                 Ok(Some(run)) => self.idle = Some(run),
@@ -201,7 +241,30 @@ impl Keep {
                 }
             }
         }
-        assert!(self.idle.is_none() || self.replay.is_none());
+        assert!(self.active_lanes() <= 1);
+    }
+
+    fn start_shadow(&mut self, machine: &'static dyn Machine, repo: &Repo, now: Instant) -> bool {
+        assert!(self.active_lanes() == 0);
+        let Some(signal) = &self.signal else {
+            return false;
+        };
+        match shadow::start(machine, repo, signal, self.stop_flag.clone()) {
+            Ok(Some(run)) => {
+                self.shadow = Some(run);
+                assert!(self.active_lanes() == 1);
+                true
+            }
+            Ok(None) => {
+                self.shadow_after = now + TICK;
+                false
+            }
+            Err(error) => {
+                self.shadow_after = now + RETRY;
+                self.note(&error);
+                false
+            }
+        }
     }
 
     fn start_replay(&mut self, machine: &'static dyn Machine, repo: &Repo, now: Instant) -> bool {
@@ -242,17 +305,39 @@ fn hourly_due(repo: &Repo) -> Result<bool> {
     Ok(due)
 }
 
+pub(crate) fn has_hourly_due(repo: &Repo) -> Result<bool> {
+    assert!(repo.state_dir.is_absolute());
+    if !hourly_due(repo)? {
+        return Ok(false);
+    }
+    let has_idle = repo.policy(None)?.idle.is_some();
+    assert!(!has_idle || repo.state_dir.is_absolute());
+    Ok(has_idle)
+}
+
 pub fn keep(
     machine: &'static dyn Machine,
     (repo, runtime): (&Repo, Option<Runtime>),
     is_over: impl Fn() -> bool,
 ) {
     assert!(repo.state_dir.is_absolute());
-    let mut state = Keep::new();
+    keep_with_shadow(machine, (repo, runtime), None, is_over);
+}
+
+pub fn keep_with_shadow(
+    machine: &'static dyn Machine,
+    (repo, runtime): (&Repo, Option<Runtime>),
+    signal: Option<Arc<ShadowSignal>>,
+    is_over: impl Fn() -> bool,
+) {
+    assert!(repo.state_dir.is_absolute());
+    let stop_flag = Arc::new(AtomicBool::new(false));
+    let mut state = Keep::new(signal, stop_flag.clone());
     while !is_over() {
         state.step(machine, (repo, runtime));
         thread::sleep(TICK);
     }
+    stop_flag.store(true, Ordering::SeqCst);
     assert!(is_over());
 }
 

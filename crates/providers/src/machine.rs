@@ -96,6 +96,7 @@ const RESOLVED_BYTES_MAX: usize = 4 * 1024 * 1024;
 const MEMORY: &[u8] = b"\nsymbiote:memory ";
 const MEMORY_LINE_MAX: usize = 128;
 const PEAKS_BYTES: usize = REACHES * 8;
+const SHADOW_LEASE: &str = "check-shadow.lock";
 const _: () = {
     assert!(RUNNER.len() == ".symbiote-run.py".len());
     assert!(WAIT_SECS < VERB_SECS);
@@ -782,15 +783,22 @@ pub(crate) fn resolve(machine: &dyn Machine, root: &Path, config: &Value) -> Res
 }
 
 pub(crate) fn script(config: &Value) -> Result<String> {
+    script_with_secs(config, None)
+}
+
+pub(crate) fn script_with_secs(config: &Value, deadline_secs: Option<u64>) -> Result<String> {
+    assert!(deadline_secs.is_none_or(|secs| secs > 0));
     let extra = config["extra"]
         .as_array()
         .map(Vec::as_slice)
         .unwrap_or_default();
     let test = extra.iter().any(|case| case["title"].is_string());
     let more = (extra.len() - usize::from(test)) as u64;
-    let secs = CHECK_SECS + more.min(EXTRA_MAX) * REPLAY_SECS;
+    let secs = deadline_secs.unwrap_or(CHECK_SECS + more.min(EXTRA_MAX) * REPLAY_SECS);
+    let probe_secs = deadline_secs.unwrap_or(PROBE_SECS);
+    assert!(secs >= probe_secs);
     let runner = include_str!("runner.py");
-    let runner = format!("CHECK_SECS = {secs}\nPROBE_SECS = {PROBE_SECS}\n{runner}");
+    let runner = format!("CHECK_SECS = {secs}\nPROBE_SECS = {probe_secs}\n{runner}");
     configured(config, &runner)
 }
 
@@ -982,11 +990,21 @@ fn write_place(file: &File, place: CheckPlace) -> Result<()> {
 }
 
 fn scan(home: &Path, turns: usize, skip: Option<usize>, usable: u64) -> Result<Vec<CheckPlace>> {
+    scan_excluding(home, turns, skip, None, usable)
+}
+
+fn scan_excluding(
+    home: &Path,
+    turns: usize,
+    skip: Option<usize>,
+    skip_other: Option<usize>,
+    usable: u64,
+) -> Result<Vec<CheckPlace>> {
     assert!(home.is_absolute());
     assert!((1..=WORKERS_MAX).contains(&turns));
     let mut places = Vec::with_capacity(turns);
     for place in 0..turns {
-        if skip == Some(place) {
+        if skip == Some(place) || skip_other == Some(place) {
             continue;
         }
         let file = kept_file(&home.join(format!("check-{place}.lock")))?;
@@ -997,6 +1015,65 @@ fn scan(home: &Path, turns: usize, skip: Option<usize>, usable: u64) -> Result<V
     }
     assert!(places.len() <= turns);
     Ok(places)
+}
+
+pub struct ShadowLease {
+    _lease: Lease,
+    file: File,
+}
+
+impl ShadowLease {
+    pub fn try_clone_file(&self) -> Result<File> {
+        let cloned = self.file.try_clone()?;
+        assert!(cloned.metadata().is_ok());
+        assert!(self.file.metadata().is_ok());
+        Ok(cloned)
+    }
+}
+
+pub fn try_shadow_lease(machine: &dyn Machine) -> Result<Option<ShadowLease>> {
+    let home = machine.check_home()?;
+    assert!(home.is_absolute());
+    let file = kept_file(&home.join(SHADOW_LEASE))?;
+    let view = file.try_clone()?;
+    let Some(lease) = Lease::of(file)? else {
+        return Ok(None);
+    };
+    view.write_all_at(&[u8::MAX], 0)?;
+    assert!(home.join(SHADOW_LEASE).is_file());
+    Ok(Some(ShadowLease {
+        _lease: lease,
+        file: view,
+    }))
+}
+
+fn shadow_place(home: &Path, turns: usize) -> Result<Option<usize>> {
+    assert!(home.is_absolute());
+    assert!((1..=WORKERS_MAX).contains(&turns));
+    let path = home.join(SHADOW_LEASE);
+    if !path.try_exists()? {
+        return Ok(None);
+    }
+    let file = kept_file(&path)?;
+    let view = file.try_clone()?;
+    if Lease::of(file)?.is_some() {
+        return Ok(None);
+    }
+    let mut raw = [u8::MAX; 1];
+    let count = view.read_at(&mut raw, 0)?;
+    let place = (count == 1 && (raw[0] as usize) < turns).then_some(raw[0] as usize);
+    Ok(place)
+}
+
+pub fn waiting_check_tickets(machine: &dyn Machine) -> Result<usize> {
+    let home = machine.check_home()?;
+    let turns = symbiote_engine::check_turns()?;
+    assert!((1..=WORKERS_MAX).contains(&turns));
+    let usable = usable_bytes(machine.check_room().1);
+    let places = scan(&home, turns, None, usable)?;
+    let waiting = places.iter().filter(|place| !place.is_running).count();
+    assert!(waiting <= turns);
+    Ok(waiting)
 }
 
 struct Turn {
@@ -1136,7 +1213,8 @@ fn finished(
     let (file, mut current) = window(&home, turns)?;
     let (free, limit) = machine.check_room();
     let usable = usable_bytes(limit);
-    let places = scan(&home, turns, Some(turn.place), usable)?;
+    let shadow = shadow_place(&home, turns)?;
+    let places = scan_excluding(&home, turns, Some(turn.place), shadow, usable)?;
     let together = places.iter().filter(|place| place.is_running).count() + 1;
     let result = if ok {
         CheckResult::Completed
@@ -1295,7 +1373,23 @@ impl Drop for DropCopy<'_> {
     }
 }
 
-fn claim_spare(machine: &dyn Machine, home: &Path, project: &str) -> Result<Option<Turn>> {
+struct ClearShadow<'a>(Option<&'a File>);
+
+impl Drop for ClearShadow<'_> {
+    fn drop(&mut self) {
+        if let Some(file) = self.0.take() {
+            let _ = file.write_all_at(&[u8::MAX], 0);
+        }
+        assert!(self.0.is_none());
+    }
+}
+
+fn claim_spare_for(
+    machine: &dyn Machine,
+    home: &Path,
+    project: &str,
+    shadow_file: Option<&File>,
+) -> Result<Option<Turn>> {
     assert!(home.is_absolute());
     assert!(!project.is_empty());
     let turns = symbiote_engine::check_turns()?;
@@ -1336,6 +1430,9 @@ fn claim_spare(machine: &dyn Machine, home: &Path, project: &str) -> Result<Opti
         return Ok(None);
     }
     let (lease, file, place) = free_slot.expect("spare check slot");
+    if let Some(shadow) = shadow_file {
+        shadow.write_all_at(&[place as u8], 0)?;
+    }
     let own = CheckPlace {
         ticket: highest.saturating_add(1),
         bytes,
@@ -1362,6 +1459,21 @@ pub(crate) fn spare(
 ) -> Result<Vec<u8>> {
     assert!(name.starts_with("temp-"));
     assert!(root.join(RUNNER).is_file());
+    spare_for(machine, plan, root, name, SPARE_SECS, is_ended, None)
+}
+
+pub(crate) fn spare_for(
+    machine: &dyn Machine,
+    plan: &Plan,
+    root: &Path,
+    name: &str,
+    secs: u64,
+    is_ended: &AtomicBool,
+    shadow_file: Option<&File>,
+) -> Result<Vec<u8>> {
+    assert!(name.starts_with("temp-"));
+    assert!(root.join(RUNNER).is_file());
+    assert!(secs > 0);
     if is_ended.load(Ordering::SeqCst) {
         return Err(Unavailable::BUSY.into());
     }
@@ -1374,7 +1486,8 @@ pub(crate) fn spare(
         return Err(Unavailable::BUSY.into());
     }
     let home = machine.check_home()?;
-    let Some(turn) = claim_spare(machine, &home, &plan.project)? else {
+    let _clear = ClearShadow(shadow_file);
+    let Some(turn) = claim_spare_for(machine, &home, &plan.project, shadow_file)? else {
         return Err(Unavailable::BUSY.into());
     };
     let mut copy = Copy::of(machine, plan, name.to_owned())?;
@@ -1386,7 +1499,7 @@ pub(crate) fn spare(
     }
     let limits = Limits {
         kept: [OUTPUT_BYTES_MAX, 0],
-        secs: SPARE_SECS,
+        secs,
         is_online: false,
     };
     let output = copy.0.as_ref().expect("copy").must(CHECK, files, limits);

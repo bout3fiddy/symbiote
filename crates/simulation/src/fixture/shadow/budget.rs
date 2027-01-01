@@ -1,0 +1,300 @@
+use super::*;
+use symbiote_core::pace::DAY_MS;
+use symbiote_core::schedule::{
+    SHADOW_RESERVE_MS, SHADOW_TEST_SECS, ShadowAdmission, ShadowCancel, ShadowDeny, ShadowPressure,
+    ShadowWatch, Slot, shadow_admit, shadow_budget_allows, shadow_cancel, shadow_occupancy_ms,
+};
+use symbiote_engine::shadow::ShadowEvent;
+use symbiote_engine::shadow::budget::{ShadowBudget, ShadowReservation, load_budget, save_budget};
+use symbiote_providers::machine::try_shadow_lease;
+use symbiote_providers::shadow::Heard as ShadowHeard;
+
+static SPY: Spy = Spy::new("budget");
+
+pub(in crate::fixture) fn budget() -> Result<()> {
+    boundary_and_expiry_and_clock().context("budget boundary and clock checks")?;
+    reservation_and_cleanup_occupancy().context("reservation persisted and settled")?;
+    interrupted_reservation_reconciliation().context("interrupted reservation")?;
+    concurrent_leases_and_timeout().context("concurrent leases and 10s deadline")
+}
+
+fn boundary_and_expiry_and_clock() -> Result<()> {
+    assert!(!shadow_budget_allows(0, SHADOW_RESERVE_MS, 1_499_999));
+    assert!(shadow_budget_allows(0, SHADOW_RESERVE_MS, 1_500_000));
+    assert!(!shadow_budget_allows(u64::MAX, SHADOW_RESERVE_MS, u64::MAX));
+    assert_eq!(shadow_occupancy_ms(0), 0);
+    assert_eq!(shadow_occupancy_ms(1), 1);
+    assert_eq!(shadow_occupancy_ms(1_000_001), 2);
+    check_boundary_on_repo()?;
+    let watch = ShadowWatch {
+        queued_checks: 0,
+        due_recheck: false,
+        pressure_latched: false,
+        waiting_tickets: 0,
+        paused_or_stopped: false,
+        higher_priority: false,
+        elapsed_ms: 9_999,
+        deadline_ms: SHADOW_TEST_SECS * 1000,
+        rolling_shadow_ms: 0,
+        reserve_ms: SHADOW_RESERVE_MS,
+        check_window_ms: 1_499_999,
+    };
+    assert_eq!(shadow_cancel(watch), Some(ShadowCancel::BudgetExpired));
+    let regressed = ShadowAdmission {
+        pressure: ShadowPressure {
+            queued_checks: 0,
+            due_recheck: false,
+            observed_ms: Some(1000),
+        },
+        now_ms: 1000,
+        waiting_tickets: 0,
+        paused_or_stopped: false,
+        clock_regressed: true,
+        rolling_shadow_ms: 0,
+        reserve_ms: SHADOW_RESERVE_MS,
+        check_window_ms: 2_000_000,
+    };
+    assert_eq!(shadow_admit(regressed), Err(ShadowDeny::ClockRegression));
+    Ok(())
+}
+
+fn check_boundary_on_repo() -> Result<()> {
+    let dir = tempdir()?;
+    let case = sample(Runtime::Python);
+    let repo = init(dir.path(), case)?;
+    let plan = idle::prepare(&repo)?;
+    let bug_id = add_bug(&repo, case.path, Runtime::Python, case.probe)?;
+    let now = symbiote_engine::now_ms()?;
+    seed_check_spell(&repo, now - DAY_MS, 5_000_000, Slot::Prove)?;
+    seed_check_spell(&repo, now - 1000, 1_000_000, Slot::Verify)?;
+    seed_check_spell(&repo, now - 500, 499_999, Slot::Merge)?;
+    assert_eq!(repo.shadow_check_window_ms(now)?, Some(1_499_999));
+    seed_run_with_review(
+        &repo,
+        (1, bug_id, case.path),
+        (now - 5000, "rejected", json!([])),
+    )?;
+    insert_replay_row(
+        &repo,
+        (1, now - 5000, 0, bug_id),
+        (case.path, "regression", Some(TEST_FAIL_CONSTANT), None),
+    )?;
+    let (sender, mut obs) = shadow_channel(repo.state_dir.clone());
+    let cand = make_candidate(case.path, case.probe, whole(&repo.root, case.fix())?);
+    sender.send(ShadowEvent::Verified(Box::new(verified_event(
+        &repo,
+        &plan,
+        (1, now - 1000),
+        cand,
+    ))));
+    obs.step(now - 900);
+    let home = SPY.reset(MODE_NORMAL);
+    let signal = Arc::new(ShadowSignal::new());
+    signal.publish(0, false);
+    assert_eq!(run_one_shadow(&SPY, &repo, &signal)?, ShadowHeard::Idle);
+    assert_eq!(shadow_rows(&repo)?[0]["state"], json!("queued"));
+    seed_check_spell(&repo, now - 100, 1, Slot::Prove)?;
+    assert_eq!(repo.shadow_check_window_ms(now)?, Some(1_500_000));
+    signal.publish(0, false);
+    assert_eq!(run_one_shadow(&SPY, &repo, &signal)?, ShadowHeard::Done);
+    assert_eq!(shadow_rows(&repo)?[0]["state"], json!("done"));
+    let _ = fs::remove_dir_all(&home);
+    Ok(())
+}
+
+fn reservation_and_cleanup_occupancy() -> Result<()> {
+    let (dir, marker_dir) = (tempdir()?, tempdir()?);
+    let case = sample(Runtime::Python);
+    let repo = init(dir.path(), case)?;
+    let plan = idle::prepare(&repo)?;
+    let bug_id = add_bug(&repo, case.path, Runtime::Python, case.probe)?;
+    let now = symbiote_engine::now_ms()?;
+    seed_check_spell(&repo, now, 3_000_000, Slot::Verify)?;
+    seed_run_with_review(
+        &repo,
+        (1, bug_id, case.path),
+        (now - 5000, "rejected", json!([])),
+    )?;
+    let home = SPY.reset(MODE_NORMAL);
+    let started = marker_dir.path().join("started");
+    let release = marker_dir.path().join("release");
+    let test = format!(
+        "from pathlib import Path\nimport time\nPath({:?}).write_text('1')\n\
+         for _ in range(500):\n    if Path({:?}).exists():\n        break\n    time.sleep(0.02)\n\
+         assert True\n",
+        started.to_string_lossy(),
+        release.to_string_lossy()
+    );
+    insert_replay_row(
+        &repo,
+        (1, now - 5000, 0, bug_id),
+        (case.path, "regression", Some(&test), None),
+    )?;
+    let (sender, mut obs) = shadow_channel(repo.state_dir.clone());
+    let cand = make_candidate(case.path, case.probe, whole(&repo.root, case.fix())?);
+    sender.send(ShadowEvent::Verified(Box::new(verified_event(
+        &repo,
+        &plan,
+        (1, now - 1000),
+        cand,
+    ))));
+    obs.step(now - 900);
+    let signal = Arc::new(ShadowSignal::new());
+    signal.publish(0, false);
+    let is_over = Arc::new(AtomicBool::new(false));
+    let mut running = symbiote_providers::shadow::start(&SPY, &repo, &signal, is_over)?
+        .context("shadow did not start")?;
+    idle::until("shadow started", || started.exists())?;
+    let mid = load_budget(&home, &repo.project())?;
+    assert!(mid.active.is_some());
+    assert_eq!(
+        mid.active.as_ref().expect("active").reserve_ms,
+        SHADOW_RESERVE_MS
+    );
+    fs::write(&release, "1")?;
+    for _ in 0..POLLS_MAX {
+        if running.hear()? != ShadowHeard::Busy {
+            break;
+        }
+        std::thread::sleep(POLL);
+    }
+    let after = load_budget(&home, &repo.project())?;
+    assert!(after.active.is_none());
+    assert_eq!(after.debits.len(), 1);
+    assert!(after.debits[0].busy_ms >= 1);
+    assert_eq!(shadow_rows(&repo)?[0]["state"], json!("done"));
+    let _ = fs::remove_dir_all(&home);
+    Ok(())
+}
+
+fn interrupted_reservation_reconciliation() -> Result<()> {
+    let dir = tempdir()?;
+    let case = sample(Runtime::Python);
+    let repo = init(dir.path(), case)?;
+    let plan = idle::prepare(&repo)?;
+    let bug_id = add_bug(&repo, case.path, Runtime::Python, case.probe)?;
+    let now = symbiote_engine::now_ms()?;
+    seed_check_spell(&repo, now, 3_000_000, Slot::Verify)?;
+    seed_run_with_review(
+        &repo,
+        (1, bug_id, case.path),
+        (now - 5000, "rejected", json!([])),
+    )?;
+    insert_replay_row(
+        &repo,
+        (1, now - 5000, 0, bug_id),
+        (case.path, "regression", Some(TEST_FAIL_CONSTANT), None),
+    )?;
+    let (sender, mut obs) = shadow_channel(repo.state_dir.clone());
+    let cand = make_candidate(case.path, case.probe, whole(&repo.root, case.fix())?);
+    for offset in [2000u64, 1000u64] {
+        sender.send(ShadowEvent::Verified(Box::new(verified_event(
+            &repo,
+            &plan,
+            (1, now - offset),
+            cand.clone(),
+        ))));
+    }
+    obs.step(now - 900);
+    let home = SPY.reset(MODE_STUCK_COPY);
+    SPY.stuck_copy.store(77, Ordering::SeqCst);
+    fs::create_dir_all(&home)?;
+    save_budget(
+        &home,
+        &repo.project(),
+        &ShadowBudget {
+            last_now_ms: now - 500,
+            active: Some(ShadowReservation {
+                run: 1,
+                verify_ms: now - 2000,
+                seat: 0,
+                started_ms: now - 500,
+                reserve_ms: SHADOW_RESERVE_MS,
+                copy_name: "temp-stuck-77".into(),
+            }),
+            debits: vec![],
+        },
+    )?;
+    let signal = Arc::new(ShadowSignal::new());
+    signal.publish(0, false);
+    assert_eq!(run_one_shadow(&SPY, &repo, &signal)?, ShadowHeard::Idle);
+    assert!(load_budget(&home, &repo.project())?.active.is_some());
+    SPY.stuck_copy.store(0, Ordering::SeqCst);
+    signal.publish(0, false);
+    assert_eq!(run_one_shadow(&SPY, &repo, &signal)?, ShadowHeard::Done);
+    let settled = load_budget(&home, &repo.project())?;
+    assert!(settled.active.is_none());
+    assert!(
+        settled
+            .debits
+            .iter()
+            .any(|d| d.busy_ms == SHADOW_RESERVE_MS)
+    );
+    let rows = shadow_rows(&repo)?;
+    assert_eq!(rows[0]["state"], json!("skipped"));
+    assert_eq!(rows[0]["why"], json!("interrupted"));
+    assert_eq!(rows[1]["state"], json!("done"));
+    let _ = fs::remove_dir_all(&home);
+    Ok(())
+}
+
+fn concurrent_leases_and_timeout() -> Result<()> {
+    let dir = tempdir()?;
+    let case = sample(Runtime::Python);
+    let repo = init(dir.path(), case)?;
+    let plan = idle::prepare(&repo)?;
+    let bug_id = add_bug(&repo, case.path, Runtime::Python, case.probe)?;
+    let now = symbiote_engine::now_ms()?;
+    seed_check_spell(&repo, now, 3_000_000, Slot::Verify)?;
+    seed_run_with_review(
+        &repo,
+        (1, bug_id, case.path),
+        (now - 5000, "rejected", json!([])),
+    )?;
+    let slow_test = "import time\ntime.sleep(3)\nassert True\n";
+    insert_replay_row(
+        &repo,
+        (1, now - 5000, 0, bug_id),
+        (case.path, "regression", Some(slow_test), None),
+    )?;
+    let (sender, mut obs) = shadow_channel(repo.state_dir.clone());
+    let cand = make_candidate(case.path, case.probe, whole(&repo.root, case.fix())?);
+    sender.send(ShadowEvent::Verified(Box::new(verified_event(
+        &repo,
+        &plan,
+        (1, now - 1000),
+        cand,
+    ))));
+    obs.step(now - 900);
+    let home = SPY.reset(MODE_SHORT);
+    let first = try_shadow_lease(&SPY)?.context("first lease")?;
+    assert!(try_shadow_lease(&SPY)?.is_none());
+    let signal = Arc::new(ShadowSignal::new());
+    signal.publish(0, false);
+    assert_eq!(run_one_shadow(&SPY, &repo, &signal)?, ShadowHeard::Idle);
+    drop(first);
+    signal.publish(0, false);
+    assert_eq!(run_one_shadow(&SPY, &repo, &signal)?, ShadowHeard::Done);
+    let rows = shadow_rows(&repo)?;
+    assert_eq!(rows[0]["outcome"], json!("unknown"));
+    assert_eq!(rows[0]["why"], json!("timed_out"));
+    let watch_at_deadline = ShadowWatch {
+        queued_checks: 0,
+        due_recheck: false,
+        pressure_latched: false,
+        waiting_tickets: 0,
+        paused_or_stopped: false,
+        higher_priority: false,
+        elapsed_ms: SHADOW_TEST_SECS * 1000,
+        deadline_ms: SHADOW_TEST_SECS * 1000,
+        rolling_shadow_ms: 0,
+        reserve_ms: SHADOW_RESERVE_MS,
+        check_window_ms: 2_000_000,
+    };
+    assert_eq!(
+        shadow_cancel(watch_at_deadline),
+        Some(ShadowCancel::Deadline)
+    );
+    let _ = fs::remove_dir_all(&home);
+    Ok(())
+}

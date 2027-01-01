@@ -980,3 +980,174 @@ pub fn delay(seconds: u64, delivery: bool) -> u64 {
     assert!(delay <= seconds);
     delay
 }
+
+pub const SHADOW_TEST_SECS: u64 = 10;
+pub const SHADOW_KILL_GRACE_SECS: u64 = 5;
+pub const SHADOW_RESERVE_MS: u64 = (SHADOW_TEST_SECS + SHADOW_KILL_GRACE_SECS) * 1000;
+pub const SHADOW_PRESSURE_FRESH_MS: u64 = 30_000;
+pub const SHADOW_BUDGET_DIVISOR: u64 = 100;
+pub const SHADOW_WINDOW_MS: u64 = 60 * 60 * 1000;
+pub const SHADOW_DRAIN_MS: u64 = 6 * SHADOW_WINDOW_MS;
+pub const SHADOW_KEEP_MS: u64 = 60 * DAY_MS;
+pub const SHADOW_POLL_MS: u64 = 100;
+
+const _: () = {
+    assert!(SHADOW_TEST_SECS == 10);
+    assert!(SHADOW_KILL_GRACE_SECS == 5);
+    assert!(SHADOW_RESERVE_MS == 15_000);
+    assert!(SHADOW_PRESSURE_FRESH_MS == 30_000);
+    assert!(SHADOW_BUDGET_DIVISOR == 100);
+    assert!(SHADOW_WINDOW_MS == 3_600_000);
+    assert!(SHADOW_DRAIN_MS == 21_600_000);
+    assert!(SHADOW_DRAIN_MS > SHADOW_WINDOW_MS);
+    assert!(SHADOW_KEEP_MS > DAY_MS);
+    assert!(SHADOW_POLL_MS == 100);
+};
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct ShadowPressure {
+    pub queued_checks: usize,
+    pub due_recheck: bool,
+    pub observed_ms: Option<u64>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ShadowAdmission {
+    pub pressure: ShadowPressure,
+    pub now_ms: u64,
+    pub waiting_tickets: usize,
+    pub paused_or_stopped: bool,
+    pub clock_regressed: bool,
+    pub rolling_shadow_ms: u64,
+    pub reserve_ms: u64,
+    pub check_window_ms: u64,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ShadowDeny {
+    StalePressure,
+    QueuedChecks,
+    WaitingTicket,
+    PausedOrStopped,
+    BudgetExceeded,
+    ClockRegression,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ShadowWatch {
+    pub queued_checks: usize,
+    pub due_recheck: bool,
+    pub pressure_latched: bool,
+    pub waiting_tickets: usize,
+    pub paused_or_stopped: bool,
+    pub higher_priority: bool,
+    pub elapsed_ms: u64,
+    pub deadline_ms: u64,
+    pub rolling_shadow_ms: u64,
+    pub reserve_ms: u64,
+    pub check_window_ms: u64,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ShadowCancel {
+    Pressure,
+    WaitingTicket,
+    PausedOrStopped,
+    HigherPriority,
+    Deadline,
+    BudgetExpired,
+}
+
+impl ShadowCancel {
+    pub fn why(self) -> &'static str {
+        let label = match self {
+            Self::Pressure | Self::WaitingTicket | Self::HigherPriority => "preempted",
+            Self::PausedOrStopped => "stopped",
+            Self::Deadline => "timed_out",
+            Self::BudgetExpired => "budget_expired",
+        };
+        assert!(!label.is_empty());
+        assert!(label.is_ascii());
+        label
+    }
+}
+
+pub fn shadow_budget_allows(rolling_shadow_ms: u64, reserve_ms: u64, check_window_ms: u64) -> bool {
+    assert!(reserve_ms > 0);
+    let allowed = rolling_shadow_ms
+        .checked_add(reserve_ms)
+        .and_then(|total| total.checked_mul(SHADOW_BUDGET_DIVISOR))
+        .is_some_and(|scaled| scaled <= check_window_ms);
+    assert!(!allowed || check_window_ms >= SHADOW_BUDGET_DIVISOR * reserve_ms);
+    allowed
+}
+
+pub fn shadow_pressure_fresh(pressure: ShadowPressure, now_ms: u64) -> bool {
+    let Some(observed_ms) = pressure.observed_ms else {
+        return false;
+    };
+    let fresh = observed_ms <= now_ms && now_ms - observed_ms <= SHADOW_PRESSURE_FRESH_MS;
+    assert!(!fresh || now_ms >= observed_ms);
+    assert!(!fresh || now_ms - observed_ms <= SHADOW_PRESSURE_FRESH_MS);
+    fresh
+}
+
+pub fn shadow_admit(input: ShadowAdmission) -> Result<(), ShadowDeny> {
+    assert!(input.reserve_ms > 0);
+    let outcome = if input.paused_or_stopped {
+        Err(ShadowDeny::PausedOrStopped)
+    } else if input.clock_regressed {
+        Err(ShadowDeny::ClockRegression)
+    } else if !shadow_pressure_fresh(input.pressure, input.now_ms) {
+        Err(ShadowDeny::StalePressure)
+    } else if input.pressure.queued_checks > 0 || input.pressure.due_recheck {
+        Err(ShadowDeny::QueuedChecks)
+    } else if input.waiting_tickets > 0 {
+        Err(ShadowDeny::WaitingTicket)
+    } else if !shadow_budget_allows(
+        input.rolling_shadow_ms,
+        input.reserve_ms,
+        input.check_window_ms,
+    ) {
+        Err(ShadowDeny::BudgetExceeded)
+    } else {
+        Ok(())
+    };
+    assert!(outcome.is_err() || input.pressure.queued_checks == 0);
+    assert!(outcome.is_err() || !input.pressure.due_recheck);
+    outcome
+}
+
+pub fn shadow_cancel(input: ShadowWatch) -> Option<ShadowCancel> {
+    assert!(input.deadline_ms > 0);
+    assert!(input.reserve_ms > 0);
+    let reason = if input.paused_or_stopped {
+        Some(ShadowCancel::PausedOrStopped)
+    } else if input.elapsed_ms >= input.deadline_ms {
+        Some(ShadowCancel::Deadline)
+    } else if input.pressure_latched || input.queued_checks > 0 || input.due_recheck {
+        Some(ShadowCancel::Pressure)
+    } else if input.waiting_tickets > 0 {
+        Some(ShadowCancel::WaitingTicket)
+    } else if input.higher_priority {
+        Some(ShadowCancel::HigherPriority)
+    } else if !shadow_budget_allows(
+        input.rolling_shadow_ms,
+        input.reserve_ms,
+        input.check_window_ms,
+    ) {
+        Some(ShadowCancel::BudgetExpired)
+    } else {
+        None
+    };
+    assert!(reason.is_some() || input.elapsed_ms < input.deadline_ms);
+    reason
+}
+
+pub fn shadow_occupancy_ms(elapsed_nanos: u128) -> u64 {
+    let rounded = elapsed_nanos.div_ceil(1_000_000);
+    let clamped = u64::try_from(rounded).unwrap_or(u64::MAX);
+    assert!(elapsed_nanos == 0 || clamped >= 1);
+    assert!(u128::from(clamped) * 1_000_000 >= elapsed_nanos || clamped == u64::MAX);
+    clamped
+}

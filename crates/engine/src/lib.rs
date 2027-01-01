@@ -15,6 +15,7 @@ pub mod lockfiles;
 pub mod replay;
 mod report;
 mod round;
+pub mod shadow;
 mod sheet;
 pub mod simulator;
 pub use bill::Bill;

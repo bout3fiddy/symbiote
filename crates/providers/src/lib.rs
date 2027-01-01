@@ -13,6 +13,7 @@ pub mod replay;
 pub mod sandbox;
 mod seeds;
 mod settings;
+pub mod shadow;
 pub mod update;
 mod verification;
 

@@ -550,6 +550,10 @@ impl<H: Host> Pool<'_, H> {
     ) -> Result<Option<Task>> {
         assert_eq!(servers[2], 1);
         assert!(servers.iter().all(|n| (1..=TASKS_MAX).contains(n)));
+        let due_before = self.service.repo.is_check_recheck_due(now_ms()?);
+        if due_before {
+            self.service.shadow.latch_pressure();
+        }
         let turn = control.options.turn;
         let only_proofs = control.options.only_proofs;
         control.options.servers = servers;
@@ -566,6 +570,12 @@ impl<H: Host> Pool<'_, H> {
             watch.checks.start(task.run, slot, costs, only_proofs);
         }
         if let Some(flow) = flow {
+            let queued =
+                flow.counts[Slot::Prove as usize][0] + flow.counts[Slot::Verify as usize][0];
+            let picked_recheck = matches!(chosen, Some((Slot::Merge, Resource::Checks)));
+            let due_recheck =
+                due_before || picked_recheck || self.service.repo.is_check_recheck_due(flow.at_ms);
+            self.service.shadow.publish(queued, due_recheck);
             self.service.host.report(json!({
                 "event": "flow", "at_ms": flow.at_ms, "flows": flow.counts, "servers": servers,
                 "rechecks": flow.rechecks, "held": flow.held, "late": flow.late,

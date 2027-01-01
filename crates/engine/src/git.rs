@@ -135,6 +135,7 @@ pub struct Repo {
     pub root: PathBuf,
     pub state_dir: PathBuf,
     pub(crate) upstream: Option<String>,
+    pub(crate) shadow: Option<crate::shadow::Sender>,
 }
 
 pub(crate) fn object_id(value: &str) -> bool {
@@ -168,6 +169,7 @@ impl Repo {
             root,
             state_dir,
             upstream: None,
+            shadow: None,
         })
     }
 

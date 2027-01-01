@@ -14,12 +14,14 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::os::unix::net::UnixDatagram;
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 use symbiote_core::pace::DAY_MS;
 use symbiote_core::schedule::{Backoff, CheckTurns};
 use symbiote_engine::acceptance::SignIn;
 use symbiote_engine::advisory::AdvisorySource;
+use symbiote_engine::shadow::{ShadowSignal, channel as shadow_channel};
 use symbiote_engine::{Event, Held, Lease, Repo, Runtime, Workers, sweep};
 use symbiote_providers::budget::Pace;
 use symbiote_providers::idle;
@@ -66,6 +68,7 @@ struct Service<'a, H> {
     settings: &'a Settings,
     host: &'a H,
     switching: AtomicBool,
+    shadow: Arc<ShadowSignal>,
 }
 
 struct Watch<'a, S: SignIn> {
@@ -97,13 +100,21 @@ pub fn run<H: Host>(repo: &Repo, settings: &Settings, host: &H) -> Result<()> {
         assert!(limit.is_finite() && limit > 0.0);
     }
     symbiote_providers::budget::index_days(&settings.home)?;
+    let (repo, observer) = if settings.once {
+        (repo.clone(), None)
+    } else {
+        let (sender, observer) = shadow_channel(repo.state_dir.clone());
+        (repo.with_shadow(sender), Some(observer))
+    };
+    let shadow_signal = Arc::new(ShadowSignal::new());
     let service = Service {
-        repo,
+        repo: &repo,
         settings,
         host,
         switching: AtomicBool::new(false),
+        shadow: shadow_signal.clone(),
     };
-    let signal = notice::listen(&notice::socket(&settings.home, repo))?;
+    let signal = notice::listen(&notice::socket(&settings.home, &repo))?;
     if settings.once {
         service.settle_due()?;
     }
@@ -112,11 +123,13 @@ pub fn run<H: Host>(repo: &Repo, settings: &Settings, host: &H) -> Result<()> {
         if !settings.once {
             let is_over = || is_over.load(Ordering::Relaxed) || service.stopped();
             let controller = &service;
+            let repo_ref = &repo;
             scope.spawn(move || {
                 while !is_over() {
                     match controller.settle_due() {
                         Ok(true) => {
-                            let _ = notice::tell(&notice::socket(&settings.home, repo), b"paid");
+                            let _ =
+                                notice::tell(&notice::socket(&settings.home, repo_ref), b"paid");
                         }
                         Ok(false) => {}
                         Err(error) => eprintln!("Checking unanswered requests: {error:#}"),
@@ -124,13 +137,19 @@ pub fn run<H: Host>(repo: &Repo, settings: &Settings, host: &H) -> Result<()> {
                     std::thread::sleep(Duration::from_secs(TICK_SECS));
                 }
             });
-            let target = (repo, settings.runtime);
-            let is_ready = || !repo.is_paused().unwrap_or(true);
+            if let Some(mut observer) = observer {
+                scope.spawn(move || observer.run(&is_over));
+            }
+            let target = (repo_ref, settings.runtime);
+            let is_ready = || !repo_ref.is_paused().unwrap_or(true);
             let wake = move || {
-                let socket = notice::socket(&settings.home, repo);
+                let socket = notice::socket(&settings.home, repo_ref);
                 let _ = notice::tell(&socket, WORK);
             };
-            scope.spawn(move || idle::keep(H::MACHINE, target, is_over));
+            let shadow_for_idle = shadow_signal.clone();
+            scope.spawn(move || {
+                idle::keep_with_shadow(H::MACHINE, target, Some(shadow_for_idle), is_over);
+            });
             scope.spawn(move || look_out(target, || host.advisories(), wake, is_ready, is_over));
         }
         let watched = catch_unwind(AssertUnwindSafe(|| service.watch(signal, scope)));

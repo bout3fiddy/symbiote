@@ -212,6 +212,16 @@ impl Repo {
         true
     }
 
+    pub fn is_check_recheck_due(&self, now_ms: u64) -> bool {
+        assert!(now_ms > 0);
+        let next = self.next_recheck(now_ms, [true, false], &|_| false);
+        let Ok(Some((_, _, _, action))) = next else {
+            return false;
+        };
+        assert!(action.is_check());
+        true
+    }
+
     pub fn take_recheck(
         &self,
         now_ms: u64,

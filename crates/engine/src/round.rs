@@ -1446,6 +1446,10 @@ impl Round {
         }
         repo.recheck(&self.plan, &mut reply, &mut sheet)?;
         reading.observe(&self.plan, &self.snapshot, &sheet);
+        let supplied = given.is_some();
+        let observe = repo.shadow.as_ref();
+        let shadow_step = observe.map(|_| self.next.step.clone());
+        let mut shadow_out: Option<Option<shadow::ShadowEvent>> = None;
         repo.change(|db| {
             reading.save(db, &sheet)?;
             if let Some(row) = given {
@@ -1456,12 +1460,61 @@ impl Round {
                 let place = (&self.plan, self.snapshot.probe_path.as_str());
                 crate::replay::keep(db, self.ticket.id, place, &self.next.step, (&reply, &sheet))?;
             }
+            let pending_ms = shadow_step
+                .as_ref()
+                .and_then(|_| shadow_pending_ms(db, self.ticket.id));
+            let mut review_cap = match &shadow_step {
+                Some(Step::Review(_)) => Some(ReviewCapture::new(
+                    shadow_last_verify_ms(db, self.ticket.id),
+                    pending_ms,
+                    supplied,
+                )),
+                _ => None,
+            };
             let mut result = Some((reply, sheet));
             while let Some((reply, sheet)) = result {
-                result = self.result(db, reply, sheet)?;
+                result = self.result(db, reply, sheet, review_cap.as_mut())?;
+            }
+            if let Some(orig) = shadow_step {
+                shadow_out = self.finish_shadow(orig, pending_ms, review_cap);
             }
             Ok(())
-        })
+        })?;
+        if let Some(sender) = observe {
+            match shadow_out {
+                Some(Some(event)) => sender.send(event),
+                Some(None) => sender.counters().record_lost(),
+                None => {}
+            }
+        }
+        Ok(())
+    }
+
+    fn apply_judge_severity(
+        &self,
+        db: &Saving<'_>,
+        step: &mut Step,
+        reply: &Reply,
+        sheet: &Sheet,
+    ) -> Result<()> {
+        let (Step::Judge(proof), Reply::Judge(true)) = (step, reply) else {
+            return Ok(());
+        };
+        let id = self.ticket.bug.context("judgment without a bug")?;
+        let mut row = line::row(db, id)?;
+        let is_own = row.run == Some(self.ticket.id);
+        ensure!(is_own, "bug changed during judgment");
+        let Body::Bug(bug) = &mut row.body else {
+            anyhow::bail!("judgment on a non-bug row");
+        };
+        let (judged, known) = (sheet.meter.severity, bug.severity());
+        proof.claim.severity = judged.or(proof.claim.severity).or(known);
+        if known != proof.claim.severity || judged.is_some() && judged != bug.harm {
+            bug.harm = proof.claim.severity;
+            line::write(db, &row, None)?;
+        }
+        assert!(proof.claim.severity.is_some() || known.is_none());
+        Ok(())
     }
 
     fn result(
@@ -1469,36 +1522,24 @@ impl Round {
         db: &Saving<'_>,
         mut reply: Reply,
         mut sheet: Sheet,
+        mut review_cap: Option<&mut ReviewCapture>,
     ) -> Result<Option<(Reply, Sheet)>> {
         self.claim(db)?;
         let mut step = self.next.step.clone();
-        if let (Step::Judge(proof), Reply::Judge(true)) = (&mut step, &reply) {
-            let id = self.ticket.bug.context("judgment without a bug")?;
-            let mut row = line::row(db, id)?;
-            let is_own = row.run == Some(self.ticket.id);
-            ensure!(is_own, "bug changed during judgment");
-            let Body::Bug(bug) = &mut row.body else {
-                anyhow::bail!("judgment on a non-bug row");
-            };
-            let (judged, known) = (sheet.meter.severity, bug.severity());
-            proof.claim.severity = judged.or(proof.claim.severity).or(known);
-            if known != proof.claim.severity || judged.is_some() && judged != bug.harm {
-                bug.harm = proof.claim.severity;
-                line::write(db, &row, None)?;
-            }
-        }
+        self.apply_judge_severity(db, &mut step, &reply, &sheet)?;
         if self.next.attempts.reprove(&mut step, &reply, &mut sheet)? {
             self.evidence(db, &step)?;
         }
+        let pre = review_cap
+            .as_ref()
+            .filter(|_| matches!(step, Step::Review(_)))
+            .map(|_| PreReview::of(self.ticket.id, &step, &reply, &sheet));
         let cut = Cut::of(self, (&mut step, &mut reply), &mut sheet);
+        if let (Some(cap), Some(pre)) = (review_cap.as_deref_mut(), pre) {
+            cap.capture_seats(pre, cut.as_ref());
+        }
         let is_parted = matches!(reply, Reply::Parted { fits: false, .. });
-        let refused = match step {
-            _ if matches!(reply, Reply::Parted { .. }) => Outcome::Stale,
-            Step::Judge(_) => Outcome::Unproven,
-            Step::Review(_) => Outcome::Rejected,
-            _ if reply == Reply::Review(false) => Outcome::Rejected,
-            _ => Outcome::Regression,
-        };
+        let refused = refused_outcome(&step, &reply);
         let changed = self.changed(&step, &mut reply, &mut sheet);
         self.observe(db, &step, &mut reply, &mut sheet)?;
         self.adopt(db, &mut reply, &mut sheet)?;
@@ -1508,7 +1549,14 @@ impl Round {
             .and_then(|_| self.next.attempts.retry(&step, &reply, &sheet));
         let is_partial = sheet.meter.differential_pass || sheet.fast;
         let over = std::mem::take(&mut sheet.over);
+        let is_review = matches!(step, Step::Review(_));
+        if is_review && let Some(cap) = review_cap.as_deref_mut() {
+            cap.capture_cost(&sheet.meter);
+        }
         self.note(db, (&step, &reply), sheet, changed)?;
+        if is_review && let Some(cap) = review_cap {
+            cap.duration_ms = shadow_last_duration_ms(db, self.ticket.id);
+        }
         talk::over(db, self.ticket.id, &over)?;
         if let Some(cut) = &cut {
             self.part(db, cut)?;
@@ -1530,7 +1578,66 @@ impl Round {
         let is_judged = matches!(self.next.step, Step::Judge(_));
         assert!(!is_judged || self.row.is_some());
         let approval = self.next.attempts.approval.take_if(|_| is_judged);
-        Ok(approval.map(|sheet| (Reply::Judge(true), sheet)))
+        Ok(approval.map(|s| (Reply::Judge(true), s)))
+    }
+
+    fn finish_shadow(
+        &self,
+        orig: Step,
+        pending_ms: Option<u64>,
+        review_cap: Option<ReviewCapture>,
+    ) -> Option<Option<shadow::ShadowEvent>> {
+        assert!(self.ticket.id > 0);
+        match orig {
+            Step::Verify(_) => {
+                let Step::Review(candidate) = &self.next.step else {
+                    return None;
+                };
+                let Some(verify_ms) = pending_ms else {
+                    return Some(None);
+                };
+                Some(Some(shadow::ShadowEvent::Verified(Box::new(
+                    shadow::VerifiedEvent {
+                        run: self.ticket.id,
+                        verify_ms,
+                        base: self.plan.base.clone(),
+                        target: self.plan.target.clone(),
+                        runtime: self.plan.recipe.runtime,
+                        recipe: self.plan.recipe.clone(),
+                        candidate: candidate.clone(),
+                    },
+                ))))
+            }
+            Step::Review(candidate) => {
+                let cap = review_cap?;
+                let (Some(verify_ms), Some(review_ms), Some(duration_ms)) =
+                    (cap.verify_ms, cap.review_ms, cap.duration_ms)
+                else {
+                    return Some(None);
+                };
+                if cap.seats.is_empty() {
+                    return Some(None);
+                }
+                assert_eq!(cap.seats.len(), candidate.proof.rest.len() + 1);
+                Some(Some(shadow::ShadowEvent::Reviewed(Box::new(
+                    shadow::ReviewedEvent {
+                        run: self.ticket.id,
+                        verify_ms,
+                        review_ms,
+                        base: self.plan.base.clone(),
+                        target: self.plan.target.clone(),
+                        runtime: self.plan.recipe.runtime,
+                        recipe: self.plan.recipe.clone(),
+                        candidate,
+                        seats: cap.seats,
+                        review_duration_ms: duration_ms,
+                        review_nano_usd: cap.nano_usd,
+                        bills: cap.bills,
+                    },
+                ))))
+            }
+            _ => None,
+        }
     }
 
     fn observe(
@@ -1890,4 +1997,154 @@ impl Round {
         });
         Ok(Turn::Ended(Box::new(run)))
     }
+}
+
+fn refused_outcome(step: &Step, reply: &Reply) -> Outcome {
+    let outcome = match step {
+        _ if matches!(reply, Reply::Parted { .. }) => Outcome::Stale,
+        Step::Judge(_) => Outcome::Unproven,
+        Step::Review(_) => Outcome::Rejected,
+        _ if *reply == Reply::Review(false) => Outcome::Rejected,
+        _ => Outcome::Regression,
+    };
+    assert_ne!(outcome, Outcome::Ready);
+    assert_ne!(outcome, Outcome::Landed);
+    outcome
+}
+
+struct PreReview {
+    members: Vec<u64>,
+    reply: Reply,
+    reasons: Vec<Option<String>>,
+    unreal: Vec<usize>,
+}
+
+impl PreReview {
+    fn of(run: u64, step: &Step, reply: &Reply, sheet: &Sheet) -> Self {
+        assert!(run > 0);
+        let width = step.rest().len() + 1;
+        let mut members = Vec::with_capacity(width);
+        members.push(run);
+        members.extend(step.rest().iter().map(|one| one.run));
+        let mut reasons = Vec::with_capacity(width);
+        for nr in 0..width {
+            let own = sheet
+                .reasons
+                .get(nr)
+                .and_then(Clone::clone)
+                .or_else(|| sheet.meter.reason.clone());
+            reasons.push(own);
+        }
+        let unreal = sheet.unreal.iter().map(|(nr, _)| *nr).collect();
+        assert_eq!(members.len(), width);
+        assert_eq!(reasons.len(), width);
+        Self {
+            members,
+            reply: reply.clone(),
+            reasons,
+            unreal,
+        }
+    }
+}
+
+struct ReviewCapture {
+    verify_ms: Option<u64>,
+    review_ms: Option<u64>,
+    supplied: bool,
+    seats: Vec<shadow::ReviewedSeat>,
+    duration_ms: Option<u64>,
+    nano_usd: Option<u64>,
+    bills: Vec<shadow::ReviewBill>,
+}
+
+impl ReviewCapture {
+    fn new(verify_ms: Option<u64>, review_ms: Option<u64>, supplied: bool) -> Self {
+        assert!(verify_ms.is_none_or(|ms| ms > 0));
+        assert!(review_ms.is_none_or(|ms| ms > 0));
+        Self {
+            verify_ms,
+            review_ms,
+            supplied,
+            seats: Vec::new(),
+            duration_ms: None,
+            nano_usd: None,
+            bills: Vec::new(),
+        }
+    }
+
+    fn capture_seats(&mut self, pre: PreReview, cut: Option<&Cut>) {
+        assert!(!pre.members.is_empty());
+        assert_eq!(pre.members.len(), pre.reasons.len());
+        let mut seats = Vec::with_capacity(pre.members.len());
+        for (nr, (member, reason)) in pre.members.into_iter().zip(pre.reasons).enumerate() {
+            let (verdict, ambiguity) = match cut {
+                Some(cut) => match cut.label(nr) {
+                    "approved" => (Some("approved"), self.supplied.then_some("supplied")),
+                    "rejected" => (Some("rejected"), self.supplied.then_some("supplied")),
+                    "parted" => (None, Some("parted")),
+                    "invalid_probe" | "wrong_invariant" | "sources_disagree" => {
+                        (None, Some("unreal"))
+                    }
+                    _ => (None, Some("other")),
+                },
+                None if pre.unreal.contains(&nr) => (None, Some("unreal")),
+                None => match &pre.reply {
+                    Reply::Review(true) => (Some("approved"), self.supplied.then_some("supplied")),
+                    Reply::Review(false) => (Some("rejected"), self.supplied.then_some("supplied")),
+                    Reply::InvalidProbe | Reply::WrongInvariant | Reply::SourcesDisagree => {
+                        (None, Some("unreal"))
+                    }
+                    Reply::Parted { .. } => (None, Some("parted")),
+                    _ => (None, Some("other")),
+                },
+            };
+            seats.push(shadow::ReviewedSeat {
+                member,
+                verdict,
+                reason,
+                ambiguity,
+            });
+        }
+        self.seats = seats;
+    }
+
+    fn capture_cost(&mut self, meter: &Meter) {
+        let (nano_usd, bills) = shadow::sum_meter_bills(meter);
+        assert!(!bills.is_empty());
+        self.nano_usd = nano_usd;
+        self.bills = bills;
+        assert_eq!(self.bills.len(), meter.bills().len());
+    }
+}
+
+fn shadow_pending_ms(db: &Saving<'_>, run: u64) -> Option<u64> {
+    assert!(run > 0);
+    let sql = "SELECT CASE WHEN record ->> '$.duration_ms' IS NULL
+               THEN CAST(record ->> '$.started_ms' AS INTEGER) END
+               FROM stage WHERE run = ?1 ORDER BY nr DESC LIMIT 1";
+    let found: Option<Option<u64>> = db.query_row(sql, [run], |row| row.get(0)).ok();
+    let started = found.flatten();
+    assert!(started.is_none_or(|ms| ms > 0));
+    started
+}
+
+fn shadow_last_verify_ms(db: &Saving<'_>, run: u64) -> Option<u64> {
+    assert!(run > 0);
+    let sql = "SELECT CAST(record ->> '$.started_ms' AS INTEGER)
+               FROM stage
+               WHERE run = ?1 AND record ->> '$.action' = 'verify'
+                 AND record ->> '$.duration_ms' IS NOT NULL
+               ORDER BY nr DESC LIMIT 1";
+    let found: Option<u64> = db.query_row(sql, [run], |row| row.get(0)).ok();
+    assert!(found.is_none_or(|ms| ms > 0));
+    found
+}
+
+fn shadow_last_duration_ms(db: &Saving<'_>, run: u64) -> Option<u64> {
+    assert!(run > 0);
+    let sql = "SELECT CAST(record ->> '$.duration_ms' AS INTEGER)
+               FROM stage WHERE run = ?1 ORDER BY nr DESC LIMIT 1";
+    let found: Option<u64> = db.query_row(sql, [run], |row| row.get(0)).ok();
+    assert!(found.is_none_or(|ms| ms < u64::MAX));
+    found
 }

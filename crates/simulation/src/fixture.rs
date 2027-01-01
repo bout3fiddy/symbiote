@@ -77,6 +77,7 @@ mod rollover;
 mod script;
 mod seeds;
 mod service;
+mod shadow;
 mod stand_in;
 mod standings;
 mod stored;
@@ -203,7 +204,7 @@ const BASICS: [Scene; 6] = [
     ("concurrent work", recovery::queue_replay),
 ];
 
-const SCENES: [Scene; 96] = [
+const SCENES: [Scene; 101] = [
     ("git objects", objects::replay),
     ("subprocess pipes", pipes::replay),
     ("broken base", broken_base::replay),
@@ -309,6 +310,11 @@ const SCENES: [Scene; 96] = [
     ("commit between", ground::moved_between),
     ("policy between", ground::allowed_between),
     ("document gone between", ground::gone_between),
+    ("shadow source", shadow::source),
+    ("shadow verdict", shadow::verdict),
+    ("shadow pressure", shadow::pressure),
+    ("shadow budget", shadow::budget),
+    ("shadow isolation", shadow::isolation),
 ];
 
 pub(super) fn fixture_bytes(path: impl AsRef<Path>) -> Result<Vec<u8>> {
@@ -571,6 +577,11 @@ pub fn end_to_end() -> Result<()> {
         "high collection deadline",
         "high singleton recovery",
         "member identity",
+        "shadow source",
+        "shadow verdict",
+        "shadow pressure",
+        "shadow budget",
+        "shadow isolation",
     ] {
         let choice = Choice {
             runtime: Runtime::Bun,

@@ -3,7 +3,7 @@ mod quick;
 mod verify;
 
 use crate::Probe;
-use crate::machine::script;
+use crate::machine::script_with_secs;
 use crate::sandbox::{OUTPUT_BYTES_MAX, Sandbox};
 use anyhow::{Context, Result, ensure};
 use serde::Deserialize;
@@ -15,7 +15,7 @@ use symbiote_engine::{Check, Plan, RUNNER, Recipe, SOURCE_BYTES_MAX, Snapshot, b
 
 pub use differential::known_failures;
 pub use verify::check;
-pub(crate) use verify::{commands, observed};
+pub(crate) use verify::{commands, observed, observed_with_secs};
 
 const RESULT: &str = "SYMBIOTE_RESULT=";
 const CHECK_DIAGNOSTIC_BYTES_MAX: usize = 16 * 1024;
@@ -107,8 +107,20 @@ fn run_once(
 ) -> Result<ResultSet> {
     assert!(config.is_object());
     assert!(config["expected"].is_object());
+    run_once_with_secs(sandbox, (plan, snapshot), config, reach, None)
+}
+
+fn run_once_with_secs(
+    sandbox: &mut impl Sandbox,
+    (plan, snapshot): (&Plan, &Snapshot),
+    config: &serde_json::Value,
+    reach: Reach,
+    deadline_secs: Option<u64>,
+) -> Result<ResultSet> {
+    assert!(config.is_object());
+    assert!(config["expected"].is_object());
     assert!(config["recipe"].is_object());
-    let script = script(config)?;
+    let script = script_with_secs(config, deadline_secs)?;
     ensure!(
         script.len() <= RUNNER_BYTES_MAX,
         "oversized runner configuration"

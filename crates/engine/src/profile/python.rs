@@ -102,7 +102,7 @@ impl Recipe {
     }
 }
 
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 struct Paths {
     tests: std::collections::BTreeSet<String>,
     proposed: std::collections::BTreeMap<String, String>,
@@ -119,6 +119,16 @@ impl Pytest {
             return paths.tests.contains(path);
         }
         runtime.is_test(path)
+    }
+
+    pub(super) fn digest_value(&self) -> Result<serde_json::Value> {
+        let value = match &self.0 {
+            Some(paths) => serde_json::to_value(paths.as_ref())?,
+            None => serde_json::Value::Null,
+        };
+        assert!(value.is_null() || value.is_object());
+        assert!(self.0.is_none() == value.is_null());
+        Ok(value)
     }
 }
 

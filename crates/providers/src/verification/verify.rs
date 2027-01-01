@@ -1,6 +1,7 @@
 use super::{
     NEIGHBORS_MAX, ResultSet, Sandbox, TIMING_SLOTS_MAX, TIMINGS_MAX, apply_candidate,
     apply_patches, hardening_commands, hashes, quick, restore_files, restore_snapshot, run_once,
+    run_once_with_secs,
 };
 use crate::Probe;
 use crate::inference::shown;
@@ -438,6 +439,18 @@ pub(crate) fn observed(
     tests: &[(&Claim, &Recipe)],
     patches: Vec<Patch>,
 ) -> Result<Vec<(usize, [Observation; REPLAYS])>> {
+    assert!(!tests.is_empty());
+    assert!(!plan.base.head.is_empty());
+    observed_with_secs(sandbox, (plan, snapshot), tests, patches, None)
+}
+
+pub(crate) fn observed_with_secs(
+    sandbox: &mut impl Sandbox,
+    (plan, snapshot): (&Plan, &Snapshot),
+    tests: &[(&Claim, &Recipe)],
+    patches: Vec<Patch>,
+    deadline_secs: Option<u64>,
+) -> Result<Vec<(usize, [Observation; REPLAYS])>> {
     let (&(first, recipe), rest) = tests.split_first().context("missing probe")?;
     assert_eq!(recipe.probe_path, plan.recipe.probe_path);
     assert_eq!(recipe.probe_command, plan.recipe.probe_command);
@@ -452,8 +465,9 @@ pub(crate) fn observed(
         ..Checks::default()
     };
     let config = configuration(plan, snapshot, &step, target, options);
-    let ran =
-        config.and_then(|(config, reach)| run_once(sandbox, (plan, snapshot), &config, reach));
+    let ran = config.and_then(|(config, reach)| {
+        run_once_with_secs(sandbox, (plan, snapshot), &config, reach, deadline_secs)
+    });
     restore_files(snapshot, originals)?;
     let mut ran = ran?;
     if let Some(nr) = ran.stopped {
