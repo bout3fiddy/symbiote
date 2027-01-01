@@ -17,10 +17,13 @@ pub(super) struct Batch {
 impl Batch {
     pub(super) fn ready(request: Option<u64>, opened: (Instant, Option<u64>)) -> Self {
         let ready = Instant::now();
+        let opening = ready.duration_since(opened.0);
+        assert_eq!(opened.0.checked_add(opening), Some(ready.max(opened.0)));
+        assert!(opening.as_millis() <= u128::from(u64::MAX));
         Self {
             request,
             reply: opened.1,
-            opening: ready.duration_since(opened.0).as_millis(),
+            opening: opening.as_millis(),
             ready,
             count: 0,
         }
@@ -33,6 +36,8 @@ impl Batch {
         command: &str,
         secs: Option<u64>,
     ) -> Result<String> {
+        assert!(!desk.name.is_empty());
+        assert!(!command.is_empty());
         let start = Instant::now();
         let at = now_ms().ok();
         let result = desk.run(command, secs);
@@ -65,10 +70,13 @@ fn stage(who: &str) -> &'static str {
         "plan", "simulate", "read", "derive", "find", "baseline", "hunt", "prove", "judge",
         "repair", "verify", "review", "publish", "reach",
     ];
-    stages
+    let label = stages
         .into_iter()
         .find(|&s| Some(s) == first)
-        .unwrap_or("other")
+        .unwrap_or("other");
+    assert!(!label.is_empty());
+    assert!(label.bytes().all(|b| b.is_ascii_lowercase()));
+    label
 }
 
 fn label(command: &str) -> &'static str {
@@ -76,7 +84,7 @@ fn label(command: &str) -> &'static str {
     let name = words.next();
     let sub = words.next();
     let arg = words.next();
-    match (name, sub, arg) {
+    let label = match (name, sub, arg) {
         (Some("bun"), Some("run"), Some("typecheck")) => "bun run typecheck",
         (Some("bun"), Some("run"), Some("check")) => "bun run check",
         (Some("bun"), Some("run"), Some("test")) => "bun run test",
@@ -99,5 +107,8 @@ fn label(command: &str) -> &'static str {
                 .find(|&s| Some(s) == name)
                 .unwrap_or("other")
         }
-    }
+    };
+    assert!(label.len() <= 32);
+    assert!(!label.is_empty() && label.is_ascii());
+    label
 }

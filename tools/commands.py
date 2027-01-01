@@ -52,11 +52,12 @@ def scopes(start, end):
     peaks = {}
     for row in journal(start, end, "UNIT", "_PID=1", "MESSAGE_ID=" + STARTED):
         unit = row.get("UNIT", "")
-        match = re.fullmatch(SCOPE, unit)
+        match = re.fullmatch(SCOPE, unit) if isinstance(unit, str) else None
         if match:
             starts[match[1]].append((int(row["__REALTIME_TIMESTAMP"]) // 1000, unit))
     for row in journal(start, end, "MESSAGE", "_UID=0", "SYSLOG_IDENTIFIER=copy"):
-        match = END.fullmatch(row.get("MESSAGE") or "")
+        message = row.get("MESSAGE")
+        match = END.fullmatch(message) if isinstance(message, str) else None
         if match:
             peaks[match[1]] = (int(match[3]), int(match[4]))
     for group in starts.values():
@@ -115,7 +116,7 @@ def main():
     end = int(time.time())
     start = end - args.hours * 3600
     logs = journal(start, end, "MESSAGE", "_SYSTEMD_UNIT=" + args.unit,
-                   "_COMM=symbiote", "--grep=^tool-(next-)?v1 ")
+                   "--grep=^tool-(next-)?v1 ")
     calls, following = events(logs, args.stage)
     if not calls:
         raise SystemExit("no command records, check service name, deployment and journal access")
