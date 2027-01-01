@@ -52,6 +52,7 @@ mod learning;
 mod line;
 mod memory;
 mod model;
+mod narrowed;
 mod near;
 mod objects;
 mod overruled;
@@ -202,7 +203,7 @@ const BASICS: [Scene; 6] = [
     ("concurrent work", recovery::queue_replay),
 ];
 
-const SCENES: [Scene; 90] = [
+const SCENES: [Scene; 91] = [
     ("git objects", objects::replay),
     ("subprocess pipes", pipes::replay),
     ("broken base", broken_base::replay),
@@ -257,6 +258,7 @@ const SCENES: [Scene; 90] = [
     ("pipelining", pipeline::pipelining_and_recovery_replay),
     ("neighbours", near::neighbours),
     ("panel", panel::efficiency_pool_and_panel_replay),
+    ("narrowed second review", narrowed::replay),
     ("durability", durability::north_star_durability_replay),
     ("standings", standings::replay),
     ("scarce price", standings::scarce_price),
@@ -556,6 +558,7 @@ pub fn end_to_end() -> Result<()> {
         "broken base",
         "blame",
         "scarce price",
+        "narrowed second review",
     ] {
         let choice = Choice {
             runtime: Runtime::Bun,

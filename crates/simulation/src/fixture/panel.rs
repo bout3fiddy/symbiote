@@ -45,7 +45,7 @@ pub(super) fn efficiency_pool_and_panel_replay() -> Result<()> {
     resumed(&repo, &mut plan, &snap)
 }
 
-fn install_panel_project(root: &Path) -> Result<()> {
+pub(super) fn install_panel_project(root: &Path) -> Result<()> {
     fs::write(
         root.join("package.json"),
         r#"{"packageManager":"bun@1.3.5","scripts":{"test":"bun test"}}"#,
@@ -363,7 +363,7 @@ fn seated(
     Ok(())
 }
 
-fn ranked(plan: &mut Plan, [lead, strict]: [&str; 2]) {
+pub(super) fn ranked(plan: &mut Plan, [lead, strict]: [&str; 2]) {
     let job = symbiote_core::Action::Review;
     assert_ne!(lead, strict);
     plan.standings = Default::default();
@@ -450,12 +450,59 @@ const RULED: [[&str; 2]; 2] = [
     ],
 ];
 
+pub(super) fn assigned_bugs(prompt: &str, total: usize) -> Vec<usize> {
+    assert!(total > 0);
+    let prefix = "Review only bug numbers [";
+    let Some((_, rest)) = prompt.split_once(prefix) else {
+        return (0..total).collect();
+    };
+    let (list, _) = rest.split_once(']').expect("closing bracket");
+    let due: Vec<usize> = list
+        .split(',')
+        .map(|nr| nr.trim().parse::<usize>().expect("bug index"))
+        .collect();
+    assert!(!due.is_empty() && due.len() < total);
+    due
+}
+
 struct Listing {
     reason: &'static str,
     says: [(&'static str, &'static [usize]); 2],
     mistake: Option<&'static str>,
     has_rules: bool,
     asked: Vec<String>,
+}
+
+impl Listing {
+    fn open_bugs(
+        &self,
+        due: &[usize],
+        answers: bool,
+        says: &[usize],
+        mistake: Option<&str>,
+        source: &str,
+    ) -> Value {
+        assert!(!due.is_empty());
+        let yes = json!({"approve": true, "reason": "supported", "summary": "x"});
+        let bugs: Vec<_> = due
+            .iter()
+            .rev()
+            .map(|&nr| {
+                let ways = json!([{"way": "x", "where": "a.ts:1", "closed": false}]);
+                let mut own = match answers && says.contains(&nr) {
+                    true => json!({"approve": false, "reason": self.reason, "summary": "x",
+                        "ways": ways, "quotes": {"rule": RULED[1][0], "source": source}}),
+                    false => yes.clone(),
+                };
+                own["nr"] = json!(nr + usize::from(mistake.is_some() && nr == 0));
+                let grade = ["low", "critical"][nr];
+                own["severity"] = json!(if self.has_rules { "medium" } else { grade });
+                own
+            })
+            .collect();
+        assert_eq!(bugs.len(), due.len());
+        json!({"bugs": bugs})
+    }
 }
 
 impl Model for Listing {
@@ -495,43 +542,38 @@ impl Model for Listing {
             let says = says.map_or(&[][..], |(_, says)| says);
             let answers = changes == (self.reason == "regression");
             let mistake = answers.then(|| self.mistake.take()).flatten();
-            if changes {
-                let bugs = if answers { says } else { &[] };
-                let mut vote = if bugs.is_empty() {
-                    yes
-                } else {
-                    json!({"approve":false,"reason":self.reason,"summary":"x"})
-                };
-                vote["severity"] = json!(["low", "critical"]);
-                match mistake {
-                    Some("missing") => {}
-                    Some("empty") => vote["bugs"] = json!([]),
-                    Some("yes") => vote = json!({"approve":true,"reason":"regression","bugs":[]}),
-                    Some("duplicate") => vote["bugs"] = json!([1, 1]),
-                    None => vote["bugs"] = json!(bugs),
-                    _ => unreachable!(),
-                }
-                return Ok(metered_response(vote, usage));
+            let due = assigned_bugs(prompt, 2);
+            if !changes {
+                return Ok(metered_response(
+                    self.open_bugs(&due, answers, says, mistake, source),
+                    usage,
+                ));
             }
-            let bugs = (0..2).rev().map(|nr| {
-                let ways = json!([{"way": "x", "where": "a.ts:1", "closed": false}]);
-                let mut own = match answers && says.contains(&nr) {
-                    true => json!({"approve": false, "reason": self.reason, "summary": "x",
-                        "ways": ways, "quotes": {"rule": RULED[1][0], "source": source}}),
-                    false => yes.clone(),
-                };
-                own["nr"] = json!(nr + usize::from(mistake.is_some() && nr == 0));
-                let grade = ["low", "critical"][nr];
-                own["severity"] = json!(if self.has_rules { "medium" } else { grade });
-                own
-            });
-            let bugs: Vec<_> = bugs.collect();
-            Ok(metered_response(json!({"bugs": bugs}), usage))
+            let bugs = if answers { says } else { &[] };
+            let mut vote = if bugs.is_empty() {
+                yes
+            } else {
+                json!({"approve":false,"reason":self.reason,"summary":"x"})
+            };
+            vote["severity"] = json!(
+                due.iter()
+                    .map(|&nr| ["low", "critical"][nr])
+                    .collect::<Vec<_>>()
+            );
+            match mistake {
+                Some("missing") => {}
+                Some("empty") => vote["bugs"] = json!([]),
+                Some("yes") => vote = json!({"approve":true,"reason":"regression","bugs":[]}),
+                Some("duplicate") => vote["bugs"] = json!([1, 1]),
+                None => vote["bugs"] = json!(bugs),
+                _ => unreachable!(),
+            }
+            Ok(metered_response(vote, usage))
         })
     }
 }
 
-fn listed_as(plan: &Plan, snap: &Snapshot, count: usize) -> Result<Step> {
+pub(super) fn listed_as(plan: &Plan, snap: &Snapshot, count: usize) -> Result<Step> {
     let review = proposal(snap, Some(Severity::High))?;
     Ok(list(plan, review, count))
 }
@@ -556,6 +598,33 @@ pub(super) fn list(plan: &Plan, mut review: Step, count: usize) -> Step {
     assert_eq!(fix.edit.bugs(), count);
     assert!(fix.edit.is_split(count));
     review
+}
+
+fn check_together_grades(
+    sheet: &Sheet,
+    reason: &str,
+    first_says: &[usize],
+    expected: usize,
+    case: &str,
+) {
+    let graded = sheet
+        .meter
+        .calls
+        .iter()
+        .filter(|c| c.severity.is_some() || !c.member_severities.is_empty());
+    assert_eq!(graded.clone().count(), expected, "{case}");
+    let narrowed = matches!(reason, "incomplete" | "regression") && first_says.len() == 1;
+    for call in graded {
+        let scoped = narrowed && call.model.as_deref() == Some(ERGO);
+        let want_lead = (!(scoped && first_says == [0])).then_some(Severity::Low);
+        let want_rest = if scoped && first_says == [1] {
+            vec![]
+        } else {
+            vec![(7, Severity::Critical)]
+        };
+        assert_eq!(call.severity, want_lead, "{case}");
+        assert_eq!(call.member_severities, want_rest, "{case}");
+    }
 }
 
 fn together(plan: &mut Plan, snap: &Snapshot) -> Result<()> {
@@ -601,15 +670,13 @@ fn together(plan: &mut Plan, snap: &Snapshot) -> Result<()> {
         };
         assert!(reply == expected, "{case}");
         assert_eq!(team.model.asked.len(), count, "{case}");
-        let graded = sheet.meter.calls.iter().filter(|c| c.severity.is_some());
-        assert_eq!(
-            graded.clone().count(),
-            count - usize::from(mistake.is_some())
+        check_together_grades(
+            &sheet,
+            reason,
+            says[0],
+            count - usize::from(mistake.is_some()),
+            &case,
         );
-        for call in graded {
-            assert_eq!(call.severity, Some(Severity::Low));
-            assert_eq!(call.member_severities, [(7, Severity::Critical)]);
-        }
         let is_refused = |nr| sheet.refused.iter().any(|own| own.0 == nr);
         assert_eq!(
             [0, 1].map(is_refused),
@@ -747,8 +814,14 @@ impl Model for Crowd {
         model::scripted(input, |request| {
             let usage = json!({"input_tokens":10,"output_tokens":5});
             if request.to_string().contains("Compare the whole patch") {
-                let veto = json!({"approve": false, "reason": "regression", "summary": "x",
-                    "bugs": [0]});
+                let stage: Value = serde_json::from_str(stage_text(&request))?;
+                let prompt = stage["instructions"].as_str().context("missing prompt")?;
+                let due = assigned_bugs(prompt, 2);
+                let veto = if due.contains(&0) {
+                    json!({"approve": false, "reason": "regression", "summary": "x", "bugs": [0]})
+                } else {
+                    json!({"approve": true, "reason": "supported", "bugs": []})
+                };
                 return Ok(metered_response(veto, usage));
             }
             ensure!(at > 1, "Boundless HTTP 502");
@@ -777,7 +850,7 @@ fn crowded(plan: &mut Plan, snap: &Snapshot) -> Result<()> {
     assert!(reply == left);
     assert_eq!(team.model.0.len(), 5, "{:?}", team.model.0);
     let vetoes = sheet.refused.iter().filter(|own| own.0 == 0).count();
-    assert_eq!(vetoes, 2, "counted a vote on a bug already refused");
+    assert_eq!(vetoes, 1, "counted a vote on a bug already refused");
     let votes = sheet.meter.calls.iter().flat_map(|call| &call.member_votes);
     let votes: Vec<_> = votes.filter_map(|(_, vote)| *vote).collect();
     assert_eq!(

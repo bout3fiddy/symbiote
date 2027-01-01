@@ -830,6 +830,8 @@ impl Trace {
                 if let Some((_, vote)) = bill.member_votes.iter().find(|(id, _)| *id == self.run.id)
                 {
                     bill.mark_vote(*vote);
+                } else if bill.reason.as_deref() == Some("not_asked") {
+                    bill.reason = Some("invalid_vote".into());
                 }
                 if stage.action == Action::Review {
                     bill.severity = bill

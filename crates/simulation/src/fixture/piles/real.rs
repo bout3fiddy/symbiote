@@ -132,7 +132,11 @@ pub(crate) fn parted_review_reasons() -> Result<()> {
 
 fn check_parted_reasons(quirks: &[(usize, Quirk)], expected: &[(&str, &str, &str)]) -> Result<()> {
     let dir = tempdir()?;
-    let repo = project(dir.path(), FAR, &ordinary())?;
+    let mut bugs = ordinary();
+    for bug in &mut bugs {
+        bug.1 = Severity::High;
+    }
+    let repo = project(dir.path(), FAR, &bugs)?;
     commit(&repo, "other.ts", Some(&late(None)))?;
     prove(&repo, &mut team(vec![])?, TITLES.len())?;
     let mut team = team(quirks.to_vec())?;
@@ -144,6 +148,16 @@ fn check_parted_reasons(quirks: &[(usize, Quirk)], expected: &[(&str, &str, &str
     let run = controller.round(&mut team)?.context("no parted review")?;
     assert_eq!(run.outcome, Outcome::Ready);
     assert!(team.model.quirks.is_empty());
+    assert_eq!(
+        team.model.votes.iter().filter(|(_, n)| *n == 3).count(),
+        2,
+        "first seat did not review full pile"
+    );
+    assert_eq!(
+        team.model.votes.iter().filter(|(_, n)| *n == 1).count(),
+        2,
+        "second seat was not narrowed to the open member"
+    );
     let sql = "SELECT json_array(run.record ->> '$.title', stage.record ->> '$.result',
             stage.record ->> '$.meter.reason')
         FROM stage JOIN run ON run.id = stage.run
@@ -272,7 +286,8 @@ impl Model for Routes {
                 assert!(evidence["proof"].get("ways").is_none());
                 let titles = titles(&evidence["proof"])?;
                 let open = told.contains("still happen with this patch?");
-                return self.0.vote(&titles, open).map(response);
+                let due = super::super::panel::assigned_bugs(told, titles.len());
+                return self.0.vote(&titles, &due, open).map(response);
             }
             let titles = titles(evidence)?;
             let mut answer = self.0.draft(&titles);
@@ -1272,7 +1287,8 @@ impl Model for Voice {
                 is_open || told.contains("works less well with it?"),
                 "a third voter"
             );
-            self.vote(&titles, is_open).map(response)
+            let due = super::super::panel::assigned_bugs(told, titles.len());
+            self.vote(&titles, &due, is_open).map(response)
         })
     }
 }
@@ -1368,13 +1384,15 @@ impl Voice {
         json!({"edits":all,"bugs":bugs})
     }
 
-    fn vote(&mut self, titles: &[String], is_open: bool) -> Result<Value> {
+    fn vote(&mut self, titles: &[String], due: &[usize], is_open: bool) -> Result<Value> {
         assert!(!self.drafted.is_empty());
+        assert!(!due.is_empty() && due.len() <= titles.len());
         if self.votes.len() == 1 && self.takes(|quirk| quirk == Cut).is_some() {
             return Err(Unavailable("cut").into());
         }
-        self.votes.push((is_open, titles.len()));
-        self.reviewed.extend_from_slice(titles);
+        self.votes.push((is_open, due.len()));
+        self.reviewed
+            .extend(due.iter().map(|&nr| titles[nr].clone()));
         let is_refusal = |quirk| match is_open {
             true => matches!(quirk, Open(_)),
             false => matches!(quirk, Worse(_)),
@@ -1382,8 +1400,8 @@ impl Voice {
         let refusal = self.takes(is_refusal);
         let is_out =
             |title: &str| matches!(refusal, Some(Open(own) | Worse(Some(own))) if own == title);
-        let out = titles.iter().enumerate().filter(|(_, title)| is_out(title));
-        let mut out: Vec<_> = out.map(|(nr, _)| nr).collect();
+        let out = due.iter().copied().filter(|&nr| is_out(&titles[nr]));
+        let mut out: Vec<_> = out.collect();
         assert_eq!(out.is_empty(), matches!(refusal, None | Some(Worse(None))));
         let yes = json!({"approve":true,"reason":"supported","summary":NEW});
         let no = if !is_open {
@@ -1396,7 +1414,7 @@ impl Voice {
         };
         if !is_open {
             if matches!(refusal, Some(Worse(None))) {
-                out.extend(0..titles.len());
+                out.extend_from_slice(due);
             }
             let mut vote = if refusal.is_some() { no } else { yes };
             vote["bugs"] = json!(out);
@@ -1405,7 +1423,7 @@ impl Voice {
         if titles.len() == 1 {
             return Ok([yes, no][out.len()].clone());
         }
-        let each = (0..titles.len()).map(|nr| {
+        let each = due.iter().map(|&nr| {
             let mut own = [&yes, &no][usize::from(out.contains(&nr))].clone();
             own["nr"] = json!(nr);
             own

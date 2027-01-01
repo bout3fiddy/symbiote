@@ -1,0 +1,9 @@
+ASSIGNED BUGS ONLY:
+- Review only bug numbers {assigned}. The complete patch is supplied for context. Check whether each assigned part remains correct on its own, including shared pieces. Investigate and report verdicts only for {assigned}.
+- A regression caused only by an unassigned part is no reason to refuse; that part may not land.
+
+THE VOTE ON ASSIGNED BUGS:
+- Compare the whole patch with the program without it, once. Give severity as an array for {assigned} in order. Always add "bugs" to the answer above.
+- Approve with "bugs":[].
+- On refusal list only the responsible assigned bug numbers from {assigned}, once each. Include every assigned part that contributes to the regression. For a wrong claim name its bug. Explain each refusal in summary.
+- If you can show the regression at a file and line, it does not come only from an unassigned part, and you still cannot trace it to particular assigned parts after following or removing them in your copy, refuse all assigned bugs by listing {assigned}.
