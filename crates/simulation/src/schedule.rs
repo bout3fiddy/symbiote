@@ -578,7 +578,12 @@ fn deadlines(rows: &[Collected]) {
         assert_eq!(found.why, due, "{first} at {now_ms}");
     }
     let mut two = [rows[3].clone(), rows[8].clone()];
-    for (now_ms, due) in [(minutes(30), Why::Early), (4 + minutes(30), Why::Due)] {
+    for (now_ms, due, repair_due) in [
+        (3 + minutes(5), Why::Early, 4 + minutes(5)),
+        (4 + minutes(5), Why::Due, 0),
+    ] {
+        let pile = symbiote_core::pile::Pile::all(two.to_vec(), now_ms).remove(0);
+        assert_eq!((pile.why, pile.repair_due_ms()), (due, repair_due));
         let found = Left::of(&two, &[9, 4], now_ms);
         assert_eq!(found.why, due, "two bugs, two waits");
         assert_eq!(found.waited, [(4, now_ms - 4), (9, now_ms - 9)]);
@@ -592,13 +597,39 @@ fn deadlines(rows: &[Collected]) {
 }
 
 fn isolated(rows: &[Collected]) {
+    use symbiote_core::pile::Pile;
     let after = 61 * 60_000;
-    assert_eq!(Left::of(rows, &[3], after).why, Why::Early);
+    assert_eq!(Left::of(rows, &[3], after).why, Why::Due);
     assert_eq!(Left::of(rows, &[2], after).why, Why::Early);
     assert_eq!(Left::of(rows, &[2, 6], after).why, Why::Early);
+    let medium = Pile::all(vec![rows[1].clone()], after).remove(0);
+    assert_eq!((medium.why, medium.repair_due_ms()), (Why::Early, u64::MAX));
+    for asked in [false, true] {
+        let mut high = rows[2].clone();
+        high.is_asked = asked;
+        for (age_ms, due, repair_due) in [
+            (299_999, Why::Early, high.since_ms + 300_000),
+            (300_000, Why::Due, 0),
+            (300_001, Why::Due, 0),
+        ] {
+            let now_ms = high.since_ms + age_ms;
+            let pile = Pile::all(vec![high.clone()], now_ms).remove(0);
+            assert_eq!((pile.why, pile.repair_due_ms()), (due, repair_due));
+            let found = Left::of(&[high.clone()], &[high.run], now_ms);
+            assert_eq!(found.why, due);
+            assert_eq!(found.waited, [(high.run, age_ms)]);
+        }
+    }
     let mut advisory = rows[1].clone();
     advisory.is_urgent = true;
+    let urgent = Pile::all(vec![advisory.clone()], 3).remove(0);
+    assert_eq!((urgent.why, urgent.repair_due_ms()), (Why::Urgent, 0));
     assert_eq!(Left::of(&[advisory], &[2], 3).why, Why::Urgent);
+    for mut given in [rows[1].clone(), rows[2].clone()] {
+        given.supplied = Some(11);
+        let pile = Pile::all(vec![given], 10).remove(0);
+        assert_eq!((pile.why, pile.repair_due_ms()), (Why::Early, 0));
+    }
 }
 
 fn place(ticket: u64, mib: u64, is_running: bool) -> symbiote_core::schedule::CheckPlace {

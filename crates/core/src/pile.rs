@@ -1,4 +1,4 @@
-use crate::{Candidate, Edit, FileEdit, Proof, Severity, Step};
+use crate::{Candidate, Edit, FileEdit, Proof, Reply, Severity, Step};
 use serde::{Deserialize, Serialize};
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
@@ -13,11 +13,20 @@ pub const fn room(one: usize, bugs: usize) -> usize {
     one * bugs
 }
 
+const HIGH_WAIT_MS: u64 = 5 * MINUTE_MS;
+const ORDINARY_WAIT_MS: u64 = 60 * MINUTE_MS;
+const _: () = assert!(Severity::High.wait_ms() > 0);
+const _: () = assert!(Severity::High.wait_ms() < Severity::Medium.wait_ms());
+
 impl Severity {
     pub const fn wait_ms(self) -> u64 {
+        const {
+            assert!(HIGH_WAIT_MS > 0);
+            assert!(HIGH_WAIT_MS < ORDINARY_WAIT_MS);
+        }
         match self {
-            Self::Low | Self::Medium => 60 * MINUTE_MS,
-            Self::High => 30 * MINUTE_MS,
+            Self::Low | Self::Medium => ORDINARY_WAIT_MS,
+            Self::High => HIGH_WAIT_MS,
             Self::Critical => 0,
         }
     }
@@ -170,6 +179,19 @@ impl Pile {
         }
     }
 
+    pub fn repair_due_ms(&self) -> u64 {
+        assert!(!self.bugs.is_empty());
+        let lead = &self.bugs[0];
+        assert!(lead.run > 0);
+        if self.why != Why::Early || lead.supplied.is_some() {
+            return 0;
+        }
+        if self.bugs.len() == 1 && lead.harm != Severity::High {
+            return u64::MAX;
+        }
+        self.leaves_ms
+    }
+
     pub fn all(rows: Vec<Collected>, now_ms: u64) -> Vec<Self> {
         let mut firsts: Vec<_> = rows
             .iter()
@@ -280,13 +302,44 @@ impl Why {
                 Why::Urgent
             }
             () if own.iter().any(Collected::goes_alone) => Why::Early,
-            () if own.len() == 1 => Why::Early,
+            () if own.len() == 1 => {
+                if own[0].harm == Severity::High && now_ms >= own[0].leaves_ms() {
+                    Why::Due
+                } else {
+                    Why::Early
+                }
+            }
             () if own.len() >= LISTED_MAX => Why::Full,
             () if own.iter().any(|row| row.is_asked) => Why::Asked,
             () if own.iter().any(|row| now_ms >= row.leaves_ms()) => Why::Due,
             () => Why::Early,
         }
     }
+}
+
+pub fn is_failed_verify(step: &Step, reply: &Reply) -> bool {
+    let failed = matches!(
+        (step, reply),
+        (Step::Verify(_), Reply::Verify { .. }) if reply.repair_failed()
+    );
+    assert!(!failed || matches!(step, Step::Verify(_)));
+    assert!(!failed || reply.repair_failed());
+    failed
+}
+
+pub fn refreshes_proof(failed_verify: bool, next: &Step, is_urgent: bool) -> bool {
+    assert!(!failed_verify || !next.is_front());
+    let Step::Repair(proof) = next else {
+        return false;
+    };
+    let harm = proof.claim.severity.unwrap_or_default();
+    let refresh = failed_verify
+        && !is_urgent
+        && proof.update.is_none()
+        && harm == Severity::High
+        && proof.rest.is_empty();
+    assert!(!refresh || next.severity() == Severity::High);
+    refresh
 }
 
 impl Left {

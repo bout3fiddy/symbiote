@@ -1475,6 +1475,7 @@ impl Round {
             self.part(db, cut)?;
         }
         let is_cut = cut.is_some();
+        let failed_verify = symbiote_core::pile::is_failed_verify(&step, &reply);
         self.next.step = match revise {
             Some(next) if !is_overspent(db, self.ticket.id, &next)? => next,
             _ => self.advance(db, step, reply, is_partial)?,
@@ -1486,7 +1487,7 @@ impl Round {
         }
         talk::keep(db, self.ticket.id, &self.next.step)?;
         let is_less = is_cut && matches!(self.next.step, Step::Verify(_));
-        self.hand_on(db, refused, is_less)?;
+        self.hand_on(db, refused, is_less, failed_verify)?;
         let is_judged = matches!(self.next.step, Step::Judge(_));
         assert!(!is_judged || self.row.is_some());
         let approval = self.next.attempts.approval.take_if(|_| is_judged);
@@ -1545,18 +1546,47 @@ impl Round {
         Ok(())
     }
 
-    fn hand_on(&mut self, db: &Saving<'_>, refused: Outcome, is_cut: bool) -> Result<()> {
+    fn hand_on(
+        &mut self,
+        db: &Saving<'_>,
+        refused: Outcome,
+        is_cut: bool,
+        failed_verify: bool,
+    ) -> Result<()> {
         self.drop_row(db, refused, is_cut)?;
-        let above = self.row.take();
+        let mut above = self.row.take();
         let kind = above.as_ref().map(|row| row.body.kind());
         let Some(kind) = self.next.step.kind().or(kind) else {
             return self.next.save(db, self.ticket.id);
         };
+        let refresh = symbiote_core::pile::refreshes_proof(
+            failed_verify,
+            &self.next.step,
+            self.ticket.undo.is_some(),
+        );
+        let retired = if refresh {
+            let old = above.take().context("missing proof")?;
+            assert_eq!(refused, Outcome::Regression);
+            assert_eq!(old.body.kind(), Kind::Proof);
+            assert_eq!(old.state, Progress::Taken);
+            line::done(db, &old, Outcome::Regression)?;
+            Some(old.id)
+        } else {
+            None
+        };
         db.execute("DELETE FROM next WHERE run = ?1", [self.ticket.id])?;
         let id = hand(db, &self.ticket, (&self.next, kind), above)?;
         self.row = Some(line::row(db, id)?);
+        assert!(retired.is_none_or(|old| id != old));
         assert!(self.row.iter().all(|row| row.run == Some(self.ticket.id)));
         assert!(self.row.iter().all(|row| row.state == Progress::Waiting));
+        assert!(
+            retired.is_none()
+                || self
+                    .row
+                    .as_ref()
+                    .is_some_and(|row| row.body.kind() == Kind::Proof)
+        );
         Ok(())
     }
 

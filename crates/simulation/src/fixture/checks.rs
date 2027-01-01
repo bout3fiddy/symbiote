@@ -51,16 +51,12 @@ fn partners(existing_first: bool, retain: bool) -> Result<()> {
     assert_eq!(bugs.len(), 2);
     assert_eq!(bugs[0].target, bugs[1].target);
     assert!(bugs.iter().all(|bug| !bug.is_urgent));
-    let task = ctl.pick(&mut held, MODELS)?;
     if retain {
-        assert!(
-            task.is_none(),
-            "lost the partner's required regression test"
-        );
-        assert!(repo.piles()?.chunks.is_empty());
-        return Ok(());
+        return retained_partner(&mut ctl, &mut held, &bugs, existing_first);
     }
-    let mut task = task.with_context(|| format!("no repair for two proven bugs: {pending:?}"))?;
+    let mut task = ctl
+        .pick(&mut held, MODELS)?
+        .with_context(|| format!("no repair for two proven bugs: {pending:?}"))?;
     assert_eq!(repo.working()?[0].action, Action::Repair);
     assert_eq!(repo.piles()?.chunks[&task.run].len(), 2);
     let lead = task.run;
@@ -87,6 +83,42 @@ fn partners(existing_first: bool, retain: bool) -> Result<()> {
     assert_eq!(repo.review(lead)?["independent_review"], true);
     assert_eq!(team.sandbox.0.trips, 3);
     shared_cost(&repo, record)
+}
+
+fn retained_partner(
+    ctl: &mut Controller<'_>,
+    held: &mut Held,
+    bugs: &[&symbiote_core::pile::Collected],
+    existing_first: bool,
+) -> Result<()> {
+    let repo = ctl.repo;
+    ctl.options.pile_clock = symbiote_engine::now_ms;
+    assert!(
+        ctl.pick(held, MODELS)?.is_none(),
+        "lost the partner's required regression test"
+    );
+    assert!(repo.piles()?.chunks.is_empty());
+    if existing_first {
+        return Ok(());
+    }
+    let high_run = bugs
+        .iter()
+        .find(|bug| bug.harm == symbiote_core::Severity::High)
+        .context("missing high bug")?
+        .run;
+    let age = "UPDATE line SET added_ms = added_ms - 300000
+        WHERE kind = 'proof' AND run = ?1";
+    assert_eq!(repo.write(age, [high_run])?, 1);
+    let solo = ctl.pick(held, MODELS)?.context("expired high stuck")?;
+    assert_eq!(solo.run, high_run);
+    assert_eq!(repo.piles()?.chunks[&high_run], [high_run]);
+    let other = bugs
+        .iter()
+        .find(|bug| bug.run != high_run)
+        .context("missing existing bug")?;
+    assert!(!repo.piles()?.chunks[&high_run].contains(&other.run));
+    assert_eq!(repo.above(other.bug)?[0].outcome, None);
+    Ok(())
 }
 
 fn prove_partners(

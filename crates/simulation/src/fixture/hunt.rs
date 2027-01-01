@@ -1727,6 +1727,7 @@ fn led() -> Result<()> {
             only_new(&repo)?;
         }
         pair::join(&repo, &held)?;
+        assert!(harm != High || waits != Repair || repo.piles()?.piles[0].bugs.len() == 2);
         let (hunts, turn) = turn_at(width, hunting, starts);
         (controller.options.hunts, controller.options.turn) = (hunts, turn);
         let next = controller.pick(&mut held, team.models())?;

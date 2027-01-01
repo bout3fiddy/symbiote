@@ -1,4 +1,6 @@
+mod high;
 mod real;
+pub(super) use high::{collection_deadline, singleton_recovery};
 pub(super) use real::{parted_review_reasons, ways};
 
 use super::intent::{commit, cut_off, listed, revive};
@@ -603,12 +605,22 @@ fn drive(repo: &Repo, hands: &mut Hands) -> Result<()> {
 fn drive_with<W: Workers>(
     repo: &Repo,
     workers: &mut W,
+    before: impl FnMut(&W) -> Result<()>,
+) -> Result<()> {
+    assert!(!listed(repo, Kind::Bug)?.is_empty());
+    drive_as(repo, workers, hunting(0), before)
+}
+
+fn drive_as<W: Workers>(
+    repo: &Repo,
+    workers: &mut W,
+    options: Options<'_>,
     mut before: impl FnMut(&W) -> Result<()>,
 ) -> Result<()> {
     let mut held = Held::new();
     let mut controller = Controller {
         repo,
-        options: hunting(0),
+        options,
         emit: &mut |_| {},
     };
     for _ in 0..STEPS_MAX {
@@ -1515,9 +1527,12 @@ pub(super) fn changed_during_diff() -> Result<()> {
     assert_eq!(piles.len(), 2);
     assert_eq!(piles[0].tie, Tie::File);
     assert_eq!(piles[1].tie, Tie::Alone);
+    let age_medium = "UPDATE line SET added_ms = added_ms - 3600000
+        WHERE kind = 'proof' AND run = 1";
+    assert_eq!(repo.write(age_medium, [])?, 1);
     let mut controller = Controller {
         repo: &repo,
-        options: hunting(0),
+        options: collecting(),
         emit: &mut |_| {},
     };
     held.clear();
@@ -1545,8 +1560,18 @@ with open(".git/order", "w"):
         assert!(writer.join().expect("writer stopped")?.is_empty());
         assert!(picked?.is_none(), "started without the moved partner");
         assert!(left(&repo)?.is_empty());
-        Ok(())
-    })
+        Ok::<(), anyhow::Error>(())
+    })?;
+    let age_high = "UPDATE line SET added_ms = added_ms - 300000
+        WHERE kind = 'proof' AND run = 2";
+    assert_eq!(repo.write(age_high, [])?, 1);
+    assert_eq!(first_with(&repo, collecting())?, (Repair, 1));
+    assert_eq!(
+        repo.piles()?.chunks.get(&2).map(Vec::as_slice),
+        Some(&[2][..])
+    );
+    assert_eq!(left(&repo)?[0].why, Why::Due);
+    Ok(())
 }
 
 fn removed_twice() -> Result<()> {
@@ -1910,6 +1935,7 @@ fn refuse_alone(
 
 pub(super) fn parted_refusal_parks() -> Result<()> {
     let bugs = [("one", Severity::High), ("two", Severity::High)];
+    let charge_sql = "SELECT json_quote(sum(record ->> '$.meter.estimated_nano_usd')) FROM stage";
     for (old, refuses) in [
         ("one", &["one"][..]),
         ("two", &["two"][..]),
@@ -1919,18 +1945,22 @@ pub(super) fn parted_refusal_parks() -> Result<()> {
         let repo = project(dir.path(), MANY, &bugs)?;
         let old_id = refuse_alone(&repo, MANY, old, "three", 3)?;
         prove(&repo, &mut Hands::default(), 2)?;
+        let age_old = "UPDATE line SET added_ms = added_ms - 300000
+            WHERE kind = 'proof' AND state = 'waiting' AND parent = ?1";
+        assert_eq!(repo.write(age_old, [old_id])?, 1);
+        let prior_charge = repo.read::<u64>(charge_sql, [])?[0];
         let mut hands = Hands {
             is_hard: true,
             drafts: 4,
             ..picky(refuses, 1)
         };
-        drive(&repo, &mut hands)?;
+        drive_as(&repo, &mut hands, collecting(), |_| Ok(()))?;
         if refuses.len() == 2 {
             let piles = repo.piles()?.piles;
             assert_eq!(piles.len(), 1);
             assert_eq!((piles[0].why, piles[0].bugs.len()), (Why::Early, 1));
-            tell(&repo, MANY, &[("four", Severity::Low)])?;
-            drive(&repo, &mut hands)?;
+            age(&repo, 5)?;
+            drive_as(&repo, &mut hands, collecting(), |_| Ok(()))?;
         }
         let rows = listed(&repo, Kind::Bug)?;
         let parked = rows
@@ -1948,8 +1978,13 @@ pub(super) fn parted_refusal_parks() -> Result<()> {
         assert_eq!(parked.outcome, None);
         assert!(parked.after_ms > 0 && parked.bug()?.rest_until_ms.is_some());
         assert_eq!(young.outcome, Some(Outcome::Landed));
+        let added_charge = (hands.drafts - 4) as u64 * DRAFT_NANO_USD;
+        assert_eq!(
+            repo.read::<u64>(charge_sql, [])?,
+            [prior_charge + added_charge]
+        );
         if refuses.len() == 2 {
-            assert_eq!(work_seen(&hands), [round_of(2), round_of(2)].concat());
+            assert_eq!(work_seen(&hands), [round_of(2), round_of(1)].concat());
         } else {
             assert_eq!(work_seen(&hands), [round_of(2), vec![(Verify, 1)]].concat());
         }
@@ -2229,6 +2264,7 @@ fn kept_case() -> Result<()> {
         let due = "UPDATE line SET after_ms = 0
             WHERE kind = 'bug' AND body ->> '$.rest_until_ms' IS NOT NULL";
         assert_eq!(repo.write(due, [])?, titles.len());
+        prove(&repo, &mut Hands::default(), titles.len())?;
         drive(&repo, &mut hands)?;
         let runs = repo.read::<u64>("SELECT json_quote(id) FROM run", [])?;
         assert_eq!((runs.len(), hands.drafts), (4, 6), "not a second round");
@@ -2699,6 +2735,82 @@ fn clock() -> Result<()> {
         assert_eq!(first_with(&repo, collecting())?, (Repair, 2));
         assert_eq!(left(&repo)?[0].why, Why::Due);
     }
+    high_clock()
+}
+
+fn high_clock() -> Result<()> {
+    for asked in [false, true] {
+        let dir = tempdir()?;
+        let repo = proven(dir.path(), &[("one", Severity::High)])?;
+        if asked {
+            let ask = "UPDATE line SET added_by = 'agent' WHERE kind = 'bug'";
+            assert_eq!(repo.write(ask, [])?, 1);
+        }
+        let mut controller = Controller {
+            repo: &repo,
+            options: collecting(),
+            emit: &mut |_| {},
+        };
+        assert!(controller.pick(&mut Held::new(), MODELS)?.is_none());
+        let pile = repo.piles()?.piles.remove(0);
+        let due = pile.repair_due_ms();
+        assert_eq!((pile.why, due), (Why::Early, pile.leaves_ms));
+        assert!(due > symbiote_engine::now_ms()? && due < u64::MAX);
+        assert!(offered_repairs(&repo, due - 1)?.is_empty());
+        assert_eq!(offered_repairs(&repo, due)?, [1]);
+        assert_eq!(repo.unfinished()?[0].after_ms, due);
+        age(&repo, 5)?;
+        assert_eq!(first_with(&repo, collecting())?, (Repair, 1));
+        let left = left(&repo)?;
+        assert_eq!(left[0].why, Why::Due);
+        assert_eq!(left[0].waited.len(), 1);
+        assert_eq!(left[0].waited[0].0, 1);
+        assert!(left[0].waited[0].1 >= Severity::High.wait_ms());
+    }
+    high_pair_clock()
+}
+
+fn high_pair_clock() -> Result<()> {
+    for second in [Severity::High, Severity::Medium] {
+        let dir = tempdir()?;
+        let repo = proven(dir.path(), &[("one", Severity::High), ("two", second)])?;
+        let mut controller = Controller {
+            repo: &repo,
+            options: collecting(),
+            emit: &mut |_| {},
+        };
+        assert!(controller.pick(&mut Held::new(), MODELS)?.is_none());
+        let pile = repo.piles()?.piles.remove(0);
+        let due = pile.repair_due_ms();
+        assert_eq!((pile.why, due), (Why::Early, pile.leaves_ms));
+        assert!(due <= pile.bugs[0].since_ms + Severity::High.wait_ms());
+        assert!(offered_repairs(&repo, due - 1)?.is_empty());
+        assert_eq!(offered_repairs(&repo, due)?, [1, 2]);
+        assert!(repo.unfinished()?.iter().all(|item| item.after_ms == due));
+        age(&repo, 5)?;
+        assert_eq!(first_with(&repo, collecting())?, (Repair, 2));
+        let left = left(&repo)?;
+        assert_eq!(left[0].why, Why::Due);
+        assert_eq!(left[0].waited.len(), 2);
+        assert_eq!(
+            left[0]
+                .waited
+                .iter()
+                .map(|(run, _)| *run)
+                .collect::<Vec<_>>(),
+            [1, 2]
+        );
+        assert!(left[0].waited[0].1 >= Severity::High.wait_ms());
+    }
+    let dir = tempdir()?;
+    let repo = proven(
+        dir.path(),
+        &[("one", Severity::High), ("two", Severity::High)],
+    )?;
+    let ask = "UPDATE line SET added_by = 'agent' WHERE kind = 'bug' AND words = 'one'";
+    assert_eq!(repo.write(ask, [])?, 1);
+    assert_eq!(first_with(&repo, collecting())?, (Repair, 2));
+    assert_eq!(left(&repo)?[0].why, Why::Asked);
     Ok(())
 }
 
@@ -3154,6 +3266,51 @@ fn ready_pair_before_collecting() -> Result<()> {
         assert_eq!(job.target, "range.ts", "{why:?} pair lost with {open} open");
         assert_eq!(repo.piles()?.chunks[&task.run].len(), 2);
     }
+    expired_high_competes()
+}
+
+fn expired_high_competes() -> Result<()> {
+    for add_critical in [false, true] {
+        let dir = tempdir()?;
+        let bugs = [
+            ("one", Severity::High),
+            ("two", Severity::Medium),
+            ("three", Severity::Medium),
+        ];
+        let repo = project(dir.path(), SOURCE, &bugs)?;
+        commit(&repo, "b/other.ts", Some(SOURCE))?;
+        let apart = "UPDATE line SET body = json_set(body, '$.target', 'b/other.ts')
+            WHERE kind = 'bug' AND words = 'one'";
+        assert_eq!(repo.write(apart, [])?, 1);
+        prove(&repo, &mut Hands::default(), bugs.len())?;
+        let ready = "UPDATE line SET added_ms = 1 WHERE kind = 'proof'";
+        assert_eq!(repo.write(ready, [])?, 3);
+        if add_critical {
+            commit(&repo, "c/crit.ts", Some(SOURCE))?;
+            tell(&repo, SOURCE, &[("const", Severity::Critical)])?;
+            let crit = "UPDATE line SET body = json_set(body, '$.target', 'c/crit.ts')
+                WHERE kind = 'bug' AND words = 'const'";
+            assert_eq!(repo.write(crit, [])?, 1);
+            prove(&repo, &mut Hands::default(), 4)?;
+        }
+        let mut controller = Controller {
+            repo: &repo,
+            options: collecting(),
+            emit: &mut |_| {},
+        };
+        let task = controller
+            .pick(&mut Held::new(), MODELS)?
+            .context("no work")?;
+        let job = &repo.working()?[0];
+        assert_eq!(job.id, task.run);
+        assert_eq!(job.action, Repair);
+        let expected = if add_critical {
+            "c/crit.ts"
+        } else {
+            "b/other.ts"
+        };
+        assert_eq!(job.target, expected);
+    }
     Ok(())
 }
 
@@ -3339,17 +3496,29 @@ fn places_taken() -> Result<()> {
 }
 
 fn fixing() -> Result<()> {
-    for (old, new, first_step) in [
-        (Severity::Low, Severity::High, Prove),
-        (Severity::High, Severity::Critical, Prove),
-        (Severity::High, Severity::High, Prove),
-        (Severity::Low, Severity::Medium, Prove),
+    for (old, new, expired, first_step) in [
+        (Severity::Low, Severity::High, false, Prove),
+        (Severity::High, Severity::Critical, false, Prove),
+        (Severity::High, Severity::High, false, Prove),
+        (Severity::Low, Severity::Medium, false, Prove),
+        (Severity::High, Severity::High, true, Repair),
+        (Severity::High, Severity::Critical, true, Prove),
     ] {
         let dir = tempdir()?;
         let repo = proven(dir.path(), &[("one", old)])?;
+        if expired {
+            age(&repo, 5)?;
+        }
         tell(&repo, SOURCE, &[("two", new)])?;
-        assert_eq!(repo.offered(super::later()?)?[0].step, first_step);
-        assert_eq!(first(&repo)?.0, first_step, "{old:?} then {new:?}");
+        assert_eq!(
+            repo.offered(symbiote_engine::now_ms()?)?[0].step,
+            first_step
+        );
+        assert_eq!(
+            first_with(&repo, collecting())?.0,
+            first_step,
+            "{old:?} then {new:?} expired={expired}"
+        );
     }
     let dir = tempdir()?;
     let repo = proven(dir.path(), &[("one", Severity::High)])?;
@@ -3359,13 +3528,14 @@ fn fixing() -> Result<()> {
     let checks = Options {
         can_ask: false,
         checks: Some(true),
-        ..hunting(0)
+        ..collecting()
     };
     assert_eq!(first_with(&repo, checks)?, (Prove, 1));
     let mut emit = |_| {};
     let mut controller = super::intent::controller(&repo, &mut emit);
+    controller.options.pile_clock = symbiote_engine::now_ms;
     controller.options.turn = symbiote_core::schedule::ordinary_turn(7);
-    age(&repo, 31)?;
+    age(&repo, 4)?;
     assert_eq!(
         repo.offered(symbiote_engine::now_ms()?)?[0].step,
         Action::Judge
@@ -3472,7 +3642,7 @@ fn moved_neighbor(source: &Repo, change: &str) -> Result<()> {
 fn unmatched(repo: &Repo) -> Result<()> {
     let mut controller = Controller {
         repo,
-        options: hunting(0),
+        options: collecting(),
         emit: &mut |_| {},
     };
     assert!(controller.pick(&mut Held::new(), MODELS)?.is_none());
@@ -3519,6 +3689,12 @@ fn neighbors() -> Result<()> {
                     assert_eq!(first(&copy)?, (Verify, 1));
                 } else {
                     unmatched(&copy)?;
+                    age(&copy, 5)?;
+                    assert_eq!(first_with(&copy, collecting())?, (Repair, 1));
+                    assert_eq!(
+                        copy.piles()?.chunks.get(&1).map(Vec::as_slice),
+                        Some(&[1][..])
+                    );
                 }
                 let bugs = listed(&copy, Kind::Bug)?;
                 let head = copy.case_head(bugs[1].id)?;
@@ -3530,6 +3706,12 @@ fn neighbors() -> Result<()> {
             assert_eq!(first(&repo)?, (Repair, 2));
         } else {
             unmatched(&repo)?;
+            age(&repo, 5)?;
+            assert_eq!(first_with(&repo, collecting())?, (Repair, 1));
+            assert_eq!(
+                repo.piles()?.chunks.get(&1).map(Vec::as_slice),
+                Some(&[1][..])
+            );
         }
     }
     Ok(())
@@ -3579,45 +3761,110 @@ fn kin() -> Result<()> {
 }
 
 fn spoken_for() -> Result<()> {
+    for (high_first, alone_harm) in [
+        (false, Severity::Medium),
+        (true, Severity::Medium),
+        (false, Severity::High),
+        (true, Severity::High),
+    ] {
+        spoken_for_case(high_first, alone_harm)?;
+    }
+    Ok(())
+}
+
+fn spoken_for_case(high_first: bool, alone_harm: Severity) -> Result<()> {
     let dir = tempdir()?;
     let repo = project(dir.path(), SOURCE, &[])?;
     for path in ["far/other.ts", "other.ts", "last.ts"] {
         commit(&repo, path, Some(SOURCE))?;
     }
+    let add_high = || {
+        tell(
+            &repo,
+            SOURCE,
+            &["three", "const"].map(|title| (title, Severity::High)),
+        )
+    };
+    if high_first {
+        add_high()?;
+    }
     for (title, path) in [("one", "range.ts"), ("two", "far/other.ts")] {
         search(&repo, MODELS[0], path, title)?;
     }
-    tell(
-        &repo,
-        SOURCE,
-        &["three", "const"].map(|title| (title, Severity::High)),
-    )?;
+    if !high_first {
+        add_high()?;
+    }
     let sql = "UPDATE line SET body = json_set(body, '$.target',
         iif(words = 'three', 'other.ts', 'last.ts'))
         WHERE kind = 'bug' AND words IN ('three', 'const')";
     assert_eq!(repo.write(sql, [])?, 2);
+    if alone_harm == Severity::High {
+        let mark = "UPDATE line SET body = json_set(body, '$.harm', 'high',
+            '$.claim.severity', 'high') WHERE kind = 'bug' AND words = 'two'";
+        assert_eq!(repo.write(mark, [])?, 1);
+    }
     prove(&repo, &mut Hands::default(), 4)?;
     let old = "UPDATE line SET added_ms = 1 WHERE kind = 'proof' AND parent IN
-        (SELECT id FROM line WHERE kind = 'bug' AND words IN ('one', 'two'))";
-    assert_eq!(repo.write(old, [])?, 2);
+        (SELECT id FROM line WHERE kind = 'bug' AND words = 'one')";
+    assert_eq!(repo.write(old, [])?, 1);
+    if alone_harm == Severity::Medium {
+        let old_two = "UPDATE line SET added_ms = 1 WHERE kind = 'proof' AND parent IN
+            (SELECT id FROM line WHERE kind = 'bug' AND words = 'two')";
+        assert_eq!(repo.write(old_two, [])?, 1);
+    } else if !high_first {
+        let older_three = "UPDATE line SET added_ms = (
+                SELECT min(added_ms) - 1000 FROM line
+                WHERE kind = 'proof' AND parent IN
+                    (SELECT id FROM line WHERE kind = 'bug' AND words = 'two'))
+            WHERE kind = 'proof' AND parent IN
+                (SELECT id FROM line WHERE kind = 'bug' AND words = 'three')";
+        assert_eq!(repo.write(older_three, [])?, 1);
+    }
     let piles = repo.piles()?.piles;
-    let shown: Vec<_> = piles
-        .iter()
-        .map(|pile| (pile.tie, pile.bugs.len()))
-        .collect();
+    let shown: Vec<_> = piles.iter().map(|p| (p.tie, p.bugs.len())).collect();
     assert_eq!(shown, [(Tie::Folder, 3), (Tie::Alone, 1)]);
-    assert_eq!(piles[0].bugs[0].harm, Severity::High);
-    assert_eq!(first(&repo)?, (Repair, 3), "took a bug of another pile");
+    assert_eq!(
+        (piles[0].bugs[0].harm, piles[1].bugs[0].harm, piles[1].why),
+        (Severity::High, alone_harm, Why::Early)
+    );
+    let group: Vec<_> = piles[0].bugs.iter().map(|bug| bug.run).collect();
+    assert_eq!(first_with(&repo, collecting())?, (Repair, 3));
+    let chunks = repo.piles()?.chunks;
+    assert_eq!(chunks.get(&group[0]), Some(&group));
+    assert!(!chunks[&group[0]].contains(&piles[1].bugs[0].run));
     Ok(())
 }
 
 fn clock_after_restart() -> Result<()> {
+    let dir = tempdir()?;
+    let repo = proven(dir.path(), &[("one", Severity::High)])?;
+    age(&repo, 2)?;
+    let before = repo.piles()?.piles[0].leaves_ms;
+    repo.recover_workers()?;
+    wake(&repo)?;
+    let after = repo.piles()?.piles.remove(0);
+    assert_eq!((after.why, after.leaves_ms), (Why::Early, before));
+    let mut controller = Controller {
+        repo: &repo,
+        options: collecting(),
+        emit: &mut |_| {},
+    };
+    assert!(controller.pick(&mut Held::new(), MODELS)?.is_none());
+    age(&repo, 3)?;
+    assert_eq!(first_with(&repo, collecting())?, (Repair, 1));
+    assert_eq!(left(&repo)?[0].why, Why::Due);
     for harm in [Severity::High, Severity::Medium] {
         let dir = tempdir()?;
         let repo = proven(dir.path(), &[("one", harm)])?;
         age(&repo, 61)?;
         repo.recover_workers()?;
         wake(&repo)?;
+        if harm == Severity::High {
+            assert_eq!(repo.piles()?.piles[0].why, Why::Due);
+            assert_eq!(first_with(&repo, collecting())?, (Repair, 1));
+            assert_eq!(left(&repo)?[0].why, Why::Due);
+            continue;
+        }
         let mut controller = Controller {
             repo: &repo,
             options: collecting(),

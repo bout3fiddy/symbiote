@@ -203,7 +203,7 @@ const BASICS: [Scene; 6] = [
     ("concurrent work", recovery::queue_replay),
 ];
 
-const SCENES: [Scene; 92] = [
+const SCENES: [Scene; 94] = [
     ("git objects", objects::replay),
     ("subprocess pipes", pipes::replay),
     ("broken base", broken_base::replay),
@@ -259,6 +259,8 @@ const SCENES: [Scene; 92] = [
     ("neighbours", near::neighbours),
     ("panel", panel::efficiency_pool_and_panel_replay),
     ("narrowed second review", narrowed::replay),
+    ("high collection deadline", piles::collection_deadline),
+    ("high singleton recovery", piles::singleton_recovery),
     ("durability", durability::north_star_durability_replay),
     ("standings", standings::replay),
     ("scarce price", standings::scarce_price),
@@ -561,6 +563,8 @@ pub fn end_to_end() -> Result<()> {
         "scarce price",
         "narrowed second review",
         "special hunt",
+        "high collection deadline",
+        "high singleton recovery",
     ] {
         let choice = Choice {
             runtime: Runtime::Bun,
@@ -908,10 +912,27 @@ mod pair {
         if held.is_empty() {
             return Ok(());
         }
+        let now = symbiote_engine::now_ms()?;
         let pending = repo.piles()?;
         let offered = repo.offered(later()?)?;
+        let is_plain_high = |id: u64| {
+            pending.piles.iter().any(|pile| {
+                let [lead] = &pile.bugs[..] else {
+                    return false;
+                };
+                let active = pending.chunks.values().any(|ids| ids.contains(&lead.run));
+                lead.run == id
+                    && !active
+                    && !lead.is_urgent
+                    && lead.supplied.is_none()
+                    && lead.harm == symbiote_core::Severity::High
+            })
+        };
         let due = |r: &symbiote_core::line::Waiting| {
-            r.run.is_some_and(|id| held.contains_key(&id)) || r.kind == Kind::Fix
+            r.kind == Kind::Fix
+                || r.run.is_some_and(|id| {
+                    held.contains_key(&id) && !(r.step == Action::Repair && is_plain_high(id))
+                })
         };
         if offered.iter().any(due) {
             return Ok(());
@@ -925,11 +946,18 @@ mod pair {
             {
                 continue;
             }
-            let free = repo.unfinished_at(later()?)?;
-            if !free
-                .iter()
-                .any(|job| job.id == lead.run && job.after_ms == u64::MAX)
-            {
+            let free = repo.unfinished_at(now)?;
+            let is_waiting = |job: &symbiote_engine::Unfinished| {
+                job.id == lead.run
+                    && if lead.harm == symbiote_core::Severity::High {
+                        job.after_ms < u64::MAX
+                            && (pile.why != symbiote_core::pile::Why::Early
+                                || job.after_ms == pile.repair_due_ms())
+                    } else {
+                        job.after_ms == u64::MAX
+                    }
+            };
+            if !free.iter().any(is_waiting) {
                 continue;
             }
             assert_ne!(lead.harm, symbiote_core::Severity::Critical);
@@ -954,11 +982,16 @@ mod pair {
             emit: &mut |_| {},
         };
         let mut held = Held::new();
+        if let Some(lead) = lead {
+            held.insert(lead, None);
+        }
+        let mut partner = None;
         for action in [Action::Prove, Action::Judge] {
             let task = controller
                 .pick(&mut held, team.models())?
                 .context("no partner")?;
             let run = task.run;
+            assert_ne!(Some(run), lead);
             let working = repo.working()?;
             let active = working
                 .iter()
@@ -967,13 +1000,14 @@ mod pair {
             assert_eq!(active.action, action);
             let work = controller.work(task, &mut team)?;
             held.insert(run, Some(work.continue_value().context("lost partner")?));
+            partner = Some(run);
             let piles = repo.piles()?.piles;
             if piles.iter().flat_map(|p| &p.bugs).any(|bug| bug.run == run) {
                 break;
             }
         }
-        assert_eq!(held.len(), 1);
-        let id = *held.keys().next().context("no partner")?;
+        let id = partner.context("no partner")?;
+        assert_eq!(held.len(), 1 + usize::from(lead.is_some()));
         let pending = repo.piles()?;
         assert_eq!(pending.chunks, before);
         let own = pending

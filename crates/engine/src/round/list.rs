@@ -85,13 +85,10 @@ impl database::Reader {
         for pile in Pile::all(all, now) {
             let lead = &pile.bugs[0];
             let mixed = only_requested && pile.bugs.iter().any(|b| !requested.contains(&b.run));
-            let alone = pile.why == Why::Early && pile.bugs.len() == 1;
-            let due = if mixed || alone && lead.supplied.is_none() {
+            let due = if mixed {
                 u64::MAX
-            } else if pile.why == Why::Early && !alone {
-                pile.leaves_ms
             } else {
-                0
+                pile.repair_due_ms()
             };
             assert!(lead.run > 0);
             by_run.extend(pile.bugs.iter().map(|bug| (bug.run, (lead.run, due))));
@@ -669,7 +666,7 @@ impl Round {
                 Ok(())
             })?;
             self.evidence(db, &self.next.step)?;
-            self.hand_on(db, Outcome::Stale, false)
+            self.hand_on(db, Outcome::Stale, false, false)
         })
     }
 
