@@ -3,12 +3,14 @@ mod patch;
 mod paths;
 pub(crate) mod planning;
 mod snapshot;
+mod stand_in;
 
 pub(crate) use documents::{CONFIGURATION, SPEC};
 pub(crate) use patch::{lines_changed, places, replace, skips};
 use paths::{context_paths, is_program, local_imports, safe_path, secret_path, secret_paths};
 pub use snapshot::Snapshot;
 pub(crate) use snapshot::snapshot_source;
+use stand_in::StandIns;
 
 use crate::git::{Base, Repo, command as git_command, text};
 use crate::learning::{Advice, Guidance};
@@ -23,7 +25,6 @@ use symbiote_core::{Action, Edit, FileEdit, clipped};
 const TREE_BYTES_MAX: usize = 8 * 1024 * 1024;
 pub(crate) const FILES_MAX: usize = 25_000;
 const SNAPSHOT_BYTES_MAX: usize = 128 * 1024 * 1024;
-const VIDEO_BYTES_MAX: usize = 256 * 1024;
 pub const SOURCE_BYTES_MAX: usize = 512 * 1024;
 const EDIT_BYTES_MAX: usize = SOURCE_BYTES_MAX;
 pub(crate) const MANIFEST_BYTES_MAX: usize = 1024 * 1024;
@@ -115,6 +116,7 @@ pub struct Plan {
     pub(crate) documents: std::collections::BTreeMap<String, String>,
     config: (Config, serde_json::Value),
     files: Vec<File>,
+    stand_ins: StandIns,
 }
 
 #[derive(Clone, Serialize)]
@@ -160,15 +162,12 @@ fn entry(line: &[u8]) -> Result<Option<File>> {
     }
     let oid = fields.next().context("missing blob")?;
     ensure!(crate::git::object_id(oid), "invalid object id");
-    let file = File {
+    Ok(Some(File {
         mode: mode.to_owned(),
         oid: oid.to_owned(),
         bytes: fields.next().context("missing size")?.parse()?,
         path: path.to_owned(),
-    };
-    let videos = [".mp4", ".mov", ".webm", ".mkv"];
-    let is_video = videos.iter().any(|end| path.ends_with(end));
-    Ok(Some(file).filter(|f| !is_video || f.bytes <= VIDEO_BYTES_MAX))
+    }))
 }
 
 fn source(file: &File) -> bool {
@@ -227,6 +226,7 @@ pub struct Inventory {
     package: serde_json::Value,
     config: Config,
     files: Vec<File>,
+    stand_ins: StandIns,
 }
 
 impl Config {
@@ -428,6 +428,7 @@ impl Repo {
             files.len() <= FILES_MAX,
             "snapshot exceeds {FILES_MAX} files"
         );
+        let (files, stand_ins) = StandIns::split(files);
         let bytes = files
             .iter()
             .try_fold(0usize, |n, f| n.checked_add(f.bytes))
@@ -474,6 +475,7 @@ impl Repo {
             kept: secret_paths(&tree),
             new_test: None,
             files,
+            stand_ins,
             config,
             guidance,
             package,

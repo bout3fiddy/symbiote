@@ -76,6 +76,7 @@ mod rollover;
 mod script;
 mod seeds;
 mod service;
+mod stand_in;
 mod standings;
 mod stored;
 mod talk;
@@ -201,7 +202,7 @@ const BASICS: [Scene; 6] = [
     ("concurrent work", recovery::queue_replay),
 ];
 
-const SCENES: [Scene; 86] = [
+const SCENES: [Scene; 87] = [
     ("git objects", objects::replay),
     ("subprocess pipes", pipes::replay),
     ("broken base", broken_base::replay),
@@ -231,6 +232,7 @@ const SCENES: [Scene; 86] = [
     ("simulator seeds", seeds::simulator_seeds_replay),
     ("memory guards", memory::ucb_memory_guards_replay),
     ("secret redaction", redaction::replay),
+    ("large videos", stand_in::replay),
     ("hostile repository", hostile::replay),
     ("rollover", rollover::replay),
     ("mend turns", rollover::mend_turns_and_patch_error_replay),
@@ -536,6 +538,7 @@ pub fn end_to_end() -> Result<()> {
         eprintln!("{runtime:?} interrupted, recovered and landed");
     }
     for name in [
+        "large videos",
         "oom backoff",
         "full disk",
         "pressure from checks",

@@ -34,6 +34,7 @@ impl Snapshot {
             fs::create_dir_all(path.parent().context("missing parent")?)?;
             fs::copy(self.path().join(&file.path), path)?;
         }
+        plan.stand_ins.write(dir.path())?;
         assert_ne!(dir.path(), self.path());
         Ok(Self {
             companions: self.companions.clone(),
@@ -190,6 +191,7 @@ impl Repo {
             assert!(data.len() < remaining);
         }
         ensure!(data.is_empty(), "unexpected snapshot tail");
+        plan.stand_ins.write(dir.path())?;
         Ok(dir)
     }
 }

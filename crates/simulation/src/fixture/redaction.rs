@@ -95,8 +95,6 @@ pub(super) fn replay() -> Result<()> {
         fs::create_dir_all(file.parent().context("folder")?)?;
         fs::write(file, "{}\n")?;
     }
-    fs::write(dir.path().join("clip.mp4"), [0; 256 * 1024])?;
-    fs::write(dir.path().join("film.mp4"), [0; 256 * 1024 + 1])?;
     repo.git(&["add", "-f", "."])?;
     repo.git(&["-c", "commit.gpgSign=false", "commit", "-qm", "secrets"])?;
     let policy = dir.path().join(".git/policy.json");
@@ -142,11 +140,6 @@ pub(super) fn replay() -> Result<()> {
     assert!(
         snap.path().join(case.path).is_file(),
         "normal source missing after redaction"
-    );
-    assert!(snap.path().join("clip.mp4").is_file());
-    assert!(
-        !snap.path().join("film.mp4").exists(),
-        "large video sent to every sandbox"
     );
     unnamed_archive(snap.path())
 }

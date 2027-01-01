@@ -3,7 +3,7 @@ use super::*;
 use crate::learning::{Focus, History, MISSED_TESTS_MAX, Quick};
 use std::cell::OnceCell;
 use std::collections::BTreeMap;
-use symbiote_core::standing::Seat;
+use symbiote_core::standing::{Seat, Standings};
 use symbiote_core::{Action, Lens};
 
 const REFUSAL_MS: u64 = 600_000;
@@ -14,6 +14,17 @@ pub(crate) struct Request<'a> {
     pub(crate) lens: Lens,
     pub(crate) model: Option<&'a str>,
     pub(crate) pool: &'a [&'a str],
+}
+
+impl<'a> Request<'a> {
+    fn hunter(&self, standings: &Standings) -> Option<&'a str> {
+        match self.model {
+            None if !self.pool.is_empty() => {
+                standings.pick(Action::Hunt, Seat::Trial, self.pool, &[])
+            }
+            known => known,
+        }
+    }
 }
 
 pub(crate) struct Planning<'a> {
@@ -261,6 +272,7 @@ impl<'a> Planning<'a> {
         let mut plan = self.finish(&targets, request)?;
         plan.config = (inventory.config.clone(), inventory.package.clone());
         plan.files.clone_from(&inventory.files);
+        plan.stand_ins.clone_from(&inventory.stand_ins);
         assert_eq!(plan.recipe.runtime, self.runtime);
         assert_eq!(plan.base, inventory.base);
         assert!(plan.companions.len() < plan.max_files);
@@ -287,16 +299,13 @@ impl<'a> Planning<'a> {
 
     fn finish(&self, targets: &[&File], request: Request<'_>) -> Result<Plan> {
         let (repo, history) = (self.repo, self.history()?);
-        let (runtime, standings, pool) = (self.runtime, &history.standings, request.pool);
+        let runtime = self.runtime;
         let (base, guidance) = (&self.inventory.base, &self.inventory.guidance);
         let (files, config) = (&self.inventory.files, &self.inventory.config);
         let is_asked = |file: &&&File| request.target.is_none_or(|path| file.path == path);
         let target = targets.iter().find(is_asked).context("ineligible target")?;
         let primary = &target.path;
-        let hunter = match request.model {
-            None if !pool.is_empty() => standings.pick(Action::Hunt, Seat::Trial, pool, &[]),
-            known => known,
-        };
+        let hunter = request.hunter(&history.standings);
         let signal = history.signals.get(primary).cloned();
         let mut advice = guidance.explain(primary, signal.unwrap_or_default());
         let companions = self.companions(history, primary, targets, &mut advice);
@@ -353,6 +362,7 @@ impl<'a> Planning<'a> {
             documents: self.inventory.documents(),
             config: Default::default(),
             files: Vec::new(),
+            stand_ins: StandIns::default(),
         })
     }
 
