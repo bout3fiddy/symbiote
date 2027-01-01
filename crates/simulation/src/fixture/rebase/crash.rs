@@ -529,6 +529,12 @@ impl Scene {
             approved.last(),
             Some(&json!([true, "done", "landed", "fix"]))
         );
+        let expected = if self.host.merges == 0 {
+            &[][..]
+        } else {
+            &[id][..]
+        };
+        check_merge_seen(&self.repo, expected, false)?;
         Ok(json!({
             "published":published.collect::<Result<Vec<_>>>()?,
             "approved":approved,

@@ -1,7 +1,7 @@
 mod high;
 mod real;
 pub(super) use high::{collection_deadline, singleton_recovery};
-pub(super) use real::{parted_review_reasons, ways};
+pub(super) use real::{apart_telemetry, parted_review_reasons, ways};
 
 use super::intent::{commit, cut_off, listed, revive};
 use super::rebase::duplicate;

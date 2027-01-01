@@ -1205,9 +1205,10 @@ fn reload_v16() -> Result<()> {
     let dir = tempdir()?;
     let repo = py_repo(dir.path(), "def one():\n    return 1\n")?;
     repo.store().change(|db| {
-        db.execute("DROP TABLE blame", [])?;
+        db.execute_batch("DROP TABLE blame; DROP TABLE merge_seen; DROP TABLE review_again;")?;
         let gone: u64 = db.query_row(
-            "SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = 'blame'",
+            "SELECT count(*) FROM sqlite_master WHERE type = 'table'
+             AND name IN ('blame', 'merge_seen', 'review_again')",
             [],
             |row| row.get(0),
         )?;
@@ -1216,11 +1217,12 @@ fn reload_v16() -> Result<()> {
     })?;
     let version = repo.read::<u32>("SELECT json(user_version) FROM pragma_user_version", [])?;
     assert_eq!(version, vec![16]);
-    let table = repo.read::<u64>(
-        "SELECT json(count(*)) FROM sqlite_master WHERE type = 'table' AND name = 'blame'",
+    let tables = repo.read::<u64>(
+        "SELECT json(count(*)) FROM sqlite_master WHERE type = 'table'
+         AND name IN ('blame', 'merge_seen', 'review_again')",
         [],
     )?;
-    assert_eq!(table, vec![1]);
+    assert_eq!(tables, vec![3]);
     let index = repo.read::<u64>(
         "SELECT json(count(*)) FROM sqlite_master WHERE type = 'index' AND name = 'blame_pass'",
         [],

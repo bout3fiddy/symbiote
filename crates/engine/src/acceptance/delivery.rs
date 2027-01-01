@@ -1040,14 +1040,37 @@ impl Repo {
             assert_eq!(next.job.parent(), &head);
             head = next.job.landed(nr + index as u32 + 1)?;
         }
+        let mut rows = Vec::new();
+        for one in std::iter::once(&*fix).chain(above.iter()) {
+            rows.push(one.row.id);
+            rows.extend(one.job.riders().iter().map(|rider| rider.row));
+        }
+        let at_ms = crate::now_ms()?;
         let wake = "UPDATE line SET after_ms = 0, body = json_set(body, '$.sent_ms', ?2)
             WHERE kind = 'approval' AND state = 'waiting' AND body ->> '$.on.sha' = ?1";
         fix.save(self, |db| {
             Self::save_above(db, above)?;
-            let count = db.execute(wake, (head, crate::now_ms()?))?;
+            Self::keep_merge(db, &rows, at_ms)?;
+            let count = db.execute(wake, (head, at_ms))?;
             assert!(count <= OPEN_MAX as usize);
             Ok(())
         })
+    }
+
+    fn keep_merge(db: &Saving<'_>, rows: &[u64], at_ms: u64) -> Result<()> {
+        assert!(!rows.is_empty());
+        assert!(rows.len() <= OPEN_MAX as usize);
+        assert!(at_ms > 0);
+        let sql = "INSERT INTO merge_seen (run, at_ms) SELECT run, ?2 FROM line
+            WHERE id = ?1 AND kind = 'approval' AND run IS NOT NULL
+            ON CONFLICT(run) DO UPDATE SET at_ms = excluded.at_ms";
+        let mut save = db.prepare(sql)?;
+        for &row in rows {
+            assert!(row > 0);
+            let written = save.execute((row, at_ms))?;
+            assert_eq!(written, 1);
+        }
+        Ok(())
     }
 
     fn save_above(db: &Saving<'_>, above: &mut [Claimed]) -> Result<()> {

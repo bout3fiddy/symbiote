@@ -49,6 +49,7 @@ fn merged_once(case: Sample, stop: Stop, is_moved: bool) -> Result<()> {
         repo.deliveries()?[0].approval()?.phase.sha(),
         Some(&*host.candidate)
     );
+    check_merge_seen(&repo, &[], false)?;
     fuse::refuel(&store, SAVES_MAX)?;
     let ours = |main: &str| {
         let since = format!("{base}..{main}");
@@ -78,5 +79,5 @@ fn merged_once(case: Sample, stop: Stop, is_moved: bool) -> Result<()> {
     let merged = repo.inspect(id, false)?["delivery"]["merged"].clone();
     assert_eq!(json!(ours(&host.main)?), merged, "not exactly one merge");
     assert!(sent.is_empty() || json!(sent) == merged, "merged it again");
-    Ok(())
+    check_merge_seen(&repo, &[id], false)
 }

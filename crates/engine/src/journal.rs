@@ -601,10 +601,10 @@ impl Trace {
         assert!(self.outcome.is_some());
         assert!(!matches!(action, Action::Repair | Action::Publish));
         ensure!(self.open_late().is_none(), "an attempt is running");
+        let begun = self.begun_ms()?;
         let is_idle = |stage: &mut Stage| stage.result == "error" && stage.meter.is_idle();
         self.prior_attempts.pop_if(is_idle);
         ensure!(!self.is_full(), "history full");
-        let begun = self.begun_ms()?;
         if self.prior_attempts.len() == ATTEMPTS_MAX {
             let oldest = self.oldest_check().context("history full")?;
             self.prior_attempts.remove(oldest);

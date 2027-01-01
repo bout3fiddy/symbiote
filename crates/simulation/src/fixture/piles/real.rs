@@ -732,6 +732,16 @@ fn tell_apart(repo: &Repo, bugs: &[(&str, Severity)]) -> Result<()> {
     Ok(())
 }
 
+pub(in crate::fixture) fn apart_telemetry() -> Result<()> {
+    let dir = tempdir()?;
+    let repo = project(dir.path(), FAR, &[])?;
+    commit(&repo, "other.ts", Some(&late(None)))?;
+    assert!(repo.root.exists());
+    assert!(repo.root.join("other.ts").exists());
+    apart(&repo, "same")?;
+    apart(&repo, "changed")
+}
+
 fn apart(source: &Repo, way: &str) -> Result<()> {
     let split = !matches!(way, "same" | "changed");
     let dir = tempdir()?;
@@ -782,24 +792,73 @@ fn apart(source: &Repo, way: &str) -> Result<()> {
         let failure = &fix["proof"]["rest"][0]["proof"]["failure"];
         assert!(failure.to_string().contains("736"));
     }
-    if split {
-        let sql = "SELECT body FROM line WHERE kind = 'fix' AND state = 'waiting' AND run = ?1";
-        let aside = repo.read::<Value>(sql, [whole.proof.rest[0].run])?;
-        assert_eq!(aside.len(), 1);
-        assert_eq!(aside[0]["step"]["verify"]["edit"]["test"], "two is ten");
-        assert_eq!(aside[0]["attempts"]["failures"], json!([]));
-        repo.git(&["merge", "-q", "--ff-only", &host.merged[0]])?;
-        let next = super::super::intent::controller(&repo, &mut |_| {}).round(&mut watch.0)?;
-        let other = next.context("missing isolated fix")?;
-        assert_eq!(other.outcome, Outcome::Ready, "{way}");
-        assert_eq!(other.ticket.id, whole.proof.rest[0].run);
-        assert_eq!(watch.0.model.drafted, [2]);
-        let settled = rebase::follow(&repo, other.ticket.id, &mut host, &mut watch.0)?;
-        assert_eq!(settled, ("landed".to_owned(), 0), "{way}");
-        assert_eq!(host.merged.len(), 2);
-        let reviewed = watch.0.model.reviewed.iter().any(|name| name == "two");
-        assert_eq!(reviewed, changed, "{way}");
+    let other = if split {
+        Some(finish_apart_split(
+            &repo,
+            &whole,
+            &mut host,
+            &mut watch.0,
+            way,
+            changed,
+        )?)
+    } else {
+        None
+    };
+    check_apart_telemetry(&repo, run, other, way)
+}
+
+fn finish_apart_split(
+    repo: &Repo,
+    whole: &symbiote_core::Candidate,
+    host: &mut rebase::MemHost,
+    team: &mut Team<Voice, Disposable>,
+    way: &str,
+    changed: bool,
+) -> Result<u64> {
+    let sql = "SELECT body FROM line WHERE kind = 'fix' AND state = 'waiting' AND run = ?1";
+    let aside = repo.read::<Value>(sql, [whole.proof.rest[0].run])?;
+    assert_eq!(aside.len(), 1);
+    assert_eq!(aside[0]["step"]["verify"]["edit"]["test"], "two is ten");
+    assert_eq!(aside[0]["attempts"]["failures"], json!([]));
+    repo.git(&["merge", "-q", "--ff-only", &host.merged[0]])?;
+    let next = super::super::intent::controller(repo, &mut |_| {}).round(team)?;
+    let other = next.context("missing isolated fix")?;
+    assert_eq!(other.outcome, Outcome::Ready, "{way}");
+    assert_eq!(other.ticket.id, whole.proof.rest[0].run);
+    assert_eq!(team.model.drafted, [2]);
+    let settled = rebase::follow(repo, other.ticket.id, host, team)?;
+    assert_eq!(settled, ("landed".to_owned(), 0), "{way}");
+    assert_eq!(host.merged.len(), 2);
+    let reviewed = team.model.reviewed.iter().any(|name| name == "two");
+    assert_eq!(reviewed, changed, "{way}");
+    Ok(other.ticket.id)
+}
+
+fn check_apart_telemetry(repo: &Repo, run: u64, other: Option<u64>, way: &str) -> Result<()> {
+    let ids: Vec<u64> = std::iter::once(run).chain(other).collect();
+    rebase::check_merge_seen(repo, &ids, false)?;
+    let causes = rebase::review_again(repo)?;
+    if way == "same" {
+        assert!(causes.is_empty(), "same wrote review_again: {causes:?}");
+        return Ok(());
     }
+    if way != "changed" {
+        return Ok(());
+    }
+    assert_eq!(causes.len(), 1);
+    assert_eq!(causes[0].0, run);
+    let why = &causes[0].2;
+    assert_eq!(why["split"], false);
+    assert_eq!(why["overlap"], true);
+    assert_eq!(why["truncated"], false);
+    assert!(why["lead"].is_null());
+    let members = why["members"].as_array().context("missing members")?;
+    assert_eq!(members.len(), 1);
+    assert_eq!(members[0][0], 0);
+    let before = members[0][1].as_str().context("missing before")?;
+    let after = members[0][2].as_str().context("missing after")?;
+    assert!(!before.contains("736"), "swapped before: {before}");
+    assert!(after.contains("736"), "missing after: {after}");
     Ok(())
 }
 

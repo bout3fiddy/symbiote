@@ -16,7 +16,7 @@ const DAMAGES: [&str; 4] = [
 ];
 
 pub(super) fn replay(case: Sample) -> Result<()> {
-    let all: [fn(Sample) -> Result<()>; 13] = [
+    let all: [fn(Sample) -> Result<()>; 16] = [
         lost,
         killed,
         pressure_after_move,
@@ -29,6 +29,9 @@ pub(super) fn replay(case: Sample) -> Result<()> {
         skipped,
         |case| crowded(case, "review", "stale"),
         |case| crowded(case, "prove", "landed"),
+        idle_review_retry,
+        clipped_lead_cause,
+        |_| super::super::piles::apart_telemetry(),
         |case| abreast(&DAMAGES, |how| unread(case, how)).map(drop),
     ];
     abreast(&all, |part| part(case)).map(drop)
@@ -125,6 +128,10 @@ fn restarted(case: Sample, old: bool) -> Result<()> {
     assert_eq!(settled, ("landed".to_owned(), 0), "a restart cost a fix");
     assert_eq!((probe.dispatches, host.merges), (4 - u32::from(old), 1));
     assert_eq!(probe.inner.model.reviews, 3 - usize::from(old));
+    check_merge_seen(&repo, &[id], false)?;
+    let causes = review_again(&repo)?;
+    assert_eq!(causes.len(), 2 - usize::from(old));
+    assert!(causes.windows(2).all(|pair| pair[0].1 < pair[1].1));
     Ok(())
 }
 
@@ -161,7 +168,89 @@ fn skipped(case: Sample) -> Result<()> {
     assert_eq!(settled, ("landed".to_owned(), 0));
     let went_on = (probe.dispatches, host.merges);
     assert_eq!(went_on, (2, 1), "repeated a completed check");
+    check_merge_seen(&repo, &[id], false)?;
+    assert!(review_again(&repo)?.is_empty());
     Ok(())
+}
+
+fn idle_review_retry(case: Sample) -> Result<()> {
+    let dir = tempdir()?;
+    let (repo, id) = proposed(dir.path(), case, Change::Overlap)?;
+    advance(&repo, case, Change::Overlap)?;
+    let mut host = MemHost::at(repo.base()?.head);
+    let mut probe = RebaseProbe::new(case, Verdict::Approve)?;
+    repo.accept(id, || Ok(&mut host))?;
+    require_review(&repo, id)?;
+    repo.accept(id, || Ok(&mut host))?;
+    for _ in 0..2 {
+        let step = repo.take_recheck(ANY_TIME, false, &|_| false);
+        step.context("missing check")?.run(&repo, &mut probe)??;
+    }
+    assert!(review_again(&repo)?.is_empty());
+    probe.down = 1;
+    let first = repo.take_recheck(ANY_TIME, true, &|_| false);
+    assert!(
+        first
+            .context("missing review")?
+            .run(&repo, &mut probe)?
+            .is_err()
+    );
+    assert_eq!(review_again(&repo)?.len(), 1);
+    let future = symbiote_engine::now_ms()? + 600_000;
+    let shift_verify = "UPDATE attempt SET record = json_set(record, '$.started_ms', ?1)
+        WHERE run = ?2 AND record ->> '$.action' = 'verify'";
+    let shift_review = "UPDATE attempt SET record = json_set(record, '$.started_ms', ?1)
+        WHERE run = ?2 AND record ->> '$.action' = 'review'";
+    let shift_cause = "UPDATE review_again SET at_ms = ?1 WHERE run = ?2";
+    assert_eq!(repo.write(shift_verify, (future, id))?, 1);
+    assert_eq!(repo.write(shift_review, (future + 1, id))?, 1);
+    assert_eq!(repo.write(shift_cause, (future + 1, id))?, 1);
+    waited(&repo)?;
+    let retry = repo.take_recheck(ANY_TIME, true, &|_| false);
+    retry.context("missing retry")?.run(&repo, &mut probe)??;
+    host.refused = Some(host.candidate.clone());
+    assert!(deliver(&repo, id, &mut host, &mut probe).is_err());
+    check_merge_seen(&repo, &[], false)?;
+    host.refused = None;
+    let settled = follow(&repo, id, &mut host, &mut probe)?;
+    assert_eq!(settled, ("landed".to_owned(), 0));
+    check_merge_seen(&repo, &[id], false)?;
+    let causes = review_again(&repo)?;
+    assert_eq!(causes.len(), 2);
+    assert_eq!((causes[0].1, causes[1].1), (future + 1, future + 2));
+    Ok(())
+}
+
+fn clipped_lead_cause(case: Sample) -> Result<()> {
+    let dir = tempdir()?;
+    let (repo, id) = gates::survivor(dir.path(), case, false)?;
+    advance(&repo, case, Change::Overlap)?;
+    let mut host = MemHost::at(repo.base()?.head);
+    let mut probe = RebaseProbe::new(case, Verdict::Approve)?;
+    probe.twist = Some(Twist::Long('A'));
+    host.branch_running = true;
+    for _ in 0..3 {
+        deliver(&repo, id, &mut host, &mut probe)?;
+    }
+    let first = review_again(&repo)?;
+    assert_eq!(first.len(), 1);
+    assert_eq!(first[0].2["truncated"], true);
+    assert_eq!(first[0].2["lead"][1].as_str().map(str::len), Some(1024));
+    let second = format!("export const unrelated = 2\n{}", case.source);
+    intent::commit(&repo, "range.ts", Some(&second))?;
+    host.main = repo.base()?.head;
+    host.branch_running = false;
+    probe.twist = Some(Twist::Long('B'));
+    let settled = follow(&repo, id, &mut host, &mut probe)?;
+    assert_eq!(settled, ("landed".to_owned(), 0));
+    let causes = review_again(&repo)?;
+    assert_eq!(causes.len(), 2);
+    let why = &causes[1].2;
+    assert_eq!(why["split"], false);
+    assert_eq!(why["truncated"], true);
+    assert_eq!(why["lead"][0], why["lead"][1]);
+    assert_eq!(why["lead"][0].as_str().map(str::len), Some(1024));
+    check_merge_seen(&repo, &[id], false)
 }
 
 fn unread(case: Sample, damage: &str) -> Result<()> {
@@ -327,6 +416,15 @@ fn lost(case: Sample) -> Result<()> {
     assert!((paid - USD).abs() < 1e-12, "paid {paid} for one answer");
     assert_eq!(host.merges, 0);
     assert!(host.branch.is_none());
+    check_merge_seen(&repo, &[], false)?;
+    let causes = review_again(&repo)?;
+    assert_eq!(causes.len(), CUT_OFFS as usize);
+    assert!(
+        causes
+            .iter()
+            .all(|(run, _, why)| *run == id && why["split"] == true)
+    );
+    assert!(causes.windows(2).all(|pair| pair[0].1 < pair[1].1));
     reopened::check_reopened(&repo, id)
 }
 

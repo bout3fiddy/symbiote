@@ -21,6 +21,14 @@ pub(super) const LISTED: &str = "WITH members AS (
     SELECT member -> '$.target' FROM members
     UNION SELECT json_quote(value) FROM members
         JOIN run ON run.id = member ->> '$.run', json_each(run.record, '$.companions')";
+const CAUSE_TEXT_BYTES_MAX: usize = 1024;
+const CAUSE_BYTES_MAX: usize = 128 * 1024;
+const _: () = {
+    assert!(CAUSE_TEXT_BYTES_MAX > 0);
+    assert!(
+        CAUSE_BYTES_MAX >= symbiote_core::pile::LISTED_MAX * 2 * CAUSE_TEXT_BYTES_MAX * 6 + 1024
+    );
+};
 
 pub struct Recheck {
     pub(crate) action: Action,
@@ -668,7 +676,7 @@ impl Claimed {
         ensure!(repo.base()?.head == self.job.base, "main moved again");
         let same = rebase.filter(|rebase| rebase.tree == self.job.tree);
         let mut same = same.context(Unfit(self.id))?;
-        if matches!(step, Step::Review(_)) {
+        let overlap = if matches!(step, Step::Review(_)) {
             let gone = repo.rules_of(&mut same.plan, step.rest())?;
             if !gone.is_empty() {
                 self.job.parts = gone
@@ -679,8 +687,15 @@ impl Claimed {
             }
             same.plan.standings.graded(step.severity());
             same.plan.standings.pressed(workers.need());
-        }
-        same.attempt(repo, self, (&trace, step), workers)
+            self.job
+                .proven_on
+                .as_deref()
+                .and_then(|on| repo.moved(&trace, on).ok())
+                .map(|paths| !paths.is_empty())
+        } else {
+            None
+        };
+        same.attempt(repo, self, (&trace, step, overlap), workers)
     }
 }
 
@@ -726,7 +741,7 @@ impl Rebase {
         &self,
         repo: &Repo,
         moved: &mut Claimed,
-        (trace, step): (&Trace, Step),
+        (trace, step, overlap): (&Trace, Step, Option<bool>),
         workers: &mut impl Workers,
     ) -> Result<()> {
         let (run, action) = (&trace.run, step.action());
@@ -747,7 +762,8 @@ impl Rebase {
                 let step = (&step, trace.stages.len(), &self.plan);
                 sheet.origin = Some(Origin::new(repo, attempt, step));
                 Ok(())
-            })
+            })?;
+            self.keep_cause(db, (&step, overlap), &moved.job, sheet.origin.as_ref())
         })?;
         assert!(sheet.origin.is_some());
         let task = (&step, &self.plan, &mut sheet);
@@ -789,6 +805,61 @@ impl Rebase {
         })?;
         let is_own = step.advance(reply?).is_ok();
         ensure!(is_own, "reply belongs to another stage");
+        Ok(())
+    }
+
+    fn keep_cause(
+        &self,
+        db: &Saving<'_>,
+        (step, overlap): (&Step, Option<bool>),
+        job: &Approval,
+        origin: Option<&Origin>,
+    ) -> Result<()> {
+        if !matches!(step, Step::Review(_)) {
+            return Ok(());
+        }
+        let origin = origin.context("missing review origin")?;
+        assert!(origin.run > 0);
+        assert!(origin.attempt > 0);
+        let mut truncated = false;
+        let before = self.candidate.proof.failure.as_str();
+        let lead = job
+            .failure
+            .as_deref()
+            .filter(|after| *after != before)
+            .map(|after| {
+                truncated |=
+                    before.len() > CAUSE_TEXT_BYTES_MAX || after.len() > CAUSE_TEXT_BYTES_MAX;
+                [
+                    symbiote_core::clipped(before, CAUSE_TEXT_BYTES_MAX),
+                    symbiote_core::clipped(after, CAUSE_TEXT_BYTES_MAX),
+                ]
+            });
+        let rest = &self.candidate.proof.rest;
+        assert!(job.changed_proofs.len() <= rest.len());
+        let mut members = Vec::with_capacity(job.changed_proofs.len());
+        for (at, after) in &job.changed_proofs {
+            let one = rest.get(*at).context("missing listed proof")?;
+            let old = one.proof.failure.as_str();
+            truncated |= old.len() > CAUSE_TEXT_BYTES_MAX || after.len() > CAUSE_TEXT_BYTES_MAX;
+            members.push((
+                *at,
+                symbiote_core::clipped(old, CAUSE_TEXT_BYTES_MAX),
+                symbiote_core::clipped(after, CAUSE_TEXT_BYTES_MAX),
+            ));
+        }
+        assert!(job.split || lead.is_some() || !members.is_empty());
+        let why = serde_json::json!({
+            "split": job.split,
+            "overlap": overlap,
+            "truncated": truncated,
+            "lead": lead,
+            "members": members,
+        });
+        let why = crate::database::record(&why, CAUSE_BYTES_MAX)?;
+        let sql = "INSERT INTO review_again (run, at_ms, why) VALUES (?1, ?2, ?3)";
+        let written = db.execute(sql, (origin.run, origin.attempt, why))?;
+        assert_eq!(written, 1);
         Ok(())
     }
 

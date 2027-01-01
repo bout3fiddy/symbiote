@@ -28,6 +28,10 @@ pub(super) fn reply(twist: &mut Option<Twist>, reply: Reply, meter: &mut Meter) 
         (Some(Twist::Reworded), Reply::Prove(probes)) => {
             Reply::Prove(probes.map(|_| Observation::Assertion(OTHER_WORDS.into())))
         }
+        (Some(Twist::Long(tag)), Reply::Prove(probes)) => {
+            let text = format!("{}{tag}", "x".repeat(1050));
+            Reply::Prove(probes.map(|_| Observation::Assertion(text.clone())))
+        }
         (Some(Twist::Past), Reply::Prove(probes)) => {
             Reply::Prove(probes.map(|_| Observation::Other))
         }
@@ -89,9 +93,30 @@ pub(super) fn replay(case: Sample) -> Result<()> {
             reopened::check_reopened(&repo, id)?;
             assert!(host.branch.is_none(), "left a branch behind");
         }
-        Ok(())
+        check_twist_telemetry(&repo, id, twist, end)
     })
     .map(drop)
+}
+
+fn check_twist_telemetry(repo: &Repo, id: u64, twist: Twist, end: &str) -> Result<()> {
+    let expected = if end == "landed" { &[id][..] } else { &[][..] };
+    check_merge_seen(repo, expected, false)?;
+    let causes = review_again(repo)?;
+    if twist != Twist::Reworded {
+        assert!(causes.is_empty(), "{twist:?}: {causes:?}");
+        return Ok(());
+    }
+    assert_eq!(causes.len(), 1);
+    assert_eq!(causes[0].0, id);
+    let why = &causes[0].2;
+    assert_eq!(why["split"], false);
+    assert_eq!(why["overlap"], true);
+    assert_eq!(why["truncated"], false);
+    assert_eq!(why["lead"][1], OTHER_WORDS);
+    assert_ne!(why["lead"][0], OTHER_WORDS);
+    assert!(why["lead"][0].as_str().is_some_and(|s| !s.is_empty()));
+    assert_eq!(why["members"], json!([]));
+    Ok(())
 }
 
 fn own_fault(case: Sample, moves: bool) -> Result<()> {

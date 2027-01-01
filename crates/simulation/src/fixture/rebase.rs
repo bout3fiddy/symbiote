@@ -305,6 +305,76 @@ fn moved_approval(case: Sample, restart: bool) -> Result<()> {
         (probe.dispatches, probe.verify_calls, host.merges),
         (2, 1, 1)
     );
+    check_merge_seen(&repo, &[id], false)?;
+    assert!(review_again(&repo)?.is_empty());
+    Ok(())
+}
+
+fn check_moved_telemetry(repo: &Repo, id: u64, mode: Change, refused: bool) -> Result<()> {
+    assert!(id > 0);
+    if mode == Change::RejectedReview {
+        check_merge_seen(repo, &[], false)?;
+        let causes = review_again(repo)?;
+        assert_eq!(causes.len(), 1);
+        assert_eq!(causes[0].0, id);
+        let why = &causes[0].2;
+        assert_eq!(why["split"], true);
+        assert_eq!(why["truncated"], false);
+        assert!(why["lead"].is_null());
+        assert_eq!(why["members"], json!([]));
+        return Ok(());
+    }
+    if refused {
+        check_merge_seen(repo, &[], false)?;
+        return Ok(());
+    }
+    check_merge_seen(repo, &[id], false)?;
+    assert!(review_again(repo)?.is_empty());
+    let sql = "SELECT json_array(b.added_ms, m.at_ms, r.record -> '$.finished_ms')
+        FROM run r
+        JOIN line b ON b.id = r.record ->> '$.run.bug'
+        JOIN merge_seen m ON m.run = r.id
+        WHERE r.id = ?1";
+    let times = repo.read::<[u64; 3]>(sql, [id])?;
+    let [[added, at, finished]] = times.as_slice() else {
+        bail!("missing merge_seen timing for {id}: {times:?}");
+    };
+    assert!(*added <= *at);
+    assert!(*at <= *finished);
+    Ok(())
+}
+
+pub(in crate::fixture) fn merge_seen(repo: &Repo) -> Result<Vec<(u64, u64)>> {
+    let sql = "SELECT json_array(run, at_ms) FROM merge_seen ORDER BY run";
+    let rows = repo.read::<(u64, u64)>(sql, [])?;
+    assert!(rows.iter().all(|(run, _)| *run > 0));
+    assert!(rows.iter().all(|(_, at)| *at > 0));
+    Ok(rows)
+}
+
+pub(in crate::fixture) fn review_again(repo: &Repo) -> Result<Vec<(u64, u64, Value)>> {
+    let sql = "SELECT json_array(run, at_ms, json(why)) FROM review_again ORDER BY run, at_ms";
+    let rows = repo.read::<(u64, u64, Value)>(sql, [])?;
+    assert!(rows.iter().all(|(run, at, _)| *run > 0 && *at > 0));
+    assert!(rows.iter().all(|(_, _, why)| why.is_object()));
+    Ok(rows)
+}
+
+pub(in crate::fixture) fn check_merge_seen(
+    repo: &Repo,
+    ids: &[u64],
+    same_time: bool,
+) -> Result<()> {
+    assert!(!same_time || !ids.is_empty());
+    let rows = merge_seen(repo)?;
+    let mut expected = ids.to_vec();
+    expected.sort_unstable();
+    let found: Vec<u64> = rows.iter().map(|(run, _)| *run).collect();
+    assert_eq!(found, expected, "merge_seen rows: {rows:?}");
+    if same_time {
+        let at = rows[0].1;
+        assert!(rows.iter().all(|(_, seen)| *seen == at), "{rows:?}");
+    }
     Ok(())
 }
 
@@ -356,6 +426,7 @@ fn moved_base(case: Sample) -> Result<()> {
             check_history(&repo, id, mode, &original, rebaser.inner.model.reviews)?;
         }
         if refused {
+            check_moved_telemetry(&repo, id, mode, true)?;
             return Ok(());
         }
         for _ in 0..SETTLE_STEPS_MAX {
@@ -372,7 +443,7 @@ fn moved_base(case: Sample) -> Result<()> {
         }
         assert!(host.merges == 1 && host.branch.is_none());
         assert!(host.deletes >= 1, "{mode:?} left a temporary branch");
-        Ok(())
+        check_moved_telemetry(&repo, id, mode, false)
     })
     .map(drop)
 }
@@ -689,6 +760,7 @@ enum Twist {
     Guard,
     Once,
     Reworded,
+    Long(char),
     Past,
 }
 

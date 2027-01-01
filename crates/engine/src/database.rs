@@ -12,6 +12,74 @@ use symbiote_core::schedule::{Pool, Slot};
 
 pub(crate) const FILE: &str = "symbiote.db";
 const SCHEMA: &str = include_str!("database.sql");
+const INDEXES: &str = "CREATE TABLE IF NOT EXISTS spell (
+      ended_ms INTEGER NOT NULL,
+      slot INTEGER NOT NULL,
+      pool INTEGER NOT NULL,
+      busy_ms INTEGER NOT NULL,
+      units INTEGER NOT NULL
+    ) STRICT;
+    CREATE INDEX IF NOT EXISTS spell_ended ON spell (ended_ms);
+    CREATE INDEX IF NOT EXISTS line_hunt ON line (body ->> '$.hunt')
+    WHERE kind = 'bug';
+    CREATE INDEX IF NOT EXISTS line_previous ON line (same) WHERE kind = 'bug';
+    CREATE INDEX IF NOT EXISTS automatic_search ON run (id)
+    WHERE record ->> '$.run.search.after' IS NOT NULL;
+    CREATE INDEX IF NOT EXISTS run_account ON run
+        (record -> '$.run.search', id, record -> '$.run.account')
+        WHERE json_type(record, '$.run.search') = 'text';
+    CREATE TABLE IF NOT EXISTS hunt_context (
+        bug INTEGER PRIMARY KEY REFERENCES line(id) ON DELETE CASCADE,
+        record TEXT NOT NULL
+    ) STRICT;
+    CREATE TRIGGER IF NOT EXISTS hunt_ended AFTER UPDATE OF state ON line
+    WHEN new.kind = 'bug' AND new.state = 'done' BEGIN
+        DELETE FROM hunt_context WHERE bug = new.id;
+    END;
+    CREATE TABLE IF NOT EXISTS baseline_seen (
+        key TEXT PRIMARY KEY CHECK (key <> ''),
+        at_ms INTEGER NOT NULL CHECK (at_ms >= 0)
+    ) STRICT;
+    CREATE TABLE IF NOT EXISTS gate_failure (
+        run INTEGER PRIMARY KEY REFERENCES run(id) ON DELETE CASCADE,
+        head TEXT NOT NULL, parent TEXT NOT NULL CHECK (parent <> head),
+        jobs TEXT NOT NULL CHECK (json_type(jobs) = 'object')
+    ) STRICT;
+    CREATE TABLE IF NOT EXISTS replay (
+        run INTEGER NOT NULL REFERENCES run(id) ON DELETE CASCADE,
+        at_ms INTEGER NOT NULL CHECK (at_ms > 0),
+        nr INTEGER NOT NULL CHECK (nr >= 0),
+        bug INTEGER NOT NULL, target TEXT NOT NULL, reason TEXT NOT NULL,
+        test TEXT CHECK (length(CAST(test AS BLOB)) BETWEEN 1 AND 8192),
+        draft TEXT CHECK (json_valid(draft)),
+        landed_run INTEGER,
+        refused TEXT CHECK (refused IN ('pass', 'fail', 'open')),
+        landed TEXT CHECK (landed IN ('pass', 'fail', 'open')),
+        base TEXT CHECK (base IN ('pass', 'fail', 'open')),
+        why TEXT, done_ms INTEGER,
+        PRIMARY KEY (run, at_ms, nr)
+    ) STRICT;
+    CREATE INDEX IF NOT EXISTS replay_due ON replay (bug) WHERE done_ms IS NULL;
+    CREATE INDEX IF NOT EXISTS replay_at ON replay (at_ms);
+    CREATE TABLE IF NOT EXISTS blame (
+        bug INTEGER NOT NULL REFERENCES line(id) ON DELETE CASCADE,
+        fix INTEGER NOT NULL REFERENCES run(id) ON DELETE CASCADE,
+        seen TEXT NOT NULL CHECK (seen IN ('pass', 'fail', 'open')),
+        why TEXT,
+        done_ms INTEGER NOT NULL CHECK (done_ms > 0),
+        PRIMARY KEY (bug, fix)
+    ) STRICT;
+    CREATE UNIQUE INDEX IF NOT EXISTS blame_pass ON blame (bug) WHERE seen = 'pass';
+    CREATE TABLE IF NOT EXISTS merge_seen (
+        run INTEGER PRIMARY KEY REFERENCES run(id) ON DELETE CASCADE,
+        at_ms INTEGER NOT NULL CHECK (at_ms > 0)
+    ) STRICT;
+    CREATE TABLE IF NOT EXISTS review_again (
+        run INTEGER NOT NULL REFERENCES run(id) ON DELETE CASCADE,
+        at_ms INTEGER NOT NULL CHECK (at_ms > 0),
+        why TEXT NOT NULL CHECK (json_type(why) = 'object'),
+        PRIMARY KEY (run, at_ms)
+    ) STRICT;";
 const SCHEMA_VERSION: u32 = 16;
 const WAIT: Duration = Duration::from_secs(10);
 const ROW_BYTES_MAX: usize = 8 * 1024 * 1024;
@@ -227,65 +295,9 @@ impl Database {
 
 pub(crate) fn store(state_dir: &Path) -> Database {
     assert!(state_dir.is_absolute());
+    assert!(!INDEXES.is_empty());
     Database {
-        indexes: "CREATE TABLE IF NOT EXISTS spell (
-              ended_ms INTEGER NOT NULL,
-              slot INTEGER NOT NULL,
-              pool INTEGER NOT NULL,
-              busy_ms INTEGER NOT NULL,
-              units INTEGER NOT NULL
-            ) STRICT;
-            CREATE INDEX IF NOT EXISTS spell_ended ON spell (ended_ms);
-            CREATE INDEX IF NOT EXISTS line_hunt ON line (body ->> '$.hunt')
-            WHERE kind = 'bug';
-            CREATE INDEX IF NOT EXISTS line_previous ON line (same) WHERE kind = 'bug';
-            CREATE INDEX IF NOT EXISTS automatic_search ON run (id)
-            WHERE record ->> '$.run.search.after' IS NOT NULL;
-            CREATE INDEX IF NOT EXISTS run_account ON run
-                (record -> '$.run.search', id, record -> '$.run.account')
-                WHERE json_type(record, '$.run.search') = 'text';
-            CREATE TABLE IF NOT EXISTS hunt_context (
-                bug INTEGER PRIMARY KEY REFERENCES line(id) ON DELETE CASCADE,
-                record TEXT NOT NULL
-            ) STRICT;
-            CREATE TRIGGER IF NOT EXISTS hunt_ended AFTER UPDATE OF state ON line
-            WHEN new.kind = 'bug' AND new.state = 'done' BEGIN
-                DELETE FROM hunt_context WHERE bug = new.id;
-            END;
-            CREATE TABLE IF NOT EXISTS baseline_seen (
-                key TEXT PRIMARY KEY CHECK (key <> ''),
-                at_ms INTEGER NOT NULL CHECK (at_ms >= 0)
-            ) STRICT;
-            CREATE TABLE IF NOT EXISTS gate_failure (
-                run INTEGER PRIMARY KEY REFERENCES run(id) ON DELETE CASCADE,
-                head TEXT NOT NULL, parent TEXT NOT NULL CHECK (parent <> head),
-                jobs TEXT NOT NULL CHECK (json_type(jobs) = 'object')
-            ) STRICT;
-            CREATE TABLE IF NOT EXISTS replay (
-                run INTEGER NOT NULL REFERENCES run(id) ON DELETE CASCADE,
-                at_ms INTEGER NOT NULL CHECK (at_ms > 0),
-                nr INTEGER NOT NULL CHECK (nr >= 0),
-                bug INTEGER NOT NULL, target TEXT NOT NULL, reason TEXT NOT NULL,
-                test TEXT CHECK (length(CAST(test AS BLOB)) BETWEEN 1 AND 8192),
-                draft TEXT CHECK (json_valid(draft)),
-                landed_run INTEGER,
-                refused TEXT CHECK (refused IN ('pass', 'fail', 'open')),
-                landed TEXT CHECK (landed IN ('pass', 'fail', 'open')),
-                base TEXT CHECK (base IN ('pass', 'fail', 'open')),
-                why TEXT, done_ms INTEGER,
-                PRIMARY KEY (run, at_ms, nr)
-            ) STRICT;
-            CREATE INDEX IF NOT EXISTS replay_due ON replay (bug) WHERE done_ms IS NULL;
-            CREATE INDEX IF NOT EXISTS replay_at ON replay (at_ms);
-            CREATE TABLE IF NOT EXISTS blame (
-                bug INTEGER NOT NULL REFERENCES line(id) ON DELETE CASCADE,
-                fix INTEGER NOT NULL REFERENCES run(id) ON DELETE CASCADE,
-                seen TEXT NOT NULL CHECK (seen IN ('pass', 'fail', 'open')),
-                why TEXT,
-                done_ms INTEGER NOT NULL CHECK (done_ms > 0),
-                PRIMARY KEY (bug, fix)
-            ) STRICT;
-            CREATE UNIQUE INDEX IF NOT EXISTS blame_pass ON blame (bug) WHERE seen = 'pass';",
+        indexes: INDEXES,
         ..Database::new(state_dir.join(FILE), SCHEMA, SCHEMA_VERSION)
     }
 }

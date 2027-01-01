@@ -762,7 +762,7 @@ fn landed(run: &Burst, event: Event, ids: &[u64], links: &[String]) -> Result<()
     if event == Event::LostWhole {
         assert_eq!(receipts[0]["merged"], links[2], "a landed lead forgotten");
     }
-    Ok(())
+    check_merge_seen(&run.repo, ids, false)
 }
 
 fn cut(mut pair: Pair, is_behind: bool, saves: u64, lost: u32) -> Result<(bool, u64)> {
@@ -805,6 +805,7 @@ fn cut(mut pair: Pair, is_behind: bool, saves: u64, lost: u32) -> Result<(bool, 
         lost == 4 || pair.run.host.branch.is_none(),
         "left a branch behind"
     );
+    check_merge_seen(&pair.run.repo, &pair.ids, false)?;
     Ok((is_cut, fuse::left(&pair.run.repo.store())?))
 }
 
@@ -1394,7 +1395,7 @@ fn finish_ahead(mut pair: Pair, event: Ahead, head: &str, tip: &str) -> Result<(
         if pair.ids.len() == 3 {
             assert_eq!(pair.delivery(2)?["outcome"], "landed");
         }
-        return Ok(());
+        return check_merge_seen(&pair.run.repo, &pair.ids, gate != Gate::Missing);
     }
     if !matches!(event, Ahead::Slow | Ahead::Chain | Ahead::Critical) {
         pair.run.host.told.insert(tip.into(), Gate::Running);
@@ -1521,6 +1522,7 @@ fn expire(pair: &mut Pair, head: &str, event: Ahead) -> Result<()> {
             let why = pair.step(first).unwrap_err();
             assert!(why.to_string().contains("refused the merge"));
         }
+        check_merge_seen(&pair.run.repo, &[], false)?;
     } else {
         assert_eq!(pair.step(first)?["gate"], "running");
     }
