@@ -272,7 +272,25 @@ thread_local! {
     static NAMES: RefCell<Vec<String>> = const { RefCell::new(vec![]) };
     static RESTING: RefCell<Vec<String>> = const { RefCell::new(vec![]) };
     static FREE_GB: Cell<u64> = const { Cell::new(99) };
+    static CALLS: Cell<u32> = const { Cell::new(0) };
+    static DROPS: RefCell<Vec<String>> = const { RefCell::new(vec![]) };
+    static REUSE: Cell<Option<std::path::PathBuf>> = const { Cell::new(None) };
     static FAILS: Cell<(&str, i32)> = const { Cell::new(("", 0)) };
+}
+
+fn record_call(args: &[&str]) -> Result<()> {
+    CALLS.set(CALLS.get() + 1);
+    if let ["drop", name] = args
+        && name.starts_with("base-")
+    {
+        DROPS.with_borrow_mut(|drops| drops.push((*name).into()));
+        if let Some(path) = REUSE.take() {
+            let file = fs::File::open(path)?;
+            let _held = Lease::shared(file.try_clone()?)?;
+            file.set_modified(std::time::SystemTime::now())?;
+        }
+    }
+    Ok(())
 }
 
 impl Machine for Shelf {
@@ -300,6 +318,7 @@ impl Machine for Shelf {
     }
 
     fn call(&self, args: &[&str], input: Vec<u8>, kept: [usize; 2], secs: u64) -> Result<Ran> {
+        record_call(args)?;
         if let ["run", name, "off", ..] = args
             && name.starts_with("talk-")
         {
@@ -345,7 +364,10 @@ impl Machine for Shelf {
                 assert!(CHECKS.fetch_sub(1, Ordering::SeqCst) > 0);
                 said += "symbiote:started\n";
             }
-            ["publish", _, base] => names.insert(0, (*base).into()),
+            ["publish", draft, base] => {
+                names.retain(|name| name != draft);
+                names.insert(0, (*base).into());
+            }
             ["new", _] => assert!(FREE_GB.get() > 8, "prepares on a full disk"),
             ["drop", _] if code != 0 => {}
             ["drop", name] => {
@@ -405,7 +427,7 @@ fn shelf(case: Sample) -> Result<()> {
         Local(&Shelf, || false).prepare(&plan, &snapshot)?;
         Ok(NAMES.take())
     };
-    let old: Vec<_> = (0..9).map(|nr| format!("base-old{nr}")).collect();
+    let old = old_bases("j", 9)?;
     let mut names = prepared("one", &old, 99)?;
     assert_eq!(names[1..], old, "took a base with enough room");
     assert_eq!(prepared("one", &names, 10)?, names);
@@ -522,10 +544,120 @@ pub(super) fn full_disk() -> Result<()> {
         wake(&repo)?;
     }
     caches()?;
+    few_bases(case)?;
     let (run, actions) = resume::next_round(&repo, case, "supported")?;
     assert_eq!((run.ticket.id, run.outcome), (2, Outcome::Ready));
     assert_eq!(actions.first(), Some(&Action::Prove));
     desk::kept_on_disk()
+}
+
+fn few_bases(case: Sample) -> Result<()> {
+    let dir = tempdir()?;
+    let repo = init(dir.path(), case)?;
+    let mut plan = repo.plan(repo.discover(Some(case.runtime))?, case.runtime)?;
+    let snapshot = repo.snapshot(&plan)?;
+    let locks = symbiote_engine::storage_home()?.join("bases");
+    let old = old_bases("k", 40)?;
+    let warm = format!("{}-warm", old[39]);
+    NAMES.set(old.iter().rev().cloned().collect());
+    let saved = ["base-none", "talk-open", "temp-in-use"].map(String::from);
+    NAMES.with_borrow_mut(|names| {
+        names.push(warm.clone());
+        names.extend(saved.clone());
+    });
+    FREE_GB.set(99);
+    let mut prepared = |setup: u32| -> Result<Vec<String>> {
+        plan.recipe.setup = vec![vec![setup.to_string()]];
+        Local(&Shelf, || false).prepare(&plan, &snapshot)?;
+        Ok(NAMES.with_borrow(Clone::clone))
+    };
+    DROPS.take();
+    let held = Lease::shared(fs::File::open(locks.join(&old[39]))?)?;
+    REUSE.set(Some(locks.join(&old[37])));
+    let first = prepared(0)?;
+    assert_eq!(DROPS.take(), [old[38].clone(), old[36].clone()]);
+    assert!(first.contains(&warm));
+    assert!(first.contains(&old[39]));
+    assert!(first.contains(&old[37]));
+    assert!(first[0].starts_with("base-"));
+    assert!(!old.contains(&first[0]));
+    assert_eq!(first.len(), old.len() + saved.len());
+    assert_eq!(prepared(0)?, first, "trimmed without a new base");
+    assert!(DROPS.take().is_empty());
+    drop(held);
+    let second = prepared(1)?;
+    assert_eq!(DROPS.take(), [warm, old[39].clone()]);
+    assert!(second.contains(&first[0]));
+    let turn = Shelf.cleaning_lock()?;
+    turn.lock()?;
+    assert_eq!(prepared(2)?[1..], second);
+    drop(turn);
+    FAILS.set(("publish", TAKEN));
+    prepared(3)?;
+    assert!(DROPS.take().is_empty(), "trimmed after losing publication");
+    FAILS.set(("drop", TAKEN));
+    let before = NAMES.with_borrow(Clone::clone);
+    assert_eq!(prepared(4)?[1..], before);
+    assert_eq!(DROPS.take(), [old[35].clone(), old[34].clone()]);
+    FAILS.set(("", 0));
+    for nr in 5..18 {
+        prepared(nr)?;
+    }
+    let few = prepared(18)?;
+    assert_eq!(few.len(), 32 + 2, "bases pile up with enough room");
+    assert!(few.ends_with(&saved));
+    for name in old.iter().filter(|name| few.contains(name)) {
+        last_use(&locks.join(name), 59)?;
+    }
+    assert_eq!(prepared(19)?[1..], few, "dropped a recent base");
+    base_pressure(&mut plan, &snapshot, &locks, &old)
+}
+
+fn old_bases(group: &str, count: u32) -> Result<Vec<String>> {
+    assert_eq!(group.len(), 1);
+    assert!(count <= 40);
+    let locks = symbiote_engine::storage_home()?.join("bases");
+    fs::create_dir_all(&locks)?;
+    let old: Vec<_> = (0..count)
+        .map(|nr| format!("base-{group}{nr:03}"))
+        .collect();
+    for (name, minutes) in old.iter().zip(61..) {
+        last_use(&locks.join(name), minutes)?;
+    }
+    Ok(old)
+}
+
+fn last_use(path: &Path, minutes: u64) -> Result<()> {
+    assert!(path.is_absolute());
+    let ago = Duration::from_secs(minutes * 60);
+    let at = std::time::SystemTime::now() - ago;
+    Ok(fs::File::create(path)?.set_modified(at)?)
+}
+
+fn base_pressure(plan: &mut Plan, snapshot: &Snapshot, locks: &Path, old: &[String]) -> Result<()> {
+    NAMES.set(old[..31].to_vec());
+    for (name, minutes) in old[..31].iter().zip((61..92).rev()) {
+        last_use(&locks.join(name), minutes)?;
+    }
+    DROPS.take();
+    CALLS.set(0);
+    Local(&Shelf, || false).prepare(plan, snapshot)?;
+    assert_eq!(CALLS.get(), 7, "extra work at the cap");
+    assert!(DROPS.take().is_empty());
+    let cold = NAMES.with_borrow(|names| names[0].clone());
+    plan.recipe.build = vec![vec!["build".into()]];
+    Local(&Shelf, || false).prepare(plan, snapshot)?;
+    assert_eq!(DROPS.take(), old[..1]);
+    let pair = NAMES.take();
+    assert_eq!(pair.len(), 32);
+    assert_eq!(pair[..2], [format!("{cold}-warm"), cold]);
+    NAMES.set(old[..3].to_vec());
+    FREE_GB.set(7);
+    assert!(make_room(&Shelf, None)?);
+    assert_eq!(DROPS.take(), old[..2]);
+    assert_eq!(NAMES.take(), old[2..3]);
+    FREE_GB.set(0);
+    Ok(())
 }
 
 fn caches() -> Result<()> {

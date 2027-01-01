@@ -10,7 +10,7 @@ use std::os::unix::fs::FileExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 use symbiote_core::schedule::{
     CHECK_BYTES_END, CHECK_MARGIN_BYTES, CheckPlace, CheckResult, CheckRoom, CheckWindow, REACHES,
     Reach, WORKERS_MAX, check_limit, check_need, learned_peak,
@@ -40,6 +40,9 @@ const TURN_POLLS_MAX: u64 = 2 * CHECK_SECS_MAX * 10;
 const SPARE_BYTES: u64 = 512 * 1024 * 1024;
 const ROOM_BYTES: u64 = 8 * 1024 * 1024 * 1024;
 const TARGET_BYTES: u64 = ROOM_BYTES + 4 * 1024 * 1024 * 1024;
+const BASES_MAX: usize = 32;
+const TRIMS_MAX: usize = 2;
+const RECENT: Duration = Duration::from_secs(60 * 60);
 const NAME_CHARS: usize = 12;
 const LOCK_CHARS: usize = "base-0000".len();
 const NOTE_BYTES_MAX: usize = 4 * 1024;
@@ -101,6 +104,8 @@ const _: () = {
     assert!(SPARE_BYTES > 0);
     assert!(SPARE_BYTES < ROOM_BYTES);
     assert!(ROOM_BYTES < TARGET_BYTES);
+    assert!(TRIMS_MAX > 1);
+    assert!(TRIMS_MAX < BASES_MAX);
     assert!(PEAKS_BYTES == 32);
     assert!(MEMORY_LINE_MAX > MEMORY.len());
 };
@@ -407,7 +412,7 @@ fn lock_of(name: &str) -> Result<File> {
     let locks = locks()?.join("bases");
     std::fs::create_dir_all(&locks)?;
     assert!(few.len() > "base-".len());
-    Ok(File::create(locks.join(few))?)
+    kept_file(&locks.join(few))
 }
 
 fn enter(name: &str) -> Result<File> {
@@ -425,7 +430,10 @@ pub(crate) fn hold(machine: &dyn Machine, name: &str) -> Result<Lease> {
         let _gate = enter(name)?;
         return Lease::shared(machine.talk_lock(name)?);
     }
-    Lease::shared(lock_of(name)?)
+    let file = lock_of(name)?;
+    let held = Lease::shared(file.try_clone()?)?;
+    file.set_modified(SystemTime::now())?;
+    Ok(held)
 }
 
 pub fn has_room(machine: &dyn Machine) -> Result<bool> {
@@ -540,38 +548,105 @@ fn retire(machine: &dyn Machine, name: &str) -> Result<()> {
 fn caches(machine: &dyn Machine) -> Result<bool> {
     let names = names(machine)?;
     assert!(names.len() <= NAMES_BYTES_MAX);
-    let oldest = names.iter().rev();
-    let bases = oldest.clone().filter(|name| name.starts_with("base-"));
-    let resting = oldest.filter(|name| name.starts_with("talk-"));
-    for name in bases.chain(resting) {
-        let base = name.starts_with("base-");
-        let lock = if base {
-            lock_of(name)?
-        } else {
-            machine.talk_lock(name)?
-        };
-        let Some(_held) = Lease::of(lock)? else {
+    if evict_bases(machine, &names, Cleanup::Space)? {
+        return Ok(true);
+    }
+    for name in names.iter().rev().filter(|name| name.starts_with("talk-")) {
+        let Some(_held) = Lease::of(machine.talk_lock(name)?)? else {
             continue;
         };
-        if base {
-            if let Err(error) = verb(machine, &["drop", name]) {
-                eprintln!("Left {name}: {error:#}");
-            }
-        } else {
-            assert!(name.starts_with("talk-"));
-            let copy = Copy::known(machine, name.clone());
-            let limits = Limits {
-                kept: [0, 0],
-                secs: VERB_SECS,
-                is_online: false,
-            };
-            let _ = copy.run(CLEAR, vec![], limits);
-        }
+        let copy = Copy::known(machine, name.clone());
+        let limits = Limits {
+            kept: [0, 0],
+            secs: VERB_SECS,
+            is_online: false,
+        };
+        let _ = copy.run(CLEAR, vec![], limits);
         if free(machine)? >= TARGET_BYTES {
             return Ok(true);
         }
     }
     Ok(false)
+}
+
+fn trim(machine: &dyn Machine, listed: &[String]) -> Result<()> {
+    assert!(listed.len() <= NAMES_BYTES_MAX + 1);
+    let count = listed
+        .iter()
+        .filter(|name| name.starts_with("base-"))
+        .count();
+    if count <= BASES_MAX {
+        return Ok(());
+    }
+    let Some(_turn) = Lease::of(machine.cleaning_lock()?)? else {
+        return Ok(());
+    };
+    let current = names(machine)?;
+    assert!(current.len() <= NAMES_BYTES_MAX);
+    evict_bases(machine, &current, Cleanup::Count).map(drop)
+}
+
+enum Cleanup {
+    Count,
+    Space,
+}
+
+fn evict_bases(machine: &dyn Machine, names: &[String], goal: Cleanup) -> Result<bool> {
+    let dir = locks()?.join("bases");
+    let used = |name: &str| {
+        let path = dir.join(name.get(..LOCK_CHARS)?);
+        path.metadata().ok()?.modified().ok()
+    };
+    let bases = names.iter().rev().filter(|name| name.starts_with("base-"));
+    let mut bases: Vec<_> = bases.map(|name| (used(name), name)).collect();
+    assert!(bases.len() <= names.len());
+    bases.sort_by_key(|(time, name)| (time.is_none(), *time, !name.ends_with("-warm")));
+    let limit = bases.len().saturating_sub(BASES_MAX).min(TRIMS_MAX);
+    let now = SystemTime::now();
+    let old = |time| now.duration_since(time).is_ok_and(|age| age >= RECENT);
+    let mut attempts = 0;
+    for (time, name) in bases {
+        assert!(name.starts_with("base-"));
+        if matches!(goal, Cleanup::Count) {
+            if attempts == limit {
+                break;
+            }
+            if !time.is_some_and(old) {
+                continue;
+            }
+        }
+        let _held = match eviction_lease(name, time) {
+            Ok(Some(held)) => held,
+            Ok(None) => continue,
+            Err(error) => {
+                eprintln!("Left {name}: {error:#}");
+                continue;
+            }
+        };
+        attempts += 1;
+        if let Err(error) = verb(machine, &["drop", name]) {
+            eprintln!("Left {name}: {error:#}");
+        }
+        if matches!(goal, Cleanup::Space) && free(machine)? >= TARGET_BYTES {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+fn eviction_lease(name: &str, observed: Option<SystemTime>) -> Result<Option<Lease>> {
+    assert!(name.starts_with("base-"));
+    assert!(!name.contains('/'));
+    let file = lock_of(name)?;
+    let Some(held) = Lease::of(file.try_clone()?)? else {
+        return Ok(None);
+    };
+    if let Some(time) = observed
+        && file.metadata()?.modified()? != time
+    {
+        return Ok(None);
+    }
+    Ok(Some(held))
 }
 
 fn run_of(prefix: &str, name: &str) -> Option<u64> {
@@ -596,7 +671,11 @@ fn build_ahead(machine: &dyn Machine, plan: &Plan) -> Result<()> {
     let warm = warm(&base);
     let turn = locks()?.join("bases").join(&base[..LOCK_CHARS]);
     let turn = File::create(turn.with_extension("build"))?;
-    if turn.try_lock().is_err() || names(machine)?.contains(&warm) {
+    if turn.try_lock().is_err() {
+        return Ok(());
+    }
+    let mut bases = names(machine)?;
+    if bases.contains(&warm) {
         return Ok(());
     }
     let secs = PREPARE_SECS / (build.len() as u64 + 1);
@@ -613,6 +692,10 @@ fn build_ahead(machine: &dyn Machine, plan: &Plan) -> Result<()> {
         let built = script.map(|script| draft.must(BUILD, script.into_bytes(), limits));
         let is_good = built.is_none_or(|built| built.is_ok()) && has_room(machine).unwrap_or(false);
         if is_good && verb(machine, &["publish", &draft.name, &warm]).is_ok() {
+            bases.push(warm);
+            if let Err(error) = trim(machine, &bases) {
+                eprintln!("Left old bases: {error:#}");
+            }
             return Ok(());
         }
         draft.drop()?;
@@ -654,11 +737,16 @@ fn set_up(machine: &dyn Machine, plan: &Plan, snapshot: &Snapshot) -> Result<()>
     })();
     let bases = names(machine)?;
     assert!(base.starts_with("base-"));
-    if ready.is_err() || !bases.contains(&base) {
-        let _ = draft.drop();
+    let present = bases.contains(&base);
+    if ready.is_ok() && present {
+        if let Err(error) = trim(machine, &bases) {
+            eprintln!("Left old bases: {error:#}");
+        }
+        return Ok(());
     }
+    let _ = draft.drop();
     ensure!(
-        ready.is_ok() || bases.contains(&base),
+        ready.is_ok() || present,
         ready
             .err()
             .context("no reason")?
