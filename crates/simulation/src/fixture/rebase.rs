@@ -52,13 +52,14 @@ enum Change {
     Untested,
 }
 
-pub(super) const SCENES: [Scene; 30] = [
+pub(super) const SCENES: [Scene; 31] = [
     ("cut off at every save", crash::replay),
     ("approved fixes", || approved::replay(bun())),
     ("file freed by a merge", || freed::replay(bun())),
     ("fix alone", || alone::replay(bun())),
     ("merged once", || once::replay(bun())),
     ("gates", || gates::replay(bun())),
+    ("moved gate failures", || gates::moved_failures(bun())),
     ("re-check cut off", || interrupted::replay(bun())),
     ("independent change", || independent::replay(bun())),
     ("twisted change", || twisted::replay(bun())),

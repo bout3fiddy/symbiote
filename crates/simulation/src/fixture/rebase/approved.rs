@@ -13,6 +13,7 @@ enum Before {
     Runs,
     Cancelled,
     Ours,
+    Failed,
 }
 
 pub(super) fn replay(case: Sample) -> Result<()> {
@@ -25,12 +26,13 @@ pub(super) fn replay(case: Sample) -> Result<()> {
         |case| outrun(case, Before::Runs).context("fails while main runs"),
         |case| outrun(case, Before::Cancelled).context("fails while main is cancelled"),
         |case| outrun(case, Before::Ours).context("fails while main moves with its own fix"),
+        |case| outrun(case, Before::Failed).context("fails with main while main moves"),
         |case| resting(case).context("a fix that rests"),
         |case| away(case).context("a fix that can't go on"),
         |case| paused(case).context("a fix that waits for the end of a pause"),
         |case| red_main(case).context("fixes on a red main"),
     ];
-    let all: [fn(Sample) -> Result<()>; 12] = all;
+    let all: [fn(Sample) -> Result<()>; 13] = all;
     abreast(&all, |part| part(case)).map(drop)
 }
 
@@ -188,7 +190,14 @@ fn failed(case: Sample, again: bool) -> Result<()> {
 fn outrun(case: Sample, before: Before) -> Result<()> {
     let dir = tempdir()?;
     let (mut run, [first, second]) = two(dir.path(), case)?;
+    let shared = vec![("integration", "(fail) short lines")];
     run.host.main_running = matches!(before, Before::Runs | Before::Ours);
+    if before == Before::Failed {
+        run.host.red = true;
+        run.host
+            .faults
+            .insert(run.host.main.clone(), shared.clone());
+    }
     while before == Before::Ours && run.host.merges == 0 {
         run.step(second)?;
         run.repo.git(&["reset", "-q", "--hard", &run.host.main])?;
@@ -204,6 +213,9 @@ fn outrun(case: Sample, before: Before) -> Result<()> {
             continue;
         };
         run.host.told.insert(head.to_owned(), Gate::Failed);
+        if before == Before::Failed {
+            run.host.faults.insert(head.to_owned(), shared.clone());
+        }
         if moves == 3 {
             continue;
         }
@@ -211,6 +223,10 @@ fn outrun(case: Sample, before: Before) -> Result<()> {
         move_main(&mut run, "notes.txt", &format!("note {moves}"))?;
         if before == Before::Cancelled {
             run.host.told.insert(run.host.main.clone(), Gate::Missing);
+        } else if before == Before::Failed {
+            run.host
+                .faults
+                .insert(run.host.main.clone(), shared.clone());
         }
         if before == Before::Passes && moves == 2 {
             fuse::refuel(&run.repo.store(), 1)?;
@@ -221,10 +237,9 @@ fn outrun(case: Sample, before: Before) -> Result<()> {
         }
     }
     let (ends, checks) = match before {
-        Before::Passes => (None, (2, 2)),
-        Before::Cancelled => (Some(1), (3, 4)),
-        Before::Runs => (Some(0), (3, 4)),
-        Before::Ours => (Some(0), (3, 5)),
+        Before::Passes | Before::Cancelled | Before::Runs => (None, (2, 2)),
+        Before::Ours => (None, (2, 3)),
+        Before::Failed => (Some(0), (3, 4)),
     };
     assert_eq!((moves, run.host.published.len()), checks, "{last}");
     if let Some(tries) = ends {

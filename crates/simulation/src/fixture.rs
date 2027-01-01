@@ -541,6 +541,7 @@ pub fn end_to_end() -> Result<()> {
         "re-check cut off",
         "rechecks side by side",
         "retried rechecks last",
+        "moved gate failures",
         "broken base",
         "blame",
     ] {

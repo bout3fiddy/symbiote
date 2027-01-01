@@ -128,7 +128,8 @@ fn blocked(case: Sample) -> Result<()> {
     hosts[2].main = host.main;
     let moved = deliver(&repo, third, &mut hosts[2], &mut probe)?;
     assert_eq!(moved["pending"]["base"], hosts[2].main);
-    assert_eq!(moved["pending"]["tries"], 0);
+    assert_eq!(moved["pending"]["tries"], 1);
+    assert_eq!(moved["pending"]["failed"], json!(["short lines"]));
     Ok(())
 }
 

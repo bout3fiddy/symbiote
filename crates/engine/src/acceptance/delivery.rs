@@ -328,19 +328,23 @@ impl Repo {
     ) -> Result<Step> {
         let is_red = observed.gate == Gate::Failed;
         let current = &observed.current;
-        if is_red
-            && fix.job.riders().is_empty()
-            && let step @ (Step::Ended(_) | Step::Rests(Next::Rebase, _)) =
-                self.settle_failure(fix, main, remote, current, None)?
-        {
-            return Ok(step);
+        let mut cleared = false;
+        if is_red && fix.job.riders().is_empty() {
+            match self.settle_failure(fix, main, remote, current, None)? {
+                step @ (Step::Ended(_) | Step::Rests(Next::Rebase, _)) => return Ok(step),
+                Step::Reruns => cleared = remote.branch(&fix.policy, &fix.job.branch)?.is_none(),
+                Step::Rests(..) => {}
+            }
         }
         let is_displaced = fix.job.phase.sha().is_some();
+        assert!(!cleared || !is_displaced);
         let stays_alone = is_red || fix.job.refused.is_some();
         if is_displaced {
             self.release(fix, is_red, true)?;
         }
-        fix.job.clear_branch(remote)?;
+        if !cleared {
+            fix.job.clear_branch(remote)?;
+        }
         if is_displaced && !stays_alone {
             fix.job.refused = None;
         }
@@ -691,23 +695,19 @@ impl Repo {
         known: Option<Gate>,
     ) -> Result<Step> {
         assert!(matches!(fix.job.phase, Phase::Checking(_)));
+        let parent = fix.job.parent();
+        let moved = current != parent;
         let gate = match known {
             Some(gate) => gate,
-            None => remote.checks(&fix.policy, &fix.policy.branch, fix.job.parent())?,
+            None => remote.checks(&fix.policy, &fix.policy.branch, parent)?,
         };
-        if gate == Gate::Missing {
-            if current != fix.job.parent() {
-                return Ok(Step::Rests(Next::Retry, gate));
-            }
-            if !overdue(fix.job.sent_ms, crate::now_ms()?) {
-                main.waits(self, fix, remote, current, gate)?;
-                return Ok(Step::Rests(Next::Wait, Gate::Failed));
-            }
+        if gate == Gate::Missing && !moved && !overdue(fix.job.sent_ms, crate::now_ms()?) {
+            main.waits(self, fix, remote, current, gate)?;
+            return Ok(Step::Rests(Next::Wait, Gate::Failed));
         }
         let head = fix.job.phase.sha().context("missing checked revision")?;
-        assert_ne!(head, fix.job.parent());
+        assert_ne!(head, parent);
         let policy = &fix.policy;
-        let parent = fix.job.parent();
         let base = (gate != Gate::Missing).then_some(parent.as_str());
         let (results, before) = compare(remote, policy, &fix.job.branch, head, base)?;
         self.record_gate_failure(fix.id, head, parent, &results, &before)?;
@@ -730,8 +730,11 @@ impl Repo {
                 failures.push(failed);
             }
         }
+        if failures.is_empty() && moved {
+            failures = unexplained(&results, &before, &absent);
+        }
         if failures.is_empty() {
-            if fix.job.blocked_ms.is_some() && current != parent {
+            if fix.job.blocked_ms.is_some() && moved {
                 fix.park(remote)?;
                 return Ok(Step::Rests(Next::Wait, Gate::Failed));
             }
@@ -740,7 +743,7 @@ impl Repo {
                 fix.park(remote)?;
                 return Ok(Step::Rests(Next::Wait, Gate::Failed));
             }
-            if gate != Gate::Missing && main.waits(self, fix, remote, current, gate)? {
+            if (gate != Gate::Missing || moved) && main.waits(self, fix, remote, current, gate)? {
                 return Ok(Step::Rests(Next::Wait, Gate::Failed));
             }
             failures.extend(&results.failed);
@@ -1126,6 +1129,24 @@ impl Repo {
         let _ = above.last().unwrap_or(fix).job.clear_branch(remote);
         Ok(())
     }
+}
+
+fn unexplained<'a>(
+    results: &'a Checks,
+    before: &Checks,
+    absent: &[Absent],
+) -> Vec<(&'a String, &'a Refusal)> {
+    assert!(absent.iter().all(|job| job.peers.is_some()));
+    let shared = |at| absent.iter().any(|job| job.position == at);
+    let found: Vec<_> = results
+        .failed
+        .iter()
+        .enumerate()
+        .filter(|(at, (name, _))| !before.failed.contains_key(*name) && !shared(*at))
+        .map(|(_, failed)| failed)
+        .collect();
+    assert!(found.len() <= results.failed.len());
+    found
 }
 
 fn remote_failure(

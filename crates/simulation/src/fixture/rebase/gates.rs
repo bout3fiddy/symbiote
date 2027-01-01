@@ -2,7 +2,7 @@ use super::approved::grouped as two;
 use super::*;
 use crate::fixture::hunt::{at_once, found, one, work};
 use crate::fixture::intent::listed;
-use crate::gateway::checks::{PULL_JOB, Parent, Trial, comparison};
+use crate::gateway::checks::{PULL_JOB, Parent, Trial, comparison_at};
 use symbiote_core::accept::TRIES_MAX;
 use symbiote_engine::line::Progress;
 
@@ -1464,11 +1464,16 @@ impl Pull {
     }
 
     fn poll(&self, repo: &Repo, trial: Trial) -> Result<Value> {
-        let (host, calls) = comparison(
+        self.poll_at(repo, &self.parent, Parent::Peer(trial))
+    }
+
+    fn poll_at(&self, repo: &Repo, tip: &str, parent: Parent) -> Result<Value> {
+        let (host, calls) = comparison_at(
             self.branch.clone(),
             self.head.clone(),
             self.parent.clone(),
-            Parent::Peer(trial),
+            tip.to_owned(),
+            parent,
         );
         let step = repo.accept_with(self.id, ANY_TIME, || Ok(Some(host)))?;
         let reads: Vec<_> = calls.try_iter().collect();
@@ -1781,4 +1786,170 @@ fn missing_fingerprint(case: Sample) -> Result<()> {
     assert_eq!(open_bugs(&repo, false)?.len(), 1);
     assert_eq!(fixes(&repo, false)?, [first, second, third]);
     Ok(())
+}
+
+pub(super) fn moved_failures(case: Sample) -> Result<()> {
+    assert_eq!(case.runtime, Runtime::Bun);
+    assert_eq!(case.path, "range.ts");
+    let all: [fn(Sample) -> Result<()>; 14] = [
+        |case| moved_strikes(case, Parent::Pending, false),
+        |case| moved_strikes(case, Parent::Pending, true),
+        |case| moved_strikes(case, Parent::Running, true),
+        |case| moved_strikes(case, Parent::Cancelled, false),
+        |case| moved_strikes(case, Parent::Cancelled, true),
+        |case| moved_strikes(case, Parent::CancelledRun, false),
+        |case| moved_strikes(case, Parent::NoSuite, false),
+        |case| moved_strikes(case, Parent::NoSuite, true),
+        |case| moved_no_strike(case, Parent::Same),
+        |case| moved_no_strike(case, Parent::EmptyMissing),
+        moved_mixed_parent,
+        |case| moved_peer_shared(case, false),
+        |case| moved_peer_shared(case, true),
+        moved_kept_branch,
+    ];
+    abreast(&all, |part| part(case)).map(drop)
+}
+
+fn moved_kept_branch(case: Sample) -> Result<()> {
+    let dir = tempdir()?;
+    let (repo, [first, _]) = queued::pending(dir.path(), case)?;
+    let mut host = MemHost::at(repo.base()?.head);
+    let sent = repo.accept_with(first, ANY_TIME, || Ok(Some(&mut host)))?;
+    let (old_branch, head) = host.branch.clone().context("missing publication")?;
+    assert_eq!(sent["pending"]["phase"]["checking"], head);
+    host.told.insert(head, Gate::Failed);
+    host.main = next_commit(&repo)?;
+    host.kept = 1;
+    let moved = repo.accept_with(first, ANY_TIME, || Ok(Some(&mut host)))?;
+    assert_eq!(moved["pending"]["base"], host.main);
+    assert_eq!(moved["pending"]["phase"], "preparing");
+    assert_eq!(moved["pending"]["tries"], 1);
+    assert_ne!(moved["pending"]["branch"], old_branch);
+    assert!(
+        host.branch.is_none(),
+        "leaked old branch after moved strike"
+    );
+    assert_eq!(host.deletes, 2);
+    Ok(())
+}
+
+fn moved_strikes(case: Sample, parent: Parent, park_first: bool) -> Result<()> {
+    let dir = tempdir()?;
+    let (repo, [first, second]) = queued::pending(dir.path(), case)?;
+    let mut host = MemHost::at(repo.base()?.head);
+    let one = Pull::publish(&repo, &mut host, first)?;
+    if park_first {
+        let held = one.poll_at(&repo, &one.parent, parent)?;
+        assert_eq!(held["pending"]["tries"], 0);
+        assert_eq!(held["pending"]["failed"], json!([]));
+        assert!(held["pending"]["blocked_ms"].is_number());
+        assert_eq!(held["pending"]["phase"]["checking"], one.head);
+    }
+    let base2 = next_commit(&repo)?;
+    let moved = one.poll_at(&repo, &base2, parent)?;
+    assert_eq!(moved["pending"]["base"], base2);
+    assert_eq!(moved["pending"]["phase"], "preparing");
+    assert_eq!(moved["pending"]["tries"], 1);
+    assert_eq!(moved["pending"]["failed"], json!(["(fail) fresh"]));
+    assert!(moved["pending"]["blocked_ms"].is_null());
+    assert!(repo.inspect(first, false)?["delivery"].is_null());
+    host.main = base2;
+    let again = Pull::publish(&repo, &mut host, first)?;
+    assert_ne!(again.head, one.head);
+    let base3 = next_commit(&repo)?;
+    let end = again.poll_at(&repo, &base3, parent)?;
+    assert_eq!(end["outcome"], "rejected");
+    assert_eq!(end["delivery"]["is_sent_back"], true);
+    assert_eq!(end["delivery"]["gate"], "failed");
+    assert_eq!(fixes(&repo, false)?, [second]);
+    Ok(())
+}
+
+fn moved_no_strike(case: Sample, parent: Parent) -> Result<()> {
+    let dir = tempdir()?;
+    let (repo, [first, _]) = queued::pending(dir.path(), case)?;
+    let mut host = MemHost::at(repo.base()?.head);
+    let one = Pull::publish(&repo, &mut host, first)?;
+    let base2 = next_commit(&repo)?;
+    let moved = one.poll_at(&repo, &base2, parent)?;
+    assert_eq!(moved["pending"]["base"], base2);
+    assert_eq!(moved["pending"]["phase"], "preparing");
+    assert_eq!(moved["pending"]["tries"], 0);
+    assert_eq!(moved["pending"]["failed"], json!([]));
+    assert!(moved["pending"]["blocked_ms"].is_null());
+    assert!(repo.inspect(first, false)?["delivery"].is_null());
+    Ok(())
+}
+
+fn moved_mixed_parent(case: Sample) -> Result<()> {
+    let dir = tempdir()?;
+    let (repo, [first, second]) = queued::pending(dir.path(), case)?;
+    let mut host = MemHost::at(repo.base()?.head);
+    let one = Pull::publish(&repo, &mut host, first)?;
+    let base2 = next_commit(&repo)?;
+    let moved = one.poll_at(&repo, &base2, Parent::MixedUnknown)?;
+    assert_eq!(moved["pending"]["base"], base2);
+    assert_eq!(moved["pending"]["tries"], 1);
+    assert_eq!(moved["pending"]["failed"], json!(["(fail) extra"]));
+    host.main = base2;
+    let again = Pull::publish(&repo, &mut host, first)?;
+    let base3 = next_commit(&repo)?;
+    let end = again.poll_at(&repo, &base3, Parent::MixedUnknown)?;
+    assert_eq!(end["outcome"], "rejected");
+    assert_eq!(end["delivery"]["is_sent_back"], true);
+    assert_eq!(fixes(&repo, false)?, [second]);
+    let reason = refusal_reason(&repo, first)?;
+    assert!(reason.contains("1 / beta") && reason.contains("(fail) extra"));
+    assert!(!reason.contains("1 / alpha") && !reason.contains("(fail) fresh"));
+    Ok(())
+}
+
+fn moved_peer_shared(case: Sample, mixed: bool) -> Result<()> {
+    let dir = tempdir()?;
+    let (repo, [first, second, third]) = queued::pending(dir.path(), case)?;
+    let mut host = MemHost::at(repo.base()?.head);
+    let one = Pull::publish(&repo, &mut host, first)?;
+    let two = Pull::publish(&repo, &mut host, second)?;
+    two.seed(&repo, false)?;
+    let base2 = next_commit(&repo)?;
+    let trial = if mixed {
+        Trial::UnknownGreen
+    } else {
+        Trial::Shared
+    };
+    let moved = one.poll_at(&repo, &base2, Parent::Peer(trial))?;
+    assert_eq!(moved["pending"]["base"], base2);
+    assert_eq!(moved["pending"]["phase"], "preparing");
+    assert_eq!(open_bugs(&repo, false)?.len(), 1);
+    if !mixed {
+        assert_eq!(moved["pending"]["tries"], 0);
+        assert_eq!(moved["pending"]["failed"], json!([]));
+        return Ok(());
+    }
+    assert_eq!(moved["pending"]["tries"], 1);
+    assert_eq!(moved["pending"]["failed"], json!(["(fail) optional"]));
+    host.main = base2.clone();
+    let rebased = repo.accept_with(third, ANY_TIME, || Ok(Some(&mut host)))?;
+    assert_eq!(rebased["pending"]["base"], base2);
+    let again = Pull::publish(&repo, &mut host, first)?;
+    let peer = Pull::publish(&repo, &mut host, third)?;
+    peer.seed(&repo, false)?;
+    let base3 = next_commit(&repo)?;
+    let end = again.poll_at(&repo, &base3, Parent::Peer(Trial::UnknownGreen))?;
+    assert_eq!(end["outcome"], "rejected");
+    assert_eq!(end["delivery"]["is_sent_back"], true);
+    let reason = refusal_reason(&repo, first)?;
+    assert!(reason.contains("1 / optional") && reason.contains("(fail) optional"));
+    assert!(!reason.contains(PULL_JOB) && !reason.contains("(fail) fresh"));
+    Ok(())
+}
+
+fn refusal_reason(repo: &Repo, id: u64) -> Result<String> {
+    assert!(id > 0);
+    let trace = repo.inspect(id, false)?;
+    let last = trace["stages"].as_array().and_then(|stages| stages.last());
+    let failed = &last.context("missing stage")?["meter"]["summary"];
+    let reason = failed.as_str().context("missing refusal")?.to_owned();
+    assert!(!reason.is_empty());
+    Ok(reason)
 }

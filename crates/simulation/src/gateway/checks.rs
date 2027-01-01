@@ -654,8 +654,11 @@ pub(crate) enum Parent {
     NoLog,
     Same,
     Missing,
+    NoSuite,
+    EmptyMissing,
     AllSkipped,
     Pending,
+    Running,
     Cancelled,
     CancelledRun,
     OtherWorkflow,
@@ -663,6 +666,7 @@ pub(crate) enum Parent {
     Conflict,
     NewTest,
     Flaky,
+    MixedUnknown,
     Peer(Trial),
 }
 
@@ -670,6 +674,7 @@ impl Parent {
     fn jobs(self, sha: &str, suite: u64) -> Vec<Value> {
         use Parent::*;
         assert!(matches!(suite, 1 | 2));
+        assert!(!sha.is_empty());
         let job = |id, name: &str, end: &str| {
             let status = if end == "pending" {
                 "queued"
@@ -682,22 +687,42 @@ impl Parent {
         if let Peer(trial) = self {
             return trial.jobs(suite, job);
         }
+        if self == EmptyMissing {
+            return if suite == 1 {
+                vec![job(21, "tests", "cancelled")]
+            } else {
+                vec![]
+            };
+        }
         let mut a = job(21, "alpha", "failure");
         if self != NoLog {
             a["output"]["summary"] = json!("(fail) fresh");
         }
         if suite == 1 {
+            if self == MixedUnknown {
+                let mut b = job(22, "beta", "failure");
+                b["output"]["summary"] = json!("(fail) extra");
+                return vec![a, b];
+            }
             return vec![a];
         }
         assert_eq!(suite, 2);
+        if self == NoSuite {
+            return vec![];
+        }
         if self == AllSkipped {
             return vec![job(22, "default", "skipped"), job(23, "alpha", "skipped")];
         }
-        let mut jobs = vec![job(22, "beta", "failure")];
+        let beta_end = if self == MixedUnknown {
+            "cancelled"
+        } else {
+            "failure"
+        };
+        let mut jobs = vec![job(22, "beta", beta_end)];
         if self != Missing {
             let end = match self {
-                Same | NewTest | Conflict => "failure",
-                Pending => "pending",
+                Same | NewTest | Conflict | MixedUnknown => "failure",
+                Pending | Running => "pending",
                 Cancelled => "cancelled",
                 _ => "success",
             };
@@ -715,14 +740,58 @@ impl Parent {
     }
 }
 
+fn suite_reply(
+    parent: Parent,
+    candidate: bool,
+    suite: u64,
+    sha: &str,
+    name: &str,
+    jobs: &[Value],
+) -> (Value, &'static str) {
+    assert!(matches!(suite, 1 | 2));
+    assert!(!sha.is_empty());
+    let missing = !candidate && matches!(parent, Parent::NoSuite | Parent::EmptyMissing);
+    let running = candidate && parent == Parent::Peer(Trial::DeletedRunning)
+        || !candidate && parent == Parent::Running;
+    let passed = |job: &Value| job["conclusion"] == "success" || job["conclusion"] == "skipped";
+    let green = !candidate && !missing && jobs.iter().all(passed);
+    let end = if missing {
+        "cancelled"
+    } else if green {
+        "success"
+    } else {
+        "failure"
+    };
+    let reply = json!({"total_count":1,"check_suites":[{
+        "id":suite,"app":{"id":123},"head_branch":name,"head_sha":sha,
+        "latest_check_runs_count":jobs.len(),"conclusion":end,
+        "status":if running {"queued"} else {"completed"}
+    }]});
+    (reply, end)
+}
+
 pub(crate) fn comparison(
     branch: String,
     head: String,
     main: String,
     parent: Parent,
 ) -> (Github, Receiver<String>) {
+    assert!(!branch.is_empty());
+    assert_ne!(head, main);
+    comparison_at(branch, head, main.clone(), main, parent)
+}
+
+pub(crate) fn comparison_at(
+    branch: String,
+    head: String,
+    main: String,
+    tip: String,
+    parent: Parent,
+) -> (Github, Receiver<String>) {
     use Trial::{Deleted, DeletedGreen, DeletedRunning};
     use std::sync::atomic::{AtomicBool, Ordering};
+    assert_ne!(head, main);
+    assert_ne!(head, tip);
     let gone = matches!(
         parent,
         Parent::Peer(Deleted | DeletedGreen | DeletedRunning)
@@ -738,13 +807,13 @@ pub(crate) fn comparison(
             (2, &main, "main")
         };
         let jobs = parent.jobs(sha, suite);
-        let passed = |job: &Value| job["conclusion"] == "success" || job["conclusion"] == "skipped";
-        let green = !candidate && jobs.iter().all(passed);
-        let end = if green { "success" } else { "failure" };
-        let running = candidate && parent == Parent::Peer(DeletedRunning);
+        let (suites, end) = suite_reply(parent, candidate, suite, sha, name, &jobs);
         let data = match path {
             "" => json!({"id":1,"full_name":"sample/project","default_branch":"main"}),
-            "/branches/main" => json!({"protected":true,"name":"main","commit":{"sha":main}}),
+            "/branches/main" => json!({"protected":true,"name":"main","commit":{"sha":tip}}),
+            _ if path == format!("/compare/{head}...{tip}") => json!({
+                "base_commit":{"sha":head},"merge_base_commit":{"sha":main},"status":"diverged"
+            }),
             _ if path == format!("/git/refs/heads/{branch}") => {
                 assert!(ask.starts_with("DELETE "));
                 assert!(!deleted.swap(true, Ordering::Relaxed));
@@ -756,11 +825,7 @@ pub(crate) fn comparison(
                 }
                 json!({"ref":format!("refs/heads/{branch}"),"object":{"sha":head}})
             }
-            _ if path.ends_with("/check-suites") => json!({"total_count":1,"check_suites":[{
-                "id":suite,"app":{"id":123},"head_branch":name,"head_sha":sha,
-                "latest_check_runs_count":jobs.len(),"conclusion":end,
-                "status":if running {"queued"} else {"completed"}
-            }]}),
+            _ if path.ends_with("/check-suites") => suites,
             _ if path.ends_with("/check-runs") => {
                 json!({"total_count":jobs.len(),"check_runs":jobs})
             }

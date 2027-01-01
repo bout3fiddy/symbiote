@@ -953,8 +953,9 @@ fn moved_missing(case: Sample) -> Result<()> {
     move_main(&mut run, "notes.txt", "moved")?;
     let moved = run.step(first)?;
     assert_eq!(moved["pending"]["base"], run.host.main);
-    assert_eq!(moved["pending"]["tries"], 0);
-    assert!(moved["pending"]["batch"].is_number());
+    assert_eq!(moved["pending"]["tries"], 1);
+    assert_eq!(moved["pending"]["failed"], json!(["short lines"]));
+    assert!(moved["pending"]["batch"].is_null());
     assert_eq!(run.due()?, Some(second));
     assert_eq!(run.host.cancelled.len(), 1, "parked again on an old parent");
     Ok(())
