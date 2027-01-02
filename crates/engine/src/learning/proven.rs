@@ -48,6 +48,10 @@ const ROWS: &str = "SELECT json_array(line.id, line.parent, CASE
 
 pub(super) const UNTESTED: f64 = 0.25;
 pub(crate) const SECOND_READER: u64 = 4;
+pub const DRAFT_LEADS_SQL: &str = "SELECT json_array(d.run, d.at_ms, d.told)
+    FROM draft d
+    WHERE d.at_ms >= ?1
+    ORDER BY d.at_ms, d.run";
 
 type Told = (
     u64,
@@ -152,24 +156,46 @@ fn gate_failed(db: &Reader, heads: &[Trace]) -> Result<BTreeSet<u64>> {
 }
 
 fn draft_leads(db: &Reader, heads: &[Trace]) -> Result<BTreeMap<(u64, u64), u64>> {
-    let ids: Vec<u64> = heads.iter().map(|trace| trace.run.id).collect();
+    let ids: BTreeSet<u64> = heads.iter().map(|trace| trace.run.id).collect();
     if ids.is_empty() {
         return Ok(BTreeMap::new());
     }
-    let sql = "SELECT json_array(CAST(m.value ->> '$.run' AS INTEGER), d.at_ms, d.run)
-        FROM draft d, json_each(d.told, '$.members') m
-        WHERE CAST(m.value ->> '$.run' AS INTEGER) IN (SELECT value FROM json_each(?1))
-        ORDER BY d.run, d.at_ms";
-    let rows: Vec<(u64, u64, u64)> = db.read(sql, [serde_json::to_string(&ids)?])?;
-    assert!(
-        rows.iter()
-            .all(|&(member, at_ms, lead)| member > 0 && at_ms > 0 && lead > 0)
-    );
-    let leads: BTreeMap<_, _> = rows
+    let since_ms = heads
         .iter()
-        .map(|&(member, at_ms, lead)| ((member, at_ms), lead))
-        .collect();
-    assert!(leads.len() <= rows.len());
+        .flat_map(|trace| {
+            std::iter::once(trace.started_ms)
+                .chain(trace.stages.iter().map(|stage| stage.started_ms))
+                .chain(trace.prior_attempts.iter().map(|stage| stage.started_ms))
+        })
+        .filter(|&ms| ms > 0)
+        .min()
+        .unwrap_or(1);
+    assert!(since_ms > 0);
+    let rows: Vec<(u64, u64, String)> = db.read(DRAFT_LEADS_SQL, [since_ms])?;
+    let mut leads = BTreeMap::new();
+    let mut seen = 0_usize;
+    for (lead, at_ms, told) in rows {
+        assert!(lead > 0 && at_ms > 0);
+        let Ok(value) = serde_json::from_str::<Value>(&told) else {
+            continue;
+        };
+        let Some(members) = value.get("members").and_then(Value::as_array) else {
+            continue;
+        };
+        for item in members {
+            let Some(member) = item
+                .as_object()
+                .and_then(|obj| obj.get("run"))
+                .and_then(Value::as_u64)
+                .filter(|&run| run > 0 && ids.contains(&run))
+            else {
+                continue;
+            };
+            seen += 1;
+            leads.insert((member, at_ms), lead);
+        }
+    }
+    assert!(leads.len() <= seen);
     Ok(leads)
 }
 

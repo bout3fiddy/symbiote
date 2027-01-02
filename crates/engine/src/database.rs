@@ -85,7 +85,8 @@ const INDEXES: &str = "CREATE TABLE IF NOT EXISTS spell (
         at_ms INTEGER NOT NULL CHECK (at_ms > 0),
         told TEXT NOT NULL CHECK (json_type(told) = 'object'),
         PRIMARY KEY (run, at_ms)
-    ) STRICT;";
+    ) STRICT;
+    CREATE INDEX IF NOT EXISTS draft_at ON draft (at_ms, run);";
 const SCHEMA_VERSION: u32 = 16;
 const WAIT: Duration = Duration::from_secs(10);
 const ROW_BYTES_MAX: usize = 8 * 1024 * 1024;

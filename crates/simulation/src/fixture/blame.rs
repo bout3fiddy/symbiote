@@ -1225,11 +1225,12 @@ fn reload_v16() -> Result<()> {
         [],
     )?;
     assert_eq!(tables, vec![4]);
-    let index = repo.read::<u64>(
-        "SELECT json(count(*)) FROM sqlite_master WHERE type = 'index' AND name = 'blame_pass'",
+    let indexes = repo.read::<u64>(
+        "SELECT json(count(*)) FROM sqlite_master WHERE type = 'index'
+         AND name IN ('blame_pass', 'draft_at')",
         [],
     )?;
-    assert_eq!(index, vec![1]);
+    assert_eq!(indexes, vec![2]);
     assert!(repo.blame_due(&[])?.is_none());
     let now = symbiote_engine::now_ms()?;
     let bug = add_bug_row(&repo, "app.py", "uniq", "assert False\n", now - 5_000)?;

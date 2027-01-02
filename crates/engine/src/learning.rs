@@ -11,6 +11,7 @@ pub(crate) use search::{File, searches};
 
 use super::{Repo, profile::valid_arglist, project::skips, state::atomic};
 use anyhow::{Context, Result, ensure};
+pub use proven::DRAFT_LEADS_SQL;
 pub(crate) use proven::{Proven, SECOND_READER};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};

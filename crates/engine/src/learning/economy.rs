@@ -422,8 +422,11 @@ impl Stage {
         if !self.is_done() {
             return false;
         }
+        let is_shown = |replay: &String| replay.starts_with("assertion:");
+        let is_told = self.meter.clean_suite() || self.meter.replays.iter().any(is_shown);
         match (self.action, &*self.result) {
             (Action::Prove, "invalid_probe" | "inconsistent") => false,
+            (Action::Verify, "checks_failed") if !is_told => false,
             (Action::Verify | Action::Review | Action::Prove, _) => true,
             _ => false,
         }

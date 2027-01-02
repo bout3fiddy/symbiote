@@ -12,6 +12,8 @@ pub(super) fn replay() -> Result<()> {
     ready_invalidation()?;
     recency_monotonic()?;
     draft_identity_isolation()?;
+    malformed_draft_ignored()?;
+    bounded_draft_lookup()?;
     same_bug_isolation_and_draft()?;
     partial_pile_disposition()?;
     holdout_and_load_routing()?;
@@ -510,72 +512,188 @@ fn ready_recency_monotonic(now: u64) -> Result<()> {
     Ok(())
 }
 
-fn draft_identity_isolation() -> Result<()> {
-    let dir = tempdir()?;
-    let repo = init(dir.path(), sample(Runtime::Bun))?;
-    let now = symbiote_engine::now_ms()?;
-    let t = now - 60_000;
+fn seed_draft_cohort(
+    repo: &Repo,
+    ids: [u64; 3],
+    started_ms: u64,
+    first_at: u64,
+    t: u64,
+) -> Result<()> {
+    assert!(ids[0] > 0 && ids[1] > ids[0] && ids[2] > ids[1]);
+    assert!(started_ms > 0 && first_at > 0 && t > 0);
     put_run(
-        &repo,
-        1,
+        repo,
+        ids[0],
         Some(51),
         Some(Outcome::Landed),
-        t - 10,
+        started_ms,
         json!([
-            repair_stage(ERGO, "proposed", 10, t, 1),
-            review_stage("rejected", Some("regression"), t + 1000),
+            repair_stage(ERGO, "proposed", 10, first_at, 1),
+            review_stage("rejected", Some("regression"), first_at + 1000),
             repair_stage(KIMI, "proposed", 10, t + 2000, 1),
             review_stage("approved", None, t + 3000),
         ]),
     )?;
     put_run(
-        &repo,
-        2,
+        repo,
+        ids[1],
         Some(52),
         Some(Outcome::Landed),
-        t - 10,
+        started_ms,
         json!([
-            repair_stage(GLM, "proposed", 10, t, 1),
-            review_stage("rejected", Some("regression"), t + 1000),
+            repair_stage(GLM, "proposed", 10, first_at, 1),
+            review_stage("rejected", Some("regression"), first_at + 1000),
             repair_stage(KIMI, "proposed", 10, t + 2000, 1),
             review_stage("approved", None, t + 3000),
         ]),
     )?;
     put_run(
-        &repo,
-        3,
+        repo,
+        ids[2],
         Some(53),
         Some(Outcome::Rejected),
-        t - 10,
+        started_ms,
         json!([
             repair_stage(DEEPSEEK, "proposed", 10, t + 5000, 1),
             review_stage("rejected", Some("regression"), t + 6000),
             repair_stage(KIMI, "proposed", 10, t + 7000, 1),
             review_stage("rejected", Some("incomplete"), t + 8000),
         ]),
+    )
+}
+
+fn write_draft(repo: &Repo, lead: u64, at_ms: u64, members: Value) -> Result<()> {
+    assert!(lead > 0 && at_ms > 0);
+    assert!(members.is_array());
+    let told = json!({
+        "round": 0, "load": 0, "width": 1, "held": 0,
+        "routed": ERGO, "plain": ERGO, "actual": ERGO,
+        "members": members, "end": "proposed",
+    });
+    let saved = repo.write(
+        "INSERT OR REPLACE INTO draft (run, at_ms, told) VALUES (?1, ?2, ?3)",
+        (lead, at_ms, told.to_string()),
     )?;
-    let write_draft = |lead: u64, at_ms: u64, members: Value| -> Result<()> {
-        let told = json!({
-            "round": 0, "load": 0, "width": 1, "held": 0,
-            "routed": ERGO, "plain": ERGO, "actual": ERGO,
-            "members": members, "end": "proposed",
-        });
-        repo.write(
-            "INSERT OR REPLACE INTO draft (run, at_ms, told) VALUES (?1, ?2, ?3)",
-            (lead, at_ms, told.to_string()),
-        )?;
-        Ok(())
-    };
-    write_draft(1, t, json!([{"run": 1, "bug": 51}]))?;
-    write_draft(2, t, json!([{"run": 2, "bug": 52}]))?;
-    write_draft(3, t + 5000, json!([{"run": 3, "bug": 53}]))?;
+    assert_eq!(saved, 1);
+    Ok(())
+}
+
+fn draft_identity_isolation() -> Result<()> {
+    let dir = tempdir()?;
+    let repo = init(dir.path(), sample(Runtime::Bun))?;
+    let t = symbiote_engine::now_ms()? - 60_000;
+    seed_draft_cohort(&repo, [1, 2, 3], t - 10, t, t)?;
+    write_draft(&repo, 1, t, json!([{"run": 1, "bug": 51}]))?;
+    write_draft(&repo, 2, t, json!([{"run": 2, "bug": 52}]))?;
+    write_draft(&repo, 3, t + 5000, json!([{"run": 3, "bug": 53}]))?;
     let unrelated = arms_set(&repo)?.1.gain(ERGO, 0, None, None);
     repo.write("DELETE FROM draft WHERE run IN (1, 2)", [])?;
-    write_draft(1, t, json!([{"run": 1, "bug": 51}, {"run": 2, "bug": 52}]))?;
+    write_draft(
+        &repo,
+        1,
+        t,
+        json!([{"run": 1, "bug": 51}, {"run": 2, "bug": 52}]),
+    )?;
     let shared = arms_set(&repo)?.1.gain(ERGO, 0, None, None);
     assert!(
         unrelated - shared > 0.05,
         "draft identity conflation: {unrelated} vs {shared}"
+    );
+    Ok(())
+}
+
+fn malformed_draft_ignored() -> Result<()> {
+    let dir = tempdir()?;
+    let repo = init(dir.path(), sample(Runtime::Bun))?;
+    let t = symbiote_engine::now_ms()? - 60_000;
+    seed_draft_cohort(&repo, [1, 2, 3], t - 10, t, t)?;
+    write_draft(&repo, 1, t, json!([{"run": 1, "bug": 51}]))?;
+    write_draft(&repo, 2, t, json!([{"run": 2, "bug": 52}]))?;
+    write_draft(&repo, 3, t + 5000, json!([{"run": 3, "bug": 53}]))?;
+    let unrelated = arms_set(&repo)?.1.gain(ERGO, 0, None, None);
+    repo.write("DELETE FROM draft WHERE run IN (1, 2)", [])?;
+    write_draft(
+        &repo,
+        1,
+        t,
+        json!([{"run": 1, "bug": 51}, {"run": 2, "bug": 52}]),
+    )?;
+    for (offset, raw) in [
+        (1_u64, r#"{"members":["bad"]}"#),
+        (2, r#"{"members":123}"#),
+        (3, r#"{"members":[{"run":"oops"}]}"#),
+        (4, r#"{"members":[{"run":0},null]}"#),
+        (5, "{}"),
+    ] {
+        let saved = repo.write(
+            "INSERT INTO draft (run, at_ms, told) VALUES (1, ?1, ?2)",
+            (t + offset, raw),
+        )?;
+        assert_eq!(saved, 1);
+    }
+    let shared = arms_set(&repo)?.1.gain(ERGO, 0, None, None);
+    assert!(
+        unrelated - shared > 0.05,
+        "malformed draft broke lead resolution: {unrelated} vs {shared}"
+    );
+    Ok(())
+}
+
+fn bounded_draft_lookup() -> Result<()> {
+    let dir = tempdir()?;
+    let repo = init(dir.path(), sample(Runtime::Bun))?;
+    let t = symbiote_engine::now_ms()? - 60_000;
+    let old = t - 50_000;
+    let plan = repo.store().change(|db| {
+        let sql = format!("EXPLAIN QUERY PLAN {}", symbiote_engine::DRAFT_LEADS_SQL);
+        let mut stmt = db.prepare(&sql)?;
+        assert_eq!(stmt.parameter_count(), 1);
+        let mut rows = stmt.query([t - 10])?;
+        let mut details = Vec::new();
+        while let Some(row) = rows.next()? {
+            details.push(row.get::<_, String>(3)?);
+        }
+        Ok(details)
+    })?;
+    assert!(
+        plan.iter()
+            .any(|line| line.contains("SEARCH") && line.contains("USING INDEX draft_at")),
+        "draft_leads plan did not use draft_at index: {plan:?}"
+    );
+    assert!(
+        !plan.iter().any(|line| line.contains("SCAN")),
+        "draft_leads plan scanned draft table: {plan:?}"
+    );
+    put_run(&repo, 1, Some(50), Some(Outcome::Rejected), old, json!([]))?;
+    seed_draft_cohort(&repo, [5001, 5002, 5003], t - 10, old + 1, t)?;
+    let baseline = arms_set(&repo)?.1.gain(ERGO, 0, None, None);
+    let saved = repo.write(
+        "INSERT INTO draft (run, at_ms, told) VALUES (1, ?1, ?2)",
+        (old, r#"{"members":["bad"]}"#),
+    )?;
+    assert_eq!(saved, 1);
+    write_draft(
+        &repo,
+        1,
+        old + 1,
+        json!([{"run": 5001, "bug": 51}, {"run": 5002, "bug": 52}]),
+    )?;
+    let bounded = arms_set(&repo)?.1.gain(ERGO, 0, None, None);
+    assert!(
+        (bounded - baseline).abs() < 1e-5,
+        "older draft leaked: {bounded} vs {baseline}"
+    );
+    seed_draft_cohort(&repo, [5001, 5002, 5003], t - 10, t, t)?;
+    write_draft(
+        &repo,
+        5001,
+        t,
+        json!([{"run": 5001, "bug": 51}, {"run": 5002, "bug": 52}]),
+    )?;
+    let resolved = arms_set(&repo)?.1.gain(ERGO, 0, None, None);
+    assert!(
+        bounded - resolved > 0.03,
+        "window draft missed: {bounded} vs {resolved}"
     );
     Ok(())
 }
