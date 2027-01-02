@@ -1021,33 +1021,87 @@ fn provisional() {
     let expected_wait = books_wait.kept() - books_wait.lambda * 1.0;
     assert!((wait_left - expected_wait).abs() < TOLERANCE);
     assert!(wait_left > -books_wait.lambda && wait_left < 1.0 - books_wait.lambda);
-    let mut chain = ep(
-        6,
-        None,
-        0.0,
-        vec![
-            make("elm", 0.5, false, false),
+    provisional_waiting_chain();
+    provisional_round_three();
+}
+
+fn waiting_base() -> Vec<Episode> {
+    let one = |(id, weight, won, writer, cost): (u64, f64, bool, &str, f64)| Episode {
+        id,
+        weight,
+        points: u64::from(won),
+        end: Some(won),
+        cost,
+        debt: 0.0,
+        refused: 0,
+        turns: vec![Turn {
+            writer: writer.into(),
+            cost,
+            was_approved: true,
+            ..Turn::default()
+        }],
+    };
+    let rows = [
+        (1, 1.0, true, "oak", 2.0),
+        (2, 1.0, false, "oak", 2.0),
+        (3, 1.0, true, "elm", 1.0),
+        (4, 1.0, true, "birch", 1.0),
+        (5, 0.5, true, "pine", 1.0),
+    ];
+    let base: Vec<_> = rows.into_iter().map(one).collect();
+    assert_eq!(base.len(), 5);
+    base
+}
+
+fn provisional_waiting_chain() {
+    let base = waiting_base();
+    let mut chain = Episode {
+        id: 6,
+        weight: 1.0,
+        points: 0,
+        end: None,
+        cost: 0.0,
+        debt: 0.0,
+        refused: 0,
+        turns: vec![
             Turn {
+                writer: "elm".into(),
+                cost: 0.5,
+                ..Turn::default()
+            },
+            Turn {
+                writer: "birch".into(),
+                cost: 0.5,
                 stands_in: true,
-                ..make("ash", 0.5, true, true)
+                waiting: true,
+                was_approved: true,
+                ..Turn::default()
             },
         ],
-    );
+    };
     let mut with_chain = base.clone();
     with_chain.push(chain.clone());
     let econ_chain = Economy::new(with_chain, &BTreeMap::new(), None, UNIT);
-    let econ_base = Economy::new(base.clone(), &BTreeMap::new(), None, UNIT);
+    assert_eq!(econ_chain.rescue(&["pine", "elm"], &[]), ["elm", "pine"]);
     assert_eq!(
-        econ_chain.rescue(&["elm", "ash"], &[]),
-        econ_base.rescue(&["elm", "ash"], &[])
+        econ_chain.rescue(&["pine", "birch"], &[]),
+        ["birch", "pine"]
     );
-    chain.end = Some(true);
-    chain.points = 1;
-    chain.cost = 1.0;
-    chain.turns[1].waiting = false;
+    let (kept, lam) = (econ_chain.books.kept(), econ_chain.books.lambda);
+    assert!((econ_chain.books.left(&chain, 0) - (kept - lam * 1.0)).abs() < TOLERANCE);
+    assert!((econ_chain.books.left(&chain, 1) - (kept - lam * 0.5)).abs() < TOLERANCE);
+    let mut lost = chain.clone();
+    lost.turns[1].waiting = false;
+    let mut with_lost = base.clone();
+    with_lost.push(lost);
+    let econ_lost = Economy::new(with_lost, &BTreeMap::new(), None, UNIT);
+    assert_eq!(econ_lost.rescue(&["pine", "elm"], &[]), ["pine", "elm"]);
+    assert_eq!(econ_lost.rescue(&["pine", "birch"], &[]), ["pine", "birch"]);
+    assert!(econ_chain.gain("elm", 0, None, None) > econ_lost.gain("elm", 0, None, None));
+    assert!(econ_chain.gain("birch", 0, None, None) > econ_lost.gain("birch", 0, None, None));
+    (chain.end, chain.points, chain.cost, chain.turns[1].waiting) = (Some(true), 1, 1.0, false);
     let settled = Books::new(&[base[0].clone(), chain.clone()], UNIT);
     assert!((settled.left(&chain, 0) - (1.0 - settled.lambda * 1.0)).abs() < TOLERANCE);
-    provisional_round_three();
 }
 
 fn provisional_round_three() {
@@ -1087,12 +1141,12 @@ fn provisional_round_three() {
 }
 
 fn rescue_class_swap() {
-    let turn = |writer: &str, cost, worse, stands_in, draft_at_ms| Turn {
+    let turn = |writer: &str, cost, worse, stands_in, draft| Turn {
         writer: writer.into(),
         cost,
         worse,
         stands_in,
-        draft_at_ms,
+        draft,
         ..Turn::default()
     };
     let runs = [
@@ -1105,8 +1159,8 @@ fn rescue_class_swap() {
             debt: 0.0,
             refused: 0,
             turns: vec![
-                turn("oak", 1.0, Some(true), false, 0),
-                turn("ash", 1.0, None, false, 0),
+                turn("oak", 1.0, Some(true), false, None),
+                turn("ash", 1.0, None, false, None),
             ],
         },
         Episode {
@@ -1118,8 +1172,8 @@ fn rescue_class_swap() {
             debt: 0.0,
             refused: 0,
             turns: vec![
-                turn("ash", 2.0, Some(false), false, 0),
-                turn("oak", 1.0, None, false, 0),
+                turn("ash", 2.0, Some(false), false, None),
+                turn("oak", 1.0, None, false, None),
             ],
         },
     ];
@@ -1135,15 +1189,16 @@ fn rescue_class_swap() {
         assert_ne!(books.left(before, 1), after.left(changed, 1));
     }
     rescue_shared();
+    rescue_same_ms_unrelated();
     rescue_stand_in();
 }
 
 fn rescue_shared() {
-    let turn = |writer: &str, cost, worse, draft_at_ms| Turn {
+    let turn = |writer: &str, cost, worse, draft| Turn {
         writer: writer.into(),
         cost,
         worse,
-        draft_at_ms,
+        draft,
         ..Turn::default()
     };
     let ep = |id, won: bool, turns| Episode {
@@ -1161,24 +1216,24 @@ fn rescue_shared() {
             1,
             false,
             vec![
-                turn("oak", 1.0, Some(true), 999),
-                turn("ash", 1.0, None, 1001),
+                turn("oak", 1.0, Some(true), Some((1, 999))),
+                turn("ash", 1.0, None, Some((1, 1001))),
             ],
         ),
         ep(
             2,
             false,
             vec![
-                turn("oak", 1.0, Some(true), 999),
-                turn("ash", 1.0, None, 1001),
+                turn("oak", 1.0, Some(true), Some((1, 999))),
+                turn("ash", 1.0, None, Some((2, 1001))),
             ],
         ),
         ep(
             3,
             true,
             vec![
-                turn("elm", 1.0, Some(true), 555),
-                turn("ash", 1.0, None, 556),
+                turn("elm", 1.0, Some(true), Some((3, 555))),
+                turn("ash", 1.0, None, Some((3, 556))),
             ],
         ),
     ];
@@ -1197,13 +1252,72 @@ fn rescue_shared() {
     assert!(books.left(&shared[0], 0) > books.value(1) - books.lambda);
 }
 
+fn rescue_same_ms_unrelated() {
+    let turn = |writer: &str, cost, worse, draft| Turn {
+        writer: writer.into(),
+        cost,
+        worse,
+        draft,
+        ..Turn::default()
+    };
+    let ep = |id, won: bool, turns| Episode {
+        id,
+        weight: 1.0,
+        points: u64::from(won),
+        end: Some(won),
+        cost: 2.0,
+        debt: 0.0,
+        refused: 0,
+        turns,
+    };
+    let runs = [
+        ep(
+            1,
+            false,
+            vec![
+                turn("oak", 1.0, Some(true), Some((1, 999))),
+                turn("ash", 1.0, None, Some((1, 1001))),
+            ],
+        ),
+        ep(
+            2,
+            false,
+            vec![
+                turn("elm", 1.0, Some(true), Some((2, 999))),
+                turn("ash", 1.0, None, Some((2, 1001))),
+            ],
+        ),
+        ep(
+            3,
+            true,
+            vec![
+                turn("pine", 1.0, Some(true), Some((3, 555))),
+                turn("ash", 1.0, None, Some((3, 556))),
+            ],
+        ),
+    ];
+    let books = Books::new(&runs, UNIT);
+    let c1 = books.left(&runs[0], 0) + books.lambda;
+    let want = (books.value(1) + books.left(&runs[1], 1) + books.left(&runs[2], 1)) / 3.0;
+    assert!((c1 - want).abs() < TOLERANCE);
+    let mut flipped = runs.clone();
+    flipped[1].end = Some(true);
+    flipped[1].points = 1;
+    let after = Books::new(&flipped, UNIT);
+    let c1_after = after.left(&flipped[0], 0) + after.lambda;
+    let want_after =
+        (after.value(1) + after.left(&flipped[1], 1) + after.left(&flipped[2], 1)) / 3.0;
+    assert!((c1_after - want_after).abs() < TOLERANCE);
+    assert!(c1_after > c1 + 0.1);
+}
+
 fn rescue_stand_in() {
-    let turn = |writer: &str, cost, worse, stands_in, draft_at_ms| Turn {
+    let turn = |writer: &str, cost, worse, stands_in, draft| Turn {
         writer: writer.into(),
         cost,
         worse,
         stands_in,
-        draft_at_ms,
+        draft,
         ..Turn::default()
     };
     let ep = |id, end: Option<bool>, refused, turns| Episode {
@@ -1222,18 +1336,28 @@ fn rescue_stand_in() {
             Some(true),
             0,
             vec![
-                turn("oak", 0.5, None, false, 10),
-                turn("elm", 0.5, Some(true), true, 10),
-                turn("ash", 1.0, None, false, 20),
+                turn("oak", 0.5, None, false, Some((10, 10))),
+                turn("elm", 0.5, Some(true), true, Some((10, 10))),
+                turn("ash", 1.0, None, false, Some((10, 20))),
             ],
         ),
-        ep(11, None, 0, vec![turn("oak", 1.0, Some(true), false, 30)]),
-        ep(12, None, 3, vec![turn("oak", 1.0, Some(true), false, 40)]),
+        ep(
+            11,
+            None,
+            0,
+            vec![turn("oak", 1.0, Some(true), false, Some((11, 30)))],
+        ),
+        ep(
+            12,
+            None,
+            3,
+            vec![turn("oak", 1.0, Some(true), false, Some((12, 40)))],
+        ),
         ep(
             13,
             Some(true),
             3,
-            vec![turn("ash", 1.0, Some(false), false, 50)],
+            vec![turn("ash", 1.0, Some(false), false, Some((13, 50)))],
         ),
     ];
     let books = Books::new(&with_stand_in, UNIT);

@@ -22,7 +22,7 @@ pub struct Turn {
     pub worse: Option<bool>,
     pub waiting: bool,
     pub was_approved: bool,
-    pub draft_at_ms: u64,
+    pub draft: Option<(u64, u64)>,
 }
 
 #[derive(Clone, Debug)]
@@ -72,16 +72,19 @@ pub(super) struct Mean {
     pub(super) weight: f64,
 }
 
+type DraftKey = (u64, u64);
+type RunShare = (Option<DraftKey>, f64, f64);
+
 #[derive(Clone, Debug, Default, PartialEq)]
 struct After {
     sum: f64,
     weight: f64,
-    by_run: BTreeMap<u64, (u64, f64, f64)>,
-    by_draft: BTreeMap<u64, (f64, f64)>,
+    by_run: BTreeMap<u64, RunShare>,
+    by_draft: BTreeMap<DraftKey, (f64, f64)>,
 }
 
 impl After {
-    fn add(&mut self, run: u64, draft_at_ms: u64, value: f64, weight: f64) {
+    fn add(&mut self, run: u64, draft: Option<(u64, u64)>, value: f64, weight: f64) {
         assert!(value.is_finite());
         assert!(weight.is_finite() && weight >= 0.0);
         if weight == 0.0 {
@@ -90,26 +93,27 @@ impl After {
         let weighted = value * weight;
         self.sum += weighted;
         self.weight += weight;
-        let prior = self.by_run.insert(run, (draft_at_ms, weighted, weight));
+        let prior = self.by_run.insert(run, (draft, weighted, weight));
         assert!(prior.is_none());
-        if draft_at_ms > 0 {
-            let entry = self.by_draft.entry(draft_at_ms).or_default();
+        if let Some(key) = draft {
+            assert!(key.0 > 0 && key.1 > 0);
+            let entry = self.by_draft.entry(key).or_default();
             entry.0 += weighted;
             entry.1 += weight;
         }
     }
 
-    fn without(&self, run: u64, draft_at_ms: u64, prior: f64, ceiling: f64) -> f64 {
+    fn without(&self, run: u64, draft: Option<(u64, u64)>, prior: f64, ceiling: f64) -> f64 {
         assert!(prior.is_finite() && ceiling.is_finite());
         let (mut sum, mut weight) = (self.sum, self.weight);
-        if draft_at_ms > 0
-            && let Some(&(sub_sum, sub_w)) = self.by_draft.get(&draft_at_ms)
+        if let Some(key) = draft
+            && let Some(&(sub_sum, sub_w)) = self.by_draft.get(&key)
         {
             sum -= sub_sum;
             weight -= sub_w;
         }
         if let Some(&(own_draft, own_sum, own_w)) = self.by_run.get(&run)
-            && (draft_at_ms == 0 || own_draft != draft_at_ms)
+            && (draft.is_none() || own_draft != draft)
         {
             sum -= own_sum;
             weight -= own_w;
@@ -234,7 +238,7 @@ impl Books {
                 let Some(worse) = run.turns[at..end].iter().rev().find_map(|t| t.worse) else {
                     continue;
                 };
-                let draft = run.turns[end - 1].draft_at_ms;
+                let draft = run.turns[end - 1].draft;
                 let next_left = self.left(run, end);
                 self.after
                     .entry((round, worse))
@@ -338,16 +342,23 @@ impl Books {
         next - self.lambda * self.first_cost.value
     }
 
-    fn continuation(&self, round: usize, worse: Option<bool>, run: u64, draft_at_ms: u64) -> f64 {
+    fn continuation(
+        &self,
+        round: usize,
+        worse: Option<bool>,
+        run: u64,
+        draft: Option<(u64, u64)>,
+    ) -> f64 {
         assert!(round <= ROUND_LAST);
         let prior = self.value((round + 1).min(ROUND_LAST));
         let Some(worse) = worse.filter(|_| round < ROUND_LAST) else {
             return prior;
         };
         let ceiling = self.harm.quarters() as f64;
-        let value = self.after.get(&(round, worse)).map_or(prior, |after| {
-            after.without(run, draft_at_ms, prior, ceiling)
-        });
+        let value = self
+            .after
+            .get(&(round, worse))
+            .map_or(prior, |after| after.without(run, draft, prior, ceiling));
         assert!(value.is_finite() && value <= ceiling);
         value
     }
@@ -364,7 +375,7 @@ impl Books {
             None if run.is_waiting(at) => self.kept() * self.harm.quarters() as f64,
             None => {
                 let worse = run.turns[at..end].iter().rev().find_map(|turn| turn.worse);
-                let draft = run.turns[end - 1].draft_at_ms;
+                let draft = run.turns[end - 1].draft;
                 self.continuation(round, worse, run.id, draft)
             }
         };

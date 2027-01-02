@@ -854,45 +854,104 @@ fn prepare_repair(
     after_refusal(repo, lead, rest, step, sheet)
 }
 
-fn draft_stage(trace: &Trace) -> Option<(u64, String, Option<String>)> {
+struct DraftRecord {
+    run: u64,
+    at_ms: u64,
+    end: String,
+    actual: Option<String>,
+    draft: Value,
+    members: Vec<(u64, Option<u64>)>,
+}
+
+fn repair_end(step: &Step, reply: &Reply, sheet: &Sheet) -> Option<&'static str> {
+    let (Step::Repair(_), Reply::Repair(Some(_))) = (step, reply) else {
+        return None;
+    };
+    let bugs = step.rest().len() + 1;
+    assert!(bugs <= symbiote_core::pile::LISTED_MAX);
+    let refused: BTreeSet<usize> = sheet.refused.iter().map(|(nr, ..)| *nr).collect();
+    assert!(refused.iter().all(|&nr| nr < bugs));
+    if refused.is_empty() || refused.len() == bugs {
+        None
+    } else if refused.contains(&0) {
+        Some("valid_other_lead")
+    } else {
+        Some("partial")
+    }
+}
+
+fn draft_stage(
+    trace: &Trace,
+    pre_cut: Option<&'static str>,
+) -> Option<(u64, String, Option<String>)> {
     let last = trace.stages.last()?;
     assert!(last.started_ms > 0);
     assert!(!last.result.is_empty());
-    (last.action == Action::Repair).then(|| {
-        (
-            last.started_ms,
-            last.result.clone(),
-            last.meter.model.clone(),
-        )
-    })
+    let end = match pre_cut {
+        Some("valid_other_lead") => "valid_other_lead".to_owned(),
+        Some("partial") if last.result == "proposed" => "partial".to_owned(),
+        _ => last.result.clone(),
+    };
+    (last.action == Action::Repair).then(|| (last.started_ms, end, last.meter.model.clone()))
 }
 
-fn save_draft(
-    db: &Saving<'_>,
+fn collect_draft(
+    drafts: &mut Vec<DraftRecord>,
     run: u64,
     at: Option<(u64, String, Option<String>)>,
     draft: Option<Value>,
-    members: &[(u64, Option<u64>)],
-) -> Result<()> {
-    let (Some((at_ms, end, actual)), Some(mut draft)) = (at, draft) else {
-        return Ok(());
+    members: Vec<(u64, Option<u64>)>,
+) {
+    let (Some((at_ms, end, actual)), Some(draft)) = (at, draft) else {
+        return;
     };
     assert!(run > 0 && at_ms > 0);
     assert!(!end.is_empty() && !members.is_empty());
-    let told = draft.as_object_mut().expect("draft json object");
-    if let Some(actual) = actual {
-        told.insert("actual".into(), json!(actual));
+    drafts.push(DraftRecord {
+        run,
+        at_ms,
+        end,
+        actual,
+        draft,
+        members,
+    });
+}
+
+fn save_drafts(repo: &Repo, drafts: Vec<DraftRecord>) {
+    for mut record in drafts {
+        if record.run == 0 || record.at_ms == 0 || record.members.is_empty() {
+            continue;
+        }
+        let Some(told) = record.draft.as_object_mut() else {
+            continue;
+        };
+        if let Some(actual) = record.actual {
+            told.insert("actual".into(), json!(actual));
+        }
+        let rows: Vec<_> = record
+            .members
+            .iter()
+            .map(|&(run, bug)| json!({"run": run, "bug": bug}))
+            .collect();
+        told.insert("members".into(), Value::Array(rows));
+        told.insert("end".into(), json!(record.end));
+        let sql = "INSERT OR REPLACE INTO draft (run, at_ms, told) VALUES (?1, ?2, ?3)";
+        let write = repo.change(|db| {
+            let saved = db.execute(
+                sql,
+                (
+                    record.run,
+                    record.at_ms,
+                    serde_json::to_string(&record.draft)?,
+                ),
+            )?;
+            assert_eq!(saved, 1);
+            Ok(())
+        });
+        if let Err(error) = write {
+            eprintln!("Draft telemetry skipped: {error:#}");
+        }
     }
-    let rows: Vec<_> = members
-        .iter()
-        .map(|&(run, bug)| json!({"run": run, "bug": bug}))
-        .collect();
-    told.insert("members".into(), Value::Array(rows));
-    told.insert("end".into(), json!(end));
-    let sql = "INSERT OR REPLACE INTO draft (run, at_ms, told) VALUES (?1, ?2, ?3)";
-    let saved = db.execute(sql, (run, at_ms, serde_json::to_string(&draft)?))?;
-    assert_eq!(saved, 1);
-    Ok(())
 }
 
 fn bug_refusals(db: &rusqlite::Connection, trace: &Trace) -> Result<usize> {
@@ -1531,6 +1590,7 @@ impl Round {
         let observe = repo.shadow.as_ref();
         let shadow_step = observe.map(|_| self.next.step.clone());
         let mut shadow_out = ShadowEmit::None;
+        let mut drafts = Vec::new();
         repo.change(|db| {
             reading.save(db, &sheet)?;
             if let Some(row) = given {
@@ -1554,13 +1614,14 @@ impl Round {
             };
             let mut result = Some((reply, sheet));
             while let Some((reply, sheet)) = result {
-                result = self.result(db, reply, sheet, review_cap.as_mut())?;
+                result = self.result(db, reply, sheet, review_cap.as_mut(), &mut drafts)?;
             }
             if let Some(orig) = shadow_step {
                 shadow_out = self.finish_shadow(orig, pending_ms, review_cap);
             }
             Ok(())
         })?;
+        save_drafts(repo, drafts);
         if let Some(sender) = observe {
             match shadow_out {
                 ShadowEmit::Send(event) => sender.send(event),
@@ -1605,6 +1666,7 @@ impl Round {
         mut reply: Reply,
         mut sheet: Sheet,
         mut review_cap: Option<&mut ReviewCapture>,
+        drafts: &mut Vec<DraftRecord>,
     ) -> Result<Option<(Reply, Sheet)>> {
         self.claim(db)?;
         let mut step = self.next.step.clone();
@@ -1616,6 +1678,7 @@ impl Round {
             .as_ref()
             .filter(|_| matches!(step, Step::Review(_)))
             .map(|_| PreReview::of(self.ticket.id, &step, &reply, &sheet));
+        let pre_cut = repair_end(&step, &reply, &sheet);
         let cut = Cut::of(self, (&mut step, &mut reply), &mut sheet);
         if let (Some(cap), Some(pre)) = (review_cap.as_deref_mut(), pre) {
             cap.capture_seats(pre, cut.as_ref());
@@ -1635,7 +1698,7 @@ impl Round {
         if is_review && let Some(cap) = review_cap.as_deref_mut() {
             cap.capture_cost(&sheet.meter);
         }
-        self.note(db, (&step, &reply), sheet, changed)?;
+        self.note(db, (&step, &reply), sheet, changed, pre_cut, drafts)?;
         if is_review && let Some(cap) = review_cap {
             cap.duration_ms = shadow_last_duration_ms(db, self.ticket.id);
         }
@@ -1829,6 +1892,8 @@ impl Round {
         (step, reply): (&Step, &Reply),
         mut sheet: Sheet,
         changed: Option<Vec<String>>,
+        pre_cut: Option<&'static str>,
+        drafts: &mut Vec<DraftRecord>,
     ) -> Result<()> {
         assert!(self.ticket.proposal.is_none());
         if let (Step::Repair(_), Some(bug)) = (step, self.ticket.bug) {
@@ -1863,7 +1928,7 @@ impl Round {
                 trace.begin(action)?;
             }
             trace.measured(sheet, Ok(reply))?;
-            saved_draft = draft_stage(trace);
+            saved_draft = draft_stage(trace, pre_cut);
             if let Some(changed) = changed {
                 trace.changed = changed;
             }
@@ -1876,7 +1941,8 @@ impl Round {
             }
             Ok(())
         })?;
-        save_draft(db, self.ticket.id, saved_draft, draft, &draft_members)
+        collect_draft(drafts, self.ticket.id, saved_draft, draft, draft_members);
+        Ok(())
     }
 
     fn advance(
@@ -2033,6 +2099,7 @@ impl Round {
         };
         assert!(!terminal || !advanced);
         assert!(!terminal || by == CutOff::Unfit);
+        let mut drafts = Vec::new();
         let run = controller.repo.change(|db| {
             state::measured(db, &self.plan, &mut sheet)?;
             if let Some(command) = sheet.shared.take() {
@@ -2043,7 +2110,7 @@ impl Round {
                 sheet.meter.summary = Some(format!("Waits for a newer main: {error:#}"));
             }
             let over = std::mem::take(&mut sheet.over);
-            self.note_error(db, id, sheet, error)?;
+            self.note_error(db, id, sheet, error, &mut drafts)?;
             talk::over(db, id, &over)?;
             if let (Some(&Young(until_ms)), Some(bug)) = (error.downcast_ref(), ticket.bug) {
                 let ended = state::finish(db, ticket, Outcome::Interrupted)?;
@@ -2058,6 +2125,7 @@ impl Round {
             }
             state::finish(db, ticket, Outcome::Interrupted)
         })?;
+        save_drafts(controller.repo, drafts);
         assert_eq!(run.outcome, Outcome::Interrupted);
         (controller.emit)(Event::Finished {
             run: Box::new(run.clone()),
@@ -2071,6 +2139,7 @@ impl Round {
         id: u64,
         mut sheet: Sheet,
         error: &anyhow::Error,
+        drafts: &mut Vec<DraftRecord>,
     ) -> Result<()> {
         assert_eq!(id, self.ticket.id);
         let draft = sheet.draft.take();
@@ -2078,11 +2147,12 @@ impl Round {
         let mut saved_draft = None;
         journal::update(db, id, |trace| {
             trace.measured(sheet, Err(error))?;
-            saved_draft = draft_stage(trace);
+            saved_draft = draft_stage(trace, None);
             Ok(())
         })?;
         assert!(saved_draft.as_ref().is_none_or(|(at, _, _)| *at > 0));
-        save_draft(db, id, saved_draft, draft, &draft_members)
+        collect_draft(drafts, id, saved_draft, draft, draft_members);
+        Ok(())
     }
 
     fn finish(self: Box<Self>, controller: &mut Controller<'_>, rest: &[Listed]) -> Result<Turn> {

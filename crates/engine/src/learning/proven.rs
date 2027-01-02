@@ -79,7 +79,8 @@ pub(crate) struct Proven {
     pub(crate) bugs: BTreeSet<u64>,
     pub(crate) flawed: BTreeSet<u64>,
     pub(super) blamed: BTreeMap<u64, Vec<u64>>,
-    pub(super) gate_failed: BTreeMap<u64, String>,
+    pub(super) gate_failed: BTreeSet<u64>,
+    pub(super) draft_leads: BTreeMap<(u64, u64), u64>,
     pub(super) returned: BTreeSet<u64>,
     grades: BTreeMap<u64, Severity>,
     written: Vec<Written>,
@@ -119,21 +120,57 @@ fn blamed_fixes(db: &Reader, bugs: &BTreeSet<u64>) -> Result<BTreeMap<u64, Vec<u
     Ok(blamed)
 }
 
-fn gate_failed(db: &Reader, heads: &[Trace]) -> Result<BTreeMap<u64, String>> {
+fn gate_failed(db: &Reader, heads: &[Trace]) -> Result<BTreeSet<u64>> {
     let ids: Vec<u64> = heads
         .iter()
         .filter(|trace| trace.outcome == Some(Outcome::Ready))
         .map(|trace| trace.run.id)
         .collect();
     if ids.is_empty() {
+        return Ok(BTreeSet::new());
+    }
+    let sql = "SELECT json_quote(g.run) FROM gate_failure g
+        WHERE g.run IN (SELECT value FROM json_each(?1))
+            AND EXISTS (
+                SELECT 1 FROM line l
+                WHERE l.run = g.run AND l.kind = 'approval'
+                    AND l.state IN ('waiting', 'taken')
+                    AND g.parent = coalesce(l.body ->> '$.on.sha', l.body ->> '$.base')
+                    AND g.head = coalesce(
+                        l.body ->> '$.phase.checking',
+                        l.body ->> '$.phase.publishing',
+                        l.body ->> '$.phase.merging',
+                        l.body ->> '$.phase.monitoring',
+                        l.body ->> '$.refused'
+                    )
+            )
+        ORDER BY g.run";
+    let rows: Vec<u64> = db.read(sql, [serde_json::to_string(&ids)?])?;
+    assert!(rows.len() <= ids.len());
+    assert!(rows.iter().all(|&run| run > 0));
+    Ok(rows.into_iter().collect())
+}
+
+fn draft_leads(db: &Reader, heads: &[Trace]) -> Result<BTreeMap<(u64, u64), u64>> {
+    let ids: Vec<u64> = heads.iter().map(|trace| trace.run.id).collect();
+    if ids.is_empty() {
         return Ok(BTreeMap::new());
     }
-    let sql = "SELECT json_array(run, head) FROM gate_failure
-        WHERE run IN (SELECT value FROM json_each(?1)) ORDER BY run";
-    let rows: Vec<(u64, String)> = db.read(sql, [serde_json::to_string(&ids)?])?;
-    assert!(rows.len() <= ids.len());
-    assert!(rows.iter().all(|(run, head)| *run > 0 && !head.is_empty()));
-    Ok(rows.into_iter().collect())
+    let sql = "SELECT json_array(CAST(m.value ->> '$.run' AS INTEGER), d.at_ms, d.run)
+        FROM draft d, json_each(d.told, '$.members') m
+        WHERE CAST(m.value ->> '$.run' AS INTEGER) IN (SELECT value FROM json_each(?1))
+        ORDER BY d.run, d.at_ms";
+    let rows: Vec<(u64, u64, u64)> = db.read(sql, [serde_json::to_string(&ids)?])?;
+    assert!(
+        rows.iter()
+            .all(|&(member, at_ms, lead)| member > 0 && at_ms > 0 && lead > 0)
+    );
+    let leads: BTreeMap<_, _> = rows
+        .iter()
+        .map(|&(member, at_ms, lead)| ((member, at_ms), lead))
+        .collect();
+    assert!(leads.len() <= rows.len());
+    Ok(leads)
 }
 
 impl Repo {
@@ -191,10 +228,12 @@ impl Repo {
         let written = written.collect();
         let grades = window.grades()?;
         let gate_failed = gate_failed(&window.db, traces)?;
+        let draft_leads = draft_leads(&window.db, traces)?;
         Ok(Proven {
             returned,
             blamed,
             gate_failed,
+            draft_leads,
             grades,
             bugs,
             flawed,
@@ -276,6 +315,13 @@ impl Window {
 }
 
 impl Proven {
+    pub(super) fn draft_lead(&self, run: u64, at_ms: u64) -> u64 {
+        assert!(run > 0 && at_ms > 0);
+        let lead = self.draft_leads.get(&(run, at_ms)).copied().unwrap_or(run);
+        assert!(lead > 0);
+        lead
+    }
+
     pub(crate) fn grade(&self, trace: &Trace) -> Severity {
         let judged = trace
             .approved(Action::Judge)

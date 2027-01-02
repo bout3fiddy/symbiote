@@ -11,7 +11,9 @@ pub(super) fn replay() -> Result<()> {
     provisional_and_waiting()?;
     ready_invalidation()?;
     recency_monotonic()?;
+    draft_identity_isolation()?;
     same_bug_isolation_and_draft()?;
+    partial_pile_disposition()?;
     holdout_and_load_routing()?;
     timestamp_collision_sql()
 }
@@ -41,7 +43,16 @@ fn review_stage(result: &str, reason: Option<&str>, started_ms: u64) -> Value {
 }
 
 fn verify_stage(result: &str, reason: Option<&str>, started_ms: u64) -> Value {
-    assert!(started_ms > 0);
+    verify_with(result, reason, None, started_ms)
+}
+
+fn verify_with(
+    result: &str,
+    reason: Option<&str>,
+    verified: Option<&str>,
+    started_ms: u64,
+) -> Value {
+    assert!(started_ms > 0 && !result.is_empty());
     let mut stage = standings::stage("verify", result, &[]);
     stage["started_ms"] = json!(started_ms);
     stage["duration_ms"] = if result == "pending" {
@@ -52,6 +63,17 @@ fn verify_stage(result: &str, reason: Option<&str>, started_ms: u64) -> Value {
     if let Some(reason) = reason {
         stage["meter"]["reason"] = json!(reason);
     }
+    if let Some(verified) = verified {
+        stage["meter"]["verified"] = json!(verified);
+    }
+    stage
+}
+
+fn prove_stage(result: &str, started_ms: u64) -> Value {
+    assert!(started_ms > 0 && !result.is_empty());
+    let mut stage = standings::stage("prove", result, &[(QWEN, None, 0)]);
+    stage["started_ms"] = json!(started_ms);
+    stage["duration_ms"] = json!(0);
     stage
 }
 
@@ -180,57 +202,50 @@ fn provisional_and_waiting() -> Result<()> {
 
 fn waiting_transitions(repo: &Repo, t: u64, base_lam: f64) -> Result<()> {
     assert!(t > 0 && base_lam > 0.0);
-    put_run(
-        repo,
-        5,
-        Some(14),
-        None,
-        t,
-        json!([
+    let base = || {
+        vec![
             repair_stage(KIMI, "proposed", 10, t + 1, 1),
             review_stage("approved", None, t + 2),
-        ]),
-    )?;
+        ]
+    };
+    put_run(repo, 5, Some(14), None, t, Value::Array(base()))?;
     let (lam, econ) = arms_set(repo)?;
     assert!((lam - base_lam).abs() < TOL);
     assert!(has_model(&econ, KIMI), "waiting approval missing");
-    let wait_gain = econ.gain(KIMI, 0, None, None);
-    assert!(wait_gain > econ.gain(GLM, 0, None, None));
-    for inconclusive in ["pending", "error", "interrupted"] {
-        put_run(
-            repo,
-            5,
-            Some(14),
-            None,
-            t,
-            json!([
-                repair_stage(KIMI, "proposed", 10, t + 1, 1),
-                review_stage("approved", None, t + 2),
-                verify_stage(inconclusive, None, t + 3),
-            ]),
-        )?;
-        let (_, econ) = arms_set(repo)?;
-        assert!(has_model(&econ, KIMI), "lost approval on {inconclusive}");
+    assert!(econ.gain(KIMI, 0, None, None) > econ.gain(GLM, 0, None, None));
+    for (inconclusive, verified) in [
+        ("pending", None),
+        ("error", Some("Broken")),
+        ("interrupted", Some("Broken")),
+    ] {
+        let mut stages = base();
+        stages.push(verify_with(inconclusive, None, verified, t + 3));
+        put_run(repo, 5, Some(14), None, t, Value::Array(stages))?;
+        assert!(
+            has_model(&arms_set(repo)?.1, KIMI),
+            "lost on {inconclusive}"
+        );
     }
-    put_run(
-        repo,
-        5,
-        Some(14),
-        None,
-        t,
-        json!([
-            repair_stage(KIMI, "proposed", 10, t + 1, 1),
-            review_stage("approved", None, t + 2),
-            verify_stage("error", None, t + 3),
-            verify_stage("passed", None, t + 4),
-        ]),
-    )?;
+    let mut retried = base();
+    retried.push(verify_with("error", None, Some("Broken"), t + 3));
+    retried.push(verify_stage("passed", None, t + 4));
+    put_run(repo, 5, Some(14), None, t, Value::Array(retried))?;
     assert!(has_model(&arms_set(repo)?.1, KIMI));
+    waiting_invalidations(repo, t)
+}
+
+fn waiting_invalidations(repo: &Repo, t: u64) -> Result<()> {
+    assert!(t > 0);
     for invalidated in [
         json!([
             repair_stage(KIMI, "proposed", 10, t + 1, 1),
             review_stage("approved", None, t + 2),
             verify_stage("checks_failed", None, t + 3),
+        ]),
+        json!([
+            repair_stage(KIMI, "proposed", 10, t + 1, 1),
+            review_stage("approved", None, t + 2),
+            verify_with("rejected", None, Some("Refused"), t + 3),
         ]),
         json!([
             repair_stage(KIMI, "proposed", 10, t + 1, 1),
@@ -249,11 +264,23 @@ fn waiting_transitions(repo: &Repo, t: u64, base_lam: f64) -> Result<()> {
     Ok(())
 }
 
+fn put_approval(repo: &Repo, run: u64, body: Value) -> Result<()> {
+    assert!(run > 0 && body.is_object());
+    repo.write(
+        "DELETE FROM line WHERE kind = 'approval' AND run = ?1",
+        [run],
+    )?;
+    let sql = "INSERT INTO line (kind, words, body, same, added_by, state, run)
+        VALUES ('approval', 'approved repair', ?1, ?2, 'symbiote', 'waiting', ?3)";
+    let inserted = repo.write(sql, (body.to_string(), format!("[{run}]"), run))?;
+    assert_eq!(inserted, 1);
+    Ok(())
+}
+
 fn ready_invalidation() -> Result<()> {
     let dir = tempdir()?;
     let repo = init(dir.path(), sample(Runtime::Bun))?;
-    let now = symbiote_engine::now_ms()?;
-    let t = now - 60_000;
+    let t = symbiote_engine::now_ms()? - 60_000;
     let base = repo.base()?;
     put_run(
         &repo,
@@ -278,35 +305,67 @@ fn ready_invalidation() -> Result<()> {
             review_stage("approved", None, t + 2)
         ]),
     )?;
-    let commit = "1111111111111111111111111111111111111111";
+    let local_commit = "1111111111111111111111111111111111111111";
+    let remote_head = "2222222222222222222222222222222222222222";
     repo.write(
         "UPDATE run SET record = json_set(record, '$.run.proposal',
             json_object('title', 'fix', 'branch', 'b', 'commit', ?2)) WHERE id = ?1",
-        (2, commit),
+        (2, local_commit),
+    )?;
+    put_approval(
+        &repo,
+        2,
+        json!({"base": base.head, "commit": local_commit, "phase": {"checking": remote_head}}),
     )?;
     let (lam_ready, econ_ready) = arms_set(&repo)?;
     assert!(lam_ready < lam_before, "ready spend omitted from lambda");
     assert!(has_model(&econ_ready, KIMI), "clean ready lost approval");
+    ready_gate_matching(&repo, t, &base.head, local_commit, remote_head)
+}
+
+fn ready_gate_matching(
+    repo: &Repo,
+    t: u64,
+    base_head: &str,
+    local_commit: &str,
+    remote_head: &str,
+) -> Result<()> {
+    assert!(t > 0 && local_commit != remote_head);
+    let stale_head = "3333333333333333333333333333333333333333";
+    let stacked_parent = "4444444444444444444444444444444444444444";
     repo.write(
         "INSERT INTO gate_failure (run, head, parent, jobs) VALUES (2, ?1, ?2, '{}')",
-        (commit, &base.head),
+        (remote_head, base_head),
     )?;
-    assert!(
-        !has_model(&arms_set(&repo)?.1, KIMI),
-        "failed gate kept approval"
-    );
+    assert!(!has_model(&arms_set(repo)?.1, KIMI), "failed gate kept");
+    repo.write(
+        "UPDATE gate_failure SET head = ?1 WHERE run = 2",
+        [stale_head],
+    )?;
+    assert!(has_model(&arms_set(repo)?.1, KIMI), "stale head cleared");
+    repo.write(
+        "UPDATE gate_failure SET head = ?1, parent = ?2 WHERE run = 2",
+        (remote_head, stacked_parent),
+    )?;
+    assert!(has_model(&arms_set(repo)?.1, KIMI), "stale parent cleared");
+    put_approval(
+        repo,
+        2,
+        json!({
+            "base": base_head,
+            "commit": local_commit,
+            "on": {"row": 99, "sha": stacked_parent, "tree": stacked_parent},
+            "phase": {"checking": remote_head},
+        }),
+    )?;
+    assert!(!has_model(&arms_set(repo)?.1, KIMI), "stacked gate kept");
     repo.write("DELETE FROM gate_failure WHERE run = 2", [])?;
-    let mut reproof = standings::stage("prove", "did_not_fail", &[(QWEN, None, 1)]);
-    reproof["started_ms"] = json!(t + 9000);
-    reproof["duration_ms"] = json!(1000);
+    let reproof = prove_stage("did_not_fail", t + 9000);
     repo.write(
         "INSERT INTO attempt (run, nr, record) VALUES (2, 0, ?1)",
         [reproof.to_string()],
     )?;
-    assert!(
-        !has_model(&arms_set(&repo)?.1, KIMI),
-        "failed reproof kept approval"
-    );
+    assert!(!has_model(&arms_set(repo)?.1, KIMI), "reproof kept");
     Ok(())
 }
 
@@ -378,6 +437,146 @@ fn recency_monotonic() -> Result<()> {
     );
     let (_, after) = arms_set(&repo)?;
     assert!(has_model(&after, DEEPSEEK));
+    ready_recency_monotonic(now)
+}
+
+fn ready_recency_monotonic(now: u64) -> Result<()> {
+    assert!(now > 21 * DAY_MS);
+    let dir = tempdir()?;
+    let repo = init(dir.path(), sample(Runtime::Bun))?;
+    let old = now - 21 * DAY_MS;
+    put_run(
+        &repo,
+        1,
+        Some(40),
+        Some(Outcome::Landed),
+        now - 10_000,
+        json!([
+            repair_stage(ERGO, "proposed", 10, now - 9000, 1),
+            review_stage("approved", None, now - 8000),
+        ]),
+    )?;
+    put_run(
+        &repo,
+        2,
+        Some(41),
+        Some(Outcome::Ready),
+        old - 5000,
+        json!([
+            prove_stage("reproduced", old - 4000),
+            repair_stage(KIMI, "proposed", 10, old - 3000, 1),
+            review_stage("approved", None, old - 2000),
+        ]),
+    )?;
+    let gain = |repo: &Repo| -> Result<f64> { Ok(arms_set(repo)?.1.gain(KIMI, 0, None, None)) };
+    let gain_old = gain(&repo)?;
+    for inconclusive in ["invalid_probe", "inconsistent"] {
+        repo.write("DELETE FROM attempt WHERE run = 2", [])?;
+        repo.write(
+            "INSERT INTO attempt (run, nr, record) VALUES (2, 0, ?1)",
+            [prove_stage(inconclusive, now - 2000).to_string()],
+        )?;
+        let gain_inc = gain(&repo)?;
+        assert!(
+            (gain_inc - gain_old).abs() < 1e-6,
+            "inconclusive {inconclusive} moved recency: {gain_old} vs {gain_inc}"
+        );
+    }
+    let fresh = prove_stage("reproduced", now - 2000);
+    repo.write("DELETE FROM attempt WHERE run = 2", [])?;
+    repo.write(
+        "INSERT INTO attempt (run, nr, record) VALUES (2, 0, ?1)",
+        [fresh.to_string()],
+    )?;
+    let gain_fresh = gain(&repo)?;
+    assert!(
+        (gain_fresh - gain_old).abs() > 1e-3,
+        "decisive reproof failed to refresh recency: {gain_old} vs {gain_fresh}"
+    );
+    repo.write("DELETE FROM attempt WHERE run = 2", [])?;
+    repo.write(
+        "INSERT INTO attempt (run, nr, record) VALUES (2, 0, ?1)",
+        [prove_stage("reproduced", old - 4000).to_string()],
+    )?;
+    repo.write(
+        "UPDATE stage SET record = ?1 WHERE run = 2 AND nr = 0",
+        [fresh.to_string()],
+    )?;
+    let gain_promoted = gain(&repo)?;
+    assert!(
+        (gain_promoted - gain_fresh).abs() < 1e-6,
+        "promoted reproof moved recency backwards: {gain_fresh} vs {gain_promoted}"
+    );
+    Ok(())
+}
+
+fn draft_identity_isolation() -> Result<()> {
+    let dir = tempdir()?;
+    let repo = init(dir.path(), sample(Runtime::Bun))?;
+    let now = symbiote_engine::now_ms()?;
+    let t = now - 60_000;
+    put_run(
+        &repo,
+        1,
+        Some(51),
+        Some(Outcome::Landed),
+        t - 10,
+        json!([
+            repair_stage(ERGO, "proposed", 10, t, 1),
+            review_stage("rejected", Some("regression"), t + 1000),
+            repair_stage(KIMI, "proposed", 10, t + 2000, 1),
+            review_stage("approved", None, t + 3000),
+        ]),
+    )?;
+    put_run(
+        &repo,
+        2,
+        Some(52),
+        Some(Outcome::Landed),
+        t - 10,
+        json!([
+            repair_stage(GLM, "proposed", 10, t, 1),
+            review_stage("rejected", Some("regression"), t + 1000),
+            repair_stage(KIMI, "proposed", 10, t + 2000, 1),
+            review_stage("approved", None, t + 3000),
+        ]),
+    )?;
+    put_run(
+        &repo,
+        3,
+        Some(53),
+        Some(Outcome::Rejected),
+        t - 10,
+        json!([
+            repair_stage(DEEPSEEK, "proposed", 10, t + 5000, 1),
+            review_stage("rejected", Some("regression"), t + 6000),
+            repair_stage(KIMI, "proposed", 10, t + 7000, 1),
+            review_stage("rejected", Some("incomplete"), t + 8000),
+        ]),
+    )?;
+    let write_draft = |lead: u64, at_ms: u64, members: Value| -> Result<()> {
+        let told = json!({
+            "round": 0, "load": 0, "width": 1, "held": 0,
+            "routed": ERGO, "plain": ERGO, "actual": ERGO,
+            "members": members, "end": "proposed",
+        });
+        repo.write(
+            "INSERT OR REPLACE INTO draft (run, at_ms, told) VALUES (?1, ?2, ?3)",
+            (lead, at_ms, told.to_string()),
+        )?;
+        Ok(())
+    };
+    write_draft(1, t, json!([{"run": 1, "bug": 51}]))?;
+    write_draft(2, t, json!([{"run": 2, "bug": 52}]))?;
+    write_draft(3, t + 5000, json!([{"run": 3, "bug": 53}]))?;
+    let unrelated = arms_set(&repo)?.1.gain(ERGO, 0, None, None);
+    repo.write("DELETE FROM draft WHERE run IN (1, 2)", [])?;
+    write_draft(1, t, json!([{"run": 1, "bug": 51}, {"run": 2, "bug": 52}]))?;
+    let shared = arms_set(&repo)?.1.gain(ERGO, 0, None, None);
+    assert!(
+        unrelated - shared > 0.05,
+        "draft identity conflation: {unrelated} vs {shared}"
+    );
     Ok(())
 }
 
@@ -506,7 +705,140 @@ fn same_bug_isolation_and_draft() -> Result<()> {
     );
     check_draft_row(&repo, bug_b, KIMI, "proposed")?;
     clear_ready(&repo, id_b)?;
+    telemetry_failure_isolated(&repo, &ids)?;
     leave_draft_error(&repo, held_map(&ids))
+}
+
+fn telemetry_failure_isolated(repo: &Repo, ids: &[u64]) -> Result<()> {
+    assert!(!ids.is_empty());
+    let bug = add_critical_bug(repo, "isolated")?;
+    repo.write(
+        "CREATE TRIGGER draft_boom BEFORE INSERT ON draft BEGIN
+            SELECT RAISE(ABORT, 'draft telemetry failure');
+        END",
+        [],
+    )?;
+    let result = work_with_held(repo, ids, "telemetry_isolated");
+    repo.write("DROP TRIGGER IF EXISTS draft_boom", [])?;
+    let (id, end, _) = result?;
+    assert_eq!(end, Outcome::Ready, "telemetry failure aborted repair");
+    let count = repo.read::<u64>(
+        "SELECT json_quote(count(*)) FROM draft WHERE run = ?1",
+        [id],
+    )?;
+    assert_eq!(count, [0]);
+    clear_ready(repo, id)?;
+    assert!(bug > 0);
+    Ok(())
+}
+
+struct PartialPileModel;
+
+impl Model for PartialPileModel {
+    fn complete(&mut self, input: Request<'_>) -> Result<Response> {
+        model::scripted(input, |q| {
+            let stage = merge_payload(&q)?;
+            let content = if stage["evidence"]["bugs"].is_array() {
+                json!({
+                    "bugs": [
+                        {"bug": 0, "unfixed": "lead unfixed"},
+                        {"bug": 1, "pieces": [0], "invariant": "two reaches ten"},
+                    ],
+                    "edits": [{
+                        "path": "range.ts",
+                        "before": "export const two = 2",
+                        "after": "export const two = 10",
+                    }],
+                    "summary": "fixed second bug only",
+                    "tests": [],
+                })
+            } else {
+                json!({
+                    "approve": true,
+                    "reason": "supported",
+                    "severity": "medium",
+                    "summary": "confirmed",
+                })
+            };
+            Ok(response(content))
+        })
+    }
+}
+
+fn add_pile_bug(repo: &Repo, name: &str) -> Result<u64> {
+    assert!(!name.is_empty());
+    let mut found = resume::found(sample(Runtime::Bun), None)?;
+    found.harm = Some(Severity::Medium);
+    if let Some(claim) = &mut found.claim {
+        claim.title = format!("{name} falls short");
+        claim.probe = format!(
+            "import {{ test, expect }} from \"bun:test\"\n\
+             import {{ {name} }} from \"./range\"\n\
+             test(\"{name}\", () => {{ expect({name}).toBe(10) }})\n"
+        );
+    }
+    let bug = repo.add_row(&found.draft())?;
+    assert!(bug > 0);
+    Ok(bug)
+}
+
+fn partial_pile_disposition() -> Result<()> {
+    let dir = tempdir()?;
+    let mut case = sample(Runtime::Bun);
+    case.source = "export const one = 1\nexport const two = 2\n";
+    let repo = init(dir.path(), case)?;
+    let bug_a = add_pile_bug(&repo, "one")?;
+    let bug_b = add_pile_bug(&repo, "two")?;
+    assert_ne!(bug_a, bug_b);
+    let mut team = Team {
+        model: PartialPileModel,
+        sandbox: Disposable::new(case)?,
+    };
+    let mut ctl = Controller {
+        repo: &repo,
+        options: hunting(0),
+        emit: &mut |_| {},
+    };
+    let proof_sql = "SELECT json_quote(run) FROM line WHERE kind = 'proof'
+        AND state = 'waiting' AND body -> '$.step.repair' IS NOT NULL ORDER BY run";
+    let mut held = Held::new();
+    for _ in 0..32 {
+        let ready = repo.read::<u64>(proof_sql, [])?;
+        if ready.len() == 2 {
+            break;
+        }
+        held.extend(ready.into_iter().map(|run| (run, None)));
+        let task = ctl
+            .pick(&mut held, team.models())?
+            .context("missing proof step")?;
+        let run = task.run;
+        match ctl.work(task, &mut OneFind(&mut team))? {
+            ControlFlow::Continue(round) => drop(held.insert(run, Some(round))),
+            ControlFlow::Break(done) => bail!(
+                "ended early: {:?} {}",
+                done.outcome,
+                repo.inspect(done.ticket.id, false)?
+            ),
+        }
+    }
+    let mut open = Held::new();
+    let task = ctl
+        .pick(&mut open, team.models())?
+        .context("missing piled repair")?;
+    let lead_run = task.run;
+    let _ = ctl.work(task, &mut OneFind(&mut team))?;
+    let sql = "SELECT json_object('run', d.run, 'at_ms', d.at_ms, 'told', json(d.told),
+            'stage_res', s.record ->> '$.result')
+        FROM draft d
+        JOIN stage s ON s.run = d.run AND s.record ->> '$.action' = 'repair'
+            AND CAST(s.record ->> '$.started_ms' AS INTEGER) = d.at_ms
+        WHERE d.run = ?1";
+    let rows = repo.read::<Value>(sql, [lead_run])?;
+    assert_eq!(rows.len(), 1, "missing partial-pile draft row");
+    assert_eq!(rows[0]["stage_res"], "no_valid_edit");
+    assert_eq!(rows[0]["told"]["end"], "valid_other_lead");
+    assert_eq!(rows[0]["told"]["members"].as_array().map(Vec::len), Some(2));
+    Ok(())
 }
 
 fn check_draft_row(repo: &Repo, bug: u64, expected_writer: &str, expected_end: &str) -> Result<()> {
@@ -674,7 +1006,9 @@ fn timestamp_collision_sql() -> Result<()> {
         at - 10,
         json!([
             repair_stage(ERGO, "proposed", 1000, at, 1),
-            review_stage("approved", None, at + 2000),
+            verify_stage("checks_failed", None, at + 1000),
+            repair_stage(ERGO, "proposed", 1000, at + 3000, 1),
+            review_stage("approved", None, at + 5000),
         ]),
     )?;
     put_run(
@@ -688,7 +1022,11 @@ fn timestamp_collision_sql() -> Result<()> {
             review_stage("rejected", Some("incomplete"), at + 2000),
         ]),
     )?;
-    for (run, bug, held) in [(1_u64, 101_u64, 0_u8), (2, 102, 1)] {
+    for (run, at_ms, bug, held) in [
+        (1_u64, at, 101_u64, 0_u8),
+        (1, at + 3000, 101, 0),
+        (2, at, 102, 1),
+    ] {
         let told = json!({
             "round": 0, "load": 0, "width": 1, "held": held,
             "routed": ERGO, "plain": KIMI, "actual": ERGO,
@@ -696,22 +1034,43 @@ fn timestamp_collision_sql() -> Result<()> {
         });
         repo.write(
             "INSERT INTO draft (run, at_ms, told) VALUES (?1, ?2, ?3)",
-            (run, at, told.to_string()),
+            (run, at_ms, told.to_string()),
         )?;
     }
-    let sql = "SELECT json_array(
-            CAST(d.told ->> '$.held' AS INTEGER),
-            CAST(round(100 * avg(r.record ->> '$.result' = 'approved')) AS INTEGER)
-        )
-        FROM draft d
+    check_bounded_review_sql(&repo, at)
+}
+
+fn check_bounded_review_sql(repo: &Repo, at: u64) -> Result<()> {
+    assert!(at > 0);
+    let approved = "EXISTS (
+            SELECT 1 FROM stage r
+            WHERE r.run = s.run AND r.nr > s.nr
+                AND r.record ->> '$.action' = 'review'
+                AND r.record ->> '$.result' = 'approved'
+                AND NOT EXISTS (
+                    SELECT 1 FROM stage n
+                    WHERE n.run = s.run AND n.nr > s.nr AND n.nr < r.nr
+                        AND n.record ->> '$.action' = 'repair'
+                )
+        )";
+    let from = "FROM draft d
         JOIN json_each(d.told, '$.members') m
         JOIN stage s ON s.run = CAST(m.value ->> '$.run' AS INTEGER)
             AND CAST(s.record ->> '$.started_ms' AS INTEGER) = d.at_ms
-            AND s.record ->> '$.action' = 'repair'
-        JOIN stage r ON r.run = s.run AND r.nr > s.nr AND r.record ->> '$.action' = 'review'
+            AND s.record ->> '$.action' = 'repair'";
+    let each_sql =
+        format!("SELECT json_array(d.run, d.at_ms, {approved}) {from} ORDER BY d.run, d.at_ms");
+    let each = repo.read::<(u64, u64, u8)>(&each_sql, [])?;
+    assert_eq!(each, vec![(1, at, 0), (1, at + 3000, 1), (2, at, 0)]);
+    let grp_sql = format!(
+        "SELECT json_array(
+            CAST(d.told ->> '$.held' AS INTEGER),
+            CAST(round(100 * avg({approved})) AS INTEGER)
+        ) {from}
         GROUP BY CAST(d.told ->> '$.held' AS INTEGER)
-        ORDER BY CAST(d.told ->> '$.held' AS INTEGER)";
-    let rows = repo.read::<(u8, u64)>(sql, [])?;
-    assert_eq!(rows, vec![(0, 100), (1, 0)]);
+        ORDER BY CAST(d.told ->> '$.held' AS INTEGER)"
+    );
+    let rows = repo.read::<(u8, u64)>(&grp_sql, [])?;
+    assert_eq!(rows, vec![(0, 50), (1, 0)]);
     Ok(())
 }

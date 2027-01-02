@@ -119,15 +119,11 @@ impl Trace {
         let collect = is_ours && !fate.is_false;
         let is_told = collect && (is_landed || is_lost || fate.is_broken);
         let is_open = matches!(self.outcome, None | Some(Outcome::Ready));
-        let gate_failed = proven.gate_failed.get(&self.run.id).is_some_and(|head| {
-            self.run
-                .proposal
+        let gate_failed = proven.gate_failed.contains(&self.run.id)
+            || self
+                .delivery
                 .as_ref()
-                .is_none_or(|proposal| proposal.commit == *head)
-        }) || self
-            .delivery
-            .as_ref()
-            .is_some_and(|receipt| receipt.gate == Gate::Failed);
+                .is_some_and(|receipt| receipt.gate == Gate::Failed);
         assert!(!is_told || is_ours);
         assert!(!is_landed || !fate.is_false);
         Drafts {
@@ -160,8 +156,9 @@ impl Trace {
     fn late_decisive_ms(&self, after: u64) -> Option<u64> {
         assert_eq!(self.outcome, Some(Outcome::Ready));
         assert!(self.finished_ms == Some(after));
-        self.prior_attempts
+        self.stages
             .iter()
+            .chain(&self.prior_attempts)
             .filter(|stage| stage.started_ms > after && stage.is_decisive())
             .map(Stage::ended_ms)
             .max()
@@ -181,7 +178,7 @@ impl Trace {
             ..TurnTally::default()
         };
         for stage in stages {
-            tally.add(stage);
+            tally.add(stage, self.run.id, proven);
             tally.judge(stage);
         }
         let waits = drafts.collect
@@ -253,7 +250,14 @@ fn stalled_writer(bill: &Meter) -> Option<&String> {
 }
 
 impl TurnTally {
-    fn open_turn(&mut self, writer: &String, bill: &Meter, stage: &Stage, band: Option<u8>) {
+    fn open_turn(
+        &mut self,
+        writer: &String,
+        bill: &Meter,
+        stage: &Stage,
+        band: Option<u8>,
+        draft: Option<(u64, u64)>,
+    ) {
         assert!(!writer.is_empty());
         let is_same = |last: &Turn| !self.is_refused && last.writer == *writer;
         if !self.turns.last().is_some_and(is_same) && self.turns.len() < TURNS_MAX {
@@ -266,13 +270,13 @@ impl TurnTally {
                 cost: 0.0,
                 stands_in,
                 load: band,
-                draft_at_ms: stage.started_ms,
+                draft,
                 ..Turn::default()
             });
         } else if stage.is_draft()
             && let Some(turn) = self.turns.last_mut()
         {
-            turn.draft_at_ms = stage.started_ms;
+            turn.draft = draft;
             if band.is_some() {
                 turn.load = band;
             }
@@ -287,7 +291,7 @@ impl TurnTally {
         assert!(self.approved_ms.is_none());
     }
 
-    fn add(&mut self, stage: &Stage) {
+    fn add(&mut self, stage: &Stage, run_id: u64, proven: &Proven) {
         assert!(self.pressure > 0.0);
         assert!(stage.meter.way_reports.len() <= LISTED_MAX);
         if stage.action == Action::Judge && stage.result == "approved" {
@@ -297,6 +301,12 @@ impl TurnTally {
         let band = (stage.action == Action::Repair)
             .then(|| load(stage.meter.way_reports.len()))
             .flatten();
+        let draft = (stage.action == Action::Repair && stage.started_ms > 0).then(|| {
+            (
+                proven.draft_lead(run_id, stage.started_ms),
+                stage.started_ms,
+            )
+        });
         let bills = stage.meter.bills();
         let time = stage.minutes();
         self.minutes += time;
@@ -313,7 +323,7 @@ impl TurnTally {
                 .filter(|_| self.collect && stage.is_draft())
                 .or(stalled);
             if let Some(writer) = writer {
-                self.open_turn(writer, bill, stage, band);
+                self.open_turn(writer, bill, stage, band, draft);
             }
             let usd = bill.charged().unwrap_or_default() as f64 / 1e9;
             self.spent += usd;
@@ -348,11 +358,8 @@ impl TurnTally {
                     &*stage.result,
                     "checks_failed" | "probe_failed" | "rejected"
                 );
-                let bad_ver = matches!(
-                    stage.meter.verified.as_deref(),
-                    Some(Verified::Refused | Verified::Broken)
-                );
-                if is_shared || bad_res || bad_ver {
+                let bad_ver = matches!(stage.meter.verified.as_deref(), Some(Verified::Refused));
+                if is_shared || (stage.is_done() && (bad_res || bad_ver)) {
                     self.clear_approval(Approval::Invalid);
                 }
             }
@@ -412,7 +419,14 @@ impl Stage {
     fn is_decisive(&self) -> bool {
         assert!(!self.result.is_empty());
         assert!(self.started_ms > 0);
-        self.is_done() && matches!(self.action, Action::Verify | Action::Review | Action::Prove)
+        if !self.is_done() {
+            return false;
+        }
+        match (self.action, &*self.result) {
+            (Action::Prove, "invalid_probe" | "inconsistent") => false,
+            (Action::Verify | Action::Review | Action::Prove, _) => true,
+            _ => false,
+        }
     }
 
     fn ended_ms(&self) -> u64 {
