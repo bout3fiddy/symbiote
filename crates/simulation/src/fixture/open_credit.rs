@@ -14,6 +14,7 @@ pub(super) fn replay() -> Result<()> {
     draft_identity_isolation()?;
     malformed_draft_ignored()?;
     bounded_draft_lookup()?;
+    clock_skewed_draft_recovered()?;
     same_bug_isolation_and_draft()?;
     partial_pile_disposition()?;
     holdout_and_load_routing()?;
@@ -612,18 +613,23 @@ fn malformed_draft_ignored() -> Result<()> {
     write_draft(&repo, 3, t + 5000, json!([{"run": 3, "bug": 53}]))?;
     let unrelated = arms_set(&repo)?.1.gain(ERGO, 0, None, None);
     repo.write("DELETE FROM draft WHERE run IN (1, 2)", [])?;
-    write_draft(
-        &repo,
-        1,
-        t,
-        json!([{"run": 1, "bug": 51}, {"run": 2, "bug": 52}]),
+    let padded = json!({
+        "pad": "x".repeat(120_000),
+        "members": [{"run": 1, "bug": 51}, {"run": 2, "bug": 52}],
+    });
+    let saved = repo.write(
+        "INSERT INTO draft (run, at_ms, told) VALUES (1, ?1, ?2)",
+        (t, padded.to_string()),
     )?;
+    assert_eq!(saved, 1);
+    let oversized_members = json!({"members": ["y".repeat(80_000)]}).to_string();
     for (offset, raw) in [
         (1_u64, r#"{"members":["bad"]}"#),
         (2, r#"{"members":123}"#),
         (3, r#"{"members":[{"run":"oops"}]}"#),
         (4, r#"{"members":[{"run":0},null]}"#),
         (5, "{}"),
+        (6, oversized_members.as_str()),
     ] {
         let saved = repo.write(
             "INSERT INTO draft (run, at_ms, told) VALUES (1, ?1, ?2)",
@@ -631,10 +637,72 @@ fn malformed_draft_ignored() -> Result<()> {
         )?;
         assert_eq!(saved, 1);
     }
+    let raw_rows: Vec<String> = repo.store().change(|db| {
+        let mut stmt = db.prepare(symbiote_engine::DRAFT_LEADS_SQL)?;
+        let rows = stmt.query_map([t], |row| row.get::<_, String>(0))?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(Into::into)
+    })?;
+    assert!(raw_rows.iter().all(|row| row.len() < 1024));
     let shared = arms_set(&repo)?.1.gain(ERGO, 0, None, None);
     assert!(
         unrelated - shared > 0.05,
         "malformed draft broke lead resolution: {unrelated} vs {shared}"
+    );
+    Ok(())
+}
+
+fn draft_query_plans(repo: &Repo, t: u64) -> Result<()> {
+    assert!(t > 10);
+    let (leads_plan, min_plan) = repo.store().change(|db| {
+        let mut leads = db.prepare(&format!(
+            "EXPLAIN QUERY PLAN {}",
+            symbiote_engine::DRAFT_LEADS_SQL
+        ))?;
+        assert_eq!(leads.parameter_count(), 1);
+        let leads_plan = leads
+            .query_map([t - 10], |row| row.get::<_, String>(3))?
+            .collect::<Result<Vec<_>, _>>()?;
+        let mut min = db.prepare(&format!(
+            "EXPLAIN QUERY PLAN {}",
+            symbiote_engine::DRAFT_MIN_SQL
+        ))?;
+        assert_eq!(min.parameter_count(), 1);
+        let min_plan = min
+            .query_map(["[5001,5002]"], |row| row.get::<_, String>(3))?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok((leads_plan, min_plan))
+    })?;
+    assert!(
+        leads_plan
+            .iter()
+            .any(|line| line.contains("SEARCH") && line.contains("USING INDEX draft_at")),
+        "draft_leads plan did not use draft_at index: {leads_plan:?}"
+    );
+    assert!(
+        !leads_plan
+            .iter()
+            .any(|line| line.contains("SCAN") || line.contains("TEMP B-TREE")),
+        "draft_leads plan scanned or sorted draft table: {leads_plan:?}"
+    );
+    assert!(
+        min_plan
+            .iter()
+            .any(|line| line.contains("SEARCH stage USING INDEX")),
+        "draft_min plan did not search stage by primary key: {min_plan:?}"
+    );
+    assert!(
+        min_plan
+            .iter()
+            .any(|line| line.contains("SEARCH attempt USING INDEX")),
+        "draft_min plan did not search attempt by primary key: {min_plan:?}"
+    );
+    assert!(
+        !min_plan.iter().any(|line| {
+            line.contains("SCAN stage")
+                || line.contains("SCAN attempt")
+                || line.contains("TEMP B-TREE")
+        }),
+        "draft_min plan scanned stage/attempt or used temp sort: {min_plan:?}"
     );
     Ok(())
 }
@@ -644,45 +712,9 @@ fn bounded_draft_lookup() -> Result<()> {
     let repo = init(dir.path(), sample(Runtime::Bun))?;
     let t = symbiote_engine::now_ms()? - 60_000;
     let old = t - 50_000;
-    let plan = repo.store().change(|db| {
-        let sql = format!("EXPLAIN QUERY PLAN {}", symbiote_engine::DRAFT_LEADS_SQL);
-        let mut stmt = db.prepare(&sql)?;
-        assert_eq!(stmt.parameter_count(), 1);
-        let mut rows = stmt.query([t - 10])?;
-        let mut details = Vec::new();
-        while let Some(row) = rows.next()? {
-            details.push(row.get::<_, String>(3)?);
-        }
-        Ok(details)
-    })?;
-    assert!(
-        plan.iter()
-            .any(|line| line.contains("SEARCH") && line.contains("USING INDEX draft_at")),
-        "draft_leads plan did not use draft_at index: {plan:?}"
-    );
-    assert!(
-        !plan.iter().any(|line| line.contains("SCAN")),
-        "draft_leads plan scanned draft table: {plan:?}"
-    );
+    draft_query_plans(&repo, t)?;
     put_run(&repo, 1, Some(50), Some(Outcome::Rejected), old, json!([]))?;
-    seed_draft_cohort(&repo, [5001, 5002, 5003], t - 10, old + 1, t)?;
-    let baseline = arms_set(&repo)?.1.gain(ERGO, 0, None, None);
-    let saved = repo.write(
-        "INSERT INTO draft (run, at_ms, told) VALUES (1, ?1, ?2)",
-        (old, r#"{"members":["bad"]}"#),
-    )?;
-    assert_eq!(saved, 1);
-    write_draft(
-        &repo,
-        1,
-        old + 1,
-        json!([{"run": 5001, "bug": 51}, {"run": 5002, "bug": 52}]),
-    )?;
-    let bounded = arms_set(&repo)?.1.gain(ERGO, 0, None, None);
-    assert!(
-        (bounded - baseline).abs() < 1e-5,
-        "older draft leaked: {bounded} vs {baseline}"
-    );
+    write_draft(&repo, 1, old, json!([{"run": 1, "bug": 50}]))?;
     seed_draft_cohort(&repo, [5001, 5002, 5003], t - 10, t, t)?;
     write_draft(
         &repo,
@@ -690,11 +722,55 @@ fn bounded_draft_lookup() -> Result<()> {
         t,
         json!([{"run": 5001, "bug": 51}, {"run": 5002, "bug": 52}]),
     )?;
-    let resolved = arms_set(&repo)?.1.gain(ERGO, 0, None, None);
-    assert!(
-        bounded - resolved > 0.03,
-        "window draft missed: {bounded} vs {resolved}"
+    let min_ms = repo.read::<Option<u64>>(symbiote_engine::DRAFT_MIN_SQL, ["[5001,5002,5003]"])?;
+    assert_eq!(min_ms, [Some(t)]);
+    let since_ms = (t - 10).min(min_ms[0].unwrap_or(t));
+    let bounded =
+        repo.read::<(u64, u64, Vec<Value>)>(symbiote_engine::DRAFT_LEADS_SQL, [since_ms])?;
+    assert_eq!(
+        bounded.len(),
+        1,
+        "out-of-window draft returned: {bounded:?}"
     );
+    assert_eq!((bounded[0].0, bounded[0].1), (5001, t));
+    let unbounded =
+        repo.read::<(u64, u64, Vec<Value>)>(symbiote_engine::DRAFT_LEADS_SQL, [1_u64])?;
+    assert_eq!(unbounded.len(), 2, "unbounded lookup missed old draft");
+    assert_eq!((unbounded[0].0, unbounded[0].1), (1, old));
+    Ok(())
+}
+
+fn clock_skewed_draft_recovered() -> Result<()> {
+    let dir = tempdir()?;
+    let repo = init(dir.path(), sample(Runtime::Bun))?;
+    let t = symbiote_engine::now_ms()? - 60_000;
+    let skewed = t - 49_999;
+    seed_draft_cohort(&repo, [5001, 5002, 5003], t - 10, skewed, t)?;
+    write_draft(&repo, 5001, skewed, json!([{"run": 5001, "bug": 51}]))?;
+    write_draft(&repo, 5002, skewed, json!([{"run": 5002, "bug": 52}]))?;
+    write_draft(&repo, 5003, t + 5000, json!([{"run": 5003, "bug": 53}]))?;
+    let unrelated = arms_set(&repo)?.1.gain(ERGO, 0, None, None);
+    repo.write("DELETE FROM draft WHERE run IN (5001, 5002)", [])?;
+    write_draft(
+        &repo,
+        5001,
+        skewed,
+        json!([{"run": 5001, "bug": 51}, {"run": 5002, "bug": 52}]),
+    )?;
+    let shared = arms_set(&repo)?.1.gain(ERGO, 0, None, None);
+    assert!(
+        unrelated - shared > 0.03,
+        "clock-skewed shared repair missed: {unrelated} vs {shared}"
+    );
+    let earlier = skewed - 1000;
+    let prior = repair_stage(ERGO, "proposed", 10, earlier, 1);
+    let inserted = repo.write(
+        "INSERT INTO attempt (run, nr, record) VALUES (5001, 0, ?1)",
+        [prior.to_string()],
+    )?;
+    assert_eq!(inserted, 1);
+    let min_ms = repo.read::<Option<u64>>(symbiote_engine::DRAFT_MIN_SQL, ["[5001,5002,5003]"])?;
+    assert_eq!(min_ms, [Some(earlier)]);
     Ok(())
 }
 

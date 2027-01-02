@@ -48,7 +48,31 @@ const ROWS: &str = "SELECT json_array(line.id, line.parent, CASE
 
 pub(super) const UNTESTED: f64 = 0.25;
 pub(crate) const SECOND_READER: u64 = 4;
-pub const DRAFT_LEADS_SQL: &str = "SELECT json_array(d.run, d.at_ms, d.told)
+pub const DRAFT_MIN_SQL: &str = "SELECT json_quote(min(ms)) FROM (
+        SELECT CAST(record ->> '$.started_ms' AS INTEGER) AS ms
+        FROM stage
+        WHERE run IN (SELECT value FROM json_each(?1))
+            AND record ->> '$.action' = 'repair'
+            AND CAST(record ->> '$.started_ms' AS INTEGER) > 0
+        UNION ALL
+        SELECT CAST(record ->> '$.started_ms' AS INTEGER) AS ms
+        FROM attempt
+        WHERE run IN (SELECT value FROM json_each(?1))
+            AND record ->> '$.action' = 'repair'
+            AND CAST(record ->> '$.started_ms' AS INTEGER) > 0
+    )";
+pub const DRAFT_LEADS_SQL: &str = "SELECT json_array(
+        d.run,
+        d.at_ms,
+        json(
+            CASE
+                WHEN json_type(d.told, '$.members') = 'array'
+                    AND length(CAST(json_extract(d.told, '$.members') AS BLOB)) <= 65536
+                THEN json_extract(d.told, '$.members')
+                ELSE '[]'
+            END
+        )
+    )
     FROM draft d
     WHERE d.at_ms >= ?1
     ORDER BY d.at_ms, d.run";
@@ -160,28 +184,22 @@ fn draft_leads(db: &Reader, heads: &[Trace]) -> Result<BTreeMap<(u64, u64), u64>
     if ids.is_empty() {
         return Ok(BTreeMap::new());
     }
+    let id_list: Vec<u64> = ids.iter().copied().collect();
+    let db_min: Vec<Option<u64>> = db.read(DRAFT_MIN_SQL, [serde_json::to_string(&id_list)?])?;
+    assert!(db_min.len() <= 1);
     let since_ms = heads
         .iter()
-        .flat_map(|trace| {
-            std::iter::once(trace.started_ms)
-                .chain(trace.stages.iter().map(|stage| stage.started_ms))
-                .chain(trace.prior_attempts.iter().map(|stage| stage.started_ms))
-        })
+        .map(|trace| trace.started_ms)
+        .chain(db_min.into_iter().flatten())
         .filter(|&ms| ms > 0)
         .min()
         .unwrap_or(1);
     assert!(since_ms > 0);
-    let rows: Vec<(u64, u64, String)> = db.read(DRAFT_LEADS_SQL, [since_ms])?;
+    let rows: Vec<(u64, u64, Vec<Value>)> = db.read(DRAFT_LEADS_SQL, [since_ms])?;
     let mut leads = BTreeMap::new();
     let mut seen = 0_usize;
-    for (lead, at_ms, told) in rows {
-        assert!(lead > 0 && at_ms > 0);
-        let Ok(value) = serde_json::from_str::<Value>(&told) else {
-            continue;
-        };
-        let Some(members) = value.get("members").and_then(Value::as_array) else {
-            continue;
-        };
+    for (lead, at_ms, members) in rows {
+        assert!(lead > 0 && at_ms >= since_ms);
         for item in members {
             let Some(member) = item
                 .as_object()

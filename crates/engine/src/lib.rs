@@ -21,7 +21,9 @@ pub mod simulator;
 pub use bill::Bill;
 pub use journal::{Check, Meter, STALE, Trace};
 pub use learning::Grant;
-pub use learning::{CHECKS_MAX, DRAFT_LEADS_SQL, GUARDS_ALL_MAX, Guidance, NEIGHBORS_MAX, bounded};
+pub use learning::{
+    CHECKS_MAX, DRAFT_LEADS_SQL, DRAFT_MIN_SQL, GUARDS_ALL_MAX, Guidance, NEIGHBORS_MAX, bounded,
+};
 pub use line::Bug;
 pub use round::case::omit_known;
 pub use round::list::Piles;
