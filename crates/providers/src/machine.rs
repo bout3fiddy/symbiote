@@ -1023,6 +1023,18 @@ pub struct ShadowLease {
 }
 
 impl ShadowLease {
+    pub fn from_file(file: File) -> Result<Option<Self>> {
+        let view = file.try_clone()?;
+        let Some(lease) = Lease::of(file)? else {
+            return Ok(None);
+        };
+        assert!(view.metadata()?.is_file());
+        Ok(Some(Self {
+            _lease: lease,
+            file: view,
+        }))
+    }
+
     pub fn try_clone_file(&self) -> Result<File> {
         let cloned = self.file.try_clone()?;
         assert!(cloned.metadata().is_ok());
@@ -1037,19 +1049,15 @@ pub fn try_shadow_lease(machine: &dyn Machine) -> Result<Option<ShadowLease>> {
     assert!(home.is_absolute());
     let (_gate, _current) = window(&home, turns)?;
     let file = kept_file(&home.join(SHADOW_LEASE))?;
-    let view = file.try_clone()?;
-    let Some(lease) = Lease::of(file)? else {
+    let Some(lease) = ShadowLease::from_file(file)? else {
         return Ok(None);
     };
-    view.write_all_at(&[u8::MAX], 0)?;
+    lease.file.write_all_at(&[u8::MAX], 0)?;
     assert!(home.join(SHADOW_LEASE).is_file());
-    Ok(Some(ShadowLease {
-        _lease: lease,
-        file: view,
-    }))
+    Ok(Some(lease))
 }
 
-fn try_shadow_place(home: &Path, turns: usize) -> Result<Option<usize>> {
+pub fn try_shadow_place(home: &Path, turns: usize) -> Result<Option<usize>> {
     assert!(home.is_absolute());
     assert!((1..=WORKERS_MAX).contains(&turns));
     let path = home.join(SHADOW_LEASE);
@@ -1416,23 +1424,13 @@ impl Drop for DropCopy<'_> {
     }
 }
 
-fn clear_shadow_marker(home: &Path, file: &File) -> Result<()> {
-    assert!(home.is_absolute());
+fn clear_shadow_marker(file: &File) -> Result<()> {
     assert!(file.metadata().is_ok());
     if file.write_all_at(&[u8::MAX], 0).is_ok() {
         return Ok(());
     }
-    if file.set_len(0).is_ok() {
-        return Ok(());
-    }
-    let path = home.join(SHADOW_LEASE);
-    assert_eq!(
-        path.file_name().and_then(|n| n.to_str()),
-        Some(SHADOW_LEASE)
-    );
-    if path.try_exists()? {
-        std::fs::remove_file(&path)?;
-    }
+    file.set_len(0)?;
+    assert_eq!(file.metadata()?.len(), 0);
     Ok(())
 }
 
@@ -1440,45 +1438,80 @@ fn release_shadow_turn(
     home: &Path,
     turns: usize,
     turn: &mut Option<Turn>,
-    marker: &mut Option<&File>,
+    lease: &mut Option<&mut Option<ShadowLease>>,
 ) -> Result<()> {
     assert!(home.is_absolute());
     assert!((1..=WORKERS_MAX).contains(&turns));
-    if turn.is_none() && marker.is_none() {
+    if turn.is_none() {
         return Ok(());
     }
     let (gate, _current) = window(home, turns)?;
-    drop(turn.take());
-    let cleared = match *marker {
-        Some(file) => clear_shadow_marker(home, file),
+    let cleared = match lease.as_deref_mut() {
+        Some(slot) => match slot.as_ref() {
+            Some(active) => clear_shadow_marker(&active.file),
+            None => Ok(()),
+        },
         None => Ok(()),
     };
-    if cleared.is_ok() {
-        *marker = None;
+    if cleared.is_err()
+        && let Some(slot) = lease.as_deref_mut()
+    {
+        drop(slot.take());
+        assert!(slot.is_none());
     }
+    drop(turn.take());
     assert!(turn.is_none());
     assert!(gate.metadata().is_ok());
     drop(gate);
     cleared
 }
 
-struct ShadowTurn<'a> {
+pub struct ShadowTurn<'a> {
     turn: Option<Turn>,
-    marker: Option<&'a File>,
+    lease: Option<&'a mut Option<ShadowLease>>,
     home: &'a Path,
     turns: usize,
 }
 
 impl<'a> ShadowTurn<'a> {
-    fn new(turn: Turn, marker: Option<&'a File>, home: &'a Path, turns: usize) -> Self {
+    pub fn claim(
+        machine: &dyn Machine,
+        home: &'a Path,
+        project: &str,
+        turns: usize,
+        lease: Option<&'a mut Option<ShadowLease>>,
+    ) -> Result<Option<Self>> {
         assert!(home.is_absolute());
         assert!((1..=WORKERS_MAX).contains(&turns));
-        Self {
+        if lease.as_deref().is_some_and(Option::is_none) {
+            return Ok(None);
+        }
+        let shadow_file = lease
+            .as_deref()
+            .and_then(|slot| slot.as_ref().map(|active| &active.file));
+        let Some(turn) = claim_spare_for(machine, home, project, shadow_file)? else {
+            return Ok(None);
+        };
+        Ok(Some(Self {
             turn: Some(turn),
-            marker,
+            lease,
             home,
             turns,
-        }
+        }))
+    }
+
+    pub fn attach(mut self, lease: &'a mut Option<ShadowLease>) -> Self {
+        assert!(self.lease.is_none());
+        assert!(lease.is_some());
+        self.lease = Some(lease);
+        self
+    }
+
+    pub fn place(&self) -> usize {
+        let turn = self.turn.as_ref().expect("shadow turn");
+        assert!(turn.place < self.turns);
+        assert!(turn.own.bytes > 0);
+        turn.place
     }
 
     fn limit(&self) -> Option<u64> {
@@ -1488,10 +1521,15 @@ impl<'a> ShadowTurn<'a> {
         check_limit(turn.own.bytes, turn.usable)
     }
 
-    fn release_now(mut self) -> Result<()> {
+    pub fn release_now(mut self) -> Result<()> {
         assert!(self.home.is_absolute());
-        let result = release_shadow_turn(self.home, self.turns, &mut self.turn, &mut self.marker);
-        assert!(result.is_err() || (self.turn.is_none() && self.marker.is_none()));
+        let result = release_shadow_turn(self.home, self.turns, &mut self.turn, &mut self.lease);
+        assert!(result.is_err() || self.turn.is_none());
+        assert!(
+            result.is_ok()
+                || self.turn.is_some()
+                || self.lease.as_deref().is_none_or(Option::is_none)
+        );
         result
     }
 }
@@ -1500,18 +1538,21 @@ impl Drop for ShadowTurn<'_> {
     fn drop(&mut self) {
         assert!(self.home.is_absolute());
         assert!((1..=WORKERS_MAX).contains(&self.turns));
-        if (self.turn.is_some() || self.marker.is_some())
+        if self.turn.is_some()
             && let Err(error) =
-                release_shadow_turn(self.home, self.turns, &mut self.turn, &mut self.marker)
+                release_shadow_turn(self.home, self.turns, &mut self.turn, &mut self.lease)
         {
             eprintln!("Could not release shadow slot: {error:#}");
-            if let Some(file) = self.marker.take() {
-                let _ = clear_shadow_marker(self.home, file);
+            if let Some(slot) = self.lease.as_deref_mut() {
+                if let Some(active) = slot.as_ref() {
+                    let _ = clear_shadow_marker(&active.file);
+                }
+                drop(slot.take());
+                assert!(slot.is_none());
             }
             drop(self.turn.take());
         }
         assert!(self.turn.is_none());
-        assert!(self.marker.is_none());
     }
 }
 
@@ -1600,7 +1641,7 @@ pub(crate) fn spare_for(
     name: &str,
     secs: u64,
     is_ended: &AtomicBool,
-    shadow_file: Option<&File>,
+    shadow_lease: Option<&mut Option<ShadowLease>>,
 ) -> Result<Vec<u8>> {
     assert!(name.starts_with("temp-"));
     assert!(root.join(RUNNER).is_file());
@@ -1618,10 +1659,9 @@ pub(crate) fn spare_for(
     }
     let home = machine.check_home()?;
     let turns = symbiote_engine::check_turns()?;
-    let Some(turn) = claim_spare_for(machine, &home, &plan.project, shadow_file)? else {
+    let Some(held) = ShadowTurn::claim(machine, &home, &plan.project, turns, shadow_lease)? else {
         return Err(Unavailable::BUSY.into());
     };
-    let held = ShadowTurn::new(turn, shadow_file, &home, turns);
     let mut copy = Copy::of(machine, plan, name.to_owned())?;
     copy.verb = "check";
     copy.limit = held.limit();
@@ -1640,11 +1680,12 @@ pub(crate) fn spare_for(
         Copy::known(machine, name.to_owned()).drop()
     });
     let released = held.release_now();
+    if let Err(error) = &released {
+        eprintln!("Could not release shadow slot: {error:#}");
+    }
     dropped?;
     if output.is_ok() {
         released?;
-    } else if let Err(error) = released {
-        eprintln!("Could not release shadow slot: {error:#}");
     }
     output
 }

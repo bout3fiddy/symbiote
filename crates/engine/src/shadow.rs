@@ -17,7 +17,7 @@ use symbiote_core::schedule::ShadowPressure;
 pub const SHADOW_QUEUE_MAX: usize = 64;
 pub const SHADOW_EVENT_BYTES_MAX: usize = 256 * 1024;
 pub const SHADOW_BILLS_MAX: usize = 2048;
-const OBSERVER_POLL: Duration = Duration::from_millis(250);
+const OBSERVER_POLL: Duration = Duration::from_millis(50);
 const QUEUED_SCAN_MAX: usize = 16;
 const SIGNAL_QUEUED_MASK: u64 = 0x7FFF;
 const SIGNAL_TIME_SHIFT: u32 = 16;
@@ -26,6 +26,7 @@ const _: () = {
     assert!(SHADOW_QUEUE_MAX == 64);
     assert!(SHADOW_EVENT_BYTES_MAX == 256 * 1024);
     assert!(SHADOW_BILLS_MAX == 2048);
+    assert!(OBSERVER_POLL.as_millis() > 0 && OBSERVER_POLL.as_millis() <= 100);
     assert!(QUEUED_SCAN_MAX > 0);
     assert!(SIGNAL_TIME_SHIFT == 16);
 };

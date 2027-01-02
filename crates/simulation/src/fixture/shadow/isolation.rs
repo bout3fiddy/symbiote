@@ -1,6 +1,6 @@
 use super::*;
 use std::fs::File;
-use std::os::unix::fs::FileExt;
+use std::os::unix::fs::{FileExt, MetadataExt};
 use symbiote_core::schedule::{CheckPlace, Slot};
 use symbiote_engine::advisory::AdvisorySource;
 use symbiote_engine::shadow::{SHADOW_EVENT_BYTES_MAX, SHADOW_QUEUE_MAX, ShadowEvent};
@@ -8,7 +8,9 @@ use symbiote_engine::{Event, LEASE_WAIT, Lease, Workers};
 use symbiote_providers::budget::Pace;
 use symbiote_providers::github;
 use symbiote_providers::idle::{self as idle_lane, ShadowControl};
-use symbiote_providers::machine::{check_slots, try_shadow_lease, waiting_check_tickets};
+use symbiote_providers::machine::{
+    ShadowLease, ShadowTurn, check_slots, try_shadow_lease, try_shadow_place, waiting_check_tickets,
+};
 use symbiote_providers::sandbox::Local;
 use symbiote_providers::shadow::ShadowStop;
 use symbiote_service::{Host, Settings};
@@ -18,8 +20,10 @@ static SPY: Spy = Spy::new("isolation");
 pub(in crate::fixture) fn isolation() -> Result<()> {
     together_excludes_shadow().context("together excludes shadow from Crowded")?;
     atomic_release_shadow_turn().context("atomic release_shadow_turn ordering")?;
+    marker_clear_failure_and_drop_fallback().context("marker clear failure and drop fallback")?;
     racing_scanner_and_error_isolation().context("racing scanner and shadow error isolation")?;
     bidirectional_takeover_drains_shadow().context("bidirectional takeover drains shadow")?;
+    takeover_waits_for_outgoing_observer().context("takeover waits for outgoing observer")?;
     idle_lane_ordering().context("idle lane priority order")?;
     busy_sqlite_and_drops().context("busy sqlite and dropped events")?;
     live_round_capture().context("live round capture and unchanged standings")?;
@@ -885,6 +889,261 @@ fn bidirectional_takeover_drains_shadow() -> Result<()> {
         )?;
         run_service_takeover(&repo, svc_dir.path(), &home, case, (&started, &release))?;
     }
+    let _ = fs::remove_dir_all(&home);
+    Ok(())
+}
+
+struct ObserverLeaveHost {
+    home: PathBuf,
+    repo: Repo,
+    case: Sample,
+    lease: Lease,
+    verify_ms: u64,
+    left: Arc<AtomicBool>,
+    windows_on_leave: Arc<AtomicUsize>,
+}
+
+impl Host for ObserverLeaveHost {
+    type Access = github::Access;
+    const MACHINE: &'static dyn Machine = &SPY;
+    const LOOK_SECS: u64 = 1;
+
+    fn access(&self) -> Self::Access {
+        github::Access::default()
+    }
+
+    fn pace(&self) -> Result<Pace> {
+        Pace::acquire_in(&self.home, Some(Box::new(crate::pace::Offer::Free)))
+    }
+
+    fn workers<'a>(&self, _pace: &'a Pace) -> Result<impl Workers + 'a> {
+        let team = Team {
+            model: script::Script::new(self.case),
+            sandbox: Local(&SPY, || false),
+        };
+        Ok(symbiote_providers::Updating {
+            team,
+            source: advisory::Feed::Silent,
+        })
+    }
+
+    fn settle_due(&self, _due: Vec<symbiote_core::request::Sent>) -> Result<bool> {
+        Ok(false)
+    }
+
+    fn tidy(&self, _project: &str) -> Result<()> {
+        Ok(())
+    }
+
+    fn advisories(&self) -> impl AdvisorySource + Send + 'static {
+        advisory::Feed::Silent
+    }
+
+    fn show(&self, _event: Event) {}
+
+    fn report(&self, _value: Value) {}
+
+    fn leave(&self) -> Result<()> {
+        let windows = window_rows(&self.repo)?.len();
+        self.windows_on_leave.store(windows, Ordering::Release);
+        self.left.store(true, Ordering::SeqCst);
+        assert!(self.repo.shadow_mark_running(
+            (1, self.verify_ms, 0),
+            symbiote_engine::now_ms()?,
+            &"a".repeat(64),
+        )?);
+        self.lease.end()?;
+        assert!(self.left.load(Ordering::Acquire));
+        Ok(())
+    }
+}
+
+fn seed_observer_takeover_repo(dir: &Path, case: Sample) -> Result<(Repo, u64)> {
+    let repo = init(dir, case)?;
+    let plan = idle::prepare(&repo)?;
+    let bug_id = add_bug(&repo, case.path, Runtime::Python, case.probe)?;
+    let now = symbiote_engine::now_ms()?;
+    let verify_ms = now - 1000;
+    seed_check_spell(&repo, now, 3_000_000, Slot::Verify)?;
+    seed_run_with_review(
+        &repo,
+        (1, bug_id, case.path),
+        (now - 5000, "rejected", json!([])),
+    )?;
+    insert_replay_row(
+        &repo,
+        (1, now - 5000, 0, bug_id),
+        (case.path, "regression", Some(TEST_PASS_ALWAYS), None),
+    )?;
+    let (sender, mut obs) = shadow_channel(repo.state_dir.clone());
+    let cand = make_candidate(case.path, case.probe, whole(&repo.root, case.fix())?);
+    sender.send(ShadowEvent::Verified(Box::new(verified_event(
+        &repo,
+        &plan,
+        (1, verify_ms),
+        cand,
+    ))));
+    obs.step(now - 900);
+    drop(obs);
+    assert_eq!(window_rows(&repo)?.len(), 1);
+    assert_eq!(shadow_rows(&repo)?[0]["state"], json!("queued"));
+    Ok((repo, verify_ms))
+}
+
+fn takeover_waits_for_outgoing_observer() -> Result<()> {
+    let (dir, svc_dir) = (tempdir()?, tempdir()?);
+    if !can_bind_unix_socket(svc_dir.path()) {
+        return Ok(());
+    }
+    let case = sample(Runtime::Python);
+    let (repo, verify_ms) = seed_observer_takeover_repo(dir.path(), case)?;
+    let home = SPY.reset(MODE_NORMAL);
+    let left = Arc::new(AtomicBool::new(false));
+    let windows_on_leave = Arc::new(AtomicUsize::new(0));
+    let host = ObserverLeaveHost {
+        home: svc_dir.path().to_path_buf(),
+        repo: repo.clone(),
+        case,
+        lease: repo.lease(LEASE_WAIT)?,
+        verify_ms,
+        left: left.clone(),
+        windows_on_leave: windows_on_leave.clone(),
+    };
+    let settings = Settings {
+        home: svc_dir.path().to_path_buf(),
+        runtime: Some(Runtime::Python),
+        hunts_per_day: 1,
+        usd_per_day: None,
+        interval_secs: 1,
+        once: false,
+        auto_land: false,
+        stop: || true,
+    };
+    std::thread::scope(|scope| -> Result<()> {
+        let mut runner = None;
+        repo.store().change(|_| {
+            runner = Some(scope.spawn(|| symbiote_service::run(&repo, &settings, &host)));
+            idle::until("service entered leave", || {
+                symbiote_service::status(&repo)
+                    .ok()
+                    .is_some_and(|v| v["event"] == json!("stopped"))
+            })?;
+            std::thread::sleep(Duration::from_millis(60));
+            assert!(!left.load(Ordering::Acquire));
+            Ok(())
+        })?;
+        runner
+            .expect("service runner")
+            .join()
+            .expect("service panicked")?;
+        Ok(())
+    })?;
+    assert!(left.load(Ordering::Acquire));
+    assert_eq!(windows_on_leave.load(Ordering::Acquire), 2);
+    assert_eq!(window_rows(&repo)?.len(), 2);
+    assert_eq!(shadow_rows(&repo)?[0]["state"], json!("running"));
+    assert!(!repo.running()?);
+    let _ = fs::remove_dir_all(&home);
+    Ok(())
+}
+
+fn persistent_clear_failure_drops_shadow_lease(repo: &Repo, home: &Path) -> Result<()> {
+    assert!(home.is_absolute());
+    let turns = symbiote_engine::check_turns()?;
+    assert!(turns >= 1);
+    let held =
+        ShadowTurn::claim(&SPY, home, &repo.project(), turns, None)?.context("claim spare slot")?;
+    let place = held.place();
+    let shadow_path = home.join("check-shadow.lock");
+    fs::write(&shadow_path, [place as u8])?;
+    let ino_before = fs::metadata(&shadow_path)?.ino();
+    let ro = File::options().read(true).open(&shadow_path)?;
+    let mut lease = ShadowLease::from_file(ro)?;
+    assert!(lease.is_some());
+    assert_eq!(try_shadow_place(home, turns)?, Some(place));
+    let slot_path = home.join(format!("check-{place}.lock"));
+    let slot_probe = File::options().read(true).write(true).open(&slot_path)?;
+    assert!(Lease::of(slot_probe)?.is_none());
+    let held = held.attach(&mut lease);
+    let released = held.release_now();
+    assert!(released.is_err());
+    assert!(lease.is_none());
+    assert_eq!(try_shadow_place(home, turns)?, None);
+    assert!(shadow_path.is_file());
+    assert_eq!(fs::metadata(&shadow_path)?.ino(), ino_before);
+    let slot_after = File::options().read(true).write(true).open(&slot_path)?;
+    assert!(Lease::of(slot_after)?.is_some());
+    assert!(try_shadow_lease(&SPY)?.is_some());
+    Ok(())
+}
+
+fn drop_fallback_once(repo: &Repo, home: &Path, turns: usize, readonly: bool) -> Result<()> {
+    assert!(home.is_absolute() && turns >= 1);
+    let held =
+        ShadowTurn::claim(&SPY, home, &repo.project(), turns, None)?.context("claim spare slot")?;
+    let place = held.place();
+    let shadow_path = home.join("check-shadow.lock");
+    fs::write(&shadow_path, [place as u8])?;
+    let ino_before = fs::metadata(&shadow_path)?.ino();
+    let file = if readonly {
+        File::options().read(true).open(&shadow_path)?
+    } else {
+        File::options().read(true).write(true).open(&shadow_path)?
+    };
+    let mut lease = ShadowLease::from_file(file)?;
+    assert!(lease.is_some());
+    assert_eq!(try_shadow_place(home, turns)?, Some(place));
+    let window_path = home.join("check-window.lock");
+    let _ = fs::remove_file(&window_path);
+    fs::create_dir(&window_path)?;
+    let slot_path = home.join(format!("check-{place}.lock"));
+    let ready = AtomicBool::new(false);
+    let shadow_free = std::thread::scope(|scope| -> Result<bool> {
+        let watcher = scope.spawn(|| -> Result<bool> {
+            let slot = File::options().read(true).write(true).open(&slot_path)?;
+            let shadow = File::options().read(true).open(&shadow_path)?;
+            ready.store(true, Ordering::Release);
+            slot.lock()?;
+            let free = shadow.try_lock().is_ok();
+            if free {
+                let _ = shadow.unlock();
+            }
+            let _ = slot.unlock();
+            Ok(free)
+        });
+        while !ready.load(Ordering::Acquire) {
+            std::thread::yield_now();
+        }
+        std::thread::sleep(Duration::from_millis(2));
+        let held = held.attach(&mut lease);
+        drop(held);
+        watcher.join().expect("drop fallback watcher panicked")
+    })?;
+    fs::remove_dir(&window_path)?;
+    assert!(shadow_free);
+    assert!(lease.is_none());
+    assert_eq!(try_shadow_place(home, turns)?, None);
+    assert!(shadow_path.is_file());
+    assert_eq!(fs::metadata(&shadow_path)?.ino(), ino_before);
+    let slot_after = File::options().read(true).write(true).open(&slot_path)?;
+    assert!(Lease::of(slot_after)?.is_some());
+    Ok(())
+}
+
+fn marker_clear_failure_and_drop_fallback() -> Result<()> {
+    let dir = tempdir()?;
+    let case = sample(Runtime::Python);
+    let repo = init(dir.path(), case)?;
+    let home = SPY.reset(MODE_NORMAL);
+    fs::create_dir_all(&home)?;
+    let turns = symbiote_engine::check_turns()?;
+    assert!(turns >= 1);
+    persistent_clear_failure_drops_shadow_lease(&repo, &home)?;
+    for _ in 0..20 {
+        drop_fallback_once(&repo, &home, turns, true)?;
+    }
+    drop_fallback_once(&repo, &home, turns, false)?;
+    assert!(try_shadow_lease(&SPY)?.is_some());
     let _ = fs::remove_dir_all(&home);
     Ok(())
 }

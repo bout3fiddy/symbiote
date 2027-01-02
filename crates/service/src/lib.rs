@@ -66,6 +66,16 @@ pub trait Host: Sync {
     fn leave(&self) -> Result<()>;
 }
 
+struct SignalDone(Arc<AtomicBool>);
+
+impl Drop for SignalDone {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Release);
+        assert!(self.0.load(Ordering::Acquire));
+        assert!(Arc::strong_count(&self.0) >= 1);
+    }
+}
+
 struct Service<'a, H> {
     repo: &'a Repo,
     settings: &'a Settings,
@@ -74,6 +84,7 @@ struct Service<'a, H> {
     shadow: Arc<ShadowSignal>,
     shadow_ended: Arc<AtomicBool>,
     shadow_done: Arc<AtomicBool>,
+    observer_done: Arc<AtomicBool>,
 }
 
 struct Watch<'a, S: SignIn> {
@@ -119,6 +130,7 @@ pub fn run<H: Host>(repo: &Repo, settings: &Settings, host: &H) -> Result<()> {
     let switching = Arc::new(AtomicBool::new(false));
     let shadow_ended = Arc::new(AtomicBool::new(false));
     let shadow_done = Arc::new(AtomicBool::new(settings.once));
+    let observer_done = Arc::new(AtomicBool::new(observer.is_none()));
     let service = Service {
         repo: &repo,
         settings,
@@ -127,6 +139,7 @@ pub fn run<H: Host>(repo: &Repo, settings: &Settings, host: &H) -> Result<()> {
         shadow: shadow_signal.clone(),
         shadow_ended: shadow_ended.clone(),
         shadow_done: shadow_done.clone(),
+        observer_done: observer_done.clone(),
     };
     let signal = notice::listen(&notice::socket(&settings.home, &repo))?;
     if settings.once {
@@ -153,7 +166,12 @@ impl<H: Host> Service<'_, H> {
     ) {
         assert!(!self.settings.once);
         assert!(!self.shadow_done.load(Ordering::Acquire));
+        assert_eq!(
+            self.observer_done.load(Ordering::Acquire),
+            observer.is_none()
+        );
         let stopped = move || is_over.load(Ordering::Relaxed) || self.stopped();
+        let observer_stop = move || stopped() || self.shadow_ended.load(Ordering::Acquire);
         let repo_ref = self.repo;
         let settings = self.settings;
         scope.spawn(move || {
@@ -169,7 +187,13 @@ impl<H: Host> Service<'_, H> {
             }
         });
         if let Some(mut observer) = observer {
-            scope.spawn(move || observer.run(&stopped));
+            let observer_done = self.observer_done.clone();
+            scope.spawn(move || {
+                let _done = SignalDone(observer_done);
+                observer.run(&observer_stop);
+            });
+        } else {
+            self.observer_done.store(true, Ordering::Release);
         }
         let target = (repo_ref, settings.runtime);
         let is_ready = move || !repo_ref.is_paused().unwrap_or(true);
@@ -290,11 +314,14 @@ impl<H: Host> Service<'_, H> {
 
     fn stop_shadow(&self) {
         self.shadow_ended.store(true, Ordering::SeqCst);
-        while !self.shadow_done.load(Ordering::Acquire) {
+        while !self.shadow_done.load(Ordering::Acquire)
+            || !self.observer_done.load(Ordering::Acquire)
+        {
             std::thread::sleep(SHADOW_LEAVE_POLL);
         }
         assert!(self.shadow_ended.load(Ordering::Acquire));
         assert!(self.shadow_done.load(Ordering::Acquire));
+        assert!(self.observer_done.load(Ordering::Acquire));
     }
 
     fn stopped(&self) -> bool {

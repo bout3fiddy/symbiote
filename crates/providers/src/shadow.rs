@@ -2,7 +2,6 @@ use crate::machine::{self, Copy, Machine, ShadowLease};
 use crate::sandbox::{Sandbox, Unavailable};
 use crate::verification::observed_with_secs;
 use anyhow::{Result, anyhow};
-use std::fs::File;
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -77,17 +76,20 @@ pub struct Shadow {
     worker: Option<JoinHandle<Result<bool>>>,
 }
 
-struct ShadowSandbox {
+struct ShadowSandbox<'a> {
     machine: &'static dyn Machine,
     name: String,
     is_ended: Arc<AtomicBool>,
-    lease_file: File,
+    lease: &'a mut Option<ShadowLease>,
 }
 
-impl Sandbox for ShadowSandbox {
+impl Sandbox for ShadowSandbox<'_> {
     fn run(&mut self, plan: &Plan, root: &Path) -> Result<Vec<u8>> {
         assert!(root.is_absolute());
         assert!(self.name.starts_with("temp-"));
+        if self.lease.is_none() {
+            return Err(Unavailable::BUSY.into());
+        }
         machine::spare_for(
             self.machine,
             plan,
@@ -95,7 +97,7 @@ impl Sandbox for ShadowSandbox {
             &self.name,
             SHADOW_TEST_SECS,
             &self.is_ended,
-            Some(&self.lease_file),
+            Some(self.lease),
         )
     }
 
@@ -135,8 +137,9 @@ pub fn start(
     let ended = is_ended.clone();
     let repo = repo.clone();
     let signal = signal.clone();
+    let mut lease = Some(lease);
     let worker = thread::spawn(move || {
-        let result = run_shadow(machine, &repo, &signal, &ended, &stop, &lease);
+        let result = run_shadow(machine, &repo, &signal, &ended, &stop, &mut lease);
         drop(lease);
         result
     });
@@ -260,7 +263,7 @@ fn run_shadow(
     signal: &Arc<ShadowSignal>,
     is_ended: &Arc<AtomicBool>,
     stop: &ShadowStop,
-    lease: &ShadowLease,
+    lease: &mut Option<ShadowLease>,
 ) -> Result<bool> {
     assert!(repo.state_dir.is_absolute());
     if !signal.is_ready() {
@@ -378,7 +381,7 @@ fn execute_reserved(
     repo: &Repo,
     signal: &Arc<ShadowSignal>,
     (is_ended, stop): (&Arc<AtomicBool>, &ShadowStop),
-    (lease, check_home, project): (&ShadowLease, &Path, &str),
+    (lease, check_home, project): (&mut Option<ShadowLease>, &Path, &str),
     (budget, prepared, copy_name): (&mut ShadowBudget, PreparedShadow, String),
 ) -> Result<bool> {
     let key = (prepared.row.run, prepared.row.verify_ms, prepared.row.seat);
@@ -395,37 +398,37 @@ fn execute_reserved(
         )?;
         return Ok(true);
     }
-    let lease_file = lease.try_clone_file()?;
-    let exec_ended = is_ended.clone();
-    let exec_name = copy_name.clone();
-    let exec = thread::spawn(move || {
-        let mut sandbox = ShadowSandbox {
-            machine,
-            name: exec_name,
-            is_ended: exec_ended,
-            lease_file,
-        };
-        let claim = Claim {
-            title: "shadow".into(),
-            probe: prepared.test,
-            ..Claim::default()
-        };
-        let tests = [(&claim, &prepared.plan.recipe)];
-        observed_with_secs(
-            &mut sandbox,
-            (&prepared.plan, &prepared.snapshot),
-            &tests,
-            prepared.patches,
-            Some(SHADOW_TEST_SECS),
-        )
+    let (cancel, joined) = thread::scope(|scope| {
+        let exec = scope.spawn(|| {
+            let mut sandbox = ShadowSandbox {
+                machine,
+                name: copy_name.clone(),
+                is_ended: is_ended.clone(),
+                lease,
+            };
+            let claim = Claim {
+                title: "shadow".into(),
+                probe: prepared.test,
+                ..Claim::default()
+            };
+            let tests = [(&claim, &prepared.plan.recipe)];
+            observed_with_secs(
+                &mut sandbox,
+                (&prepared.plan, &prepared.snapshot),
+                &tests,
+                prepared.patches,
+                Some(SHADOW_TEST_SECS),
+            )
+        });
+        let cancel = watch_execution(
+            (machine, repo, signal),
+            (is_ended, stop),
+            budget,
+            (&exec, &copy_name, started),
+        );
+        let joined = exec.join();
+        (cancel, joined)
     });
-    let cancel = watch_execution(
-        (machine, repo, signal),
-        (is_ended, stop),
-        budget,
-        (&exec, &copy_name, started),
-    );
-    let joined = exec.join();
     if !confirm_copy_gone(machine, &copy_name) {
         return Ok(false);
     }
@@ -483,7 +486,7 @@ fn watch_execution(
     (machine, repo, signal): (&'static dyn Machine, &Repo, &Arc<ShadowSignal>),
     (is_ended, stop): (&Arc<AtomicBool>, &ShadowStop),
     budget: &ShadowBudget,
-    (exec, copy_name, started): (&JoinHandle<Observed>, &str, Instant),
+    (exec, copy_name, started): (&thread::ScopedJoinHandle<'_, Observed>, &str, Instant),
 ) -> Option<ShadowCancel> {
     assert!(copy_name.starts_with("temp-"));
     let deadline_ms = SHADOW_TEST_SECS * 1000;
