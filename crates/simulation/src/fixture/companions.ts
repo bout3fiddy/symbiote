@@ -1,5 +1,5 @@
-import { facts_of, leads_of, wake_of } from './facts'
-import { bugs_by, stands_of } from './health'
+import { bug_at, facts_of, leads_of, wake_of } from './facts'
+import { bugs_by, given_up, stands_of } from './health'
 import { jam_of, log_of, rests_at, stops_at } from './queue'
 import { groups_of, held_of } from './ties'
 
@@ -22,7 +22,7 @@ const now = 1_800_000_000_000
 const hour = 3_600_000
 const run = (id: number, row: number, action: string, more = {}) => ({
   id, row, file: 'sum.ts', home: 'sum.ts', lens: '', started_ms: now - hour, finished_ms: now - 1, end: { kind: 'ready', said: '', bug: ['ready', 'Ready'] },
-  merged: false, with: [], title: `bug ${row}`, severity: 'high', story: null, test: null, hunt_usd: 0, noted: false, earlier: [],
+  merged: false, with: [], title: `bug ${row}`, severity: 'high', story: null, test: null, hunt_usd: 0, noted: false, earlier: [{ action: 'prove', started_ms: now - 2 * hour, ms: 1, result: 'reproduced', reason: null, model: null, usd: 0, tokens: 0 }],
   steps: [{ action, started_ms: now - hour, ms: 1, result: 'pending', reason: null, model: null, usd: 0, tokens: 0 }], ...more,
 })
 const row = (id: number, step: string, rests_until_ms?: number) => ({ id, run: 10 + id, step, is_over: false, found_ms: now - 2 * hour, title: `bug ${id}`, file: 'sum.ts', harm: 'high', rests_until_ms })
@@ -40,19 +40,23 @@ function views(facts: ReturnType<typeof facts_of>, ms: number) {
   const in_chunks = (is_going: boolean) => sum(chunks.filter((chunk) => chunk.is_going === is_going).map(({ bugs }) => bugs.length))
   const loose = (is_resting: boolean) => sum(groups.filter(({ key }) => (key === 'resting') === is_resting).map((group) => group.loose.length))
   const leads = leads_of(facts)
-  const cases = facts.yard.rows.map((each) => held_of(facts, each, leads.get(each.run ?? 0) ?? facts.every.find((one) => one.row === each.id)!, ms))
+  const cases = facts.yard.rows.filter(({ is_over }) => !is_over).map(({ run }) => {
+    const bug = bug_at(facts.bugs, run!)!
+    return { row: bug.row!.id, ...held_of(facts, bug.row, leads.get(run!) ?? bug.runs.at(-1)!, ms) }
+  })
   const pipeline: Seen = [sum(stops.map(({ bugs }) => bugs)) - waiting, waiting, rests_at(log, ms).length]
   const home: Seen = [in_chunks(true), in_chunks(false) + loose(false), loose(true)]
-  const bugs = tally([...new Map(stands.map(({ title, step, is_now }) => [title, { is_now, rests: step === 'resting' }])).values()])
-  return { all: [pipeline, home, bugs, tally(cases.map(({ is_going, rests }) => ({ is_now: is_going, rests })))], chunks: cases.map(({ chunk }) => chunk.length) }
+  const bugs = tally(stands.filter(({ step }) => step !== given_up).map(({ step, is_now }) => ({ is_now, rests: step === 'resting' })))
+  return { all: [pipeline, home, bugs, tally(cases.map(({ is_going, rests }) => ({ is_now: is_going, rests })))], chunks: cases.map(({ chunk }) => chunk.length), opened: cases.map(({ row, rests }) => [row, rests]) }
 }
 
-function seen(own: number | undefined, lead: number | undefined, active: number[], more: unknown[] = []) {
+function seen(own: number | undefined, lead: number | undefined, active: number[], more: unknown[] = [], same = {}) {
   const finished = active.length ? { finished_ms: null } : {}
+  const ahead = 'title' in same ? { ...same, with: [] } : { with: [12], ...finished }
   const over = run(13, 3, 'prove', { end: { kind: 'failed', said: '', bug: ['open', 'No fix yet'] } })
   over.steps[0]!.result = 'reproduced'
-  const runs = [run(11, 1, 'publish', { with: [12], ...finished }), run(12, 2, 'prove'), ...(more.length ? [over] : [])]
-  const facts = facts_of({ project: 'project', unread: [], disputes: [], code: null, map: null, active, runs: new Map(runs.map((each) => [each.id, each])), rows: [row(1, 'publish', lead), row(2, 'prove', own), ...more] } as never)
+  const runs = [run(11, 1, 'publish', ahead), run(12, 2, 'prove', same), ...(more.length ? [over] : [])]
+  const facts = facts_of({ project: 'project', unread: [], disputes: [], code: null, map: null, active, runs: new Map(runs.map((each) => [each.id, each])), rows: [{ ...row(1, 'publish', lead), ...same }, { ...row(2, 'prove', own), ...same }, ...more] } as never)
   const log = log_of(facts, now)
   const at = (ms: number) => {
     const stops = stops_at(log, ms)
@@ -72,5 +76,6 @@ const own = now + 2 * hour
 const over = { id: 3, is_over: true, outcome: 'no_repair', found_ms: now - 2 * hour, settled_ms: now - 1, harm: 'high', rests_until_ms: now + hour }
 console.log(JSON.stringify({
   busy: seen(own, undefined, [11]), ready: seen(own, undefined, []), parked: seen(undefined, now + hour, []), both: seen(own, now + hour, []), awake: seen(undefined, undefined, []),
-  stale: seen(undefined, now + hour, [11]), over: seen(undefined, undefined, [11], [over]),
+  stale: seen(undefined, now + hour, [11]), over: seen(undefined, undefined, [11], [over]), mixed: seen(own, undefined, [11], [over]),
+  twins: seen(undefined, own, [], [], { title: 'one title' }),
 }))

@@ -45,7 +45,6 @@ function waits_of(row: BugRow, stays: Stay[], is_taken: boolean, step: string, w
   if (run && row.is_over && (row.outcome === 'landed' || stays.at(-1)?.action === 'publish')) waits.push({ ...said, action: 'publish', from_ms, until_ms: row.settled_ms ?? from_ms })
   if (!row.is_over && !is_taken) wait(place(step), Math.min(from_ms, now), Infinity)
   if (!row.is_over && is_taken && woken_ms > now) rests.push({ ...said, run: last_run, step: place(step), from_ms: now, until_ms: woken_ms })
-  if (row.is_over && row.rests_until_ms) rests.push({ ...said, run: last_run, step: 'prove', from_ms: row.settled_ms ?? from_ms, until_ms: Infinity })
   return { waits, rests }
 }
 
@@ -85,8 +84,7 @@ export function log_of(facts: Facts, now: number): Log {
 
 export const landed_in = ({ landed }: Log, from: number, to: number) => landed.filter((ms) => ms > from && ms <= to).length
 
-export const rests_at = ({ rests }: Log, at: number) => rests.filter(covers(at)).sort((a, b) => wakes_ms(a) - wakes_ms(b))
-export const wakes_ms = ({ row, until_ms }: Rest) => (until_ms === Infinity ? row.rests_until_ms! : until_ms)
+export const rests_at = ({ rests }: Log, at: number) => rests.filter(covers(at)).sort((a, b) => a.until_ms - b.until_ms)
 
 export function stops_at({ waits, stays }: Pick<Log, 'waits' | 'stays'>, at: number): Stop[] {
   const [waiting, working] = [waits.filter(covers(at)).sort((a, b) => a.from_ms - b.from_ms), stays.filter(covers(at)).sort((a, b) => b.from_ms - a.from_ms)]

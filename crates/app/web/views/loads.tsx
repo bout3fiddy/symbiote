@@ -6,13 +6,13 @@ import { severity_names, severity_of } from '../health'
 import { root_of, to_inside, to_view } from '../links'
 import { Agent, Empty, Figure, Passenger, Row, State, Words } from '../parts'
 import type { Jam, Rest, Stop } from '../queue'
-import { jam_of, log_of, pile, rests_at, stops_at, wakes_ms } from '../queue'
+import { jam_of, log_of, pile, rests_at, stops_at } from '../queue'
 import type { Yard } from '../store'
 import { use_woken } from '../woken'
 
 const rests_most = 6
 export const named = (action: string) => (action === pile ? 'Piles' : step_names[action]!)
-const wakes_in = (rest: Rest, at: number) => (wakes_ms(rest) > at ? `in ${span(wakes_ms(rest) - at)}` : 'due now')
+const wakes_in = ({ until_ms }: Rest, at: number) => `in ${span(until_ms - at)}`
 
 export const link_of = ({ bugs, yard }: Facts, { run }: Rest) => (bug_at(bugs, run) ? to_inside('bug', run) : yard.runs.has(run) ? to_inside('run', run) : '')
 
@@ -34,7 +34,7 @@ export function Loads({ facts, stops, rests, jam, taken, places, at, lost, plays
   const queue = !waiting ? 'waiting' : jam.is_backed ? `waiting, ${jam.waiting} backed up before ${step}` : `waiting, most before ${step}`
   const learning = taken - stops.reduce((sum, stop) => sum + stop.working.length, 0)
   const crew = !taken && waiting ? 'nobody at work' : `at work${learning > 0 ? `, ${learning} on the rules` : ''}${places ? `, of ${many(places, 'place')}` : ''}`
-  const next = rests.find((rest) => wakes_ms(rest) > at) ?? rests[0]
+  const next = rests[0]
   const rest = <><Passenger size={18} harm="unrated" tired /><Figure tone="quiet" value={String(rests.length)} label={next ? `resting, next ${wakes_in(next, at)}` : 'resting'} /></>
   return (
     <div class="loads">

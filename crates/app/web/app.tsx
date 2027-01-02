@@ -11,16 +11,14 @@ import { follow, Pop } from './pop'
 import { enter, entered, root_of, to_outside } from './links'
 import { Empty, Mark, State, Switch, Tabs } from './parts'
 import type { Place } from './route'
-import { is_light, place_of, project_of, whole_of } from './route'
+import { is_light, moved_to, place_of, project_of, tab_of, whole_of } from './route'
 import { span } from './facts'
 import { ask, dig, lost, minute_ms, start, useClock, useWake, useYards, want } from './store'
 import { Cut, Landing, Opening } from './views/loads'
 import { Now } from './views/now'
 
 type Rest = typeof import('./views/rest')
-type Tab = 'Home' | 'Now' | 'Invariants' | 'Bugs'
 
-const tab_of: Record<string, Tab> = { home: 'Home', now: 'Now', file: 'Home', invariants: 'Invariants', invariant: 'Invariants', bugs: 'Bugs', bug: 'Bugs', run: 'Now' }
 const again_ms = 5000
 const build = new URL(import.meta.url).searchParams.get('v') ?? ''
 const way = { build, kept: () => sessionStorage, reach: (cut: AbortController) => ask('/api/projects', cut), reload: () => location.reload() }
@@ -39,7 +37,7 @@ function useRoute(): Place {
       spots.set(hash, scrollY)
       hash = location.hash
       const next = read()
-      if (next[0]) last = [last[0] || entered(), last[1], last[2], last[3]]
+      if (next[0]) last = [last[0] || entered(), last[1], last[2], last[3], last[4]]
       if (next.slice(0, 3).join('/') === last.slice(0, 3).join('/')) {
         last = next
         return go(next)
@@ -90,7 +88,7 @@ function Body({ all: { Bugs, BugView, FileView, Home, Invariants, InvariantView,
 function App() {
   const { names, yards, here, heard_ms } = useYards()
   const at = useRoute()
-  const [asked, view, rest, inside] = at
+  const [, view, rest, inside] = at
   const size = useSize()
   const [all, bring] = useState<Rest | null>(null)
   const [is_cut, cut] = useState(false)
@@ -114,7 +112,8 @@ function App() {
   enter(project)
   useEffect(() => {
     document.title = project ? `${project}, Symbiote` : 'Symbiote'
-    if (names && asked && !names.includes(asked) && tab_of[asked]) location.replace(`${root_of(names[0]!)}${location.hash.slice(1)}`)
+    const moved = moved_to(location.hash, names ?? [])
+    if (moved) location.replace(moved)
     else if (names) want(project ? [project] : names)
   }, [project, names])
   useEffect(() => {

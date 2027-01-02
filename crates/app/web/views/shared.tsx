@@ -47,7 +47,7 @@ export function BugRows({ bugs, now, area_of }: { bugs: Bug[]; now: number; area
 
 export function OpenRows({ bugs, facts, now }: { bugs: Open[]; facts: Facts; now: number }) {
   const link = (bug: Open) => (bug.is_proven ? to_inside('bug', bug.id) : bug.run ? to_run(bug.run) : '')
-  return <div class="list">{bugs.map((b, k) => <Row key={`${b.is_proven} ${b.id}`} href={link(b)} title={short(b.title, 140)} note={`${b.file ? `${base(b.file)}, ` : ''}${b.step === resting && b.until_ms ? (b.until_ms > now ? `wakes in ${span(b.until_ms - now)}` : 'due now') : ago(b.first_ms, now)}`} end={<State kind={b.is_proven ? b.severity : 'claimed'} word={b.is_proven ? '' : severity_names[b.severity]} />} last={k === bugs.length - 1} />)}</div>
+  return <div class="list">{bugs.map((b, k) => <Row key={`${b.is_proven} ${b.id}`} href={link(b)} title={short(b.title, 140)} note={`${b.file ? `${base(b.file)}, ` : ''}${b.until_ms ? `wakes in ${span(b.until_ms - now)}` : ago(b.first_ms, now)}`} end={<State kind={b.is_proven ? b.severity : 'claimed'} word={b.is_proven ? '' : severity_names[b.severity]} />} last={k === bugs.length - 1} />)}</div>
 }
 
 export function Stands({ stands, now, chosen = '', children }: { stands: Open[]; now: number; chosen?: string; children?: ComponentChildren }) {

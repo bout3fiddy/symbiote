@@ -47,17 +47,22 @@ fn crossed(said: &Value) {
 
 fn lands(said: &Value) {
     let opened = &said["opened"];
-    let links = json!(["#/solo/now//bug%3A1", "#/solo/now"]);
-    for case in 0..3 {
+    let links = json!(["#/solo///run%3A1", "#/solo"]);
+    for case in 0..4 {
         let found = &opened[case];
         assert_eq!(found["first"], json!(["solo", "now", 0]), "not on Now");
+        assert_eq!(found["inside"], found["first"], "a run asks for more");
+        assert_eq!(found["outside"], found["first"], "closing asks for more");
         assert_eq!(found["light"], json!(["/api/start"]), "more is asked");
-        assert_eq!(found["links"], links, "a bug leaves the page it is on");
+        assert_eq!(found["links"], links, "a run leaves the page it is on");
         assert_eq!(found["home"], json!(["solo", "home", 1]));
         assert_eq!(found["shown"], json!([false, 2]), "Home has no history");
         assert_eq!(found["back"], json!(["solo", "now", 1]), "asked twice");
     }
-    let many = &opened[3];
+    assert_eq!(opened[4]["first"], json!(["solo", "home", 1]));
+    let moved = json!(["#/solo/performance", "", "", "#/solo/bugs/open", "", ""]);
+    assert_eq!(said["moved"], moved, "an old address leads nowhere");
+    let many = &opened[5];
     assert_eq!(many["first"], json!(["", "now", 2]), "the list is not full");
     let views = json!([
         ["home", 1, 1],
@@ -67,6 +72,9 @@ fn lands(said: &Value) {
         ["now", 0, 1],
         ["now", 0, 0],
         ["now", 0, 1],
+        ["now", 1, 1],
+        ["now", 0, 0],
+        ["now", 0, 0],
         ["now", 1, 1]
     ]);
     assert_eq!(said["views"], views, "a page asks for the wrong data");
@@ -130,6 +138,8 @@ fn companions() -> Result<()> {
     assert_eq!(now("awake"), (json!([1, 2]), json!([])));
     assert_eq!(said["awake"]["now"]["is_backed"], true);
     agreed(&said);
+    settled(&said);
+    twins(&said["twins"]);
     Ok(())
 }
 
@@ -139,6 +149,7 @@ fn agreed(said: &Value) {
         ("busy", [1, 0, 1], [2, 0, 0], [1, 0]),
         ("ready", [0, 1, 1], [0, 2, 0], [1, 0]),
         ("parked", [0, 0, 2], [0, 2, 0], [0, 0]),
+        ("mixed", [1, 0, 1], [2, 0, 0], [1, 0]),
     ] {
         let shown = &said[case]["shown"];
         for (at, seen, made) in [(0, now, 3), (1, now, 3), (2, woken, 6)] {
@@ -152,13 +163,43 @@ fn agreed(said: &Value) {
     for (case, seen) in [
         ("awake", [0, 2, 0]),
         ("stale", [2, 0, 0]),
-        ("over", [2, 0, 1]),
+        ("over", [2, 0, 0]),
     ] {
         let all = json!([seen, seen, seen, seen]);
         assert_eq!(
             said[case]["shown"][0]["all"], all,
             "{case}: the views differ"
         );
+    }
+}
+
+fn settled(said: &Value) {
+    assert!(said.is_object());
+    for (case, resting, wakes) in [
+        ("over", json!([]), &Value::Null),
+        ("mixed", json!([2]), &said["busy"]["wakes"]),
+    ] {
+        let found = &said[case];
+        assert_eq!(found["now"]["resting"], resting, "a settled bug rests");
+        assert_eq!(found["later"]["resting"], json!([]), "it never wakes");
+        assert_eq!(&found["wakes"], wakes, "a settled bug wakes the page");
+        let stands = found["stands"].as_array();
+        assert!(stands.is_some_and(|all| all.contains(&json!("stopped"))));
+    }
+}
+
+fn twins(twins: &Value) {
+    assert!(twins.is_object());
+    for (at, seen, rests) in [
+        (0, [0, 1, 1], [true, false]),
+        (1, [0, 1, 1], [true, false]),
+        (2, [0, 2, 0], [false, false]),
+    ] {
+        let shown = &twins["shown"][at];
+        let all = json!([seen, seen, seen, seen]);
+        assert_eq!(shown["all"], all, "one title for two bugs at {at}");
+        let opened = json!([[1, rests[0]], [2, rests[1]]]);
+        assert_eq!(shown["opened"], opened, "the wrong bug opens at {at}");
     }
 }
 

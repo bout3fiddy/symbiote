@@ -16,10 +16,10 @@ export const fn_token = (path: string, fn: { name: string; line: number }) => `$
 const spot = () => location.hash.split('/').slice(1, 4)
 export const to_inside = (kind: Inside, id: string | number) => {
   const [name = '', view = '', rest = ''] = spot()
-  return `#/${name || encodeURIComponent(project)}/${view || 'now'}/${rest}/${encodeURIComponent(`${kind}:${id}`)}`
+  return `#/${name || encodeURIComponent(project)}/${view}/${rest}/${encodeURIComponent(`${kind}:${id}`)}`
 }
 export const to_outside = () => {
   const [name = '', view = '', rest = ''] = spot()
-  return `#/${name}/${view || 'now'}${rest ? `/${rest}` : ''}`
+  return `#/${[name || encodeURIComponent(project), view, rest].filter(Boolean).join('/')}`
 }
 export const api = (path: string, asked: string) => `/api/${path}?project=${encodeURIComponent(project)}&${asked}`
