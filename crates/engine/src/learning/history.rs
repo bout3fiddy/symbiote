@@ -16,15 +16,51 @@ const OPEN: &str =
             UNION SELECT own FROM carried WHERE lead IN (SELECT value FROM json_each('VISIBLE')))
     ) ORDER BY id DESC";
 
+#[derive(Default)]
+pub(crate) struct Ask {
+    pub(crate) need: f64,
+    pub(crate) harm: Severity,
+    pub(crate) own_runs: BTreeSet<u64>,
+    pub(crate) own_bugs: BTreeSet<u64>,
+}
+
+impl Ask {
+    fn skips(&self, trace: &Trace) -> bool {
+        assert!(trace.run.id > 0);
+        let matches = self.own_runs.contains(&trace.run.id)
+            || trace
+                .run
+                .bug
+                .is_some_and(|bug| self.own_bugs.contains(&bug));
+        assert!(!matches || !self.own_runs.is_empty() || !self.own_bugs.is_empty());
+        trace.finished_ms.is_none() && matches
+    }
+}
+
 impl Repo {
-    pub(crate) fn rank(&self, plan: &mut crate::Plan, need: f64, harm: Severity) -> Result<()> {
+    pub(crate) fn rank(
+        &self,
+        plan: &mut crate::Plan,
+        need: f64,
+        harm: Severity,
+        (lead, members): (&Trace, &[Trace]),
+    ) -> Result<()> {
         let policy = Guidance {
             learning: plan.advice.learning,
             starts: self.guidance(None)?.starts,
             ..Guidance::default()
         };
         assert!(need.is_finite());
-        let history = self.history(&policy, (need, harm), None)?;
+        let all = std::iter::once(lead).chain(members);
+        let own_runs = all.clone().map(|trace| trace.run.id).collect();
+        let own_bugs = all.filter_map(|trace| trace.run.bug).collect();
+        let ask = Ask {
+            need,
+            harm,
+            own_runs,
+            own_bugs,
+        };
+        let history = self.history(&policy, ask, None)?;
         (plan.standings, plan.economy) = (history.standings, history.economy);
         plan.standings.pressed(need);
         assert!(policy.learning || plan.standings.rows().next().is_none());
@@ -34,7 +70,7 @@ impl Repo {
     pub(crate) fn history(
         &self,
         policy: &Guidance,
-        (need, harm): (f64, Severity),
+        ask: Ask,
         current: Option<&Base>,
     ) -> Result<History> {
         let mut history = History::default();
@@ -62,7 +98,7 @@ impl Repo {
                 return;
             }
             seed += trace.run.id + trace.stages.len() as u64;
-            episodes.record(&trace, &history.proven, now_ms, need);
+            episodes.record(&trace, &history.proven, now_ms, ask.need, ask.skips(&trace));
             if rows.is_some() {
                 let hunt = trace.unpaid_hunt(&reported, now_ms);
                 survey.record(&trace, hunt, now_ms);
@@ -85,8 +121,8 @@ impl Repo {
         let empty = BTreeMap::new();
         let starts = policy.starts.get(&Action::Repair).unwrap_or(&empty);
         let rate = episodes.points_per_usd();
-        history.economy = Economy::new(episodes.runs, starts, Some(seed), harm);
-        history.standings.priced(rate, harm);
+        history.economy = Economy::new(episodes.runs, starts, Some(seed), ask.harm);
+        history.standings.priced(rate, ask.harm);
         let weigh = |added_ms| weight(now_ms.saturating_sub(added_ms));
         history.proven.rate(&mut history.standings, weigh);
         assert!(trace_count as u64 <= journal::WINDOW_MAX);

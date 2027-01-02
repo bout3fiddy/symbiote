@@ -1,10 +1,12 @@
 use super::Proven;
-use crate::{Meter, Trace, journal::Stage, line::AGENT};
+use crate::{Meter, Trace, acceptance::Verified, journal::Stage, line::AGENT};
 use std::collections::{BTreeMap, BTreeSet};
-use symbiote_core::economy::{Episode, TURNS_MAX, Turn, UNTRIED, price};
+use symbiote_core::economy::{Episode, TURNS_MAX, Turn, UNTRIED, load, price};
 use symbiote_core::{
-    Action, HARNESS_EPOCH,
+    Action, HARNESS_EPOCH, Outcome,
+    accept::Gate,
     knobs::Effort,
+    pile::LISTED_MAX,
     standing::{pressure, weight},
 };
 
@@ -18,7 +20,14 @@ pub(crate) struct Episodes {
 }
 
 impl Episodes {
-    pub(crate) fn record(&mut self, trace: &Trace, proven: &Proven, now_ms: u64, need: f64) {
+    pub(crate) fn record(
+        &mut self,
+        trace: &Trace,
+        proven: &Proven,
+        now_ms: u64,
+        need: f64,
+        skip: bool,
+    ) {
         assert!(self.runs.last().is_none_or(|newer| newer.id > trace.run.id));
         if let Some(bug) = trace.run.bug {
             let refusals = trace.refusals();
@@ -26,10 +35,11 @@ impl Episodes {
                 self.runs[at].refused += refusals;
             }
         }
-        let Some(end) = trace.finished_ms else { return };
-        let age = weight(now_ms.saturating_sub(end));
+        if skip {
+            return;
+        }
         let pressure = pressure(need);
-        let Some((mut run, usual)) = trace.episode((age, pressure), proven) else {
+        let Some((mut run, usual)) = trace.episode((now_ms, pressure), proven) else {
             return;
         };
         if let Some(id) = trace.run.bug.filter(|_| trace.run.undo.is_none()) {
@@ -83,8 +93,18 @@ impl Meter {
 
 struct Drafts {
     collect: bool,
+    is_open: bool,
     is_told: bool,
     is_landed: bool,
+    gate_failed: bool,
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum Approval {
+    #[default]
+    None,
+    Valid,
+    Invalid,
 }
 
 impl Trace {
@@ -98,16 +118,56 @@ impl Trace {
         let is_lost = self.outcome.is_some_and(symbiote_core::bug::rests);
         let collect = is_ours && !fate.is_false;
         let is_told = collect && (is_landed || is_lost || fate.is_broken);
+        let is_open = matches!(self.outcome, None | Some(Outcome::Ready));
+        let gate_failed = proven.gate_failed.get(&self.run.id).is_some_and(|head| {
+            self.run
+                .proposal
+                .as_ref()
+                .is_none_or(|proposal| proposal.commit == *head)
+        }) || self
+            .delivery
+            .as_ref()
+            .is_some_and(|receipt| receipt.gate == Gate::Failed);
         assert!(!is_told || is_ours);
         assert!(!is_landed || !fate.is_false);
         Drafts {
             collect,
+            is_open,
             is_told,
             is_landed,
+            gate_failed,
         }
     }
 
-    fn episode(&self, (weight, pressure): (f64, f64), proven: &Proven) -> Option<(Episode, f64)> {
+    fn observed_ms(&self, tally: &TurnTally, waits: bool) -> u64 {
+        let observed = if let Some(end) = self.finished_ms {
+            let late = (self.outcome == Some(Outcome::Ready))
+                .then(|| self.late_decisive_ms(end))
+                .flatten();
+            end.max(late.unwrap_or(0))
+        } else if waits {
+            tally.approved_ms.unwrap_or(self.started_ms)
+        } else if tally.refused > 0 {
+            tally.refused_ms.unwrap_or(self.started_ms)
+        } else {
+            self.started_ms
+        };
+        assert!(observed > 0 || self.started_ms == 0);
+        assert!(self.finished_ms.is_none_or(|end| observed >= end));
+        observed
+    }
+
+    fn late_decisive_ms(&self, after: u64) -> Option<u64> {
+        assert_eq!(self.outcome, Some(Outcome::Ready));
+        assert!(self.finished_ms == Some(after));
+        self.prior_attempts
+            .iter()
+            .filter(|stage| stage.started_ms > after && stage.is_decisive())
+            .map(Stage::ended_ms)
+            .max()
+    }
+
+    fn episode(&self, (now_ms, pressure): (u64, f64), proven: &Proven) -> Option<(Episode, f64)> {
         if self.harness_epoch < HARNESS_EPOCH {
             return None;
         }
@@ -122,24 +182,36 @@ impl Trace {
         };
         for stage in stages {
             tally.add(stage);
+            tally.judge(stage);
         }
-        if let Some(last) = tally
-            .turns
-            .last_mut()
-            .filter(|_| drafts.is_told || !tally.is_refused)
-        {
-            last.cost += tally.pending;
+        let waits = drafts.collect
+            && !drafts.is_told
+            && drafts.is_open
+            && tally.approval == Approval::Valid
+            && !drafts.gate_failed;
+        if let Some(last) = tally.turns.last_mut() {
+            if drafts.is_told || !tally.is_refused {
+                last.cost += tally.pending;
+            }
+            if waits {
+                last.waiting = true;
+            }
         }
-        if !drafts.is_told {
+        if !drafts.is_told && !waits {
             tally.turns.truncate(tally.refused);
         }
+        if self.finished_ms.is_none() {
+            (tally.spent, tally.minutes) = (0.0, 0.0);
+        }
+        let observed = self.observed_ms(&tally, waits).min(now_ms);
+        let age = weight(now_ms.saturating_sub(observed));
         assert!(drafts.collect || tally.turns.is_empty());
         assert!(tally.turns.iter().all(|turn| turn.cost.is_finite()));
         let usual = price(tally.spent, tally.minutes);
         Some((
             Episode {
                 id: self.run.id,
-                weight,
+                weight: age,
                 points: u64::from(drafts.is_landed) * tally.harm.quarters(),
                 end: drafts.is_told.then_some(drafts.is_landed),
                 cost: price(tally.spent * pressure, tally.minutes),
@@ -161,6 +233,9 @@ struct TurnTally {
     refused: usize,
     word: Option<Effort>,
     is_refused: bool,
+    approval: Approval,
+    refused_ms: Option<u64>,
+    approved_ms: Option<u64>,
     pending: f64,
     spent: f64,
     minutes: f64,
@@ -178,12 +253,50 @@ fn stalled_writer(bill: &Meter) -> Option<&String> {
 }
 
 impl TurnTally {
+    fn open_turn(&mut self, writer: &String, bill: &Meter, stage: &Stage, band: Option<u8>) {
+        assert!(!writer.is_empty());
+        let is_same = |last: &Turn| !self.is_refused && last.writer == *writer;
+        if !self.turns.last().is_some_and(is_same) && self.turns.len() < TURNS_MAX {
+            let stands_in = !std::mem::take(&mut self.is_refused) && !self.turns.is_empty();
+            self.turns.push(Turn {
+                writer: writer.clone(),
+                harm: self.harm,
+                effort: bill.level(),
+                word: self.word,
+                cost: 0.0,
+                stands_in,
+                load: band,
+                draft_at_ms: stage.started_ms,
+                ..Turn::default()
+            });
+        } else if stage.is_draft()
+            && let Some(turn) = self.turns.last_mut()
+        {
+            turn.draft_at_ms = stage.started_ms;
+            if band.is_some() {
+                turn.load = band;
+            }
+        }
+        assert!(self.turns.len() <= TURNS_MAX);
+    }
+
+    fn clear_approval(&mut self, state: Approval) {
+        assert!(state != Approval::Valid);
+        self.approval = state;
+        self.approved_ms = None;
+        assert!(self.approved_ms.is_none());
+    }
+
     fn add(&mut self, stage: &Stage) {
         assert!(self.pressure > 0.0);
+        assert!(stage.meter.way_reports.len() <= LISTED_MAX);
         if stage.action == Action::Judge && stage.result == "approved" {
             self.word = stage.meter.effort;
         }
         let mut active = stage.action != Action::Repair;
+        let band = (stage.action == Action::Repair)
+            .then(|| load(stage.meter.way_reports.len()))
+            .flatten();
         let bills = stage.meter.bills();
         let time = stage.minutes();
         self.minutes += time;
@@ -199,19 +312,8 @@ impl TurnTally {
                 .writer()
                 .filter(|_| self.collect && stage.is_draft())
                 .or(stalled);
-            let is_same = |last: &Turn| !self.is_refused && Some(&last.writer) == writer;
-            if let Some(writer) = writer.filter(|_| !self.turns.last().is_some_and(is_same))
-                && self.turns.len() < TURNS_MAX
-            {
-                let stands_in = !std::mem::take(&mut self.is_refused) && !self.turns.is_empty();
-                self.turns.push(Turn {
-                    writer: writer.clone(),
-                    harm: self.harm,
-                    effort: bill.level(),
-                    word: self.word,
-                    cost: 0.0,
-                    stands_in,
-                });
+            if let Some(writer) = writer {
+                self.open_turn(writer, bill, stage, band);
             }
             let usd = bill.charged().unwrap_or_default() as f64 / 1e9;
             self.spent += usd;
@@ -233,12 +335,70 @@ impl TurnTally {
                 turn.cost += cost;
             }
         }
-        if stage.is_refusal() {
-            self.is_refused = true;
-            self.refused = self.turns.len();
-        }
         assert!(self.turns.len() <= TURNS_MAX);
+    }
+
+    fn judge(&mut self, stage: &Stage) {
+        let ended = stage.ended_ms();
+        let is_shared = stage.meter.reason.as_deref() == Some("shared_piece");
+        match stage.action {
+            Action::Repair => self.clear_approval(Approval::None),
+            Action::Verify => {
+                let bad_res = matches!(
+                    &*stage.result,
+                    "checks_failed" | "probe_failed" | "rejected"
+                );
+                let bad_ver = matches!(
+                    stage.meter.verified.as_deref(),
+                    Some(Verified::Refused | Verified::Broken)
+                );
+                if is_shared || bad_res || bad_ver {
+                    self.clear_approval(Approval::Invalid);
+                }
+            }
+            Action::Review if stage.is_refusal() => {
+                self.clear_approval(Approval::Invalid);
+                self.is_refused = true;
+                self.refused = self.turns.len();
+                self.refused_ms = Some(self.refused_ms.unwrap_or(0).max(ended));
+                if let Some(turn) = self.turns.last_mut() {
+                    turn.worse = Some(stage.meter.reason.as_deref() == Some("regression"));
+                }
+            }
+            Action::Review if stage.result == "approved" && !is_shared => {
+                if let Some(turn) = self.turns.last_mut() {
+                    turn.was_approved = true;
+                }
+                self.approval = Approval::Valid;
+                self.approved_ms = Some(self.approved_ms.unwrap_or(0).max(ended));
+            }
+            Action::Review => {
+                let bad = matches!(
+                    &*stage.result,
+                    "invalid_probe" | "wrong_invariant" | "sources_disagree"
+                );
+                if is_shared || bad {
+                    self.clear_approval(Approval::Invalid);
+                }
+            }
+            Action::Prove if !self.turns.is_empty() => {
+                let open = matches!(
+                    &*stage.result,
+                    "reproduced"
+                        | "pending"
+                        | "error"
+                        | "interrupted"
+                        | "invalid_probe"
+                        | "inconsistent"
+                );
+                if !open {
+                    self.clear_approval(Approval::Invalid);
+                }
+            }
+            _ => {}
+        }
         assert!(self.refused <= self.turns.len());
+        assert!(self.approval != Approval::Valid || self.approved_ms.is_some());
     }
 }
 
@@ -247,6 +407,21 @@ impl Stage {
         let is_draft = self.action == Action::Repair && self.is_done();
         assert!(!is_draft || self.duration_ms.is_some());
         is_draft
+    }
+
+    fn is_decisive(&self) -> bool {
+        assert!(!self.result.is_empty());
+        assert!(self.started_ms > 0);
+        self.is_done() && matches!(self.action, Action::Verify | Action::Review | Action::Prove)
+    }
+
+    fn ended_ms(&self) -> u64 {
+        assert!(self.started_ms > 0);
+        let ended = self
+            .started_ms
+            .saturating_add(self.duration_ms.unwrap_or(0));
+        assert!(ended >= self.started_ms);
+        ended
     }
 
     pub(crate) fn writers(&self) -> impl Iterator<Item = (&String, Effort)> {

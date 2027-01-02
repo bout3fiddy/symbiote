@@ -1,10 +1,12 @@
-use crate::{Severity, bug::NANO_USD_MAX, knobs::Effort, pace};
+use crate::{Severity, bug::NANO_USD_MAX, knobs::Effort, pace, pile::LISTED_MAX};
+use std::collections::BTreeMap;
 
 pub const EPISODES_MAX: usize = 4096;
 pub const TURNS_MAX: usize = 64;
 const ROUND_LAST: usize = Severity::High.rounds() as usize - 1;
 pub const UNTRIED: f64 = Severity::Medium.quarters() as f64 * 1e9 / NANO_USD_MAX as f64;
 const PLACE_USD_HOUR: f64 = pace::USD_HOUR / pace::AT_ONCE as f64;
+const LOO_MIN_WEIGHT: f64 = 1e-12;
 
 const _: () = assert!(ROUND_LAST > 0 && ROUND_LAST < TURNS_MAX);
 
@@ -16,6 +18,11 @@ pub struct Turn {
     pub harm: Severity,
     pub cost: f64,
     pub stands_in: bool,
+    pub load: Option<u8>,
+    pub worse: Option<bool>,
+    pub waiting: bool,
+    pub was_approved: bool,
+    pub draft_at_ms: u64,
 }
 
 #[derive(Clone, Debug)]
@@ -41,13 +48,21 @@ impl Episode {
         })
     }
 
-    fn step(&self, at: usize) -> (f64, Option<bool>) {
+    fn step(&self, at: usize) -> (f64, Option<bool>, usize) {
         assert!(at < self.turns.len());
         let later = &self.turns[at + 1..];
         let end = at + 1 + later.iter().take_while(|turn| turn.stands_in).count();
         let cost: f64 = self.turns[at..end].iter().map(|turn| turn.cost).sum();
         assert!(end <= self.turns.len() && cost >= 0.0);
-        (cost, self.end.filter(|_| end == self.turns.len()))
+        (cost, self.end.filter(|_| end == self.turns.len()), end)
+    }
+
+    pub(super) fn is_waiting(&self, at: usize) -> bool {
+        assert!(at < self.turns.len());
+        let (_, settled, end) = self.step(at);
+        let waiting = settled.is_none() && end == self.turns.len() && self.turns[end - 1].waiting;
+        assert!(!waiting || self.end.is_none());
+        waiting
     }
 }
 
@@ -57,11 +72,66 @@ pub(super) struct Mean {
     pub(super) weight: f64,
 }
 
+#[derive(Clone, Debug, Default, PartialEq)]
+struct After {
+    sum: f64,
+    weight: f64,
+    by_run: BTreeMap<u64, (u64, f64, f64)>,
+    by_draft: BTreeMap<u64, (f64, f64)>,
+}
+
+impl After {
+    fn add(&mut self, run: u64, draft_at_ms: u64, value: f64, weight: f64) {
+        assert!(value.is_finite());
+        assert!(weight.is_finite() && weight >= 0.0);
+        if weight == 0.0 {
+            return;
+        }
+        let weighted = value * weight;
+        self.sum += weighted;
+        self.weight += weight;
+        let prior = self.by_run.insert(run, (draft_at_ms, weighted, weight));
+        assert!(prior.is_none());
+        if draft_at_ms > 0 {
+            let entry = self.by_draft.entry(draft_at_ms).or_default();
+            entry.0 += weighted;
+            entry.1 += weight;
+        }
+    }
+
+    fn without(&self, run: u64, draft_at_ms: u64, prior: f64, ceiling: f64) -> f64 {
+        assert!(prior.is_finite() && ceiling.is_finite());
+        let (mut sum, mut weight) = (self.sum, self.weight);
+        if draft_at_ms > 0
+            && let Some(&(sub_sum, sub_w)) = self.by_draft.get(&draft_at_ms)
+        {
+            sum -= sub_sum;
+            weight -= sub_w;
+        }
+        if let Some(&(own_draft, own_sum, own_w)) = self.by_run.get(&run)
+            && (draft_at_ms == 0 || own_draft != draft_at_ms)
+        {
+            sum -= own_sum;
+            weight -= own_w;
+        }
+        let value = if weight > LOO_MIN_WEIGHT {
+            ((prior + sum) / (1.0 + weight)).min(ceiling)
+        } else {
+            prior
+        };
+        assert!(value.is_finite() && value <= ceiling);
+        value
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Books {
     pub lambda: f64,
     pub harm: Severity,
     rounds: Vec<Mean>,
+    loads: BTreeMap<(usize, u8), Mean>,
+    after: BTreeMap<(usize, bool), After>,
+    kept: Mean,
     first_cost: Mean,
 }
 
@@ -94,20 +164,32 @@ impl Mean {
             self.value += (value - self.value) * (weight / self.weight);
         }
     }
+
+    pub(super) fn prior(self, prior: f64, weight: f64) -> f64 {
+        assert!(prior.is_finite());
+        assert!(weight.is_finite() && weight > 0.0);
+        (prior * weight + self.value * self.weight) / (weight + self.weight)
+    }
 }
 
 impl Books {
     pub fn new(runs: &[Episode], harm: Severity) -> Self {
         assert!(runs.len() <= EPISODES_MAX);
-        let (mut landed, mut cost) = (0.0, 0.0);
-        let mut rounds = 0;
+        let (mut landed, mut cost, mut rounds) = (0.0, 0.0, 0);
+        let mut kept = Mean::default();
         for run in runs {
             assert!(run.turns.len() <= TURNS_MAX);
             assert!((0.0..=1.0).contains(&run.weight));
-            landed += run.weight * run.points as f64;
             assert!(run.cost.is_finite() && run.cost >= 0.0);
             assert!(run.debt.is_finite() && run.debt >= 0.0);
+            assert!(run.end.is_none() || run.turns.iter().all(|turn| !turn.waiting));
+            landed += run.weight * run.points as f64;
             cost += run.weight * run.cost;
+            if let Some(won) = run.end
+                && run.turns.iter().any(|turn| turn.was_approved)
+            {
+                kept.add(f64::from(won), run.weight);
+            }
             if let Some((_, last, _)) = run.rounds().last() {
                 rounds = rounds.max(last + 1);
             }
@@ -121,32 +203,90 @@ impl Books {
                 UNTRIED
             },
             rounds: vec![Mean::default(); rounds],
+            loads: BTreeMap::new(),
+            after: BTreeMap::new(),
+            kept,
             first_cost: Mean::default(),
         };
         for round in (0..rounds).rev() {
-            let (mut mean, mut ended) = (Mean::default(), 0.0);
-            for run in runs {
-                for (at, current, turn) in run.rounds() {
-                    if turn.stands_in || current != round {
-                        continue;
-                    }
-                    if round == 0 {
-                        books.first_cost.add(turn.cost, run.weight);
-                    }
-                    mean.add(books.left(run, at), run.weight);
-                    if run.step(at).1.is_some() {
-                        ended += run.weight;
-                    }
-                }
+            if round < ROUND_LAST {
+                books.collect_after(runs, round);
             }
-            if round == ROUND_LAST && ended > 0.0 {
-                let scale = (mean.weight / ended).min(TURNS_MAX as f64);
-                mean.value = (mean.value * scale).min(books.harm.quarters() as f64);
-            }
-            books.rounds[round] = mean;
+            books.fill_round(runs, round);
         }
+        books.fill_loads(runs);
         assert!(books.lambda.is_finite() && books.lambda > 0.0);
         books
+    }
+
+    fn collect_after(&mut self, runs: &[Episode], round: usize) {
+        assert!(round < ROUND_LAST);
+        for run in runs {
+            for (at, current, turn) in run.rounds() {
+                if turn.stands_in || current != round {
+                    continue;
+                }
+                let (_, settled, end) = run.step(at);
+                if settled.is_some() || run.is_waiting(at) || end == run.turns.len() {
+                    continue;
+                }
+                assert!(!run.turns[end].stands_in);
+                let Some(worse) = run.turns[at..end].iter().rev().find_map(|t| t.worse) else {
+                    continue;
+                };
+                let draft = run.turns[end - 1].draft_at_ms;
+                let next_left = self.left(run, end);
+                self.after
+                    .entry((round, worse))
+                    .or_default()
+                    .add(run.id, draft, next_left, run.weight);
+            }
+        }
+    }
+
+    fn fill_round(&mut self, runs: &[Episode], round: usize) {
+        assert!(round < self.rounds.len());
+        let (mut mean, mut ended) = (Mean::default(), 0.0);
+        for run in runs {
+            for (at, current, turn) in run.rounds() {
+                if turn.stands_in || current != round {
+                    continue;
+                }
+                if round == 0 {
+                    self.first_cost.add(turn.cost, run.weight);
+                }
+                mean.add(self.left(run, at), run.weight);
+                if run.step(at).1.is_some() || run.is_waiting(at) {
+                    ended += run.weight;
+                }
+            }
+        }
+        if round == ROUND_LAST && ended > 0.0 {
+            let scale = (mean.weight / ended).min(TURNS_MAX as f64);
+            mean.value = (mean.value * scale).min(self.harm.quarters() as f64);
+        }
+        assert!(mean.value.is_finite() && mean.value <= self.harm.quarters() as f64);
+        self.rounds[round] = mean;
+    }
+
+    fn fill_loads(&mut self, runs: &[Episode]) {
+        assert!(self.loads.is_empty());
+        for run in runs {
+            for (at, round, turn) in run.rounds() {
+                if turn.stands_in {
+                    continue;
+                }
+                let Some(load) = turn.load else { continue };
+                assert!(
+                    usize::from(load) < usize::BITS as usize && (1_usize << load) <= LISTED_MAX
+                );
+                let left = self.left(run, at);
+                self.loads
+                    .entry((round, load))
+                    .or_default()
+                    .add(left, run.weight);
+            }
+        }
     }
 
     pub fn last_round(&self) -> usize {
@@ -163,6 +303,30 @@ impl Books {
         value
     }
 
+    pub fn usual(&self, round: usize, load: Option<u8>) -> f64 {
+        let prior = self.value(round);
+        let Some(load) = load else {
+            return prior;
+        };
+        assert!(usize::from(load) < usize::BITS as usize && (1_usize << load) <= LISTED_MAX);
+        let value = self
+            .loads
+            .get(&(round, load))
+            .copied()
+            .unwrap_or_default()
+            .prior(prior, 1.0)
+            .min(self.harm.quarters() as f64);
+        assert!(value.is_finite() && value <= self.harm.quarters() as f64);
+        value
+    }
+
+    pub fn kept(&self) -> f64 {
+        let kept = self.kept.prior(0.5, 1.0);
+        assert!(kept.is_finite());
+        assert!((0.0..=1.0).contains(&kept));
+        kept
+    }
+
     pub fn start(&self, is_right: bool) -> f64 {
         let next = if is_right {
             self.harm.quarters() as f64
@@ -174,17 +338,36 @@ impl Books {
         next - self.lambda * self.first_cost.value
     }
 
+    fn continuation(&self, round: usize, worse: Option<bool>, run: u64, draft_at_ms: u64) -> f64 {
+        assert!(round <= ROUND_LAST);
+        let prior = self.value((round + 1).min(ROUND_LAST));
+        let Some(worse) = worse.filter(|_| round < ROUND_LAST) else {
+            return prior;
+        };
+        let ceiling = self.harm.quarters() as f64;
+        let value = self.after.get(&(round, worse)).map_or(prior, |after| {
+            after.without(run, draft_at_ms, prior, ceiling)
+        });
+        assert!(value.is_finite() && value <= ceiling);
+        value
+    }
+
     pub fn left(&self, run: &Episode, at: usize) -> f64 {
-        let (cost, settled) = run.step(at);
+        let (cost, settled, end) = run.step(at);
         let (_, round, _) = run.rounds().nth(at).expect("turn in episode");
         assert!(round <= ROUND_LAST);
         let debt = settled.map_or(0.0, |_| run.debt);
         assert!(debt.is_finite() && debt >= 0.0);
         assert!(debt == 0.0 || settled == Some(false));
-        let next = settled.map_or_else(
-            || self.value((round + 1).min(ROUND_LAST)),
-            |landed| f64::from(landed) * self.harm.quarters() as f64,
-        );
+        let next = match settled {
+            Some(landed) => f64::from(landed) * self.harm.quarters() as f64,
+            None if run.is_waiting(at) => self.kept() * self.harm.quarters() as f64,
+            None => {
+                let worse = run.turns[at..end].iter().rev().find_map(|turn| turn.worse);
+                let draft = run.turns[end - 1].draft_at_ms;
+                self.continuation(round, worse, run.id, draft)
+            }
+        };
         assert!(cost >= 0.0 && next.is_finite());
         next - self.lambda * (cost + debt)
     }

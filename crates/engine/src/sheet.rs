@@ -79,6 +79,12 @@ pub struct Sheet {
     pub shown: BTreeMap<usize, Shown>,
     #[serde(skip)]
     pub tests: Vec<String>,
+    #[serde(skip)]
+    pub held: bool,
+    #[serde(skip)]
+    pub draft: Option<Value>,
+    #[serde(skip)]
+    pub draft_members: Vec<(u64, Option<u64>)>,
 }
 
 #[derive(Clone, Default, Debug, PartialEq, Eq, Serialize, Deserialize)]

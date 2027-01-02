@@ -542,11 +542,8 @@ impl<'a> Exchange<'a> {
         mut check: impl FnMut(Value, &mut Sheet, &mut Desk<'_>, Past<'_>) -> Result<Result<T, E>>,
     ) -> Result<Result<T, E>> {
         let mut chat = Conversation::begin(&self, stage, desk, model, sheet)?;
-        sheet.meter.from_hunt = chat.from_hunt;
         assert_eq!(chat.copy, desk.name);
-        let mut profile = resolve(&chat.model).context("unregistered model")?;
-        self.id = profile.id;
-        sheet.meter.model = sheet.meter.model.take().map(|_| profile.id.into());
+        let mut profile = self.start_chat(&chat, sheet)?;
         while chat.answer.is_some() || chat.turns <= self.limits.end {
             let (is_known, saved) = (chat.answer.is_some(), chat.reply.is_some());
             let data = if let Some(known) = chat.answer.take() {
@@ -566,8 +563,7 @@ impl<'a> Exchange<'a> {
                     Err(error) => {
                         let call = &mut sheet.meter.calls[asked];
                         call.reason.get_or_insert_with(|| "no_answer".into());
-                        profile = chat.hand_over(&self, &mut sheet.meter).ok_or(error)?;
-                        self.id = profile.id;
+                        profile = self.hand_over(&mut chat, sheet).ok_or(error)?;
                         continue;
                     }
                 }
@@ -597,6 +593,39 @@ impl<'a> Exchange<'a> {
             }
         }
         bail!("incomplete inference")
+    }
+
+    fn start_chat(&mut self, chat: &Conversation, sheet: &mut Sheet) -> Result<Profile> {
+        sheet.meter.from_hunt = chat.from_hunt;
+        let profile = resolve(&chat.model).context("unregistered model")?;
+        assert!(!profile.id.is_empty());
+        if let Some(draft) = sheet.draft.as_mut().and_then(Value::as_object_mut)
+            && profile.id != self.id
+        {
+            let why = if chat.from_hunt {
+                "hunt_reuse"
+            } else {
+                "resumed"
+            };
+            draft.insert("actual".into(), json!(profile.id));
+            draft.insert("override".into(), json!(why));
+        }
+        self.id = profile.id;
+        sheet.meter.model = sheet.meter.model.take().map(|_| profile.id.into());
+        assert_eq!(self.id, profile.id);
+        Ok(profile)
+    }
+
+    fn hand_over(&mut self, chat: &mut Conversation, sheet: &mut Sheet) -> Option<Profile> {
+        let profile = chat.hand_over(self, &mut sheet.meter)?;
+        assert!(!profile.id.is_empty());
+        if let Some(draft) = sheet.draft.as_mut().and_then(Value::as_object_mut) {
+            draft.insert("actual".into(), json!(profile.id));
+            draft.insert("override".into(), json!("stand_in"));
+        }
+        self.id = profile.id;
+        assert_eq!(self.id, profile.id);
+        Some(profile)
     }
 
     fn next(

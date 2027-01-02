@@ -79,6 +79,7 @@ pub(crate) struct Proven {
     pub(crate) bugs: BTreeSet<u64>,
     pub(crate) flawed: BTreeSet<u64>,
     pub(super) blamed: BTreeMap<u64, Vec<u64>>,
+    pub(super) gate_failed: BTreeMap<u64, String>,
     pub(super) returned: BTreeSet<u64>,
     grades: BTreeMap<u64, Severity>,
     written: Vec<Written>,
@@ -116,6 +117,23 @@ fn blamed_fixes(db: &Reader, bugs: &BTreeSet<u64>) -> Result<BTreeMap<u64, Vec<u
         blamed.entry(fix).or_default().push(bug);
     }
     Ok(blamed)
+}
+
+fn gate_failed(db: &Reader, heads: &[Trace]) -> Result<BTreeMap<u64, String>> {
+    let ids: Vec<u64> = heads
+        .iter()
+        .filter(|trace| trace.outcome == Some(Outcome::Ready))
+        .map(|trace| trace.run.id)
+        .collect();
+    if ids.is_empty() {
+        return Ok(BTreeMap::new());
+    }
+    let sql = "SELECT json_array(run, head) FROM gate_failure
+        WHERE run IN (SELECT value FROM json_each(?1)) ORDER BY run";
+    let rows: Vec<(u64, String)> = db.read(sql, [serde_json::to_string(&ids)?])?;
+    assert!(rows.len() <= ids.len());
+    assert!(rows.iter().all(|(run, head)| *run > 0 && !head.is_empty()));
+    Ok(rows.into_iter().collect())
 }
 
 impl Repo {
@@ -172,9 +190,11 @@ impl Repo {
         });
         let written = written.collect();
         let grades = window.grades()?;
+        let gate_failed = gate_failed(&window.db, traces)?;
         Ok(Proven {
             returned,
             blamed,
+            gate_failed,
             grades,
             bugs,
             flawed,

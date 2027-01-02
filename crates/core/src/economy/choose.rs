@@ -2,17 +2,39 @@ use super::value::{Books, Episode, Mean};
 use crate::{
     Hunt, Lens, Severity,
     knobs::{Effort, LEVELS},
-    model_family, standing,
+    model_family,
+    pile::LISTED_MAX,
+    standing,
 };
 use std::collections::{BTreeMap, BTreeSet};
 
 pub type Arm<'a> = (&'a str, Effort);
 type Key = (String, Option<usize>, Option<Effort>, Option<Effort>);
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Spot {
+    pub round: usize,
+    pub load: Option<u8>,
+}
+
+impl From<usize> for Spot {
+    fn from(round: usize) -> Self {
+        Self { round, load: None }
+    }
+}
+
+pub fn load(members: usize) -> Option<u8> {
+    assert!(members <= LISTED_MAX);
+    let load = members.checked_ilog2().map(|band| band as u8);
+    assert!(load.is_none_or(|band| 1_usize << band <= members));
+    load
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Economy {
     pub books: Books,
     writers: BTreeMap<Key, Mean>,
+    loads: BTreeMap<(String, usize, u8), Mean>,
     wins: BTreeMap<String, [[f64; 2]; 3]>,
     gains: Vec<(f64, f64)>,
     seed: Option<u64>,
@@ -33,6 +55,15 @@ pub fn refusal_draw(bug: u64) -> (bool, f64) {
     assert!((0.0..=1.0).contains(&drawn));
     let by_chance = drawn < SHARE;
     (by_chance, if by_chance { SHARE } else { 1.0 - SHARE })
+}
+
+pub fn routing_draw(bug: u64) -> bool {
+    const KEPT_ONE_IN: f64 = 4.0;
+    const SALT: u64 = 0x726f_7574_655f_3438;
+    assert!(bug > 0);
+    let drawn = chance(SALT, bug);
+    assert!((0.0..=1.0).contains(&drawn));
+    drawn * KEPT_ONE_IN < 1.0
 }
 
 impl Lens {
@@ -84,24 +115,34 @@ impl Economy {
             assert!((0.0..=1.0).contains(&run.weight));
             let weight = run.weight * seed.map_or(1.0, |seed| luck(seed, run.id));
             for (at, round, turn) in run.rounds() {
-                let won = run.points > 0 && at + 1 == run.turns.len();
                 assert!(!turn.writer.is_empty());
-                let [first, retry, serious] = economy.wins.entry(turn.writer.clone()).or_default();
-                let record = |tally: &mut [f64; 2]| {
-                    tally[0] += f64::from(won) * run.weight;
-                    tally[1] += run.weight;
-                };
-                if round == 0 {
-                    record(first);
-                } else {
-                    record(retry);
-                    if turn.harm >= Severity::High {
-                        record(serious);
+                if !run.is_waiting(at) {
+                    let won = run.points > 0 && at + 1 == run.turns.len();
+                    let [first, retry, serious] =
+                        economy.wins.entry(turn.writer.clone()).or_default();
+                    let record = |tally: &mut [f64; 2]| {
+                        tally[0] += f64::from(won) * run.weight;
+                        tally[1] += run.weight;
+                    };
+                    if round == 0 {
+                        record(first);
+                    } else {
+                        record(retry);
+                        if turn.harm >= Severity::High {
+                            record(serious);
+                        }
                     }
                 }
-                let gain = economy.books.left(run, at) - economy.books.value(round);
+                let gain = economy.books.left(run, at) - economy.books.usual(round, turn.load);
                 let arm = (turn.writer.as_str(), turn.effort);
                 economy.credit(arm, (round, turn.word), gain, weight);
+                if let Some(load) = turn.load {
+                    economy
+                        .loads
+                        .entry((turn.writer.clone(), round, load))
+                        .or_default()
+                        .add(gain, weight);
+                }
                 mass += weight;
                 economy.gains.push((mass, gain));
             }
@@ -166,6 +207,26 @@ impl Economy {
         gain
     }
 
+    pub fn gain_at(&self, model: &str, round: usize, load: Option<u8>) -> f64 {
+        let base = self.gain(model, round, None, None);
+        let Some(load) = load else {
+            return base;
+        };
+        assert!(usize::from(load) < usize::BITS as usize && (1_usize << load) <= LISTED_MAX);
+        let seed = self
+            .seed
+            .map(|seed| mix(spelled(seed, model), u64::from(load)));
+        let omega = seed.map_or(1.0, |seed| luck(seed, u64::MAX - 12));
+        let own = self
+            .loads
+            .get(&(model.into(), round, load))
+            .copied()
+            .unwrap_or_default();
+        let value = own.prior(base, omega);
+        assert!(value.is_finite());
+        value
+    }
+
     pub fn arms(&self) -> impl Iterator<Item = (Arm<'_>, usize, Option<Effort>)> {
         assert!(self.writers.is_empty() || self.writers.len() >= 2);
         assert!(
@@ -198,11 +259,11 @@ impl Economy {
         pool: &[&'a str],
         turns: &[String],
         without: &[String],
-        round: usize,
+        spot: impl Into<Spot>,
     ) -> Option<&'a str> {
         let last = turns.last().cloned().into_iter();
         let last: Vec<_> = last.chain(without.iter().cloned()).collect();
-        let again = self.line(pool, &last, round);
+        let again = self.line(pool, &last, spot);
         let excluded = |model: &&str| {
             last.iter()
                 .any(|out| model_family(out) == model_family(model))
@@ -217,7 +278,7 @@ impl Economy {
         pool: &[&'a str],
         last: &str,
         without: &[String],
-        round: usize,
+        spot: impl Into<Spot>,
     ) -> &'a str {
         assert!(!without.iter().any(|model| model == last));
         let own = pool.iter().copied().find(|model| *model == last);
@@ -225,7 +286,7 @@ impl Economy {
         let others = pool.iter().copied().filter(|model| *model != last);
         let pool: Vec<_> = std::iter::once(own).chain(others).collect();
         let next = self
-            .line(&pool, without, round)
+            .line(&pool, without, spot)
             .first()
             .copied()
             .unwrap_or(own);
@@ -233,8 +294,16 @@ impl Economy {
         next
     }
 
-    pub fn line<'a>(&self, pool: &[&'a str], without: &[String], round: usize) -> Vec<&'a str> {
-        self.ranked(pool, without, |model| self.gain(model, round, None, None))
+    pub fn line<'a>(
+        &self,
+        pool: &[&'a str],
+        without: &[String],
+        spot: impl Into<Spot>,
+    ) -> Vec<&'a str> {
+        let spot = spot.into();
+        self.ranked(pool, without, |model| {
+            self.gain_at(model, spot.round, spot.load)
+        })
     }
 
     pub fn rescue<'a>(&self, pool: &[&'a str], without: &[String]) -> Vec<&'a str> {

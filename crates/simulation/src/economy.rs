@@ -60,6 +60,10 @@ pub(super) fn replay(seed: u64) {
     debt_properties(&mut random);
     debt_turns();
     scarce_votes(&mut random);
+    provisional();
+    rescue_class_swap();
+    routed();
+    rework();
 }
 
 fn play(table: &Table, policy: usize, runs: &mut Vec<Episode>) -> [u64; 2] {
@@ -974,4 +978,412 @@ fn scarce_votes(random: &mut Stream) {
         dropped += usize::from(prev < first);
     }
     assert!(dropped > 0, "scarcity never shifted a reviewer");
+}
+
+fn provisional() {
+    let ep = |id, end: Option<bool>, cost, turns: Vec<Turn>| Episode {
+        id,
+        weight: 1.0,
+        points: u64::from(end == Some(true)),
+        end,
+        cost,
+        debt: 0.0,
+        refused: 0,
+        turns,
+    };
+    let make = |writer: &str, cost, waiting, was_approved| Turn {
+        writer: writer.into(),
+        cost,
+        waiting,
+        was_approved,
+        ..Turn::default()
+    };
+    let base = vec![
+        ep(1, Some(true), 2.0, vec![make("oak", 2.0, false, true)]),
+        ep(2, Some(false), 2.0, vec![make("oak", 2.0, false, true)]),
+        ep(3, Some(false), 2.0, vec![make("ash", 2.0, false, false)]),
+    ];
+    let books = Books::new(&base, UNIT);
+    assert!((books.kept() - 0.5).abs() < TOLERANCE, "survivorship bias");
+    let refused = ep(4, None, 0.0, vec![make("elm", 1.0, false, false)]);
+    let mut with_refusal = base.clone();
+    with_refusal.push(refused.clone());
+    let books_ref = Books::new(&with_refusal, UNIT);
+    assert_eq!(books_ref.lambda, books.lambda);
+    let econ_ref = Economy::new(with_refusal, &BTreeMap::new(), None, UNIT);
+    assert!(econ_ref.gain("elm", 0, None, None) < 0.0);
+    let wait = ep(5, None, 0.0, vec![make("ash", 1.0, true, true)]);
+    let mut with_wait = base.clone();
+    with_wait.push(wait.clone());
+    let books_wait = Books::new(&with_wait, UNIT);
+    assert_eq!(books_wait.lambda, books.lambda);
+    let wait_left = books_wait.left(&wait, 0);
+    let expected_wait = books_wait.kept() - books_wait.lambda * 1.0;
+    assert!((wait_left - expected_wait).abs() < TOLERANCE);
+    assert!(wait_left > -books_wait.lambda && wait_left < 1.0 - books_wait.lambda);
+    let mut chain = ep(
+        6,
+        None,
+        0.0,
+        vec![
+            make("elm", 0.5, false, false),
+            Turn {
+                stands_in: true,
+                ..make("ash", 0.5, true, true)
+            },
+        ],
+    );
+    let mut with_chain = base.clone();
+    with_chain.push(chain.clone());
+    let econ_chain = Economy::new(with_chain, &BTreeMap::new(), None, UNIT);
+    let econ_base = Economy::new(base.clone(), &BTreeMap::new(), None, UNIT);
+    assert_eq!(
+        econ_chain.rescue(&["elm", "ash"], &[]),
+        econ_base.rescue(&["elm", "ash"], &[])
+    );
+    chain.end = Some(true);
+    chain.points = 1;
+    chain.cost = 1.0;
+    chain.turns[1].waiting = false;
+    let settled = Books::new(&[base[0].clone(), chain.clone()], UNIT);
+    assert!((settled.left(&chain, 0) - (1.0 - settled.lambda * 1.0)).abs() < TOLERANCE);
+    provisional_round_three();
+}
+
+fn provisional_round_three() {
+    let make = |writer: &str, cost, waiting, was_approved| Turn {
+        writer: writer.into(),
+        cost,
+        waiting,
+        was_approved,
+        ..Turn::default()
+    };
+    let runs = [
+        Episode {
+            id: 1,
+            weight: 1.0,
+            points: 1,
+            end: Some(true),
+            cost: 2.0,
+            debt: 0.0,
+            refused: 3,
+            turns: vec![make("oak", 1.0, false, true)],
+        },
+        Episode {
+            id: 2,
+            weight: 1.0,
+            points: 0,
+            end: None,
+            cost: 0.0,
+            debt: 0.0,
+            refused: 3,
+            turns: vec![make("ash", 1.0, true, true)],
+        },
+    ];
+    let books = Books::new(&runs, UNIT);
+    let expected = (1.0 + books.kept() - books.lambda * 2.0) / 2.0;
+    assert!((books.value(3) - expected).abs() < TOLERANCE);
+    assert!(books.value(3) < 1.0 - books.lambda);
+}
+
+fn rescue_class_swap() {
+    let turn = |writer: &str, cost, worse, stands_in, draft_at_ms| Turn {
+        writer: writer.into(),
+        cost,
+        worse,
+        stands_in,
+        draft_at_ms,
+        ..Turn::default()
+    };
+    let runs = [
+        Episode {
+            id: 1,
+            weight: 1.0,
+            points: 0,
+            end: Some(false),
+            cost: 2.0,
+            debt: 0.0,
+            refused: 0,
+            turns: vec![
+                turn("oak", 1.0, Some(true), false, 0),
+                turn("ash", 1.0, None, false, 0),
+            ],
+        },
+        Episode {
+            id: 2,
+            weight: 1.0,
+            points: 1,
+            end: Some(true),
+            cost: 3.0,
+            debt: 0.0,
+            refused: 0,
+            turns: vec![
+                turn("ash", 2.0, Some(false), false, 0),
+                turn("oak", 1.0, None, false, 0),
+            ],
+        },
+    ];
+    let books = Books::new(&runs, UNIT);
+    let mut swapped = runs.clone();
+    for run in &mut swapped {
+        run.end = run.end.map(|won| !won);
+        run.points = 1 - run.points;
+    }
+    let after = Books::new(&swapped, UNIT);
+    for (before, changed) in runs.iter().zip(&swapped) {
+        assert!((books.left(before, 0) - after.left(changed, 0)).abs() < TOLERANCE);
+        assert_ne!(books.left(before, 1), after.left(changed, 1));
+    }
+    rescue_shared();
+    rescue_stand_in();
+}
+
+fn rescue_shared() {
+    let turn = |writer: &str, cost, worse, draft_at_ms| Turn {
+        writer: writer.into(),
+        cost,
+        worse,
+        draft_at_ms,
+        ..Turn::default()
+    };
+    let ep = |id, won: bool, turns| Episode {
+        id,
+        weight: 1.0,
+        points: u64::from(won),
+        end: Some(won),
+        cost: 2.0,
+        debt: 0.0,
+        refused: 0,
+        turns,
+    };
+    let shared = [
+        ep(
+            1,
+            false,
+            vec![
+                turn("oak", 1.0, Some(true), 999),
+                turn("ash", 1.0, None, 1001),
+            ],
+        ),
+        ep(
+            2,
+            false,
+            vec![
+                turn("oak", 1.0, Some(true), 999),
+                turn("ash", 1.0, None, 1001),
+            ],
+        ),
+        ep(
+            3,
+            true,
+            vec![
+                turn("elm", 1.0, Some(true), 555),
+                turn("ash", 1.0, None, 556),
+            ],
+        ),
+    ];
+    let mut flipped = shared.clone();
+    for run in &mut flipped[..2] {
+        run.end = Some(true);
+        run.points = 1;
+    }
+    let books = Books::new(&shared, UNIT);
+    let flipped_books = Books::new(&flipped, UNIT);
+    let diff = (books.left(&shared[0], 0) + books.lambda)
+        - (flipped_books.left(&flipped[0], 0) + flipped_books.lambda);
+    let expected = (books.value(1) + books.left(&shared[2], 1)) / 2.0
+        - (flipped_books.value(1) + flipped_books.left(&flipped[2], 1)) / 2.0;
+    assert!((diff - expected).abs() < TOLERANCE);
+    assert!(books.left(&shared[0], 0) > books.value(1) - books.lambda);
+}
+
+fn rescue_stand_in() {
+    let turn = |writer: &str, cost, worse, stands_in, draft_at_ms| Turn {
+        writer: writer.into(),
+        cost,
+        worse,
+        stands_in,
+        draft_at_ms,
+        ..Turn::default()
+    };
+    let ep = |id, end: Option<bool>, refused, turns| Episode {
+        id,
+        weight: 1.0,
+        points: u64::from(end == Some(true)),
+        end,
+        cost: if end.is_some() { 2.0 } else { 0.0 },
+        debt: 0.0,
+        refused,
+        turns,
+    };
+    let with_stand_in = [
+        ep(
+            10,
+            Some(true),
+            0,
+            vec![
+                turn("oak", 0.5, None, false, 10),
+                turn("elm", 0.5, Some(true), true, 10),
+                turn("ash", 1.0, None, false, 20),
+            ],
+        ),
+        ep(11, None, 0, vec![turn("oak", 1.0, Some(true), false, 30)]),
+        ep(12, None, 3, vec![turn("oak", 1.0, Some(true), false, 40)]),
+        ep(
+            13,
+            Some(true),
+            3,
+            vec![turn("ash", 1.0, Some(false), false, 50)],
+        ),
+    ];
+    let books = Books::new(&with_stand_in, UNIT);
+    let c0 = books.left(&with_stand_in[1], 0) + books.lambda;
+    let want = (books.value(1) + books.left(&with_stand_in[0], 2)) / 2.0;
+    assert!((c0 - want).abs() < TOLERANCE);
+    let r3 = books.left(&with_stand_in[2], 0) + books.lambda;
+    assert!((r3 - books.value(3)).abs() < TOLERANCE);
+}
+
+fn routed() {
+    use symbiote_core::economy::{Spot, load};
+    assert_eq!(load(0), None);
+    assert_eq!(load(1), Some(0));
+    assert_eq!(load(2), Some(1));
+    assert_eq!(load(3), Some(1));
+    assert_eq!(load(4), Some(2));
+    assert_eq!(load(7), Some(2));
+    assert_eq!(load(8), Some(3));
+    let mut runs = Vec::new();
+    let mut push = |writer: &str, band: u8, won: bool| {
+        runs.push(Episode {
+            id: runs.len() as u64 + 1,
+            weight: 1.0,
+            points: u64::from(won),
+            end: Some(won),
+            cost: 1.0,
+            debt: 0.0,
+            refused: 0,
+            turns: vec![Turn {
+                writer: writer.into(),
+                cost: 1.0,
+                load: Some(band),
+                was_approved: won,
+                ..Turn::default()
+            }],
+        });
+    };
+    for _ in 0..12 {
+        push("oak", 0, true);
+        push("oak", 3, false);
+        push("ash", 0, false);
+        push("ash", 3, true);
+    }
+    let economy = Economy::new(runs, &BTreeMap::new(), None, UNIT);
+    let solo = Spot {
+        round: 0,
+        load: Some(0),
+    };
+    let wide = Spot {
+        round: 0,
+        load: Some(3),
+    };
+    let unseen = Spot {
+        round: 0,
+        load: Some(2),
+    };
+    assert_eq!(economy.line(&["oak", "ash"], &[], solo)[0], "oak");
+    assert_eq!(economy.line(&["oak", "ash"], &[], wide)[0], "ash");
+    assert!((economy.books.usual(0, None) - economy.books.value(0)).abs() < TOLERANCE);
+    assert!((economy.books.usual(0, Some(2)) - economy.books.value(0)).abs() < TOLERANCE);
+    assert!(
+        (economy.gain_at("oak", 0, unseen.load) - economy.gain("oak", 0, None, None)).abs()
+            < TOLERANCE
+    );
+    asymmetric_occupancy();
+}
+
+fn asymmetric_occupancy() {
+    let mut runs = Vec::new();
+    let mut push = |writer: &str, band: u8, won: bool| {
+        runs.push(Episode {
+            id: runs.len() as u64 + 1,
+            weight: 1.0,
+            points: u64::from(won),
+            end: Some(won),
+            cost: 1.0,
+            debt: 0.0,
+            refused: 0,
+            turns: vec![Turn {
+                writer: writer.into(),
+                cost: 1.0,
+                load: Some(band),
+                was_approved: won,
+                ..Turn::default()
+            }],
+        });
+    };
+    for _ in 0..8 {
+        push("oak", 0, true);
+        push("ash", 3, false);
+    }
+    for _ in 0..2 {
+        push("oak", 3, false);
+        push("ash", 0, true);
+    }
+    let economy = Economy::new(runs, &BTreeMap::new(), None, UNIT);
+    assert!(economy.books.usual(0, Some(0)) > economy.books.usual(0, Some(3)));
+    let diff = (economy.gain("oak", 0, None, None) - economy.gain("ash", 0, None, None)).abs();
+    assert!(diff < 0.25, "hard work unfairly blamed on writer: {diff}");
+}
+
+fn rework() {
+    use symbiote_core::economy::routing_draw;
+    let turn = |writer: &str, cost, worse| Turn {
+        writer: writer.into(),
+        cost,
+        worse,
+        ..Turn::default()
+    };
+    let mut runs = Vec::new();
+    for id in 1..=16_u64 {
+        let is_reg = id <= 8;
+        let won = !is_reg;
+        runs.push(Episode {
+            id,
+            weight: 1.0,
+            points: u64::from(won),
+            end: Some(won),
+            cost: 2.0,
+            debt: 0.0,
+            refused: 0,
+            turns: vec![turn("oak", 1.0, Some(is_reg)), turn("ash", 1.0, None)],
+        });
+    }
+    let reg = Episode {
+        id: 100,
+        weight: 1.0,
+        points: 0,
+        end: None,
+        cost: 0.0,
+        debt: 0.0,
+        refused: 0,
+        turns: vec![turn("elm", 1.0, Some(true))],
+    };
+    let other = Episode {
+        id: 101,
+        turns: vec![turn("elm", 1.0, Some(false))],
+        ..reg.clone()
+    };
+    runs.push(reg.clone());
+    runs.push(other.clone());
+    let books = Books::new(&runs, UNIT);
+    assert!(books.left(&reg, 0) < books.left(&other, 0));
+    let mut held = [0_usize; 2];
+    for bug in 1..=4000_u64 {
+        if routing_draw(bug) {
+            held[(bug % 2) as usize] += 1;
+        }
+    }
+    assert!((900..=1100).contains(&(held[0] + held[1])), "{held:?}");
+    assert!((420..=580).contains(&held[0]) && (420..=580).contains(&held[1]));
 }

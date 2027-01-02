@@ -94,7 +94,7 @@ impl<'a> Totals<'a> {
         totals.enroll(runs)?;
         let mut episodes = crate::learning::Episodes::default();
         for trace in runs {
-            episodes.record(trace, &totals.known, now, 0.0);
+            episodes.record(trace, &totals.known, now, 0.0, false);
         }
         for trace in runs.iter().rev() {
             totals.record(trace, now);

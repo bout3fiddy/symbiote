@@ -810,10 +810,16 @@ impl<'a> Controller<'a> {
     }
 }
 
-fn writer_ways(proof: &mut Proof, lead: &Trace, rest: &[Trace], meter: &mut Meter) {
+fn writer_ways(proof: &mut Proof, lead: &Trace, rest: &[Trace], sheet: &mut Sheet) {
     assert_eq!(proof.rest.len(), rest.len());
-    assert!(meter.way_reports.is_empty());
+    assert!(sheet.meter.way_reports.is_empty());
+    assert!(sheet.draft_members.is_empty());
+    sheet.held = lead
+        .run
+        .bug
+        .is_some_and(symbiote_core::economy::routing_draw);
     let runs = std::iter::once(lead).chain(rest);
+    sheet.draft_members = runs.clone().map(|run| (run.run.id, run.run.bug)).collect();
     let others = proof.rest.iter_mut().map(|one| &mut one.proof.ways);
     let ways = std::iter::once(&mut proof.ways).chain(others);
     for (run, ways) in runs.zip(ways) {
@@ -824,12 +830,69 @@ fn writer_ways(proof: &mut Proof, lead: &Trace, rest: &[Trace], meter: &mut Mete
         if !bug.is_multiple_of(2) {
             ways.clear();
         }
-        meter.way_reports.push(journal::WayReport {
+        sheet.meter.way_reports.push(journal::WayReport {
             bug,
             shown: !ways.is_empty(),
             open: vec![],
         });
     }
+}
+
+fn prepare_repair(
+    repo: &Repo,
+    lead: &Trace,
+    rest: &[Trace],
+    step: &mut Step,
+    sheet: &mut Sheet,
+) -> Result<()> {
+    let Step::Repair(proof) = step else {
+        return Ok(());
+    };
+    assert_eq!(proof.rest.len(), rest.len());
+    assert!(sheet.draft.is_none());
+    writer_ways(proof, lead, rest, sheet);
+    after_refusal(repo, lead, rest, step, sheet)
+}
+
+fn draft_stage(trace: &Trace) -> Option<(u64, String, Option<String>)> {
+    let last = trace.stages.last()?;
+    assert!(last.started_ms > 0);
+    assert!(!last.result.is_empty());
+    (last.action == Action::Repair).then(|| {
+        (
+            last.started_ms,
+            last.result.clone(),
+            last.meter.model.clone(),
+        )
+    })
+}
+
+fn save_draft(
+    db: &Saving<'_>,
+    run: u64,
+    at: Option<(u64, String, Option<String>)>,
+    draft: Option<Value>,
+    members: &[(u64, Option<u64>)],
+) -> Result<()> {
+    let (Some((at_ms, end, actual)), Some(mut draft)) = (at, draft) else {
+        return Ok(());
+    };
+    assert!(run > 0 && at_ms > 0);
+    assert!(!end.is_empty() && !members.is_empty());
+    let told = draft.as_object_mut().expect("draft json object");
+    if let Some(actual) = actual {
+        told.insert("actual".into(), json!(actual));
+    }
+    let rows: Vec<_> = members
+        .iter()
+        .map(|&(run, bug)| json!({"run": run, "bug": bug}))
+        .collect();
+    told.insert("members".into(), Value::Array(rows));
+    told.insert("end".into(), json!(end));
+    let sql = "INSERT OR REPLACE INTO draft (run, at_ms, told) VALUES (?1, ?2, ?3)";
+    let saved = db.execute(sql, (run, at_ms, serde_json::to_string(&draft)?))?;
+    assert_eq!(saved, 1);
+    Ok(())
 }
 
 fn bug_refusals(db: &rusqlite::Connection, trace: &Trace) -> Result<usize> {
@@ -1332,7 +1395,8 @@ impl Round {
             repo.remind(&run, &mut sheet)?;
         }
         if matches!(step, Step::Judge(_) | Step::Repair(_) | Step::Review(_)) {
-            repo.rank(&mut self.plan, workers.need(), step.severity())?;
+            let own = (&run, &members[..]);
+            repo.rank(&mut self.plan, workers.need(), step.severity(), own)?;
         }
         sheet.word = run.approved(Action::Judge).and_then(|judge| judge.effort);
         let nth = (&step, run.stages.len(), &self.plan);
@@ -1348,10 +1412,7 @@ impl Round {
             (Step::Publish(candidate), _) => self.publish(repo, candidate),
             (Step::Simulate(slice), _) => self.simulate(repo, workers, (&step, slice), &mut sheet),
             _ => {
-                if let Step::Repair(proof) = &mut step {
-                    writer_ways(proof, &run, &members, &mut sheet.meter);
-                    after_refusal(repo, &run, &members, &step, &mut sheet)?;
-                }
+                prepare_repair(repo, &run, &members, &mut step, &mut sheet)?;
                 let task = (&step, &self.plan, &mut sheet);
                 self.snapshot
                     .execute(workers, task, (policy.as_ref(), None))
@@ -1792,6 +1853,9 @@ impl Round {
         let sealed = is_published.then(|| bill::candidate(db, self.ticket.id));
         let sealed = sealed.transpose()?;
         assert!(sealed.iter().all(|known| known["proof"].is_object()));
+        let draft = sheet.draft.take();
+        let draft_members = std::mem::take(&mut sheet.draft_members);
+        let mut saved_draft = None;
         journal::update(db, self.ticket.id, |trace| {
             trace.run.clone_from(&self.ticket);
             if !trace.is_pending() {
@@ -1799,6 +1863,7 @@ impl Round {
                 trace.begin(action)?;
             }
             trace.measured(sheet, Ok(reply))?;
+            saved_draft = draft_stage(trace);
             if let Some(changed) = changed {
                 trace.changed = changed;
             }
@@ -1810,7 +1875,8 @@ impl Round {
                 trace.seal = Some(acceptance::seal(&self.ticket, known, trace)?);
             }
             Ok(())
-        })
+        })?;
+        save_draft(db, self.ticket.id, saved_draft, draft, &draft_members)
     }
 
     fn advance(
@@ -1977,7 +2043,7 @@ impl Round {
                 sheet.meter.summary = Some(format!("Waits for a newer main: {error:#}"));
             }
             let over = std::mem::take(&mut sheet.over);
-            journal::update(db, id, |trace| trace.measured(sheet, Err(error)))?;
+            self.note_error(db, id, sheet, error)?;
             talk::over(db, id, &over)?;
             if let (Some(&Young(until_ms)), Some(bug)) = (error.downcast_ref(), ticket.bug) {
                 let ended = state::finish(db, ticket, Outcome::Interrupted)?;
@@ -1997,6 +2063,26 @@ impl Round {
             run: Box::new(run.clone()),
         });
         Ok(run)
+    }
+
+    fn note_error(
+        &self,
+        db: &Saving<'_>,
+        id: u64,
+        mut sheet: Sheet,
+        error: &anyhow::Error,
+    ) -> Result<()> {
+        assert_eq!(id, self.ticket.id);
+        let draft = sheet.draft.take();
+        let draft_members = std::mem::take(&mut sheet.draft_members);
+        let mut saved_draft = None;
+        journal::update(db, id, |trace| {
+            trace.measured(sheet, Err(error))?;
+            saved_draft = draft_stage(trace);
+            Ok(())
+        })?;
+        assert!(saved_draft.as_ref().is_none_or(|(at, _, _)| *at > 0));
+        save_draft(db, id, saved_draft, draft, &draft_members)
     }
 
     fn finish(self: Box<Self>, controller: &mut Controller<'_>, rest: &[Listed]) -> Result<Turn> {

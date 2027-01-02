@@ -79,6 +79,12 @@ const INDEXES: &str = "CREATE TABLE IF NOT EXISTS spell (
         at_ms INTEGER NOT NULL CHECK (at_ms > 0),
         why TEXT NOT NULL CHECK (json_type(why) = 'object'),
         PRIMARY KEY (run, at_ms)
+    ) STRICT;
+    CREATE TABLE IF NOT EXISTS draft (
+        run INTEGER NOT NULL REFERENCES run(id) ON DELETE CASCADE,
+        at_ms INTEGER NOT NULL CHECK (at_ms > 0),
+        told TEXT NOT NULL CHECK (json_type(told) = 'object'),
+        PRIMARY KEY (run, at_ms)
     ) STRICT;";
 const SCHEMA_VERSION: u32 = 16;
 const WAIT: Duration = Duration::from_secs(10);

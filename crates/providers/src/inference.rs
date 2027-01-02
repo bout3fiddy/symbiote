@@ -77,10 +77,10 @@ pub fn ask(
     let origin = sheet.origin.clone();
     let files = standing(step, plan, snapshot)?;
     let (writers, without) = (sheet.writers.clone(), sheet.exclude_models.clone());
-    let round = sheet.refusals.min(plan.economy.books.last_round());
+    let spot = context::spot(step, plan, sheet);
     let job = (plan, step.action().context("no job")?, sheet.word, effort);
     let stand_in =
-        |tried: &[String], meter: &Meter| next(job, (&writers, &without, round), (tried, meter));
+        |tried: &[String], meter: &Meter| next(job, (&writers, &without, spot), (tried, meter));
     let who = speaker(step)?;
     let task = Exchange {
         id,
@@ -122,7 +122,7 @@ fn causes(proof: &Proof, (plan, snapshot): (&Plan, &Snapshot), shown: &str) -> V
 
 fn next(
     (plan, job, word, effort): (&Plan, Action, Option<Effort>, Effort),
-    (writers, without, round): (&[String], &[String], usize),
+    (writers, without, spot): (&[String], &[String], symbiote_core::economy::Spot),
     (tried, meter): (&[String], &Meter),
 ) -> Option<symbiote_core::economy::Arm<'static>> {
     if job == Action::Hunt && context::map(plan).is_some() {
@@ -134,8 +134,8 @@ fn next(
     turns.dedup();
     assert!(turns.len() <= writers.len() + meter.calls.len());
     let next = if job == Action::Repair {
-        let next = plan.economy.next(MODELS, &turns, &without, round);
-        next.map(|next| (next, plan.economy.level(next, round, word)))
+        let next = plan.economy.next(MODELS, &turns, &without, spot);
+        next.map(|next| (next, plan.economy.level(next, spot.round, word)))
     } else {
         let line = plan.standings.line(job, MODELS, &without);
         line.first().map(|&id| (id, effort))
@@ -853,7 +853,8 @@ pub fn check_reachability(
     sheet: &mut Sheet,
 ) -> Result<(bool, Option<String>)> {
     let job = (plan, Action::Judge, None, KNOBS.judge);
-    let stand_in = |tried: &[String], meter: &Meter| next(job, (&[], &[], 0), (tried, meter));
+    let stand_in =
+        |tried: &[String], meter: &Meter| next(job, (&[], &[], 0.into()), (tried, meter));
     let (id, effort) = stand_in(&[], &sheet.meter).context("no judge")?;
     let prefix = json!({
         "runtime": plan.recipe.runtime,

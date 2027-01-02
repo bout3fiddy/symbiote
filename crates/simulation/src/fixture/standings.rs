@@ -1091,7 +1091,7 @@ fn derived_offset() -> Result<()> {
         .arms()
         .map(|((model, _), round, _)| (model, round))
         .collect();
-    assert_eq!(arms, BTreeSet::from([(ERGO, 0), (KIMI, 2)]));
+    assert_eq!(arms, BTreeSet::from([(ERGO, 0), (GLM, 0), (KIMI, 2)]));
     Ok(())
 }
 

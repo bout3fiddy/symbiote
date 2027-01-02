@@ -4,7 +4,7 @@ use crate::verification::{commands, probe_of, proofs};
 use anyhow::{Context, Result, bail, ensure};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
-use symbiote_core::economy::{Arm, Handoff};
+use symbiote_core::economy::{Arm, Handoff, Spot, load};
 use symbiote_core::knobs::KNOBS;
 use symbiote_core::pile::room;
 use symbiote_core::{Action, Lens, Step, clipped};
@@ -139,7 +139,7 @@ pub(super) fn prepare<'a>(
             include_str!("../../prompts/judge.txt"),
             json!(proof),
         ),
-        Step::Repair(proof) => (writer(plan, sheet)?, repair.as_str(), json!(proof)),
+        Step::Repair(proof) => (writer(step, plan, sheet)?, repair.as_str(), json!(proof)),
         Step::Review(candidate) => (
             ("", KNOBS.review),
             match candidate.proof.update {
@@ -243,14 +243,24 @@ fn repairing(bugs: usize) -> String {
     told
 }
 
-fn writer(plan: &Plan, sheet: &mut Sheet) -> Result<Arm<'static>> {
+pub(super) fn spot(step: &Step, plan: &Plan, sheet: &Sheet) -> Spot {
+    let round = sheet.refusals.min(plan.economy.books.last_round());
+    let width = step.rest().len() + 1;
+    let band = (matches!(step, Step::Repair(_)) && !sheet.held)
+        .then(|| load(width))
+        .flatten();
+    assert!(round <= plan.economy.books.last_round());
+    assert!(width <= symbiote_core::pile::LISTED_MAX);
+    Spot { round, load: band }
+}
+
+fn pick(plan: &Plan, sheet: &Sheet, spot: Spot) -> Result<&'static str> {
     let (turns, without) = (&sheet.writers, &sheet.exclude_models);
     let same = turns
         .last()
         .and_then(|last| MODELS.iter().find(|model| *model == last))
         .copied();
-    let round = sheet.refusals.min(plan.economy.books.last_round());
-    let next = || plan.economy.next(MODELS, turns, without, round);
+    let next = || plan.economy.next(MODELS, turns, without, spot);
     let finisher = sheet.kin.as_ref().and_then(|(hand, kin)| {
         let open = |model: &&str| {
             let kin = [&kin[..], &[(*model).to_owned()]].concat();
@@ -260,28 +270,56 @@ fn writer(plan: &Plan, sheet: &mut Sheet) -> Result<Arm<'static>> {
             Handoff::Chance => plan.economy.rescue(MODELS, without).into_iter().find(open),
             Handoff::Fresh => next().filter(open),
             Handoff::Value => {
-                Some(plan.economy.finisher(MODELS, same?, without, round)).filter(open)
+                Some(plan.economy.finisher(MODELS, same?, without, spot)).filter(open)
             }
         }
     });
     let writer = finisher.or(same).or_else(next).context("no writer left")?;
+    assert!(MODELS.contains(&writer));
+    assert!(!without.iter().any(|model| model == writer));
+    Ok(writer)
+}
+
+fn writer(step: &Step, plan: &Plan, sheet: &mut Sheet) -> Result<Arm<'static>> {
+    let width = step.rest().len() + 1;
+    let round = sheet.refusals.min(plan.economy.books.last_round());
+    let band = load(width);
+    let routed = pick(plan, sheet, Spot { round, load: band })?;
+    let plain = pick(plan, sheet, Spot { round, load: None })?;
+    let writer = if sheet.held { plain } else { routed };
+    let same = sheet
+        .writers
+        .last()
+        .and_then(|last| MODELS.iter().find(|model| *model == last))
+        .copied();
     let level = match same {
         Some(last) if last == writer => sheet.level,
         _ => plan.economy.level(writer, round, sheet.word),
     };
     assert!(MODELS.contains(&writer));
-    assert!(!without.iter().any(|model| model == writer));
-    assert!(!writer.is_empty());
+    assert!(!sheet.exclude_models.iter().any(|model| model == writer));
     assert!(sheet.kin.is_none() || sheet.refusals > 0);
     let last = sheet.writers.last().filter(|last| *last != writer);
     let last = last.filter(|_| sheet.refusals > 0);
+    let mut taken_over = false;
     if let (Some(last), Some(told)) = (last, &mut sheet.correction) {
         assert!(told.is_object());
         if told["prior"]["replace_patch"].is_object() {
             told["take_over"] = json!({"rule": FINISH});
+            taken_over = true;
         }
         sheet.exclude_models.push(last.clone());
     }
+    sheet.draft = Some(json!({
+        "round": round,
+        "load": band,
+        "width": width,
+        "held": u8::from(sheet.held),
+        "routed": routed,
+        "plain": plain,
+        "actual": writer,
+        "override": taken_over.then_some("take_over"),
+    }));
     Ok((writer, level))
 }
 

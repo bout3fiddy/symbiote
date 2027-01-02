@@ -1205,10 +1205,12 @@ fn reload_v16() -> Result<()> {
     let dir = tempdir()?;
     let repo = py_repo(dir.path(), "def one():\n    return 1\n")?;
     repo.store().change(|db| {
-        db.execute_batch("DROP TABLE blame; DROP TABLE merge_seen; DROP TABLE review_again;")?;
+        db.execute_batch(
+            "DROP TABLE blame; DROP TABLE merge_seen; DROP TABLE review_again; DROP TABLE draft;",
+        )?;
         let gone: u64 = db.query_row(
             "SELECT count(*) FROM sqlite_master WHERE type = 'table'
-             AND name IN ('blame', 'merge_seen', 'review_again')",
+             AND name IN ('blame', 'merge_seen', 'review_again', 'draft')",
             [],
             |row| row.get(0),
         )?;
@@ -1219,10 +1221,10 @@ fn reload_v16() -> Result<()> {
     assert_eq!(version, vec![16]);
     let tables = repo.read::<u64>(
         "SELECT json(count(*)) FROM sqlite_master WHERE type = 'table'
-         AND name IN ('blame', 'merge_seen', 'review_again')",
+         AND name IN ('blame', 'merge_seen', 'review_again', 'draft')",
         [],
     )?;
-    assert_eq!(tables, vec![3]);
+    assert_eq!(tables, vec![4]);
     let index = repo.read::<u64>(
         "SELECT json(count(*)) FROM sqlite_master WHERE type = 'index' AND name = 'blame_pass'",
         [],
@@ -1237,6 +1239,7 @@ fn reload_v16() -> Result<()> {
         &base,
         landed_fix(1, None, "app.py", &base.head, now - 10_000, WRITER_A),
     )?;
+    check_draft_table(&repo)?;
     keep_fix(
         &repo,
         &base,
@@ -1255,6 +1258,31 @@ fn reload_v16() -> Result<()> {
     assert_eq!(
         blame_rows(&repo)?,
         vec![json!({"bug": bug, "fix": 1, "seen": "pass", "why": Value::Null})]
+    );
+    Ok(())
+}
+
+fn check_draft_table(repo: &Repo) -> Result<()> {
+    assert_eq!(
+        repo.write(
+            "INSERT INTO draft (run, at_ms, told) VALUES (1, 1000, '{\"round\":0,\"held\":0}')",
+            [],
+        )?,
+        1
+    );
+    assert!(
+        repo.write(
+            "INSERT INTO draft (run, at_ms, told) VALUES (1, 0, '{}')",
+            [],
+        )
+        .is_err()
+    );
+    assert!(
+        repo.write(
+            "INSERT INTO draft (run, at_ms, told) VALUES (1, 1001, '[]')",
+            [],
+        )
+        .is_err()
     );
     Ok(())
 }

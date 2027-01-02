@@ -55,6 +55,7 @@ mod model;
 mod narrowed;
 mod near;
 mod objects;
+mod open_credit;
 mod overruled;
 mod panel;
 mod piles;
@@ -204,7 +205,7 @@ const BASICS: [Scene; 6] = [
     ("concurrent work", recovery::queue_replay),
 ];
 
-const SCENES: [Scene; 101] = [
+const SCENES: [Scene; 102] = [
     ("git objects", objects::replay),
     ("subprocess pipes", pipes::replay),
     ("broken base", broken_base::replay),
@@ -269,6 +270,7 @@ const SCENES: [Scene; 101] = [
     ("member identity", piles::member_identity),
     ("durability", durability::north_star_durability_replay),
     ("standings", standings::replay),
+    ("open run credit", open_credit::replay),
     ("scarce price", standings::scarce_price),
     (
         "writer round across runs",
