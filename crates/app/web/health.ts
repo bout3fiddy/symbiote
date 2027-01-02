@@ -76,8 +76,7 @@ function stand_of({ yard, rests }: Facts, leads: Map<number, Run>, row: BugRow |
   const lead = leads.get(row?.run ?? last?.id ?? 0)
   const run = lead ?? yard.runs.get(row?.run ?? 0) ?? last
   const until_ms = rests.get(row?.id ?? 0) ?? 0
-  const is_put_off = lead && until_ms > now
-  if (run && yard.active.includes(run.id) && !is_put_off) return { step: action_of(run), since_ms: since(run), is_now: true }
+  if (run && yard.active.includes(run.id) && until_ms <= now) return { step: action_of(run), since_ms: since(run), is_now: true }
   const step = run?.steps.at(-1)
   const own = lead ? yard.rows.find((each) => each.run === lead.id) ?? row : row
   return { step: until_ms > now ? resting : own?.step ?? still, ...(until_ms > now ? { until_ms } : {}), since_ms: Math.max(run?.finished_ms ?? 0, step ? step.started_ms + (step.ms ?? 0) : first_ms), is_now: false }

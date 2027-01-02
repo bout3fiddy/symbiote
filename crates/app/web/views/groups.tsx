@@ -8,9 +8,10 @@ import { to_inside, to_run } from '../links'
 import { Agent, Passenger, Words } from '../parts'
 import type { BugRow } from '../store'
 import type { Chunk, Group } from '../ties'
-import { groups_of } from '../ties'
+import { groups_of, resting } from '../ties'
+import { use_woken } from '../woken'
 
-const [bugs_most, minute, squares_most] = [4, 60_000, 32]
+const [bugs_most, squares_most] = [4, 32]
 const line = order.slice(order.indexOf('repair'))
 const worst_first = (a: BugRow, b: BugRow) => severities.indexOf(severity_of(a.harm)) - severities.indexOf(severity_of(b.harm)) || a.id - b.id
 const total = ({ chunks, loose }: Group) => loose.length + chunks.reduce((sum, { bugs }) => sum + bugs.length, 0)
@@ -67,7 +68,7 @@ export function Groups({ facts, now, narrow }: { facts: Facts; now: number; narr
   const [opened, open] = useState('')
   const found = use_rules(facts)
   const names = useMemo(() => new Map(found?.rules.map((rule) => [rule.id, title_of(rule)])), [found])
-  const groups = useMemo(() => groups_of(facts, names, now), [facts, names, Math.floor(now / minute)])
+  const groups = use_woken(facts, now, () => groups_of(facts, names, now), [names])
   const page_of = useMemo(() => new Map(facts.bugs.flatMap((bug) => [...bug.runs.flatMap(({ row }) => (row ? [[row, bug.id] as const] : [])), ...(bug.row ? [[bug.row.id, bug.id] as const] : [])])), [facts])
   return (
     <div class="tied">
@@ -81,7 +82,7 @@ export function Groups({ facts, now, narrow }: { facts: Facts; now: number; narr
               : <a class="tied-name" {...(href ? { href } : {})} title={said || name}><Words firm>{name}</Words><Words kind="figure">{String(total(group))}</Words></a>}
             {(!narrow || opened === key) && <div class="tied-in">
               {chunks.map((chunk) => <ChunkBox key={chunk.id} chunk={chunk} now={now} page_of={page_of} />)}
-              {waits_of(loose).map(([step, rows]) => <div key={step} class="tied-box" data-loose=""><div class="tied-top"><Words firm tone="quiet">{step_names[step] ?? step}</Words><Track step={step} is_going={false} /><Words kind="small" tone="quiet">{wait && step === 'repair' ? `leaves in ${wait}` : `${rows.length} waiting`}</Words></div><BugLines rows={rows} page_of={page_of} /></div>)}
+              {waits_of(loose).map(([step, rows]) => <div key={step} class="tied-box" data-loose=""><div class="tied-top"><Words firm tone="quiet">{step_names[step] ?? step}</Words><Track step={step} is_going={false} /><Words kind="small" tone="quiet">{wait && step === 'repair' ? `leaves in ${wait}` : `${rows.length} ${key === resting.key ? 'resting' : 'waiting'}`}</Words></div><BugLines rows={rows} page_of={page_of} /></div>)}
             </div>}
           </section>
         )

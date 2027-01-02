@@ -10,7 +10,7 @@ import type { Box, Stop } from '../queue'
 import { pile } from '../queue'
 import type { BugRow, Run } from '../store'
 import type { Tag } from '../ties'
-import { alone, by_file, tag_for } from '../ties'
+import { alone, by_file, chunk_of, tag_for } from '../ties'
 
 type Chunk = { id: number; stop: number; run: Run | undefined; file: string; bugs: BugRow[] }
 export type Heap = { id: number; key: string; name: string; said: string; href: string; loose: BugRow[]; chunks: Chunk[] }
@@ -30,16 +30,13 @@ export const size_of = ({ loose, chunks }: Heap) => loose.length + chunks.reduce
 const held_in = ({ chunks }: Heap) => chunks.filter(({ run }) => run).length
 const worst_of = ({ loose, chunks }: Heap) => Math.min(...[...loose, ...chunks.flatMap(({ bugs }) => bugs)].map(({ harm }) => severities.indexOf(severity_of(harm))))
 
-function chunks_of(facts: Facts, stops: Stop[]): Chunk[] {
-  const by_id = new Map(facts.yard.rows.map((row) => [row.id, row]))
-  const row_of = (id: number) => by_id.get(facts.yard.runs.get(id)?.row ?? 0) ?? []
+function chunks_of(facts: Facts, stops: Stop[], now: number): Chunk[] {
   const leads = new Map(facts.every.flatMap((run) => (run.with ?? []).map((id) => [id, run.id] as const)))
   const from = stops.findIndex(({ action }) => action === pile) + 1
   return stops.slice(from).flatMap(({ waiting, working }, k): Chunk[] => {
     const stop = from + k
     const held = working.map((run): Chunk => {
-      const bugs = [run.id, ...(run.with ?? [])].flatMap(row_of)
-      return { id: run.id, stop, run, file: run.file, bugs }
+      return { id: run.id, stop, run, file: run.file, bugs: chunk_of(facts, run, facts.yard.active.includes(run.id) ? now : null) }
     })
     const rest = new Map<number, Chunk>()
     for (const { row, file } of waiting) {
@@ -52,7 +49,7 @@ function chunks_of(facts: Facts, stops: Stop[]): Chunk[] {
   })
 }
 
-export function heaps_of(facts: Facts, stops: Stop[], boxes: Box[], tags: Map<number, Tag>, names: Map<number, string>): Heap[] {
+export function heaps_of(facts: Facts, stops: Stop[], boxes: Box[], tags: Map<number, Tag>, names: Map<number, string>, now: number): Heap[] {
   const all = new Map<string, Heap>()
   const heap = ({ key, name, said, href }: Tag) => {
     const old = all.get(key) ?? { id: 0, key, name, said: said || name, href, loose: [], chunks: [] }
@@ -60,7 +57,7 @@ export function heaps_of(facts: Facts, stops: Stop[], boxes: Box[], tags: Map<nu
     return old
   }
   for (const { tag, file, waits } of boxes) heap(tag ?? by_file(file)).loose.push(...waits.map(({ row }) => row))
-  for (const chunk of chunks_of(facts, stops)) heap(tag_for(chunk.bugs, chunk.run, tags, names) ?? alone).chunks.push(chunk)
+  for (const chunk of chunks_of(facts, stops, now)) heap(tag_for(chunk.bugs, chunk.run, tags, names) ?? alone).chunks.push(chunk)
   const heaps = [...all.values()].map((each) => ({ ...each, id: Math.min(...each.loose.map(({ id }) => id), ...each.chunks.flatMap(({ bugs }) => bugs.map(({ id }) => id))) }))
   return heaps.sort((a, b) => Number(a.key === alone.key) - Number(b.key === alone.key) || held_in(b) - held_in(a) || size_of(b) - size_of(a) || worst_of(a) - worst_of(b) || a.id - b.id)
 }

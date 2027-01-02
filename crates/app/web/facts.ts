@@ -228,12 +228,15 @@ function rests_of({ every, yard }: Pick<Facts, 'every' | 'yard'>): Map<number, n
   const by_run = new Map(yard.rows.map((row) => [row.run, row]))
   return new Map(yard.rows.flatMap((row) => {
     const lead = row.is_over ? undefined : leads.get(row.run ?? 0)
+    if (!lead && !row.is_over && yard.active.includes(row.run ?? 0)) return []
     const held_ms = lead && !yard.active.includes(lead.id) ? by_run.get(lead.id)?.rests_until_ms ?? 0 : 0
     const until_ms = Math.max(row.rests_until_ms ?? 0, held_ms)
     return until_ms ? [[row.id, until_ms] as const] : []
   }))
 }
 
+export const is_resting = ({ rests }: Pick<Facts, 'rests'>, row: BugRow | undefined, now: number) => (rests.get(row?.id ?? 0) ?? 0) > (row?.is_over ? 0 : now)
+export const woken_of = ({ rests }: Facts, now: number) => Math.max(0, ...[...rests.values()].filter((ms) => ms <= now))
 export const wake_of = ({ rests }: Facts, now: number) => Math.min(Infinity, ...[...rests.values()].filter((ms) => ms > now))
 
 export function facts_of(yard: Yard): Facts {

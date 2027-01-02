@@ -8,6 +8,7 @@ import { Agent, Empty, Figure, Passenger, Row, State, Words } from '../parts'
 import type { Jam, Rest, Stop } from '../queue'
 import { jam_of, log_of, pile, rests_at, stops_at, wakes_ms } from '../queue'
 import type { Yard } from '../store'
+import { use_woken } from '../woken'
 
 const rests_most = 6
 export const named = (action: string) => (action === pile ? 'Piles' : step_names[action]!)
@@ -64,7 +65,7 @@ export function Landing({ names, yards, now, retry }: { names: string[]; yards: 
 }
 
 export function Opening({ facts, now, here, retry }: { facts: Facts; now: number; here: boolean; retry?: (() => void) | undefined }) {
-  const log = useMemo(() => log_of(facts, now), [facts])
+  const log = use_woken(facts, now, () => log_of(facts, now))
   const stops = useMemo(() => stops_at(log, now), [log, now])
   const taken = facts.yard.active.length
   return (

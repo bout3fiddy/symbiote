@@ -1,4 +1,4 @@
-import { is_left, recover, restore } from './chunk'
+import { halt, is_left, recover, restore } from './chunk'
 
 type Timer = { at: number; go: () => void }
 type Asked = { url: string; end: (said: unknown) => Promise<void>; fail: () => Promise<void> }
@@ -95,6 +95,22 @@ async function boots() {
   return { kept, again, whole_now, same, other, moved, part, replaced: shown('one') }
 }
 
+async function crossed(name: string, boot: number, is_asked: boolean) {
+  store.want([name])
+  store.dig(name)
+  const [lean, whole] = asked.slice(-2)
+  await whole!.end(sheet(name, 100, 9, { rows: [row(7)] }))
+  const old = shown(name)
+  if (is_asked) await tell(`${name} 10 100`)
+  const flying = asked.at(-1)!
+  const again = await count(() => lean!.end(sheet(name, boot, 5, { lean: true, rows: [row(1)] })))
+  const kept = shown(name)
+  const late = is_asked ? await count(() => flying.end(sheet(name, 100, 10, { since: 9, rows: [row(8)] }))) : 0
+  const is_whole = asked.at(-1)!.url.includes(`project=${name}&boot=0&since=0&lean=0`)
+  if (boot > 100) await asked.at(-1)!.end(sheet(name, boot, 5, { rows: [row(1), row(2)] }))
+  return { old, again, kept, late, is_whole, now: shown(name) }
+}
+
 async function rests() {
   await tell('one 8 300')
   await asked.at(-1)!.fail()
@@ -136,10 +152,10 @@ async function online() {
 
 function clocks() {
   const at = store.now_ms()
-  store.set_clock(server_ms + clock - 4000)
-  const late = store.now_ms() - at
+  const moved = (by: number) => (store.set_clock(server_ms + clock + by), store.now_ms() - at)
+  const late = [-4000, -16_000, -86_400_000].map(moved)
   Date.now = () => 1
-  return { is_server: at === server_ms + clock, late, phone: store.now_ms() - at }
+  return { is_server: at === server_ms + clock, late, phone: store.now_ms() - at, ahead: [moved(5000), moved(0)] }
 }
 
 async function chunks(is_blocked: boolean) {
@@ -156,14 +172,37 @@ async function chunks(is_blocked: boolean) {
   const offline = await recover({ ...way, reach: () => Promise.reject(new Error('cut')) }).catch(() => 'cut')
   for (let k = 0; k < 4; k++) await recover(way)
   const first = [reloads, is_left(way)]
-  await recover({ ...way, build: 'second' })
+  const second = { ...way, build: 'second' }
+  for (const each of [second, way, second, way]) await recover(each)
   const next = reloads
   restore(way)
-  return { offline, first, next, restored: is_left(way) }
+  return { offline, first, next, restored: [is_left(way), is_left(second)] }
+}
+
+async function passed(end: (way: Parameters<typeof recover>[0]) => unknown) {
+  const kept = new Map<string, string>()
+  const storage = { getItem: (key: string) => kept.get(key) ?? null, setItem: (key: string, value: string) => void kept.set(key, value), removeItem: (key: string) => void kept.delete(key) }
+  const replies: (() => void)[] = []
+  const cuts: AbortController[] = []
+  let reloads = 0
+  const way = { build: 'first', kept: () => storage, reload: () => void (reloads += 1), reach: (cut: AbortController) => new Promise<void>((give) => (cuts.push(cut), replies.push(give))) }
+  const going = [recover(way)]
+  const next = end(way)
+  if (next) going.push(next as Promise<boolean>)
+  for (const give of replies) give()
+  return { said: await Promise.all(going), reloads, is_cut: cuts[0]!.signal.aborted }
+}
+
+async function stalled() {
+  const reach = (cut: AbortController) => (cut.abort(), Promise.reject(new Error('cut')))
+  return recover({ build: 'third', kept: () => ({ getItem: () => null, setItem() {}, removeItem() {} }), reload() {}, reach }).catch(() => 'cut')
 }
 
 store.start()
-await asked.at(-1)!.end({ names: ['one', 'two'], yard: null })
-const said = { boots: await boots(), rests: await rests(), rules: await rules(), online: await online(), clocks: clocks(), chunks: [await chunks(false), await chunks(true)] }
+await asked.at(-1)!.end({ names: ['one', 'two', 'three', 'four', 'five'], yard: null })
+const said = { boots: await boots(), rests: await rests(), rules: await rules(), online: await online(), clocks: clocks(), chunks: [await chunks(false), await chunks(true)],
+  crossed: [await crossed('three', 200, false), await crossed('four', 200, true), await crossed('five', 100, false)],
+  passed: [await passed(restore), await passed(halt), await passed(recover), await stalled()],
+}
 console.log(JSON.stringify(said))
 process.exit(0)

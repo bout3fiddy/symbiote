@@ -1,5 +1,5 @@
 import type { Facts } from './facts'
-import { action_of, base, leads_of, order } from './facts'
+import { action_of, base, is_resting, leads_of, order } from './facts'
 import { to_inside } from './links'
 import type { BugRow, Run } from './store'
 
@@ -54,12 +54,23 @@ export function tag_for(rows: BugRow[], run: Run | undefined, tags: Map<number, 
   return known ?? (run?.pile ? named(run.pile.tie, run.pile.key, rows, names) : rows.length > 1 ? tag_of(rows, names) : null)
 }
 
+export function chunk_of(facts: Facts, run: Run, now: number | null): BugRow[] {
+  const by_id = new Map(facts.yard.rows.map((row) => [row.id, row]))
+  return [run.id, ...(run.with ?? [])].flatMap((id) => by_id.get(facts.yard.runs.get(id)?.row ?? 0) ?? []).filter((row) => now === null || !is_resting(facts, row, now))
+}
+
+export function held_of(facts: Facts, row: BugRow | undefined, run: Run, now: number): { chunk: BugRow[]; is_going: boolean; rests: boolean } {
+  const rests = is_resting(facts, row, now)
+  return { chunk: rests ? [] : chunk_of(facts, run, now), is_going: !rests && facts.yard.active.includes(run.id), rests }
+}
+
 export function groups_of(facts: Facts, names: Map<number, string>, now: number): Group[] {
   const { yard } = facts
   const tags = tags_of(facts, names)
   const leads = leads_of(facts)
   const live = new Set(yard.active)
-  const open = yard.rows.filter(({ is_over }) => !is_over)
+  const open = yard.rows.filter((row) => !row.is_over || row.rests_until_ms)
+  const titles = new Map(facts.every.flatMap(({ row, title }) => (row && title ? [[row, title] as const] : [])))
   const by_run = new Map(open.map((row) => [row.run ?? 0, row]))
   const chunks = new Map<number, Chunk>()
   const groups = new Map<string, Group>()
@@ -69,6 +80,11 @@ export function groups_of(facts: Facts, names: Map<number, string>, now: number)
     return own
   }
   for (const row of open) {
+    if (is_resting(facts, row, now)) {
+      const lead = by_run.get(leads.get(row.run ?? 0)?.id ?? -1)
+      group(resting).loose.push({ ...row, title: row.title || titles.get(row.id), step: lead?.step ?? row.step })
+      continue
+    }
     const run = leads.get(row.run ?? 0) ?? yard.runs.get(row.run ?? 0)
     if (run && (live.has(run.id) || leads.has(row.run ?? 0) || run.with?.some((id) => leads.get(id) === run))) {
       const own = chunks.get(run.id) ?? { id: run.id, run, step: live.has(run.id) ? action_of(run) : by_run.get(run.id)?.step ?? action_of(run), is_going: live.has(run.id), bugs: [] }
@@ -77,8 +93,7 @@ export function groups_of(facts: Facts, names: Map<number, string>, now: number)
       chunks.set(run.id, own)
       continue
     }
-    const is_resting = (facts.rests.get(row.id) ?? 0) > now
-    group(is_resting ? resting : tags.get(row.id) ?? (early.has(row.step ?? 'hunt') ? proving : alone)).loose.push(row)
+    group(tags.get(row.id) ?? (early.has(row.step ?? 'hunt') ? proving : alone)).loose.push(row)
   }
   for (const chunk of chunks.values()) {
     const { run, bugs, step } = chunk

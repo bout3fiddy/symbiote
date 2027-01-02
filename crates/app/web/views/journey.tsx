@@ -10,7 +10,8 @@ import { to_inside } from '../links'
 import { use_live } from '../live'
 import { place_of, said_of } from '../moves'
 import { Agent, Passenger, Words } from '../parts'
-import type { BugRow, Run } from '../store'
+import type { Run } from '../store'
+import { chunk_of } from '../ties'
 import type { Sheet } from './desk'
 import { Desk, first_of, room_in, use_sheets, visits_of } from './desk'
 import { Life } from './life'
@@ -23,11 +24,6 @@ const small_under = 700
 const walk_ms = 1100
 const bugs_most = 8
 const thinks = new Set(['hunt', 'repair', 'review'])
-
-function bugs_of(facts: Facts, run: Run): BugRow[] {
-  const by_id = new Map(facts.yard.rows.map((row) => [row.id, row]))
-  return [run.id, ...(run.with ?? [])].flatMap((id) => by_id.get(facts.yard.runs.get(id)?.row ?? 0) ?? [])
-}
 
 function Numbered({ sheets, children }: { sheets: Sheet[]; children: ComponentChildren }) {
   const own = useRef<HTMLDivElement>(null)
@@ -73,7 +69,7 @@ export function Journey({ facts, run, now, is_past, close, chart }: { facts: Fac
   const told = use_told(run)
   const text = use_changes(facts.going.includes(run) ? [run.id] : []).get(run.id) ?? ''
   const changes = useMemo(() => changed_in(text), [text])
-  const bugs = bugs_of(facts, run)
+  const bugs = chunk_of(facts, run, is_past ? null : now)
   const step = stage_of(run)
   const does = live && !is_past ? look_of(live.now.verb, step) : step
   const [held, hold] = useState('')

@@ -8,7 +8,6 @@ const PACK_BYTES_MIN: usize = 1024;
 const PACK_BYTES_MORE: usize = 64;
 const PLAIN_BYTES_MAX: usize = 4 * 1024 * 1024;
 const PACK_SECS: u64 = 10;
-const LISTED_MAX: usize = 64;
 const WEIGHT_MAX: f32 = 1.0;
 const WEEKDAYS: [&str; 7] = ["Thu", "Fri", "Sat", "Sun", "Mon", "Tue", "Wed"];
 const MONTHS: [&str; 12] = [
@@ -128,7 +127,7 @@ fn weight(takes: &str, name: &str) -> Option<u16> {
     assert!(!name.is_empty());
     assert!(!name.contains([',', ';']));
     let of = |wanted: &str| {
-        takes.split(',').take(LISTED_MAX).find_map(|each| {
+        takes.split(',').find_map(|each| {
             let mut parts = each.split(';').map(str::trim);
             let coding = parts.next()?;
             let is_same = coding.eq_ignore_ascii_case(wanted);
@@ -151,22 +150,16 @@ pub fn is_known(list: &str, tag: &str) -> bool {
     if list.trim() == "*" {
         return true;
     }
+    let next = |left: &mut &str| {
+        let from = left.trim_start_matches([' ', '\t', ',']);
+        let quoted = from.strip_prefix("W/").unwrap_or(from);
+        let (each, rest) = quoted.strip_prefix('"')?.split_once('"')?;
+        assert!(rest.len() < left.len());
+        *left = rest;
+        Some(each == tag)
+    };
     let mut left = list;
-    for _ in 0..LISTED_MAX {
-        left = left.trim_start_matches([' ', '\t', ',']);
-        let quoted = left.strip_prefix("W/").unwrap_or(left);
-        let Some((each, rest)) = quoted
-            .strip_prefix('"')
-            .and_then(|inside| inside.split_once('"'))
-        else {
-            return false;
-        };
-        if each == tag {
-            return true;
-        }
-        left = rest;
-    }
-    false
+    std::iter::from_fn(|| next(&mut left)).any(|is_same| is_same)
 }
 
 pub fn date(ms: u64) -> String {

@@ -2,7 +2,7 @@ import { render } from 'preact'
 import { flushSync } from 'preact/compat'
 import { useEffect, useMemo, useState } from 'preact/hooks'
 import type { Facts } from './facts'
-import { is_left, recover, restore } from './chunk'
+import { halt, is_left, recover, restore } from './chunk'
 import { facts_of, wake_of } from './facts'
 import { doing } from './focus'
 import { Guide, workers_of, Working } from './crew'
@@ -23,7 +23,7 @@ const tab_of: Record<string, Tab> = { home: 'Home', now: 'Now', file: 'Home', in
 const again_ms = 5000
 const moved = new Set(['code', 'performance'])
 const build = new URL(import.meta.url).searchParams.get('v') ?? ''
-const way = { build, kept: () => sessionStorage, reach: () => ask('/api/projects'), reload: () => location.reload() }
+const way = { build, kept: () => sessionStorage, reach: (cut: AbortController) => ask('/api/projects', cut), reload: () => location.reload() }
 const load = (again: number): Promise<Rest> => (again ? import(`/rest.js?v=${build}&again=${again}`) : import('./views/rest'))
 
 function read(): Place {
@@ -98,7 +98,8 @@ function Body({ all: { Bugs, BugView, FileView, Home, Invariants, InvariantView,
 
 function App() {
   const { names, yards, here, heard_ms } = useYards()
-  const [asked, view, rest, inside] = useRoute()
+  const at = useRoute()
+  const [asked, view, rest, inside] = at
   const size = useSize()
   const [all, bring] = useState<Rest | null>(null)
   const [is_cut, cut] = useState(false)
@@ -116,6 +117,8 @@ function App() {
   const is_light = view === 'now' && !rest
   const needs_all = !is_light || (inside !== '' && !inside.startsWith('run:')) || (size >= 700 && innerHeight >= 500)
   const shown = (names ?? []).flatMap((name) => yards.get(name) ?? [])
+  const whole = all ? shown.filter(({ lean }) => !lean) : []
+  const waiting = (names ?? []).filter((name) => !whole.some((each) => each.project === name))
   const busy = project ? (facts ? doing(facts, now) : null) : shown.some((y) => y.active.length > 0) ? { kind: 'working' as const, word: 'Working' } : null
   const tab = tab_of[view] ?? 'Home'
   const workers = useMemo(() => (project ? [facts].flatMap((each) => each ?? []) : shown.map(facts_of)).flatMap(workers_of), [facts, project, shown.map((y) => `${y.project} ${y.boot} ${y.version}`).join()])
@@ -132,12 +135,17 @@ function App() {
     if (names && !all) load(again).then((rest) => (restore(way), bring(rest)), () => cut(true))
   }, [names !== null, again])
   const has_gap = is_cut && !(is_light && !inside)
-  const retry = has_gap ? () => (cut(false), ask_again((n) => n + 1)) : undefined
+  const retry = has_gap ? () => (halt(), cut(false), ask_again((n) => n + 1)) : undefined
   useEffect(() => {
     if (!has_gap || !is_left(way)) return
     const timer = setTimeout(() => void recover(way).catch(lost), again_ms)
-    return () => clearTimeout(timer)
-  }, [has_gap, names])
+    addEventListener('hashchange', halt)
+    return () => {
+      clearTimeout(timer)
+      removeEventListener('hashchange', halt)
+      halt()
+    }
+  }, [has_gap, names, at])
   const tabs = known && <Tabs place={narrow ? 'bottom' : 'top'} view={tab} root={root_of(project)} />
   return (
     <Working.Provider value={(facts || !project) && names ? workers : null}>
@@ -150,7 +158,7 @@ function App() {
       </header>
       <main>
         {!names || (known && !facts) ? <Empty title={here ? 'Opening the project' : 'Symbiote cannot be reached'} body={here ? '' : 'Start it with symbiote app, then this page fills in by itself.'} mood={here ? 'awake' : 'asleep'} />
-          : !project ? all && shown.some(({ lean }) => !lean) ? <all.Projects yards={shown.filter(({ lean }) => !lean)} size={size} /> : <Landing names={names} yards={shown} now={now} retry={retry} />
+          : !project ? <>{all && whole.length > 0 && <all.Projects yards={whole} size={size} />}{(waiting.length > 0 || !whole.length) && <Landing names={waiting} yards={shown} now={now} retry={retry} />}</>
           : facts && view === 'now' && (!rest || !facts.yard.lean) ? <Now facts={facts} focus={rest} size={size} />
           : facts && (facts.yard.lean || !all) ? <Opening facts={facts} now={now} here={here} retry={retry} />
           : facts && all ? <Body all={all} facts={facts} view={view} rest={rest} now={now} size={size} />

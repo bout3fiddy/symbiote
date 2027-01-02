@@ -1,5 +1,5 @@
 import type { Facts, Shares } from './facts'
-import { action_of, leads_of, length_of, order, shares_of, tries } from './facts'
+import { action_of, is_resting, leads_of, length_of, order, shares_of, tries } from './facts'
 import type { BugRow, Run, Yard } from './store'
 import type { Tag } from './ties'
 import { alone } from './ties'
@@ -62,7 +62,7 @@ export function log_of(facts: Facts, now: number): Log {
   for (const stay of every) if (stay.run.row !== null) by_row.set(stay.run.row, [...(by_row.get(stay.run.row) ?? []), stay])
   const leads = leads_of(facts)
   const rows = new Map(facts.yard.rows.map((row) => [row.run, row]))
-  const asleep = new Set(facts.yard.rows.filter((row) => leads.has(row.run ?? 0) && (facts.rests.get(row.id) ?? 0) > now).map(({ run }) => run))
+  const asleep = new Set(facts.yard.rows.filter((row) => is_resting(facts, row, now)).map(({ run }) => run))
   const each_row = facts.yard.rows.map((row) => {
     const lead = row.is_over ? undefined : leads.get(row.run ?? 0)
     const own = (by_row.get(row.id) ?? []).sort(by_start)

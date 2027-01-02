@@ -17,6 +17,7 @@ import { Doors } from './measures'
 import { Models } from './models'
 import { FileRow, OpenPiles, OpenRows } from './shared'
 import { use_tabs } from '../tabbed'
+import { use_woken } from '../woken'
 
 const day = 86_400_000
 const rows_shown = 5
@@ -183,7 +184,7 @@ export function Home({ facts, now, size }: { facts: Facts; now: number; size: nu
   const bugs = useMemo(() => bugs_by(facts, now), [facts, minute_of(now)])
   const lost = is_lost(facts.yard)
   const points = points_of(facts)
-  const stands = useMemo(() => stands_of(facts, bugs, now), [bugs])
+  const stands = use_woken(facts, now, () => stands_of(facts, bugs, now), [bugs])
   const narrow = size < 700
   const shown = stands.filter((bug) => bug.is_proven).slice(0, narrow ? narrow_shown : rows_shown)
   const { tabs, shows } = use_tabs('home', ['Code', ...(points.length ? ['For you'] : []), 'Bugs', 'Health'], narrow && !lost)

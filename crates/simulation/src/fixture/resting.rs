@@ -15,6 +15,7 @@ const PACKED: &str = "Accept-Encoding: br, gzip\r\n";
 const PLAIN: &str = "Accept-Encoding: gzip;q=0, br\r\n";
 const VERSION: &str = include_str!("../../../app/dist/version");
 const LASTING: &str = "Cache-Control: public, max-age=31536000, immutable\r\n";
+const LISTED: usize = 63;
 const GONE_MAX: u64 = 4096;
 const PARK: &str = "INSERT INTO line (kind, parent, words, body, same, added_by, run, after_ms)
     SELECT 'approval', id, 'a fix', '{}', 'a fix', 'agent', run, added_ms + 86400000
@@ -124,8 +125,26 @@ fn told(app: &App) -> Result<()> {
         assert_eq!(named(&head, "Vary"), "Accept-Encoding");
         assert!(dated(&head), "{head}");
     }
+    listed(app, &full, gz)?;
     let none = "Accept-Encoding: gzip;q=0, identity;q=0\r\n";
     assert!(ask(none)?.0.starts_with("HTTP/1.1 406 "));
+    Ok(())
+}
+
+fn listed(app: &App, full: &[u8], tag: &str) -> Result<()> {
+    assert!(tag.ends_with("-gz\""));
+    let many = |one: fn(usize) -> String| (0..LISTED).map(one).collect::<Vec<_>>().join(", ");
+    let codings = many(|nr| format!("x-other-{nr}"));
+    let takes = format!("Accept-Encoding: *, {codings}, gzip;q=0\r\n");
+    let (head, body) = app.get("/app.js", &takes)?;
+    assert!(head.starts_with("HTTP/1.1 200 "));
+    assert_eq!(named(&head, "Content-Encoding"), "", "a late no is unheard");
+    assert_eq!(body, full);
+    let tags = many(|nr| format!("\"other-{nr}\""));
+    let known = format!("{PACKED}If-None-Match: \"first\", {tags}, {tag}\r\n");
+    let (head, body) = app.get("/app.js", &known)?;
+    assert!(head.starts_with("HTTP/1.1 304 "), "a late tag is unseen");
+    assert!(body.is_empty());
     Ok(())
 }
 

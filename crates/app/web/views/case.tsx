@@ -10,7 +10,7 @@ import { Agent, Choice, Empty, Figure, Passenger, Prose, State, Words } from '..
 import type { BugRow, Run, Step } from '../store'
 import type { Note } from '../story'
 import { event, proof_of } from '../story'
-import { tags_of } from '../ties'
+import { held_of, tags_of } from '../ties'
 import { told as prose } from '../text'
 import { Life, tone_of } from './life'
 import { CodeOf } from './shared'
@@ -42,7 +42,7 @@ function Stop({ label, name, href = '', on = false, children }: { label: string;
   return <li data-on={on ? '' : undefined}>{href ? <a href={href} title={name}>{body}</a> : <span title={name}>{body}</span>}</li>
 }
 
-function Place({ facts, bug, row, lead }: { facts: Facts; bug: Bug; row: BugRow | undefined; lead: Run | undefined }) {
+function Place({ facts, bug, row, lead, now }: { facts: Facts; bug: Bug; row: BugRow | undefined; lead: Run | undefined; now: number }) {
   const found = use_rules(facts)
   const by_id = new Map(facts.yard.rows.map((each) => [each.id, each]))
   const rule = found?.rules.find(({ id }) => id === row?.rule)
@@ -52,9 +52,7 @@ function Place({ facts, bug, row, lead }: { facts: Facts; bug: Bug; row: BugRow 
   const names = new Map(found?.rules.map((each) => [each.id, title_of(each)]))
   const pile_name = tags_of(facts, names).get(row?.id ?? 0)?.name ?? base(file)
   const run = lead ?? bug.runs.at(-1)!
-  const chunk = [run.id, ...(run.with ?? [])].flatMap((id) => by_id.get(facts.yard.runs.get(id)?.row ?? 0) ?? [])
-  const is_going = facts.yard.active.includes(run.id)
-  const is_held = chunk.length > 1 || is_going
+  const { chunk, is_going, rests } = held_of(facts, row, run, now)
   const step = step_names[action_of(run)]!
   const rows = (ids: number[]) => ids.flatMap((id) => by_id.get(id) ?? [])
   return (
@@ -63,8 +61,8 @@ function Place({ facts, bug, row, lead }: { facts: Facts; bug: Bug; row: BugRow 
       {rule && <Stop label="Rule" name={title_of(rule)} href={to_inside('rule', rule.id)} />}
       <Stop label="File" name={base(file) || 'No file'} href={facts.by_path.has(file) ? to_inside('file', file) : ''} />
       {pile && pile.bugs.length > 1 && <Stop label={`Pile ${pile.bugs.length}`} name={pile_name}><Squares rows={rows(pile.bugs)} own={row?.id} /></Stop>}
-      {is_held && chunk.length > 1 && <Stop label={`Chunk ${chunk.length}`} name="Fixed together"><Squares rows={chunk} own={row?.id} /></Stop>}
-      <Stop label="Step" name={bug.kind === 'fixed' ? 'Merged' : is_going ? step : bug.word || step} href={is_going ? to_inside('run', run.id) : ''} on={is_going}>{is_going ? <span class="case-who"><Agent size={34} does={step} wears={step} seed={run.id} /></span> : <State kind={bug.kind === 'open' ? severity_of(bug.severity) : bug.kind} word="" />}</Stop>
+      {chunk.length > 1 && <Stop label={`Chunk ${chunk.length}`} name="Fixed together"><Squares rows={chunk} own={row?.id} /></Stop>}
+      <Stop label="Step" name={bug.kind === 'fixed' ? 'Merged' : is_going ? step : rests ? 'Resting' : bug.word || step} href={is_going ? to_inside('run', run.id) : ''} on={is_going}>{is_going ? <span class="case-who"><Agent size={34} does={step} wears={step} seed={run.id} /></span> : <State kind={bug.kind === 'open' ? severity_of(bug.severity) : bug.kind} word="" />}</Stop>
     </ol>
   )
 }
@@ -119,7 +117,7 @@ export function Case({ facts, bug, now }: { facts: Facts; bug: Bug; now: number 
   const full = told ? proof_of(told).proof.claim?.claim ?? '' : ''
   return (
     <div class="case" ref={own}>
-      <Place facts={facts} bug={bug} row={row} lead={lead} />
+      <Place facts={facts} bug={bug} row={row} lead={lead} now={now} />
       <div class="read"><Prose blocks={prose(full || bug.story, 420)} /></div>
       <div class="figures">
         <Figure value={span((bug.kind === 'fixed' ? bug.fixed_ms : now) - bug.first_ms)} label={bug.kind === 'fixed' ? 'from found to fixed' : 'since found'} />

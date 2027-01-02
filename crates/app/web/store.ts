@@ -62,7 +62,7 @@ export const now_ms = () => performance.now() + (ahead || performance.timeOrigin
 
 export function set_clock(server_ms: number): void {
   const next = server_ms - performance.now()
-  if (!ahead || next > ahead || next < ahead - stall_ms) ahead = next
+  if (!ahead || next > ahead) ahead = next
 }
 
 function wake_in(hold: Hold, ms: number): void {
@@ -174,7 +174,7 @@ function rows_of(old: BugRow[], { rows, gone }: Sheet): BugRow[] {
 function keep(sheet: Sheet, turn: number, old?: Yard): boolean {
   const shown = yards.get(sheet.project)
   if (shown && sheet.boot < shown.boot && turn <= shown.turn) return false
-  if (sheet.lean && shown && !shown.lean) return true
+  if (sheet.lean && shown && !shown.lean && sheet.boot === shown.boot) return true
   const same = sheet.since && old?.boot === sheet.boot ? old : undefined
   const runs = new Map<number, Run>(same?.runs)
   for (const run of sheet.runs) runs.set(run.id, run)
@@ -198,10 +198,12 @@ async function fetch_sheet(name: string, lean: boolean): Promise<void> {
   const turn = turns
   const held = (!lean && late.get(name)) || yards.get(name)
   const old = held?.lean === lean && now_ms() - held.got_ms < stale_ms ? held : undefined
-  let is_kept = true
+  let [is_kept, is_replaced] = [true, false]
   try {
     const sheet = await ask<Sheet>(`/api/yard?project=${encodeURIComponent(name)}&boot=${old?.boot ?? 0}&since=${old?.version ?? 0}&lean=${Number(lean)}`)
+    const was_whole = yards.get(name)?.lean === false
     is_kept = keep(sheet, turn, old)
+    is_replaced = was_whole && yards.get(name)!.lean === true && !asking.has(key_of(name, false))
     free(key)
     found()
   } catch {
@@ -212,6 +214,7 @@ async function fetch_sheet(name: string, lean: boolean): Promise<void> {
   asking.delete(key)
   tell()
   if (again.delete(key) || !is_kept || (!lean && late.has(name))) pull(name, [lean])
+  if (is_replaced) pull(name, [false])
 }
 
 function pull(name: string, modes = [true, false]): void {

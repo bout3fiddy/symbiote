@@ -15,10 +15,11 @@ import { Branch, Waiting } from './branch'
 import type { Heap } from './chunks'
 import { Chunks, heaps_of, size_of } from './chunks'
 import type { Tag } from '../ties'
-import { alone, tags_of } from '../ties'
+import { alone, chunk_of, tags_of } from '../ties'
 import { Journey } from './journey'
 import { Loads } from './loads'
 import { Press } from './press'
+import { use_woken } from '../woken'
 
 const hour_ms = 60 * minute_ms
 const moments = 96
@@ -102,7 +103,7 @@ function Landed({ count }: { count: number }) {
 
 const turned = (by: number) => (by ? `${Math.abs(by)} ${by > 0 ? 'more' : 'fewer'}` : 'the same')
 
-function Platform({ name, working, cells, stuck, now, followed }: { followed: number; name: string; working: Run[]; cells: number; stuck: boolean; now: number }) {
+function Platform({ name, working, cells, stuck, now, followed, count }: { followed: number; count: (run: Run) => number; name: string; working: Run[]; cells: number; stuck: boolean; now: number }) {
   const seats = useRef<Seated>([])
   const shown = useRef<Run[]>([])
   const by_id = new Map(working.map((run) => [run.id, run]))
@@ -114,7 +115,8 @@ function Platform({ name, working, cells, stuck, now, followed }: { followed: nu
         const run = by_id.get(seats.current[k] ?? -1)
         if (run) shown.current[k] = run
         const last = shown.current[k]
-        return last ? <a key={k} data-run={run?.id} data-followed={run?.id === followed ? '' : undefined} data-off={run ? undefined : ''} tabIndex={run ? 0 : -1} aria-hidden={!run} href={to_inside('run', last.id)} title={`${file_of(last)}${last.with?.length ? `, ${last.with.length + 1} bugs together` : ''}${now ? `, ${span(now - since(last))}` : ''}`} aria-label={`${name}: ${file_of(last)}`}><Agent size={28} does={name} wears={name} seed={k * 7 + 1} /></a> : <span key={k} />
+        const together = last ? count(last) : 0
+        return last ? <a key={k} data-run={run?.id} data-followed={run?.id === followed ? '' : undefined} data-off={run ? undefined : ''} tabIndex={run ? 0 : -1} aria-hidden={!run} href={to_inside('run', last.id)} title={`${file_of(last)}${together > 1 ? `, ${together} bugs together` : ''}${now ? `, ${span(now - since(last))}` : ''}`} aria-label={`${name}: ${file_of(last)}`}><Agent size={28} does={name} wears={name} seed={k * 7 + 1} /></a> : <span key={k} />
       })}
       <span class="more-of"><Words kind="small" firm tone="work">{more > 0 ? `+${more}` : ''}</Words></span>
       {stuck && <span class="nobody" role="img" aria-label="Nobody on it" title="Nobody on it" />}
@@ -148,7 +150,7 @@ export function Pipeline({ facts, now, narrow, ends, chart }: { facts: Facts; no
   const is_past = moment < moments
   const held = useRef(now)
   if (!is_past) held.current = now
-  const log = useMemo(() => log_of(facts, now), [facts])
+  const log = use_woken(facts, now, () => log_of(facts, now))
   const day = useMemo(() => Array.from({ length: moments + 1 }, (_, k) => {
     const from = held.current - (moments - k) * moment_ms
     return { from, stops: stops_at(log, from) }
@@ -173,7 +175,7 @@ export function Pipeline({ facts, now, narrow, ends, chart }: { facts: Facts; no
   const names = useMemo(() => new Map(Object.entries(said ?? {}).map(([id, words]) => [Number(id), title_of({ words })])), [said])
   const tags = useMemo(() => (is_past ? new Map<number, Tag>() : tags_of(facts, names)), [facts, names, is_past])
   const boxes = useMemo(() => boxes_of(stops[piled]!.waiting, is_past ? null : facts.yard.piles, tags), [stops, is_past, tags])
-  const heaps = useMemo(() => heaps_of(facts, stops, boxes, tags, names), [stops, boxes, tags, names])
+  const heaps = useMemo(() => heaps_of(facts, stops, boxes, tags, names, now), [stops, boxes, tags, names])
   const high = stacks_in(wide_of(piled), grow)
   const slots = use_slots(boxes, high)
   const seats = slots.flatMap((id) => {
@@ -218,7 +220,7 @@ export function Pipeline({ facts, now, narrow, ends, chart }: { facts: Facts; no
         </button>
         <div class="queue" style={{ height: narrow ? deep[k] : deepest }} />
         <button class="stop" onClick={press} aria-expanded={grown === action} aria-label={is_backed ? `Backed up. ${says}` : says}><i /></button>
-        {is_pile ? <Piled heaps={heaps} most={narrow ? names_narrow : names_wide} /> : <Platform followed={followed} name={name} working={working} cells={narrow ? crew_narrow : wide_of(0) < tight_under ? crew_tight : crew_wide} stuck={!plays && waiting.length > 0 && !working.length} now={is_past ? 0 : now} />}
+        {is_pile ? <Piled heaps={heaps} most={narrow ? names_narrow : names_wide} /> : <Platform count={(run) => chunk_of(facts, run, is_past ? null : now).length} followed={followed} name={name} working={working} cells={narrow ? crew_narrow : wide_of(0) < tight_under ? crew_tight : crew_wide} stuck={!plays && waiting.length > 0 && !working.length} now={is_past ? 0 : now} />}
       </li>,
     ]
   }), [stops, before, landed, open, grown, followed, plays, narrow, wide_of(0) < tight_under, deep.join(), slots.join(), heaps, jam.action, jam.is_backed])

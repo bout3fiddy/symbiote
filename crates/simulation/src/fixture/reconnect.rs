@@ -2,23 +2,47 @@ use super::app::{self, web};
 use super::*;
 
 const FEED: [(&str, &str); 2] = web!("store.ts" "chunk.ts");
-const COUNTS: [(&str, &str); 10] = web!("facts.ts" "health.ts" "queue.ts" "links.ts" "still.ts"
-    "ties.ts" "invariants.ts" "story.ts" "colours.ts" "text.ts");
+const COUNTS: [(&str, &str); 11] = web!("facts.ts" "health.ts" "queue.ts" "links.ts" "still.ts"
+    "ties.ts" "invariants.ts" "story.ts" "colours.ts" "text.ts" "woken.ts");
+const NEAR_MS: u64 = 1_800_000_010_000;
 const PARKED: &str = "INSERT INTO line (kind, words, body, same, added_by, after_ms)
     VALUES (?1, 'a fix', '{}', ?2, 'agent', ?3)";
 
 fn reloads(said: &Value) {
     assert!(said["chunks"].is_array());
-    let open = json!({"offline":"cut","first":[1, false],"next":2,"restored":true});
+    let open = json!({"offline":"cut","first":[1, false],"next":2,"restored":[true, false]});
     assert_eq!(
         said["chunks"][0], open,
         "a lost script reloads the page again"
     );
-    let shut = json!({"offline":false,"first":[0, false],"next":0,"restored":false});
+    let shut = json!({"offline":false,"first":[0, false],"next":0,"restored":[false, false]});
     assert_eq!(
         said["chunks"][1], shut,
         "a page without storage reloads itself"
     );
+    let passed = &said["passed"];
+    let calm = json!({"said":[false],"reloads":0,"is_cut":true});
+    assert_eq!(passed[0], calm, "a page that has its script reloads");
+    assert_eq!(passed[1], calm, "a page left or tried again reloads");
+    let newer = json!({"said":[false, true],"reloads":1,"is_cut":true});
+    assert_eq!(passed[2], newer, "two tries reload twice");
+    assert_eq!(passed[3], "cut", "a stalled try is not told");
+}
+
+fn crossed(said: &Value) {
+    let crossed = &said["crossed"];
+    for (case, again, late) in [(0, 1, 0), (1, 0, 1)] {
+        let found = &crossed[case];
+        assert_eq!(found["old"], json!([100, 9, false, [7]]));
+        assert_eq!(found["kept"], json!([200, 5, true, [1]]), "an old start");
+        let asks = (&found["again"], &found["late"]);
+        assert_eq!(asks, (&json!(again), &json!(late)), "not asked once");
+        assert_eq!(found["is_whole"], true, "the whole history is not asked");
+        assert_eq!(found["now"], json!([200, 5, false, [1, 2]]));
+    }
+    let same = &crossed[2];
+    assert_eq!(same["again"], 0, "one start is asked twice");
+    assert_eq!(same["kept"], same["old"], "a light answer hid the history");
 }
 
 fn restarts(said: &Value) {
@@ -52,7 +76,7 @@ fn waits(said: &Value) {
         said["online"], online,
         "each sign of a network asks at once"
     );
-    let clocks = json!({"is_server":true,"late":0,"phone":0});
+    let clocks = json!({"is_server":true,"late":[0, 0, 0],"phone":0,"ahead":[5000, 5000]});
     assert_eq!(said["clocks"], clocks, "a late answer turns the clock back");
 }
 
@@ -78,7 +102,37 @@ fn companions() -> Result<()> {
     }
     assert_eq!(now("awake"), (json!([1, 2]), json!([])));
     assert_eq!(said["awake"]["now"]["is_backed"], true);
+    agreed(&said);
     Ok(())
+}
+
+fn agreed(said: &Value) {
+    assert!(said.is_object());
+    for (case, now, woken, chunks) in [
+        ("busy", [1, 0, 1], [2, 0, 0], [1, 0]),
+        ("ready", [0, 1, 1], [0, 2, 0], [1, 0]),
+        ("parked", [0, 0, 2], [0, 2, 0], [0, 0]),
+    ] {
+        let shown = &said[case]["shown"];
+        for (at, seen, made) in [(0, now, 3), (1, now, 3), (2, woken, 6)] {
+            let all = json!([seen, seen, seen, seen]);
+            assert_eq!(shown[at]["all"], all, "{case} at {at}: the views differ");
+            assert_eq!(shown[at]["made"], made, "{case} at {at}: made anew");
+        }
+        assert_eq!(shown[0]["chunks"], json!(chunks), "{case}: a wrong chunk");
+        assert_eq!(shown[2]["chunks"], json!([2, 2]), "{case}: a wrong chunk");
+    }
+    for (case, seen) in [
+        ("awake", [0, 2, 0]),
+        ("stale", [2, 0, 0]),
+        ("over", [2, 0, 1]),
+    ] {
+        let all = json!([seen, seen, seen, seen]);
+        assert_eq!(
+            said[case]["shown"][0]["all"], all,
+            "{case}: the views differ"
+        );
+    }
 }
 
 fn marked() -> Result<()> {
@@ -88,6 +142,8 @@ fn marked() -> Result<()> {
         ("approval", "a", 100),
         ("approval", "b", 900),
         ("bug", "c", 0),
+        ("bug", "d", NEAR_MS),
+        ("bug", "e", NEAR_MS + 1_000_003),
     ] {
         assert_eq!(repo.write(PARKED, (kind, same, after))?, 1);
     }
@@ -95,7 +151,8 @@ fn marked() -> Result<()> {
     for sql in [
         "UPDATE line SET after_ms = 1000 - after_ms WHERE kind = 'approval'",
         "UPDATE line SET after_ms = 0 WHERE same = 'a'",
-        "UPDATE line SET after_ms = 7 WHERE kind = 'bug'",
+        "UPDATE line SET after_ms = 7 WHERE same = 'c'",
+        "UPDATE line SET after_ms = 3600001020003 - after_ms WHERE same IN ('d', 'e')",
     ] {
         assert!(repo.write(sql, [])? > 0);
         marks.push(repo.line_mark()?);
@@ -104,7 +161,7 @@ fn marked() -> Result<()> {
         };
         assert_ne!(before, after, "unseen: {sql}");
     }
-    assert_eq!(marks.len(), 4);
+    assert_eq!(marks.len(), 5);
     assert_eq!(marks.last(), Some(&repo.line_mark()?));
     Ok(())
 }
@@ -116,6 +173,7 @@ pub(super) fn replay() -> Result<()> {
     assert!(said.is_object());
     reloads(&said);
     restarts(&said);
+    crossed(&said);
     waits(&said);
     Ok(())
 }
