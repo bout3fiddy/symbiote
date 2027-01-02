@@ -21,7 +21,11 @@ export function place_of(hash: string): Place {
 export function moved_to(hash: string, names: string[]): string {
   const [asked] = place_of(hash)
   const is_page = Object.hasOwn(tab_of, asked) || moved.has(asked)
-  return is_page && names.length > 0 && !names.includes(asked) ? `${root_of(names[0]!)}${hash.slice(1)}` : ''
+  if (!is_page || names.length === 0 || names.includes(asked)) return ''
+  const root = root_of(names[0]!)
+  const to = `${root}${hash.slice(1)}`
+  const [, , , inside] = place_of(to)
+  return moved.has(asked) ? `${root}/home${inside && `//${encodeURIComponent(inside)}`}` : to
 }
 
 export const project_of = ([asked]: Place, names: string[]) => asked || (names.length === 1 ? names[0]! : '')

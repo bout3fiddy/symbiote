@@ -229,6 +229,17 @@ async function opened(hash: string, names: string[], is_large = false) {
   return { first, inside, outside, light, links, home, shown: [lean, rows.length], back: await visit('') }
 }
 
+function followed(hash: string, ...names: string[]) {
+  const visit = (link: string) => {
+    const to = moved_to(link, names) || link
+    Object.assign(globalThis, { location: { hash: to } })
+    const at = place_of(to)
+    enter(project_of(at, names))
+    return [to, at[0], at[1], at[3]]
+  }
+  return [visit(hash), visit(to_inside('bug', 1)), visit(to_outside())]
+}
+
 store.start()
 await asked.at(-1)!.end({ names: ['one', 'two', 'three', 'four', 'five'], yard: null })
 const said = { boots: await boots(), rests: await rests(), rules: await rules(), online: await online(), clocks: clocks(), chunks: [await chunks(false), await chunks(true)],
@@ -236,6 +247,10 @@ const said = { boots: await boots(), rests: await rests(), rules: await rules(),
   passed: [await passed(restore), await passed(halt), await passed(recover), await stalled()],
   opened: [await opened('', ['solo']), await opened('', ['solo'], true), await opened('#/solo', ['solo']), await opened('#/solo', ['solo'], true), await opened('#/performance', ['solo']), await opened('', ['solo', 'duo'])],
   moved: [['#/performance', 'solo'], ['#/performance', 'solo', 'performance'], ['#/performance'], ['#/bugs/open', 'solo'], ['#/solo', 'solo'], ['#/constructor', 'solo']].map(([hash, ...names]) => moved_to(hash!, names)),
+  followed: [
+    followed('#/performance', 'solo'), followed('#/code', 'solo'), followed('#/code/a%2Fb', 'solo'),
+    followed('#/performance', 'solo', 'performance'), followed('#/code', 'solo', 'code'),
+  ],
   views: ['#/solo/home', '#/solo/bugs/open', '#/solo/code/a', '#/solo/rules', '#/solo/now', '#/%', '#/solo/now//run:1', '#/solo/now//bug:1', '#/solo', '#/solo///run:1', '#/solo///bug:1'].map((hash) => [place_of(hash)[1], ...[false, true].map((is_large) => whole_of(place_of(hash), ['solo'], is_large).length)]),
 }
 console.log(JSON.stringify(said))

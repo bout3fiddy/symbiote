@@ -60,7 +60,7 @@ fn lands(said: &Value) {
         assert_eq!(found["back"], json!(["solo", "now", 1]), "asked twice");
     }
     assert_eq!(opened[4]["first"], json!(["solo", "home", 1]));
-    let moved = json!(["#/solo/performance", "", "", "#/solo/bugs/open", "", ""]);
+    let moved = json!(["#/solo/home", "", "", "#/solo/bugs/open", "", ""]);
     assert_eq!(said["moved"], moved, "an old address leads nowhere");
     let many = &opened[5];
     assert_eq!(many["first"], json!(["", "now", 2]), "the list is not full");
@@ -78,6 +78,28 @@ fn lands(said: &Value) {
         ["now", 1, 1]
     ]);
     assert_eq!(said["views"], views, "a page asks for the wrong data");
+}
+
+fn follows(said: &Value) {
+    let followed = &said["followed"];
+    assert_eq!(followed.as_array().map(Vec::len), Some(5));
+    let home = json!(["#/solo/home", "solo", "home", ""]);
+    let bug = json!(["#/solo/home//bug%3A1", "solo", "home", "bug:1"]);
+    for case in 0..3 {
+        let [first, inside, outside] = [0, 1, 2].map(|at| &followed[case][at]);
+        let area = json!(["#/solo/home//area%3Aa%2Fb", "solo", "home", "area:a/b"]);
+        let start = if case == 2 { &area } else { &home };
+        assert_eq!(first, start, "an old address is not Home");
+        assert_eq!(inside, &bug, "a bug does not open from an old address");
+        assert_eq!(outside, &home, "a bug does not close to Home");
+    }
+    for (case, name) in [(3, "performance"), (4, "code")] {
+        let root = format!("#/{name}");
+        let now = json!([root, name, "now", ""]);
+        let bug = json!([format!("{root}///bug%3A1"), name, "now", "bug:1"]);
+        let all = json!([now, bug, now]);
+        assert_eq!(followed[case], all, "a project loses its name");
+    }
 }
 
 fn restarts(said: &Value) {
@@ -243,6 +265,7 @@ pub(super) fn replay() -> Result<()> {
     restarts(&said);
     crossed(&said);
     lands(&said);
+    follows(&said);
     waits(&said);
     Ok(())
 }
