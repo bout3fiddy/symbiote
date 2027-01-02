@@ -30,6 +30,8 @@ const names = parts.map((_, k) => (k === 2 ? 'app.js' : k === shared ? 'shared.j
 const linked = (text: string) => parts.reduce((all, part, k) => all.replaceAll(`"./${path.basename(part.path)}"`, `"/${names[k]}?v=${version}"`), text)
 const sheet = root + (await style.outputs[0]!.text())
 const page = readFileSync(path.join(web, 'index.html'), 'utf8')
+const inline = `'sha256-${new Bun.CryptoHasher('sha256').update(page.match(/<script>(.*)<\/script>/)![1]!).digest('base64')}'`
+if (!readFileSync(path.join(web, '../src/http.rs'), 'utf8').includes(inline)) throw new Error(`SCRIPTS in http.rs has to allow ${inline}`)
 names.forEach((name, k) => pack(name, linked(texts[k]!)))
 pack('index.html', page.replace('/shared.js', `/shared.js?v=${version}`).replace('/app.js', `/app.js?v=${version}`).replace('<style></style>', () => `<style>${sheet}</style>`))
 cpSync(path.join(kit, '@fontsource-variable/martian-mono/files/martian-mono-latin-wght-normal.woff2'), path.join(dist, 'plate.woff2'))

@@ -10,7 +10,7 @@ import { follow, Pop } from './pop'
 import { enter, root_of, to_outside } from './links'
 import { Empty, Mark, State, Switch, Tabs } from './parts'
 import { span } from './facts'
-import { dig, lost, minute_ms, start, useClock, useYards, want } from './store'
+import { ask, dig, lost, minute_ms, start, useClock, useYards, want } from './store'
 import { Opening } from './views/loads'
 import { Now } from './views/now'
 
@@ -19,6 +19,7 @@ type Tab = 'Home' | 'Now' | 'Invariants' | 'Bugs'
 type Place = [project: string, view: string, rest: string, inside: string]
 
 const tab_of: Record<string, Tab> = { home: 'Home', now: 'Now', file: 'Home', invariants: 'Invariants', invariant: 'Invariants', bugs: 'Bugs', bug: 'Bugs', run: 'Now' }
+const again_ms = 5000
 const moved = new Set(['code', 'performance'])
 
 function read(): Place {
@@ -96,6 +97,7 @@ function App() {
   const [asked, view, rest, inside] = useRoute()
   const size = useSize()
   const [all, bring] = useState<Rest | null>(null)
+  const [is_cut, cut] = useState(false)
   const narrow = size < 700
   const only = names?.length === 1 ? names[0]! : ''
   const project = asked || only
@@ -121,8 +123,13 @@ function App() {
     if (names && (known || !project) && needs_all) for (const name of project ? [project] : names) dig(name)
   }, [names, project, known, needs_all])
   useEffect(() => {
-    if (names && !all) import('./views/rest').then(bring, lost)
-  }, [names])
+    if (names && !all) import('./views/rest').then(bring, () => cut(true))
+  }, [names !== null])
+  useEffect(() => {
+    if (!is_cut || (is_light && !inside)) return
+    const timer = setTimeout(() => void ask('/api/projects').then(() => location.reload(), () => lost()), again_ms)
+    return () => clearTimeout(timer)
+  }, [is_cut, is_light && !inside, names])
   const tabs = known && <Tabs place={narrow ? 'bottom' : 'top'} view={tab} root={root_of(project)} />
   return (
     <Working.Provider value={(facts || !project) && names ? workers : null}>

@@ -35,6 +35,7 @@ const _: () = {
 const JSON: &str = "application/json";
 pub const POLICY: &str = "default-src 'self'; style-src 'self' 'unsafe-inline'; \
     img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'; form-action 'none'";
+const SCRIPTS: &str = "script-src 'self' 'sha256-0siFt1issbMmZYg/Bp2qDeu1+mvz1AjIp7WZglpfTY4='";
 
 pub struct Desk {
     pub projects: Arc<[Project]>,
@@ -150,7 +151,7 @@ fn send(stream: &mut TcpStream, code: &str, kind: &str, more: &str, body: &[u8])
     let head = format!(
         "HTTP/1.1 {code}\r\nContent-Type: {kind}\r\n{length}\
         Connection: close\r\nX-Content-Type-Options: nosniff\r\nReferrer-Policy: no-referrer\r\n\
-        Content-Security-Policy: {POLICY}\r\n{more}\r\n"
+        Content-Security-Policy: {POLICY}; {SCRIPTS}\r\n{more}\r\n"
     );
     stream.write_all(head.as_bytes())?;
     stream.write_all(body)?;

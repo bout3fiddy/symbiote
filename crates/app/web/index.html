@@ -10,7 +10,7 @@
 <link rel="icon" href="/icon.svg">
 <link rel="apple-touch-icon" href="/icon.png">
 <link rel="manifest" href="/app.webmanifest" crossorigin="use-credentials">
-<link rel="preload" href="/api/start" as="fetch" crossorigin>
+<script>first=new AbortController;first.reply=fetch('/api/start',{signal:first.signal})</script>
 <link rel="modulepreload" href="/shared.js">
 <script type="module" src="/app.js"></script>
 <style></style>

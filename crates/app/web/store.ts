@@ -42,6 +42,7 @@ let here = true
 let ahead = 0
 let heard_ms = 0
 let failed = 0
+let meeting = false
 let retry: ReturnType<typeof setTimeout> | undefined
 let doubt: ReturnType<typeof setTimeout> | undefined
 const yards = new Map<string, Yard>()
@@ -55,11 +56,10 @@ const ears = new Set<() => void>()
 
 const tell = () => ears.forEach((ear) => ear())
 
-export async function ask<T>(url: string): Promise<T> {
-  const cut = new AbortController()
+export async function ask<T>(url: string, cut = new AbortController(), going = fetch(url, { signal: cut.signal })): Promise<T> {
   let timer = setTimeout(() => cut.abort(), stall_ms)
   try {
-    const reply = await fetch(url, { signal: cut.signal })
+    const reply = await going
     if (!reply.ok) throw new Error('no answer')
     const now = Number(reply.headers.get('x-now'))
     if (now) ahead = now - Date.now()
@@ -88,8 +88,8 @@ function found(): void {
 
 const wait_of = () => Math.min(retry_most_ms, retry_ms * 2 ** failed) * (0.75 + Math.random() / 2)
 
-export function lost(): void {
-  doubt ??= setTimeout(() => {
+export function lost(is_doubtful = true): void {
+  if (is_doubtful) doubt ??= setTimeout(() => {
     here = false
     tell()
   }, yards.size ? doubt_ms : 0)
@@ -116,7 +116,7 @@ function keep(sheet: Sheet, old?: Yard): void {
   const runs = new Map<number, Run>(same?.runs)
   for (const run of sheet.runs) runs.set(run.id, run)
   const is_late = !sheet.lean && shown?.lean && shown.boot === sheet.boot && shown.version > sheet.version
-  late.delete(sheet.project)
+  if (!sheet.lean) late.delete(sheet.project)
   ;(is_late ? late : yards).set(sheet.project, { ...sheet, got_ms: now_ms(), runs, code: sheet.code ?? same?.code ?? null, map: sheet.map ?? same?.map ?? null, rows: rows_of(same?.rows ?? [], sheet), piles: sheet.piles ?? same?.piles ?? null, disputes: sheet.disputes ?? same?.disputes ?? [] })
 }
 
@@ -133,11 +133,13 @@ async function fetch_sheet(name: string, lean: boolean): Promise<void> {
     const sheet = await ask<Sheet>(`/api/yard?project=${encodeURIComponent(name)}&boot=${old?.boot ?? 0}&since=${old?.version ?? 0}&lean=${Number(lean)}`)
     keep(sheet, old)
     failing.delete(key)
+    if (!lean) failing.delete(`${name} true`)
     found()
   } catch {
     again.delete(key)
-    failing.add(key)
-    lost()
+    const shown = yards.get(name)
+    if (!lean || shown?.lean !== false) failing.add(key)
+    lost(lean || !shown?.lean)
   }
   asking.delete(key)
   tell()
@@ -152,14 +154,20 @@ function pull(name: string): void {
 }
 
 async function meet(): Promise<void> {
+  if (meeting) return
   const is_first = !names
+  const early = globalThis.first
+  globalThis.first = undefined
+  meeting = true
   try {
-    const first = is_first ? await ask<{ names: string[]; yard: Sheet | null }>('/api/start') : { names: await ask<string[]>('/api/projects'), yard: null }
+    const first = is_first ? await ask<{ names: string[]; yard: Sheet | null }>('/api/start', early, early?.reply) : { names: await ask<string[]>('/api/projects'), yard: null }
     names = first.names
     if (first.yard) keep(first.yard)
     found()
   } catch {
     return lost()
+  } finally {
+    meeting = false
   }
   tell()
   for (const name of wanted) if (!is_first || !yards.has(name)) pull(name)
@@ -181,6 +189,7 @@ export function want(list: string[]): void {
     wanted.add(name)
     if (!old.has(name) && (old.size || !yards.has(name))) pull(name)
   }
+  for (const name of old) if (!wanted.has(name)) for (const lean of [true, false]) failing.delete(`${name} ${lean}`)
 }
 
 export function start(): void {
