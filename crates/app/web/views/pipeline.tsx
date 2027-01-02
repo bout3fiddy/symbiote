@@ -245,7 +245,7 @@ export function Pipeline({ facts, now, narrow, ends, chart }: { facts: Facts; no
         {is_past && <Words firm tone="quiet">{time(at)}</Words>}
         {places > 0 && <Seats taken={Math.min(taken, places)} places={places} />}
       </div>
-      <Loads stops={stops} rests={rests} jam={jam} taken={taken} places={places} at={at} lost={is_lost(facts.yard) && !facts.yard.rows.length} plays={plays} />
+      <Loads facts={facts} stops={stops} rests={rests} jam={jam} taken={taken} places={places} at={at} lost={is_lost(facts.yard) && !facts.yard.rows.length} plays={plays} />
       <Past day={day} at={moment} turn={move} plays={plays} play={play} />
       <div class="tracks" ref={line}><div class="deck"><Band pad={false}>{[]}</Band></div><ol class="metro">{metro.map((each, k) => [each, narrow && k === branch && <li key={`${grown} ${followed}`} class="opened"><div class="twigs">{shown}</div></li>])}</ol>{crowd}</div>
       {narrow ? !agent && chart(null, []) : spots.length > 0 && <Branch name={agent ? `run ${followed}` : grown} spots={branch < 0 ? spots.filter((_, k) => stops[k]!.working.length > 0) : [spots[branch]!]} whole={branch >= 0} is_past={is_past}>{shown}</Branch>}

@@ -5,7 +5,7 @@ import type { Rule } from './invariants'
 import { line_of, rules_of, take, want } from './invariants'
 import { api } from './links'
 import type { Behaviour, Line, Run, RuleBook } from './store'
-import { ask, useAnswer } from './store'
+import { insist, useAnswer } from './store'
 import type { Told } from './story'
 import { short } from './text'
 
@@ -18,7 +18,7 @@ export function use_rules(facts: Facts): Known | null | undefined {
   useEffect(() => {
     const at = `${boot} ${invariants}`
     want(project, at)
-    void ask<Line>(`/api/invariants?project=${encodeURIComponent(project)}`).catch(() => null).then((line) => take(project, at, line) && turn((n) => n + 1))
+    return insist<Line>(`${project} invariants`, at, `/api/invariants?project=${encodeURIComponent(project)}`, (line) => take(project, at, line) && turn((n) => n + 1))
   }, [project, boot, invariants])
   const line = is_lost(facts.yard) ? null : line_of(project)
   return useMemo(() => line && { ...rules_of({ ...line, invariants: line.invariants.map((r) => (r.behaviour === 0 ? { ...r, words: short(r.words, 160) } : r)) }, facts), books: line.books ?? [], unfiled: line.unfiled ?? 0, more: line.invariants_total - line.invariants.length, more_behaviours: line.behaviours_total - line.behaviours.length }, [line, facts])

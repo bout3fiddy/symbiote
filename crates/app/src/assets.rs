@@ -12,6 +12,14 @@ const FONT: &str = "font/woff2";
 pub const VERSION: &str = include_str!("../dist/version");
 const ASSETS_MAX: usize = 16;
 
+impl Asset {
+    pub fn is_script(&self) -> bool {
+        assert!(!self.kind.is_empty());
+        assert!(self.path.starts_with('/'));
+        self.kind == CODE
+    }
+}
+
 static ASSETS: [Asset; 9] = [
     Asset {
         path: "/",

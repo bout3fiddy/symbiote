@@ -8,6 +8,7 @@ mod map;
 mod measure;
 mod moves;
 mod names;
+mod pack;
 mod rows;
 mod runs;
 mod yard;

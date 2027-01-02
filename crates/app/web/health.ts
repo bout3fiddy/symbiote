@@ -72,13 +72,14 @@ export const resting = 'resting'
 export const piles = [given_up, resting, ...order]
 export const pile_names: Record<string, string> = { [given_up]: 'Given up', [resting]: 'Resting', ...step_names }
 
-function stand_of({ yard }: Facts, leads: Map<number, Run>, row: BugRow | undefined, last: Run | undefined, still: string, first_ms: number, now: number): Stand {
+function stand_of({ yard, rests }: Facts, leads: Map<number, Run>, row: BugRow | undefined, last: Run | undefined, still: string, first_ms: number, now: number): Stand {
   const lead = leads.get(row?.run ?? last?.id ?? 0)
   const run = lead ?? yard.runs.get(row?.run ?? 0) ?? last
-  if (run && yard.active.includes(run.id)) return { step: action_of(run), since_ms: since(run), is_now: true }
+  const until_ms = rests.get(row?.id ?? 0) ?? 0
+  const is_put_off = lead && until_ms > now
+  if (run && yard.active.includes(run.id) && !is_put_off) return { step: action_of(run), since_ms: since(run), is_now: true }
   const step = run?.steps.at(-1)
   const own = lead ? yard.rows.find((each) => each.run === lead.id) ?? row : row
-  const until_ms = own?.rests_until_ms ?? 0
   return { step: until_ms > now ? resting : own?.step ?? still, ...(until_ms > now ? { until_ms } : {}), since_ms: Math.max(run?.finished_ms ?? 0, step ? step.started_ms + (step.ms ?? 0) : first_ms), is_now: false }
 }
 

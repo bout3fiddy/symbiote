@@ -61,7 +61,7 @@ function Why({ facts, bug, now }: { facts: Facts; bug: Bug; now: number }) {
   const heard = event(last, last.steps[k]!, k, told ?? null)
   const title = ends[bug.word] ?? (last.steps[k]!.action === 'publish' && heard.tone === 'good' ? 'The fix passed, but it was not merged' : heard.title)
   const written = bug.runs.flatMap(tries).filter(wrote).length
-  const rests_ms = (bug.row ?? bug).rests_until_ms ?? 0
+  const rests_ms = (bug.row ? facts.rests.get(bug.row.id) : bug.rests_until_ms) ?? 0
   const next = bug.word === disagree ? ['A person has to decide', 'Tell an agent whether this is a bug. Symbiote then fixes it, or leaves it alone.']
     : is_lost(facts.yard) ? ['Not known whether Symbiote goes on', 'It cannot read its records right now.']
     : rests_ms > now ? ['Symbiote lets it rest', `It goes on with it on ${date(rests_ms)} at ${time(rests_ms)}.`]

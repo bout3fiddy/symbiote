@@ -35,7 +35,7 @@ function One({ health: { facts, mood, open, claimed, read, files }, first, now, 
 
 export function Projects({ yards, size }: { yards: Yard[]; size: number }) {
   const now = useClock(false)
-  const list = useMemo(() => yards.map((yard) => health_of(yard, now)).sort((a, b) => b.open - a.open || b.claimed - a.claimed || (a.facts.yard.project < b.facts.yard.project ? -1 : 1)), [yards.map((y) => `${y.project}${y.version}`).join()])
+  const list = useMemo(() => yards.map((yard) => health_of(yard, now)).sort((a, b) => b.open - a.open || b.claimed - a.claimed || (a.facts.yard.project < b.facts.yard.project ? -1 : 1)), [yards.map((y) => `${y.project} ${y.boot} ${y.version}`).join()])
   return (
     <>
       <Head title="Projects" note="" />

@@ -77,7 +77,7 @@ export function groups_of(facts: Facts, names: Map<number, string>, now: number)
       chunks.set(run.id, own)
       continue
     }
-    const is_resting = (row.rests_until_ms ?? 0) > now
+    const is_resting = (facts.rests.get(row.id) ?? 0) > now
     group(is_resting ? resting : tags.get(row.id) ?? (early.has(row.step ?? 'hunt') ? proving : alone)).loose.push(row)
   }
   for (const chunk of chunks.values()) {

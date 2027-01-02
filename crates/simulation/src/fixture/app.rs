@@ -8,6 +8,7 @@ use std::time::Duration;
 const PATIENCE: Duration = Duration::from_secs(100);
 const BEAT: Duration = Duration::from_millis(50);
 const BEATS_MAX: usize = 400;
+const LINES_MAX: usize = 64;
 const ANSWER_BYTES_MAX: u64 = 4 * 1024 * 1024;
 
 macro_rules! web {
@@ -48,18 +49,39 @@ impl App {
         Ok(app)
     }
 
-    pub(super) fn take(&self, what: &str, more: &str) -> Result<(String, Vec<u8>)> {
-        assert!(!what.is_empty());
+    fn open_path(&self, path: &str, more: &str) -> Result<TcpStream> {
+        assert!(path.starts_with('/'));
         assert!(more.is_empty() || more.ends_with("\r\n"));
-        let (address, project) = (&self.address, &self.project);
+        let address = &self.address;
         let mut stream = TcpStream::connect(address)?;
         stream.set_read_timeout(Some(PATIENCE))?;
-        let sign = if what.contains('?') { '&' } else { '?' };
-        let path = format!("/api/{what}{sign}project={project}");
         write!(
             stream,
             "GET {path} HTTP/1.1\r\nHost: {address}\r\n{more}\r\n"
         )?;
+        Ok(stream)
+    }
+
+    pub(super) fn news(&self) -> Result<Vec<String>> {
+        let lines = BufReader::new(self.open_path("/api/live", "")?).lines();
+        let mut heard = lines.take(LINES_MAX).map_while(Result::ok);
+        let found = heard.find_map(|line| Some(line.strip_prefix("data: ")?.to_owned()));
+        let parts = found.context("no news")?;
+        let parts: Vec<String> = parts.split(' ').map(str::to_owned).collect();
+        assert_eq!(parts[0], self.project);
+        assert!(parts.len() > 1);
+        Ok(parts)
+    }
+
+    pub(super) fn take(&self, what: &str, more: &str) -> Result<(String, Vec<u8>)> {
+        assert!(!what.is_empty());
+        let sign = if what.contains('?') { '&' } else { '?' };
+        let project = &self.project;
+        self.get(&format!("/api/{what}{sign}project={project}"), more)
+    }
+
+    pub(super) fn get(&self, path: &str, more: &str) -> Result<(String, Vec<u8>)> {
+        let stream = self.open_path(path, more)?;
         let mut reply = Vec::new();
         stream.take(ANSWER_BYTES_MAX).read_to_end(&mut reply)?;
         let cut = reply.windows(4).position(|end| end == b"\r\n\r\n");

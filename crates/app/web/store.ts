@@ -30,20 +30,21 @@ export type Budget = Record<string, Record<string, unknown> | boolean | number>
 export type Yard = {
   boot: number; version: number; project: string; branch: string; reading: boolean; unread: string[]; running: boolean; paused: boolean; hunts: number | null
   active: number[]; places?: number; lean?: boolean; piles?: { kept_for_finding: number; names?: Record<string, string>; piles: { tie: string; rule: number | null; leaves_ms?: number | null; bugs: number[] }[] } | null; budget: Budget | null; runs: Map<number, Run>; code: Code | null; map: Atlas | null; invariants: number
-  check: { head: string; failing: number } | null; disputes: Invariant[]; rows: BugRow[]; automatic: boolean; got_ms: number
+  check: { head: string; failing: number } | null; disputes: Invariant[]; rows: BugRow[]; automatic: boolean; got_ms: number; turn: number
 }
 export type BugRow = { id: number; after?: number; of?: number; outcome?: string; is_over: boolean; found_ms: number; settled_ms?: number; rests_until_ms?: number; rule?: number; harm?: string; file?: string; title?: string; run?: number; step?: string }
-type Sheet = Omit<Yard, 'runs' | 'disputes' | 'got_ms'> & { runs: Run[]; gone: number[]; disputes: Invariant[] | null }
+type Sheet = Omit<Yard, 'runs' | 'disputes' | 'got_ms' | 'turn'> & { since: number; runs: Run[]; gone: number[]; disputes: Invariant[] | null }
 
 const [stall_ms, retry_ms, retry_most_ms, doubt_ms, silent_ms, stale_ms] = [15_000, 1000, 30_000, 4000, 35_000, 86_400_000]
+
+type Hold = { failed: number; until_ms: number; timer?: ReturnType<typeof setTimeout>; waiting: Set<() => void> }
 
 let names: string[] | null = null
 let here = true
 let ahead = 0
 let heard_ms = 0
-let failed = 0
+let turns = 0
 let meeting = false
-let retry: ReturnType<typeof setTimeout> | undefined
 let doubt: ReturnType<typeof setTimeout> | undefined
 const yards = new Map<string, Yard>()
 const late = new Map<string, Yard>()
@@ -51,10 +52,53 @@ const wanted = new Set<string>()
 const whole = new Set<string>()
 const asking = new Set<string>()
 const again = new Set<string>()
-const failing = new Set<string>()
+const holds = new Map<string, Hold>()
+const flights = new Map<string, Promise<unknown>>()
 const ears = new Set<() => void>()
 
 const tell = () => ears.forEach((ear) => ear())
+
+export const now_ms = () => performance.now() + (ahead || performance.timeOrigin)
+
+export function set_clock(server_ms: number): void {
+  const next = server_ms - performance.now()
+  if (!ahead || next > ahead || next < ahead - stall_ms) ahead = next
+}
+
+function wake_in(hold: Hold, ms: number): void {
+  clearTimeout(hold.timer)
+  hold.until_ms = performance.now() + ms
+  hold.timer = setTimeout(() => {
+    const waiting = [...hold.waiting]
+    hold.until_ms = 0
+    hold.waiting.clear()
+    for (const go of waiting) go()
+  }, ms)
+}
+
+const left_of = (key: string) => Math.max(0, (holds.get(key)?.until_ms ?? 0) - performance.now())
+
+function hold(key: string, go: () => void): void {
+  const own = holds.get(key) ?? { failed: 0, until_ms: 0, waiting: new Set() }
+  holds.set(key, own)
+  own.waiting.add(go)
+  if (left_of(key)) return
+  own.failed = Math.min(own.failed + 1, 10)
+  wake_in(own, Math.min(retry_most_ms, retry_ms * 2 ** (own.failed - 1)) * (0.75 + Math.random() / 2))
+}
+
+function free(key: string): void {
+  const own = holds.get(key)
+  if (own) own.failed = 0
+}
+
+function ease(): void {
+  for (const [key, own] of holds) {
+    if (left_of(key) <= retry_ms) continue
+    own.failed = 0
+    wake_in(own, retry_ms)
+  }
+}
 
 export async function ask<T>(url: string, cut = new AbortController(), going = fetch(url, { signal: cut.signal })): Promise<T> {
   let timer = setTimeout(() => cut.abort(), stall_ms)
@@ -62,7 +106,7 @@ export async function ask<T>(url: string, cut = new AbortController(), going = f
     const reply = await going
     if (!reply.ok) throw new Error('no answer')
     const now = Number(reply.headers.get('x-now'))
-    if (now) ahead = now - Date.now()
+    if (now) set_clock(now)
     const parts: BlobPart[] = []
     const reader = reply.body!.getReader()
     for (let part = await reader.read(); !part.done; part = await reader.read()) {
@@ -76,29 +120,47 @@ export async function ask<T>(url: string, cut = new AbortController(), going = f
   }
 }
 
+export function insist<T>(key: string, at: string, url: string, use: (found: T | null) => void): () => void {
+  let is_over = false
+  const go = (): void => {
+    if (is_over) return
+    if (left_of(key)) return void holds.get(key)!.waiting.add(go)
+    const flight = `${key} ${at}`
+    const going = flights.get(flight) ?? ask<T>(url).finally(() => flights.delete(flight))
+    flights.set(flight, going)
+    going.then((found) => {
+      free(key)
+      if (!is_over) use(found as T)
+    }, () => {
+      hold(key, go)
+      if (!is_over) use(null)
+    })
+  }
+  go()
+  return () => {
+    is_over = true
+  }
+}
+
 function found(): void {
   clearTimeout(doubt)
   doubt = undefined
-  if (!failing.size) failed = 0
   heard_ms = now_ms()
   if (here) return
   here = true
   tell()
 }
 
-const wait_of = () => Math.min(retry_most_ms, retry_ms * 2 ** failed) * (0.75 + Math.random() / 2)
-
-export function lost(is_doubtful = true): void {
-  if (is_doubtful) doubt ??= setTimeout(() => {
+function doubtful(): void {
+  doubt ??= setTimeout(() => {
     here = false
     tell()
   }, yards.size ? doubt_ms : 0)
-  if (retry) return
-  retry = setTimeout(() => {
-    retry = undefined
-    void meet()
-  }, wait_of())
-  failed = Math.min(failed + 1, 10)
+}
+
+export function lost(): void {
+  doubtful()
+  hold('', meet)
 }
 
 function rows_of(old: BugRow[], { rows, gone }: Sheet): BugRow[] {
@@ -109,60 +171,70 @@ function rows_of(old: BugRow[], { rows, gone }: Sheet): BugRow[] {
   return [...all.values()].sort((a, b) => a.id - b.id)
 }
 
-function keep(sheet: Sheet, old?: Yard): void {
+function keep(sheet: Sheet, turn: number, old?: Yard): boolean {
   const shown = yards.get(sheet.project)
-  if (sheet.lean && shown && !shown.lean) return
-  const same = old?.boot === sheet.boot ? old : undefined
+  if (shown && sheet.boot < shown.boot && turn <= shown.turn) return false
+  if (sheet.lean && shown && !shown.lean) return true
+  const same = sheet.since && old?.boot === sheet.boot ? old : undefined
   const runs = new Map<number, Run>(same?.runs)
   for (const run of sheet.runs) runs.set(run.id, run)
   const is_late = !sheet.lean && shown?.lean && shown.boot === sheet.boot && shown.version > sheet.version
   if (!sheet.lean) late.delete(sheet.project)
-  ;(is_late ? late : yards).set(sheet.project, { ...sheet, got_ms: now_ms(), runs, code: sheet.code ?? same?.code ?? null, map: sheet.map ?? same?.map ?? null, rows: rows_of(same?.rows ?? [], sheet), piles: sheet.piles ?? same?.piles ?? null, disputes: sheet.disputes ?? same?.disputes ?? [] })
+  ;(is_late ? late : yards).set(sheet.project, { ...sheet, turn: turns, got_ms: now_ms(), runs, code: sheet.code ?? same?.code ?? null, map: sheet.map ?? same?.map ?? null, rows: rows_of(same?.rows ?? [], sheet), piles: sheet.piles ?? same?.piles ?? null, disputes: sheet.disputes ?? same?.disputes ?? [] })
+  return true
 }
 
+const key_of = (name: string, lean: boolean) => `${name} ${lean ? 'lean' : 'whole'}`
+
 async function fetch_sheet(name: string, lean: boolean): Promise<void> {
-  const key = `${name} ${lean}`
+  const key = key_of(name, lean)
+  if (left_of(key)) return
   if (asking.has(key)) {
     again.add(key)
     return
   }
   asking.add(key)
+  turns += 1
+  const turn = turns
   const held = (!lean && late.get(name)) || yards.get(name)
   const old = held?.lean === lean && now_ms() - held.got_ms < stale_ms ? held : undefined
+  let is_kept = true
   try {
     const sheet = await ask<Sheet>(`/api/yard?project=${encodeURIComponent(name)}&boot=${old?.boot ?? 0}&since=${old?.version ?? 0}&lean=${Number(lean)}`)
-    keep(sheet, old)
-    failing.delete(key)
-    if (!lean) failing.delete(`${name} true`)
+    is_kept = keep(sheet, turn, old)
+    free(key)
     found()
   } catch {
     again.delete(key)
-    const shown = yards.get(name)
-    if (!lean || shown?.lean !== false) failing.add(key)
-    lost(lean || !shown?.lean)
+    hold(key, () => pull(name, [lean]))
+    if (lean || !yards.get(name)?.lean) doubtful()
   }
   asking.delete(key)
   tell()
-  if (again.delete(key) || (!lean && late.has(name) && !failing.has(key))) pull(name)
+  if (again.delete(key) || !is_kept || (!lean && late.has(name))) pull(name, [lean])
 }
 
-function pull(name: string): void {
-  if (names && !names.includes(name)) return
-  const is_whole = yards.get(name)?.lean === false
-  if (!is_whole) void fetch_sheet(name, true)
-  if (is_whole || (whole.has(name) && !(retry && failing.has(`${name} false`)))) void fetch_sheet(name, false)
+function pull(name: string, modes = [true, false]): void {
+  if (!wanted.has(name) || (names && !names.includes(name))) return
+  for (const lean of modes) {
+    const is_whole = yards.get(name)?.lean === false
+    if (lean ? !is_whole : is_whole || whole.has(name)) void fetch_sheet(name, lean)
+  }
 }
 
 async function meet(): Promise<void> {
-  if (meeting) return
+  if (meeting || left_of('')) return
   const is_first = !names
   const early = globalThis.first
   globalThis.first = undefined
   meeting = true
+  turns += 1
+  const turn = turns
   try {
     const first = is_first ? await ask<{ names: string[]; yard: Sheet | null }>('/api/start', early, early?.reply) : { names: await ask<string[]>('/api/projects'), yard: null }
     names = first.names
-    if (first.yard) keep(first.yard)
+    if (first.yard) keep(first.yard, turn)
+    free('')
     found()
   } catch {
     return lost()
@@ -179,17 +251,24 @@ export function dig(name: string): void {
   if (whole.has(name)) return
   whole.add(name)
   tell()
-  void fetch_sheet(name, false)
+  pull(name, [false])
 }
 
 export function want(list: string[]): void {
   const old = new Set(wanted)
   wanted.clear()
-  for (const name of list) {
-    wanted.add(name)
-    if (!old.has(name) && (old.size || !yards.has(name))) pull(name)
-  }
-  for (const name of old) if (!wanted.has(name)) for (const lean of [true, false]) failing.delete(`${name} ${lean}`)
+  for (const name of list) wanted.add(name)
+  for (const name of list) if (!old.has(name) && (old.size || !yards.has(name))) pull(name)
+}
+
+function hear(said: string): void {
+  const [name = '', version, boot] = said.split(' ')
+  if (!names) return
+  if (!names.includes(name)) void meet()
+  const shown = yards.get(name)
+  const is_new = shown?.boot !== Number(boot) || shown.version < Number(version)
+  if (wanted.has(name) && is_new) pull(name)
+  else found()
 }
 
 export function start(): void {
@@ -208,29 +287,26 @@ export function start(): void {
     open_in(silent_ms)
     feed.onmessage = (event) => {
       open_in(silent_ms)
-      const [name = '', version = ''] = String(event.data).split(' ')
-      if (!names) return
-      if (!names.includes(name)) void meet()
-      if (wanted.has(name) && yards.get(name)?.version !== Number(version)) pull(name)
-      else found()
+      hear(String(event.data))
     }
     feed.onerror = () => {
       lost()
-      if (feed?.readyState === EventSource.CLOSED) open_in(wait_of())
+      if (feed?.readyState === EventSource.CLOSED) open_in(Math.max(retry_ms, left_of('')))
     }
   }
   void meet()
   open()
   addEventListener('online', () => {
     if (document.visibilityState !== 'visible') return
-    failed = 0
+    ease()
     open()
     void meet()
   })
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState === 'visible') {
+      ease()
       open()
-      return wanted.forEach(pull)
+      return wanted.forEach((name) => pull(name))
     }
     clearTimeout(watch)
     feed?.close()
@@ -247,8 +323,6 @@ export function useYards(): { names: string[] | null; yards: Map<string, Yard>; 
   }, [])
   return { names, yards, here, heard_ms }
 }
-
-export const now_ms = () => Date.now() + ahead
 
 const kept = new Map<string, Promise<unknown>>()
 
@@ -291,4 +365,13 @@ export function useClock(on: boolean, beat_ms = 1000): number {
     return () => clearInterval(timer)
   }, [on, beat_ms])
   return now_ms()
+}
+
+export function useWake(until_ms: number): void {
+  const [beat, tick] = useState(0)
+  useEffect(() => {
+    if (until_ms === Infinity) return
+    const timer = setTimeout(() => tick((n) => n + 1), Math.max(0, Math.min(stale_ms, until_ms - now_ms())) + 1)
+    return () => clearTimeout(timer)
+  }, [until_ms, beat])
 }

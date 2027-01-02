@@ -2,7 +2,8 @@ import { render } from 'preact'
 import { flushSync } from 'preact/compat'
 import { useEffect, useMemo, useState } from 'preact/hooks'
 import type { Facts } from './facts'
-import { facts_of } from './facts'
+import { is_left, recover, restore } from './chunk'
+import { facts_of, wake_of } from './facts'
 import { doing } from './focus'
 import { Guide, workers_of, Working } from './crew'
 import { watch } from './hop'
@@ -10,8 +11,8 @@ import { follow, Pop } from './pop'
 import { enter, root_of, to_outside } from './links'
 import { Empty, Mark, State, Switch, Tabs } from './parts'
 import { span } from './facts'
-import { ask, dig, lost, minute_ms, start, useClock, useYards, want } from './store'
-import { Opening } from './views/loads'
+import { ask, dig, lost, minute_ms, start, useClock, useWake, useYards, want } from './store'
+import { Cut, Landing, Opening } from './views/loads'
 import { Now } from './views/now'
 
 type Rest = typeof import('./views/rest')
@@ -21,6 +22,9 @@ type Place = [project: string, view: string, rest: string, inside: string]
 const tab_of: Record<string, Tab> = { home: 'Home', now: 'Now', file: 'Home', invariants: 'Invariants', invariant: 'Invariants', bugs: 'Bugs', bug: 'Bugs', run: 'Now' }
 const again_ms = 5000
 const moved = new Set(['code', 'performance'])
+const build = new URL(import.meta.url).searchParams.get('v') ?? ''
+const way = { build, kept: () => sessionStorage, reach: () => ask('/api/projects'), reload: () => location.reload() }
+const load = (again: number): Promise<Rest> => (again ? import(`/rest.js?v=${build}&again=${again}`) : import('./views/rest'))
 
 function read(): Place {
   const [, project = '', view = '', rest = '', ...inside] = location.hash.split('/')
@@ -98,6 +102,7 @@ function App() {
   const size = useSize()
   const [all, bring] = useState<Rest | null>(null)
   const [is_cut, cut] = useState(false)
+  const [again, ask_again] = useState(0)
   const narrow = size < 700
   const only = names?.length === 1 ? names[0]! : ''
   const project = asked || only
@@ -105,6 +110,7 @@ function App() {
   const yard = known ? yards.get(project) : undefined
   const facts = useMemo(() => (yard ? facts_of(yard) : null), [yard])
   const now = useClock(true, minute_ms)
+  useWake(facts ? wake_of(facts, now) : Infinity)
   const InsideView = all?.InsideView
   const can_show = InsideView && facts && (!facts.yard.lean || inside.startsWith('run:'))
   const is_light = view === 'now' && !rest
@@ -112,7 +118,7 @@ function App() {
   const shown = (names ?? []).flatMap((name) => yards.get(name) ?? [])
   const busy = project ? (facts ? doing(facts, now) : null) : shown.some((y) => y.active.length > 0) ? { kind: 'working' as const, word: 'Working' } : null
   const tab = tab_of[view] ?? 'Home'
-  const workers = useMemo(() => (project ? [facts].flatMap((each) => each ?? []) : shown.map(facts_of)).flatMap(workers_of), [facts, project, shown.map((y) => `${y.project}${y.version}`).join()])
+  const workers = useMemo(() => (project ? [facts].flatMap((each) => each ?? []) : shown.map(facts_of)).flatMap(workers_of), [facts, project, shown.map((y) => `${y.project} ${y.boot} ${y.version}`).join()])
   enter(project)
   useEffect(() => {
     document.title = project ? `${project}, Symbiote` : 'Symbiote'
@@ -123,13 +129,15 @@ function App() {
     if (names && (known || !project) && needs_all) for (const name of project ? [project] : names) dig(name)
   }, [names, project, known, needs_all])
   useEffect(() => {
-    if (names && !all) import('./views/rest').then(bring, () => cut(true))
-  }, [names !== null])
+    if (names && !all) load(again).then((rest) => (restore(way), bring(rest)), () => cut(true))
+  }, [names !== null, again])
+  const has_gap = is_cut && !(is_light && !inside)
+  const retry = has_gap ? () => (cut(false), ask_again((n) => n + 1)) : undefined
   useEffect(() => {
-    if (!is_cut || (is_light && !inside)) return
-    const timer = setTimeout(() => void ask('/api/projects').then(() => location.reload(), () => lost()), again_ms)
+    if (!has_gap || !is_left(way)) return
+    const timer = setTimeout(() => void recover(way).catch(lost), again_ms)
     return () => clearTimeout(timer)
-  }, [is_cut, is_light && !inside, names])
+  }, [has_gap, names])
   const tabs = known && <Tabs place={narrow ? 'bottom' : 'top'} view={tab} root={root_of(project)} />
   return (
     <Working.Provider value={(facts || !project) && names ? workers : null}>
@@ -142,13 +150,13 @@ function App() {
       </header>
       <main>
         {!names || (known && !facts) ? <Empty title={here ? 'Opening the project' : 'Symbiote cannot be reached'} body={here ? '' : 'Start it with symbiote app, then this page fills in by itself.'} mood={here ? 'awake' : 'asleep'} />
-          : !project ? all && <all.Projects yards={shown.filter(({ lean }) => !lean)} size={size} />
+          : !project ? all && shown.some(({ lean }) => !lean) ? <all.Projects yards={shown.filter(({ lean }) => !lean)} size={size} /> : <Landing names={names} yards={shown} now={now} retry={retry} />
           : facts && view === 'now' && (!rest || !facts.yard.lean) ? <Now facts={facts} focus={rest} size={size} />
-          : facts && (facts.yard.lean || !all) ? <Opening facts={facts} now={now} here={here} />
+          : facts && (facts.yard.lean || !all) ? <Opening facts={facts} now={now} here={here} retry={retry} />
           : facts && all ? <Body all={all} facts={facts} view={view} rest={rest} now={now} size={size} />
           : <Empty title={`${project} is not here`} body="Press the logo for every project Symbiote is attached to." />}
       </main>
-      {facts && inside && !can_show && <Pop crumbs={[{ name: 'Opening', href: to_outside() }]} level="opening" name="Opening"><Empty title="Opening the whole history" body="" mood={here ? 'awake' : 'asleep'} /></Pop>}
+      {facts && inside && !can_show && <Pop crumbs={[{ name: 'Opening', href: to_outside() }]} level="opening" name="Opening">{retry ? <Cut retry={retry} /> : <Empty title="Opening the whole history" body="" mood={here ? 'awake' : 'asleep'} />}</Pop>}
       {InsideView && facts && inside && can_show && <InsideView facts={facts} token={inside} now={now} />}
       {narrow && tabs && <footer class="tabs">{tabs}<Guide tab={tab} low busy={workers.length > 0} /></footer>}
     </Working.Provider>

@@ -10,6 +10,7 @@ pub struct Rows {
     kept: BTreeMap<u64, (u64, Value)>,
     gone: BTreeMap<u64, u64>,
     behind: BTreeMap<u64, u64>,
+    floor: u64,
 }
 
 #[derive(Serialize)]
@@ -47,9 +48,11 @@ impl Rows {
         self.gone.extend(old.into_keys().map(|id| (id, version)));
         while self.gone.len() > GONE_MAX {
             let oldest = self.gone.iter().min_by_key(|(_, at)| **at);
-            let oldest = oldest.map_or(0, |(id, _)| *id);
+            let (oldest, at) = oldest.map_or((0, 0), |(id, at)| (*id, *at));
             self.gone.remove(&oldest);
+            self.floor = self.floor.max(at);
         }
+        assert!(self.floor <= version);
         assert_eq!(self.kept.len(), count);
         assert!(changed <= before + count);
         changed > 0
@@ -60,6 +63,12 @@ impl Rows {
         assert!(!self.kept.contains_key(&0));
         let live = self.kept.iter().filter(|(_, (_, row))| is_live(row));
         live.map(|(id, (at, _))| (*id, *at))
+    }
+
+    pub fn reaches(&self, since: u64) -> bool {
+        assert!(self.gone.len() <= GONE_MAX);
+        assert!(since > 0);
+        since >= self.floor
     }
 
     pub fn behind(&self, run: u64) -> Option<u64> {

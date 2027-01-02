@@ -23,7 +23,7 @@ function stays_of(run: Run, is_live: boolean, shares: Shares): Stay[] {
   return [...stays, { run, action: action_of(run), from_ms: last?.from_ms ?? run.started_ms, until_ms: Infinity }]
 }
 
-function waits_of(row: BugRow, stays: Stay[], is_taken: boolean, { step = '', rests_until_ms: woken_ms = 0 }: Partial<BugRow>, now: number): { waits: Wait[]; rests: Rest[] } {
+function waits_of(row: BugRow, stays: Stay[], is_taken: boolean, step: string, woken_ms: number, now: number): { waits: Wait[]; rests: Rest[] } {
   const run = stays.at(-1)?.run
   const said = { row, title: row.title || run?.title || '', file: row.file ?? run?.file ?? '' }
   const last_run = row.run ?? run?.id ?? 0
@@ -44,6 +44,7 @@ function waits_of(row: BugRow, stays: Stay[], is_taken: boolean, { step = '', re
   }
   if (run && row.is_over && (row.outcome === 'landed' || stays.at(-1)?.action === 'publish')) waits.push({ ...said, action: 'publish', from_ms, until_ms: row.settled_ms ?? from_ms })
   if (!row.is_over && !is_taken) wait(place(step), Math.min(from_ms, now), Infinity)
+  if (!row.is_over && is_taken && woken_ms > now) rests.push({ ...said, run: last_run, step: place(step), from_ms: now, until_ms: woken_ms })
   if (row.is_over && row.rests_until_ms) rests.push({ ...said, run: last_run, step: 'prove', from_ms: row.settled_ms ?? from_ms, until_ms: Infinity })
   return { waits, rests }
 }
@@ -61,12 +62,14 @@ export function log_of(facts: Facts, now: number): Log {
   for (const stay of every) if (stay.run.row !== null) by_row.set(stay.run.row, [...(by_row.get(stay.run.row) ?? []), stay])
   const leads = leads_of(facts)
   const rows = new Map(facts.yard.rows.map((row) => [row.run, row]))
+  const asleep = new Set(facts.yard.rows.filter((row) => leads.has(row.run ?? 0) && (facts.rests.get(row.id) ?? 0) > now).map(({ run }) => run))
   const each_row = facts.yard.rows.map((row) => {
     const lead = row.is_over ? undefined : leads.get(row.run ?? 0)
     const own = (by_row.get(row.id) ?? []).sort(by_start)
     const shared = lead ? (by_run.get(lead.id) ?? []).sort(by_start) : []
     const drafted = shared.findIndex(({ action }) => action === 'repair')
-    return waits_of(row, drafted < 0 ? own : [...own, ...shared.slice(drafted)], live.has(lead?.id ?? row.run ?? 0), (lead && rows.get(lead.id)) ?? row, now)
+    const is_taken = live.has(lead?.id ?? row.run ?? 0)
+    return waits_of(row, drafted < 0 ? own : [...own, ...shared.slice(drafted)], is_taken, ((lead && rows.get(lead.id)) ?? row).step ?? '', is_taken && !asleep.has(row.run) ? 0 : facts.rests.get(row.id) ?? 0, now)
   })
   const landed = facts.yard.rows.filter(({ outcome }) => outcome === 'landed').map(({ settled_ms }) => settled_ms ?? 0)
   const once = new Map<string, Stay>()
@@ -74,7 +77,8 @@ export function log_of(facts: Facts, now: number): Log {
   for (const stay of every) {
     const key = stay.until_ms === Infinity ? `${stay.run.id}` : `${stay.action} ${stay.from_ms} ${stay.until_ms}`
     copies.set(key, (copies.get(key) ?? 0) + 1)
-    once.set(key, { ...stay, bugs: Math.max(copies.get(key)!, once.get(key)?.bugs ?? 0, 1 + (stay.run.with?.length ?? 0)) })
+    const held = (stay.run.with ?? []).filter((id) => stay.until_ms !== Infinity || !asleep.has(id))
+    once.set(key, { ...stay, bugs: Math.max(copies.get(key)!, once.get(key)?.bugs ?? 0, 1 + held.length) })
   }
   return { waits: each_row.flatMap(({ waits }) => waits), rests: each_row.flatMap(({ rests }) => rests), stays: [...once.values()], landed }
 }

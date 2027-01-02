@@ -64,6 +64,7 @@ mod pipes;
 mod prepared;
 mod preview;
 mod rebase;
+mod reconnect;
 pub(crate) use rebase::duplicate;
 mod recovery;
 mod redaction;
@@ -206,7 +207,7 @@ const BASICS: [Scene; 6] = [
     ("concurrent work", recovery::queue_replay),
 ];
 
-const SCENES: [Scene; 103] = [
+const SCENES: [Scene; 104] = [
     ("git objects", objects::replay),
     ("subprocess pipes", pipes::replay),
     ("broken base", broken_base::replay),
@@ -288,6 +289,7 @@ const SCENES: [Scene; 103] = [
     ("mended severity", hunt::untyped_test),
     ("map of invariants", invariants::replay),
     ("resting bugs", resting::replay),
+    ("page on a bad line", reconnect::replay),
     ("from document to files", intent::replay),
     ("rules searched together", together::replay),
     ("from files to a fix", hunt::replay),
@@ -586,6 +588,7 @@ pub fn end_to_end() -> Result<()> {
         "shadow pressure",
         "shadow budget",
         "shadow isolation",
+        "page on a bad line",
     ] {
         let choice = Choice {
             runtime: Runtime::Bun,

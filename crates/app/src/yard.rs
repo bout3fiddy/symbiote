@@ -4,6 +4,7 @@ use crate::ends::DISPUTED;
 use crate::http::INVARIANTS_MAX;
 use crate::map::{self, Map};
 use crate::moves::Trails;
+use crate::pack::Pack;
 use crate::rows::{Fresh, Rows};
 use crate::runs::{Run, Runs};
 use anyhow::{Context, Result};
@@ -31,7 +32,7 @@ const ROWS: &str = "WITH part AS MATERIALIZED (
         SELECT id, parent, run, CASE kind WHEN 'files' THEN 'hunt'
             WHEN 'approval' THEN 'publish'
             ELSE (SELECT coalesce(key, atom) FROM json_each(body -> '$.step')) END AS step,
-            iif(state = 'waiting' AND kind <> 'approval', after_ms, 0) AS after_ms
+            iif(state = 'waiting', after_ms, 0) AS after_ms
         FROM line WHERE kind IN ('files', 'proof', 'fix', 'approval') AND state <> 'done'
     )
     SELECT json_patch('{}', json_object('id', bug.id,
@@ -79,7 +80,7 @@ pub enum Ask {
         boot: u64,
         since: u64,
         is_lean: bool,
-        reply: mpsc::SyncSender<Vec<u8>>,
+        reply: mpsc::SyncSender<Arc<Pack>>,
     },
     Moves(mpsc::SyncSender<Vec<u8>>),
     Follow(mpsc::SyncSender<News>),
@@ -91,6 +92,7 @@ pub enum Ask {
 pub struct News {
     pub project: String,
     pub version: u64,
+    pub boot: u64,
 }
 
 type Lists = (Vec<Value>, Vec<Value>, Value);
@@ -116,6 +118,7 @@ struct Service {
 struct Sheet<'a> {
     boot: u64,
     version: u64,
+    since: u64,
     lean: bool,
     project: &'a str,
     branch: &'a str,
@@ -157,6 +160,7 @@ pub struct Yard {
     piles: Value,
     budget: Value,
     followers: Vec<mpsc::SyncSender<News>>,
+    packs: [Option<(u64, Arc<Pack>)>; 2],
     reading: bool,
     unread: BTreeSet<&'static str>,
     service: Service,
@@ -204,6 +208,7 @@ impl Yard {
             piles: Value::Null,
             budget: Value::Null,
             followers: vec![],
+            packs: [None, None],
             reading: false,
             unread: BTreeSet::new(),
             service: Service::default(),
@@ -266,6 +271,7 @@ impl Yard {
         News {
             project: self.project.clone(),
             version: self.version,
+            boot: self.boot,
         }
     }
 
@@ -279,7 +285,7 @@ impl Yard {
                 reply,
             } => {
                 let since = if boot == self.boot { since } else { 0 };
-                let _ = reply.try_send(self.sheet(since, is_lean));
+                let _ = reply.try_send(self.packed(since, is_lean));
             }
             Ask::Moves(reply) => {
                 if let Ok(found) = self.trails.poll(&self.repo, &self.runs.active) {
@@ -363,9 +369,29 @@ impl Yard {
         runs.map(|(_, run)| Cow::Owned(run.lean())).collect()
     }
 
-    fn sheet(&self, since: u64, is_lean: bool) -> Vec<u8> {
+    fn packed(&mut self, since: u64, is_lean: bool) -> Arc<Pack> {
         assert!(self.version > 0);
-        let since = since.min(self.version);
+        let is_part = since > 0 && since <= self.version && self.rows.reaches(since);
+        if is_part {
+            return Arc::new(Pack::new(self.sheet(since, is_lean)));
+        }
+        let kept = &self.packs[usize::from(is_lean)];
+        if let Some((_, pack)) = kept.as_ref().filter(|(at, _)| *at == self.version) {
+            return Arc::clone(pack);
+        }
+        let pack = Arc::new(Pack::new(self.sheet(0, is_lean)));
+        self.packs[usize::from(is_lean)] = Some((self.version, Arc::clone(&pack)));
+        assert!(
+            self.packs
+                .iter()
+                .flatten()
+                .all(|(at, _)| *at <= self.version)
+        );
+        pack
+    }
+
+    fn sheet(&self, since: u64, is_lean: bool) -> Vec<u8> {
+        assert!(since <= self.version);
         let from_ms = now_ms().unwrap_or(self.boot).saturating_sub(LEAN_MS).max(1);
         let linked = is_lean.then(|| self.linked(from_ms));
         let runs = || self.runs.kept.values().filter(|(at, _)| *at > since);
@@ -373,6 +399,7 @@ impl Yard {
         let sheet = Sheet {
             boot: self.boot,
             version: self.version,
+            since,
             lean: is_lean,
             project: &self.project,
             branch: &self.branch,
@@ -430,16 +457,25 @@ impl Yard {
 
     fn read_line(&mut self, has_moved: bool) {
         let line = self.repo.line_mark();
-        let is_same = line.is_ok() && self.line == line.as_ref().ok().cloned();
-        if is_same && !has_moved {
+        if !has_moved && line.is_ok() && self.line == line.as_ref().ok().cloned() {
             return;
         }
+        let lasting = |line: &[Value]| -> Vec<Value> {
+            let is_lasting = |group: &&Value| group[0] != "rest";
+            line.iter().filter(is_lasting).cloned().collect()
+        };
+        let before = self.line.as_deref().map(lasting);
         let found = line.and_then(|line| Ok((line, self.lists()?)));
         self.line = None;
         if let Some((line, (disputes, rows, piles))) = self.heard("invariants", found) {
             self.line = Some(line);
+            let is_same = before == self.line.as_deref().map(lasting);
             let has_rows = self.rows.replace(self.version + 1, rows);
-            if is_same && !has_rows && self.disputes == disputes && self.piles == piles {
+            let has_lists = self.disputes != disputes || self.piles != piles;
+            if is_same && !has_lists && !(has_rows && has_moved) {
+                if has_rows {
+                    self.step();
+                }
                 return;
             }
             (self.disputes, self.piles) = (disputes, piles);

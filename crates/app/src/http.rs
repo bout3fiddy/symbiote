@@ -1,17 +1,17 @@
 use crate::Project;
 use crate::assets::{self, Asset};
 use crate::history;
+use crate::pack::{self, Coding, Pack};
 use crate::yard::{Ask, News};
 use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
-use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io::{Read, Write};
 use std::net::TcpStream;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, mpsc};
 use std::time::Duration;
-use symbiote_engine::{Repo, now_ms, process};
+use symbiote_engine::{Repo, now_ms};
 
 const HEAD_BYTES_MAX: usize = 16 * 1024;
 const READ_BYTES: usize = 2048;
@@ -23,8 +23,6 @@ const PATIENCE: Duration = Duration::from_secs(10);
 const ANSWER_WAIT: Duration = Duration::from_secs(60);
 const HEARTBEAT: Duration = Duration::from_secs(15);
 const NEWS_MAX: usize = 128;
-const PACK_BYTES_MIN: usize = 1024;
-const PACK_SECS: u64 = 10;
 const FRESH: &str = "Cache-Control: private, no-cache\r\n";
 const _: () = {
     assert!(READ_BYTES < HEAD_BYTES_MAX);
@@ -79,12 +77,11 @@ impl Request {
         ensure!(target.len() <= PATH_BYTES_MAX, "path too long");
         let (path, query) = target.split_once('?').unwrap_or((target, ""));
         let header = |name: &str| {
-            head.split("\r\n")
-                .skip(1)
-                .filter_map(|line| line.split_once(':'))
-                .find(|(key, _)| key.eq_ignore_ascii_case(name))
-                .map(|(_, value)| value.trim().to_ascii_lowercase())
-                .unwrap_or_default()
+            let lines = head.split("\r\n").skip(1);
+            let pairs = lines.filter_map(|line| line.split_once(':'));
+            let own = pairs.filter(|(key, _)| key.eq_ignore_ascii_case(name));
+            let values: Vec<&str> = own.map(|(_, value)| value.trim()).collect();
+            values.join(", ")
         };
         let query = query
             .split('&')
@@ -96,8 +93,8 @@ impl Request {
             method,
             path: path.to_owned(),
             query,
-            host: header("host"),
-            site: header("sec-fetch-site"),
+            host: header("host").to_ascii_lowercase(),
+            site: header("sec-fetch-site").to_ascii_lowercase(),
             takes: header("accept-encoding"),
             known: header("if-none-match"),
         })
@@ -148,8 +145,9 @@ fn send(stream: &mut TcpStream, code: &str, kind: &str, more: &str, body: &[u8])
         true => String::new(),
         false => format!("Content-Length: {}\r\n", body.len()),
     };
+    let date = pack::date(now_ms()?);
     let head = format!(
-        "HTTP/1.1 {code}\r\nContent-Type: {kind}\r\n{length}\
+        "HTTP/1.1 {code}\r\nDate: {date}\r\nContent-Type: {kind}\r\n{length}\
         Connection: close\r\nX-Content-Type-Options: nosniff\r\nReferrer-Policy: no-referrer\r\n\
         Content-Security-Policy: {POLICY}; {SCRIPTS}\r\n{more}\r\n"
     );
@@ -159,40 +157,39 @@ fn send(stream: &mut TcpStream, code: &str, kind: &str, more: &str, body: &[u8])
     Ok(())
 }
 
-fn packed(body: &[u8]) -> Option<Vec<u8>> {
-    if body.len() < PACK_BYTES_MIN {
-        return None;
-    }
-    let gzip = process::tool("gzip", |cmd| cmd.args(["-c", "-6"]));
-    let small = process::run(gzip, body.to_vec(), body.len(), PACK_SECS).ok()?;
-    assert!(!small.is_empty());
-    assert!(small.len() <= body.len());
-    Some(small)
-}
-
 fn give(
     stream: &mut TcpStream,
     request: &Request,
     kind: &str,
     more: &str,
-    body: &[u8],
+    pack: &Pack,
 ) -> Result<()> {
     assert!(more.ends_with("\r\n"));
-    assert!(!body.is_empty());
-    let mut name = DefaultHasher::new();
-    body.hash(&mut name);
-    let name = format!("\"{:016x}\"", name.finish());
-    let more = format!("{more}Vary: Accept-Encoding\r\nETag: W/{name}\r\n");
-    if request.known.contains(&name) {
-        return send(stream, "304 Not Modified", kind, &more, b"");
+    assert!(!kind.is_empty());
+    let more = format!("{more}Vary: Accept-Encoding\r\n");
+    for coding in pack.codings(&request.takes).into_iter().flatten() {
+        let tag = pack.tag(coding);
+        let more = format!("{more}ETag: W/\"{tag}\"\r\n");
+        if pack::is_known(&request.known, &tag) {
+            return send(stream, "304 Not Modified", kind, &more, b"");
+        }
+        let Some(body) = pack.bytes(coding) else {
+            continue;
+        };
+        let packed = match coding {
+            Coding::Gzip => "Content-Encoding: gzip\r\n",
+            Coding::Identity => "",
+        };
+        return send(stream, "200 OK", kind, &format!("{more}{packed}"), body);
     }
-    let takes_it = kind == JSON && request.takes.contains("gzip");
-    let small = takes_it.then(|| packed(body)).flatten();
-    let Some(small) = small else {
-        return send(stream, "200 OK", kind, &more, body);
-    };
-    let more = format!("{more}Content-Encoding: gzip\r\n");
-    send(stream, "200 OK", kind, &more, &small)
+    let more = "Cache-Control: no-store\r\nVary: Accept-Encoding\r\n";
+    send(
+        stream,
+        "406 Not Acceptable",
+        "text/plain",
+        more,
+        b"no such encoding",
+    )
 }
 
 pub fn safe_path(path: &str) -> bool {
@@ -238,7 +235,8 @@ impl Desk {
         assert!(!asset.bytes.is_empty());
         assert!(asset.path.starts_with('/'));
         let version = request.value("v");
-        if !version.is_empty() && version != assets::VERSION {
+        let is_exact = asset.is_script() && !version.is_empty();
+        if is_exact && version != assets::VERSION {
             let more = "Cache-Control: no-store\r\n";
             return send(
                 stream,
@@ -248,43 +246,35 @@ impl Desk {
                 b"another build",
             );
         }
-        let keep = if !version.is_empty() {
-            "Cache-Control: max-age=31536000, immutable\r\n"
+        let keep = if is_exact {
+            "Cache-Control: public, max-age=31536000, immutable\r\n"
         } else if asset.lasting {
             "Cache-Control: max-age=604800\r\n"
         } else {
             "Cache-Control: no-cache\r\n"
         };
-        let packed = if asset.packed {
-            "Content-Encoding: gzip\r\n"
-        } else {
-            ""
-        };
-        let more = format!("{keep}{packed}");
-        give(stream, request, asset.kind, &more, asset.bytes)
+        let pack = Pack::kept(asset.bytes, asset.packed);
+        give(stream, request, asset.kind, keep, &pack)
     }
 
-    fn start(&self) -> Result<Vec<u8>> {
+    fn start(&self) -> Result<Arc<Pack>> {
         assert!(!self.projects.is_empty());
         let keys: Vec<&str> = self.projects.iter().map(|each| &*each.key).collect();
-        let mut body = serde_json::to_vec(&keys)?;
-        body.splice(..0, *b"{\"names\":");
-        body.extend_from_slice(b",\"yard\":");
-        match &*self.projects {
-            [project] => body.extend(Self::yard(project, (0, 0), true)?),
-            _ => body.extend_from_slice(b"null"),
-        }
-        body.push(b'}');
-        assert!(body.starts_with(b"{"));
-        Ok(body)
+        let names = serde_json::to_vec(&keys)?;
+        assert!(names.starts_with(b"["));
+        let wrap = |yard: &[u8]| [b"{\"names\":", &*names, b",\"yard\":", yard, b"}"].concat();
+        Ok(match &*self.projects {
+            [project] => Self::yard(project, (0, 0), true)?.start(wrap),
+            _ => Arc::new(Pack::new(wrap(b"null"))),
+        })
     }
 
-    fn data(&self, request: &Request) -> Result<Vec<u8>> {
+    fn data(&self, request: &Request) -> Result<Arc<Pack>> {
         assert!(request.method == "GET");
         assert!(!request.path.is_empty());
         if request.path == "/api/projects" {
             let keys: Vec<&str> = self.projects.iter().map(|each| &*each.key).collect();
-            return Ok(serde_json::to_vec(&keys)?);
+            return Ok(Arc::new(Pack::new(serde_json::to_vec(&keys)?)));
         }
         if request.path == "/api/start" {
             return self.start();
@@ -300,7 +290,7 @@ impl Desk {
                 ensure!(["0", "1"].contains(&lean), "the page is older than the app");
                 return Self::yard(project, (boot, since), lean == "1");
             }
-            "/api/moves" => return Self::moves(project),
+            "/api/moves" => return Ok(Arc::new(Pack::new(Self::moves(project)?))),
             "/api/run" => {
                 let id: u64 = request.value("id").parse()?;
                 let mut run = project.repo.inspect(id, true)?;
@@ -324,10 +314,10 @@ impl Desk {
             }
             _ => anyhow::bail!("no such page"),
         };
-        Ok(serde_json::to_vec(&value)?)
+        Ok(Arc::new(Pack::new(serde_json::to_vec(&value)?)))
     }
 
-    fn yard(project: &Project, (boot, since): (u64, u64), is_lean: bool) -> Result<Vec<u8>> {
+    fn yard(project: &Project, (boot, since): (u64, u64), is_lean: bool) -> Result<Arc<Pack>> {
         assert!(!project.key.is_empty());
         let (reply, answer) = mpsc::sync_channel(1);
         project.asks.try_send(Ask::Yard {
@@ -367,22 +357,26 @@ impl Desk {
             project.asks.try_send(Ask::Follow(news.clone()))?;
         }
         drop(news);
-        let head = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\
-            Cache-Control: no-store\r\nConnection: close\r\n\r\nretry: 2000\n\n";
+        let date = pack::date(now_ms()?);
+        let head = format!(
+            "HTTP/1.1 200 OK\r\nDate: {date}\r\nContent-Type: text/event-stream\r\n\
+            Cache-Control: no-store\r\nConnection: close\r\n\r\nretry: 2000\n\n"
+        );
         assert!(head.ends_with("\n\n"));
         assert!(head.contains("event-stream"));
         stream.write_all(head.as_bytes())?;
-        let say = |(project, version): (&String, &u64)| format!("data: {project} {version}\n\n");
+        let say =
+            |news: &News| format!("data: {} {} {}\n\n", news.project, news.version, news.boot);
         let mut last = BTreeMap::new();
         while !self.stop.load(Ordering::Acquire) {
             let lines: String = match feed.recv_timeout(HEARTBEAT) {
-                Ok(News { project, version }) => {
-                    let line = say((&project, &version));
-                    last.insert(project, version);
+                Ok(news) => {
+                    let line = say(&news);
+                    last.insert(news.project.clone(), news);
                     line
                 }
                 Err(mpsc::RecvTimeoutError::Timeout) => last
-                    .iter()
+                    .values()
                     .map(say)
                     .fold(": here\n\n".into(), |all, line| all + &line),
                 Err(mpsc::RecvTimeoutError::Disconnected) => break,

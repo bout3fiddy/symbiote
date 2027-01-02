@@ -77,7 +77,7 @@ export const stages = [{ name: 'Find', steps: ['hunt', 'prove', 'judge'] }, { na
 export const action_of = (run: Run) => (order.includes(run.steps.at(-1)?.action ?? '') ? run.steps.at(-1)!.action : 'hunt')
 export const stage_of = (run: Run) => step_names[action_of(run)]!
 export const is_early = (run: Run) => early.includes(run.steps[0]?.action ?? '')
-export function leads_of({ every, yard }: Facts): Map<number, Run> {
+export function leads_of({ every, yard }: Pick<Facts, 'every' | 'yard'>): Map<number, Run> {
   const waits = new Set(yard.rows.filter(({ is_over }) => !is_over).map(({ run }) => run))
   const leads = every.filter((run) => run.finished_ms === null || (run.end.kind === 'ready' && waits.has(run.id)))
   return new Map(leads.flatMap((run) => (run.with ?? []).map((id) => [id, run] as const)))
@@ -194,7 +194,7 @@ export function rate(code: Code, map: Atlas | null, runs: Run[], bugs: Bug[], ac
 export const is_lost = ({ unread }: Yard) => unread.includes('runs') || unread.includes('invariants')
 export const ending = (run: Run, going: boolean) => (going ? 'Running' : run.end.said)
 
-export type Facts = { yard: Yard; every: Run[]; runs: Run[]; bugs: Bug[]; files: Rated[]; areas: string[]; by_path: Map<string, Rated>; going: Run[]; learning: Run[]; near: Map<string, Near[]>; stations: Station[]; uses: Use[] }
+export type Facts = { yard: Yard; every: Run[]; runs: Run[]; bugs: Bug[]; files: Rated[]; areas: string[]; by_path: Map<string, Rated>; going: Run[]; learning: Run[]; near: Map<string, Near[]>; stations: Station[]; uses: Use[]; rests: Map<number, number> }
 
 function links_of(map: Atlas | null, files: Rated[]): { near: Map<string, Near[]>; uses: Use[] } {
   const near = new Map<string, Near[]>()
@@ -223,6 +223,19 @@ export function why_near(n: Near): string {
   return said.charAt(0).toUpperCase() + said.slice(1)
 }
 
+function rests_of({ every, yard }: Pick<Facts, 'every' | 'yard'>): Map<number, number> {
+  const leads = leads_of({ every, yard })
+  const by_run = new Map(yard.rows.map((row) => [row.run, row]))
+  return new Map(yard.rows.flatMap((row) => {
+    const lead = row.is_over ? undefined : leads.get(row.run ?? 0)
+    const held_ms = lead && !yard.active.includes(lead.id) ? by_run.get(lead.id)?.rests_until_ms ?? 0 : 0
+    const until_ms = Math.max(row.rests_until_ms ?? 0, held_ms)
+    return until_ms ? [[row.id, until_ms] as const] : []
+  }))
+}
+
+export const wake_of = ({ rests }: Facts, now: number) => Math.min(Infinity, ...[...rests.values()].filter((ms) => ms > now))
+
 export function facts_of(yard: Yard): Facts {
   const every = [...yard.runs.values()].sort((a, b) => a.id - b.id)
   const runs = every.filter((r) => !is_early(r))
@@ -237,7 +250,7 @@ export function facts_of(yard: Yard): Facts {
     const own = files.filter((f) => f.area === name)
     return { name, words: yard.map?.areas.find((a) => a.name === name)?.words ?? [], lines: sizes.get(name) ?? 0, files: own.length, open: own.reduce((sum, f) => sum + f.open, 0), checked: own.filter((f) => f.checks > 0).length, lines_checked: own.reduce((sum, f) => sum + (f.checks > 0 ? f.lines : 0), 0) }
   })
-  return { yard, every, runs, bugs, files, areas, by_path: new Map(files.map((f) => [f.path, f])), going, learning, stations, ...links_of(yard.map, files) }
+  return { yard, every, runs, bugs, files, areas, by_path: new Map(files.map((f) => [f.path, f])), going, learning, stations, rests: rests_of({ every, yard }), ...links_of(yard.map, files) }
 }
 
 export function limits(yard: Yard): { spent: number; cap: number; is_used_up: boolean; machines: number; machines_max: number } {

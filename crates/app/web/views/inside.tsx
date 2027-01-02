@@ -139,6 +139,7 @@ function FileIn({ facts, shown, now }: { facts: Facts; shown: Shown; now: number
 
 function BugIn({ facts, id, now }: { facts: Facts; id: number; now: number }) {
   const bug = bug_at(facts.bugs, id)
+  if (!bug && facts.yard.runs.has(id)) return <RunIn facts={facts} id={id} now={now} />
   if (!bug) return <Empty title="That bug is not here" body="" mood="asleep" />
   return (
     <>

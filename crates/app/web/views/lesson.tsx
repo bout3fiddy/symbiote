@@ -13,6 +13,7 @@ export function Lesson({ facts, run, told }: { facts: Facts; run: Run; told: Tol
   const found = use_rules(facts)
   const action = run.steps[0]?.action ?? ''
   const going = facts.yard.active.includes(run.id)
+  if (found === null) return <div class="full"><Empty title="Not known right now" body="Symbiote tries again by itself." mood="asleep" /></div>
   if (!found) return <div class="full"><div class="wait" /></div>
   const start = run.about ? found.promises.get(run.about) : undefined
   const rule = action === 'find' ? found.rules.find((each) => each.id === run.about) : undefined
