@@ -24,7 +24,7 @@ function One({ health: { facts, mood, open, claimed, read, files }, first, now, 
   const count = (n: number) => (lost ? '?' : n.toLocaleString('en-GB'))
   return (
     <Project
-      name={project} mood={mood} kind={said.kind} word={said.word} note={said.note} first={first} href={`${root_of(project)}/home`}
+      name={project} mood={mood} kind={said.kind} word={said.word} note={said.note} first={first} href={`${root_of(project)}/now`}
       figures={[{ value: count(open), label: 'Proven bugs open' }, { value: count(claimed), label: 'Not yet proven' }, { value: files.length && !lost ? `${Math.round(read)}%` : '?', label: 'Read since last change' }]}
       needs={points_of(facts).map((p) => (p.quote ? `${p.title}: ${p.quote}` : p.title))}
     >

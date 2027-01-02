@@ -1,7 +1,7 @@
 use super::app::{self, web};
 use super::*;
 
-const FEED: [(&str, &str); 2] = web!("store.ts" "chunk.ts");
+const FEED: [(&str, &str); 4] = web!("store.ts" "chunk.ts" "links.ts" "route.ts");
 const COUNTS: [(&str, &str); 11] = web!("facts.ts" "health.ts" "queue.ts" "links.ts" "still.ts"
     "ties.ts" "invariants.ts" "story.ts" "colours.ts" "text.ts" "woken.ts");
 const NEAR_MS: u64 = 1_800_000_010_000;
@@ -43,6 +43,33 @@ fn crossed(said: &Value) {
     let same = &crossed[2];
     assert_eq!(same["again"], 0, "one start is asked twice");
     assert_eq!(same["kept"], same["old"], "a light answer hid the history");
+}
+
+fn lands(said: &Value) {
+    let opened = &said["opened"];
+    let links = json!(["#/solo/now//bug%3A1", "#/solo/now"]);
+    for case in 0..3 {
+        let found = &opened[case];
+        assert_eq!(found["first"], json!(["solo", "now", 0]), "not on Now");
+        assert_eq!(found["light"], json!(["/api/start"]), "more is asked");
+        assert_eq!(found["links"], links, "a bug leaves the page it is on");
+        assert_eq!(found["home"], json!(["solo", "home", 1]));
+        assert_eq!(found["shown"], json!([false, 2]), "Home has no history");
+        assert_eq!(found["back"], json!(["solo", "now", 1]), "asked twice");
+    }
+    let many = &opened[3];
+    assert_eq!(many["first"], json!(["", "now", 2]), "the list is not full");
+    let views = json!([
+        ["home", 1, 1],
+        ["bugs", 1, 1],
+        ["home", 1, 1],
+        ["invariants", 1, 1],
+        ["now", 0, 1],
+        ["now", 0, 0],
+        ["now", 0, 1],
+        ["now", 1, 1]
+    ]);
+    assert_eq!(said["views"], views, "a page asks for the wrong data");
 }
 
 fn restarts(said: &Value) {
@@ -174,6 +201,7 @@ pub(super) fn replay() -> Result<()> {
     reloads(&said);
     restarts(&said);
     crossed(&said);
+    lands(&said);
     waits(&said);
     Ok(())
 }

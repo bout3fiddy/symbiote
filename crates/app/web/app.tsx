@@ -8,8 +8,10 @@ import { doing } from './focus'
 import { Guide, workers_of, Working } from './crew'
 import { watch } from './hop'
 import { follow, Pop } from './pop'
-import { enter, root_of, to_outside } from './links'
+import { enter, entered, root_of, to_outside } from './links'
 import { Empty, Mark, State, Switch, Tabs } from './parts'
+import type { Place } from './route'
+import { is_light, place_of, project_of, whole_of } from './route'
 import { span } from './facts'
 import { ask, dig, lost, minute_ms, start, useClock, useWake, useYards, want } from './store'
 import { Cut, Landing, Opening } from './views/loads'
@@ -17,26 +19,14 @@ import { Now } from './views/now'
 
 type Rest = typeof import('./views/rest')
 type Tab = 'Home' | 'Now' | 'Invariants' | 'Bugs'
-type Place = [project: string, view: string, rest: string, inside: string]
 
 const tab_of: Record<string, Tab> = { home: 'Home', now: 'Now', file: 'Home', invariants: 'Invariants', invariant: 'Invariants', bugs: 'Bugs', bug: 'Bugs', run: 'Now' }
 const again_ms = 5000
-const moved = new Set(['code', 'performance'])
 const build = new URL(import.meta.url).searchParams.get('v') ?? ''
 const way = { build, kept: () => sessionStorage, reach: (cut: AbortController) => ask('/api/projects', cut), reload: () => location.reload() }
 const load = (again: number): Promise<Rest> => (again ? import(`/rest.js?v=${build}&again=${again}`) : import('./views/rest'))
 
-function read(): Place {
-  const [, project = '', view = '', rest = '', ...inside] = location.hash.split('/')
-  try {
-    if (moved.has(view)) return [decodeURIComponent(project), 'home', '', view === 'code' && rest ? `area:${decodeURIComponent(rest)}` : '']
-    if (view === 'rules') return [decodeURIComponent(project), 'invariants', decodeURIComponent(rest), decodeURIComponent(inside.join('/'))]
-    return [decodeURIComponent(project), view || 'home', decodeURIComponent(rest), decodeURIComponent(inside.join('/'))]
-  } catch {
-    return ['', 'home', '', '']
-  }
-}
-
+const read = () => place_of(location.hash)
 const calm = matchMedia('(prefers-reduced-motion: reduce)')
 
 function useRoute(): Place {
@@ -49,6 +39,7 @@ function useRoute(): Place {
       spots.set(hash, scrollY)
       hash = location.hash
       const next = read()
+      if (next[0]) last = [last[0] || entered(), last[1], last[2], last[3]]
       if (next.slice(0, 3).join('/') === last.slice(0, 3).join('/')) {
         last = next
         return go(next)
@@ -105,8 +96,7 @@ function App() {
   const [is_cut, cut] = useState(false)
   const [again, ask_again] = useState(0)
   const narrow = size < 700
-  const only = names?.length === 1 ? names[0]! : ''
-  const project = asked || only
+  const project = project_of(at, names ?? [])
   const known = project !== '' && (names?.includes(project) ?? false)
   const yard = known ? yards.get(project) : undefined
   const facts = useMemo(() => (yard ? facts_of(yard) : null), [yard])
@@ -114,8 +104,7 @@ function App() {
   useWake(facts ? wake_of(facts, now) : Infinity)
   const InsideView = all?.InsideView
   const can_show = InsideView && facts && (!facts.yard.lean || inside.startsWith('run:'))
-  const is_light = view === 'now' && !rest
-  const needs_all = !is_light || (inside !== '' && !inside.startsWith('run:')) || (size >= 700 && innerHeight >= 500)
+  const needed = whole_of(at, names ?? [], size >= 700 && innerHeight >= 500)
   const shown = (names ?? []).flatMap((name) => yards.get(name) ?? [])
   const whole = all ? shown.filter(({ lean }) => !lean) : []
   const waiting = (names ?? []).filter((name) => !whole.some((each) => each.project === name))
@@ -129,12 +118,12 @@ function App() {
     else if (names) want(project ? [project] : names)
   }, [project, names])
   useEffect(() => {
-    if (names && (known || !project) && needs_all) for (const name of project ? [project] : names) dig(name)
-  }, [names, project, known, needs_all])
+    for (const name of needed) dig(name)
+  }, [names, needed.join()])
   useEffect(() => {
     if (names && !all) load(again).then((rest) => (restore(way), bring(rest)), () => cut(true))
   }, [names !== null, again])
-  const has_gap = is_cut && !(is_light && !inside)
+  const has_gap = is_cut && !(is_light(at, names ?? []) && !inside)
   const retry = has_gap ? () => (halt(), cut(false), ask_again((n) => n + 1)) : undefined
   useEffect(() => {
     if (!has_gap || !is_left(way)) return

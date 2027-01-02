@@ -1,4 +1,6 @@
 import { halt, is_left, recover, restore } from './chunk'
+import { enter, to_inside, to_outside } from './links'
+import { place_of, project_of, whole_of } from './route'
 
 type Timer = { at: number; go: () => void }
 type Asked = { url: string; end: (said: unknown) => Promise<void>; fail: () => Promise<void> }
@@ -198,11 +200,40 @@ async function stalled() {
   return recover({ build: 'third', kept: () => ({ getItem: () => null, setItem() {}, removeItem() {} }), reload() {}, reach }).catch(() => 'cut')
 }
 
+async function opened(hash: string, names: string[], is_large = false) {
+  const own: typeof store = await import(`./store?${names.length}${Number(is_large)}${hash.slice(1)}`)
+  const before = asked.length
+  own.start()
+  await asked.at(-1)!.end({ names, yard: names.length === 1 ? sheet(names[0]!, 1, 1, { lean: true, rows: [row(1)] }) : null })
+  const visit = async (to: string) => {
+    Object.assign(globalThis, { location: { hash: to } })
+    const at = place_of(to)
+    const project = project_of(at, names)
+    enter(project)
+    own.want(project ? [project] : names)
+    for (const name of whole_of(at, names, is_large)) own.dig(name)
+    await settle()
+    const urls = asked.slice(before).map(({ url }) => url)
+    return [project, at[1], urls.filter((url) => url.includes('lean=0')).length]
+  }
+  const first = await visit(hash)
+  const links = [to_inside('bug', 1)]
+  Object.assign(globalThis, { location: { hash: links[0] } })
+  links.push(to_outside())
+  const light = asked.slice(before).map(({ url }) => url)
+  const home = await visit(`#/${names[0]}/home`)
+  await asked.at(-1)!.end(sheet(names[0]!, 1, 1, { rows: [row(1), row(2)] }))
+  const { lean, rows } = own.useYards().yards.get(names[0]!)!
+  return { first, light, links, home, shown: [lean, rows.length], back: await visit('') }
+}
+
 store.start()
 await asked.at(-1)!.end({ names: ['one', 'two', 'three', 'four', 'five'], yard: null })
 const said = { boots: await boots(), rests: await rests(), rules: await rules(), online: await online(), clocks: clocks(), chunks: [await chunks(false), await chunks(true)],
   crossed: [await crossed('three', 200, false), await crossed('four', 200, true), await crossed('five', 100, false)],
   passed: [await passed(restore), await passed(halt), await passed(recover), await stalled()],
+  opened: [await opened('', ['solo']), await opened('', ['solo'], true), await opened('#/solo', ['solo']), await opened('', ['solo', 'duo'])],
+  views: ['#/solo/home', '#/solo/bugs/open', '#/solo/code/a', '#/solo/rules', '#/solo/now', '#/%', '#/solo/now//run:1', '#/solo/now//bug:1'].map((hash) => [place_of(hash)[1], ...[false, true].map((is_large) => whole_of(place_of(hash), ['solo'], is_large).length)]),
 }
 console.log(JSON.stringify(said))
 process.exit(0)

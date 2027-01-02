@@ -39,7 +39,7 @@ A bug's case file starts with where the bug belongs: its action, rule and file, 
 
 ## On a slow connection
 
-The page is made to open on a bad phone line. The first answer already holds the style, and the page asks for its code and its data at the same time. That first data is only what `Now` draws: the bugs that are open or rest, every run of theirs, and whatever ended in the last 26 hours, without the long texts. The rest of the code follows once something is on screen. `Home` and the other pages need the whole history, which is many times larger; until it is there they show the three figures of the pipeline. `Home` asks for it at once, on a phone too. On a phone, upright or on its side, `Now` fetches the history only when you ask for the map or open a bug.
+The page is made to open on a bad phone line. The first answer already holds the style, and the page asks for its code and its data at the same time. That first data is only what `Now` draws: the bugs that are open or rest, every run of theirs, and whatever ended in the last 26 hours, without the long texts. The rest of the code follows once something is on screen. `Home` and the other pages need the whole history, which is many times larger; until it is there they show the three figures of the pipeline. Opening the app with one project lands on `Now`, on a screen of any size, and asks for nothing more than that first data. `Home` asks for the whole history when you open it, on a phone too. On a phone, upright or on its side, `Now` fetches the history only when you ask for the map or open a bug. On a larger screen the page you land on does the same, and pressing the `Now` tab brings the map by itself.
 
 After that the app sends only the runs and bugs that changed. Answers are compressed, and one the browser already has is not sent again. A request is given up when nothing arrives for 15 seconds, not when it takes long, and is tried again after one second, then two, up to half a minute. What was shown stays on the page meanwhile, and the header says `Not connected`, or how long ago the app was last heard. When the app says nothing at all for 35 seconds, the page takes the line for lost and opens a new one. The waits are kept for each project and each kind of data by itself, and news of a change does not cut one short. Only a network that comes back, or a page that is opened again, brings the next try down to a second.
 
@@ -49,7 +49,7 @@ The page takes its time from the app. That clock only moves forward: a late answ
 
 ## Projects and home
 
-The first page lists every project, the one with the most open bugs at the top. A project whose whole history is not there yet stands below them as a plain name with what it is doing, and leads to `Now`. With one project, the app opens its home at once. Both pages show counts and pictures from the records and leave the judging to you.
+The first page lists every project, the one with the most open bugs at the top. A project whose whole history is not there yet stands below them as a plain name with what it is doing, and leads to `Now`. Pressing a project opens its `Now`, and its `Home` is one tab away. With one project, the app opens `Now` at once. The first page and `Home` show counts and pictures from the records and leave the judging to you.
 
 - **Proven bugs open**: a failing test has shown the bug is real, and no fix for it has been merged.
 - **Not yet proven**: a bug that was found or handed in, with no failing test so far. It counts once, however many times it was tried.

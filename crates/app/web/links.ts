@@ -3,6 +3,7 @@ let project = ''
 export const enter = (name: string) => {
   project = name
 }
+export const entered = () => project
 export const root_of = (name: string) => `#/${encodeURIComponent(name)}`
 export const to_view = (view: string) => `${root_of(project)}/${view}`
 export const to_file = (path: string) => to_view(`file/${encodeURIComponent(path)}`)
@@ -15,10 +16,10 @@ export const fn_token = (path: string, fn: { name: string; line: number }) => `$
 const spot = () => location.hash.split('/').slice(1, 4)
 export const to_inside = (kind: Inside, id: string | number) => {
   const [name = '', view = '', rest = ''] = spot()
-  return `#/${name || encodeURIComponent(project)}/${view || 'home'}/${rest}/${encodeURIComponent(`${kind}:${id}`)}`
+  return `#/${name || encodeURIComponent(project)}/${view || 'now'}/${rest}/${encodeURIComponent(`${kind}:${id}`)}`
 }
 export const to_outside = () => {
   const [name = '', view = '', rest = ''] = spot()
-  return `#/${name}/${view || 'home'}${rest ? `/${rest}` : ''}`
+  return `#/${name}/${view || 'now'}${rest ? `/${rest}` : ''}`
 }
 export const api = (path: string, asked: string) => `/api/${path}?project=${encodeURIComponent(project)}&${asked}`
