@@ -2,12 +2,13 @@ import type { Facts } from '../facts'
 import { ago, base, ending, many, money, spent, stage_of, why_near } from '../facts'
 import { Head } from '../head'
 import { is_from, touched } from '../invariants'
+import { use_rules, use_told } from '../known'
 import { fn_token, to_file, to_inside, to_run, to_view } from '../links'
 import { Bars, Columns, Empty, Figure, Lines, Panel, Prose, Row, Uses, Words } from '../parts'
 import { Probe } from '../probe'
 import { told as prose } from '../text'
-import { More, RuleRows, Unread, use_rules } from './invariants'
-import { BugRows, FileState, day_name, use_past, use_told } from './shared'
+import { More, RuleRows, Unread } from './invariants'
+import { BugRows, FileState, day_name, use_past } from './shared'
 
 export function FileView({ facts, path, now }: { facts: Facts; path: string; now: number }) {
   const file = facts.by_path.get(path)

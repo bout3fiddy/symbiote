@@ -18,7 +18,7 @@ pub const TIMED_OUT: i32 = 124;
 pub const KILLED: i32 = 137;
 const _: () = assert!(TIMED_OUT < KILLED);
 
-const TOOLS: [&str; 4] = ["git", "tar", "cp", "bash"];
+const TOOLS: [&str; 5] = ["git", "tar", "cp", "bash", "gzip"];
 
 fn locate(index: usize, refresh: bool) -> Result<&'static Path> {
     static PATHS: [OnceLock<Vec<PathBuf>>; TOOLS.len()] = [const { OnceLock::new() }; TOOLS.len()];

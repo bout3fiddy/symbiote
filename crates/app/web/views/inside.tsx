@@ -4,10 +4,11 @@ import type { AreaCare, Mood, Shown } from '../care'
 import { areas_by, is_bad, mood_of, mood_words, reasons_of, risky, shown_of, solid } from '../care'
 import { look_of, Moving, workers_of } from '../crew'
 import type { Facts } from '../facts'
-import { action_of, ago, base, is_early, many, since, span, stage_of } from '../facts'
+import { action_of, ago, base, bug_at, is_early, many, since, span, stage_of } from '../facts'
 import { coloured } from '../colours'
 import { name_of } from '../invariants'
 import { hits_of, scene_of, Stand } from '../stand'
+import { use_rules, use_told } from '../known'
 import type { Inside } from '../links'
 import { api, fn_token, to_area, to_bug, to_file, to_inside, to_invariant, to_outside, to_run } from '../links'
 import { Agent, Area, Choice, Code, Empty, Face, Key, Meter, Prose, Row, State, Strand, Strip, Words } from '../parts'
@@ -22,14 +23,13 @@ import { doing, proof_of } from '../story'
 import { short, told as prose } from '../text'
 import { Wide } from '../whole'
 import { Every, Growth } from './growth'
-import { use_rules } from './invariants'
 import type { Measure } from './measures'
 import { Measured, measure_titles, measures } from './measures'
 import { BookIn } from './books'
 import { Case } from './case'
 import { Changes } from './edits'
 import { FnIn, Tangled } from './paths'
-import { CodeOf, use_cites, use_past, use_told } from './shared'
+import { CodeOf, use_cites, use_past } from './shared'
 import { Typed } from './writers'
 
 const rows_most = 6
@@ -138,7 +138,7 @@ function FileIn({ facts, shown, now }: { facts: Facts; shown: Shown; now: number
 }
 
 function BugIn({ facts, id, now }: { facts: Facts; id: number; now: number }) {
-  const bug = facts.bugs.find((each) => each.id === id)
+  const bug = bug_at(facts.bugs, id)
   if (!bug) return <Empty title="That bug is not here" body="" mood="asleep" />
   return (
     <>
@@ -270,7 +270,7 @@ export function InsideView({ facts, token, now }: { facts: Facts; token: string;
   const [kind, id] = [token.slice(0, cut) as Inside, token.slice(cut + 1)]
   const shown = useMemo(() => shown_of(facts, now), [facts])
   const areas = useMemo(() => areas_by(facts, shown), [shown])
-  const bug = kind === 'bug' ? facts.bugs.find((each) => each.id === Number(id)) : undefined
+  const bug = kind === 'bug' ? bug_at(facts.bugs, Number(id)) : undefined
   const fn_name = kind === 'fn' ? id.split(':')[1] ?? '' : ''
   const path = kind === 'file' ? id : kind === 'fn' ? id.split(':').slice(2).join(':') : bug?.file ?? ''
   const file = shown.find((each) => each.file.path === path)

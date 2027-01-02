@@ -65,6 +65,7 @@ export function shares_of(runs: Run[]): Shares {
 export const length_of = (shares: Shares, step: Step) => (shareable.has(step.action) ? shares.get(share_of(step))!.ms : step.ms ?? 0)
 export const is_first = (shares: Shares, step: Step) => !shareable.has(step.action) || shares.get(share_of(step))!.step === step
 export const spent = (run: Run) => tries(run).reduce((sum, s) => sum + s.usd, 0)
+export const bug_at = (bugs: Bug[], id: number) => bugs.find((bug) => bug.id === id) ?? bugs.find((bug) => bug.runs.some((run) => run.id === id))
 export const cost = (bug: Bug) => bug.runs.reduce((sum, r) => sum + spent(r), bug.runs.at(-1)!.hunt_usd)
 export const answered = (run: Run) => run.steps.some((s) => ['found', 'no_finding', 'reproduced', 'did_not_fail'].includes(s.result))
 export const order = ['hunt', 'prove', 'judge', 'repair', 'verify', 'review', 'publish']

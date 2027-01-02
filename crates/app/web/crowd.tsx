@@ -14,7 +14,6 @@ const step = 16
 const stack_step = 24
 const body = 14
 const fade_ms = 900
-const tired_ms = 6 * 3_600_000
 const [push_from, push_most] = [6, 2.4]
 
 export function seat(old: Seats, ids: number[]): Seats {
@@ -79,7 +78,7 @@ export function use_spots(own: RefObject<HTMLElement>): Spot[] {
   return spots
 }
 
-export function Crowd({ stops, spots, at, centred, held, grow }: { stops: Stop[]; spots: Spot[]; at: number; centred: boolean; held: Held; grow: number }) {
+export function Crowd({ stops, spots, centred, held, grow }: { stops: Stop[]; spots: Spot[]; centred: boolean; held: Held; grow: number }) {
   const seats = useRef<Seats[]>([])
   const riders = useRef(new Map<number, Rider>())
   const [, again] = useState(0)
@@ -115,7 +114,7 @@ export function Crowd({ stops, spots, at, centred, held, grow }: { stops: Stop[]
         const spot = spots[stop]!
         const { x, y } = gone_ms ? { x: spot.exit_x, y: spot.exit_y } : place(spot, nr, centred, stop === held.stop, grow)
         const push = Math.min(push_most, Math.max(0.6, stops[stop]!.waiting.length / push_from / 2))
-        return <i key={id} data-gone={gone_ms ? '' : undefined} style={{ transform: `translate(${x.toFixed(1)}px, ${y.toFixed(1)}px)`, zIndex: gone_ms ? 99 : 90 - Math.floor(nr / across(spot.right - spot.left, grow)), '--push': push.toFixed(2) }}><Passenger size={Math.round(body * grow)} harm={severity_of(wait.row.harm)} tired={at - wait.from_ms > tired_ms} seed={id} /></i>
+        return <i key={id} data-gone={gone_ms ? '' : undefined} style={{ transform: `translate(${x.toFixed(1)}px, ${y.toFixed(1)}px)`, zIndex: gone_ms ? 99 : 90 - Math.floor(nr / across(spot.right - spot.left, grow)), '--push': push.toFixed(2) }}><Passenger size={Math.round(body * grow)} harm={severity_of(wait.row.harm)} seed={id} /></i>
       })}
     </div>
   )

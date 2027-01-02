@@ -31,7 +31,7 @@ const wanted = new Map<string, string>()
 const got = new Map<string, Line | null>()
 export const want = (project: string, at: string) => wanted.set(project, at)
 export const line_of = (project: string) => got.get(project)
-export const take = (project: string, at: string, line: Line | null) => wanted.get(project) === at && got.set(project, line)
+export const take = (project: string, at: string, line: Line | null) => wanted.get(project) === at && got.set(project, line ?? got.get(project) ?? null)
 
 export const heading = (path: string) => base(path).replace(/\.\w+(?=$|, part )/, '').replace(/[-_]+/g, ' ').replace(/(?<=[a-z0-9])[A-Z]+/g, (cap) => ` ${cap.length > 1 ? cap : cap.toLowerCase()}`)
 

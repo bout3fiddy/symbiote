@@ -6,7 +6,8 @@ import { alone } from './ties'
 
 export type Wait = { row: BugRow; action: string; from_ms: number; until_ms: number; title: string; file: string }
 type Stay = { run: Run; action: string; from_ms: number; until_ms: number; bugs?: number }
-export type Log = { waits: Wait[]; stays: Stay[]; landed: number[] }
+export type Rest = Omit<Wait, 'action'> & { step: string; run: number }
+export type Log = { waits: Wait[]; stays: Stay[]; rests: Rest[]; landed: number[] }
 export type Stop = { action: string; waiting: Wait[]; working: Run[]; bugs: number }
 
 export const pile = 'pile'
@@ -22,21 +23,29 @@ function stays_of(run: Run, is_live: boolean, shares: Shares): Stay[] {
   return [...stays, { run, action: action_of(run), from_ms: last?.from_ms ?? run.started_ms, until_ms: Infinity }]
 }
 
-function waits_of(row: BugRow, stays: Stay[], is_taken: boolean, step: string, now: number): Wait[] {
+function waits_of(row: BugRow, stays: Stay[], is_taken: boolean, { step = '', rests_until_ms: woken_ms = 0 }: Partial<BugRow>, now: number): { waits: Wait[]; rests: Rest[] } {
   const run = stays.at(-1)?.run
   const said = { row, title: row.title || run?.title || '', file: row.file ?? run?.file ?? '' }
+  const last_run = row.run ?? run?.id ?? 0
   const waits: Wait[] = []
+  const rests: Rest[] = []
   let is_drafted = false
   const stop = (action: string) => (action === 'repair' && !is_drafted ? pile : action)
+  const wait = (action: string, from_ms: number, until_ms: number) => {
+    const is_rested = woken_ms > from_ms && woken_ms < until_ms
+    if (is_rested) rests.push({ ...said, run: last_run, step: action, from_ms, until_ms: woken_ms })
+    waits.push({ ...said, action: stop(action), from_ms: is_rested ? woken_ms : from_ms, until_ms })
+  }
   let from_ms = row.found_ms
   for (const stay of stays) {
-    if (stay.from_ms > from_ms) waits.push({ ...said, action: stop(stay.action), from_ms, until_ms: stay.from_ms })
+    if (stay.from_ms > from_ms) wait(stay.action, from_ms, stay.from_ms)
     from_ms = Math.max(from_ms, stay.until_ms)
     is_drafted ||= stay.action === 'repair'
   }
   if (run && row.is_over && (row.outcome === 'landed' || stays.at(-1)?.action === 'publish')) waits.push({ ...said, action: 'publish', from_ms, until_ms: row.settled_ms ?? from_ms })
-  if (!row.is_over && !is_taken && (row.rests_until_ms ?? 0) <= now) waits.push({ ...said, action: stop(place(step)), from_ms: Math.min(from_ms, now), until_ms: Infinity })
-  return waits
+  if (!row.is_over && !is_taken) wait(place(step), Math.min(from_ms, now), Infinity)
+  if (row.is_over && row.rests_until_ms) rests.push({ ...said, run: last_run, step: 'prove', from_ms: row.settled_ms ?? from_ms, until_ms: Infinity })
+  return { waits, rests }
 }
 
 const by_start = (a: Stay, b: Stay) => a.from_ms - b.from_ms
@@ -51,13 +60,13 @@ export function log_of(facts: Facts, now: number): Log {
   const by_row = new Map<number, Stay[]>()
   for (const stay of every) if (stay.run.row !== null) by_row.set(stay.run.row, [...(by_row.get(stay.run.row) ?? []), stay])
   const leads = leads_of(facts)
-  const steps = new Map(facts.yard.rows.map(({ run, step }) => [run, step]))
-  const waits = facts.yard.rows.flatMap((row) => {
+  const rows = new Map(facts.yard.rows.map((row) => [row.run, row]))
+  const each_row = facts.yard.rows.map((row) => {
     const lead = row.is_over ? undefined : leads.get(row.run ?? 0)
     const own = (by_row.get(row.id) ?? []).sort(by_start)
     const shared = lead ? (by_run.get(lead.id) ?? []).sort(by_start) : []
     const drafted = shared.findIndex(({ action }) => action === 'repair')
-    return waits_of(row, drafted < 0 ? own : [...own, ...shared.slice(drafted)], live.has(lead?.id ?? row.run ?? 0), (lead ? steps.get(lead.id) : row.step) ?? '', now)
+    return waits_of(row, drafted < 0 ? own : [...own, ...shared.slice(drafted)], live.has(lead?.id ?? row.run ?? 0), (lead && rows.get(lead.id)) ?? row, now)
   })
   const landed = facts.yard.rows.filter(({ outcome }) => outcome === 'landed').map(({ settled_ms }) => settled_ms ?? 0)
   const once = new Map<string, Stay>()
@@ -67,10 +76,13 @@ export function log_of(facts: Facts, now: number): Log {
     copies.set(key, (copies.get(key) ?? 0) + 1)
     once.set(key, { ...stay, bugs: Math.max(copies.get(key)!, once.get(key)?.bugs ?? 0, 1 + (stay.run.with?.length ?? 0)) })
   }
-  return { waits, stays: [...once.values()], landed }
+  return { waits: each_row.flatMap(({ waits }) => waits), rests: each_row.flatMap(({ rests }) => rests), stays: [...once.values()], landed }
 }
 
 export const landed_in = ({ landed }: Log, from: number, to: number) => landed.filter((ms) => ms > from && ms <= to).length
+
+export const rests_at = ({ rests }: Log, at: number) => rests.filter(covers(at)).sort((a, b) => wakes_ms(a) - wakes_ms(b))
+export const wakes_ms = ({ row, until_ms }: Rest) => (until_ms === Infinity ? row.rests_until_ms! : until_ms)
 
 export function stops_at({ waits, stays }: Pick<Log, 'waits' | 'stays'>, at: number): Stop[] {
   const [waiting, working] = [waits.filter(covers(at)).sort((a, b) => a.from_ms - b.from_ms), stays.filter(covers(at)).sort((a, b) => b.from_ms - a.from_ms)]
@@ -78,6 +90,17 @@ export function stops_at({ waits, stays }: Pick<Log, 'waits' | 'stays'>, at: num
     const [own, busy] = [waiting.filter((each) => each.action === action), working.filter((each) => each.action === action)]
     return { action, waiting: own, working: busy.map(({ run }) => run), bugs: busy.reduce((sum, { bugs = 1 }) => sum + bugs, own.length) }
   })
+}
+
+export type Jam = { action: string; waiting: number; is_backed: boolean }
+
+export function jam_of(stops: Stop[], busy: number, places: number): Jam {
+  const queues = stops.filter(({ action }) => action !== pile).map(({ action, waiting }) => {
+    const piled = action === 'repair' ? stops.find((stop) => stop.action === pile)!.waiting.length : 0
+    return { action: piled > waiting.length ? pile : action, waiting: waiting.length + piled }
+  })
+  const most = queues.reduce((one, two) => (two.waiting > one.waiting ? two : one))
+  return { ...most, is_backed: busy > 0 && most.waiting > Math.max(busy, places) }
 }
 
 export type Box = { id: number; file: string; waits: Wait[]; tag?: Tag | undefined }

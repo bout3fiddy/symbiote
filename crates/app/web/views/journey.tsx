@@ -5,6 +5,7 @@ import type { Facts } from '../facts'
 import { action_of, base, many, since, stage_of, tries } from '../facts'
 import { severity_of } from '../health'
 import { look_of } from '../crew'
+import { use_told } from '../known'
 import { to_inside } from '../links'
 import { use_live } from '../live'
 import { place_of, said_of } from '../moves'
@@ -14,7 +15,6 @@ import type { Sheet } from './desk'
 import { Desk, first_of, room_in, use_sheets, visits_of } from './desk'
 import { Life } from './life'
 import { Press } from './press'
-import { use_told } from './shared'
 
 type Tag = { nr: number; x: number; y: number }
 

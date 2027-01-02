@@ -5,10 +5,10 @@ import type { Open } from '../health'
 import { severities, severity_names } from '../health'
 import type { Rule } from '../invariants'
 import { name_of, title_of } from '../invariants'
+import { use_rules } from '../known'
 import { to_file, to_inside } from '../links'
 import { Agent, Words } from '../parts'
 import type { RuleBook } from '../store'
-import { use_rules } from './invariants'
 
 type Heap = { name: string; said: string; href: string; bugs: Open[] }
 type Group = { name: string; heaps: Heap[]; bugs: number }

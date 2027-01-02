@@ -4,10 +4,11 @@ import { many } from '../facts'
 import { Head } from '../head'
 import type { Kind, Rule } from '../invariants'
 import { in_book, is_undecided, kinds, name_of, title_of, words } from '../invariants'
+import { use_rules } from '../known'
 import { to_inside, to_view } from '../links'
 import { Agent, Choice, Empty, Field, Row, State, Tally, Words } from '../parts'
 import type { Behaviour, RuleBook } from '../store'
-import { List, More, Unread, use_rules } from './invariants'
+import { List, More, Unread } from './invariants'
 
 type Entry = { id: string; name: string; said: string; harm: string; action: string; promise?: Rule | undefined; rules: Rule[]; bugs: number; doing: string }
 type Action = { name: string; entries: Entry[]; rules: Rule[]; bugs: number; busy: boolean }

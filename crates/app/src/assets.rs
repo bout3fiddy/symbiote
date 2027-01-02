@@ -7,10 +7,12 @@ pub struct Asset {
 }
 
 const HTML: &str = "text/html; charset=utf-8";
+const CODE: &str = "text/javascript; charset=utf-8";
 const FONT: &str = "font/woff2";
+pub const VERSION: &str = include_str!("../dist/version");
 const ASSETS_MAX: usize = 16;
 
-static ASSETS: [Asset; 8] = [
+static ASSETS: [Asset; 9] = [
     Asset {
         path: "/",
         kind: HTML,
@@ -20,17 +22,24 @@ static ASSETS: [Asset; 8] = [
     },
     Asset {
         path: "/app.js",
-        kind: "text/javascript; charset=utf-8",
+        kind: CODE,
         packed: true,
         lasting: false,
         bytes: include_bytes!("../dist/app.js.gz"),
     },
     Asset {
-        path: "/app.css",
-        kind: "text/css; charset=utf-8",
+        path: "/shared.js",
+        kind: CODE,
         packed: true,
         lasting: false,
-        bytes: include_bytes!("../dist/app.css.gz"),
+        bytes: include_bytes!("../dist/shared.js.gz"),
+    },
+    Asset {
+        path: "/rest.js",
+        kind: CODE,
+        packed: true,
+        lasting: false,
+        bytes: include_bytes!("../dist/rest.js.gz"),
     },
     Asset {
         path: "/plate.woff2",
@@ -69,6 +78,7 @@ static ASSETS: [Asset; 8] = [
     },
 ];
 const _: () = assert!(ASSETS.len() <= ASSETS_MAX);
+const _: () = assert!(VERSION.len() == 16);
 
 pub fn find(path: &str) -> Option<&'static Asset> {
     assert!(path.starts_with('/'));

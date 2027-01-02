@@ -6,20 +6,15 @@ import { facts_of } from './facts'
 import { doing } from './focus'
 import { Guide, workers_of, Working } from './crew'
 import { watch } from './hop'
-import { follow } from './pop'
-import { enter, root_of } from './links'
+import { follow, Pop } from './pop'
+import { enter, root_of, to_outside } from './links'
 import { Empty, Mark, State, Switch, Tabs } from './parts'
-import { minute_ms, start, useClock, useYards, want } from './store'
-import { Bugs, BugView } from './views/bugs'
-import { FileView } from './views/file'
-import { Home } from './views/home'
-import { InsideView } from './views/inside'
-import { InvariantView } from './views/invariants'
+import { span } from './facts'
+import { dig, lost, minute_ms, start, useClock, useYards, want } from './store'
+import { Opening } from './views/loads'
 import { Now } from './views/now'
-import { Projects } from './views/projects'
-import { Invariants } from './views/reader'
-import { RunView } from './views/run'
 
+type Rest = typeof import('./views/rest')
 type Tab = 'Home' | 'Now' | 'Invariants' | 'Bugs'
 type Place = [project: string, view: string, rest: string, inside: string]
 
@@ -84,9 +79,8 @@ function useSize(): number {
   return size
 }
 
-function Body({ facts, view, rest, now, size }: { facts: Facts; view: string; rest: string; now: number; size: number }) {
+function Body({ all: { Bugs, BugView, FileView, Home, Invariants, InvariantView, RunView }, facts, view, rest, now, size }: { all: Rest; facts: Facts; view: string; rest: string; now: number; size: number }) {
   switch (view) {
-    case 'now': return <Now facts={facts} focus={rest} size={size} />
     case 'file': return <FileView facts={facts} path={rest} now={now} key={rest} />
     case 'invariants': return <Invariants facts={facts} asked={rest} size={size} />
     case 'invariant': return <InvariantView facts={facts} id={Number(rest)} now={now} size={size} key={rest} />
@@ -98,9 +92,10 @@ function Body({ facts, view, rest, now, size }: { facts: Facts; view: string; re
 }
 
 function App() {
-  const { names, yards, here } = useYards()
+  const { names, yards, here, heard_ms } = useYards()
   const [asked, view, rest, inside] = useRoute()
   const size = useSize()
+  const [all, bring] = useState<Rest | null>(null)
   const narrow = size < 700
   const only = names?.length === 1 ? names[0]! : ''
   const project = asked || only
@@ -108,6 +103,10 @@ function App() {
   const yard = known ? yards.get(project) : undefined
   const facts = useMemo(() => (yard ? facts_of(yard) : null), [yard])
   const now = useClock(true, minute_ms)
+  const InsideView = all?.InsideView
+  const can_show = InsideView && facts && (!facts.yard.lean || inside.startsWith('run:'))
+  const is_light = view === 'now' && !rest
+  const needs_all = !is_light || (inside !== '' && !inside.startsWith('run:')) || (size >= 700 && innerHeight >= 500)
   const shown = (names ?? []).flatMap((name) => yards.get(name) ?? [])
   const busy = project ? (facts ? doing(facts, now) : null) : shown.some((y) => y.active.length > 0) ? { kind: 'working' as const, word: 'Working' } : null
   const tab = tab_of[view] ?? 'Home'
@@ -118,6 +117,12 @@ function App() {
     if (names && asked && !names.includes(asked) && tab_of[asked]) location.replace(`${root_of(names[0]!)}${location.hash.slice(1)}`)
     else if (names) want(project ? [project] : names)
   }, [project, names])
+  useEffect(() => {
+    if (names && (known || !project) && needs_all) for (const name of project ? [project] : names) dig(name)
+  }, [names, project, known, needs_all])
+  useEffect(() => {
+    if (names && !all) import('./views/rest').then(bring, lost)
+  }, [names])
   const tabs = known && <Tabs place={narrow ? 'bottom' : 'top'} view={tab} root={root_of(project)} />
   return (
     <Working.Provider value={(facts || !project) && names ? workers : null}>
@@ -126,15 +131,18 @@ function App() {
         {known && <Switch name={project} href="#/" />}
         {!narrow && tabs}
         {!narrow && known && <Guide tab={tab} low={false} busy={workers.length > 0} />}
-        <span class="state">{!here ? <State kind="open" word="Not connected" /> : busy && <State kind={busy.kind} word={busy.word} />}</span>
+        <span class="state">{!here ? <State kind="open" word={heard_ms && now - heard_ms > minute_ms ? `Seen ${span(now - heard_ms)} ago` : 'Not connected'} /> : busy && <State kind={busy.kind} word={busy.word} />}</span>
       </header>
       <main>
         {!names || (known && !facts) ? <Empty title={here ? 'Opening the project' : 'Symbiote cannot be reached'} body={here ? '' : 'Start it with symbiote app, then this page fills in by itself.'} mood={here ? 'awake' : 'asleep'} />
-          : !project ? <Projects yards={shown} size={size} />
-          : facts ? <Body facts={facts} view={view} rest={rest} now={now} size={size} />
+          : !project ? all && <all.Projects yards={shown.filter(({ lean }) => !lean)} size={size} />
+          : facts && view === 'now' && (!rest || !facts.yard.lean) ? <Now facts={facts} focus={rest} size={size} />
+          : facts && (facts.yard.lean || !all) ? <Opening facts={facts} now={now} here={here} />
+          : facts && all ? <Body all={all} facts={facts} view={view} rest={rest} now={now} size={size} />
           : <Empty title={`${project} is not here`} body="Press the logo for every project Symbiote is attached to." />}
       </main>
-      {facts && inside && <InsideView facts={facts} token={inside} now={now} />}
+      {facts && inside && !can_show && <Pop crumbs={[{ name: 'Opening', href: to_outside() }]} level="opening" name="Opening"><Empty title="Opening the whole history" body="" mood={here ? 'awake' : 'asleep'} /></Pop>}
+      {InsideView && facts && inside && can_show && <InsideView facts={facts} token={inside} now={now} />}
       {narrow && tabs && <footer class="tabs">{tabs}<Guide tab={tab} low busy={workers.length > 0} /></footer>}
     </Working.Provider>
   )

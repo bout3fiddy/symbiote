@@ -10,6 +10,13 @@ const BEAT: Duration = Duration::from_millis(50);
 const BEATS_MAX: usize = 400;
 const ANSWER_BYTES_MAX: u64 = 4 * 1024 * 1024;
 
+macro_rules! web {
+    ($($name:literal)*) => {
+        [$(($name, include_str!(concat!("../../../app/web/", $name)))),*]
+    };
+}
+pub(super) use web;
+
 pub(super) struct App {
     child: Child,
     address: String,
@@ -41,26 +48,41 @@ impl App {
         Ok(app)
     }
 
-    pub(super) fn ask(&self, what: &str) -> Result<Value> {
+    pub(super) fn take(&self, what: &str, more: &str) -> Result<(String, Vec<u8>)> {
         assert!(!what.is_empty());
+        assert!(more.is_empty() || more.ends_with("\r\n"));
         let (address, project) = (&self.address, &self.project);
         let mut stream = TcpStream::connect(address)?;
         stream.set_read_timeout(Some(PATIENCE))?;
         let sign = if what.contains('?') { '&' } else { '?' };
         let path = format!("/api/{what}{sign}project={project}");
-        write!(stream, "GET {path} HTTP/1.1\r\nHost: {address}\r\n\r\n")?;
-        let mut reply = String::new();
-        stream.take(ANSWER_BYTES_MAX).read_to_string(&mut reply)?;
-        let (head, body) = reply.split_once("\r\n\r\n").context("half an answer")?;
+        write!(
+            stream,
+            "GET {path} HTTP/1.1\r\nHost: {address}\r\n{more}\r\n"
+        )?;
+        let mut reply = Vec::new();
+        stream.take(ANSWER_BYTES_MAX).read_to_end(&mut reply)?;
+        let cut = reply.windows(4).position(|end| end == b"\r\n\r\n");
+        let body = reply.split_off(cut.context("half an answer")? + 4);
+        Ok((String::from_utf8(reply)?, body))
+    }
+
+    pub(super) fn ask(&self, what: &str) -> Result<Value> {
+        let (head, body) = self.take(what, "")?;
         ensure!(head.starts_with("HTTP/1.1 200 "), "{what}: {head}");
         assert!(!body.is_empty());
-        Ok(serde_json::from_str(body)?)
+        assert!(!head.contains("Content-Encoding"));
+        Ok(serde_json::from_slice(&body)?)
     }
 
     pub(super) fn sheet(&self, is_it: impl Fn(&Value) -> bool) -> Result<Value> {
+        self.until("yard?lean=0", is_it)
+    }
+
+    pub(super) fn until(&self, what: &str, is_it: impl Fn(&Value) -> bool) -> Result<Value> {
         assert!(!self.project.is_empty());
         for _ in 0..BEATS_MAX {
-            let sheet = self.ask("yard")?;
+            let sheet = self.ask(what)?;
             assert!(sheet["version"].is_u64());
             if is_it(&sheet) {
                 return Ok(sheet);
@@ -77,4 +99,20 @@ impl Drop for App {
         let _ = self.child.kill();
         assert!(self.child.wait().is_ok());
     }
+}
+
+pub(super) fn page(files: &[(&str, &str)], check: &str, given: &Value) -> Result<Value> {
+    assert!(!files.is_empty());
+    assert!(!check.is_empty());
+    let dir = tempdir()?;
+    for (name, text) in files {
+        fs::write(dir.path().join(name), text)?;
+    }
+    fs::write(dir.path().join("check.ts"), check)?;
+    let mut bun = Command::new("bun");
+    bun.args(["--no-install", "check.ts"])
+        .current_dir(dir.path());
+    let given = serde_json::to_vec(given)?;
+    let said = process::run(&mut bun, given, FIXTURE_BYTES_MAX, 20)?;
+    Ok(serde_json::from_slice(&said)?)
 }

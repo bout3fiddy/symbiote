@@ -4,11 +4,13 @@ use crate::ends::DISPUTED;
 use crate::http::INVARIANTS_MAX;
 use crate::map::{self, Map};
 use crate::moves::Trails;
+use crate::rows::{Fresh, Rows};
 use crate::runs::{Run, Runs};
 use anyhow::{Context, Result};
 use serde::Serialize;
 use serde_json::{Value, json};
-use std::collections::BTreeSet;
+use std::borrow::Cow;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, mpsc};
 use std::thread;
@@ -23,10 +25,13 @@ const BUDGET_BEAT: Duration = Duration::from_secs(45);
 const FOLLOWERS_MAX: usize = 48;
 const STATUS_BYTES_MAX: usize = 128 * 1024;
 const ROWS_MS: u64 = 8 * DAY_MS;
+const LEAN_MS: u64 = DAY_MS + 2 * 60 * 60 * 1000;
+const NAME_CHARS_MAX: usize = 240;
 const ROWS: &str = "WITH part AS MATERIALIZED (
         SELECT id, parent, run, CASE kind WHEN 'files' THEN 'hunt'
             WHEN 'approval' THEN 'publish'
-            ELSE (SELECT coalesce(key, atom) FROM json_each(body -> '$.step')) END AS step
+            ELSE (SELECT coalesce(key, atom) FROM json_each(body -> '$.step')) END AS step,
+            iif(state = 'waiting' AND kind <> 'approval', after_ms, 0) AS after_ms
         FROM line WHERE kind IN ('files', 'proof', 'fix', 'approval') AND state <> 'done'
     )
     SELECT json_patch('{}', json_object('id', bug.id,
@@ -34,11 +39,14 @@ const ROWS: &str = "WITH part AS MATERIALIZED (
         'is_over', json(iif(bug.state = 'done', 'true', 'false')), 'found_ms', bug.added_ms,
         'settled_ms', iif(bug.state = 'done',
             (SELECT record ->> '$.finished_ms' FROM run WHERE id = bug.run), NULL),
-        'rests_until_ms', iif(bug.outcome IN ('no_repair', 'regression', 'rejected')
+        'rests_until_ms', iif(bug.state <> 'done', nullif(max(
+                iif(bug.state = 'waiting', bug.after_ms, 0), coalesce(part.after_ms, 0),
+                coalesce((SELECT after_ms FROM unfinished WHERE id = bug.run), 0)), 0),
+            iif(bug.outcome IN ('no_repair', 'regression', 'rejected')
             AND bug.body ->> '$.claim' IS NOT NULL AND bug.body ->> '$.update' IS NULL
             AND bug.id IN (SELECT max(id) FROM line WHERE kind = 'bug' GROUP BY same),
             (SELECT record ->> '$.finished_ms' + (?3 << min(max(bug.takes, 3), 16) - 1) FROM run
-                WHERE id = bug.run AND record ->> '$.feedback' IS NOT 'false-positive'), NULL),
+                WHERE id = bug.run AND record ->> '$.feedback' IS NOT 'false-positive'), NULL)),
         'rule', iif(bug.state = 'done', NULL, (SELECT rule.id FROM line AS rule
             WHERE rule.id = up.parent AND up.kind = 'files' AND rule.kind = 'invariant'
                 AND rule.added_by <> 'symbiote')),
@@ -61,6 +69,7 @@ const ROWS: &str = "WITH part AS MATERIALIZED (
         OR bug.id IN (SELECT value FROM json_each(?1)))
     ORDER BY bug.id";
 const _: () = {
+    assert!(LEAN_MS < ROWS_MS);
     assert!(BEAT.as_millis() < HEAD_BEAT.as_millis());
     assert!(HEAD_BEAT.as_secs() < BUDGET_BEAT.as_secs());
 };
@@ -69,6 +78,7 @@ pub enum Ask {
     Yard {
         boot: u64,
         since: u64,
+        is_lean: bool,
         reply: mpsc::SyncSender<Vec<u8>>,
     },
     Moves(mpsc::SyncSender<Vec<u8>>),
@@ -106,7 +116,7 @@ struct Service {
 struct Sheet<'a> {
     boot: u64,
     version: u64,
-    now_ms: u64,
+    lean: bool,
     project: &'a str,
     branch: &'a str,
     reading: bool,
@@ -115,12 +125,13 @@ struct Sheet<'a> {
     service: &'a Service,
     active: &'a [u64],
     budget: &'a Value,
-    runs: Vec<&'a Run>,
+    runs: Vec<Cow<'a, Run>>,
     code: Option<&'a Code>,
     map: Option<&'a Map>,
     invariants: u64,
-    disputes: &'a [Value],
-    rows: Option<&'a [Value]>,
+    disputes: Option<&'a [Value]>,
+    #[serde(flatten)]
+    rows: Fresh<'a>,
     piles: Option<&'a Value>,
 }
 
@@ -142,7 +153,7 @@ pub struct Yard {
     line: Option<Vec<Value>>,
     line_version: u64,
     disputes: Vec<Value>,
-    rows: Vec<Value>,
+    rows: Rows,
     piles: Value,
     budget: Value,
     followers: Vec<mpsc::SyncSender<News>>,
@@ -189,7 +200,7 @@ impl Yard {
             line: None,
             line_version: 0,
             disputes: vec![],
-            rows: vec![],
+            rows: Rows::default(),
             piles: Value::Null,
             budget: Value::Null,
             followers: vec![],
@@ -261,9 +272,14 @@ impl Yard {
     fn hear(&mut self, ask: Ask) {
         assert!(self.code_version <= self.version);
         match ask {
-            Ask::Yard { boot, since, reply } => {
+            Ask::Yard {
+                boot,
+                since,
+                is_lean,
+                reply,
+            } => {
                 let since = if boot == self.boot { since } else { 0 };
-                let _ = reply.try_send(self.sheet(since));
+                let _ = reply.try_send(self.sheet(since, is_lean));
             }
             Ask::Moves(reply) => {
                 if let Ok(found) = self.trails.poll(&self.repo, &self.runs.active) {
@@ -306,19 +322,58 @@ impl Yard {
         if self.code.head.is_empty() || key == self.map_of {
             return;
         }
-        self.map = map::draw(&self.code, runs().filter(|run| run.finished_ms.is_some()));
-        self.map_version = self.version + 1;
+        let map = map::draw(&self.code, runs().filter(|run| run.finished_ms.is_some()));
+        if map != self.map {
+            self.map = map;
+            self.map_version = self.version + 1;
+        }
         self.map_of = key;
         assert_eq!(self.map.of.len(), self.code.files.len());
     }
 
-    fn sheet(&self, since: u64) -> Vec<u8> {
+    fn linked(&self, from_ms: u64) -> BTreeMap<u64, u64> {
+        let runs = &self.runs.kept;
+        let near = runs.values().filter(|(_, run)| run.is_near(from_ms));
+        let near = near.filter_map(|(at, run)| Some((run.row?, *at)));
+        let mut next: Vec<(u64, u64)> = near.chain(self.rows.live()).collect();
+        let mut linked = BTreeMap::new();
+        while let Some((row, at)) = next.pop() {
+            assert!(row > 0);
+            assert!(at <= self.version);
+            if linked.get(&row) >= Some(&at) {
+                continue;
+            }
+            linked.insert(row, at);
+            let (of, fix) = self.rows.above(row);
+            let fixed = fix.and_then(|run| runs.get(&run)?.1.row);
+            next.extend(of.into_iter().chain(fixed).map(|row| (row, at)));
+        }
+        linked
+    }
+
+    fn lean(&self, since: u64, from_ms: u64, linked: &BTreeMap<u64, u64>) -> Vec<Cow<'_, Run>> {
+        assert!(from_ms > 0);
+        assert!(since <= self.version);
+        let runs = self.runs.kept.values().filter(|(at, run)| {
+            let row = run.row.and_then(|row| linked.get(&row).copied());
+            let live = row.max(self.rows.behind(run.id));
+            let is_shown = live.is_some() || run.is_near(from_ms);
+            is_shown && live.max(Some(*at)) > Some(since)
+        });
+        runs.map(|(_, run)| Cow::Owned(run.lean())).collect()
+    }
+
+    fn sheet(&self, since: u64, is_lean: bool) -> Vec<u8> {
         assert!(self.version > 0);
-        let runs = self.runs.kept.values();
+        let since = since.min(self.version);
+        let from_ms = now_ms().unwrap_or(self.boot).saturating_sub(LEAN_MS).max(1);
+        let linked = is_lean.then(|| self.linked(from_ms));
+        let runs = || self.runs.kept.values().filter(|(at, _)| *at > since);
+        let has_line = self.line_version > since;
         let sheet = Sheet {
             boot: self.boot,
             version: self.version,
-            now_ms: now_ms().unwrap_or(self.boot),
+            lean: is_lean,
             project: &self.project,
             branch: &self.branch,
             reading: self.reading,
@@ -326,16 +381,16 @@ impl Yard {
             service: &self.service,
             active: &self.runs.active,
             budget: &self.budget,
-            runs: runs
-                .filter(|(at, _)| *at > since)
-                .map(|(_, run)| run)
-                .collect(),
-            code: (self.code_version > since).then_some(&self.code),
-            map: (self.map_version > since).then_some(&self.map),
+            runs: linked.as_ref().map_or_else(
+                || runs().map(|(_, run)| Cow::Borrowed(run)).collect(),
+                |linked| self.lean(since, from_ms, linked),
+            ),
+            code: (!is_lean && self.code_version > since).then_some(&self.code),
+            map: (!is_lean && self.map_version > since).then_some(&self.map),
             invariants: self.line_version,
-            disputes: &self.disputes,
-            rows: (self.line_version > since).then_some(&*self.rows),
-            piles: (self.line_version > since).then_some(&self.piles),
+            disputes: has_line.then_some(&self.disputes),
+            rows: (self.rows).since(since, linked.as_ref().map(|linked| (from_ms, linked))),
+            piles: has_line.then_some(&self.piles),
         };
         assert!(sheet.runs.len() <= self.runs.kept.len());
         serde_json::to_vec(&sheet).unwrap_or_default()
@@ -383,11 +438,11 @@ impl Yard {
         self.line = None;
         if let Some((line, (disputes, rows, piles))) = self.heard("invariants", found) {
             self.line = Some(line);
-            let is_kept = self.disputes == disputes && self.rows == rows && self.piles == piles;
-            if is_same && is_kept {
+            let has_rows = self.rows.replace(self.version + 1, rows);
+            if is_same && !has_rows && self.disputes == disputes && self.piles == piles {
                 return;
             }
-            (self.disputes, self.rows, self.piles) = (disputes, rows, piles);
+            (self.disputes, self.piles) = (disputes, piles);
             self.line_version = self.version + 1;
             self.step();
         }
@@ -407,11 +462,32 @@ impl Yard {
         let disputed_ids = json!(disputed).to_string();
         let rows = self.repo.read(ROWS, (disputed_ids, since, DAY_MS))?;
         assert!(disputed.len() <= self.runs.kept.len());
-        Ok((disputes, rows, self.piles()?))
+        let piles = self.piles(rules, &rows)?;
+        Ok((disputes, rows, piles))
     }
 
-    fn piles(&self) -> Result<Value> {
+    fn names(&self, rules: &[Value], rows: &[Value], piles: &[Pile]) -> Result<Value> {
+        let from_ms = now_ms()?.saturating_sub(LEAN_MS);
+        let runs = self.runs.kept.values().map(|(_, run)| run);
+        let near = runs.filter(|run| run.is_near(from_ms));
+        let tied = near.filter(|run| run.pile["tie"] == "rule");
+        let mut named: BTreeSet<u64> = tied.filter_map(|run| run.pile["key"].as_u64()).collect();
+        named.extend(rows.iter().filter_map(|row| row["rule"].as_u64()));
+        named.extend(piles.iter().filter_map(|pile| pile.rule));
+        let name = |rule: &Value| {
+            let id = rule["id"].as_u64().filter(|id| named.contains(id))?;
+            let words = rule["words"].as_str()?.chars().take(NAME_CHARS_MAX);
+            Some((id, words.collect::<String>()))
+        };
+        let names: BTreeMap<u64, String> = rules.iter().filter_map(name).collect();
+        assert!(names.len() <= named.len());
+        assert!(names.len() <= rules.len());
+        Ok(json!(names))
+    }
+
+    fn piles(&self, rules: &[Value], rows: &[Value]) -> Result<Value> {
         let found = self.repo.piles()?;
+        let names = self.names(rules, rows, &found.piles)?;
         let pile = |pile: &Pile| {
             let leaves_ms = (pile.why == Why::Early).then_some(pile.leaves_ms);
             let bugs: Vec<_> = pile.bugs.iter().map(|bug| bug.bug).collect();
@@ -420,7 +496,7 @@ impl Yard {
         };
         let piles: Vec<_> = found.piles.iter().map(pile).collect();
         assert_eq!(piles.len(), found.piles.len());
-        Ok(json!({"kept_for_finding": found.kept_for_finding, "piles": piles}))
+        Ok(json!({"kept_for_finding": found.kept_for_finding, "piles": piles, "names": names}))
     }
 
     fn service(&self) -> Result<Service> {

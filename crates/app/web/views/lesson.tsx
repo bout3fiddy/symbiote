@@ -1,12 +1,13 @@
 import type { Facts } from '../facts'
 import { base, many } from '../facts'
 import { written_by } from '../invariants'
+import { use_rules } from '../known'
 import { to_file, to_inside } from '../links'
 import { Empty, Panel, Prose, Row, Words } from '../parts'
 import type { Run } from '../store'
 import type { Told } from '../story'
 import { told as prose } from '../text'
-import { RuleRows, use_rules } from './invariants'
+import { RuleRows } from './invariants'
 
 export function Lesson({ facts, run, told }: { facts: Facts; run: Run; told: Told | null | undefined }) {
   const found = use_rules(facts)

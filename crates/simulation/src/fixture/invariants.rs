@@ -1,4 +1,4 @@
-use super::app::App;
+use super::app::{self, App, web};
 use super::*;
 use std::collections::BTreeMap;
 use std::thread;
@@ -8,12 +8,6 @@ use symbiote_engine::Origin;
 use symbiote_engine::line::{
     Body, Bug, Document, Draft, Files, Place, SYMBIOTE, done, put_back, take,
 };
-
-macro_rules! web {
-    ($($name:literal)*) => {
-        [$(($name, include_str!(concat!("../../../app/web/", $name)))),*]
-    };
-}
 
 const WEB: [(&str, &str); 8] = web!("facts.ts" "focus.ts" "invariants.ts" "links.ts"
     "still.ts" "story.ts" "colours.ts" "text.ts");
@@ -348,17 +342,8 @@ fn ran(repo: &Repo) -> Result<()> {
 }
 
 fn page(line: &Value, sheet: &Value) -> Result<Value> {
-    let dir = tempdir()?;
-    for (name, text) in WEB {
-        fs::write(dir.path().join(name), text)?;
-    }
-    fs::write(dir.path().join("check.ts"), include_str!("invariants.ts"))?;
-    let mut bun = Command::new("bun");
-    bun.args(["--no-install", "check.ts"])
-        .current_dir(dir.path());
-    let given = serde_json::to_vec(&json!({"line":line,"sheet":sheet}))?;
-    let said = process::run(&mut bun, given, FIXTURE_BYTES_MAX, 20)?;
-    let said: Value = serde_json::from_slice(&said)?;
+    let given = json!({"line":line,"sheet":sheet});
+    let said = app::page(&WEB, include_str!("invariants.ts"), &given)?;
     assert!(said["points"].is_array());
     assert!(said["word"].is_string());
     Ok(said)

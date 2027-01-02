@@ -9,7 +9,7 @@ export default function Figure({
 }: {
   value?: string
   label?: string
-  tone?: 'ink' | 'bug' | 'good' | 'work'
+  tone?: 'ink' | 'quiet' | 'bug' | 'good' | 'work'
   hero?: boolean
   href?: string
 }) {

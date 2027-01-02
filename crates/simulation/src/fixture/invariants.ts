@@ -3,8 +3,8 @@ import { doing, points_of } from './focus'
 import { bugs_at, is_undecided, line_of, read_of, reason_of, rules_of, sources_of, take, twins_of, want } from './invariants'
 import type { Line, Run, Yard } from './store'
 
-const { line, sheet } = (await Bun.stdin.json()) as { line: Line; sheet: Omit<Yard, 'runs' | 'rows'> & { runs: Run[]; rows: Yard['rows'] | null } }
-const facts = facts_of({ ...sheet, rows: sheet.rows ?? [], runs: new Map(sheet.runs.map((run) => [run.id, run])) })
+const { line, sheet } = (await Bun.stdin.json()) as { line: Line; sheet: Omit<Yard, 'runs' | 'disputes'> & { runs: Run[]; disputes: Yard['disputes'] | null } }
+const facts = facts_of({ ...sheet, disputes: sheet.disputes ?? [], runs: new Map(sheet.runs.map((run) => [run.id, run])) })
 const { behaviours, rules } = rules_of(line, facts)
 
 want('project', 'older')

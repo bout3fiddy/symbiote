@@ -72,6 +72,7 @@ mod remote;
 mod repairs;
 mod replay;
 mod reported;
+mod resting;
 mod resume;
 mod retries;
 mod rollover;
@@ -205,7 +206,7 @@ const BASICS: [Scene; 6] = [
     ("concurrent work", recovery::queue_replay),
 ];
 
-const SCENES: [Scene; 102] = [
+const SCENES: [Scene; 103] = [
     ("git objects", objects::replay),
     ("subprocess pipes", pipes::replay),
     ("broken base", broken_base::replay),
@@ -286,6 +287,7 @@ const SCENES: [Scene; 102] = [
     ("judge severity", line::judged),
     ("mended severity", hunt::untyped_test),
     ("map of invariants", invariants::replay),
+    ("resting bugs", resting::replay),
     ("from document to files", intent::replay),
     ("rules searched together", together::replay),
     ("from files to a fix", hunt::replay),

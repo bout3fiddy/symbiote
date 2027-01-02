@@ -4,12 +4,14 @@ use crate::history;
 use crate::yard::{Ask, News};
 use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
+use std::collections::BTreeMap;
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io::{Read, Write};
 use std::net::TcpStream;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, mpsc};
 use std::time::Duration;
-use symbiote_engine::Repo;
+use symbiote_engine::{Repo, now_ms, process};
 
 const HEAD_BYTES_MAX: usize = 16 * 1024;
 const READ_BYTES: usize = 2048;
@@ -21,6 +23,9 @@ const PATIENCE: Duration = Duration::from_secs(10);
 const ANSWER_WAIT: Duration = Duration::from_secs(60);
 const HEARTBEAT: Duration = Duration::from_secs(15);
 const NEWS_MAX: usize = 128;
+const PACK_BYTES_MIN: usize = 1024;
+const PACK_SECS: u64 = 10;
+const FRESH: &str = "Cache-Control: private, no-cache\r\n";
 const _: () = {
     assert!(READ_BYTES < HEAD_BYTES_MAX);
     assert!(PATH_BYTES_MAX < HEAD_BYTES_MAX);
@@ -43,6 +48,8 @@ struct Request {
     query: Vec<(String, String)>,
     host: String,
     site: String,
+    takes: String,
+    known: String,
 }
 
 impl Request {
@@ -90,6 +97,8 @@ impl Request {
             query,
             host: header("host"),
             site: header("sec-fetch-site"),
+            takes: header("accept-encoding"),
+            known: header("if-none-match"),
         })
     }
 
@@ -134,16 +143,55 @@ fn decode(text: &str) -> Result<String> {
 fn send(stream: &mut TcpStream, code: &str, kind: &str, more: &str, body: &[u8]) -> Result<()> {
     assert!(code.len() >= 3);
     assert!(more.is_empty() || more.ends_with("\r\n"));
+    let length = match code.starts_with("304") {
+        true => String::new(),
+        false => format!("Content-Length: {}\r\n", body.len()),
+    };
     let head = format!(
-        "HTTP/1.1 {code}\r\nContent-Type: {kind}\r\nContent-Length: {}\r\n\
+        "HTTP/1.1 {code}\r\nContent-Type: {kind}\r\n{length}\
         Connection: close\r\nX-Content-Type-Options: nosniff\r\nReferrer-Policy: no-referrer\r\n\
-        Content-Security-Policy: {POLICY}\r\n{more}\r\n",
-        body.len()
+        Content-Security-Policy: {POLICY}\r\n{more}\r\n"
     );
     stream.write_all(head.as_bytes())?;
     stream.write_all(body)?;
     stream.flush()?;
     Ok(())
+}
+
+fn packed(body: &[u8]) -> Option<Vec<u8>> {
+    if body.len() < PACK_BYTES_MIN {
+        return None;
+    }
+    let gzip = process::tool("gzip", |cmd| cmd.args(["-c", "-6"]));
+    let small = process::run(gzip, body.to_vec(), body.len(), PACK_SECS).ok()?;
+    assert!(!small.is_empty());
+    assert!(small.len() <= body.len());
+    Some(small)
+}
+
+fn give(
+    stream: &mut TcpStream,
+    request: &Request,
+    kind: &str,
+    more: &str,
+    body: &[u8],
+) -> Result<()> {
+    assert!(more.ends_with("\r\n"));
+    assert!(!body.is_empty());
+    let mut name = DefaultHasher::new();
+    body.hash(&mut name);
+    let name = format!("\"{:016x}\"", name.finish());
+    let more = format!("{more}Vary: Accept-Encoding\r\nETag: W/{name}\r\n");
+    if request.known.contains(&name) {
+        return send(stream, "304 Not Modified", kind, &more, b"");
+    }
+    let takes_it = kind == JSON && request.takes.contains("gzip");
+    let small = takes_it.then(|| packed(body)).flatten();
+    let Some(small) = small else {
+        return send(stream, "200 OK", kind, &more, body);
+    };
+    let more = format!("{more}Content-Encoding: gzip\r\n");
+    send(stream, "200 OK", kind, &more, &small)
 }
 
 pub fn safe_path(path: &str) -> bool {
@@ -172,28 +220,36 @@ impl Desk {
             return send(&mut stream, "405 Method Not Allowed", "text/plain", "", b"");
         }
         if let Some(asset) = assets::find(&request.path) {
-            return Self::hand(&mut stream, asset);
+            return Self::hand(&mut stream, &request, asset);
         }
         if request.path == "/api/live" {
             return self.live(&mut stream);
         }
-        let (code, body) = match self.data(&request) {
-            Ok(body) => ("200 OK", body),
-            Err(_) => ("404 Not Found", b"null".to_vec()),
+        let Ok(body) = self.data(&request) else {
+            let more = "Cache-Control: no-store\r\n";
+            return send(&mut stream, "404 Not Found", JSON, more, b"null");
         };
-        send(
-            &mut stream,
-            code,
-            JSON,
-            "Cache-Control: no-store\r\n",
-            &body,
-        )
+        let more = format!("{FRESH}X-Now: {}\r\n", now_ms()?);
+        give(&mut stream, &request, JSON, &more, &body)
     }
 
-    fn hand(stream: &mut TcpStream, asset: &Asset) -> Result<()> {
+    fn hand(stream: &mut TcpStream, request: &Request, asset: &Asset) -> Result<()> {
         assert!(!asset.bytes.is_empty());
         assert!(asset.path.starts_with('/'));
-        let keep = if asset.lasting {
+        let version = request.value("v");
+        if !version.is_empty() && version != assets::VERSION {
+            let more = "Cache-Control: no-store\r\n";
+            return send(
+                stream,
+                "404 Not Found",
+                "text/plain",
+                more,
+                b"another build",
+            );
+        }
+        let keep = if !version.is_empty() {
+            "Cache-Control: max-age=31536000, immutable\r\n"
+        } else if asset.lasting {
             "Cache-Control: max-age=604800\r\n"
         } else {
             "Cache-Control: no-cache\r\n"
@@ -203,13 +259,23 @@ impl Desk {
         } else {
             ""
         };
-        send(
-            stream,
-            "200 OK",
-            asset.kind,
-            &format!("{keep}{packed}"),
-            asset.bytes,
-        )
+        let more = format!("{keep}{packed}");
+        give(stream, request, asset.kind, &more, asset.bytes)
+    }
+
+    fn start(&self) -> Result<Vec<u8>> {
+        assert!(!self.projects.is_empty());
+        let keys: Vec<&str> = self.projects.iter().map(|each| &*each.key).collect();
+        let mut body = serde_json::to_vec(&keys)?;
+        body.splice(..0, *b"{\"names\":");
+        body.extend_from_slice(b",\"yard\":");
+        match &*self.projects {
+            [project] => body.extend(Self::yard(project, (0, 0), true)?),
+            _ => body.extend_from_slice(b"null"),
+        }
+        body.push(b'}');
+        assert!(body.starts_with(b"{"));
+        Ok(body)
     }
 
     fn data(&self, request: &Request) -> Result<Vec<u8>> {
@@ -219,6 +285,9 @@ impl Desk {
             let keys: Vec<&str> = self.projects.iter().map(|each| &*each.key).collect();
             return Ok(serde_json::to_vec(&keys)?);
         }
+        if request.path == "/api/start" {
+            return self.start();
+        }
         let named = request.value("project");
         let found = self.projects.iter().find(|each| each.key == named);
         let project = found.context("no such project")?;
@@ -226,7 +295,9 @@ impl Desk {
             "/api/yard" => {
                 let since = request.value("since").parse().unwrap_or(0);
                 let boot = request.value("boot").parse().unwrap_or(0);
-                return Self::yard(project, boot, since);
+                let lean = request.value("lean");
+                ensure!(["0", "1"].contains(&lean), "the page is older than the app");
+                return Self::yard(project, (boot, since), lean == "1");
             }
             "/api/moves" => return Self::moves(project),
             "/api/run" => {
@@ -255,11 +326,15 @@ impl Desk {
         Ok(serde_json::to_vec(&value)?)
     }
 
-    fn yard(project: &Project, boot: u64, since: u64) -> Result<Vec<u8>> {
-        assert!(boot < u64::MAX);
-        assert!(since < u64::MAX);
+    fn yard(project: &Project, (boot, since): (u64, u64), is_lean: bool) -> Result<Vec<u8>> {
+        assert!(!project.key.is_empty());
         let (reply, answer) = mpsc::sync_channel(1);
-        project.asks.try_send(Ask::Yard { boot, since, reply })?;
+        project.asks.try_send(Ask::Yard {
+            boot,
+            since,
+            is_lean,
+            reply,
+        })?;
         Ok(answer.recv_timeout(ANSWER_WAIT)?)
     }
 
@@ -296,13 +371,22 @@ impl Desk {
         assert!(head.ends_with("\n\n"));
         assert!(head.contains("event-stream"));
         stream.write_all(head.as_bytes())?;
+        let say = |(project, version): (&String, &u64)| format!("data: {project} {version}\n\n");
+        let mut last = BTreeMap::new();
         while !self.stop.load(Ordering::Acquire) {
-            let line = match feed.recv_timeout(HEARTBEAT) {
-                Ok(News { project, version }) => format!("data: {project} {version}\n\n"),
-                Err(mpsc::RecvTimeoutError::Timeout) => ": here\n\n".to_owned(),
+            let lines: String = match feed.recv_timeout(HEARTBEAT) {
+                Ok(News { project, version }) => {
+                    let line = say((&project, &version));
+                    last.insert(project, version);
+                    line
+                }
+                Err(mpsc::RecvTimeoutError::Timeout) => last
+                    .iter()
+                    .map(say)
+                    .fold(": here\n\n".into(), |all, line| all + &line),
                 Err(mpsc::RecvTimeoutError::Disconnected) => break,
             };
-            stream.write_all(line.as_bytes())?;
+            stream.write_all(lines.as_bytes())?;
             stream.flush()?;
         }
         Ok(())

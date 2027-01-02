@@ -2,13 +2,13 @@ import { useMemo } from 'preact/hooks'
 import type { Facts } from '../facts'
 import { base } from '../facts'
 import type { Kind } from '../invariants'
+import { use_rules } from '../known'
 import { to_inside, to_run, to_view } from '../links'
 import { Bench, Face, Words } from '../parts'
 import type { Run } from '../store'
 import { short } from '../text'
 import { use_live, use_writing } from '../live'
 import { rules_in, said_of } from '../moves'
-import { use_rules } from './invariants'
 import { Writers } from './writers'
 
 const said_most = 150
@@ -43,7 +43,7 @@ export function Promises({ facts, narrow }: { facts: Facts; narrow: boolean }) {
     <div class="full ruled opens">
       <div class="title">
         <div><Words kind="title">Agents on the rules</Words></div>
-        {found && rules.length > 0 && <a class="told" href={to_view('invariants')}><Face mood={broken ? 'bad' : of('bare') ? 'bare' : 'good'} size={36} /><div><Words firm tone={broken ? 'bug' : 'ink'}>{`${broken} broken`}</Words></div></a>}
+        {found && !facts.yard.lean && rules.length > 0 && <a class="told" href={to_view('invariants')}><Face mood={broken ? 'bad' : of('bare') ? 'bare' : 'good'} size={36} /><div><Words firm tone={broken ? 'bug' : 'ink'}>{`${broken} broken`}</Words></div></a>}
       </div>
       <Writers writers={writers} rules={rules} most={most} />
       {groups.some(({ seats }) => seats.length) && <Bench small={narrow} groups={groups.filter(({ seats }) => seats.length)} />}

@@ -1,15 +1,16 @@
 import { useMemo, useState } from 'preact/hooks'
 import type { Bug, Facts } from '../facts'
-import { ago, date, disagree, gap, is_lost, many, time, tries, useful, won, wrote } from '../facts'
+import { ago, bug_at, date, disagree, gap, is_lost, many, time, tries, useful, won, wrote } from '../facts'
 import { Head } from '../head'
-import { bugs_by, pile_names, piles, severities, stands_of } from '../health'
+import { bugs_by, pile_names, piles, resting, severities, stands_of } from '../health'
+import { use_told } from '../known'
 import { to_view } from '../links'
 import { Choice, Columns, Empty, Event, Panel, State, Words } from '../parts'
 import { Probe } from '../probe'
 import { event } from '../story'
 import { short } from '../text'
 import { Case } from './case'
-import { BugRows, day_name, OpenPiles, OpenRows, use_told } from './shared'
+import { BugRows, day_name, OpenPiles, OpenRows } from './shared'
 
 const lists = [['open', 'Open'], ['claimed', 'Not yet proven'], ['ready', 'Fix ready'], ['fixed', 'Fixed'], ['quiet', 'Dismissed']] as const
 
@@ -17,9 +18,9 @@ export function Bugs({ facts, kind, now, narrow }: { facts: Facts; kind: string;
   const [more, grow] = useState(narrow ? 5 : 14)
   const at = lists.find(([id]) => id === kind) ?? (piles.includes(kind) ? ([kind, pile_names[kind]!] as const) : lists[0])
   const shown = facts.bugs.filter((b) => b.kind === at[0]).sort((a, b) => (at[0] === 'fixed' ? b.fixed_ms - a.fixed_ms : b.first_ms - a.first_ms))
-  const stands = useMemo(() => stands_of(facts, bugs_by(facts, now)), [facts])
+  const stands = useMemo(() => stands_of(facts, bugs_by(facts, now), now), [facts, now])
   const claims = stands.filter((bug) => !bug.is_proven)
-  const pile = at[0] === 'claimed' ? claims : piles.includes(at[0]) ? stands.filter((bug) => bug.step === at[0]) : null
+  const pile = at[0] === 'claimed' ? claims : piles.includes(at[0]) ? stands.filter((bug) => bug.step === at[0]).sort((a, b) => (at[0] === resting ? (a.until_ms ?? 0) - (b.until_ms ?? 0) : 0)) : null
   const size = (pile ?? shown).length
   const real = facts.bugs.filter((b) => b.kind !== 'quiet')
   const first = Math.min(now, ...real.map((b) => b.first_ms))
@@ -60,10 +61,12 @@ function Why({ facts, bug, now }: { facts: Facts; bug: Bug; now: number }) {
   const heard = event(last, last.steps[k]!, k, told ?? null)
   const title = ends[bug.word] ?? (last.steps[k]!.action === 'publish' && heard.tone === 'good' ? 'The fix passed, but it was not merged' : heard.title)
   const written = bug.runs.flatMap(tries).filter(wrote).length
+  const rests_ms = (bug.row ?? bug).rests_until_ms ?? 0
   const next = bug.word === disagree ? ['A person has to decide', 'Tell an agent whether this is a bug. Symbiote then fixes it, or leaves it alone.']
     : is_lost(facts.yard) ? ['Not known whether Symbiote goes on', 'It cannot read its records right now.']
+    : rests_ms > now ? ['Symbiote lets it rest', `It goes on with it on ${date(rests_ms)} at ${time(rests_ms)}.`]
     : bug.row ? ['Symbiote goes on with it', 'It waits for its turn.']
-    : bug.rests_until_ms ? ['Symbiote lets it rest', bug.rests_until_ms > now ? `It runs the test again on ${date(bug.rests_until_ms)} at ${time(bug.rests_until_ms)}.` : 'It runs the test again soon.']
+    : rests_ms ? ['Symbiote lets it rest', 'It runs the test again soon.']
     : ['Symbiote has stopped trying', 'It starts again once the bug is reported again with `symbiote bug`.']
   return (
     <Panel title="Why it is still open" note={written ? `Symbiote wrote ${many(written, 'fix', 'fixes')}, and ${written === 1 ? 'it did not hold' : 'none held'}.` : ''}>
@@ -76,7 +79,7 @@ function Why({ facts, bug, now }: { facts: Facts; bug: Bug; now: number }) {
 }
 
 export function BugView({ facts, id, now }: { facts: Facts; id: number; now: number }) {
-  const bug = facts.bugs.find((b) => b.id === id)
+  const bug = bug_at(facts.bugs, id)
   if (!bug) return <Empty title="That bug is not here" body="" />
   const is_going = bug.runs.some((r) => facts.yard.active.includes(r.id))
   return (

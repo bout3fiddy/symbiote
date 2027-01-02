@@ -1,31 +1,16 @@
-import { useEffect, useMemo, useState } from 'preact/hooks'
+import { useState } from 'preact/hooks'
 import type { Facts } from '../facts'
-import { ago, base, disagree, is_lost, known_as, many } from '../facts'
+import { ago, base, disagree, known_as, many } from '../facts'
 import { Head } from '../head'
 import type { Flaw, Rule } from '../invariants'
-import { bugs_at, is_undecided, line_of, looked, read_of, reason_of, rules_of, sources_of, take, tested_as, touched, twins_of, want } from '../invariants'
+import { bugs_at, is_undecided, looked, read_of, reason_of, sources_of, tested_as, touched, twins_of } from '../invariants'
 import { to_file, to_inside, to_invariant, to_run, to_view } from '../links'
 import { Code, Empty, Panel, Row, State, Words } from '../parts'
-import type { Behaviour, Line, RuleBook, Taken } from '../store'
-import { ask } from '../store'
+import type { Taken } from '../store'
+import { use_rules } from '../known'
 import { short } from '../text'
 import { Whole, Wide } from '../whole'
 import { BugRows } from './shared'
-
-type Found = { behaviours: Behaviour[]; rules: Rule[] }
-type Known = Found & { promises: Map<number | null, Behaviour>; more: number; more_behaviours: number; books: RuleBook[]; unfiled: number }
-
-export function use_rules(facts: Facts): Known | null | undefined {
-  const { project, boot, invariants } = facts.yard
-  const [, turn] = useState(0)
-  useEffect(() => {
-    const at = `${boot} ${invariants}`
-    want(project, at)
-    void ask<Line>(`/api/invariants?project=${encodeURIComponent(project)}`).catch(() => null).then((line) => take(project, at, line) && turn((n) => n + 1))
-  }, [project, boot, invariants])
-  const line = is_lost(facts.yard) ? null : line_of(project)
-  return useMemo(() => line && { ...rules_of({ ...line, invariants: line.invariants.map((r) => (r.behaviour === 0 ? { ...r, words: short(r.words, 160) } : r)) }, facts), books: line.books ?? [], unfiled: line.unfiled ?? 0, more: line.invariants_total - line.invariants.length, more_behaviours: line.behaviours_total - line.behaviours.length }, [line, facts])
-}
 
 export const Unread = () => <Empty title="The rules cannot be read" body="Symbiote tries again by itself." />
 

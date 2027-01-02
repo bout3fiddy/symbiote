@@ -30,13 +30,13 @@ pub struct Tie {
 
 pub type Ties = BTreeMap<(usize, usize), Tie>;
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Area {
     pub name: String,
     pub words: Vec<String>,
 }
 
-#[derive(Clone, Debug, Default, Serialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
 pub struct Map {
     pub areas: Vec<Area>,
     pub of: Vec<usize>,

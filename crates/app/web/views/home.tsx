@@ -6,12 +6,12 @@ import type { Point } from '../focus'
 import { Crowd, Moving, workers_of } from '../crew'
 import { doing, points_of } from '../focus'
 import { bugs_by, reading_by, rules_by, severities, severity_names, severity_of, stands_of } from '../health'
+import { use_rules } from '../known'
 import { to_inside, to_view } from '../links'
 import { Agent, Band, Columns, Empty, Face, Field, Figure, Focus, Names, Panel, Row, State, Strip, Tally, Words } from '../parts'
 import { Probe } from '../probe'
 import { minute_ms } from '../store'
 import { Ground, Wide } from '../whole'
-import { use_rules } from './invariants'
 import { Marks } from './inside'
 import { Doors } from './measures'
 import { Models } from './models'
@@ -183,7 +183,7 @@ export function Home({ facts, now, size }: { facts: Facts; now: number; size: nu
   const bugs = useMemo(() => bugs_by(facts, now), [facts, minute_of(now)])
   const lost = is_lost(facts.yard)
   const points = points_of(facts)
-  const stands = useMemo(() => stands_of(facts, bugs), [bugs])
+  const stands = useMemo(() => stands_of(facts, bugs, now), [bugs])
   const narrow = size < 700
   const shown = stands.filter((bug) => bug.is_proven).slice(0, narrow ? narrow_shown : rows_shown)
   const { tabs, shows } = use_tabs('home', ['Code', ...(points.length ? ['For you'] : []), 'Bugs', 'Health'], narrow && !lost)

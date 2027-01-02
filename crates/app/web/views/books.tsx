@@ -2,10 +2,11 @@ import type { Facts } from '../facts'
 import { base, many } from '../facts'
 import type { Rule } from '../invariants'
 import { blocks_of, in_book, kinds, words } from '../invariants'
+import { use_rules } from '../known'
 import { to_inside } from '../links'
 import { Area, Empty, Figure, Key, Row, State, Words } from '../parts'
 import { Wide } from '../whole'
-import { RuleRows, use_rules } from './invariants'
+import { RuleRows } from './invariants'
 
 const files_most = 6
 

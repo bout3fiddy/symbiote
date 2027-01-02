@@ -7,13 +7,17 @@ import { Head } from '../head'
 import { to_area, to_inside, to_run, to_view } from '../links'
 import { Area, Columns, Empty, Event, Job, Key, Meter, Panel, Uses, Words } from '../parts'
 import { Probe } from '../probe'
-import { useClock } from '../store'
+import { dig, is_dug, useClock } from '../store'
 import { event } from '../story'
 import { files_in, Whole, Wide } from '../whole'
 import { Pipeline } from './pipeline'
 import { Promises } from './promises'
 
 const jobs_first = 5
+
+function Later({ name }: { name: string }) {
+  return is_dug(name) ? <Empty title="Opening the map" body="" mood="awake" /> : <button class="more" onClick={() => dig(name)}><Words kind="small" firm>Show the map of the code</Words></button>
+}
 
 function Jobs({ children }: { children: ComponentChildren }) {
   const list = useRef<HTMLDivElement>(null)
@@ -86,7 +90,7 @@ export function Now({ facts, focus, size }: { facts: Facts; focus: string; size:
     else if (name && name !== area) location.hash = to_area('now', name)
   }
   const here = open.filter((b) => !area || facts.by_path.get(b.file)?.area === area).length
-  const chart = (ids: number[] | null, lit: string[], at = '', does = '') => <div class="map">
+  const chart = (ids: number[] | null, lit: string[], at = '', does = '') => yard.lean ? <div class="map"><Later name={yard.project} /></div> : <div class="map">
         {files.length > 0 ? (
           <div class="tiles" onClick={pick}><Moving facts={facts} workers={workers.filter(({ id }) => !ids || ids.includes(id)).map((each) => (at ? { ...each, file: at, does: does || each.does, wears: each.does, is_held: true } : { ...each, is_held: !lit.length }))} small={narrow && !area}><Wide>{(wide) => area ? <Area named={false} name={area} bugs={0} files={files_in(facts, area)} wide={wide} tall={narrow ? 380 : 560} /> : <Whole facts={facts} wide={wide} lit={lit} />}</Wide></Moving></div>
         ) : (

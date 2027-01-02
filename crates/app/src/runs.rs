@@ -335,6 +335,46 @@ fn summary(trace: &Value, proof: &Value, hunt_nano_usd: u64) -> Result<Run> {
     })
 }
 
+impl Run {
+    pub fn is_near(&self, from_ms: u64) -> bool {
+        assert!(self.id > 0);
+        assert!(!self.file.is_empty());
+        self.finished_ms.is_none_or(|ended_ms| ended_ms >= from_ms)
+    }
+
+    pub fn lean(&self) -> Self {
+        assert!(self.steps.len() <= STEPS_MAX);
+        assert!(self.earlier.len() <= STEPS_MAX);
+        let bare = |step: &Step| Step {
+            action: step.action.clone(),
+            started_ms: step.started_ms,
+            ms: step.ms,
+            result: step.result.clone(),
+            reason: None,
+            model: None,
+            usd: 0.0,
+            tokens: 0,
+            parts: vec![],
+        };
+        Self {
+            file: self.file.clone(),
+            home: self.home.clone(),
+            lens: String::new(),
+            with: self.with.clone(),
+            pile: self.pile.clone(),
+            title: self.title.clone(),
+            severity: None,
+            story: None,
+            test: self.test.clone(),
+            steps: self.steps.iter().map(bare).collect(),
+            earlier: self.earlier.iter().map(bare).collect(),
+            note: None,
+            near: vec![],
+            ..*self
+        }
+    }
+}
+
 impl Runs {
     fn working(&self, repo: &Repo) -> Result<Vec<u64>> {
         let working = repo.working()?;

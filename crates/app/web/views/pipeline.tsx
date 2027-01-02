@@ -1,12 +1,12 @@
 import type { ComponentChildren } from 'preact'
 import { useEffect, useMemo, useRef, useState } from 'preact/hooks'
 import type { Facts } from '../facts'
-import { base, file_of, many, since, span, stage_means, stages, step_names, time } from '../facts'
+import { base, file_of, is_lost, many, since, span, stage_means, stages, step_names, time } from '../facts'
 import { title_of } from '../invariants'
 import { to_inside } from '../links'
 import { Agent, Band, Lines, Row, Words } from '../parts'
 import type { Box, Stop } from '../queue'
-import { box_most, boxes_of, landed_in, log_of, pile, stops_at } from '../queue'
+import { box_most, boxes_of, jam_of, landed_in, log_of, pile, rests_at, stops_at } from '../queue'
 import type { Seats as Seated } from '../crowd'
 import { Crowd, depth_of, is_roomy, large, plain, seat, stack_depth, stacks_in, use_spots } from '../crowd'
 import type { Run } from '../store'
@@ -17,7 +17,7 @@ import { Chunks, heaps_of, size_of } from './chunks'
 import type { Tag } from '../ties'
 import { alone, tags_of } from '../ties'
 import { Journey } from './journey'
-import { use_rules } from './invariants'
+import { Loads } from './loads'
 import { Press } from './press'
 
 const hour_ms = 60 * minute_ms
@@ -91,9 +91,9 @@ function use_play(plays: boolean, at: number, turn: (at: number) => void, play: 
   }, [plays])
 }
 
-function Change({ by, more_is_good = false }: { by: number; more_is_good?: boolean }) {
+function Change({ by, more_is_good = false, is_calm = false }: { by: number; more_is_good?: boolean; is_calm?: boolean }) {
   if (!by) return null
-  return <span class="change" data-good={by > 0 === more_is_good ? '' : undefined}><svg width="10" height="10" viewBox="0 0 10 10"><path d={by > 0 ? 'M5 1L10 9H0Z' : 'M5 9L0 1H10Z'} fill="currentColor" /></svg><Words kind="small" firm tone={by > 0 === more_is_good ? 'good' : 'bug'}>{String(Math.abs(by))}</Words></span>
+  return <span class="change" data-calm={is_calm ? '' : undefined} data-good={by > 0 === more_is_good ? '' : undefined}><svg width="10" height="10" viewBox="0 0 10 10"><path d={by > 0 ? 'M5 1L10 9H0Z' : 'M5 9L0 1H10Z'} fill="currentColor" /></svg><Words kind="small" firm tone={is_calm ? 'quiet' : by > 0 === more_is_good ? 'good' : 'bug'}>{String(Math.abs(by))}</Words></span>
 }
 
 function Landed({ count }: { count: number }) {
@@ -127,7 +127,7 @@ function Piled({ heaps, most }: { heaps: Heap[]; most: number }) {
   const more = rows.length - most
   return (
     <div class="piled">
-      {rows.slice(0, most).map((heap) => <a key={heap.key} {...(heap.href ? { href: heap.href } : {})} title={`${heap.said}: ${many(size_of(heap), 'bug')}, ${heap.loose.length} waiting`}><Words kind="small" cut>{heap.name}</Words><Words kind="small" firm>{String(size_of(heap))}</Words></a>)}
+      {rows.slice(0, most).map((heap) => <a key={heap.key} {...(heap.href ? { href: heap.href } : {})} title={`${heap.said}: ${many(size_of(heap), 'bug')}, ${heap.loose.length} waiting`}><Words kind="small" cut>{heap.name}</Words><Words kind="small" firm>{`${heap.loose.length} of ${size_of(heap)}`}</Words></a>)}
       {more > 0 && <span class="more-of"><Words kind="small" firm tone="quiet">{`+${more}`}</Words></span>}
     </div>
   )
@@ -169,8 +169,8 @@ export function Pipeline({ facts, now, narrow, ends, chart }: { facts: Facts; no
   const deep = most.map((count, k) => (narrow ? 0 : queue_top) + (stops[k]!.action === pile ? stack_depth(grow) : depth_of(count, wide_of(k), grow, !narrow)) + 6)
   const deepest = Math.max(...deep)
   const piled = stops.findIndex(({ action }) => action === pile)
-  const found = use_rules(facts)
-  const names = useMemo(() => new Map(found?.rules.map((rule) => [rule.id, title_of(rule)])), [found])
+  const said = facts.yard.piles?.names
+  const names = useMemo(() => new Map(Object.entries(said ?? {}).map(([id, words]) => [Number(id), title_of({ words })])), [said])
   const tags = useMemo(() => (is_past ? new Map<number, Tag>() : tags_of(facts, names)), [facts, names, is_past])
   const boxes = useMemo(() => boxes_of(stops[piled]!.waiting, is_past ? null : facts.yard.piles, tags), [stops, is_past, tags])
   const heaps = useMemo(() => heaps_of(facts, stops, boxes, tags, names), [stops, boxes, tags, names])
@@ -183,6 +183,8 @@ export function Pipeline({ facts, now, narrow, ends, chart }: { facts: Facts; no
   const landed = useMemo(() => ({ now: landed_in(log, at - hour_ms, at), before: landed_in(log, at - 2 * hour_ms, at - hour_ms) }), [log, at])
   const taken = is_past ? stops.reduce((sum, { working }) => sum + working.length, 0) : facts.yard.active.length
   const places = facts.yard.places ?? 0
+  const rests = useMemo(() => rests_at(log, at), [log, at])
+  const jam = jam_of(stops, taken, places)
   const [followed, follow] = useState(0)
   const kept_at = useRef('')
   const agent = facts.yard.runs.get(followed)
@@ -190,15 +192,17 @@ export function Pipeline({ facts, now, narrow, ends, chart }: { facts: Facts; no
   if (agent_at && !(narrow && kept_at.current)) kept_at.current = agent_at
   const grown = agent ? kept_at.current : open
   const branch = stops.findIndex(({ action }) => action === grown)
-  const crowd = useMemo(() => <Crowd stops={stops} spots={spots} at={at} centred={!narrow} held={{ stop: piled, seats }} grow={grow} />, [stops, spots, narrow, seats.join(), grow])
+  const crowd = useMemo(() => <Crowd stops={stops} spots={spots} centred={!narrow} held={{ stop: piled, seats }} grow={grow} />, [stops, spots, narrow, seats.join(), grow])
   const metro = useMemo(() => stops.map(({ action, waiting, working, bugs }, k) => {
     const is_pile = action === pile
     const name = is_pile ? 'Piles' : step_names[action]!
     const is_last = action === 'publish'
     const tied = heaps.filter(({ key }) => key !== alone.key)
-    const by = is_pile ? 0 : is_last ? landed.now - landed.before : bugs - before[k]!.bugs
+    const count = is_pile ? waiting.length : bugs
+    const is_backed = jam.is_backed && jam.action === action
+    const by = is_pile ? waiting.length - before[k]!.waiting.length : is_last ? landed.now - landed.before : bugs - before[k]!.bugs
     const hour = is_last ? `${landed.now} merged in the last hour, ${turned(by)} than the hour before` : `${turned(by)} than an hour ago`
-    const says = is_pile ? `${many(tied.length, 'pile')} of bugs that belong together, with ${many(tied.reduce((sum, heap) => sum + size_of(heap), 0), 'bug')}. ${many(waiting.length, 'bug')} still waiting for a repair to begin` : `${name}, ${stage_means[action]!.toLowerCase()}: ${bugs} here, ${waiting.length} of them waiting, ${many(working.length, 'agent')} at work. ${hour}`
+    const says = is_pile ? `Piles: ${many(waiting.length, 'bug')} waiting for a repair to begin, ${turned(by)} than an hour ago. ${many(tied.length, 'pile')} of bugs that belong together` : `${name}, ${stage_means[action]!.toLowerCase()}: ${bugs} here, ${waiting.length} of them waiting, ${many(working.length, 'agent')} at work. ${hour}`
     const press = () => {
       follow(0)
       turn(open === action && !followed ? '' : action)
@@ -208,16 +212,16 @@ export function Pipeline({ facts, now, narrow, ends, chart }: { facts: Facts; no
     return [
       stage && <li key={stage.name} class="stage" style={{ '--from': k + 1, '--steps': stage.steps.length }}><Words kind="title">{stage.name}</Words><span title={`${many(busy, 'agent at work', 'agents at work')}${stage.name === 'Find' && facts.yard.piles ? `, ${many(facts.yard.piles.kept_for_finding, 'place')} kept for it` : ''}`}><Agent size={18} mood={busy ? 'awake' : 'asleep'} /><Words firm tone="work">{String(busy)}</Words></span></li>,
       <li key={action} class="station" data-grown={grown === action ? '' : undefined} data-on={working.length ? '' : undefined} data-pile={is_pile ? '' : undefined} data-end={k === 0 ? 'first' : is_last ? 'last' : undefined}>
-        <button class="sign" onClick={press} tabIndex={-1} title={says}>
+        <button class="sign" onClick={press} tabIndex={-1} title={is_backed ? `Backed up. ${says}` : says}>
           <Words firm>{name}</Words>
-          <span class="count"><Words kind="figure">{String(is_pile ? tied.length : bugs)}</Words><span class="turns-by" data-off={plays ? '' : undefined}>{is_last && <Landed count={landed.now} />}<Change by={by} more_is_good={is_last} /></span></span>
+          <span class="count"><Words kind="figure" tone={is_backed ? 'bug' : 'ink'}>{String(count)}</Words><span class="turns-by" data-off={plays ? '' : undefined}>{is_last && <Landed count={landed.now} />}<Change by={by} more_is_good={is_last} is_calm={!is_last && by > 0 && !waiting.length} /></span></span>
         </button>
         <div class="queue" style={{ height: narrow ? deep[k] : deepest }} />
-        <button class="stop" onClick={press} aria-expanded={grown === action} aria-label={says}><i /></button>
+        <button class="stop" onClick={press} aria-expanded={grown === action} aria-label={is_backed ? `Backed up. ${says}` : says}><i /></button>
         {is_pile ? <Piled heaps={heaps} most={narrow ? names_narrow : names_wide} /> : <Platform followed={followed} name={name} working={working} cells={narrow ? crew_narrow : wide_of(0) < tight_under ? crew_tight : crew_wide} stuck={!plays && waiting.length > 0 && !working.length} now={is_past ? 0 : now} />}
       </li>,
     ]
-  }), [stops, before, landed, open, grown, followed, plays, narrow, wide_of(0) < tight_under, deep.join(), slots.join(), heaps])
+  }), [stops, before, landed, open, grown, followed, plays, narrow, wide_of(0) < tight_under, deep.join(), slots.join(), heaps, jam.action, jam.is_backed])
   const piles = <Chunks heaps={heaps} stops={stops} spots={spots} now={is_past ? 0 : now} />
   const here = stops[branch]
   const shown = agent ? <Journey key={followed} facts={facts} run={agent} now={at} is_past={is_past} close={() => follow(0)} chart={chart} />
@@ -238,11 +242,10 @@ export function Pipeline({ facts, now, narrow, ends, chart }: { facts: Facts; no
     <div class="full pipeline" onClickCapture={pick}>
       <div class="title">
         <Words kind="title">Pipeline</Words>
-        <div class="load" role="img" aria-label={places ? `${taken} of ${places} places in use` : many(taken, 'agent at work', 'agents at work')} title={places ? 'Places in use' : 'Agents at work'}>
-          {places > 0 ? <Seats taken={Math.min(taken, places)} places={places} /> : <Agent size={20} />}
-          <Words firm tone="work">{places ? `${taken}/${places}` : String(taken)}</Words>
-        </div>
+        {is_past && <Words firm tone="quiet">{time(at)}</Words>}
+        {places > 0 && <Seats taken={Math.min(taken, places)} places={places} />}
       </div>
+      <Loads stops={stops} rests={rests} jam={jam} taken={taken} places={places} at={at} lost={is_lost(facts.yard) && !facts.yard.rows.length} plays={plays} />
       <Past day={day} at={moment} turn={move} plays={plays} play={play} />
       <div class="tracks" ref={line}><div class="deck"><Band pad={false}>{[]}</Band></div><ol class="metro">{metro.map((each, k) => [each, narrow && k === branch && <li key={`${grown} ${followed}`} class="opened"><div class="twigs">{shown}</div></li>])}</ol>{crowd}</div>
       {narrow ? !agent && chart(null, []) : spots.length > 0 && <Branch name={agent ? `run ${followed}` : grown} spots={branch < 0 ? spots.filter((_, k) => stops[k]!.working.length > 0) : [spots[branch]!]} whole={branch >= 0} is_past={is_past}>{shown}</Branch>}

@@ -2,12 +2,13 @@ import { useState } from 'preact/hooks'
 import type { Facts } from '../facts'
 import { base, clock, ending, is_early, money, span, spent, time, track, tries } from '../facts'
 import { Head } from '../head'
+import { use_told } from '../known'
 import { to_file } from '../links'
 import { Choice, Empty, Event, Figure, Panel, Prose, Steps } from '../parts'
 import { useClock } from '../store'
 import { event } from '../story'
 import { Lesson } from './lesson'
-import { CodeOf, use_told } from './shared'
+import { CodeOf } from './shared'
 
 export function RunView({ facts, id }: { facts: Facts; id: number }) {
   const run = facts.yard.runs.get(id)

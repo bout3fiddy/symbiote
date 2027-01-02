@@ -1,7 +1,7 @@
 import type { ComponentChildren } from 'preact'
 import { useMemo, useState } from 'preact/hooks'
 import type { Bug, Facts, Rated } from '../facts'
-import { ago, base, many } from '../facts'
+import { ago, base, many, span } from '../facts'
 import type { Open } from '../health'
 import { given_up, pile_names, piles, resting, severity_names, severity_of } from '../health'
 import { api, to_inside, to_run, to_view } from '../links'
@@ -21,7 +21,6 @@ export type Fn = { name: string; line: number; lines: number; branches: number; 
 export type Past = { path: string; days: { day: string; lines: number; branches: number; hardest: number; edits: number; fixes: number }[]; functions: Fn[] }
 
 export const use_past = (path: string) => useAnswer<Past>(path ? api('file', `path=${encodeURIComponent(path)}`) : '')
-export const use_told = (run: Run | undefined) => useAnswer<Told>(run ? api('run', `id=${run.id}&at=${run.finished_ms ?? `${run.steps.length}-${run.steps.at(-1)?.result}`}`) : '')
 const [cited_most, files_most] = [5, 4]
 export function use_cites(facts: Facts, path: string, bugs: { id: number }[]): { at: { bug: number; from: number; to: number }[]; is_moved: boolean } | undefined {
   const file = facts.by_path.get(path)
@@ -48,7 +47,7 @@ export function BugRows({ bugs, now, area_of }: { bugs: Bug[]; now: number; area
 
 export function OpenRows({ bugs, facts, now }: { bugs: Open[]; facts: Facts; now: number }) {
   const link = (bug: Open) => (bug.is_proven ? to_inside('bug', bug.id) : bug.run ? to_run(bug.run) : '')
-  return <div class="list">{bugs.map((b, k) => <Row key={`${b.is_proven} ${b.id}`} href={link(b)} title={short(b.title, 140)} note={`${b.file ? `${base(b.file)}, ` : ''}${ago(b.first_ms, now)}`} end={<State kind={b.is_proven ? b.severity : 'claimed'} word={b.is_proven ? '' : severity_names[b.severity]} />} last={k === bugs.length - 1} />)}</div>
+  return <div class="list">{bugs.map((b, k) => <Row key={`${b.is_proven} ${b.id}`} href={link(b)} title={short(b.title, 140)} note={`${b.file ? `${base(b.file)}, ` : ''}${b.step === resting && b.until_ms ? (b.until_ms > now ? `wakes in ${span(b.until_ms - now)}` : 'due now') : ago(b.first_ms, now)}`} end={<State kind={b.is_proven ? b.severity : 'claimed'} word={b.is_proven ? '' : severity_names[b.severity]} />} last={k === bugs.length - 1} />)}</div>
 }
 
 export function Stands({ stands, now, chosen = '', children }: { stands: Open[]; now: number; chosen?: string; children?: ComponentChildren }) {

@@ -3,12 +3,12 @@ import type { Facts } from '../facts'
 import { many, order, since, span, step_names } from '../facts'
 import { severities, severity_of } from '../health'
 import { title_of } from '../invariants'
+import { use_rules } from '../known'
 import { to_inside, to_run } from '../links'
 import { Agent, Passenger, Words } from '../parts'
 import type { BugRow } from '../store'
 import type { Chunk, Group } from '../ties'
 import { groups_of } from '../ties'
-import { use_rules } from './invariants'
 
 const [bugs_most, minute, squares_most] = [4, 60_000, 32]
 const line = order.slice(order.indexOf('repair'))
